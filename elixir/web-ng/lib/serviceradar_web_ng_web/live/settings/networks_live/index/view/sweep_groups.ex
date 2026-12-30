@@ -93,65 +93,92 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
         </:header>
 
         <div class="sr-ui-table-shell">
-          <table class={ui_table_class(size: "sm")}>
+          <table class={ui_table_class(size: "sm", class: "sr-sweep-groups-table w-full")}>
             <thead>
-              <tr class="text-xs uppercase tracking-wide text-sr-muted">
-                <th>Status</th>
+              <tr class="text-[0.6875rem] uppercase tracking-wide text-sr-muted">
+                <th class="w-[68px]">Status</th>
                 <th>Name</th>
-                <th>Schedule</th>
-                <th>Partition</th>
-                <th>Agent</th>
-                <th>Lease Horizon</th>
-                <th>Last Run</th>
-                <th>Run Status</th>
-                <th>Actions</th>
+                <th class="w-[104px]">Schedule</th>
+                <th class="max-w-[160px]">Agent</th>
+                <th class="w-[122px]">Lease</th>
+                <th class="w-[116px]">Last Run</th>
+                <th class="max-w-[152px]">Run Status</th>
+                <th class="w-[88px] text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
               <tr :if={@groups == []}>
-                <td colspan="9" class="text-center text-sr-muted py-8">
+                <td colspan="8" class="text-center text-sr-muted py-8">
                   No sweep groups configured. Create one to start scanning your network.
                 </td>
               </tr>
               <%= for group <- @groups do %>
+                <% agent_summary = agent_assignment_summary(group.agent_ids, @summary_agents) %>
                 <tr class="hover:bg-sr-subtle/40">
                   <td>
                     <button
+                      type="button"
                       phx-click="toggle_group"
                       phx-value-id={group.id}
-                      class="flex items-center gap-1.5 cursor-pointer"
+                      title={
+                        if group.enabled,
+                          do: "Enabled — click to disable",
+                          else: "Disabled — click to enable"
+                      }
+                      aria-label={
+                        if group.enabled,
+                          do: "Disable #{group.name}",
+                          else: "Enable #{group.name}"
+                      }
+                      class={[
+                        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[0.6875rem] font-medium cursor-pointer transition-colors",
+                        if(group.enabled,
+                          do: "border-success/30 bg-success/10 text-success",
+                          else: "border-sr-line bg-sr-subtle/60 text-sr-muted"
+                        )
+                      ]}
                     >
-                      <span class={"size-2 rounded-full #{if group.enabled, do: "bg-success", else: "bg-sr-muted/30"}"}></span>
-                      <span class="text-xs">{if group.enabled, do: "Enabled", else: "Disabled"}</span>
+                      <span class={"size-1.5 rounded-full #{if group.enabled, do: "bg-success", else: "bg-sr-muted/40"}"}></span>
+                      <span>{if group.enabled, do: "On", else: "Off"}</span>
                     </button>
                   </td>
-                  <td>
-                    <.link
-                      navigate={~p"/settings/networks/groups/#{group.id}"}
-                      class="font-medium hover:text-sr-brand"
+                  <td class="min-w-[150px] max-w-[260px]">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <.link
+                        navigate={~p"/settings/networks/groups/#{group.id}"}
+                        class="font-medium leading-tight hover:text-sr-brand"
+                      >
+                        {group.name}
+                      </.link>
+                      <span
+                        class="inline-flex items-center rounded bg-sr-subtle px-1.5 py-0.5 font-mono text-[0.625rem] text-sr-muted"
+                        title={"Partition: #{group.partition}"}
+                      >
+                        {group.partition}
+                      </span>
+                    </div>
+                    <p
+                      :if={group.description}
+                      title={group.description}
+                      class="mt-0.5 text-xs text-sr-muted truncate max-w-[240px]"
                     >
-                      {group.name}
-                    </.link>
-                    <p :if={group.description} class="text-xs text-sr-muted truncate max-w-xs">
                       {group.description}
                     </p>
                   </td>
-                  <td class="font-mono text-xs">
+                  <td class="font-mono text-xs whitespace-nowrap">
                     {format_schedule(group)}
                   </td>
-                  <td class="text-xs">
-                    {group.partition}
-                  </td>
                   <td
-                    class="text-xs text-sr-muted"
+                    class="text-xs text-sr-muted max-w-[160px] break-words leading-tight"
                     data-sweep-group-assignment={group.id}
+                    title={agent_summary}
                   >
-                    {agent_assignment_summary(group.agent_ids, @summary_agents)}
+                    <span class="line-clamp-2">{agent_summary}</span>
                   </td>
-                  <td class="text-xs" data-sweep-lease-horizon={group.id}>
+                  <td class="text-xs align-middle" data-sweep-lease-horizon={group.id}>
                     <LeaseHorizons.summary horizons={Map.get(@lease_horizons, group.id, [])} />
                   </td>
-                  <td class="text-xs text-sr-muted">
+                  <td class="text-xs text-sr-muted leading-tight">
                     <.user_time
                       id={"settings-sweep-group-#{group.id}-last-run-at"}
                       value={group_last_run_at(group)}
@@ -160,7 +187,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
                       fallback="Never"
                     />
                   </td>
-                  <td class="text-xs">
+                  <td class="text-xs max-w-[152px] break-words leading-tight">
                     <%= if status =
                            Map.get(@sweep_command_statuses, group.id) ||
                              persisted_sweep_command_status(group) do %>
@@ -215,7 +242,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
                     <% end %>
                   </td>
                   <td>
-                    <div class="flex items-center gap-1">
+                    <div class="flex items-center justify-end gap-0.5">
                       <.ui_button
                         :if={@can_manage_networks}
                         id={"run-sweep-group-#{group.id}"}
@@ -223,12 +250,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
                         size="xs"
                         phx-click="run_sweep_group"
                         phx-value-id={group.id}
+                        title="Run sweep group now"
                       >
-                        <.icon name="hero-play" class="size-3" />
+                        <.icon name="hero-play" class="size-3.5" />
                       </.ui_button>
                       <.link navigate={~p"/settings/networks/groups/#{group.id}/edit"}>
-                        <.ui_button variant="ghost" size="xs">
-                          <.icon name="hero-pencil" class="size-3" />
+                        <.ui_button variant="ghost" size="xs" title="Edit sweep group">
+                          <.icon name="hero-pencil" class="size-3.5" />
                         </.ui_button>
                       </.link>
                       <.ui_button
@@ -236,9 +264,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups do
                         size="xs"
                         phx-click="delete_group"
                         phx-value-id={group.id}
+                        title="Delete sweep group"
                         data-confirm={sweep_group_delete_confirm_message(group.execution_count)}
                       >
-                        <.icon name="hero-trash" class="size-3" />
+                        <.icon name="hero-trash" class="size-3.5" />
                       </.ui_button>
                     </div>
                   </td>

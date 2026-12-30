@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
 
   @default_page_size 50
   @max_page_size 200
+  @load_timeout_ms 15_000
   @unexpected_error_message "MTR could not be queued because of an unexpected error"
 
   def get_trace_detail(scope, trace_id, opts \\ []), do: MtrData.get_trace_detail(scope, trace_id, opts)
@@ -157,52 +158,79 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
     else
       page = Map.get(socket.assigns, :mtr_page, 1)
       page_size = Map.get(socket.assigns, :mtr_page_size, default_page_size())
+      scope = socket.assigns.current_scope
+      reuse_recent? = page == 1 and page_size <= 50
 
-      traces_result =
-        MtrData.list_traces_paginated(
-          device_uid: device_uid,
-          device_ip: device_ip,
-          limit: page_size,
-          page: page
-        )
+      specs =
+        [
+          {:recent, fn -> MtrData.list_traces(device_uid: device_uid, device_ip: device_ip, limit: 50) end},
+          {:coverage, fn -> MtrData.trace_coverage(device_uid: device_uid, device_ip: device_ip) end},
+          {:pending, fn -> MtrData.list_pending_jobs(scope, device_uid: device_uid, device_ip: device_ip) end},
+          {:retention, fn -> MtrData.retention_status(scope) end}
+        ] ++
+          if reuse_recent? do
+            []
+          else
+            [
+              {:paginated,
+               fn ->
+                 MtrData.list_traces_paginated(
+                   device_uid: device_uid,
+                   device_ip: device_ip,
+                   limit: page_size,
+                   page: page
+                 )
+               end}
+            ]
+          end
 
-      recent_traces_result = MtrData.list_traces(device_uid: device_uid, device_ip: device_ip, limit: 50)
-
-      coverage_result = MtrData.trace_coverage(device_uid: device_uid, device_ip: device_ip)
-
-      pending_result =
-        MtrData.list_pending_jobs(socket.assigns.current_scope,
-          device_uid: device_uid,
-          device_ip: device_ip
-        )
-
-      traces =
-        case traces_result do
-          {:ok, %{rows: rows}} -> rows
-          _ -> []
-        end
-
-      total_count =
-        case traces_result do
-          {:ok, %{total_count: total}} -> total || 0
-          _ -> 0
-        end
+      results = run_parallel(specs, @load_timeout_ms)
 
       recent_traces =
-        case recent_traces_result do
-          {:ok, rows} -> rows
+        case Map.get(results, :recent) do
+          {:ok, rows} when is_list(rows) -> rows
           _ -> []
+        end
+
+      {traces, total_from_page} =
+        if reuse_recent? do
+          {Enum.take(recent_traces, page_size), nil}
+        else
+          case Map.get(results, :paginated) do
+            {:ok, %{rows: rows, total_count: total}} -> {rows, total || 0}
+            _ -> {[], 0}
+          end
         end
 
       coverage =
-        case coverage_result do
-          {:ok, value} -> value
-          _ -> %{trace_count: total_count, earliest_time: nil, latest_time: nil}
+        case Map.get(results, :coverage) do
+          {:ok, value} when is_map(value) ->
+            value
+
+          _ ->
+            %{
+              trace_count: total_from_page || length(recent_traces),
+              earliest_time: nil,
+              latest_time: nil
+            }
+        end
+
+      total_count =
+        if reuse_recent? do
+          Map.get(coverage, :trace_count, length(recent_traces)) || length(recent_traces)
+        else
+          total_from_page || 0
+        end
+
+      retention_status =
+        case Map.get(results, :retention) do
+          value when is_map(value) -> value
+          _ -> %{configured_days: 30, status: :degraded, tables: %{}}
         end
 
       pending_jobs =
-        case pending_result do
-          {:ok, rows} -> rows
+        case Map.get(results, :pending) do
+          {:ok, rows} when is_list(rows) -> rows
           _ -> []
         end
 
@@ -213,10 +241,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrRuntime do
       |> assign(:mtr_recent_traces, recent_traces)
       |> assign(:mtr_total_count, total_count)
       |> assign(:mtr_coverage, coverage)
-      |> assign(:mtr_retention_status, MtrData.retention_status(socket.assigns.current_scope))
+      |> assign(:mtr_retention_status, retention_status)
       |> assign(:mtr_pending_jobs, pending_jobs)
       |> assign(:mtr_trends, MtrData.build_trends(recent_traces))
     end
+  end
+
+  defp run_parallel(specs, timeout_ms) do
+    tasks_by_ref =
+      Map.new(specs, fn {key, fun} ->
+        task =
+          Task.async(fn ->
+            try do
+              fun.()
+            rescue
+              error -> {:error, error}
+            catch
+              kind, reason -> {:error, {kind, reason}}
+            end
+          end)
+
+        {task, key}
+      end)
+
+    tasks_by_ref
+    |> Map.keys()
+    |> Task.yield_many(timeout_ms)
+    |> Map.new(fn {task, res} ->
+      key = Map.fetch!(tasks_by_ref, task)
+
+      value =
+        case res do
+          {:ok, result} ->
+            result
+
+          nil ->
+            Task.shutdown(task, :brutal_kill)
+            {:error, :timeout}
+
+          {:exit, reason} ->
+            {:error, reason}
+        end
+
+      {key, value}
+    end)
   end
 
   @doc """

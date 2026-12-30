@@ -520,6 +520,21 @@ samp,
   padding: 0.5rem 0.75rem;
 }
 
+.sr-sweep-groups-table thead th,
+.sr-sweep-groups-table tbody td {
+  padding: 0.45rem 0.5rem;
+}
+
+.sr-sweep-groups-table thead th:first-child,
+.sr-sweep-groups-table tbody td:first-child {
+  padding-left: 0.75rem;
+}
+
+.sr-sweep-groups-table thead th:last-child,
+.sr-sweep-groups-table tbody td:last-child {
+  padding-right: 0.75rem;
+}
+
 .sr-ui-table-md thead th,
 .sr-ui-table-md tbody td {
   padding: 0.7rem 0.9rem;
@@ -2849,6 +2864,10 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   overflow: hidden;
 }
 
+.sr-mtr-panel.sr-mtr-panel-overflow-visible {
+  overflow: visible;
+}
+
 .sr-mtr-clickable-card {
   text-decoration: none;
   transition:
@@ -2995,6 +3014,34 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 .sr-mtr-outcome-dot.is-empty {
   background: rgba(59, 76, 80, 0.54);
   box-shadow: none;
+}
+
+.sr-mtr-outcome-bar {
+  height: 1.75rem;
+  min-width: 4px;
+  border-radius: 0.25rem;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  transition:
+    transform 0.12s ease,
+    border-color 0.12s ease,
+    box-shadow 0.12s ease;
+}
+
+.sr-mtr-outcome-bar:hover,
+.sr-mtr-outcome-bar:focus-visible {
+  border-color: rgba(248, 250, 252, 0.75);
+  outline: none;
+  transform: translateY(-2px);
+}
+
+.sr-mtr-outcome-bar.is-reached {
+  background: #00e676;
+  box-shadow: 0 0 0.6rem rgba(0, 230, 118, 0.18);
+}
+
+.sr-mtr-outcome-bar.is-failed {
+  background: #ff2a7a;
+  box-shadow: 0 0 0.6rem rgba(255, 42, 122, 0.22);
 }
 
 .sr-mtr-table :where(thead tr) {
@@ -6637,6 +6684,25 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 [data-theme="light"] .sr-mtr-outcome-dot.is-empty {
   background: #cbd5e1;
   box-shadow: none;
+}
+
+[data-theme="light"] .sr-mtr-outcome-bar {
+  border-color: rgba(21, 33, 38, 0.08);
+}
+
+[data-theme="light"] .sr-mtr-outcome-bar:hover,
+[data-theme="light"] .sr-mtr-outcome-bar:focus-visible {
+  border-color: rgba(15, 23, 42, 0.45);
+}
+
+[data-theme="light"] .sr-mtr-outcome-bar.is-reached {
+  background: #059669;
+  box-shadow: 0 0.25rem 0.6rem rgba(5, 150, 105, 0.16);
+}
+
+[data-theme="light"] .sr-mtr-outcome-bar.is-failed {
+  background: #dc2626;
+  box-shadow: 0 0.25rem 0.6rem rgba(220, 38, 38, 0.16);
 }
 
 [data-theme="light"] .sr-mtr-table :where(thead tr) {

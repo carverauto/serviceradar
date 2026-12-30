@@ -3,8 +3,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
 
   use ServiceRadarWebNGWeb, :html
 
-  import ServiceRadarWebNGWeb.SRQLComponents, only: [srql_sparkline: 1]
-
   alias ServiceRadarWebNGWeb.DiagnosticsLive.MtrDepth
   alias ServiceRadarWebNGWeb.DiagnosticsLive.MtrHandshake
 
@@ -30,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
       assigns
       |> assign(:mtr_dashboard, dashboard)
       |> assign(:recent_trace_bars, recent_trace_bars)
+      |> assign(:latency_chart, destination_latency_chart(assigns.trends[:latency] || []))
       |> assign(:latest_by_protocol, latest_trace_by_protocol(assigns.recent_traces))
 
     ~H"""
@@ -167,34 +166,93 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
         :if={@recent_trace_bars != [] or @trends.latency != []}
         class="grid grid-cols-1 gap-4 xl:grid-cols-3"
       >
-        <div :if={@recent_trace_bars != []} class="sr-mtr-panel p-4 xl:col-span-2">
+        <div
+          :if={@recent_trace_bars != []}
+          class="sr-mtr-panel sr-mtr-panel-overflow-visible p-4 xl:col-span-2"
+        >
           <div class="flex items-center justify-between gap-3">
             <h4 class="sr-mtr-title font-semibold">Recent Availability Timeline</h4>
-            <div class="sr-mtr-muted text-xs">newest left</div>
+            <div class="sr-mtr-muted text-xs">newest left · click bar to inspect</div>
           </div>
+          <% bar_count = length(@recent_trace_bars) %>
           <div
-            class="sr-mtr-outcome-strip mt-4"
+            class="mt-4 flex w-full items-stretch gap-1 py-1"
             id="device-mtr-recent-samples"
             role="list"
             aria-label="Recent MTR trace outcomes"
           >
-            <span
+            <div
               :for={{trace, index} <- Enum.with_index(@recent_trace_bars)}
               role="listitem"
-              class={[
-                "sr-mtr-outcome-dot",
-                if(mtr_trace_reached?(trace), do: "is-reached", else: "is-failed")
-              ]}
-              title={"#{trace["target"]} #{if mtr_trace_reached?(trace), do: "reached", else: "unreachable"}"}
+              class="group relative flex flex-1 min-w-[4px]"
             >
-              <.user_time
-                id={"device-mtr-outcome-#{mtr_time_key(trace, index)}-time"}
-                value={trace["time"]}
-                timezone={@timezone}
-                style={:compact}
-                class="sr-only"
-              />
-            </span>
+              <button
+                type="button"
+                phx-click="view_mtr_trace"
+                phx-value-id={trace["id"]}
+                aria-label={"#{trace["target_ip"] || trace["target"]} #{if mtr_trace_reached?(trace), do: "reached", else: "unreachable"}"}
+                class={[
+                  "sr-mtr-outcome-bar w-full cursor-pointer",
+                  if(mtr_trace_reached?(trace), do: "is-reached", else: "is-failed")
+                ]}
+              ></button>
+              <div
+                role="tooltip"
+                class={[
+                  "sr-mtr-tooltip pointer-events-none absolute bottom-full z-40 mb-2 w-max min-w-[11rem] rounded-lg border border-sr-line bg-sr-raised px-3 py-2 text-xs text-sr-ink opacity-0 shadow-sr-raised transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
+                  mtr_tooltip_align_class(index, bar_count)
+                ]}
+              >
+                <div class="flex items-center justify-between gap-3">
+                  <span class={[
+                    "inline-flex items-center gap-1.5 font-semibold",
+                    if(mtr_trace_reached?(trace), do: "text-success", else: "text-error")
+                  ]}>
+                    <span class={[
+                      "size-2 rounded-full",
+                      if(mtr_trace_reached?(trace), do: "bg-success", else: "bg-error")
+                    ]}></span>
+                    {if mtr_trace_reached?(trace), do: "Reached", else: "Unreachable"}
+                  </span>
+                  <span class="font-mono text-[11px] uppercase text-sr-muted">
+                    {String.upcase(to_string(trace["protocol"] || "icmp"))}
+                  </span>
+                </div>
+                <div class="mt-1 font-mono text-[11px] text-sr-muted">
+                  <.user_time
+                    id={"device-mtr-outcome-#{mtr_time_key(trace, index)}-time"}
+                    value={trace["time"]}
+                    timezone={@timezone}
+                    style={:compact}
+                  />
+                </div>
+                <div class="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px]">
+                  <span class="text-sr-muted">Target</span>
+                  <span class="text-right font-mono text-sr-ink">
+                    {trace["target_ip"] || trace["target"] || "-"}
+                  </span>
+                  <span class="text-sr-muted">Hops</span>
+                  <span class="text-right font-mono text-sr-ink">
+                    {mtr_hop_summary_label(trace)}
+                  </span>
+                  <%= if mtr_trace_rtt_us(trace) do %>
+                    <span class="text-sr-muted">Latency</span>
+                    <span class="text-right font-mono text-sr-ink">
+                      {format_us_mtr(mtr_trace_rtt_us(trace))}
+                    </span>
+                  <% end %>
+                  <%= if mtr_destination_observation?(trace) do %>
+                    <span class="text-sr-muted">Loss</span>
+                    <span class={[
+                      "text-right font-mono",
+                      loss_class_for_modal(trace["destination_loss_pct"])
+                    ]}>
+                      {format_pct_mtr(trace["destination_loss_pct"])}
+                    </span>
+                  <% end %>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="mt-3 grid grid-cols-1 gap-3 text-xs md:grid-cols-3">
             <div class="sr-mtr-subpanel p-3">
@@ -211,9 +269,127 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
             </div>
           </div>
         </div>
-        <div id="device-mtr-destination-latency-trend" class="sr-mtr-subpanel p-3">
-          <div class="sr-mtr-muted text-xs mb-1">Destination Latency Trend</div>
-          <.srql_sparkline points={@trends.latency} />
+        <div
+          id="device-mtr-destination-latency-trend"
+          class="sr-mtr-subpanel flex h-full min-h-[180px] flex-col justify-between p-4"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <div class="sr-mtr-label">Destination Latency Trend</div>
+            <div
+              :if={@latency_chart}
+              class="flex items-center gap-2 font-mono text-[11px] tabular-nums text-sr-muted"
+            >
+              <span>Min <span class="text-sr-ink">{@latency_chart.min_label}</span></span>
+              <span>Avg <span class="text-sr-ink">{@latency_chart.avg_label}</span></span>
+              <span>Max <span class="text-sr-ink">{@latency_chart.max_label}</span></span>
+            </div>
+          </div>
+          <%= if @latency_chart do %>
+            <div class="mt-3 flex flex-1 min-h-[112px] items-stretch gap-2">
+              <div class="flex shrink-0 select-none flex-col justify-between py-0.5 text-right font-mono text-[10px] tabular-nums sr-mtr-muted">
+                <span>{@latency_chart.max_label}</span>
+                <span>{@latency_chart.min_label}</span>
+              </div>
+              <div class="relative flex-1 min-w-0 min-h-[112px]">
+                <svg
+                  class="sr-chart sr-chart-sparkline sr-tone-brand block h-full w-full"
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  role="img"
+                  aria-label={"Destination latency trend from #{@latency_chart.min_label} to #{@latency_chart.max_label}"}
+                >
+                  <defs>
+                    <linearGradient id="device-mtr-latency-area-grad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stop-color="var(--sr-color-brand)" stop-opacity="0.28" />
+                      <stop offset="100%" stop-color="var(--sr-color-brand)" stop-opacity="0.02" />
+                    </linearGradient>
+                  </defs>
+                  <line
+                    x1="0"
+                    x2="100"
+                    y1="10"
+                    y2="10"
+                    stroke="var(--sr-color-line)"
+                    stroke-width="1"
+                    stroke-dasharray="2 3"
+                    stroke-opacity="0.45"
+                    vector-effect="non-scaling-stroke"
+                  />
+                  <line
+                    x1="0"
+                    x2="100"
+                    y1="50"
+                    y2="50"
+                    stroke="var(--sr-color-line)"
+                    stroke-width="1"
+                    stroke-dasharray="2 3"
+                    stroke-opacity="0.35"
+                    vector-effect="non-scaling-stroke"
+                  />
+                  <line
+                    x1="0"
+                    x2="100"
+                    y1="90"
+                    y2="90"
+                    stroke="var(--sr-color-line)"
+                    stroke-width="1"
+                    stroke-dasharray="2 3"
+                    stroke-opacity="0.45"
+                    vector-effect="non-scaling-stroke"
+                  />
+                  <path
+                    d={@latency_chart.area_path}
+                    fill="url(#device-mtr-latency-area-grad)"
+                    stroke="none"
+                  />
+                  <path
+                    d={@latency_chart.line_path}
+                    fill="none"
+                    stroke="var(--sr-color-brand)"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+                <div class="absolute inset-0 flex items-stretch">
+                  <div
+                    :for={pt <- @latency_chart.points}
+                    class="group relative flex-1 cursor-crosshair focus-visible:outline-none"
+                    tabindex="0"
+                    aria-label={"#{pt.label} latency sample"}
+                  >
+                    <span class="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-sr-brand/40 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"></span>
+                    <span
+                      class="pointer-events-none absolute left-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-sr-surface bg-sr-brand opacity-0 shadow transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                      style={"top: #{pt.y_pct}%;"}
+                    ></span>
+                    <div
+                      role="tooltip"
+                      class={[
+                        "pointer-events-none absolute bottom-full z-40 mb-2 w-max rounded-lg border border-sr-line bg-sr-raised px-2.5 py-1.5 text-[11px] text-sr-ink opacity-0 shadow-sr-raised transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100",
+                        pt.align_class
+                      ]}
+                    >
+                      <div class="font-mono font-semibold text-sr-brand">{pt.label}</div>
+                      <div :if={pt.time} class="font-mono text-sr-muted">
+                        <.user_time
+                          id={"device-mtr-latency-point-#{pt.time_key}-time"}
+                          value={pt.time}
+                          timezone={@timezone}
+                          style={:compact}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          <% else %>
+            <div class="sr-mtr-muted mt-3 flex flex-1 min-h-[112px] items-center justify-center text-xs">
+              No latency samples yet
+            </div>
+          <% end %>
         </div>
       </div>
 
@@ -689,8 +865,106 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
   defp recent_mtr_trace_bars(traces) do
     traces
     |> List.wrap()
-    |> Enum.take(8)
+    |> Enum.take(50)
   end
+
+  defp mtr_tooltip_align_class(index, count) when count > 0 do
+    cond do
+      index < 5 -> "left-0"
+      index >= count - 5 -> "right-0"
+      true -> "left-1/2 -translate-x-1/2"
+    end
+  end
+
+  defp mtr_tooltip_align_class(_index, _count), do: "left-1/2 -translate-x-1/2"
+
+  defp mtr_hop_summary_label(trace) do
+    label = MtrDepth.hop_count_label(trace)
+    if label == "1", do: "1 hop", else: "#{label} hops"
+  end
+
+  defp destination_latency_chart(points) when is_list(points) do
+    samples =
+      Enum.flat_map(points, fn
+        {time, value} when is_number(value) -> [{time, round(value)}]
+        %{time: time, value: value} when is_number(value) -> [{time, round(value)}]
+        value when is_number(value) -> [{nil, round(value)}]
+        _ -> []
+      end)
+
+    case samples do
+      [] ->
+        nil
+
+      _ ->
+        values = Enum.map(samples, &elem(&1, 1))
+        min_us = Enum.min(values)
+        max_us = Enum.max(values)
+        avg_us = round(Enum.sum(values) / length(values))
+        span = max_us - min_us
+        count = length(samples)
+
+        plotted =
+          samples
+          |> Enum.with_index()
+          |> Enum.map(fn {{time, us}, idx} ->
+            x_pct = if count > 1, do: Float.round(idx * 100.0 / (count - 1), 2), else: 50.0
+
+            y_pct =
+              if span > 0 do
+                Float.round(90.0 - (us - min_us) * 80.0 / span, 2)
+              else
+                50.0
+              end
+
+            align_class =
+              cond do
+                count <= 2 -> "left-1/2 -translate-x-1/2"
+                x_pct <= 20.0 -> "left-0"
+                x_pct >= 80.0 -> "right-0"
+                true -> "left-1/2 -translate-x-1/2"
+              end
+
+            %{
+              index: idx,
+              time: time,
+              time_key: latency_point_time_key(time, idx),
+              us: us,
+              label: format_us_mtr(us),
+              x_pct: x_pct,
+              y_pct: y_pct,
+              align_class: align_class
+            }
+          end)
+
+        {line_path, area_path} =
+          case plotted do
+            [single] ->
+              y = single.y_pct
+              {"M 0 #{y} L 100 #{y}", "M 0 #{y} L 100 #{y} L 100 100 L 0 100 Z"}
+
+            _ ->
+              coords =
+                Enum.map_join(plotted, " L ", fn pt -> "#{pt.x_pct} #{pt.y_pct}" end)
+
+              {"M #{coords}", "M 0 100 L #{coords} L 100 100 Z"}
+          end
+
+        %{
+          min_label: format_us_mtr(min_us),
+          avg_label: format_us_mtr(avg_us),
+          max_label: format_us_mtr(max_us),
+          line_path: line_path,
+          area_path: area_path,
+          points: plotted
+        }
+    end
+  end
+
+  defp destination_latency_chart(_), do: nil
+
+  defp latency_point_time_key(%DateTime{} = dt, idx), do: "#{DateTime.to_unix(dt, :microsecond)}-#{idx}"
+  defp latency_point_time_key(_other, idx), do: Integer.to_string(idx)
 
   defp mtr_trace_reached?(trace) when is_map(trace) do
     value = Map.get(trace, "target_reached")
@@ -759,7 +1033,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
     cond do
       us >= 1_000_000 -> "#{Float.round(us / 1_000_000, 1)}s"
       us >= 1_000 -> "#{Float.round(us / 1_000, 1)}ms"
-      true -> "#{us}us"
+      true -> "#{us}µs"
     end
   end
 

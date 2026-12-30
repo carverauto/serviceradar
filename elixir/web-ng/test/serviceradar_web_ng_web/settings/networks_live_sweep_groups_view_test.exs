@@ -98,6 +98,34 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.SweepGroupsViewTest do
     refute has_selector?(document, "#availability-transition-events-panel")
   end
 
+  test "renders compact 8-column sweep groups table with inline partition and preserved selectors" do
+    group = Map.put(synthetic_group("group-1", "Core Availability", true), :last_run_at, ~U[2026-01-01 12:00:00Z])
+
+    html =
+      render_component(&SweepGroups.render/1,
+        groups: [group],
+        availability_transition_events: true,
+        can_manage_networks: true,
+        timezone: "Etc/UTC"
+      )
+
+    document = LazyHTML.from_fragment(html)
+
+    headers =
+      document
+      |> LazyHTML.query("table.sr-sweep-groups-table thead th")
+      |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+    assert length(headers) == 8
+    refute "Partition" in headers
+    assert has_selector?(document, "[title='Partition: default']")
+    assert has_selector?(document, "button[phx-click='toggle_group'][phx-value-id='group-1']")
+    assert has_selector?(document, "#run-sweep-group-group-1")
+    assert has_selector?(document, "[data-sweep-group-assignment='group-1']")
+    assert has_selector?(document, "[data-sweep-lease-horizon='group-1']")
+    assert has_selector?(document, "#settings-sweep-group-group-1-last-run-at")
+  end
+
   defp synthetic_group(id, name, emit_availability_events) do
     %{
       id: id,

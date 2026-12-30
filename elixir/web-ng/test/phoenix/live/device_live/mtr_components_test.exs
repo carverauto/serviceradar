@@ -473,4 +473,56 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponentsTest do
     assert html =~ "3 TE"
     assert html =~ "3 SYN-ACK"
   end
+
+  test "recent availability timeline renders up to 50 clickable bars with tooltip details and full-width latency chart" do
+    base_time = ~U[2026-08-30 12:00:00Z]
+
+    recent_traces =
+      for i <- 0..54 do
+        %{
+          "id" => "trace-#{i}",
+          "time" => DateTime.shift(base_time, second: -i * 30),
+          "target" => "198.51.100.10",
+          "target_ip" => "198.51.100.10",
+          "target_reached" => rem(i, 5) != 0,
+          "total_hops" => 3,
+          "protocol" => "icmp",
+          "destination_sent" => 5,
+          "destination_received" => 5,
+          "destination_avg_us" => 655 + i * 20,
+          "destination_loss_pct" => 0.0
+        }
+      end
+
+    html =
+      render_component(&MtrComponents.mtr_tab_content/1,
+        device_uid: "sr:router-1",
+        recent_traces: recent_traces,
+        trends: %{
+          hops: [],
+          latency: [
+            {~U[2026-08-30 11:55:00Z], 655},
+            {~U[2026-08-30 11:58:00Z], 1_400},
+            {~U[2026-08-30 12:00:00Z], 900}
+          ]
+        },
+        timezone: "Etc/UTC"
+      )
+
+    document = LazyHTML.from_fragment(html)
+    bars = LazyHTML.query(document, "#device-mtr-recent-samples button[phx-click='view_mtr_trace']")
+    assert length(LazyHTML.to_tree(bars)) == 50
+
+    assert html =~ "655µs"
+    assert html =~ "1.4ms"
+    assert html =~ "3 hops"
+    assert html =~ "Unreachable"
+
+    assert document |> LazyHTML.query("#device-mtr-destination-latency-trend .sr-chart-sparkline") |> LazyHTML.to_tree() !=
+             []
+
+    assert html =~ "Min"
+    assert html =~ "Avg"
+    assert html =~ "Max"
+  end
 end

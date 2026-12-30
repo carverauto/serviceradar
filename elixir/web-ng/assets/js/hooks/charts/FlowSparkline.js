@@ -13,6 +13,15 @@ export default {
     this.draw()
     this._resizeObserver = new ResizeObserver(() => this.draw())
     this._resizeObserver.observe(this.el)
+
+    const root = this.el.ownerDocument?.documentElement || globalThis.document?.documentElement
+    if (root && typeof MutationObserver !== "undefined") {
+      this._themeObserver = new MutationObserver(() => this.draw())
+      this._themeObserver.observe(root, {
+        attributes: true,
+        attributeFilter: ["data-theme", "class"],
+      })
+    }
   },
 
   updated() {
@@ -21,6 +30,7 @@ export default {
 
   destroyed() {
     if (this._resizeObserver) this._resizeObserver.disconnect()
+    if (this._themeObserver) this._themeObserver.disconnect()
   },
 
   draw() {
@@ -63,13 +73,12 @@ export default {
     const range = max - min || 1
     const padY = h * 0.1
 
-    // Canvas does NOT resolve CSS custom properties: assigning
-    // "var(--sr-color-brand)" to fillStyle/strokeStyle is invalid, the
-    // assignment is silently ignored, and the canvas keeps its default black --
-    // which on a dark card renders the line invisible. Resolve the variable to
-    // a concrete colour first. Doing it here (rather than hardcoding a literal)
-    // keeps the sparkline theme-aware, since getComputedStyle reflects whichever
-    // theme is active.
+    // Canvas does NOT resolve CSS custom properties or CSS Color 4/5
+    // expressions such as `light-dark(...)`, `color-mix(...)`, or `var(...)`:
+    // assigning them to fillStyle/strokeStyle is silently ignored, leaving the
+    // canvas default black (invisible on dark cards). Resolve the expression
+    // through a hidden probe element attached to `this.el` so it inherits the
+    // active theme and `color-scheme`.
     const color = resolveColor(this.el.dataset.color, this.el)
 
     // Draw filled area
@@ -107,18 +116,56 @@ export default {
 }
 
 /**
- * Resolve a colour that may be a `var(--token)` reference into a concrete value
- * canvas can use. Returns the fallback when the token is undefined, so a
- * removed design token degrades to a visible line instead of an invisible one.
+ * Resolve any CSS colour expression (`var(...)`, `light-dark(...)`,
+ * `color-mix(...)`, `oklch(...)`, etc.) into a concrete colour value canvas
+ * can use. Returns the fallback when a token is undefined or cannot be
+ * resolved to a canvas-safe value, so a theme token degrades to a visible line
+ * instead of canvas default black.
  */
-function resolveColor(raw, el, fallback = "#3ecf87") {
+export function resolveColor(raw, el, fallback = "#3ecf87") {
   const value = (raw || "").trim()
   if (!value) return fallback
 
+  let candidate = value
   const match = value.match(/^var\(\s*(--[\w-]+)\s*(?:,\s*(.+?)\s*)?\)$/)
-  if (!match) return value
+  if (match && el) {
+    const [, token, inlineFallback] = match
+    const tokenValue = globalThis.getComputedStyle(el).getPropertyValue(token).trim()
+    candidate = tokenValue || (inlineFallback || "").trim()
+    if (!candidate) return fallback
+  }
 
-  const [, token, inlineFallback] = match
-  const resolved = globalThis.getComputedStyle(el).getPropertyValue(token).trim()
-  return resolved || (inlineFallback || "").trim() || fallback
+  const resolved = resolveViaProbe(candidate, el)
+  if (!resolved || /\b(?:var|light-dark)\(/i.test(resolved)) {
+    return fallback
+  }
+  return resolved
+}
+
+function resolveViaProbe(value, el) {
+  const doc = el?.ownerDocument || globalThis.document
+  if (!doc?.createElement || !el?.appendChild) {
+    return value
+  }
+
+  const probe = doc.createElement("span")
+  probe.setAttribute("aria-hidden", "true")
+  probe.style.position = "absolute"
+  probe.style.width = "0"
+  probe.style.height = "0"
+  probe.style.overflow = "hidden"
+  probe.style.visibility = "hidden"
+  probe.style.pointerEvents = "none"
+  probe.style.color = value
+
+  if (!probe.style.color) {
+    return ""
+  }
+
+  el.appendChild(probe)
+  try {
+    return (globalThis.getComputedStyle(probe).color || "").trim()
+  } finally {
+    probe.remove()
+  }
 }
