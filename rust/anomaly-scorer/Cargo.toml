@@ -1,0 +1,45 @@
+[package]
+name = "serviceradar-anomaly-scorer"
+version = "0.1.0"
+description = "Dedicated JetStream gNMI anomaly scoring service using 128-block fenced leases and serviceradar-anomaly-engine."
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "serviceradar_anomaly_scorer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "serviceradar-anomaly-scorer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+async-nats = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true, features = ["derive", "env"] }
+futures = { workspace = true }
+hex = { workspace = true }
+jetstream-pull = { path = "../jetstream-pull" }
+jetstream-push = { path = "../jetstream-push" }
+prost = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-anomaly-core = { path = "../anomaly-core" }
+serviceradar-anomaly-engine = { path = "../anomaly-engine" }
+serviceradar-metric-proto = { path = "../metric-proto" }
+serviceradar-telemetry-proto = { path = "../telemetry-proto" }
+sha2 = { workspace = true }
+snapshot-client = { path = "../snapshot-client" }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "rt", "macros", "net", "time", "sync", "signal", "io-util"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+serviceradar-telemetry-writer = { path = "../telemetry-writer" }
+tempfile = { workspace = true }

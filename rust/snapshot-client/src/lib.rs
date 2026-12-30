@@ -14,13 +14,14 @@ pub use manifest::{
 pub use manifest_entry::DEFAULT_MAX_PAYLOAD_BYTES;
 pub use registry::{SnapshotRegistry, required_snapshots_for_dataset};
 pub use snapshots::{
-    AgentAttributionEntry, AxisEventRule, AxisMqttSnapshot, CidrPrefix, ConfirmedAddressEntry,
-    DeviceAttributionSnapshot, EdgeGrantsSnapshot, FlowAppRule, FlowAppRulesSnapshot, GeoEntry,
-    GeoPrefixEntry, InterfaceMetadataEntry, MqttDeviceAttribution, NetworkTriesSnapshot,
-    OuiTableSnapshot, PluginAssignmentEntry, PrefixTable, PrefixTagEntry, ProviderPrefixEntry,
-    RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot, RawFlowAppRule,
-    RawFlowAppRulesSnapshot, RawNetworkTriesSnapshot, RawOuiTableSnapshot, RevokedInterval,
-    RuleSetSnapshot, TelemetryWriterSettingsSnapshot, ZenBundleSnapshot,
+    AgentAttributionEntry, AnomalyConfigSnapshot, AnomalyEmissionConfig, AnomalyMetricClassConfig,
+    AxisEventRule, AxisMqttSnapshot, CidrPrefix, ConfirmedAddressEntry, DeviceAttributionSnapshot,
+    EdgeGrantsSnapshot, FlowAppRule, FlowAppRulesSnapshot, GeoEntry, GeoPrefixEntry,
+    InterfaceMetadataEntry, MqttDeviceAttribution, NetworkTriesSnapshot, OuiTableSnapshot,
+    PluginAssignmentEntry, PrefixTable, PrefixTagEntry, ProviderPrefixEntry, RawAxisMqttSnapshot,
+    RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot, RawFlowAppRule, RawFlowAppRulesSnapshot,
+    RawNetworkTriesSnapshot, RawOuiTableSnapshot, RevokedInterval, RuleSetSnapshot,
+    TelemetryWriterSettingsSnapshot, ZenBundleSnapshot,
 };
 pub use store::{
     DEFAULT_FETCH_TIMEOUT, NatsSnapshotWatcher, SnapshotEntry, SnapshotHealth, SnapshotSlot,

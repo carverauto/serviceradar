@@ -1,0 +1,69 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_LOCAL_DEPS = [
+    "//rust/anomaly-core:serviceradar_anomaly_core",
+    "//rust/anomaly-engine:serviceradar_anomaly_engine",
+    "//rust/jetstream-pull:jetstream_pull",
+    "//rust/jetstream-push:jetstream_push",
+    "//rust/metric-proto:serviceradar_metric_proto",
+    "//rust/snapshot-client:snapshot_client",
+    "//rust/telemetry-proto:serviceradar_telemetry_proto",
+]
+
+rust_library(
+    name = "serviceradar_anomaly_scorer",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_anomaly_scorer",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_binary(
+    name = "serviceradar-anomaly-scorer",
+    srcs = ["src/main.rs"],
+    crate_name = "serviceradar_anomaly_scorer_bin",
+    crate_root = "src/main.rs",
+    edition = "2024",
+    deps = [":serviceradar_anomaly_scorer"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_test(
+    name = "serviceradar_anomaly_scorer_test",
+    crate = ":serviceradar_anomaly_scorer",
+    deps = _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
+)
+
+rust_test(
+    name = "scorer_integration_test",
+    srcs = ["tests/scorer_integration.rs"],
+    crate_root = "tests/scorer_integration.rs",
+    edition = "2024",
+    deps = [":serviceradar_anomaly_scorer"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/telemetry-writer:serviceradar_telemetry_writer",
+    ],
+)

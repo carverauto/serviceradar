@@ -55,6 +55,7 @@ members = [
     "rust/anomaly-core",
     "rust/anomaly-engine",
     "rust/anomaly-addon",
+    "rust/anomaly-scorer",
     "rust/anomaly-disposition",
     "rust/protoc-plugins",
     "rust/telemetry-proto",
