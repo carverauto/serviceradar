@@ -7,11 +7,23 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View do
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.Pagination
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.Summary
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View.TraceTable
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <div class="p-4 md:p-6 space-y-6">
+        <SRQLQueryPanel.srql_query_panel
+          :if={Map.get(assigns, :srql_query_active, false)}
+          id="mtr-srql-panel"
+          srql={@srql}
+          rows={Map.get(assigns, :srql_results, [])}
+          selected_row={Map.get(assigns, :srql_selected_row)}
+          clear_path="/diagnostics/mtr"
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="MTR Query Results"
+        />
+
         <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <h1 class="text-2xl font-bold">MTR Diagnostics</h1>

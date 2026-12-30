@@ -6,12 +6,15 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
   alias ServiceRadar.Observability.TrivyFinding
   alias ServiceRadar.VulnerabilityService
   alias ServiceRadarWebNGWeb.SecurityLive.FindingSummary
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
   alias ServiceRadarWebNGWeb.VulnerabilityCheckComponents
 
   require Ash.Query
 
   @security_overview_query "in:security_findings log_provider:(trivy,falco,endpoint_inventory,bumblebee) " <>
                              "time:last_7d sort:time:desc limit:25"
+  @srql_entities ~w(security_findings scan_activity dns_activity security_events)
+  @srql_opts [fallback_path: "/security", default_limit: 50, max_limit: 100]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -24,18 +27,29 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       |> assign(:selected_detection_event_id, nil)
       |> assign(:selected_trivy_finding, nil)
       |> assign(:selected_detection, nil)
+      |> SRQLQueryPanel.init_srql("security_findings", default_limit: 50)
 
     {:ok, socket}
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     {:noreply,
      socket
      |> assign(:selected_trivy_finding_uuid, clean_param(Map.get(params, "finding")))
      |> assign(:selected_detection_event_id, clean_param(Map.get(params, "detection")))
+     |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "security_findings", @srql_opts)
      |> assign_security_overview()
      |> assign_selected_security_details()}
+  end
+
+  @impl true
+  def handle_event(event, params, socket) do
+    if SRQLQueryPanel.srql_event?(event) do
+      {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, @srql_opts)}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -46,8 +60,20 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
       current_scope={@current_scope}
       current_path="/security"
       page_title={@page_title}
+      srql={@srql}
     >
       <div class="sr-security-page mx-auto w-full max-w-7xl min-w-0 space-y-6 overflow-x-hidden pb-24 font-sans lg:pb-0">
+        <SRQLQueryPanel.srql_query_panel
+          :if={@srql_query_active}
+          id="security-srql-panel"
+          srql={@srql}
+          rows={@srql_results}
+          selected_row={@srql_selected_row}
+          clear_path="/security"
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="Security Query Results"
+        />
+
         <section class="overflow-hidden rounded-sr-surface border border-sr-line bg-sr-surface text-sr-ink shadow-sr-surface">
           <div class="grid gap-0 lg:grid-cols-[1.05fr_0.95fr]">
             <div class="p-6 sm:p-8">

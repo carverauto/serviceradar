@@ -11,10 +11,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.Profiles
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.SweepGroups
   alias ServiceRadarWebNGWeb.Settings.Shell
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope}>
+    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <Shell.settings_chrome
         current_path={@current_path}
         current_scope={@current_scope}
@@ -25,6 +26,17 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
         palette={@settings_palette}
         stats={@settings_stats}
       >
+        <SRQLQueryPanel.srql_query_panel
+          :if={Map.get(assigns, :srql_query_active, false)}
+          id="networks-srql-panel"
+          srql={@srql}
+          rows={Map.get(assigns, :srql_results, [])}
+          selected_row={Map.get(assigns, :srql_selected_row)}
+          clear_path={@current_path || "/settings/networks"}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="Network Sweep Query Results"
+        />
+
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 class="text-2xl font-semibold text-sr-ink">{page_heading(@live_action)}</h1>

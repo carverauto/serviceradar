@@ -6,6 +6,31 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Events do
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Forms
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Groups
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
+
+  def handle_event(event, params, socket)
+      when event in [
+             "srql_change",
+             "srql_submit",
+             "srql_reset",
+             "srql_paginate",
+             "srql_builder_toggle",
+             "srql_builder_change",
+             "srql_builder_apply",
+             "srql_builder_run",
+             "srql_builder_add_filter",
+             "srql_builder_remove_filter",
+             "srql_query_select_row",
+             "srql_query_close_modal"
+           ] do
+    opts = [
+      fallback_path: socket.assigns[:current_path] || "/settings/networks",
+      default_limit: 50,
+      max_limit: 100
+    ]
+
+    {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, opts)}
+  end
 
   def handle_event(event, params, socket)
       when event in [
