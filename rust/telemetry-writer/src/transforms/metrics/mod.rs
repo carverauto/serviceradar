@@ -136,17 +136,19 @@ pub(super) fn transform_projected(
             detail: "expected serviceradar.metric.v1".into(),
         });
     }
-    let mut gnmi_route = gnmi::RouteBuf::new();
+    let mut gnmi_route_buf;
     let is_gnmi = gnmi::is_gnmi(msg.subject, header.identity[0]);
     if is_gnmi {
         if edge.is_some() {
             return Ok(gnmi::reject_edge_route());
         }
-        if let Err(err) = gnmi::validate(msg.subject, msg.payload, &mut gnmi_route) {
-            return Ok(err.into_outcome());
-        }
-        header.resource.partition = gnmi_route.partition();
-        header.resource.device_id = gnmi_route.device();
+        gnmi_route_buf = gnmi::RouteBuf::new();
+        let gnmi_route = match gnmi::validate(msg.subject, msg.payload, &mut gnmi_route_buf) {
+            Ok(r) => r,
+            Err(err) => return Ok(err.into_outcome()),
+        };
+        header.resource.partition = gnmi_route.partition;
+        header.resource.device_id = gnmi_route.device;
         header.resource.agent_id = "";
         header.resource.gateway_id = "";
         header.resource.host_id = "";
@@ -155,7 +157,7 @@ pub(super) fn transform_projected(
         header.identity = [
             "gnmi",
             "serviceradar.metric.v1",
-            gnmi_route.collector(),
+            gnmi_route.collector,
             "collector",
             "",
         ];
@@ -192,7 +194,7 @@ pub(super) fn transform_projected(
     }
     let resource = header.resource;
     let (partition, agent_id) = if is_gnmi {
-        (gnmi_route.partition(), "")
+        (resource.partition, "")
     } else {
         (
             or_default(resource.partition.trim(), msg.ingest_partition.trim()),

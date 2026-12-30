@@ -34,17 +34,21 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     batch::{BatchBuilder, BatchConfig, BatchPushError, Route},
-    client::{Subscription, probe_capabilities},
-    config::{CapabilitiesReport, Event, MetricId},
+    client::{ReconnectGate, Subscription, is_fatal_publish_error, probe_capabilities},
+    config::{CapabilitiesReport, Event, MetricId, sync_sleep},
     credentials::{CredentialLease, RedeemCredentialRequest, RedeemError, redeem_credential},
     desired::{
         CredentialGrantRef, DEFAULT_DESIRED_BUCKET, DesiredEvent, DesiredTarget, DesiredWatcher,
         TargetConnectMode,
     },
-    dialout::{DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, run_dialout_listener},
+    dialout::{
+        DialOutArrival, DialOutTargetIndex, DialOutTlsConfig, attach_dialout_channel,
+        run_dialout_listener,
+    },
     leases::{DEFAULT_LEASE_BUCKET, LeaseOwnershipMask, PoolLeaseManager, validate_pool_id},
     ocsf::{
-        build_capabilities_probe_event, build_lifecycle_gap_event, build_notification_ocsf_event,
+        OcsfIdGenerator, build_capabilities_probe_event_with_id_gen,
+        build_lifecycle_gap_event_with_id_gen, notification_from_attrs,
     },
     projection::{MappedSample, SampleValue},
 };
@@ -54,6 +58,15 @@ pub const PROBE_REQUEST_SCHEMA_V1: &str = "serviceradar.gnmi.capabilities_probe_
 
 const TASK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const CREDENTIAL_RETRY_INTERVAL: Duration = Duration::from_millis(200);
+const MAX_CONCURRENT_PROBES: usize = 16;
+const MAX_PROBE_TIMEOUT_MS: u64 = 60_000;
+const DESIRED_FANOUT_QUEUE_CAP: usize = 1024;
+const LEASE_EXPIRY_JITTER_GUARD: Duration = Duration::from_millis(1);
+const SELF_TELEMETRY_BATCH_CONFIG: BatchConfig = BatchConfig {
+    max_points: 16,
+    max_bytes: 4096,
+    max_age: Duration::from_secs(1),
+};
 
 mod connection;
 mod dialout_session;
@@ -85,7 +98,7 @@ use subscription::{SessionLoopOutcome, drive_subscription_with_credentials};
 use targets::{
     apply_desired_snapshot, handle_dialout_arrival, prune_finished_targets,
     reconcile_single_target, stop_active_target, stop_all_active_targets, stop_targets_for_blocks,
-    terminate_task,
+    terminate_tasks_concurrently,
 };
 use telemetry::{build_self_telemetry_builder, effective_batch_max_bytes, emit_self_telemetry};
 use worker::run_worker;
@@ -174,6 +187,11 @@ struct WorkerCounters {
     last_puback_latency_ns: u64,
 }
 
+enum WorkerDesiredMsg {
+    Snapshot(Vec<(String, u64, DesiredTarget)>),
+    Event(DesiredEvent),
+}
+
 struct ActiveSessionGuard(Rc<RefCell<WorkerCounters>>);
 
 impl ActiveSessionGuard {
@@ -195,12 +213,14 @@ impl Drop for ActiveSessionGuard {
 
 struct DialOutTunnelHandle {
     tunnel_target_id: String,
-    channel: tonic::transport::Channel,
+    peer_identity: String,
+    channel: Rc<RefCell<Option<tonic::transport::Channel>>>,
     tunnel_cancel: watch::Sender<bool>,
 }
 
 struct ActiveTarget {
     desired: DesiredTarget,
+    effective_max_bytes: usize,
     cancel_tx: watch::Sender<bool>,
     grant_tx: watch::Sender<Option<CredentialGrantRef>>,
     dialout: Option<DialOutTunnelHandle>,
@@ -232,10 +252,15 @@ impl CollectorDaemon {
 
         let mut worker_txs = Vec::with_capacity(worker_count);
         let mut worker_rxs = Vec::with_capacity(worker_count);
+        let mut desired_txs = Vec::with_capacity(worker_count);
+        let mut desired_rxs = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let (tx, rx) = mpsc::channel::<DialOutArrival>(256);
             worker_txs.push(tx);
             worker_rxs.push(rx);
+            let (dtx, drx) = mpsc::channel::<WorkerDesiredMsg>(DESIRED_FANOUT_QUEUE_CAP);
+            desired_txs.push(dtx);
+            desired_rxs.push(drx);
         }
 
         let dialout_tls = match (
@@ -283,6 +308,7 @@ impl CollectorDaemon {
                         ctrl_mask,
                         ctrl_index,
                         worker_txs,
+                        desired_txs,
                         ctrl_shutdown_tx,
                         ctrl_stop,
                     )))
@@ -291,11 +317,12 @@ impl CollectorDaemon {
             handles.push(("gnmi-control".to_owned(), handle));
         }
 
-        for (worker_id, dialout_rx) in worker_rxs.into_iter().enumerate() {
+        for (worker_id, (dialout_rx, desired_rx)) in
+            worker_rxs.into_iter().zip(desired_rxs).enumerate()
+        {
             let w_cfg = config.clone();
             let w_nats = nats_cfg.clone();
             let w_mask = Arc::clone(&lease_mask);
-            let w_index = Arc::clone(&dialout_index);
             let w_stop = shutdown_rx.clone();
             let w_exit = exit_tx.clone();
             let name = format!("gnmi-core-{worker_id}");
@@ -310,7 +337,7 @@ impl CollectorDaemon {
                         .with_context(|| format!("build {tname} current_thread runtime"))?;
                     let local = LocalSet::new();
                     rt.block_on(local.run_until(run_worker(
-                        worker_id, w_cfg, w_nats, w_mask, w_index, dialout_rx, w_stop,
+                        worker_id, w_cfg, w_nats, w_mask, dialout_rx, desired_rx, w_stop,
                     )))
                 })
                 .with_context(|| format!("spawn {name} thread"))?;
@@ -360,6 +387,7 @@ async fn run_control_plane(
     lease_mask: Arc<LeaseOwnershipMask>,
     dialout_index: Arc<DialOutTargetIndex>,
     worker_txs: Vec<mpsc::Sender<DialOutArrival>>,
+    desired_txs: Vec<mpsc::Sender<WorkerDesiredMsg>>,
     shutdown_tx: watch::Sender<bool>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -370,15 +398,32 @@ async fn run_control_plane(
         tokio::task::spawn_local(async move { run_probe_responder(&cfg, &nats, stop).await })
     };
 
+    let desired_task = {
+        let cfg = config.clone();
+        let nats = nats_cfg.clone();
+        let index = Arc::clone(&dialout_index);
+        let stop = shutdown_rx.clone();
+        tokio::task::spawn_local(async move {
+            run_desired_fanout(&cfg, &nats, index, desired_txs, stop).await;
+        })
+    };
+
+    let dialout_err: Rc<RefCell<Option<anyhow::Error>>> = Rc::new(RefCell::new(None));
     let dialout_task = match (config.dialout_listen_addr, dialout_tls) {
         (Some(addr), Some(tls)) => {
             let stop = shutdown_rx.clone();
+            let err_slot = Rc::clone(&dialout_err);
+            let fatal_tx = shutdown_tx.clone();
             Some(tokio::task::spawn_local(async move {
+                let stop_check = stop.clone();
                 if let Err(err) =
                     run_dialout_listener(addr, tls, lease_mask, dialout_index, worker_txs, stop)
                         .await
+                    && !*stop_check.borrow()
                 {
                     error!(error = %format!("{err:#}"), "dialout listener exited");
+                    *err_slot.borrow_mut() = Some(err);
+                    let _ = fatal_tx.send(true);
                 }
             }))
         }
@@ -395,16 +440,194 @@ async fn run_control_plane(
     }
 
     let deadline = Instant::now() + config.shutdown_drain_timeout;
-    let dialout_stop = async {
-        if let Some(dt) = dialout_task {
-            terminate_task(dt, deadline).await;
-        }
-    };
+    let mut control_tasks = vec![desired_task];
+    if let Some(dt) = dialout_task {
+        control_tasks.push(dt);
+    }
     let (probe_result, ()) = tokio::join!(
         events::drain(probe_task, deadline, "gNMI probe scan acknowledgements"),
-        dialout_stop,
+        terminate_tasks_concurrently(control_tasks, deadline),
     );
-    probe_result
+    match dialout_err.borrow_mut().take() {
+        Some(err) => Err(err),
+        None => probe_result,
+    }
+}
+
+fn route_desired_snapshot(
+    worker_count: usize,
+    dialout_index: &DialOutTargetIndex,
+    owner_by_key: &mut HashMap<String, (u64, usize)>,
+    snapshot: Vec<(String, u64, DesiredTarget)>,
+) -> Vec<Vec<(String, u64, DesiredTarget)>> {
+    dialout_index.replace_all(&snapshot);
+    owner_by_key.clear();
+    let mut per_worker: Vec<Vec<(String, u64, DesiredTarget)>> =
+        (0..worker_count).map(|_| Vec::new()).collect();
+    for (key, kv_rev, target) in snapshot {
+        let worker_id = usize::from(target.block_id()) % worker_count;
+        owner_by_key.insert(key.clone(), (kv_rev, worker_id));
+        per_worker[worker_id].push((key, kv_rev, target));
+    }
+    per_worker
+}
+
+fn route_desired_event(
+    worker_count: usize,
+    dialout_index: &DialOutTargetIndex,
+    owner_by_key: &mut HashMap<String, (u64, usize)>,
+    ev: DesiredEvent,
+) -> Vec<(usize, DesiredEvent)> {
+    let mut out = Vec::with_capacity(2);
+    match ev {
+        DesiredEvent::Upsert {
+            key,
+            kv_revision,
+            target,
+        } => {
+            if let Some(&(prev_rev, _)) = owner_by_key.get(&key)
+                && kv_revision <= prev_rev
+            {
+                return out;
+            }
+            dialout_index.upsert_rev(&key, kv_revision, &target);
+            let new_worker = usize::from(target.block_id()) % worker_count;
+            if let Some((_, old_worker)) = owner_by_key.remove(&key)
+                && old_worker != new_worker
+            {
+                out.push((
+                    old_worker,
+                    DesiredEvent::Delete {
+                        key: key.clone(),
+                        kv_revision,
+                    },
+                ));
+            }
+            owner_by_key.insert(key.clone(), (kv_revision, new_worker));
+            out.push((
+                new_worker,
+                DesiredEvent::Upsert {
+                    key,
+                    kv_revision,
+                    target,
+                },
+            ));
+        }
+        DesiredEvent::Delete { key, kv_revision } => {
+            let should_remove = owner_by_key
+                .get(&key)
+                .is_some_and(|&(prev_rev, _)| kv_revision >= prev_rev);
+            if should_remove {
+                dialout_index.remove_by_key_rev(&key, kv_revision);
+                if let Some((_, old_worker)) = owner_by_key.remove(&key) {
+                    out.push((old_worker, DesiredEvent::Delete { key, kv_revision }));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn run_desired_fanout(
+    config: &DaemonConfig,
+    nats_cfg: &ValidatedNatsEndpoint,
+    dialout_index: Arc<DialOutTargetIndex>,
+    desired_txs: Vec<mpsc::Sender<WorkerDesiredMsg>>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let worker_count = desired_txs.len().max(1);
+    let mut owner_by_key: HashMap<String, (u64, usize)> = HashMap::new();
+    let Some(client) = connect_nats_until_shutdown(config, nats_cfg, "desired", &mut stop).await
+    else {
+        return;
+    };
+    let js: JsContext = async_nats::jetstream::new(client);
+    let mut watcher: Option<DesiredWatcher> = None;
+    let mut retry_tick = tokio::time::interval(Duration::from_secs(2));
+    retry_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        if watcher.is_none() {
+            match tokio::select! {
+                biased;
+                _ = stop.wait_for(|&s| s) => return,
+                res = DesiredWatcher::bind_with_snapshot(
+                    &js,
+                    &config.desired_bucket,
+                    &config.pool_id,
+                ) => res,
+            } {
+                Ok((w, snapshot)) => {
+                    let per_worker = route_desired_snapshot(
+                        worker_count,
+                        &dialout_index,
+                        &mut owner_by_key,
+                        snapshot,
+                    );
+                    for (worker_id, entries) in per_worker.into_iter().enumerate() {
+                        if let Some(tx) = desired_txs.get(worker_id) {
+                            tokio::select! {
+                                biased;
+                                _ = stop.wait_for(|&s| s) => return,
+                                res = tx.send(WorkerDesiredMsg::Snapshot(entries)) => {
+                                    if res.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    watcher = Some(w);
+                }
+                Err(err) => {
+                    warn!(bucket = %config.desired_bucket, error = %err, "desired KV bucket unavailable; will retry");
+                    tokio::select! {
+                        biased;
+                        _ = stop.wait_for(|&s| s) => return,
+                        _ = retry_tick.tick() => continue,
+                    }
+                }
+            }
+        }
+
+        let ev = tokio::select! {
+            biased;
+            _ = stop.wait_for(|&s| s) => return,
+            ev = async {
+                match watcher.as_mut() {
+                    Some(w) => w.next_event().await,
+                    None => std::future::pending().await,
+                }
+            } => ev,
+        };
+        match ev {
+            Some(ev) => {
+                for (worker_id, routed) in
+                    route_desired_event(worker_count, &dialout_index, &mut owner_by_key, ev)
+                {
+                    if let Some(tx) = desired_txs.get(worker_id) {
+                        tokio::select! {
+                            biased;
+                            _ = stop.wait_for(|&s| s) => return,
+                            res = tx.send(WorkerDesiredMsg::Event(routed)) => {
+                                if res.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            None => {
+                watcher = None;
+                tokio::select! {
+                    biased;
+                    _ = stop.wait_for(|&s| s) => return,
+                    _ = retry_tick.tick() => {}
+                }
+            }
+        }
+    }
 }
 
 async fn wait_for_shutdown_signal() {
@@ -425,5 +648,100 @@ async fn wait_for_shutdown_signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desired_fanout_routes_authoritatively_to_owning_worker_and_updates_dialout_index() {
+        use crate::desired::{DESIRED_SCHEMA_V1, DesiredProfile};
+
+        let make_target = |dev: &str, mode: TargetConnectMode, tid: Option<&str>| DesiredTarget {
+            schema: DESIRED_SCHEMA_V1.into(),
+            revision: 1,
+            pool_id: "pool-f".into(),
+            partition_id: "p1".into(),
+            device_uid: dev.into(),
+            connection_mode: mode,
+            endpoint: "127.0.0.1:6030".into(),
+            server_name: None,
+            tunnel_target_id: tid.map(str::to_owned),
+            tls: None,
+            ca_pem: None,
+            profile: DesiredProfile::default(),
+            block_id: None,
+            enabled: true,
+            credential_grant: None,
+        };
+
+        let dialout_index = DialOutTargetIndex::new();
+        let mut owner_by_key = HashMap::new();
+        let workers = 3usize;
+        let t_a = make_target(
+            "dev-alpha",
+            TargetConnectMode::DialOutGrpctunnel,
+            Some("t-a"),
+        );
+        let w_a = usize::from(t_a.block_id()) % workers;
+        let snap = vec![("pool.pool-f.target.a".into(), 10, t_a.clone())];
+        let per_worker = route_desired_snapshot(workers, &dialout_index, &mut owner_by_key, snap);
+        assert_eq!(per_worker[w_a].len(), 1);
+        for (idx, bucket) in per_worker.iter().enumerate() {
+            if idx != w_a {
+                assert!(bucket.is_empty());
+            }
+        }
+        assert!(dialout_index.resolve("t-a").is_some());
+
+        // Move same key to a device owned by another worker: emits Delete to old worker + Upsert to new.
+        let t_b = (0..100)
+            .map(|i| {
+                make_target(
+                    &format!("dev-move-{i}"),
+                    TargetConnectMode::DialOutGrpctunnel,
+                    Some("t-b"),
+                )
+            })
+            .find(|t| usize::from(t.block_id()) % workers != w_a)
+            .expect("distinct worker");
+        let w_b = usize::from(t_b.block_id()) % workers;
+        let routed = route_desired_event(
+            workers,
+            &dialout_index,
+            &mut owner_by_key,
+            DesiredEvent::Upsert {
+                key: "pool.pool-f.target.a".into(),
+                kv_revision: 11,
+                target: Box::new(t_b),
+            },
+        );
+        assert_eq!(routed.len(), 2);
+        assert!(matches!(
+            &routed[0],
+            (w, DesiredEvent::Delete { key, kv_revision: 11 }) if *w == w_a && key == "pool.pool-f.target.a"
+        ));
+        assert!(matches!(
+            &routed[1],
+            (w, DesiredEvent::Upsert { key, kv_revision: 11, .. }) if *w == w_b && key == "pool.pool-f.target.a"
+        ));
+        assert!(dialout_index.resolve("t-a").is_none());
+        assert!(dialout_index.resolve("t-b").is_some());
+
+        // Delete routes only to current owner w_b.
+        let del = route_desired_event(
+            workers,
+            &dialout_index,
+            &mut owner_by_key,
+            DesiredEvent::Delete {
+                key: "pool.pool-f.target.a".into(),
+                kv_revision: 12,
+            },
+        );
+        assert_eq!(del.len(), 1);
+        assert_eq!(del[0].0, w_b);
+        assert!(dialout_index.resolve("t-b").is_none());
     }
 }

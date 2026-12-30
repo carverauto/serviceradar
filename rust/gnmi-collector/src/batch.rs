@@ -180,18 +180,37 @@ pub enum BatchPushError {
     Invalid(&'static str),
 }
 
+const NO_NODE: u32 = u32::MAX;
+/// Minimum encoded wire bytes for one `MetricPoint` entry (tag + len + raw + type + ts).
+const MIN_POINT_WIRE_BYTES: usize = 10;
+
+#[derive(Clone, Copy, Debug)]
+struct ArenaNode {
+    offset: u32,
+    len: u32,
+    next: u32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct BatchCheckpoint {
-    slab_lens: [usize; MetricId::COUNT],
+    arena_len: usize,
+    nodes_len: usize,
+    heads: [u32; MetricId::COUNT],
+    tails: [u32; MetricId::COUNT],
+    metric_bytes: [usize; MetricId::COUNT],
     points: usize,
     first_received_ns: Option<u64>,
     first_instant: Option<Instant>,
 }
 
-/// Reusable multi-leaf point slab accumulator with atomic rollback and zero
-/// steady-state heap allocations.
+/// Reusable multi-leaf point arena accumulator with O(`max_bytes`) memory,
+/// atomic rollback, and zero steady-state heap allocations.
 pub struct BatchBuilder {
-    slabs: [BytesMut; MetricId::COUNT],
+    arena: BytesMut,
+    nodes: Vec<ArenaNode>,
+    heads: [u32; MetricId::COUNT],
+    tails: [u32; MetricId::COUNT],
+    metric_bytes: [usize; MetricId::COUNT],
     active: [bool; MetricId::COUNT],
     prefix_lens: [usize; MetricId::COUNT],
     batch_prefix_len: usize,
@@ -222,20 +241,27 @@ impl BatchBuilder {
         active: [bool; MetricId::COUNT],
         point_budget: usize,
     ) -> Self {
-        let slab_cap = config
-            .max_points
-            .saturating_mul(point_budget)
-            .min(config.max_bytes);
-        let slabs = std::array::from_fn(|i| {
-            if active[i] {
-                BytesMut::with_capacity(slab_cap)
-            } else {
-                BytesMut::new()
-            }
-        });
+        let any_active = active.iter().any(|&a| a);
+        let arena_cap = if any_active {
+            config
+                .max_points
+                .saturating_mul(point_budget)
+                .min(config.max_bytes)
+        } else {
+            0
+        };
+        let nodes_cap = if any_active {
+            config.max_points.min(arena_cap / MIN_POINT_WIRE_BYTES)
+        } else {
+            0
+        };
         let prefix_lens = std::array::from_fn(|i| route.prefixes[i].len());
         Self {
-            slabs,
+            arena: BytesMut::with_capacity(arena_cap),
+            nodes: Vec::with_capacity(nodes_cap),
+            heads: [NO_NODE; MetricId::COUNT],
+            tails: [NO_NODE; MetricId::COUNT],
+            metric_bytes: [0usize; MetricId::COUNT],
             active,
             prefix_lens,
             batch_prefix_len: route.batch.len(),
@@ -293,12 +319,12 @@ impl BatchBuilder {
 
     #[inline]
     pub fn begin_group(&self) -> BatchCheckpoint {
-        let mut slab_lens = [0usize; MetricId::COUNT];
-        for (dst, slab) in slab_lens.iter_mut().zip(self.slabs.iter()) {
-            *dst = slab.len();
-        }
         BatchCheckpoint {
-            slab_lens,
+            arena_len: self.arena.len(),
+            nodes_len: self.nodes.len(),
+            heads: self.heads,
+            tails: self.tails,
+            metric_bytes: self.metric_bytes,
             points: self.points,
             first_received_ns: self.first_received_ns,
             first_instant: self.first_instant,
@@ -307,21 +333,28 @@ impl BatchBuilder {
 
     #[inline]
     pub fn rollback_group(&mut self, cp: BatchCheckpoint) {
-        for (slab, &len) in self.slabs.iter_mut().zip(cp.slab_lens.iter()) {
-            slab.truncate(len);
+        self.arena.truncate(cp.arena_len);
+        self.nodes.truncate(cp.nodes_len);
+        self.heads = cp.heads;
+        self.tails = cp.tails;
+        self.metric_bytes = cp.metric_bytes;
+        for &tail in &self.tails {
+            if tail != NO_NODE {
+                self.nodes[tail as usize].next = NO_NODE;
+            }
         }
         self.points = cp.points;
         self.first_received_ns = cp.first_received_ns;
         self.first_instant = cp.first_instant;
     }
 
-    /// Validate and append a single legacy sample into the appropriate leaf slab.
+    /// Validate and append a single legacy sample into the appropriate leaf list.
     pub fn push(&mut self, sample: Sample<'_>, received_ns: u64) -> Result<(), BatchPushError> {
         validate_sample(sample).map_err(BatchPushError::Invalid)?;
         self.push_inner(sample, received_ns, None)
     }
 
-    /// Validate and append a compiled profile sample into the appropriate metric slab.
+    /// Validate and append a compiled profile sample into the appropriate metric list.
     pub fn push_mapped(
         &mut self,
         sample: &MappedSample<'_>,
@@ -354,6 +387,57 @@ impl BatchBuilder {
     }
 
     #[inline]
+    fn can_fit(&self, idx: usize, entry_len: usize) -> Result<(u32, u32), BatchPushError> {
+        let overflow_err = if self.points == 0 {
+            BatchPushError::Oversized
+        } else {
+            BatchPushError::Full
+        };
+        let Some(new_len) = self.arena.len().checked_add(entry_len) else {
+            return Err(overflow_err);
+        };
+        if self.nodes.len() >= self.nodes.capacity()
+            || new_len > self.arena.capacity()
+            || new_len > u32::MAX as usize
+            || entry_len > u32::MAX as usize
+            || self.projected_max_bytes(idx, entry_len) > self.max_bytes
+        {
+            return Err(overflow_err);
+        }
+        Ok((self.arena.len() as u32, entry_len as u32))
+    }
+
+    #[inline]
+    fn record_node(
+        &mut self,
+        idx: usize,
+        offset: u32,
+        len: u32,
+        received_ns: u64,
+        received_inst: Option<Instant>,
+    ) {
+        let node_idx = self.nodes.len() as u32;
+        self.nodes.push(ArenaNode {
+            offset,
+            len,
+            next: NO_NODE,
+        });
+        let prev_tail = self.tails[idx];
+        if prev_tail == NO_NODE {
+            self.heads[idx] = node_idx;
+        } else {
+            self.nodes[prev_tail as usize].next = node_idx;
+        }
+        self.tails[idx] = node_idx;
+        self.metric_bytes[idx] += len as usize;
+        if self.points == 0 {
+            self.first_received_ns = Some(received_ns);
+            self.first_instant = Some(received_inst.unwrap_or_else(Instant::now));
+        }
+        self.points += 1;
+    }
+
+    #[inline]
     fn push_inner(
         &mut self,
         sample: Sample<'_>,
@@ -374,22 +458,9 @@ impl BatchBuilder {
         let digits = format_u64(sample.value, &mut decimal);
         let (point_len, attr_len) = point_sizes(sample, digits.len());
         let entry_len = 2 + varint_len(point_len as u64) + point_len;
-        let overflow_err = if self.points == 0 {
-            BatchPushError::Oversized
-        } else {
-            BatchPushError::Full
-        };
-        if self.slabs[idx].len() + entry_len > self.slabs[idx].capacity()
-            || self.projected_max_bytes(idx, entry_len) > self.max_bytes
-        {
-            return Err(overflow_err);
-        }
-        write_point(&mut self.slabs[idx], sample, digits, point_len, attr_len);
-        if self.points == 0 {
-            self.first_received_ns = Some(received_ns);
-            self.first_instant = Some(received_inst.unwrap_or_else(Instant::now));
-        }
-        self.points += 1;
+        let (offset, len) = self.can_fit(idx, entry_len)?;
+        write_point(&mut self.arena, sample, digits, point_len, attr_len);
+        self.record_node(idx, offset, len, received_ns, received_inst);
         Ok(())
     }
 
@@ -420,26 +491,13 @@ impl BatchBuilder {
         };
         let point_len = mapped_point_size(sample, raw_bytes.len());
         let entry_len = 2 + varint_len(point_len as u64) + point_len;
-        let overflow_err = if self.points == 0 {
-            BatchPushError::Oversized
-        } else {
-            BatchPushError::Full
-        };
-        if self.slabs[idx].len() + entry_len > self.slabs[idx].capacity()
-            || self.projected_max_bytes(idx, entry_len) > self.max_bytes
-        {
-            return Err(overflow_err);
-        }
-        write_mapped_point(&mut self.slabs[idx], sample, raw_bytes, point_len);
-        if self.points == 0 {
-            self.first_received_ns = Some(received_ns);
-            self.first_instant = Some(received_inst.unwrap_or_else(Instant::now));
-        }
-        self.points += 1;
+        let (offset, len) = self.can_fit(idx, entry_len)?;
+        write_mapped_point(&mut self.arena, sample, raw_bytes, point_len);
+        self.record_node(idx, offset, len, received_ns, received_inst);
         Ok(())
     }
 
-    /// Encode all accumulated metric slabs directly into `out`, clear slabs, and return point count.
+    /// Encode all accumulated metric lists directly into `out`, clear arena, and return point count.
     /// On error, `out` is cleared and accumulated points are preserved.
     pub fn finish(
         &mut self,
@@ -453,7 +511,7 @@ impl BatchBuilder {
         self.finish_validated(route, ingress_id, emitted_ns, out)
     }
 
-    /// Encode accumulated slabs assuming `ingress_id` was generated by `IngressIdGenerator`.
+    /// Encode accumulated arena assuming `ingress_id` was generated by `IngressIdGenerator`.
     #[inline]
     pub(crate) fn finish_validated(
         &mut self,
@@ -469,9 +527,9 @@ impl BatchBuilder {
         }
         let received_ns = self.first_received_ns.unwrap_or(0);
         let mut metrics_len = 0usize;
-        for (idx, slab) in self.slabs.iter().enumerate() {
-            if !slab.is_empty() {
-                let metric_len = route.prefixes[idx].len() + slab.len();
+        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+            if bytes > 0 {
+                let metric_len = route.prefixes[idx].len() + bytes;
                 metrics_len += 2 + varint_len(metric_len as u64) + metric_len;
             }
         }
@@ -486,14 +544,21 @@ impl BatchBuilder {
             return Err("gNMI batch exceeds output capacity");
         }
         write_batch_header(out, &route.batch, ingress_id, received_ns, emitted_ns);
-        for (idx, slab) in self.slabs.iter().enumerate() {
-            if !slab.is_empty() {
+        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+            if bytes > 0 {
                 let prefix = &route.prefixes[idx];
-                let metric_len = prefix.len() + slab.len();
+                let metric_len = prefix.len() + bytes;
                 out.put_slice(&TAG_REPEATED_20);
                 put_varint(out, metric_len as u64);
                 out.put_slice(prefix);
-                out.put_slice(slab);
+                let mut cur = self.heads[idx];
+                while cur != NO_NODE {
+                    let node = self.nodes[cur as usize];
+                    let start = node.offset as usize;
+                    let end = start + node.len as usize;
+                    out.put_slice(&self.arena[start..end]);
+                    cur = node.next;
+                }
             }
         }
         debug_assert_eq!(out.len(), batch_len);
@@ -503,9 +568,11 @@ impl BatchBuilder {
 
     #[inline]
     pub fn clear(&mut self) {
-        for slab in &mut self.slabs {
-            slab.clear();
-        }
+        self.arena.clear();
+        self.nodes.clear();
+        self.heads.fill(NO_NODE);
+        self.tails.fill(NO_NODE);
+        self.metric_bytes.fill(0);
         self.points = 0;
         self.first_received_ns = None;
         self.first_instant = None;
@@ -516,8 +583,8 @@ impl BatchBuilder {
         // Reserve worst-case ingress_id (128B + varint len) and two 64-bit varint timestamps (2 * 11B).
         let mut total =
             self.batch_prefix_len + 1 + varint_len(MAX_ID_BYTES as u64) + MAX_ID_BYTES + 22;
-        for (idx, slab) in self.slabs.iter().enumerate() {
-            let slab_len = slab.len() + if idx == target_idx { add_len } else { 0 };
+        for (idx, &cur_bytes) in self.metric_bytes.iter().enumerate() {
+            let slab_len = cur_bytes + if idx == target_idx { add_len } else { 0 };
             if slab_len > 0 {
                 let metric_len = self.prefix_lens[idx] + slab_len;
                 total += 2 + varint_len(metric_len as u64) + metric_len;

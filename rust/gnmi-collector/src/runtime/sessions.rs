@@ -30,9 +30,12 @@ pub(super) async fn redeem_grant_into_lease(
 
 pub(super) async fn wait_for_lease_expiry(lease_mask: &LeaseOwnershipMask, block_id: u16) {
     loop {
-        match lease_mask.deadline(block_id) {
-            Some(dl) => tokio::time::sleep_until(dl.into()).await,
-            None => return,
+        let now = Instant::now();
+        match lease_mask.deadline_at(block_id, now) {
+            Some(dl) if dl.saturating_duration_since(now) > LEASE_EXPIRY_JITTER_GUARD => {
+                tokio::time::sleep_until(dl.into()).await;
+            }
+            _ => return,
         }
     }
 }
@@ -60,9 +63,10 @@ pub(super) async fn require_and_redeem_grant(
         let current_grant = grant_rx.borrow_and_update().clone();
         let Some(grant) = current_grant.filter(|g| !g.grant_id.trim().is_empty()) else {
             warn!(device_uid = %desired.device_uid, "missing gNMI credential grant; refusing to subscribe");
-            nats.events.emit(|out| {
-                build_lifecycle_gap_event(
+            nats.events.emit(|out, id_gen| {
+                build_lifecycle_gap_event_with_id_gen(
                     out,
+                    id_gen,
                     &config.pool_id,
                     &config.replica_id,
                     &desired.device_uid,
@@ -99,9 +103,10 @@ pub(super) async fn require_and_redeem_grant(
             Ok(lease) => return GrantAcquireResult::Ready(grant, Box::new(lease)),
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %err, "credential grant redemption failed");
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -126,6 +131,7 @@ pub(super) async fn run_dialin_target_loop(
     desired: DesiredTarget,
     lease_mask: Arc<LeaseOwnershipMask>,
     publisher: Publisher,
+    reconnect_gate: ReconnectGate,
     nats: WorkerNats,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
@@ -279,9 +285,10 @@ pub(super) async fn run_dialin_target_loop(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "gNMI connect/subscribe failed");
                 counters.borrow_mut().reconnects += 1;
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -307,9 +314,10 @@ pub(super) async fn run_dialin_target_loop(
             }
         };
         sub.set_lease_guard(Arc::clone(&lease_mask), block_id);
+        sub.set_reconnect_gate(reconnect_gate.clone());
         let _active_guard = ActiveSessionGuard::acquire(&counters);
+        let session_started = Instant::now();
 
-        backoff = Duration::from_millis(250);
         let outcome = drive_subscription_with_credentials(
             &config,
             &desired,
@@ -331,9 +339,10 @@ pub(super) async fn run_dialin_target_loop(
         match outcome {
             SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -356,6 +365,9 @@ pub(super) async fn run_dialin_target_loop(
             }
             SessionLoopOutcome::ReconnectRequested => {
                 counters.borrow_mut().reconnects += 1;
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = Duration::from_millis(250);
+                }
                 let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
                 attempt += 1;
                 tokio::select! {

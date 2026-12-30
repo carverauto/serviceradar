@@ -215,7 +215,15 @@ fn rejects_duplicate_fields() {
     let mut dup_metric_name = valid_mtu_metric();
     pb::str(1, "gnmi.interface.mtu", &mut dup_metric_name);
 
+    let mut bad_id_wt = valid_identity();
+    pb::uint(5, 0, &mut bad_id_wt);
     for (res, id, m, label) in [
+        (
+            valid_resource(),
+            bad_id_wt,
+            valid_mtu_metric(),
+            "wrong wire type identity tag 5",
+        ),
         (
             dup_device,
             valid_identity(),
@@ -569,6 +577,10 @@ fn rejects_dimension_placement_trim_and_uniqueness_violations_across_all_maps() 
             vec![("interface", "port/1"), ("priority", "*")],
             "wildcard priority point attr",
         ),
+        (
+            vec![("interface", "port/1"), ("custom_attr", "*")],
+            "wildcard custom fallback point attr",
+        ),
     ] {
         assert_rejected(
             VALID_SUBJECT,
@@ -581,4 +593,114 @@ fn rejects_dimension_placement_trim_and_uniqueness_violations_across_all_maps() 
             label,
         );
     }
+}
+
+#[test]
+fn rejects_wrong_wire_type_on_metric_and_point_fields() {
+    // Inject varint field 7 (scale expects fixed64; unset on valid_mtu_metric) into Metric header.
+    let mut bad_metric = valid_mtu_metric();
+    pb::uint(7, 1, &mut bad_metric);
+    let batch = encode_raw_batch(&valid_resource(), &valid_identity(), &bad_metric);
+    assert_rejected(VALID_SUBJECT, &batch, "wrong wire type on metric field 7");
+
+    // Inject length-delimited field 1 (value expects fixed64; omitted when 0) into MetricPoint.
+    let mut bad_point = encode_point(&PointSpec::valid("port/1", 0), "0");
+    pb::bytes(1, b"nope", &mut bad_point);
+    let mut bad_m = Vec::new();
+    pb::str(1, "gnmi.interface.mtu", &mut bad_m);
+    pb::str(2, "gnmi", &mut bad_m);
+    pb::uint(3, 1, &mut bad_m);
+    pb::str(6, "By", &mut bad_m);
+    pb::bytes(20, &bad_point, &mut bad_m);
+    let p_batch = encode_raw_batch(&valid_resource(), &valid_identity(), &bad_m);
+    assert_rejected(VALID_SUBJECT, &p_batch, "wrong wire type on point field 1");
+
+    // Batch known fields 4..=6 and 20 with wrong wire types.
+    let valid_batch = encode_raw_batch(&valid_resource(), &valid_identity(), &valid_mtu_metric());
+    for (label, mutate) in [
+        (
+            "batch ingress_id varint",
+            Box::new(|b: &mut Vec<u8>| pb::uint(4, 1, b)) as Box<dyn FnOnce(&mut Vec<u8>)>,
+        ),
+        (
+            "batch ingress_ts len-delim",
+            Box::new(|b: &mut Vec<u8>| pb::bytes(5, b"x", b)),
+        ),
+        (
+            "batch emitted_ts len-delim",
+            Box::new(|b: &mut Vec<u8>| pb::bytes(6, b"x", b)),
+        ),
+        (
+            "batch metrics varint",
+            Box::new(|b: &mut Vec<u8>| pb::uint(20, 1, b)),
+        ),
+    ] {
+        let mut payload = valid_batch.clone();
+        mutate(&mut payload);
+        assert_rejected(VALID_SUBJECT, &payload, label);
+    }
+
+    // Resource and identity attributes (tag 20) with wrong wire type.
+    let mut bad_res = valid_resource();
+    pb::uint(20, 1, &mut bad_res);
+    assert_rejected(
+        VALID_SUBJECT,
+        &encode_raw_batch(&bad_res, &valid_identity(), &valid_mtu_metric()),
+        "resource attributes varint",
+    );
+    let mut bad_id = valid_identity();
+    pb::uint(20, 1, &mut bad_id);
+    assert_rejected(
+        VALID_SUBJECT,
+        &encode_raw_batch(&valid_resource(), &bad_id, &valid_mtu_metric()),
+        "identity attributes varint",
+    );
+
+    // Metric repeated fields 20, 30, 31, 32 with wrong wire type.
+    for tag in [20u32, 30, 31, 32] {
+        let mut m = valid_mtu_metric();
+        pb::uint(tag, 1, &mut m);
+        assert_rejected(
+            VALID_SUBJECT,
+            &encode_raw_batch(&valid_resource(), &valid_identity(), &m),
+            &format!("metric repeated field {tag} varint"),
+        );
+    }
+
+    // Point map fields 20, 21 with wrong wire type.
+    for tag in [20u32, 21] {
+        let m = mtu_with_point_edit(|pt| pb::uint(tag, 1, pt));
+        assert_rejected(
+            VALID_SUBJECT,
+            &encode_raw_batch(&valid_resource(), &valid_identity(), &m),
+            &format!("point map field {tag} varint"),
+        );
+    }
+
+    // StringMapEntry key (1) and value (2) with wrong wire type.
+    for map_tag in [1u32, 2] {
+        let mut bad_entry = Vec::new();
+        pb::uint(map_tag, 1, &mut bad_entry);
+        let mut res = valid_resource();
+        pb::bytes(20, &bad_entry, &mut res);
+        assert_rejected(
+            VALID_SUBJECT,
+            &encode_raw_batch(&res, &valid_identity(), &valid_mtu_metric()),
+            &format!("map entry field {map_tag} varint in resource"),
+        );
+        let m = mtu_with_point_edit(|pt| pb::bytes(21, &bad_entry, pt));
+        assert_rejected(
+            VALID_SUBJECT,
+            &encode_raw_batch(&valid_resource(), &valid_identity(), &m),
+            &format!("map entry field {map_tag} varint in point metadata"),
+        );
+    }
+
+    // Genuinely unknown field numbers remain safely skipped.
+    let mut with_unknown = valid_batch;
+    pb::uint(99, 42, &mut with_unknown);
+    let mut sinks = ndjson_sinks();
+    let out = run_gnmi(VALID_SUBJECT, &with_unknown, "", "", &mut sinks);
+    assert_eq!(out, TransformOutcome::Stored);
+    assert_eq!(rows(&sinks, TableId::TimeseriesMetrics).len(), 1);
 }

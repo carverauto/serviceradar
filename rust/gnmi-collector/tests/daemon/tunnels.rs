@@ -221,7 +221,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         let (stx, srx) = mpsc::channel::<Data>(4);
         stx.send(Data {
             tag: stale_tag,
-            data: Vec::new(),
+            data: Bytes::new(),
             close: false,
         })
         .await?;
@@ -259,7 +259,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         data_tx
             .send(Data {
                 tag,
-                data: Vec::new(),
+                data: Bytes::new(),
                 close: false,
             })
             .await?;
@@ -288,11 +288,11 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
                     },
                     n = reader.read(&mut buf) => match n {
                         Ok(0) | Err(_) => {
-                            let _ = data_tx.send(Data { tag, data: Vec::new(), close: true }).await;
+                            let _ = data_tx.send(Data { tag, data: Bytes::new(), close: true }).await;
                             break;
                         }
                         Ok(n) => {
-                            if data_tx.send(Data { tag, data: buf[..n].to_vec(), close: false }).await.is_err() {
+                            if data_tx.send(Data { tag, data: Bytes::copy_from_slice(&buf[..n]), close: false }).await.is_err() {
                                 break;
                             }
                         }
@@ -352,8 +352,14 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
         let route =
             serviceradar_gnmi_collector::batch::Route::new("rack.a", "collector-1", dev_uid)
                 .map_err(anyhow::Error::msg)?;
+        let channel = attach_dialout_channel(
+            arrival.tunnel_io,
+            compiled.stream_window_bytes,
+            compiled.connection_window_bytes,
+        )
+        .await?;
         let mut sub = Subscription::open_on_channel(
-            arrival.channel,
+            channel,
             None,
             route,
             compiled,

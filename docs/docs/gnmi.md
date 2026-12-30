@@ -81,9 +81,10 @@ Key architectural properties:
   streams stay up without interruption.
 - **Shared-nothing worker runtime + `rust/jetstream-push`**: Each collector
   worker pins one OS thread, a Tokio `current_thread` `LocalSet`, and one
-  `jetstream_push::Publisher` socket per selected core. Borrowed protobuf frame
-  decoding encodes `MetricBatch` payloads into reusable worker-local buffers
-  with zero steady-state heap allocations in the hot mapping loop.
+  `jetstream_push::Publisher` socket per selected core. Each subscription
+  shares one point arena across its metric mappings, so point storage scales
+  with the batch byte limit. The warmed mapping loop decodes borrowed protobuf
+  frames without heap allocations.
 - **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
   JetStream first, pass `rust/telemetry-writer` boundary validation (which
   derives authoritative `partition`, `collector`, and `device` from the
@@ -247,11 +248,22 @@ mTLS tunnel listener (`--dialout-listen-addr`). When a switch registers its
 
 1. The collector authenticates the switch via mTLS client certificate.
 2. It resolves `tunnel_target_id` against `serviceradar-gnmi-desired`.
-3. It checks `gnmi_block_leases` to confirm **this replica holds the
-   `block_for_key(device_uid)` lease**. If another replica owns the block, it
-   rejects the tunnel cleanly (`Unavailable`) so the switch connects to the
-   active owner; otherwise it initiates the reverse gNMI `Subscribe` RPC over
-   the tunnel stream.
+3. It rejects registration with `accept: false` unless this replica holds
+   the `block_for_key(device_uid)` lease in `gnmi_block_leases`. The switch
+   must register with the lease owner. Each listener allows 1,024 pending
+   sessions. Re-registering a target replaces its pending session before
+   the listener checks the limit.
+4. The switch must send the first frame within 10 seconds of opening the
+   `Tunnel` RPC or the collector returns `DeadlineExceeded`. The collector
+   checks the session tag, peer certificate, current target and lease again
+   before starting the reverse gNMI `Subscribe` RPC.
+
+The collector can restart `Subscribe` on a live tunnel after a profile update.
+Changing the tunnel target ID or expected certificate identity requires fresh
+registration. The expected identity is the nonblank `server_name` if set,
+otherwise the tunnel target ID. Both dial-in and dial-out subscription
+retries use exponential backoff with a base delay from 250 ms to 30 seconds
+plus jitter.
 
 ### Preset Profiles and Telemetry Families
 
@@ -307,10 +319,11 @@ metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(devi
   the decoded device ID. It dead-letters batches on the wrong block
   (`gnmi_block_mismatch`) or on malformed or unversioned gNMI metric subjects
   (`invalid_gnmi_subject`).
-- The writer checks the subject's partition, collector, and device against
-  the payload, enforces profile semantics,
-  rejects reserved/duplicate fields, and stores rows in `timeseries_metrics`
-  with `metric_type = "gnmi"`.
+- The writer decodes the subject's `partition`, `collector`, and `device` as
+  UTF-8 and checks them against the payload. It enforces profile semantics and
+  rejects reserved or duplicate fields, incorrect protobuf wire types for known
+  fields, and wildcard (`*`) point attribute values. It stores accepted rows in
+  `timeseries_metrics` with `metric_type = "gnmi"`.
 
 ### OCSF v1.7.0 Events
 
@@ -322,13 +335,18 @@ subjects and grants. Agent and plugin events use `events.ocsf.collector.v1`.
 
 | Event Domain | OCSF Category & Class | `activity_id` / `type_uid` | `log_provider` |
 |---|---|---|---|
-| **Collector lifecycle, faults and gaps** | Event Log Activity (`1`, `1008`) | Synchronization `100801`, fault or gap `100802` | `gnmi-collector` |
-| **Hardware drops (WJH)** | Event Log Activity (`1`, `1008`) | `2` / `100802` | `gnmi-collector` |
-| **Link and BGP transitions** | Network Activity (`4`, `4001`) | BGP reset `400103`, link failure `400104`, traffic `400106` | `gnmi-collector` |
-| **Unary Capabilities probes** | Scan Activity (`6`, `6007`) | Completed `600702`, error `600706` | `gnmi-capabilities` |
+| **Collector lifecycle, faults, gaps, and WJH drops** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Synchronized (`100801`), `2` Fault, gap, or hardware drop (`100802`) | `gnmi-collector` |
+| **`ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `3` BGP session not established (`400103`), `4` Link down or absent (`400104`), `6` Other link state or established BGP session (`400106`) | `gnmi-collector` |
+| **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
+| **Collector `Capabilities` probe results** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `2` Supported (`600702`), `6` Unsupported or failed (`600706`) | `gnmi-capabilities` |
 
 Each event includes a UUIDv7 `id`, millisecond `time`, `metadata.version`
 (`1.7.0`), `device`, ordered `observables`, `log_name` and `log_provider`.
+Event IDs increase in encoding order within each worker. The probe
+responder has its own sequence. Use `time` for event chronology because the
+UUID timestamp can advance ahead of event time when timestamps arrive out
+of order or the per-millisecond counter rolls over.
+
 Core continues to report passive DPI detections and probe transport errors
 on its existing path.
 

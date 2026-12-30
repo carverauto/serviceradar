@@ -3,10 +3,26 @@
 
 use super::*;
 
-struct TunnelCloseGuard(watch::Sender<bool>);
+struct TunnelCloseGuard {
+    tx: watch::Sender<bool>,
+    armed: bool,
+}
+
+impl TunnelCloseGuard {
+    fn new(tx: watch::Sender<bool>) -> Self {
+        Self { tx, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
 impl Drop for TunnelCloseGuard {
     fn drop(&mut self) {
-        let _ = self.0.send(true);
+        if self.armed {
+            let _ = self.tx.send(true);
+        }
     }
 }
 
@@ -14,16 +30,24 @@ impl Drop for TunnelCloseGuard {
 pub(super) async fn run_dialout_session(
     config: DaemonConfig,
     desired: DesiredTarget,
+    authenticated_peer_identity: String,
     lease_mask: Arc<LeaseOwnershipMask>,
     channel: tonic::transport::Channel,
     tunnel_cancel: watch::Sender<bool>,
     publisher: Publisher,
+    reconnect_gate: ReconnectGate,
     nats: WorkerNats,
     counters: Rc<RefCell<WorkerCounters>>,
     mut cancel: watch::Receiver<bool>,
     mut grant_rx: watch::Receiver<Option<CredentialGrantRef>>,
 ) {
-    let _close_on_exit = TunnelCloseGuard(tunnel_cancel);
+    let tunnel_cancel_check = tunnel_cancel.clone();
+    let mut close_guard = TunnelCloseGuard::new(tunnel_cancel);
+    if desired.dialout_peer_identity() != authenticated_peer_identity
+        || *tunnel_cancel_check.borrow()
+    {
+        return;
+    }
     let block_id = desired.block_id();
     if Route::new(
         &desired.partition_id,
@@ -38,8 +62,20 @@ pub(super) async fn run_dialout_session(
         return;
     };
 
+    let mut backoff = Duration::from_millis(250);
+    let mut attempt = 0u64;
+
     loop {
-        if *cancel.borrow() || !lease_mask.holds(block_id) {
+        if *tunnel_cancel_check.borrow() {
+            return;
+        }
+        if *cancel.borrow() {
+            if !*tunnel_cancel_check.borrow() {
+                close_guard.disarm();
+            }
+            return;
+        }
+        if !lease_mask.holds(block_id) {
             return;
         }
         let (current_grant, mut cred_lease) = match require_and_redeem_grant(
@@ -54,9 +90,38 @@ pub(super) async fn run_dialout_session(
         .await
         {
             GrantAcquireResult::Ready(g, l) => (g, *l),
-            GrantAcquireResult::Stopped | GrantAcquireResult::RetryAfterBackoff => return,
+            GrantAcquireResult::Stopped => {
+                if *cancel.borrow() && !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
+            GrantAcquireResult::RetryAfterBackoff => {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|&c| c) => {
+                        if !*tunnel_cancel_check.borrow() {
+                            close_guard.disarm();
+                        }
+                        return;
+                    }
+                    () = wait_for_lease_expiry(&lease_mask, block_id) => return,
+                    _ = grant_rx.changed() => {
+                        backoff = Duration::from_millis(250);
+                        continue;
+                    }
+                    _ = tokio::time::sleep(backoff) => {}
+                }
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            }
         };
 
+        if desired.dialout_peer_identity() != authenticated_peer_identity
+            || *tunnel_cancel_check.borrow()
+        {
+            return;
+        }
         let auth = cred_lease.cred.grpc_auth();
         let route = Route::new(
             &desired.partition_id,
@@ -66,7 +131,12 @@ pub(super) async fn run_dialout_session(
         .expect("already validated");
         let open_res = tokio::select! {
             biased;
-            _ = cancel.wait_for(|&c| c) => return,
+            _ = cancel.wait_for(|&c| c) => {
+                if !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
             () = wait_for_lease_expiry(&lease_mask, block_id) => return,
             res = Subscription::open_on_channel(
                 channel.clone(),
@@ -82,9 +152,10 @@ pub(super) async fn run_dialout_session(
             Err(err) => {
                 warn!(device_uid = %desired.device_uid, error = %format!("{err:#}"), "dial-out reverse Subscribe failed; closing tunnel for replacement registration");
                 counters.borrow_mut().reconnects += 1;
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -101,7 +172,9 @@ pub(super) async fn run_dialout_session(
             }
         };
         sub.set_lease_guard(Arc::clone(&lease_mask), block_id);
+        sub.set_reconnect_gate(reconnect_gate.clone());
         let _active_guard = ActiveSessionGuard::acquire(&counters);
+        let session_started = Instant::now();
 
         let outcome = drive_subscription_with_credentials(
             &config,
@@ -124,12 +197,33 @@ pub(super) async fn run_dialout_session(
         match outcome {
             SessionLoopOutcome::ReconnectRequested => {
                 counters.borrow_mut().reconnects += 1;
-                continue;
+                if session_started.elapsed() >= Duration::from_secs(30) {
+                    backoff = Duration::from_millis(250);
+                }
+                let jitter = Duration::from_millis((attempt.wrapping_mul(37)) % 250);
+                attempt += 1;
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|&c| c) => {
+                        if !*tunnel_cancel_check.borrow() {
+                            close_guard.disarm();
+                        }
+                        return;
+                    }
+                    () = wait_for_lease_expiry(&lease_mask, block_id) => return,
+                    _ = grant_rx.changed() => {
+                        backoff = Duration::from_millis(250);
+                    }
+                    _ = tokio::time::sleep(backoff + jitter) => {
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                    }
+                }
             }
             SessionLoopOutcome::CredentialRevokedOrExpired => {
-                nats.events.emit(|out| {
-                    build_lifecycle_gap_event(
+                nats.events.emit(|out, id_gen| {
+                    build_lifecycle_gap_event_with_id_gen(
                         out,
+                        id_gen,
                         &config.pool_id,
                         &config.replica_id,
                         &desired.device_uid,
@@ -144,7 +238,13 @@ pub(super) async fn run_dialout_session(
                 });
                 return;
             }
-            SessionLoopOutcome::Cancelled | SessionLoopOutcome::LeaseExpired => return,
+            SessionLoopOutcome::Cancelled => {
+                if !*tunnel_cancel_check.borrow() {
+                    close_guard.disarm();
+                }
+                return;
+            }
+            SessionLoopOutcome::LeaseExpired => return,
         }
     }
 }

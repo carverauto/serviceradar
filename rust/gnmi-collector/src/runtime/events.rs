@@ -11,7 +11,7 @@ use tokio::time::{Instant as Deadline, timeout_at};
 use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
-pub(super) const WINDOW: usize = 8;
+const WINDOW: usize = 8;
 const QUEUE: usize = 24;
 const ATTEMPTS: usize = 3;
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
@@ -57,7 +57,9 @@ impl BufferPool {
     }
 
     fn take(&self) -> Vec<u8> {
-        self.buffers.borrow_mut().pop().unwrap_or_default()
+        self.buffers.borrow_mut().pop().unwrap_or_else(|| {
+            Vec::with_capacity(if self.limit == 0 { 0 } else { MAX_EVENT_BYTES })
+        })
     }
 
     fn put(&self, mut buf: Vec<u8>) {
@@ -73,10 +75,18 @@ impl BufferPool {
 }
 
 impl Frame {
-    fn encode(pool: &BufferPool, build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>) -> Result<Self> {
+    fn encode(
+        pool: &BufferPool,
+        id_gen: &RefCell<OcsfIdGenerator>,
+        build: impl FnOnce(&mut Vec<u8>, &mut OcsfIdGenerator) -> Result<Uuid>,
+    ) -> Result<Self> {
         let mut payload = pool.take();
         payload.clear();
-        let result = build(&mut payload).and_then(|id| {
+        let result = {
+            let mut guard = id_gen.borrow_mut();
+            build(&mut payload, &mut guard)
+        }
+        .and_then(|id| {
             ensure!(
                 !payload.is_empty() && payload.len() <= MAX_EVENT_BYTES,
                 "invalid gNMI OCSF event size"
@@ -102,8 +112,8 @@ impl Frame {
 #[derive(Clone)]
 pub(super) struct EventOutput {
     tx: mpsc::Sender<Frame>,
-    publisher: Rc<RefCell<Publisher>>,
     buffers: Rc<BufferPool>,
+    id_gen: Rc<RefCell<OcsfIdGenerator>>,
 }
 
 impl EventOutput {
@@ -112,12 +122,11 @@ impl EventOutput {
         publisher: Publisher,
     ) -> (Self, JoinHandle<Result<()>>) {
         let (tx, rx) = mpsc::channel::<Frame>(QUEUE);
-        let publisher = Rc::new(RefCell::new(publisher));
         let buffers = Rc::new(BufferPool::new(QUEUE + WINDOW));
         let output = Self {
             tx,
-            publisher: publisher.clone(),
             buffers: buffers.clone(),
+            id_gen: Rc::new(RefCell::new(OcsfIdGenerator::new())),
         };
         let stream = config.events_stream.clone();
         let domain = config.nats_domain.clone();
@@ -135,12 +144,11 @@ impl EventOutput {
         (output, driver)
     }
 
-    pub(super) fn replace_publisher(&self, publisher: Publisher) {
-        *self.publisher.borrow_mut() = publisher;
-    }
-
-    pub(super) fn emit(&self, build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>) {
-        if let Err(err) = enqueue(&self.tx, &self.buffers, build) {
+    pub(super) fn emit(
+        &self,
+        build: impl FnOnce(&mut Vec<u8>, &mut OcsfIdGenerator) -> Result<Uuid>,
+    ) {
+        if let Err(err) = enqueue(&self.tx, &self.buffers, &self.id_gen, build) {
             error!(error = %format!("{err:#}"), "gNMI event refused before submission");
         }
     }
@@ -151,12 +159,13 @@ impl EventOutput {
 fn enqueue(
     tx: &mpsc::Sender<Frame>,
     buffers: &BufferPool,
-    build: impl FnOnce(&mut Vec<u8>) -> Result<Uuid>,
+    id_gen: &RefCell<OcsfIdGenerator>,
+    build: impl FnOnce(&mut Vec<u8>, &mut OcsfIdGenerator) -> Result<Uuid>,
 ) -> Result<()> {
     let permit = tx
         .try_reserve()
         .context("gNMI event queue full or closed")?;
-    permit.send(Frame::encode(buffers, build)?);
+    permit.send(Frame::encode(buffers, id_gen, build)?);
     Ok(())
 }
 
@@ -195,6 +204,7 @@ pub(super) struct ProbeLink<'a> {
     endpoint: &'a ValidatedNatsEndpoint,
     cache: tokio::sync::Mutex<Option<Rc<Publisher>>>,
     buffers: BufferPool,
+    id_gen: RefCell<OcsfIdGenerator>,
 }
 
 impl<'a> ProbeLink<'a> {
@@ -211,6 +221,7 @@ impl<'a> ProbeLink<'a> {
             endpoint,
             cache: tokio::sync::Mutex::new(None),
             buffers: BufferPool::new(limit),
+            id_gen: RefCell::new(OcsfIdGenerator::new()),
         }
     }
 
@@ -250,7 +261,7 @@ impl<'a> ProbeLink<'a> {
 }
 
 enum Link<'a> {
-    Worker(&'a RefCell<Publisher>),
+    Worker(&'a Publisher),
     Probe(&'a ProbeLink<'a>),
 }
 
@@ -293,7 +304,7 @@ async fn publish_with_retries(
         let deadline = frame.deadline.min(now + ATTEMPT_TIMEOUT);
         let result = timeout_at(deadline, async {
             let (current, probe) = match &link {
-                Link::Worker(p) => (p.borrow().clone(), None),
+                Link::Worker(p) => ((*p).clone(), None),
                 Link::Probe(p) => {
                     let cached = p.acquire().await?;
                     ((*cached).clone(), Some((*p, cached)))
@@ -342,9 +353,10 @@ pub(super) async fn publish_probe(
     req: &ProbeRequest,
     report: &CapabilitiesReport,
 ) -> Result<ConfirmedAck> {
-    let mut frame = Frame::encode(&link.buffers, |out| {
-        build_capabilities_probe_event(
+    let mut frame = Frame::encode(&link.buffers, &link.id_gen, |out, id_gen| {
+        build_capabilities_probe_event_with_id_gen(
             out,
+            id_gen,
             &config.pool_id,
             &config.replica_id,
             req.device_uid.as_deref(),
@@ -370,39 +382,81 @@ mod tests {
     fn bounded_queue_refuses_before_encoding_and_recovers_credit() -> Result<()> {
         let (tx, mut rx) = mpsc::channel(QUEUE);
         let buffers = BufferPool::new(QUEUE + WINDOW);
+        let id_gen = RefCell::new(OcsfIdGenerator::from_seed(42));
         buffers.put(Vec::with_capacity(1024));
         for i in 1..=QUEUE {
-            enqueue(&tx, &buffers, |out| {
+            enqueue(&tx, &buffers, &id_gen, |out, _| {
                 out.push(i as u8);
                 Ok(Uuid::from_u128(i as u128))
             })?;
         }
         assert_eq!(tx.capacity(), 0);
-        assert!(enqueue(&tx, &buffers, |_| panic!("encoded while full")).is_err());
+        assert!(enqueue(&tx, &buffers, &id_gen, |_, _| panic!("encoded while full")).is_err());
         let first = rx.try_recv()?;
         assert_eq!(first.payload, [1]);
         assert_eq!(first.id.as_u128(), 1);
         assert_eq!(first.payload.capacity(), 1024);
         buffers.put(first.payload);
         assert!(
-            enqueue(&tx, &buffers, |out| {
+            enqueue(&tx, &buffers, &id_gen, |out, _| {
                 assert!(out.is_empty());
                 out.resize(MAX_EVENT_BYTES + 1, 0);
                 Ok(Uuid::nil())
             })
             .is_err()
         );
-        assert!(enqueue(&tx, &buffers, |_| Ok(Uuid::nil())).is_err());
-        assert!(enqueue(&tx, &buffers, |_| anyhow::bail!("encoder failed")).is_err());
+        assert!(enqueue(&tx, &buffers, &id_gen, |_, _| Ok(Uuid::nil())).is_err());
+        assert!(
+            enqueue(&tx, &buffers, &id_gen, |_, _| {
+                anyhow::bail!("encoder failed")
+            })
+            .is_err()
+        );
         assert_eq!(tx.capacity(), 1);
-        enqueue(&tx, &buffers, |out| {
+        enqueue(&tx, &buffers, &id_gen, |out, _| {
             assert!(out.capacity() >= 1024);
             out.resize(MAX_EVENT_BYTES, 7);
             Ok(Uuid::from_u128(99))
         })?;
         assert_eq!(tx.capacity(), 0);
         drop(rx);
-        assert!(enqueue(&tx, &buffers, |_| panic!("encoded after shutdown")).is_err());
+        assert!(
+            enqueue(&tx, &buffers, &id_gen, |_, _| panic!(
+                "encoded after shutdown"
+            ))
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn event_queue_emits_strictly_monotonic_uuidv7_within_same_ms() -> Result<()> {
+        let (tx, mut rx) = mpsc::channel(QUEUE);
+        let buffers = BufferPool::new(QUEUE);
+        let id_gen = RefCell::new(OcsfIdGenerator::from_seed(99));
+        for state in ["DOWN", "UP", "DOWN", "UP"] {
+            enqueue(&tx, &buffers, &id_gen, |out, id_gen| {
+                notification_from_attrs(
+                    out,
+                    id_gen,
+                    "pool",
+                    "rep",
+                    "dev",
+                    None,
+                    crate::config::OnChangeEventKind::InterfaceOperStatus,
+                    1_800_000_000_000_000_000,
+                    state,
+                    std::iter::empty(),
+                )
+            })?;
+        }
+        let mut prev = Uuid::nil();
+        for _ in 0..4 {
+            let frame = rx.try_recv()?;
+            assert_eq!(frame.id.get_version_num(), 7);
+            assert!(frame.id > prev);
+            prev = frame.id;
+        }
         Ok(())
     }
 
@@ -412,7 +466,7 @@ mod tests {
         let endpoint = ValidatedNatsEndpoint::parse(&cfg)?;
 
         let unpooled = ProbeLink::new(&endpoint);
-        let frame = Frame::encode(&unpooled.buffers, |out| {
+        let frame = Frame::encode(&unpooled.buffers, &unpooled.id_gen, |out, _| {
             out.extend_from_slice(&[1; 256]);
             Ok(Uuid::from_u128(1))
         })?;
@@ -422,7 +476,7 @@ mod tests {
         let pooled = ProbeLink::pooled(&endpoint);
         let mut frames = Vec::new();
         for i in 1..=(WINDOW + 2) {
-            frames.push(Frame::encode(&pooled.buffers, |out| {
+            frames.push(Frame::encode(&pooled.buffers, &pooled.id_gen, |out, _| {
                 out.resize(256, i as u8);
                 Ok(Uuid::from_u128(i as u128))
             })?);
@@ -432,7 +486,7 @@ mod tests {
             pooled.buffers.put(frame.payload);
         }
         assert_eq!(pooled.buffers.buffers.borrow().len(), WINDOW);
-        let reused = Frame::encode(&pooled.buffers, |out| {
+        let reused = Frame::encode(&pooled.buffers, &pooled.id_gen, |out, _| {
             assert!(out.is_empty());
             assert_eq!(out.capacity(), expected_cap);
             out.extend_from_slice(b"reused");
