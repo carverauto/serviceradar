@@ -1329,6 +1329,12 @@ gnmiCollector:
   # Edge gNMI collectors run on edge hosts (managed as native add-ons) rather
   # than inside the demo cluster.
   enabled: false
+
+anomalyScorer:
+  # Central JetStream gNMI anomaly scorer consuming metrics.v1.*.gnmi.>
+  # and emitting OCSF Detection Findings onto analytics_predictions.
+  enabled: true
+  replicaCount: 1
 # The name edge leaf servers on the LAN dial. It is added to the broker
 # certificate and given to web-ng as the leaf upstream address. The LAN-only
 # LoadBalancer behind it lives in carverauto/gitops
