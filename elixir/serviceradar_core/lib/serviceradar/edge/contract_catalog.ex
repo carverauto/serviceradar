@@ -43,6 +43,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   alias ServiceRadar.Edge.RecoveryProjectionCost
 
   @type ref :: {String.t(), pos_integer()}
+  @type projection_mode :: :current_state_only | :mixed | :time_series_only
   @type entry :: %{
           required(:ref) => ref(),
           required(:authority) => :sweep_lease | :standing_grant,
@@ -268,6 +269,31 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   @entries Enum.map(@entries, &Map.merge(@durable_bulk, &1))
   @by_ref Map.new(@entries, &{&1.ref, &1})
 
+  # Late-admission current-state gating classification (openspec
+  # add-edge-production-time-admission, Decision 7). Kept outside @entries so
+  # ContractBundle digests remain unchanged.
+  @projection_modes %{
+    {"serviceradar.edge.recovery_control", 1} => :time_series_only,
+    {"serviceradar.sweep.observation", 1} => :mixed,
+    {"serviceradar.metrics.batch", 1} => :time_series_only,
+    {"serviceradar.sweep.unleased_results", 1} => :mixed,
+    {"serviceradar.telemetry.batch", 1} => :mixed,
+    {"serviceradar.mtr.scheduled_trace", 1} => :mixed,
+    {"serviceradar.netprobe.flow_attribution", 1} => :time_series_only,
+    {"serviceradar.otlp.relay", 1} => :time_series_only,
+    {"serviceradar.addon.record", 1} => :time_series_only,
+    {"serviceradar.plugin_results.batch", 1} => :mixed,
+    {"serviceradar.mapper.devices.batch", 1} => :current_state_only,
+    {"serviceradar.mapper.interfaces.batch", 1} => :current_state_only,
+    {"serviceradar.mapper.topology.batch", 1} => :current_state_only,
+    {"serviceradar.netprobe.discovery.batch", 1} => :current_state_only,
+    {"serviceradar.sync.page.batch", 1} => :current_state_only,
+    {"serviceradar.workload_identity.snapshot", 1} => :current_state_only,
+    {"serviceradar.k8s.public_endpoints.snapshot", 1} => :current_state_only,
+    {"serviceradar.endpoint_inventory.scan", 1} => :current_state_only,
+    {"serviceradar.bumblebee.scan", 1} => :current_state_only
+  }
+
   @doc "Every catalog entry, in catalog order."
   @spec entries() :: [entry()]
   def entries, do: @entries
@@ -281,6 +307,13 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   def projector(ref) do
     with {:ok, entry} <- fetch(ref), do: {:ok, entry.projector}
   end
+
+  @doc """
+  The late-admission projection classification of a contract:
+  `:current_state_only`, `:mixed`, or `:time_series_only`.
+  """
+  @spec projection_mode(ref()) :: {:ok, projection_mode()} | :error
+  def projection_mode(ref), do: Map.fetch(@projection_modes, ref)
 
   @doc "Every contract core issues standing grants for, in catalog order."
   @spec standing_grant_refs() :: [ref()]

@@ -83,18 +83,9 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, {%WasmPluginResultBatchV1{} = batch, provenance}, opts) do
-    context = record.producer_context
-    agent_id = context.origin_principal_id
-    check_grant_fn = Keyword.get(opts, :check_grant_fn, &OutputGrants.check_current/5)
+    agent_id = record.producer_context.origin_principal_id
 
-    with :ok <-
-           check_grant_fn.(
-             Ecto.UUID.load!(context.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             Ecto.UUID.load!(record.network_scope_id),
-             context.authority_epoch
-           ),
+    with :ok <- authorize(record, opts),
          {:ok, partition} <- partition(record.network_scope_id, opts),
          {:ok, capabilities} <- delivery_capabilities(agent_id, opts) do
       ingest_results(batch, provenance, agent_id, partition, capabilities, opts)
@@ -102,6 +93,23 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       {:error, :output_grant_not_current} -> {:refused, :output_grant_not_current}
       {:refused, _reason} = refused -> refused
       {:error, _reason} = error -> error
+    end
+  end
+
+  defp authorize(record, opts) do
+    if Keyword.get(opts, :late_primary?, false) do
+      :ok
+    else
+      context = record.producer_context
+      check_grant_fn = Keyword.get(opts, :check_grant_fn, &OutputGrants.check_current/5)
+
+      check_grant_fn.(
+        Ecto.UUID.load!(context.producer_assignment_id),
+        context.origin_principal_id,
+        record.output_contract.contract_id,
+        Ecto.UUID.load!(record.network_scope_id),
+        context.authority_epoch
+      )
     end
   end
 
@@ -150,29 +158,37 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
   def committed(_record, _body, _context), do: :ok
 
   defp ingest_results(batch, provenance, agent_id, partition, capabilities, opts) do
+    apply_current_state? = Keyword.get(opts, :apply_current_state?, true)
+
     ingestor_opts =
       opts
       |> Keyword.get(:ingestor_opts, [])
       |> Keyword.put(:defer_artifact_cleanup, true)
+      |> history_only(apply_current_state?)
 
     inventory_ingestor_opts = Keyword.get(opts, :inventory_ingestor_opts, [])
 
     batch.results
     |> Enum.reduce_while({:initial, nil}, fn item, {acc_state, acc_reason} ->
       outcome =
-        if inventory_batch_item?(item) do
-          ingest_inventory_batch_item(
-            item,
-            provenance,
-            agent_id,
-            partition,
-            capabilities,
-            inventory_ingestor_opts
-          )
-        else
-          payload = result_payload(item)
-          status = result_status(item, provenance, agent_id, partition, capabilities)
-          PluginResultIngestor.ingest_durable(payload, status, ingestor_opts)
+        cond do
+          inventory_batch_item?(item) and not apply_current_state? ->
+            {:settled, :superseded_by_newer_state}
+
+          inventory_batch_item?(item) ->
+            ingest_inventory_batch_item(
+              item,
+              provenance,
+              agent_id,
+              partition,
+              capabilities,
+              inventory_ingestor_opts
+            )
+
+          true ->
+            payload = result_payload(item)
+            status = result_status(item, provenance, agent_id, partition, capabilities)
+            PluginResultIngestor.ingest_durable(payload, status, ingestor_opts)
         end
 
       case outcome do
@@ -203,6 +219,11 @@ defmodule ServiceRadar.Edge.Projectors.WasmPluginResult do
       {:error, _} = error -> error
     end
   end
+
+  defp history_only(ingestor_opts, true), do: ingestor_opts
+
+  defp history_only(ingestor_opts, false),
+    do: Keyword.put(ingestor_opts, :handlers, PluginResultIngestor.history_handlers())
 
   defp inventory_batch_item?(%WasmPluginResultItemV1{
          service_type: @inventory_batch_service_type

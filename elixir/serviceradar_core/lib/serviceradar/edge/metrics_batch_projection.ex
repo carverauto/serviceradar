@@ -93,14 +93,7 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
     agent_id = context.origin_principal_id
 
     with {:ok, {family, producer_kind}} <- family(batch),
-         :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(context.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             Ecto.UUID.load!(record.network_scope_id),
-             context.authority_epoch
-           ) do
+         :ok <- OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)) do
       event_id = Ecto.UUID.load!(record.event_id)
       attested = attest(batch, agent_id, producer_kind, event_id)
       publish_opts = [msg_id: event_id] ++ Keyword.take(opts, [:request])

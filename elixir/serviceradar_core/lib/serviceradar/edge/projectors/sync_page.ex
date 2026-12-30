@@ -67,16 +67,20 @@ defmodule ServiceRadar.Edge.Projectors.SyncPage do
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, %SyncPageBatchV1{} = batch, opts) do
-    DiscoveryCommon.with_current_grant(record, fn _agent_id ->
-      meta = sync_meta(batch.sync_meta)
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn _agent_id ->
+        meta = sync_meta(batch.sync_meta)
 
-      updates = Enum.map(batch.devices, fn device -> device_update(device, meta) end)
-      updates = append_control(updates, batch.control_marker, meta)
+        updates = Enum.map(batch.devices, fn device -> device_update(device, meta) end)
+        updates = append_control(updates, batch.control_marker, meta)
 
-      updates
-      |> DiscoveryCommon.encode_updates()
-      |> DiscoveryCommon.schedule_sync_ingestion(opts)
-    end)
+        updates
+        |> DiscoveryCommon.encode_updates()
+        |> DiscoveryCommon.schedule_sync_ingestion(opts)
+      end,
+      opts
+    )
   end
 
   defp page_rows(%SyncPageBatchV1{devices: [], control_marker: marker}) when not is_nil(marker),

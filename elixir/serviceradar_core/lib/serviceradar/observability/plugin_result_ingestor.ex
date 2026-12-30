@@ -2354,6 +2354,13 @@ defmodule ServiceRadar.Observability.PluginResultIngestor do
   defp handler_module({handler, _opts}), do: handler
   defp handler_module(handler), do: handler
 
+  @doc """
+  The registered handlers whose writes are time-series history (plugin events) rather than
+  current state. A late plugin result older than its producer's watermark runs only these.
+  """
+  @spec history_handlers() :: [module()]
+  def history_handlers, do: Enum.filter(plugin_result_handlers(), &(&1 in [EventIngestor]))
+
   defp plugin_result_handlers do
     Application.get_env(
       :serviceradar_core,

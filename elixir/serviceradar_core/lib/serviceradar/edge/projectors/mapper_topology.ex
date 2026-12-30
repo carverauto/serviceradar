@@ -57,15 +57,19 @@ defmodule ServiceRadar.Edge.Projectors.MapperTopology do
   is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %MapperTopologyBatchV1{} = batch, _opts) do
-    DiscoveryCommon.with_current_grant(record, fn _agent_id ->
-      message = batch.links |> Enum.map(&link_update/1) |> DiscoveryCommon.encode_updates()
+  def publish(%EdgeRecordV1{} = record, %MapperTopologyBatchV1{} = batch, opts) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn _agent_id ->
+        message = batch.links |> Enum.map(&link_update/1) |> DiscoveryCommon.encode_updates()
 
-      case MapperResultsIngestor.ingest_topology(message, %{}) do
-        :ok -> :ok
-        {:error, reason} -> {:error, {:mapper_topology_ingest_failed, reason}}
-      end
-    end)
+        case MapperResultsIngestor.ingest_topology(message, %{}) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:mapper_topology_ingest_failed, reason}}
+        end
+      end,
+      opts
+    )
   end
 
   defp check_links(links) do

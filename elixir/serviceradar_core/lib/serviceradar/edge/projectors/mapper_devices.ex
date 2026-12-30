@@ -60,11 +60,15 @@ defmodule ServiceRadar.Edge.Projectors.MapperDevices do
   """
   @impl true
   def publish(%EdgeRecordV1{} = record, %MapperDeviceBatchV1{} = batch, opts) do
-    DiscoveryCommon.with_current_grant(record, fn _agent_id ->
-      message = batch.devices |> Enum.map(&device_update/1) |> DiscoveryCommon.encode_updates()
-      MapperResultsIngestor.record_runs_from_payload(message)
-      DiscoveryCommon.schedule_sync_ingestion(message, opts)
-    end)
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn _agent_id ->
+        message = batch.devices |> Enum.map(&device_update/1) |> DiscoveryCommon.encode_updates()
+        MapperResultsIngestor.record_runs_from_payload(message)
+        DiscoveryCommon.schedule_sync_ingestion(message, opts)
+      end,
+      opts
+    )
   end
 
   defp check_devices(devices) do

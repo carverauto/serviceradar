@@ -72,48 +72,53 @@ defmodule ServiceRadar.Edge.Projectors.K8sPublicEndpoints do
   the standing grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %K8sPublicEndpointsSnapshotV1{} = snap, _opts) do
-    project(record, snap)
+  def publish(%EdgeRecordV1{} = record, %K8sPublicEndpointsSnapshotV1{} = snap, opts) do
+    project(record, snap, opts)
   end
 
   @doc """
-  Checks that the record's standing grant is current, rebuilds the snapshot
-  map, and invokes `ServiceRadar.EventWriter.Processors.K8sPublicEndpoints.ingest_message/1`
+  Checks that the record's standing grant is current (unless `opts[:late_primary?]` is `true`),
+  rebuilds the snapshot map, and invokes
+  `ServiceRadar.EventWriter.Processors.K8sPublicEndpoints.ingest_message/1`
   with authenticated agent/partition attribution headers.
   """
-  @spec project(EdgeRecordV1.t(), K8sPublicEndpointsSnapshotV1.t()) ::
+  @spec project(EdgeRecordV1.t(), K8sPublicEndpointsSnapshotV1.t(), keyword()) ::
           :ok | {:refused, term()} | {:error, term()}
-  def project(%EdgeRecordV1{} = record, %K8sPublicEndpointsSnapshotV1{} = snap) do
-    DiscoveryCommon.with_current_grant(record, fn agent_id ->
-      with {:ok, partition_id} <- partition_id(record.network_scope_id) do
-        payload = snapshot_payload(snap, agent_id)
+  def project(%EdgeRecordV1{} = record, %K8sPublicEndpointsSnapshotV1{} = snap, opts \\ []) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn agent_id ->
+        with {:ok, partition_id} <- partition_id(record.network_scope_id) do
+          payload = snapshot_payload(snap, agent_id)
 
-        message = %{
-          data: payload,
-          metadata: %{
-            headers: [
-              {"Sr-Ingest-Identity", "agent:" <> agent_id},
-              {"Sr-Agent-Id", agent_id},
-              {"Sr-Partition", partition_id}
-            ]
+          message = %{
+            data: payload,
+            metadata: %{
+              headers: [
+                {"Sr-Ingest-Identity", "agent:" <> agent_id},
+                {"Sr-Agent-Id", agent_id},
+                {"Sr-Partition", partition_id}
+              ]
+            }
           }
-        }
 
-        case K8sPublicEndpointsProcessor.ingest_message(message) do
-          {:ok, _count} ->
-            :ok
+          case K8sPublicEndpointsProcessor.ingest_message(message) do
+            {:ok, _count} ->
+              :ok
 
-          {:error, :k8s_inventory_cluster_binding_mismatch} ->
-            {:refused, :k8s_inventory_cluster_binding_mismatch}
+            {:error, :k8s_inventory_cluster_binding_mismatch} ->
+              {:refused, :k8s_inventory_cluster_binding_mismatch}
 
-          {:error, :invalid_k8s_public_endpoints_snapshot} ->
-            {:refused, :invalid_k8s_public_endpoints_snapshot}
+            {:error, :invalid_k8s_public_endpoints_snapshot} ->
+              {:refused, :invalid_k8s_public_endpoints_snapshot}
 
-          {:error, reason} ->
-            {:error, reason}
+            {:error, reason} ->
+              {:error, reason}
+          end
         end
-      end
-    end)
+      end,
+      opts
+    )
   end
 
   defp snapshot_rows(%K8sPublicEndpointsSnapshotV1{endpoints: endpoints}) do

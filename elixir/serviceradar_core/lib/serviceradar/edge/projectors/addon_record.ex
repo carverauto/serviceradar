@@ -78,14 +78,7 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
     context = record.producer_context
     agent_id = context.origin_principal_id
 
-    with :ok <-
-           OutputGrants.check_current(
-             Ecto.UUID.load!(context.producer_assignment_id),
-             agent_id,
-             record.output_contract.contract_id,
-             Ecto.UUID.load!(record.network_scope_id),
-             context.authority_epoch
-           ),
+    with :ok <- OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)),
          {:ok, ack} <-
            JetStreamPublish.publish_acked(
              AddonRecordsStream.subject(addon_record.addon_id),
@@ -106,16 +99,8 @@ defmodule ServiceRadar.Edge.Projectors.AddonRecord do
 
   @doc "Verifies inside the ledger transaction that a primary delivery's grant is still current."
   @impl true
-  def project(_repo, %EdgeRecordV1{} = record, %AddonRecordV1{}, %{primary?: true}) do
-    context = record.producer_context
-
-    OutputGrants.check_current(
-      Ecto.UUID.load!(context.producer_assignment_id),
-      context.origin_principal_id,
-      record.output_contract.contract_id,
-      Ecto.UUID.load!(record.network_scope_id),
-      context.authority_epoch
-    )
+  def project(_repo, %EdgeRecordV1{} = record, %AddonRecordV1{}, %{primary?: true} = context) do
+    OutputGrants.authorize_record(record, Map.get(context, :late_primary?, false))
   end
 
   def project(_repo, _record, _addon_record, _context), do: :ok

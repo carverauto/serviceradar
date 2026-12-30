@@ -58,16 +58,20 @@ defmodule ServiceRadar.Edge.Projectors.MapperInterfaces do
   redelivered, as on the legacy path.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %MapperInterfaceBatchV1{} = batch, _opts) do
-    DiscoveryCommon.with_current_grant(record, fn _agent_id ->
-      message =
-        batch.interfaces |> Enum.map(&interface_update/1) |> DiscoveryCommon.encode_updates()
+  def publish(%EdgeRecordV1{} = record, %MapperInterfaceBatchV1{} = batch, opts) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn _agent_id ->
+        message =
+          batch.interfaces |> Enum.map(&interface_update/1) |> DiscoveryCommon.encode_updates()
 
-      case MapperResultsIngestor.ingest_interfaces(message, %{}) do
-        :ok -> :ok
-        {:error, reason} -> {:error, {:mapper_interface_ingest_failed, reason}}
-      end
-    end)
+        case MapperResultsIngestor.ingest_interfaces(message, %{}) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:mapper_interface_ingest_failed, reason}}
+        end
+      end,
+      opts
+    )
   end
 
   defp check_interfaces(interfaces) do

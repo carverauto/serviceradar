@@ -36,6 +36,7 @@ defmodule ServiceRadar.Edge.OutputGrants do
   alias ServiceRadar.Edge.RecoveryAssignmentEvidence
   alias ServiceRadar.Edge.RecoveryAssignments
   alias Serviceradar.Edge.V1.EdgeProductionClaimsV1
+  alias Serviceradar.Edge.V1.EdgeRecordV1
   alias Serviceradar.Edge.V1.EdgeSignedCapabilityV1
   alias ServiceRadar.SweepJobs.ProducerAssignments
 
@@ -274,6 +275,26 @@ defmodule ServiceRadar.Edge.OutputGrants do
   end
 
   defp grant_not_found?(_error), do: false
+
+  @doc """
+  Authorizes a record's standing grant, or accepts core's verified signed late-admission grant
+  decision when `late_primary?` is `true` (openspec add-edge-production-time-admission, Decision 7).
+  """
+  @spec authorize_record(EdgeRecordV1.t(), boolean()) ::
+          :ok | {:error, :output_grant_not_current}
+  def authorize_record(%EdgeRecordV1{}, true), do: :ok
+
+  def authorize_record(%EdgeRecordV1{} = record, false) do
+    context = record.producer_context
+
+    check_current(
+      Ecto.UUID.load!(context.producer_assignment_id),
+      context.origin_principal_id,
+      record.output_contract.contract_id,
+      Ecto.UUID.load!(record.network_scope_id),
+      context.authority_epoch
+    )
+  end
 
   @doc """
   The signed production capability of a grant, valid from five minutes before `now`'s UTC day

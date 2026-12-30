@@ -74,13 +74,17 @@ defmodule ServiceRadar.Edge.Projectors.EndpointInventory do
   standing grant is still current.
   """
   @impl true
-  def publish(%EdgeRecordV1{} = record, %EndpointInventoryScanPayloadV1{} = scan, _opts) do
-    DiscoveryCommon.with_current_grant(record, fn agent_id ->
-      scan
-      |> to_ingestor_payload(agent_id)
-      |> EndpointInventoryIngestorQueue.ingest_now()
-      |> classify_ingest_result()
-    end)
+  def publish(%EdgeRecordV1{} = record, %EndpointInventoryScanPayloadV1{} = scan, opts) do
+    DiscoveryCommon.with_current_grant(
+      record,
+      fn agent_id ->
+        scan
+        |> to_ingestor_payload(agent_id)
+        |> EndpointInventoryIngestorQueue.ingest_now()
+        |> classify_ingest_result()
+      end,
+      opts
+    )
   end
 
   @doc false

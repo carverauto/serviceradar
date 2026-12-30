@@ -168,6 +168,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     marker_chunk_indexes = Keyword.get(opts, :marker_chunk_indexes)
     mapper_promotion_opts = Keyword.get(opts, :mapper_promotion_opts, [])
     repo = Keyword.get(opts, :repo, Repo)
+    current_state? = Keyword.get(opts, :current_state, true)
 
     reporter_context =
       resolve_reporter_context(
@@ -211,7 +212,12 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
         start_time = System.monotonic_time(:millisecond)
 
         results
-        |> process_batches(execution_id, reporter_context, actor, mapper_promotion_opts)
+        |> process_batches(
+          execution_id,
+          reporter_context,
+          actor,
+          {mapper_promotion_opts, current_state?}
+        )
         |> finalize_results(
           execution_id,
           reporter_context.resolved_group_id,
@@ -590,7 +596,13 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     :ok
   end
 
-  defp process_batches(results, execution_id, reporter_context, actor, mapper_promotion_opts) do
+  defp process_batches(
+         results,
+         execution_id,
+         reporter_context,
+         actor,
+         {mapper_promotion_opts, current_state?}
+       ) do
     batches =
       results
       |> Enum.chunk_every(@batch_size)
@@ -616,7 +628,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
                                                                 {{:ok, acc_stats}, ingested} ->
         batch_start = System.monotonic_time(:millisecond)
 
-        case process_batch(batch, execution_id, reporter_context, actor) do
+        case process_batch(batch, execution_id, reporter_context, actor, current_state?) do
           {:ok, batch_stats, batch_devices} ->
             batch_elapsed = System.monotonic_time(:millisecond) - batch_start
 
@@ -646,22 +658,25 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
 
     # Availability for every batch whose host results were written (all of them, unless one
     # failed), in one pass for the whole ingest: see update_device_availability/6.
-    update_device_availability(
-      batches_for_availability,
-      pins,
-      execution_id,
-      reporter_context,
-      actor
-    )
+    # Results kept as history only leave current inventory state alone.
+    if current_state? do
+      update_device_availability(
+        batches_for_availability,
+        pins,
+        execution_id,
+        reporter_context,
+        actor
+      )
 
-    batches_for_availability
-    |> answered_devices()
-    |> Kernel.++(withheld)
-    |> Enum.map(fn {device_uid, result} -> {device_uid, result, result_observed_at(result)} end)
-    |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
+      batches_for_availability
+      |> answered_devices()
+      |> Kernel.++(withheld)
+      |> Enum.map(fn {device_uid, result} -> {device_uid, result, result_observed_at(result)} end)
+      |> DeletedDeviceAnswers.record(reporter_context.resolved_group_id)
+    end
 
     case outcome do
-      {:ok, stats} ->
+      {:ok, stats} when current_state? ->
         promotion_stats =
           process_mapper_promotions(
             results,
@@ -671,6 +686,9 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
           )
 
         {:ok, merge_stats(stats, promotion_stats)}
+
+      {:ok, _stats} = ok ->
+        ok
 
       {:error, _} = error ->
         error
@@ -748,7 +766,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     error
   end
 
-  defp process_batch(results, execution_id, reporter_context, actor) do
+  defp process_batch(results, execution_id, reporter_context, actor, current_state?) do
     # Step 1: Extract all IPs for bulk device lookup
     ips = results |> Enum.map(&extract_ip/1) |> Enum.reject(&is_nil/1) |> Enum.uniq()
     partition = sweep_group_partition(reporter_context.group)
@@ -771,26 +789,29 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
     # device's (AliasRecency). Read before any alias below is confirmed.
     stale_failure_ips = stale_alias_failure_ips(results, device_map)
 
-    # Step 4: Confirm the detected aliases that resolved an answering address, only for a
-    # resolved authenticated reporter.
-    aliases_confirmed =
-      maybe_confirm_detected_aliases(
-        answered_detected_aliases(results, resolved),
-        execution_id,
-        reporter_context,
-        actor
-      )
-
-    {created_device_map, seed_uid_collisions, withheld} =
-      create_available_unknown_devices(
-        results,
-        ips -- known_ips,
-        reporter_context.group,
-        actor,
-        partition,
-        track_collisions?: true,
-        resolved_ips: known_ips
-      )
+    # Step 4: Confirm the detected aliases that resolved an answering address and create
+    # devices for answering unknown hosts. Both are current inventory state, skipped for
+    # late history-only records.
+    {aliases_confirmed, {created_device_map, seed_uid_collisions, withheld}} =
+      if current_state? do
+        {maybe_confirm_detected_aliases(
+           answered_detected_aliases(results, resolved),
+           execution_id,
+           reporter_context,
+           actor
+         ),
+         create_available_unknown_devices(
+           results,
+           ips -- known_ips,
+           reporter_context.group,
+           actor,
+           partition,
+           track_collisions?: true,
+           resolved_ips: known_ips
+         )}
+      else
+        {0, {%{}, 0, []}}
+      end
 
     # Step 5: Merge all device sources and pin live devices for the identity fence.
     # Pinning with `include_deleted: false` excludes tombstones so restoring an

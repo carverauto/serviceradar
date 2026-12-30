@@ -202,7 +202,7 @@ Status: implemented in PR #6692 except where a task says otherwise.
         ended `certificate_revoked` or `revoked_cause_unknown`, and records
         admission, `produced_at`, publication, reason, issuer key id and
         gateway on the ledger row.
-  - [ ] 2.7b Projector late authorization and current-state gating: the
+  - [x] 2.7b Projector late authorization and current-state gating: the
         grant's decision replaces `OutputGrants.check_current` and the sweep
         assignment check for a late PRIMARY record;
         `edge_projection_watermarks` per `(contract, network scope,

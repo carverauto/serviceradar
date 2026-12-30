@@ -366,8 +366,9 @@ defmodule ServiceRadar.Edge.LateAdmission do
   defp reason(:ledger_pruned), do: :EDGE_LATE_DECISION_REASON_LEDGER_PRUNED
   defp reason(:contract_retired), do: :EDGE_LATE_DECISION_REASON_CONTRACT_RETIRED
 
-  # The UUIDv7 time of the event id: whole milliseconds, as the producer minted it.
-  defp produced_at(<<millis::48, _::80>>) do
+  @doc "The UUIDv7 production time embedded in `event_id`, truncated to whole microseconds."
+  @spec produced_at(<<_::128>>) :: DateTime.t()
+  def produced_at(<<millis::48, _::80>>) do
     DateTime.truncate(DateTime.from_unix!(millis * @ns_per_ms, :nanosecond), :microsecond)
   end
 
