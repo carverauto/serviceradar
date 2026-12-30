@@ -12,6 +12,14 @@ import (
 
 var errHostTrustNotRootControlled = errors.New("host trust directory is not root-controlled")
 
+func checkPrivilegedTrustParent(parent os.FileInfo) error {
+	st, ok := parent.Sys().(*syscall.Stat_t)
+	if !ok || !rootControlled(*st) {
+		return errHostTrustNotRootControlled
+	}
+	return nil
+}
+
 // establishPrivilegedHostTrust makes the trust directory root-owned and not
 // writable by any other user before enrollment publishes identity or CA bytes.
 // The canonical parent is corrected first. Any other parent that is still

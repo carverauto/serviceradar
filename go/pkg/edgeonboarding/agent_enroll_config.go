@@ -15,7 +15,7 @@ func updateAgentConfig(configJSON []byte, hostIPOverride, certDirOverride string
 		return nil, "", fmt.Errorf("parse config.json: %w", err)
 	}
 
-	certDir := "/etc/serviceradar/certs"
+	certDir := defaultAgentCertDir
 	if gatewaySecurity, ok := config["gateway_security"].(map[string]interface{}); ok {
 		if dir, ok := gatewaySecurity["cert_dir"].(string); ok && strings.TrimSpace(dir) != "" {
 			certDir = strings.TrimSpace(dir)
@@ -94,15 +94,11 @@ func stripLegacyAgentNATSConfig(configJSON []byte) ([]byte, error) {
 	return updated, nil
 }
 
-func backupLegacyAgentNATSCreds(configPath, configuredPath string, logf func(string, ...interface{})) error {
-	live, err := readAgentConfigMap(configPath)
-	if err != nil {
-		return err
-	}
-
-	candidates := []string{configuredPath, stringConfigValue(live, agentConfigKeyNATSCredsFile)}
-	seen := make(map[string]struct{}, len(candidates))
-	for _, path := range candidates {
+func legacyAgentNATSCredsCandidates(live map[string]interface{}, configuredPath string) []string {
+	raw := []string{configuredPath, stringConfigValue(live, agentConfigKeyNATSCredsFile)}
+	seen := make(map[string]struct{}, len(raw))
+	candidates := make([]string, 0, len(raw))
+	for _, path := range raw {
 		path = strings.TrimSpace(path)
 		if path == "" {
 			continue
@@ -111,7 +107,23 @@ func backupLegacyAgentNATSCreds(configPath, configuredPath string, logf func(str
 			continue
 		}
 		seen[path] = struct{}{}
-		if !fileExists(path) {
+		candidates = append(candidates, path)
+	}
+	return candidates
+}
+
+func backupLegacyAgentNATSCreds(configPath, configuredPath string, logf func(string, ...interface{})) error {
+	live, err := readAgentConfigMap(configPath)
+	if err != nil {
+		return err
+	}
+
+	for _, path := range legacyAgentNATSCredsCandidates(live, configuredPath) {
+		exists, err := existingDestinationFile(path, errAgentDestinationInvalid)
+		if err != nil {
+			return err
+		}
+		if !exists {
 			continue
 		}
 

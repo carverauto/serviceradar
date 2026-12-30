@@ -14,15 +14,17 @@ import (
 )
 
 var (
-	ErrBundleDownloadFailed = errors.New("bundle download failed")
-	ErrConfigAlreadyExists  = errors.New("config already exists")
-	ErrCertsAlreadyExist    = errors.New("certs already exist")
-	ErrBundleMissingConfig  = errors.New("bundle missing config.json")
-	ErrBundleMissingCerts   = errors.New("bundle missing certificate files")
-	ErrCoreAPIHostRequired  = errors.New("core API host is required")
+	ErrBundleDownloadFailed    = errors.New("bundle download failed")
+	ErrConfigAlreadyExists     = errors.New("config already exists")
+	ErrCertsAlreadyExist       = errors.New("certs already exist")
+	ErrBundleMissingConfig     = errors.New("bundle missing config.json")
+	ErrBundleMissingCerts      = errors.New("bundle missing certificate files")
+	ErrCoreAPIHostRequired     = errors.New("core API host is required")
+	errAgentDestinationInvalid = errors.New("invalid agent destination")
 )
 
 const (
+	defaultAgentCertDir       = canonicalAgentConfig + "/certs"
 	defaultAgentOverridesPath = "/etc/serviceradar/kv-overrides.env"
 	bundleAgentOverridesName  = "config/agent-env-overrides.env"
 	releasePublicKeyEnv       = "SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY"
@@ -65,28 +67,58 @@ type EnrollOptions struct {
 
 // EnrollAgentFromToken downloads an edge onboarding bundle and writes agent config + certs.
 func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
-	bundle, err := downloadAgentBundle(ctx, opts)
+	payload, baseURL, err := resolveAgentBundleTarget(opts)
 	if err != nil {
 		return err
 	}
+
+	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	opts.ConfigPath = configPath
+
+	if err := preflightAgentDestinations(opts); err != nil {
+		return err
+	}
+
+	bundle, err := downloadAgentBundle(ctx, payload, baseURL, opts)
+	if err != nil {
+		return err
+	}
+
+	return publishAgentBundle(ctx, opts, bundle)
+}
+
+func publishAgentBundle(ctx context.Context, opts EnrollOptions, bundle *bundlePayload) error {
+	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
+	if err != nil {
+		return err
+	}
+	opts.ConfigPath = configPath
 
 	updatedConfig, certDir, err := updateAgentConfig(bundle.ConfigJSON, opts.HostIP, opts.CertDir)
 	if err != nil {
 		return err
 	}
 
-	overridesPath := resolveAgentOverridesPath(opts.OverridesPath, opts.ConfigPath)
-	overrideUpdates := extractEnvOverrides(bundle.EnvOverrides)
-	natsCredsPath := resolveAgentNATSCredsPath(opts.NATSCredsPath)
-	if err := backupLegacyAgentNATSCreds(opts.ConfigPath, natsCredsPath, opts.Logf); err != nil {
-		return err
-	}
 	updatedConfig, err = stripLegacyAgentNATSConfig(updatedConfig)
 	if err != nil {
 		return err
 	}
 
-	if err := backupExistingAgentAssets(opts.ConfigPath, certDir, opts.Logf); err != nil {
+	// Without an override the bundle can select a different directory.
+	if certDir != defaultIfEmpty(opts.CertDir, defaultAgentCertDir) {
+		if err := checkAgentCertDestination(certDir); err != nil {
+			return err
+		}
+	}
+
+	overridesPath := resolveAgentOverridesPath(opts.OverridesPath, opts.ConfigPath)
+	overrideUpdates := extractEnvOverrides(bundle.EnvOverrides)
+	natsCredsPath := resolveAgentNATSCredsPath(opts.NATSCredsPath)
+
+	if err := backupExistingAgentAssets(opts.ConfigPath, certDir, natsCredsPath, opts.Logf); err != nil {
 		return err
 	}
 
@@ -124,19 +156,22 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 	return nil
 }
 
-// downloadAgentBundle resolves the onboarding token to its core and fetches
-// and unpacks the package's bundle.
-func downloadAgentBundle(ctx context.Context, opts EnrollOptions) (*bundlePayload, error) {
+func resolveAgentBundleTarget(opts EnrollOptions) (*tokenPayload, string, error) {
 	payload, err := parseOnboardingToken(opts.Token, opts.CoreHost)
 	if err != nil {
-		return nil, fmt.Errorf("parse onboarding token: %w", err)
+		return nil, "", fmt.Errorf("parse onboarding token: %w", err)
 	}
 
 	baseURL, err := normalizeCoreURL(payload.CoreURL)
 	if err != nil {
-		return nil, fmt.Errorf("resolve core API host: %w", err)
+		return nil, "", fmt.Errorf("resolve core API host: %w", err)
 	}
 
+	return payload, baseURL, nil
+}
+
+// downloadAgentBundle fetches and unpacks the package's bundle from Core.
+func downloadAgentBundle(ctx context.Context, payload *tokenPayload, baseURL string, opts EnrollOptions) (*bundlePayload, error) {
 	bundleURL := fmt.Sprintf(
 		"%s/api/edge-packages/%s/bundle",
 		strings.TrimRight(baseURL, "/"),
@@ -171,10 +206,24 @@ func downloadAgentBundle(ctx context.Context, opts EnrollOptions) (*bundlePayloa
 	return extractBundle(resp.Body)
 }
 
-// backupExistingAgentAssets backs up the agent config and certificates an
-// enrollment is about to replace.
-func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...interface{})) error {
-	if fileExists(configPath) {
+// backupExistingAgentAssets backs up the agent certificates, legacy credentials,
+// and config an enrollment is about to replace.
+func backupExistingAgentAssets(configPath, certDir, natsCredsPath string, logf func(string, ...interface{})) error {
+	backupDir, err := backupAgentCertificates(certDir)
+	if err != nil {
+		return err
+	}
+	if logf != nil && backupDir != "" {
+		logf("Existing agent certs backed up to %s", backupDir)
+	}
+	if err := backupLegacyAgentNATSCreds(configPath, natsCredsPath, logf); err != nil {
+		return err
+	}
+	configExists, err := existingDestinationFile(configPath, errAgentDestinationInvalid)
+	if err != nil {
+		return err
+	}
+	if configExists {
 		backupPath, err := backupFile(configPath)
 		if err != nil {
 			return err
@@ -182,13 +231,6 @@ func backupExistingAgentAssets(configPath, certDir string, logf func(string, ...
 		if logf != nil && backupPath != "" {
 			logf("Existing agent config backed up to %s", backupPath)
 		}
-	}
-	backupDir, err := backupAgentCertificates(certDir)
-	if err != nil {
-		return err
-	}
-	if logf != nil && backupDir != "" {
-		logf("Existing agent certs backed up to %s", backupDir)
 	}
 
 	return nil

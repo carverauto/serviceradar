@@ -249,11 +249,6 @@ tokens (rejecting agent tokens) and must name the signed input or its
 and `log-collector.toml`. Selecting `flowgger.toml` fails before sending the
 token, even with `--force`.
 
-If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
-and `ca-chain.pem` in the certificate directory first. `srctl` reports whether
-those files are present and nonempty before the server redeems the token.
-If a required file is missing or empty, provision it and retry with the same token.
-
 ### Install an extracted collector bundle
 
 From the trusted extracted directory, run `sudo ./update.sh` or invoke its
@@ -278,22 +273,11 @@ directory private because it contains credentials.
 
 ### Native collector files
 
-Both enrollment paths use the same installer. For the log collector, it replaces
-`log-collector.toml` with a launcher that enables only the selected input
-and installs the matching `flowgger.toml` or `otel.toml`.
-
-Both paths resolve relative `--config-dir`, `--cert-dir` and `--creds-dir` values
-from the working directory where you run `srctl`. The installed configuration
-and launcher use absolute paths for the selected input, certificates, key,
-CA chain and credentials. Even with `--force`, a file blocking a destination
-directory or a directory occupying a target filename stops online enrollment
-before `srctl` sends the token.
-
-`srctl` installs the bundle's `creds/nats.creds` as `nats-collector.creds` in
-the credentials directory, leaving the agent's credentials untouched.
-If an older configuration references the shared `nats.creds` file, `srctl`
-rejects the bundle. Generate a new collector package before retrying.
-The collector credentials and any bundled private key have mode `0600`.
+`srctl` checks destinations before redeeming `--token`. An invalid bundle can
+still consume the token because `srctl` validates its contents after download,
+before installing files. See
+[Native collector enrollment](./edge-agent-onboarding.md#native-collector-enrollment)
+for service account access, credential paths, launcher settings and certificate rules.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 

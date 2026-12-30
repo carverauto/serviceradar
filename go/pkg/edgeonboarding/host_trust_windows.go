@@ -2,10 +2,17 @@
 
 package edgeonboarding
 
-import "errors"
+import (
+	"errors"
+	"os"
+)
 
 var errPrivilegedHostTrustRequiresUnix = errors.New("privileged host trust requires a unix host")
 
 func establishPrivilegedHostTrust(string) error {
+	return errPrivilegedHostTrustRequiresUnix
+}
+
+func checkPrivilegedTrustParent(os.FileInfo) error {
 	return errPrivilegedHostTrustRequiresUnix
 }

@@ -17,6 +17,42 @@ func signedInstallToken(t *testing.T, baseURL, config string) string {
 	return signedCollectorToken(t, baseURL, "collector-unit", "fixture-only", config)
 }
 
+const (
+	nativeJSONSettings   = `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`
+	otelLauncherSettings = `[flowgger]
+enabled = false
+config_file = "/etc/serviceradar/flowgger.toml"
+[otel]
+enabled = true
+config_file = "/etc/serviceradar/otel.toml"`
+)
+
+func nativeLogSettings(primary string) (string, string) {
+	if primary == collectorSyslogConfig {
+		return flowggerSettings, launcherSettings
+	}
+	return otelSettings, otelLauncherSettings
+}
+
+func assertInstalledCollectorConfig(t *testing.T, opts CollectorEnrollOptions, primary, file string) {
+	t.Helper()
+	creds := filepath.Join(opts.CredsDir, defaultCollectorNATSCredsName)
+	switch file {
+	case collectorSyslogConfig:
+		assertInstalledSetting(t, opts.ConfigDir, file, creds, "output", "nats_creds_file")
+	case collectorOTELConfig:
+		assertInstalledSetting(t, opts.ConfigDir, file, creds, "nats", "creds_file")
+	case "log-collector.toml":
+		if primary == collectorSyslogConfig {
+			assertInstalledSetting(t, opts.ConfigDir, file, creds, "rules", "nats", "creds_file")
+		} else {
+			assertInstalledSetting(t, opts.ConfigDir, file, filepath.Join(opts.ConfigDir, primary), "otel", "config_file")
+		}
+	default:
+		assertInstalledSetting(t, opts.ConfigDir, file, creds, "nats_creds_file")
+	}
+}
+
 func TestCollectorPreflightPreservesOneTimeTokenAndPackagedSettings(t *testing.T) {
 	for _, tt := range []struct{ signed, installed string }{
 		{"flowgger.toml", "log-collector.toml"},
@@ -29,19 +65,15 @@ func TestCollectorPreflightPreservesOneTimeTokenAndPackagedSettings(t *testing.T
 			dir := t.TempDir()
 			config := filepath.Join(dir, tt.installed)
 			require.NoError(t, os.WriteFile(config, []byte("local-settings"), 0o644))
-			configBody := `mode = "mtls"`
-			if filepath.Ext(tt.signed) == ".json" {
-				configBody = `{"listen_addr":"0.0.0.0:162"}`
-			}
 			files := map[string]string{
-				"config/" + tt.signed:     configBody,
+				"config/" + tt.signed:     nativeJSONSettings,
 				"certs/collector.pem":     "example-cert",
 				"certs/collector-key.pem": "example-key",
 				"certs/ca-chain.pem":      "example-ca",
 				"creds/nats.creds":        "example-creds",
 			}
 			if tt.signed == "flowgger.toml" || tt.signed == "otel.toml" {
-				files["config/log-collector.toml"] = `mode = "launcher"`
+				files["config/"+tt.signed], files["config/log-collector.toml"] = nativeLogSettings(tt.signed)
 			}
 			bundle := buildCollectorTarball(t, files)
 			var requests atomic.Int32
@@ -66,9 +98,7 @@ func TestCollectorPreflightPreservesOneTimeTokenAndPackagedSettings(t *testing.T
 			opts.SkipOverwrite = false
 			require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
 			require.EqualValues(t, 1, requests.Load())
-			got, err = os.ReadFile(config)
-			require.NoError(t, err)
-			require.Equal(t, files["config/"+tt.installed], string(got))
+			assertInstalledCollectorConfig(t, opts, tt.signed, tt.installed)
 			for _, file := range []string{
 				filepath.Join(opts.CertsDir, "collector-key.pem"),
 				filepath.Join(opts.CredsDir, defaultCollectorNATSCredsName),
@@ -140,9 +170,10 @@ func TestCollectorOverrideAcceptsSignedPrimaryOrLauncher(t *testing.T) {
 		for _, override := range []string{primary, "log-collector.toml"} {
 			t.Run(primary+"/"+override, func(t *testing.T) {
 				dir := t.TempDir()
+				input, launcher := nativeLogSettings(primary)
 				bundle := buildCollectorTarball(t, map[string]string{
-					"config/" + primary:         "selected-input",
-					"config/log-collector.toml": "selected-launcher",
+					"config/" + primary:         input,
+					"config/log-collector.toml": launcher,
 					"certs/collector.pem":       "example-cert",
 					"certs/collector-key.pem":   "example-key",
 					"certs/ca-chain.pem":        "example-ca",
@@ -155,13 +186,22 @@ func TestCollectorOverrideAcceptsSignedPrimaryOrLauncher(t *testing.T) {
 				}
 				require.NoError(t, EnrollCollectorFromToken(t.Context(), opts))
 				require.True(t, consumed.Load())
-				for name, want := range map[string]string{primary: "selected-input", "log-collector.toml": "selected-launcher"} {
-					data, err := os.ReadFile(filepath.Join(dir, name))
-					require.NoError(t, err)
-					require.Equal(t, want, string(data))
-				}
+				assertInstalledCollectorConfig(t, opts, primary, primary)
+				assertInstalledCollectorConfig(t, opts, primary, "log-collector.toml")
 			})
 		}
+	}
+}
+
+func TestCollectorAcceptsNativeLauncherDefaultsAtCanonicalPaths(t *testing.T) {
+	for _, tc := range []struct{ path, config string }{
+		{"/etc/serviceradar/otel.toml", "[flowgger]\nenabled = false"},
+		{"/etc/serviceradar/flowgger.toml", `[otel]
+enabled = false
+[rules.nats]
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`},
+	} {
+		require.NoError(t, validateCollectorConfig(tc.path, "log-collector.toml", []byte(tc.config), collectorCredsPath))
 	}
 }
 
@@ -260,5 +300,18 @@ func TestCollectorRejectsUnusableDestinationsBeforeRedemption(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestTrapdRequiresExactCredentialKey(t *testing.T) {
+	data := []byte(`{"NATS_CREDS_FILE":"/etc/serviceradar/creds/nats-collector.creds"}`)
+	err := validateCollectorConfig("trapd.json", "trapd.json", data, collectorCredsPath)
+	require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+}
+
+func TestCollectorChecksOnlyTheActiveCredentialKey(t *testing.T) {
+	data := []byte(`{"x_note":1,"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","x_note":2}`)
+	for _, name := range []string{"trapd.json", "flow-collector.json"} {
+		require.NoError(t, validateCollectorConfig(name, name, data, collectorCredsPath))
 	}
 }

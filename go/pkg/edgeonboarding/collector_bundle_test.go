@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,11 +30,7 @@ ca_file = "/etc/serviceradar/certs/ca-chain.pem"`,
 [rules.nats.tls]
 cert_file = "/etc/serviceradar/certs/collector.pem"
 key_file = "/etc/serviceradar/certs/collector-key.pem"
-ca_file = "/etc/serviceradar/certs/ca-chain.pem"
-[flowgger]
-config_file = "/etc/serviceradar/flowgger.toml"
-[otel]
-config_file = "/etc/serviceradar/otel.toml"`,
+ca_file = "/etc/serviceradar/certs/ca-chain.pem"`,
 		"certs/collector.pem":     "synthetic-cert",
 		"certs/collector-key.pem": "synthetic-key",
 		"certs/ca-chain.pem":      "synthetic-ca",
@@ -137,13 +134,23 @@ func TestIncompleteLocalBundleDoesNotReplaceInstalledFiles(t *testing.T) {
 	}
 	target := filepath.Join(dir, "trapd.json")
 	require.NoError(t, os.WriteFile(target, []byte("original"), 0o600))
-	for _, file := range []string{"config/trapd.json", "creds/nats.creds", "certs/collector.pem"} {
-		require.NoError(t, os.WriteFile(filepath.Join(source, file), []byte("incoming"), 0o600))
+	for name, body := range map[string]string{
+		"config/trapd.json":   nativeJSONSettings,
+		"creds/nats.creds":    "incoming-creds",
+		"certs/collector.pem": "incoming-cert",
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(body), 0o600))
 	}
 	opts := CollectorEnrollOptions{ConfigDir: dir, CredsDir: dir, CertsDir: dir}
 	for _, name := range []string{"", "trapd.json", "log-collector.toml", "../trapd.json", "agent.json"} {
 		opts.ConfigFile = name
-		require.ErrorIs(t, InstallCollectorBundle(source, opts), ErrCollectorBundleIncomplete)
+		err := InstallCollectorBundle(source, opts)
+		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
+		if name == "trapd.json" {
+			require.ErrorContains(t, err, "partial bundled certificates")
+		} else {
+			require.ErrorContains(t, err, "native collector input")
+		}
 	}
 	original, err := os.ReadFile(target)
 	require.NoError(t, err)
@@ -266,10 +273,7 @@ func TestInstallCollectorBundleUsesSelectedDirectoriesAcrossCollectors(t *testin
 				"certs/ca-chain.pem":      "synthetic-ca",
 			}
 			if tc.file == collectorOTELConfig {
-				entries["config/log-collector.toml"] = `[flowgger]
-config_file = "/etc/serviceradar/flowgger.toml"
-[otel]
-config_file = "/etc/serviceradar/otel.toml"`
+				entries["config/log-collector.toml"] = otelLauncherSettings
 			}
 			for name, data := range entries {
 				target := filepath.Join(source, name)
@@ -277,6 +281,9 @@ config_file = "/etc/serviceradar/otel.toml"`
 				require.NoError(t, os.WriteFile(target, []byte(data), 0o600))
 			}
 
+			if filepath.Separator == '/' {
+				dir = filepath.Join(dir, `custom "quoted" path`)
+			}
 			credsDir := filepath.Join(dir, `collector\credentials`)
 			certsDir := filepath.Join(dir, `collector\tls`)
 			configDir := filepath.Join(dir, `collector\config`)
@@ -296,14 +303,67 @@ config_file = "/etc/serviceradar/otel.toml"`
 	}
 }
 
-func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
+func TestCollectorRequiresScopedCredentialsAtActiveSetting(t *testing.T) {
 	t.Setenv(onboardingTokenPublicKeyEnv, testOnboardingTokenPublicKey)
 
-	cases := []struct {
+	type testCase struct {
 		name    string
 		primary string
 		configs map[string]string
-	}{
+	}
+
+	launcher := func(name, primary, config string) testCase {
+		input, _ := nativeLogSettings(primary)
+		return testCase{name, primary, map[string]string{
+			"config/" + primary: input, "config/log-collector.toml": config,
+		}}
+	}
+	cases := []testCase{
+		launcher("otel-other-file", collectorOTELConfig, strings.Replace(otelLauncherSettings, "/otel.toml", "/other.toml", 1)),
+		launcher("syslog-other-file", collectorSyslogConfig, strings.Replace(launcherSettings, "/flowgger.toml", "/other.toml", 1)),
+		launcher("otel-both-enabled", collectorOTELConfig, strings.Replace(otelLauncherSettings, "enabled = false", "", 1)),
+		launcher("syslog-disabled", collectorSyslogConfig, strings.Replace(launcherSettings, "enabled = true", "enabled = false", 1)),
+		launcher("otel-missing-path-custom-dir", collectorOTELConfig, "[flowgger]\nenabled = false"),
+		launcher("otel-wrong-enabled-type", collectorOTELConfig, strings.Replace(otelLauncherSettings, "enabled = false", "enabled = 0", 1)),
+		{
+			name: "flowgger-wrong-case", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml": `[OUTPUT]
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": launcherSettings,
+			},
+		},
+		{
+			name: "flowgger-disabled-section", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml": `[input]
+nats_creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": launcherSettings,
+			},
+		},
+		{
+			name: "syslog-launcher-missing-rules", primary: "flowgger.toml",
+			configs: map[string]string{
+				"config/flowgger.toml":      flowggerSettings,
+				"config/log-collector.toml": syslogLauncher,
+			},
+		},
+		{
+			name: "otel-wrong-table", primary: "otel.toml",
+			configs: map[string]string{
+				"config/otel.toml": `[server]
+creds_file = "/etc/serviceradar/creds/nats-collector.creds"`,
+				"config/log-collector.toml": otelLauncherSettings,
+			},
+		},
+		{
+			name: "trapd-missing", primary: "trapd.json",
+			configs: map[string]string{"config/trapd.json": `{}`},
+		},
+		{
+			name: "flow-nested", primary: "flow-collector.json",
+			configs: map[string]string{"config/flow-collector.json": `{"security":{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}}`},
+		},
 		{
 			name:    "flowgger-legacy-shared",
 			primary: "flowgger.toml",
@@ -317,7 +377,7 @@ func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
 			primary: "flowgger.toml",
 			configs: map[string]string{
 				"config/flowgger.toml":      flowggerSettings,
-				"config/log-collector.toml": "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
+				"config/log-collector.toml": syslogLauncher + "[rules.nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
 			},
 		},
 		{
@@ -325,7 +385,7 @@ func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
 			primary: "otel.toml",
 			configs: map[string]string{
 				"config/otel.toml":          "[nats]\ncreds_file = \"/etc/serviceradar/creds/nats.creds\"\n",
-				"config/log-collector.toml": "[otel]\nconfig_file = \"/etc/serviceradar/otel.toml\"\n",
+				"config/log-collector.toml": otelLauncherSettings,
 			},
 		},
 		{
@@ -340,6 +400,34 @@ func TestCollectorRejectsLegacySharedNATSCredentials(t *testing.T) {
 			primary: "flow-collector.json",
 			configs: map[string]string{
 				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds"}`,
+			},
+		},
+		{
+			name:    "flow-duplicate-legacy-then-scoped",
+			primary: "flow-collector.json",
+			configs: map[string]string{
+				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "trapd-duplicate-legacy-then-scoped",
+			primary: "trapd.json",
+			configs: map[string]string{
+				"config/trapd.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "flow-duplicate-scoped",
+			primary: "flow-collector.json",
+			configs: map[string]string{
+				"config/flow-collector.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
+			},
+		},
+		{
+			name:    "trapd-duplicate-scoped",
+			primary: "trapd.json",
+			configs: map[string]string{
+				"config/trapd.json": `{"nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds","nats_creds_file":"/etc/serviceradar/creds/nats-collector.creds"}`,
 			},
 		},
 	}

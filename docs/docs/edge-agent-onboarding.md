@@ -119,9 +119,29 @@ Notes:
   bundle supplies `gateway_addr`, which comes from `webNg.gatewayAddress` in a
   Helm deployment. Correct that deployment value and issue a new package if the
   agent is dialing the web hostname on `50052` or another unreachable endpoint.
+- `srctl` trims surrounding whitespace from `--config` and resolves relative
+  paths from the working directory before checking or replacing files.
+- Before sending the token, `srctl` probes the agent configuration directory,
+  its `host-trust` subdirectory, directories containing legacy NATS credentials
+  and the configured certificate directory for write access. It skips missing
+  legacy credentials but stops if it cannot inspect a credential path or
+  the path names a directory.
+  Omitting `--cert-dir` uses the platform default. If you explicitly pass
+  `--cert-dir=""`, `srctl` checks `/etc/serviceradar/certs` before download
+  and any different directory selected by the package afterward.
+  It checks the nearest existing parent of each missing directory. To create
+  a backup, `srctl` also needs write access to the parent of the certificate
+  directory (by default, `/etc/serviceradar` on Linux).
+- On Unix, when running as root with a custom `--config` directory, make
+  sure the directory is root-owned and neither group-writable nor
+  world-writable. The configuration and `host-trust` directories cannot
+  be symlinks.
 - If you need to re-enroll, generate a new agent package to get a fresh token.
-  Even with `--force`, `srctl` makes timestamped backups of the existing agent
-  configuration, `component.pem`, `component-key.pem` and `ca-chain.pem`.
+  Even with `--force`, `srctl` first copies any existing `component.pem`,
+  `component-key.pem` and `ca-chain.pem` to a timestamped directory alongside
+  the certificate directory. If the copy fails, the agent configuration and
+  legacy NATS credentials stay in place. After the snapshot succeeds, `srctl`
+  moves the legacy credentials and then the configuration to timestamped backups.
   The CA chain stays in place until replacement. Collector certificates and
   credentials stay in their original locations.
   Re-enrollment is also how an existing packaged Linux host publishes host-trust
@@ -352,3 +372,64 @@ Three things to know before you route a page through an edge agent:
 
 See: [Notification Plugins (Wasm)](./notification-plugin-authoring.md) and
 [Notifications](./notifications.md#execution-route-control-plane-vs-edge-agent)
+
+## Native collector enrollment
+
+Both online (`--token`) and extracted (`--collector-bundle`) collector
+enrollment paths check destinations before reading the bundle. `srctl` probes
+each existing configuration, credential and certificate directory with a
+temporary file. For a missing directory, it probes the nearest existing parent.
+
+On packaged Unix installations, running `srctl` as root also checks that
+`serviceradar` can traverse each path, including intermediate symlink targets.
+The check accounts for supplementary groups. For missing directories,
+`srctl` tests group access with a temporary directory. It assigns the service
+group and mode `0750` to newly created directories only.
+
+If the bundle omits certificates, provision `collector.pem`, `collector-key.pem`
+and `ca-chain.pem` first. All three must be nonempty and readable by `srctl`
+and the collector service account. They can stay on a read-only mount even
+when you use `--force` to replace configuration. If the bundle includes
+certificates, the directory must be writable.
+
+With `--token`, `srctl` checks local destinations before sending the token.
+If the host certificates are complete but the directory is read-only,
+`srctl` asks Core to refuse replacement even with `--force`. You can correct
+a local preflight failure or a certificate conflict reported by Core and
+retry with the same token.
+
+Both paths resolve relative `--config-dir`, `--cert-dir` and `--creds-dir` values
+from the working directory where you run `srctl`. The installed configuration
+and launcher use absolute paths for the selected input, certificates, key,
+CA chain and credentials. Even with `--force`, a file blocking a destination
+directory or a directory occupying a target filename stops online enrollment
+before `srctl` sends the token.
+
+`srctl` installs the bundle's `creds/nats.creds` as `nats-collector.creds` in
+the credentials directory, leaving the agent's credentials untouched.
+The collector credentials and any bundled private key have mode `0600`.
+
+After reading the bundle and applying directory overrides, `srctl` validates
+the rewritten settings and launcher before publishing any files, checking that
+the case-sensitive setting below points to the exact absolute path of
+`nats-collector.creds`. Because bundle contents are checked after download,
+an invalid bundle can consume a single-use `--token` (offline
+`--collector-bundle` installation does not redeem a token).
+
+| File | Required setting |
+|------|------------------|
+| `flow-collector.json` or `trapd.json` | Top-level `nats_creds_file` |
+| `flowgger.toml` | `nats_creds_file` under `[output]` |
+| `otel.toml` | `creds_file` under `[nats]` |
+| `log-collector.toml` | `creds_file` under `[rules.nats]` unless the OTEL launcher omits rules |
+
+Each JSON file must have a single top-level `nats_creds_file` setting.
+If a setting still selects the shared `nats.creds`, generate a new collector
+package.
+
+For log collectors, `srctl` installs `log-collector.toml` and the selected
+input file (`flowgger.toml` or `otel.toml`). The launcher must enable the
+selected input and explicitly disable the other because both default to
+enabled. The selected input's `config_file` must match the installed absolute
+path after rewriting.
+Omitting it selects the default path under `/etc/serviceradar`.

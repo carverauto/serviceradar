@@ -101,6 +101,7 @@ type collectorInstall struct {
 	configs                        []string
 	configPaths                    map[string][]byte
 	hostCerts                      string
+	certsWriteErr                  error
 	owner                          fileOwner
 	skipOverwrite                  bool
 	logf                           func(string, ...any)
@@ -132,16 +133,16 @@ func prepareCollectorInstall(primary string, opts CollectorEnrollOptions) (*coll
 	if err := dest.prepareConfigPaths(); err != nil {
 		return nil, err
 	}
-	// Refuse local conflicts before sending a single-use token to Core.
-	if err := dest.checkDestinations(); err != nil {
-		return nil, err
-	}
-	dest.hostCerts, err = collectorHostCertState(dest.certsDir)
-	if err != nil {
-		return nil, err
-	}
 	dest.owner, err = collectorOwner(dest.certsDir, credsDir, dest.configDir)
 	if err != nil {
+		return nil, err
+	}
+	dest.hostCerts, err = dest.hostCertState()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errCollectorDestinationInvalid, err)
+	}
+	// Refuse local conflicts before sending a single-use token to Core.
+	if err := dest.checkDestinations(true); err != nil {
 		return nil, err
 	}
 	return dest, nil
@@ -198,10 +199,6 @@ func (dest *collectorInstall) rewriteConfig(data []byte) []byte {
 	})
 }
 
-func (dest *collectorInstall) checkDestinations() error {
-	return checkCollectorDestinations(dest.configDir, dest.certsDir, dest.credsPath, dest.configs, dest.skipOverwrite)
-}
-
 func (dest *collectorInstall) bundlePaths() []string {
 	certs := collectorCertNames()
 	paths := make([]string, 0, 1+len(certs)+len(dest.configs))
@@ -219,19 +216,31 @@ func (dest *collectorInstall) validate(files bundleFiles) (bool, error) {
 	if len(files["creds/nats.creds"]) == 0 {
 		return false, ErrCollectorBundleIncomplete
 	}
+	primaryPath := filepath.Join(dest.configDir, dest.configs[0])
 	for _, name := range dest.configs {
 		data := files["config/"+name]
 		if len(data) == 0 {
 			return false, fmt.Errorf("%w: missing or empty %s", ErrCollectorBundleIncomplete, name)
 		}
-		if err := validateCollectorConfig(name, data); err != nil {
+		// Check the settings the collector will actually read, after any
+		// directory overrides, before publishing credentials or keys.
+		data = dest.rewriteConfig(data)
+		if err := validateCollectorConfig(primaryPath, name, data, dest.credsPath); err != nil {
 			return false, err
 		}
+		files["config/"+name] = data
 	}
-	if err := dest.checkDestinations(); err != nil {
+	if err := dest.checkDestinations(false); err != nil {
 		return false, err
 	}
-	return validateCollectorCertificates(files, dest.certsDir, dest.skipOverwrite)
+	bundled, err := dest.validateCertificates(files)
+	if err != nil {
+		return false, err
+	}
+	if bundled && dest.certsWriteErr != nil {
+		return false, dest.certsWriteErr
+	}
+	return bundled, nil
 }
 
 func (dest *collectorInstall) install(files bundleFiles) error {
@@ -254,7 +263,7 @@ func (dest *collectorInstall) install(files bundleFiles) error {
 		return err
 	}
 	for _, name := range dest.configs {
-		data := dest.rewriteConfig(files["config/"+name])
+		data := files["config/"+name]
 		if err := dest.owner.writeFile(filepath.Join(dest.configDir, name), data, 0o644); err != nil {
 			return fmt.Errorf("write collector config: %w", err)
 		}
@@ -348,7 +357,7 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 		return nil, err
 	}
 	req.Header.Set(hostCertsHeader, dest.hostCerts)
-	if opts.SkipOverwrite {
+	if opts.SkipOverwrite || dest.certsWriteErr != nil {
 		req.Header.Set(skipOverwriteHeader, "true")
 	} else {
 		req.Header.Set(skipOverwriteHeader, "false")
@@ -365,7 +374,7 @@ func downloadCollectorBundle(ctx context.Context, opts CollectorEnrollOptions, b
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if preflightErr := collectorPreflightError(resp, dest.certsDir); preflightErr != nil {
+	if preflightErr := collectorPreflightError(resp, dest); preflightErr != nil {
 		return nil, preflightErr
 	}
 	if resp.StatusCode != http.StatusOK {

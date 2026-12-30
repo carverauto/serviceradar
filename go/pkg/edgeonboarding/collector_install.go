@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/BurntSushi/toml"
 )
 
 const (
@@ -23,13 +25,15 @@ const (
 	hostCertsComplete          = "complete"
 	preflightHostCertsRequired = "host_certs_required"
 	preflightCertsExist        = "certs_exist"
-	collectorCredsFileKey      = "creds_file"
 )
 
 var (
+	errExpectedJSONObject          = errors.New("expected JSON object")
+	errExpectedJSONKey             = errors.New("expected JSON object key")
+	errDuplicateJSONKey            = errors.New("duplicate JSON key")
+	errTrailingJSONContent         = errors.New("unexpected trailing JSON content")
 	errCollectorServiceUser        = errors.New("install the collector package to create the serviceradar service user before enrollment")
 	errCollectorDestinationInvalid = errors.New("invalid collector destination")
-	tomlInlineCredsKey             = regexp.MustCompile(`(?:\{|,)[ \t]*(?:[A-Za-z0-9_.-]+\.)?["']?(?:nats_creds_file|creds_file)["']?[ \t]*=`)
 )
 
 func collectorCertNames() []string {
@@ -53,189 +57,189 @@ func expectedCollectorConfigs(primary, override string) ([]string, error) {
 	return names, nil
 }
 
-func checkCollectorDestinations(configDir, certsDir, credsPath string, names []string, skipOverwrite bool) error {
-	for _, dir := range []string{configDir, certsDir, filepath.Dir(credsPath)} {
-		if err := checkCollectorDir(dir); err != nil {
+func (dest *collectorInstall) checkAccessibleDir(dir string) (string, error) {
+	cur, err := existingDestinationDir(dir, errCollectorDestinationInvalid)
+	if err != nil {
+		return "", err
+	}
+	if !dest.owner.canTraverseDir(cur) {
+		return "", fmt.Errorf("%w: collector service user cannot traverse directory %s", errCollectorDestinationInvalid, cur)
+	}
+	return cur, nil
+}
+
+// Check group assignment on a disposable child before redeeming the token.
+// A writable ancestor alone does not prove a new directory is usable.
+func (dest *collectorInstall) probeDir(existing, requested string) error {
+	if !dest.owner.assign || existing == filepath.Clean(requested) {
+		return probeDestinationDir(existing, requested, errCollectorDestinationInvalid)
+	}
+	tmp, err := os.MkdirTemp(existing, ".srctl-check-*")
+	if err != nil {
+		return fmt.Errorf("%w: create directory under %s: %w", errCollectorDestinationInvalid, existing, err)
+	}
+	if err = dest.owner.setDirectoryAccess(tmp); err == nil {
+		_, err = dest.checkAccessibleDir(tmp)
+	}
+	if err = errors.Join(err, os.Remove(tmp)); err != nil {
+		return fmt.Errorf("%w: prepare directory %s: %w", errCollectorDestinationInvalid, requested, err)
+	}
+	return nil
+}
+
+func (dest *collectorInstall) checkDestinations(probe bool) error {
+	for _, dir := range []string{dest.configDir, filepath.Dir(dest.credsPath)} {
+		cur, err := dest.checkAccessibleDir(dir)
+		if err != nil {
+			return err
+		}
+		if probe {
+			if err := dest.probeDir(cur, dir); err != nil {
+				return err
+			}
+		}
+	}
+	certsExisting, err := dest.checkAccessibleDir(dest.certsDir)
+	if err != nil {
+		return err
+	}
+	if probe {
+		certsWriteErr := dest.probeDir(certsExisting, dest.certsDir)
+		if certsWriteErr != nil && dest.hostCerts != hostCertsComplete {
+			return certsWriteErr
+		}
+		dest.certsWriteErr = certsWriteErr
+	}
+	for _, name := range dest.configs {
+		if err := checkDestinationTarget(filepath.Join(dest.configDir, name), ErrCollectorConfigExists, errCollectorDestinationInvalid, dest.skipOverwrite); err != nil {
 			return err
 		}
 	}
-	for _, name := range names {
-		if !filepath.IsLocal(name) || filepath.Base(name) != name {
-			return ErrCollectorBundleIncomplete
-		}
-		if err := checkCollectorTarget(filepath.Join(configDir, name), ErrCollectorConfigExists, skipOverwrite); err != nil {
-			return err
-		}
-	}
-	if err := checkCollectorTarget(credsPath, ErrCollectorCredsExist, skipOverwrite); err != nil {
+	if err := checkDestinationTarget(dest.credsPath, ErrCollectorCredsExist, errCollectorDestinationInvalid, dest.skipOverwrite); err != nil {
 		return err
 	}
 	for _, name := range collectorCertNames() {
-		if err := checkCollectorTarget(filepath.Join(certsDir, name), nil, false); err != nil {
+		if err := checkDestinationTarget(filepath.Join(dest.certsDir, name), nil, errCollectorDestinationInvalid, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkCollectorDir(dir string) error {
-	for cur := filepath.Clean(dir); ; cur = filepath.Dir(cur) {
-		info, err := os.Stat(cur)
-		if err == nil {
-			if !info.IsDir() {
-				return fmt.Errorf("%w: %s is not a directory", errCollectorDestinationInvalid, cur)
-			}
-			return nil
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("%w: check directory %s: %w", errCollectorDestinationInvalid, dir, err)
-		}
-		if _, lerr := os.Lstat(cur); lerr == nil {
-			return fmt.Errorf("%w: %s is not a directory", errCollectorDestinationInvalid, cur)
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return fmt.Errorf("%w: check directory %s: %w", errCollectorDestinationInvalid, dir, err)
-		}
-	}
-}
-
-func checkCollectorTarget(target string, conflict error, skipOverwrite bool) error {
-	info, err := os.Lstat(target)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		return nil
-	case err != nil:
-		return fmt.Errorf("%w: check destination %s: %w", errCollectorDestinationInvalid, target, err)
-	case info.IsDir():
-		return fmt.Errorf("%w: %s is a directory", errCollectorDestinationInvalid, target)
-	case skipOverwrite && conflict != nil:
-		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", conflict, target)
+// Inspect the launcher selection and each native input's NATS identity. Other
+// settings and comments stay byte-for-byte intact in the installed file.
+func validateCollectorConfig(primaryPath, name string, data []byte, want string) error {
+	// Struct decoders fold case, but the native collectors use exact keys.
+	var settings map[string]any
+	var err error
+	switch name {
+	case "trapd.json", "flow-collector.json":
+		settings, err = decodeCollectorJSON(data)
 	default:
-		return nil
+		err = toml.Unmarshal(data, &settings)
 	}
-}
+	if err != nil {
+		return fmt.Errorf("%w: invalid configuration in %s: %w", ErrCollectorBundleIncomplete, name, err)
+	}
 
-func validateCollectorConfig(name string, data []byte) error {
-	if filepath.Ext(name) == ".json" {
-		return validateJSONCollectorCreds(name, data)
+	key := agentConfigKeyNATSCredsFile
+	switch name {
+	case collectorSyslogConfig:
+		settings, _ = settings["output"].(map[string]any)
+	case collectorOTELConfig, "log-collector.toml":
+		if name == "log-collector.toml" {
+			if err := validateLogLauncher(settings, primaryPath); err != nil {
+				return err
+			}
+			rules, exists := settings["rules"]
+			if !exists && filepath.Base(primaryPath) == collectorOTELConfig {
+				return nil
+			}
+			settings, _ = rules.(map[string]any)
+		}
+		settings, _ = settings["nats"].(map[string]any)
+		key = "creds_file"
 	}
-	return validateTOMLCollectorCreds(name, data)
-}
-
-func validateJSONCollectorCreds(name string, data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := validateJSONCredsValue(name, data, dec); err != nil {
-		return err
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%w: invalid JSON in %s", ErrCollectorBundleIncomplete, name)
+	if got, _ := settings[key].(string); got != want {
+		return fmt.Errorf("%w: missing or incorrect NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
 	}
 	return nil
 }
 
-func validateJSONCredsValue(name string, data []byte, dec *json.Decoder) error {
+// The native launcher defaults both inputs to enabled and resolves omitted
+// paths under /etc/serviceradar, even when srctl installs elsewhere.
+func validateLogLauncher(settings map[string]any, primaryPath string) error {
+	primary := filepath.Base(primaryPath)
+	for _, name := range []string{collectorSyslogConfig, collectorOTELConfig} {
+		input := strings.TrimSuffix(name, ".toml")
+		section, ok := settings[input].(map[string]any)
+		if !ok && settings[input] != nil {
+			return fmt.Errorf("%w: invalid %s launcher settings", ErrCollectorBundleIncomplete, input)
+		}
+		enabled, exists := section["enabled"]
+		if !exists {
+			enabled = true
+		}
+		if enabled != (name == primary) {
+			return fmt.Errorf("%w: launcher must enable only %s", ErrCollectorBundleIncomplete, primary)
+		}
+		if name != primary {
+			continue
+		}
+		path, exists := section["config_file"]
+		if !exists {
+			path = collectorConfigDir + "/" + name
+		}
+		if path != primaryPath {
+			return fmt.Errorf("%w: incorrect %s.config_file in launcher", ErrCollectorBundleIncomplete, input)
+		}
+	}
+	return nil
+}
+
+func decodeCollectorJSON(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, err := dec.Token()
 	if err != nil {
-		return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
+		return nil, err
 	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errExpectedJSONObject
 	}
-	switch delim {
-	case '{':
-		for dec.More() {
-			keyStart := dec.InputOffset()
-			keyTok, err := dec.Token()
-			if err != nil {
-				return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-			}
-			keyEnd := dec.InputOffset()
-			key, _ := keyTok.(string)
-			if key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey {
-				rawKey := bytes.TrimSpace(bytes.TrimLeft(data[keyStart:keyEnd], " \t\r\n,{"))
-				valStart := dec.InputOffset()
-				valTok, err := dec.Token()
-				if err != nil {
-					return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-				}
-				valEnd := dec.InputOffset()
-				val, ok := valTok.(string)
-				rawVal := bytes.TrimSpace(bytes.TrimLeft(data[valStart:valEnd], " \t\r\n:"))
-				if !ok || val != collectorCredsPath || string(rawKey) != `"`+key+`"` || string(rawVal) != `"`+collectorCredsPath+`"` {
-					return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
-				}
-				continue
-			}
-			if err := validateJSONCredsValue(name, data, dec); err != nil {
-				return err
-			}
+	settings := make(map[string]any)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
 		}
-		if _, err := dec.Token(); err != nil {
-			return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-		}
-	case '[':
-		for dec.More() {
-			if err := validateJSONCredsValue(name, data, dec); err != nil {
-				return err
-			}
-		}
-		if _, err := dec.Token(); err != nil {
-			return fmt.Errorf("%w: invalid JSON in %s: %w", ErrCollectorBundleIncomplete, name, err)
-		}
-	}
-	return nil
-}
-
-func validateTOMLCollectorCreds(name string, data []byte) error {
-	want := `"` + collectorCredsPath + `"`
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "[") {
-			continue
-		}
-		lhs, rhs, ok := strings.Cut(trimmed, "=")
+		key, ok := keyTok.(string)
 		if !ok {
-			continue
+			return nil, errExpectedJSONKey
 		}
-		key := strings.TrimSpace(lhs)
-		if isCollectorCredsKey(key) {
-			if (key != agentConfigKeyNATSCredsFile && key != collectorCredsFileKey) || !isExactTOMLStringLiteral(rhs, want) {
-				return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
-			}
-			continue
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			return nil, err
 		}
-		if strings.HasPrefix(strings.TrimSpace(rhs), "{") && tomlInlineCredsKey.MatchString(rhs) {
-			return fmt.Errorf("%w: unsupported NATS credentials path in %s", ErrCollectorBundleIncomplete, name)
+		if _, exists := settings[key]; exists && key == agentConfigKeyNATSCredsFile {
+			return nil, fmt.Errorf("%w %q", errDuplicateJSONKey, key)
 		}
+		settings[key] = value
 	}
-	return nil
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errTrailingJSONContent
+	}
+	return settings, nil
 }
 
-func isCollectorCredsKey(key string) bool {
-	if idx := strings.LastIndexByte(key, '.'); idx >= 0 {
-		key = key[idx+1:]
-	}
-	key = strings.Trim(strings.TrimSpace(key), `"'`)
-	return key == agentConfigKeyNATSCredsFile || key == collectorCredsFileKey
-}
-
-func isExactTOMLStringLiteral(rhs, want string) bool {
-	rhs = strings.TrimSpace(rhs)
-	if !strings.HasPrefix(rhs, want) {
-		return false
-	}
-	rest := strings.TrimSpace(rhs[len(want):])
-	return rest == "" || strings.HasPrefix(rest, "#")
-}
-
-func collectorHostCertState(certsDir string) (string, error) {
+func (dest *collectorInstall) hostCertState() (string, error) {
 	names := collectorCertNames()
 	present := 0
 	complete := 0
 	for _, name := range names {
-		target := filepath.Join(certsDir, name)
+		target := filepath.Join(dest.certsDir, name)
 		_, err := os.Lstat(target)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("check collector cert %s: %w", target, err)
@@ -243,7 +247,7 @@ func collectorHostCertState(certsDir string) (string, error) {
 		if err == nil {
 			present++
 		}
-		if nonEmptyFileExists(target) {
+		if dest.owner.readableNonEmptyFile(target) {
 			complete++
 		}
 	}
@@ -257,15 +261,18 @@ func collectorHostCertState(certsDir string) (string, error) {
 	}
 }
 
-func collectorPreflightError(resp *http.Response, certsDir string) error {
+func collectorPreflightError(resp *http.Response, dest *collectorInstall) error {
 	if resp.StatusCode != http.StatusPreconditionFailed {
 		return nil
 	}
 	switch strings.TrimSpace(resp.Header.Get(preflightErrorHeader)) {
 	case preflightHostCertsRequired:
-		return fmt.Errorf("%w: host certificates missing in %s", ErrCollectorBundleIncomplete, certsDir)
+		return fmt.Errorf("%w: host certificates missing in %s", ErrCollectorBundleIncomplete, dest.certsDir)
 	case preflightCertsExist:
-		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", ErrCollectorCertsExist, certsDir)
+		if !dest.skipOverwrite && dest.certsWriteErr != nil {
+			return dest.certsWriteErr
+		}
+		return fmt.Errorf("%w: %s. Review and back up installed files before using --force to replace them", ErrCollectorCertsExist, dest.certsDir)
 	default:
 		return nil
 	}
@@ -275,20 +282,34 @@ func collectorOwner(certsDir, credsDir, configDir string) (fileOwner, error) {
 	if os.Geteuid() != 0 {
 		return fileOwner{}, nil
 	}
-	uid, gid, found, err := lookupUserIDs("serviceradar")
+	owner, account, err := lookupServiceOwner()
 	if err != nil {
 		return fileOwner{}, fmt.Errorf("look up collector service user: %w", err)
 	}
 	// A custom destination may be a staging tree with no system account.
-	if !found && (filepath.Clean(certsDir) == collectorCertsDir ||
+	if !owner.assign && (filepath.Clean(certsDir) == collectorCertsDir ||
 		filepath.Clean(credsDir) == collectorCredsDir ||
 		filepath.Clean(configDir) == collectorConfigDir) {
 		return fileOwner{}, errCollectorServiceUser
 	}
-	return fileOwner{uid: uid, gid: gid, assign: found}, nil
+	if !owner.assign {
+		return owner, nil
+	}
+	groups, err := account.GroupIds()
+	if err != nil {
+		return fileOwner{}, fmt.Errorf("look up collector groups: %w", err)
+	}
+	for _, group := range groups {
+		gid, err := strconv.Atoi(group)
+		if err != nil {
+			return fileOwner{}, fmt.Errorf("parse collector group: %w", err)
+		}
+		owner.groups = append(owner.groups, gid)
+	}
+	return owner, nil
 }
 
-func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverwrite bool) (bool, error) {
+func (dest *collectorInstall) validateCertificates(files bundleFiles) (bool, error) {
 	names := collectorCertNames()
 	bundled := 0
 	for _, name := range names {
@@ -302,20 +323,30 @@ func validateCollectorCertificates(files bundleFiles, certsDir string, skipOverw
 	if bundled != 0 && bundled != len(names) {
 		return false, fmt.Errorf("%w: partial bundled certificates", ErrCollectorBundleIncomplete)
 	}
-	state, err := collectorHostCertState(certsDir)
+	state, err := dest.hostCertState()
 	if err != nil {
 		return false, err
 	}
 	if bundled == 0 && state != hostCertsComplete {
-		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing or empty", ErrCollectorBundleIncomplete, certsDir)
+		return false, fmt.Errorf("%w: required host TLS certificates in %s are missing or empty, or the collector cannot read them", ErrCollectorBundleIncomplete, dest.certsDir)
 	}
-	if bundled > 0 && skipOverwrite && state != hostCertsAbsent {
-		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, certsDir)
+	if bundled > 0 && dest.skipOverwrite && state != hostCertsAbsent {
+		return false, fmt.Errorf("%w: %s", ErrCollectorCertsExist, dest.certsDir)
 	}
 	return bundled > 0, nil
 }
 
-func nonEmptyFileExists(filePath string) bool {
+func (owner fileOwner) readableNonEmptyFile(filePath string) bool {
 	info, err := os.Stat(filePath)
-	return err == nil && !info.IsDir() && info.Size() > 0
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || !owner.canReadCert(filePath) {
+		return false
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	var buf [1]byte
+	n, err := f.Read(buf[:])
+	return n > 0 && err == nil
 }

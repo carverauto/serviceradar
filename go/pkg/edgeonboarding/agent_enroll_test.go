@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,15 +20,7 @@ import (
 
 func TestMergeEnvOverridesPreservesExistingEntries(t *testing.T) {
 	t.Parallel()
-
-	existing := []byte("# existing config\nOTHER_SETTING=keep\n")
-	updates := map[string]string{
-		"SAFE_SETTING": "new-value",
-	}
-
-	merged := mergeEnvOverrides(existing, updates)
-	text := string(merged)
-
+	text := string(mergeEnvOverrides([]byte("# existing config\nOTHER_SETTING=keep\n"), map[string]string{"SAFE_SETTING": "new-value"}))
 	assert.Contains(t, text, "# existing config\n")
 	assert.Contains(t, text, "OTHER_SETTING=keep\n")
 	assert.Contains(t, text, "SAFE_SETTING=new-value\n")
@@ -35,20 +28,13 @@ func TestMergeEnvOverridesPreservesExistingEntries(t *testing.T) {
 
 func TestMergeEnvOverridesAddsSafeSettingToEmptyFile(t *testing.T) {
 	t.Parallel()
-
-	merged := mergeEnvOverrides(nil, map[string]string{
-		"SAFE_SETTING": "value",
-	})
-
-	assert.Equal(t, "SAFE_SETTING=value\n", string(merged))
+	assert.Equal(t, "SAFE_SETTING=value\n", string(mergeEnvOverrides(nil, map[string]string{"SAFE_SETTING": "value"})))
 }
 
 func TestExtractBundleReadsOptionalOverridesFile(t *testing.T) {
 	t.Parallel()
-
 	payload, err := extractBundle(testAgentBundle(t, "SAFE_SETTING=test-key\n"))
 	require.NoError(t, err)
-
 	assert.Equal(t, "SAFE_SETTING=test-key\n", string(payload.EnvOverrides))
 }
 
@@ -120,7 +106,7 @@ func TestEnrollAgentRemovesLegacyNATSConfigAndBacksUpCreds(t *testing.T) {
 
 	assert.NotContains(t, config, "nats_url")
 	assert.NotContains(t, config, "nats_creds_file")
-	assert.False(t, fileExists(credsPath))
+	assert.NoFileExists(t, credsPath)
 
 	backups, err := filepath.Glob(credsPath + ".bak.*")
 	require.NoError(t, err)
@@ -161,7 +147,7 @@ func TestEnrollAgentIgnoresLegacyNATSCredsFromBundle(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.False(t, fileExists(credsPath))
+	assert.NoFileExists(t, credsPath)
 
 	var config map[string]interface{}
 	data, err := os.ReadFile(configPath)
@@ -182,7 +168,9 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 		return string(data)
 	}
 	ca := []byte("-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n")
+	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		_, err := testAgentBundleWith(t, withAgentConfig(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"203.0.113.10"}`), withCAChain(ca)).WriteTo(w)
 		assert.NoError(t, err)
 	}))
@@ -190,8 +178,37 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 	token, err := EncodeToken("pkg-trust", "download-token", server.URL)
 	require.NoError(t, err)
 
-	for _, skip := range []bool{false, true} {
-		mode := map[bool]string{false: "force", true: "skip-overwrite"}[skip]
+	t.Run("failed certificate backup keeps active config", func(t *testing.T) {
+		dir := t.TempDir()
+		config, certs := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
+		creds := filepath.Join(dir, "creds", "nats-agent.creds")
+		require.NoError(t, os.MkdirAll(filepath.Dir(creds), 0o700))
+		require.NoError(t, os.WriteFile(creds, []byte("prior-creds"), 0o600))
+		priorCfg, err := json.Marshal(map[string]string{"agent_id": "prior-agent", "nats_creds_file": creds})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(config, priorCfg, 0o600))
+		require.NoError(t, os.MkdirAll(filepath.Join(certs, "component-key.pem"), 0o700))
+		err = EnrollAgentFromToken(t.Context(), EnrollOptions{
+			Token: token, ConfigPath: config, CertDir: certs, NATSCredsPath: creds, HTTPClient: server.Client(), RestartService: noopRestartService,
+		})
+		require.ErrorContains(t, err, "component-key.pem")
+		require.Zero(t, requests.Load())
+		require.JSONEq(t, string(priorCfg), readFile(t, config))
+		require.Equal(t, "prior-creds", readFile(t, creds))
+
+		bundleCfg, err := json.Marshal(map[string]any{"agent_id": "agent-enrolled", "gateway_security": map[string]string{"cert_dir": certs}})
+		require.NoError(t, err)
+		// Only the downloaded config reveals this non-default destination.
+		err = publishAgentBundle(t.Context(), EnrollOptions{
+			ConfigPath: config, NATSCredsPath: creds, HostIP: "192.0.2.8", RestartService: noopRestartService,
+		}, &bundlePayload{ConfigJSON: bundleCfg, CAChain: ca})
+		require.ErrorIs(t, err, errAgentDestinationInvalid)
+		require.ErrorContains(t, err, "component-key.pem")
+		require.JSONEq(t, string(priorCfg), readFile(t, config))
+		require.Equal(t, "prior-creds", readFile(t, creds))
+	})
+
+	for mode, skip := range map[string]bool{"force": false, "skip-overwrite": true} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			configPath, certDir := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
@@ -315,10 +332,7 @@ func TestNormalizeCoreURLRequiresHTTPS(t *testing.T) {
 	require.ErrorIs(t, err, ErrCoreAPIURLMustUseHTTPS)
 }
 
-// noopRestartService stubs out the post-enrollment systemctl restart so the
-// agent enrollment tests exercise config/credential placement without touching
-// the host's service manager (which fails with "Interactive authentication
-// required" off-root and would otherwise make these tests environment-dependent).
+// Keep enrollment tests independent of the host's service manager.
 func noopRestartService(context.Context) error { return nil }
 
 func testAgentBundle(t *testing.T, overrides string) *bytes.Reader {
@@ -347,44 +361,29 @@ type agentBundleSpec struct {
 func withAgentConfig(body string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.config = body }
 }
-
 func withOverrides(content string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.overrides = content }
 }
-
 func withNATSCreds(content string) agentBundleOpt {
 	return func(s *agentBundleSpec) { s.natsCreds = content }
 }
-
-func withCAChain(body []byte) agentBundleOpt {
-	return func(s *agentBundleSpec) { s.caChain = body }
-}
+func withCAChain(body []byte) agentBundleOpt { return func(s *agentBundleSpec) { s.caChain = body } }
 
 func testAgentBundleWith(t *testing.T, options ...agentBundleOpt) *bytes.Reader {
 	t.Helper()
-
 	spec := &agentBundleSpec{}
 	for _, opt := range options {
 		opt(spec)
 	}
-
 	var archive bytes.Buffer
 	gzw := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gzw)
-
 	writeBundleFile := func(name string, body []byte) {
 		t.Helper()
-
-		hdr := &tar.Header{
-			Name: name,
-			Size: int64(len(body)),
-			Mode: 0o600,
-		}
-		require.NoError(t, tw.WriteHeader(hdr))
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Size: int64(len(body)), Mode: 0o600}))
 		_, err := tw.Write(body)
 		require.NoError(t, err)
 	}
-
 	config := spec.config
 	if config == "" {
 		config = `{"agent_id":"agent-1"}`
@@ -397,21 +396,14 @@ func testAgentBundleWith(t *testing.T, options ...agentBundleOpt) *bytes.Reader 
 		caChain = []byte("ca")
 	}
 	writeBundleFile("edge-package-test/certs/ca-chain.pem", caChain)
-
 	if spec.overrides != "" {
-		writeBundleFile(
-			"edge-package-test/config/agent-env-overrides.env",
-			[]byte(spec.overrides),
-		)
+		writeBundleFile("edge-package-test/config/agent-env-overrides.env", []byte(spec.overrides))
 	}
-
 	if spec.natsCreds != "" {
 		writeBundleFile("edge-package-test/creds/nats.creds", []byte(spec.natsCreds))
 	}
-
 	require.NoError(t, tw.Close())
 	require.NoError(t, gzw.Close())
-
 	return bytes.NewReader(archive.Bytes())
 }
 
@@ -446,19 +438,12 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "agent.json")
-	certDir := filepath.Join(dir, "certs")
+	configPath, certDir := filepath.Join(dir, "agent.json"), filepath.Join(dir, "certs")
 
-	// Pre-seed 6 older timestamped backups for both file and directory, plus an unrelated file.
-	timestamps := []string{
-		"20260101-000001",
-		"20260101-000002",
-		"20260101-000003",
-		"20260101-000004",
-		"20260101-000005",
-		"20260101-000006",
-	}
-	for _, ts := range timestamps {
+	for _, ts := range []string{
+		"20260101-000001", "20260101-000002", "20260101-000003",
+		"20260101-000004", "20260101-000005", "20260101-000006",
+	} {
 		require.NoError(t, os.WriteFile(configPath+".bak."+ts, []byte(ts), 0o644))
 		bdir := certDir + ".bak." + ts
 		require.NoError(t, os.MkdirAll(bdir, 0o755))
@@ -473,15 +458,21 @@ func TestBackupPrunesOldBackupsKeepingLatestN(t *testing.T) {
 	assert.FileExists(t, backupPath)
 
 	require.NoError(t, os.MkdirAll(certDir, 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(certDir, "component.pem"), []byte("current"), 0o600))
+	keyPath := filepath.Join(certDir, "component-key.pem")
+	require.NoError(t, os.WriteFile(keyPath, []byte("current"), 0o644))
 	backupDir, err := backupAgentCertificates(certDir)
 	require.NoError(t, err)
-	assert.DirExists(t, backupDir)
+	savedKey := filepath.Join(backupDir, "component-key.pem")
+	info, err := os.Stat(savedKey)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	require.NoError(t, os.WriteFile(keyPath, []byte("renewed"), 0o600))
+	saved, err := os.ReadFile(savedKey)
+	require.NoError(t, err)
+	require.Equal(t, "current", string(saved), "renewing a certificate must leave the snapshot unchanged")
 
-	// Unrelated manual backup must remain untouched.
 	assert.FileExists(t, unrelated)
 
-	// Oldest two timestamped backups must be pruned, keeping exactly maxAgentAssetBackups total.
 	assert.NoFileExists(t, configPath+".bak.20260101-000001")
 	assert.NoFileExists(t, configPath+".bak.20260101-000002")
 	assert.FileExists(t, configPath+".bak.20260101-000003")

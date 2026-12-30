@@ -136,12 +136,12 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 	certFreeBundle := buildCollectorTarball(t, map[string]string{
 		"config/otel.toml":          otelSettings,
-		"config/log-collector.toml": launcherSettings,
+		"config/log-collector.toml": otelLauncherSettings,
 		"creds/nats.creds":          "otel-creds",
 	})
 	bundledCertsBundle := buildCollectorTarball(t, map[string]string{
 		"config/otel.toml":          otelSettings,
-		"config/log-collector.toml": launcherSettings,
+		"config/log-collector.toml": otelLauncherSettings,
 		"certs/collector.pem":       "bundled-cert\n",
 		"certs/collector-key.pem":   "bundled-key\n",
 		"certs/ca-chain.pem":        "bundled-ca\n",
@@ -169,8 +169,8 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		err := EnrollCollectorFromToken(context.Background(), opts)
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 		assert.False(t, consumed.Load())
-		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
-		assert.False(t, fileExists(filepath.Join(credsDir, defaultCollectorNATSCredsName)))
+		assert.NoFileExists(t, filepath.Join(configDir, "log-collector.toml"))
+		assert.NoFileExists(t, filepath.Join(credsDir, defaultCollectorNATSCredsName))
 
 		require.NoError(t, os.MkdirAll(certsDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(certsDir, "collector.pem"), []byte("host-cert\n"), 0o644))
@@ -186,7 +186,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
 		assertInstalledSetting(t, configDir, "otel.toml", filepath.Join(certsDir, "ca-chain.pem"), "nats", "tls", "ca_file")
-		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", filepath.Join(configDir, "otel.toml"), "otel", "config_file")
 	})
 
 	t.Run("preserves single-use token when bundled certs conflict under skip-overwrite", func(t *testing.T) {
@@ -211,7 +211,7 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		err := EnrollCollectorFromToken(context.Background(), opts)
 		require.ErrorIs(t, err, ErrCollectorCertsExist)
 		assert.False(t, consumed.Load())
-		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
+		assert.NoFileExists(t, filepath.Join(configDir, "otel.toml"))
 
 		opts.SkipOverwrite = false
 		require.NoError(t, EnrollCollectorFromToken(context.Background(), opts))
@@ -252,14 +252,14 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 
 		scopedCredsPath := filepath.Join(credsDir, defaultCollectorNATSCredsName)
 		assertInstalledSetting(t, configDir, "otel.toml", scopedCredsPath, "nats", "creds_file")
-		assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
+		assertInstalledSetting(t, configDir, "log-collector.toml", filepath.Join(configDir, "otel.toml"), "otel", "config_file")
 		assert.FileExists(t, scopedCredsPath)
 	})
 
 	t.Run("rejects partial bundled certs even when host certs exist", func(t *testing.T) {
 		partialBundle := buildCollectorTarball(t, map[string]string{
 			"config/otel.toml":          otelSettings,
-			"config/log-collector.toml": launcherSettings,
+			"config/log-collector.toml": otelLauncherSettings,
 			"certs/collector.pem":       "only-cert\n",
 			"creds/nats.creds":          "otel-creds",
 		})
@@ -287,8 +287,8 @@ func TestEnrollCollectorHostProvisionedCertsContract(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrCollectorBundleIncomplete)
 		require.ErrorContains(t, err, "partial bundled certificates")
-		assert.False(t, fileExists(filepath.Join(configDir, "otel.toml")))
-		assert.False(t, fileExists(filepath.Join(configDir, "log-collector.toml")))
+		assert.NoFileExists(t, filepath.Join(configDir, "otel.toml"))
+		assert.NoFileExists(t, filepath.Join(configDir, "log-collector.toml"))
 		certData, err := os.ReadFile(filepath.Join(certsDir, "collector.pem"))
 		require.NoError(t, err)
 		assert.Equal(t, "host-cert\n", string(certData))
@@ -308,7 +308,14 @@ ca_file = "/etc/serviceradar/certs/ca-chain.pem"
 cert_file = "/etc/serviceradar/certs/collector.pem"
 key_file = "/etc/serviceradar/certs/collector-key.pem"
 ca_file = "/etc/serviceradar/certs/ca-chain.pem"`
-	launcherSettings = `[rules.nats]
+	syslogLauncher = `[flowgger]
+enabled = true
+config_file = "/etc/serviceradar/flowgger.toml"
+[otel]
+enabled = false
+config_file = "/etc/serviceradar/otel.toml"
+`
+	launcherSettings = syslogLauncher + `[rules.nats]
 creds_file = "/etc/serviceradar/creds/nats-collector.creds"`
 )
 
@@ -372,7 +379,7 @@ func TestEnrollCollectorInstallsRoleScopedNATSCredsAndRewritesConfig(t *testing.
 	creds, err := os.ReadFile(scopedCredsPath)
 	require.NoError(t, err)
 	assert.Equal(t, "collector-creds", string(creds))
-	assert.False(t, fileExists(filepath.Join(credsDir, "nats.creds")))
+	assert.NoFileExists(t, filepath.Join(credsDir, "nats.creds"))
 
 	assertInstalledSetting(t, configDir, "flowgger.toml", scopedCredsPath, "output", "nats_creds_file")
 	assertInstalledSetting(t, configDir, "log-collector.toml", scopedCredsPath, "rules", "nats", "creds_file")
