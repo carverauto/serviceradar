@@ -61,7 +61,10 @@ defmodule ServiceRadar.AgentConfig.ConfigInvalidator do
 
   @impl true
   def init(opts) do
-    if Process.whereis(ServiceRadar.PubSub) do
+    # Nodes without Repo (for example agent-gateway) cannot compile or push
+    # configs from DB state, so never subscribe them to registration churn.
+    if Application.get_env(:serviceradar_core, :repo_enabled, true) != false and
+         Process.whereis(ServiceRadar.PubSub) do
       Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "agent:registrations")
     end
 
