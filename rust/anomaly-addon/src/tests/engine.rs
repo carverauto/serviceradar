@@ -13,9 +13,9 @@ use addon_sdk::metric_pb::{Metric, MetricPoint, MetricResource};
 use serviceradar_anomaly_core::{HOURS_PER_WEEK, SaturationGate, SeasonalBucket};
 
 use crate::engine::*;
-use crate::identity::{metric_class, seasonal_series_key, series_key_for};
-use crate::metrics_classify::counter_series_profile;
 use crate::verdict::{cusum_drift_record, verdict_record};
+use serviceradar_anomaly_engine::identity::{metric_class, seasonal_series_key, series_key_for};
+use serviceradar_anomaly_engine::metrics_classify::counter_series_profile;
 
 /// The disk saturation profile the add-on assigns to a `sysmon.disk` series:
 /// 1-point std floor, 5% CV floor, directional gate above 80%. Kept in the

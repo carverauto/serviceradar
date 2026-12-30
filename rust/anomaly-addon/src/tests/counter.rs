@@ -6,7 +6,7 @@
 use addon_sdk::metric_pb::{Metric, MetricPoint};
 
 use super::support::entry;
-use crate::metrics_classify::{counter_width, max_counter_rate_per_second};
+use serviceradar_anomaly_engine::metrics_classify::{counter_width, max_counter_rate_per_second};
 
 #[test]
 fn counter_width_prefers_typed_metric_field() {

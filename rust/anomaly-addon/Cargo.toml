@@ -23,6 +23,7 @@ prost = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 serviceradar-anomaly-core = { path = "../anomaly-core" }
+serviceradar-anomaly-engine = { path = "../anomaly-engine" }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 tokio-stream = { workspace = true, features = ["sync"] }

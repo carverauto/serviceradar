@@ -18,7 +18,7 @@ use super::types::CusumDirection;
 /// eviction when a new key would otherwise hit the memory cap. This matches the
 /// counter discontinuity gap: after two hours the old sample is no longer useful
 /// for rate derivation or anomaly baseline continuity.
-pub(crate) const STATE_EVICTION_MAX_AGE_NS: u64 = COUNTER_MAX_GAP_NS;
+pub const STATE_EVICTION_MAX_AGE_NS: u64 = COUNTER_MAX_GAP_NS;
 
 /// The retained baseline for one series. The rolling accumulator is recomputed
 /// from `window_tail` each evaluation (the stateless path), so only the bounded
@@ -173,15 +173,15 @@ pub(crate) struct CounterState {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct HostCpuAggregateSample {
-    pub(crate) mean_value: f64,
-    pub(crate) observed_at_unix_nano: u64,
-    pub(crate) slot_start_unix_nano: u64,
-    pub(crate) core_count: u32,
-    pub(crate) cores_above_gate: u32,
-    pub(crate) fraction_above_gate: f64,
-    pub(crate) peak_value: f64,
-    pub(crate) peak_at_unix_nano: u64,
+pub struct HostCpuAggregateSample {
+    pub mean_value: f64,
+    pub observed_at_unix_nano: u64,
+    pub slot_start_unix_nano: u64,
+    pub core_count: u32,
+    pub cores_above_gate: u32,
+    pub fraction_above_gate: f64,
+    pub peak_value: f64,
+    pub peak_at_unix_nano: u64,
 }
 
 #[derive(Clone, Copy, Debug)]

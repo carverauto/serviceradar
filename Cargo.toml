@@ -53,6 +53,7 @@ members = [
     "rust/addon-sdk",
     "rust/otel-addon",
     "rust/anomaly-core",
+    "rust/anomaly-engine",
     "rust/anomaly-addon",
     "rust/anomaly-disposition",
     "rust/protoc-plugins",

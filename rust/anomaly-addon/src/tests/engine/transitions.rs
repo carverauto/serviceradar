@@ -101,9 +101,11 @@ fn rolling_spike_adopts_a_stable_regime_and_rebuilds_the_baseline() {
     assert_eq!(adopted.verdict.next_consecutive_anomalous, 0);
     assert!(
         engine
+            .export_checkpoint()
             .series
-            .get("regime")
-            .expect("series state")
+            .iter()
+            .find(|entry| entry.series_key == "regime")
+            .expect("series checkpoint")
             .window_tail
             .iter()
             .filter(|value| **value >= 1_000.0)

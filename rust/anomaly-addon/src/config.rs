@@ -29,7 +29,7 @@ use crate::engine::{
 };
 
 pub(crate) const ADDON_ID: &str = "anomaly";
-pub(crate) const ADDON_VERSION: &str = "0.3.29";
+pub(crate) const ADDON_VERSION: &str = "0.3.30";
 pub(crate) const VERDICT_CHANNEL_DEPTH: usize = 256;
 pub(crate) const ACK_CHANNEL_DEPTH: usize = 64;
 pub(crate) const OCSF_CLASS_EVENT_LOG_ACTIVITY: i64 = 1008;
@@ -155,7 +155,7 @@ pub(crate) struct AddonConfig {
     pub(crate) scoring_stale_after_secs: Option<u64>,
     /// Optional per-series hour-of-week seasonal baselines delivered from core,
     /// keyed by the canonical `<device_uid>|<metric_name>` (central's `series:uid`
-    /// profile keyspace — see [`crate::identity::seasonal_series_key`]), NOT the
+    /// profile keyspace — see [`serviceradar_anomaly_engine::identity::seasonal_series_key`]), NOT the
     /// fine detector series key. Each carries up to 168 `(dow, hod)` buckets with a
     /// robust `{center, scale}` summary the detector deseasonalizes against.
     /// Omitted/empty keeps every series on the rolling-only path (back-compat).

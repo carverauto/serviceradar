@@ -20,7 +20,7 @@ use super::support::{
 use crate::engine::{DetectorEngine, EngineConfig, MetricClassOverride};
 use crate::frame::process_frame;
 use crate::health::{EngineHealthSnapshot, ScoringHealth};
-use crate::identity::safe_component;
+use serviceradar_anomaly_engine::identity::safe_component;
 
 fn tag_component(key: &str, value: &str) -> String {
     safe_component(&format!("tag_{}", hex::encode(key.as_bytes())), value)

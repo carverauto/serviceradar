@@ -374,11 +374,18 @@ fn cusum_anchor_scale_refreshes_from_current_window_without_moving_center() {
             .evaluate_transition("s", v, ts, always_drift_profile())
             .expect("verdict");
     }
-    let (initial_center, initial_scale) = engine
-        .series
-        .get("s")
-        .and_then(|state| state.cusum_anchor)
-        .expect("cusum anchor warmed");
+    let (initial_center, initial_scale) = {
+        let checkpoint = engine.export_checkpoint();
+        let state = checkpoint
+            .series
+            .iter()
+            .find(|entry| entry.series_key == "s")
+            .expect("series checkpoint");
+        (
+            state.cusum_anchor_mean.expect("cusum anchor mean warmed"),
+            state.cusum_anchor_scale.expect("cusum anchor scale warmed"),
+        )
+    };
 
     for i in 0..20u64 {
         let v = 100.0 + if i % 2 == 0 { 20.0 } else { -20.0 };
@@ -387,11 +394,22 @@ fn cusum_anchor_scale_refreshes_from_current_window_without_moving_center() {
             .expect("verdict");
     }
 
-    let (refreshed_center, refreshed_scale) = engine
-        .series
-        .get("s")
-        .and_then(|state| state.cusum_anchor)
-        .expect("cusum anchor remains present");
+    let (refreshed_center, refreshed_scale) = {
+        let checkpoint = engine.export_checkpoint();
+        let state = checkpoint
+            .series
+            .iter()
+            .find(|entry| entry.series_key == "s")
+            .expect("series checkpoint");
+        (
+            state
+                .cusum_anchor_mean
+                .expect("cusum anchor mean remains present"),
+            state
+                .cusum_anchor_scale
+                .expect("cusum anchor scale remains present"),
+        )
+    };
     assert_eq!(
         refreshed_center, initial_center,
         "scale refresh must not move the frozen drift center"
@@ -424,9 +442,14 @@ fn cusum_always_mode_refreshes_idle_anchor_after_max_age() {
             .expect("verdict");
     }
     let (initial_center, initial_captured_at) = {
-        let state = engine.series.get("s").expect("series state");
+        let checkpoint = engine.export_checkpoint();
+        let state = checkpoint
+            .series
+            .iter()
+            .find(|entry| entry.series_key == "s")
+            .expect("series checkpoint");
         (
-            state.cusum_anchor.expect("anchor warmed").0,
+            state.cusum_anchor_mean.expect("anchor warmed"),
             state
                 .cusum_anchor_captured_at_unix_nano
                 .expect("anchor capture timestamp"),
@@ -444,8 +467,13 @@ fn cusum_always_mode_refreshes_idle_anchor_after_max_age() {
         );
     }
 
-    let state = engine.series.get("s").expect("series state");
-    let (refreshed_center, _scale) = state.cusum_anchor.expect("anchor still present");
+    let checkpoint = engine.export_checkpoint();
+    let state = checkpoint
+        .series
+        .iter()
+        .find(|entry| entry.series_key == "s")
+        .expect("series checkpoint");
+    let refreshed_center = state.cusum_anchor_mean.expect("anchor still present");
     assert!(
         refreshed_center > initial_center + 50.0,
         "idle anchor should refresh to the new rolling level"

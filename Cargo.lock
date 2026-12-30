@@ -6842,6 +6842,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serviceradar-anomaly-core",
+ "serviceradar-anomaly-engine",
  "sha2 0.11.0",
  "tokio",
  "tokio-stream",
@@ -6867,6 +6868,18 @@ dependencies = [
  "deep_causality_core",
  "rustler",
  "serviceradar-anomaly-core",
+]
+
+[[package]]
+name = "serviceradar-anomaly-engine"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "serviceradar-anomaly-core",
+ "serviceradar-metric-proto",
+ "sha2 0.11.0",
 ]
 
 [[package]]

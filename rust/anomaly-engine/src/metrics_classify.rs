@@ -6,24 +6,36 @@
 //! Per-metric classification: process exclusion, cumulative-counter detection,
 //! saturation-gauge classes, and the per-series fidelity [`SeriesProfile`].
 
-use addon_sdk::metric_pb::{Metric, MetricKind, MetricPoint, MetricTemporality};
 use serviceradar_anomaly_core::SaturationGate;
+use serviceradar_metric_proto::pb::{Metric, MetricKind, MetricPoint, MetricTemporality};
 
 use crate::engine::{BurstEnvelope, DriftMode, SeriesProfile};
 use crate::identity::{metadata_f64_value, metadata_u32_value};
 
-pub(crate) const CPU_EVALUATION_INTERVAL_NS: u64 = 30 * 1_000_000_000;
+pub const CPU_EVALUATION_INTERVAL_NS: u64 = 30 * 1_000_000_000;
 
-pub(crate) fn is_process_metric(metric: &Metric) -> bool {
+pub fn is_process_metric(metric: &Metric) -> bool {
     metric.metric_type == "process" || metric.name.starts_with("process.")
 }
 
-/// A cumulative-monotonic counter (SNMP interface octets/packets, etc.): a SUM
-/// kind, cumulative temporality, monotonic. Mirrors central
+/// Static configuration gauges and collector self-telemetry that must never
+/// allocate anomaly baseline state or trigger device anomaly findings.
+pub fn is_excluded_gnmi_metric(metric: &Metric) -> bool {
+    metric.name == "gnmi.interface.mtu" || metric.name.starts_with("gnmi.collector.")
+}
+
+/// Returns `true` when a metric should be skipped before allocating detector
+/// or counter state.
+pub fn should_skip_metric(metric: &Metric) -> bool {
+    is_process_metric(metric) || is_excluded_gnmi_metric(metric)
+}
+
+/// A cumulative-monotonic counter (SNMP/gNMI interface octets/packets, etc.): a
+/// SUM kind, cumulative temporality, monotonic. Mirrors central
 /// `CounterNormalizer.cumulative_monotonic?` so the same series are rate-derived
 /// at the edge and centrally. Such a metric's points are rate-normalized (not
 /// dropped) before scoring.
-pub(crate) fn is_cumulative_counter(metric: &Metric) -> bool {
+pub fn is_cumulative_counter(metric: &Metric) -> bool {
     metric.is_monotonic
         && metric.temporality == MetricTemporality::Cumulative as i32
         && metric.kind == MetricKind::Sum as i32
@@ -35,7 +47,7 @@ pub(crate) fn is_cumulative_counter(metric: &Metric) -> bool {
 /// z-based with no dispersion floors (counters, interface rates, ICMP RTT, and
 /// any unclassified metric). The class drives the fidelity defaults below.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum GaugeClass {
+pub enum GaugeClass {
     Cpu,
     Mem,
     Disk,
@@ -57,7 +69,7 @@ pub(crate) enum GaugeClass {
 /// `disk.used_percent`). Frequency and any other non-percent series under these
 /// types get `None` -> the default profile -> stay purely z-based (catching the
 /// throttling excursion the symmetric z-score detects).
-pub(crate) fn gauge_class(metric: &Metric) -> Option<GaugeClass> {
+pub fn gauge_class(metric: &Metric) -> Option<GaugeClass> {
     if !is_utilization_percent_gauge(metric) {
         return None;
     }
@@ -73,7 +85,7 @@ pub(crate) fn gauge_class(metric: &Metric) -> Option<GaugeClass> {
 /// ends with `usage_percent` (cpu) or `used_percent` (mem/disk). This is the gate
 /// that distinguishes a bounded 0-100% saturation gauge (`cpu.usage_percent`)
 /// from a non-percent series riding the same `metric_type` (`cpu.frequency_hz`).
-pub(crate) fn is_utilization_percent_gauge(metric: &Metric) -> bool {
+pub fn is_utilization_percent_gauge(metric: &Metric) -> bool {
     let name = metric.name.as_str();
     name.ends_with("usage_percent") || name.ends_with("used_percent")
 }
@@ -101,7 +113,7 @@ pub(crate) fn is_utilization_percent_gauge(metric: &Metric) -> bool {
 ///
 /// A non-gauge metric returns the default profile (no floors, no gate): purely
 /// z-based, unchanged from prior behavior.
-pub(crate) fn series_profile_for(metric: &Metric) -> SeriesProfile {
+pub fn series_profile_for(metric: &Metric) -> SeriesProfile {
     match gauge_class(metric) {
         // Disk used_percent: very low variance normally; the live false-fire was
         // disk at ~1.36% with ~0.01 jitter. A 1-point absolute floor + 5% CV
@@ -158,12 +170,18 @@ pub(crate) fn series_profile_for(metric: &Metric) -> SeriesProfile {
     }
 }
 
-pub(crate) fn metric_profile_class(metric: &Metric, metric_class: &str) -> &'static str {
+pub fn metric_profile_class(metric: &Metric, metric_class: &str) -> &'static str {
     match gauge_class(metric) {
         Some(GaugeClass::Cpu) => "cpu",
         Some(GaugeClass::Mem) => "memory",
         Some(GaugeClass::Disk) => "disk",
         None if metric_class == "snmp" || metric_class.starts_with("snmp.") => "interface",
+        None if metric_class == "gnmi"
+            && metric.name.starts_with("gnmi.interface.")
+            && metric.name != "gnmi.interface.mtu" =>
+        {
+            "interface"
+        }
         None if metric_class == "icmp" || metric_class.starts_with("icmp.") => "icmp",
         None => "other",
     }
@@ -177,7 +195,7 @@ const INTERFACE_BYTE_ABS_EFFECT_FLOOR: f64 = 128.0 * 1024.0;
 /// Rate-normalized interface counters are the class most exposed to diurnal
 /// baseline lock-in. Packet and byte rates use different physical units, so the
 /// floors must be family-specific rather than a single magic number.
-pub(crate) fn counter_series_profile(metric: &Metric) -> SeriesProfile {
+pub fn counter_series_profile(metric: &Metric) -> SeriesProfile {
     let name = metric.name.to_ascii_lowercase();
     let packet_rate = name.contains("pkt") || name.contains("packet");
     let byte_rate = name.contains("octet") || name.contains("byte");
@@ -218,7 +236,7 @@ pub(crate) fn counter_series_profile(metric: &Metric) -> SeriesProfile {
     }
 }
 
-pub(crate) fn host_cpu_aggregate_profile() -> SeriesProfile {
+pub fn host_cpu_aggregate_profile() -> SeriesProfile {
     SeriesProfile {
         min_std_floor: 5.0,
         min_cv: 0.10,
@@ -238,7 +256,7 @@ pub(crate) fn host_cpu_aggregate_profile() -> SeriesProfile {
 /// The authoritative counter reading: the typed `raw_value` (the uint string SNMP
 /// carries) when present, else the float `value`. Central prefers `raw_value`
 /// for the same reason — the float can lose precision on a large u64.
-pub(crate) fn counter_raw_value(point: &MetricPoint) -> f64 {
+pub fn counter_raw_value(point: &MetricPoint) -> f64 {
     let raw = point.raw_value.trim();
     if !raw.is_empty()
         && let Ok(parsed) = raw.parse::<f64>()
@@ -252,7 +270,7 @@ pub(crate) fn counter_raw_value(point: &MetricPoint) -> f64 {
 /// The reset-lineage anchor: the counter's start time when set, else the explicit
 /// reset anchor. A change between readings means the counter restarted, so a rate
 /// across it is dropped. Mirrors central's `reset_anchor` preference order.
-pub(crate) fn counter_reset_anchor(point: &MetricPoint) -> String {
+pub fn counter_reset_anchor(point: &MetricPoint) -> String {
     if point.start_time_unix_nano > 0 {
         point.start_time_unix_nano.to_string()
     } else {
@@ -263,7 +281,7 @@ pub(crate) fn counter_reset_anchor(point: &MetricPoint) -> String {
 /// Counter width can arrive as the typed metric field or as legacy metadata keys.
 /// Preserve central's old metadata fallback so a zero proto field does not
 /// silently suppress otherwise-corroborated 32-bit wrap handling.
-pub(crate) fn counter_width(metric: &Metric, point: &MetricPoint) -> u32 {
+pub fn counter_width(metric: &Metric, point: &MetricPoint) -> u32 {
     if metric.counter_width > 0 {
         return metric.counter_width;
     }
@@ -273,7 +291,7 @@ pub(crate) fn counter_width(metric: &Metric, point: &MetricPoint) -> u32 {
         .unwrap_or(0)
 }
 
-pub(crate) fn max_counter_rate_per_second(metric: &Metric, point: &MetricPoint) -> Option<f64> {
+pub fn max_counter_rate_per_second(metric: &Metric, point: &MetricPoint) -> Option<f64> {
     metadata_f64_value(point, &["max_counter_rate_per_second"])
         .or_else(|| metadata_f64_value(metric, &["max_counter_rate_per_second"]))
         .filter(|rate| rate.is_finite() && *rate > 0.0)

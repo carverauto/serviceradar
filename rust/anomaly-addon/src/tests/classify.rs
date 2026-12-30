@@ -5,7 +5,7 @@
 
 use super::support::{metric_named, metric_of_type};
 use crate::engine::DriftMode;
-use crate::metrics_classify::{
+use serviceradar_anomaly_engine::metrics_classify::{
     GaugeClass, counter_series_profile, gauge_class, series_profile_for,
 };
 

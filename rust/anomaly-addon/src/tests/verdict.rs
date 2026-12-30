@@ -9,8 +9,8 @@ use serviceradar_anomaly_core::{ReasonVerdict, SignalVerdict};
 use super::support::entry;
 use crate::config::ADDON_VERSION;
 use crate::engine::{AnomalyEpisode, AnomalyTransition, CusumDirection, CusumDrift};
-use crate::identity::{safe_component, series_key_for};
 use crate::verdict::{anomaly_signal_schema_ref, cusum_drift_record, verdict_record};
+use serviceradar_anomaly_engine::identity::{safe_component, series_key_for};
 
 #[derive(Debug, PartialEq, Eq)]
 struct AddonManifest {
