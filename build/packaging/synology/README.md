@@ -153,11 +153,11 @@ require StarRocks and are unavailable in this package.
 
 ## DSM compatibility
 
-The 1.15.1 web image's default MDEx native library can crash on x86_64 CPUs without
-AVX. The package mounts the same release's legacy CPU build read-only over
-the library inside the web container. Bazel checks the upstream archive hash.
-This workaround applies only to 1.15.1. Repeat the startup test on a non-AVX
-system before supporting a new release. The internal syslog listeners
+The 1.15.1, 1.16.1 and 1.16.2 web images ship the same MDEx native library,
+which can crash on x86_64 CPUs without AVX. For only those versions the SPK
+mounts the portable build of mdex_native 0.3.6 read-only in the web container.
+Bazel checks the upstream archive hash. Verify web startup on a non-AVX
+system before deploying a new release. The internal syslog listeners
 use TCP and UDP 1514 so the collector can run without privileged port access.
 
 A successful DSM stop can still leave Dgraph and the collector with exit

@@ -242,7 +242,7 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
     if agent_host is not None or not listeners.selected:
         agent_access(services, agent_host, lan_ip)
     bind_storage(project)
-    if version == "1.15.1":
+    if version in {"1.15.1", "1.16.1", "1.16.2"}:
         if not services["web-ng"]["image"].endswith(":v" + version):
             raise ValueError("release version and web image differ")
         install_mdex(files, services["web-ng"])
