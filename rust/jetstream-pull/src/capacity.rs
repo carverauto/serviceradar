@@ -60,6 +60,11 @@ pub struct ActivePull {
     pub heartbeat_timeout: Duration,
 }
 
+/// Client-side grace buffer added to the server pull `expires` duration so a
+/// pull is not unsubscribed a round-trip before NATS delivers a final message
+/// or `408 Request Timeout`.
+pub(crate) const EXPIRY_GRACE: Duration = Duration::from_millis(500);
+
 /// Pure sans-I/O tracker for in-flight message/byte budgets and active pull
 /// settlement. Guarantees no capacity is ever stranded after a partial pull (#7812).
 #[derive(Debug, Clone)]
@@ -179,7 +184,7 @@ impl PullCapacity {
             remaining_bytes: requested_bytes,
             received_messages: 0,
             received_bytes: 0,
-            deadline: now + expires,
+            deadline: now + expires.saturating_add(EXPIRY_GRACE),
             last_activity: now,
             heartbeat_timeout,
         });

@@ -168,12 +168,13 @@ fn pull_capacity_detects_expiry_and_missed_heartbeat() {
         .expect("missed heartbeat settles pull");
     assert_eq!(settled.reason, PullSettlementReason::MissedHeartbeat);
 
-    // Without heartbeats, local expiry settles the pull.
+    // Without heartbeats, local expiry settles the pull only after the grace window.
     let mut cap2 = PullCapacity::new(10, 1024);
     cap2.begin_pull(10, 1024, Duration::from_secs(2), Duration::ZERO, now)
         .unwrap();
+    assert!(cap2.check_timeout(now + Duration::from_secs(2)).is_none());
     let settled = cap2
-        .check_timeout(now + Duration::from_secs(2))
+        .check_timeout(now + Duration::from_secs(2) + crate::capacity::EXPIRY_GRACE)
         .expect("expired pull settles");
     assert_eq!(settled.reason, PullSettlementReason::Expired);
 }

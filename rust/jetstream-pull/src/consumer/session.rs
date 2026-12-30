@@ -7,7 +7,7 @@ use async_nats::jetstream::Context;
 use async_nats::jetstream::consumer::pull::BatchConfig;
 use async_nats::jetstream::consumer::{self, AckPolicy, PullConsumer};
 use async_nats::{Client, StatusCode, Subject, Subscriber};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tracing::trace;
 
 mod transport;
@@ -125,7 +125,7 @@ impl PullSession {
         }
 
         let inbox = Subject::from(self.client.new_inbox());
-        let mut subscriber = self
+        let subscriber = self
             .client
             .subscribe(inbox.clone())
             .await
@@ -140,15 +140,9 @@ impl PullSession {
             ..Default::default()
         };
 
-        if let Err(err) = self
-            .consumer
-            .request_batch(batch_config, inbox.clone())
-            .await
-        {
-            let _ = subscriber.unsubscribe().await;
-            return Err(PullError::PullRequest(err.to_string()));
-        }
-
+        // Commit subscriber and pull tracking before sending the pull request
+        // so dropping this future mid-request_batch cannot unsubscribe while
+        // the broker considers the pull live.
         self.capacity.begin_pull(
             effective.batch,
             effective.max_bytes,
@@ -156,8 +150,19 @@ impl PullSession {
             effective.idle_heartbeat,
             Instant::now(),
         )?;
-        self.inbox = Some(inbox);
+        self.inbox = Some(inbox.clone());
         self.subscriber = Some(subscriber);
+
+        if let Err(err) = self.consumer.request_batch(batch_config, inbox).await {
+            self.inbox = None;
+            let subscriber = self.subscriber.take();
+            self.capacity
+                .settle_active_pull(PullSettlementReason::Cancelled);
+            if let Some(mut subscriber) = subscriber {
+                let _ = subscriber.unsubscribe().await;
+            }
+            return Err(PullError::PullRequest(err.to_string()));
+        }
         trace!(
             stream = %self.stream_name(),
             consumer = %self.consumer_name(),
@@ -244,43 +249,62 @@ impl PullSession {
                 return Ok(None);
             }
 
-            let now = Instant::now();
-            if let Some(settlement) = self.capacity.check_timeout(now) {
-                self.finish_pull_transport(settlement);
-                return Ok(None);
-            }
-
-            let Some((pull_timeout_at, timeout_reason)) = self.capacity.next_timeout() else {
-                return Ok(None);
-            };
-            let (sleep_until, is_caller_wait) = match caller_deadline {
-                Some(cd) if cd < pull_timeout_at => (cd, true),
-                _ => (pull_timeout_at, false),
-            };
-
-            let maybe_msg = {
+            // Drain already-queued subscriber frames before evaluating local
+            // timeouts so buffered idle heartbeats or messages keep the pull
+            // alive instead of falsely settling MissedHeartbeat or Expired.
+            let ready_msg = {
                 let Some(sub) = self.subscriber.as_mut() else {
                     self.settle_active_pull(PullSettlementReason::Cancelled);
                     return Ok(None);
                 };
-                if own_timer {
-                    tokio::select! {
-                        msg = sub.next() => Some(msg),
-                        _ = tokio::time::sleep_until(sleep_until.into()) => None,
-                    }
-                } else {
-                    Some(sub.next().await)
-                }
+                sub.next().now_or_never()
             };
 
-            let Some(maybe_msg) = maybe_msg else {
-                if is_caller_wait {
+            let maybe_msg = if let Some(msg) = ready_msg {
+                msg
+            } else {
+                let now = Instant::now();
+                if let Some(settlement) = self.capacity.check_timeout(now) {
+                    self.finish_pull_transport(settlement);
                     return Ok(None);
                 }
-                if let Some(settlement) = self.capacity.settle_active_pull(timeout_reason) {
-                    self.finish_pull_transport(settlement);
+
+                let Some((pull_timeout_at, timeout_reason)) = self.capacity.next_timeout() else {
+                    return Ok(None);
+                };
+                let (sleep_until, is_caller_wait) = match caller_deadline {
+                    Some(cd) if cd < pull_timeout_at => (cd, true),
+                    _ => (pull_timeout_at, false),
+                };
+
+                let polled = {
+                    let Some(sub) = self.subscriber.as_mut() else {
+                        self.settle_active_pull(PullSettlementReason::Cancelled);
+                        return Ok(None);
+                    };
+                    if own_timer {
+                        tokio::select! {
+                            biased;
+                            msg = sub.next() => Some(msg),
+                            _ = tokio::time::sleep_until(sleep_until.into()) => None,
+                        }
+                    } else {
+                        Some(sub.next().await)
+                    }
+                };
+
+                match polled {
+                    Some(msg) => msg,
+                    None => {
+                        if is_caller_wait {
+                            return Ok(None);
+                        }
+                        if let Some(settlement) = self.capacity.settle_active_pull(timeout_reason) {
+                            self.finish_pull_transport(settlement);
+                        }
+                        return Ok(None);
+                    }
                 }
-                return Ok(None);
             };
 
             let Some(raw) = maybe_msg else {
