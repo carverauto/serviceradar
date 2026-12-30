@@ -60,8 +60,7 @@ pub(super) fn drift_severity_id(
 ///
 /// This base band table deliberately stops at High. Critical is not a score
 /// cutpoint: callers must additionally prove class impact and duration.
-#[cfg(test)]
-pub(crate) fn severity_id_from_score(score: f64, confirmed: bool) -> i64 {
+pub fn severity_id_from_score(score: f64, confirmed: bool) -> i64 {
     severity_id_from_score_with_policy(score, confirmed, SeverityPolicy::default())
 }
 

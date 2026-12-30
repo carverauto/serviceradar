@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use addon_sdk::metric_pb::{Metric, MetricPoint, MetricResource};
 
 use super::support::entry;
-use crate::identity::{
+use serviceradar_anomaly_engine::identity::{
     anomaly_device_uid, attested_tags, metric_class, safe_component, seasonal_series_key,
     series_key_for, series_resource_identity,
 };

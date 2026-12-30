@@ -6,7 +6,7 @@
 //! Series-identity resolution: the per-series key, the device/SNMP-target
 //! identity precedence, metadata lookups, and the attested distinguishing tags.
 
-use addon_sdk::metric_pb::{Metric, MetricPoint, MetricResource, StringMapEntry};
+use serviceradar_metric_proto::pb::{Metric, MetricPoint, MetricResource, StringMapEntry};
 
 use crate::verdict::first_non_empty;
 
@@ -31,7 +31,7 @@ const SERIES_DIMENSION_EXCLUDED_KEYS: &[&str] = &[
     "start_time_unix_nano",
 ];
 
-pub(crate) trait MetadataEntries {
+pub trait MetadataEntries {
     fn metadata_entries(&self) -> &[StringMapEntry];
 }
 
@@ -47,15 +47,15 @@ impl MetadataEntries for MetricPoint {
     }
 }
 
-pub(crate) fn metadata_u32_value(source: &impl MetadataEntries, keys: &[&str]) -> Option<u32> {
+pub fn metadata_u32_value(source: &impl MetadataEntries, keys: &[&str]) -> Option<u32> {
     metadata_entry_value(source, keys).and_then(|value| value.parse::<u32>().ok())
 }
 
-pub(crate) fn metadata_f64_value(source: &impl MetadataEntries, keys: &[&str]) -> Option<f64> {
+pub fn metadata_f64_value(source: &impl MetadataEntries, keys: &[&str]) -> Option<f64> {
     metadata_entry_value(source, keys).and_then(|value| value.parse::<f64>().ok())
 }
 
-pub(crate) fn metadata_entry_value<'a>(
+pub fn metadata_entry_value<'a>(
     source: &'a impl MetadataEntries,
     keys: &[&str],
 ) -> Option<&'a str> {
@@ -68,11 +68,7 @@ pub(crate) fn metadata_entry_value<'a>(
     })
 }
 
-pub(crate) fn series_key_for(
-    resource: &MetricResource,
-    metric: &Metric,
-    point: &MetricPoint,
-) -> String {
+pub fn series_key_for(resource: &MetricResource, metric: &Metric, point: &MetricPoint) -> String {
     let partition = if resource.partition.is_empty() {
         "default"
     } else {
@@ -119,11 +115,9 @@ pub(crate) fn series_key_for(
     }
 }
 
-/// Owned `name=<hex(value)>` component. Retained as the reference encoder the
-/// identity tests assert against; production now builds keys in place via
-/// [`push_safe_component`] / [`push_pipe_component`].
-#[cfg(test)]
-pub(crate) fn safe_component(name: &str, value: &str) -> String {
+/// Owned `name=<hex(value)>` component. Matches the in-place encoder used by
+/// [`series_key_for`].
+pub fn safe_component(name: &str, value: &str) -> String {
     let mut buf = String::with_capacity(name.len() + 1 + value.len() * 2);
     push_safe_component(&mut buf, name, value.as_bytes());
     buf
@@ -174,7 +168,7 @@ fn push_pipe_component(buf: &mut String, name: &str, value: &[u8]) {
 /// ([`anomaly_device_uid`]), so the edge resolves the SAME canonical device the
 /// central profile was keyed by. An empty metric name yields an empty key (no
 /// baseline resolves — the rolling-only path, unchanged).
-pub(crate) fn seasonal_series_key(
+pub fn seasonal_series_key(
     resource: &MetricResource,
     metric_class: &str,
     metric: &Metric,
@@ -192,11 +186,19 @@ pub(crate) fn seasonal_series_key(
     if point.if_index > 0 {
         key.push('|');
         key.push_str(&point.if_index.to_string());
+    } else if let Some(if_name) =
+        entry_value(&point.attributes, &["interface"]).filter(|name| !name.is_empty())
+    {
+        // Preserve verbatim slash-containing interface names (e.g. ethernet-1/1,
+        // Ethernet1/1) while prefixing with `if_name=` so numeric names cannot
+        // collide with SNMP `if_index` keys.
+        key.push_str("|if_name=");
+        key.push_str(if_name);
     }
     key
 }
 
-pub(crate) fn series_resource_identity(
+pub fn series_resource_identity(
     resource: &MetricResource,
     metric: &Metric,
     point: &MetricPoint,
@@ -212,7 +214,7 @@ pub(crate) fn series_resource_identity(
     .to_string()
 }
 
-pub(crate) fn anomaly_device_uid<'a>(
+pub fn anomaly_device_uid<'a>(
     resource: &'a MetricResource,
     metric_class: &str,
     metric: &'a Metric,
@@ -227,7 +229,7 @@ pub(crate) fn anomaly_device_uid<'a>(
     ])
 }
 
-pub(crate) fn metric_class(metric: &Metric) -> &str {
+pub fn metric_class(metric: &Metric) -> &str {
     if metric.metric_type.is_empty() {
         "metric"
     } else {
@@ -239,7 +241,7 @@ pub(crate) fn metric_class(metric: &Metric) -> &str {
 // (#4290): the addon orders `resource.target_device_ip → metadata → tags[host] →
 // tags[target]`, while Elixir checks `tags[host]` before metadata — they converge
 // only because both canonicalize through `DeviceCorrelation.resolve`.
-pub(crate) fn snmp_target_identity<'a>(
+pub fn snmp_target_identity<'a>(
     resource: &'a MetricResource,
     metric_class: &str,
     metric: &'a Metric,
@@ -263,11 +265,11 @@ pub(crate) fn snmp_target_identity<'a>(
     .unwrap_or("")
 }
 
-pub(crate) fn is_snmp_metric_class(metric_class: &str) -> bool {
+pub fn is_snmp_metric_class(metric_class: &str) -> bool {
     metric_class == "snmp" || metric_class.starts_with("snmp.")
 }
 
-pub(crate) fn target_device_ip_for<'a>(
+pub fn target_device_ip_for<'a>(
     resource: &'a MetricResource,
     metric_class: &str,
     metric: &'a Metric,
@@ -280,7 +282,7 @@ pub(crate) fn target_device_ip_for<'a>(
     }
 }
 
-pub(crate) fn snmp_polled_device_identity<'a>(
+pub fn snmp_polled_device_identity<'a>(
     resource: &'a MetricResource,
     metric_class: &str,
     metric: &'a Metric,
@@ -299,7 +301,7 @@ pub(crate) fn snmp_polled_device_identity<'a>(
     .unwrap_or("")
 }
 
-pub(crate) fn entry_value<'a>(entries: &'a [StringMapEntry], keys: &[&str]) -> Option<&'a str> {
+pub fn entry_value<'a>(entries: &'a [StringMapEntry], keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|key| {
         entries
             .iter()
@@ -369,7 +371,7 @@ fn push_tag_component(buf: &mut String, key: &str, value: &str) {
 /// `core_id`/`mount_point`), point winning on a key collision. The raw attested
 /// set is forwarded as-is; central applies its own identity/volatile-key
 /// exclusions when it recomputes the canonical series_key.
-pub(crate) fn attested_tags(
+pub fn attested_tags(
     metric: &Metric,
     point: &MetricPoint,
 ) -> serde_json::Map<String, serde_json::Value> {

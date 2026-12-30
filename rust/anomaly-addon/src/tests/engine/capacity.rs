@@ -32,9 +32,10 @@ fn restore_checkpoint_caps_counter_state() {
 
     assert_eq!(restored.restore_checkpoint(checkpoint, 4, u64::MAX), 0);
     assert_eq!(restored.counter_count(), 2);
-    assert!(!restored.counters.contains_key("c1"));
-    assert!(restored.counters.contains_key("c2"));
-    assert!(restored.counters.contains_key("c3"));
+    let restored_counters = restored.export_checkpoint().counters;
+    assert!(!restored_counters.iter().any(|c| c.series_key == "c1"));
+    assert!(restored_counters.iter().any(|c| c.series_key == "c2"));
+    assert!(restored_counters.iter().any(|c| c.series_key == "c3"));
 }
 
 #[test]
@@ -198,9 +199,10 @@ fn restore_checkpoint_caps_series_state_by_freshness() {
 
     assert_eq!(restored.restore_checkpoint(checkpoint, 4, u64::MAX), 2);
     assert_eq!(restored.series_count(), 2);
-    assert!(!restored.series.contains_key("oldest"));
-    assert!(restored.series.contains_key("middle"));
-    assert!(restored.series.contains_key("freshest"));
+    let restored_series = restored.export_checkpoint().series;
+    assert!(!restored_series.iter().any(|s| s.series_key == "oldest"));
+    assert!(restored_series.iter().any(|s| s.series_key == "middle"));
+    assert!(restored_series.iter().any(|s| s.series_key == "freshest"));
 }
 
 #[test]

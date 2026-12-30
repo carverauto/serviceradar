@@ -13,21 +13,21 @@ use super::state::CounterState;
 /// A gap longer than this between two counter readings is treated as a
 /// discontinuity (agent restart, missed polls) rather than a rate. 2 hours,
 /// matching central `CounterNormalizer`'s `@default_max_gap_ns`.
-pub(crate) const COUNTER_MAX_GAP_NS: u64 = 2 * 60 * 60 * 1_000_000_000;
+pub const COUNTER_MAX_GAP_NS: u64 = 2 * 60 * 60 * 1_000_000_000;
 
 /// 2^32 — the 32-bit counter modulus and the default max plausible per-second
 /// rate used to sanity-check a wrap (central `@counter32_modulus`).
-pub(crate) const COUNTER32_MODULUS: f64 = 4_294_967_296.0;
+pub const COUNTER32_MODULUS: f64 = 4_294_967_296.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CounterDropCounts {
-    pub(crate) warmup: u64,
-    pub(crate) invalid_sample: u64,
-    pub(crate) at_capacity: u64,
-    pub(crate) reset_lineage: u64,
-    pub(crate) non_monotonic_time: u64,
-    pub(crate) gap: u64,
-    pub(crate) implausible_delta: u64,
+pub struct CounterDropCounts {
+    pub warmup: u64,
+    pub invalid_sample: u64,
+    pub at_capacity: u64,
+    pub reset_lineage: u64,
+    pub non_monotonic_time: u64,
+    pub gap: u64,
+    pub implausible_delta: u64,
 }
 
 impl CounterDropCounts {
@@ -57,7 +57,7 @@ impl CounterDropCounts {
         }
     }
 
-    pub(crate) fn total(&self) -> u64 {
+    pub fn total(&self) -> u64 {
         self.warmup
             .saturating_add(self.invalid_sample)
             .saturating_add(self.at_capacity)
@@ -67,7 +67,7 @@ impl CounterDropCounts {
             .saturating_add(self.implausible_delta)
     }
 
-    pub(crate) fn health_message(&self) -> Option<String> {
+    pub fn health_message(&self) -> Option<String> {
         let total = self.total();
 
         (total > 0).then(|| {
@@ -295,7 +295,7 @@ fn valid_counter_max_rate(max_counter_rate_per_second: Option<f64>) -> Option<f6
     max_counter_rate_per_second.filter(|rate| rate.is_finite() && *rate > 0.0)
 }
 
-pub(crate) fn plausible_counter_delta(
+pub fn plausible_counter_delta(
     delta: f64,
     elapsed_seconds: f64,
     max_rate: Option<f64>,

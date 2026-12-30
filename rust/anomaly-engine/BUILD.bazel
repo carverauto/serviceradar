@@ -1,0 +1,36 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Transport-neutral stateful anomaly engine, classification, identity, and
+# verdict payload construction shared by rust/anomaly-addon and JetStream
+# anomaly scoring services. Must not depend on addon-sdk, tonic, or tokio.
+rust_library(
+    name = "serviceradar_anomaly_engine",
+    srcs = glob(["src/**/*.rs"]),
+    crate_name = "serviceradar_anomaly_engine",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/anomaly-core:serviceradar_anomaly_core",
+        "//rust/metric-proto:serviceradar_metric_proto",
+    ],
+)
+
+rust_test(
+    name = "serviceradar_anomaly_engine_test",
+    crate = ":serviceradar_anomaly_engine",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/anomaly-core:serviceradar_anomaly_core",
+        "//rust/metric-proto:serviceradar_metric_proto",
+    ],
+)

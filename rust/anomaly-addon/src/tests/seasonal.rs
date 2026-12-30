@@ -14,7 +14,7 @@ use addon_sdk::metric_pb::{Metric, MetricPoint, MetricResource};
 use serviceradar_anomaly_core::{HOURS_PER_WEEK, SeasonalBucket};
 
 use crate::engine::{DetectorEngine, EngineConfig, SeasonalProfile, SeriesProfile};
-use crate::identity::{metric_class, seasonal_series_key, series_key_for};
+use serviceradar_anomaly_engine::identity::{metric_class, seasonal_series_key, series_key_for};
 
 /// A memory `used_percent` sample for one device, exactly as the agent's local
 /// metric feed presents it to the add-on (canonical `device_id` on the resource,

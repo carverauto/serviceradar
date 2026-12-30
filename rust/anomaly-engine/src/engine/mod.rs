@@ -43,12 +43,11 @@ use episode::{
 };
 use seasonal_profile::SeasonalContext;
 use state::{CounterState, HostCpuSlotState, SeriesState};
-pub(crate) use state::{HostCpuAggregateSample, STATE_EVICTION_MAX_AGE_NS};
+pub use state::{HostCpuAggregateSample, STATE_EVICTION_MAX_AGE_NS};
 
-use counter::CounterDropCounts;
-
-#[cfg(test)]
-pub(crate) use counter::{COUNTER32_MODULUS, plausible_counter_delta};
+pub use counter::{
+    COUNTER_MAX_GAP_NS, COUNTER32_MODULUS, CounterDropCounts, plausible_counter_delta,
+};
 
 /// Default CUSUM slack (reference value `k`) in sigma units. The standard tabular
 /// CUSUM value: only a standardized deviation beyond `k` accumulates.
@@ -268,7 +267,7 @@ fn drift_episode(state: &SeriesState, ended_at_unix_nano: u64) -> Option<Anomaly
 /// Samples the rolling window must hold before the drift anchor is captured: the
 /// configured `drift_anchor_min_samples`, never below `min_samples` and never
 /// above the window itself.
-pub(crate) fn drift_anchor_min_samples(config: &EngineConfig) -> usize {
+pub fn drift_anchor_min_samples(config: &EngineConfig) -> usize {
     config
         .drift_anchor_min_samples
         .max(config.min_samples)
@@ -634,7 +633,7 @@ pub struct DetectorEngine {
     /// Last cumulative-counter reading per series, for rate normalization.
     pub(crate) counters: HashMap<String, CounterState>,
     /// Counted reasons why counter readings did not produce a rate sample.
-    pub(crate) counter_drop_counts: CounterDropCounts,
+    pub counter_drop_counts: CounterDropCounts,
     /// Per-host CPU aggregate slot state, keyed by the host-level CPU series key.
     pub(crate) host_cpu_slots: HashMap<String, HostCpuSlotState>,
     /// Last sample timestamp that attempted stale-state eviction at capacity.
@@ -657,10 +656,10 @@ pub struct DetectorEngine {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct EmissionStormUpdate {
-    pub(crate) active: bool,
-    pub(crate) entered: bool,
-    pub(crate) exited: bool,
+pub struct EmissionStormUpdate {
+    pub active: bool,
+    pub entered: bool,
+    pub exited: bool,
 }
 
 impl DetectorEngine {
@@ -690,7 +689,7 @@ impl DetectorEngine {
         self.config.clone()
     }
 
-    pub(crate) fn anomaly_emission_allowed(
+    pub fn anomaly_emission_allowed(
         &self,
         series_key: &str,
         transition: AnomalyTransition,
@@ -715,7 +714,7 @@ impl DetectorEngine {
             .is_none_or(|last| observed_at_unix_nano.saturating_sub(last) >= cooldown_ns)
     }
 
-    pub(crate) fn mark_anomaly_emitted(
+    pub fn mark_anomaly_emitted(
         &mut self,
         series_key: &str,
         transition: AnomalyTransition,
@@ -730,7 +729,7 @@ impl DetectorEngine {
         }
     }
 
-    pub(crate) fn update_emission_storm(
+    pub fn update_emission_storm(
         &mut self,
         governed_non_clear: usize,
         budget_per_tick: usize,
@@ -768,7 +767,7 @@ impl DetectorEngine {
         }
     }
 
-    pub(crate) fn observe_host_cpu_core_sample(
+    pub fn observe_host_cpu_core_sample(
         &mut self,
         aggregate_series_key: &str,
         core_id: &str,
@@ -934,7 +933,7 @@ impl DetectorEngine {
             .any(|denied| denied == metric_name)
     }
 
-    pub(crate) fn metric_class_enabled(&self, class: &str) -> bool {
+    pub fn metric_class_enabled(&self, class: &str) -> bool {
         self.config
             .metric_class_overrides
             .get(class)
@@ -942,7 +941,7 @@ impl DetectorEngine {
             .unwrap_or(true)
     }
 
-    pub(crate) fn severity_policy_for(&self, class: &str) -> SeverityPolicy {
+    pub fn severity_policy_for(&self, class: &str) -> SeverityPolicy {
         self.config
             .metric_class_overrides
             .get(class)
@@ -950,7 +949,7 @@ impl DetectorEngine {
             .unwrap_or_default()
     }
 
-    pub(crate) fn apply_metric_class_override(
+    pub fn apply_metric_class_override(
         &self,
         class: &str,
         mut profile: SeriesProfile,

@@ -13,15 +13,13 @@
 
 #![recursion_limit = "256"]
 
-pub mod engine;
+pub use serviceradar_anomaly_engine::engine;
 
 mod addon;
 mod checkpoint;
 mod config;
 mod frame;
 mod health;
-mod identity;
-mod metrics_classify;
 mod shed;
 mod verdict;
 

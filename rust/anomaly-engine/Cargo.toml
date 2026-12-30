@@ -1,0 +1,18 @@
+[package]
+name = "serviceradar-anomaly-engine"
+version = "0.1.0"
+description = "Transport-neutral stateful anomaly detector engine, metric classification, series identity, and OCSF verdict builders shared by edge and JetStream anomaly scorers."
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+name = "serviceradar_anomaly_engine"
+path = "src/lib.rs"
+
+[dependencies]
+hex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-anomaly-core = { path = "../anomaly-core" }
+serviceradar-metric-proto = { path = "../metric-proto" }
+sha2 = { workspace = true }

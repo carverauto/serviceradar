@@ -24,16 +24,6 @@ use crate::engine::{
     SeverityPolicy, TransitionVerdict,
 };
 use crate::health::{ScoringFrameUpdate, ScoringHealth};
-use crate::identity::{
-    entry_value, is_snmp_metric_class, metric_class, seasonal_series_key, series_key_for,
-    snmp_polled_device_identity,
-};
-use crate::metrics_classify::{
-    CPU_EVALUATION_INTERVAL_NS, GaugeClass, counter_raw_value, counter_reset_anchor,
-    counter_series_profile, counter_width, gauge_class, host_cpu_aggregate_profile,
-    is_cumulative_counter, is_process_metric, max_counter_rate_per_second, metric_profile_class,
-    series_profile_for,
-};
 use crate::shed::{
     EmissionShedReport, EmissionShedSeries, ShedReport, emission_shed_record, shed_record,
 };
@@ -42,6 +32,16 @@ use crate::verdict::{
     verdict_record_with_policy,
 };
 use addon_sdk::TelemetryStream;
+use serviceradar_anomaly_engine::identity::{
+    entry_value, is_snmp_metric_class, metric_class, seasonal_series_key, series_key_for,
+    snmp_polled_device_identity,
+};
+use serviceradar_anomaly_engine::metrics_classify::{
+    CPU_EVALUATION_INTERVAL_NS, GaugeClass, counter_raw_value, counter_reset_anchor,
+    counter_series_profile, counter_width, gauge_class, host_cpu_aggregate_profile,
+    is_cumulative_counter, max_counter_rate_per_second, metric_profile_class, series_profile_for,
+    should_skip_metric,
+};
 
 const OPEN_RESERVE_PERCENT: usize = 20;
 const EMISSION_TOP_SERIES_LIMIT: usize = 5;
@@ -202,9 +202,10 @@ pub(crate) async fn process_frame(
         let mut shed_report: Option<ShedReport> = None;
         let mut candidates: Vec<EmissionCandidate> = Vec::new();
         for metric in &batch.metrics {
-            if is_process_metric(metric) {
-                // Process/PID series are excluded from anomaly centrally
-                // (sample_extractor) and at the edge for the same reason.
+            if should_skip_metric(metric) {
+                // Process/PID series, static gNMI MTU gauges, and collector
+                // self-telemetry are excluded from anomaly scoring before
+                // allocating baseline state.
                 continue;
             }
             if engine.metric_denied(&metric.name) {

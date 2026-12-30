@@ -10,7 +10,7 @@ use crate::AnomalyAddon;
 use crate::checkpoint::{resolve_checkpoint_settings, resolve_scoring_stale_after_ns};
 use crate::config::{AddonConfig, DEFAULT_SCORING_STALE_AFTER_NS};
 use crate::engine::{BurstEnvelope, DetectorEngine, DriftMode, EngineConfig, SeriesProfile};
-use crate::metrics_classify::counter_series_profile;
+use serviceradar_anomaly_engine::metrics_classify::counter_series_profile;
 
 #[test]
 fn config_empty_optional_numbers_fall_back_to_defaults() {
