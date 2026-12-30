@@ -339,6 +339,7 @@ pub fn transform(
                 event_id: "",
                 kind: 7,
                 payload: body_bytes,
+                payload_codec: None,
             };
             outcome = match store_records(&[record], None, &projected, ctx, arena, sinks, outputs) {
                 Ok(result) => result,

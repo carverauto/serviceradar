@@ -27,7 +27,7 @@ mod helpers;
 mod matching;
 pub(crate) use matching::match_row;
 mod horizon;
-mod lazy_json;
+pub(crate) mod lazy_json;
 pub(crate) use lazy_json::optional_text;
 mod ocsf;
 

@@ -39,7 +39,7 @@ pub(super) fn push_kv_str(out: &mut String, first: &mut bool, key: &str, val: &s
 
 /// Returns `true` when `raw` (validated JSON) is a top-level JSON object.
 #[inline]
-pub(super) fn is_json_object(raw: &[u8]) -> bool {
+pub(crate) fn is_json_object(raw: &[u8]) -> bool {
     raw.iter()
         .find(|b| !b.is_ascii_whitespace())
         .is_some_and(|&b| b == b'{')

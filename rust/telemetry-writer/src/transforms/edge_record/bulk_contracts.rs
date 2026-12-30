@@ -26,6 +26,7 @@ pub(super) struct TelemetryRecord<'a> {
     pub(super) event_id: &'a str,
     pub(super) kind: u64,
     pub(super) payload: &'a [u8],
+    pub(super) payload_codec: Option<&'a str>,
 }
 
 fn decode_telemetry_record(bytes: &[u8]) -> DecodeResult<TelemetryRecord<'_>> {
@@ -33,6 +34,7 @@ fn decode_telemetry_record(bytes: &[u8]) -> DecodeResult<TelemetryRecord<'_>> {
         event_id: "",
         kind: 0,
         payload: &[],
+        payload_codec: None,
     };
     let mut r = WireReader::new(bytes);
     while let Some((f, wt)) = r.next_tag().map_err(wire_err)? {
@@ -40,6 +42,15 @@ fn decode_telemetry_record(bytes: &[u8]) -> DecodeResult<TelemetryRecord<'_>> {
             (1, WIRE_LEN_DELIM) => rec.event_id = r.read_str().map_err(wire_err)?,
             (4, WIRE_VARINT) => rec.kind = r.read_varint().map_err(wire_err)?,
             (5, WIRE_LEN_DELIM) => rec.payload = r.read_len_delimited().map_err(wire_err)?,
+            (6, WIRE_LEN_DELIM) => {
+                let entry = r.read_len_delimited().map_err(wire_err)?;
+                let (key, value) = crate::transforms::logs::wire::read_string_map_entry(entry)
+                    .map_err(wire_err)?;
+                if key == "serviceradar.payload_codec" {
+                    let trimmed = value.trim();
+                    rec.payload_codec = (!trimmed.is_empty()).then_some(trimmed);
+                }
+            }
             _ => r.skip(wt).map_err(wire_err)?,
         }
     }
@@ -133,16 +144,49 @@ pub(super) fn store_records(
     use crate::tables::DatasetId;
     use crate::transforms::{TransformOutcome, dispatch_dataset};
     let mut stored = false;
+    let mut projected_json = String::new();
     let before = outputs.unstored_records;
     for (index, record) in records.iter().enumerate() {
-        let (dataset, subject) = match record.kind {
-            1 => (DatasetId::Events, "events.edge"),
-            2 => (DatasetId::Logs, "logs.otel"),
-            3 => (DatasetId::OtelTraces, "otel.traces.raw"),
-            4 => (DatasetId::Logs, "logs.otel"),
-            5 => (DatasetId::OtelMetrics, "otel.metrics.raw"),
-            6 => (DatasetId::OtelMetrics, "otel.metrics.derived"),
-            7 => (DatasetId::Metrics, "metrics.edge"),
+        let (dataset, subject, payload) = match record.kind {
+            1 => {
+                let subject = match record.payload_codec {
+                    Some("otlp.kvlist.v1") => "events.ocsf.collector.v1",
+                    None if !crate::transforms::events::lazy_json::is_json_object(
+                        record.payload,
+                    ) && record.payload.first() == Some(&0x0a) =>
+                    {
+                        "events.ocsf.collector.v1"
+                    }
+                    None => "events.edge",
+                    Some(_) => return Err("unsupported_payload_codec"),
+                };
+                (DatasetId::Events, subject, record.payload)
+            }
+            2 => match record.payload_codec {
+                Some("otlp.kvlist.v1") => {
+                    let Some(json) = crate::transforms::events::collector::project(
+                        record.payload,
+                        &mut projected_json,
+                    ) else {
+                        return Err("invalid_nested_telemetry");
+                    };
+                    (DatasetId::Logs, "logs.edge", json.as_bytes())
+                }
+                None if crate::transforms::logs::wire::looks_like_json(record.payload) => {
+                    (DatasetId::Logs, "logs.edge", record.payload)
+                }
+                None => (DatasetId::Logs, "logs.otel", record.payload),
+                Some(_) => return Err("unsupported_payload_codec"),
+            },
+            3 => (DatasetId::OtelTraces, "otel.traces.raw", record.payload),
+            4 => (DatasetId::Logs, "logs.otel", record.payload),
+            5 => (DatasetId::OtelMetrics, "otel.metrics.raw", record.payload),
+            6 => (
+                DatasetId::OtelMetrics,
+                "otel.metrics.derived",
+                record.payload,
+            ),
+            7 => (DatasetId::Metrics, "metrics.edge", record.payload),
             8 | 9 => continue,
             _ => return Err("unknown_payload_kind"),
         };
@@ -176,7 +220,7 @@ pub(super) fn store_records(
         let nested = MessageView {
             subject,
             otlp_signal: None,
-            payload: record.payload,
+            payload,
             nats_msg_id: Some(identity),
             ..*msg
         };
