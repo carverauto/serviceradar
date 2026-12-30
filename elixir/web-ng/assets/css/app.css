@@ -2382,6 +2382,23 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   padding: 0.5rem 0.65rem;
 }
 
+/* Blueprint overlays/drawers portaled inside .sr-ops-content live in its
+   isolated stacking context (beneath --sr-z-shell), so offset fixed drawers
+   and backdrops below the sticky ops topbar and clear of the left nav rail. */
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay.bp6-overlay-container,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-overlay-backdrop,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-right,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-left,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-top {
+  top: var(--sr-ops-topbar-offset, var(--sr-ops-topbar-height, 4rem));
+}
+
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay.bp6-overlay-container,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-overlay-backdrop,
+.sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-left {
+  left: var(--sr-ops-rail-width, 4.25rem);
+}
+
 /* Log detail viewer: keep stream column inside main, never under the ops rail */
 .sr-log-viewer {
   position: relative;
@@ -7638,6 +7655,28 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
   .sr-ops-content {
     padding: 0.5rem 0.5rem 0.75rem;
+  }
+
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay.bp6-overlay-container,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-overlay-backdrop,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-right,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-left,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-top {
+    top: var(--sr-ops-topbar-offset, 3.25rem);
+  }
+
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay.bp6-overlay-container,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-overlay-backdrop,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-left {
+    left: 0;
+  }
+
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay.bp6-overlay-container,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-overlay-backdrop,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-right,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-left,
+  .sr-ops-content :is(.sr-dashboard-blueprint, .sr-bp6-scope):not(.sr-declarative-builder-fullscreen) .bp6-overlay .bp6-drawer.bp6-position-bottom {
+    bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
   }
 
   .sr-camera-toolbar {

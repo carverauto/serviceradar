@@ -461,4 +461,108 @@ describe("cloud.serviceradar.web-rum Blueprint dashboard", () => {
     await flushUi()
     expect(navigations).toContain("/dashboards/network-performance")
   })
+
+  test("paginates Route Hotspots to 20 rows per page and resets to page 1 on filter change", async () => {
+    const manyRoutes = Array.from({length: 25}, (_, idx) => ({
+      canonical_origin: "https://portal.example.com",
+      metric_path: `/route-${String(idx + 1).padStart(2, "0")}`,
+      beacons: 100 - idx,
+      p75_lcp_ms: 1400 + idx * 20,
+      p75_inp_ms: 85,
+      p75_cls: 0.04,
+      p75_ttfb_ms: 210,
+      error_beacons: 0,
+    }))
+    const frames = structuredClone(sampleFrames).map((frame) =>
+      frame.id === "rum_route_summary" ? {...frame, results: manyRoutes} : frame,
+    )
+
+    const root = createMountRoot()
+    const {host, api} = createHostApi({frames})
+    const mounted = await mountWebRum(root, host, api)
+    activeMounts.push({mounted, root})
+    await flushUi()
+
+    const hotspotsCard = root.querySelector("[data-rum-section='route-hotspots']")
+    expect(hotspotsCard).not.toBeNull()
+    expect(hotspotsCard.querySelectorAll("tbody tr")).toHaveLength(20)
+    expect(hotspotsCard.textContent).toContain("Showing 1–20 of 25")
+    expect(hotspotsCard.textContent).toContain("/route-01")
+    expect(hotspotsCard.textContent).toContain("/route-20")
+    expect(hotspotsCard.textContent).not.toContain("/route-21")
+
+    const pager = hotspotsCard.querySelector("[data-rum-pagination='route-hotspots']")
+    expect(pager?.textContent).toContain("Page 1 of 2")
+    const nextBtn = Array.from(pager.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Next",
+    )
+    expect(nextBtn).toBeDefined()
+    nextBtn.click()
+    await flushUi()
+
+    expect(hotspotsCard.querySelectorAll("tbody tr")).toHaveLength(5)
+    expect(hotspotsCard.textContent).toContain("Showing 21–25 of 25")
+    expect(hotspotsCard.textContent).toContain("/route-21")
+    expect(hotspotsCard.textContent).toContain("/route-25")
+    expect(hotspotsCard.textContent).not.toContain("/route-01")
+
+    // Changing the search filter resets Route Hotspots back to page 1.
+    const searchInput = root.querySelector("input[placeholder*='Search route']")
+    expect(searchInput).not.toBeNull()
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )?.set
+    nativeValueSetter?.call(searchInput, "route-01")
+    searchInput.dispatchEvent(new Event("input", {bubbles: true}))
+    await flushUi(15)
+
+    expect(hotspotsCard.querySelectorAll("tbody tr")).toHaveLength(1)
+    expect(hotspotsCard.textContent).toContain("/route-01")
+  })
+
+  test("expands LatencyTrendChart SVG viewBox to match its container width", async () => {
+    const originalResizeObserver = globalThis.ResizeObserver
+    const callbacks = []
+    globalThis.ResizeObserver = class MockResizeObserver {
+      constructor(cb) {
+        this.cb = cb
+        callbacks.push(cb)
+      }
+      observe() {}
+      disconnect() {}
+    }
+
+    try {
+      const root = createMountRoot()
+      const {host, api} = createHostApi()
+      const mounted = await mountWebRum(root, host, api)
+      activeMounts.push({mounted, root})
+      await flushUi()
+
+      const wrapper = root.querySelector("[data-rum-trend-chart='true']")
+      expect(wrapper).not.toBeNull()
+      vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue({
+        width: 1180,
+        height: 132,
+        top: 0,
+        left: 0,
+        right: 1180,
+        bottom: 132,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+
+      for (const cb of callbacks) cb()
+      await flushUi()
+
+      const svg = wrapper.querySelector("svg[aria-label='Latency trendline chart']")
+      expect(svg).not.toBeNull()
+      expect(svg.getAttribute("viewBox")).toBe("0 0 1180 132")
+      expect(svg.getAttribute("width")).toBe("100%")
+    } finally {
+      globalThis.ResizeObserver = originalResizeObserver
+    }
+  })
 })
