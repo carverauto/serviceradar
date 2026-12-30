@@ -57,6 +57,13 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows do
         do: row |> Map.take(@fields) |> Map.update!("scale", &Templates.parse_float/1)
   end
 
+  @doc "Whether a catalog match resolves the OID itself rather than only an ancestor prefix."
+  @spec resolved?(map() | nil) :: boolean()
+  def resolved?(%{kind: "column", instance: instance}) when is_list(instance), do: true
+  def resolved?(%{kind: "scalar", instance: instance}) when instance in [[], [0]], do: true
+  def resolved?(%{kind: kind, instance: []}) when kind in ~w(node table row notification), do: true
+  def resolved?(_entry), do: false
+
   defp merge_inputs(row, input) do
     fields = for {key, value} when key in @text_inputs and is_binary(value) <- input, into: %{}, do: {key, value}
     updated = Map.merge(row, fields)
@@ -69,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows do
 
   defp lookup(oid) when is_binary(oid) do
     case MibCatalogLoader.lookup_oid(oid) do
-      {:ok, %{} = entry} -> Map.take(entry, [:module, :name, :instance])
+      {:ok, %{} = entry} -> Map.take(entry, [:module, :name, :instance, :kind])
       _ -> nil
     end
   end

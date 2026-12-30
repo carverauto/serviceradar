@@ -29,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
 
     assigns =
       assigns
-      |> assign(:categories, categories)
+      |> assign(:categories, category_options(categories, assigns.form[:category].value, assigns.editing))
       |> assign(:data_types, data_types)
 
     ~H"""
@@ -83,7 +83,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
             <span class="text-sm font-medium text-sr-ink">Category</span>
           </label>
           <select name={@form[:category].name} class={ui_field_class(class: "w-full")}>
-            <option value="">Select a category...</option>
+            <option value="" selected={@form[:category].value in [nil, ""]}>
+              Select a category...
+            </option>
             <%= for {value, label} <- @categories do %>
               <option value={value} selected={@form[:category].value == value}>{label}</option>
             <% end %>
@@ -137,5 +139,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
       </.form>
     </.ui_modal>
     """
+  end
+
+  defp category_options(categories, current, editing) do
+    original = if editing, do: Map.get(editing, :category)
+
+    extra =
+      [current, original]
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> Enum.reject(&List.keymember?(categories, &1, 0))
+      |> Enum.map(&{&1, &1})
+
+    extra ++ categories
   end
 end

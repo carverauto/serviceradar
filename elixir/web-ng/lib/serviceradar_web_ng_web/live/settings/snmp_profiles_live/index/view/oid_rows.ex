@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.OidRows do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows
+
   attr :rows, :list, required: true, doc: "Rows of `Index.OidRows`"
   attr :data_types, :list, required: true
   attr :can_upload_mibs, :boolean, default: false
@@ -26,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.OidRows do
           {display_name(row["catalog_entry"])}
         </p>
         <.link
-          :if={@can_upload_mibs && is_nil(row["catalog_entry"]) && row["oid"] != ""}
+          :if={@can_upload_mibs && not OidRows.resolved?(row["catalog_entry"]) && row["oid"] != ""}
           href={~p"/settings/snmp/mibs"}
           target="_blank"
           rel="noopener noreferrer"

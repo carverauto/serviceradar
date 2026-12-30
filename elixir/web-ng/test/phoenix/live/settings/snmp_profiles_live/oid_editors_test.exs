@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.OidEditorsTest do
   import Phoenix.ConnTest, only: [build_conn: 0]
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.SNMPProfiles.BuiltinTemplates
+  alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
   alias ServiceRadarWebNGWeb.Settings.SNMPProfileEditorLive
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTemplateModal
@@ -106,47 +108,165 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.OidEditorsTest do
   end
 
   test "the editors put the resolved object and instance before the numeric OID without changing the poll name" do
-    row =
-      %{"oid" => ".1.3.6.1.2.1.2.2.1.8.42", "name" => "operatorLabel", "data_type" => "float"}
-      |> OidRows.new()
-      |> Map.put("catalog_entry", %{module: "EXAMPLE-MIB", name: "portState", instance: [42]})
+    cases = [
+      {".1.3.6.1.2.1.2.2.1.8.42", %{module: "EXAMPLE-MIB", name: "portState", instance: [42], kind: "column"},
+       "EXAMPLE-MIB::portState.42"},
+      {".1.3.6.1.2.1.1.3.0", %{module: "SNMPv2-MIB", name: "sysUpTime", instance: [0], kind: "scalar"},
+       "SNMPv2-MIB::sysUpTime.0"},
+      {".1.3.6.1.2.1.2.2.1.10", %{module: "IF-MIB", name: "ifInOctets", instance: [], kind: "column"},
+       "IF-MIB::ifInOctets"},
+      {".1.3.6.1.2.1.1", %{module: "SNMPv2-MIB", name: "system", instance: [], kind: "node"}, "SNMPv2-MIB::system"}
+    ]
 
     template = Phoenix.Component.to_form(%{}, as: :custom_template)
     target = Phoenix.Component.to_form(%{}, as: :target)
 
-    for html <- [
-          render_component(&CustomTemplateModal.custom_template_modal/1, form: template, oids: [row]),
-          render_component(&TargetModal.target_modal/1, form: target, target_oids: [row])
-        ] do
-      doc = LazyHTML.from_fragment(html)
+    for {oid, entry, expected_name} <- cases do
+      row =
+        %{"oid" => oid, "name" => "operatorLabel", "data_type" => "float"}
+        |> OidRows.new()
+        |> Map.put("catalog_entry", entry)
 
-      assert doc |> LazyHTML.query("[data-role=snmp-name]:first-child") |> LazyHTML.text() |> String.trim() ==
-               "EXAMPLE-MIB::portState.42"
+      for html <- [
+            render_component(&CustomTemplateModal.custom_template_modal/1,
+              form: template,
+              oids: [row],
+              can_upload_mibs: true
+            ),
+            render_component(&TargetModal.target_modal/1,
+              form: target,
+              target_oids: [row],
+              can_upload_mibs: true
+            )
+          ] do
+        doc = LazyHTML.from_fragment(html)
 
-      assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[oid]']"), "value") == [row["oid"]]
-      assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[name]'][id^=oid-row-]"), "value") == ["operatorLabel"]
-      assert LazyHTML.attribute(LazyHTML.query(doc, "select[name$='[data_type]'] option[selected]"), "value") == ["float"]
+        assert doc |> LazyHTML.query("[data-role=snmp-name]:first-child") |> LazyHTML.text() |> String.trim() ==
+                 expected_name
+
+        assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[oid]']"), "value") == [row["oid"]]
+
+        assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[name]'][id^=oid-row-]"), "value") == [
+                 "operatorLabel"
+               ]
+
+        assert LazyHTML.attribute(LazyHTML.query(doc, "select[name$='[data_type]'] option[selected]"), "value") == [
+                 "float"
+               ]
+
+        refute "/settings/snmp/mibs" in LazyHTML.attribute(LazyHTML.query(doc, "a[href]"), "href")
+      end
     end
   end
 
-  test "an unresolved OID stays editable and only a MIB manager gets the upload link" do
+  test "unresolved OIDs and prefix-only matches stay editable, keep prefix labels, and offer upload only to MIB managers" do
     template = Phoenix.Component.to_form(%{}, as: :custom_template)
-    row = %{oid: ".1.3.6.1.4.1.32473.8.7"} |> OidRows.new() |> Map.put("catalog_entry", nil)
+    target = Phoenix.Component.to_form(%{}, as: :target)
 
-    for can_upload <- [false, true] do
-      html =
-        render_component(&CustomTemplateModal.custom_template_modal/1,
-          form: template,
-          oids: [row],
-          can_upload_mibs: can_upload
-        )
+    cases = [
+      {".1.3.6.1.4.1.32473.8.7", %{module: "", name: "ExampleCorp", instance: [8, 7], kind: "enterprise"},
+       "ExampleCorp.8.7"},
+      {".1.3.6.1.4.1.32473", %{module: "", name: "ExampleCorp", instance: [], kind: "enterprise"}, "ExampleCorp"},
+      {".1.3.6.1.2.1.1.99", %{module: "SNMPv2-MIB", name: "system", instance: [99], kind: "node"},
+       "SNMPv2-MIB::system.99"},
+      {".1.3.6.1.2.1.1.3.1", %{module: "SNMPv2-MIB", name: "sysUpTime", instance: [1], kind: "scalar"},
+       "SNMPv2-MIB::sysUpTime.1"},
+      {".1.3.6.1.4.1.32473.8.7", nil, nil}
+    ]
 
-      doc = LazyHTML.from_fragment(html)
+    for {oid, entry, expected_prefix} <- cases, can_upload <- [false, true] do
+      row = %{oid: oid} |> OidRows.new() |> Map.put("catalog_entry", entry)
 
-      assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[oid]']"), "value") == [row["oid"]]
-      links = LazyHTML.attribute(LazyHTML.query(doc, "a[href]"), "href")
-      assert "/settings/snmp/mibs" in links == can_upload
+      for html <- [
+            render_component(&CustomTemplateModal.custom_template_modal/1,
+              form: template,
+              oids: [row],
+              can_upload_mibs: can_upload
+            ),
+            render_component(&TargetModal.target_modal/1,
+              form: target,
+              target_oids: [row],
+              can_upload_mibs: can_upload
+            )
+          ] do
+        doc = LazyHTML.from_fragment(html)
+
+        assert LazyHTML.attribute(LazyHTML.query(doc, "input[name$='[oid]']"), "value") == [oid]
+        name_nodes = LazyHTML.query(doc, "[data-role=snmp-name]")
+
+        if expected_prefix do
+          assert name_nodes |> LazyHTML.text() |> String.trim() == expected_prefix
+        else
+          assert Enum.empty?(name_nodes)
+        end
+
+        links = LazyHTML.attribute(LazyHTML.query(doc, "a[href]"), "href")
+        assert "/settings/snmp/mibs" in links == can_upload
+      end
     end
+  end
+
+  test "editing a copied or imported custom template preserves categories absent from predefined choices" do
+    interface_counters = Enum.find(BuiltinTemplates.all_templates(), &(&1.name == "Interface Counters"))
+    assert interface_counters.category == "Network"
+
+    for category <- [interface_counters.category, "System", "Storage", "Optical"] do
+      editing = %SNMPOIDTemplate{
+        id: Ecto.UUID.generate(),
+        name: "#{interface_counters.name} (Copy)",
+        description: interface_counters.description,
+        vendor: "custom",
+        category: category,
+        oids: [%{oid: ".1.3.6.1.2.1.31.1.1.1.6", name: "ifHCInOctets", data_type: "counter", mode: "walk"}]
+      }
+
+      {:ok, view, _} = live_isolated(build_conn(), SNMPProfileEditorLive, session: %{"editing_template" => editing})
+      assert has_element?(view, "select[name='custom_template[category]'] option[value='#{category}'][selected]")
+
+      [row_id] =
+        view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("[data-role=oid-row]") |> LazyHTML.attribute("id")
+
+      key = String.replace_prefix(row_id, "oid-row-", "")
+      view |> form("#snmp-template-form", %{"oids" => %{key => %{"name" => "inOctets"}}}) |> render_change()
+
+      assert has_element?(view, "select[name='custom_template[category]'] option[value='#{category}'][selected]")
+      assert has_element?(view, "##{row_id}-name[value=inOctets]")
+    end
+
+    predefined_form = Phoenix.Component.to_form(%{"category" => "interface"}, as: :custom_template)
+
+    predefined_doc =
+      LazyHTML.from_fragment(
+        render_component(&CustomTemplateModal.custom_template_modal/1,
+          form: predefined_form,
+          editing: %{category: "interface"}
+        )
+      )
+
+    assert LazyHTML.attribute(
+             LazyHTML.query(predefined_doc, "select[name='custom_template[category]'] option[value='interface']"),
+             "value"
+           ) == ["interface"]
+
+    assert LazyHTML.attribute(
+             LazyHTML.query(predefined_doc, "select[name='custom_template[category]'] option[selected]"),
+             "value"
+           ) == ["interface"]
+
+    blank_form = Phoenix.Component.to_form(%{"category" => nil}, as: :custom_template)
+
+    blank_doc =
+      LazyHTML.from_fragment(
+        render_component(&CustomTemplateModal.custom_template_modal/1,
+          form: blank_form,
+          editing: %{category: nil}
+        )
+      )
+
+    assert LazyHTML.attribute(
+             LazyHTML.query(blank_doc, "select[name='custom_template[category]'] option[value='']"),
+             "value"
+           ) == [""]
   end
 
   test "an edited template preserves unexposed walk limits and stores only the polling fields" do

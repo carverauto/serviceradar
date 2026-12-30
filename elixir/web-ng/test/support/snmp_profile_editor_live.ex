@@ -3,9 +3,11 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfileEditorLive do
 
   use Phoenix.LiveView
 
+  alias AshPhoenix.Form
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events
+  alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTemplateModal
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.ProfilesPanel
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TargetModal
@@ -14,16 +16,41 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfileEditorLive do
   @impl true
   def mount(_params, session, socket) do
     user = %User{id: Ecto.UUID.generate(), role: session["role"] || :admin, status: :active}
+    scope = Scope.for_user(user)
+    editing = session["editing_template"]
 
-    {:ok,
-     assign(socket,
-       current_scope: Scope.for_user(user),
-       selected_profile: %{id: Ecto.UUID.generate()},
-       show_template_browser: false,
-       show_custom_template_modal: false,
-       show_target_modal: false,
-       custom_templates: session["templates"] || []
-     )}
+    socket =
+      assign(socket,
+        current_scope: scope,
+        selected_profile: %{id: Ecto.UUID.generate()},
+        show_template_browser: false,
+        show_custom_template_modal: false,
+        editing_custom_template: nil,
+        show_target_modal: false,
+        custom_templates: session["templates"] || []
+      )
+
+    socket =
+      if editing do
+        ash_form =
+          Form.for_update(editing, :update,
+            domain: ServiceRadar.SNMPProfiles,
+            scope: scope,
+            as: "custom_template"
+          )
+
+        assign(socket,
+          show_custom_template_modal: true,
+          editing_custom_template: editing,
+          ash_custom_template_form: ash_form,
+          custom_template_form: to_form(ash_form),
+          custom_template_oids: Enum.map(editing.oids || [], &OidRows.new/1)
+        )
+      else
+        socket
+      end
+
+    {:ok, socket}
   end
 
   @impl true
@@ -51,6 +78,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfileEditorLive do
         :if={@show_custom_template_modal}
         form={@custom_template_form}
         oids={@custom_template_oids}
+        editing={@editing_custom_template}
       />
     </div>
     """
