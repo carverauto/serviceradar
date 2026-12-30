@@ -303,7 +303,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_pool_id(component) do
-    collector = if is_map(component), do: Map.get(component, :collector), else: nil
+    collector = if is_map(component), do: Map.get(component, :collector)
 
     candidates = [
       Map.get(component, :pool_id),
