@@ -106,6 +106,7 @@ scalibr-endpoint-inventory
 rdp
 anomaly
 otel-collector
+gnmi-collector
 EOF
 }
 
@@ -122,6 +123,7 @@ manifest_path() {
     rdp) echo "addons/rdp-adapter/addon.yaml" ;;
     anomaly) echo "addons/anomaly-addon/addon.yaml" ;;
     otel-collector) echo "addons/otel-collector/addon.yaml" ;;
+    gnmi-collector) echo "addons/gnmi-collector/addon.yaml" ;;
     *) return 1 ;;
   esac
 }
@@ -234,6 +236,14 @@ path_belongs_to_addon() {
         addons/otel-collector/*|rust/otel-addon/*|rust/otel/*|rust/addon-sdk/*) return 0 ;;
         rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
         rust/cert-policy/src/*.rs|rust/cert-policy/BUILD.bazel|rust/cert-policy/Cargo.toml) return 0 ;;
+      esac
+      ;;
+    gnmi-collector)
+      # rust/gnmi-collector and rust/addon-sdk are compiled INTO this binary,
+      # along with rust/jetstream-push.
+      case "${path}" in
+        addons/gnmi-collector/*|rust/gnmi-addon/*|rust/gnmi-collector/*|rust/addon-sdk/*) return 0 ;;
+        rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
       esac
       ;;
   esac

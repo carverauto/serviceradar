@@ -25,6 +25,7 @@ defmodule ServiceRadar.Edge.AddonConfigContractFixturesTest do
     assert Fixtures.addon_ids() == [
              "anomaly-addon",
              "bumblebee-scan",
+             "gnmi-collector",
              "netprobe",
              "otel-collector",
              "rdp-adapter",

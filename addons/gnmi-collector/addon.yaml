@@ -1,0 +1,46 @@
+# gNMI streaming telemetry collector native add-on manifest.
+#
+# Runs serviceradar-gnmi-collector as an unprivileged agent-sidecar go-plugin
+# add-on so edge pools are delivered, configured, health-checked, and upgraded
+# via serviceradar-agent and Settings > Agents > Add-ons.
+#
+# id/version/capabilities match rust/gnmi-addon/src/config.rs.
+id: gnmi-collector
+name: gNMI Streaming Telemetry Collector
+version: 0.1.0
+description: >-
+  Shared-nothing OpenConfig gNMI streaming telemetry collector for edge pools.
+  Connects to a regional or local NATS server for desired target watches,
+  fenced 128-block lease ownership, JetStream metrics publishing, and OCSF
+  event emission, with optional gnmidialout mTLS ingestion.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: rust
+
+capabilities:
+  - gnmi-collector:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-gnmi-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 536870912
+  memory_high_bytes: 402653184
+  tasks_max: 128
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

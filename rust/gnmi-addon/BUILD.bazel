@@ -1,0 +1,54 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The gNMI streaming telemetry collector packaged as a native agent add-on
+# (agent-sidecar, gnmi-collector:v1).
+rust_library(
+    name = "serviceradar_gnmi_addon",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_gnmi_addon",
+    crate_root = "src/lib.rs",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/gnmi-collector:serviceradar_gnmi_collector",
+    ],
+)
+
+rust_binary(
+    name = "serviceradar-gnmi-addon",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_gnmi_addon"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+    ],
+)
+
+rust_test(
+    name = "gnmi_addon_test",
+    compile_data = [
+        "//addons/gnmi-collector:gnmi_collector_manifest",
+        "//go/pkg/agent:addonconfig_contract_fixtures",
+    ],
+    crate = ":serviceradar_gnmi_addon",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/gnmi-collector:serviceradar_gnmi_collector",
+    ],
+)

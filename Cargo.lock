@@ -7116,6 +7116,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-gnmi-addon"
+version = "0.1.0"
+dependencies = [
+ "addon-sdk",
+ "anyhow",
+ "async-trait",
+ "hex",
+ "serde",
+ "serde_json",
+ "serviceradar-gnmi-collector",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "serviceradar-gnmi-collector"
 version = "0.1.0"
 dependencies = [
