@@ -1,3 +1,60 @@
+# ServiceRadar v1.16.3
+
+This patch release fixes the `rust/telemetry-writer` `otlp.kvlist.v1` decoder
+for `serviceradar.telemetry.batch` OCSF events and OTel logs that could fill
+the bulk edge-record DLQ, ships Helm packaging, NATS permissions, OCSF
+lifecycle projection, and live UI charts for the streaming gNMI collector,
+unifies SRQL routing, catalog parity, `/explore`, and dedicated domain views,
+enables edge late-admission v1 with watermark-gated projectors, adds Host
+Health profile API/CLI automation and Synology DSM monitoring improvements,
+and resolves dark-mode sparkline rendering, MTR tab query latency and visuals,
+and Network Sweeps table layout.
+
+## Highlights since v1.16.2
+
+- **Telemetry writer `otlp.kvlist.v1` fix & edge late-admission v1:** Decode
+  `serviceradar.payload_codec = "otlp.kvlist.v1"` for `OCSF_EVENT` and
+  `OTEL_LOG` records inside `serviceradar.telemetry.batch` so add-on/plugin
+  events ingest cleanly instead of filling `TELEMETRY_EDGE_RECORD_DLQ_V1_BULK`,
+  preserve device block routing for gNMI metrics, enable gateway late-admission
+  protocol v1 with `edge_projection_watermarks` (`20261229130000`) and
+  late-grant projector gating, coalesce drained Go agent add-on telemetry
+  envelopes, and guard `ConfigInvalidator` on `repo_enabled: false` gateway
+  nodes (#8227, #8234, #8235, #8239, #8241, #8251).
+- **Streaming gNMI collector Helm chart, NATS ACLs & live charts:** Package
+  and deploy `serviceradar-gnmi-collector` with Helm, grant `serviceradar-core`
+  subscription permissions for `serviceradar.control.gnmi.credentials.redeem`,
+  restore edge authorization and switch interoperability, prevent publishing
+  stalls and bound telemetry memory use, publish OCSF 1008 lifecycle events
+  onto target assignment sync status, and fix gNMI interface charts with live
+  refresh (#8188, #8191, #8207, #8209, #8231, #8233, #8242, #8245, #8247).
+- **Unified SRQL catalog parity, `/explore` & query-aware domain views:**
+  Achieve 100-entity Rust/Elixir `SRQL.Catalog` parity with alias hints and
+  wildcard `ILIKE` support (`metric_name:"gnmi.collector.%"`), overhaul the
+  dashboard query results table and clickable Metric Details modal, add
+  shape-aware routing to `/explore`, wire SRQL topbars on Tier 3 domain views,
+  and add dedicated views for `/inventory/virtualization`,
+  `/inventory/software`, `/observability/horizon`, and `/devices/identity`
+  (#8243, #8246, #8248, #8249).
+- **Web-NG performance, dark-mode sparkline, MTR & Sweeps polish:** Add the
+  `ocsf_devices_default_list_order_live_idx` index (`20261229120000`), ETS
+  caches for redaction/catalog lookups, and Nokia SR Linux / Arista
+  classification with `WorldInventory` `device_role` fallback; cut Device
+  Details MTR tab latency from ~11s to sub-second via 24h partition-pruned
+  trace queries, literal-bounded `mtr_hops` lookups, and parallel loading;
+  expand MTR Recent Availability Timeline to 50 clickable bars with rich hover
+  popovers and a full-size Destination Latency Trend chart; fix `FlowSparkline`
+  `light-dark()` canvas resolution in dark mode; compact `/settings/networks`
+  Sweep Groups table to remove horizontal scroll; and speed up Add-on Fleet
+  queries while sorting published releases above drafts (#8221, #8236, #8252).
+- **Host Health automation, SNMP history & Synology DSM improvements:** Add
+  Host Health Sysmon profile API/CLI management and edit preservation, exact
+  SNMP instance history queries and device-vs-interface SNMP reading
+  separation, portable EarmarkParser Markdown rendering on baseline CPUs,
+  brokered DSM package discovery, LAN ingest listener options, and Compose
+  bind-mount permission fixes (#8176, #8179, #8184, #8186, #8187, #8210, #8212,
+  #8213, #8214, #8215, #8216, #8217, #8218, #8219, #8222, #8224, #8237).
+
 # ServiceRadar v1.16.2
 
 This patch release unifies collector enrollment, per-instance certificates,
