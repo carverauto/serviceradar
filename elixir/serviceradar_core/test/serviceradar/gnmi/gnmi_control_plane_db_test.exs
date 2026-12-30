@@ -13,6 +13,8 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
   alias ServiceRadar.Gnmi.DesiredStateCompiler
   alias ServiceRadar.Gnmi.GnmiProfile
   alias ServiceRadar.Gnmi.GnmiTargetAssignment
+  alias ServiceRadar.Gnmi.SyncStatusProjector
+  alias ServiceRadar.Ingestion.TelemetryFields
   alias ServiceRadar.Inventory.Device
 
   @moduletag :integration
@@ -128,7 +130,7 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
       CredentialSecretBuilder.build(
         descriptor,
         "username_password",
-        %{"username" => "gnmi-ro", "password" => "synthetic-pw-#{unique}"},
+        Map.new([{"username", "gnmi-ro"}, {"password", "test-fixture-#{unique}"}]),
         %{name: "gnmi-reconcile-secret-#{unique}"}
       )
 
@@ -241,5 +243,246 @@ defmodule ServiceRadar.Gnmi.GnmiControlPlaneDbTest do
       CredentialBrokerGrant.get_by_id(assignment_renewed.credential_grant_id, actor: sys_actor)
 
     assert renewed_grant.consumer_kind == :gnmi
+  end
+
+  test "SyncStatusProjector and DesiredStateCompiler enforce atomic DB guards for sync, idempotent gaps, retirement, and profile/partition changes" do
+    unique = System.unique_integer([:positive])
+
+    device_uid =
+      "sr:00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(unique), 12, "0")}"
+
+    pool_id = "pool-projector-#{unique}"
+    sys_actor = SystemActor.system(:gnmi_test)
+
+    Device
+    |> Ash.Changeset.for_create(
+      :create,
+      %{
+        uid: device_uid,
+        ip: "192.0.2.88",
+        hostname: "synthetic-proj-#{unique}.example.com",
+        is_available: true
+      },
+      actor: sys_actor
+    )
+    |> Ash.create!(actor: sys_actor)
+
+    {:ok, descriptor} = NativeDescriptors.fetch("gnmi")
+
+    {:ok, secret_attrs} =
+      CredentialSecretBuilder.build(
+        descriptor,
+        "username_password",
+        %{"username" => "gnmi-ro", "password" => "synthetic-pw-#{unique}"},
+        %{name: "gnmi-proj-secret-#{unique}"}
+      )
+
+    secret = NetworkCredentialSecret.create_secret!(secret_attrs, actor: @admin)
+
+    profile_a =
+      GnmiProfile.create_profile!(
+        %{
+          name: "gnmi-proj-profile-a-#{unique}",
+          preset: :standard_interface,
+          target_query: "in:devices hostname:synthetic-proj-#{unique}.example.com",
+          pool_id: pool_id,
+          partition_id: "default",
+          port: 6030,
+          credential_secret_id: secret.id
+        },
+        actor: @admin
+      )
+
+    profile_b =
+      GnmiProfile.create_profile!(
+        %{
+          name: "gnmi-proj-profile-b-#{unique}",
+          preset: :spectrum_x_roce,
+          target_query: "in:devices hostname:synthetic-proj-#{unique}.example.com",
+          pool_id: pool_id,
+          partition_id: "default",
+          port: 6030,
+          credential_secret_id: secret.id
+        },
+        actor: @admin
+      )
+
+    # Missing assignment returns :not_found
+    t_compile = ~U[2026-12-29 05:00:00.123456Z]
+    t_same_ms = ~U[2026-12-29 05:00:00.123000Z]
+
+    sync_payload =
+      TelemetryFields.encode!(%{
+        "class_uid" => 1008,
+        "activity_id" => 1,
+        "status_id" => 1,
+        "time" => DateTime.to_unix(t_same_ms, :millisecond),
+        "device" => %{"uid" => device_uid},
+        "unmapped" => %{"pool_id" => pool_id, "reason" => "synchronized", "dropped_points" => 0}
+      })
+
+    assert {:ok, :not_found} = SyncStatusProjector.project_payload(sync_payload, actor: sys_actor)
+
+    # Reconcile inserts assignment BEFORE kv_put runs
+    assert {:ok, %{published: 1, failed: 0}} =
+             DesiredStateCompiler.reconcile(
+               actor: sys_actor,
+               now: t_compile,
+               profiles: [profile_a],
+               kv_ensure: fn -> :ok end,
+               kv_put: fn key, _json ->
+                 if String.contains?(key, ".target.") do
+                   assert {:ok, %{sync_status: :pending}} =
+                            GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid,
+                              actor: sys_actor
+                            )
+                 end
+
+                 :ok
+               end,
+               kv_keys: fn -> {:ok, []} end,
+               kv_delete: fn _ -> :ok end
+             )
+
+    # Same-millisecond sync transitions :pending -> :synced
+    assert {:ok, :updated} = SyncStatusProjector.project_payload(sync_payload, actor: sys_actor)
+    assert {:ok, :stale} = SyncStatusProjector.project_payload(sync_payload, actor: sys_actor)
+
+    {:ok, synced_row} =
+      GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+
+    assert synced_row.sync_status == :synced
+    assert synced_row.last_puback_at == t_same_ms
+    assert synced_row.last_update_at == t_same_ms
+
+    # Unchanged reconcile preserves :synced and last_update_at
+    assert {:ok, %{published: 1}} =
+             DesiredStateCompiler.reconcile(
+               actor: sys_actor,
+               now: ~U[2026-12-29 05:01:00.000000Z],
+               profiles: [profile_a],
+               kv_ensure: fn -> :ok end,
+               kv_put: fn _, _ -> :ok end,
+               kv_keys: fn -> {:ok, []} end,
+               kv_delete: fn _ -> :ok end
+             )
+
+    {:ok, preserved} = GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+    assert preserved.sync_status == :synced
+    assert preserved.last_update_at == t_same_ms
+
+    # Gap increments gap_count once; redelivery of same event is idempotent and preserves error/status
+    t_gap = ~U[2026-12-29 05:02:00.000000Z]
+
+    gap_payload =
+      TelemetryFields.encode!(%{
+        "class_uid" => 1008,
+        "activity_id" => 2,
+        "status_id" => 2,
+        "time" => DateTime.to_unix(t_gap, :millisecond),
+        "device" => %{"uid" => device_uid},
+        "unmapped" => %{
+          "pool_id" => pool_id,
+          "reason" => "sample exceeds batch limit",
+          "dropped_points" => 4
+        }
+      })
+
+    assert {:ok, :updated} = SyncStatusProjector.project_payload(gap_payload, actor: sys_actor)
+    assert {:ok, :stale} = SyncStatusProjector.project_payload(gap_payload, actor: sys_actor)
+
+    {:ok, after_gap} = GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+    assert after_gap.sync_status == :synced
+    assert after_gap.gap_count == 1
+    assert is_nil(after_gap.redacted_error)
+
+    # Failure transitions to :failed with reason-only redacted_error and does not increment gap_count
+    t_fail = ~U[2026-12-29 05:03:00.000000Z]
+
+    fail_payload =
+      Jason.encode!(%{
+        "class_uid" => 1008,
+        "activity_id" => 2,
+        "status_id" => 2,
+        "message" => "must not leak into redacted_error",
+        "time" => DateTime.to_unix(t_fail, :millisecond),
+        "device" => %{"uid" => device_uid},
+        "unmapped" => %{
+          "pool_id" => pool_id,
+          "reason" => "credential_expired_or_revoked",
+          "dropped_points" => 0
+        }
+      })
+
+    assert {:ok, :updated} = SyncStatusProjector.project_payload(fail_payload, actor: sys_actor)
+
+    {:ok, after_fail} =
+      GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+
+    assert after_fail.sync_status == :failed
+    assert after_fail.redacted_error == "credential_expired_or_revoked"
+    assert after_fail.gap_count == 1
+
+    # Re-sync then switch winning profile (same revision 1, same endpoint) -> resets to :pending
+    t_resync = ~U[2026-12-29 05:04:00.000000Z]
+
+    resync_payload =
+      Jason.encode!(%{
+        "class_uid" => 1008,
+        "activity_id" => 1,
+        "status_id" => 1,
+        "time" => DateTime.to_unix(t_resync, :millisecond),
+        "device" => %{"uid" => device_uid},
+        "unmapped" => %{"pool_id" => pool_id, "reason" => "synchronized"}
+      })
+
+    assert {:ok, :updated} = SyncStatusProjector.project_payload(resync_payload, actor: sys_actor)
+
+    assert {:ok, %{published: 1}} =
+             DesiredStateCompiler.reconcile(
+               actor: sys_actor,
+               now: ~U[2026-12-29 05:05:00.000000Z],
+               profiles: [profile_b],
+               kv_ensure: fn -> :ok end,
+               kv_put: fn _, _ -> :ok end,
+               kv_keys: fn -> {:ok, []} end,
+               kv_delete: fn _ -> :ok end
+             )
+
+    {:ok, after_profile_swap} =
+      GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+
+    assert after_profile_swap.profile_id == profile_b.id
+    assert after_profile_swap.sync_status == :pending
+
+    # Retire assignment -> late newer lifecycle events cannot revive it
+    assert {:ok, %{retired: 1}} =
+             DesiredStateCompiler.reconcile(
+               actor: sys_actor,
+               now: ~U[2026-12-29 05:06:00.000000Z],
+               profiles: [],
+               kv_ensure: fn -> :ok end,
+               kv_put: fn _, _ -> :ok end,
+               kv_keys: fn -> {:ok, []} end,
+               kv_delete: fn _ -> :ok end
+             )
+
+    late_sync_payload =
+      Jason.encode!(%{
+        "class_uid" => 1008,
+        "activity_id" => 1,
+        "status_id" => 1,
+        "time" => DateTime.to_unix(~U[2026-12-29 05:07:00.000000Z], :millisecond),
+        "device" => %{"uid" => device_uid},
+        "unmapped" => %{"pool_id" => pool_id, "reason" => "synchronized"}
+      })
+
+    assert {:ok, :stale} =
+             SyncStatusProjector.project_payload(late_sync_payload, actor: sys_actor)
+
+    {:ok, retired_row} =
+      GnmiTargetAssignment.get_by_pool_device(pool_id, device_uid, actor: @admin)
+
+    assert retired_row.sync_status == :disabled
   end
 end

@@ -54,6 +54,8 @@ flowchart TB
   C1 -->|"MetricBatch + OCSF protobuf\n(rust/jetstream-push)"| JS
   C2 -->|"MetricBatch + OCSF protobuf\n(rust/jetstream-push)"| JS
   JS --> TW --> SR
+  JS -->|"Collector lifecycle events"| Core
+  Core -->|"Target assignment status"| CNPG
 ```
 
 Key architectural properties:
@@ -371,6 +373,28 @@ of order or the per-millisecond counter rolls over.
 
 Core continues to report passive DPI detections and probe transport errors
 on its existing path.
+
+### Interpret target assignment status
+
+Core records each target assignment before publishing its desired state to
+KV. New assignments start as `pending`. Reconciliation preserves `synced` for
+an enabled assignment when the profile ID and revision, partition, endpoint,
+server name, tunnel target ID and connection mode are unchanged.
+
+The coordinator runs a durable pull consumer on the `events` stream filtered
+to `events.ocsf.gnmi.v1`. It reads OCSF class `1008` lifecycle events in OTLP
+`KeyValueList` protobuf or JSON and matches the pool ID and device UID.
+JSON support here does not extend to the [telemetry writer](#upgrade-or-roll-back-a-gnmi-pool).
+
+| Collector event | Assignment update |
+| --- | --- |
+| Subscription synchronized | Sets `sync_status` to `synced`, records the collector event time in `last_puback_at` and clears `redacted_error`. |
+| Subscription setup or credential failure | Sets `sync_status` to `failed` and stores the recognized reason code in `redacted_error`. |
+| Stream gap | Increments `gap_count` by one and preserves the status and error. |
+
+Each accepted event sets `last_update_at` to the collector event time.
+Core ignores older events and inactive assignments. At the same millisecond,
+only a synchronization or failure on a pending assignment can update the row.
 
 ### Confirm event delivery
 

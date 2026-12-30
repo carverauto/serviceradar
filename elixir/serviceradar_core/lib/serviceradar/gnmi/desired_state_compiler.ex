@@ -260,13 +260,22 @@ defmodule ServiceRadar.Gnmi.DesiredStateCompiler do
       Enum.reduce(compiled.targets, {0, 0, %{}}, fn entry, {pub_acc, fail_acc, pools_acc} ->
         json = Jason.encode!(entry.payload)
 
-        case kv_put.(entry.key, json) do
-          :ok ->
-            _ = upsert_assignment.(entry, now, actor)
-            {pub_acc + 1, fail_acc, Map.update(pools_acc, entry.pool_id, 1, &(&1 + 1))}
+        case upsert_assignment.(entry, now, actor) do
+          {:ok, _assignment} ->
+            case kv_put.(entry.key, json) do
+              :ok ->
+                {pub_acc + 1, fail_acc, Map.update(pools_acc, entry.pool_id, 1, &(&1 + 1))}
+
+              {:error, reason} ->
+                Logger.warning("DesiredStateCompiler: KV put failed for #{entry.key}",
+                  reason: inspect(reason)
+                )
+
+                {pub_acc, fail_acc + 1, pools_acc}
+            end
 
           {:error, reason} ->
-            Logger.warning("DesiredStateCompiler: KV put failed for #{entry.key}",
+            Logger.warning("DesiredStateCompiler: assignment upsert failed for #{entry.key}",
               reason: inspect(reason)
             )
 
@@ -503,6 +512,55 @@ defmodule ServiceRadar.Gnmi.DesiredStateCompiler do
   end
 
   defp default_upsert_assignment(entry, now, actor) do
+    case reconcile_existing_assignment(entry, now, actor) do
+      {:ok, [updated]} ->
+        {:ok, updated}
+
+      {:ok, []} ->
+        insert_or_reconcile_assignment(entry, now, actor)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp reconcile_existing_assignment(entry, now, actor) do
+    attrs = %{
+      profile_id: entry.profile_id,
+      partition_id: entry.partition_id,
+      endpoint: entry.endpoint,
+      server_name: entry.server_name,
+      tunnel_target_id: entry.tunnel_target_id,
+      connection_mode: entry.connection_mode,
+      block_id: entry.block_id,
+      revision: entry.revision,
+      credential_secret_id: entry.secret_id,
+      credential_grant_id: grant_field(entry.grant, :id),
+      grant_expires_at: grant_field(entry.grant, :expires_at),
+      reconciled_at: now
+    }
+
+    GnmiTargetAssignment
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(pool_id == ^entry.pool_id and device_uid == ^entry.device_uid)
+    |> Ash.bulk_update(:reconcile_compiled, attrs,
+      actor: actor,
+      strategy: :atomic,
+      return_records?: true,
+      return_errors?: true
+    )
+    |> case do
+      %Ash.BulkResult{status: :success, records: records} ->
+        {:ok, records}
+
+      %Ash.BulkResult{errors: errors} ->
+        {:error, errors}
+    end
+  end
+
+  defp insert_or_reconcile_assignment(entry, now, actor) do
+    grant_id = grant_field(entry.grant, :id)
+
     attrs = %{
       profile_id: entry.profile_id,
       device_uid: entry.device_uid,
@@ -516,14 +574,33 @@ defmodule ServiceRadar.Gnmi.DesiredStateCompiler do
       revision: entry.revision,
       enabled: true,
       credential_secret_id: entry.secret_id,
-      credential_grant_id: grant_field(entry.grant, :id),
+      credential_grant_id: grant_id,
       grant_expires_at: grant_field(entry.grant, :expires_at),
       sync_status: :pending,
       last_update_at: now,
       redacted_error: nil
     }
 
-    GnmiTargetAssignment.upsert_compiled(attrs, actor: actor)
+    case GnmiTargetAssignment.insert_compiled_if_absent(attrs, actor: actor) do
+      {:ok, inserted} ->
+        same_timestamp? =
+          match?(%DateTime{}, inserted.last_update_at) and
+            DateTime.compare(inserted.last_update_at, now) == :eq
+
+        if same_timestamp? and inserted.profile_id == entry.profile_id and
+             inserted.credential_grant_id == grant_id do
+          {:ok, inserted}
+        else
+          case reconcile_existing_assignment(entry, now, actor) do
+            {:ok, [updated]} -> {:ok, updated}
+            {:ok, []} -> {:ok, inserted}
+            {:error, reason} -> {:error, reason}
+          end
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp record_failure_assignment(profile, device, reason, now, actor, opts) do
