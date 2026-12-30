@@ -271,7 +271,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
         </div>
         <div
           id="device-mtr-destination-latency-trend"
-          class="sr-mtr-subpanel flex h-full min-h-[180px] flex-col justify-between p-4"
+          class="sr-mtr-subpanel flex h-full flex-col justify-between p-4"
         >
           <div class="flex flex-wrap items-baseline justify-between gap-2">
             <div class="sr-mtr-label">Destination Latency Trend</div>
@@ -285,14 +285,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MtrComponents do
             </div>
           </div>
           <%= if @latency_chart do %>
-            <div class="mt-3 flex flex-1 min-h-[112px] items-stretch gap-2">
+            <div class="mt-3 flex flex-1 min-h-[88px] items-stretch gap-2">
               <div class="flex shrink-0 select-none flex-col justify-between py-0.5 text-right font-mono text-[10px] tabular-nums sr-mtr-muted">
                 <span>{@latency_chart.max_label}</span>
                 <span>{@latency_chart.min_label}</span>
               </div>
-              <div class="relative flex-1 min-w-0 min-h-[112px]">
+              <div class="relative flex-1 min-w-0">
                 <svg
-                  class="sr-chart sr-chart-sparkline sr-tone-brand block h-full w-full"
+                  class="sr-chart sr-chart-sparkline sr-tone-brand absolute inset-0 block h-full w-full"
                   viewBox="0 0 100 100"
                   preserveAspectRatio="none"
                   role="img"
