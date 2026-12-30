@@ -64,7 +64,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
       group ->
         scope = socket.assigns.current_scope
         ash_form = Form.for_update(group, :update, domain: ServiceRadar.SweepJobs, scope: scope)
-        device_count = count_target_devices(scope, group.target_query)
+
+        device_count =
+          if connected?(socket), do: count_target_devices(scope, group.target_query)
+
         {builder, builder_sync} = TargetBuilder.parse_target_query_to_builder(group.target_query)
 
         socket
@@ -86,6 +89,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
   def apply_action(socket, :discovery, _params) do
     scope = socket.assigns.current_scope
 
+    mapper_agents = if connected?(socket), do: load_mapper_agents(scope), else: []
+
     socket
     |> assign(:page_title, "Discovery Jobs")
     |> assign(:current_path, "/settings/networks/discovery")
@@ -102,7 +107,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:mapper_mikrotik_form, empty_mikrotik_form())
     |> assign(:mapper_mikrotik_present, false)
     |> assign(:mapper_mikrotik, empty_mikrotik_fields())
-    |> assign(:mapper_agents, load_mapper_agents(scope))
+    |> assign(:mapper_agents, mapper_agents)
   end
 
   def apply_action(socket, :new_mapper_job, _params) do
@@ -124,6 +129,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
       "snmp_credential_secret_id" => ""
     }
 
+    unifi_options =
+      if connected?(socket), do: mapper_unifi_credential_options(scope, nil), else: []
+
+    snmp_options =
+      if connected?(socket), do: mapper_snmp_credential_options(scope), else: []
+
+    mapper_agents = if connected?(socket), do: load_mapper_agents(scope), else: []
+
     socket
     |> assign(:page_title, "New Discovery Job")
     |> assign(:current_path, "/settings/networks/discovery")
@@ -131,8 +144,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:show_mapper_form, :new_mapper_job)
     |> assign(:mapper_job, nil)
     |> assign(:mapper_form, to_form(defaults, as: :mapper_job))
-    |> assign(:mapper_unifi_credential_options, mapper_unifi_credential_options(scope, nil))
-    |> assign(:mapper_snmp_credential_options, mapper_snmp_credential_options(scope))
+    |> assign(:mapper_unifi_credential_options, unifi_options)
+    |> assign(:mapper_snmp_credential_options, snmp_options)
     |> assign(:mapper_seed_preview, nil)
     |> assign(:mapper_seeds_text, "")
     |> assign(:mapper_unifi_form, empty_unifi_form())
@@ -140,7 +153,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:mapper_mikrotik_form, empty_mikrotik_form())
     |> assign(:mapper_mikrotik_present, false)
     |> assign(:mapper_mikrotik, empty_mikrotik_fields())
-    |> assign(:mapper_agents, load_mapper_agents(scope))
+    |> assign(:mapper_agents, mapper_agents)
   end
 
   def apply_action(socket, :edit_mapper_job, %{"id" => id}) do
@@ -157,6 +170,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         {mikrotik_form, mikrotik_present} = mapper_mikrotik_form(job.mikrotik_controllers)
         mikrotik = mapper_mikrotik_fields(job.mikrotik_controllers)
 
+        snmp_options =
+          if connected?(socket),
+            do: mapper_snmp_credential_options(scope, job.snmp_credential_secret_id),
+            else: []
+
+        unifi_options =
+          if connected?(socket),
+            do: mapper_unifi_credential_options(scope, unifi_form.params["credential_secret_id"]),
+            else: []
+
+        mapper_agents =
+          if connected?(socket), do: load_mapper_agents(scope, job.agent_id), else: []
+
         socket
         |> assign(:page_title, "Edit Discovery Job")
         |> assign(:current_path, "/settings/networks/discovery")
@@ -164,22 +190,16 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         |> assign(:show_mapper_form, :edit_mapper_job)
         |> assign(:mapper_job, job)
         |> assign(:mapper_form, to_form(mapper_job_to_form(job), as: :mapper_job))
-        |> assign(
-          :mapper_snmp_credential_options,
-          mapper_snmp_credential_options(scope, job.snmp_credential_secret_id)
-        )
+        |> assign(:mapper_snmp_credential_options, snmp_options)
         |> assign(:mapper_seed_preview, nil)
         |> assign(:mapper_seeds_text, seeds_to_text(job))
-        |> assign(
-          :mapper_unifi_credential_options,
-          mapper_unifi_credential_options(scope, unifi_form.params["credential_secret_id"])
-        )
+        |> assign(:mapper_unifi_credential_options, unifi_options)
         |> assign(:mapper_unifi_form, unifi_form)
         |> assign(:mapper_unifi_present, unifi_present)
         |> assign(:mapper_mikrotik_form, mikrotik_form)
         |> assign(:mapper_mikrotik_present, mikrotik_present)
         |> assign(:mapper_mikrotik, Map.put(mikrotik, :password_present, mikrotik_present))
-        |> assign(:mapper_agents, load_mapper_agents(scope, job.agent_id))
+        |> assign(:mapper_agents, mapper_agents)
     end
   end
 
@@ -223,6 +243,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     ash_form =
       Form.for_create(SweepProfile, :create, domain: ServiceRadar.SweepJobs, scope: scope)
 
+    banner_preview_device_count =
+      if connected?(socket), do: count_target_devices(scope, "in:devices")
+
     socket
     |> assign(:page_title, "New Scanner Profile")
     |> assign(:current_path, "/settings/networks")
@@ -230,7 +253,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
     |> assign(:ash_form, ash_form)
     |> assign(:form, to_form(ash_form))
     |> assign(:banner_grab_draft, BannerGrab.default_input())
-    |> assign(:banner_preview_device_count, count_target_devices(scope, "in:devices"))
+    |> assign(:banner_preview_device_count, banner_preview_device_count)
   end
 
   def apply_action(socket, :edit_profile, %{"id" => id}) do
@@ -244,6 +267,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         scope = socket.assigns.current_scope
         ash_form = Form.for_update(profile, :update, domain: ServiceRadar.SweepJobs, scope: scope)
 
+        banner_preview_device_count =
+          if connected?(socket), do: count_target_devices(scope, "in:devices")
+
         socket
         |> assign(:page_title, "Edit Scanner Profile")
         |> assign(:current_path, "/settings/networks")
@@ -252,7 +278,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions do
         |> assign(:ash_form, ash_form)
         |> assign(:form, to_form(ash_form))
         |> assign(:banner_grab_draft, FormComponents.banner_grab_to_map(profile.banner_grab))
-        |> assign(:banner_preview_device_count, count_target_devices(scope, "in:devices"))
+        |> assign(:banner_preview_device_count, banner_preview_device_count)
     end
   end
 

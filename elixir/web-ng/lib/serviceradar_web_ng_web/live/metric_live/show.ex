@@ -29,15 +29,24 @@ defmodule ServiceRadarWebNGWeb.MetricLive.Show do
 
   @impl true
   def handle_params(%{"span_id" => span_id}, uri, socket) do
-    srql = srql_module()
     span_id = span_id |> to_string() |> String.trim()
     detail_query = detail_query_for_span(span_id)
 
     socket =
       socket
       |> assign(:span_id, span_id)
-      |> load_metric(srql, span_id)
       |> prefill_srql_bar(detail_query, uri, span_id)
+
+    socket =
+      if connected?(socket) do
+        load_metric(socket, srql_module(), span_id)
+      else
+        socket
+        |> assign(:metric, nil)
+        |> assign(:recent, [])
+        |> assign(:histogram, nil)
+        |> assign(:error, nil)
+      end
 
     {:noreply, socket}
   end
@@ -354,7 +363,7 @@ defmodule ServiceRadarWebNGWeb.MetricLive.Show do
         draft: query,
         page_path: page_path,
         error: nil,
-        loading: false
+        loading: not connected?(socket)
       })
       |> sync_builder_state(query)
 
