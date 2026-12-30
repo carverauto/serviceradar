@@ -8,7 +8,7 @@ its isolated Bazel verification instructions. Do not publish the preview.
 
 ## Prerequisites
 
-- **Go 1.21+** — required for running tests and the standard-build stub
+- **Go** at the version required by the plugin's `go.mod` and, when present, `go.work` for tests and the standard-build stub
 - **TinyGo** — required to compile `plugin.wasm`; install from <https://tinygo.org/getting-started/install/>
 - **serviceradar-cli** — the CLI tool used to publish plugins to an instance
 

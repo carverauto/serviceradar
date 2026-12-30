@@ -26,8 +26,9 @@ export GONOSUMDB='github.com/carverauto/*'
 go get github.com/carverauto/serviceradar-sdk-go/v2@latest
 ```
 
-Commit a `vendor/` tree (`go mod vendor`) so plugin builds do not need to
-download modules at all.
+Commit a `vendor/` tree so plugin builds can run without downloading modules.
+Use `go mod vendor` for standalone modules. For the camera plugins that share
+an RTSP receiver, follow the [workspace build instructions](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/README.md#build).
 
 See the full reference at [developer.serviceradar.cloud](https://developer.serviceradar.cloud).
 
