@@ -58,15 +58,18 @@ defmodule ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig do
     changeset
     |> check_shown_source()
     |> Ash.Changeset.after_action(fn changeset, %InterfaceSettings{} = settings ->
-      if InterfaceMetrics.selection_supplied?(changeset),
-        do: sync(settings, changeset.context),
-        else: {:ok, settings}
+      if changeset.context[:metric_source] != :gnmi and
+           InterfaceMetrics.selection_supplied?(changeset),
+         do: sync(settings, changeset.context),
+         else: {:ok, settings}
     end)
   end
 
   @impl true
   # An atomic update never calls change/3, so the hook is registered here too.
   def atomic(changeset, opts, context), do: {:ok, change(changeset, opts, context)}
+
+  defp check_shown_source(%{context: %{metric_source: :gnmi}} = changeset), do: changeset
 
   defp check_shown_source(%{context: %{metric_source: expected}} = changeset),
     do: Ash.Changeset.before_action(changeset, &check_metric_source(&1, expected))

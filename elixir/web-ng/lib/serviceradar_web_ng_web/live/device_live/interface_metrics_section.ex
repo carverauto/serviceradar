@@ -24,7 +24,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection do
     gnmi_interface_count = Map.get(assigns.metrics, :gnmi_interface_count, 0)
     has_panels? = assigns.metrics.panels != [] or Map.get(assigns.metrics, :gnmi_extra_panels, []) != []
     has_gauges? = Map.get(assigns.metrics, :gnmi_gauges, []) != []
-    active_time_range = assigns.time_range || if(gnmi_active?, do: "last_1h", else: "last_24h")
+
+    active_time_range =
+      assigns.time_range || Map.get(assigns.metrics, :time_range) || if(gnmi_active?, do: "last_1h", else: "last_24h")
 
     assigns =
       assigns

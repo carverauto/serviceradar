@@ -201,6 +201,55 @@ defmodule ServiceRadar.Inventory.NormalizeInterfaceMetricsConfigTest do
     end
   end
 
+  test "gNMI chart selection edits bypass SNMP OID resolution and polling sync without clearing SNMP groups" do
+    actor = SystemActor.system(:interface_settings_test)
+    snmp_group = %{"id" => "snmp-1", "name" => "Errors", "metrics" => ["ifInErrors"]}
+
+    stored = %InterfaceSettings{
+      device_id: "node-a",
+      interface_uid: "ifindex:38",
+      metrics_enabled: false,
+      metrics_selected: [],
+      metric_groups: [snmp_group]
+    }
+
+    for attrs <- [
+          %{
+            metrics_enabled: true,
+            metrics_selected: ["gnmi.interface.in_octets", "gnmi.interface.out_octets"]
+          },
+          %{metrics_enabled: false, metrics_selected: []}
+        ] do
+      changeset =
+        Ash.Changeset.for_update(
+          stored,
+          :update,
+          attrs,
+          actor: actor,
+          context: %{metric_source: :gnmi}
+        )
+
+      assert changeset.valid?
+      assert changeset.before_action == []
+      assert Ash.Changeset.get_attribute(changeset, :metrics_enabled) == attrs.metrics_enabled
+      assert Ash.Changeset.get_attribute(changeset, :metrics_selected) == attrs.metrics_selected
+      assert Ash.Changeset.get_attribute(changeset, :metric_groups) == [snmp_group]
+      refute Map.has_key?(changeset.context, :stored_snmp_settings)
+
+      saved = struct(InterfaceSettings, changeset.attributes)
+
+      %{after_action: [snmp_hook]} =
+        SyncSnmpInterfaceConfig.change(%{changeset | after_action: []}, [], %{})
+
+      assert snmp_hook.(changeset, saved) == {:ok, saved}
+
+      %{after_action: [rule_hook]} =
+        SyncMetricEventRules.change(%{changeset | after_action: []}, [], %{})
+
+      assert rule_hook.(changeset, saved) == {:ok, saved}
+    end
+  end
+
   test "a save without SNMP settings passes the rule and polling syncs untouched" do
     group = %{"id" => "host", "name" => "Packets", "metrics" => ["network.packets_recv"]}
 

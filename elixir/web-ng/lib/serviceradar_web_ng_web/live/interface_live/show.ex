@@ -95,7 +95,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     # Load metrics for this interface
     metric_source = MetricsQuery.source(interface)
-    time_range = socket.assigns[:metrics_time_range] || if(metric_source == :gnmi, do: "last_1h", else: "last_24h")
+
+    same_interface? =
+      socket.assigns[:device_uid] == device_uid and
+        socket.assigns[:interface_uid] == interface_uid
+
+    time_range =
+      (same_interface? && socket.assigns[:metrics_time_range]) ||
+        if(metric_source == :gnmi, do: "last_1h", else: "last_24h")
+
     metrics = load_interface_metrics(srql_module, device_uid, interface, settings, scope, time_range: time_range)
     can_view_northbound_history = RBAC.can?(scope, "northbound.actions.view")
     can_update_devices = RBAC.can?(scope, "devices.update")
@@ -146,6 +154,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     {:noreply,
      socket
      |> cancel_gnmi_refresh()
+     |> cancel_gnmi_metrics_refresh()
      |> assign(:device_uid, device_uid)
      |> assign(:interface_uid, interface_uid)
      |> assign(:interface, interface)
@@ -174,6 +183,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
     if connected?(socket) and
          socket.assigns[:metric_source] == :gnmi and
+         MetricsQuery.enabled?(socket.assigns[:settings], :gnmi) and
          socket.assigns[:device_uid] == device_uid and
          socket.assigns[:interface_uid] == interface_uid and
          is_nil(socket.assigns[:gnmi_metrics_request_ref]) do
@@ -259,19 +269,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     if connected?(socket) do
       {:noreply, start_gnmi_metrics_refresh(socket)}
     else
-      srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-
-      metrics =
-        load_interface_metrics(
-          srql_module,
-          socket.assigns.device_uid,
-          socket.assigns.interface,
-          socket.assigns.settings,
-          socket.assigns.current_scope,
-          time_range: range
-        )
-
-      {:noreply, assign(socket, :metrics, metrics)}
+      {:noreply, socket}
     end
   end
 
@@ -307,7 +305,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       if event in @settings_edits and socket.assigns.settings_unread? do
         {:noreply, put_flash(socket, :error, @settings_unread)}
       else
-        Edits.handle_update_event(event, params, socket)
+        case Edits.handle_update_event(event, params, socket) do
+          {:noreply, updated_socket} when event in @settings_edits ->
+            {:noreply,
+             updated_socket
+             |> cancel_gnmi_metrics_refresh()
+             |> schedule_gnmi_refresh()}
+
+          other ->
+            other
+        end
       end
     end)
   end
@@ -356,6 +363,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   end
 
   defp start_gnmi_metrics_refresh(socket) do
+    socket =
+      socket
+      |> cancel_gnmi_refresh()
+      |> cancel_gnmi_metrics_refresh()
+
     srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
     device_uid = socket.assigns.device_uid
     interface_uid = socket.assigns.interface_uid
@@ -372,10 +384,28 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
     end)
   end
 
+  defp cancel_gnmi_metrics_refresh(socket) do
+    socket =
+      case socket.assigns[:gnmi_metrics_request_ref] do
+        ref when is_reference(ref) ->
+          cancel_async(
+            socket,
+            {:gnmi_interface_metrics, socket.assigns[:device_uid], socket.assigns[:interface_uid], ref}
+          )
+
+        _ ->
+          socket
+      end
+
+    assign(socket, :gnmi_metrics_request_ref, nil)
+  end
+
   defp schedule_gnmi_refresh(socket) do
     socket = cancel_gnmi_refresh(socket)
 
-    if connected?(socket) and socket.assigns[:metric_source] == :gnmi do
+    if connected?(socket) and
+         socket.assigns[:metric_source] == :gnmi and
+         MetricsQuery.enabled?(socket.assigns[:settings], :gnmi) do
       timer =
         Process.send_after(
           self(),

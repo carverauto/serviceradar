@@ -240,7 +240,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
     if uid == socket.assigns.device_uid and
          socket.assigns.active_tab == "interfaces" and
-         DeviceTabRuntime.gnmi_streaming_active?(socket.assigns.network_interfaces) do
+         DeviceTabRuntime.gnmi_streaming_active?(
+           socket.assigns.network_interfaces,
+           socket.assigns.favorited_interfaces
+         ) do
       {:noreply, DeviceTabRuntime.begin_interface_metrics_refresh(socket, uid, srql_module())}
     else
       {:noreply, socket}
@@ -883,11 +886,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     DeviceTabRuntime.begin_interface_metrics_refresh(socket, uid, srql_module)
   end
 
-  defp maybe_begin_interface_metrics_refresh(socket, _active_tab, _uid, _srql_module), do: socket
+  defp maybe_begin_interface_metrics_refresh(socket, _active_tab, _uid, _srql_module) do
+    DeviceTabRuntime.cancel_gnmi_live_refresh(socket)
+  end
 
   defp maybe_leave_unavailable_tab(socket, tab, :unavailable) do
     if socket.assigns.active_tab == tab do
       socket
+      |> DeviceTabRuntime.cancel_gnmi_live_refresh()
       |> assign(:active_tab, "details")
       |> push_patch(to: ~p"/devices/#{socket.assigns.device_uid}", replace: true)
     else
@@ -1705,7 +1711,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
     socket =
       socket
-      |> then(fn s -> if tab == "interfaces", do: s, else: DeviceTabRuntime.cancel_gnmi_live_refresh(s) end)
       |> DeviceTabRuntime.reload_for_active_tab(tab, uid, nil, srql_module(), tab_runtime_opts())
       |> DeviceTabRuntime.maybe_load_mtr_for_active_tab(tab)
 

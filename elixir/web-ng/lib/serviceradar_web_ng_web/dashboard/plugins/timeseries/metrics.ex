@@ -152,12 +152,19 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
 
   defp gnmi_traffic_series?(_), do: false
 
-  def compute_utilization(value, max_speed) when is_number(value) and is_number(max_speed) and max_speed > 0 do
+  def compute_utilization(value, max_speed, unit \\ :bytes_per_sec)
+
+  def compute_utilization(value, max_speed, :bits_per_sec)
+      when is_number(value) and is_number(max_speed) and max_speed > 0 do
+    compute_utilization(value, max_speed * 8, :bytes_per_sec)
+  end
+
+  def compute_utilization(value, max_speed, _unit) when is_number(value) and is_number(max_speed) and max_speed > 0 do
     percentage = value / max_speed * 100
     Float.round(percentage, 1)
   end
 
-  def compute_utilization(_, _), do: nil
+  def compute_utilization(_, _, _), do: nil
 
   def utilization_badge_variant(pct) when pct >= 90, do: "error"
   def utilization_badge_variant(pct) when pct >= 75, do: "warning"

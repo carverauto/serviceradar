@@ -105,7 +105,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
               device_uid,
               selected,
               true,
-              socket.assigns.favorited_interfaces
+              socket.assigns.favorited_interfaces,
+              socket.assigns.interfaces_bulk_edit_sources
             )
 
           {assign(socket, :favorited_interfaces, new_favorites), count, "added to favorites"}
@@ -117,7 +118,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
               device_uid,
               selected,
               false,
-              socket.assigns.favorited_interfaces
+              socket.assigns.favorited_interfaces,
+              socket.assigns.interfaces_bulk_edit_sources
             )
 
           {assign(socket, :favorited_interfaces, new_favorites), count, "removed from favorites"}
@@ -188,8 +190,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     device_uid = socket.assigns.device_uid
     scope = socket.assigns.current_scope
     new_favorite_state = not MapSet.member?(favorited, uid)
+    source = socket.assigns.network_interfaces |> InterfaceData.metric_sources() |> Map.get(uid)
 
-    case InterfaceData.upsert_interface_setting(scope, device_uid, uid, %{favorited: new_favorite_state}) do
+    case InterfaceData.upsert_favorite_setting(scope, device_uid, uid, new_favorite_state, source) do
       {:ok, _setting} ->
         reload_settings_and_metrics(socket, srql_module)
 

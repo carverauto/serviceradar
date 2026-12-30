@@ -74,7 +74,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
 
   defp keep_other_source_groups(
          %{action: %{name: :upsert}, context: %{metric_source: source}} = changeset
-       ) do
+       )
+       when source in [:sysmon, :snmp] do
     if InterfaceMetrics.supplied?(changeset, :metric_groups),
       do: with_stored(changeset, &merge_stored_groups(&1, &2, source)),
       else: changeset
@@ -128,7 +129,7 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       |> Ash.Changeset.force_change_attribute(:metrics_selected, normalized_selected)
       |> Ash.Changeset.force_change_attribute(:metrics_enabled, normalized_enabled)
 
-    if normalized_selected == [],
+    if normalized_selected == [] and changeset.context[:metric_source] != :gnmi,
       do: clear_metric_groups(changeset, stored, :snmp),
       else: changeset
   end
@@ -153,6 +154,8 @@ defmodule ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig do
       _ -> changeset
     end
   end
+
+  defp record_snmp_changes(%{context: %{metric_source: :gnmi}} = changeset), do: changeset
 
   defp record_snmp_changes(changeset) do
     selection? = InterfaceMetrics.selection_supplied?(changeset)

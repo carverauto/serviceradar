@@ -3,11 +3,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics, as: TimeseriesMetrics
+  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
+  alias ServiceRadarWebNGWeb.InterfaceLive.Show, as: InterfaceShow
   alias ServiceRadarWebNGWeb.InterfaceLive.Show.Data, as: InterfaceShowData
 
   @moduletag :db_free
@@ -202,7 +205,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
              ]
            }}
 
-        String.contains?(query, "agg:rate") ->
+        String.contains?(query, "agg:rate") and String.contains?(query, "in_octets") ->
           {:ok,
            %{
              "results" => [
@@ -219,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
              ]
            }}
 
-        String.contains?(query, "agg:avg") ->
+        String.contains?(query, "agg:avg") and String.contains?(query, "gnmi.interface.mtu") ->
           {:ok,
            %{
              "results" => [
@@ -230,6 +233,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
                }
              ]
            }}
+
+        String.contains?(query, "agg:rate") or String.contains?(query, "agg:avg") ->
+          {:ok, %{"results" => []}}
 
         true ->
           {:ok,
@@ -313,21 +319,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     assert {:ok, %{metrics_enabled: true, metrics_selected: ["gnmi.interface.in_octets", "gnmi.interface.out_octets"]}} =
              InterfaceData.enabled_attrs({:ok, nil}, :gnmi)
 
-    # gNMI telemetry card renders live streaming badge when active gNMI interfaces exist.
-    card_html =
-      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
-        device_uid: "sr:synth-srl-01",
-        interfaces: merged,
-        gnmi_context: %{candidate: nil, assignment: nil, capabilities: nil, assignments: []},
-        can_probe_gnmi: false,
-        timezone: "Etc/UTC"
-      )
-
-    assert card_html
-           |> LazyHTML.from_fragment()
-           |> LazyHTML.query("#gnmi-streaming-live-badge")
-           |> LazyHTML.text() =~ "Streaming · 1 interface(s) · 3 metric(s)"
-
     # Metrics section renders auto-preview heading and MTU/utilization gauge without showing empty favorite state.
     section_html =
       render_component(&InterfaceMetricsSection.interface_metrics_section/1,
@@ -345,5 +336,314 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     assert section_doc |> LazyHTML.query("#gnmi-live-stream-indicator") |> LazyHTML.text() =~ "Live"
     assert section_doc |> LazyHTML.query("#interface-metrics-window-selector") |> Enum.any?()
     refute section_text =~ "No favorited interfaces yet"
+  end
+
+  test "Timeseries utilization normalizes bits/sec gNMI rates against bytes/sec link capacity" do
+    t0 = ~U[2026-01-01 00:00:00Z]
+    t1 = ~U[2026-01-01 00:01:00Z]
+    max_speed_bytes_per_sec = 125_000_000.0
+
+    gnmi_series =
+      SeriesData.build_series_data(
+        [
+          {"gnmi.interface.in_octets", [{t0, 500_000_000.0}, {t1, 500_000_000.0}]},
+          {"gnmi.interface.out_octets", [{t0, 250_000_000.0}, {t1, 250_000_000.0}]}
+        ],
+        rate_mode: :rate,
+        max_speed: max_speed_bytes_per_sec
+      )
+
+    assert Enum.map(gnmi_series, & &1.utilization) == [50.0, 25.0]
+
+    {[combined], []} =
+      SeriesData.resolve_chart_groups(
+        gnmi_series,
+        false,
+        :combined,
+        max_speed_bytes_per_sec,
+        false,
+        "Interface Traffic"
+      )
+
+    assert Enum.map(combined.series, & &1.utilization) == [50.0, 25.0]
+
+    snmp_series =
+      SeriesData.build_series_data(
+        [{"ifHCInOctets", [{t0, 62_500_000.0}, {t1, 62_500_000.0}]}],
+        rate_mode: :rate,
+        max_speed: max_speed_bytes_per_sec
+      )
+
+    assert [%{utilization: 50.0}] = snmp_series
+  end
+
+  defmodule RecordingSRQL do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    @impl true
+    def query(query, _opts) do
+      send(self(), {:srql, query})
+      {:ok, %{"results" => []}}
+    end
+
+    @impl true
+    def query_request(%{"query" => query}), do: query(query, %{})
+  end
+
+  test "gNMI family queries run even when displaced from summary and deduplicate individual selected error counters" do
+    iface = %{
+      "interface_uid" => "ifindex:32768",
+      "if_index" => 32_768,
+      "if_name" => "ethernet-1/1",
+      "gnmi_available" => true,
+      "telemetry_source" => "gnmi",
+      "gnmi_metrics_available" => ["gnmi.interface.in_octets"],
+      "metrics_selected" => ["gnmi.interface.in_octets", "gnmi.interface.in_errors"]
+    }
+
+    InterfaceData.load_interface_metrics(
+      RecordingSRQL,
+      "sr:synth-srl-01",
+      MapSet.new(["ifindex:32768"]),
+      MapSet.new(["ifindex:32768"]),
+      [iface],
+      %{}
+    )
+
+    queries = collect_queries()
+    assert Enum.any?(queries, &(&1 =~ "gnmi.interface.mtu"))
+    assert Enum.any?(queries, &(&1 =~ "gnmi.qos.queue_drops"))
+    assert Enum.any?(queries, &(&1 =~ "gnmi.transceiver.tx_power"))
+
+    error_query = Enum.find(queries, &(&1 =~ "gnmi.interface.fcs_errors"))
+    assert is_binary(error_query)
+    assert error_query =~ "gnmi.interface.in_discards"
+    assert error_query =~ "gnmi.interface.out_errors"
+    refute error_query =~ "gnmi.interface.in_errors"
+
+    settings = %InterfaceSettings{
+      metrics_enabled: true,
+      metrics_selected: ["gnmi.interface.in_octets", "gnmi.interface.in_errors"]
+    }
+
+    empty =
+      InterfaceShowData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        iface,
+        settings,
+        %{},
+        time_range: "last_15m"
+      )
+
+    detail_queries = collect_queries()
+    assert Enum.any?(detail_queries, &(&1 =~ "gnmi.interface.mtu"))
+    detail_error_query = Enum.find(detail_queries, &(&1 =~ "gnmi.interface.fcs_errors"))
+    assert is_binary(detail_error_query)
+    refute detail_error_query =~ "gnmi.interface.in_errors"
+    assert empty.message == "No gNMI samples matched interface ethernet-1/1 in the last 15 minutes."
+  end
+
+  test "hidden gNMI interfaces suppress queries and show gNMI hidden state across Device and Interface Details" do
+    raw_gnmi = %{
+      "interface_uid" => "ifindex:32768",
+      "if_index" => 32_768,
+      "if_name" => "ethernet-1/1",
+      "gnmi_available" => true
+    }
+
+    [default_row] = InterfaceData.apply_interface_settings([raw_gnmi], %{})
+    assert default_row["metrics_enabled"] == true
+
+    hidden_setting = %InterfaceSettings{
+      interface_uid: "ifindex:32768",
+      favorited: true,
+      metrics_enabled: false,
+      metrics_selected: []
+    }
+
+    [hidden_row] = InterfaceData.apply_interface_settings([raw_gnmi], %{"ifindex:32768" => hidden_setting})
+    assert hidden_row["metrics_enabled"] == false
+    refute InterfaceData.gnmi_charts_active?([hidden_row], MapSet.new())
+    refute InterfaceData.gnmi_charts_active?([hidden_row], MapSet.new(["ifindex:32768"]))
+
+    auto_preview =
+      InterfaceData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        MapSet.new(),
+        MapSet.new(),
+        [hidden_row],
+        %{}
+      )
+
+    refute_received {:srql, _}
+    refute auto_preview.has_gnmi
+
+    favorited_hidden =
+      InterfaceData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        MapSet.new(["ifindex:32768"]),
+        MapSet.new(),
+        [hidden_row],
+        %{}
+      )
+
+    refute_received {:srql, _}
+    refute favorited_hidden.has_gnmi
+    assert favorited_hidden.message =~ "gNMI charts are hidden"
+
+    detail_hidden =
+      InterfaceShowData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        raw_gnmi,
+        hidden_setting,
+        %{},
+        time_range: "last_1h"
+      )
+
+    refute_received {:srql, _}
+    assert detail_hidden.panels == []
+    assert detail_hidden.message =~ "gNMI charts are hidden"
+    refute detail_hidden.message =~ "SNMP"
+  end
+
+  test "device chart window and gNMI active state align with displayed favorites" do
+    gnmi_iface = %{
+      "interface_uid" => "ifindex:1",
+      "if_index" => 1,
+      "if_name" => "ethernet-1/1",
+      "gnmi_available" => true
+    }
+
+    snmp_iface = %{
+      "interface_uid" => "ifindex:2",
+      "if_index" => 2,
+      "if_name" => "ethernet-1/2",
+      "metrics_selected" => ["ifHCInOctets"],
+      "available_metrics" => [%{"name" => "ifHCInOctets", "oid" => "1.3.6.1.2.1.31.1.1.1.6"}]
+    }
+
+    interfaces = [gnmi_iface, snmp_iface]
+    snmp_only_favs = MapSet.new(["ifindex:2"])
+    mixed_favs = MapSet.new(["ifindex:1", "ifindex:2"])
+
+    refute InterfaceData.gnmi_charts_active?(interfaces, snmp_only_favs)
+    assert InterfaceData.gnmi_charts_active?(interfaces, mixed_favs)
+
+    snmp_only_metrics =
+      InterfaceData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        snmp_only_favs,
+        snmp_only_favs,
+        interfaces,
+        %{}
+      )
+
+    refute snmp_only_metrics.has_gnmi
+    assert [snmp_query] = collect_queries()
+    assert snmp_query =~ "in:snmp_metrics"
+    assert snmp_query =~ "time:last_24h"
+
+    mixed_metrics =
+      InterfaceData.load_interface_metrics(
+        RecordingSRQL,
+        "sr:synth-srl-01",
+        mixed_favs,
+        mixed_favs,
+        interfaces,
+        %{}
+      )
+
+    assert mixed_metrics.has_gnmi
+    assert mixed_metrics.time_range == "last_1h"
+    mixed_queries = collect_queries()
+    assert Enum.any?(mixed_queries, &(&1 =~ "in:snmp_metrics" and &1 =~ "time:last_1h"))
+    assert Enum.any?(mixed_queries, &(&1 =~ "in:gnmi_metrics" and &1 =~ "time:last_1h"))
+  end
+
+  test "disconnected InterfaceLive.Show window change updates range without running synchronous SRQL" do
+    socket = %Phoenix.LiveView.Socket{
+      transport_pid: nil,
+      assigns: %{
+        __changed__: %{},
+        device_uid: "sr:synth-srl-01",
+        interface_uid: "ifindex:1",
+        interface: %{"if_name" => "ethernet-1/1", "gnmi_available" => true},
+        settings: nil,
+        current_scope: %{},
+        metrics_time_range: "last_1h",
+        gnmi_refresh_timer: nil,
+        gnmi_metrics_request_ref: nil,
+        metrics: %{panels: [:existing], error: nil, message: nil}
+      }
+    }
+
+    assert {:noreply, updated} =
+             InterfaceShow.handle_event("set_interface_metrics_time_range", %{"range" => "last_6h"}, socket)
+
+    assert updated.assigns.metrics_time_range == "last_6h"
+    assert updated.assigns.metrics == %{panels: [:existing], error: nil, message: nil}
+    assert is_nil(updated.assigns.gnmi_metrics_request_ref)
+  end
+
+  test "load_interface_metric_section ignores indexless gNMI references" do
+    gnmi_only = %{
+      "interface_uid" => "gnmi:Ethernet1/2",
+      "if_index" => nil,
+      "if_name" => "Ethernet1/2",
+      "gnmi_available" => true
+    }
+
+    assert is_nil(
+             InterfaceData.load_interface_metric_section(
+               RecordingSRQL,
+               "sr:synth-srl-01",
+               %{"interface_uid" => "gnmi:Ethernet1/2"},
+               [gnmi_only],
+               %{}
+             )
+           )
+
+    refute_received {:srql, _}
+  end
+
+  test "gnmi_telemetry_card preserves pending assignment status without historical streaming badge" do
+    html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-srl-01",
+        gnmi_context: %{
+          candidate: nil,
+          assignment: %{
+            id: "33333333-3333-4333-8333-333333333333",
+            endpoint: "192.0.2.11:9339",
+            pool_id: "pool-edge-01",
+            sync_status: :pending,
+            last_puback_at: nil,
+            gap_count: 0,
+            redacted_error: nil
+          },
+          capabilities: nil,
+          assignments: []
+        },
+        can_probe_gnmi: false,
+        timezone: "Etc/UTC"
+      )
+
+    doc = LazyHTML.from_fragment(html)
+    assert Enum.empty?(LazyHTML.query(doc, "#gnmi-streaming-live-badge"))
+    assert doc |> LazyHTML.query("#gnmi-assignment-status-badge") |> LazyHTML.text() =~ "pending"
+  end
+
+  defp collect_queries(acc \\ []) do
+    receive do
+      {:srql, query} -> collect_queries([query | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 end

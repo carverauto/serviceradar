@@ -296,12 +296,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
 
   @doc "Builds an SRQL `in:gnmi_metrics` query for interface error and discard counters."
   def build_gnmi_errors_query(device_uid, interface_name, opts \\ []) do
-    build_gnmi_counter_query(device_uid, interface_name, @gnmi_error_metrics, opts)
+    exclude = opts |> Keyword.get(:exclude, []) |> selected_metrics(:gnmi)
+    build_gnmi_counter_query(device_uid, interface_name, @gnmi_error_metrics -- exclude, opts)
   end
 
   @doc "Builds an SRQL `in:gnmi_metrics` query for RoCEv2 / lossless QoS counters."
   def build_gnmi_qos_query(device_uid, interface_name, opts \\ []) do
-    build_gnmi_counter_query(device_uid, interface_name, @gnmi_qos_metrics, opts)
+    exclude = opts |> Keyword.get(:exclude, []) |> selected_metrics(:gnmi)
+    build_gnmi_counter_query(device_uid, interface_name, @gnmi_qos_metrics -- exclude, opts)
   end
 
   @doc "Builds an SRQL `in:gnmi_metrics` query for Optics / Transceiver DOM gauges."

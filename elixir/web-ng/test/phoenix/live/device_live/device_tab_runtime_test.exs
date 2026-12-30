@@ -440,6 +440,122 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntimeTest do
 
       refute_receive {:interface_query, _task, _query}
     end
+
+    test "leaving and returning to cached Interfaces tab cancels and restarts gNMI live refresh" do
+      gnmi_iface = %{
+        "interface_uid" => "ifindex:32768",
+        "if_index" => 32_768,
+        "if_name" => "ethernet-1/1",
+        "gnmi_available" => true
+      }
+
+      socket =
+        %{panels: [:existing], has_gnmi: true}
+        |> metrics_socket()
+        |> Phoenix.Component.assign(
+          active_tab: "interfaces",
+          interfaces_loading: false,
+          flows_loading: false,
+          logs_loading: false,
+          snmp_traps_loading: false,
+          favorited_interfaces: MapSet.new(),
+          metrics_enabled_interfaces: MapSet.new(["ifindex:32768"]),
+          network_interfaces: [gnmi_iface],
+          gnmi_metrics_refresh_timer: nil
+        )
+        |> DeviceTabRuntime.schedule_gnmi_live_refresh()
+
+      initial_timer = socket.assigns.gnmi_metrics_refresh_timer
+      assert is_reference(initial_timer)
+
+      left =
+        DeviceTabRuntime.reload_for_active_tab(
+          socket,
+          "events",
+          @device_uid,
+          nil,
+          DeviceTabRuntimeHelpers,
+          []
+        )
+
+      assert is_nil(left.assigns.gnmi_metrics_refresh_timer)
+      refute Process.read_timer(initial_timer)
+
+      # Returning to cached Interfaces tab starts a refresh without reloading inventory.
+      returned =
+        left
+        |> Phoenix.Component.assign(:active_tab, "events")
+        |> DeviceTabRuntime.reload_for_active_tab(
+          "interfaces",
+          @device_uid,
+          nil,
+          DeviceTabRuntimeHelpers,
+          []
+        )
+        |> Phoenix.Component.assign(:active_tab, "interfaces")
+
+      request_ref = returned.assigns.interface_metrics_request_ref
+      assert is_reference(request_ref)
+
+      for _ <- 1..5 do
+        assert_receive {:interface_query, task, _query}
+        send(task, :finish)
+      end
+
+      completed =
+        DeviceTabRuntime.finish_interface_metrics_refresh(
+          returned,
+          @device_uid,
+          request_ref,
+          %{panels: [:refreshed], has_gnmi: true}
+        )
+
+      rearmed_timer = completed.assigns.gnmi_metrics_refresh_timer
+      assert is_reference(rearmed_timer)
+      Process.cancel_timer(rearmed_timer)
+    end
+
+    test "unstarred gNMI port with SNMP-only favorites does not arm a 10s live timer" do
+      gnmi_iface = %{
+        "interface_uid" => "ifindex:1",
+        "if_index" => 1,
+        "if_name" => "ethernet-1/1",
+        "gnmi_available" => true
+      }
+
+      snmp_iface = %{
+        "interface_uid" => "ifindex:2",
+        "if_index" => 2,
+        "if_name" => "ethernet-1/2",
+        "metrics_selected" => ["ifHCInOctets"]
+      }
+
+      socket =
+        Phoenix.Component.assign(metrics_socket(),
+          active_tab: "interfaces",
+          favorited_interfaces: MapSet.new(["ifindex:2"]),
+          metrics_enabled_interfaces: MapSet.new(["ifindex:2"]),
+          network_interfaces: [gnmi_iface, snmp_iface],
+          interface_metrics_time_range: "last_15m",
+          gnmi_metrics_refresh_timer: nil
+        )
+
+      scheduled = DeviceTabRuntime.schedule_gnmi_live_refresh(socket)
+      assert is_nil(scheduled.assigns.gnmi_metrics_refresh_timer)
+
+      started =
+        DeviceTabRuntime.begin_interface_metrics_refresh(
+          socket,
+          @device_uid,
+          DeviceTabRuntimeHelpers
+        )
+
+      assert_receive {:interface_query, task, query}
+      assert query =~ "in:snmp_metrics"
+      assert query =~ "time:last_24h"
+      send(task, :finish)
+      assert is_reference(started.assigns.interface_metrics_request_ref)
+    end
   end
 
   describe "tab_content_loading?/3" do

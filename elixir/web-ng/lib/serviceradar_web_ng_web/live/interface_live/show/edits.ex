@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
   alias Ash.Error.Changes.InvalidAttribute
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm
 
@@ -43,9 +44,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
     current_settings = socket.assigns.settings
     current_favorited = settings_value(current_settings, :favorited)
 
-    case upsert_interface_setting(scope, device_uid, interface_uid, %{
-           favorited: not current_favorited
-         }) do
+    case InterfaceData.upsert_favorite_setting(
+           scope,
+           device_uid,
+           interface_uid,
+           not current_favorited,
+           socket.assigns.metric_source
+         ) do
       {:ok, updated_settings} ->
         {:noreply,
          socket
@@ -249,9 +254,15 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
     srql = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
     %{device_uid: uid, interface: interface, current_scope: scope} = socket.assigns
 
+    opts =
+      case Map.get(socket.assigns, :metrics_time_range) do
+        range when is_binary(range) and range != "" -> [time_range: range]
+        _ -> []
+      end
+
     socket
     |> assign(:settings, settings)
-    |> assign(:metrics, load_interface_metrics(srql, uid, interface, settings, scope))
+    |> assign(:metrics, load_interface_metrics(srql, uid, interface, settings, scope, opts))
   end
 
   defp parse_metrics_from_params(metrics) when is_map(metrics) do
@@ -286,10 +297,10 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
   end
 
   # Interface settings helpers
-  defp upsert_interface_setting(_scope, nil, _interface_uid, _attrs), do: {:error, :no_device}
-  defp upsert_interface_setting(_scope, _device_uid, nil, _attrs), do: {:error, :no_interface}
+  defp upsert_interface_setting(_scope, nil, _interface_uid, _attrs, _opts), do: {:error, :no_device}
+  defp upsert_interface_setting(_scope, _device_uid, nil, _attrs, _opts), do: {:error, :no_interface}
 
-  defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts \\ []) do
+  defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts) do
     InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
   end
 

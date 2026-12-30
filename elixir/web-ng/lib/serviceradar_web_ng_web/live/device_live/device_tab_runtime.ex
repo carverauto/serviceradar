@@ -16,7 +16,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonProfileData
-  alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
   require Logger
 
@@ -407,18 +406,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     end
   end
 
-  def gnmi_streaming_active?(interfaces) when is_list(interfaces) do
-    Enum.any?(interfaces, &MetricsQuery.gnmi?/1)
+  def gnmi_streaming_active?(interfaces, favorited \\ MapSet.new()) do
+    InterfaceData.gnmi_charts_active?(interfaces, favorited)
   end
-
-  def gnmi_streaming_active?(_), do: false
 
   def schedule_gnmi_live_refresh(socket) do
     socket = cancel_gnmi_live_refresh(socket)
 
     if connected?(socket) and
          socket.assigns[:active_tab] == "interfaces" and
-         gnmi_streaming_active?(socket.assigns[:network_interfaces]) do
+         gnmi_streaming_active?(socket.assigns[:network_interfaces], socket.assigns[:favorited_interfaces]) do
       timer =
         Process.send_after(
           self(),
@@ -455,7 +452,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     favorited = socket.assigns.favorited_interfaces
     metrics_enabled = socket.assigns.metrics_enabled_interfaces
     interfaces = socket.assigns.network_interfaces
-    time_range = Map.get(socket.assigns, :interface_metrics_time_range)
+
+    time_range =
+      if gnmi_streaming_active?(interfaces, favorited) do
+        Map.get(socket.assigns, :interface_metrics_time_range)
+      end
 
     # Keep already-rendered favorited metrics visible during background refresh.
     metrics_loading? = is_nil(socket.assigns.interface_metrics)
@@ -477,14 +478,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   end
 
   defp maybe_reload_interfaces_for_active_tab(socket, "interfaces", uid, srql_module) do
-    if reload_interfaces?(socket.assigns) do
-      begin_interfaces_load(socket, uid, srql_module)
-    else
-      socket
+    cond do
+      reload_interfaces?(socket.assigns) ->
+        begin_interfaces_load(socket, uid, srql_module)
+
+      socket.assigns.interfaces_loading ->
+        socket
+
+      is_nil(socket.assigns[:interface_metrics]) or
+        socket.assigns[:active_tab] != "interfaces" or
+          (gnmi_streaming_active?(
+             socket.assigns[:network_interfaces],
+             socket.assigns[:favorited_interfaces]
+           ) and
+             is_nil(socket.assigns[:gnmi_metrics_refresh_timer])) ->
+        begin_interface_metrics_refresh(socket, uid, srql_module)
+
+      true ->
+        socket
     end
   end
 
-  defp maybe_reload_interfaces_for_active_tab(socket, _active_tab, _uid, _srql_module), do: socket
+  defp maybe_reload_interfaces_for_active_tab(socket, _active_tab, _uid, _srql_module) do
+    cancel_gnmi_live_refresh(socket)
+  end
 
   defp begin_interfaces_load(socket, uid, srql_module) do
     scope = socket.assigns.current_scope

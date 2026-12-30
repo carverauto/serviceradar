@@ -99,6 +99,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
       source == :sysmon and not MetricsQuery.enabled?(settings, source) ->
         %{panels: [], error: nil, message: "Select a Sysmon counter under Interface Charts to see its history."}
 
+      source == :gnmi and not MetricsQuery.enabled?(settings, source) ->
+        %{
+          panels: [],
+          error: nil,
+          message: "gNMI charts are hidden for this interface. Enable charts to resume streaming."
+        }
+
       not MetricsQuery.enabled?(settings, source) ->
         %{
           panels: [
@@ -159,32 +166,30 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
       reference_lines = metric_threshold_reference_lines(settings, if_speed_bytes_per_sec)
 
       counter_names = metric_query_names(settings, :gnmi)
-      observed = List.wrap(Map.get(interface, "gnmi_metrics_available"))
+      time_range = Keyword.get(query_opts, :time_range, "last_1h")
 
       counter_query =
         MetricsQuery.build_gnmi_counter_query(device_uid, interface_name, counter_names, query_opts)
 
       errors_query =
-        if observed != [] and
-             Enum.any?(observed, &(&1 in MetricsQuery.gnmi_error_metrics())) and
-             not Enum.any?(counter_names, &(&1 in MetricsQuery.gnmi_error_metrics())) do
-          MetricsQuery.build_gnmi_errors_query(device_uid, interface_name, query_opts)
-        end
+        MetricsQuery.build_gnmi_errors_query(
+          device_uid,
+          interface_name,
+          Keyword.put(query_opts, :exclude, counter_names)
+        )
 
       qos_query =
-        if observed == [] or Enum.any?(observed, &(&1 in MetricsQuery.gnmi_qos_metrics())) do
-          MetricsQuery.build_gnmi_qos_query(device_uid, interface_name, query_opts)
-        end
+        MetricsQuery.build_gnmi_qos_query(
+          device_uid,
+          interface_name,
+          Keyword.put(query_opts, :exclude, counter_names)
+        )
 
       optics_query =
-        if observed == [] or Enum.any?(observed, &(&1 in MetricsQuery.gnmi_optics_metrics())) do
-          MetricsQuery.build_gnmi_optics_query(device_uid, interface_name, query_opts)
-        end
+        MetricsQuery.build_gnmi_optics_query(device_uid, interface_name, query_opts)
 
       mtu_query =
-        if observed == [] or "gnmi.interface.mtu" in observed do
-          MetricsQuery.build_gnmi_gauge_query(device_uid, interface_name, ["gnmi.interface.mtu"], query_opts)
-        end
+        MetricsQuery.build_gnmi_gauge_query(device_uid, interface_name, ["gnmi.interface.mtu"], query_opts)
 
       counter_panels =
         run_gnmi_panel_query(
@@ -251,7 +256,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
         %{
           panels: [],
           error: nil,
-          message: "No gNMI samples matched interface #{interface_name} in the last 24 hours."
+          message: "No gNMI samples matched interface #{interface_name} in #{time_range_label(time_range)}."
         }
       else
         %{panels: panels, error: nil, message: nil}
@@ -288,6 +293,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
   defp fetch_interface_metrics(srql_module, device_uid, interface, settings, scope, opts) do
     if_index = Map.get(interface, "if_index")
     query_opts = opts |> Keyword.take([:time_range, :bucket]) |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+    time_range = Keyword.get(query_opts, :time_range, "last_24h")
 
     # SRQL agg:rate returns per-second rates; Timeseries uses rate_mode :rate
     # below only for units/labels, never for a second client-side delta.
@@ -314,7 +320,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
         %{
           panels: [],
           error: nil,
-          message: "No Sysmon rates for this interface in the last 24 hours. Check the agent’s network metrics."
+          message:
+            "No Sysmon rates for this interface in #{time_range_label(time_range)}. Check the agent’s network metrics."
         }
 
       {:ok, %{"results" => []}} ->
@@ -323,7 +330,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
             interface_metrics_empty_panel(
               :no_data,
               "No metrics data available yet",
-              "SNMP metrics are enabled, but no samples matched this interface in the last 24 hours."
+              "SNMP metrics are enabled, but no samples matched this interface in #{time_range_label(time_range)}."
             )
           ],
           error: nil,
@@ -521,6 +528,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Data do
     grouped_metrics = settings |> chart_groups(:gnmi) |> Enum.flat_map(&(&1["metrics"] || []))
     MetricsQuery.selection(settings, :gnmi) ++ MetricsQuery.selected_metrics(grouped_metrics, :gnmi)
   end
+
+  defp time_range_label("last_15m"), do: "the last 15 minutes"
+  defp time_range_label("last_1h"), do: "the last hour"
+  defp time_range_label("last_6h"), do: "the last 6 hours"
+  defp time_range_label("last_24h"), do: "the last 24 hours"
+  defp time_range_label(_other), do: "the selected window"
 
   def escape_value(value) when is_binary(value) do
     String.replace(value, "\"", "\\\"")
