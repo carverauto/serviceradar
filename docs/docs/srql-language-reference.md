@@ -1607,7 +1607,8 @@ unchanged.
 
 `in:gnmi_metrics` (aliases `in:gnmi_metric`, `in:gnmi`, or equivalent
 `in:timeseries_metrics metric_type:gnmi`) queries gNMI streaming metrics
-persisted in `timeseries_metrics` with `metric_type = "gnmi"`.
+persisted in `timeseries_metrics` with `metric_type = "gnmi"`. The entity and
+both aliases read from StarRocks when enabled and from CNPG otherwise.
 
 | Field | Description |
 |-------|-------------|
@@ -1621,9 +1622,10 @@ persisted in `timeseries_metrics` with `metric_type = "gnmi"`.
 
 Supports `bucket:` downsampling (`agg:avg`, `min`, `max`, `sum`, `count`, `rate`,
 `rate_sum`, `last`). For cumulative `uint64` counters (`metric_type = "gnmi"`),
-query-time `rate` / `rate_sum` derives bitrates over positive elapsed device
-time and returns `NULL` whenever `value < previous_value` (counter reset) or
-across staleness gaps, reconnect markers, or `series_key` switches.
+`rate` and `rate_sum` use positive elapsed device time. Interface octet
+counters yield bits per second. Error, discard, and QoS event counters yield
+counts per second. Rates are `NULL` when `value < previous_value` (counter
+reset) or across staleness gaps, reconnect markers, or `series_key` switches.
 
 ```srql
 in:gnmi_metrics device_id:"sr:synthetic-router-01" interface:"Ethernet1/1" metric_name:"gnmi.interface.in_octets" time:last_1h bucket:1m agg:rate
