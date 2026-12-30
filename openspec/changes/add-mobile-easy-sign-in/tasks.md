@@ -9,7 +9,7 @@
 - [ ] 2.1 Implement the shared setup read, interactive JSON endpoint, documented schema and Mobile Devices action. Derive the address from trusted configuration and check availability with the discovery policy.
 - [ ] 2.2 Test the API and LiveView for identical QR text, personal and administrator views, invalid configuration, unavailable discovery and rejection of non-interactive credentials. Prove existing device grants are unchanged.
 - [ ] 2.3 Add an accessible scanner to Flutter Connect on both platforms. Update camera permission descriptions, privacy disclosures and localized denial guidance. Support review, editing, cancel and manual entry.
-- [ ] 2.4 Route the confirmed address through discovery and browser authorization. Test scanner lifecycle, input rejection, app lock, saved servers, account switching, state mismatch, cancellation, consent and secure storage in Flutter and shared scenarios.
+- [ ] 2.4 Route the confirmed address through discovery and browser authorization, saving a new installation only after sign-in succeeds. Test scanner lifecycle, input rejection, app lock, saved servers, account switching, state mismatch, first-time and saved-server cancellation or token-exchange failure (confirming no new installation is persisted while Connect retains the editable address and previously saved installations stay intact), consent and secure storage in Flutter and aligned shared scenarios.
 - [ ] 2.5 Verify trusted private HTTPS, untrusted connections, IP addresses, installation prefixes and SSO with synthetic test installations. Confirm the scanner makes no request before confirmation.
 
 ## 3. Add local passkeys

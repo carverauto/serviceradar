@@ -62,7 +62,11 @@ Provider redirects happen inside the browser. An unavailable, incompatible or
 untrusted installation never replaces a saved one. Reuse an existing record
 only for the same canonical base. Keep account selection, app lock, cancellation
 and saved-session behavior of manual sign-in. Do not save a new installation
-until sign-in succeeds.
+until browser authorization and token exchange succeed, reconciling the older
+save-before-sign-in wording in `add-mobile-app-foundation` with current Flutter
+`ConnectScreen` behavior. If a first-time user cancels or fails sign-in, keep
+the address in Connect for editing or retry without persisting it to the saved
+installation list, and align shared cancellation scenarios with this rule.
 
 ### 3. The phone authorizes the app
 

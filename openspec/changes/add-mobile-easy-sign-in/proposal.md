@@ -13,10 +13,13 @@ A dashboard that needs a browser should also be easy to send to a computer.
   HTTPS address as text and a QR code. On iOS and Android, **Scan a code**
   fills in Connect. The user checks the address and chooses **Connect**.
   The QR carries no authority to sign in. Typing the address still works.
-- Connect uses existing discovery and opens the system browser once. Local
-  users may choose an enrolled passkey or their existing password. SSO users
-  follow the provider's normal sign-in and second-factor policy. Every mobile
-  authorization still asks for consent on the phone.
+- Connect uses existing discovery and opens the system browser once, saving a
+  new installation only after sign-in succeeds so cancelled or failed
+  first-time attempts remain unsaved (reconciling `add-mobile-app-foundation`
+  with current Flutter behavior). Local users may choose an enrolled passkey
+  or their existing password. SSO users follow the provider's normal sign-in
+  and second-factor policy. Every mobile authorization still asks for consent
+  on the phone.
 - Add opt-in WebAuthn for eligible local accounts on the shared web sign-in
   page. Users manage their own passkeys in Settings > Profile. Administrators
   can enable the feature and clear a user's passkeys. Shared services and
@@ -49,7 +52,11 @@ shortcut also works when a deployment leaves passkeys disabled.
 ## Impact
 
 - This affects `mobile-app`, `mobile-api`, `ash-authentication`,
-  `platform-security` and `mobile-observability`. These deltas add requirements.
+  `platform-security` and `mobile-observability`. The `mobile-app` delta
+  modifies `Users connect to any installation by URL` from
+  `add-mobile-app-foundation` to save new installations only after sign-in
+  succeeds and adds QR scanning, authorization and trust requirements; the
+  remaining deltas add requirements.
 - The implementation targets `mobile/flutter` on both platforms, mobile
   parity records and scenarios, Core Identity, web-ng Settings, authentication,
   OAuth, API schemas and tests. Passkeys require persistent credential records,
@@ -58,5 +65,7 @@ shortcut also works when a deployment leaves passkeys disabled.
 - Coordinate with `add-mobile-app-foundation`, `add-mobile-oauth-and-api`,
   `add-mobile-state-and-place`, `add-server-side-local-login-policy`,
   `update-sign-in-limits`, `add-mobile-dashboards-and-observability` and
-  `add-dashboard-sdk-mobile-views`. Archive after the underlying requirements
-  land. Preserve the existing mobile API level and grant contract.
+  `add-dashboard-sdk-mobile-views`. Archive `add-mobile-app-foundation` and
+  the other underlying requirements first; this change modifies a requirement
+  `add-mobile-app-foundation` adds. Preserve the existing mobile API level and
+  grant contract.

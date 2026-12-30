@@ -26,8 +26,9 @@ device trust or activate a saved installation on its own.
 The app SHALL perform the same verified discovery and system-browser sign-in
 for a confirmed scan as for a typed address. It MUST preserve the exact
 registered callback, mobile client and scope, state checks, PKCE S256,
-installation identity, secure storage and explicit consent. The app MUST
-NOT collect account credentials or exchange a QR code for a session.
+installation identity, secure storage and explicit consent. It MUST NOT save a
+new installation until sign-in succeeds, collect account credentials or
+exchange a QR code for a session.
 
 #### Scenario: Local sign-in from a saved installation
 - **WHEN** a scan matches an existing installation and the user confirms it
@@ -40,12 +41,13 @@ NOT collect account credentials or exchange a QR code for a session.
 - **AND** the user sees the account and approves the mobile request before a code is issued
 
 #### Scenario: Authorization interrupted
-- **WHEN** consent is denied, the browser closes or the callback does not match the pending attempt
-- **THEN** the app establishes no new session and preserves the previous installation
+- **WHEN** consent is denied, the browser closes, the callback does not match the pending attempt or token exchange fails
+- **THEN** the app establishes no new session, saves no new installation and leaves the address in Connect ready to edit or retry
+- **AND** any previously saved installations remain unchanged
 
 #### Scenario: Discovery refused
 - **WHEN** discovery reports passive proxy mode, an incompatible API level or an unexpected OAuth client, scope, redirect or off-site endpoint
-- **THEN** the app explains the problem and opens no authorization request
+- **THEN** the app explains the problem, saves no new installation and opens no authorization request
 
 ### Requirement: Private installations use existing platform trust
 The app SHALL require verified HTTPS for scanned and typed addresses. It
@@ -61,3 +63,31 @@ and media. A connection failure MUST NOT offer an option to skip validation.
 - **WHEN** discovery or the browser fails certificate validation
 - **THEN** the sign-in cannot complete through that connection
 - **AND** the user can correct the address or ask the administrator to configure trust
+
+## MODIFIED Requirements
+
+### Requirement: Users connect to any installation by URL
+The app SHALL ask for the installation URL on first launch, verify it through
+the discovery document, begin browser sign-in, and save a new installation
+only after sign-in succeeds, treating cloud and self-hosted installations the
+same way.
+The app MUST require HTTPS and MUST NOT offer a way to ignore certificate
+errors. It SHALL trust certificate authorities installed on the device.
+
+#### Scenario: First launch
+- **WHEN** a user enters `serviceradar.example.com` and completes sign-in
+- **THEN** the app resolves it to `https://serviceradar.example.com`, verifies it through discovery, opens browser sign-in and saves the installation once sign-in succeeds
+- **AND** later launches do not ask for the URL again
+
+#### Scenario: First-time sign-in cancelled
+- **WHEN** a first-time user enters or scans a new installation address, passes discovery and cancels browser authorization, denies consent or encounters a callback or token-exchange failure
+- **THEN** the app saves no new installation and leaves the address in Connect ready to edit or retry
+
+#### Scenario: Not a ServiceRadar host
+- **WHEN** the URL answers without a valid discovery document
+- **THEN** the app says the address is not a ServiceRadar installation and saves nothing
+
+#### Scenario: Private certificate authority
+- **GIVEN** an installation whose certificate comes from a CA installed on the device
+- **WHEN** the user connects
+- **THEN** the connection succeeds
