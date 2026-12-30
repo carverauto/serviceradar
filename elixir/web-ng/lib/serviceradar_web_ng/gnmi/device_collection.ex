@@ -362,7 +362,12 @@ defmodule ServiceRadarWebNG.Gnmi.DeviceCollection do
     iface_settings = load_gnmi_interface_settings(scope, device_uid)
 
     effective_config =
-      case DesiredStateCompiler.merge_effective_config(matched_profile, override, iface_settings, device_uid: device_uid) do
+      case DesiredStateCompiler.merge_effective_config(
+             matched_profile,
+             override,
+             iface_settings,
+             device_uid: device_uid
+           ) do
         {:ok, eff} -> eff
         _ -> nil
       end
