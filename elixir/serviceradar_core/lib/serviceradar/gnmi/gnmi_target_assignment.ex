@@ -52,6 +52,7 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
     define :list_for_device, action: :for_device, args: [:device_uid]
     define :list_for_pool, action: :for_pool, args: [:pool_id]
     define :upsert_compiled, action: :upsert_compiled
+    define :insert_compiled_if_absent, action: :insert_compiled_if_absent
     define :record_sync_status, action: :record_sync_status
     define :cache_capabilities, action: :cache_capabilities
     define :delete_assignment, action: :destroy
@@ -92,6 +93,59 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
 
       upsert_fields {:replace_all_except,
                      [:id, :inserted_at, :capabilities_cache, :last_puback_at, :gap_count]}
+    end
+
+    create :insert_compiled_if_absent do
+      accept @compiled_fields
+      upsert? true
+      upsert_identity :unique_pool_device
+      upsert_fields []
+    end
+
+    update :reconcile_compiled do
+      accept [
+        :profile_id,
+        :partition_id,
+        :endpoint,
+        :server_name,
+        :tunnel_target_id,
+        :connection_mode,
+        :block_id,
+        :revision,
+        :credential_secret_id,
+        :credential_grant_id,
+        :grant_expires_at
+      ]
+
+      argument :reconciled_at, :utc_datetime_usec, allow_nil?: false
+
+      change set_attribute(:enabled, true)
+      change __MODULE__.ReconcileSyncStatus
+    end
+
+    update :project_synced do
+      argument :event_time, :utc_datetime_usec, allow_nil?: false
+
+      change atomic_update(:sync_status, expr(:synced))
+      change atomic_update(:last_update_at, expr(^arg(:event_time)))
+      change atomic_update(:last_puback_at, expr(^arg(:event_time)))
+      change atomic_update(:redacted_error, expr(nil))
+    end
+
+    update :project_failed do
+      argument :event_time, :utc_datetime_usec, allow_nil?: false
+      argument :redacted_error, :string, allow_nil?: false
+
+      change atomic_update(:sync_status, expr(:failed))
+      change atomic_update(:last_update_at, expr(^arg(:event_time)))
+      change atomic_update(:redacted_error, expr(^arg(:redacted_error)))
+    end
+
+    update :project_gap do
+      argument :event_time, :utc_datetime_usec, allow_nil?: false
+
+      change atomic_update(:gap_count, expr(gap_count + 1))
+      change atomic_update(:last_update_at, expr(^arg(:event_time)))
     end
 
     update :record_sync_status do
@@ -255,5 +309,123 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
 
   identities do
     identity :unique_pool_device, [:pool_id, :device_uid]
+  end
+
+  defmodule ReconcileSyncStatus do
+    @moduledoc false
+    use Ash.Resource.Change
+
+    @impl true
+    def change(changeset, _opts, _context) do
+      reconciled_at = Ash.Changeset.get_argument(changeset, :reconciled_at)
+      data = changeset.data
+
+      unchanged? =
+        data.enabled == true and
+          data.profile_id == Ash.Changeset.get_attribute(changeset, :profile_id) and
+          data.partition_id == Ash.Changeset.get_attribute(changeset, :partition_id) and
+          data.revision == Ash.Changeset.get_attribute(changeset, :revision) and
+          data.endpoint == Ash.Changeset.get_attribute(changeset, :endpoint) and
+          data.server_name == Ash.Changeset.get_attribute(changeset, :server_name) and
+          data.tunnel_target_id == Ash.Changeset.get_attribute(changeset, :tunnel_target_id) and
+          data.connection_mode == Ash.Changeset.get_attribute(changeset, :connection_mode)
+
+      newer_update? =
+        match?(%DateTime{}, data.last_update_at) and
+          DateTime.after?(data.last_update_at, reconciled_at)
+
+      cond do
+        unchanged? and data.sync_status == :synced ->
+          changeset
+          |> Ash.Changeset.force_change_attribute(:sync_status, :synced)
+          |> Ash.Changeset.force_change_attribute(
+            :last_update_at,
+            data.last_update_at || reconciled_at
+          )
+          |> Ash.Changeset.force_change_attribute(:redacted_error, nil)
+
+        unchanged? and data.sync_status == :failed and newer_update? ->
+          changeset
+          |> Ash.Changeset.force_change_attribute(:sync_status, :failed)
+          |> Ash.Changeset.force_change_attribute(:last_update_at, data.last_update_at)
+          |> Ash.Changeset.force_change_attribute(:redacted_error, data.redacted_error)
+
+        true ->
+          changeset
+          |> Ash.Changeset.force_change_attribute(:sync_status, :pending)
+          |> Ash.Changeset.force_change_attribute(
+            :last_update_at,
+            if(newer_update?, do: data.last_update_at, else: reconciled_at)
+          )
+          |> Ash.Changeset.force_change_attribute(:redacted_error, nil)
+      end
+    end
+
+    @impl true
+    def atomic(changeset, _opts, _context) do
+      reconciled_at = Ash.Changeset.get_argument(changeset, :reconciled_at)
+
+      unchanged =
+        expr(
+          enabled == true and
+            ^field_matches_expr(changeset, :profile_id) and
+            ^field_matches_expr(changeset, :partition_id) and
+            ^field_matches_expr(changeset, :revision) and
+            ^field_matches_expr(changeset, :endpoint) and
+            ^field_matches_expr(changeset, :server_name) and
+            ^field_matches_expr(changeset, :tunnel_target_id) and
+            ^field_matches_expr(changeset, :connection_mode)
+        )
+
+      preserve_synced = expr(^unchanged and sync_status == :synced)
+
+      preserve_failed =
+        expr(
+          ^unchanged and sync_status == :failed and
+            not is_nil(last_update_at) and last_update_at > ^reconciled_at
+        )
+
+      {:atomic,
+       %{
+         sync_status:
+           expr(
+             if ^preserve_synced do
+               :synced
+             else
+               if ^preserve_failed do
+                 :failed
+               else
+                 :pending
+               end
+             end
+           ),
+         last_update_at:
+           expr(
+             if ^preserve_synced do
+               if is_nil(last_update_at), do: ^reconciled_at, else: last_update_at
+             else
+               if not is_nil(last_update_at) and last_update_at > ^reconciled_at do
+                 last_update_at
+               else
+                 ^reconciled_at
+               end
+             end
+           ),
+         redacted_error:
+           expr(
+             if ^preserve_failed do
+               redacted_error
+             end
+           )
+       }}
+    end
+
+    defp field_matches_expr(changeset, field) do
+      case Map.fetch(changeset.attributes, field) do
+        {:ok, nil} -> expr(is_nil(^ref(field)))
+        {:ok, value} -> expr(not is_nil(^ref(field)) and ^ref(field) == ^value)
+        :error -> expr(true)
+      end
+    end
   end
 end
