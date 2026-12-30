@@ -15,6 +15,7 @@
 //! Gracefully skips when `NATS_SERVER_BIN` is unset (plain local `cargo test`).
 //! Always runs in Bazel where `NATS_SERVER_BIN` points to the hermetic binary.
 
+mod drain_race;
 mod harness;
 mod size_limits;
 

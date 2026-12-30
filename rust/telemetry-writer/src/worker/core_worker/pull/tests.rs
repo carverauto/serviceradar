@@ -511,7 +511,8 @@ fn staggered_idle_expirations_fund_a_large_delivery() {
             .begin_pull(messages, bytes, Duration::from_secs(1), Duration::ZERO, now)
             .unwrap();
         if matches!(reason, Expired) {
-            caps[0].check_timeout(now + Duration::from_secs(1)).unwrap();
+            let deadline = caps[0].next_timeout().unwrap().0;
+            caps[0].check_timeout(deadline).unwrap();
         } else {
             caps[0].settle_active_pull(reason).unwrap();
         }
