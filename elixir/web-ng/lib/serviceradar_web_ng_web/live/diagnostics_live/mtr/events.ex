@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Loader
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Params
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @run_denied "You do not have permission to run MTR traces"
 
@@ -56,6 +57,17 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
 
   def handle_event("srql_builder_remove_filter", params, socket),
     do: {:noreply, SRQLPage.handle_event(socket, "srql_builder_remove_filter", params, entity: "mtr_traces")}
+
+  def handle_event(event, params, socket)
+      when event in ["srql_paginate", "srql_query_select_row", "srql_query_close_modal"] do
+    opts = [
+      fallback_path: "/diagnostics/mtr",
+      default_limit: Map.get(socket.assigns, :default_limit, Config.default_limit()),
+      max_limit: Config.max_limit()
+    ]
+
+    {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, opts)}
+  end
 
   def handle_event("open_mtr_modal", _params, socket),
     do:

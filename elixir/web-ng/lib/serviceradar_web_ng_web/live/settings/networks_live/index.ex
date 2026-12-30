@@ -23,9 +23,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Events
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Infos
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @refresh_interval to_timeout(second: 15)
   @supported_tabs ~w(groups profiles active_scans)
+  @srql_entities ~w(sweep_groups sweep_profiles sweep_executions sweep_results sweep_coverage device_sweep_overlap)
 
   @doc "In-page tab query parameter values handled by this LiveView."
   @spec supported_tabs() :: [String.t()]
@@ -121,6 +123,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:sweep_command_statuses, %{})
         |> assign(:can_enable_banner_grab, can_enable_banner_grab?(scope))
         |> assign(:banner_preview_device_count, nil)
+        |> SRQLQueryPanel.init_srql("sweep_groups", default_limit: 50, builder_available: false)
 
       {:ok, socket}
     else
@@ -132,8 +135,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
   end
 
   @impl true
-  def handle_params(params, _url, socket),
-    do: {:noreply, Actions.apply_action(socket, socket.assigns.live_action, params)}
+  def handle_params(params, uri, socket) do
+    socket = Actions.apply_action(socket, socket.assigns.live_action, params)
+    fallback_path = socket.assigns[:current_path] || "/settings/networks"
+
+    socket =
+      SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "sweep_groups",
+        fallback_path: fallback_path,
+        default_limit: 50,
+        max_limit: 100
+      )
+
+    {:noreply, socket}
+  end
 
   @impl true
   def handle_event(event, params, socket), do: Events.handle_event(event, params, socket)

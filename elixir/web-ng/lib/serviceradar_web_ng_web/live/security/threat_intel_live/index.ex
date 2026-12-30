@@ -20,10 +20,13 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
   alias ServiceRadar.Observability.ThreatIntelEvidence
   alias ServiceRadar.Observability.ThreatIntelInvestigation
   alias ServiceRadarWebNGWeb.Observability.ThreatIntelLinks
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   require Logger
 
   @permission "observability.netflow.view"
+  @srql_entities ~w(threat_intel_matches)
+  @srql_opts [fallback_path: "/security/threat-intel", default_limit: 50, max_limit: 100]
   @page_size 50
   @views ~w(matches indicator_matches inventory objects retrohunt)
   @filter_keys ~w(source ip min_severity sort stale indicator run_id)
@@ -54,11 +57,12 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
      |> assign(:selected_match, nil)
      |> assign(:indicator_error, nil)
      |> assign(:indicator_state, :idle)
-     |> assign(:loading, true)}
+     |> assign(:loading, true)
+     |> SRQLQueryPanel.init_srql("threat_intel_matches", default_limit: @page_size)}
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
     scope = socket.assigns.current_scope
 
     cond do
@@ -69,10 +73,18 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
          |> push_navigate(to: ~p"/dashboard")}
 
       not connected?(socket) ->
-        {:noreply, socket |> assign_params(params) |> assign(:loading, true)}
+        {:noreply,
+         socket
+         |> assign_params(params)
+         |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "threat_intel_matches", @srql_opts)
+         |> assign(:loading, true)}
 
       true ->
-        {:noreply, socket |> assign_params(params) |> load_page()}
+        {:noreply,
+         socket
+         |> assign_params(params)
+         |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "threat_intel_matches", @srql_opts)
+         |> load_page()}
     end
   end
 
@@ -97,10 +109,15 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
 
   @impl true
   def handle_event(event, params, socket) do
-    if RBAC.can?(socket.assigns.current_scope, @permission) do
-      {:noreply, handle_authorized(event, params, socket)}
-    else
-      {:noreply, put_flash(socket, :error, "Not authorized")}
+    cond do
+      not RBAC.can?(socket.assigns.current_scope, @permission) ->
+        {:noreply, put_flash(socket, :error, "Not authorized")}
+
+      SRQLQueryPanel.srql_event?(event) ->
+        {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, @srql_opts)}
+
+      true ->
+        {:noreply, handle_authorized(event, params, socket)}
     end
   end
 
@@ -149,8 +166,20 @@ defmodule ServiceRadarWebNGWeb.Security.ThreatIntelLive.Index do
       current_scope={@current_scope}
       current_path="/security/threat-intel"
       page_title={@page_title}
+      srql={@srql}
     >
       <div class="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6">
+        <SRQLQueryPanel.srql_query_panel
+          :if={@srql_query_active}
+          id="threat-intel-srql-panel"
+          srql={@srql}
+          rows={@srql_results}
+          selected_row={@srql_selected_row}
+          clear_path="/security/threat-intel"
+          timezone={timezone(@current_scope)}
+          title="Threat Intel Query Results"
+        />
+
         <div class="flex flex-wrap items-end justify-between gap-3">
           <div class="min-w-0">
             <p class="text-sm font-medium text-sr-brand">Security</p>

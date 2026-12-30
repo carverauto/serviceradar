@@ -28,8 +28,17 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonFleetLive.Index do
   alias ServiceRadarWebNG.Plugins.AddonRuntimePolicy
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @base_path "/settings/agents/addons/fleet"
+  @srql_entities ~w(addon_fleet addon_statuses)
+  @srql_opts [fallback_path: @base_path, default_limit: 50, max_limit: 100]
+  @srql_events ~w(
+    srql_change srql_submit srql_reset srql_paginate
+    srql_builder_toggle srql_builder_change srql_builder_apply srql_builder_run
+    srql_builder_add_filter srql_builder_remove_filter
+    srql_query_select_row srql_query_close_modal
+  )
 
   @categories ~w(healthy updating action_required unavailable expected_inactive observed_only)
 
@@ -47,7 +56,8 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonFleetLive.Index do
       {:ok,
        socket
        |> assign(:can_manage_rollouts, RBAC.can?(scope, "plugins.assign"))
-       |> assign_unloaded_fleet()}
+       |> assign_unloaded_fleet()
+       |> SRQLQueryPanel.init_srql("addon_fleet", default_limit: 50)}
     else
       {:ok,
        socket
@@ -71,10 +81,17 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonFleetLive.Index do
         true -> load_fleet(socket, filters, page)
       end
 
+    socket =
+      SRQLQueryPanel.sync_query(socket, params, url, @srql_entities, "addon_fleet", @srql_opts)
+
     {:noreply, socket}
   end
 
   @impl true
+  def handle_event(event, params, socket) when event in @srql_events do
+    {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, @srql_opts)}
+  end
+
   def handle_event("filter", %{"filter" => filter} = _params, socket) do
     filters = filters_from_params(filter)
     {:noreply, push_patch(socket, to: fleet_path(filters, 1))}
@@ -347,7 +364,7 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonFleetLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope}>
+    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <Shell.settings_chrome
         current_path={@current_path}
         current_scope={@current_scope}
@@ -358,6 +375,17 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonFleetLive.Index do
         palette={@settings_palette}
         stats={@settings_stats}
       >
+        <SRQLQueryPanel.srql_query_panel
+          :if={Map.get(assigns, :srql_query_active, false)}
+          id="addon-fleet-srql-panel"
+          srql={@srql}
+          rows={Map.get(assigns, :srql_results, [])}
+          selected_row={Map.get(assigns, :srql_selected_row)}
+          clear_path={@current_path}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="Add-on Fleet Query Results"
+        />
+
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 class="text-2xl font-semibold text-sr-ink">Add-on Fleet</h1>

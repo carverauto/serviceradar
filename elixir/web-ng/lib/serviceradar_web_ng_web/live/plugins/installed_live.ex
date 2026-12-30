@@ -17,11 +17,19 @@ defmodule ServiceRadarWebNGWeb.Plugins.InstalledLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Plugins.OrphanedAssignments
   alias ServiceRadarWebNGWeb.Settings.Shell
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   require Logger
 
   @page_size 50
   @plugin_assignment_manage_permission "settings.plugins.manage"
+  @srql_entities ~w(plugin_fleet)
+  @srql_events ~w(
+    srql_change srql_submit srql_reset srql_paginate
+    srql_builder_toggle srql_builder_change srql_builder_apply srql_builder_run
+    srql_builder_add_filter srql_builder_remove_filter
+    srql_query_select_row srql_query_close_modal
+  )
 
   @impl true
   def mount(_params, _session, socket) do
@@ -41,7 +49,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.InstalledLive do
        |> assign(:plugins_page_size, @page_size)
        |> assign(:orphaned_assignments, [])
        |> stream_configure(:plugins, dom_id: &"installed-plugin-#{dom_id_segment(&1.plugin_id)}")
-       |> stream(:plugins, [])}
+       |> stream(:plugins, [])
+       |> SRQLQueryPanel.init_srql("plugin_fleet", default_limit: @page_size)}
     else
       {:ok,
        socket
@@ -57,23 +66,44 @@ defmodule ServiceRadarWebNGWeb.Plugins.InstalledLive do
       |> assign(:current_path, current_path_from_url(url))
       |> assign(:plugins_base_path, plugins_base_path_from_url(url))
 
-    cond do
-      not connected?(socket) ->
-        {:noreply, socket}
+    socket =
+      cond do
+        not connected?(socket) ->
+          socket
 
-      socket.assigns.loaded? ->
-        {:noreply, load_plugins(socket, Map.get(params, "page", 1))}
+        socket.assigns.loaded? ->
+          load_plugins(socket, Map.get(params, "page", 1))
 
-      true ->
-        {:noreply,
-         socket
-         |> load_plugins(Map.get(params, "page", 1))
-         |> assign_orphaned_assignments()
-         |> assign(:loaded?, true)}
-    end
+        true ->
+          socket
+          |> load_plugins(Map.get(params, "page", 1))
+          |> assign_orphaned_assignments()
+          |> assign(:loaded?, true)
+      end
+
+    fallback_path = socket.assigns.current_path || socket.assigns.plugins_base_path
+
+    socket =
+      SRQLQueryPanel.sync_query(socket, params, url, @srql_entities, "plugin_fleet",
+        fallback_path: fallback_path,
+        default_limit: @page_size,
+        max_limit: 100
+      )
+
+    {:noreply, socket}
   end
 
   @impl true
+  def handle_event(event, params, socket) when event in @srql_events do
+    opts = [
+      fallback_path: socket.assigns[:current_path] || socket.assigns[:plugins_base_path] || "/settings/agents/plugins",
+      default_limit: @page_size,
+      max_limit: 100
+    ]
+
+    {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, opts)}
+  end
+
   def handle_event("plugins_page", %{"page" => page}, socket) do
     page = clamp_page(page, socket.assigns.plugins_total, socket.assigns.plugins_page_size)
     {:noreply, push_patch(socket, to: socket.assigns.plugins_base_path <> "?page=#{page}")}
@@ -146,7 +176,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.InstalledLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope}>
+    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <Shell.settings_chrome
         current_path={@current_path || @plugins_base_path}
         current_scope={@current_scope}
@@ -157,6 +187,17 @@ defmodule ServiceRadarWebNGWeb.Plugins.InstalledLive do
         palette={@settings_palette}
         stats={@settings_stats}
       >
+        <SRQLQueryPanel.srql_query_panel
+          :if={Map.get(assigns, :srql_query_active, false)}
+          id="plugins-srql-panel"
+          srql={@srql}
+          rows={Map.get(assigns, :srql_results, [])}
+          selected_row={Map.get(assigns, :srql_selected_row)}
+          clear_path={@current_path || @plugins_base_path}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="Plugin Fleet Query Results"
+        />
+
         <.plugins_nav
           active={:installed}
           base_path={@plugins_base_path}

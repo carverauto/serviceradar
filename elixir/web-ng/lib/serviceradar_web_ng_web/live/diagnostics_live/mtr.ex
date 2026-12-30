@@ -9,7 +9,9 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Loader
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Params
   alias ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.View
-  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
+
+  @srql_entities ~w(mtr_traces mtr_hops)
 
   @impl true
   def mount(_params, _session, socket) do
@@ -48,7 +50,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
      |> assign(:bulk_mtr_form, to_form(Config.default_bulk_mtr_form(), as: :bulk_mtr))
      |> assign(:bulk_mtr_error, nil)
      |> assign(:refresh_timer, nil)
-     |> SRQLPage.init("mtr_traces", default_limit: default_limit)}
+     |> SRQLQueryPanel.init_srql("mtr_traces", default_limit: default_limit)}
   end
 
   @impl true
@@ -64,6 +66,11 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
       |> assign(:current_page, Params.parse_page(Map.get(params, "page")))
       |> assign(:limit, Params.parse_limit(Map.get(params, "limit"), default_limit))
       |> Params.sync_srql_state(params, uri)
+      |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "mtr_traces",
+        fallback_path: "/diagnostics/mtr",
+        default_limit: default_limit,
+        max_limit: Config.max_limit()
+      )
 
     {:noreply, Loader.refresh_diagnostics(socket)}
   end

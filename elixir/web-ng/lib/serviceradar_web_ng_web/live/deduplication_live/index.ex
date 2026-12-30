@@ -17,8 +17,12 @@ defmodule ServiceRadarWebNGWeb.DeduplicationLive.Index do
 
   alias ServiceRadarWebNG.DeduplicationQueue
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   require Logger
+
+  @srql_entities ~w(deduplication_tasks)
+  @srql_opts [fallback_path: "/devices/deduplication", default_limit: 50, max_limit: 100]
 
   @status_filters ~w(open dismissed merged distinct all)
   @status_atoms %{
@@ -47,6 +51,7 @@ defmodule ServiceRadarWebNGWeb.DeduplicationLive.Index do
         |> assign(:loaded, false)
         |> assign(:load_error, nil)
         |> assign(:selected, nil)
+        |> SRQLQueryPanel.init_srql("deduplication_tasks", default_limit: 50)
         |> stream(:tasks, [], reset: true)
 
       {:ok, if(connected?(socket), do: load_tasks(socket), else: socket)}
@@ -59,28 +64,49 @@ defmodule ServiceRadarWebNGWeb.DeduplicationLive.Index do
   end
 
   @impl true
-  def handle_event("filter", %{"status" => status}, socket) when status in @status_filters do
+  def handle_params(params, uri, socket) do
+    {:noreply,
+     SRQLQueryPanel.sync_query(
+       socket,
+       params,
+       uri,
+       @srql_entities,
+       "deduplication_tasks",
+       @srql_opts
+     )}
+  end
+
+  @impl true
+  def handle_event(event, params, socket) when is_binary(event) do
+    if SRQLQueryPanel.srql_event?(event) do
+      {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, @srql_opts)}
+    else
+      handle_dedup_event(event, params, socket)
+    end
+  end
+
+  defp handle_dedup_event("filter", %{"status" => status}, socket) when status in @status_filters do
     with_read(socket, fn socket ->
       socket |> assign(:status_filter, status) |> load_tasks()
     end)
   end
 
-  def handle_event("filter", _params, socket), do: {:noreply, socket}
+  defp handle_dedup_event("filter", _params, socket), do: {:noreply, socket}
 
-  def handle_event("refresh", _params, socket) do
+  defp handle_dedup_event("refresh", _params, socket) do
     with_read(socket, &(&1 |> load_tasks() |> reload_selected()))
   end
 
-  def handle_event("select", %{"id" => id}, socket) when is_binary(id) do
+  defp handle_dedup_event("select", %{"id" => id}, socket) when is_binary(id) do
     with_read(socket, &select_task(&1, id))
   end
 
-  def handle_event("close", _params, socket) do
+  defp handle_dedup_event("close", _params, socket) do
     with_read(socket, &assign(&1, :selected, nil))
   end
 
-  def handle_event("resolve", %{"task_id" => id, "op" => op} = params, socket)
-      when op in ["merge", "distinct", "dismiss"] and is_binary(id) do
+  defp handle_dedup_event("resolve", %{"task_id" => id, "op" => op} = params, socket)
+       when op in ["merge", "distinct", "dismiss"] and is_binary(id) do
     with_resolve(socket, id, fn scope, task ->
       note = params["note"]
 
@@ -92,11 +118,13 @@ defmodule ServiceRadarWebNGWeb.DeduplicationLive.Index do
     end)
   end
 
-  def handle_event("resolve", _params, socket), do: {:noreply, socket}
+  defp handle_dedup_event("resolve", _params, socket), do: {:noreply, socket}
 
-  def handle_event("reopen", %{"id" => id}, socket) when is_binary(id) do
+  defp handle_dedup_event("reopen", %{"id" => id}, socket) when is_binary(id) do
     with_resolve(socket, id, &DeduplicationQueue.reopen/2)
   end
+
+  defp handle_dedup_event(_event, _params, socket), do: {:noreply, socket}
 
   @impl true
   def handle_info({:deduplication_task_updated, %{id: id}}, socket) do
@@ -217,8 +245,20 @@ defmodule ServiceRadarWebNGWeb.DeduplicationLive.Index do
       current_path="/devices/deduplication"
       page_title={@page_title}
       shell={:operations}
+      srql={@srql}
     >
       <div id="deduplication-queue" class="mx-auto w-full max-w-7xl space-y-5 p-6">
+        <SRQLQueryPanel.srql_query_panel
+          :if={@srql_query_active}
+          id="deduplication-srql-panel"
+          srql={@srql}
+          rows={@srql_results}
+          selected_row={@srql_selected_row}
+          clear_path="/devices/deduplication"
+          timezone={timezone(@current_scope)}
+          title="De-duplication Task Query Results"
+        />
+
         <header class="flex flex-wrap items-start justify-between gap-4">
           <div class="max-w-3xl space-y-1">
             <h1 class="text-2xl font-semibold">De-duplication tasks</h1>

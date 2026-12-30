@@ -32,11 +32,20 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.CompositeChecksLive.SweepContext
   alias ServiceRadarWebNGWeb.Settings.Shell
   alias ServiceRadarWebNGWeb.SRQL.ScopeBuilder
+  alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @current_path "/settings/networks/composite-checks"
   @view_permission "composite_checks.view"
   @manage_permission "composite_checks.manage"
   @evaluate_permission "composite_checks.evaluate"
+  @srql_entities ~w(composite_results)
+  @srql_opts [fallback_path: @current_path, default_limit: 50, max_limit: 100]
+  @srql_events ~w(
+    srql_change srql_submit srql_reset srql_paginate
+    srql_builder_toggle srql_builder_change srql_builder_apply srql_builder_run
+    srql_builder_add_filter srql_builder_remove_filter
+    srql_query_select_row srql_query_close_modal
+  )
 
   @impl true
   def mount(_params, _session, socket) do
@@ -71,7 +80,8 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
        |> assign(:enable_error, nil)
        |> assign(:sweep_context, [])
        |> assign(:coverage_intervals, %{})
-       |> assign(:checks, list_checks(socket))}
+       |> assign(:checks, list_checks(socket))
+       |> SRQLQueryPanel.init_srql("composite_results", default_limit: 50)}
     else
       {:ok,
        socket
@@ -81,8 +91,13 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   end
 
   @impl true
-  def handle_params(params, _url, socket) do
-    {:noreply, apply_action(socket, socket.assigns.live_action, params)}
+  def handle_params(params, uri, socket) do
+    socket =
+      socket
+      |> apply_action(socket.assigns.live_action, params)
+      |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "composite_results", @srql_opts)
+
+    {:noreply, socket}
   end
 
   defp apply_action(socket, :index, _params) do
@@ -214,6 +229,10 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   end
 
   @impl true
+  def handle_event(event, params, socket) when event in @srql_events do
+    {:noreply, SRQLQueryPanel.handle_srql_event(socket, event, params, @srql_opts)}
+  end
+
   def handle_event("validate", params, socket) do
     {:noreply, revalidate(socket, params)}
   end
@@ -1044,7 +1063,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope}>
+    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
       <Shell.settings_chrome
         current_path={@current_path}
         current_scope={@current_scope}
@@ -1055,6 +1074,17 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
         palette={@settings_palette}
         stats={@settings_stats}
       >
+        <SRQLQueryPanel.srql_query_panel
+          :if={Map.get(assigns, :srql_query_active, false)}
+          id="composite-checks-srql-panel"
+          srql={@srql}
+          rows={Map.get(assigns, :srql_results, [])}
+          selected_row={Map.get(assigns, :srql_selected_row)}
+          clear_path={@current_path}
+          timezone={@current_scope.user.timezone || "Etc/UTC"}
+          title="Composite Check Query Results"
+        />
+
         <.check_form
           :if={@editing}
           form={@form}
