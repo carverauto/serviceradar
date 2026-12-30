@@ -1,3 +1,47 @@
+# ServiceRadar v1.16.4
+
+This patch release fixes the `rust/jetstream-pull` heartbeat-drain race that
+could stall live metric ingestion and leave gaps in gNMI, SNMP, and sysmon
+graphs, adds per-device and per-interface streaming gNMI collection controls
+(API-first with Device Details / Interfaces UI and auto-synced gNMI profiles),
+extends capacity forecasting to `gnmi.interface.*` telemetry, ships the new
+horizontally sharded central JetStream gNMI anomaly scoring service
+(`serviceradar-anomaly-scorer`) with SNMP/gNMI episode deduplication and
+O(N) `RobustStats` optimization, and constrains the Device Details MTR
+Destination Latency Trend card height to align with the Availability Timeline.
+
+## Highlights since v1.16.3
+
+- **JetStream pull heartbeat-drain & cancel-safety fix:** Drain already-queued
+  `IDLE_HEARTBEAT` / `OK` frames before evaluating pull timeouts in
+  `rust/jetstream-pull`, apply a `500ms` expiry grace window with `biased;`
+  selection, make `PullSession::pull` cancellation-safe so live broker pull
+  sessions are never unsubscribed prematurely, and add real `nats-server` E2E
+  drain-race regression coverage (#8261).
+- **Per-device & per-interface gNMI collection controls:** Add per-device gNMI
+  override persistence, capability-based interface suggestions, and 3-layer
+  compiler merging (`profile -> device -> interface`) backed by an
+  authenticated RBAC/NarrowScopes JSON API and Device Details / Interfaces UI,
+  plus automatic NATS KV sync, compact tables, and device hostnames in gNMI
+  telemetry profiles (#8256, #8257, #8258, #8260).
+- **Central JetStream gNMI anomaly scoring (`serviceradar-anomaly-scorer`):**
+  Extract the transport-neutral `serviceradar-anomaly-engine` crate with gNMI
+  `"interface"` classification, slash-safe `if_name` identity, and
+  `gnmi.interface.mtu` / `gnmi.collector.*` exclusions; add
+  `SnapshotName::AnomalyConfig` and the 128-block leased
+  `serviceradar-anomaly-scorer` JetStream service with multiarch distroless
+  OCI image registration; wire core `anomaly_config` snapshot publishing,
+  gNMI device/`if_name` correlation, and dual-source SNMP+gNMI episode
+  deduplication; provision `KV_anomaly_scorer_leases`, pull consumers, scoped
+  NATS ACLs, opt-in Helm template, and Compose profile; and optimize
+  `RobustStats` with O(N) `select_nth_unstable_by` and reusable scratch buffers
+  (#8259, #8262, #8263, #8265, #8266, #8268).
+- **gNMI capacity forecasting & MTR UI polish:** Include `gnmi.interface.*`
+  octet/speed telemetry in interface capacity forecasting runs (#8264) and
+  position the Device Details MTR Destination Latency Trend SVG inside a
+  bounded container so its height matches the Recent Availability Timeline
+  card (#8267).
+
 # ServiceRadar v1.16.3
 
 This patch release fixes the `rust/telemetry-writer` `otlp.kvlist.v1` decoder
