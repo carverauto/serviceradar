@@ -103,6 +103,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/event_writer/service_catalog_db_test.exs",
     "test/serviceradar/events/audit_writer_test.exs",
     "test/serviceradar/gnmi/gnmi_control_plane_db_test.exs",
+    "test/serviceradar/gnmi/gnmi_device_collection_db_test.exs",
     "test/serviceradar/identity/alias_events_link_local_test.exs",
     "test/serviceradar/identity/alias_events_per_device_test.exs",
     "test/serviceradar/identity/api_token_record_use_db_test.exs",

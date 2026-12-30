@@ -55,7 +55,8 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRule do
       {:id, "declarative_check_credential_bindings_credential_rule_id_fkey",
        "credential_rule_in_use"},
       {:id, "installed_solution_pack_bindings_credential_rule_fkey", "credential_rule_in_use"},
-      {:id, "gnmi_profiles_credential_rule_id_fkey", "credential_rule_in_use"}
+      {:id, "gnmi_profiles_credential_rule_id_fkey", "credential_rule_in_use"},
+      {:id, "gnmi_device_overrides_credential_rule_id_fkey", "credential_rule_in_use"}
     ]
 
     references do

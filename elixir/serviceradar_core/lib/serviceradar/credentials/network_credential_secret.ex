@@ -211,6 +211,7 @@ defmodule ServiceRadar.Credentials.NetworkCredentialSecret do
       {:id, "installed_solution_pack_bindings_credential_secret_fkey",
        @credential_in_use_message},
       {:id, "gnmi_profiles_credential_secret_id_fkey", @credential_in_use_message},
+      {:id, "gnmi_device_overrides_credential_secret_id_fkey", @credential_in_use_message},
       {:id, "gnmi_target_assignments_credential_secret_id_fkey", @credential_in_use_message}
     ]
   end

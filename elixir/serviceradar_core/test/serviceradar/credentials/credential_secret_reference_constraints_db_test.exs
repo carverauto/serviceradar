@@ -443,6 +443,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretReferenceConstraintsDbTest do
       "credential_broker_grants_secret_id_fkey" => "r",
       "declarative_check_credential_bindings_credential_secret_id_fkey" => "r",
       "device_snmp_credentials_credential_secret_id_fkey" => "r",
+      "gnmi_device_overrides_credential_secret_id_fkey" => "r",
       "gnmi_profiles_credential_secret_id_fkey" => "r",
       "gnmi_target_assignments_credential_secret_id_fkey" => "r",
       "horizon_integrations_api_key_secret_id_fkey" => "r",

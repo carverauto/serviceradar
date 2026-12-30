@@ -1430,3 +1430,118 @@ fn decodes_json_ietf_and_json_scalar_metrics_and_events_zero_alloc() {
         );
     }
 }
+
+#[test]
+fn desired_target_accepts_standalone_override_and_keyed_slash_interfaces() {
+    use serviceradar_gnmi_collector::desired::DesiredTarget;
+
+    let payload = serde_json::json!({
+        "schema": "serviceradar.gnmi.desired_target.v1",
+        "revision": 5,
+        "pool_id": "pool-core-01",
+        "partition_id": "default",
+        "device_uid": "sr:switch-core-01",
+        "connection_mode": "dial_in",
+        "endpoint": "192.0.2.10:6030",
+        "server_name": "switch-core-01.example.com",
+        "tunnel_target_id": null,
+        "tls": {
+            "mode": "verified_tls",
+            "ca_pem_ref": "platform-trust-roots",
+            "require_alpn_h2": true
+        },
+        "profile": {
+            "profile_id": "override:01900000-0000-7000-8000-000000000201",
+            "name": "device-override:sr:switch-core-01",
+            "preset": "spectrum_x_roce",
+            "max_in_flight": 4,
+            "subscriptions": [
+                {
+                    "path": "/qos/interfaces/interface[interface-id=*]/state",
+                    "mode": "SAMPLE",
+                    "sample_interval_ns": 5_000_000_000u64,
+                    "heartbeat_interval_ns": 30_000_000_000u64
+                },
+                {
+                    "path": "/interfaces/interface[name=Ethernet1/1]/state/counters",
+                    "mode": "SAMPLE",
+                    "sample_interval_ns": 5_000_000_000u64,
+                    "heartbeat_interval_ns": 30_000_000_000u64
+                },
+                {
+                    "path": "/interfaces/interface[name=Ethernet1/1]/state/oper-status",
+                    "mode": "ON_CHANGE",
+                    "sample_interval_ns": 0,
+                    "heartbeat_interval_ns": 30_000_000_000u64
+                },
+                {
+                    "path": "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state",
+                    "mode": "ON_CHANGE",
+                    "sample_interval_ns": 0,
+                    "heartbeat_interval_ns": 60_000_000_000u64
+                }
+            ],
+            "metric_mappings": [
+                {
+                    "gnmi_path_pattern": "/interfaces/interface/state/counters/in-octets",
+                    "metric_name": "gnmi.interface.in_octets",
+                    "kind": "sum_cumulative",
+                    "unit": "By",
+                    "signal": "metric"
+                },
+                {
+                    "gnmi_path_pattern": "/interfaces/interface/state/counters/in-fcs-errors",
+                    "metric_name": "gnmi.interface.fcs_errors",
+                    "kind": "sum_cumulative",
+                    "unit": "1",
+                    "signal": "metric"
+                },
+                {
+                    "gnmi_path_pattern": "/interfaces/interface/state/oper-status",
+                    "event_kind": "interface_oper_status",
+                    "signal": "ocsf_event"
+                },
+                {
+                    "gnmi_path_pattern": "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state",
+                    "event_kind": "bgp_session_state",
+                    "signal": "ocsf_event"
+                }
+            ]
+        },
+        "block_id": serviceradar_gnmi_collector::leases::block_for_device("sr:switch-core-01"),
+        "enabled": true,
+        "credential_grant": {
+            "grant_id": "01900000-0000-7000-8000-000000000501",
+            "secret_ref": "cred:01900000-0000-7000-8000-000000000301",
+            "purpose": "gnmi_subscribe",
+            "expires_at": "2026-12-30T10:00:00Z",
+            "redeem_subject": "serviceradar.control.gnmi.credentials.redeem"
+        }
+    });
+
+    let target: DesiredTarget = serde_json::from_value(payload).expect("deserialize DesiredTarget");
+    target
+        .validate("pool-core-01")
+        .expect("validate DesiredTarget");
+
+    let compiled = target
+        .compile_profile(BatchConfig::default())
+        .expect("compile profile");
+
+    let keyed_iface = compiled
+        .subscriptions
+        .iter()
+        .find(|sub| {
+            sub.segments.iter().any(|seg| {
+                seg.name == "interface"
+                    && seg
+                        .keys
+                        .iter()
+                        .any(|k| k.literal_value.as_deref() == Some("Ethernet1/1"))
+            })
+        })
+        .expect("expected keyed Ethernet1/1 subscription");
+
+    assert_eq!(keyed_iface.sample_interval_ns, 5_000_000_000);
+    assert!(compiled.has_on_change);
+}

@@ -33,6 +33,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     :favorited,
     :metrics_enabled,
     :metrics_selected,
+    :metric_source,
     :sysmon_metrics_selected,
     :metric_thresholds,
     :metric_groups,
@@ -255,6 +256,13 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     attribute :metrics_selected, {:array, :string} do
       default []
       description "Selected interface metrics to collect"
+    end
+
+    attribute :metric_source, :atom do
+      allow_nil? true
+      public? true
+      constraints one_of: [:snmp, :sysmon, :gnmi]
+      description "Collection source owning this settings row when explicitly set"
     end
 
     attribute :sysmon_metrics_selected, {:array, :string} do
