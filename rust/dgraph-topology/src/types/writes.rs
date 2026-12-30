@@ -367,6 +367,27 @@ pub struct MtrMetrics {
     pub to_hop: i64,
 }
 
+/// Ingestors allowed to own `HOSTED_ON` / `CONTAINS` hosted projection edges.
+pub const HOSTED_PROJECTION_INGESTORS: [&str; 2] =
+    ["hypervisor_enrichment_v1", "k8s_public_endpoints_v1"];
+
+/// Validate that `ingestor` is an allowed owner for hosted containment projections.
+///
+/// # Errors
+///
+/// Returns [`TopologyError::ConditionSkipped`] if `ingestor` is not a supported
+/// hosted projection owner.
+pub fn validate_hosted_ingestor(ingestor: &str) -> Result<(), TopologyError> {
+    if HOSTED_PROJECTION_INGESTORS.contains(&ingestor) {
+        Ok(())
+    } else {
+        Err(TopologyError::ConditionSkipped(
+            "hosted ingestor".to_owned(),
+            format!("unsupported hosted projection ingestor {ingestor:?}"),
+        ))
+    }
+}
+
 /// Reified topology edge upsert payload.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgeWrite {
@@ -414,7 +435,7 @@ impl EdgeWrite {
 
     pub fn validate_hosted_replacement(&self) -> Result<(), TopologyError> {
         if self.kind() != EdgeKind::HostedOn
-            || self.ingestor() != "hypervisor_enrichment_v1"
+            || validate_hosted_ingestor(self.ingestor()).is_err()
             || self.source() == self.target()
             || !self.has_valid_rfc3339_last_seen()
         {
@@ -428,7 +449,7 @@ impl EdgeWrite {
 
     pub fn validate_contained_replacement(&self) -> Result<(), TopologyError> {
         if self.kind() != EdgeKind::Contains
-            || self.ingestor() != "hypervisor_enrichment_v1"
+            || validate_hosted_ingestor(self.ingestor()).is_err()
             || self.source() == self.target()
             || !self.has_valid_rfc3339_last_seen()
         {

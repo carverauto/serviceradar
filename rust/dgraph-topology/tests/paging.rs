@@ -687,6 +687,148 @@ async fn hosted_containment_batch_dedupes_hosts_and_guards_deletes() {
 }
 
 #[tokio::test]
+async fn k8s_hosted_and_contained_projections_scope_by_ingestor() {
+    let server = RunningServer::start(Fixture {
+        allow_multi_mutation: true,
+        mutation_response: json!({
+            "source": [{"uid": "0x1"}],
+            "target": [{"uid": "0x2"}],
+            "src0": [{"uid": "0x1"}],
+            "src1": [{"uid": "0x1"}],
+            "host0": [{"uid": "0x10"}]
+        }),
+        ..Fixture::default()
+    })
+    .await;
+
+    let k8s_hosted = EdgeWrite::new(
+        "sr:vip.example.test",
+        "sr:node-1.example.test",
+        EdgeKind::HostedOn,
+        "k8s_inventory",
+        "hosted-virtual",
+        "k8s_public_endpoints_v1",
+    )
+    .with_last_seen("2030-02-03T04:05:06Z");
+
+    let k8s_contained = EdgeWrite::new(
+        "sr:node-1.example.test",
+        "sr:vip.example.test",
+        EdgeKind::Contains,
+        "k8s_inventory",
+        "hosted-virtual",
+        "k8s_public_endpoints_v1",
+    )
+    .with_last_seen("2030-02-03T04:05:06Z");
+
+    let hypervisor_hosted = EdgeWrite::new(
+        "sr:vip.example.test",
+        "sr:node-1.example.test",
+        EdgeKind::HostedOn,
+        "virtualization_inventory",
+        "hosted-virtual",
+        "hypervisor_enrichment_v1",
+    )
+    .with_last_seen("2030-02-03T04:05:06Z");
+
+    k8s_hosted
+        .validate_hosted_replacement()
+        .expect("k8s_public_endpoints_v1 hosted replacement must be valid");
+    k8s_contained
+        .validate_contained_replacement()
+        .expect("k8s_public_endpoints_v1 contained replacement must be valid");
+
+    server
+        .client
+        .replace_hosted_edge(&k8s_hosted)
+        .await
+        .expect("k8s hosted replace");
+    server
+        .client
+        .replace_contained_edge(&k8s_contained)
+        .await
+        .expect("k8s contained replace");
+    server
+        .client
+        .retire_hosted_edge_for_ingestor(
+            "sr:vip.example.test",
+            "sr:node-1.example.test",
+            "2030-02-03T04:05:06Z",
+            "k8s_public_endpoints_v1",
+        )
+        .await
+        .expect("k8s hosted retire");
+    server
+        .client
+        .retire_contained_edge_for_ingestor(
+            "sr:node-1.example.test",
+            "sr:vip.example.test",
+            "2030-02-03T04:05:06Z",
+            "k8s_public_endpoints_v1",
+        )
+        .await
+        .expect("k8s contained retire");
+
+    assert!(
+        server
+            .client
+            .retire_hosted_edge_for_ingestor(
+                "sr:vip.example.test",
+                "sr:node-1.example.test",
+                "2030-02-03T04:05:06Z",
+                "unknown_ingestor_v1",
+            )
+            .await
+            .is_err()
+    );
+
+    // Mixed batch for the same guest device keeps both ingestors distinct.
+    server
+        .client
+        .replace_hosted_containment_edges(&[hypervisor_hosted, k8s_hosted])
+        .await
+        .expect("mixed ingestor batch");
+
+    let fixture = server.fixture.lock().expect("fixture lock");
+    assert_eq!(fixture.mutation_batches.len(), 5);
+
+    let (hosted_q, hosted_batch) = &fixture.mutation_batches[0];
+    let hosted_set = &hosted_batch[0].1;
+    assert!(hosted_q.contains("eq(topo.ingestor, \"k8s_public_endpoints_v1\")"));
+    assert!(hosted_q.contains("projection=k8s_public_endpoints_v1"));
+    assert!(!hosted_q.contains("hypervisor_enrichment_v1"));
+    assert_eq!(
+        hosted_set["topo.link_key"],
+        "HOSTED_ON|sr:vip.example.test|projection=k8s_public_endpoints_v1"
+    );
+    assert_eq!(hosted_set["topo.ingestor"], "k8s_public_endpoints_v1");
+    assert_eq!(hosted_set["topo.protocol"], "k8s_inventory");
+
+    let (contained_q, contained_batch) = &fixture.mutation_batches[1];
+    let contained_set = &contained_batch[0].1;
+    assert!(contained_q.contains("eq(topo.ingestor, \"k8s_public_endpoints_v1\")"));
+    assert_eq!(
+        contained_set["topo.link_key"],
+        "CONTAINS|sr:vip.example.test|projection=k8s_public_endpoints_v1"
+    );
+
+    let (retire_h_q, _) = &fixture.mutation_batches[2];
+    assert!(retire_h_q.contains("eq(topo.kind, \"HOSTED_ON\")"));
+    assert!(retire_h_q.contains("eq(topo.ingestor, \"k8s_public_endpoints_v1\")"));
+
+    let (retire_c_q, _) = &fixture.mutation_batches[3];
+    assert!(retire_c_q.contains("eq(topo.kind, \"CONTAINS\")"));
+    assert!(retire_c_q.contains("eq(topo.ingestor, \"k8s_public_endpoints_v1\")"));
+
+    let (batch_q, batch) = &fixture.mutation_batches[4];
+    assert_eq!(batch.len(), 12, "both ingestors for the same guest survive");
+    assert!(batch_q.contains("HOSTED_ON|sr:vip.example.test|projection=hypervisor_enrichment_v1"));
+    assert!(batch_q.contains("HOSTED_ON|sr:vip.example.test|projection=k8s_public_endpoints_v1"));
+    assert!(batch_q.contains("CONTAINS|sr:vip.example.test|projection=hypervisor_enrichment_v1"));
+    assert!(batch_q.contains("CONTAINS|sr:vip.example.test|projection=k8s_public_endpoints_v1"));
+}
+
+#[tokio::test]
 async fn hosted_containment_batch_rejects_missing_or_ambiguous_endpoints() {
     for response in [
         json!({"src0": [], "host0": [{"uid": "0x10"}]}),

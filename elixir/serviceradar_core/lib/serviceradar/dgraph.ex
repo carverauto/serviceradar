@@ -179,13 +179,13 @@ defmodule ServiceRadar.Dgraph do
     end
   end
 
-  def retire_hosted_edge(source, target, observed_at) do
+  def retire_hosted_edge(source, target, observed_at, ingestor \\ "hypervisor_enrichment_v1") do
     with {:ok, url} <- url() do
       call(
         :retire_hosted_edge,
         :item,
         false,
-        &Native.retire_hosted_edge(url, source, target, observed_at, &1)
+        &Native.retire_hosted_edge_for_ingestor(url, source, target, observed_at, ingestor, &1)
       )
     end
   end
@@ -202,13 +202,20 @@ defmodule ServiceRadar.Dgraph do
     end
   end
 
-  def retire_contained_edge(source, target, observed_at) do
+  def retire_contained_edge(source, target, observed_at, ingestor \\ "hypervisor_enrichment_v1") do
     with {:ok, url} <- url() do
       call(
         :retire_contained_edge,
         :item,
         false,
-        &Native.retire_contained_edge(url, source, target, observed_at, &1)
+        &Native.retire_contained_edge_for_ingestor(
+          url,
+          source,
+          target,
+          observed_at,
+          ingestor,
+          &1
+        )
       )
     end
   end
@@ -226,8 +233,8 @@ defmodule ServiceRadar.Dgraph do
   end
 
   @doc """
-  Replace a batch of `hypervisor_enrichment_v1` `HOSTED_ON` edges and their
-  `CONTAINS` twins in chunked atomic Dgraph transactions.
+  Replace a batch of hosted projection `HOSTED_ON` edges and their `CONTAINS`
+  twins in chunked atomic Dgraph transactions.
   """
   @spec replace_hosted_containment_edges([map()]) :: write_result()
   def replace_hosted_containment_edges([]), do: :ok

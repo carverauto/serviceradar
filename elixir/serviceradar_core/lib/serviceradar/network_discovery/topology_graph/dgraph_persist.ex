@@ -428,20 +428,43 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist do
 
   defp valid_hosted_link?(_), do: false
 
+  @default_hosted_ingestor "hypervisor_enrichment_v1"
+  @default_hosted_protocol "virtualization_inventory"
+
   defp hosted_edge(%{guest_device_id: guest, host_device_id: host} = payload) do
     %{
       source: guest,
       target: host,
       kind: :hosted_on,
-      protocol: "virtualization_inventory",
+      protocol: payload_string(payload, :protocol, @default_hosted_protocol),
       evidence_class: "hosted-virtual",
-      ingestor: "hypervisor_enrichment_v1",
+      ingestor: payload_string(payload, :ingestor, @default_hosted_ingestor),
       telemetry_eligible: false,
       last_seen: payload[:observed_at]
     }
   end
 
-  @doc "Project an authoritative virtualization guest/host relationship to Dgraph."
+  defp contained_edge(%{guest_device_id: guest, host_device_id: host} = payload) do
+    %{
+      source: host,
+      target: guest,
+      kind: :contains,
+      protocol: payload_string(payload, :protocol, @default_hosted_protocol),
+      evidence_class: "hosted-virtual",
+      ingestor: payload_string(payload, :ingestor, @default_hosted_ingestor),
+      telemetry_eligible: false,
+      last_seen: payload[:observed_at]
+    }
+  end
+
+  defp payload_string(payload, key, default) do
+    case Map.get(payload, key) do
+      value when is_binary(value) and value != "" -> value
+      _ -> default
+    end
+  end
+
+  @doc "Project an authoritative hosted guest/host relationship to Dgraph."
   @spec upsert_hosted_link(map()) :: :ok | {:error, term()}
   def upsert_hosted_link(%{guest_device_id: guest, host_device_id: host} = payload)
       when is_binary(guest) and is_binary(host) and guest != host do
@@ -455,35 +478,26 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyGraph.DgraphPersist do
 
   def upsert_hosted_link(_payload), do: {:error, :invalid_hosted_link}
 
-  def retire_hosted_link(source, target, observed_at) do
-    persist(fn -> Dgraph.retire_hosted_edge(source, target, observed_at) end)
+  def retire_hosted_link(source, target, observed_at, ingestor \\ @default_hosted_ingestor) do
+    persist(fn -> Dgraph.retire_hosted_edge(source, target, observed_at, ingestor) end)
   end
 
-  @doc "Project an authoritative virtualization containment relationship to Dgraph."
+  @doc "Project an authoritative hosted containment relationship to Dgraph."
   @spec upsert_contained_link(map()) :: :ok | {:error, term()}
   def upsert_contained_link(%{guest_device_id: guest, host_device_id: host} = payload)
       when is_binary(guest) and is_binary(host) and guest != host do
     persist(fn ->
       with :ok <- Dgraph.upsert_device(%{id: guest}),
            :ok <- Dgraph.upsert_device(%{id: host}) do
-        Dgraph.replace_contained_edge(%{
-          source: host,
-          target: guest,
-          kind: :contains,
-          protocol: "virtualization_inventory",
-          evidence_class: "hosted-virtual",
-          ingestor: "hypervisor_enrichment_v1",
-          telemetry_eligible: false,
-          last_seen: payload[:observed_at]
-        })
+        Dgraph.replace_contained_edge(contained_edge(payload))
       end
     end)
   end
 
   def upsert_contained_link(_payload), do: {:error, :invalid_contained_link}
 
-  def retire_contained_link(source, target, observed_at) do
-    persist(fn -> Dgraph.retire_contained_edge(source, target, observed_at) end)
+  def retire_contained_link(source, target, observed_at, ingestor \\ @default_hosted_ingestor) do
+    persist(fn -> Dgraph.retire_contained_edge(source, target, observed_at, ingestor) end)
   end
 
   defp persist(fun) when is_function(fun, 0) do

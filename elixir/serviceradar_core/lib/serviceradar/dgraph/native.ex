@@ -70,6 +70,24 @@ defmodule ServiceRadar.Dgraph.Native do
   def retire_hosted_edge(_url, _source, _target, _observed_at, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  @spec retire_hosted_edge_for_ingestor(
+          url(),
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          deadline_ms()
+        ) :: submission()
+  def retire_hosted_edge_for_ingestor(
+        _url,
+        _source,
+        _target,
+        _observed_at,
+        _ingestor,
+        _deadline_ms
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
+
   @spec replace_hosted_edge(url(), map(), deadline_ms()) :: submission()
   def replace_hosted_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
 
@@ -77,6 +95,24 @@ defmodule ServiceRadar.Dgraph.Native do
           submission()
   def retire_contained_edge(_url, _source, _target, _observed_at, _deadline_ms),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec retire_contained_edge_for_ingestor(
+          url(),
+          String.t(),
+          String.t(),
+          String.t(),
+          String.t(),
+          deadline_ms()
+        ) :: submission()
+  def retire_contained_edge_for_ingestor(
+        _url,
+        _source,
+        _target,
+        _observed_at,
+        _ingestor,
+        _deadline_ms
+      ),
+      do: :erlang.nif_error(:nif_not_loaded)
 
   @spec replace_contained_edge(url(), map(), deadline_ms()) :: submission()
   def replace_contained_edge(_url, _edge, _deadline_ms), do: :erlang.nif_error(:nif_not_loaded)
