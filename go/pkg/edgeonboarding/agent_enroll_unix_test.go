@@ -394,19 +394,19 @@ func TestEnrollAgentRejectsInvalidLegacyCredsCandidates(t *testing.T) {
 		ConfigJSON:    []byte(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"192.0.2.10"}`),
 		ComponentCert: []byte("cert"), ComponentKey: []byte("key"), CAChain: []byte("ca"),
 	}
-	setupKind := func(t *testing.T, name, dir string) (string, error, string, string, string, func()) {
+	setupKind := func(t *testing.T, name, dir string) (string, string, string, string, func(), error) {
 		t.Helper()
 		switch name {
 		case "non-directory parent":
 			blocker := filepath.Join(dir, "blocker")
 			require.NoError(t, os.WriteFile(blocker, []byte("keep-blocker"), 0o600))
-			return filepath.Join(blocker, "nats-agent.creds"), syscall.ENOTDIR, "", blocker, "keep-blocker", func() {}
+			return filepath.Join(blocker, "nats-agent.creds"), "", blocker, "keep-blocker", func() {}, syscall.ENOTDIR
 		case "directory candidate":
 			target := filepath.Join(dir, "creds-dir")
 			sentinel := filepath.Join(target, "keep")
 			require.NoError(t, os.Mkdir(target, 0o700))
 			require.NoError(t, os.WriteFile(sentinel, []byte("keep-dir"), 0o600))
-			return target, nil, "is a directory", sentinel, "keep-dir", func() {}
+			return target, "is a directory", sentinel, "keep-dir", func() {}, nil
 		default:
 			if os.Geteuid() == 0 {
 				t.Skip("root can bypass directory search permissions")
@@ -417,7 +417,7 @@ func TestEnrollAgentRejectsInvalidLegacyCredsCandidates(t *testing.T) {
 			require.NoError(t, os.WriteFile(target, []byte("prior-creds"), 0o600))
 			require.NoError(t, os.Chmod(locked, 0o000))
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-			return target, os.ErrPermission, "", target, "prior-creds", func() { require.NoError(t, os.Chmod(locked, 0o700)) }
+			return target, "", target, "prior-creds", func() { require.NoError(t, os.Chmod(locked, 0o700)) }, os.ErrPermission
 		}
 	}
 
@@ -425,7 +425,7 @@ func TestEnrollAgentRejectsInvalidLegacyCredsCandidates(t *testing.T) {
 		for _, kind := range []string{"non-directory parent", "directory candidate", "unsearchable parent"} {
 			t.Run(source+"/"+kind, func(t *testing.T) {
 				dir := t.TempDir()
-				target, wantErr, wantMsg, keepPath, keepWant, unlock := setupKind(t, kind, dir)
+				target, wantMsg, keepPath, keepWant, unlock, wantErr := setupKind(t, kind, dir)
 				configPath := filepath.Join(dir, "agent.json")
 				opts := EnrollOptions{
 					Token: token, ConfigPath: configPath, CertDir: filepath.Join(dir, "certs"),
