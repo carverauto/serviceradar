@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.Targets do
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Connectivity
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.FormHelpers
+  alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows
 
   def handle_event("open_target_modal", _params, socket) do
     scope = socket.assigns.current_scope
@@ -48,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.Targets do
           )
 
         # Load existing OIDs for this target
-        oids = Data.load_target_oids(scope, target.id)
+        oids = scope |> Data.load_target_oids(target.id) |> Enum.map(&OidRows.new/1)
 
         {:noreply,
          socket
@@ -80,7 +81,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.Targets do
     {:noreply, assign(socket, :show_password, !socket.assigns.show_password)}
   end
 
-  def handle_event("validate_target", %{"target" => params}, socket) do
+  def handle_event("validate_target", %{"target" => params} = inputs, socket) do
+    socket = update(socket, :target_oids, &OidRows.put_inputs(&1, inputs["oids"]))
     scope = socket.assigns.current_scope
 
     target_form =

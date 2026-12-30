@@ -45,7 +45,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 ## 5. MIB browser and uploads
 
 - [ ] 5.1 Add the MIB browser with tree, search and stable addresses, the `snmp.mibs.view` permission and a navigation entry.
-- [ ] 5.2 Check the Type and Mode dropdowns and the template search box in the SNMP editors, which look broken from the code, and fix them with LiveView tests.
+- [x] 5.2 Check the Type and Mode dropdowns and the template search box in the SNMP editors, which look broken from the code, and fix them with LiveView tests.
 - [ ] 5.3 Add the MIB picker to those editors. It sets OID, name, type, retrieval mode and delta.
 - [ ] 5.4 Add the migration and resources for uploaded modules, the `settings.snmp_mibs.manage` permission and audit entries.
 - [ ] 5.5 Run the compiler for an upload and write the operator layer, which readers look up before the shipped catalog. Refuse an operator layer over its size limit on the upload page with a clear message. Test archive paths, limits and a killed process.

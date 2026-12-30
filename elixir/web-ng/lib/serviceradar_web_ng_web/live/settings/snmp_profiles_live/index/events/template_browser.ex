@@ -4,12 +4,15 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.TemplateBr
 
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
+  alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data
+  alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.OidRows
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Templates
 
   def handle_event("open_template_browser", _params, socket) do
     {:noreply,
      socket
      |> assign(:show_template_browser, true)
+     |> assign(:can_edit_templates, Ash.can?({SNMPOIDTemplate, :create}, socket.assigns.current_scope))
      |> assign(:template_search, "")
      |> assign(:selected_vendor, "standard")}
   end
@@ -26,79 +29,17 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.TemplateBr
     {:noreply, assign(socket, :template_search, search)}
   end
 
-  def handle_event("add_template_oids", %{"template_id" => template_id}, socket) do
-    templates = BuiltinTemplates.all_templates()
-
-    case Enum.find(templates, &(&1.id == template_id)) do
-      nil ->
-        {:noreply, put_flash(socket, :error, "Template not found")}
-
-      template ->
-        # Convert template OIDs to our working format
-        new_oids =
-          Enum.map(template.oids, fn oid ->
-            %{
-              "oid" => oid.oid,
-              "name" => oid.name,
-              "data_type" => to_string(oid.data_type),
-              "scale" => to_string(oid.scale || 1.0),
-              "delta" => oid.delta || false,
-              "mode" => Map.get(oid, :mode, "get"),
-              "temp_id" => System.unique_integer([:positive])
-            }
-          end)
-
-        # Add to existing OIDs (avoiding duplicates by OID string)
-        existing_oid_strings = Enum.map(socket.assigns.target_oids, & &1["oid"])
-
-        unique_new_oids =
-          Enum.reject(new_oids, fn oid -> oid["oid"] in existing_oid_strings end)
-
-        updated_oids = socket.assigns.target_oids ++ unique_new_oids
-
-        {:noreply,
-         socket
-         |> assign(:target_oids, updated_oids)
-         |> assign(:show_template_browser, false)
-         |> put_flash(:info, "Added #{length(unique_new_oids)} OID(s) from #{template.name}")}
+  def handle_event("add_template_oids", %{"template_id" => id}, socket) do
+    case Enum.find(BuiltinTemplates.all_templates(), &(&1.id == id)) do
+      nil -> {:noreply, put_flash(socket, :error, "Template not found")}
+      template -> add_oids(socket, template)
     end
   end
 
   def handle_event("add_custom_template_oids", %{"id" => id}, socket) do
-    scope = socket.assigns.current_scope
-
-    case Ash.get(SNMPOIDTemplate, id, scope: scope) do
-      {:ok, template} ->
-        # Convert template OIDs to our working format
-        new_oids =
-          Enum.map(template.oids || [], fn oid ->
-            %{
-              "oid" => Map.get(oid, "oid", ""),
-              "name" => Map.get(oid, "name", ""),
-              "data_type" => Map.get(oid, "data_type", "gauge"),
-              "scale" => to_string(Map.get(oid, "scale", 1.0)),
-              "delta" => Map.get(oid, "delta", false),
-              "mode" => Map.get(oid, "mode", "get"),
-              "temp_id" => System.unique_integer([:positive])
-            }
-          end)
-
-        # Add to existing OIDs (avoiding duplicates by OID string)
-        existing_oid_strings = Enum.map(socket.assigns.target_oids, & &1["oid"])
-
-        unique_new_oids =
-          Enum.reject(new_oids, fn oid -> oid["oid"] in existing_oid_strings end)
-
-        updated_oids = socket.assigns.target_oids ++ unique_new_oids
-
-        {:noreply,
-         socket
-         |> assign(:target_oids, updated_oids)
-         |> assign(:show_template_browser, false)
-         |> put_flash(:info, "Added #{length(unique_new_oids)} OID(s) from #{template.name}")}
-
-      {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Template not found")}
+    case Ash.get(SNMPOIDTemplate, id, scope: socket.assigns.current_scope) do
+      {:ok, template} -> add_oids(socket, template)
+      {:error, _} -> {:noreply, put_flash(socket, :error, "Template not found")}
     end
   end
 
@@ -111,19 +52,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.TemplateBr
         {:noreply, put_flash(socket, :error, "Template not found")}
 
       template ->
-        # Create a custom copy of the built-in template
-        # Convert OIDs to the expected format for SNMPOIDTemplate
-        oids =
-          Enum.map(template.oids, fn oid ->
-            %{
-              "oid" => oid.oid,
-              "name" => oid.name,
-              "data_type" => to_string(oid.data_type),
-              "scale" => oid.scale || 1.0,
-              "delta" => oid.delta || false,
-              "mode" => Map.get(oid, :mode, "get")
-            }
-          end)
+        oids = template.oids |> Enum.map(&OidRows.new/1) |> OidRows.to_store()
 
         attrs = %{
           name: "#{template.name} (Copy)",
@@ -135,7 +64,12 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.TemplateBr
 
         case Templates.create_custom_template(scope, attrs) do
           {:ok, custom_template} ->
-            {:noreply, put_flash(socket, :info, "Created custom template: #{custom_template.name}")}
+            {:noreply,
+             socket
+             |> Data.reload_templates()
+             |> assign(:selected_vendor, "custom")
+             |> assign(:template_search, "")
+             |> put_flash(:info, "Created custom template: #{custom_template.name}")}
 
           {:error, _reason} ->
             {:noreply, put_flash(socket, :error, "Failed to create custom template")}
@@ -143,5 +77,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Events.TemplateBr
     end
   end
 
-  # Custom Template Modal Event Handlers
+  defp add_oids(socket, template) do
+    existing = MapSet.new(socket.assigns.target_oids, & &1["oid"])
+
+    rows =
+      template.oids
+      |> Enum.map(&OidRows.new/1)
+      |> Enum.reject(&MapSet.member?(existing, &1["oid"]))
+
+    {:noreply,
+     socket
+     |> update(:target_oids, &(&1 ++ rows))
+     |> assign(:show_template_browser, false)
+     |> put_flash(:info, "Added #{length(rows)} OID(s) from #{template.name}")}
+  end
 end
