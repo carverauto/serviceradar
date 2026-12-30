@@ -514,6 +514,49 @@ defmodule ServiceRadar.DgraphTest do
                  "2030-01-01T00:00:00Z"
                )
 
+      assert {:error, %TransientError{reason: k8s_hosted_reason}} =
+               Dgraph.replace_hosted_edge(%{
+                 source: "synthetic-vip",
+                 target: "synthetic-node",
+                 kind: :hosted_on,
+                 protocol: "k8s_inventory",
+                 evidence_class: "hosted-virtual",
+                 ingestor: "k8s_public_endpoints_v1",
+                 last_seen: "2030-02-03T04:05:06Z"
+               })
+
+      assert k8s_hosted_reason =~ "connect"
+
+      assert {:error, %TransientError{reason: k8s_retire_reason}} =
+               Dgraph.retire_hosted_edge(
+                 "synthetic-vip",
+                 "synthetic-node",
+                 "2030-02-03T04:05:06Z",
+                 "k8s_public_endpoints_v1"
+               )
+
+      assert k8s_retire_reason =~ "connect"
+
+      assert {:error, %TransientError{reason: k8s_contained_retire_reason}} =
+               Dgraph.retire_contained_edge(
+                 "synthetic-node",
+                 "synthetic-vip",
+                 "2030-02-03T04:05:06Z",
+                 "k8s_public_endpoints_v1"
+               )
+
+      assert k8s_contained_retire_reason =~ "connect"
+
+      assert {:error, invalid_ingestor_reason} =
+               Dgraph.retire_hosted_edge(
+                 "synthetic-vip",
+                 "synthetic-node",
+                 "2030-02-03T04:05:06Z",
+                 "unsupported_ingestor_v1"
+               )
+
+      assert invalid_ingestor_reason =~ "unsupported hosted projection ingestor"
+
       assert {:error, _} = Dgraph.query("{ q(func: uid(0x1)) { uid } }")
       assert {:error, _} = Dgraph.query_mtr_paths(10)
       refute_received {:telemetry, [:serviceradar, :dgraph, :call, :retry], _, _}

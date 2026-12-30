@@ -11,6 +11,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
 
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.IngestAttribution
+  alias ServiceRadar.NetworkDiscovery.K8sEndpointTopologyProjector
   alias ServiceRadar.Repo
 
   require Logger
@@ -129,21 +130,31 @@ defmodule ServiceRadar.EventWriter.Processors.K8sPublicEndpoints do
         end
 
         soft_delete_missing!(cluster_id, snapshot_at, keys)
-        length(rows)
+        {:applied, length(rows)}
       else
-        0
+        :stale
       end
     end
     |> Repo.transaction()
     |> case do
-      {:ok, count} ->
+      {:ok, {:applied, count}} ->
         :telemetry.execute(
           [:serviceradar, :event_writer, :k8s_public_endpoints, :processed],
           %{count: count},
           %{cluster_id: cluster_id}
         )
 
+        K8sEndpointTopologyProjector.schedule()
         {:ok, count}
+
+      {:ok, :stale} ->
+        :telemetry.execute(
+          [:serviceradar, :event_writer, :k8s_public_endpoints, :processed],
+          %{count: 0},
+          %{cluster_id: cluster_id}
+        )
+
+        {:ok, 0}
 
       {:error, reason} ->
         Logger.error("k8s public endpoints apply failed: #{inspect(reason)}")

@@ -56,7 +56,7 @@ pub use crate::types::{
     EdgeKind, EdgeWrite, EgressClaim, EgressDeviceRef, EgressTopologyResult, ExternalEdgeKind,
     ExternalEdgeRef, ExternalEdgeWrite, ExternalEgressTargetsResult, ExternalNodeKind,
     ExternalNodeRef, ExternalNodeWrite, ExternalPruneItem, ExternalPrunePage, ExternalPrunePhase,
-    ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, HopWrite, InterfaceWrite,
-    MtrMetrics, MultiHopTraceResult, NeighbourhoodEdge, PrefixWrite, TopologyView, clamp_max_hops,
-    clamp_query_limit, link_key,
+    ExternalSnapshotWrite, ExternalStatusPatch, ExternalUpsertStats, HOSTED_PROJECTION_INGESTORS,
+    HopWrite, InterfaceWrite, MtrMetrics, MultiHopTraceResult, NeighbourhoodEdge, PrefixWrite,
+    TopologyView, clamp_max_hops, clamp_query_limit, link_key, validate_hosted_ingestor,
 };

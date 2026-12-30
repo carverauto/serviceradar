@@ -342,11 +342,9 @@ impl TopologyClient {
         edge.validate_hosted_replacement()?;
         let source = dql_string(edge.source());
         let target = dql_string(edge.target());
-        let owner = dql_string("hypervisor_enrichment_v1");
-        let projection_key = format!(
-            "HOSTED_ON|{}|projection=hypervisor_enrichment_v1",
-            edge.source()
-        );
+        let owner_name = edge.ingestor();
+        let owner = dql_string(owner_name);
+        let projection_key = format!("HOSTED_ON|{}|projection={owner_name}", edge.source());
         let key = dql_string(&projection_key);
         let observed_at = dql_string(edge.last_seen());
         let query = format!(
@@ -401,11 +399,31 @@ impl TopologyClient {
         target: &str,
         observed_at: &str,
     ) -> Result<(), TopologyError> {
+        self.retire_hosted_edge_for_ingestor(
+            source,
+            target,
+            observed_at,
+            "hypervisor_enrichment_v1",
+        )
+        .await
+    }
+
+    /// Retire only the saved `HOSTED_ON` projection owned by `ingestor` that
+    /// matches the inspected `(source, target, observed_at)`.
+    pub async fn retire_hosted_edge_for_ingestor(
+        &self,
+        source: &str,
+        target: &str,
+        observed_at: &str,
+        ingestor: &str,
+    ) -> Result<(), TopologyError> {
+        crate::types::validate_hosted_ingestor(ingestor)?;
         let source = dql_string(source);
         let target = dql_string(target);
         let observed_at = dql_string(observed_at);
+        let owner = dql_string(ingestor);
         let query = format!(
-            "{{ target(func: eq(device.id, {target})) {{ d as uid }} source(func: eq(device.id, {source})) {{ ~topo.src @filter(eq(topo.kind, \"HOSTED_ON\") AND eq(topo.ingestor, \"hypervisor_enrichment_v1\") AND eq(topo.last_seen, {observed_at}) AND uid_in(topo.dst, uid(d))) {{ e as uid }} }} }}"
+            "{{ target(func: eq(device.id, {target})) {{ d as uid }} source(func: eq(device.id, {source})) {{ ~topo.src @filter(eq(topo.kind, \"HOSTED_ON\") AND eq(topo.ingestor, {owner}) AND eq(topo.last_seen, {observed_at}) AND uid_in(topo.dst, uid(d))) {{ e as uid }} }} }}"
         );
         let _: Value = self
             .upsert(&query, "", &json!({}), Some(&json!({"uid": "uid(e)"})))
@@ -421,11 +439,9 @@ impl TopologyClient {
         edge.validate_contained_replacement()?;
         let source = dql_string(edge.source());
         let target = dql_string(edge.target());
-        let owner = dql_string("hypervisor_enrichment_v1");
-        let projection_key = format!(
-            "CONTAINS|{}|projection=hypervisor_enrichment_v1",
-            edge.target()
-        );
+        let owner_name = edge.ingestor();
+        let owner = dql_string(owner_name);
+        let projection_key = format!("CONTAINS|{}|projection={owner_name}", edge.target());
         let key = dql_string(&projection_key);
         let observed_at = dql_string(edge.last_seen());
         let query = format!(
@@ -481,11 +497,31 @@ impl TopologyClient {
         target: &str,
         observed_at: &str,
     ) -> Result<(), TopologyError> {
+        self.retire_contained_edge_for_ingestor(
+            source,
+            target,
+            observed_at,
+            "hypervisor_enrichment_v1",
+        )
+        .await
+    }
+
+    /// Retire only the saved `CONTAINS` projection owned by `ingestor` that
+    /// matches the inspected `(source, target, observed_at)`.
+    pub async fn retire_contained_edge_for_ingestor(
+        &self,
+        source: &str,
+        target: &str,
+        observed_at: &str,
+        ingestor: &str,
+    ) -> Result<(), TopologyError> {
+        crate::types::validate_hosted_ingestor(ingestor)?;
         let source = dql_string(source);
         let target = dql_string(target);
         let observed_at = dql_string(observed_at);
+        let owner = dql_string(ingestor);
         let query = format!(
-            "{{ target(func: eq(device.id, {target})) {{ d as uid }} source(func: eq(device.id, {source})) {{ ~topo.src @filter(eq(topo.kind, \"CONTAINS\") AND eq(topo.ingestor, \"hypervisor_enrichment_v1\") AND eq(topo.last_seen, {observed_at}) AND uid_in(topo.dst, uid(d))) {{ e as uid }} }} }}"
+            "{{ target(func: eq(device.id, {target})) {{ d as uid }} source(func: eq(device.id, {source})) {{ ~topo.src @filter(eq(topo.kind, \"CONTAINS\") AND eq(topo.ingestor, {owner}) AND eq(topo.last_seen, {observed_at}) AND uid_in(topo.dst, uid(d))) {{ e as uid }} }} }}"
         );
         let _: Value = self
             .upsert(&query, "", &json!({}), Some(&json!({"uid": "uid(e)"})))
@@ -493,13 +529,14 @@ impl TopologyClient {
         Ok(())
     }
 
-    /// Replace a batch of `hypervisor_enrichment_v1` `HOSTED_ON` edges and
-    /// their `CONTAINS` twins in chunked atomic Dgraph transactions.
+    /// Replace a batch of hosted projection `HOSTED_ON` edges and their
+    /// `CONTAINS` twins in chunked atomic Dgraph transactions.
     ///
     /// Each input [`EdgeWrite`] describes the `HOSTED_ON` direction (`source`
-    /// is the guest, `target` is the host). Repeating guest ids are collapsed
-    /// to the newest `topo.last_seen` (last entry wins on equal timestamps) so
-    /// no transaction mutates the same projection twice.
+    /// is the guest, `target` is the host). Repeating `(guest, ingestor)` pairs
+    /// are collapsed to the newest `topo.last_seen` (last entry wins on equal
+    /// timestamps) so no transaction mutates the same projection twice while
+    /// keeping different ingestor projections independent.
     ///
     /// Unlike single-edge replacement, delete mutations are guarded by
     /// `gt(len(...), 0)` so routine same-host timestamp refreshes neither
@@ -1450,7 +1487,7 @@ fn require_block(rows: &[UidRow], block: &str, key: &str) -> Result<(), Topology
 
 fn dedupe_hosted_edges(edges: &[EdgeWrite]) -> Result<Vec<&EdgeWrite>, TopologyError> {
     let mut winners: std::collections::HashMap<
-        &str,
+        (&str, &str),
         (usize, chrono::DateTime<chrono::FixedOffset>),
     > = std::collections::HashMap::with_capacity(edges.len());
     for (index, edge) in edges.iter().enumerate() {
@@ -1460,10 +1497,11 @@ fn dedupe_hosted_edges(edges: &[EdgeWrite]) -> Result<Vec<&EdgeWrite>, TopologyE
                 edge.last_seen()
             ))
         })?;
-        match winners.get(edge.source()) {
+        let key = (edge.source(), edge.ingestor());
+        match winners.get(&key) {
             Some(&(_, best)) if observed < best => {}
             _ => {
-                winners.insert(edge.source(), (index, observed));
+                winners.insert(key, (index, observed));
             }
         }
     }
@@ -1475,7 +1513,6 @@ fn dedupe_hosted_edges(edges: &[EdgeWrite]) -> Result<Vec<&EdgeWrite>, TopologyE
 fn hosted_containment_chunk_request(
     chunk: &[&EdgeWrite],
 ) -> Result<(String, Vec<Mutation>, usize), TopologyError> {
-    let owner = dql_string("hypervisor_enrichment_v1");
     let mut host_indices: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut host_ids: Vec<&str> = Vec::new();
     let mut edge_host_idx: Vec<usize> = Vec::with_capacity(chunk.len());
@@ -1500,14 +1537,10 @@ fn hosted_containment_chunk_request(
     for (index, (edge, &host_idx)) in chunk.iter().zip(&edge_host_idx).enumerate() {
         let guest = dql_string(edge.source());
         let observed_at = dql_string(edge.last_seen());
-        let hosted_key = format!(
-            "HOSTED_ON|{}|projection=hypervisor_enrichment_v1",
-            edge.source()
-        );
-        let contained_key = format!(
-            "CONTAINS|{}|projection=hypervisor_enrichment_v1",
-            edge.source()
-        );
+        let owner_name = edge.ingestor();
+        let owner = dql_string(owner_name);
+        let hosted_key = format!("HOSTED_ON|{}|projection={owner_name}", edge.source());
+        let contained_key = format!("CONTAINS|{}|projection={owner_name}", edge.source());
         let hosted_key_q = dql_string(&hosted_key);
         let contained_key_q = dql_string(&contained_key);
 

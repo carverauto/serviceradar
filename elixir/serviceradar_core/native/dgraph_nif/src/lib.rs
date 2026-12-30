@@ -27,7 +27,7 @@ mod tests;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use dgraph_topology::{TopologyClient, TopologyError};
+use dgraph_topology::{validate_hosted_ingestor, TopologyClient, TopologyError};
 use rustler::{Encoder, Env, Term};
 
 use crate::abi::{
@@ -277,6 +277,26 @@ fn retire_hosted_edge(
 }
 
 #[rustler::nif]
+fn retire_hosted_edge_for_ingestor(
+    env: Env<'_>,
+    url: String,
+    source: String,
+    target: String,
+    observed_at: String,
+    ingestor: String,
+    deadline_ms: u64,
+) -> Term<'_> {
+    if let Err(err) = validate_hosted_ingestor(&ingestor) {
+        return rejected(env, err.to_string());
+    }
+    write_call(env, url, deadline_ms, move |client| async move {
+        client
+            .retire_hosted_edge_for_ingestor(&source, &target, &observed_at, &ingestor)
+            .await
+    })
+}
+
+#[rustler::nif]
 fn replace_contained_edge(
     env: Env<'_>,
     url: String,
@@ -328,6 +348,26 @@ fn retire_contained_edge(
     write_call(env, url, deadline_ms, move |client| async move {
         client
             .retire_contained_edge(&source, &target, &observed_at)
+            .await
+    })
+}
+
+#[rustler::nif]
+fn retire_contained_edge_for_ingestor(
+    env: Env<'_>,
+    url: String,
+    source: String,
+    target: String,
+    observed_at: String,
+    ingestor: String,
+    deadline_ms: u64,
+) -> Term<'_> {
+    if let Err(err) = validate_hosted_ingestor(&ingestor) {
+        return rejected(env, err.to_string());
+    }
+    write_call(env, url, deadline_ms, move |client| async move {
+        client
+            .retire_contained_edge_for_ingestor(&source, &target, &observed_at, &ingestor)
             .await
     })
 }

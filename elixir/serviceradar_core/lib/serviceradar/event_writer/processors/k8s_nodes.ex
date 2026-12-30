@@ -11,6 +11,7 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
   alias ServiceRadar.Events.InternalLogPublisher
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.Processors.Logs
+  alias ServiceRadar.NetworkDiscovery.K8sEndpointTopologyProjector
   alias ServiceRadar.Repo
 
   require Logger
@@ -139,22 +140,32 @@ defmodule ServiceRadar.EventWriter.Processors.K8sNodes do
 
           soft_delete_missing!(cluster_id, snapshot_at, keys)
           emit_transitions(previous, rows)
-          length(rows)
+          {:applied, length(rows)}
         else
-          0
+          :stale
         end
       end)
     end
     |> NotificationQueue.with_queue()
     |> case do
-      {:ok, count} ->
+      {:ok, {:applied, count}} ->
         :telemetry.execute(
           [:serviceradar, :event_writer, :k8s_nodes, :processed],
           %{count: count},
           %{cluster_id: cluster_id}
         )
 
+        K8sEndpointTopologyProjector.schedule()
         {:ok, count}
+
+      {:ok, :stale} ->
+        :telemetry.execute(
+          [:serviceradar, :event_writer, :k8s_nodes, :processed],
+          %{count: 0},
+          %{cluster_id: cluster_id}
+        )
+
+        {:ok, 0}
 
       {:error, reason} ->
         Logger.error("k8s nodes apply failed: #{inspect(reason)}")

@@ -30,6 +30,6 @@ pub use external::{
     clamp_max_hops, clamp_query_limit,
 };
 pub use writes::{
-    ChangeWrite, DeviceWrite, EdgeKind, EdgeWrite, HopWrite, InterfaceWrite, MtrMetrics,
-    PrefixWrite,
+    ChangeWrite, DeviceWrite, EdgeKind, EdgeWrite, HOSTED_PROJECTION_INGESTORS, HopWrite,
+    InterfaceWrite, MtrMetrics, PrefixWrite, validate_hosted_ingestor,
 };
