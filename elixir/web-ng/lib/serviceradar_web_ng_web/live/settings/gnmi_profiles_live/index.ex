@@ -5,9 +5,10 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
   Step 2 of the 3-step gNMI onboarding flow:
   Step 1 (`/settings/networks/credentials`) -> Step 2 (`/settings/networks/gnmi`) -> Step 3 (`DeviceLive`).
 
-  All reads, writes, target previews, and NATS KV syncs delegate through
+  All reads, writes, and target previews delegate through
   `ServiceRadarWebNG.Gnmi` with `socket.assigns.current_scope` (the same
-  shared domain service backing `/api/admin/gnmi-profiles`).
+  shared domain service backing `/api/admin/gnmi-profiles`). Profile mutations
+  automatically schedule desired-state reconciliation.
   """
 
   use ServiceRadarWebNGWeb, :live_view
@@ -33,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
         |> assign(:current_path, "/settings/networks/gnmi")
         |> assign(:profiles, [])
         |> assign(:assignments, [])
+        |> assign(:assignment_devices, %{})
         |> assign(:profile_target_counts, %{})
         |> assign(:gnmi_credentials, [])
         |> assign(:gnmi_rules, [])
@@ -50,7 +52,6 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
         |> assign(:builder_open, false)
         |> assign(:builder, Builder.default_builder_state())
         |> assign(:builder_sync, true)
-        |> assign(:syncing_kv, false)
 
       socket =
         if connected?(socket) do
@@ -180,24 +181,6 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
     end
   end
 
-  def handle_event("sync_kv", _params, socket) do
-    scope = socket.assigns.current_scope
-
-    case Gnmi.sync_profiles(scope) do
-      {:ok, summary} ->
-        {:noreply,
-         socket
-         |> load_index_data()
-         |> put_flash(
-           :info,
-           "Synced desired state to NATS KV: #{summary.published} published, #{summary.retired} retired"
-         )}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "NATS KV sync deferred: #{inspect(reason)}")}
-    end
-  end
-
   def handle_event("builder_toggle", _params, socket) do
     {:noreply, assign(socket, :builder_open, not socket.assigns.builder_open)}
   end
@@ -293,8 +276,8 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
             <ProfilesPanel.profiles_panel
               profiles={@profiles}
               assignments={@assignments}
+              assignment_devices={@assignment_devices}
               profile_target_counts={@profile_target_counts}
-              syncing_kv={@syncing_kv}
             />
           <% end %>
         </div>
@@ -409,6 +392,11 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
         _ -> []
       end
 
+    assignment_devices =
+      assignments
+      |> Enum.map(& &1.device_uid)
+      |> then(&Gnmi.devices_by_uid(scope, &1))
+
     counts =
       Map.new(profiles, fn profile ->
         case Gnmi.preview_targets(scope, profile.target_query) do
@@ -420,6 +408,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
     socket
     |> assign(:profiles, profiles)
     |> assign(:assignments, assignments)
+    |> assign(:assignment_devices, assignment_devices)
     |> assign(:profile_target_counts, counts)
     |> assign(:gnmi_credentials, Gnmi.list_gnmi_credentials(scope))
     |> assign(:gnmi_rules, Gnmi.list_gnmi_rules(scope))
