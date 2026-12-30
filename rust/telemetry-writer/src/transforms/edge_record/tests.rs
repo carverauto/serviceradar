@@ -402,6 +402,199 @@ fn telemetry_batch_stores_events_without_republication() {
     assert!(out.republishes.is_empty());
 }
 
+fn enc_kv_entry(key: &str, value: &[u8], out: &mut Vec<u8>) {
+    let mut kv = Vec::new();
+    enc_bytes(1, key.as_bytes(), &mut kv);
+    enc_bytes(2, value, &mut kv);
+    enc_bytes(1, &kv, out);
+}
+
+fn any_str(s: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    enc_bytes(1, s.as_bytes(), &mut v);
+    v
+}
+
+fn any_int(n: i64) -> Vec<u8> {
+    let mut v = Vec::new();
+    enc_uint(3, n as u64, &mut v);
+    v
+}
+
+fn any_kvlist(inner: &[u8]) -> Vec<u8> {
+    let mut v = Vec::new();
+    enc_bytes(6, inner, &mut v);
+    v
+}
+
+fn telemetry_batch_frame(kind: u64, payload: &[u8], codec: Option<&str>) -> Vec<u8> {
+    let mut record = Vec::new();
+    enc_bytes(1, b"evt-kvlist-1", &mut record);
+    enc_uint(4, kind, &mut record);
+    enc_bytes(5, payload, &mut record);
+    if let Some(codec) = codec {
+        enc_bytes(
+            6,
+            &crate::transforms::logs::tests::pb::string_entry("serviceradar.payload_codec", codec),
+            &mut record,
+        );
+    }
+    let mut batch = Vec::new();
+    enc_bytes(2, &record, &mut batch);
+    wrap_edge_record("serviceradar.telemetry.batch", 1, &batch)
+}
+
+#[test]
+fn telemetry_batch_stores_kvlist_ocsf_event_and_preserves_fields() {
+    let mut product = Vec::new();
+    enc_kv_entry("name", &any_str("powerdns-test"), &mut product);
+    let mut metadata = Vec::new();
+    enc_kv_entry("product", &any_kvlist(&product), &mut metadata);
+    enc_kv_entry("version", &any_str("1.1.0"), &mut metadata);
+
+    let mut query = Vec::new();
+    enc_kv_entry("hostname", &any_str("dns.example.com"), &mut query);
+    enc_kv_entry("type", &any_str("A"), &mut query);
+
+    let mut src_endpoint = Vec::new();
+    enc_kv_entry("ip", &any_str("192.0.2.10"), &mut src_endpoint);
+    enc_kv_entry("port", &any_int(53_000), &mut src_endpoint);
+
+    // Keys must be strictly sorted ascending for DisplayMode::Collector.
+    let mut kvlist = Vec::new();
+    enc_kv_entry("activity_id", &any_int(1), &mut kvlist);
+    enc_kv_entry("activity_name", &any_str("Query"), &mut kvlist);
+    enc_kv_entry("category_uid", &any_int(4), &mut kvlist);
+    enc_kv_entry("class_uid", &any_int(4003), &mut kvlist);
+    enc_kv_entry(
+        "id",
+        &any_str("01977420-dc00-7000-8000-000000000001"),
+        &mut kvlist,
+    );
+    enc_kv_entry("log_name", &any_str("pdns.ocsf"), &mut kvlist);
+    enc_kv_entry(
+        "message",
+        &any_str("DNS query dns.example.com"),
+        &mut kvlist,
+    );
+    enc_kv_entry("metadata", &any_kvlist(&metadata), &mut kvlist);
+    enc_kv_entry("query", &any_kvlist(&query), &mut kvlist);
+    enc_kv_entry("severity_id", &any_int(1), &mut kvlist);
+    enc_kv_entry("src_endpoint", &any_kvlist(&src_endpoint), &mut kvlist);
+    enc_kv_entry("time", &any_int(1_750_000_000_123_456_789), &mut kvlist);
+    enc_kv_entry("type_uid", &any_int(400_301), &mut kvlist);
+
+    for codec in [Some("otlp.kvlist.v1"), None] {
+        let frame = telemetry_batch_frame(1, &kvlist, codec);
+        let (res, out, mut sinks) = run_bulk(&frame);
+        assert_eq!(res, TransformOutcome::Stored, "codec={codec:?}");
+        assert!(out.republishes.is_empty());
+        let row: Value =
+            serde_json::from_slice(sink_for(&mut sinks, TableId::Events).unwrap().bytes()).unwrap();
+        assert_eq!(row["class_uid"], 4003);
+        assert_eq!(row["log_name"], "pdns.ocsf");
+        assert_eq!(row["message"], "DNS query dns.example.com");
+        assert_eq!(row["src_endpoint_ip"], "192.0.2.10");
+        assert_eq!(row["time"], "2025-06-15 15:06:40.123456");
+    }
+}
+
+#[test]
+fn telemetry_batch_routes_otel_logs_by_payload_codec() {
+    let mut kvlist = Vec::new();
+    enc_kv_entry("body", &any_str("synthetic addon log"), &mut kvlist);
+    enc_kv_entry("service_name", &any_str("example-addon"), &mut kvlist);
+    enc_kv_entry("severity_number", &any_int(9), &mut kvlist);
+    enc_kv_entry("severity_text", &any_str("INFO"), &mut kvlist);
+    enc_kv_entry(
+        "timestamp",
+        &any_int(1_750_000_000_500_000_000),
+        &mut kvlist,
+    );
+
+    let frame = telemetry_batch_frame(2, &kvlist, Some("otlp.kvlist.v1"));
+    let (res, out, mut sinks) = run_bulk(&frame);
+    assert_eq!(res, TransformOutcome::Stored);
+    assert!(out.republishes.is_empty());
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Logs).unwrap().bytes()).unwrap();
+    assert_eq!(row["body"], "synthetic addon log");
+    assert_eq!(row["service_name"], "example-addon");
+    assert_eq!(row["severity_text"], "INFO");
+    assert_eq!(row["severity_number"], 9);
+    assert_eq!(row["timestamp"], "2025-06-15 15:06:40.500000");
+
+    // Untagged JSON log still stores via logs.edge.
+    let json_frame = telemetry_batch_frame(
+        2,
+        br#"{"body":"synthetic json log","severity_text":"WARN","service_name":"example-json"}"#,
+        None,
+    );
+    let (res, _, mut sinks) = run_bulk(&json_frame);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Logs).unwrap().bytes()).unwrap();
+    assert_eq!(row["body"], "synthetic json log");
+    assert_eq!(row["service_name"], "example-json");
+
+    // Untagged raw ExportLogsServiceRequest (also starts with 0x0a) still stores via logs.otel.
+    let otlp_frame = telemetry_batch_frame(2, b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03log", None);
+    let (res, _, mut sinks) = run_bulk(&otlp_frame);
+    assert_eq!(res, TransformOutcome::Stored);
+    let row: Value =
+        serde_json::from_slice(sink_for(&mut sinks, TableId::Logs).unwrap().bytes()).unwrap();
+    assert_eq!(row["body"], "log");
+}
+
+#[test]
+fn telemetry_batch_refuses_invalid_kvlist_and_unsupported_codec() {
+    for (kind, payload, codec, expected_detail) in [
+        (
+            1,
+            b"\x0a\x05bad".as_slice(),
+            Some("otlp.kvlist.v1"),
+            "invalid_nested_telemetry",
+        ),
+        (
+            2,
+            b"\x0a\x05bad".as_slice(),
+            Some("otlp.kvlist.v1"),
+            "invalid_nested_telemetry",
+        ),
+        (
+            2,
+            b"\x0a\x0b\x12\x09\x12\x07\x2a\x05\x0a\x03log".as_slice(),
+            Some("otlp.kvlist.v1"),
+            "invalid_nested_telemetry",
+        ),
+        (
+            1,
+            b"{}".as_slice(),
+            Some("unknown.codec"),
+            "unsupported_payload_codec",
+        ),
+        (
+            2,
+            b"{}".as_slice(),
+            Some("unknown.codec"),
+            "unsupported_payload_codec",
+        ),
+    ] {
+        let frame = telemetry_batch_frame(kind, payload, codec);
+        let (res, _, sinks) = run_bulk(&frame);
+        match res {
+            TransformOutcome::EdgeDeadLetter { reason, detail } => {
+                assert_eq!(reason, "invalid_telemetry_batch");
+                assert_eq!(detail, expected_detail);
+            }
+            other => {
+                panic!("expected EdgeDeadLetter for kind={kind} codec={codec:?}, got {other:?}")
+            }
+        }
+        assert!(sinks.iter().all(|s| s.row_count() == 0));
+    }
+}
+
 #[test]
 fn scheduled_mtr_trace_keeps_protocol_and_ip_version() {
     let mut hop = Vec::new();
