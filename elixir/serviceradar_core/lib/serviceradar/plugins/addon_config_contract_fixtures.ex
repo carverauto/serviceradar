@@ -20,9 +20,9 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
       `bumblebee.LoadConfig`, scalibr-endpoint-inventory via
       `scalibrinventory.LoadConfig`, each merged over the staged base config
       with the agent's real merge).
-    * Rust: in-crate tests in `rust/anomaly-addon`, `rust/gnmi-addon`,
-      `rust/otel-addon` and `rust/workload-identity` decode the fixtures with
-      their real serde config structs.
+    * Rust: in-crate tests in `rust/anomaly-addon`, `rust/flow-collector-addon`,
+      `rust/gnmi-addon`, `rust/otel-addon` and `rust/workload-identity` decode
+      the fixtures with their real serde config structs.
     * rdp-adapter has NO config decoder (its schema declares zero properties
       and the binary speaks a stdio wire protocol, not a config file); its
       fixture asserts core emits exactly `{}` for it.
@@ -136,6 +136,36 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
         "max_bytes" => 262_144,
         "max_age_ms" => 100
       }
+    },
+    "flow-collector" => %{
+      "nats" => %{
+        "url" => "tls://nats.example.test:4222",
+        "domain" => "edge",
+        "tls" => %{
+          "ca_file" => "/etc/serviceradar/edge/nats-ca.pem",
+          "cert_file" => "/etc/serviceradar/edge/nats-client.pem",
+          "key_file" => "/etc/serviceradar/edge/nats-client-key.pem"
+        }
+      },
+      "stream_name" => "flows",
+      "partition" => "default",
+      # compat: string -> integer
+      "channel_size" => "10000",
+      "batch_size" => 100,
+      "publish_timeout_ms" => 5_000,
+      "listeners" => [
+        %{
+          "protocol" => "sflow",
+          "listen_addr" => "192.0.2.10:6343",
+          "subject" => "flows.raw.sflow"
+        },
+        %{
+          "protocol" => "netflow",
+          "listen_addr" => "192.0.2.10:2055",
+          "subject" => "flows.raw.netflow",
+          "allow_unauthenticated_templates" => false
+        }
+      ]
     },
     "anomaly-addon" => %{
       "window_size" => 300,

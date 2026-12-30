@@ -1,0 +1,28 @@
+[package]
+name = "serviceradar-flow-collector-addon"
+version = "0.1.0"
+description = "ServiceRadar NetFlow/sFlow/IPFIX flow collector packaged as a native agent add-on (flow-collector:v1)."
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+name = "serviceradar_flow_collector_addon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "serviceradar-flow-collector-addon"
+path = "src/main.rs"
+
+[dependencies]
+addon-sdk = { path = "../addon-sdk" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-flow-collector = { path = "../flow-collector" }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }

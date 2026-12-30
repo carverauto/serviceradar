@@ -563,7 +563,7 @@ impl Config {
         Ok(())
     }
 
-    fn validate(&self) -> anyhow::Result<()> {
+    pub fn validate(&self) -> anyhow::Result<()> {
         if self.nats_url.is_empty() {
             anyhow::bail!("nats_url cannot be empty");
         }

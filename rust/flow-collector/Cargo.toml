@@ -3,6 +3,10 @@ name = "serviceradar-flow-collector"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "serviceradar_flow_collector"
+path = "src/lib.rs"
+
 [[bin]]
 name = "serviceradar-flow-collector"
 path = "src/main.rs"

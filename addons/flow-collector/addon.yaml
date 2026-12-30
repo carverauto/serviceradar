@@ -1,0 +1,46 @@
+# NetFlow/sFlow/IPFIX flow collector native add-on manifest.
+#
+# Runs serviceradar-flow-collector as an unprivileged agent-sidecar go-plugin
+# add-on so edge flow collectors are delivered, configured, health-checked, and
+# upgraded via serviceradar-agent and Settings > Agents > Add-ons.
+#
+# id/version/capabilities match rust/flow-collector-addon/src/config.rs.
+id: flow-collector
+name: Flow Collector (NetFlow / sFlow / IPFIX)
+version: 0.1.0
+description: >-
+  High-throughput NetFlow v5/v9, sFlow, and IPFIX (including mTLS) collector
+  for edge deployments. Parses exported flow records into protobuf FlowBatch
+  messages and publishes them to NATS JetStream with bounded graceful drain
+  and dual-mode mTLS support.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: rust
+
+capabilities:
+  - flow-collector:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-flow-collector-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 536870912
+  memory_high_bytes: 402653184
+  tasks_max: 128
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

@@ -32,6 +32,7 @@ mkdir -p \
   "${fixture}/rust/anomaly-addon/src/tests" \
   "${fixture}/addons/otel-collector" \
   "${fixture}/addons/gnmi-collector" \
+  "${fixture}/addons/flow-collector" \
   "${fixture}/addons/bumblebee-scan" \
   "${fixture}/go/pkg/bumblebee" \
   "${fixture}/rust/rdp-adapter" \
@@ -40,6 +41,8 @@ mkdir -p \
   "${fixture}/rust/otel/src" \
   "${fixture}/rust/gnmi-addon" \
   "${fixture}/rust/gnmi-collector/src" \
+  "${fixture}/rust/flow-collector-addon" \
+  "${fixture}/rust/flow-collector/src" \
   "${fixture}/rust/addon-sdk/src/bin" \
   "${fixture}/scripts" \
   "${fixture}/third_party/crate_mirror"
@@ -68,6 +71,9 @@ printf 'pub fn collector() {}\n' >rust/otel/src/lib.rs
 printf 'version: 0.1.0\n' >addons/gnmi-collector/addon.yaml
 printf '[package]\nname = "serviceradar-gnmi-addon"\nversion = "0.1.0"\n' >rust/gnmi-addon/Cargo.toml
 printf 'pub fn gnmi_collector() {}\n' >rust/gnmi-collector/src/lib.rs
+printf 'version: 0.1.0\n' >addons/flow-collector/addon.yaml
+printf '[package]\nname = "serviceradar-flow-collector-addon"\nversion = "0.1.0"\n' >rust/flow-collector-addon/Cargo.toml
+printf 'pub fn flow_collector() {}\n' >rust/flow-collector/src/lib.rs
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
 printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
@@ -186,6 +192,18 @@ git add rust/gnmi-collector/src/lib.rs
 git commit -qm "restore shared gnmi collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
+# The flow-collector add-on binary includes the local collector crate.
+printf 'pub fn flow_collector() { /* changed payload */ }\n' >rust/flow-collector/src/lib.rs
+git add rust/flow-collector/src/lib.rs
+git commit -qm "change shared flow collector payload"
+expect_failure \
+  "flow-collector native add-on payload changed but addons/flow-collector/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'pub fn flow_collector() {}\n' >rust/flow-collector/src/lib.rs
+git add rust/flow-collector/src/lib.rs
+git commit -qm "restore shared flow collector payload"
+scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
 # The Bumblebee add-on binary depends on the shared scanner package, not just
 # its command wrapper. Changes there must be versioned as a new signed package.
 printf 'package bumblebee\n\nfunc ChangedPayload() {}\n' >go/pkg/bumblebee/runner.go
@@ -247,6 +265,7 @@ scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 # last successful bump so it cannot hide the next missing version change.
 otel_manifest=addons/otel-collector/addon.yaml
 gnmi_manifest=addons/gnmi-collector/addon.yaml
+flow_manifest=addons/flow-collector/addon.yaml
 patch=0
 for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
   publisher_base="$(git rev-parse HEAD)"
@@ -254,6 +273,13 @@ for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats
   printf 'pub fn publish() {}\n' >"${source}"
   git add "${source}"
   git commit -qm "change OTEL publisher dependency"
+  expect_failure \
+    "flow-collector native add-on payload changed but ${flow_manifest} stayed at 0.1.${patch}" \
+    scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+  flow_next=$((patch + 1))
+  printf 'version: 0.1.%s\n' "${flow_next}" >"${flow_manifest}"
+  git add "${flow_manifest}"
+  git commit -qm "version the updated flow collector"
   if [[ "${source}" == rust/jetstream-push/* ]]; then
     expect_failure \
       "gnmi-collector native add-on payload changed but ${gnmi_manifest} stayed at 0.1.${patch}" \

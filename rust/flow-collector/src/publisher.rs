@@ -257,6 +257,8 @@ pub struct Publisher {
     /// Subjects removed from `events` but not yet confirmed on the target stream.
     /// Preserved across connect retries so a failed restore cannot orphan extension subjects.
     pending_rehome: Vec<String>,
+    /// Optional shutdown signal used to cancel initial NATS connection retries promptly.
+    shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// Outcome of one publish pass over a pending queue.
@@ -290,7 +292,13 @@ impl Publisher {
             cert_policy: None,
             push: None,
             scratch: PublishScratch::new(),
+            shutdown_rx: None,
         }
+    }
+
+    pub fn with_shutdown(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.shutdown_rx = Some(shutdown_rx);
+        self
     }
 
     fn is_transport_connected(&self, client: &Client) -> bool {
@@ -330,8 +338,12 @@ impl Publisher {
         // that could exceed the real window (unsafe for retry age).
         // admin_js: control-plane (INFO/CREATE/UPDATE) with default API timeout.
         // data path uses `self.push` (`jetstream-push` on a dedicated `LocalSet` I/O thread).
-        let (client, admin_js, _publish_js, verified_dup_window) =
-            self.connect_with_retry().await?;
+        let Some((client, admin_js, _publish_js, verified_dup_window)) =
+            self.connect_with_retry().await?
+        else {
+            info!("Publisher shutdown requested before NATS connection completed");
+            return Ok(());
+        };
         let mut max_retry_age = max_retry_age_from_window(verified_dup_window);
         mark_publisher_ready(&self.config)?;
         let mut publisher_ready = true;
@@ -596,7 +608,11 @@ impl Publisher {
         let (_tx, rx) = mpsc::channel(1);
         let mut publisher =
             Publisher::new(config, rx, Arc::new(HostSliceMetricsRegistry::new(vec![])));
-        let (_client, _admin_js, _publish_js, window) = publisher.connect_with_retry().await?;
+        let Some((_client, _admin_js, _publish_js, window)) =
+            publisher.connect_with_retry().await?
+        else {
+            anyhow::bail!("bootstrap_stream shutdown requested before NATS connection completed");
+        };
         info!(
             "Bootstrap complete: stream '{}' ensured (dup_window={:?})",
             publisher.config.stream_name, window
@@ -1531,7 +1547,7 @@ impl Publisher {
 
     async fn connect_with_retry(
         &mut self,
-    ) -> Result<(Client, jetstream::Context, jetstream::Context, Duration)> {
+    ) -> Result<Option<(Client, jetstream::Context, jetstream::Context, Duration)>> {
         let mut attempt: u32 = 0;
         let initial_backoff = Duration::from_millis(500);
         let max_backoff = Duration::from_secs(30);
@@ -1539,9 +1555,26 @@ impl Publisher {
         let max_attempts = 60;
 
         loop {
+            if self.shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Ok(None);
+            }
             attempt += 1;
-            match self.connect_once().await {
-                Ok(conn) => return Ok(conn),
+            let connect_result = if let Some(mut rx) = self.shutdown_rx.clone() {
+                tokio::select! {
+                    biased;
+                    changed = rx.changed() => {
+                        if changed.is_err() || *rx.borrow() {
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                    res = self.connect_once() => res,
+                }
+            } else {
+                self.connect_once().await
+            };
+            match connect_result {
+                Ok(conn) => return Ok(Some(conn)),
                 Err(err) => {
                     clear_publisher_ready(&self.config, &err.to_string())?;
                     if attempt >= max_attempts {
@@ -1556,7 +1589,19 @@ impl Publisher {
                         "NATS connection attempt {} failed: {}. Retrying in {:?}...",
                         attempt, err, backoff
                     );
-                    sleep(backoff).await;
+                    if let Some(mut rx) = self.shutdown_rx.clone() {
+                        tokio::select! {
+                            biased;
+                            changed = rx.changed() => {
+                                if changed.is_err() || *rx.borrow() {
+                                    return Ok(None);
+                                }
+                            }
+                            _ = sleep(backoff) => {}
+                        }
+                    } else {
+                        sleep(backoff).await;
+                    }
 
                     let doubled = backoff.checked_mul(2).unwrap_or(max_backoff);
                     backoff = min(doubled, max_backoff);
@@ -2138,11 +2183,11 @@ fn load_ownership_inventory(path: &Path) -> Result<Option<OwnershipInventory>> {
     Ok(Some(inv))
 }
 
-/// `pub(crate)`: also read by `main.rs` for `run_prometheus_server`'s `/readyz`
+/// Also read by `main.rs` for `run_prometheus_server`'s `/readyz`
 /// handler and the `--check-ready` exec probe, so every readiness check uses
 /// the exact file `mark_publisher_ready`/`clear_publisher_ready` write below --
 /// one source of truth for "where is the ready marker".
-pub(crate) fn ready_marker_path(config: Option<&Config>) -> PathBuf {
+pub fn ready_marker_path(config: Option<&Config>) -> PathBuf {
     resolve_ready_marker_path(
         std::env::var("FLOW_COLLECTOR_READY_PATH").ok().as_deref(),
         config,
