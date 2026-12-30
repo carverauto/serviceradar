@@ -947,6 +947,76 @@
         },
         "type": "object"
       },
+      "interface_setting-filter-metric_source": {
+        "additionalProperties": false,
+        "description": "Collection source owning this settings row when explicitly set",
+        "properties": {
+          "eq": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "greater_than": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "greater_than_or_equal": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "in": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "string"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "string"
+          },
+          "less_than": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "less_than_or_equal": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "not_eq": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "interface_setting-filter-internet_egress": {
         "additionalProperties": false,
         "description": "Whether this interface is manually designated as an Internet egress",
@@ -1536,6 +1606,9 @@
           },
           "internet_egress": {
             "$ref": "#/components/schemas/interface_setting-filter-internet_egress"
+          },
+          "metric_source": {
+            "$ref": "#/components/schemas/interface_setting-filter-metric_source"
           },
           "not": {
             "$ref": "#/components/schemas/interface_setting-filter"
@@ -30245,6 +30318,23 @@
               "internet_egress": {
                 "description": "Whether this interface is manually designated as an Internet egress. Field included by default.",
                 "type": "boolean"
+              },
+              "metric_source": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "snmp",
+                      "sysmon",
+                      "gnmi"
+                    ],
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Collection source owning this settings row when explicitly set. Field included by default."
               }
             },
             "required": [
@@ -38269,7 +38359,7 @@
             "name": "sort",
             "required": false,
             "schema": {
-              "pattern": "^(id|-id|\\+\\+id|--id|internet_egress|-internet_egress|\\+\\+internet_egress|--internet_egress|egress_upstream_asn|-egress_upstream_asn|\\+\\+egress_upstream_asn|--egress_upstream_asn|egress_vantage_id|-egress_vantage_id|\\+\\+egress_vantage_id|--egress_vantage_id|egress_port_speed_mbps|-egress_port_speed_mbps|\\+\\+egress_port_speed_mbps|--egress_port_speed_mbps)(,(id|-id|\\+\\+id|--id|internet_egress|-internet_egress|\\+\\+internet_egress|--internet_egress|egress_upstream_asn|-egress_upstream_asn|\\+\\+egress_upstream_asn|--egress_upstream_asn|egress_vantage_id|-egress_vantage_id|\\+\\+egress_vantage_id|--egress_vantage_id|egress_port_speed_mbps|-egress_port_speed_mbps|\\+\\+egress_port_speed_mbps|--egress_port_speed_mbps))*$",
+              "pattern": "^(id|-id|\\+\\+id|--id|metric_source|-metric_source|\\+\\+metric_source|--metric_source|internet_egress|-internet_egress|\\+\\+internet_egress|--internet_egress|egress_upstream_asn|-egress_upstream_asn|\\+\\+egress_upstream_asn|--egress_upstream_asn|egress_vantage_id|-egress_vantage_id|\\+\\+egress_vantage_id|--egress_vantage_id|egress_port_speed_mbps|-egress_port_speed_mbps|\\+\\+egress_port_speed_mbps|--egress_port_speed_mbps)(,(id|-id|\\+\\+id|--id|metric_source|-metric_source|\\+\\+metric_source|--metric_source|internet_egress|-internet_egress|\\+\\+internet_egress|--internet_egress|egress_upstream_asn|-egress_upstream_asn|\\+\\+egress_upstream_asn|--egress_upstream_asn|egress_vantage_id|-egress_vantage_id|\\+\\+egress_vantage_id|--egress_vantage_id|egress_port_speed_mbps|-egress_port_speed_mbps|\\+\\+egress_port_speed_mbps|--egress_port_speed_mbps))*$",
               "type": "string"
             },
             "style": "form"
@@ -38327,12 +38417,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "interface_setting": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
+                "interface_setting": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
               },
               "properties": {
                 "interface_setting": {
                   "description": "Comma separated field names for interface_setting",
-                  "example": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
+                  "example": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
                   "type": "string"
                 }
               },
@@ -38417,12 +38507,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "interface_setting": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
+                "interface_setting": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
               },
               "properties": {
                 "interface_setting": {
                   "description": "Comma separated field names for interface_setting",
-                  "example": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
+                  "example": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
                   "type": "string"
                 }
               },
@@ -38520,6 +38610,22 @@
                               }
                             ],
                             "description": "User-defined metric groupings for composite charts.\nEach group is a map with:\n  - id: UUID for the group\n  - name: Display name for the group\n  - metrics: List of metric names to combine in this chart\n"
+                          },
+                          "metric_source": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "snmp",
+                                  "sysmon",
+                                  "gnmi"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Collection source owning this settings row when explicitly set"
                           },
                           "metric_thresholds": {
                             "anyOf": [
@@ -44703,12 +44809,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "interface_setting": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
+                "interface_setting": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
               },
               "properties": {
                 "interface_setting": {
                   "description": "Comma separated field names for interface_setting",
-                  "example": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
+                  "example": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
                   "type": "string"
                 }
               },
@@ -50038,12 +50144,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "interface_setting": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
+                "interface_setting": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps"
               },
               "properties": {
                 "interface_setting": {
                   "description": "Comma separated field names for interface_setting",
-                  "example": "id,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
+                  "example": "id,metric_source,internet_egress,egress_upstream_asn,egress_vantage_id,egress_port_speed_mbps",
                   "type": "string"
                 }
               },
@@ -50135,6 +50241,22 @@
                               }
                             ],
                             "description": "User-defined metric groupings for composite charts.\nEach group is a map with:\n  - id: UUID for the group\n  - name: Display name for the group\n  - metrics: List of metric names to combine in this chart\n"
+                          },
+                          "metric_source": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "snmp",
+                                  "sysmon",
+                                  "gnmi"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Collection source owning this settings row when explicitly set"
                           },
                           "metric_thresholds": {
                             "anyOf": [
