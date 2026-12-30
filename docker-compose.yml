@@ -1246,6 +1246,53 @@ services:
       - serviceradar-net
     restart: unless-stopped
 
+  anomaly-scorer:
+    # Opt-in Rust gNMI JetStream anomaly scorer (openspec
+    # add-gnmi-jetstream-anomaly-scoring). Enable with
+    # `docker compose --profile anomaly-scorer up`.
+    profiles:
+      - anomaly-scorer
+    image: ghcr.io/carverauto/serviceradar-anomaly-scorer:${APP_TAG:-latest}
+    container_name: serviceradar-anomaly-scorer-mtls
+    # Covers SIGTERM checkpoint flush and fenced block-lease handoff.
+    stop_grace_period: 30s
+    environment:
+      - RUST_LOG=${RUST_LOG:-info}
+      - ANOMALY_SCORER_ENABLED=${ANOMALY_SCORER_ENABLED:-true}
+      - ANOMALY_SCORER_HEALTH_ADDR=0.0.0.0:8080
+      - NATS_URL=nats://nats:4222
+      - NATS_CA_FILE=/etc/serviceradar/certs/root.pem
+      - NATS_CERT_FILE=/etc/serviceradar/certs/anomaly-scorer.pem
+      - NATS_KEY_FILE=/etc/serviceradar/certs/anomaly-scorer-key.pem
+      # Compose NATS runs in operator/JWT mode and nats-bootstrap provisions
+      # platform.creds; match telemetry-writer, core-elx, web-ng, and datasvc.
+      - NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      - ANOMALY_SCORER_REPLICA_ID=${ANOMALY_SCORER_REPLICA_ID:-anomaly-scorer-0}
+      - ANOMALY_SCORER_WORKER_COUNT=${ANOMALY_SCORER_WORKER_COUNT:-1}
+      - ANOMALY_SCORER_METRICS_STREAM=${ANOMALY_SCORER_METRICS_STREAM:-metrics}
+      - ANOMALY_SCORER_PREDICTIONS_STREAM=${ANOMALY_SCORER_PREDICTIONS_STREAM:-analytics_predictions}
+      - ANOMALY_SCORER_CONSUMER_BASE=${ANOMALY_SCORER_CONSUMER_BASE:-serviceradar-anomaly-scorer}
+      - ANOMALY_SCORER_LEASE_BUCKET=${ANOMALY_SCORER_LEASE_BUCKET:-anomaly_scorer_leases}
+      - ANOMALY_SCORER_SNAPSHOT_BUCKET=${ANOMALY_SCORER_SNAPSHOT_BUCKET:-SERVICERADAR_WRITER_SNAPSHOTS}
+      - ANOMALY_SCORER_REQUIRE_CONFIG=${ANOMALY_SCORER_REQUIRE_CONFIG:-false}
+      - ANOMALY_SCORER_EVAL_INTERVAL_SECS=${ANOMALY_SCORER_EVAL_INTERVAL_SECS:-10}
+      - ANOMALY_SCORER_MAX_SERIES=${ANOMALY_SCORER_MAX_SERIES:-50000}
+      - ANOMALY_SCORER_LEASE_TTL_SECS=${ANOMALY_SCORER_LEASE_TTL_SECS:-15}
+      - ANOMALY_SCORER_LEASE_RENEW_SECS=${ANOMALY_SCORER_LEASE_RENEW_SECS:-5}
+      - ANOMALY_SCORER_CHECKPOINT_DIR=/var/lib/serviceradar/anomaly-scorer/checkpoints
+      - ANOMALY_SCORER_CHECKPOINT_MAX_AGE_SECS=${ANOMALY_SCORER_CHECKPOINT_MAX_AGE_SECS:-21600}
+      - ANOMALY_SCORER_CHECKPOINT_EVERY_BATCHES=${ANOMALY_SCORER_CHECKPOINT_EVERY_BATCHES:-100}
+    volumes:
+      - cert-data:/etc/serviceradar/certs:ro
+      - ${NATS_CREDS_DIR:-nats-creds}:/etc/serviceradar/creds:ro
+      - anomaly-scorer-checkpoints:/var/lib/serviceradar/anomaly-scorer/checkpoints
+    depends_on:
+      nats:
+        condition: service_started
+    networks:
+      - serviceradar-net
+    restart: unless-stopped
+
   web-ng:
     image: ghcr.io/carverauto/serviceradar-web-ng:${APP_TAG:-latest}
     container_name: serviceradar-web-ng-mtls
@@ -1508,6 +1555,8 @@ volumes:
   starrocks-data:
     name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_starrocks-data"
   bmp-data:
+  anomaly-scorer-checkpoints:
+    name: "${SERVICERADAR_VOLUME_PREFIX:-serviceradar}_anomaly-scorer-checkpoints"
 
 networks:
   serviceradar-net:

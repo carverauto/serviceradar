@@ -1,0 +1,218 @@
+suite: anomaly-scorer deployment, checkpoint persistence, core env, and cert identity contract
+templates:
+  - templates/anomaly-scorer.yaml
+  - templates/core.yaml
+  - templates/cert-generator-job.yaml
+release:
+  namespace: sr-scorer-test
+tests:
+  - it: renders nothing when disabled by default
+    template: templates/anomaly-scorer.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not set ANOMALY_SCORER_ENABLED on core when disabled
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_ENABLED
+          any: true
+
+  - it: renders ServiceAccount, Deployment, Service, and NetworkPolicy with exact env vars when enabled
+    template: templates/anomaly-scorer.yaml
+    set:
+      anomalyScorer:
+        enabled: true
+        replicaCount: 2
+        maxSeries: 75000
+        evaluationIntervalSecs: 15
+    asserts:
+      - hasDocuments:
+          count: 4
+      - equal:
+          path: spec.replicas
+          value: 2
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /healthz
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /readyz
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_ENABLED
+            value: "true"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_REPLICA_ID
+            valueFrom:
+              fieldRef:
+                fieldPath: metadata.name
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_MAX_SERIES
+            value: "75000"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_EVAL_INTERVAL_SECS
+            value: "15"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_LEASE_BUCKET
+            value: anomaly_scorer_leases
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_CONSUMER_BASE
+            value: serviceradar-anomaly-scorer
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_HEALTH_ADDR
+            value: "0.0.0.0:8080"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_CHECKPOINT_DIR
+          any: true
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: renders checkpoint PVC and Recreate strategy when single-replica persistence is enabled
+    template: templates/anomaly-scorer.yaml
+    set:
+      anomalyScorer:
+        enabled: true
+        replicaCount: 1
+        checkpoint:
+          enabled: true
+          persistence:
+            enabled: true
+            size: 2Gi
+    asserts:
+      - hasDocuments:
+          count: 5
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_CHECKPOINT_DIR
+            value: /var/lib/serviceradar/anomaly-scorer/checkpoints
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.resources.requests.storage
+          value: 2Gi
+        documentSelector:
+          path: kind
+          value: PersistentVolumeClaim
+
+  - it: rejects ReadWriteOnce checkpoint persistence with multiple replicas
+    template: templates/anomaly-scorer.yaml
+    set:
+      anomalyScorer:
+        enabled: true
+        replicaCount: 2
+        checkpoint:
+          enabled: true
+          persistence:
+            enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "ReadWriteOnce cannot be mounted by more than 1 replica"
+
+  - it: sets ANOMALY_SCORER_ENABLED and projects anomaly-scorer cert on core when enabled
+    template: templates/core.yaml
+    set:
+      anomalyScorer:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ANOMALY_SCORER_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.volumes[?(@.name == "nats-infrastructure-certs")].secret.items
+          content:
+            key: anomaly-scorer.pem
+            path: anomaly-scorer.pem
+
+  - it: requires anomaly-scorer certificate pair in cert-generator-job when enabled
+    template: templates/cert-generator-job.yaml
+    set:
+      anomalyScorer:
+        enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: anomaly-scorer.pem
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: anomaly-scorer-key.pem

@@ -105,6 +105,7 @@ image:
     bmpCollector: *appTag
     gnmiCollector: *appTag
     telemetryWriter: *appTag
+    anomalyScorer: *appTag
     faker: *appTag
     tools: *appTag
     trivySidecar: *appTag
@@ -2612,6 +2613,69 @@ telemetryWriter:
     probeSourceCIDRs: []
     extraEgress: []
 
+anomalyScorer:
+  # Opt-in Rust gNMI JetStream anomaly scorer (openspec
+  # add-gnmi-jetstream-anomaly-scoring). Disabled by default.
+  enabled: false
+  replicaCount: 1
+  terminationGracePeriodSeconds: 30
+  logLevel: "info"
+  image:
+    # Optional full repository override. When blank,
+    # image.registry/serviceradar-anomaly-scorer is used.
+    repository: ""
+    pullPolicy: ""
+  serviceAccount:
+    create: true
+    name: ""
+  health:
+    port: 8080
+  workerCount: 1
+  maxSeries: 50000
+  evaluationIntervalSecs: 10
+  metricsStream: "metrics"
+  predictionsStream: "analytics_predictions"
+  consumerBase: "serviceradar-anomaly-scorer"
+  leaseBucket: "anomaly_scorer_leases"
+  snapshotBucket: "SERVICERADAR_WRITER_SNAPSHOTS"
+  requireConfig: false
+  leaseTtlSecs: 15
+  leaseRenewSecs: 5
+  nats:
+    url: ""
+    credsSecretName: ""
+    credsKey: "anomaly-scorer.creds"
+    domain: ""
+  checkpoint:
+    enabled: false
+    dir: "/var/lib/serviceradar/anomaly-scorer/checkpoints"
+    maxAgeSecs: 21600
+    everyBatches: 100
+    persistence:
+      enabled: false
+      size: "1Gi"
+      storageClassName: ""
+      accessModes:
+        - ReadWriteOnce
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "200m"
+    limits:
+      memory: "2Gi"
+      cpu: "2"
+  topologySpread:
+    enabled: true
+    maxSkew: 1
+    topologyKey: "kubernetes.io/hostname"
+    whenUnsatisfiable: ScheduleAnyway
+    includeZoneSpread: true
+  networkPolicy:
+    enabled: true
+    natsPort: 4222
+    probeSourceCIDRs: []
+    extraEgress: []
+
 configSync:
   logCollector:
     enabled: true
@@ -2641,6 +2705,7 @@ serviceAccounts:
   flowCollector: ""
   bmpCollector: ""
   gnmiCollector: ""
+  anomalyScorer: ""
   otel: ""
   flowgger: ""
 ingress:

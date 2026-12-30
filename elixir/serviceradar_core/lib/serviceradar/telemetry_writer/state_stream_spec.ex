@@ -22,6 +22,9 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   @snmp_traps_subject_prefix "traps.snmp.v1"
   @alert_candidates_subject_filter "alerts.candidates.v1.>"
   @snmp_traps_durable_prefix "serviceradar-event-writer-snmp-traps"
+  @anomaly_scorer_lease_bucket "anomaly_scorer_leases"
+  @anomaly_scorer_durable_prefix "serviceradar-anomaly-scorer-gnmi"
+  @anomaly_scorer_metrics_stream "metrics"
   @block_count 128
   @ordered_shard_count 16
   @max_filter_subjects 64
@@ -417,6 +420,55 @@ defmodule ServiceRadar.TelemetryWriter.StateStreamSpec do
   def all_snmp_traps_durable_specs(opts \\ []) do
     {:ok, spec} = snmp_traps_durable_spec(opts)
     [spec]
+  end
+
+  @doc "NATS KV bucket name holding 128-block fenced leases for `serviceradar-anomaly-scorer`."
+  @spec anomaly_scorer_lease_bucket() :: String.t()
+  def anomaly_scorer_lease_bucket, do: @anomaly_scorer_lease_bucket
+
+  @doc "Durable consumer prefix for `serviceradar-anomaly-scorer` per-block gNMI pull consumers."
+  @spec anomaly_scorer_durable_prefix() :: String.t()
+  def anomaly_scorer_durable_prefix, do: @anomaly_scorer_durable_prefix
+
+  @doc """
+  Builds the durable pull consumer spec for one gNMI anomaly-scorer block on
+  stream `metrics` (`serviceradar-anomaly-scorer-gnmi-b<block:03>`).
+
+  Uses `deliver_policy: "new"` (`DeliverNew`) and `ack_policy: "explicit"` so
+  newly enabled scorers start from live traffic while restoring warmup state
+  from checkpoints.
+  """
+  @spec anomaly_scorer_durable_spec(non_neg_integer(), keyword()) :: {:ok, map()}
+  def anomaly_scorer_durable_spec(block, opts \\ [])
+      when is_integer(block) and block >= 0 and block < @block_count do
+    token = block_token(block)
+    ack_wait = positive_or(Keyword.get(opts, :ack_wait_ns), @default_ack_wait_ns)
+    backoff = Keyword.get(opts, :backoff_ns, source_backoff(ack_wait))
+
+    {:ok,
+     %{
+       stream: @anomaly_scorer_metrics_stream,
+       family: "anomaly_scorer_gnmi",
+       mode: :leased_block,
+       block: block,
+       durable_name: "#{@anomaly_scorer_durable_prefix}-#{token}",
+       filter_subject: "metrics.v1.#{token}.gnmi.>",
+       ack_policy: "explicit",
+       deliver_policy: "new",
+       ack_wait: ack_wait,
+       max_deliver: -1,
+       backoff: backoff,
+       max_ack_pending: positive_or(Keyword.get(opts, :max_ack_pending), 1_024)
+     }}
+  end
+
+  @doc "Returns all 128 per-block durable pull consumer specs (`b000..b127`) for `serviceradar-anomaly-scorer`."
+  @spec all_anomaly_scorer_durable_specs(keyword()) :: [map()]
+  def all_anomaly_scorer_durable_specs(opts \\ []) do
+    for block <- 0..(@block_count - 1) do
+      {:ok, spec} = anomaly_scorer_durable_spec(block, opts)
+      spec
+    end
   end
 
   @sharded_ordered ~w(EVENTS LOGS METRICS)

@@ -16,6 +16,10 @@
         - name: SERVICERADAR_NATS_REPLICAS
           value: {{ default 3 (default (dict) .Values.nats).replicas | quote }}
         {{- end }}
+        {{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+        - name: ANOMALY_SCORER_ENABLED
+          value: "true"
+        {{- end }}
         {{- /* JetStream reservations the chart budget counted (serviceradar.jetstreamBudget):
              every stream Core creates, the initial limits for the
              collector-owned events, flows and ARANCINI_CAUSAL streams (used until a

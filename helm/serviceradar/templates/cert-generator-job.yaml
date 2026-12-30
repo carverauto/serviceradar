@@ -346,6 +346,9 @@ spec:
         {{- if default false (default (dict) .Values.gnmiCollector).enabled }}
         {{- $baselineCerts = concat $baselineCerts (list "gnmi-collector.pem" "gnmi-collector-key.pem") }}
         {{- end }}
+        {{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+        {{- $baselineCerts = concat $baselineCerts (list "anomaly-scorer.pem" "anomaly-scorer-key.pem") }}
+        {{- end }}
         {{- $projectedCerts := list }}
         {{- if eq "true" (include "serviceradar.coreProjectsFixedNatsInventory" .) }}
         {{- range (include "serviceradar.natsChartIdentities" . | fromYamlArray) }}

@@ -86,6 +86,19 @@
 {{- if and (default false $gnmiCollector.enabled) (not (regexMatch `^[A-Za-z0-9_-]+$` $gnmiPoolId)) -}}
   {{- fail (printf "gnmiCollector.poolId %q must contain only letters, digits, underscores, or hyphens" $gnmiPoolId) -}}
 {{- end -}}
+{{- $anomalyScorer := default (dict) .Values.anomalyScorer -}}
+{{- if default false $anomalyScorer.enabled -}}
+  {{- range $pair := list
+    (list "leaseBucket" (default "anomaly_scorer_leases" $anomalyScorer.leaseBucket))
+    (list "metricsStream" (default "metrics" $anomalyScorer.metricsStream))
+    (list "predictionsStream" (default "analytics_predictions" $anomalyScorer.predictionsStream))
+    (list "snapshotBucket" (default "SERVICERADAR_WRITER_SNAPSHOTS" $anomalyScorer.snapshotBucket))
+    (list "consumerBase" (default "serviceradar-anomaly-scorer" $anomalyScorer.consumerBase)) -}}
+    {{- if not (regexMatch `^[A-Za-z0-9_-]+$` (index $pair 1)) -}}
+      {{- fail (printf "anomalyScorer.%s %q must contain only letters, digits, underscores, or hyphens" (index $pair 0) (index $pair 1)) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
 {{- /* Every built-in client identity and its permissions, shared with the
      certificate authorization callout (templates/_nats_static_users.tpl). */ -}}
 {{- $staticUsers := include "serviceradar.natsStaticUsers" . | fromYamlArray -}}
