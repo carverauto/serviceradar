@@ -11,11 +11,83 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
   alias Ash.Error.Changes.InvalidAttribute
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadarWebNG.Gnmi.DeviceCollection
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm
 
   @metric_changed "This metric changed after this form was opened. Review the current values below, then save again."
+
+  def handle_update_event("toggle_gnmi_interface_enabled", _params, socket) do
+    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid, settings: settings} = socket.assigns
+    currently_enabled? = gnmi_interface_enabled?(settings)
+    next_enabled? = not currently_enabled?
+
+    case DeviceCollection.update_interface(
+           scope,
+           device_uid,
+           interface_uid,
+           %{"enabled" => next_enabled?},
+           known_interface_uids: [interface_uid]
+         ) do
+      {:ok, view} ->
+        {:ok, updated} = reload_settings(socket)
+
+        {:noreply,
+         updated
+         |> assign(:gnmi_interface_scope_mode, view.interface_scope_mode)
+         |> refresh_interface_metrics(updated.assigns.settings)
+         |> put_flash(
+           :info,
+           if(next_enabled?,
+             do: "gNMI collection enabled for this interface",
+             else: "gNMI collection disabled for this interface"
+           )
+         )}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to update gNMI collection."))}
+    end
+  end
+
+  def handle_update_event("toggle_gnmi_counter", %{"counter" => counter}, socket) do
+    %{current_scope: scope, device_uid: device_uid, interface_uid: interface_uid, settings: settings} = socket.assigns
+    current_counters = gnmi_selected_counters(settings)
+
+    updated_counters =
+      if counter in current_counters and gnmi_interface_enabled?(settings) do
+        List.delete(current_counters, counter)
+      else
+        Enum.uniq(current_counters ++ [counter])
+      end
+
+    params =
+      if updated_counters == [] do
+        %{"enabled" => false, "counters" => []}
+      else
+        %{"enabled" => true, "counters" => updated_counters}
+      end
+
+    case DeviceCollection.update_interface(
+           scope,
+           device_uid,
+           interface_uid,
+           params,
+           known_interface_uids: [interface_uid]
+         ) do
+      {:ok, view} ->
+        {:ok, updated} = reload_settings(socket)
+
+        {:noreply,
+         updated
+         |> assign(:gnmi_interface_scope_mode, view.interface_scope_mode)
+         |> refresh_interface_metrics(updated.assigns.settings)
+         |> put_flash(:info, "gNMI counters updated")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, metrics_save_error(reason, "Failed to update gNMI counters."))}
+    end
+  end
 
   def handle_update_event("toggle_metric", %{"metric" => metric_name}, socket) do
     source = socket.assigns.metric_source
@@ -302,6 +374,24 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
 
   defp upsert_interface_setting(scope, device_uid, interface_uid, attrs, opts) do
     InterfaceSettings.upsert(device_uid, interface_uid, attrs, scope: scope, context: Map.new(opts))
+  end
+
+  defp gnmi_interface_enabled?(nil), do: true
+  defp gnmi_interface_enabled?(settings), do: Map.get(settings, :metrics_enabled) != false
+
+  defp gnmi_selected_counters(nil), do: DeviceCollection.default_counters()
+
+  defp gnmi_selected_counters(settings) do
+    case DeviceCollection.normalize_counters(Map.get(settings, :metrics_selected) || []) do
+      {:ok, []} ->
+        if gnmi_interface_enabled?(settings), do: DeviceCollection.default_counters(), else: []
+
+      {:ok, list} ->
+        list
+
+      _ ->
+        DeviceCollection.default_counters()
+    end
   end
 
   defp reload_settings(socket) do

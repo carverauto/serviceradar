@@ -222,7 +222,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
           candidate: nil,
           assignment: nil,
           assignments: [],
-          capabilities: nil
+          capabilities: nil,
+          capability_suggestions: [],
+          matched_profile: nil,
+          override: nil,
+          effective_config: nil,
+          interface_scope_mode: :all,
+          credential_source: :none
         })
     }
 

@@ -203,15 +203,27 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.ProfilesPanel do
               <%= for assignment <- @assignments do %>
                 <% {device_label, show_uid?} =
                   device_display(assignment.device_uid, @assignment_devices) %>
+                <% source_badge = assignment_source_badge(assignment) %>
                 <tr class="hover:bg-sr-subtle/40">
                   <td class="min-w-[180px] max-w-[260px]">
-                    <.link
-                      navigate={~p"/devices/#{assignment.device_uid}"}
-                      class="font-medium text-xs text-sr-brand hover:underline truncate block max-w-[244px]"
-                      title={device_label}
-                    >
-                      {device_label}
-                    </.link>
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <.link
+                        navigate={~p"/devices/#{assignment.device_uid}"}
+                        class="font-medium text-xs text-sr-brand hover:underline truncate max-w-[180px]"
+                        title={device_label}
+                      >
+                        {device_label}
+                      </.link>
+                      <.ui_badge
+                        variant={source_badge.variant}
+                        size="xs"
+                        class="shrink-0"
+                        data-testid={"assignment-source-#{source_badge.kind}"}
+                        title={source_badge.title}
+                      >
+                        {source_badge.label}
+                      </.ui_badge>
+                    </div>
                     <div
                       :if={show_uid?}
                       class="font-mono text-[10px] text-sr-muted truncate max-w-[244px]"
@@ -288,6 +300,37 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.ProfilesPanel do
         device_uid
 
     {primary, primary != device_uid}
+  end
+
+  defp assignment_source_badge(assignment) do
+    override_id = Map.get(assignment, :override_id)
+    profile_id = Map.get(assignment, :profile_id)
+
+    cond do
+      is_binary(override_id) and override_id != "" and is_nil(profile_id) ->
+        %{
+          kind: "standalone",
+          label: "Standalone",
+          variant: "info",
+          title: "Standalone per-device gNMI override"
+        }
+
+      is_binary(override_id) and override_id != "" ->
+        %{
+          kind: "override",
+          label: "Override",
+          variant: "warning",
+          title: "Per-device override layered on fleet profile"
+        }
+
+      true ->
+        %{
+          kind: "profile",
+          label: "Profile",
+          variant: "ghost",
+          title: "Compiled from fleet gNMI profile"
+        }
+    end
   end
 
   defp assignment_summary_text(assignments) do

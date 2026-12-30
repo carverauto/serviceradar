@@ -58,6 +58,10 @@ defmodule ServiceRadarWebNGWeb.Api.GnmiApiControllersTest do
     def get_assignment(_scope, "missing"), do: {:error, :not_found}
     def get_assignment(_scope, id), do: {:ok, %{sample_assignment() | id: id}}
 
+    def devices_by_uid(_scope, uids) do
+      Map.new(uids, fn uid -> {uid, %{uid: uid, hostname: "leaf-01.example.com", ip: "192.0.2.11"}} end)
+    end
+
     def probe_capabilities(%{user: %{role: :viewer}}, _params), do: {:error, :forbidden}
     def probe_capabilities(nil, _params), do: {:error, :unauthorized}
     def probe_capabilities(_scope, %{"endpoint" => ""}), do: {:error, :missing_endpoint}
@@ -108,6 +112,7 @@ defmodule ServiceRadarWebNGWeb.Api.GnmiApiControllersTest do
       %{
         id: "33333333-3333-4333-8333-333333333333",
         profile_id: "11111111-1111-4111-8111-111111111111",
+        override_id: "55555555-5555-4555-8555-555555555555",
         device_uid: "sr:synth-leaf-01",
         pool_id: "pool-edge-01",
         partition_id: "default",
@@ -273,8 +278,18 @@ defmodule ServiceRadarWebNGWeb.Api.GnmiApiControllersTest do
   end
 
   describe "GnmiAssignmentController" do
-    test "lists and retrieves assignments and returns 404 when missing", %{operator_conn: conn} do
-      assert %{"data" => [%{"device_uid" => "sr:synth-leaf-01"}]} =
+    test "lists and retrieves assignments with hostname and override_id and returns 404 when missing", %{
+      operator_conn: conn
+    } do
+      assert %{
+               "data" => [
+                 %{
+                   "device_uid" => "sr:synth-leaf-01",
+                   "device_hostname" => "leaf-01.example.com",
+                   "override_id" => "55555555-5555-4555-8555-555555555555"
+                 }
+               ]
+             } =
                conn |> GnmiAssignmentController.index(%{}) |> json_response(200)
 
       not_found_conn =

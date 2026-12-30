@@ -89,6 +89,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
       },
       %{
         profile_id: "11111111-1111-4111-8111-111111111111",
+        override_id: "44444444-4444-4444-8444-444444444444",
         device_uid: "sr:synth-leaf-02",
         endpoint: "192.0.2.12:6030",
         pool_id: "pool-core-01",
@@ -100,7 +101,8 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
         gap_count: 0
       },
       %{
-        profile_id: "22222222-2222-4222-8222-222222222222",
+        profile_id: nil,
+        override_id: "55555555-5555-4555-8555-555555555555",
         device_uid: "sr:synth-leaf-03",
         endpoint: "192.0.2.13:9339",
         pool_id: "pool-edge-02",
@@ -177,6 +179,10 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
              "sr:synth-leaf-03"
 
     refute has_selector?(doc, "table.sr-gnmi-assignments-table div[title='sr:synth-leaf-03']")
+
+    assert has_selector?(doc, "[data-testid='assignment-source-profile']")
+    assert has_selector?(doc, "[data-testid='assignment-source-override']")
+    assert has_selector?(doc, "[data-testid='assignment-source-standalone']")
   end
 
   test "profiles_panel empty state spans 5 columns" do

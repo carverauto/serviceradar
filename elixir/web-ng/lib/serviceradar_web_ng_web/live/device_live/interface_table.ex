@@ -235,7 +235,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   defp metric_toggle_title(iface, enabled) do
     cond do
       MetricsQuery.gnmi?(iface) ->
-        if enabled, do: "Hide gNMI charts for this interface", else: "Show gNMI charts for this interface"
+        if enabled,
+          do: "Disable gNMI collection for this interface",
+          else: "Enable gNMI collection for this interface"
 
       InterfaceMetrics.sysmon?(iface) ->
         if enabled, do: "Hide Sysmon charts for this interface", else: "Show Sysmon charts for this interface"

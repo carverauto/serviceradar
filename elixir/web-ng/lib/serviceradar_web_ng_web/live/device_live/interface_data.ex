@@ -338,7 +338,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   needs a discovered counter to poll, unless collection is on and is being turned off.
   """
   def metrics_editable?(%{"inferred_from_metrics" => true}, _enable?), do: false
-  def metrics_editable?(%{"inferred_from_gnmi" => true}, _enable?), do: false
+  def metrics_editable?(%{"inferred_from_gnmi" => true}, _enable?), do: true
 
   def metrics_editable?(iface, enable?),
     do:
@@ -1430,18 +1430,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     updated ++ extra
   end
 
-  @doc "Loads gNMI candidate metadata and compiled target assignment context for `device_uid`."
+  @doc "Loads gNMI candidate metadata, override/profile context, suggestions, and assignments for `device_uid`."
   def load_gnmi_context(scope, device_uid, device_row \\ nil) do
-    candidate = get_in(device_row || %{}, ["metadata", "gnmi_candidate"])
-    assignments = ServiceRadarWebNG.Gnmi.assignments_for_device(scope, device_uid)
-    primary = List.first(assignments)
-
-    %{
-      candidate: if(is_map(candidate) and candidate["detected"] == true, do: candidate),
-      assignment: primary,
-      assignments: assignments,
-      capabilities: primary && primary.capabilities_cache
-    }
+    ServiceRadarWebNG.Gnmi.DeviceCollection.load_device_context(scope, device_uid, device_row)
   end
 
   defp load_snmp_derived_interfaces(srql_module, device_uid, scope) do

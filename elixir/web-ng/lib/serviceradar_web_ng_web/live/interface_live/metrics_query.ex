@@ -199,12 +199,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
   def selected_metrics(names, :gnmi) do
     names
     |> Enum.map(fn
-      name when name in ["ifInOctets", "ifHCInOctets"] -> "gnmi.interface.in_octets"
-      name when name in ["ifOutOctets", "ifHCOutOctets"] -> "gnmi.interface.out_octets"
-      name when name in ["ifInErrors"] -> "gnmi.interface.in_errors"
-      name when name in ["ifOutErrors"] -> "gnmi.interface.out_errors"
-      name when name in ["ifInDiscards"] -> "gnmi.interface.in_discards"
-      name when name in ["ifOutDiscards"] -> "gnmi.interface.out_discards"
+      name when name in ["ifInOctets", "ifHCInOctets", "in_octets"] -> "gnmi.interface.in_octets"
+      name when name in ["ifOutOctets", "ifHCOutOctets", "out_octets"] -> "gnmi.interface.out_octets"
+      name when name in ["ifInErrors", "in_errors"] -> "gnmi.interface.in_errors"
+      name when name in ["ifOutErrors", "out_errors"] -> "gnmi.interface.out_errors"
+      name when name in ["ifInDiscards", "in_discards"] -> "gnmi.interface.in_discards"
+      name when name in ["ifOutDiscards", "out_discards"] -> "gnmi.interface.out_discards"
+      "fcs_errors" -> "gnmi.interface.fcs_errors"
+      "mtu" -> "gnmi.interface.mtu"
       name -> to_string(name)
     end)
     |> Enum.filter(&(&1 in @gnmi_counter_metrics or &1 in @gnmi_gauge_metrics))

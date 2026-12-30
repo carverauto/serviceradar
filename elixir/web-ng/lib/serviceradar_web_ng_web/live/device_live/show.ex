@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Observability.MtrPubSub
+  alias ServiceRadarWebNG.Gnmi.DeviceCollection
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Engine
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Categories, as: CategoriesPlugin
@@ -2041,7 +2042,264 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
+  def handle_event("toggle_gnmi_editor", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.networks.manage") do
+      opening? = not Map.get(socket.assigns, :gnmi_editor_open, false)
+
+      socket =
+        if opening? do
+          ctx = socket.assigns.gnmi_context || %{}
+          params = gnmi_override_form_params(ctx)
+
+          socket
+          |> assign(:gnmi_editor_open, true)
+          |> assign(:gnmi_override_form, to_form(params, as: :gnmi_override))
+          |> assign(:gnmi_credentials, gnmi_service().list_gnmi_credentials(scope))
+          |> assign(:gnmi_rules, gnmi_service().list_gnmi_rules(scope))
+          |> assign(:gnmi_known_pools, gnmi_service().known_pools(scope))
+        else
+          assign(socket, :gnmi_editor_open, false)
+        end
+
+      {:noreply, socket}
+    else
+      {:noreply, put_flash(socket, :error, "Permission denied: requires settings.networks.manage")}
+    end
+  end
+
+  def handle_event("validate_gnmi_override", %{"gnmi_override" => params}, socket) do
+    {:noreply, assign(socket, :gnmi_override_form, to_form(params, as: :gnmi_override))}
+  end
+
+  def handle_event("add_gnmi_suggestion", %{"id" => suggestion_id}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.networks.manage") do
+      ctx = socket.assigns.gnmi_context || %{}
+      suggestions = List.wrap(ctx[:capability_suggestions])
+
+      case Enum.find(suggestions, &(&1.id == suggestion_id)) do
+        nil ->
+          {:noreply, socket}
+
+        suggestion ->
+          current_params =
+            case socket.assigns[:gnmi_override_form] do
+              %Phoenix.HTML.Form{source: %{} = src} -> src
+              _ -> gnmi_override_form_params(ctx)
+            end
+
+          subs =
+            merge_json_array(
+              current_params["extra_subscriptions_json"],
+              suggestion.subscriptions,
+              &{&1["path"], &1["mode"]}
+            )
+
+          mappings =
+            merge_json_array(
+              current_params["extra_metric_mappings_json"],
+              suggestion.metric_mappings,
+              & &1["gnmi_path_pattern"]
+            )
+
+          updated_params =
+            current_params
+            |> Map.put("extra_subscriptions_json", Jason.encode!(subs, pretty: true))
+            |> Map.put("extra_metric_mappings_json", Jason.encode!(mappings, pretty: true))
+
+          {:noreply,
+           socket
+           |> assign(:gnmi_override_form, to_form(updated_params, as: :gnmi_override))
+           |> put_flash(:info, "Added #{suggestion.label} quick-pick. Review and click Save & Sync.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Permission denied: requires settings.networks.manage")}
+    end
+  end
+
+  def handle_event("save_gnmi_override", %{"gnmi_override" => params}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.networks.manage") do
+      with {:ok, extra_subs} <- decode_gnmi_json_array(params["extra_subscriptions_json"], "extra subscriptions"),
+           {:ok, extra_mappings} <- decode_gnmi_json_array(params["extra_metric_mappings_json"], "extra metric mappings"),
+           attrs =
+             params
+             |> Map.drop(["extra_subscriptions_json", "extra_metric_mappings_json"])
+             |> Map.put("extra_subscriptions", extra_subs)
+             |> Map.put("extra_metric_mappings", extra_mappings),
+           {:ok, _view} <-
+             device_gnmi_service().upsert_override(scope, socket.assigns.device_uid, attrs) do
+        {:noreply,
+         socket
+         |> assign(:gnmi_editor_open, false)
+         |> reload_gnmi_context()
+         |> put_flash(:info, "gNMI device settings saved and synced")}
+      else
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, format_gnmi_override_error(reason))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Permission denied: requires settings.networks.manage")}
+    end
+  end
+
+  def handle_event("toggle_gnmi_pause", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.networks.manage") do
+      override = get_in(socket.assigns.gnmi_context || %{}, [:override])
+      currently_paused? = not is_nil(override) and Map.get(override, :enabled, true) == false
+      next_enabled = currently_paused?
+
+      case device_gnmi_service().upsert_override(scope, socket.assigns.device_uid, %{
+             "enabled" => next_enabled
+           }) do
+        {:ok, _view} ->
+          {:noreply,
+           socket
+           |> reload_gnmi_context()
+           |> put_flash(
+             :info,
+             if(next_enabled, do: "gNMI collection resumed", else: "gNMI collection paused")
+           )}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, format_gnmi_override_error(reason))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Permission denied: requires settings.networks.manage")}
+    end
+  end
+
+  def handle_event("delete_gnmi_override", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.networks.manage") do
+      case device_gnmi_service().delete_override(scope, socket.assigns.device_uid) do
+        {:ok, view} ->
+          msg =
+            if view.matched_profile,
+              do: "Reverted to fleet profile #{view.matched_profile.name}",
+              else: "Standalone gNMI override removed"
+
+          {:noreply,
+           socket
+           |> assign(:gnmi_editor_open, false)
+           |> reload_gnmi_context()
+           |> put_flash(:info, msg)}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, format_gnmi_override_error(reason))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Permission denied: requires settings.networks.manage")}
+    end
+  end
+
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp reload_gnmi_context(socket) do
+    ctx =
+      InterfaceData.load_gnmi_context(
+        socket.assigns.current_scope,
+        socket.assigns.device_uid,
+        socket.assigns[:device_row]
+      )
+
+    settings =
+      InterfaceData.load_interface_settings(
+        socket.assigns.current_scope,
+        socket.assigns.device_uid
+      )
+
+    interfaces = InterfaceData.apply_interface_settings(socket.assigns.network_interfaces, settings.by_uid)
+
+    socket
+    |> assign(:gnmi_context, ctx)
+    |> assign(:network_interfaces, interfaces)
+  end
+
+  defp gnmi_override_form_params(ctx) do
+    override = ctx[:override]
+    profile = ctx[:matched_profile]
+    candidate = ctx[:candidate]
+    assignment = ctx[:assignment]
+
+    %{
+      "enabled" => if(override, do: override.enabled != false, else: true),
+      "pool_id" =>
+        (override && override.pool_id) ||
+          (assignment && assignment.pool_id) ||
+          if(is_nil(profile), do: "pool-core-01", else: ""),
+      "port" =>
+        (override && override.port) ||
+          (is_nil(profile) && candidate && candidate["port"]) ||
+          "",
+      "connection_mode" => (override && override.connection_mode && to_string(override.connection_mode)) || "",
+      "tls_mode" => (override && override.tls_mode && to_string(override.tls_mode)) || "",
+      "preset" => (override && override.preset && to_string(override.preset)) || "",
+      "sample_interval_seconds" => (override && override.sample_interval_seconds) || "",
+      "heartbeat_interval_seconds" => (override && override.heartbeat_interval_seconds) || "",
+      "interface_scope_mode" =>
+        (override && override.interface_scope_mode && to_string(override.interface_scope_mode)) || "all",
+      "credential_secret_id" => (override && override.credential_secret_id) || "",
+      "credential_rule_id" => (override && override.credential_rule_id) || "",
+      "extra_subscriptions_json" => Jason.encode!((override && override.extra_subscriptions) || [], pretty: true),
+      "extra_metric_mappings_json" => Jason.encode!((override && override.extra_metric_mappings) || [], pretty: true)
+    }
+  end
+
+  defp merge_json_array(raw_json, additions, key_fn) do
+    existing =
+      case Jason.decode(to_string(raw_json || "[]")) do
+        {:ok, list} when is_list(list) -> list
+        _ -> []
+      end
+
+    existing_keys = MapSet.new(existing, key_fn)
+
+    new_items =
+      Enum.reject(additions, fn item ->
+        MapSet.member?(existing_keys, key_fn.(item))
+      end)
+
+    existing ++ new_items
+  end
+
+  defp decode_gnmi_json_array(nil, _label), do: {:ok, []}
+  defp decode_gnmi_json_array("", _label), do: {:ok, []}
+
+  defp decode_gnmi_json_array(raw, label) when is_binary(raw) do
+    case Jason.decode(raw) do
+      {:ok, list} when is_list(list) ->
+        if Enum.all?(list, &is_map/1),
+          do: {:ok, list},
+          else: {:error, {:invalid_request, "#{label} must contain JSON objects"}}
+
+      _ ->
+        {:error, {:invalid_request, "invalid JSON array in #{label}"}}
+    end
+  end
+
+  defp format_gnmi_override_error({:invalid_request, message}), do: message
+
+  defp format_gnmi_override_error(:raw_credentials_not_allowed),
+    do: "Raw credentials are not allowed; select a credential secret or rule reference."
+
+  defp format_gnmi_override_error(:forbidden), do: "Permission denied: requires settings.networks.manage"
+
+  defp format_gnmi_override_error(%Ash.Error.Invalid{errors: errors}),
+    do: Enum.map_join(errors, "; ", &Map.get(&1, :message, inspect(&1)))
+
+  defp format_gnmi_override_error(reason), do: "Failed to save gNMI settings: #{inspect(reason)}"
+
+  defp device_gnmi_service do
+    Application.get_env(:serviceradar_web_ng, :device_gnmi_service, DeviceCollection)
+  end
 
   defp can_probe_gnmi?(scope) do
     RBAC.can?(scope, "settings.networks.manage") or

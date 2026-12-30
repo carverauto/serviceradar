@@ -4,10 +4,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
   import Phoenix.Component, only: [assign: 3, to_form: 2]
   import Phoenix.LiveView, only: [put_flash: 3]
 
+  alias ServiceRadarWebNG.Gnmi.DeviceCollection
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsQueue
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
+  alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.SettingsAuth
 
   @settings_unread "Interface settings could not be loaded. Reload the page to change metrics."
@@ -125,11 +127,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
           {assign(socket, :favorited_interfaces, new_favorites), count, "removed from favorites"}
 
         "enable_metrics" ->
-          {count, skipped} = bulk_update_metrics(socket, true)
+          {socket, count, skipped} = bulk_update_metrics(socket, true)
           {socket, count, "enabled for metrics collection" <> skipped}
 
         "disable_metrics" ->
-          {count, skipped} = bulk_update_metrics(socket, false)
+          {socket, count, skipped} = bulk_update_metrics(socket, false)
           {socket, count, "disabled for metrics collection" <> skipped}
 
         "add_tags" ->
@@ -167,18 +169,66 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
     selected = socket.assigns.selected_interfaces
     editable = InterfaceData.metrics_editable_uids(socket.assigns.network_interfaces, enable?)
     {editable, skipped} = Enum.split_with(selected, &MapSet.member?(editable, &1))
+    sources = socket.assigns.interfaces_bulk_edit_sources
+    {gnmi_uids, other_uids} = Enum.split_with(editable, &(Map.get(sources, &1) == :gnmi))
 
-    count =
-      InterfaceData.bulk_update_metrics(
-        socket.assigns.current_scope,
-        socket.assigns.device_uid,
-        editable,
-        enable?,
-        socket.assigns.interfaces_bulk_edit_sources
-      )
+    other_count =
+      if other_uids == [] do
+        0
+      else
+        InterfaceData.bulk_update_metrics(
+          socket.assigns.current_scope,
+          socket.assigns.device_uid,
+          other_uids,
+          enable?,
+          sources
+        )
+      end
+
+    {socket, gnmi_count} =
+      save_gnmi_bulk(socket, gnmi_uids, enable?)
 
     note = if skipped == [], do: "", else: ". #{length(skipped)} skipped: run interface discovery first."
-    {count, note}
+    {socket, other_count + gnmi_count, note}
+  end
+
+  defp save_gnmi_bulk(socket, [], _enable?), do: {socket, 0}
+
+  defp save_gnmi_bulk(socket, gnmi_uids, enable?) do
+    known_gnmi_uids = known_gnmi_interface_uids(socket.assigns.network_interfaces)
+
+    case DeviceCollection.bulk_update_interfaces(
+           socket.assigns.current_scope,
+           socket.assigns.device_uid,
+           gnmi_uids,
+           %{"enabled" => enable?},
+           known_interface_uids: known_gnmi_uids
+         ) do
+      {:ok, _view} ->
+        {refresh_gnmi_context(socket), length(gnmi_uids)}
+
+      {:error, _reason} ->
+        {socket, 0}
+    end
+  end
+
+  defp known_gnmi_interface_uids(interfaces) do
+    for iface <- List.wrap(interfaces),
+        MetricsQuery.gnmi?(iface),
+        uid = Map.get(iface, "interface_uid"),
+        is_binary(uid) and uid != "",
+        do: uid
+  end
+
+  defp refresh_gnmi_context(socket) do
+    ctx =
+      InterfaceData.load_gnmi_context(
+        socket.assigns.current_scope,
+        socket.assigns.device_uid,
+        socket.assigns[:device_row]
+      )
+
+    assign(socket, :gnmi_context, ctx)
   end
 
   def toggle_favorite(socket, uid, srql_module) do
@@ -222,7 +272,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceRuntime do
 
   defp save_metrics(socket, pending, srql_module) do
     rows = for {uid, {enable?, source}} <- pending, do: {uid, enable?, source}
-    count = InterfaceData.persist_metrics_rows(socket.assigns.current_scope, socket.assigns.device_uid, rows)
+    {gnmi_rows, other_rows} = Enum.split_with(rows, fn {_uid, _enable?, source} -> source == :gnmi end)
+
+    other_count =
+      if other_rows == [] do
+        0
+      else
+        InterfaceData.persist_metrics_rows(socket.assigns.current_scope, socket.assigns.device_uid, other_rows)
+      end
+
+    {socket, gnmi_count} =
+      gnmi_rows
+      |> Enum.group_by(fn {_uid, enable?, _source} -> enable? end, fn {uid, _enable?, _source} -> uid end)
+      |> Enum.reduce({socket, 0}, fn {enable?, uids}, {acc_socket, acc_count} ->
+        {updated_socket, saved} = save_gnmi_bulk(acc_socket, uids, enable?)
+        {updated_socket, acc_count + saved}
+      end)
+
+    count = other_count + gnmi_count
 
     # Clear optimistic flags before reloading so a rejected update for an
     # interface with no settings row cannot leave collection looking enabled.
