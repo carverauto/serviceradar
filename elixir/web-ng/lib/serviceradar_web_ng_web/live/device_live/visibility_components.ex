@@ -495,6 +495,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
       |> assign(:rows, pagination.rows)
       |> assign(:pagination, pagination)
       |> assign(:row_count, pagination.total)
+      |> assign(:summary_entry_count, process_listener_summary_entry_count(assigns.device_row))
       |> assign(:agent_host, agent_device?(assigns.device_row))
 
     ~H"""
@@ -544,7 +545,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
         Process listener snapshots are available on devices linked to a ServiceRadar agent.
       </div>
 
-      <div :if={@agent_host and @row_count == 0} class="px-4 py-8 text-sm text-sr-muted">
+      <div
+        :if={@agent_host and @row_count == 0 and @summary_entry_count > 0}
+        class="px-4 py-8 text-sm text-sr-muted"
+      >
+        A process listener summary ({@summary_entry_count} sockets) was reported, but entry details
+        are not yet available.
+      </div>
+
+      <div
+        :if={@agent_host and @row_count == 0 and @summary_entry_count == 0}
+        class="px-4 py-8 text-sm text-sr-muted"
+      >
         No local process listener snapshot has been reported for this agent host yet.
       </div>
 
@@ -1318,19 +1330,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
 
   defp process_listener_rows(row), do: row |> process_listener_snapshot() |> Map.get(:entries, [])
 
+  defp process_listener_summary_entry_count(row) when is_map(row) do
+    case row |> row_metadata() |> metadata_lookup("local_processes.entry_count") |> process_listener_integer() do
+      count when is_integer(count) and count > 0 -> count
+      _ -> 0
+    end
+  end
+
+  defp process_listener_summary_entry_count(_row), do: 0
+
   defp process_listener_payload_entries(payload, metadata) when is_map(payload) do
     entries =
       metadata_lookup(payload, "entries") ||
-        metadata_lookup(metadata, "local_processes.entries") ||
-        []
+        metadata_lookup(metadata, "local_processes.entries")
 
-    entries
-    |> decode_metadata_payload()
-    |> List.wrap()
+    decode_process_listener_entries(entries)
   end
 
   defp process_listener_payload_entries(payload, _metadata) when is_list(payload), do: payload
-  defp process_listener_payload_entries(_payload, _metadata), do: []
+
+  defp process_listener_payload_entries(_payload, metadata) do
+    metadata
+    |> metadata_lookup("local_processes.entries")
+    |> decode_process_listener_entries()
+  end
+
+  defp decode_process_listener_entries(entries) do
+    case decode_metadata_payload(entries) do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
 
   defp process_listener_entry(entry) when is_map(entry) do
     %{
@@ -1430,17 +1460,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
   end
 
   defp process_listener_cmdline_parts(value) when is_binary(value) do
-    case Jason.decode(value) do
-      {:ok, decoded} -> process_listener_cmdline_parts(decoded)
-      _ -> [value]
+    case String.trim(value) do
+      "" ->
+        []
+
+      trimmed ->
+        case Jason.decode(trimmed) do
+          {:ok, decoded} -> process_listener_cmdline_parts(decoded)
+          _ -> [trimmed]
+        end
     end
   end
 
   defp process_listener_cmdline_parts(_value), do: []
 
   defp process_listener_endpoint(row) do
-    ip = row.local_ip || "—"
-    port = row.local_port || "—"
+    ip = default_display(row.local_ip)
+    port = default_display(row.local_port)
 
     if is_binary(ip) and String.contains?(ip, ":") do
       "[#{ip}]:#{port}"
@@ -1450,8 +1486,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents do
   end
 
   defp process_listener_uid_gid(row) do
-    uid = row.uid || "—"
-    gid = row.gid || "—"
+    uid = default_display(row.uid)
+    gid = default_display(row.gid)
     "#{uid}/#{gid}"
   end
 

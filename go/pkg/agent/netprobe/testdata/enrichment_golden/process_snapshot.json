@@ -8,6 +8,7 @@
     "gateway_id": "gateway-synthetic-1",
     "ip_alias:10.20.30.40": "2026-08-23T15:46:40Z",
     "local_processes.container_count": "1",
+    "local_processes.entries": "[{\"comm\":\"synthetic-a\",\"gid\":0,\"local_ip\":\"0.0.0.0\",\"local_port\":8080,\"pid\":101,\"tgid\":0,\"transport_protocol\":\"tcp\",\"uid\":0},{\"comm\":\"synthetic-b\",\"container_id\":\"ctr-synthetic-1\",\"gid\":0,\"local_ip\":\"::\",\"local_port\":9090,\"pid\":102,\"tgid\":0,\"transport_protocol\":\"tcp\",\"uid\":0},{\"comm\":\"synthetic-c\",\"gid\":0,\"local_ip\":\"0.0.0.0\",\"local_port\":53,\"pid\":103,\"tgid\":0,\"transport_protocol\":\"udp\",\"uid\":0}]",
     "local_processes.entry_count": "3",
     "local_processes.fingerprint": "synthetic-fingerprint-1",
     "local_processes.observed_at": "2026-08-23T15:46:40Z",
