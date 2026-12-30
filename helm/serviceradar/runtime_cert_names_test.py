@@ -24,8 +24,11 @@ LEAF_HOST = "leaf.example.com"
 
 
 @cache
-def render(leaf_host="", media_worker=False, enrolled=False):
-    overrides = {"vantage.enabled": media_worker}
+def render(leaf_host="", media_worker=False, enrolled=False, gnmi_collector=False, namespace="example"):
+    overrides = {
+        "vantage.enabled": media_worker,
+        "gnmiCollector.enabled": gnmi_collector,
+    }
     if leaf_host:
         overrides["nats.leafnodes.tls.extraDnsNames"] = [leaf_host]
     if enrolled:
@@ -33,7 +36,7 @@ def render(leaf_host="", media_worker=False, enrolled=False):
     scripts = render_document(
         "templates/cert-scripts-configmap.yaml",
         overrides,
-        namespace="example",
+        namespace=namespace,
         kind="ConfigMap",
         name="serviceradar-cert-scripts",
     )
@@ -187,6 +190,83 @@ class RuntimeCertNamesTest(unittest.TestCase):
         reissued = run(self.certs, render(leaf_host=LEAF_HOST, media_worker=True), NAMES_ONLY="true")
         self.assertEqual(reissued, ["nats.pem"])
         self.assertEqual(changed(with_worker, digests(self.certs)), ["nats-key.pem", "nats.pem"])
+
+    def test_gnmi_collector_cert_follows_names_only_rules(self):
+        self.assertFalse((self.certs / "gnmi-collector.pem").exists())
+        self.assertEqual(run(self.certs, render(gnmi_collector=True), NAMES_ONLY="true"), [])
+        self.assertEqual(digests(self.certs), self.issued)
+
+        run(self.certs, render(gnmi_collector=True))
+        with_gnmi = digests(self.certs)
+        self.assertEqual(
+            changed(self.issued, with_gnmi),
+            ["gnmi-collector-key.pem", "gnmi-collector.pem"],
+        )
+        gnmi_cert = self.certs / "gnmi-collector.pem"
+        subprocess.run(
+            ["openssl", "verify", "-CAfile", str(self.certs / "root.pem"), str(gnmi_cert)],
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(
+            names(gnmi_cert),
+            {
+                "DNS:serviceradar-gnmi-collector",
+                "DNS:gnmi-collector",
+                "DNS:gnmi-collector.serviceradar",
+                "DNS:serviceradar-gnmi-collector.example.svc.cluster.local",
+                "DNS:localhost",
+                "IP Address:127.0.0.1",
+            },
+        )
+
+        # A certificate rendered for another namespace carries that namespace's FQDN
+        # and rejects the default namespace.
+        ns_certs = Path(self.tmp.name) / "ns-certs"
+        namespace = "sr-gnmi-test"
+        run(ns_certs, render(gnmi_collector=True, namespace=namespace))
+        ns_gnmi_cert = ns_certs / "gnmi-collector.pem"
+        subprocess.run(
+            ["openssl", "verify", "-CAfile", str(ns_certs / "root.pem"), str(ns_gnmi_cert)],
+            check=True,
+            capture_output=True,
+        )
+        ns_san_names = names(ns_gnmi_cert)
+        self.assertEqual(
+            ns_san_names,
+            {
+                "DNS:serviceradar-gnmi-collector",
+                "DNS:gnmi-collector",
+                "DNS:gnmi-collector.serviceradar",
+                f"DNS:serviceradar-gnmi-collector.{namespace}.svc.cluster.local",
+                "DNS:localhost",
+                "IP Address:127.0.0.1",
+            },
+        )
+        self.assertNotIn("DNS:serviceradar-gnmi-collector.example.svc.cluster.local", ns_san_names)
+
+        # A certificate lacking a requested short name is reissued alone during NAMES_ONLY.
+        short_script = render(gnmi_collector=True).replace(",DNS:gnmi-collector,", ",")
+        self.assertNotEqual(short_script, render(gnmi_collector=True))
+        (self.certs / "gnmi-collector.pem").unlink()
+        (self.certs / "gnmi-collector-key.pem").unlink()
+        run(self.certs, short_script)
+        self.assertNotIn("DNS:gnmi-collector", names(gnmi_cert))
+        before_fix = digests(self.certs)
+        self.assertEqual(
+            run(self.certs, render(gnmi_collector=True), NAMES_ONLY="true"),
+            ["gnmi-collector.pem"],
+        )
+        self.assertEqual(
+            changed(before_fix, digests(self.certs)),
+            ["gnmi-collector-key.pem", "gnmi-collector.pem"],
+        )
+        self.assertIn("DNS:gnmi-collector", names(gnmi_cert))
+
+        settled = digests(self.certs)
+        reissued = run(self.certs, render(leaf_host=LEAF_HOST, gnmi_collector=True), NAMES_ONLY="true")
+        self.assertEqual(reissued, ["nats.pem"])
+        self.assertEqual(changed(settled, digests(self.certs)), ["nats-key.pem", "nats.pem"])
 
 
 if __name__ == "__main__":

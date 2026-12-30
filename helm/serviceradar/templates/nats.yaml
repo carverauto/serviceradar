@@ -81,6 +81,11 @@
 {{- if and $flowCollectorEnabled (not (regexMatch `^[A-Za-z0-9_-]+$` $flowCollectorStream)) -}}
   {{- fail (printf "flowCollector.config.stream_name %q must contain only letters, digits, underscores, or hyphens" $flowCollectorStream) -}}
 {{- end -}}
+{{- $gnmiCollector := default (dict) .Values.gnmiCollector -}}
+{{- $gnmiPoolId := default "pool-core-01" $gnmiCollector.poolId -}}
+{{- if and (default false $gnmiCollector.enabled) (not (regexMatch `^[A-Za-z0-9_-]+$` $gnmiPoolId)) -}}
+  {{- fail (printf "gnmiCollector.poolId %q must contain only letters, digits, underscores, or hyphens" $gnmiPoolId) -}}
+{{- end -}}
 {{- /* Every built-in client identity and its permissions, shared with the
      certificate authorization callout (templates/_nats_static_users.tpl). */ -}}
 {{- $staticUsers := include "serviceradar.natsStaticUsers" . | fromYamlArray -}}

@@ -103,6 +103,7 @@ image:
     flowgger: *appTag
     flowCollector: *appTag
     bmpCollector: *appTag
+    gnmiCollector: *appTag
     telemetryWriter: *appTag
     faker: *appTag
     tools: *appTag
@@ -2530,6 +2531,27 @@ bmpCollector:
       memory: "512Mi"
       cpu: "500m"
 
+gnmiCollector:
+  enabled: false
+  replicaCount: 1
+  terminationGracePeriodSeconds: 30
+  logLevel: "info"
+  poolId: "pool-core-01"
+  partition: ""
+  serviceAccount:
+    create: true
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "1Gi"
+      cpu: "1"
+  networkPolicy:
+    enabled: true
+    natsPort: 4222
+    targetEgress: []
+
 telemetryWriter:
   # Standalone Rust telemetry writer (openspec add-rust-telemetry-writer).
   # Runtime flush, batch, concurrency, and bucket settings live in CNPG
@@ -2618,6 +2640,7 @@ serviceAccounts:
   trapd: ""
   flowCollector: ""
   bmpCollector: ""
+  gnmiCollector: ""
   otel: ""
   flowgger: ""
 ingress:

@@ -89,7 +89,7 @@ impl AsyncWrite for Stream {
 
 pub(super) struct HandshakeOutput {
     pub(super) stream: Stream,
-    pub(super) inbox_prefix: [u8; 64],
+    pub(super) inbox_prefix: [u8; 160],
     pub(super) inbox_prefix_len: usize,
     pub(super) broker_max_payload: Option<usize>,
     pub(super) leftover: Vec<u8>,
@@ -153,7 +153,8 @@ async fn handshake_inner(
         stream = upgrade_tls(tcp, config).await?;
     }
 
-    let (inbox_prefix, inbox_prefix_len) = build_inbox_prefix(generation);
+    let (inbox_prefix, inbox_prefix_len) =
+        build_inbox_prefix(config.inbox_prefix.as_deref(), generation)?;
     protocol::validate_token_bytes(&inbox_prefix[..inbox_prefix_len])
         .map_err(|_| PublishError::Protocol("invalid inbox prefix"))?;
     let mut out = BytesMut::with_capacity(1024);
@@ -227,11 +228,37 @@ async fn upgrade_tls(tcp: TcpStream, config: &PublisherConfig) -> Result<Stream,
     Ok(Stream::Tls(Box::new(tls_stream)))
 }
 
-fn build_inbox_prefix(generation: u64) -> ([u8; 64], usize) {
-    let mut prefix = [0u8; 64];
-    let head = b"_INBOX.";
+fn build_inbox_prefix(
+    custom_prefix: Option<&str>,
+    generation: u64,
+) -> Result<([u8; 160], usize), PublishError> {
+    let mut prefix = [0u8; 160];
+    let head = match custom_prefix {
+        Some(raw) => {
+            let trimmed = raw.trim_end_matches('.');
+            if trimmed.is_empty()
+                || trimmed.starts_with('.')
+                || trimmed.contains("..")
+                || trimmed.contains('*')
+                || trimmed.contains('>')
+                || protocol::validate_token_bytes(trimmed.as_bytes()).is_err()
+            {
+                return Err(PublishError::InvalidInput("inbox_prefix"));
+            }
+            trimmed.as_bytes()
+        }
+        None => b"_INBOX",
+    };
+    let mut gen_buf = [0u8; 16];
+    let gen_hex = format_u64_hex_trimmed(generation, &mut gen_buf);
+    let total_len = head.len() + 1 + 16 + 1 + gen_hex.len() + 1;
+    if total_len > prefix.len() {
+        return Err(PublishError::InvalidInput("inbox_prefix"));
+    }
     prefix[..head.len()].copy_from_slice(head);
     let mut pos = head.len();
+    prefix[pos] = b'.';
+    pos += 1;
     for b in rand::random::<[u8; 8]>() {
         prefix[pos] = HEX_LOWER[(b >> 4) as usize];
         prefix[pos + 1] = HEX_LOWER[(b & 0x0f) as usize];
@@ -239,11 +266,9 @@ fn build_inbox_prefix(generation: u64) -> ([u8; 64], usize) {
     }
     prefix[pos] = b'.';
     pos += 1;
-    let mut gen_buf = [0u8; 16];
-    let gen_hex = format_u64_hex_trimmed(generation, &mut gen_buf);
     prefix[pos..pos + gen_hex.len()].copy_from_slice(gen_hex);
     pos += gen_hex.len();
     prefix[pos] = b'.';
     pos += 1;
-    (prefix, pos)
+    Ok((prefix, pos))
 }

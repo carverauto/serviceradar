@@ -379,6 +379,9 @@ telemetry writer identity is listed only while telemetryWriter.enabled is true.
 - {file: "flow-collector.pem", cn: "serviceradar-flow-collector"}
 - {file: "bmp-collector.pem", cn: "serviceradar-bmp-collector"}
 {{- end }}
+{{- if default false (default (dict) .Values.gnmiCollector).enabled }}
+- {file: "gnmi-collector.pem", cn: "serviceradar-gnmi-collector"}
+{{- end }}
 - {file: "falcosidekick.pem", cn: "serviceradar-falcosidekick"}
 {{- if not $collectorEnrollmentEnabled }}
 - {file: "trivy-sidecar.pem", cn: "serviceradar-trivy-sidecar"}
@@ -2435,7 +2438,7 @@ tls://{{ . }}
 {{- define "serviceradar.componentServiceAccount" -}}
 {{- $component := .component -}}
 {{- $values := .values -}}
-{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "k8sInventory" "serviceradar-k8s-inventory" "trivySidecar" "serviceradar-trivy-sidecar" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
+{{- $defaults := dict "core" "serviceradar-core" "webNg" "serviceradar-web-ng" "datasvc" "serviceradar-datasvc" "agent" "serviceradar-agent" "logCollector" "serviceradar-log-collector" "trapd" "serviceradar-trapd" "flowCollector" "serviceradar-flow-collector" "bmpCollector" "serviceradar-bmp-collector" "gnmiCollector" "serviceradar-gnmi-collector" "k8sInventory" "serviceradar-k8s-inventory" "trivySidecar" "serviceradar-trivy-sidecar" "telemetryWriter" "serviceradar-telemetry-writer" "otel" "serviceradar-otel" "flowgger" "serviceradar-flowgger" -}}
 {{- $neutral := get (default (dict) $values.serviceAccounts) $component -}}
 {{- $fallback := get $defaults $component -}}
 {{- if eq $component "agent" -}}

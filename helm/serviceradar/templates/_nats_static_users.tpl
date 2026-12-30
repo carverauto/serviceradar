@@ -33,6 +33,10 @@ Add or change a built-in identity's subjects only here.
 _INBOX.media-worker
 {{- end -}}
 
+{{- define "serviceradar.gnmiCollectorNatsInboxPrefix" -}}
+_INBOX.gnmi-collector
+{{- end -}}
+
 {{- define "serviceradar.natsBuiltinUsers" -}}
 {{- $kvBucket := default "serviceradar-datasvc" .Values.kv.bucket -}}
 {{- /* ServiceRadar.Observability.Zen.RuleBucket.bucket/0 and the collector's
@@ -51,6 +55,10 @@ _INBOX.media-worker
 {{- $flowCollectorConfig := default (dict) $flowCollector.config -}}
 {{- $flowCollectorEnabled := default false $flowCollector.enabled -}}
 {{- $flowCollectorStream := default "flows" $flowCollectorConfig.stream_name -}}
+{{- $gnmiCollector := default (dict) .Values.gnmiCollector -}}
+{{- $gnmiCollectorEnabled := default false $gnmiCollector.enabled -}}
+{{- $gnmiPoolId := default "pool-core-01" $gnmiCollector.poolId -}}
+{{- $gnmiCollectorInbox := printf "%s.%s" (include "serviceradar.gnmiCollectorNatsInboxPrefix" .) $gnmiPoolId -}}
 {{- /* B-5 sub-issue 2: partition_id scopes the agent's config subjects. The
      top-level `.Values.partitionId` is the source of truth; agent.partitionId
      is honored as a fallback for releases that only set it under .agent. It
@@ -258,6 +266,47 @@ _INBOX.media-worker
   subscribe:
     allow: ["_INBOX.>"]
 {{- end }}
+- user: "CN=serviceradar-gnmi-collector,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
+  publish:
+    {{- if $gnmiCollectorEnabled }}
+    allow:
+      - "metrics.v1.*.gnmi.>"
+      - "events.ocsf.gnmi.v1"
+      - "serviceradar.control.gnmi.credentials.redeem"
+      - "serviceradar.control.gnmi.probe_replies.{{ $gnmiPoolId }}.*"
+      - "$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.block.*"
+      - "$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.presence.*"
+      - "$JS.API.STREAM.INFO.KV_gnmi_block_leases"
+      - "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.block.*"
+      - "$JS.API.DIRECT.GET.KV_gnmi_block_leases.$KV.gnmi_block_leases.pool.{{ $gnmiPoolId }}.presence.*"
+      - "$JS.API.STREAM.INFO.KV_serviceradar-gnmi-desired"
+      - "$JS.API.DIRECT.GET.KV_serviceradar-gnmi-desired.$KV.serviceradar-gnmi-desired.pool.{{ $gnmiPoolId }}.target.*"
+      - "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired"
+      - "$JS.API.CONSUMER.CREATE.KV_serviceradar-gnmi-desired.>"
+      - "$JS.API.CONSUMER.DELETE.KV_serviceradar-gnmi-desired.>"
+      - "$JS.FC.KV_serviceradar-gnmi-desired.>"
+    deny:
+      - "logs.normalized.>"
+      - "$KV.serviceradar-gnmi-desired.>"
+      - "$JS.API.STREAM.CREATE.>"
+      - "$JS.API.STREAM.UPDATE.>"
+      - "$JS.API.STREAM.DELETE.>"
+      - "$JS.API.STREAM.PURGE.>"
+      - "$SYS.>"
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
+  subscribe:
+    {{- if $gnmiCollectorEnabled }}
+    allow:
+      - "serviceradar.control.gnmi.probe.{{ $gnmiPoolId }}"
+      - "{{ $gnmiCollectorInbox }}.>"
+    deny: ["$SYS.>"]
+    {{- else }}
+    allow: []
+    deny: [">"]
+    {{- end }}
 {{- /* Standalone Rust telemetry writer (openspec add-rust-telemetry-writer):
      bind-only consumption of reconciled durables, acknowledgements, candidates,
      state inputs, dead letters (including edge-record DLQ), add-on records,

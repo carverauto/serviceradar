@@ -123,6 +123,9 @@ generate_cert "log-collector" "serviceradar-log-collector" "DNS:serviceradar-log
 generate_cert "flow-collector" "serviceradar-flow-collector" "DNS:serviceradar-flow-collector,DNS:flow-collector,DNS:flow-collector.serviceradar,DNS:serviceradar-flow-collector.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 generate_cert "bmp-collector" "serviceradar-bmp-collector" "DNS:serviceradar-bmp-collector,DNS:bmp-collector,DNS:bmp-collector.serviceradar,DNS:serviceradar-bmp-collector.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 {{- end }}
+{{- if default false (default (dict) .Values.gnmiCollector).enabled }}
+generate_cert "gnmi-collector" "serviceradar-gnmi-collector" "DNS:serviceradar-gnmi-collector,DNS:gnmi-collector,DNS:gnmi-collector.serviceradar,DNS:serviceradar-gnmi-collector.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
+{{- end }}
 generate_cert "falcosidekick" "serviceradar-falcosidekick" "DNS:serviceradar-falcosidekick,DNS:falcosidekick,DNS:falcosidekick-nats-auth,DNS:localhost,IP:127.0.0.1"
 {{- if ne "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
 generate_cert "trivy-sidecar" "serviceradar-trivy-sidecar" "DNS:serviceradar-trivy-sidecar,DNS:trivy-sidecar,DNS:trivy-sidecar.serviceradar,DNS:serviceradar-trivy-sidecar.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
@@ -217,7 +220,7 @@ generate_component_cert() {
   local component_dir="$CERT_DIR/components"
   local cert_name="${component_id}-${partition_id}"
   mkdir -p "$component_dir"
-  if [ -f "$component_dir/$cert_name.pem" ] && [ "$FORCE_REGENERATE" != "true" ]; then return; fi
+  if { [ -f "$component_dir/$cert_name.pem" ] || { [ -f "$CERT_DIR/$cert_name-chain.pem" ] && [ -f "$CERT_DIR/$cert_name-key.pem" ]; }; } && [ "$FORCE_REGENERATE" != "true" ]; then return; fi
   local cn="${component_id}.${partition_id}.serviceradar"
   local spiffe_id="spiffe://serviceradar.local/${component_type}/${partition_id}/${component_id}"
   local san="DNS:$cn,DNS:${component_id}.serviceradar,DNS:localhost,IP:127.0.0.1,URI:$spiffe_id"

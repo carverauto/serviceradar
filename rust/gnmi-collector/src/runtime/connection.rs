@@ -23,6 +23,7 @@ pub(super) struct ValidatedNatsEndpoint {
     client_cert_pem: Option<Vec<u8>>,
     client_key_pem: Option<Vec<u8>>,
     creds_file: Option<String>,
+    inbox_prefix: Option<String>,
     push_auth: AuthConfig,
 }
 
@@ -100,6 +101,25 @@ impl ValidatedNatsEndpoint {
             (None, None, None)
         };
 
+        let inbox_prefix = match config.nats_inbox_prefix.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim().trim_end_matches('.');
+                ensure!(
+                    !trimmed.is_empty()
+                        && !trimmed.starts_with('.')
+                        && !trimmed.contains("..")
+                        && !trimmed.contains('*')
+                        && !trimmed.contains('>')
+                        && trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_graphic() && b != b'*' && b != b'>'),
+                    "invalid nats_inbox_prefix '{raw}'"
+                );
+                Some(trimmed.to_owned())
+            }
+            None => None,
+        };
+
         let push_auth = match config.nats_creds_file.as_deref() {
             Some(path) => parse_nats_creds_file(path)?,
             None => AuthConfig::None,
@@ -118,6 +138,7 @@ impl ValidatedNatsEndpoint {
             client_cert_pem,
             client_key_pem,
             creds_file: config.nats_creds_file.clone(),
+            inbox_prefix,
             push_auth,
         })
     }
@@ -228,6 +249,9 @@ async fn connect_nats_validated(
             opts = opts.tls_first();
         }
     }
+    if let Some(prefix) = &nats_cfg.inbox_prefix {
+        opts = opts.custom_inbox_prefix(prefix);
+    }
     if let Some(creds) = &nats_cfg.creds_file {
         opts = opts
             .credentials_file(creds)
@@ -283,6 +307,7 @@ pub(super) async fn try_connect_publisher(nats_cfg: &ValidatedNatsEndpoint) -> R
         });
     }
     cfg.auth = nats_cfg.push_auth.clone();
+    cfg.inbox_prefix = nats_cfg.inbox_prefix.clone();
     Publisher::connect(cfg)
         .await
         .context("jetstream-push connect")

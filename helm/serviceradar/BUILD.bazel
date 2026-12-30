@@ -77,6 +77,22 @@ py_test(
     deps = [":chart_render"],
 )
 
+# Renders values-demo.yaml through the full chart to check the enabled 2-replica
+# gNMI collector deployment, effective NetworkPolicy isolation, and non-forced
+# runtime certificate upgrade preservation.
+py_test(
+    name = "gnmi_collector_demo_test",
+    srcs = ["gnmi_collector_demo_test.py"],
+    data = [
+        ":chart_files",
+        ":helm_unittest_binary",
+    ],
+    env = {
+        "SERVICERADAR_HELM_UNITTEST_BINARY": "$(rootpath :helm_unittest_binary)",
+    },
+    deps = [":chart_render"],
+)
+
 py_test(
     name = "demo_pin_preflight_test",
     srcs = ["demo_pin_preflight_test.py"],

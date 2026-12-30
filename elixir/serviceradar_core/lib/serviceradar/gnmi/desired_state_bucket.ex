@@ -17,7 +17,10 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
 
   @bucket "serviceradar-gnmi-desired"
   @stream "KV_" <> @bucket
+  @lease_bucket "gnmi_block_leases"
+  @lease_stream "KV_" <> @lease_bucket
   @default_max_bytes 4_194_304
+  @default_lease_max_bytes 1_048_576
   @default_replicas 1
   @request_timeout_ms 5_000
   @keys_timeout_ms 10_000
@@ -36,9 +39,21 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
   @spec stream_name() :: String.t()
   def stream_name, do: @stream
 
+  @doc "The hub gNMI block-lease NATS KV bucket name."
+  @spec lease_bucket() :: String.t()
+  def lease_bucket, do: @lease_bucket
+
+  @doc "The underlying JetStream stream name for hub gNMI block leases."
+  @spec lease_stream_name() :: String.t()
+  def lease_stream_name, do: @lease_stream
+
   @doc "Default bucket max_bytes when not overridden by env."
   @spec default_max_bytes() :: pos_integer()
   def default_max_bytes, do: @default_max_bytes
+
+  @doc "Default hub lease bucket max_bytes when not overridden by env."
+  @spec default_lease_max_bytes() :: pos_integer()
+  def default_lease_max_bytes, do: @default_lease_max_bytes
 
   @doc "Default bucket replica count when not overridden by env."
   @spec default_replicas() :: pos_integer()
@@ -71,15 +86,23 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
   end
 
   @doc """
-  Creates the desired-state KV bucket when missing or reconciles its max_bytes.
+  Creates the desired-state and hub block-lease KV buckets when missing or
+  reconciles their max_bytes.
   """
   @spec ensure((String.t(), binary() -> {:ok, map()} | {:error, term()}) | nil) ::
           :ok | {:error, term()}
   def ensure(request_fun \\ nil) do
     ensure_with = fn request ->
-      case StateBucketSizing.ensure(request, @stream, stream_config(), max_bytes()) do
-        {:ok, _outcome} -> :ok
-        {:error, reason} -> {:error, reason}
+      with {:ok, _outcome} <-
+             StateBucketSizing.ensure(request, @stream, stream_config(), max_bytes()),
+           {:ok, _lease_outcome} <-
+             StateBucketSizing.ensure(
+               request,
+               @lease_stream,
+               lease_stream_config(),
+               lease_max_bytes()
+             ) do
+        :ok
       end
     end
 
@@ -152,6 +175,29 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
     }
   end
 
+  @doc "JetStream stream configuration for `KV_gnmi_block_leases` on the hub."
+  @spec lease_stream_config() :: map()
+  def lease_stream_config do
+    %{
+      name: @lease_stream,
+      subjects: ["$KV.#{@lease_bucket}.>"],
+      description: "128-block fenced leases for hub gNMI collector HA pools",
+      max_msgs_per_subject: 1,
+      discard: :new,
+      deny_delete: false,
+      allow_rollup_hdrs: true,
+      allow_direct: true,
+      max_age: 0,
+      max_msg_size: -1,
+      max_msgs: -1,
+      max_consumers: -1,
+      num_replicas: replicas(),
+      retention: :limits,
+      storage: :file,
+      duplicate_window: @duplicate_window_ns
+    }
+  end
+
   defp sanitize_token(token) do
     token
     |> String.trim()
@@ -168,6 +214,16 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
     )
   end
 
+  defp lease_max_bytes do
+    env = System.get_env("SERVICERADAR_JS_KV_GNMI_BLOCK_LEASES_MAX_BYTES")
+
+    StateBucketSizing.parse_bytes!(
+      env,
+      "SERVICERADAR_JS_KV_GNMI_BLOCK_LEASES_MAX_BYTES",
+      configured_lease_max_bytes()
+    )
+  end
+
   defp replicas do
     env = System.get_env("SERVICERADAR_JS_KV_SERVICERADAR_GNMI_DESIRED_REPLICAS")
 
@@ -179,6 +235,10 @@ defmodule ServiceRadar.Gnmi.DesiredStateBucket do
   end
 
   defp configured_max_bytes, do: Keyword.get(config(), :max_bytes, @default_max_bytes)
+
+  defp configured_lease_max_bytes,
+    do: Keyword.get(config(), :lease_max_bytes, @default_lease_max_bytes)
+
   defp configured_replicas, do: Keyword.get(config(), :replicas, @default_replicas)
   defp config, do: Application.get_env(:serviceradar_core, __MODULE__, [])
 

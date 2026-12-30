@@ -17,6 +17,7 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
   alias ServiceRadar.Repo
 
   @probe_subject_prefix "serviceradar.control.gnmi.probe."
+  @probe_reply_subject_prefix "serviceradar.control.gnmi.probe_replies."
   @default_timeout_ms 10_000
   @log_provider "gnmi-capabilities"
   @log_name "gnmi.capabilities.probe"
@@ -36,6 +37,13 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
   @spec subject_for_pool(String.t()) :: String.t()
   def subject_for_pool(pool_id) when is_binary(pool_id) do
     @probe_subject_prefix <> String.trim(pool_id)
+  end
+
+  @doc "Dedicated NATS reply subject for a capabilities probe targeting `pool_id`."
+  @spec reply_subject_for_pool(String.t()) :: String.t()
+  def reply_subject_for_pool(pool_id) when is_binary(pool_id) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+    @probe_reply_subject_prefix <> String.trim(pool_id) <> "." <> token
   end
 
   @doc """
@@ -58,6 +66,7 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
 
       true ->
         subject = subject_for_pool(pool_id)
+        reply_to = reply_subject_for_pool(pool_id)
         started_ms = System.monotonic_time(:millisecond)
 
         payload =
@@ -73,7 +82,12 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
           |> Enum.reject(fn {_k, v} -> is_nil(v) end)
           |> Map.new()
 
-        result = request_fun.(subject, Jason.encode!(payload), receive_timeout: timeout_ms)
+        result =
+          request_fun.(subject, Jason.encode!(payload),
+            receive_timeout: timeout_ms,
+            reply_to: reply_to
+          )
+
         elapsed = max(System.monotonic_time(:millisecond) - started_ms, 0)
 
         case result do
@@ -197,9 +211,25 @@ defmodule ServiceRadar.Gnmi.CapabilitiesProbe do
   end
 
   defp default_nats_request(subject, payload, request_opts) do
-    with {:ok, conn} <- Connection.get() do
-      Gnat.request(conn, subject, payload, request_opts)
+    timeout_ms = Keyword.get(request_opts, :receive_timeout, @default_timeout_ms)
+    reply_to = Keyword.fetch!(request_opts, :reply_to)
+
+    with {:ok, conn} <- Connection.get(),
+         {:ok, sid} <- Gnat.sub(conn, self(), reply_to) do
+      try do
+        with :ok <- Gnat.pub(conn, subject, payload, reply_to: reply_to) do
+          receive do
+            {:msg, %{topic: ^reply_to, body: body}} -> {:ok, %{body: body}}
+          after
+            timeout_ms -> {:error, :timeout}
+          end
+        end
+      after
+        Gnat.unsub(conn, sid)
+      end
     end
+  catch
+    :exit, _ -> {:error, :disconnected}
   end
 
   defp default_publish_ocsf(attrs, opts) do
