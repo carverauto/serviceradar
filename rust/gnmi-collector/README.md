@@ -90,3 +90,47 @@ bazel test --config=remote -c opt --nocache_test_results --test_output=all \
 cargo test --locked -p serviceradar-gnmi-collector
 cargo bench --locked -p serviceradar-gnmi-collector
 ```
+
+## Reproduce the loopback diagnostics
+
+Run the Linux tests with the repository's pinned NATS server. Both use
+temporary file stores and listen only on loopback.
+
+```sh
+bazel test --config=remote --test_output=all \
+  //rust/gnmi-collector:leaf_replay_test \
+  //rust/gnmi-collector:collector_comparison_test
+```
+
+The replay test connects two JetStream domains. A control message proves
+the leaf link works. Raw metric subjects stay local and the hub sources the
+edge stream. The test crashes the hub, confirms 50 more edge publications,
+restarts the hub on the same store and verifies all 52 batches, including
+the first and last live batches, by source sequence, subject and exact bytes.
+
+The comparison test runs real TLS subscriptions against synthetic targets.
+It checks snapshots, synchronization and every retained counter, including
+interface, device, timestamp, order and integer precision above 2^53. By
+default it exercises single-point batches, coalesced batches and multi-update
+notifications on the native collector. To repeat the same input with gNMIc,
+provide a trusted local executable (tested with v0.50.0) and a local
+`nats-server` on PATH. Run from the repository root.
+
+```sh
+GNMIC_BIN="$(command -v gnmic)" GNMI_LOAD=32,2,48,3,1,48,5 \
+  cargo test --locked -p serviceradar-gnmi-collector --test comparison -- --nocapture
+```
+
+The optional load tuple sets devices (1-512), workers (1-32, at most one per
+device), ports (1-128), one-second rounds (1-30), updates per notification
+(a positive divisor of ports), native points per batch (1-256) and native
+flush interval in milliseconds (1-500). gNMIc pins each target to a single
+JetStream output worker. Size the file descriptor limit and disk for the
+chosen load.
+
+Each run reports total points including snapshots, retained message and byte
+counts, and time from each scheduled burst to its last stored point in
+microseconds. Native MetricBatch and gNMIc SubscribeResponse messages have
+different envelopes. The latter also store sync responses. Timings include
+loopback scheduling and broker work. They do not measure warehouse ingestion,
+network capacity or recommended fleet size.
