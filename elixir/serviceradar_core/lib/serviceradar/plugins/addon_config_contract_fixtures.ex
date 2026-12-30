@@ -20,9 +20,10 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
       `bumblebee.LoadConfig`, scalibr-endpoint-inventory via
       `scalibrinventory.LoadConfig`, each merged over the staged base config
       with the agent's real merge).
-    * Rust: in-crate tests in `rust/anomaly-addon`, `rust/flow-collector-addon`,
-      `rust/gnmi-addon`, `rust/otel-addon` and `rust/workload-identity` decode
-      the fixtures with their real serde config structs.
+    * Rust: in-crate tests in `rust/anomaly-addon`, `rust/bmp-collector-addon`,
+      `rust/flow-collector-addon`, `rust/gnmi-addon`, `rust/otel-addon` and
+      `rust/workload-identity` decode the fixtures with their real serde
+      config structs.
     * rdp-adapter has NO config decoder (its schema declares zero properties
       and the binary speaks a stdio wire protocol, not a config file); its
       fixture asserts core emits exactly `{}` for it.
@@ -114,6 +115,36 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
       },
       "server" => %{"bind_address" => "0.0.0.0", "port" => 4_317},
       "agent_forward" => %{"spool_dir" => "/var/lib/serviceradar/otel-spool"}
+    },
+    "bmp-collector" => %{
+      "listen_addr" => "192.0.2.10:11019",
+      "metrics_addr" => "127.0.0.1:9092",
+      # compat: string -> integer
+      "max_connections" => "16",
+      "nats" => %{
+        "url" => "tls://nats.example.test:4222",
+        "domain" => "edge",
+        "tls_required" => true,
+        "tls_first" => false,
+        "tls" => %{
+          "ca_file" => "/etc/serviceradar/edge/nats-ca.pem",
+          "cert_file" => "/etc/serviceradar/edge/nats-client.pem",
+          "key_file" => "/etc/serviceradar/edge/nats-client-key.pem"
+        }
+      },
+      "stream" => %{
+        "name" => "ARANCINI_CAUSAL",
+        "subject_prefix" => "arancini.updates",
+        "peers_subject_prefix" => "arancini.peers",
+        "routers_subject_prefix" => "arancini.routers",
+        "replicas" => 1,
+        "discard_policy" => "new"
+      },
+      "publish" => %{
+        "messages_per_second" => 1000,
+        "bytes_per_second" => 4_194_304,
+        "timeout_ms" => 5000
+      }
     },
     "gnmi-collector" => %{
       "pool_id" => "pool-edge-01",

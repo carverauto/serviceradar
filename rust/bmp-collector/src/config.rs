@@ -79,6 +79,43 @@ pub struct Config {
 }
 
 impl Config {
+    /// Builds a configuration populated with the compiled defaults for the
+    /// given NATS endpoint URL.
+    pub fn new(nats_url: impl Into<String>) -> Self {
+        Self {
+            listen_addr: default_listen_addr(),
+            read_buffer_bytes: default_read_buffer_bytes(),
+            max_frame_size_bytes: default_max_frame_size_bytes(),
+            max_connections: default_max_connections(),
+            read_timeout_secs: default_read_timeout_secs(),
+            idle_timeout_secs: None,
+            metrics_addr: default_metrics_addr(),
+            publish_messages_per_second: default_publish_messages_per_second(),
+            publish_bytes_per_second: default_publish_bytes_per_second(),
+            stream_discard_policy: default_stream_discard_policy(),
+            nats_url: nats_url.into(),
+            nats_cert_policy_file: None,
+            nats_cert_policy_local_leaf_file: None,
+            nats_domain: None,
+            nats_creds_file: None,
+            nats_tls_required: default_nats_tls_required(),
+            nats_tls_first: false,
+            nats_tls_ca_cert_path: None,
+            nats_tls_client_cert_path: None,
+            nats_tls_client_key_path: None,
+            stream_name: default_stream_name(),
+            subject_prefix: default_subject_prefix(),
+            peers_subject_prefix: default_peers_subject_prefix(),
+            routers_subject_prefix: default_routers_subject_prefix(),
+            router_heartbeat_interval_secs: default_router_heartbeat_interval_secs(),
+            stream_subjects: None,
+            stream_max_bytes: default_stream_max_bytes(),
+            stream_replicas: default_stream_replicas(),
+            stream_max_age_secs: default_stream_max_age_secs(),
+            publish_timeout_ms: default_publish_timeout_ms(),
+        }
+    }
+
     /// Loads the JSON config, applies the `SERVICERADAR_JS_<STREAM>_*` environment
     /// overrides and validates the result. Precedence is environment, then JSON, then
     /// the compiled default.
@@ -206,6 +243,21 @@ impl Config {
         self.listen_addr
             .parse()
             .map_err(|e| anyhow::anyhow!("invalid listen_addr '{}': {}", self.listen_addr, e))
+    }
+
+    /// Sets `stream_discard_policy` from `"new"` or `"old"` (case-insensitive).
+    pub fn set_stream_discard_policy(&mut self, value: &str) -> anyhow::Result<()> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "new" => {
+                self.stream_discard_policy = async_nats::jetstream::stream::DiscardPolicy::New;
+                Ok(())
+            }
+            "old" => {
+                self.stream_discard_policy = async_nats::jetstream::stream::DiscardPolicy::Old;
+                Ok(())
+            }
+            other => anyhow::bail!("stream_discard_policy must be 'new' or 'old', got {other:?}"),
+        }
     }
 
     pub fn stream_subjects_resolved(&self) -> Vec<String> {

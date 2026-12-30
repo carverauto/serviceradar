@@ -1129,6 +1129,7 @@ _TEST_RUNTIME_DATA = glob(
     # StarRocks schema SQL lives in a nested package, so priv/** does not
     # stage it. Attribution load_columns coverage reads these files.
     "//elixir/serviceradar_core/priv/starrocks:schema_sql",
+    "//addons/bmp-collector:bmp_collector_manifest",
     "//addons/bumblebee-scan:bumblebee_scan_manifest",
     "//addons/flow-collector:flow_collector_manifest",
     "//addons/gnmi-collector:gnmi_collector_manifest",
@@ -1383,6 +1384,7 @@ CORE_SRCS = [
     # action inputs -- existing in the source tree is not enough. mix_app stages srcs
     # under their own package path, which is what makes the five-levels-up path
     # resolve here the same way it resolves to the repo root under plain mix.
+    "//addons/bmp-collector:bmp_collector_manifest",
     "//addons/bumblebee-scan:bumblebee_scan_manifest",
     "//addons/flow-collector:flow_collector_manifest",
     "//addons/gnmi-collector:gnmi_collector_manifest",

@@ -1,0 +1,46 @@
+# BMP collector native add-on manifest.
+#
+# Runs serviceradar-bmp-collector as an unprivileged agent-sidecar go-plugin
+# add-on so edge BMP listeners are delivered, configured, health-checked, and
+# upgraded via serviceradar-agent and Settings > Agents > Add-ons.
+#
+# id/version/capabilities match rust/bmp-collector-addon/src/config.rs.
+id: bmp-collector
+name: BMP Collector
+version: 0.1.0
+description: >-
+  BGP Monitoring Protocol (RFC 7854) collector for edge hosts. Accepts BMP
+  router sessions over TCP, decodes updates via arancini-lib, and publishes
+  route updates, peer events, and router lifecycle heartbeats to NATS
+  JetStream.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: rust
+
+capabilities:
+  - bmp-collector:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-bmp-collector-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 536870912
+  memory_high_bytes: 402653184
+  tasks_max: 128
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

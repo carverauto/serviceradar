@@ -132,10 +132,12 @@ sh_test(
         "$(rootpath //addons/otel-collector:addon.yaml)",
         "$(rootpath //addons/gnmi-collector:addon.yaml)",
         "$(rootpath //addons/flow-collector:addon.yaml)",
+        "$(rootpath //addons/bmp-collector:addon.yaml)",
     ],
     data = [
         "runfile_path.sh",
         "//addons/anomaly-addon:addon.yaml",
+        "//addons/bmp-collector:addon.yaml",
         "//addons/bumblebee-scan:addon.yaml",
         "//addons/flow-collector:addon.yaml",
         "//addons/gnmi-collector:addon.yaml",

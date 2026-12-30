@@ -31,6 +31,7 @@ members = [
     "rust/topology-atlas",
     "rust/edge-onboarding",
     "rust/bmp-collector",
+    "rust/bmp-collector-addon",
     "rust/flowgger",
     "rust/trapd",
     "rust/snmp-trap",

@@ -24,6 +24,7 @@ defmodule ServiceRadar.Edge.AddonConfigContractFixturesTest do
   test "covers every bundled add-on named by the spec" do
     assert Fixtures.addon_ids() == [
              "anomaly-addon",
+             "bmp-collector",
              "bumblebee-scan",
              "flow-collector",
              "gnmi-collector",
