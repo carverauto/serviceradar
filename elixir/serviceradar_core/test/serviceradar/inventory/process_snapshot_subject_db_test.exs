@@ -82,6 +82,24 @@ defmodule ServiceRadar.Inventory.ProcessSnapshotSubjectDbTest do
     device = device!(uid, actor)
     assert device.metadata["local_processes.entry_count"] == "2"
     assert device.metadata["local_processes.protocols"] == "tcp,udp"
+
+    assert [
+             %{
+               "comm" => "synthetic-a",
+               "local_ip" => "0.0.0.0",
+               "local_port" => 8080,
+               "pid" => 101,
+               "transport_protocol" => "tcp"
+             },
+             %{
+               "comm" => "synthetic-b",
+               "local_ip" => "0.0.0.0",
+               "local_port" => 53,
+               "pid" => 102,
+               "transport_protocol" => "udp"
+             }
+           ] = Jason.decode!(device.metadata["local_processes.entries"])
+
     assert inventory(agent_id) == before
     refute Jason.encode!(device.metadata) =~ @collector_ip
   end

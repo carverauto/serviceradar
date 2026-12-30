@@ -388,12 +388,69 @@ defmodule ServiceRadar.Inventory.Discovery.EnrichmentParityTest do
 
       assert {:ok, [observation], %{observations: 1}} = Decoders.Process.decode(payload)
       assert observation["metadata"]["local_processes.fingerprint"] == "f"
+      assert observation["metadata"]["local_processes.entries"] == "[]"
       assert Map.keys(observation) == ["metadata"]
 
       assert Enum.all?(
                Map.keys(observation["metadata"]),
                &String.starts_with?(&1, "local_processes.")
              )
+    end
+
+    test "entries are normalized, deterministically sorted, and capped at 256" do
+      base_entries =
+        for port <- 10_260..10_001//-1 do
+          %ProcessSnapshotEntry{
+            local_ip: "192.0.2.10",
+            local_port: port,
+            transport_protocol: " TCP ",
+            pid: 5_000,
+            tgid: 5_000,
+            uid: 0,
+            gid: 0,
+            comm: " svc-#{port} ",
+            redacted_cmdline: ["  svc  ", "", "  --port=#{port} "],
+            container_id: "  "
+          }
+        end
+
+      extra = %ProcessSnapshotEntry{
+        local_ip: "2001:db8::1",
+        local_port: 53,
+        transport_protocol: "UDP",
+        pid: 42,
+        tgid: 42,
+        uid: 1000,
+        gid: 1000,
+        comm: "dns-synthetic",
+        container_id: " ctr-synthetic-99 "
+      }
+
+      payload =
+        ProcessSnapshotBatch.encode(%ProcessSnapshotBatch{
+          snapshot: %ProcessSnapshot{
+            fingerprint: "fp-capped",
+            observed_at_unix_nano: @observed_at,
+            entries: [extra | base_entries]
+          }
+        })
+
+      assert {:ok, [observation], %{observations: 1}} = Decoders.Process.decode(payload)
+      assert observation["metadata"]["local_processes.entry_count"] == "261"
+
+      decoded = Jason.decode!(observation["metadata"]["local_processes.entries"])
+      assert length(decoded) == 256
+
+      [first | _] = decoded
+      assert first["transport_protocol"] == "tcp"
+      assert first["local_ip"] == "192.0.2.10"
+      assert first["local_port"] == 10_001
+      assert first["comm"] == "svc-10001"
+      assert first["redacted_cmdline"] == ["svc", "--port=10001"]
+      refute Map.has_key?(first, "container_id")
+
+      assert List.last(decoded)["local_port"] == 10_256
+      refute Enum.any?(decoded, &(&1["transport_protocol"] == "udp"))
     end
 
     test "the decoder the ingestor actually calls is decode/1" do

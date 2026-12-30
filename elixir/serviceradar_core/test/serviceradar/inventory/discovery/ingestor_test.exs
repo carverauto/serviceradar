@@ -283,6 +283,24 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
       assert update["metadata"]["identity_source"] == "netprobe_process"
       assert update["metadata"]["local_processes.entry_count"] == "2"
       assert update["metadata"]["local_processes.protocols"] == "tcp,udp"
+
+      assert [
+               %{
+                 "comm" => "synthetic-a",
+                 "local_ip" => "0.0.0.0",
+                 "local_port" => 8080,
+                 "pid" => 101,
+                 "transport_protocol" => "tcp"
+               },
+               %{
+                 "comm" => "synthetic-b",
+                 "local_ip" => "0.0.0.0",
+                 "local_port" => 53,
+                 "pid" => 102,
+                 "transport_protocol" => "udp"
+               }
+             ] = Jason.decode!(update["metadata"]["local_processes.entries"])
+
       refute Jason.encode!(update) =~ collector_ip
 
       normalized = Normalize.normalize_update(update)
@@ -326,6 +344,16 @@ defmodule ServiceRadar.Inventory.DiscoveryIngestorTest do
       assert update["agent_id"] == "attested-agent"
       assert update["metadata"]["local_processes.entry_count"] == "1"
       assert update["metadata"]["local_processes.fingerprint"] == "synthetic-listing-no-ip"
+
+      assert [
+               %{
+                 "comm" => "synthetic-c",
+                 "local_ip" => "0.0.0.0",
+                 "local_port" => 443,
+                 "pid" => 201,
+                 "transport_protocol" => "tcp"
+               }
+             ] = Jason.decode!(update["metadata"]["local_processes.entries"])
     end
   end
 

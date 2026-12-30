@@ -32,6 +32,7 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Process do
   alias ServiceRadar.Inventory.Discovery.Decoders.Timestamps
 
   @base "local_processes"
+  @max_entries 256
 
   @type observation :: %{optional(String.t()) => term()}
   @type stats :: %{atom() => non_neg_integer()}
@@ -78,16 +79,66 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Process do
   defp observed_text(snapshot), do: Timestamps.rfc3339_nano(snapshot.observed_at_unix_nano || 0)
 
   defp metadata(%ProcessSnapshot{} = snapshot) do
+    entries = snapshot.entries || []
+
     Map.merge(
       %{
         "#{@base}.schema" => "summary_v1",
         "#{@base}.fingerprint" => trim(snapshot.fingerprint),
         "#{@base}.observed_at" => observed_text(snapshot),
-        "#{@base}.observed_at_unix_nano" => Integer.to_string(snapshot.observed_at_unix_nano || 0)
+        "#{@base}.observed_at_unix_nano" =>
+          Integer.to_string(snapshot.observed_at_unix_nano || 0),
+        "#{@base}.entries" => encode_entries(entries)
       },
-      summary(snapshot.entries || [])
+      summary(entries)
     )
   end
+
+  defp encode_entries(entries) do
+    entries
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&entry_map/1)
+    |> Enum.sort_by(&entry_sort_key/1)
+    |> Enum.take(@max_entries)
+    |> Jason.encode!()
+  end
+
+  defp entry_map(entry) do
+    cmdline =
+      (entry.redacted_cmdline || [])
+      |> Enum.map(&trim/1)
+      |> Enum.reject(&(&1 == ""))
+
+    container_id = trim(entry.container_id)
+
+    %{
+      "local_ip" => trim(entry.local_ip),
+      "local_port" => entry.local_port || 0,
+      "transport_protocol" => entry.transport_protocol |> trim() |> String.downcase(),
+      "pid" => entry.pid || 0,
+      "tgid" => entry.tgid || 0,
+      "uid" => entry.uid || 0,
+      "gid" => entry.gid || 0,
+      "comm" => trim(entry.comm)
+    }
+    |> maybe_put_non_empty("redacted_cmdline", cmdline)
+    |> maybe_put_non_empty("container_id", container_id)
+  end
+
+  defp entry_sort_key(entry) do
+    {
+      entry["transport_protocol"],
+      entry["local_ip"],
+      entry["local_port"],
+      entry["pid"],
+      entry["tgid"],
+      entry["comm"]
+    }
+  end
+
+  defp maybe_put_non_empty(map, _key, []), do: map
+  defp maybe_put_non_empty(map, _key, ""), do: map
+  defp maybe_put_non_empty(map, key, value), do: Map.put(map, key, value)
 
   defp put_observed_at(metadata, ip, ""), do: Map.put(metadata, "ip_alias:" <> ip, "")
 
