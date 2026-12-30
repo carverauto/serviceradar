@@ -98,13 +98,68 @@ Key architectural properties:
 
 ## Deployment and Enrollment
 
+### Edge native add-on delivery (recommended)
+
+For edge sites and lab pools, deliver `serviceradar-gnmi-collector` as the
+signed first-party native add-on **`gnmi-collector`**
+(`serviceradar-addon-gnmi-collector`, capability `gnmi-collector:v1`, binary
+`serviceradar-gnmi-addon`). Running the collector as an unprivileged
+`agent-sidecar` add-on (`run_as: serviceradar`) lets operators approve,
+configure, health-check, and upgrade edge collector pools from
+**Settings > Agents > Add-ons** without hand-maintaining Docker containers or
+standalone systemd units:
+
+- **Pre-stop validation & idempotent reconfigure**: `serviceradar-gnmi-addon`
+  validates every incoming configuration before touching a running daemon and
+  computes a canonical SHA-256 hash so identical reconfigurations are zero-downtime
+  no-ops with no lease drop.
+- **Bounded graceful lease handoff**: On reconfigure or signed upgrade, the
+  add-on signals graceful shutdown and waits within a bounded drain window so
+  the collector releases its 128-block leases cleanly before exit.
+- **Health-gated upgrades and automatic rollback**: Live `Health()` reports
+  `running`, `unconfigured`, or `failed` (without leaking secrets). If a newly
+  deployed bundle fails health checks, `serviceradar-agent` rolls back
+  automatically to the prior signed version.
+- **Dual NATS mTLS modes**: Supply either host-enrolled file paths
+  (`ca_file`, `cert_file`, `key_file`) or control-plane-injected inline PEMs
+  (`ca_pem`, `cert_pem`, `key_pem`), which are materialized to mode-`0600`
+  private tempfiles and removed automatically on reconfigure or shutdown. Mixed
+  or partial TLS configurations are rejected.
+
+Enroll the host collector identity with `srctl` (below) to provision its NATS
+credentials and scoped permissions, then assign the approved `gnmi-collector`
+package to the edge agent with a JSON configuration matching
+`addons/gnmi-collector/config.schema.json`:
+
+```json
+{
+  "pool_id": "pool-edge-01",
+  "partition": "default",
+  "workers": 2,
+  "nats": {
+    "url": "tls://nats.example.net:4222",
+    "creds_file": "/etc/serviceradar/gnmi-collector/nats.creds",
+    "tls": {
+      "ca_file": "/etc/serviceradar/gnmi-collector/ca.pem",
+      "cert_file": "/etc/serviceradar/gnmi-collector/client.pem",
+      "key_file": "/etc/serviceradar/gnmi-collector/client-key.pem"
+    }
+  }
+}
+```
+
+See [Native Add-ons](./native-addons.md) and
+[Add-on Config Contracts](./addon-config-contracts.md) for package approval,
+rollout, and schema contract details.
+
 ### Helm hub pool
 
-Set `gnmiCollector.enabled=true` to deploy the dial-in collector in the
-ServiceRadar chart. The base chart leaves it disabled and defaults to one
-replica when enabled. The demo overlay enables two replicas. Set
-`gnmiCollector.poolId` to match the gNMI profile (default `pool-core-01`).
-Each pod uses its name as the replica ID for lease coordination.
+Set `gnmiCollector.enabled=true` only when deploying a hub-side dial-in
+collector inside Kubernetes. Both the base chart and the demo overlay leave
+`gnmiCollector.enabled=false` by default in favor of edge native add-on pools.
+When enabled, the chart defaults to one replica; set `gnmiCollector.poolId` to
+match the gNMI profile (default `pool-core-01`). Each pod uses its name as the
+replica ID for lease coordination.
 
 The chart uses the collector's [runtime certificate](./tls-security.md#in-chart-certificate-generator)
 to authenticate to the chart's NATS broker. It sets `NATS_INBOX_PREFIX` to
@@ -253,18 +308,63 @@ target or a failed delivery. The request, reply and CLI report remain JSON.
    Create a `gnmi` credential (username/password, optional client certificate
    reference) and an agent/pool-scoped rule with purpose `gnmi_subscribe` and
    `verified_tls` policy. See [Credential Management](./credentials.md#gnmi).
-2. **Step 2 -- gNMI Profile (`/settings/networks/gnmi`)**:
+2. **Step 2 -- Fleet gNMI Profile (`/settings/networks/gnmi`)**:
    Define an SRQL target selector (for example, `in:devices tags.role:leaf-switch`),
-   choose an AI Fabric or standard preset (or custom `metric_mappings`), pick
-   `dial_in` or `dial_out_grpctunnel`, and set sample/heartbeat intervals and
-   port (`6030`, `9339`, `57400`, or `50051`).
+   choose an AI Fabric or standard preset (including Arista EOS, Nokia SR Linux,
+   NVIDIA Spectrum-X / Cumulus Linux / NVOS, and SONiC) or custom
+   `metric_mappings`, pick `dial_in` or `dial_out_grpctunnel`, and set
+   sample/heartbeat intervals and port (`6030`, `9339`, `57400`, or `50051`).
+   Saving, updating, or deleting a profile **automatically reconciles desired
+   state to NATS KV** (`serviceradar-gnmi-desired`) without a manual sync step.
+   The **Compiled Target Assignments** table shows each device's hostname and
+   UID (linked to Device Details) alongside its source (`Profile`, `Override`,
+   or `Standalone`) and live sync status.
 3. **Step 3 -- Device Details > Interfaces**:
-   Review discovered interfaces with the `:gnmi` source badge (and
+   Review discovered interfaces with the `gNMI` source badge (and
    `gNMI Candidate` badge on unconfigured candidates), run **Test Capabilities**
    ([capabilities probe](#stage-2-active-unary-capabilities-probe)),
-   and inspect the interface charts. With no favorites, the tab previews up to
+   optionally adjust per-device or per-interface collection settings, and
+   inspect the interface charts. With no favorites, the tab previews up to
    four gNMI interfaces automatically. Star interfaces to show your favorites
    instead.
+
+### Per-Device and Per-Interface Ad-Hoc Collection Controls
+
+In addition to fleet-wide profiles, operators can enable, tune, or scope gNMI
+collection on an individual device directly from **Device Details > Interfaces**
+or via the authenticated HTTP/JSON API:
+
+- **Standalone or layered device overrides (`GnmiDeviceOverride`)**:
+  - Enable gNMI ad hoc on a device that does not match any fleet profile, using
+    unified `network_credential_secrets` / `network_credential_rules`
+    references (`on_delete: :restrict`; no device-local secret columns).
+  - Layer overrides on top of a matched fleet profile (custom sample/heartbeat
+    intervals, extra OpenConfig subscriptions and `metric_mappings` with
+    capability-aware quick-picks from `capabilities_cache`, or device-level
+    pause/disable), and revert back to fleet-profile defaults at any time.
+- **Per-interface scoping (`All` vs `Selected`)**:
+  - `gNMI scope: All` (default) preserves wildcard subscriptions
+    (`/interfaces/interface[name=*]/state/counters`).
+  - `gNMI scope: Selected` lets operators toggle gNMI per interface, bulk
+    enable/disable selected interfaces, and pick individual counters
+    (`in_octets`, `out_octets`, `in_errors`, `out_errors`, `in_discards`,
+    `out_discards`, `fcs_errors`, `mtu`, `oper_status`) backed by
+    `InterfaceSettings` (`metric_source: :gnmi`), compiling keyed paths
+    (`/interfaces/interface[name=<if_name>]/state/counters` and `oper-status`)
+    with zero wire-contract changes to `rust/gnmi-collector`.
+- **Deterministic merge & incremental KV sync**: `DesiredStateCompiler` merges
+  (1) highest-priority matching `GnmiProfile` (optional), (2)
+  `GnmiDeviceOverride`, and (3) gNMI `InterfaceSettings`, and triggers targeted
+  single-device reconciliation (`reconcile_device/2`) to update only that
+  device's KV key (and clean up any stale pool key on pool change) within
+  seconds. Every mutation emits an OCSF `1008` audit record.
+- **API-first endpoints** (shared with LiveView and registered in
+  `NarrowScopes`):
+  - `GET /api/devices/:uid/gnmi/collection`
+  - `PUT /api/devices/:uid/gnmi/collection`
+  - `DELETE /api/devices/:uid/gnmi/collection`
+  - `PUT /api/devices/:uid/interfaces/:interface_uid/gnmi`
+  - `POST /api/devices/:uid/interfaces/gnmi/bulk`
 
 On **Device Details > Interfaces** and **Interface Details**, active gNMI
 charts refresh every 10 seconds over the LiveView WebSocket. The default
@@ -312,8 +412,8 @@ plus jitter.
 ### Preset Profiles and Telemetry Families
 
 Built-in presets cover **NVIDIA Spectrum-X / Cumulus Linux / NVOS**,
-**Arista EOS**, and **SONiC**, supporting mixed `SAMPLE` and `ON_CHANGE`
-subscriptions and profile-driven `metric_mappings` per target:
+**Arista EOS**, **Nokia SR Linux**, and **SONiC**, supporting mixed `SAMPLE`
+and `ON_CHANGE` subscriptions and profile-driven `metric_mappings` per target:
 
 | Family | OpenConfig / Vendor Paths | Metrics / Signals | Unit & Type |
 |---|---|---|---|
@@ -461,14 +561,44 @@ can lose scans or count them twice.
    the collector scan and a second Core scan on a valid reply), and check
    the dead-letter stream for rejected events before resuming the pool.
 
+## Capacity Forecasting and Real-Time Anomaly Detection
+
+gNMI streams feed ServiceRadar's capacity and causal anomaly pipelines directly
+without duplicating polling load on switches or Core:
+
+- **Capacity forecasting**: Interface throughput and utilization forecasting
+  consumes `metric_type = "gnmi"` interface counters alongside SNMP counters
+  using slash-preserving interface names (`if_name`) without double-counting
+  interfaces that report both sources.
+- **Central JetStream anomaly scoring (`serviceradar-anomaly-scorer`)**: A
+  horizontally scalable Rust service consumes `serviceradar.metric.v1.MetricBatch`
+  payloads directly from the JetStream `metrics` stream filtered to
+  `metrics.v1.b<block:03>.gnmi.>` under 128-block fenced leases
+  (`KV_anomaly_scorer_leases`). It scores interface, QoS, and transceiver DOM
+  series via `serviceradar-anomaly-engine` (robust statistics + CUSUM spike and
+  drift detection, bounded series budgets, and periodic checkpoints) and
+  publishes OCSF v1.7.0 Detection Findings as OTLP `KeyValueList` protobufs onto
+  the `analytics_predictions` stream
+  (`signals.analytics.predictions.v1.b<block:03>.edge.<safe_key>`). Because
+  scoring subscribes to JetStream directly, high-frequency gNMI streams never
+  add hot-path query load to CNPG.
+
 ## Querying gNMI Data with SRQL
 
-Query gNMI metrics with `in:gnmi_metrics` (which enforces `metric_type = "gnmi"`)
+Query gNMI metrics from any SRQL search bar (the UI routes automatically to the
+matching metrics explorer and provides clickable metric detail modals with
+adaptive charts) using `in:gnmi_metrics` (which enforces `metric_type = "gnmi"`)
 or `in:timeseries_metrics metric_type:gnmi`:
 
 ```srql
 # Inbound octets rate for a single switch interface over the last hour
 in:gnmi_metrics device_id:"sr:synthetic-router-01" metric_name:"gnmi.interface.in_octets" interface:"Ethernet1/1" time:last_1h bucket:1m agg:rate
+
+# All live gNMI metrics across devices over the last 15 minutes
+in:timeseries_metrics metric_type:gnmi time:last_15m sort:timestamp:desc
+
+# Collector self-telemetry (puback_latency_ns, active_sessions, dropped_points, publish_queue_depth)
+in:timeseries_metrics metric_name:"gnmi.collector.%" time:last_15m sort:timestamp:desc
 
 # RoCEv2 ECN markings and PFC pause frames across a leaf fabric
 in:gnmi_metrics metric_name:(gnmi.qos.ecn_marked,gnmi.qos.pfc_rx) time:last_30m bucket:1m agg:rate series:interface
@@ -516,6 +646,8 @@ Section 8 and `openspec/changes/add-gnmic-feature-parity/benchmarks.md`):
 
 ## Related Documentation
 
+- [Native Add-ons](./native-addons.md) -- Edge add-on approval, assignment, health gating, and rollback
+- [Add-on Config Contracts](./addon-config-contracts.md) -- Schema contracts for first-party native add-ons
 - [Data Pipeline](./data-pipeline.md) -- JetStream-first architecture and `rust/jetstream-push`
 - [Credential Management](./credentials.md#gnmi) -- `gnmi` credentials and `CredentialBrokerGrant`
 - [Edge Agent Onboarding](./edge-agent-onboarding.md) -- `srctl` enrollment for pools and leaves

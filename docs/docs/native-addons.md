@@ -21,6 +21,9 @@ the first-party add-on runbooks:
   metadata collector for Kubernetes, containerd, Docker, and Docker Compose hosts.
 - [PowerDNS Telemetry](#powerdns-telemetry-add-on) covers `serviceradar-powerdns-addon`,
   including RPZ-hit DNS Activity events from PowerDNS Recursor protobuf logging.
+- [gNMI Streaming Telemetry](./gnmi.md#edge-native-add-on-delivery-recommended) covers
+  `serviceradar-gnmi-addon`, packaging `serviceradar-gnmi-collector` as an
+  unprivileged edge add-on with health-gated upgrades and bounded lease handoff.
 - [Telemetry Display Contracts](./telemetry-display-contracts.md) covers the
   schema-driven log/event display contracts used by add-ons and plugins.
 
@@ -34,6 +37,7 @@ Native add-on documentation is split by job-to-be-done:
 | Roll out NetFlow-to-process attribution and host flow evidence | [Host Network Visibility](./netprobe.md) | **Observability > Attributed Flows** |
 | Add pod, namespace, image, Docker, and Compose context to host evidence | [Workload Identity](./workload-identity.md) | Agent detail, flow details, attributed flows |
 | Ingest PowerDNS RPZ policy hits as OCSF DNS Activity events | [PowerDNS Telemetry](#powerdns-telemetry-add-on) | Universal event search / SRQL `in:events` |
+| Stream OpenConfig gNMI switch telemetry from edge collector pools | [gNMI Streaming Telemetry](./gnmi.md#edge-native-add-on-delivery-recommended) | **Settings > Networks > gNMI**, **Device Details > Interfaces** |
 | Render add-on and plugin logs/events without producer-specific UI code | [Telemetry Display Contracts](./telemetry-display-contracts.md) | Event and log detail views |
 | Roll the base `serviceradar-agent` binary | [Agent Release Management](./agent-release-management.md) | **Settings > Agents > Releases** |
 | Configure NetFlow exporters and understand central flow ingest | [NetFlow Ingest Guide](./netflow.md) | **Observability > NetFlows** |
