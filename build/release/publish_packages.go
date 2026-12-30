@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -71,17 +72,42 @@ type runfileResolver struct {
 	workspace   string
 }
 
+const (
+	defaultAPITimeout        = 45 * time.Second
+	defaultUploadTimeout     = 5 * time.Minute
+	defaultUploadMaxAttempts = 3
+	defaultUploadBackoff     = 2 * time.Second
+)
+
 type githubClient struct {
-	token   string
-	repo    string
-	baseURL string
-	http    *http.Client
-	dryRun  bool
+	token             string
+	repo              string
+	baseURL           string
+	http              *http.Client
+	uploadHTTP        *http.Client
+	uploadMaxAttempts int
+	uploadBackoff     time.Duration
+	dryRun            bool
+}
+
+type uploadStatusError struct {
+	statusCode int
+	status     string
+	body       string
+}
+
+func (e *uploadStatusError) Error() string {
+	return fmt.Sprintf("%s: %s (%s)", errForgejoUpload, e.status, e.body)
+}
+
+func (e *uploadStatusError) Unwrap() error {
+	return errForgejoUpload
 }
 
 type releaseAsset struct {
 	ID                 int64  `json:"id"`
 	Name               string `json:"name"`
+	State              string `json:"state"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Digest             string `json:"digest"`
 }
@@ -719,9 +745,35 @@ func newGithubClient(token, repo, baseURL string, dryRun bool) *githubClient {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		dryRun:  dryRun,
 		http: &http.Client{
-			Timeout: 45 * time.Second,
+			Timeout: defaultAPITimeout,
 		},
+		uploadHTTP: &http.Client{
+			Timeout: defaultUploadTimeout,
+		},
+		uploadMaxAttempts: defaultUploadMaxAttempts,
+		uploadBackoff:     defaultUploadBackoff,
 	}
+}
+
+func (c *githubClient) uploadClient() *http.Client {
+	if c.uploadHTTP != nil {
+		return c.uploadHTTP
+	}
+	return c.http
+}
+
+func (c *githubClient) effectiveUploadMaxAttempts() int {
+	if c.uploadMaxAttempts > 0 {
+		return c.uploadMaxAttempts
+	}
+	return defaultUploadMaxAttempts
+}
+
+func (c *githubClient) effectiveUploadBackoff() time.Duration {
+	if c.uploadBackoff > 0 {
+		return c.uploadBackoff
+	}
+	return defaultUploadBackoff
 }
 
 func (c *githubClient) isGitHub() bool {
@@ -908,6 +960,85 @@ func (c *githubClient) deleteAsset(id int64) error {
 	return nil
 }
 
+var releaseIDInUploadURLPattern = regexp.MustCompile(`/releases/(\d+)/assets(?:$|[/?{])`)
+
+func releaseIDFromUploadURL(endpoint string) (string, bool) {
+	matches := releaseIDInUploadURLPattern.FindStringSubmatch(endpoint)
+	if len(matches) != 2 {
+		return "", false
+	}
+	return matches[1], true
+}
+
+func isRetryableUploadError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+func (c *githubClient) listReleaseAssets(releaseID string) ([]releaseAsset, error) {
+	const (
+		perPage  = 100
+		maxPages = 10
+	)
+	var all []releaseAsset
+	for page := 1; page <= maxPages; page++ {
+		endpoint := fmt.Sprintf("%s/%s/assets?per_page=%d&page=%d", c.releasesURL(), releaseID, perPage, page)
+		resp, err := c.request(http.MethodGet, endpoint, nil, "")
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			_ = resp.Body.Close()
+			return nil, nil
+		}
+		var batch []releaseAsset
+		decodeErr := json.NewDecoder(resp.Body).Decode(&batch)
+		_ = resp.Body.Close()
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		all = append(all, batch...)
+		if len(batch) < perPage {
+			break
+		}
+	}
+	return all, nil
+}
+
+func (c *githubClient) cleanupStarterAsset(uploadEndpoint, uploadName string) (bool, error) {
+	releaseID, ok := releaseIDFromUploadURL(uploadEndpoint)
+	if !ok {
+		return false, nil
+	}
+
+	assets, err := c.listReleaseAssets(releaseID)
+	if err != nil {
+		return false, err
+	}
+
+	deleted := false
+	for _, asset := range assets {
+		if asset.Name == uploadName && asset.State == "starter" {
+			if err := c.deleteAsset(asset.ID); err != nil {
+				return deleted, err
+			}
+			fmt.Printf("Deleted incomplete starter asset %s (id=%d)\n", asset.Name, asset.ID)
+			deleted = true
+		}
+	}
+	return deleted, nil
+}
+
 func (c *githubClient) uploadAsset(uploadURL, assetPath, uploadName string) error {
 	if uploadURL == "" {
 		return errEmptyUploadURL
@@ -923,6 +1054,58 @@ func (c *githubClient) uploadAsset(uploadURL, assetPath, uploadName string) erro
 		return err
 	}
 
+	if c.dryRun {
+		info, statErr := os.Stat(assetPath)
+		if statErr != nil {
+			return statErr
+		}
+		fmt.Printf("[dry-run] POST %s (size=%d)\n", endpoint, info.Size())
+		return nil
+	}
+
+	maxAttempts := c.effectiveUploadMaxAttempts()
+	backoff := c.effectiveUploadBackoff()
+
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		err := c.uploadAssetOnce(endpoint, assetPath, name)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+
+		var statusErr *uploadStatusError
+		retryable := false
+		if errors.As(err, &statusErr) {
+			switch {
+			case statusErr.statusCode >= 500,
+				statusErr.statusCode == http.StatusTooManyRequests,
+				statusErr.statusCode == http.StatusRequestTimeout:
+				retryable = true
+			case statusErr.statusCode == http.StatusUnprocessableEntity && attempt < maxAttempts:
+				cleaned, cleanupErr := c.cleanupStarterAsset(endpoint, name)
+				if cleanupErr != nil {
+					return fmt.Errorf("%w (starter asset cleanup failed: %v)", lastErr, cleanupErr)
+				}
+				retryable = cleaned
+			}
+		} else if isRetryableUploadError(err) {
+			retryable = true
+		}
+
+		if !retryable || attempt == maxAttempts {
+			return lastErr
+		}
+
+		delay := backoff << (attempt - 1)
+		fmt.Printf("Upload attempt %d/%d for %s failed (%v); retrying in %s\n", attempt, maxAttempts, name, lastErr, delay)
+		time.Sleep(delay)
+	}
+
+	return lastErr
+}
+
+func (c *githubClient) uploadAssetOnce(endpoint, assetPath, name string) error {
 	file, err := os.Open(assetPath)
 	if err != nil {
 		return err
@@ -936,17 +1119,20 @@ func (c *githubClient) uploadAsset(uploadURL, assetPath, uploadName string) erro
 		return err
 	}
 
-	if c.dryRun {
-		fmt.Printf("[dry-run] POST %s (size=%d)\n", endpoint, info.Size())
-		return nil
-	}
-
 	var body io.Reader
+	var pipeReader *io.PipeReader
+	var pipeDone <-chan struct{}
 	contentType := ""
 	if c.isGitHub() {
 		body = file
 	} else {
-		body, contentType = multipartFileBody(file, "attachment", name)
+		pipeReader, contentType, pipeDone = multipartFileBody(file, "attachment", name)
+		body = pipeReader
+		// LIFO order ensures the multipart writer goroutine exits before file.Close runs.
+		defer func() {
+			_ = pipeReader.Close()
+			<-pipeDone
+		}()
 	}
 
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, endpoint, body)
@@ -967,7 +1153,7 @@ func (c *githubClient) uploadAsset(uploadURL, assetPath, uploadName string) erro
 		req.Header.Set("Content-Type", contentType)
 	}
 
-	resp, err := c.http.Do(req)
+	resp, err := c.uploadClient().Do(req)
 	if err != nil {
 		return err
 	}
@@ -976,7 +1162,11 @@ func (c *githubClient) uploadAsset(uploadURL, assetPath, uploadName string) erro
 	}()
 	if resp.StatusCode >= 400 {
 		data, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%w: %s (%s)", errForgejoUpload, resp.Status, strings.TrimSpace(string(data)))
+		return &uploadStatusError{
+			statusCode: resp.StatusCode,
+			status:     resp.Status,
+			body:       strings.TrimSpace(string(data)),
+		}
 	}
 	return nil
 }
@@ -1011,11 +1201,13 @@ func (c *githubClient) assetUploadEndpoint(uploadURL, uploadName string) (string
 	return parsed.String(), nil
 }
 
-func multipartFileBody(file *os.File, fieldName, uploadName string) (*io.PipeReader, string) {
+func multipartFileBody(file *os.File, fieldName, uploadName string) (*io.PipeReader, string, <-chan struct{}) {
 	reader, writer := io.Pipe()
 	form := multipart.NewWriter(writer)
+	done := make(chan struct{})
 
 	go func() {
+		defer close(done)
 		part, err := form.CreateFormFile(fieldName, uploadName)
 		if err != nil {
 			_ = writer.CloseWithError(err)
@@ -1032,7 +1224,7 @@ func multipartFileBody(file *os.File, fieldName, uploadName string) (*io.PipeRea
 		_ = writer.Close()
 	}()
 
-	return reader, form.FormDataContentType()
+	return reader, form.FormDataContentType(), done
 }
 
 func (c *githubClient) getReleaseAssetDownloadURL(tag, assetName string) (string, error) {

@@ -7,13 +7,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestManagedAgentReleasePrivateKeyFromSeed(t *testing.T) {
@@ -358,4 +361,317 @@ func TestGetReleaseAssetDownloadURLUsesPublishedGitHubTagPath(t *testing.T) {
 	if got != want {
 		t.Fatalf("getReleaseAssetDownloadURL() = %q, want %q", got, want)
 	}
+}
+
+func TestUploadAssetUsesUploadHTTPTimeout(t *testing.T) {
+	defaults := newGithubClient("test-token", "carverauto/serviceradar", "https://api.github.com", false)
+	if defaults.http.Timeout != 45*time.Second {
+		t.Fatalf("api client timeout = %s, want 45s", defaults.http.Timeout)
+	}
+	if defaults.uploadHTTP.Timeout != 5*time.Minute {
+		t.Fatalf("upload client timeout = %s, want 5m", defaults.uploadHTTP.Timeout)
+	}
+
+	const assetName = "serviceradar-agent_1.4.39_amd64.deb"
+	assetContent := []byte("synthetic deb payload")
+	uploadPath := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(uploadPath, assetContent, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	t.Cleanup(server.Close)
+
+	client := &githubClient{
+		token:             "test-token",
+		repo:              "carverauto/serviceradar",
+		baseURL:           server.URL,
+		http:              &http.Client{Timeout: 40 * time.Millisecond},
+		uploadHTTP:        &http.Client{Timeout: 2 * time.Second},
+		uploadMaxAttempts: 1,
+		uploadBackoff:     time.Millisecond,
+	}
+
+	uploadURL := server.URL + "/api/v1/repos/carverauto/serviceradar/releases/1/assets{?name}"
+	if err := client.uploadAsset(uploadURL, uploadPath, assetName); err != nil {
+		t.Fatalf("uploadAsset() failed with longer uploadHTTP timeout: %v", err)
+	}
+}
+
+func TestUploadAssetRetriesTransientFailuresWithFullPayload(t *testing.T) {
+	const assetName = "serviceradar-agent_1.4.39_amd64.deb"
+	assetContent := []byte(strings.Repeat("synthetic-package-bytes-", 128))
+	uploadPath := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(uploadPath, assetContent, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		statuses     []int
+		dropFirst    bool
+		wantAttempts int
+		wantErr      bool
+	}{
+		{
+			name:         "502 and 503 retry then succeed",
+			statuses:     []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusCreated},
+			wantAttempts: 3,
+		},
+		{
+			name:         "429 retries then succeeds",
+			statuses:     []int{http.StatusTooManyRequests, http.StatusCreated},
+			wantAttempts: 2,
+		},
+		{
+			name:         "408 retries then succeeds",
+			statuses:     []int{http.StatusRequestTimeout, http.StatusCreated},
+			wantAttempts: 2,
+		},
+		{
+			name:         "connection drop retries then succeeds",
+			statuses:     []int{http.StatusCreated},
+			dropFirst:    true,
+			wantAttempts: 2,
+		},
+		{
+			name:         "500 exhausts max attempts",
+			statuses:     []int{http.StatusInternalServerError, http.StatusInternalServerError, http.StatusInternalServerError},
+			wantAttempts: 3,
+			wantErr:      true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := int(attempts.Add(1))
+				if tc.dropFirst && attempt == 1 {
+					hj, ok := w.(http.Hijacker)
+					if !ok {
+						t.Errorf("ResponseWriter does not implement http.Hijacker")
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					conn, _, err := hj.Hijack()
+					if err != nil {
+						t.Errorf("Hijack() error = %v", err)
+						return
+					}
+					_ = conn.Close()
+					return
+				}
+
+				reader, err := r.MultipartReader()
+				if err != nil {
+					t.Errorf("attempt %d: MultipartReader() error = %v", attempt, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				part, err := reader.NextPart()
+				if err != nil {
+					t.Errorf("attempt %d: NextPart() error = %v", attempt, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, err := io.ReadAll(part)
+				if err != nil {
+					t.Errorf("attempt %d: ReadAll(part) error = %v", attempt, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if string(body) != string(assetContent) {
+					t.Errorf("attempt %d: uploaded payload len=%d, want %d", attempt, len(body), len(assetContent))
+				}
+
+				idx := attempt - 1
+				if tc.dropFirst {
+					idx = attempt - 2
+				}
+				w.WriteHeader(tc.statuses[idx])
+			}))
+			t.Cleanup(server.Close)
+
+			client := &githubClient{
+				token:             "test-token",
+				repo:              "carverauto/serviceradar",
+				baseURL:           server.URL,
+				http:              server.Client(),
+				uploadHTTP:        server.Client(),
+				uploadMaxAttempts: 3,
+				uploadBackoff:     time.Millisecond,
+			}
+
+			uploadURL := server.URL + "/api/v1/repos/carverauto/serviceradar/releases/1/assets{?name}"
+			err := client.uploadAsset(uploadURL, uploadPath, assetName)
+			if tc.wantErr {
+				if !errors.Is(err, errForgejoUpload) {
+					t.Fatalf("uploadAsset() error = %v, want wrapping %v", err, errForgejoUpload)
+				}
+			} else if err != nil {
+				t.Fatalf("uploadAsset() unexpected error = %v", err)
+			}
+			if got := int(attempts.Load()); got != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d", got, tc.wantAttempts)
+			}
+		})
+	}
+}
+
+func TestUploadAssetClientErrorHandlingAndStarterCleanup(t *testing.T) {
+	const assetName = "serviceradar-agent_1.4.39_amd64.deb"
+	assetContent := []byte("synthetic deb payload")
+	uploadPath := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(uploadPath, assetContent, 0o644); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	t.Run("permanent 4xx errors do not retry", func(t *testing.T) {
+		for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound} {
+			t.Run(http.StatusText(status), func(t *testing.T) {
+				var attempts atomic.Int32
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					attempts.Add(1)
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte("client error"))
+				}))
+				t.Cleanup(server.Close)
+
+				client := &githubClient{
+					token:             "test-token",
+					repo:              "carverauto/serviceradar",
+					baseURL:           server.URL,
+					http:              server.Client(),
+					uploadHTTP:        server.Client(),
+					uploadMaxAttempts: 3,
+					uploadBackoff:     time.Millisecond,
+				}
+
+				uploadURL := server.URL + "/api/v1/repos/carverauto/serviceradar/releases/1/assets{?name}"
+				err := client.uploadAsset(uploadURL, uploadPath, assetName)
+				if !errors.Is(err, errForgejoUpload) {
+					t.Fatalf("uploadAsset() error = %v, want wrapping %v", err, errForgejoUpload)
+				}
+				if got := int(attempts.Load()); got != 1 {
+					t.Fatalf("attempts = %d, want 1", got)
+				}
+			})
+		}
+	})
+
+	t.Run("422 with already uploaded asset does not delete or retry", func(t *testing.T) {
+		var uploadAttempts, deleteAttempts atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost:
+				uploadAttempts.Add(1)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"already_exists"}`))
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/7/assets"):
+				_ = json.NewEncoder(w).Encode([]releaseAsset{
+					{ID: 101, Name: assetName, State: "uploaded"},
+				})
+			case r.Method == http.MethodDelete:
+				deleteAttempts.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		client := &githubClient{
+			token:             "test-token",
+			repo:              "carverauto/serviceradar",
+			baseURL:           server.URL,
+			http:              server.Client(),
+			uploadHTTP:        server.Client(),
+			uploadMaxAttempts: 3,
+			uploadBackoff:     time.Millisecond,
+		}
+
+		uploadURL := server.URL + "/api/v1/repos/carverauto/serviceradar/releases/7/assets{?name}"
+		err := client.uploadAsset(uploadURL, uploadPath, assetName)
+		if !errors.Is(err, errForgejoUpload) {
+			t.Fatalf("uploadAsset() error = %v, want wrapping %v", err, errForgejoUpload)
+		}
+		if got := int(uploadAttempts.Load()); got != 1 {
+			t.Fatalf("upload attempts = %d, want 1", got)
+		}
+		if got := int(deleteAttempts.Load()); got != 0 {
+			t.Fatalf("delete attempts = %d, want 0", got)
+		}
+	})
+
+	t.Run("422 with starter asset deletes only starter asset and retries", func(t *testing.T) {
+		var uploadAttempts atomic.Int32
+		var deletedIDs []string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost:
+				attempt := uploadAttempts.Add(1)
+				reader, err := r.MultipartReader()
+				if err != nil {
+					t.Errorf("MultipartReader() error = %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				part, err := reader.NextPart()
+				if err != nil {
+					t.Errorf("NextPart() error = %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body, _ := io.ReadAll(part)
+				if string(body) != string(assetContent) {
+					t.Errorf("attempt %d: uploaded body = %q, want %q", attempt, body, assetContent)
+				}
+				if attempt == 1 {
+					w.WriteHeader(http.StatusUnprocessableEntity)
+					_, _ = w.Write([]byte(`{"message":"already_exists"}`))
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+			case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/releases/7/assets"):
+				_ = json.NewEncoder(w).Encode([]releaseAsset{
+					{ID: 101, Name: assetName, State: "starter"},
+					{ID: 102, Name: "other.deb", State: "starter"},
+					{ID: 103, Name: assetName, State: "uploaded"},
+				})
+			case r.Method == http.MethodDelete:
+				deletedIDs = append(deletedIDs, filepath.Base(r.URL.Path))
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(server.Close)
+
+		client := &githubClient{
+			token:             "test-token",
+			repo:              "carverauto/serviceradar",
+			baseURL:           server.URL,
+			http:              server.Client(),
+			uploadHTTP:        server.Client(),
+			uploadMaxAttempts: 3,
+			uploadBackoff:     time.Millisecond,
+		}
+
+		uploadURL := server.URL + "/api/v1/repos/carverauto/serviceradar/releases/7/assets{?name}"
+		if err := client.uploadAsset(uploadURL, uploadPath, assetName); err != nil {
+			t.Fatalf("uploadAsset() unexpected error = %v", err)
+		}
+		if got := int(uploadAttempts.Load()); got != 2 {
+			t.Fatalf("upload attempts = %d, want 2", got)
+		}
+		if len(deletedIDs) != 1 || deletedIDs[0] != "101" {
+			t.Fatalf("deleted asset IDs = %v, want [101]", deletedIDs)
+		}
+	})
 }
