@@ -1,0 +1,45 @@
+# Unified log collector native add-on manifest.
+#
+# Runs serviceradar-log-collector as an unprivileged agent-sidecar go-plugin
+# add-on so edge log collectors are delivered, configured, health-checked, and
+# upgraded via serviceradar-agent and Settings > Agents > Add-ons.
+#
+# id/version/capabilities match rust/log-collector-addon/src/config.rs.
+id: log-collector
+name: Unified Log Collector
+version: 0.1.0
+description: >-
+  Unified edge log collector combining syslog (via Flowgger) and OpenTelemetry
+  gRPC/HTTP ingestion with optional Zen ruleset normalization fetched from a
+  NATS JetStream key-value bucket.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: rust
+
+capabilities:
+  - log-collector:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-log-collector-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 536870912
+  memory_high_bytes: 402653184
+  tasks_max: 128
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

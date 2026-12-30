@@ -1,0 +1,28 @@
+[package]
+name = "serviceradar-log-collector-addon"
+version = "0.1.0"
+description = "ServiceRadar unified log collector packaged as a native agent add-on (log-collector:v1)."
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+name = "serviceradar_log_collector_addon"
+path = "src/lib.rs"
+
+[[bin]]
+name = "serviceradar-log-collector-addon"
+path = "src/main.rs"
+
+[dependencies]
+addon-sdk = { path = "../addon-sdk" }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+serviceradar-log-collector = { path = "../log-collector" }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }

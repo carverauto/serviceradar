@@ -134,6 +134,7 @@ sh_test(
         "$(rootpath //addons/flow-collector:addon.yaml)",
         "$(rootpath //addons/bmp-collector:addon.yaml)",
         "$(rootpath //addons/trapd:addon.yaml)",
+        "$(rootpath //addons/log-collector:addon.yaml)",
     ],
     data = [
         "runfile_path.sh",
@@ -142,6 +143,7 @@ sh_test(
         "//addons/bumblebee-scan:addon.yaml",
         "//addons/flow-collector:addon.yaml",
         "//addons/gnmi-collector:addon.yaml",
+        "//addons/log-collector:addon.yaml",
         "//addons/netprobe:addon.yaml",
         "//addons/otel-collector:addon.yaml",
         "//addons/powerdns:addon.yaml",

@@ -7268,6 +7268,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-log-collector-addon"
+version = "0.1.0"
+dependencies = [
+ "addon-sdk",
+ "anyhow",
+ "async-trait",
+ "hex",
+ "serde",
+ "serde_json",
+ "serviceradar-log-collector",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "serviceradar-metric-proto"
 version = "0.1.0"
 dependencies = [

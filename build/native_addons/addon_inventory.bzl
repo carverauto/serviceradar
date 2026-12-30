@@ -316,4 +316,23 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge unified log collector add-on (log-collector:v1).
+        # Runs serviceradar-log-collector as an unprivileged agent-sidecar
+        # go-plugin binary packaged as a signed per-arch pushed-artifact bundle.
+        "name": "log_collector_addon_bundle",
+        "addon_id": "log-collector",
+        "repository_name": "serviceradar-addon-log-collector",
+        "language": "rust",
+        "binary": "//rust/log-collector-addon:serviceradar-log-collector-addon",
+        "binary_name": "serviceradar-log-collector-addon",
+        "platforms": [
+            ("linux", "amd64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/log-collector:addon.yaml"),
+            ("config.schema.json", "//addons/log-collector:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]

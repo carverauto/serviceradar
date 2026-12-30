@@ -35,6 +35,7 @@ mkdir -p \
   "${fixture}/addons/bmp-collector" \
   "${fixture}/addons/flow-collector" \
   "${fixture}/addons/trapd" \
+  "${fixture}/addons/log-collector" \
   "${fixture}/addons/bumblebee-scan" \
   "${fixture}/go/pkg/bumblebee" \
   "${fixture}/rust/rdp-adapter" \
@@ -49,6 +50,8 @@ mkdir -p \
   "${fixture}/rust/flow-collector/src" \
   "${fixture}/rust/trapd-addon" \
   "${fixture}/rust/trapd/src" \
+  "${fixture}/rust/log-collector-addon" \
+  "${fixture}/rust/log-collector/src" \
   "${fixture}/rust/addon-sdk/src/bin" \
   "${fixture}/scripts" \
   "${fixture}/third_party/crate_mirror"
@@ -86,6 +89,9 @@ printf 'pub fn flow_collector() {}\n' >rust/flow-collector/src/lib.rs
 printf 'version: 0.1.0\n' >addons/trapd/addon.yaml
 printf '[package]\nname = "serviceradar-trapd-addon"\nversion = "0.1.0"\n' >rust/trapd-addon/Cargo.toml
 printf 'pub fn trapd() {}\n' >rust/trapd/src/lib.rs
+printf 'version: 0.1.0\n' >addons/log-collector/addon.yaml
+printf '[package]\nname = "serviceradar-log-collector-addon"\nversion = "0.1.0"\n' >rust/log-collector-addon/Cargo.toml
+printf 'pub fn log_collector() {}\n' >rust/log-collector/src/lib.rs
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
 printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
@@ -178,17 +184,22 @@ git add rust/addon-sdk/src/lib.rs
 git commit -qm "restore the SDK library"
 scripts/check-native-addon-version-bumps.sh "${sdk_base}" HEAD >/dev/null
 
-# The OTEL add-on binary includes the local collector crate. A change there
-# changes the signed payload just as surely as a change under rust/otel-addon,
-# so it must require a manifest version bump.
+# The OTEL add-on binary (and log-collector) include the local otel crate.
 printf 'pub fn collector() { /* changed payload */ }\n' >rust/otel/src/lib.rs
 git add rust/otel/src/lib.rs
 git commit -qm "change shared otel collector payload"
 expect_failure \
+  "log-collector native add-on payload changed but addons/log-collector/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'version: 0.1.1\n' >addons/log-collector/addon.yaml
+git add addons/log-collector/addon.yaml
+git commit -qm "temporarily bump log-collector to verify otel check"
+expect_failure \
   "otel-collector native add-on payload changed but addons/otel-collector/addon.yaml stayed at 0.1.0" \
   scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
 printf 'pub fn collector() {}\n' >rust/otel/src/lib.rs
-git add rust/otel/src/lib.rs
+printf 'version: 0.1.0\n' >addons/log-collector/addon.yaml
+git add rust/otel/src/lib.rs addons/log-collector/addon.yaml
 git commit -qm "restore shared otel collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
@@ -238,6 +249,18 @@ expect_failure \
 printf 'pub fn trapd() {}\n' >rust/trapd/src/lib.rs
 git add rust/trapd/src/lib.rs
 git commit -qm "restore shared trapd payload"
+scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
+# The log-collector add-on binary includes the local collector crate.
+printf 'pub fn log_collector() { /* changed payload */ }\n' >rust/log-collector/src/lib.rs
+git add rust/log-collector/src/lib.rs
+git commit -qm "change shared log collector payload"
+expect_failure \
+  "log-collector native add-on payload changed but addons/log-collector/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'pub fn log_collector() {}\n' >rust/log-collector/src/lib.rs
+git add rust/log-collector/src/lib.rs
+git commit -qm "restore shared log collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
 # The Bumblebee add-on binary depends on the shared scanner package, not just
@@ -304,6 +327,7 @@ gnmi_manifest=addons/gnmi-collector/addon.yaml
 bmp_manifest=addons/bmp-collector/addon.yaml
 flow_manifest=addons/flow-collector/addon.yaml
 trapd_manifest=addons/trapd/addon.yaml
+log_manifest=addons/log-collector/addon.yaml
 patch=0
 for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
   publisher_base="$(git rev-parse HEAD)"
@@ -334,6 +358,13 @@ for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats
     git add "${gnmi_manifest}"
     git commit -qm "version the updated gNMI collector"
   fi
+  expect_failure \
+    "log-collector native add-on payload changed but ${log_manifest} stayed at 0.1.${patch}" \
+    scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+  log_next=$((patch + 1))
+  printf 'version: 0.1.%s\n' "${log_next}" >"${log_manifest}"
+  git add "${log_manifest}"
+  git commit -qm "version the updated log collector"
   expect_failure \
     "otel-collector native add-on payload changed but ${otel_manifest} stayed at 0.1.${patch}" \
     scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
