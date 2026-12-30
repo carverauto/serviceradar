@@ -135,9 +135,23 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogParityTest do
     assert Page.query_shape(~s|in:logs message:"stats:ignored"|) == :rows
 
     assert Page.route_target_for_query("in:metrics limit:10", "/devices") == {"/observability/metrics", %{}}
-    assert Page.route_target_for_query("in:vms limit:10", "/devices") == {"/explore", %{}}
-    assert Page.route_target_for_query("in:horizon_outages limit:10", "/devices") == {"/explore", %{}}
-    assert Page.route_target_for_query("in:merge_audit limit:10", "/devices") == {"/explore", %{}}
+    assert Page.route_target_for_query("in:vms limit:10", "/devices") == {"/inventory/virtualization", %{}}
+    assert Page.route_target_for_query("in:ceph limit:10", "/devices") == {"/inventory/virtualization", %{}}
+    assert Page.route_target_for_query("in:packages limit:10", "/devices") == {"/inventory/software", %{}}
+    assert Page.route_target_for_query("in:horizon_outages limit:10", "/devices") == {"/observability/horizon", %{}}
+    assert Page.route_target_for_query("in:merge_audit limit:10", "/devices") == {"/devices/identity", %{}}
+
+    assert Page.route_target_for_query(~s|in:virtualization_guests stats:"count() as total by status"|, "/devices") ==
+             {"/explore", %{}}
+
+    assert Page.route_target_for_query(
+             ~s|in:endpoint_vulnerability_assessments stats:"count() as total by severity"|,
+             "/devices"
+           ) ==
+             {"/explore", %{}}
+
+    assert Page.route_target_for_query("in:horizon_outages bucket:5m agg:count", "/observability/horizon") ==
+             {"/explore", %{}}
 
     assert Page.route_target_for_query(~s|in:devices stats:"count() as total by vendor_name"|, "/devices") ==
              {"/explore", %{}}
