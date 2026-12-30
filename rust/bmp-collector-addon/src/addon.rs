@@ -296,13 +296,14 @@ mod tests {
                 .stderr(Stdio::null())
                 .spawn()
                 .expect("spawn nats-server");
+            let broker = Self {
+                child,
+                addr,
+                _dir: dir,
+            };
             for _ in 0..100 {
                 if std::net::TcpStream::connect(addr).is_ok() {
-                    return Self {
-                        child,
-                        addr,
-                        _dir: dir,
-                    };
+                    return broker;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
