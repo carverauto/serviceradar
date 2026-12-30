@@ -41,6 +41,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           [
             js_api,
             "$JS.S.>",
+            "$JS.M.>",
             "$JSC.R.>",
             "$JS.FC.>",
             "$JS.ACK.>",
@@ -179,12 +180,14 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
     end
   end
 
-  defp stream_requests(component, stream) do
-    api = jetstream_api_prefix(component)
-
+  defp stream_requests(api, stream) when is_binary(api) do
     requests = for action <- ["INFO", "CREATE", "UPDATE"], do: "#{api}.STREAM.#{action}.#{stream}"
 
     if stream == "flows", do: ["#{api}.STREAM.INFO.events" | requests], else: requests
+  end
+
+  defp stream_requests(component, stream) do
+    stream_requests(jetstream_api_prefix(component), stream)
   end
 
   defp rule_requests(component) do
@@ -263,13 +266,14 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_collector_permissions(component) do
-    api_prefixes =
-      case edge_site_id(component) do
-        nil -> ["$JS.API"]
-        id -> ["$JS.API", "$JS.#{jetstream_domain(id)}.API"]
-      end
-
+    api_prefixes = Enum.uniq(["$JS.API", jetstream_api_prefix(component)])
     pool_id = gnmi_pool_id(component)
+
+    stream_subjects =
+      for prefix <- api_prefixes,
+          stream <- ["metrics", "events"],
+          subject <- stream_requests(prefix, stream),
+          do: subject
 
     kv_subjects =
       api_prefixes
@@ -290,8 +294,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
           "$JS.ACK.>",
           "_INBOX.>"
         ] ++
-          stream_requests(component, "metrics") ++
-          stream_requests(component, "events") ++
+          stream_subjects ++
           kv_subjects,
       publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
       subscribe: [

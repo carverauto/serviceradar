@@ -5,6 +5,8 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
   alias Serviceradar.Agent.Netprobe.V1.DpiEventBatch
   alias ServiceRadar.Credentials.CredentialSecretBuilder
   alias ServiceRadar.Credentials.NativeDescriptors
+  alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.ManagedComponentCertificateIssuer
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.ManagedComponentRegistration
@@ -353,6 +355,95 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert reply["ok"] == true
       assert reply["password"] == "synthetic-secret"
     end
+
+    test "handles ManagedComponent and CollectorPackage structs and forwards TLS PEM fields" do
+      now = ~U[2026-12-29 05:00:00Z]
+      expires_at = ~U[2026-12-29 06:00:00Z]
+      ca_pem = "-----BEGIN CERTIFICATE-----\nSYNTHETICCA\n-----END CERTIFICATE-----\n"
+
+      client_cert_pem =
+        "-----BEGIN CERTIFICATE-----\nSYNTHETICCLIENT\n-----END CERTIFICATE-----\n"
+
+      client_key_pem = "-----BEGIN PRIVATE KEY-----\nSYNTHETICKEY\n-----END PRIVATE KEY-----\n"
+
+      component =
+        Map.put(
+          %ManagedComponent{
+            component_id: "collector-struct-01",
+            component_type: "gnmi-collector",
+            blocked: false,
+            nats_permissions: %{}
+          },
+          :collector,
+          %CollectorPackage{config_overrides: %{"pool_id" => "pool-synth-01"}}
+        )
+
+      grant = %{
+        id: "01900000-0000-7000-8000-000000000202",
+        secret_id: "01900000-0000-7000-8000-000000000302",
+        status: :issued,
+        expires_at: expires_at,
+        consumer_kind: :gnmi,
+        consumer_id: "pool-synth-01",
+        purpose: "gnmi_subscribe",
+        target_kind: "device",
+        target_id: "sr:synthetic-switch-01",
+        agent_id: "pool-synth-01",
+        resolution_location: :control_plane,
+        allowed_hosts: ["192.0.2.20"],
+        allowed_ports: [6030],
+        metadata: %{"pool_id" => "pool-synth-01"}
+      }
+
+      opts = [
+        now: now,
+        load_component: fn "collector-struct-01", _actor -> {:ok, component} end,
+        load_grant: fn "01900000-0000-7000-8000-000000000202", _actor -> {:ok, grant} end,
+        resolve_grant: fn _grant, _opts ->
+          {:ok,
+           %{
+             value:
+               Jason.encode!(%{
+                 "username" => "gnmi-user",
+                 "password" => "synthetic-secret",
+                 "ca_pem" => ca_pem,
+                 "client_cert_pem" => client_cert_pem,
+                 "client_key_pem" => client_key_pem,
+                 "verify_tls" => "true"
+               })
+           }}
+        end,
+        audit?: false
+      ]
+
+      assert {:ok, redeemed} =
+               CredentialRedeemer.redeem(
+                 %{
+                   "component_id" => "collector-struct-01",
+                   "grant_id" => grant.id,
+                   "device_uid" => "sr:synthetic-switch-01",
+                   "endpoint" => "192.0.2.20:6030",
+                   "pool_id" => "pool-synth-01"
+                 },
+                 opts
+               )
+
+      assert redeemed["ca_pem"] == ca_pem
+      assert redeemed["client_cert_pem"] == client_cert_pem
+      assert redeemed["client_key_pem"] == client_key_pem
+
+      assert {:error, :pool_mismatch} =
+               CredentialRedeemer.redeem(
+                 %{
+                   "component_id" => "collector-struct-01",
+                   "grant_id" => grant.id,
+                   "device_uid" => "sr:synthetic-switch-01",
+                   "endpoint" => "192.0.2.20:6030",
+                   "pool_id" => "pool-other-01"
+                 },
+                 opts
+               )
+    end
   end
 
   describe "NATS permissions, leaf mirror, and onboarding bundle" do
@@ -361,10 +452,10 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       domain = ManagedComponentNatsPermissions.jetstream_domain(site_id)
 
       edge_perms =
-        ManagedComponentNatsPermissions.for_component(%{
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
           component_type: "gnmi-collector",
           edge_site_id: site_id,
-          pool_id: "pool-edge-01"
+          nats_permissions: %{"pool_id" => "pool-edge-01"}
         })
 
       assert "metrics.v1.*.gnmi.>" in edge_perms.publish
@@ -373,11 +464,31 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert "$KV.gnmi_block_leases.>" in edge_perms.publish
       assert "$JS.#{domain}.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in edge_perms.publish
       assert "$JS.#{domain}.API.STREAM.CREATE.KV_gnmi_block_leases" in edge_perms.publish
+
+      for prefix <- ["$JS.API", "$JS.#{domain}.API"],
+          stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"] do
+        assert "#{prefix}.STREAM.#{action}.#{stream}" in edge_perms.publish
+      end
+
       assert "serviceradar.control.gnmi.probe.pool-edge-01" in edge_perms.subscribe
       assert "$KV.gnmi_block_leases.>" in edge_perms.subscribe
 
+      hub_perms =
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
+          component_type: "gnmi-collector"
+        })
+
+      for stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"] do
+        assert "$JS.API.STREAM.#{action}.#{stream}" in hub_perms.publish
+      end
+
+      assert "serviceradar.control.gnmi.probe.*" in hub_perms.subscribe
+      assert length(hub_perms.publish) == length(Enum.uniq(hub_perms.publish))
+
       pkg_perms =
-        ManagedComponentNatsPermissions.for_package(%{
+        ManagedComponentNatsPermissions.for_package(%CollectorPackage{
           collector_type: :gnmi,
           edge_site_id: site_id,
           config_overrides: %{"pool_id" => "pool-edge-01"}
@@ -388,12 +499,20 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
       assert pkg_perms.allow_responses == true
       assert pkg_perms.max_responses == 16
 
+      for prefix <- ["$JS.API", "$JS.#{domain}.API"],
+          stream <- ["metrics", "events"],
+          action <- ["INFO", "CREATE", "UPDATE"] do
+        assert "#{prefix}.STREAM.#{action}.#{stream}" in pkg_perms.publish_allow
+      end
+
       leaf_perms =
-        ManagedComponentNatsPermissions.for_component(%{
+        ManagedComponentNatsPermissions.for_component(%ManagedComponent{
           component_type: "nats-leaf",
           edge_site_id: site_id
         })
 
+      assert "$JS.M.>" in leaf_perms.publish
+      assert "$JS.M.>" in leaf_perms.subscribe
       assert "$JS.hub.API.DIRECT.GET.KV_serviceradar-gnmi-desired.>" in leaf_perms.publish
       assert "metrics.>" in leaf_perms.publish_deny
 

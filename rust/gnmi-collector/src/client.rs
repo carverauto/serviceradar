@@ -264,6 +264,7 @@ pub fn build_capabilities_report(
     let has_proto = caps
         .supported_encodings
         .contains(&(gnmi::Encoding::Proto as i32));
+    let has_supported_encoding = crate::config::select_supported_encoding(&caps).is_some();
     let supported_encodings = caps
         .supported_encodings
         .iter()
@@ -303,7 +304,7 @@ pub fn build_capabilities_report(
             }
         })
         .collect();
-    let supported = has_proto && openconfig_interfaces_supported;
+    let supported = has_supported_encoding && openconfig_interfaces_supported;
     CapabilitiesReport {
         endpoint,
         supported,
@@ -317,8 +318,10 @@ pub fn build_capabilities_report(
         gnmi_version: caps.g_nmi_version,
         latency_ms,
         error_code: (!supported).then(|| "incompatible_capabilities".to_owned()),
-        error_detail: (!supported)
-            .then(|| "target lacks Encoding::Proto or openconfig-interfaces".to_owned()),
+        error_detail: (!supported).then(|| {
+            "target lacks supported encoding (PROTO/JSON_IETF/JSON) or openconfig-interfaces"
+                .to_owned()
+        }),
     }
 }
 
@@ -508,7 +511,6 @@ impl Subscription {
             (1..=MAX_CONFIGURED_IN_FLIGHT).contains(&profile.max_in_flight),
             "max_in_flight out of range"
         );
-        let sub_req = profile.build_subscribe_request();
         let frames = timeout(setup_timeout, async {
             let mut req = tonic::Request::new(gnmi::CapabilityRequest::default());
             if let Some(auth) = auth {
@@ -519,7 +521,8 @@ impl Subscription {
                 .capabilities(req)
                 .await?
                 .into_inner();
-            profile.validate_capabilities(&caps)?;
+            let encoding = profile.negotiate_capabilities(&caps)?;
+            let sub_req = profile.build_subscribe_request_with_encoding(encoding);
             open_subscribe_with_auth(channel, sub_req, MAX_FRAME_BYTES, auth).await
         })
         .await

@@ -35,7 +35,7 @@ hub-connected collectors.
 - Add 2-stage zero-touch discovery: passive DPI `gnmi.candidate` detection in
   `rust/netprobe` (TLS/ALPN `h2` on ports `6030`, `9339`, `57400`, `50051`,
   privacy-minimal `DpiEvent`) plus targeted unary gNMI `Capabilities` probing
-  confirming `PROTO` and `openconfig-interfaces`.
+  confirming a supported encoding and `openconfig-interfaces`.
 - Add NVIDIA `otel-nv` and `gnmidialout` parity: AI Fabric / GPU Cluster preset
   profiles (Spectrum-X / Cumulus / NVOS / Arista / SONiC) covering interface
   counters/errors/discards/FCS + `ON_CHANGE` link `oper-status`, RoCEv2 QoS

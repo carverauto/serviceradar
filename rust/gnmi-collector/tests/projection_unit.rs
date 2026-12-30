@@ -1125,3 +1125,308 @@ fn visit_compiled_validates_delete_paths_when_tag_5_precedes_prefix_tag_2() {
         Err("gNMI path exceeds max depth")
     );
 }
+
+#[test]
+fn negotiates_json_ietf_encoding_and_namespace_prefixed_interfaces_model() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, ProfilePreset,
+        client::build_capabilities_report,
+        gnmi::{CapabilityResponse, Encoding, ModelData, subscribe_request::Request},
+    };
+
+    let standard =
+        CompiledProfile::from_preset(ProfilePreset::StandardInterface, Duration::from_secs(5))
+            .unwrap();
+
+    let json_ietf_caps = CapabilityResponse {
+        supported_encodings: vec![Encoding::JsonIetf as i32],
+        supported_models: vec![ModelData {
+            name: "http://openconfig.net/yang/interfaces:openconfig-interfaces".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    assert_eq!(
+        standard.negotiate_capabilities(&json_ietf_caps).unwrap(),
+        Encoding::JsonIetf
+    );
+    assert!(standard.validate_capabilities(&json_ietf_caps).is_ok());
+
+    let report = build_capabilities_report("192.0.2.10:6030".into(), json_ietf_caps, 12);
+    assert!(report.supported);
+    assert!(!report.has_proto);
+    assert!(report.openconfig_interfaces_supported);
+    assert!(report.error_code.is_none());
+
+    let sub_req = standard.build_subscribe_request_with_encoding(Encoding::JsonIetf);
+    match sub_req.request {
+        Some(Request::Subscribe(list)) => assert_eq!(list.encoding, Encoding::JsonIetf as i32),
+        other => panic!("expected Subscribe request, got {other:?}"),
+    }
+
+    let proto_preferred_caps = CapabilityResponse {
+        supported_encodings: vec![
+            Encoding::Json as i32,
+            Encoding::JsonIetf as i32,
+            Encoding::Proto as i32,
+        ],
+        supported_models: vec![ModelData {
+            name: "openconfig-interfaces".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        standard
+            .negotiate_capabilities(&proto_preferred_caps)
+            .unwrap(),
+        Encoding::Proto
+    );
+
+    let json_fallback_caps = CapabilityResponse {
+        supported_encodings: vec![Encoding::Json as i32],
+        supported_models: vec![ModelData {
+            name: "openconfig-interfaces".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(
+        standard
+            .negotiate_capabilities(&json_fallback_caps)
+            .unwrap(),
+        Encoding::Json
+    );
+
+    let ascii_only_caps = CapabilityResponse {
+        supported_encodings: vec![Encoding::Ascii as i32],
+        supported_models: vec![ModelData {
+            name: "openconfig-interfaces".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert!(standard.negotiate_capabilities(&ascii_only_caps).is_err());
+    let ascii_report = build_capabilities_report("192.0.2.10:6030".into(), ascii_only_caps, 8);
+    assert!(!ascii_report.supported);
+    assert!(ascii_report.error_code.is_some());
+}
+
+#[test]
+fn decodes_json_ietf_and_json_scalar_metrics_and_events_zero_alloc() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, EventMappingSpec, MetricId, MetricMappingSpec, OnChangeEventKind,
+        ProfilePreset, SubscriptionSpec,
+        projection::{EventValue, SampleValue, visit_compiled},
+    };
+
+    let compiled = CompiledProfile::compile(
+        Some(ProfilePreset::StandardInterface),
+        &[SubscriptionSpec {
+            path: "/interfaces/interface[name=*]/state/oper-status".into(),
+            ..Default::default()
+        }],
+        &[MetricMappingSpec {
+            gnmi_path_pattern:
+                "/components/component[name=*]/transceiver/state/output-power/instant".into(),
+            metric_name: Some("gnmi.transceiver.tx_power".into()),
+            ..Default::default()
+        }],
+        &[
+            EventMappingSpec {
+                path: "/interfaces/interface[name=*]/state/oper-status".into(),
+                kind: OnChangeEventKind::InterfaceOperStatus,
+                origin: None,
+            },
+            EventMappingSpec {
+                path: "/interfaces/interface[name=*]/state/enabled".into(),
+                kind: OnChangeEventKind::InterfaceOperStatus,
+                origin: None,
+            },
+        ],
+        Duration::from_secs(5),
+        BatchConfig::default(),
+        1,
+        64 * 1024,
+        128 * 1024,
+    )
+    .unwrap();
+
+    let make_path = |origin: &str, elems: &[(&str, &[(&str, &str)])]| GnmiPath {
+        origin: origin.into(),
+        elem: elems
+            .iter()
+            .map(|(n, ks)| PathElem {
+                name: (*n).into(),
+                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    let notif = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("counters", &[]),
+                        ("in-octets", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonIetfVal(br#" "9876543210123" "#.to_vec())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("components", &[]),
+                        ("component", &[("name", "Ethernet1/1")]),
+                        ("transceiver", &[]),
+                        ("state", &[]),
+                        ("output-power", &[]),
+                        ("instant", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonVal(br#" "-2.75" "#.to_vec())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("oper-status", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonIetfVal(br#""UP""#.to_vec())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("enabled", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonVal(br#" true "#.to_vec())),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+
+    let mut samples = Vec::new();
+    let mut events = Vec::new();
+    visit_compiled(
+        &notif,
+        &compiled,
+        &mut |s| {
+            samples.push((s.metric, s.value));
+            Ok(())
+        },
+        &mut |ev| {
+            events.push((ev.kind, ev.value));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        samples,
+        vec![
+            (
+                MetricId::InterfaceInOctets,
+                SampleValue::Uint64(9_876_543_210_123),
+            ),
+            (MetricId::TransceiverTxPower, SampleValue::Double(-2.75)),
+        ]
+    );
+    assert_eq!(
+        events,
+        vec![
+            (
+                OnChangeEventKind::InterfaceOperStatus,
+                EventValue::Text("UP")
+            ),
+            (
+                OnChangeEventKind::InterfaceOperStatus,
+                EventValue::Bool(true)
+            ),
+        ]
+    );
+
+    let bad_mtu = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![Update {
+            path: Some(make_path(
+                "openconfig",
+                &[
+                    ("interfaces", &[]),
+                    ("interface", &[("name", "Ethernet1/1")]),
+                    ("state", &[]),
+                    ("mtu", &[]),
+                ],
+            )),
+            val: Some(TypedValue {
+                value: Some(Value::JsonIetfVal(br#"70000"#.to_vec())),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    assert!(visit_compiled(&bad_mtu, &compiled, &mut |_| Ok(()), &mut |_| Ok(())).is_err());
+
+    for invalid_event in [
+        br#""\u0055P""#.as_slice(),
+        br#""UP\nDOWN""#.as_slice(),
+        br#""UP" "DOWN""#.as_slice(),
+        br#""UP"#.as_slice(),
+        b"\"UP\nDOWN\"".as_slice(),
+        br#"+42"#.as_slice(),
+    ] {
+        let bad_ev = frame(Body::Update(Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            update: vec![Update {
+                path: Some(make_path(
+                    "openconfig",
+                    &[
+                        ("interfaces", &[]),
+                        ("interface", &[("name", "Ethernet1/1")]),
+                        ("state", &[]),
+                        ("oper-status", &[]),
+                    ],
+                )),
+                val: Some(TypedValue {
+                    value: Some(Value::JsonIetfVal(invalid_event.to_vec())),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        assert!(
+            visit_compiled(&bad_ev, &compiled, &mut |_| Ok(()), &mut |_| Ok(())).is_err(),
+            "expected rejected JSON event: {:?}",
+            String::from_utf8_lossy(invalid_event)
+        );
+    }
+}

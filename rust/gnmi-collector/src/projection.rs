@@ -1103,6 +1103,10 @@ fn decode_metric_value(bytes: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue>
                 validate_double(v, spec)?;
                 once(&mut out, SampleValue::Double(v))?;
             }
+            (10 | 11, _) => {
+                let v = decode_json_scalar_metric(field.bytes()?, spec)?;
+                once(&mut out, v)?;
+            }
             (1..=14, _) => return Err("unsupported gNMI value type"),
             _ => {}
         }
@@ -1153,11 +1157,95 @@ fn decode_event_value(bytes: &[u8]) -> Parsed<EventValue<'_>> {
             }
             3 => once(&mut out, EventValue::Uint64(field.uint()?))?,
             4 => once(&mut out, EventValue::Bool(field.uint()? != 0))?,
+            10 | 11 => once(&mut out, decode_json_scalar_event(field.bytes()?)?)?,
             1..=14 => return Err("unsupported gNMI event value type"),
             _ => {}
         }
     }
     out.ok_or("missing event value")
+}
+
+#[inline]
+fn trim_ascii_ws(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = bytes.split_first() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&b, rest)) = bytes.split_last() {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+#[inline]
+fn decode_json_plain_string(trimmed: &[u8]) -> Parsed<&str> {
+    if trimmed.len() < 2 || trimmed[0] != b'"' || trimmed[trimmed.len() - 1] != b'"' {
+        return Err("invalid JSON string");
+    }
+    let inner = &trimmed[1..trimmed.len() - 1];
+    for &b in inner {
+        if b == b'\\' {
+            return Err("unsupported escaped JSON string");
+        }
+        if b == b'"' || b < 0x20 {
+            return Err("invalid JSON string");
+        }
+    }
+    std::str::from_utf8(inner).map_err(|_| "invalid JSON UTF-8")
+}
+
+fn decode_json_scalar_metric(raw: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue> {
+    let trimmed = trim_ascii_ws(raw);
+    let s = if trimmed.starts_with(b"\"") {
+        decode_json_plain_string(trimmed)?
+    } else {
+        std::str::from_utf8(trimmed).map_err(|_| "invalid JSON UTF-8")?
+    };
+    match spec {
+        ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16 => {
+            if s.starts_with('+') {
+                return Err("invalid JSON uint metric");
+            }
+            let v = s.parse::<u64>().map_err(|_| "invalid JSON uint metric")?;
+            if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
+                return Err("out-of-range MTU");
+            }
+            Ok(SampleValue::Uint64(v))
+        }
+        ValueTypeSpec::Double | ValueTypeSpec::NonNegDouble => {
+            let v = s.parse::<f64>().map_err(|_| "invalid JSON float metric")?;
+            validate_double(v, spec)?;
+            Ok(SampleValue::Double(v))
+        }
+    }
+}
+
+fn decode_json_scalar_event(raw: &[u8]) -> Parsed<EventValue<'_>> {
+    let trimmed = trim_ascii_ws(raw);
+    if trimmed == b"true" {
+        return Ok(EventValue::Bool(true));
+    }
+    if trimmed == b"false" {
+        return Ok(EventValue::Bool(false));
+    }
+    if trimmed.starts_with(b"\"") {
+        return Ok(EventValue::Text(decode_json_plain_string(trimmed)?));
+    }
+    let s = std::str::from_utf8(trimmed).map_err(|_| "invalid JSON UTF-8")?;
+    if !s.starts_with('+') {
+        return s
+            .parse::<u64>()
+            .map(EventValue::Uint64)
+            .map_err(|_| "unsupported gNMI JSON event value");
+    }
+    Err("unsupported gNMI JSON event value")
 }
 
 #[inline]

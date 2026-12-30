@@ -141,7 +141,7 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
   end
 
   defp validate_grant_pool(grant, component, req) do
-    grant_pool = get_in(grant.metadata || %{}, ["pool_id"]) || grant.agent_id
+    grant_pool = safe_map_get(grant.metadata, "pool_id") || grant.agent_id
     comp_pool = component_pool_id(component)
 
     cond do
@@ -183,6 +183,9 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
       "expires_at" => DateTime.to_iso8601(grant.expires_at),
       "username" => fields["username"],
       "password" => fields["password"],
+      "ca_pem" => fields["ca_pem"],
+      "client_cert_pem" => fields["client_cert_pem"],
+      "client_key_pem" => fields["client_key_pem"],
       "client_cert_ref" => fields["client_cert_ref"],
       "tls_server_name" => fields["tls_server_name"],
       "verify_tls" => normalize_verify_tls(fields["verify_tls"])
@@ -245,10 +248,16 @@ defmodule ServiceRadar.Gnmi.CredentialRedeemer do
   end
 
   defp component_pool_id(component) do
-    Map.get(component, :pool_id) ||
-      get_in(Map.get(component, :collector) || %{}, [:config_overrides, "pool_id"]) ||
-      get_in(Map.get(component, :nats_permissions) || %{}, ["pool_id"])
+    safe_map_get(component, :pool_id) ||
+      component
+      |> safe_map_get(:collector)
+      |> safe_map_get(:config_overrides)
+      |> safe_map_get("pool_id") ||
+      component |> safe_map_get(:nats_permissions) |> safe_map_get("pool_id")
   end
+
+  defp safe_map_get(map, key) when is_map(map), do: Map.get(map, key)
+  defp safe_map_get(_, _), do: nil
 
   defp param(map, key) do
     case Map.get(map, key) || Map.get(map, Atom.to_string(key)) do

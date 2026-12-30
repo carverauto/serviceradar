@@ -455,7 +455,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
 
     ~H"""
     <div
-      :if={@candidate || @assignment || @can_probe_gnmi || @has_caps || @gnmi_probe_error}
+      :if={@candidate || @assignment || @has_caps || @gnmi_probe_error}
       id="device-gnmi-panel"
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface p-4 space-y-3"
     >
