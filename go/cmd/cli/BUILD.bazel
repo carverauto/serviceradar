@@ -21,6 +21,7 @@ go_test(
     name = "cli_test",
     size = "small",
     srcs = [
+        "device_snmp_test.go",
         "gnmi_collector_test.go",
         "main_test.go",
     ],

@@ -41,13 +41,24 @@ restored admin credentials before replacing `core.json` atomically.
 
 ## JavaScript companion
 
-`srctl ansible` and `srctl sysmon profile` forward their arguments to the
-first `serviceradar-cli` on `PATH`. Put the bin directory of the
-`@carverauto/serviceradar-cli` npm package ahead of the packaged
-compatibility symlink. If the first match points back to `srctl`, the
+These commands forward their arguments unchanged to the first
+`serviceradar-cli` on `PATH`.
+
+| Command | Guide |
+| --- | --- |
+| `srctl ansible` | [Ansible maintenance](#ansible) |
+| `srctl sysmon profile` | [Host Health profiles](#sysmon-profile) |
+| `srctl devices snmp` | [Stored SNMP observations](#devices-snmp) |
+
+Install `@carverauto/serviceradar-cli` and put its bin directory ahead of the
+packaged compatibility symlink. If the first match points back to `srctl`, the
 command exits with installation instructions.
 Check the path with `command -v serviceradar-cli` and inspect any symlink
 before running the command.
+
+## `devices snmp`
+
+For `srctl devices snmp`, see [Read stored SNMP observations](./snmp.md#validate-collection).
 
 ## `ansible`
 

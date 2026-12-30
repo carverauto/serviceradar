@@ -11,14 +11,14 @@ SNMP polling is an **embedded service inside the ServiceRadar agent** — not a 
 ## Prepare Agents
 
 1. Ensure each agent can reach its monitored devices on UDP 161 (and that devices can reach the trap collector on UDP 162 if you plan to receive traps).
-2. Store SNMP communities or v3 credentials in SNMP Profiles so agents can refresh secrets without redeploys.
+2. [Create and bind an SNMP credential](./credentials.md#snmp) so agents can refresh secrets without redeploys.
 3. Map device targets to the correct SNMP profile. The [sync runtime guide](./sync.md) explains how to seed targets programmatically.
 
 ## Define Credentials
 
 - **SNMPv2c** – use unique read-only community strings per device class; avoid `public` or `private`.
-- **SNMPv3** – prefer `authPriv` with SHA-256 and AES-256 where devices allow. Record usernames, auth passwords, and privacy keys in profiles.
-- Rotate secrets quarterly and update SNMP Profiles via the embedded sync runtime to prevent stale agent configs.
+- **SNMPv3** - prefer `authPriv` with SHA-256 and AES-256 where devices allow.
+- Rotate secrets quarterly in **Credentials**.
 
 ## Build Polling Plans
 
@@ -75,13 +75,66 @@ Create log alert or promotion rules using the source `snmp` and fields such as
 available from your MIB catalog. Trap severity is determined during translation.
 The syslog Zen editor has no role in trap processing.
 
-## Validate Collection
+## Validate collection
 
-- Use `serviceradarctl gateway check` to run ad-hoc queries against new devices.
-- Inspect SRQL queries such as `SELECT * FROM snmp.interfaces WHERE device = '<hostname>' LIMIT 10;` to verify ingestion.
-- Set up baseline alerts once metrics stabilize—see the [Troubleshooting Guide](./troubleshooting-guide.md#snmp) for common failure modes.
+Open **Devices**, select the device and choose **SNMP**. The tab shows
+the latest stored values for the device, even if it has no interfaces.
+IF-MIB port counters stay under **Interfaces**. **Refresh** reads the stored
+observations without starting a new walk. A recent reading does not confirm
+that the latest poll succeeded.
 
----
+The tab groups each page by matching the base OID to a built-in
+[OID template](#oid-templates). Unmatched readings appear under **Other**.
+Even a custom profile can collect a built-in OID. Check the profile shown
+with the reading to identify its source.
+
+A scalar has an empty index. Each table reading shows its full index, so
+drives with indexes `2.1` and `2.10` stay distinct. Use the API response or run either CLI
+with `--json` to read the exact stored `value` without display formatting.
+
+For supported tables, a row label comes from the matching string name column.
+Both readings must be recent, come from the same device, profile and row, and
+be collected less than one polling interval and less than 30 seconds apart.
+
+Current `device_snmp_facts` snapshots omit the `scale` and `delta` settings
+used when the agent collected each value. Even for a known OID, the current
+profile cannot tell you whether the agent scaled the reading or reported a
+change since the previous poll. The tab and CLIs show the stored value, and
+JSON returns `null` for `unit`, `state` and `capacity_bytes`. Calculating
+volume capacity requires both the count and the matching allocation unit
+in their original units.
+
+The timestamp shows when the agent collected the value. A value is stale
+after two intervals of the source profile. A disabled profile or
+an unknown interval is shown separately. If the tab is empty, confirm that
+the agent has received a profile with a matching credential and selected
+OIDs, then wait for a polling interval. An absent reading does not prove that
+the device lacks the sensor.
+
+The tab and API require both `devices.view` and `observability.metrics.view`.
+For CLI access, an administrator must enable CLI login and add `snmp.read`
+to **Allowed scopes** at `/settings/cli-auth`. Keep any other grants needed
+by existing clients. Then log in with that scope and replace the example URL
+and device UID with your own.
+
+```sh
+serviceradar-cli auth login --instance https://monitor.example.org --scope snmp.read
+serviceradar-cli devices snmp --instance https://monitor.example.org --uid sr:example --page 1 --json
+```
+
+You can also run `srctl devices snmp` with the same flags and saved login.
+Follow the [JavaScript companion setup](./cli-reference.md#javascript-companion)
+so `srctl` can find the command.
+
+An authenticated `GET /api/devices/{uid}/snmp?page=1` returns up to 50
+observations in `data`. The API and both CLIs accept pages 1 through 100000
+and default to page 1. Advance the page while `pagination.has_more` is true.
+Use `oid` for the full instance, `base_oid` for its normalized object and
+`oid_index` for the row. When present, `value` and derived `capacity_bytes`
+are strings to preserve large integers. Use `data_type` to distinguish
+numeric readings from text such as `"001"`. Treat missing metadata as
+unknown. The `snmp.read` scope grants access only to this read route and
+cannot start a walk or change a profile.
 
 ## Embedded Agent SNMP
 

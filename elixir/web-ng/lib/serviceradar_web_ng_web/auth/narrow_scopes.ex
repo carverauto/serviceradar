@@ -60,6 +60,9 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/enable$}},
       {"POST", ~r{^/api/v1/dashboard-packages/[^/]+/disable$}}
     ],
+    "snmp.read" => [
+      {"GET", ~r{\A/api/devices/[A-Za-z0-9](?:[A-Za-z0-9:._-]|%3[Aa])*/snmp\z}}
+    ],
     "snmp.walk" => [
       {"POST", ~r{\A/api/v1/snmp/walk\z}},
       {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}

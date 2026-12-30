@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:device_row, :map, default: nil)
   attr(:active_tab, :string, required: true)
   attr(:software_tab_visible, :boolean, default: false)
+  attr(:snmp_visible, :boolean, default: false)
   attr(:has_virtualization_guests, :boolean, default: false)
   attr(:has_ifaces, :boolean, default: false)
   attr(:has_flows, :boolean, default: false)
@@ -50,6 +51,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
         class={["sr-ui-tab", @active_tab == "guests" && "sr-ui-tab-active"]}
       >
         <.icon name="hero-squares-2x2" class="size-4 mr-1.5" /> Guests
+      </button>
+      <button
+        :if={@snmp_visible}
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="snmp"
+        class={["sr-ui-tab", @active_tab == "snmp" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-cpu-chip" class="size-4 mr-1.5" /> SNMP
       </button>
       <button
         :if={@has_ifaces or @details_loading}

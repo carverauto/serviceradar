@@ -11,7 +11,7 @@ React/JS surface customer dashboards depend on).
 serviceradar-cli ansible   <prepare|launch|upgrade|list|show|schedule|schedules|revoke>
 serviceradar-cli auth      <login|status|logout>
 serviceradar-cli dashboard <init|build|dev|validate|manifest|publish|import|list|status>
-serviceradar-cli devices   <template|import>
+serviceradar-cli devices   <snmp|template|import>
 serviceradar-cli pack      <validate|build|keygen|sign|verify|index>
 serviceradar-cli plugin    <init|validate|publish|status|assignments|secrets|rules|controllers|apply>
 serviceradar-cli notifications <ensure-k8s-alerts>
@@ -24,6 +24,9 @@ serviceradar-cli collector <create|list|show|revoke|download>
 serviceradar-cli nats      account status
 serviceradar-cli sysmon    profile <list|show|preview|create|update|delete>
 ```
+
+For `devices snmp` permissions and examples, see the
+[SNMP guide](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/snmp.md#validate-collection).
 
 Help for any group:
 
@@ -629,7 +632,7 @@ store or `SERVICERADAR_TOKEN`. Use a write-capable token for queries, prepare,
 launch and scheduling. Default device-code grants do not authorize these
 routes. ServiceRadar checks the active user and RBAC on each request. The
 CLI never connects to AWX. Before using `srctl ansible`, check the
-[companion CLI path](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/cli-reference.md#ansible)
+[companion CLI path](https://github.com/carverauto/serviceradar/blob/staging/docs/docs/cli-reference.md#javascript-companion)
 to avoid the deprecated compatibility symlink.
 
 Set `URL` to the instance's HTTPS origin without a path, query or fragment.

@@ -121,7 +121,7 @@ Groups:
   ansible     Review and launch AWX operations. See serviceradar-cli ansible help.
   auth        Authenticate against a ServiceRadar instance and manage stored credentials.
   dashboard   Author and operate ServiceRadar dashboard packages.
-  devices     Bulk import devices and cameras (JSON/CSV) and emit templates.
+  devices     Read SNMP values, bulk import devices and cameras, and emit templates.
   pack        Validate, build, sign, and index ServiceRadar Solution Packs (.srpack).
   plugin         Author and publish ServiceRadar Wasm plugins.
   notifications  Configure notification routes against a ServiceRadar instance.
@@ -157,6 +157,7 @@ Notification subcommands:
     --fire-test opens a synthetic node incident; --clear-test resolves it once the Discord page has arrived. They cannot be combined.
 
 Device subcommands:
+  serviceradar-cli devices snmp --instance <url> --uid <device UID> [--page N] [--json]
   serviceradar-cli devices template [--format json|csv]
   serviceradar-cli devices import --instance <url> --file <cameras.json|cameras.csv> [--partition <slug>] [--dry-run] [--json] [--token <user-bound write/admin API token>]
 

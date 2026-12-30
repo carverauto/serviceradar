@@ -77,6 +77,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert conn.status == 403
     end
 
+    test "snmp.read can retrieve readings without starting a walk or changing the device" do
+      path = "/api/devices/sr:example/snmp"
+      refute run("GET", path, "snmp.read").halted
+      refute run("GET", "/api/devices/sr%3Aexample/snmp", "snmp.read").halted
+      assert run("POST", path, "snmp.read").status == 403
+      assert run("GET", path <> "/credentials", "snmp.read").status == 403
+      assert run("GET", path, "snmp.walk").status == 403
+      assert run("POST", "/api/v1/snmp/walk", "snmp.read").status == 403
+    end
+
     test "an snmp.walk token reaches only the SNMP walk API endpoints" do
       id = Ecto.UUID.generate()
 

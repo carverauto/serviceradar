@@ -736,6 +736,12 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Other scopes may use custom stacks.
   scope "/api", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :rate_limit_api_user])
+
+    get("/devices/:uid/snmp", DeviceSNMPController, :index)
+  end
+
+  scope "/api", ServiceRadarWebNGWeb.Api do
     pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
     post("/query", QueryController, :execute)
