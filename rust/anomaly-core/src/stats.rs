@@ -69,17 +69,25 @@ pub struct RobustStats {
 impl RobustStats {
     /// Compute the median center and `MAD * 1.4826` scale over a window. Non-finite
     /// samples are dropped. An empty window is `{0, 0}`; a singleton is
-    /// `{value, 0}` (no dispersion). O(n log n) — one sort for the median and one
-    /// for the MAD; this is the deliberate cost of the robust estimator over the
-    /// O(1)-updatable Welford mean/std (the window path rebuilds per evaluation).
+    /// `{value, 0}` (no dispersion). Expected O(n) via
+    /// [`Self::from_values_with_scratch`].
     pub fn from_values(values: &[f64]) -> Self {
-        let mut sorted = values
-            .iter()
-            .copied()
-            .filter(|value| value.is_finite())
-            .collect::<Vec<_>>();
+        Self::from_values_with_scratch(values, &mut Vec::new())
+    }
 
-        match sorted.len() {
+    /// Compute the median center and `MAD * 1.4826` scale over a window while
+    /// reusing `scratch` to avoid per-call heap allocations once warmed up.
+    ///
+    /// Non-finite samples are dropped identically to [`Self::from_values`]. An
+    /// empty window is `{0, 0}`; a singleton is `{value, 0}`. Uses expected O(n)
+    /// `select_nth_unstable_by` partitioning (with `f64::total_cmp`) instead of
+    /// two full sorts, and leaves `scratch` overwritten with the finite window's
+    /// absolute deviations.
+    pub fn from_values_with_scratch(values: &[f64], scratch: &mut Vec<f64>) -> Self {
+        scratch.clear();
+        scratch.extend(values.iter().copied().filter(|value| value.is_finite()));
+
+        match scratch.len() {
             0 => {
                 return Self {
                     center: 0.0,
@@ -88,23 +96,21 @@ impl RobustStats {
             }
             1 => {
                 return Self {
-                    center: sorted[0],
+                    center: scratch[0],
                     scale: 0.0,
                 };
             }
             _ => {}
         }
 
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let center = median_of_sorted(&sorted);
+        let center = median_in_place(scratch);
 
-        // Reuse the buffer as the absolute-deviations slice, then re-sort for its
-        // own median (the MAD).
-        for value in sorted.iter_mut() {
+        // Reuse the buffer as the absolute-deviations slice, then select its
+        // median (the MAD).
+        for value in scratch.iter_mut() {
             *value = (*value - center).abs();
         }
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let mad = median_of_sorted(&sorted);
+        let mad = median_in_place(scratch);
 
         Self {
             center,
@@ -133,17 +139,32 @@ impl RobustStats {
     }
 }
 
-/// Median of an already-sorted (ascending) non-empty slice: the middle value for
-/// an odd length, the mean of the two middle values for an even length.
-fn median_of_sorted(sorted: &[f64]) -> f64 {
-    let n = sorted.len();
+/// Exact median of a non-empty slice of non-NaN `f64` values in expected O(n)
+/// time via `select_nth_unstable_by`. For even lengths, the lower-middle value
+/// is the maximum of `values[..mid]`, matching `(sorted[mid - 1] + sorted[mid]) / 2.0`
+/// bit-for-bit.
+fn median_in_place(values: &mut [f64]) -> f64 {
+    let n = values.len();
     if n == 0 {
         return 0.0;
     }
+    let mid = n / 2;
+    let (lower, upper_mid, _upper) = values.select_nth_unstable_by(mid, f64::total_cmp);
+    let upper_mid = *upper_mid;
     if n % 2 == 1 {
-        sorted[n / 2]
+        upper_mid
     } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+        // Scan with `>` instead of `max_by(f64::total_cmp)`: avoids per-element
+        // integer bit-twiddling while keeping identical `(lower_mid + upper_mid) / 2.0`
+        // bits (if `lower` holds both `-0.0` and `+0.0`, `upper_mid >= +0.0`, so
+        // `-0.0 + upper_mid` and `+0.0 + upper_mid` are bit-identical).
+        let mut lower_mid = lower[0];
+        for &value in &lower[1..] {
+            if value > lower_mid {
+                lower_mid = value;
+            }
+        }
+        (lower_mid + upper_mid) / 2.0
     }
 }
 
@@ -726,5 +747,226 @@ mod tests {
             r_polluted >= 3.0,
             "robust median/MAD must still breach on the second spike (score {r_polluted})"
         );
+    }
+
+    /// Dual-sort reference oracle matching the original `RobustStats::from_values`.
+    fn robust_stats_sort_oracle(values: &[f64]) -> RobustStats {
+        let mut sorted = values
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .collect::<Vec<_>>();
+        match sorted.len() {
+            0 => {
+                return RobustStats {
+                    center: 0.0,
+                    scale: 0.0,
+                };
+            }
+            1 => {
+                return RobustStats {
+                    center: sorted[0],
+                    scale: 0.0,
+                };
+            }
+            _ => {}
+        }
+
+        let median_of_sorted = |s: &[f64]| {
+            let n = s.len();
+            if n % 2 == 1 {
+                s[n / 2]
+            } else {
+                (s[n / 2 - 1] + s[n / 2]) / 2.0
+            }
+        };
+
+        sorted.sort_by(f64::total_cmp);
+        let center = median_of_sorted(&sorted);
+        for value in sorted.iter_mut() {
+            *value = (*value - center).abs();
+        }
+        sorted.sort_by(f64::total_cmp);
+        let mad = median_of_sorted(&sorted);
+        RobustStats {
+            center,
+            scale: mad * MAD_TO_SIGMA,
+        }
+    }
+
+    /// Deterministic SplitMix64 PRNG so parity tests need no external crate.
+    struct SplitMix64(u64);
+
+    impl SplitMix64 {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn next_f64_signed(&mut self, scale: f64) -> f64 {
+            let unit = (self.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64);
+            (unit * 2.0 - 1.0) * scale
+        }
+    }
+
+    fn assert_robust_stats_bit_eq(actual: RobustStats, expected: RobustStats, label: &str) {
+        assert_eq!(
+            actual.center.to_bits(),
+            expected.center.to_bits(),
+            "{label}: center mismatch (actual={}, expected={})",
+            actual.center,
+            expected.center
+        );
+        assert_eq!(
+            actual.scale.to_bits(),
+            expected.scale.to_bits(),
+            "{label}: scale mismatch (actual={}, expected={})",
+            actual.scale,
+            expected.scale
+        );
+    }
+
+    #[test]
+    fn robust_stats_matches_sort_oracle_across_lengths_and_edge_cases() {
+        let mut scratch = Vec::new();
+        let mut check = |label: &str, values: &[f64]| {
+            let expected = robust_stats_sort_oracle(values);
+            assert_robust_stats_bit_eq(
+                RobustStats::from_values_with_scratch(values, &mut scratch),
+                expected,
+                label,
+            );
+            assert_robust_stats_bit_eq(RobustStats::from_values(values), expected, label);
+        };
+
+        // Explicit edge-case corpus: pinned/MAD=0, duplicates, negatives, extreme
+        // magnitudes (including finite differences that overflow to +inf), tiny
+        // subnormals/positives, mixed non-finites, and signed zeros.
+        check("empty", &[]);
+        check(
+            "only_non_finite",
+            &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY],
+        );
+        check("singleton", &[-17.25]);
+        check("singleton_with_non_finite", &[f64::NAN, 3.5, f64::INFINITY]);
+        check("all_equal_even", &[42.0; 4]);
+        check("all_equal_odd", &[42.0; 5]);
+        check(
+            "majority_equal_mad_zero",
+            &[7.0, 7.0, 7.0, 7.0, 100.0, -50.0],
+        );
+        check("duplicates_even", &[5.0, 1.0, 5.0, 2.0, 1.0, 2.0]);
+        check("duplicates_odd", &[5.0, 1.0, 5.0, 2.0, 1.0, 2.0, 5.0]);
+        check(
+            "negative_values",
+            &[-100.0, -50.0, -25.0, -75.0, -10.0, -90.0],
+        );
+        check(
+            "tiny_values",
+            &[1e-300, f64::MIN_POSITIVE, 5e-300, 2e-300, 0.0, -1e-300],
+        );
+        check("signed_zeros_odd", &[0.0, -0.0, 1.0]);
+        check("signed_zeros_even", &[0.0, -0.0, -0.0, 0.0]);
+        check("overflow_mad_pair", &[-f64::MAX, f64::MAX]);
+        check("overflow_abs_dev_odd", &[-f64::MAX, -f64::MAX, f64::MAX]);
+        check(
+            "overflow_abs_dev_even",
+            &[-f64::MAX, f64::MAX, f64::MAX, -f64::MAX],
+        );
+        check(
+            "large_with_non_finite",
+            &[
+                1e150,
+                f64::NAN,
+                -1e150,
+                2e150,
+                f64::NEG_INFINITY,
+                -2e150,
+                f64::INFINITY,
+            ],
+        );
+
+        let mut rng = SplitMix64(0x5eed_cafe_1234_5678);
+        let lengths = [0usize, 1, 2, 3, 4, 5, 29, 30, 31, 299, 300, 301];
+        for &len in &lengths {
+            for trial in 0..16 {
+                let mut values = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let pick = rng.next_u64() % 20;
+                    let v = match trial % 4 {
+                        // General signed values with occasional duplicates.
+                        0 => {
+                            if pick == 0 {
+                                12.5
+                            } else {
+                                rng.next_f64_signed(1_000.0)
+                            }
+                        }
+                        // Heavy duplicates / pinned clusters.
+                        1 => (rng.next_u64() % 3) as f64 * 10.0 - 10.0,
+                        // Mixed finite and non-finite entries.
+                        2 => match pick {
+                            0 => f64::NAN,
+                            1 => f64::INFINITY,
+                            2 => f64::NEG_INFINITY,
+                            _ => rng.next_f64_signed(1e6),
+                        },
+                        // Alternating tiny and large magnitudes.
+                        _ => {
+                            let scale = if pick < 10 { 1e-12 } else { 1e12 };
+                            rng.next_f64_signed(scale)
+                        }
+                    };
+                    values.push(v);
+                }
+                check(&format!("len={len} trial={trial}"), &values);
+            }
+        }
+    }
+
+    #[test]
+    fn robust_stats_with_scratch_clears_and_never_reallocates_after_warmup() {
+        let mut rng = SplitMix64(0xa110_c8ed_0000_0301);
+        let mut scratch = Vec::new();
+        let max_len = 301;
+
+        // Warm up at the maximum window length so capacity covers all subsequent calls.
+        let warmup: Vec<f64> = (0..max_len).map(|_| rng.next_f64_signed(500.0)).collect();
+        assert_robust_stats_bit_eq(
+            RobustStats::from_values_with_scratch(&warmup, &mut scratch),
+            robust_stats_sort_oracle(&warmup),
+            "warmup",
+        );
+        let warmed_capacity = scratch.capacity();
+        assert!(warmed_capacity >= max_len);
+
+        // Reuse the same buffer across shrinking/growing windows including empty
+        // and singleton windows to prove stale contents never leak and capacity
+        // never grows.
+        for &len in &[0usize, 1, 2, 3, 29, 30, 31, 299, 300, 301, 0, 1, 150, 301] {
+            let values: Vec<f64> = (0..len)
+                .map(|i| {
+                    if i % 17 == 0 {
+                        f64::NAN
+                    } else {
+                        rng.next_f64_signed(10_000.0)
+                    }
+                })
+                .collect();
+            let actual = RobustStats::from_values_with_scratch(&values, &mut scratch);
+            assert_robust_stats_bit_eq(
+                actual,
+                robust_stats_sort_oracle(&values),
+                &format!("reuse len={len}"),
+            );
+            assert_eq!(
+                scratch.capacity(),
+                warmed_capacity,
+                "scratch must not reallocate after warmup (len={len})"
+            );
+        }
     }
 }
