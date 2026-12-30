@@ -122,9 +122,10 @@ Notes:
 - `srctl` trims surrounding whitespace from `--config` and resolves relative
   paths from the working directory before checking or replacing files.
 - Before sending the token, `srctl` probes the agent configuration directory,
-  its `host-trust` subdirectory, directories containing legacy NATS
-  credentials (rejecting inaccessible or directory credential targets) and the
-  configured certificate directory for write access.
+  its `host-trust` subdirectory, directories containing legacy NATS credentials
+  and the configured certificate directory for write access. It skips missing
+  legacy credentials but stops if it cannot inspect a credential path or
+  the path names a directory.
   Omitting `--cert-dir` uses the platform default. If you explicitly pass
   `--cert-dir=""`, `srctl` checks `/etc/serviceradar/certs` before download
   and any different directory selected by the package afterward.
@@ -139,8 +140,8 @@ Notes:
   Even with `--force`, `srctl` first copies any existing `component.pem`,
   `component-key.pem` and `ca-chain.pem` to a timestamped directory alongside
   the certificate directory. If the copy fails, the agent configuration and
-  legacy NATS credentials stay in place. Otherwise, `srctl` moves those files
-  to timestamped backups.
+  legacy NATS credentials stay in place. After the snapshot succeeds, `srctl`
+  moves the legacy credentials and then the configuration to timestamped backups.
   The CA chain stays in place until replacement. Collector certificates and
   credentials stay in their original locations.
   Re-enrollment is also how an existing packaged Linux host publishes host-trust

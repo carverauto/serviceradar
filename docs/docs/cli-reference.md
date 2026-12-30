@@ -273,14 +273,11 @@ directory private because it contains credentials.
 
 ### Native collector files
 
-With `--token`, `srctl` runs destination preflight, relative-path resolution
-and service-account access checks before redeeming the token. After reading
-the bundle, both enrollment paths validate rewritten `nats-collector.creds`
-settings and log-collector launcher selection before publishing files; an
-invalid downloaded bundle can still consume a single-use token, while
-`--collector-bundle` does not redeem a token. See
+`srctl` checks destinations before redeeming `--token`. An invalid bundle can
+still consume the token because `srctl` validates its contents after download,
+before installing files. See
 [Native collector enrollment](./edge-agent-onboarding.md#native-collector-enrollment)
-for the exact credential settings, file modes and certificate rules.
+for service account access, credential paths, launcher settings and certificate rules.
 
 For agents, see [Edge Agent Onboarding](./edge-agent-onboarding.md).
 
