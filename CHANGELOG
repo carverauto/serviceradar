@@ -1,3 +1,36 @@
+# ServiceRadar v1.16.5
+
+This patch release adds the `gnmi-collector` first-party native add-on
+(`serviceradar-gnmi-addon`) so edge gNMI collectors can be delivered,
+configured, health-checked, upgraded, and rolled back through
+`serviceradar-agent` and **Settings > Agents > Add-ons**, disables the unused
+in-cluster `gnmi-collector` deployment in `helm/serviceradar/values-demo.yaml`,
+and fixes Device Details **Process Listeners** rendering by persisting bounded
+`local_processes.entries` snapshots in `Decoders.Process` and reading flat
+`local_processes.*` metadata in `VisibilityComponents`.
+
+## Highlights since v1.16.4
+
+- **First-party `gnmi-collector` native add-on (`serviceradar-gnmi-addon`):**
+  Add the `add-edge-collector-native-addons` OpenSpec and implement
+  `rust/gnmi-addon` (`addon-sdk` go-plugin sidecar wrapping
+  `CollectorDaemon::run_with_shutdown`), `addons/gnmi-collector/` (`addon.yaml`
+  `v0.1.0` + Draft 2020-12 `config.schema.json`), signed Bazel bundle wiring
+  (`serviceradar-addon-gnmi-collector`) in `build/native_addons/addon_inventory.bzl`,
+  CI version-bump enforcement across `rust/gnmi-addon/**` and
+  `rust/gnmi-collector/**`, and Elixir/Go/Rust config contract fixtures
+  (#8271, #8272).
+- **Disable unused in-cluster `gnmi-collector` in `demo`:** Set
+  `gnmiCollector.enabled: false` in `helm/serviceradar/values-demo.yaml` and
+  update Helm contract tests so `demo` relies on edge-managed gNMI collectors
+  instead of running idle in-cluster `pool-core-01` pods (#8270).
+- **Process Listeners tab fix:** Persist bounded (up to 256), deterministically
+  sorted listener entries into `local_processes.entries` in
+  `ServiceRadar.Inventory.Discovery.Decoders.Process` alongside existing
+  `summary_v1` counts, and fix `VisibilityComponents.process_listener_payload_entries/2`
+  so flat `local_processes.*` metadata renders every listening socket cleanly
+  without phantom rows (#8273).
+
 # ServiceRadar v1.16.4
 
 This patch release fixes the `rust/jetstream-pull` heartbeat-drain race that
