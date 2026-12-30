@@ -240,4 +240,23 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge gNMI streaming telemetry collector add-on (gnmi-collector:v1).
+        # Runs serviceradar-gnmi-collector as an unprivileged agent-sidecar
+        # go-plugin binary packaged as a signed per-arch pushed-artifact bundle.
+        "name": "gnmi_collector_addon_bundle",
+        "addon_id": "gnmi-collector",
+        "repository_name": "serviceradar-addon-gnmi-collector",
+        "language": "rust",
+        "binary": "//rust/gnmi-addon:serviceradar-gnmi-addon",
+        "binary_name": "serviceradar-gnmi-addon",
+        "platforms": [
+            ("linux", "amd64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/gnmi-collector:addon.yaml"),
+            ("config.schema.json", "//addons/gnmi-collector:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]

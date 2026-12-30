@@ -230,6 +230,37 @@ struct ActiveTarget {
 pub struct CollectorDaemon;
 
 impl CollectorDaemon {
+    pub fn validate_config(config: &DaemonConfig) -> Result<()> {
+        Self::validate_config_internal(config).map(|_| ())
+    }
+
+    fn validate_config_internal(
+        config: &DaemonConfig,
+    ) -> Result<(ValidatedNatsEndpoint, Option<DialOutTlsConfig>)> {
+        validate_pool_id(&config.pool_id)?;
+        ensure!(config.workers >= 1, "workers must be >= 1");
+        ensure!(config.batch.max_points > 0, "batch.max_points must be > 0");
+        ensure!(config.batch.max_bytes > 0, "batch.max_bytes must be > 0");
+        let nats_cfg = ValidatedNatsEndpoint::parse(config)?;
+        let dialout_tls = match (
+            config.dialout_listen_addr,
+            config.dialout_ca_file.as_deref(),
+            config.dialout_cert_file.as_deref(),
+            config.dialout_key_file.as_deref(),
+        ) {
+            (Some(_), Some(ca), Some(cert), Some(key)) => {
+                Some(DialOutTlsConfig::from_files(ca, cert, key)?)
+            }
+            (Some(_), _, _, _) => {
+                anyhow::bail!(
+                    "dialout_listen_addr requires dialout_ca_file, dialout_cert_file, and dialout_key_file for mTLS"
+                );
+            }
+            (None, _, _, _) => None,
+        };
+        Ok((nats_cfg, dialout_tls))
+    }
+
     pub fn run(config: DaemonConfig) -> Result<()> {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Self::run_with_shutdown(config, shutdown_tx, shutdown_rx)
@@ -240,11 +271,7 @@ impl CollectorDaemon {
         shutdown_tx: watch::Sender<bool>,
         shutdown_rx: watch::Receiver<bool>,
     ) -> Result<()> {
-        validate_pool_id(&config.pool_id)?;
-        ensure!(config.workers >= 1, "workers must be >= 1");
-        ensure!(config.batch.max_points > 0, "batch.max_points must be > 0");
-        ensure!(config.batch.max_bytes > 0, "batch.max_bytes must be > 0");
-        let nats_cfg = ValidatedNatsEndpoint::parse(&config)?;
+        let (nats_cfg, dialout_tls) = Self::validate_config_internal(&config)?;
 
         let worker_count = config.workers;
         let lease_mask = Arc::new(LeaseOwnershipMask::new());
@@ -262,23 +289,6 @@ impl CollectorDaemon {
             desired_txs.push(dtx);
             desired_rxs.push(drx);
         }
-
-        let dialout_tls = match (
-            config.dialout_listen_addr,
-            config.dialout_ca_file.as_deref(),
-            config.dialout_cert_file.as_deref(),
-            config.dialout_key_file.as_deref(),
-        ) {
-            (Some(_), Some(ca), Some(cert), Some(key)) => {
-                Some(DialOutTlsConfig::from_files(ca, cert, key)?)
-            }
-            (Some(_), _, _, _) => {
-                anyhow::bail!(
-                    "dialout_listen_addr requires dialout_ca_file, dialout_cert_file, and dialout_key_file for mTLS"
-                );
-            }
-            (None, _, _, _) => None,
-        };
 
         let (exit_tx, exit_rx) = std::sync::mpsc::channel::<()>();
         let mut handles: Vec<(String, thread::JoinHandle<Result<()>>)> =

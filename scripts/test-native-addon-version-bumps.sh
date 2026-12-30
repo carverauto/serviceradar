@@ -31,12 +31,15 @@ mkdir -p \
   "${fixture}/addons/rdp-adapter" \
   "${fixture}/rust/anomaly-addon/src/tests" \
   "${fixture}/addons/otel-collector" \
+  "${fixture}/addons/gnmi-collector" \
   "${fixture}/addons/bumblebee-scan" \
   "${fixture}/go/pkg/bumblebee" \
   "${fixture}/rust/rdp-adapter" \
   "${fixture}/rust/rdp-connector-probe" \
   "${fixture}/rust/otel-addon" \
   "${fixture}/rust/otel/src" \
+  "${fixture}/rust/gnmi-addon" \
+  "${fixture}/rust/gnmi-collector/src" \
   "${fixture}/rust/addon-sdk/src/bin" \
   "${fixture}/scripts" \
   "${fixture}/third_party/crate_mirror"
@@ -62,6 +65,9 @@ printf 'version: 0.1.0\n' >addons/otel-collector/addon.yaml
 printf '[package]\nname = "otel-addon"\nversion = "0.1.0"\n' >rust/otel-addon/Cargo.toml
 mkdir -p rust/otel/src
 printf 'pub fn collector() {}\n' >rust/otel/src/lib.rs
+printf 'version: 0.1.0\n' >addons/gnmi-collector/addon.yaml
+printf '[package]\nname = "serviceradar-gnmi-addon"\nversion = "0.1.0"\n' >rust/gnmi-addon/Cargo.toml
+printf 'pub fn gnmi_collector() {}\n' >rust/gnmi-collector/src/lib.rs
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
 printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
@@ -168,6 +174,18 @@ git add rust/otel/src/lib.rs
 git commit -qm "restore shared otel collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
+# The gNMI add-on binary includes the local collector crate.
+printf 'pub fn gnmi_collector() { /* changed payload */ }\n' >rust/gnmi-collector/src/lib.rs
+git add rust/gnmi-collector/src/lib.rs
+git commit -qm "change shared gnmi collector payload"
+expect_failure \
+  "gnmi-collector native add-on payload changed but addons/gnmi-collector/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'pub fn gnmi_collector() {}\n' >rust/gnmi-collector/src/lib.rs
+git add rust/gnmi-collector/src/lib.rs
+git commit -qm "restore shared gnmi collector payload"
+scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
 # The Bumblebee add-on binary depends on the shared scanner package, not just
 # its command wrapper. Changes there must be versioned as a new signed package.
 printf 'package bumblebee\n\nfunc ChangedPayload() {}\n' >go/pkg/bumblebee/runner.go
@@ -228,6 +246,7 @@ scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 # Direct JetStream output links both libraries. Start each comparison at the
 # last successful bump so it cannot hide the next missing version change.
 otel_manifest=addons/otel-collector/addon.yaml
+gnmi_manifest=addons/gnmi-collector/addon.yaml
 patch=0
 for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
   publisher_base="$(git rev-parse HEAD)"
@@ -235,6 +254,15 @@ for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats
   printf 'pub fn publish() {}\n' >"${source}"
   git add "${source}"
   git commit -qm "change OTEL publisher dependency"
+  if [[ "${source}" == rust/jetstream-push/* ]]; then
+    expect_failure \
+      "gnmi-collector native add-on payload changed but ${gnmi_manifest} stayed at 0.1.${patch}" \
+      scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+    gnmi_next=$((patch + 1))
+    printf 'version: 0.1.%s\n' "${gnmi_next}" >"${gnmi_manifest}"
+    git add "${gnmi_manifest}"
+    git commit -qm "version the updated gNMI collector"
+  fi
   expect_failure \
     "otel-collector native add-on payload changed but ${otel_manifest} stayed at 0.1.${patch}" \
     scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD

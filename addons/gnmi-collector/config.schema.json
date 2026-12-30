@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "gNMI Streaming Telemetry Collector Add-on Configuration",
+  "description": "Operator configuration delivered over the Configure RPC and parsed by serviceradar-gnmi-addon into a DaemonConfig for serviceradar-gnmi-collector.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pool_id", "nats"],
+  "properties": {
+    "pool_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Collector pool identifier used to scope desired target watches and fenced block leases."
+    },
+    "replica_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional replica identifier. Defaults to HOSTNAME or a process-local identifier."
+    },
+    "partition": {
+      "type": "string",
+      "minLength": 1,
+      "default": "default",
+      "description": "Partition identifier stamped on collector self-telemetry."
+    },
+    "workers": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2,
+      "description": "Number of shared-nothing per-core collector worker threads."
+    },
+    "nats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "NATS server and JetStream connectivity settings.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(nats|tls)://",
+          "description": "NATS endpoint URL using nats:// or tls:// without embedded userinfo."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional JetStream domain required for event acknowledgements."
+        },
+        "inbox_prefix": {
+          "type": "string",
+          "description": "Optional custom NATS reply inbox prefix."
+        },
+        "tls_first": {
+          "type": "boolean",
+          "default": false,
+          "description": "Perform the TLS handshake before reading the NATS protocol INFO line."
+        },
+        "creds_file": {
+          "type": "string",
+          "description": "Optional path to a NATS .creds file."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional TLS/mTLS settings. Inline *_pem fields take precedence over *_file paths and are materialized to mode-0600 temporary files for the active runtime only.",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "Path to the NATS CA certificate PEM file."
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "Path to the NATS client certificate PEM file."
+            },
+            "key_file": {
+              "type": "string",
+              "description": "Path to the NATS client private key PEM file."
+            },
+            "ca_pem": {
+              "type": "string",
+              "description": "Control-plane injected CA certificate PEM. Do not persist in an operator profile."
+            },
+            "cert_pem": {
+              "type": "string",
+              "description": "Control-plane injected client certificate PEM. Do not persist in an operator profile."
+            },
+            "key_pem": {
+              "type": "string",
+              "description": "Control-plane injected client private key PEM. Do not persist in an operator profile."
+            }
+          }
+        }
+      }
+    },
+    "desired_bucket": {
+      "type": "string",
+      "minLength": 1,
+      "default": "serviceradar-gnmi-desired",
+      "description": "NATS KV bucket holding desired gNMI targets."
+    },
+    "lease_bucket": {
+      "type": "string",
+      "minLength": 1,
+      "default": "gnmi_block_leases",
+      "description": "NATS KV bucket holding 128-block fenced leases."
+    },
+    "metrics_stream": {
+      "type": "string",
+      "minLength": 1,
+      "default": "metrics",
+      "description": "JetStream stream name for published MetricBatch payloads."
+    },
+    "events_stream": {
+      "type": "string",
+      "minLength": 1,
+      "default": "events",
+      "description": "JetStream stream name for published OCSF events."
+    },
+    "dialout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["listen_addr"],
+      "description": "Optional gnmidialout (grpctunnel + mTLS) listener settings.",
+      "properties": {
+        "listen_addr": {
+          "type": "string",
+          "description": "Socket address (host:port) for the gnmidialout listener."
+        },
+        "ca_file": {
+          "type": "string",
+          "description": "Path to the client CA certificate PEM file for dial-out mTLS."
+        },
+        "cert_file": {
+          "type": "string",
+          "description": "Path to the server certificate PEM file for dial-out mTLS."
+        },
+        "key_file": {
+          "type": "string",
+          "description": "Path to the server private key PEM file for dial-out mTLS."
+        }
+      }
+    },
+    "batch": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "MetricBatch flush thresholds.",
+      "properties": {
+        "max_points": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 256,
+          "description": "Maximum points per MetricBatch before flush."
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 262144,
+          "description": "Maximum encoded bytes per MetricBatch before flush."
+        },
+        "max_age_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 100,
+          "description": "Maximum batch age in milliseconds before flush."
+        }
+      }
+    }
+  }
+}

@@ -130,11 +130,13 @@ sh_test(
         "$(rootpath //addons/scalibr-endpoint-inventory:addon.yaml)",
         "$(rootpath //addons/anomaly-addon:addon.yaml)",
         "$(rootpath //addons/otel-collector:addon.yaml)",
+        "$(rootpath //addons/gnmi-collector:addon.yaml)",
     ],
     data = [
         "runfile_path.sh",
         "//addons/anomaly-addon:addon.yaml",
         "//addons/bumblebee-scan:addon.yaml",
+        "//addons/gnmi-collector:addon.yaml",
         "//addons/netprobe:addon.yaml",
         "//addons/otel-collector:addon.yaml",
         "//addons/powerdns:addon.yaml",

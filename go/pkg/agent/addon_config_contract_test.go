@@ -37,9 +37,10 @@ package agent
 //   - bumblebee-scan, scalibr-endpoint-inventory: Go binaries, decoded here
 //     with their importable config packages after the agent's real staged
 //     base-config merge (mergeAddonRuntimeConfig).
-//   - anomaly-addon, otel-collector, workload-identity: Rust binaries; the
-//     same fixtures are decoded by in-crate Rust tests
-//     (rust/anomaly-addon, rust/otel-addon, rust/workload-identity).
+//   - anomaly-addon, gnmi-collector, otel-collector, workload-identity: Rust
+//     binaries; the same fixtures are decoded by in-crate Rust tests
+//     (rust/anomaly-addon, rust/gnmi-addon, rust/otel-addon,
+//     rust/workload-identity).
 //   - rdp-adapter: has NO config decoder (stdio wire protocol, schema with
 //     zero properties); the contract is that core delivers no config bytes.
 
