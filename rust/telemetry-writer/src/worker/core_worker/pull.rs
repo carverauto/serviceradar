@@ -384,6 +384,12 @@ impl CoreWorker {
             {
                 return processed > 0;
             }
+            let Some(session) = self.bindings[bi].session.as_mut() else {
+                return processed > 0;
+            };
+            if !session.capacity().has_active_pull() && session.buffered_usage().0 == 0 {
+                session.drain_ready();
+            }
             let Some(session) = self.bindings[bi].session.as_ref() else {
                 return processed > 0;
             };

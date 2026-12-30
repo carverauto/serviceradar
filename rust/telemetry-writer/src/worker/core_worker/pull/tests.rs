@@ -341,7 +341,9 @@ fn concurrent_busy_bindings_share_worker_budget_without_starvation() {
 
 #[test]
 fn zero_pending_deliveries_stay_busy_until_idle_and_terminated_pulls_back_off() {
-    use jetstream_pull::PullSettlementReason::{ServerNoMessages, ServerTerminated};
+    use jetstream_pull::PullSettlementReason::{
+        BatchComplete, ByteBudgetExhausted, ServerNoMessages, ServerTerminated,
+    };
 
     let binding = *crate::worker::routing::BINDINGS
         .iter()
@@ -387,15 +389,34 @@ fn zero_pending_deliveries_stay_busy_until_idle_and_terminated_pulls_back_off() 
     let second_wake = state.next_pull_at.expect("second backoff scheduled");
     assert_eq!(second_wake - first_wake, Duration::from_millis(500));
 
-    // A subsequent delivery clears backoff and restores busy batching.
+    // Normal batch/byte settlements keep busy bindings busy, clear backoff, and reset ladder.
     state.observe_delivery(0, second_wake);
     assert!(state.is_busy());
     assert_eq!(state.next_pull_at, None);
-    state.apply_settlement(&ServerTerminated("transient".into()), 0, second_wake);
-    assert_eq!(
-        state.next_pull_at.unwrap() - second_wake,
-        Duration::from_millis(250)
-    );
+    for reason in [BatchComplete, ByteBudgetExhausted] {
+        // Prime a busy binding with an elevated backoff from a prior error settlement.
+        state.observe_delivery(0, second_wake);
+        state.apply_settlement(&ServerTerminated("transient".into()), 1, second_wake);
+        assert_eq!(
+            state.next_pull_at.unwrap() - second_wake,
+            Duration::from_millis(250)
+        );
+        state.apply_settlement(&ServerTerminated("transient".into()), 1, second_wake);
+        assert_eq!(
+            state.next_pull_at.unwrap() - second_wake,
+            Duration::from_millis(500)
+        );
+        assert!(state.is_busy());
+        // Must clear backoff, reset the ladder to 250ms, and stay busy even with received_messages=0.
+        state.apply_settlement(&reason, 0, second_wake);
+        assert!(state.is_busy());
+        assert_eq!(state.next_pull_at, None);
+        state.apply_settlement(&ServerTerminated("transient".into()), 0, second_wake);
+        assert_eq!(
+            state.next_pull_at.unwrap() - second_wake,
+            Duration::from_millis(250)
+        );
+    }
 }
 
 #[tokio::test]

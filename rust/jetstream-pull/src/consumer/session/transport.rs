@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream::Message;
-use async_nats::{StatusCode, Subscriber};
+use async_nats::{HeaderMap, StatusCode, Subject};
 use futures::{FutureExt, StreamExt};
 use tracing::{trace, warn};
 
@@ -13,6 +13,21 @@ use crate::ack::AckHandle;
 use crate::capacity::{PullSettlement, PullSettlementReason};
 use crate::consumer::PulledMessage;
 use crate::{PullError, Result};
+
+pub(super) fn batch_completed_reason(headers: Option<&HeaderMap>) -> PullSettlementReason {
+    let parse = |name| {
+        headers
+            .and_then(|h| h.get(name))
+            .and_then(|v| v.as_str().parse::<u64>().ok())
+    };
+    let pending_messages = parse("Nats-Pending-Messages");
+    let pending_bytes = parse("Nats-Pending-Bytes");
+    if pending_messages.is_some_and(|n| n > 0) && pending_bytes == Some(0) {
+        PullSettlementReason::ByteBudgetExhausted
+    } else {
+        PullSettlementReason::BatchComplete
+    }
+}
 
 pub(super) fn recovery_wait(info: &async_nats::jetstream::consumer::Info) -> Duration {
     let schedule = &info.config.backoff;
@@ -39,6 +54,29 @@ impl PullSession {
             return None;
         }
         self.in_flight.next_heartbeat(self.progress_interval())
+    }
+
+    pub(super) async fn ensure_subscriber(&mut self) -> Result<()> {
+        if self.subscriber.is_some() {
+            return Ok(());
+        }
+        let wildcard = Subject::from(format!("{}.*", self.inbox_prefix));
+        let mut subscriber = self
+            .client
+            .subscribe(wildcard)
+            .await
+            .map_err(|err| PullError::Subscribe(err.to_string()))?;
+        if let Err(err) = self.client.flush().await {
+            let _ = subscriber.unsubscribe().await;
+            return Err(PullError::Subscribe(err.to_string()));
+        }
+        self.subscriber = Some(subscriber);
+        Ok(())
+    }
+
+    pub(super) fn drop_subscriber(&mut self) {
+        self.active_inbox = None;
+        drop(self.subscriber.take());
     }
 
     pub(super) fn accept_message(
@@ -70,12 +108,27 @@ impl PullSession {
         ))
     }
 
-    fn drain_subscriber(&mut self, subscriber: &mut Subscriber) {
-        while let Some(Some(raw)) = subscriber.next().now_or_never() {
-            if raw.status.unwrap_or(StatusCode::OK) != StatusCode::OK {
-                continue;
+    pub(super) fn drain_subscriber_nonblocking(&mut self) {
+        debug_assert!(!self.capacity.has_active_pull());
+        let mut ready = Vec::new();
+        let mut closed = false;
+        if let Some(subscriber) = self.subscriber.as_mut() {
+            while let Some(item) = subscriber.next().now_or_never() {
+                let Some(raw) = item else {
+                    closed = true;
+                    break;
+                };
+                if raw.status.unwrap_or(StatusCode::OK) == StatusCode::OK {
+                    ready.push(raw);
+                }
             }
-            match self.accept_message(raw, Instant::now()) {
+        }
+        if closed {
+            self.subscriber = None;
+        }
+        let now = Instant::now();
+        for raw in ready {
+            match self.accept_message(raw, now) {
                 Ok((pulled, _)) => self.buffered.push_back(pulled),
                 Err(err) => warn!(
                     stream = %self.stream_name(),
@@ -138,10 +191,8 @@ impl PullSession {
             released_bytes = settlement.released_bytes,
             "settled pull request"
         );
-        if let Some(mut subscriber) = self.subscriber.take() {
-            self.drain_subscriber(&mut subscriber);
-        }
-        self.inbox = None;
+        self.active_inbox = None;
+        self.drain_subscriber_nonblocking();
         self.last_settlement = Some(settlement);
     }
 }
