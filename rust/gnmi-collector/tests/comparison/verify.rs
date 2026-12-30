@@ -7,9 +7,8 @@ use super::Load;
 use anyhow::{Context, Result, bail, ensure};
 use async_nats::jetstream::{consumer::pull::OrderedConfig, stream::Stream};
 use prost::Message;
-use serviceradar_gnmi_collector::{
-    batch::Route,
-    gnmi::{SubscribeResponse, subscribe_response::Response, typed_value::Value},
+use serviceradar_gnmi_collector::gnmi::{
+    SubscribeResponse, subscribe_response::Response, typed_value::Value,
 };
 use serviceradar_metric_proto::{MetricBatch, MetricValueType};
 use std::{
@@ -17,6 +16,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio_stream::StreamExt;
+
+const NATIVE_SUBJECTS: [&str; 4] = [
+    "metrics.v1.b041.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTA",
+    "metrics.v1.b026.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTE",
+    "metrics.v1.b000.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTI",
+    "metrics.v1.b026.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTM",
+];
 
 struct Counter {
     device: String,
@@ -47,7 +53,7 @@ impl Counter {
         Ok(second)
     }
 
-    fn native(&mut self, batch: MetricBatch, header: Option<&str>) -> Result<usize> {
+    fn native(&mut self, batch: MetricBatch, header: Option<&str>, load: Load) -> Result<usize> {
         ensure!(
             !batch.ingress_id.is_empty() && header == Some(batch.ingress_id.as_str()),
             "missing or mismatched message ID"
@@ -65,9 +71,32 @@ impl Counter {
             bail!("expected one metric")
         };
         ensure!(
-            metric.name == "gnmi.interface.in_octets" && !metric.points.is_empty(),
-            "missing in-octets points"
+            metric.name == "gnmi.interface.in_octets",
+            "unexpected metric name"
         );
+        let count = metric.points.len();
+        if self.seen == 0 {
+            ensure!(
+                count == 1,
+                "{}: expected 1-point snapshot batch, got {count}",
+                self.device
+            );
+        } else {
+            ensure!(
+                (1..=load.points).contains(&count),
+                "{}: batch size {count} outside 1..={}",
+                self.device,
+                load.points
+            );
+            if load.updates_per_notif == load.points {
+                ensure!(
+                    count == load.points,
+                    "{}: expected {}-point batch, got {count}",
+                    self.device,
+                    load.points
+                );
+            }
+        }
         let mut second = 0;
         for point in &metric.points {
             let [attr] = point.attributes.as_slice() else {
@@ -86,7 +115,7 @@ impl Counter {
         Ok(second)
     }
 
-    fn reference(&mut self, response: SubscribeResponse) -> Result<usize> {
+    fn reference(&mut self, response: SubscribeResponse, load: Load) -> Result<usize> {
         let notification = match response.response {
             Some(Response::SyncResponse(true)) => {
                 ensure!(self.seen == 1 && !self.synced, "out-of-order sync");
@@ -96,10 +125,15 @@ impl Counter {
             Some(Response::Update(n)) => n,
             _ => bail!("invalid response"),
         };
+        let expected_updates = if self.seen == 0 {
+            1
+        } else {
+            load.updates_per_notif
+        };
         ensure!(
             notification.prefix.is_none()
                 && notification.delete.is_empty()
-                && !notification.update.is_empty(),
+                && notification.update.len() == expected_updates,
             "unexpected notification shape"
         );
         let mut second = 0;
@@ -139,15 +173,42 @@ pub async fn stored(
         before.first_sequence == 1 && before.last_sequence == before.messages,
         "stream has gaps"
     );
+    if reference {
+        let expected_messages =
+            (load.devices * (2 + load.rounds * (load.ports / load.updates_per_notif))) as u64;
+        ensure!(
+            before.messages == expected_messages,
+            "expected {expected_messages} reference messages, stored {}",
+            before.messages
+        );
+    } else if load.updates_per_notif == load.points {
+        let expected_messages =
+            (load.devices * (1 + load.rounds * (load.ports / load.points))) as u64;
+        ensure!(
+            before.messages == expected_messages,
+            "expected {expected_messages} native messages, stored {}",
+            before.messages
+        );
+    } else {
+        let min_messages =
+            (load.devices * (1 + (load.rounds * load.ports).div_ceil(load.points))) as u64;
+        let max_messages = (load.devices * (1 + load.rounds * load.ports)) as u64;
+        ensure!(
+            (min_messages..=max_messages).contains(&before.messages),
+            "stored {} native messages outside {min_messages}..={max_messages}",
+            before.messages
+        );
+    }
     let mut targets = HashMap::new();
     for id in 0..load.devices {
         let device = format!("device-{id}");
         let name = if reference {
             format!("telemetry.{device}.octets")
         } else {
-            Route::new("test", "reader", &device)
-                .map_err(anyhow::Error::msg)?
-                .subject()
+            NATIVE_SUBJECTS
+                .get(id)
+                .copied()
+                .context("missing native subject fixture")?
                 .to_owned()
         };
         targets.insert(
@@ -179,14 +240,14 @@ pub async fn stored(
             .context("unexpected subject")?;
         let first_round = counter.seen.saturating_sub(1) / load.ports;
         let last = if reference {
-            counter.reference(SubscribeResponse::decode(msg.payload.clone())?)?
+            counter.reference(SubscribeResponse::decode(msg.payload.clone())?, load)?
         } else {
             let header = msg
                 .headers
                 .as_ref()
                 .and_then(|h| h.get("Nats-Msg-Id"))
                 .map(|h| h.as_str());
-            counter.native(MetricBatch::decode(msg.payload.clone())?, header)?
+            counter.native(MetricBatch::decode(msg.payload.clone())?, header, load)?
         };
         ensure!(last <= load.rounds, "extra point");
         for (r, lag) in latencies

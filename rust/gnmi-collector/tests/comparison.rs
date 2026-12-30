@@ -39,46 +39,35 @@ struct Load {
     flush_ms: usize,
 }
 
-impl Load {
-    fn parse(s: &str) -> Result<Self> {
-        let values = s
-            .split(',')
-            .map(str::parse::<usize>)
-            .collect::<Result<Vec<_>, _>>()?;
-        let [
-            devices,
-            workers,
-            ports,
-            rounds,
-            updates_per_notif,
-            points,
-            flush_ms,
-        ] = values[..]
-        else {
-            bail!("GNMI_LOAD needs devices,workers,ports,rounds,updates_per_notif,points,flush_ms");
-        };
-        ensure!(
-            (1..=512).contains(&devices)
-                && (1..=devices.min(32)).contains(&workers)
-                && (1..=128).contains(&ports)
-                && (1..=30).contains(&rounds)
-                && updates_per_notif > 0
-                && ports.is_multiple_of(updates_per_notif)
-                && (1..=256).contains(&points)
-                && (1..=500).contains(&flush_ms),
-            "out of bounds or updates_per_notif does not divide ports"
-        );
-        Ok(Self {
-            devices,
-            workers,
-            ports,
-            rounds,
-            updates_per_notif,
-            points,
-            flush_ms,
-        })
-    }
-}
+const SCENARIOS: [Load; 3] = [
+    Load {
+        devices: 4,
+        workers: 2,
+        ports: 8,
+        rounds: 2,
+        updates_per_notif: 1,
+        points: 1,
+        flush_ms: 5,
+    },
+    Load {
+        devices: 4,
+        workers: 2,
+        ports: 8,
+        rounds: 2,
+        updates_per_notif: 1,
+        points: 8,
+        flush_ms: 5,
+    },
+    Load {
+        devices: 4,
+        workers: 2,
+        ports: 8,
+        rounds: 2,
+        updates_per_notif: 8,
+        points: 8,
+        flush_ms: 5,
+    },
+];
 
 async fn collect(
     id: usize,
@@ -129,7 +118,16 @@ async fn collect(
     let mut remaining = load.ports * load.rounds;
     while remaining > 0 {
         match sub.step(publisher, "metrics").await? {
-            Event::Stored { points, .. } if (1..=remaining).contains(&points) => {
+            Event::Stored { points, .. }
+                if (1..=remaining.min(load.points)).contains(&points) =>
+            {
+                if load.updates_per_notif == load.points {
+                    ensure!(
+                        points == load.points,
+                        "device-{id}: expected {}-point batch, got {points}",
+                        load.points
+                    );
+                }
                 remaining -= points;
                 messages += 1;
             }
@@ -205,16 +203,7 @@ async fn timeout_worker(f: impl Future<Output = Result<u64>>) -> Result<u64> {
 
 async fn compare() -> Result<()> {
     let reference = env::var_os("GNMIC_BIN").map(fs::canonicalize).transpose()?;
-    let scenarios = match env::var("GNMI_LOAD") {
-        Ok(s) => vec![Load::parse(&s)?],
-        Err(env::VarError::NotPresent) => vec![
-            Load::parse("4,2,8,2,1,1,5")?,
-            Load::parse("4,2,8,2,1,8,5")?,
-            Load::parse("4,2,8,2,8,8,5")?,
-        ],
-        Err(e) => return Err(e.into()),
-    };
-    for load in scenarios {
+    for load in SCENARIOS {
         println!("{load:?}");
         {
             let mut setup = Setup::new(load, "metrics").await?;

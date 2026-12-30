@@ -30,6 +30,7 @@ const EDGE: &str = "edge_00000000000040008000000000000001";
 const HUB: &str = "hub";
 const NAME: &str = "metrics";
 const RAW: &str = "metrics.>";
+const SUBJECT: &str = "metrics.v1.b041.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTA";
 const CONTROL: &str = "serviceradar.control.probe";
 const POLL: Duration = Duration::from_millis(50);
 
@@ -256,7 +257,7 @@ async fn run() -> Result<()> {
         expected.push(publish(&edge_js, &route, 1).await?);
         caught_up(&mut dest, 1).await?;
         no_forwarding(raw).await?;
-        verify(&mut dest, route.subject(), &expected).await?;
+        verify(&mut dest, SUBJECT, &expected).await?;
     }
     server.crash()?;
     for n in 2..=51 {
@@ -271,7 +272,7 @@ async fn run() -> Result<()> {
     caught_up(&mut local, 52).await?;
     caught_up(&mut dest, 52).await?;
     no_forwarding(raw).await?;
-    verify(&mut dest, route.subject(), &expected).await?;
+    verify(&mut dest, SUBJECT, &expected).await?;
     Ok(())
 }
 

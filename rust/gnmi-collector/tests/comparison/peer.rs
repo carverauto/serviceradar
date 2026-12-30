@@ -50,7 +50,6 @@ pub async fn start(
         updates_per_notif > 0 && ports.is_multiple_of(updates_per_notif),
         "updates_per_notif must divide ports"
     );
-    // CLI bounds ensure disjoint ranges, including the initial snapshot.
     let first = FIRST_COUNTER + device as u64 * 1_000_000;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let addr = listener.local_addr()?;
