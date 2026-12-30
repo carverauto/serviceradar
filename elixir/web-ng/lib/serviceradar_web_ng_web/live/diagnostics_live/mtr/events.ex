@@ -117,7 +117,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
          |> assign(:show_bulk_mtr_modal, false)
          |> assign(:bulk_mtr_error, nil)
          |> put_flash(:info, "Bulk MTR job queued for #{target_count} targets")
-         |> Loader.refresh_diagnostics()}
+         |> Loader.start_refresh_diagnostics()}
 
       {:error, :permission_revoked} ->
         {:noreply, put_flash(socket, :error, @run_denied)}
@@ -146,7 +146,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
   def handle_info({:mtr_trace_ingested, _event}, socket), do: {:noreply, Loader.schedule_refresh(socket)}
 
   def handle_info(:refresh_diagnostics, socket) do
-    {:noreply, socket |> assign(:refresh_timer, nil) |> Loader.refresh_diagnostics()}
+    {:noreply, socket |> assign(:refresh_timer, nil) |> Loader.start_refresh_diagnostics()}
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -184,12 +184,15 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr.Events do
      |> assign(:mtr_error, nil)
      |> assign(:mtr_command_id, command_id)
      |> put_flash(:info, "MTR trace queued")
-     |> Loader.refresh_diagnostics()}
+     |> Loader.start_refresh_diagnostics()}
   end
 
   defp mtr_dispatched(socket, command_id, false) do
     {:noreply,
-     socket |> assign(:mtr_command_id, command_id) |> put_flash(:info, "MTR trace queued") |> Loader.refresh_diagnostics()}
+     socket
+     |> assign(:mtr_command_id, command_id)
+     |> put_flash(:info, "MTR trace queued")
+     |> Loader.start_refresh_diagnostics()}
   end
 
   defp mtr_error(socket, message, true), do: {:noreply, assign(socket, :mtr_error, message)}

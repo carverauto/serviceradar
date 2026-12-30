@@ -41,6 +41,12 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
 
     socket =
       socket
+      |> cancel_prior_async(:netflow_flows_load, socket.assigns[:netflow_flows_request_ref])
+      |> cancel_prior_async(:netflow_open_flow, socket.assigns[:netflow_open_flow_request_ref])
+      |> assign(:netflow_flows_request_ref, nil)
+      |> assign(:netflow_open_flow_request_ref, nil)
+      |> assign(:netflow_flows_loading?, false)
+      |> assign(:netflow_open_first_pending?, false)
       |> assign(:pagination_page, page)
       |> FlowList.load_flows_list(load_params, state)
 
@@ -166,6 +172,9 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
 
     {:noreply,
      socket
+     |> cancel_prior_async(:netflow_open_flow, socket.assigns[:netflow_open_flow_request_ref])
+     |> assign(:netflow_open_flow_request_ref, nil)
+     |> assign(:netflow_open_first_pending?, false)
      |> assign(:selected_flow, selected)
      |> assign(:selected_flow_context, context)
      |> assign(:arin_lookup, %{})}
@@ -174,6 +183,9 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
   def handle_event("netflow_close", _params, socket) do
     {:noreply,
      socket
+     |> cancel_prior_async(:netflow_open_flow, socket.assigns[:netflow_open_flow_request_ref])
+     |> assign(:netflow_open_flow_request_ref, nil)
+     |> assign(:netflow_open_first_pending?, false)
      |> assign(:selected_flow, nil)
      |> assign(:selected_flow_context, %{})
      |> assign(:arin_lookup, %{})}
@@ -337,4 +349,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
        )}
     end
   end
+
+  defp cancel_prior_async(socket, name, ref) when is_reference(ref), do: cancel_async(socket, {name, ref})
+  defp cancel_prior_async(socket, _name, _ref), do: socket
 end

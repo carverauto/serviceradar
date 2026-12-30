@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.ChartPanel do
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.QueryState,
     only: [dim_human_label: 1, dims_from_state: 1, sanitize_sankey_dims: 1]
 
+  alias ServiceRadarWebNGWeb.NetflowLive.ChartState
   alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.EmptyState
 
   attr(:visualize, :map, required: true)
@@ -15,21 +16,43 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.ChartPanel do
     ~H"""
     <div class="sr-ui-card bg-sr-surface border border-sr-line">
       <div class="sr-ui-card-body gap-3">
+        <% chart_loading? = Map.get(assigns, :netflow_chart_loading?, false) %>
+        <% chart_disabled_state = ChartState.disabled_from_srql(@srql) %>
         <% chart_empty_state = EmptyState.effective(@srql, @netflow_chart_empty_state) %>
 
         <div class="flex items-center justify-between gap-3">
-          <div class="text-sm font-semibold">Chart</div>
+          <div class="flex items-center gap-2">
+            <div class="text-sm font-semibold">Chart</div>
+            <span
+              :if={chart_loading? and is_nil(chart_disabled_state)}
+              id="netflow-chart-loading-badge"
+              class="text-[11px] text-sr-muted"
+            >
+              Loading…
+            </span>
+          </div>
           <div class="text-[11px] text-sr-muted font-mono">
             {Map.get(@netflow_viz_state, "graph")}
           </div>
         </div>
 
+        <div
+          :if={chart_loading? and is_nil(chart_disabled_state)}
+          id="netflow-chart-loading"
+          class="flex h-72 w-full items-center justify-center rounded-lg border border-sr-line bg-sr-subtle/20 text-xs text-sr-muted"
+        >
+          <span class="animate-pulse">Loading flow chart…</span>
+        </div>
+
         <EmptyState.render
-          :if={is_map(chart_empty_state)}
+          :if={not (chart_loading? and is_nil(chart_disabled_state)) and is_map(chart_empty_state)}
           state={chart_empty_state}
         />
 
-        <div :if={is_nil(chart_empty_state)} class="h-72 w-full">
+        <div
+          :if={not (chart_loading? and is_nil(chart_disabled_state)) and is_nil(chart_empty_state)}
+          class="h-72 w-full"
+        >
           <%= case Map.get(@netflow_viz_state, "graph") do %>
             <% "sankey" -> %>
               <% sankey_dims =

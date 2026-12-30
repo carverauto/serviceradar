@@ -49,6 +49,8 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
      |> assign(:show_bulk_mtr_modal, false)
      |> assign(:bulk_mtr_form, to_form(Config.default_bulk_mtr_form(), as: :bulk_mtr))
      |> assign(:bulk_mtr_error, nil)
+     |> assign(:loading_diagnostics?, false)
+     |> assign(:diagnostics_request_ref, nil)
      |> assign(:refresh_timer, nil)
      |> SRQLQueryPanel.init_srql("mtr_traces", default_limit: default_limit)}
   end
@@ -72,7 +74,16 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.Mtr do
         max_limit: Config.max_limit()
       )
 
-    {:noreply, Loader.refresh_diagnostics(socket)}
+    if connected?(socket) do
+      {:noreply, Loader.start_refresh_diagnostics(socket)}
+    else
+      {:noreply, assign(socket, :loading_diagnostics?, true)}
+    end
+  end
+
+  @impl true
+  def handle_async(name, result, socket) do
+    {:noreply, Loader.handle_async_result(name, result, socket)}
   end
 
   @impl true

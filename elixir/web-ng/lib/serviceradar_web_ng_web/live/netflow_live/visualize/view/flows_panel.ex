@@ -46,8 +46,17 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowsPanel do
               {@window_label}
             </div>
           </div>
-          <div class="text-[11px] text-sr-muted font-mono">
-            limit:{@limit}
+          <div class="flex items-center gap-2">
+            <span
+              :if={Map.get(assigns, :netflow_flows_loading?, false)}
+              id="netflow-flows-loading"
+              class="text-[11px] text-sr-muted animate-pulse"
+            >
+              Loading flows…
+            </span>
+            <div class="text-[11px] text-sr-muted font-mono">
+              limit:{@limit}
+            </div>
           </div>
         </div>
 

@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrRunPermissionTest do
     test "queues nothing for a user who may not run scans", %{conn: conn, agent_id: agent_id} do
       conn = log_in_user(conn, AshTestHelpers.viewer_user_fixture())
       {:ok, view, _html} = live(conn, ~p"/diagnostics/mtr")
+      render_async(view)
 
       refute has_element?(view, "button[phx-click='open_mtr_modal']")
       refute has_element?(view, "button[phx-click='open_bulk_mtr_modal']")
@@ -43,6 +44,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrRunPermissionTest do
     test "records the operator who asked on every queued command", %{conn: conn, agent_id: agent_id} do
       operator = AshTestHelpers.operator_user_fixture()
       {:ok, view, _html} = conn |> log_in_user(operator) |> live(~p"/diagnostics/mtr")
+      render_async(view)
 
       assert has_element?(view, "button[phx-click='open_mtr_modal']")
       assert has_element?(view, "button[phx-click='open_bulk_mtr_modal']")
@@ -59,6 +61,7 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrRunPermissionTest do
     test "a bulk target query reads only what the operator may read", %{conn: conn, agent_id: agent_id} do
       conn = log_in_user(conn, AshTestHelpers.operator_user_fixture())
       {:ok, view, _html} = live(conn, ~p"/diagnostics/mtr")
+      render_async(view)
       view |> element("button[phx-click='open_bulk_mtr_modal']") |> render_click()
 
       denied = "You do not have permission to query these SRQL targets"

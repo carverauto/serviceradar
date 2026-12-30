@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowList do
   @moduledoc false
 
-  import Phoenix.Component, only: [assign: 3]
+  import Phoenix.Component, only: [assign: 2, assign: 3]
 
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowAccess,
     only: [enrich_flow_rows_with_attribution: 1, flow_get: 2]
@@ -54,21 +54,24 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowList do
   def load_srql_assigns(socket, other, uri, limit), do: load_srql_assigns(socket, to_string(other || ""), uri, limit)
 
   def load_flows_list(socket, params, %{} = state) do
-    srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
-    scope = socket.assigns.current_scope
-
     chart_query = Map.get(socket.assigns.srql, :query) || ""
+    limit = Map.get(socket.assigns, :limit, @default_limit)
+    assign(socket, fetch_flows_list(chart_query, params, state, socket.assigns.current_scope, limit))
+  end
+
+  def fetch_flows_list(chart_query, params, %{} = state, scope, limit \\ @default_limit) do
+    srql_module = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+
     fallback_time = Map.get(state, "time", @default_time)
 
     list_query =
-      chart_query
+      (chart_query || "")
       |> flows_list_base_query(fallback_time)
       |> ensure_sort_time_desc()
 
     display_window = TimeWindow.display_window_from_query(list_query, fallback_time)
 
     cursor = params |> Map.get("cursor") |> normalize_optional_string()
-    limit = Map.get(socket.assigns, :limit, @default_limit)
 
     {flows, pagination} =
       case srql_module.query(list_query, %{cursor: cursor, limit: limit, scope: scope}) do
@@ -82,20 +85,22 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowList do
           {[], %{}}
       end
 
-    socket
-    |> assign(:flows, flows)
-    |> assign(:flows_pagination, pagination)
-    |> assign(:rdns_map, rdns_map_for_flows(flows, scope))
-    |> assign(:geo_iso2_map, geo_iso2_map_for_flows(flows, scope))
-    |> assign(:flows_window, display_window)
+    %{
+      flows: flows,
+      flows_pagination: pagination,
+      rdns_map: rdns_map_for_flows(flows, scope),
+      geo_iso2_map: geo_iso2_map_for_flows(flows, scope),
+      flows_window: display_window
+    }
   rescue
     _ ->
-      socket
-      |> assign(:flows, [])
-      |> assign(:flows_pagination, %{})
-      |> assign(:rdns_map, %{})
-      |> assign(:geo_iso2_map, %{})
-      |> assign(:flows_window, nil)
+      %{
+        flows: [],
+        flows_pagination: %{},
+        rdns_map: %{},
+        geo_iso2_map: %{},
+        flows_window: nil
+      }
   end
 
   def ensure_sort_time_desc(query) when is_binary(query) do
