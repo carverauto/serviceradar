@@ -393,8 +393,10 @@ fn snapshot_hot_reload_toggles_interface_class_denylist_and_eval_interval() {
 
 #[test]
 fn max_series_evicts_stale_entries_and_counts_drops_at_capacity() {
-    let mut scorer_cfg = ScorerConfig::default();
-    scorer_cfg.max_series = 2;
+    let scorer_cfg = ScorerConfig {
+        max_series: 2,
+        ..Default::default()
+    };
     let mut state = ScorerBlockState::new(0, ResolvedRuntimeConfig::from_defaults(&scorer_cfg));
 
     // Seed two active series at BASE_NS.
