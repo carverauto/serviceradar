@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "security_events",
       label: "Security audit events",
+      route: "/explore",
       exact_fields: ["search"],
       address_fields: ["ip"],
       default_time: "last_24h",
@@ -236,6 +237,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "addon_statuses",
       label: "Add-on Statuses",
+      route: "/explore",
       default_time: "",
       default_sort_field: "reported_at",
       default_sort_dir: "desc",
@@ -247,6 +249,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "plugin_fleet",
       label: "WASM Plugin Fleet",
+      route: "/explore",
       default_time: "",
       default_sort_field: "category",
       default_sort_dir: "asc",
@@ -398,7 +401,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "merge_audit",
       label: "Device Merges",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "created_at",
       default_sort_dir: "desc",
@@ -421,7 +424,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_revival_audit",
       label: "Device Revivals",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "revived_at",
       default_sort_dir: "desc",
@@ -469,7 +472,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_identifiers",
       label: "Device Identifiers",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "last_seen",
       default_sort_dir: "desc",
@@ -504,7 +507,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_reconciliation_runs",
       label: "Identity Reconciliation Runs",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "started_at",
       default_sort_dir: "desc",
@@ -536,7 +539,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_evidence_edges",
       label: "Identity Evidence",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "depth",
       default_sort_dir: "asc",
@@ -561,7 +564,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_decisions",
       label: "Identity Decisions",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       default_sort_field: "last_decided_at",
       default_sort_dir: "desc",
@@ -711,7 +714,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "sweep_results",
       label: "Sweep Results",
-      route: "/devices",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "inserted_at",
       default_sort_dir: "desc",
@@ -733,7 +736,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "sweep_coverage",
       label: "Sweep Coverage",
-      route: "/devices",
+      route: "/explore",
       default_time: "last_30d",
       default_sort_field: "day",
       default_sort_dir: "desc",
@@ -747,7 +750,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_sweep_overlap",
       label: "Sweep Declared vs Observed",
-      route: "/devices",
+      route: "/explore",
       default_time: "",
       # Deliberately blank. `declared_not_observed` rows carry a NULL
       # `last_seen_at` by construction -- never observed is what makes them the
@@ -1149,6 +1152,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_outages",
       label: "Horizon Outages",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1183,6 +1187,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_bgp",
       label: "Horizon BGP Anomalies",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1212,6 +1217,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_zombies",
       label: "Horizon BGP Zombies",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1236,6 +1242,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_paths",
       label: "Horizon Multipath Hops",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1276,6 +1283,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_isp_accountability",
       label: "Horizon ISP Accountability",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "bucket_hour",
       default_sort_dir: "desc",
@@ -2236,7 +2244,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "rum",
       label: "Web RUM",
-      route: "/dashboards/web-rum",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -2408,7 +2416,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_inventory_status",
       label: "Endpoint Inventory Status",
-      route: "/dashboards/endpoint-inventory",
+      route: "/explore",
       default_time: "",
       default_sort_field: "last_scan_at",
       default_sort_dir: "desc",
@@ -2433,7 +2441,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_packages",
       label: "Endpoint Packages",
-      route: "/dashboards/endpoint-inventory",
+      route: "/explore",
       default_time: "",
       default_sort_field: "updated_at",
       default_sort_dir: "desc",
@@ -2473,7 +2481,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_vulnerability_assessments",
       label: "Vulnerability Assessments",
-      route: "/dashboards/endpoint-inventory",
+      route: "/explore",
       default_time: "",
       # Actionability, KEV, exploit availability, CVSS, and recency form the
       # engine's compound default. An empty UI default preserves all of it.
@@ -2590,7 +2598,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "slo_evaluations",
       label: "SLO Evaluations",
-      route: "/dashboards/service-availability-noc",
+      route: "/explore",
       default_time: "last_24h",
       default_sort_field: "evaluated_at",
       default_sort_dir: "desc",
@@ -2716,12 +2724,18 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "metric_name",
         "metric_type",
         "uid",
+        "device_id",
         "interface",
         "collector_id",
         "target_device_ip",
         "partition",
-        "if_index"
+        "if_index",
+        "value",
+        "series_key"
       ],
+      known_values: %{
+        "metric_type" => ["gnmi", "snmp", "rperf", "sysmon", "icmp", "http"]
+      },
       downsample: true,
       default_bucket: "5m",
       default_agg: "avg",
@@ -2730,6 +2744,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "metric_name",
         "metric_type",
         "uid",
+        "device_id",
         "interface",
         "collector_id",
         "gateway_id",
@@ -2977,6 +2992,455 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       ],
       boolean_fields: ["favorited", "metrics_enabled", "threshold_enabled", "internet_egress"],
       downsample: false
+    },
+    %{
+      id: "device_graph",
+      label: "Device Graph",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "device_id",
+      filter_fields: ["device_id", "include_topology", "collector_owned", "collector_owned_only"],
+      boolean_fields: ["include_topology", "collector_owned", "collector_owned_only"],
+      exact_fields: ["device_id"],
+      downsample: false
+    },
+    %{
+      id: "graph_dql",
+      label: "Topology Graph (DQL)",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "dql",
+      filter_fields: ["dql", "query"],
+      exact_fields: ["dql", "query"],
+      downsample: false
+    },
+    %{
+      id: "virtualization_clusters",
+      label: "Virtualization Clusters",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "provider",
+        "provider_ref",
+        "name",
+        "cluster",
+        "cluster_name",
+        "status",
+        "version",
+        "observed_at"
+      ],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "provider" => ["proxmox", "vmware", "kvm", "libvirt"],
+        "status" => ["online", "offline", "degraded", "unknown"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_hosts",
+      label: "Virtualization Hosts",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "cluster_id",
+        "provider",
+        "provider_ref",
+        "name",
+        "node",
+        "host",
+        "host_name",
+        "cluster",
+        "cluster_name",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "status",
+        "version",
+        "observed_at"
+      ],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "provider" => ["proxmox", "vmware", "kvm", "libvirt"],
+        "status" => ["online", "offline", "degraded", "maintenance", "unknown"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_guests",
+      label: "Virtualization Guests",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "host_id",
+        "provider",
+        "provider_ref",
+        "name",
+        "status",
+        "runtime_state",
+        "guest_type",
+        "vmid",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "cluster",
+        "cluster_name",
+        "node",
+        "host",
+        "host_name",
+        "uptime_seconds",
+        "memory_used_bytes",
+        "memory_total_bytes",
+        "disk_used_bytes",
+        "disk_total_bytes",
+        "observed_at"
+      ],
+      numeric_fields: [
+        "vmid",
+        "uptime_seconds",
+        "memory_used_bytes",
+        "memory_total_bytes",
+        "disk_used_bytes",
+        "disk_total_bytes"
+      ],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "provider" => ["proxmox", "vmware", "kvm", "libvirt"],
+        "guest_type" => ["qemu", "lxc", "vm", "container"],
+        "status" => ["running", "stopped", "paused", "suspended", "unknown"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_datastores",
+      label: "Virtualization Datastores",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "cluster_id",
+        "host_id",
+        "provider",
+        "provider_ref",
+        "name",
+        "storage",
+        "datastore",
+        "storage_name",
+        "storage_type",
+        "status",
+        "active",
+        "enabled",
+        "shared",
+        "used_bytes",
+        "available_bytes",
+        "total_bytes",
+        "used_percent",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "cluster",
+        "cluster_name",
+        "node",
+        "host",
+        "host_name",
+        "observed_at"
+      ],
+      boolean_fields: ["active", "enabled", "shared"],
+      numeric_fields: ["used_bytes", "available_bytes", "total_bytes", "used_percent"],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "storage_type" => ["dir", "lvm", "lvmthin", "zfspool", "nfs", "cifs", "rbd", "cephfs", "pbs"],
+        "status" => ["available", "unavailable", "unknown"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_host_disks",
+      label: "Virtualization Host Disks",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "path",
+      filter_fields: [
+        "id",
+        "host_id",
+        "provider",
+        "provider_ref",
+        "name",
+        "path",
+        "status",
+        "health",
+        "size_bytes",
+        "wearout",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "cluster",
+        "cluster_name",
+        "node",
+        "host",
+        "host_name",
+        "observed_at"
+      ],
+      numeric_fields: ["size_bytes", "wearout"],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "health" => ["PASSED", "OK", "WARNING", "FAILED", "UNKNOWN"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_network_interfaces",
+      label: "Virtualization Network Interfaces",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "host_id",
+        "guest_id",
+        "guest_provider_ref",
+        "provider",
+        "provider_ref",
+        "name",
+        "interface",
+        "iface",
+        "interface_type",
+        "mac",
+        "mac_address",
+        "ip",
+        "ip_address",
+        "source",
+        "status",
+        "active",
+        "exists",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "cluster",
+        "cluster_name",
+        "node",
+        "host",
+        "host_name",
+        "guest",
+        "guest_name",
+        "observed_at"
+      ],
+      boolean_fields: ["active", "exists"],
+      address_fields: ["ip", "ip_address"],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "interface_type" => ["bridge", "eth", "bond", "vlan", "ovs", "tap", "veth"]
+      },
+      downsample: false
+    },
+    %{
+      id: "virtualization_storage_systems",
+      label: "Virtualization Storage Systems",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "observed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "cluster_id",
+        "host_id",
+        "provider",
+        "provider_ref",
+        "name",
+        "storage_system_type",
+        "status",
+        "health",
+        "ceph_health",
+        "device_uid",
+        "device_id",
+        "uid",
+        "host_device_uid",
+        "cluster",
+        "cluster_name",
+        "node",
+        "host",
+        "host_name",
+        "observed_at"
+      ],
+      timestamp_fields: ["observed_at"],
+      known_values: %{
+        "storage_system_type" => ["ceph", "zfs", "nfs", "iscsi", "san"],
+        "health" => ["HEALTH_OK", "HEALTH_WARN", "HEALTH_ERR"]
+      },
+      downsample: false
+    },
+    %{
+      id: "timeseries_metric_interface_hourly",
+      label: "Interface Metrics (Hourly)",
+      route: "/explore",
+      default_time: "last_7d",
+      default_sort_field: "bucket",
+      default_sort_dir: "desc",
+      default_filter_field: "metric_name",
+      filter_fields: [
+        "metric_name",
+        "metric_type",
+        "device_id",
+        "uid",
+        "interface",
+        "if_index",
+        "partition",
+        "collector_id",
+        "gateway_id",
+        "agent_id",
+        "target_device_ip"
+      ],
+      numeric_fields: ["if_index"],
+      timestamp_fields: ["bucket"],
+      downsample: true,
+      default_bucket: "1h",
+      default_agg: "avg",
+      default_series_field: "metric_name",
+      series_fields: ["metric_name", "device_id", "uid", "interface", "if_index", "partition"]
+    },
+    %{
+      id: "timeseries_metric_disk_hourly",
+      label: "Disk Metrics (Hourly)",
+      route: "/explore",
+      default_time: "last_7d",
+      default_sort_field: "bucket",
+      default_sort_dir: "desc",
+      default_filter_field: "metric_name",
+      filter_fields: [
+        "metric_name",
+        "metric_type",
+        "device_id",
+        "uid",
+        "mount_point",
+        "partition",
+        "collector_id",
+        "gateway_id",
+        "agent_id"
+      ],
+      timestamp_fields: ["bucket"],
+      downsample: true,
+      default_bucket: "1h",
+      default_agg: "avg",
+      default_series_field: "mount_point",
+      series_fields: ["metric_name", "device_id", "uid", "mount_point", "partition"]
+    },
+    %{
+      id: "endpoint_package_catalog",
+      label: "Package Catalog",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "updated_at",
+      default_sort_dir: "desc",
+      default_filter_field: "name",
+      filter_fields: [
+        "id",
+        "package_id",
+        "coordinate_key",
+        "coordinate",
+        "name",
+        "package",
+        "version",
+        "architecture",
+        "arch",
+        "package_manager",
+        "manager",
+        "ecosystem",
+        "purl",
+        "purl_canonical",
+        "canonical_purl",
+        "primary_cpe",
+        "source_scope",
+        "scope",
+        "cpe",
+        "cpes"
+      ],
+      array_fields: ["cpes"],
+      timestamp_fields: ["inserted_at", "updated_at"],
+      known_values: %{
+        "ecosystem" => ["deb", "rpm", "apk", "npm", "pypi", "golang", "cargo", "oci", "windows"],
+        "package_manager" => ["apt", "dpkg", "dnf", "yum", "rpm", "apk", "pip", "npm", "winget", "msi"]
+      },
+      downsample: false
+    },
+    %{
+      id: "source_fact_disagreements",
+      label: "Source Fact Disagreements",
+      route: "/explore",
+      default_time: "",
+      default_sort_field: "last_detected_at",
+      default_sort_dir: "desc",
+      default_filter_field: "fact_key",
+      filter_fields: ["device_uid", "device", "fact_key", "status", "configuration_conflict"],
+      boolean_fields: ["configuration_conflict"],
+      timestamp_fields: ["last_detected_at"],
+      known_values: %{
+        "status" => ["open", "resolved", "dismissed"]
+      },
+      downsample: false
+    },
+    %{
+      id: "device_availability_history",
+      label: "Device Availability History",
+      route: "/explore",
+      default_time: "last_7d",
+      default_sort_field: "changed_at",
+      default_sort_dir: "desc",
+      default_filter_field: "device_uid",
+      filter_fields: [
+        "device_uid",
+        "device_id",
+        "uid",
+        "from_state",
+        "to_state",
+        "source_kind",
+        "authority_class",
+        "reporter_agent_id",
+        "rule",
+        "conflict"
+      ],
+      boolean_fields: ["conflict"],
+      timestamp_fields: ["changed_at", "created_at"],
+      known_values: %{
+        "from_state" => ["available", "unavailable", "unknown"],
+        "to_state" => ["available", "unavailable", "unknown"],
+        "authority_class" => [
+          "operator_policy",
+          "self_report",
+          "managing_controller",
+          "active_probe",
+          "passive_observation",
+          "inventory_declared"
+        ]
+      },
+      downsample: false
     }
   ]
 
@@ -3028,8 +3492,234 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "bgp_peer_sessions" => "bmp_peer_sessions",
     "bgp_peer_session" => "bmp_peer_sessions",
     "bgp_peers" => "bmp_peer_sessions",
-    "bmp_peers" => "bmp_peer_sessions"
+    "bmp_peers" => "bmp_peer_sessions",
+    "agent" => "agents",
+    "ocsf_agents" => "agents",
+    "device" => "devices",
+    "device_inventory" => "devices",
+    "devicegraph" => "device_graph",
+    "graph" => "graph_dql",
+    "interface" => "interfaces",
+    "discovered_interfaces" => "interfaces",
+    "activity" => "events",
+    "security_finding" => "security_findings",
+    "findings" => "security_findings",
+    "finding" => "security_findings",
+    "scan_activities" => "scan_activity",
+    "security_scans" => "scan_activity",
+    "scanner_activity" => "scan_activity",
+    "dns_activities" => "dns_activity",
+    "dns_security_activity" => "dns_activity",
+    "powerdns" => "dns_activity",
+    "pdns" => "dns_activity",
+    "bmp_event" => "bmp_events",
+    "bmp_routing_events" => "bmp_events",
+    "mtr_hop_stats" => "mtr_hops",
+    "fieldsurvey_sessions" => "field_survey_sessions",
+    "survey_sessions" => "field_survey_sessions",
+    "fieldsurvey_rasters" => "field_survey_rasters",
+    "survey_coverage_rasters" => "field_survey_rasters",
+    "survey_rasters" => "field_survey_rasters",
+    "fieldsurvey_artifacts" => "field_survey_artifacts",
+    "survey_room_artifacts" => "field_survey_artifacts",
+    "survey_artifacts" => "field_survey_artifacts",
+    "fieldsurvey_rf_observations" => "field_survey_rf_observations",
+    "survey_rf_observations" => "field_survey_rf_observations",
+    "fieldsurvey_pose_samples" => "field_survey_pose_samples",
+    "survey_pose_samples" => "field_survey_pose_samples",
+    "fieldsurvey_rf_pose_matches" => "field_survey_rf_pose_matches",
+    "survey_rf_pose_matches" => "field_survey_rf_pose_matches",
+    "fieldsurvey_spectrum_observations" => "field_survey_spectrum_observations",
+    "survey_spectrum_observations" => "field_survey_spectrum_observations",
+    "wifi_site_map" => "wifi_sites",
+    "wifi_map_sites" => "wifi_sites",
+    "wifi_snapshots" => "wifi_site_snapshots",
+    "wifi_access_points" => "wifi_aps",
+    "wifi_ap_observations" => "wifi_aps",
+    "wifi_wlcs" => "wifi_controllers",
+    "wifi_controller_observations" => "wifi_controllers",
+    "wifi_radius_group_observations" => "wifi_radius_groups",
+    "wifi_history" => "wifi_fleet_history",
+    "wifi_airport_references" => "wifi_site_references",
+    "wifi_references" => "wifi_site_references",
+    "virtualization_cluster" => "virtualization_clusters",
+    "hypervisor_clusters" => "virtualization_clusters",
+    "virtualization_host" => "virtualization_hosts",
+    "hypervisors" => "virtualization_hosts",
+    "hypervisor_hosts" => "virtualization_hosts",
+    "virtualization_guest" => "virtualization_guests",
+    "vms" => "virtualization_guests",
+    "vm" => "virtualization_guests",
+    "containers" => "virtualization_guests",
+    "virtualization_datastore" => "virtualization_datastores",
+    "datastores" => "virtualization_datastores",
+    "virtualization_disks" => "virtualization_host_disks",
+    "host_disks" => "virtualization_host_disks",
+    "virtualization_nics" => "virtualization_network_interfaces",
+    "hypervisor_nics" => "virtualization_network_interfaces",
+    "storage_systems" => "virtualization_storage_systems",
+    "ceph" => "virtualization_storage_systems",
+    "service" => "services",
+    "service_availability_latest" => "service_availability",
+    "availability_services" => "service_availability",
+    "monitored_service" => "monitored_services",
+    "service_inventory" => "monitored_services",
+    "slo_evaluation" => "slo_evaluations",
+    "service_slos" => "slo_evaluations",
+    "slo" => "slo_evaluations",
+    "dashboard" => "dashboards",
+    "authored_dashboards" => "dashboards",
+    "authored_dashboard" => "dashboards",
+    "gateway" => "gateways",
+    "metrics" => "otel_metrics",
+    "metric_points" => "otel_metric_points",
+    "capacity_forecast" => "capacity_forecasts",
+    "forecasts" => "capacity_forecasts",
+    "forecast" => "capacity_forecasts",
+    "composite_check_results" => "composite_results",
+    "composite_verdicts" => "composite_results",
+    "timeseries" => "timeseries_metrics",
+    "timeseries_metrics_interface_hourly" => "timeseries_metric_interface_hourly",
+    "interface_timeseries_metrics_hourly" => "timeseries_metric_interface_hourly",
+    "interface_metrics_hourly" => "timeseries_metric_interface_hourly",
+    "timeseries_metrics_disk_hourly" => "timeseries_metric_disk_hourly",
+    "snmp" => "snmp_metrics",
+    "trace_summaries" => "otel_trace_summaries",
+    "traces_summaries" => "otel_trace_summaries",
+    "trace_spans" => "otel_traces",
+    "threat_intel_match" => "threat_intel_matches",
+    "ioc_matches" => "threat_intel_matches",
+    "ioc_match" => "threat_intel_matches",
+    "flow" => "flows",
+    "network_activity" => "flows",
+    "attributed_flow" => "attributed_flows",
+    "flow_attributions" => "attributed_flows",
+    "flow_attribution" => "attributed_flows",
+    "alert" => "alerts",
+    "public_endpoint" => "public_endpoints",
+    "k8s_public_endpoints" => "public_endpoints",
+    "k8s_endpoints" => "public_endpoints",
+    "vip_inventory" => "public_endpoints",
+    "camera_source" => "camera_sources",
+    "cameras" => "camera_sources",
+    "camera" => "camera_sources",
+    "endpoint_inventory_scans" => "endpoint_inventory_status",
+    "endpoint_inventory_scan" => "endpoint_inventory_status",
+    "endpoint_inventory_statuses" => "endpoint_inventory_status",
+    "endpoint_inventory_freshness" => "endpoint_inventory_status",
+    "endpoint_package" => "endpoint_packages",
+    "endpoint_inventory_packages" => "endpoint_packages",
+    "endpoint_inventory" => "endpoint_packages",
+    "packages" => "endpoint_packages",
+    "endpoint_package_catalogs" => "endpoint_package_catalog",
+    "endpoint_software_packages" => "endpoint_package_catalog",
+    "endpoint_software_package" => "endpoint_package_catalog",
+    "package_catalog" => "endpoint_package_catalog",
+    "package_catalogs" => "endpoint_package_catalog",
+    "source_fact_disagreement" => "source_fact_disagreements",
+    "fact_disagreements" => "source_fact_disagreements",
+    "device_merges" => "merge_audit",
+    "merges" => "merge_audit",
+    "device_revivals" => "device_revival_audit",
+    "revivals" => "device_revival_audit",
+    "device_availability_transitions" => "device_availability_history",
+    "availability_history" => "device_availability_history",
+    "identifiers" => "device_identifiers",
+    "device_identity" => "device_identifiers",
+    "reconciliation_runs" => "identity_reconciliation_runs",
+    "dire_runs" => "identity_reconciliation_runs",
+    "identity_evidence" => "identity_evidence_edges",
+    "evidence_edges" => "identity_evidence_edges",
+    "identity_decision" => "identity_decisions",
+    "dire_decisions" => "identity_decisions",
+    "deduplication_task" => "deduplication_tasks",
+    "dedup_tasks" => "deduplication_tasks",
+    "identity_deduplication_tasks" => "deduplication_tasks"
   }
+
+  @aliases_by_entity @entity_aliases
+                     |> Enum.reduce(%{}, fn {alias_name, canonical}, acc ->
+                       Map.update(acc, canonical, [alias_name], &[alias_name | &1])
+                     end)
+                     |> Map.new(fn {canonical, names} -> {canonical, Enum.sort(names)} end)
+
+  @metric_view_family_ids ~w(
+    otel_metrics otel_metric_points timeseries_metrics
+    timeseries_metric_interface_hourly timeseries_metric_disk_hourly
+    snmp_metrics gnmi_metrics cpu_metrics memory_metrics disk_metrics
+    process_metrics netperf_metrics rum slo_evaluations capacity_forecasts
+  )
+  @virtualization_view_family_ids ~w(
+    virtualization_clusters virtualization_hosts virtualization_guests
+    virtualization_datastores virtualization_host_disks
+    virtualization_network_interfaces virtualization_storage_systems
+  )
+  @software_vuln_view_family_ids ~w(
+    endpoint_packages endpoint_package_catalog endpoint_inventory_status
+    endpoint_vulnerability_assessments
+  )
+  @horizon_view_family_ids ~w(
+    horizon_outages horizon_bgp horizon_zombies horizon_paths
+    horizon_isp_accountability
+  )
+  @audit_identity_view_family_ids ~w(
+    merge_audit device_revival_audit device_identifiers deleted_device_sightings
+    device_availability_history source_fact_disagreements
+    identity_reconciliation_runs identity_evidence_edges identity_decisions
+    deduplication_tasks
+  )
+  @security_view_family_ids ~w(
+    security_findings scan_activity dns_activity security_events
+    threat_intel_matches
+  )
+  @sweep_view_family_ids ~w(
+    sweep_groups sweep_profiles sweep_executions sweep_results
+    sweep_coverage device_sweep_overlap
+  )
+  @graph_view_family_ids ~w(device_graph graph_dql)
+
+  @doc "Returns the canonical entity alias map (`alias => canonical_id`)."
+  def entity_aliases, do: @entity_aliases
+
+  @doc "Returns sorted aliases pointing to `canonical_id`."
+  def aliases_for(canonical_id) when is_binary(canonical_id) do
+    Map.get(@aliases_by_entity, canonical_id, [])
+  end
+
+  def aliases_for(_), do: []
+
+  @doc "Returns the presentation view family string for a canonical entity id."
+  def view_family(id) when is_binary(id) do
+    cond do
+      id in @metric_view_family_ids -> "metric"
+      id in @virtualization_view_family_ids -> "virtualization"
+      id in @software_vuln_view_family_ids -> "software_vuln"
+      id in @horizon_view_family_ids -> "horizon"
+      id in @audit_identity_view_family_ids -> "audit_identity"
+      id in @security_view_family_ids -> "security"
+      id in @sweep_view_family_ids -> "sweep"
+      id in @graph_view_family_ids -> "graph"
+      true -> "generic"
+    end
+  end
+
+  def view_family(_), do: "generic"
+
+  @doc "Returns the default visualization mode string for an entity."
+  def default_visualization(id) when is_binary(id) do
+    if view_family(id) == "metric", do: "auto_metric", else: "table"
+  end
+
+  def default_visualization(_), do: "table"
+
+  @doc "Returns the query shapes supported by an entity's target route."
+  def supported_shapes(%{supported_shapes: shapes}) when is_list(shapes) and shapes != [], do: shapes
+
+  def supported_shapes(%{route: route}) when route in ["/explore", "/dashboard"] do
+    [:rows, :stats, :downsample]
+  end
+
+  def supported_shapes(_), do: [:rows]
 
   @completion_field_groups [
     :filter_fields,
@@ -3148,6 +3838,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: id,
       label: String.capitalize(id),
+      route: "/explore",
+      view_family: id,
+      default_visualization: "table",
+      supported_shapes: [:rows, :stats],
       default_filter_field: "case_id",
       filter_fields: filters ++ sources ++ versions,
       numeric_fields: Enum.filter(filters, &(&1 == "confidence")),
@@ -3369,6 +4063,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     payload = %{
       "control_tokens" => control_tokens(),
       "entities" => Map.new(entities, &structured_entity/1),
+      "entity_aliases" => @entity_aliases,
       "operators" => operators()
     }
 
@@ -3383,20 +4078,38 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
   def entity(id) when is_binary(id) do
     canonical_id = Map.get(@entity_aliases, id, id)
 
-    Enum.find(@entities, &(&1.id == canonical_id)) ||
-      %{
-        id: id,
-        label: String.capitalize(id),
-        default_time: "",
-        default_sort_field: "timestamp",
-        default_sort_dir: "desc",
-        default_filter_field: "",
-        filter_fields: [],
-        downsample: false
-      }
+    @entities
+    |> Enum.find(&(&1.id == canonical_id))
+    |> case do
+      nil ->
+        %{
+          id: id,
+          label: String.capitalize(id),
+          default_time: "",
+          default_sort_field: "timestamp",
+          default_sort_dir: "desc",
+          default_filter_field: "",
+          filter_fields: [],
+          view_family: view_family(canonical_id),
+          default_visualization: default_visualization(canonical_id),
+          supported_shapes: [:rows, :stats, :downsample],
+          downsample: false
+        }
+
+      entry ->
+        enrich_entry(entry)
+    end
   end
 
   def entity(_), do: entity("devices")
+
+  defp enrich_entry(%{id: id} = entry) do
+    entry
+    |> Map.put_new(:view_family, view_family(id))
+    |> Map.put_new(:default_visualization, default_visualization(id))
+    |> Map.put_new(:supported_shapes, supported_shapes(entry))
+    |> Map.put_new(:aliases, aliases_for(id))
+  end
 
   @doc """
   Filter field allowlist for an entity in a given query mode.
@@ -3535,12 +4248,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
 
     {entity.id,
      %{
+       "aliases" => aliases_for(entity.id),
        "default_filter_field" => Map.get(entity, :default_filter_field, ""),
        "default_sort" => %{
          "field" => Map.get(entity, :default_sort_field, ""),
          "direction" => Map.get(entity, :default_sort_dir, "desc")
        },
        "default_time" => Map.get(entity, :default_time, ""),
+       "default_visualization" => Map.get(entity, :default_visualization, default_visualization(entity.id)),
        "downsample" => Map.get(entity, :downsample, false),
        # Curated, low-cardinality value sets keyed by field name. Empty map when
        # the entity declares no `known_values`. Editors offer these after
@@ -3549,7 +4264,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
        "fields" => fields,
        "label" => Map.get(entity, :label, entity.id),
        "route" => Map.get(entity, :route),
-       "route_params" => Map.get(entity, :route_params, %{})
+       "route_params" => Map.get(entity, :route_params, %{}),
+       "supported_shapes" => entity |> supported_shapes() |> Enum.map(&Atom.to_string/1),
+       "view_family" => Map.get(entity, :view_family, view_family(entity.id))
      }}
   end
 

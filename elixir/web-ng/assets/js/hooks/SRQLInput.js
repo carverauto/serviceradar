@@ -1,5 +1,5 @@
 import {filterHistory, pushHistory} from "../lib/srql/queryHistory.js"
-import {baseFieldName, isDynamicKeyField, tokenize} from "../lib/srql/tokenizer.js"
+import {baseFieldName, isDynamicKeyField, resolveEntityId, tokenize} from "../lib/srql/tokenizer.js"
 
 const BOOLEAN_VALUES = ["true", "false"]
 const SORT_DIRECTIONS = ["asc", "desc"]
@@ -270,7 +270,8 @@ export default {
     // pure token autocomplete — do not interleave Recent rows with Field lists.
     // History only merges while the user is still choosing/retyping before that
     // (empty bar is handled above; partials like `in:dev` still match).
-    const hasKnownEntity = Boolean(state.entity && this.catalog.entities?.[state.entity])
+    const resolvedEntity = resolveEntityId(this.catalog, state.entity)
+    const hasKnownEntity = Boolean(resolvedEntity)
     if (!hasKnownEntity) {
       const history = this.historyCandidates(fullQuery).filter(
         // Bar already equals a recent entry — no point listing it above tokens.
@@ -306,12 +307,18 @@ export default {
     return text.slice(valuePrefixOffset(text))
   },
 
+  resolveEntity(rawId) {
+    return resolveEntityId(this.catalog, rawId)
+  },
+
   controlsFor(state) {
-    return this.catalog.entities?.[state.entity]?.control_tokens || this.catalog.control_tokens || []
+    const entityId = this.resolveEntity(state.entity)
+    return this.catalog.entities?.[entityId]?.control_tokens || this.catalog.control_tokens || []
   },
 
   operatorsFor(state, position = state.activeRange?.start ?? 0) {
-    const entity = this.catalog.entities?.[state.entity]
+    const entityId = this.resolveEntity(state.entity)
+    const entity = this.catalog.entities?.[entityId]
     const field = nearestField(state.tokens, position)
     return entity?.field_operators?.[field?.text] || entity?.operators || this.catalog.operators || []
   },
@@ -319,18 +326,20 @@ export default {
   fieldsForEntity(entityId) {
     if (!entityId) return allFields(this.catalog.entities || {})
 
-    const entity = this.catalog.entities?.[entityId]
+    const canonicalId = this.resolveEntity(entityId)
+    const entity = this.catalog.entities?.[canonicalId]
     const fields = entity?.fields || {}
     return unique(Object.values(fields).flat())
   },
 
   sortableFieldsForEntity(entityId) {
-    const entity = this.catalog.entities?.[entityId]
+    const canonicalId = this.resolveEntity(entityId)
+    const entity = this.catalog.entities?.[canonicalId]
     if (entity?.control_tokens && !entity.control_tokens.includes("sort:")) return []
     const defaultSortField = entity?.default_sort?.field
 
     return unique([
-      ...this.fieldsForEntity(entityId),
+      ...this.fieldsForEntity(canonicalId),
       defaultSortField,
       ...timestampSortAliases(defaultSortField),
     ])
@@ -389,7 +398,8 @@ export default {
       )
     }
 
-    const entity = this.catalog.entities?.[entityId]
+    const canonicalId = this.resolveEntity(entityId)
+    const entity = this.catalog.entities?.[canonicalId]
     return entity?.fields?.boolean || []
   },
 
@@ -398,13 +408,15 @@ export default {
       return unique(Object.values(this.catalog.entities || {}).flatMap(entity => entity?.fields?.array || []))
     }
 
-    return this.catalog.entities?.[entityId]?.fields?.array || []
+    const canonicalId = this.resolveEntity(entityId)
+    return this.catalog.entities?.[canonicalId]?.fields?.array || []
   },
 
   enumValues(entityId, field) {
     if (!entityId || !field) return []
 
-    return this.catalog.entities?.[entityId]?.enums?.[field] || []
+    const canonicalId = this.resolveEntity(entityId)
+    return this.catalog.entities?.[canonicalId]?.enums?.[field] || []
   },
 
   renderOverlay() {
@@ -513,8 +525,14 @@ export default {
 
   hintDescription(token) {
     if (token.kind === "control") return CONTROL_DESCRIPTIONS[token.text] || "Controls how the query is interpreted."
-    if (token.kind === "entity") return this.catalog.entities?.[token.text]?.label || "Queryable SRQL entity."
-    if (token.kind === "field" && this.state.entity) return `Filter or group ${this.state.entity} results.`
+    if (token.kind === "entity") {
+      const canonicalId = this.resolveEntity(token.text)
+      return this.catalog.entities?.[canonicalId]?.label || "Queryable SRQL entity."
+    }
+    if (token.kind === "field" && this.state.entity) {
+      const canonicalId = this.resolveEntity(this.state.entity) || this.state.entity
+      return `Filter or group ${canonicalId} results.`
+    }
     if (token.kind === "field") return "Filter or group results after choosing an entity."
     if (token.kind === "op") return "Compare a field to a value."
     if (token.kind === "value") return "Value for the preceding field or control token."
@@ -535,7 +553,7 @@ export default {
   },
 
   isUnknown(token) {
-    if (token.kind === "entity") return !this.catalog.entities?.[token.text]
+    if (token.kind === "entity") return !this.resolveEntity(token.text)
     // Resolve the engine's `!` negation prefix before every catalog lookup so
     // `!discovery_sources:(armis)` validates against `discovery_sources`.
     // `metadata.<key>` / `tags.<key>` are dynamic JSONB-key filters the engine
@@ -544,10 +562,14 @@ export default {
     if (token.kind === "field" && isSortFieldContext(this.state.tokens, token.start)) {
       // No `!` stripping here: negation is a filter op, meaningless on a sort
       // key, and the engine rejects `sort:!field`.
-      return Boolean(this.state.entity) && !this.sortableFieldsForEntity(this.state.entity).includes(token.text)
+      const resolved = this.resolveEntity(this.state.entity)
+      return Boolean(resolved) && !this.sortableFieldsForEntity(resolved).includes(token.text)
     }
 
-    if (token.kind === "field") return Boolean(this.state.entity) && !this.fieldsForEntity(this.state.entity).includes(baseFieldName(token.text))
+    if (token.kind === "field") {
+      const resolved = this.resolveEntity(this.state.entity)
+      return Boolean(resolved) && !this.fieldsForEntity(resolved).includes(baseFieldName(token.text))
+    }
     if (token.kind === "op") return !this.operatorsFor(this.state, token.start).includes(token.text)
     if (token.kind === "value" && isSortDirectionContext(this.state.tokens, token.start)) {
       return !SORT_DIRECTIONS.includes(token.text.toLowerCase())

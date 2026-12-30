@@ -67,8 +67,13 @@ defmodule ServiceRadarWebNG.Api.Access do
   def slice_srql_catalog(catalog, entity) when is_binary(entity) do
     wanted = entity |> String.trim() |> String.downcase()
     entities = Map.get(catalog, "entities") || %{}
+    aliases = Map.get(catalog, "entity_aliases") || %{}
+    canonical = resolve_catalog_alias(wanted, aliases, entities)
 
-    case Enum.find(entities, fn {id, _meta} -> String.downcase(to_string(id)) == wanted end) do
+    case Enum.find(entities, fn {id, meta} ->
+           down = String.downcase(to_string(id))
+           down == canonical or down == wanted or entity_meta_has_alias?(meta, wanted)
+         end) do
       {id, meta} ->
         {:ok, Map.put(catalog, "entities", %{id => meta})}
 
@@ -85,6 +90,23 @@ defmodule ServiceRadarWebNG.Api.Access do
   end
 
   def slice_srql_catalog(_catalog, _entity), do: {:error, "entity must be a string"}
+
+  defp resolve_catalog_alias(wanted, aliases, _entities) when is_map(aliases) do
+    case Enum.find(aliases, fn {alias_name, _target} ->
+           String.downcase(to_string(alias_name)) == wanted
+         end) do
+      {_alias_name, target} when is_binary(target) -> String.downcase(target)
+      _ -> wanted
+    end
+  end
+
+  defp resolve_catalog_alias(wanted, _aliases, _entities), do: wanted
+
+  defp entity_meta_has_alias?(%{"aliases" => list}, wanted) when is_list(list) do
+    Enum.any?(list, &(String.downcase(to_string(&1)) == wanted))
+  end
+
+  defp entity_meta_has_alias?(_meta, _wanted), do: false
 
   # Reads the inventory as operators see it (`Device :inventory`): a record marked
   # source_retired is listed only when `include_retired` is true.

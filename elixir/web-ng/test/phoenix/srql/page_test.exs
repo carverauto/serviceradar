@@ -375,7 +375,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
            ) == {"/websites", %{}}
 
     assert Page.route_target_for_query("in:security_events severity:critical", "/devices") ==
-             {"/devices", %{}}
+             {"/explore", %{}}
 
     for origin <- ["/devices", "/observability", "/dashboards", "/services"],
         entity <- ["declarative_check_results", "declarative_results", "declarative_verdicts"] do
@@ -428,8 +428,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
         |> Page.init("devices", default_limit: 20)
         |> Page.handle_event("srql_submit", %{"q" => query}, fallback_path: "/devices")
 
-      {_path, params} = redirected_query(socket)
-      assert params["q"] == query
+      assert {:live, :redirect, %{to: to}} = socket.redirected
+      uri = URI.parse(to)
+      assert uri.path == "/explore"
+      assert URI.decode_query(uri.query || "")["q"] == query
     end
   end
 

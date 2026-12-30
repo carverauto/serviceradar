@@ -1750,6 +1750,7 @@ defmodule ServiceRadarWebNGWeb.Router do
         ShellHook
       ] do
       live("/analytics", AuthoredDashboardLive.Index, :index)
+      live("/explore", ExploreLive.Index, :index)
       live("/dashboard", DashboardLive.Index, :index)
       live("/dashboard/new-devices", DeviceLive.Index, :new_devices)
       live("/dashboard/:dashboard_id", AuthoredDashboardLive.Show, :show)

@@ -5,10 +5,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetricSectionComponents do
 
   import ServiceRadarWebNGWeb.DeviceLive.WorkloadComponents, only: [workload_table: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
-  import ServiceRadarWebNGWeb.SRQLComponents, only: [srql_results_table: 1]
 
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Query
   alias ServiceRadarWebNGWeb.MetricWindowComponents
+  alias ServiceRadarWebNGWeb.SRQL.ResultPresenter
 
   attr(:sections, :list, default: [])
   attr(:device_uid, :string, required: true)
@@ -122,12 +122,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetricSectionComponents do
             <% section.key == "workloads" -> %>
               <.workload_table rows={section.rows} device_uid={@device_uid} timezone={@timezone} />
             <% section.key == "processes" -> %>
-              <.srql_results_table
+              <.process_metrics_table
                 id={"device-#{@device_uid}-processes"}
                 rows={Map.get(section, :rows, [])}
-                columns={["process", "pid", "cpu_pct", "memory_pct"]}
-                container={false}
-                timezone={@timezone}
                 empty_message="No process metrics yet."
               />
             <% true -> %>
@@ -145,6 +142,63 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.MetricSectionComponents do
     <% end %>
     """
   end
+
+  attr(:id, :string, required: true)
+  attr(:rows, :list, default: [])
+  attr(:empty_message, :string, default: "No process metrics yet.")
+
+  defp process_metrics_table(assigns) do
+    ~H"""
+    <div tabindex="0" role="region" aria-label="Process metrics" class="overflow-x-auto">
+      <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
+        <thead>
+          <tr>
+            <th class="whitespace-nowrap bg-sr-subtle/60 text-xs font-semibold text-sr-muted">
+              Process
+            </th>
+            <th class="whitespace-nowrap bg-sr-subtle/60 text-right text-xs font-semibold text-sr-muted">
+              PID
+            </th>
+            <th class="whitespace-nowrap bg-sr-subtle/60 text-right text-xs font-semibold text-sr-muted">
+              CPU %
+            </th>
+            <th class="whitespace-nowrap bg-sr-subtle/60 text-right text-xs font-semibold text-sr-muted">
+              Memory %
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :if={@rows == []}>
+            <td colspan="4" class="py-8 text-center text-sm text-sr-muted">
+              {@empty_message}
+            </td>
+          </tr>
+          <tr
+            :for={{row, idx} <- Enum.with_index(@rows)}
+            id={"#{@id}-row-#{idx}"}
+            class="hover:bg-sr-subtle/40"
+          >
+            <td class="max-w-[24rem] truncate text-xs font-medium text-sr-ink">
+              {Map.get(row, "process") || Map.get(row, "name") || "—"}
+            </td>
+            <td class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-sr-muted">
+              {format_process_value(Map.get(row, "pid"), nil)}
+            </td>
+            <td class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-sr-ink">
+              {format_process_value(Map.get(row, "cpu_pct"), "%")}
+            </td>
+            <td class="whitespace-nowrap text-right font-mono text-xs tabular-nums text-sr-ink">
+              {format_process_value(Map.get(row, "memory_pct"), "%")}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    """
+  end
+
+  defp format_process_value(nil, _unit), do: "—"
+  defp format_process_value(value, unit), do: ResultPresenter.format_metric_value(value, unit).text
 
   defp format_pct(value) when is_float(value), do: :erlang.float_to_binary(value, decimals: 1)
   defp format_pct(value) when is_integer(value), do: Integer.to_string(value)

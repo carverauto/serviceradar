@@ -418,3 +418,39 @@ test("scoped status filter requires a declaration and sort is unavailable", () =
   equalityHook.catalog = confidenceHook.catalog
   expect(equalityHook.operatorsFor(equalityHook.state)).toEqual([":"])
 })
+
+test("resolves entity aliases so tokens are valid and canonical fields/enums appear", () => {
+  const query = 'in:metrics tags.interface:"mgmt0" metric_type:gnmi'
+  const state = tokenize(query, query.length)
+  const hook = hookFor(state, {value: query})
+  hook.catalog = {
+    ...catalog,
+    entity_aliases: {metrics: "otel_metrics", vms: "virtualization_guests"},
+    entities: {
+      ...catalog.entities,
+      otel_metrics: {
+        label: "Metrics",
+        default_sort: {field: "timestamp", direction: "desc"},
+        fields: {
+          array: [],
+          boolean: ["is_slow"],
+          filter: ["metric_type", "service_name", "is_slow"],
+          numeric: [],
+          series: [],
+          stats: [],
+          value: [],
+        },
+        enums: {metric_type: ["gnmi", "snmp"]},
+      },
+    },
+  }
+
+  for (const token of state.tokens) {
+    expect(hook.isUnknown(token), `${token.kind}:${token.text}`).toBe(false)
+  }
+
+  expect(hook.fieldsForEntity("metrics")).toEqual(
+    expect.arrayContaining(["metric_type", "service_name", "is_slow"])
+  )
+  expect(hook.enumValues("metrics", "metric_type")).toEqual(["gnmi", "snmp"])
+})

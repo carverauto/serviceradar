@@ -600,6 +600,8 @@ ex_unit_tests(
         "//docker/images:web_ng_cosign",
         # Collector bundle tests run the same installer shipped for Linux hosts.
         "//go/cmd/cli:srctl",
+        # Catalog parity test reads the authoritative Rust SRQL entity parser source.
+        "//rust/srql:entity_parser_src",
     ],
     # web-ng already defines a database-free tier: with ALLOW_DB_FREE_TESTS set and neither
     # CI nor REQUIRE_DB_TESTS, test_helper.exs skips Application.ensure_all_started and runs
