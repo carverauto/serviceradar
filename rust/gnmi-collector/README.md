@@ -93,11 +93,12 @@ cargo bench --locked -p serviceradar-gnmi-collector
 
 ## Reproduce the loopback diagnostics
 
-Run the Linux tests with the repository's pinned NATS server. Both use
+Run the Linux x86_64 tests with the repository's pinned NATS server. Both use
 temporary file stores and listen only on loopback.
 
 ```sh
-bazel test --config=remote --test_output=all \
+bazel test --config=remote --nocache_test_results --test_output=all \
+  --test_arg=--nocapture \
   //rust/gnmi-collector:leaf_replay_test \
   //rust/gnmi-collector:collector_comparison_test
 ```
@@ -121,8 +122,8 @@ GNMIC_BIN="$(command -v gnmic)" \
   cargo test --locked -p serviceradar-gnmi-collector --test comparison -- --nocapture
 ```
 
-Each run reports total points including snapshots, retained message and byte
-counts, and time from each scheduled burst to its last stored point in
+Each comparison reports total points including snapshots, retained message
+and byte counts, and time from each scheduled burst to its last stored point in
 microseconds. Native MetricBatch and gNMIc SubscribeResponse messages have
 different envelopes. The latter also store sync responses. Timings include
 loopback scheduling and broker work. They do not measure warehouse ingestion,
