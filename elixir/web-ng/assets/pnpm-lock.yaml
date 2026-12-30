@@ -92,6 +92,9 @@ importers:
       '@luma.gl/webgpu':
         specifier: 9.4.2
         version: 9.4.2(patch_hash=2342e9cbebf8abbb121555f91d5c3bee16c81b972f886c3dcfc5f4a3ea78dce5)(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
+      '@rc-component/qrcode':
+        specifier: 1.0.1
+        version: 1.0.1(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
       '@xterm/addon-clipboard':
         specifier: ^0.2.0
         version: 0.2.0

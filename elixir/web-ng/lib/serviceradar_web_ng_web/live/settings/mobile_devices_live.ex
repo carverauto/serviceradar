@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.OAuth.MobileDevices
+  alias ServiceRadarWebNGWeb.MobileSetup
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @path "/settings/mobile-devices"
@@ -20,6 +21,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
+     |> assign(:setup, nil)
      |> assign(:page_title, "Mobile Devices")
      |> assign(:current_path, @path)
      |> assign(:state, :loading)
@@ -36,6 +38,12 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   end
 
   @impl true
+  def handle_event("add_phone", _params, socket) do
+    {:noreply, assign(socket, :setup, MobileSetup.fetch(socket.assigns.current_scope))}
+  end
+
+  def handle_event("hide_setup", _params, socket), do: {:noreply, assign(socket, :setup, nil)}
+
   def handle_event("revoke", %{"id" => id}, socket) do
     # The page can stay open for days, so use the user's rights as they are now.
     with {:ok, scope} <- RBAC.authorize_current(socket.assigns.current_scope, []),
@@ -78,6 +86,47 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
               to sign it out at once. Other devices stay signed in.
             </p>
           </header>
+
+          <button
+            id="add-phone"
+            type="button"
+            class="btn btn-primary btn-sm"
+            aria-expanded={to_string(not is_nil(@setup))}
+            aria-controls="mobile-setup"
+            phx-click={if @setup, do: "hide_setup", else: "add_phone"}
+          >
+            {if @setup, do: "Close setup", else: "Add a phone"}
+          </button>
+          <section :if={@setup} id="mobile-setup" aria-live="polite" class="space-y-3">
+            <%= case @setup do %>
+              <% {:ok, %{server_url: address}} -> %>
+                <h2 class="text-base font-semibold">Connect the ServiceRadar app</h2>
+                <p>
+                  Choose Scan a code on your phone, check the address, then select Connect to sign in.
+                </p>
+                <div
+                  id="mobile-setup-code"
+                  phx-hook="ServerAddressCode"
+                  phx-update="ignore"
+                  data-url={address}
+                >
+                  <canvas hidden aria-label="Server address QR code" class="max-w-full h-auto"></canvas>
+                </div>
+                <p>If you cannot scan the code, enter this address on your phone.</p>
+                <code id="mobile-server-url" class="break-all select-all">{address}</code>
+                <p class="text-sm text-sr-muted">
+                  Your phone and its browser must trust the server certificate and be able to reach the server.
+                </p>
+              <% {:error, :passive_proxy} -> %>
+                <p>Mobile sign-in is unavailable behind an authenticating gateway.</p>
+              <% {:error, :invalid_server_url} -> %>
+                <p>
+                  There is no usable public HTTPS address. Ask your administrator for the address to enter manually.
+                </p>
+              <% {:error, _} -> %>
+                <p>Phone setup is unavailable. Try again or enter your server address manually.</p>
+            <% end %>
+          </section>
 
           <.ui_tabs
             :if={@can_manage?}
@@ -230,6 +279,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   defp device_path(:mine, page), do: ~p"/settings/mobile-devices?#{[page: page]}"
 
   defp auth_method(:oidc), do: "Single sign-on"
+  defp auth_method(:passkey), do: "Passkey"
   defp auth_method(:password), do: "Password"
 
   defp status_label(:active), do: "Active"

@@ -22,6 +22,11 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
     for token <- [tokens.access_token, api_token(admin, ["admin"]), api_token(admin, ["read"])] do
       assert build_conn()
              |> put_req_header("authorization", "Bearer #{token}")
+             |> get(~p"/api/v1/mobile-devices/setup")
+             |> json_response(403)
+
+      assert build_conn()
+             |> put_req_header("authorization", "Bearer #{token}")
              |> get(~p"/api/v1/mobile-devices")
              |> json_response(403)
 
@@ -30,6 +35,13 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceControllerTest do
              |> delete(~p"/api/v1/mobile-devices/#{mobile.id}")
              |> json_response(403)
     end
+
+    assert build_conn() |> get(~p"/api/v1/mobile-devices/setup") |> json_response(401)
+
+    assert build_conn()
+           |> put_req_header("x-api-key", "static-key")
+           |> get(~p"/api/v1/mobile-devices/setup")
+           |> json_response(401)
 
     assert build_conn()
            |> put_req_header("x-api-key", "static-key")

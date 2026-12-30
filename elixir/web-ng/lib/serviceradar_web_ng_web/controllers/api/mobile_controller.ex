@@ -12,9 +12,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.MobileErrors
   alias ServiceRadarWebNGWeb.Api.MobileJSON
-  alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.MobileFeatures
+  alias ServiceRadarWebNGWeb.MobileSetup
 
   @doc """
   GET /.well-known/serviceradar/mobile
@@ -23,11 +23,11 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
   software version, no users and no inventory.
   """
   def discovery(conn, _params) do
-    case ConfigCache.fetch_passive_proxy() do
+    case MobileSetup.available() do
       # Behind an authenticating gateway the browser gets through, but the app's
       # API calls do not.
-      {:ok, true} -> json(conn, MobileJSON.discovery("passive_proxy"))
-      {:ok, false} -> json(conn, MobileJSON.discovery(nil))
+      {:error, :passive_proxy} -> json(conn, MobileJSON.discovery("passive_proxy"))
+      :ok -> json(conn, MobileJSON.discovery(nil))
       {:error, _reason} -> MobileErrors.unavailable(conn)
     end
   end
