@@ -104,7 +104,6 @@ SRQL_IT_DEPS = [
 )
 
 _SRQL_HARNESS = [
-    "tests/support/fixture_dns.rs",
     "tests/support/harness.rs",
     "tests/support/harness/connection.rs",
     "tests/support/mod.rs",
@@ -112,16 +111,14 @@ _SRQL_HARNESS = [
 
 rust_test(
     name = "fixture_dns_test",
-    srcs = [
-        "tests/fixture_dns.rs",
-        "tests/support/fixture_dns.rs",
-    ],
+    srcs = ["tests/fixture_dns.rs"],
     crate_root = "tests/fixture_dns.rs",
     env = {
         "HEGEL_DEFAULT_PROFILE": "ci",
         "HEGEL_TEST_CASES": "128",
     },
     deps = [
+        "//rust/integration-db:serviceradar_integration_db",
         "@crates//:hegeltest",
         "@crates//:tokio",
         "@crates//:tokio-postgres",

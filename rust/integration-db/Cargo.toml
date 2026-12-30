@@ -22,8 +22,7 @@ sha2 = { workspace = true }
 rustls = { workspace = true, features = ["ring"] }
 rustls-pemfile = { workspace = true }
 srql = { path = "../srql" }
-# "time" is for the clone retry backoff. It is reachable transitively through
-# tokio-postgres, but per rust/README_RUST.md a feature another crate happens to enable is an
-# accident rather than a dependency -- the retry breaks the day that changes.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+# Use net for fixture DNS and time for lookup and clone backoff. Declare both
+# even when the PostgreSQL driver enables them transitively.
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 tokio-postgres = { workspace = true }

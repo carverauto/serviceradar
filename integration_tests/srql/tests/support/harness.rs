@@ -1,6 +1,5 @@
 mod connection;
 
-use super::fixture_dns;
 use anyhow::Context;
 use axum::{
     body::{self, Body},
@@ -297,7 +296,7 @@ impl RemoteFixtureGuard {
         tls_config: &FixtureTlsConfig,
     ) -> anyhow::Result<Self> {
         let mut admin_config = db::parse_pg_config(&config.admin_url, "database.admin_url")?;
-        fixture_dns::resolve(&mut admin_config).await?;
+        db::fixture_dns::resolve(&mut admin_config).await?;
         let (client, task) = connect_with_tls(admin_config, "remote admin", tls_config).await?;
         client
             .execute("SELECT pg_advisory_lock($1)", &[&REMOTE_FIXTURE_LOCK_ID])
@@ -350,7 +349,7 @@ impl RemoteFixtureGuard {
         // re-establishes verification.
         let mut extension_config = db::parse_pg_config(&config.admin_url, "database.admin_url")?;
         extension_config.dbname(&config.database_name);
-        fixture_dns::resolve(&mut extension_config).await?;
+        db::fixture_dns::resolve(&mut extension_config).await?;
         let (client, task) =
             connect_with_tls(extension_config, "remote extension", tls_config).await?;
         client
