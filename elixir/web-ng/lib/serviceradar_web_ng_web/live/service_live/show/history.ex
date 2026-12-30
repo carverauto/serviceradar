@@ -17,14 +17,18 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Show.History do
         max_limit: limit
       )
 
-    history =
-      if get_in(socket.assigns, [:srql, :error]) && previous_history != [] do
-        previous_history
-      else
-        socket.assigns.history
-      end
+    if Phoenix.LiveView.connected?(socket) do
+      history =
+        if get_in(socket.assigns, [:srql, :error]) && previous_history != [] do
+          previous_history
+        else
+          socket.assigns.history
+        end
 
-    assign(socket, :history, maybe_expand(history, params, socket.assigns.current_scope, limit))
+      assign(socket, :history, maybe_expand(history, params, socket.assigns.current_scope, limit))
+    else
+      socket
+    end
   end
 
   def apply_status(socket, status, limit) do

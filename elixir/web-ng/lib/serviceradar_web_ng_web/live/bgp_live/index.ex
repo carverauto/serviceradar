@@ -37,7 +37,8 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
      |> assign(:page_title, "BGP Routing")
      |> assign(:bgp_live?, false)
      |> assign(:horizon_bgp_events, [])
-     |> assign(:srql, %{enabled: false, page_path: "/observability/bgp"})}
+     |> assign(:srql, %{enabled: false, page_path: "/observability/bgp"})
+     |> assign_empty_bgp_stats()}
   end
 
   @impl true
@@ -57,9 +58,16 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
       |> assign(:selected_community, selected_community)
       |> assign(:bgp_live?, live?)
       |> assign(:bgp_params, tracked_bgp_params(params))
-      |> assign(:_bgp_loaded, true)
-      |> load_bgp_statistics()
-      |> load_horizon_bgp_summary()
+
+    socket =
+      if connected?(socket) do
+        socket
+        |> assign(:_bgp_loaded, true)
+        |> load_bgp_statistics()
+        |> load_horizon_bgp_summary()
+      else
+        assign_empty_bgp_stats(socket)
+      end
 
     {:noreply, socket}
   end
@@ -157,6 +165,20 @@ defmodule ServiceRadarWebNGWeb.BGPLive.Index do
        filename: "bgp_routing_#{socket.assigns.time_range}_#{DateTime.to_unix(DateTime.utc_now())}.csv",
        content: csv_data
      })}
+  end
+
+  defp assign_empty_bgp_stats(socket) do
+    socket
+    |> assign(:traffic_data, [])
+    |> assign(:communities, [])
+    |> assign(:path_diversity, %{unique_paths: 0, avg_path_length: 0.0, hop_distribution: %{}})
+    |> assign(:topology, [])
+    |> assign(:as_path_details, [])
+    |> assign(:data_sources, [])
+    |> assign(:traffic_timeseries, %{series: [], data: []})
+    |> assign(:prefix_analysis, [])
+    |> assign(:max_bytes, 1)
+    |> assign(:has_data, false)
   end
 
   # Load BGP statistics from Stats module

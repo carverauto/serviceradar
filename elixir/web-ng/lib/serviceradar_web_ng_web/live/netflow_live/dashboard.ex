@@ -92,7 +92,13 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Dashboard do
       |> assign(:metric_mode, mm)
       |> assign(:section, section)
       |> assign(:query, query)
-      |> Data.load_dashboard_stats()
+
+    socket =
+      if connected?(socket) do
+        Data.load_dashboard_stats(socket)
+      else
+        assign(socket, :loading, true)
+      end
 
     {:noreply, socket}
   end
