@@ -25,10 +25,8 @@
 // Recovery destinations require operation-bound rollover grants even while the
 // original production authority is current. The coordinator owns recovery phases;
 // BeforeResolve persists control publication receipts before terminal evidence.
-// Credit renewal remains outside this sender. Optional local disposition persistence advances the resolved prefix and reclaims a drained
-// segment once every record is accepted or permanently rejected; the spool keeps
-// permanently rejected records in its bounded local quarantine. Unresolved
-// records stay on disk.
+// Credit renewal remains outside this sender. The spool owns cleanup of
+// drained segments (see spool.Spool.ReclaimResolved).
 //
 // # The negative reclaim rule
 //
@@ -155,9 +153,8 @@ type Config struct {
 	RequestedByteCredits  uint64
 	RequestedFrameCredits uint32
 	// PersistAcknowledgements fsyncs the resolving prefix of a validated
-	// acknowledgement before suppressing that prefix's replay, and reclaims a
-	// drained segment, quarantining its permanently rejected records first.
-	// Unresolved records stay on disk.
+	// acknowledgement before suppressing that prefix's replay. Unresolved
+	// records stay on disk.
 	PersistAcknowledgements bool
 	// BeforeResolve durably records recovery publication evidence after strict
 	// session validation and before terminal persistence or watermark advancement.

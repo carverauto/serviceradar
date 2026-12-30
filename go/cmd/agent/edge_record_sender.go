@@ -47,9 +47,8 @@ const (
 // open; a spool that did not open leaves nothing to send.
 //
 // The sender persists validated terminal dispositions before advancing its
-// local resolved prefix, then reclaims a drained segment whose records are
-// accepted or permanently rejected. Permanently rejected records are
-// quarantined first, and each rejection code is logged once per run.
+// local resolved prefix. Idle polls retry deferred spool cleanup independently
+// of delivery. Each rejection code is logged once per run.
 //
 // A missing gateway address is a configuration error and stops the sender. Any
 // other setup failure (security provider before its certificate files

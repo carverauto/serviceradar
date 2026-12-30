@@ -151,8 +151,8 @@ func (s *Spool) refreshLayout() error {
 
 // ReclaimResolved retries reclamation after a restart or a busy recovery reserve.
 // Only a fully drained segment whose every record has durable terminal evidence,
-// accepted or permanently rejected, is eligible. A permanently rejected record
-// leaves through local quarantine (see quarantine.go) before the segment goes.
+// accepted or permanently rejected, is eligible. Recovery ownership defers
+// ordinary reclaim. See terminalProof for the rejection evidence to quarantine.
 func (s *Spool) ReclaimResolved() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

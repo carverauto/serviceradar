@@ -39,6 +39,8 @@ type terminalReclaimProof struct {
 // terminalProof reports whether durable terminal evidence covers every retained
 // record with an accepted or permanently rejected disposition, the digest of that
 // evidence, and the permanently rejected records reclaim must quarantine first.
+// An empty quarantine list does not prove acceptance: relocated records still
+// require a recovery slot for reclaim.
 func (s *Spool) terminalProof() (terminalReclaimProof, bool, error) {
 	proof := terminalReclaimProof{acceptedOnly: true}
 	entries, err := os.ReadDir(s.dir)
