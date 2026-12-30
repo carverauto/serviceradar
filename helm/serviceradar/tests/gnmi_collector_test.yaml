@@ -86,33 +86,13 @@ tests:
           path: kind
           value: NetworkPolicy
 
-  - it: enables a two-replica pool-core-01 deployment in values-demo.yaml
+  - it: keeps in-cluster gnmi-collector disabled in values-demo.yaml
     template: templates/gnmi-collector.yaml
     values:
       - ../values-demo.yaml
-    documentSelector:
-      path: kind
-      value: Deployment
     asserts:
-      - equal:
-          path: spec.replicas
-          value: 2
-      - equal:
-          path: spec.template.metadata.labels["serviceradar.io/dedicated-network-policy"]
-          value: "true"
-      - matchRegex:
-          path: spec.template.spec.containers[0].image
-          pattern: '^registry\.carverauto\.dev/serviceradar/serviceradar-gnmi-collector:'
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: GNMI_POOL_ID
-            value: pool-core-01
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: NATS_INBOX_PREFIX
-            value: _INBOX.gnmi-collector.pool-core-01
+      - hasDocuments:
+          count: 0
 
   - it: requires gnmi-collector certificate pair in cert-generator-job when enabled
     template: templates/cert-generator-job.yaml

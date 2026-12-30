@@ -1326,11 +1326,9 @@ bmpCollector:
     externalTrafficPolicy: Local
 
 gnmiCollector:
-  enabled: true
-  # Two replicas exercise 128-block NATS KV lease sharding and handoff in demo.
-  replicaCount: 2
-  poolId: "pool-core-01"
-  partition: "default"
+  # Edge gNMI collectors run on edge hosts (managed as native add-ons) rather
+  # than inside the demo cluster.
+  enabled: false
 # The name edge leaf servers on the LAN dial. It is added to the broker
 # certificate and given to web-ng as the leaf upstream address. The LAN-only
 # LoadBalancer behind it lives in carverauto/gitops
