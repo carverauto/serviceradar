@@ -153,6 +153,37 @@ fn parse_pub_ack_raw<'a>(bytes: &'a [u8]) -> Result<RawPubAck<'a>, ProtocolError
     Ok(out)
 }
 
+struct ValidatedRawPubAck<'a> {
+    stream: (&'a str, bool),
+    seq: u64,
+    domain: Option<(&'a str, bool)>,
+    duplicate: bool,
+}
+
+enum ParsedRawPubAck<'a> {
+    Ack(ValidatedRawPubAck<'a>),
+    Error(PubAckError<'a>),
+}
+
+fn parse_validated_pub_ack<'a>(bytes: &'a [u8]) -> Result<ParsedRawPubAck<'a>, ProtocolError> {
+    let raw = parse_pub_ack_raw(bytes)?;
+    if let Some(err) = raw.error {
+        return Ok(ParsedRawPubAck::Error(err));
+    }
+    let (Some((stream, stream_esc)), Some(seq @ 1..)) = (raw.stream, raw.seq) else {
+        return Err(ProtocolError::InvalidPubAck);
+    };
+    if stream.is_empty() {
+        return Err(ProtocolError::InvalidPubAck);
+    }
+    Ok(ParsedRawPubAck::Ack(ValidatedRawPubAck {
+        stream: (stream, stream_esc),
+        seq,
+        domain: raw.domain,
+        duplicate: raw.duplicate,
+    }))
+}
+
 /// Validates a JetStream `PubAck` against expected stream and domain without
 /// allocating on success, including when keys or values are JSON-escaped.
 pub(crate) fn match_pub_ack<'a>(
@@ -160,49 +191,45 @@ pub(crate) fn match_pub_ack<'a>(
     expected_stream: &[u8],
     expected_domain: Option<&[u8]>,
 ) -> Result<PubAckMatch<'a>, ProtocolError> {
-    let raw = parse_pub_ack_raw(bytes)?;
-    if let Some(err) = raw.error {
-        return Ok(PubAckMatch::Error(err));
-    }
-    let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
-        return Err(ProtocolError::InvalidPubAck);
+    let ack = match parse_validated_pub_ack(bytes)? {
+        ParsedRawPubAck::Error(err) => return Ok(PubAckMatch::Error(err)),
+        ParsedRawPubAck::Ack(ack) => ack,
     };
-    if seq == 0 {
+    if ack.seq == 0 {
         return Err(ProtocolError::InvalidPubAck);
     }
-    if !json_string_eq_bytes(stream, stream_esc, expected_stream) {
+    if !json_string_eq_bytes(ack.stream.0, ack.stream.1, expected_stream) {
         return Ok(PubAckMatch::Mismatch);
     }
     if let Some(exp_dom) = expected_domain
-        && !raw
+        && !ack
             .domain
             .is_some_and(|(d, esc)| json_string_eq_bytes(d, esc, exp_dom))
     {
         return Ok(PubAckMatch::Mismatch);
     }
     Ok(PubAckMatch::Ack {
-        seq,
-        duplicate: raw.duplicate,
+        seq: ack.seq,
+        duplicate: ack.duplicate,
     })
 }
 
 /// Parses a JetStream `PubAck` JSON object without allocating on unescaped values.
+/// A success reply requires a nonempty stream and a positive sequence number.
+/// An empty stream or a zero sequence returns [`ProtocolError::InvalidPubAck`].
 pub fn parse_pub_ack(bytes: &[u8]) -> Result<PubAckResponse<'_>, ProtocolError> {
-    let raw = parse_pub_ack_raw(bytes)?;
-    if let Some(err) = raw.error {
-        return Ok(PubAckResponse::Error(err));
-    }
-    let (Some((stream, stream_esc)), Some(seq)) = (raw.stream, raw.seq) else {
-        return Err(ProtocolError::InvalidPubAck);
+    let ack = match parse_validated_pub_ack(bytes)? {
+        ParsedRawPubAck::Error(err) => return Ok(PubAckResponse::Error(err)),
+        ParsedRawPubAck::Ack(ack) => ack,
     };
-    if seq == 0 {
+    if ack.seq == 0 {
         return Err(ProtocolError::InvalidPubAck);
     }
     Ok(PubAckResponse::Ack(PubAck {
-        stream: decode_validated(stream, stream_esc),
-        seq,
-        domain: raw.domain.map(|(d, esc)| decode_validated(d, esc)),
-        duplicate: raw.duplicate,
+        stream: decode_validated(ack.stream.0, ack.stream.1),
+        seq: ack.seq,
+        domain: ack.domain.map(|(d, esc)| decode_validated(d, esc)),
+        duplicate: ack.duplicate,
     }))
 }
 
