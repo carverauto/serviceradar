@@ -1,5 +1,5 @@
-{{- if .Values.anomalyScorer.enabled }}
 {{- $as := default (dict) .Values.anomalyScorer -}}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list $as "enabled")) "true" }}
 {{- $sa := include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "anomalyScorer") -}}
 {{- $saCfg := default (dict) $as.serviceAccount -}}
 {{- if $saCfg.name -}}{{- $sa = $saCfg.name -}}{{- end -}}

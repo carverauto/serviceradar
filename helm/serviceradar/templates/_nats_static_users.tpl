@@ -75,7 +75,7 @@ _INBOX.gnmi-collector
 {{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
 {{- $telemetryWriterEnabled := eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 {{- $anomalyScorer := default (dict) .Values.anomalyScorer -}}
-{{- $anomalyScorerEnabled := default false $anomalyScorer.enabled -}}
+{{- $anomalyScorerEnabled := eq (include "serviceradar.boolDefaultTrue" (list $anomalyScorer "enabled")) "true" -}}
 {{- $anomalyScorerMetricsStream := default "metrics" $anomalyScorer.metricsStream -}}
 {{- $anomalyScorerLeaseBucket := default "anomaly_scorer_leases" $anomalyScorer.leaseBucket -}}
 {{- $anomalyScorerSnapshotBucket := default "SERVICERADAR_WRITER_SNAPSHOTS" $anomalyScorer.snapshotBucket -}}

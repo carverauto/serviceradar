@@ -346,7 +346,7 @@ spec:
         {{- if default false (default (dict) .Values.gnmiCollector).enabled }}
         {{- $baselineCerts = concat $baselineCerts (list "gnmi-collector.pem" "gnmi-collector-key.pem") }}
         {{- end }}
-        {{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+        {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.anomalyScorer) "enabled")) "true" }}
         {{- $baselineCerts = concat $baselineCerts (list "anomaly-scorer.pem" "anomaly-scorer-key.pem") }}
         {{- end }}
         {{- $projectedCerts := list }}

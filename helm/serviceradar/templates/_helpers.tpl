@@ -390,7 +390,7 @@ telemetry writer identity is listed only while telemetryWriter.enabled is true.
 {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 - {file: "telemetry-writer.pem", cn: "serviceradar-telemetry-writer"}
 {{- end }}
-{{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.anomalyScorer) "enabled")) "true" }}
 - {file: "anomaly-scorer.pem", cn: "serviceradar-anomaly-scorer"}
 {{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
@@ -2024,7 +2024,7 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 {{- end -}}
 {{- end -}}
 
-{{- if default false (default (dict) $v.anomalyScorer).enabled -}}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) $v.anomalyScorer) "enabled")) "true" -}}
 {{- $compact := has $profileName (list "compact" "tenant-2g") -}}
 {{- $scorerReplicas := ternary 1 3 $compact -}}
 {{- $entries = append $entries (dict "id" "KV_anomaly_scorer_leases" "stream" "KV_anomaly_scorer_leases" "source" "anomalyScorer.enabled" "value" "4Mi" "replicaSource" "anomalyScorer.enabled" "replicaValue" $scorerReplicas "counted" true) -}}

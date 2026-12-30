@@ -26,7 +26,7 @@ RENDERINGS = {
         "k8sInventory.enabled": True,
     },
     "gnmi collector enabled": {"gnmiCollector.enabled": True},
-    "anomaly scorer enabled": {"anomalyScorer.enabled": True},
+    "anomaly scorer disabled": {"anomalyScorer.enabled": False},
     "vantage enabled": {"vantage.enabled": True},
 }
 
@@ -104,7 +104,6 @@ DISABLED_BY_DEFAULT = (
     chart_subject("serviceradar-flow-collector"),
     chart_subject("serviceradar-netflow-collector"),
     chart_subject("serviceradar-gnmi-collector"),
-    chart_subject("serviceradar-anomaly-scorer"),
     chart_subject("serviceradar-k8s-inventory"),
     chart_subject("serviceradar-media-worker"),
     chart_subject("serviceradar-vantage"),

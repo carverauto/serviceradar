@@ -135,7 +135,7 @@ generate_cert "trapd" "serviceradar-trapd" "DNS:serviceradar-trapd,DNS:trapd,DNS
 {{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.telemetryWriter) "enabled")) "true" }}
 generate_cert "telemetry-writer" "serviceradar-telemetry-writer" "DNS:serviceradar-telemetry-writer,DNS:telemetry-writer,DNS:telemetry-writer.serviceradar,DNS:serviceradar-telemetry-writer.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 {{- end }}
-{{- if default false (default (dict) .Values.anomalyScorer).enabled }}
+{{- if eq (include "serviceradar.boolDefaultTrue" (list (default (dict) .Values.anomalyScorer) "enabled")) "true" }}
 generate_cert "anomaly-scorer" "serviceradar-anomaly-scorer" "DNS:serviceradar-anomaly-scorer,DNS:anomaly-scorer,DNS:anomaly-scorer.serviceradar,DNS:serviceradar-anomaly-scorer.{{ .Release.Namespace }}.svc.cluster.local,DNS:localhost,IP:127.0.0.1"
 {{- end }}
 {{- if eq (include "serviceradar.vantageEnabled" .) "true" }}
