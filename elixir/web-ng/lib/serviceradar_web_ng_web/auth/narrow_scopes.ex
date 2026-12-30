@@ -39,6 +39,8 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
   # scope => [{method, path matcher}]. Path matchers are compiled regexes so a
   # UUID segment cannot be used to reach a sibling route. Keep these anchored.
   @uuid_segment "[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+  @device_uid_segment "[A-Za-z0-9](?:[A-Za-z0-9:._-]|%3[Aa])*"
+  @interface_uid_segment "[A-Za-z0-9](?:[A-Za-z0-9:._~-]|%[0-9A-Fa-f]{2})*"
   @routes %{
     # No controller, repository, template, membership approval or grant management.
     # These routes still require the caller's own RBAC permissions.
@@ -88,6 +90,11 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"DELETE", ~r{\A/api/admin/gnmi-profiles/#{@uuid_segment}\z}},
       {"GET", ~r{\A/api/admin/gnmi-assignments\z}},
       {"GET", ~r{\A/api/admin/gnmi-assignments/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/devices/#{@device_uid_segment}/gnmi/collection\z}},
+      {"PUT", ~r{\A/api/devices/#{@device_uid_segment}/gnmi/collection\z}},
+      {"DELETE", ~r{\A/api/devices/#{@device_uid_segment}/gnmi/collection\z}},
+      {"PUT", ~r{\A/api/devices/#{@device_uid_segment}/interfaces/#{@interface_uid_segment}/gnmi\z}},
+      {"POST", ~r{\A/api/devices/#{@device_uid_segment}/interfaces/gnmi/bulk\z}},
       {"POST", ~r{\A/api/v1/gnmi/capabilities/probe\z}},
       {"GET", ~r{\A/api/admin/network-credential-rules\z}},
       {"GET", ~r{\A/api/admin/network-credential-secrets\z}}

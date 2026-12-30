@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
   import ServiceRadarWebNGWeb.InterfaceLive.Show.Settings
   import ServiceRadarWebNGWeb.NorthboundActionComponents, only: [northbound_action_history: 1]
 
+  alias ServiceRadarWebNG.Gnmi.DeviceCollection
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricThresholdForm
@@ -373,6 +374,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
                 </h2>
                 <div class="divide-y divide-sr-line">
                   <% selected_metrics = MetricsQuery.selection(@settings, @metric_source) %>
+                  <.gnmi_counters
+                    :if={@metric_source == :gnmi}
+                    enabled={@settings == nil or Map.get(@settings, :metrics_enabled) != false}
+                    selected_counters={gnmi_selected_counters(@settings)}
+                    scope_mode={Map.get(assigns, :gnmi_interface_scope_mode, :all)}
+                    revoked={@settings_access_revoked}
+                    can_edit={@can_update_devices}
+                  />
                   <.sysmon_metrics
                     :if={@metric_source == :sysmon}
                     metrics={@available_metrics}
@@ -419,7 +428,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
                       />
                     </div>
                   </div>
-                  <div :if={@available_metrics == []} class="py-3">
+                  <div :if={@metric_source != :gnmi && @available_metrics == []} class="py-3">
                     <div class="flex items-start gap-2 text-sr-muted">
                       <.icon name="hero-question-mark-circle" class="size-4 mt-0.5" />
                       <div>
@@ -501,5 +510,22 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
       </div>
     </Layouts.app>
     """
+  end
+
+  defp gnmi_selected_counters(nil), do: DeviceCollection.default_counters()
+
+  defp gnmi_selected_counters(settings) do
+    case DeviceCollection.normalize_counters(Map.get(settings, :metrics_selected) || []) do
+      {:ok, []} ->
+        if Map.get(settings, :metrics_enabled) == false,
+          do: [],
+          else: DeviceCollection.default_counters()
+
+      {:ok, list} ->
+        list
+
+      _ ->
+        DeviceCollection.default_counters()
+    end
   end
 end

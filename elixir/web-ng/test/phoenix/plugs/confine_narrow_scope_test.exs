@@ -152,8 +152,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       end
     end
 
-    test "a gnmi.manage token reaches gNMI profile, assignment, probe, and credential routes" do
+    test "a gnmi.manage token reaches gNMI profile, assignment, device collection, probe, and credential routes" do
       id = Ecto.UUID.generate()
+      uid = "sr%3Asynth-core-01"
 
       for {method, path} <- [
             {"GET", "/api/admin/gnmi-profiles"},
@@ -165,6 +166,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
             {"POST", "/api/admin/gnmi-profiles/preview"},
             {"GET", "/api/admin/gnmi-assignments"},
             {"GET", "/api/admin/gnmi-assignments/#{id}"},
+            {"GET", "/api/devices/#{uid}/gnmi/collection"},
+            {"PUT", "/api/devices/#{uid}/gnmi/collection"},
+            {"DELETE", "/api/devices/#{uid}/gnmi/collection"},
+            {"PUT", "/api/devices/#{uid}/interfaces/gnmi%3AEthernet1%2F1/gnmi"},
+            {"PUT", "/api/devices/switch-core-01/interfaces/ethernet-1%2F1/gnmi"},
+            {"POST", "/api/devices/#{uid}/interfaces/gnmi/bulk"},
             {"POST", "/api/v1/gnmi/capabilities/probe"},
             {"GET", "/api/admin/network-credential-rules"},
             {"GET", "/api/admin/network-credential-secrets"}
@@ -176,10 +183,26 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       for {method, path} <- [
             {"GET", "/api/admin/devices"},
             {"POST", "/api/admin/plugin-packages"},
-            {"DELETE", "/api/admin/gnmi-assignments/#{id}"}
+            {"DELETE", "/api/admin/gnmi-assignments/#{id}"},
+            {"POST", "/api/devices/#{uid}/gnmi/collection"},
+            {"DELETE", "/api/devices/#{uid}/interfaces/gnmi%3AEthernet1%2F1/gnmi"},
+            {"GET", "/api/devices/#{uid}/interfaces/gnmi/bulk"}
           ] do
         conn = run(method, path, "gnmi.manage")
         assert conn.halted, "expected #{method} #{path} to be refused for gnmi.manage"
+        assert conn.status == 403
+      end
+
+      for scope <- ["gnmi.probe", "snmp.read", "dashboard.publish", "mobile"],
+          {method, path} <- [
+            {"GET", "/api/devices/#{uid}/gnmi/collection"},
+            {"PUT", "/api/devices/#{uid}/gnmi/collection"},
+            {"DELETE", "/api/devices/#{uid}/gnmi/collection"},
+            {"PUT", "/api/devices/#{uid}/interfaces/gnmi%3AEthernet1%2F1/gnmi"},
+            {"POST", "/api/devices/#{uid}/interfaces/gnmi/bulk"}
+          ] do
+        conn = run(method, path, scope)
+        assert conn.halted, "expected #{method} #{path} to be refused for #{scope}"
         assert conn.status == 403
       end
     end

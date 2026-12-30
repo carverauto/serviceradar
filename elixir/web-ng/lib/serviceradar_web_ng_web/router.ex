@@ -742,6 +742,16 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_key_auth, :configuration_api, :rate_limit_api_user, :large_json_body])
+
+    get("/devices/:uid/gnmi/collection", DeviceGnmiController, :show)
+    put("/devices/:uid/gnmi/collection", DeviceGnmiController, :update)
+    delete("/devices/:uid/gnmi/collection", DeviceGnmiController, :delete)
+    put("/devices/:uid/interfaces/:interface_uid/gnmi", DeviceGnmiController, :update_interface)
+    post("/devices/:uid/interfaces/gnmi/bulk", DeviceGnmiController, :bulk_update_interfaces)
+  end
+
+  scope "/api", ServiceRadarWebNGWeb.Api do
     pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
     post("/query", QueryController, :execute)

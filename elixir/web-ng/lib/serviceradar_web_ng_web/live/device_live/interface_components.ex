@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
 
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceMetricsSection
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
+  alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
   # ---------------------------------------------------------------------------
   # Interfaces Tab Content (full interfaces list)
@@ -26,7 +27,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:can_launch_northbound, :boolean, default: false)
   attr(:can_edit, :boolean, default: false)
   attr(:can_probe_gnmi, :boolean, default: false)
+  attr(:can_manage_gnmi, :boolean, default: false)
   attr(:gnmi_context, :map, default: nil)
+  attr(:gnmi_editor_open, :boolean, default: false)
+  attr(:gnmi_override_form, :any, default: nil)
+  attr(:gnmi_credentials, :list, default: [])
+  attr(:gnmi_rules, :list, default: [])
+  attr(:gnmi_known_pools, :list, default: ["pool-core-01"])
   attr(:gnmi_probe_loading, :boolean, default: false)
   attr(:gnmi_probe_result, :map, default: nil)
   attr(:gnmi_probe_error, :string, default: nil)
@@ -79,12 +86,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       </div>
     </div>
 
-    <%!-- gNMI Candidate / Assignment & Capabilities Probe Card --%>
+    <%!-- gNMI Candidate / Override / Assignment & Capabilities Probe Card --%>
     <.gnmi_telemetry_card
       :if={!@loading}
       device_uid={@device_uid}
       gnmi_context={@gnmi_context}
       can_probe_gnmi={@can_probe_gnmi}
+      can_manage_gnmi={@can_manage_gnmi}
+      gnmi_editor_open={@gnmi_editor_open}
+      gnmi_override_form={@gnmi_override_form}
+      gnmi_credentials={@gnmi_credentials}
+      gnmi_rules={@gnmi_rules}
+      gnmi_known_pools={@gnmi_known_pools}
       gnmi_probe_loading={@gnmi_probe_loading}
       gnmi_probe_result={@gnmi_probe_result}
       gnmi_probe_error={@gnmi_probe_error}
@@ -157,11 +170,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     <% else %>
       <div :if={!@loading} class="rounded-xl border border-sr-line bg-sr-surface">
         <div class="px-4 py-3 border-b border-sr-line">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <.icon name="hero-signal" class="size-4 text-sr-brand" />
               <span class="text-sm font-semibold">Network Interfaces</span>
               <span class="text-xs text-sr-muted">({length(@interfaces)} interfaces)</span>
+              <% gnmi_scope_mode = get_in(@gnmi_context || %{}, [:interface_scope_mode]) || :all %>
+              <.ui_badge
+                :if={Enum.any?(@interfaces, &MetricsQuery.gnmi?/1)}
+                id="gnmi-interface-scope-badge"
+                variant={if(gnmi_scope_mode == :selected, do: "warning", else: "ghost")}
+                size="xs"
+                title={
+                  if(gnmi_scope_mode == :selected,
+                    do:
+                      "Collector subscribes only to explicitly enabled gNMI interfaces and counters",
+                    else: "Collector subscribes to all interfaces using wildcard OpenConfig paths"
+                  )
+                }
+              >
+                gNMI scope: {if(gnmi_scope_mode == :selected, do: "Selected", else: "All")}
+              </.ui_badge>
             </div>
             <%!-- Bulk action toolbar --%>
             <div :if={@selected_count > 0} class="flex items-center gap-2">
@@ -309,7 +338,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                   <span class="font-medium text-sr-ink">Enable Metrics Collection</span>
                 </div>
                 <p class="mt-1 text-xs text-sr-muted">
-                  Enable SNMP polling or show charts for Sysmon interfaces.
+                  Enable SNMP polling, gNMI interface collection, or show charts for Sysmon interfaces.
                 </p>
                 <p :if={!@can_enable_metrics} class="mt-1 text-xs text-warning">
                   No SNMP counters were reported for the selection. Check SNMP access and run interface discovery.
@@ -331,7 +360,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                   <span class="font-medium text-sr-ink">Disable Metrics Collection</span>
                 </div>
                 <p class="mt-1 text-xs text-sr-muted">
-                  Disable SNMP polling or hide charts for Sysmon interfaces.
+                  Disable SNMP polling, gNMI interface collection, or hide charts for Sysmon interfaces.
                 </p>
               </div>
             </label>
@@ -435,33 +464,65 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:device_uid, :string, required: true)
   attr(:gnmi_context, :map, default: nil)
   attr(:can_probe_gnmi, :boolean, default: false)
+  attr(:can_manage_gnmi, :boolean, default: false)
+  attr(:gnmi_editor_open, :boolean, default: false)
+  attr(:gnmi_override_form, :any, default: nil)
+  attr(:gnmi_credentials, :list, default: [])
+  attr(:gnmi_rules, :list, default: [])
+  attr(:gnmi_known_pools, :list, default: ["pool-core-01"])
   attr(:gnmi_probe_loading, :boolean, default: false)
   attr(:gnmi_probe_result, :map, default: nil)
   attr(:gnmi_probe_error, :string, default: nil)
   attr(:timezone, :string, required: true)
 
   def gnmi_telemetry_card(assigns) do
-    candidate = get_in(assigns.gnmi_context || %{}, [:candidate])
-    assignment = get_in(assigns.gnmi_context || %{}, [:assignment])
-    capabilities = assigns.gnmi_probe_result || (assigns.gnmi_context && assigns.gnmi_context[:capabilities])
+    ctx = assigns.gnmi_context || %{}
+    candidate = get_in(ctx, [:candidate])
+    assignment = get_in(ctx, [:assignment])
+    override = get_in(ctx, [:override])
+    matched_profile = get_in(ctx, [:matched_profile])
+    suggestions = List.wrap(get_in(ctx, [:capability_suggestions]))
+    scope_mode = get_in(ctx, [:interface_scope_mode]) || (override && override.interface_scope_mode) || :all
+    capabilities = assigns.gnmi_probe_result || ctx[:capabilities]
     has_caps = is_map(capabilities) and map_size(capabilities) > 0
+    paused? = not is_nil(override) and Map.get(override, :enabled, true) == false
+    configured? = not is_nil(override) or not is_nil(matched_profile) or not is_nil(assignment)
+
+    show_panel? =
+      not is_nil(candidate) or not is_nil(assignment) or not is_nil(override) or
+        not is_nil(matched_profile) or has_caps or not is_nil(assigns.gnmi_probe_error) or
+        assigns.gnmi_editor_open or assigns.can_manage_gnmi
+
+    form =
+      assigns.gnmi_override_form ||
+        to_form(default_gnmi_override_form_params(override, matched_profile, candidate, assignment),
+          as: :gnmi_override
+        )
 
     assigns =
       assigns
       |> assign(:candidate, candidate)
       |> assign(:assignment, assignment)
+      |> assign(:override, override)
+      |> assign(:matched_profile, matched_profile)
+      |> assign(:suggestions, suggestions)
+      |> assign(:scope_mode, scope_mode)
       |> assign(:capabilities, capabilities)
       |> assign(:has_caps, has_caps)
+      |> assign(:paused?, paused?)
+      |> assign(:configured?, configured?)
+      |> assign(:show_panel?, show_panel?)
+      |> assign(:override_form, form)
 
     ~H"""
     <div
-      :if={@candidate || @assignment || @has_caps || @gnmi_probe_error}
+      :if={@show_panel?}
       id="device-gnmi-panel"
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface p-4 space-y-3"
     >
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-2">
-          <.icon name="hero-cpu-chip" class="size-4 text-sr-brand" />
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <.icon name="hero-cpu-chip" class="size-4 text-sr-brand shrink-0" />
           <span class="text-sm font-semibold">gNMI Streaming Telemetry</span>
           <.ui_badge
             :if={@candidate}
@@ -471,6 +532,39 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
             title="Detected via passive DPI TLS ALPN h2"
           >
             gNMI Candidate <span :if={@candidate["port"]}> · :{@candidate["port"]}</span>
+          </.ui_badge>
+          <.ui_badge
+            :if={@matched_profile}
+            id="gnmi-inherited-profile-badge"
+            variant="ghost"
+            size="xs"
+            title="Base configuration inherited from fleet gNMI profile"
+          >
+            From profile: {@matched_profile.name}
+          </.ui_badge>
+          <.ui_badge
+            :if={@override}
+            id="gnmi-override-source-badge"
+            variant={if(@matched_profile, do: "warning", else: "info")}
+            size="xs"
+          >
+            {if @matched_profile, do: "Override", else: "Standalone"}
+          </.ui_badge>
+          <.ui_badge
+            :if={@paused?}
+            id="gnmi-paused-badge"
+            variant="warning"
+            size="xs"
+          >
+            Paused
+          </.ui_badge>
+          <.ui_badge
+            :if={@configured?}
+            id="gnmi-scope-mode-badge"
+            variant={if(@scope_mode == :selected, do: "warning", else: "ghost")}
+            size="xs"
+          >
+            Interfaces: {if(@scope_mode == :selected, do: "Selected", else: "All")}
           </.ui_badge>
           <.ui_badge
             :if={@assignment}
@@ -485,8 +579,59 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
           </span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <.ui_button
+            :if={@can_manage_gnmi && !@configured? && !@gnmi_editor_open}
+            id="gnmi-enable-device-button"
+            type="button"
+            size="xs"
+            variant="primary"
+            phx-click="toggle_gnmi_editor"
+          >
+            <.icon name="hero-plus" class="size-3.5" /> Enable gNMI
+          </.ui_button>
+          <.ui_button
+            :if={@can_manage_gnmi && (@configured? || @gnmi_editor_open)}
+            id="gnmi-toggle-editor-button"
+            type="button"
+            size="xs"
+            variant="outline"
+            phx-click="toggle_gnmi_editor"
+          >
+            <.icon name="hero-adjustments-horizontal" class="size-3.5" />
+            {if @gnmi_editor_open, do: "Close Settings", else: "Configure"}
+          </.ui_button>
+          <.ui_button
+            :if={@can_manage_gnmi && @configured?}
+            id="gnmi-pause-resume-button"
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="toggle_gnmi_pause"
+          >
+            <.icon
+              name={if @paused?, do: "hero-play-circle", else: "hero-pause-circle"}
+              class="size-3.5"
+            />
+            {if @paused?, do: "Resume", else: "Pause"}
+          </.ui_button>
+          <.ui_button
+            :if={@can_manage_gnmi && @override}
+            id="gnmi-revert-override-button"
+            type="button"
+            size="xs"
+            variant="ghost"
+            phx-click="delete_gnmi_override"
+            data-confirm={
+              if @matched_profile,
+                do: "Revert this device to fleet profile defaults?",
+                else: "Remove standalone gNMI configuration from this device?"
+            }
+          >
+            <.icon name="hero-arrow-uturn-left" class="size-3.5" />
+            {if @matched_profile, do: "Revert to Profile", else: "Remove"}
+          </.ui_button>
           <.link
-            :if={@candidate && is_nil(@assignment)}
+            :if={@candidate && is_nil(@assignment) && !@can_manage_gnmi}
             navigate={
               ~p"/settings/networks/gnmi/new?device_uid=#{@device_uid}&port=#{@candidate["port"] || 6030}"
             }
@@ -500,7 +645,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
             id="test-gnmi-capabilities-button"
             type="button"
             size="xs"
-            variant="primary"
+            variant={if(@can_manage_gnmi && !@configured?, do: "outline", else: "primary")}
             phx-click="test_gnmi_capabilities"
             disabled={@gnmi_probe_loading}
           >
@@ -598,9 +743,370 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
           </span>
         </div>
       </div>
+
+      <.form
+        :if={@can_manage_gnmi && @gnmi_editor_open}
+        for={@override_form}
+        id="gnmi-override-form"
+        phx-change="validate_gnmi_override"
+        phx-submit="save_gnmi_override"
+        class="rounded-lg border border-sr-line bg-sr-subtle/20 p-4 space-y-4"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="text-xs font-semibold text-sr-ink">
+              {if @matched_profile,
+                do: "Device Override (layers on #{@matched_profile.name})",
+                else: "Standalone gNMI Collection"}
+            </div>
+            <p class="text-[11px] text-sr-muted">
+              Credentials stay in unified custody (Settings -> Networks -> Credentials).
+            </p>
+          </div>
+          <label class="inline-flex items-center gap-2 text-xs text-sr-ink cursor-pointer">
+            <input type="hidden" name="gnmi_override[enabled]" value="false" />
+            <input
+              type="checkbox"
+              name="gnmi_override[enabled]"
+              value="true"
+              checked={to_string(@override_form[:enabled].value) != "false"}
+              class={ui_toggle_class(size: "sm")}
+            />
+            <span>Enabled</span>
+          </label>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-pool">
+              Collector Pool
+            </label>
+            <input
+              id="gnmi-override-pool"
+              type="text"
+              name="gnmi_override[pool_id]"
+              list="gnmi-known-pools-list"
+              value={@override_form[:pool_id].value}
+              placeholder={(@matched_profile && @matched_profile.pool_id) || "pool-core-01"}
+              class={ui_field_class(size: "sm", mono: true)}
+            />
+            <datalist id="gnmi-known-pools-list">
+              <option :for={pool <- @gnmi_known_pools} value={pool} />
+            </datalist>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-port">
+              Port
+            </label>
+            <input
+              id="gnmi-override-port"
+              type="number"
+              min="1"
+              max="65535"
+              name="gnmi_override[port]"
+              value={@override_form[:port].value}
+              placeholder={to_string((@matched_profile && @matched_profile.port) || 6030)}
+              class={ui_field_class(size: "sm", mono: true)}
+            />
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-connection-mode">
+              Connection Mode
+            </label>
+            <select
+              id="gnmi-override-connection-mode"
+              name="gnmi_override[connection_mode]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option value="" selected={blank_val?(@override_form[:connection_mode].value)}>
+                {if @matched_profile,
+                  do: "Inherit (#{@matched_profile.connection_mode})",
+                  else: "dial_in"}
+              </option>
+              <option
+                value="dial_in"
+                selected={to_string(@override_form[:connection_mode].value) == "dial_in"}
+              >
+                Dial-in
+              </option>
+              <option
+                value="dial_out_grpctunnel"
+                selected={to_string(@override_form[:connection_mode].value) == "dial_out_grpctunnel"}
+              >
+                Dial-out (grpctunnel)
+              </option>
+            </select>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-tls-mode">
+              TLS Mode
+            </label>
+            <select
+              id="gnmi-override-tls-mode"
+              name="gnmi_override[tls_mode]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option value="" selected={blank_val?(@override_form[:tls_mode].value)}>
+                {if @matched_profile,
+                  do: "Inherit (#{@matched_profile.tls_mode})",
+                  else: "verified_tls"}
+              </option>
+              <option
+                value="verified_tls"
+                selected={to_string(@override_form[:tls_mode].value) == "verified_tls"}
+              >
+                Verified TLS
+              </option>
+              <option value="mtls" selected={to_string(@override_form[:tls_mode].value) == "mtls"}>
+                mTLS
+              </option>
+              <option
+                value="skip_verify"
+                selected={to_string(@override_form[:tls_mode].value) == "skip_verify"}
+              >
+                Skip Verify
+              </option>
+            </select>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-preset">
+              Preset
+            </label>
+            <select
+              id="gnmi-override-preset"
+              name="gnmi_override[preset]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option value="" selected={blank_val?(@override_form[:preset].value)}>
+                {if @matched_profile,
+                  do: "Inherit (#{@matched_profile.preset})",
+                  else: "standard_interface"}
+              </option>
+              <option
+                value="standard_interface"
+                selected={to_string(@override_form[:preset].value) == "standard_interface"}
+              >
+                Standard Interface
+              </option>
+              <option
+                value="spectrum_x_roce"
+                selected={to_string(@override_form[:preset].value) == "spectrum_x_roce"}
+              >
+                Spectrum-X RoCEv2
+              </option>
+              <option
+                value="arista_sonic_optics"
+                selected={to_string(@override_form[:preset].value) == "arista_sonic_optics"}
+              >
+                Arista / SONiC Optics
+              </option>
+              <option value="custom" selected={to_string(@override_form[:preset].value) == "custom"}>
+                Custom
+              </option>
+            </select>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-sample-interval">
+              Sample Interval (s)
+            </label>
+            <input
+              id="gnmi-override-sample-interval"
+              type="number"
+              min="1"
+              max="3600"
+              name="gnmi_override[sample_interval_seconds]"
+              value={@override_form[:sample_interval_seconds].value}
+              placeholder={
+                to_string((@matched_profile && @matched_profile.sample_interval_seconds) || 10)
+              }
+              class={ui_field_class(size: "sm", mono: true)}
+            />
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label
+              class="text-[11px] font-medium text-sr-muted"
+              for="gnmi-override-heartbeat-interval"
+            >
+              Heartbeat (s)
+            </label>
+            <input
+              id="gnmi-override-heartbeat-interval"
+              type="number"
+              min="1"
+              max="86400"
+              name="gnmi_override[heartbeat_interval_seconds]"
+              value={@override_form[:heartbeat_interval_seconds].value}
+              placeholder={
+                to_string((@matched_profile && @matched_profile.heartbeat_interval_seconds) || 60)
+              }
+              class={ui_field_class(size: "sm", mono: true)}
+            />
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-scope-mode">
+              Interface Scope
+            </label>
+            <select
+              id="gnmi-override-scope-mode"
+              name="gnmi_override[interface_scope_mode]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option
+                value="all"
+                selected={to_string(@override_form[:interface_scope_mode].value) != "selected"}
+              >
+                All interfaces (wildcard)
+              </option>
+              <option
+                value="selected"
+                selected={to_string(@override_form[:interface_scope_mode].value) == "selected"}
+              >
+                Selected interfaces only
+              </option>
+            </select>
+          </div>
+
+          <div class="flex flex-col gap-1 sm:col-span-2">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-credential-secret">
+              Credential Secret Reference
+            </label>
+            <select
+              id="gnmi-override-credential-secret"
+              name="gnmi_override[credential_secret_id]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option value="" selected={blank_val?(@override_form[:credential_secret_id].value)}>
+                Inherit / Match credential rules
+              </option>
+              <option
+                :for={secret <- @gnmi_credentials}
+                value={secret.id}
+                selected={
+                  to_string(@override_form[:credential_secret_id].value) == to_string(secret.id)
+                }
+              >
+                {secret.name}
+              </option>
+            </select>
+          </div>
+
+          <div class="flex flex-col gap-1 sm:col-span-2">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-credential-rule">
+              Credential Rule Reference
+            </label>
+            <select
+              id="gnmi-override-credential-rule"
+              name="gnmi_override[credential_rule_id]"
+              class={ui_field_class(size: "sm")}
+            >
+              <option value="" selected={blank_val?(@override_form[:credential_rule_id].value)}>
+                None / Auto-match
+              </option>
+              <option
+                :for={rule <- @gnmi_rules}
+                value={rule.id}
+                selected={to_string(@override_form[:credential_rule_id].value) == to_string(rule.id)}
+              >
+                {rule.name}
+              </option>
+            </select>
+          </div>
+        </div>
+
+        <div :if={@suggestions != []} id="gnmi-capability-suggestions" class="space-y-1.5">
+          <div class="text-[11px] font-medium text-sr-muted">
+            Capability Quick-Picks (click to add)
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <.ui_button
+              :for={suggestion <- @suggestions}
+              id={"gnmi-suggestion-#{suggestion.id}"}
+              type="button"
+              size="xs"
+              variant="outline"
+              phx-click="add_gnmi_suggestion"
+              phx-value-id={suggestion.id}
+              title={suggestion.description}
+            >
+              <.icon name="hero-plus" class="size-3" /> {suggestion.label}
+            </.ui_button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-extra-subs">
+              Extra Subscriptions (JSON array)
+            </label>
+            <textarea
+              id="gnmi-override-extra-subs"
+              name="gnmi_override[extra_subscriptions_json]"
+              rows="3"
+              class={ui_field_class(size: "sm", mono: true, class: "text-[11px]")}
+            >{@override_form[:extra_subscriptions_json].value}</textarea>
+          </div>
+
+          <div class="flex flex-col gap-1">
+            <label class="text-[11px] font-medium text-sr-muted" for="gnmi-override-extra-mappings">
+              Extra Metric Mappings (JSON array)
+            </label>
+            <textarea
+              id="gnmi-override-extra-mappings"
+              name="gnmi_override[extra_metric_mappings_json]"
+              rows="3"
+              class={ui_field_class(size: "sm", mono: true, class: "text-[11px]")}
+            >{@override_form[:extra_metric_mappings_json].value}</textarea>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <.ui_button type="button" size="xs" variant="ghost" phx-click="toggle_gnmi_editor">
+            Cancel
+          </.ui_button>
+          <.ui_button id="gnmi-override-save-button" type="submit" size="xs" variant="primary">
+            <.icon name="hero-check" class="size-3.5" /> Save & Sync
+          </.ui_button>
+        </div>
+      </.form>
     </div>
     """
   end
+
+  defp default_gnmi_override_form_params(override, matched_profile, candidate, assignment) do
+    %{
+      "enabled" => if(override, do: override.enabled != false, else: true),
+      "pool_id" =>
+        (override && override.pool_id) ||
+          (assignment && assignment.pool_id) ||
+          if(is_nil(matched_profile), do: "pool-core-01", else: ""),
+      "port" =>
+        (override && override.port) ||
+          (is_nil(matched_profile) && candidate && candidate["port"]) ||
+          "",
+      "connection_mode" => (override && override.connection_mode && to_string(override.connection_mode)) || "",
+      "tls_mode" => (override && override.tls_mode && to_string(override.tls_mode)) || "",
+      "preset" => (override && override.preset && to_string(override.preset)) || "",
+      "sample_interval_seconds" => (override && override.sample_interval_seconds) || "",
+      "heartbeat_interval_seconds" => (override && override.heartbeat_interval_seconds) || "",
+      "interface_scope_mode" =>
+        (override && override.interface_scope_mode && to_string(override.interface_scope_mode)) || "all",
+      "credential_secret_id" => (override && override.credential_secret_id) || "",
+      "credential_rule_id" => (override && override.credential_rule_id) || "",
+      "extra_subscriptions_json" => Jason.encode!((override && override.extra_subscriptions) || [], pretty: true),
+      "extra_metric_mappings_json" => Jason.encode!((override && override.extra_metric_mappings) || [], pretty: true)
+    }
+  end
+
+  defp blank_val?(nil), do: true
+  defp blank_val?(""), do: true
+  defp blank_val?(_), do: false
 
   defp gnmi_sync_variant(:synced), do: "success"
   defp gnmi_sync_variant(:failed), do: "error"

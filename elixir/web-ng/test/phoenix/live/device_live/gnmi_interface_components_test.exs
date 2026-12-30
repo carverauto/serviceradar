@@ -655,6 +655,122 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
     assert doc |> LazyHTML.query("#gnmi-assignment-status-badge") |> LazyHTML.text() =~ "pending"
   end
 
+  test "gnmi_telemetry_card supports standalone enable CTA and renders override editor with quick-picks" do
+    empty_html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-core-01",
+        gnmi_context: nil,
+        can_manage_gnmi: true,
+        can_probe_gnmi: false,
+        timezone: "Etc/UTC"
+      )
+
+    empty_doc = LazyHTML.from_fragment(empty_html)
+    assert empty_doc |> LazyHTML.query("#gnmi-enable-device-button") |> Enum.any?()
+
+    editor_html =
+      render_component(&InterfaceComponents.gnmi_telemetry_card/1,
+        device_uid: "sr:synth-core-01",
+        gnmi_context: %{
+          candidate: nil,
+          assignment: nil,
+          assignments: [],
+          capabilities: %{"supported_models" => ["openconfig-qos"]},
+          matched_profile: %{
+            id: "11111111-1111-4111-8111-111111111111",
+            name: "Core Fabric",
+            pool_id: "pool-core-01",
+            port: 6030,
+            connection_mode: :dial_in,
+            tls_mode: :verified_tls,
+            preset: :standard_interface,
+            sample_interval_seconds: 10,
+            heartbeat_interval_seconds: 60
+          },
+          override: %{
+            id: "22222222-2222-4222-8222-222222222222",
+            enabled: false,
+            pool_id: nil,
+            port: nil,
+            connection_mode: nil,
+            tls_mode: nil,
+            preset: nil,
+            sample_interval_seconds: 5,
+            heartbeat_interval_seconds: 30,
+            interface_scope_mode: :selected,
+            credential_secret_id: nil,
+            credential_rule_id: nil,
+            extra_subscriptions: [],
+            extra_metric_mappings: []
+          },
+          interface_scope_mode: :selected,
+          capability_suggestions: [
+            %{
+              id: "qos",
+              label: "RoCEv2 / Lossless QoS",
+              description: "QoS counters",
+              matched_models: ["openconfig-qos"],
+              subscriptions: [],
+              metric_mappings: []
+            }
+          ]
+        },
+        can_manage_gnmi: true,
+        can_probe_gnmi: true,
+        gnmi_editor_open: true,
+        timezone: "Etc/UTC"
+      )
+
+    doc = LazyHTML.from_fragment(editor_html)
+    assert doc |> LazyHTML.query("#gnmi-inherited-profile-badge") |> LazyHTML.text() =~ "From profile: Core Fabric"
+    assert doc |> LazyHTML.query("#gnmi-override-source-badge") |> LazyHTML.text() =~ "Override"
+    assert doc |> LazyHTML.query("#gnmi-paused-badge") |> LazyHTML.text() =~ "Paused"
+    assert doc |> LazyHTML.query("#gnmi-scope-mode-badge") |> LazyHTML.text() =~ "Selected"
+    assert doc |> LazyHTML.query("#gnmi-revert-override-button") |> Enum.any?()
+    assert doc |> LazyHTML.query("#gnmi-override-form") |> Enum.any?()
+    assert doc |> LazyHTML.query("#gnmi-suggestion-qos") |> Enum.any?()
+    assert Enum.empty?(LazyHTML.query(doc, "input[type='password']"))
+  end
+
+  test "interfaces_tab_content displays gNMI scope badge and InterfaceLive.Show.Components renders 9 counters" do
+    tab_html =
+      render_component(&InterfaceComponents.interfaces_tab_content/1,
+        interfaces: [
+          %{
+            "interface_uid" => "gnmi:Ethernet1/1",
+            "if_name" => "Ethernet1/1",
+            "gnmi_available" => true,
+            "metrics_enabled" => true
+          }
+        ],
+        selected_interfaces: MapSet.new(),
+        favorited_interfaces: MapSet.new(),
+        device_uid: "sr:synth-core-01",
+        timezone: "Etc/UTC",
+        gnmi_context: %{interface_scope_mode: :selected}
+      )
+
+    tab_doc = LazyHTML.from_fragment(tab_html)
+    assert tab_doc |> LazyHTML.query("#gnmi-interface-scope-badge") |> LazyHTML.text() =~ "Selected"
+
+    counters_html =
+      render_component(&ServiceRadarWebNGWeb.InterfaceLive.Show.Components.gnmi_counters/1,
+        enabled: true,
+        selected_counters: ["in_octets", "out_octets", "mtu"],
+        scope_mode: :selected,
+        can_edit: true,
+        revoked: false
+      )
+
+    counters_doc = LazyHTML.from_fragment(counters_html)
+    assert counters_doc |> LazyHTML.query("#gnmi-interface-toggle-enabled") |> Enum.any?()
+    assert counters_doc |> LazyHTML.query("#gnmi-detail-scope-badge") |> LazyHTML.text() =~ "Selected"
+
+    for counter <- ~w(in_octets out_octets in_errors out_errors in_discards out_discards fcs_errors mtu oper_status) do
+      assert counters_doc |> LazyHTML.query("#gnmi-counter-toggle-#{counter}") |> Enum.any?()
+    end
+  end
+
   defp collect_queries(acc \\ []) do
     receive do
       {:srql, query} -> collect_queries([query | acc])

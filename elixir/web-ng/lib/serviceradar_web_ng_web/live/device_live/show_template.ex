@@ -452,7 +452,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
               can_edit={@can_manage}
               can_probe_gnmi={can_probe_gnmi?(@current_scope)}
+              can_manage_gnmi={can_manage_gnmi?(@current_scope)}
               gnmi_context={@gnmi_context}
+              gnmi_editor_open={Map.get(assigns, :gnmi_editor_open, false)}
+              gnmi_override_form={Map.get(assigns, :gnmi_override_form)}
+              gnmi_credentials={Map.get(assigns, :gnmi_credentials, [])}
+              gnmi_rules={Map.get(assigns, :gnmi_rules, [])}
+              gnmi_known_pools={Map.get(assigns, :gnmi_known_pools, ["pool-core-01"])}
               gnmi_probe_loading={@gnmi_probe_loading}
               gnmi_probe_result={@gnmi_probe_result}
               gnmi_probe_error={@gnmi_probe_error}
@@ -818,6 +824,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
       RBAC.can?(scope, "scans.execute") or
       RBAC.can?(scope, "devices.update")
   end
+
+  defp can_manage_gnmi?(scope), do: RBAC.can?(scope, "settings.networks.manage")
 
   defp device_has_agent?(%{} = row) do
     case Map.get(row, "agent_id") || Map.get(row, :agent_id) do

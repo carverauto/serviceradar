@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
 
   @interface_entities ~w(interfaces interface discovered_interfaces)
 
-  @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
+  @settings_edits ~w(toggle_metric toggle_gnmi_counter toggle_gnmi_interface_enabled toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
   @edit_modals ~w(open_metric_modal open_group_modal)
   @settings_unread "Interface settings could not be loaded. Reload the page to change them."
   @gnmi_live_refresh_ms 10_000
@@ -71,6 +71,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:loading, true)
      |> assign(:error, nil)
      |> assign(:metrics_time_range, nil)
+     |> assign(:gnmi_interface_scope_mode, :all)
      |> assign(:gnmi_refresh_timer, nil)
      |> assign(:gnmi_metrics_request_ref, nil)
      |> assign(:metrics, %{panels: [], error: nil, message: nil})}
@@ -154,6 +155,13 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
       |> Map.put(:loading, false)
       |> Map.put(:page_path, page_path)
 
+    gnmi_scope_mode =
+      if metric_source == :gnmi do
+        ServiceRadarWebNG.Gnmi.DeviceCollection.load_device_context(scope, device_uid).interface_scope_mode
+      else
+        :all
+      end
+
     {:noreply,
      socket
      |> cancel_gnmi_refresh()
@@ -162,6 +170,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
      |> assign(:interface_uid, interface_uid)
      |> assign(:interface, interface)
      |> assign(:metric_source, metric_source)
+     |> assign(:gnmi_interface_scope_mode, gnmi_scope_mode)
      |> assign(:metrics_time_range, time_range)
      |> assign(:available_metrics, MetricsQuery.available_metrics(interface || %{}, metric_source))
      |> assign(:device, device)

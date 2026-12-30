@@ -28,6 +28,79 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Components do
     """
   end
 
+  attr :enabled, :boolean, required: true
+  attr :selected_counters, :list, required: true
+  attr :scope_mode, :atom, default: :all
+  attr :can_edit, :boolean, required: true
+  attr :revoked, :boolean, default: false
+
+  def gnmi_counters(assigns) do
+    counters = ServiceRadarWebNG.Gnmi.DeviceCollection.supported_counters()
+    assigns = assign(assigns, :counters, counters)
+
+    ~H"""
+    <div id="gnmi-interface-counters" class="space-y-3 py-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium">gNMI Collection Counters</span>
+          <.ui_badge
+            id="gnmi-detail-scope-badge"
+            size="xs"
+            variant={if(@scope_mode == :selected, do: "warning", else: "ghost")}
+          >
+            Scope: {if(@scope_mode == :selected, do: "Selected", else: "All")}
+          </.ui_badge>
+          <.ui_badge size="xs" variant={if(@enabled, do: "success", else: "ghost")}>
+            {if @enabled, do: "Collecting", else: "Disabled"}
+          </.ui_badge>
+        </div>
+        <.ui_button
+          :if={@can_edit && not @revoked}
+          id="gnmi-interface-toggle-enabled"
+          type="button"
+          size="xs"
+          variant={if(@enabled, do: "outline", else: "primary")}
+          phx-click="toggle_gnmi_interface_enabled"
+        >
+          {if @enabled, do: "Disable Interface", else: "Enable Interface"}
+        </.ui_button>
+      </div>
+      <p :if={@can_edit} class="text-xs text-sr-muted">
+        Select OpenConfig counters to collect for this interface. Narrowing counters switches the device to selected-interface scoping while preserving other ports.
+      </p>
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <%= for counter <- @counters do %>
+          <% selected = counter in @selected_counters and @enabled %>
+          <button
+            type="button"
+            id={"gnmi-counter-toggle-#{counter}"}
+            aria-pressed={to_string(selected)}
+            disabled={not @can_edit or @revoked}
+            phx-click="toggle_gnmi_counter"
+            phx-value-counter={counter}
+            class={[
+              "flex min-w-0 items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-sr-brand",
+              if(selected,
+                do: "border-sr-brand bg-sr-brand/5 text-sr-ink",
+                else: "border-sr-line bg-sr-subtle/50 text-sr-muted enabled:hover:border-sr-brand/50"
+              )
+            ]}
+          >
+            <.icon
+              name={if selected, do: "hero-check-circle-solid", else: "hero-plus-circle"}
+              class={["size-4 shrink-0", if(selected, do: "text-sr-brand", else: "text-sr-muted")]}
+            />
+            <span class="min-w-0 flex-1 font-medium">
+              {ServiceRadarWebNG.Gnmi.DeviceCollection.counter_label(counter)}
+            </span>
+            <span class="shrink-0 font-mono text-[10px] text-sr-muted">{counter}</span>
+          </button>
+        <% end %>
+      </div>
+    </div>
+    """
+  end
+
   attr :metrics, :list, required: true
   attr :selected, :list, required: true
   attr :can_edit, :boolean, required: true
