@@ -142,6 +142,22 @@ def bind_storage(project):
                 }
 
 
+def require_enrollment_signing(services):
+    """A gateway without signed onboarding bundles cannot enroll remote agents."""
+    web = services["web-ng"]
+    bootstrap = services["config-updater"]
+    signing = "/etc/serviceradar/onboarding-signing"
+    mount = f"onboarding-signing:{signing}"
+    setting = "SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY"
+    env = web.get("environment", [])
+    signing_files = [entry for entry in env if entry.partition("=")[0] == setting + "_FILE"]
+    if (signing_files != [f"{setting}_FILE={signing}/seed"]
+            or any(entry.partition("=")[0] == setting for entry in env)
+            or mount + ":ro" not in web.get("volumes", [])
+            or mount not in bootstrap.get("volumes", [])):
+        raise ValueError("remote agents require a Compose release with persistent enrollment signing")
+
+
 def agent_access(services, host, lan_ip):
     if host is None and lan_ip is None:
         return
@@ -152,6 +168,7 @@ def agent_access(services, host, lan_ip):
     address = ipaddress.IPv4Address(lan_ip)
     if not address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or address.is_unspecified:
         raise ValueError("expected a private NAS LAN address")
+    require_enrollment_signing(services)
     services["agent-gateway"]["ports"] = [f"{address}:50052:50052"]
     web = services["web-ng"]
     settings = {

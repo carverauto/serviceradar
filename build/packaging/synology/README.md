@@ -97,6 +97,13 @@ WebSockets. Restrict inbound access to intended clients. The site-specific
 build accepts the configured HTTPS origin and the SSH tunnel at
 `http://localhost:18080` or `http://127.0.0.1:18080`.
 
+Use a matching Compose release that provisions a persistent enrollment signing
+key through config-updater. For remote enrollment, the builder rejects archives
+that lack this setup or override the key file with an inline setting, even
+an empty one. It stops before writing the SPK. This check applies even
+when remote agents and ingestion listeners are enabled together. Local-only
+and listener-only builds do not require enrollment signing.
+
 Use that HTTPS origin when creating an agent package. The remote agent
 downloads its bundle over HTTPS and connects to the same DNS name on
 TCP 50052 with mTLS, verifying the gateway certificate using the

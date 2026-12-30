@@ -79,27 +79,30 @@ class SynologyPackageTest(unittest.TestCase):
             info[key] = value
         return info
 
+    def compose_release(self):
+        locator = runfiles.Create()
+        return (Path(locator.Rlocation(os.environ["COMPOSE_ARCHIVE"])).read_bytes(),
+                Path(locator.Rlocation(os.environ["RELEASE_VERSION"])).read_text().strip())
+
     def test_agent_access_is_explicit_and_uses_verified_gateway_identity(self):
-        def render(**settings):
-            files = spk.project_files(self.source, "1.15.1", **settings)
+        def render(source=self.source, version="1.15.1", **settings):
+            files = spk.project_files(source, version, **settings)
             return yaml.safe_load(files["serviceradar/compose.yaml"])["services"]
 
         self.assertNotIn("ports", render()["agent-gateway"])
         host = "monitor.example.com"
-        services = render(agent_host=host, lan_ip="192.0.2.10")
-        self.assertEqual(services["agent-gateway"]["ports"], ["192.0.2.10:50052:50052"])
-        self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
-        env = services["web-ng"]["environment"]
-        self.assertIn("PHX_HOST=monitor.example.com", env)
-        self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
-            "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
-        ])
-        self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
-        self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
-        for name, address in [(host, None), (None, "192.0.2.10"), (host, "0.0.0.0"),
-                              (host, "127.0.0.1"), ("https://example.com/", "192.0.2.10")]:
-            with self.assertRaises(ValueError):
-                render(agent_host=name, lan_ip=address)
+        with self.assertRaisesRegex(ValueError, "enrollment signing"):
+            render(agent_host=host, lan_ip="192.0.2.10")
+        release, version = self.compose_release()
+        for name, address, error in [
+            (host, None, "provide both --agent-host"),
+            (None, "192.0.2.10", "provide both --agent-host"),
+            ("https://example.com/", "192.0.2.10", "provide both --agent-host"),
+            (host, "0.0.0.0", "private NAS LAN address"),
+            (host, "127.0.0.1", "private NAS LAN address"),
+        ]:
+            with self.subTest(host=name, lan_ip=address), self.assertRaisesRegex(ValueError, error):
+                render(release, version, agent_host=name, lan_ip=address)
 
     def test_private_bind_mounts(self):
         rules = "${DEVICE_ENRICHMENT_RULES_DIR_HOST:-./docker/compose/rules/device-enrichment}"
@@ -165,9 +168,7 @@ class SynologyPackageTest(unittest.TestCase):
                 spk.bind_storage(project)
 
     def test_packages_verified_compose_release_archive(self):
-        locator = runfiles.Create()
-        archive_bytes = Path(locator.Rlocation(os.environ["COMPOSE_ARCHIVE"])).read_bytes()
-        version = Path(locator.Rlocation(os.environ["RELEASE_VERSION"])).read_text().strip()
+        archive_bytes, version = self.compose_release()
         root = "/var/packages/ServiceRadar/var/data/"
         for revision, kwargs in ((1, {}), (2, {"agent_host": "monitor.example.com", "lan_ip": "192.0.2.10"})):
             with self.subTest(revision=revision, kwargs=kwargs):
@@ -207,6 +208,13 @@ class SynologyPackageTest(unittest.TestCase):
                 expected_ports = {"caddy": ["127.0.0.1:18080:80"]}
                 if kwargs:
                     expected_ports["agent-gateway"] = ["192.0.2.10:50052:50052"]
+                    env = services["web-ng"]["environment"]
+                    self.assertIn("PHX_HOST=monitor.example.com", env)
+                    self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], [
+                        "PHX_CHECK_ORIGIN=https://monitor.example.com,http://localhost:18080,http://127.0.0.1:18080"
+                    ])
+                    self.assertIn("SERVICERADAR_GATEWAY_ADDR=monitor.example.com:50052", env)
+                    self.assertIn("SERVICERADAR_GATEWAY_SERVER_NAME=agent-gateway.serviceradar", env)
                 self.assertEqual(published, expected_ports)
                 with tempfile.TemporaryDirectory() as tmp:
                     password = secrets.token_hex(12)
