@@ -852,6 +852,13 @@ services:
       - AGENT_GATEWAY_NATS_TLS=true
       - AGENT_GATEWAY_NATS_SERVER_NAME=nats.serviceradar
       - AGENT_GATEWAY_NATS_CREDS_FILE=/etc/serviceradar/creds/platform.creds
+      # Artifact transfers open a direct mTLS channel to the datasvc object store.
+      - DATASVC_HOST=datasvc
+      - DATASVC_PORT=50057
+      - DATASVC_SEC_MODE=mtls
+      - DATASVC_CERT_DIR=/etc/serviceradar/certs
+      - DATASVC_CERT_NAME=gateway
+      - DATASVC_SERVER_NAME=datasvc.serviceradar
       # OpenTelemetry
       - OTEL_EXPORTER_OTLP_ENDPOINT=https://log-collector:4317
       - OTEL_EXPORTER_OTLP_TIMEOUT_MS=${OTEL_EXPORTER_OTLP_TIMEOUT_MS:-30000}
