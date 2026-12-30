@@ -158,6 +158,114 @@ func TestAddonTelemetryWithAGrantGoesOnlyToTheEdgeSpool(t *testing.T) {
 	require.Equal(t, "powerdns", producerID)
 }
 
+func TestPushAddonTelemetryCoalescesDrainedEnvelopesIntoOneRecord(t *testing.T) {
+	sp := openTestEdgeSpool(t)
+	loop := telemetryLoop(t, sp)
+	loop.server.addonTelemetry = newAddonTelemetryBuffer(addonTelemetryMaxDrainPerPush)
+	telemetryCapability(t, loop)
+
+	const count = addonTelemetryMaxDrainPerPush
+	firstBatch := &addonpb.TelemetryBatch{
+		Source:   &addonpb.TelemetrySource{SourceType: "powerdns", SourceInstance: "recursor"},
+		Counters: &addonpb.TelemetryCounters{Received: 1, Filtered: 0, Emitted: 1, Dropped: 0, QueueDepth: 99},
+		Records:  []*addonpb.TelemetryRecord{ocsfTelemetryRecord(`{"class_uid":4003,"seq":0}`)},
+	}
+	loop.server.addonTelemetry.enqueue("powerdns", firstBatch)
+	for i := 1; i < count; i++ {
+		loop.server.addonTelemetry.enqueue("powerdns", &addonpb.TelemetryBatch{
+			Source:   &addonpb.TelemetrySource{SourceType: "powerdns", SourceInstance: "recursor"},
+			Counters: &addonpb.TelemetryCounters{Received: 1, Filtered: uint64(i % 2), Emitted: 1, Dropped: uint64(i % 3), QueueDepth: uint64(i)},
+			Records:  []*addonpb.TelemetryRecord{ocsfTelemetryRecord(fmt.Sprintf(`{"class_uid":4003,"seq":%d}`, i))},
+		})
+	}
+
+	require.True(t, loop.pushAddonTelemetry())
+
+	batches := spooledTelemetryBatches(t, sp)
+	require.Len(t, batches, 1, "1,024 matching envelopes should coalesce into a single spooled EdgeRecordV1")
+	require.Len(t, batches[0].GetRecords(), count)
+	for i, rec := range batches[0].GetRecords() {
+		want := ocsfTelemetryRecord(fmt.Sprintf(`{"class_uid":4003,"seq":%d}`, i))
+		require.Equal(t, want.GetPayload(), rec.GetPayload())
+	}
+	var wantFiltered, wantDropped uint64
+	for i := 1; i < count; i++ {
+		wantFiltered += uint64(i % 2)
+		wantDropped += uint64(i % 3)
+	}
+	require.EqualValues(t, count, batches[0].GetCounters().GetReceived())
+	require.Equal(t, wantFiltered, batches[0].GetCounters().GetFiltered())
+	require.EqualValues(t, count, batches[0].GetCounters().GetEmitted())
+	require.Equal(t, wantDropped, batches[0].GetCounters().GetDropped())
+	require.EqualValues(t, count-1, batches[0].GetCounters().GetQueueDepth(), "queue_depth keeps the latest gauge value")
+
+	// Input batch must not have been mutated by coalescing.
+	require.Len(t, firstBatch.GetRecords(), 1)
+	require.EqualValues(t, 1, firstBatch.GetCounters().GetReceived())
+	require.EqualValues(t, 99, firstBatch.GetCounters().GetQueueDepth())
+}
+
+func TestCoalesceTelemetryItemsSeparatesIdentityAndPreservesOrder(t *testing.T) {
+	rec := func(id string) *addonpb.TelemetryRecord {
+		return ocsfTelemetryRecord(fmt.Sprintf(`{"class_uid":4003,"id":%q}`, id))
+	}
+	srcA := &addonpb.TelemetrySource{SourceType: "powerdns", SourceInstance: "a", Metadata: map[string]string{"env": "lab"}}
+	srcB := &addonpb.TelemetrySource{SourceType: "powerdns", SourceInstance: "b", Metadata: map[string]string{"env": "lab"}}
+	srcAMeta := &addonpb.TelemetrySource{SourceType: "powerdns", SourceInstance: "a", Metadata: map[string]string{"env": "prod"}}
+
+	items := []telemetryEdgeItem{
+		{producerType: "addon", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcA, Records: []*addonpb.TelemetryRecord{rec("1")}, Counters: &addonpb.TelemetryCounters{Received: 1}}},
+		{producerType: "addon", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcB, Records: []*addonpb.TelemetryRecord{rec("2")}}},
+		{producerType: "addon", producerID: "pdns-2", batch: &addonpb.TelemetryBatch{Source: srcA, Records: []*addonpb.TelemetryRecord{rec("3")}}},
+		{producerType: "addon", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcAMeta, Records: []*addonpb.TelemetryRecord{rec("4")}}},
+		{producerType: "addon", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcA, Records: []*addonpb.TelemetryRecord{rec("5")}, Counters: &addonpb.TelemetryCounters{Received: 2, Dropped: 1}}},
+		{producerType: "addon", producerID: "pdns-1", batch: nil},
+		{producerType: "addon", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcA, Counters: &addonpb.TelemetryCounters{Received: 3}}},
+		{producerType: "plugin", producerID: "pdns-1", batch: &addonpb.TelemetryBatch{Source: srcA, Records: []*addonpb.TelemetryRecord{rec("6")}}},
+	}
+
+	got := coalesceTelemetryItems(items)
+	require.Len(t, got, 6)
+
+	require.Equal(t, "addon", got[0].producerType)
+	require.Equal(t, "pdns-1", got[0].producerID)
+	require.Equal(t, "a", got[0].batch.GetSource().GetSourceInstance())
+	require.Equal(t, "lab", got[0].batch.GetSource().GetMetadata()["env"])
+	require.Equal(t, [][]byte{rec("1").GetPayload(), rec("5").GetPayload()}, telemetryPayloads([]*addonpb.TelemetryBatch{got[0].batch}))
+	require.EqualValues(t, 6, got[0].batch.GetCounters().GetReceived(), "counter-only batch still merges counters")
+	require.EqualValues(t, 1, got[0].batch.GetCounters().GetDropped())
+
+	require.Equal(t, "b", got[1].batch.GetSource().GetSourceInstance())
+	require.Equal(t, "pdns-2", got[2].producerID)
+	require.Equal(t, "prod", got[3].batch.GetSource().GetMetadata()["env"])
+	require.Nil(t, got[4].batch)
+	require.Equal(t, "plugin", got[5].producerType)
+
+	// Input slice and batch remain untouched.
+	require.Len(t, items[0].batch.GetRecords(), 1)
+	require.EqualValues(t, 1, items[0].batch.GetCounters().GetReceived())
+}
+
+func TestCoalesceTelemetryItemsRespectsQueueBoundForShedding(t *testing.T) {
+	older := make([]*addonpb.TelemetryRecord, maxEdgeTelemetryQueuedRecords)
+	for i := range older {
+		older[i] = ocsfTelemetryRecord(`{"class_uid":4003}`)
+	}
+	newer := ocsfTelemetryRecord(`{"class_uid":4003,"raw":"newest"}`)
+
+	items := coalesceTelemetryItems([]telemetryEdgeItem{
+		{producerType: "addon", producerID: "powerdns", batch: &addonpb.TelemetryBatch{Records: older}},
+		{producerType: "addon", producerID: "powerdns", batch: &addonpb.TelemetryBatch{Records: []*addonpb.TelemetryRecord{newer}}},
+	})
+	require.Len(t, items, 2, "coalescing must not fuse batches past maxEdgeTelemetryQueuedRecords")
+
+	var queue telemetryEdgeQueue
+	dropped := queue.enqueue(items)
+	require.Equal(t, maxEdgeTelemetryQueuedRecords, dropped)
+	require.Len(t, queue.pending, 1)
+	require.Equal(t, [][]byte{newer.GetPayload()}, telemetryPayloads([]*addonpb.TelemetryBatch{queue.pending[0].batch}))
+}
+
 func TestTelemetrySpoolRetryKeepsOriginalEventIDs(t *testing.T) {
 	inner := openTestEdgeSpool(t)
 	script := &appendScript{inner: inner, refuseAfter: 0}

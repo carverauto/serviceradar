@@ -79,9 +79,11 @@ func pluginTelemetryProducerID(signal PluginSignalTelemetry) string {
 	return clean
 }
 
-// queueAndSpoolTelemetry queues drained telemetry items and spools the queue
-// under the telemetry batch grant, or holds it until one is held.
+// queueAndSpoolTelemetry coalesces matching drained telemetry items, queues
+// them, and spools the queue under the telemetry batch grant, or holds it
+// until one is held.
 func (p *PushLoop) queueAndSpoolTelemetry(producer edgeProducer, queue *telemetryEdgeQueue, items []telemetryEdgeItem) bool {
+	items = coalesceTelemetryItems(items)
 	capability := p.edgeTelemetryCapability(time.Now())
 	reason := edgeDropRetryBufferFull
 	if capability == nil {

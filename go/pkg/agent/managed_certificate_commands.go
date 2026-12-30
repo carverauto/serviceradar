@@ -18,6 +18,8 @@ const (
 	managedCertificatePolicyRPCTimeout     = 8 * time.Second
 	managedCertificatePolicyInstallTimeout = 15 * time.Second
 	managedCertificatePolicySlowWarn       = 4 * time.Second
+	managedCertificatePolicyBaseInterval   = 10 * time.Second
+	managedCertificatePolicyMaxBackoff     = 5 * time.Minute
 )
 
 func (p *PushLoop) handleManagedCertificateCommand(ctx context.Context, cmd *proto.CommandRequest, sender *controlStreamSender) {
@@ -79,25 +81,56 @@ func (p *PushLoop) startManagedLocalNATS(ctx context.Context) {
 	}()
 }
 
+func nextManagedCertificatePolicyBackoff(current time.Duration, err error) time.Duration {
+	if err == nil {
+		return managedCertificatePolicyBaseInterval
+	}
+	if current < managedCertificatePolicyBaseInterval {
+		current = managedCertificatePolicyBaseInterval
+	}
+	next := current * 2
+	if next > managedCertificatePolicyMaxBackoff || next < current {
+		return managedCertificatePolicyMaxBackoff
+	}
+	return next
+}
+
+func (p *PushLoop) refreshManagedCertificatePolicyWithBackoff(ctx context.Context, current time.Duration) time.Duration {
+	err := p.refreshManagedCertificatePolicy(ctx)
+	next := nextManagedCertificatePolicyBackoff(current, err)
+	if err != nil {
+		p.logger.Warn().
+			Err(err).
+			Dur("retry_in", next).
+			Msg("Managed certificate policy refresh failed")
+	}
+	return next
+}
+
 // A root-pinned policy key opts a host into managed policy refresh. It can be
 // provisioned while the agent runs; absent keys do not produce network traffic.
 func (p *PushLoop) managedCertificatePolicyLoop(ctx context.Context) {
 	if runtime.GOOS != "linux" {
 		return
 	}
-	ticker := time.NewTicker(10 * time.Second)
-	defer ticker.Stop()
+	natsTicker := time.NewTicker(managedCertificatePolicyBaseInterval)
+	defer natsTicker.Stop()
+	policyTimer := time.NewTimer(0)
+	defer policyTimer.Stop()
+
+	backoff := managedCertificatePolicyBaseInterval
+	p.startManagedLocalNATS(ctx)
 	for {
-		// Enrollment can install local broker metadata after the agent started.
-		// Share this existing discovery cadence instead of retrying an absent broker.
-		p.startManagedLocalNATS(ctx)
-		if err := p.refreshManagedCertificatePolicy(ctx); err != nil {
-			p.logger.Warn().Err(err).Msg("Managed certificate policy refresh failed")
-		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-natsTicker.C:
+			// Enrollment can install local broker metadata after the agent started.
+			// Share this existing discovery cadence instead of retrying an absent broker.
+			p.startManagedLocalNATS(ctx)
+		case <-policyTimer.C:
+			backoff = p.refreshManagedCertificatePolicyWithBackoff(ctx, backoff)
+			policyTimer.Reset(backoff)
 		}
 	}
 }
