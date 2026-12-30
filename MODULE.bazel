@@ -2339,7 +2339,7 @@ exports_files(["nats"])
     ],
 )
 
-# DSM x86_64 includes CPUs without AVX. Used only for the 1.15.1 SPK.
+# For DSM CPUs without AVX. See build/packaging/synology/README.md for affected releases.
 http_file(
     name = "mdex_native_nif_legacy_cpu",
     downloaded_file_path = "mdex-legacy.tar.gz",
