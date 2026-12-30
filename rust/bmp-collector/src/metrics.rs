@@ -17,7 +17,7 @@ pub static REJECTED_PUBLISHES: AtomicU64 = AtomicU64::new(0);
 
 #[allow(dead_code)]
 pub async fn start(addr: &str) -> Result<()> {
-    let _ = start_inner(addr, None).await?;
+    drop(start_inner(addr, None).await?);
     Ok(())
 }
 
