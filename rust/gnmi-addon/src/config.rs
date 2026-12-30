@@ -135,16 +135,17 @@ fn write_pem_file(dir: &TempDir, name: &str, contents: &str) -> Result<PathBuf> 
     Ok(path)
 }
 
-fn resolve_nats_tls(
-    tls: Option<NatsTlsConfig>,
-) -> Result<(
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<TempDir>,
-)> {
+#[derive(Default)]
+struct ResolvedNatsTls {
+    ca_file: Option<String>,
+    cert_file: Option<String>,
+    key_file: Option<String>,
+    tls_dir: Option<TempDir>,
+}
+
+fn resolve_nats_tls(tls: Option<NatsTlsConfig>) -> Result<ResolvedNatsTls> {
     let Some(tls) = tls else {
-        return Ok((None, None, None, None));
+        return Ok(ResolvedNatsTls::default());
     };
 
     let has_ca_pem = tls.ca_pem.is_some();
@@ -208,7 +209,12 @@ fn resolve_nats_tls(
         (non_empty(tls.cert_file), non_empty(tls.key_file))
     };
 
-    Ok((ca_file, cert_file, key_file, tls_dir))
+    Ok(ResolvedNatsTls {
+        ca_file,
+        cert_file,
+        key_file,
+        tls_dir,
+    })
 }
 
 /// Parses operator configuration JSON into [`GnmiAddonConfig`].
@@ -240,7 +246,12 @@ pub fn prepare_daemon_config(config: GnmiAddonConfig) -> Result<PreparedDaemonCo
     let workers = config.workers.unwrap_or(DEFAULT_WORKERS);
     ensure!(workers >= 1, "workers must be >= 1");
 
-    let (nats_ca_file, nats_cert_file, nats_key_file, tls_dir) = resolve_nats_tls(config.nats.tls)?;
+    let ResolvedNatsTls {
+        ca_file: nats_ca_file,
+        cert_file: nats_cert_file,
+        key_file: nats_key_file,
+        tls_dir,
+    } = resolve_nats_tls(config.nats.tls)?;
 
     let (dialout_listen_addr, dialout_ca_file, dialout_cert_file, dialout_key_file) =
         match config.dialout {
