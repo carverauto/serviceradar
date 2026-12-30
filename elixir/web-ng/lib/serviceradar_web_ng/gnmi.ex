@@ -23,10 +23,12 @@ defmodule ServiceRadarWebNG.Gnmi do
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Cluster.ClusterStatus
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Gnmi.CapabilitiesProbe
   alias ServiceRadar.Gnmi.DesiredStateCompiler
+  alias ServiceRadar.Gnmi.DesiredStateSync
   alias ServiceRadar.Gnmi.GnmiProfile
   alias ServiceRadar.Gnmi.GnmiTargetAssignment
   alias ServiceRadar.Gnmi.Presets
@@ -101,7 +103,7 @@ defmodule ServiceRadarWebNG.Gnmi do
     end
   end
 
-  @doc "Creates a gNMI profile under `scope`."
+  @doc "Creates a gNMI profile under `scope` and schedules desired-state reconciliation."
   @spec create_profile(Scope.t() | nil, map()) :: {:ok, GnmiProfile.t()} | {:error, term()}
   def create_profile(scope, attrs) when is_map(attrs) do
     with :ok <- require_authenticated(scope),
@@ -109,10 +111,11 @@ defmodule ServiceRadarWebNG.Gnmi do
       GnmiProfile
       |> Ash.Changeset.for_create(:create, attrs, scope: scope)
       |> Ash.create(scope: scope)
+      |> notify_reconcile()
     end
   end
 
-  @doc "Updates a gNMI profile under `scope`."
+  @doc "Updates a gNMI profile under `scope` and schedules desired-state reconciliation."
   @spec update_profile(Scope.t() | nil, String.t(), map(), keyword()) ::
           {:ok, GnmiProfile.t()} | {:error, :not_found | term()}
   def update_profile(scope, id, attrs, opts \\ []) when is_binary(id) and is_map(attrs) do
@@ -124,10 +127,11 @@ defmodule ServiceRadarWebNG.Gnmi do
       |> ConfigurationRequest.constrain(opts)
       |> Ash.update(scope: scope)
       |> ConfigurationRequest.normalize_result()
+      |> notify_reconcile()
     end
   end
 
-  @doc "Deletes a gNMI profile under `scope`."
+  @doc "Deletes a gNMI profile under `scope` and schedules desired-state reconciliation."
   @spec delete_profile(Scope.t() | nil, String.t(), keyword()) :: :ok | {:error, term()}
   def delete_profile(scope, id, opts \\ []) when is_binary(id) do
     with :ok <- require_authenticated(scope),
@@ -138,6 +142,7 @@ defmodule ServiceRadarWebNG.Gnmi do
       |> ConfigurationRequest.constrain(opts)
       |> Ash.destroy(scope: scope)
       |> ConfigurationRequest.normalize_result()
+      |> notify_reconcile()
     end
   end
 
@@ -247,6 +252,37 @@ defmodule ServiceRadarWebNG.Gnmi do
       {:error, :not_found}
     end
   end
+
+  @doc """
+  Batch-loads display metadata (`uid`, `hostname`, `ip`) for the given device
+  UIDs in a single query.
+  """
+  @spec devices_by_uid(Scope.t() | nil, [String.t() | nil]) :: %{String.t() => map()}
+  def devices_by_uid(scope, device_uids) when is_list(device_uids) do
+    uids =
+      device_uids
+      |> Enum.map(&non_blank/1)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    with :ok <- require_authenticated(scope),
+         :ok <- require_any_permission(scope, @read_permissions),
+         false <- uids == [],
+         true <- is_pid(Process.whereis(Repo)) do
+      from(d in Device,
+        where: d.uid in ^uids and is_nil(d.deleted_at),
+        select: %{uid: d.uid, hostname: d.hostname, ip: d.ip}
+      )
+      |> Repo.all()
+      |> Map.new(&{&1.uid, &1})
+    else
+      _ -> %{}
+    end
+  rescue
+    _ -> %{}
+  end
+
+  def devices_by_uid(_scope, _device_uids), do: %{}
 
   @doc """
   Lists compiled assignments for a single `device_uid` without raising when
@@ -490,6 +526,46 @@ defmodule ServiceRadarWebNG.Gnmi do
   end
 
   defp filter_string(_, _), do: nil
+
+  defp notify_reconcile({:ok, _} = result) do
+    schedule_reconcile()
+    result
+  end
+
+  defp notify_reconcile(:ok = result) do
+    schedule_reconcile()
+    result
+  end
+
+  defp notify_reconcile(error), do: error
+
+  # `GnmiProfile` fires `DesiredStateSync.reconcile/0` inside its Ash transaction
+  # on the local node only; in multi-node deployments `web-ng` does not host
+  # `DesiredStateSync`, so cast to the coordinator after commit as well.
+  defp schedule_reconcile do
+    case DesiredStateSync.whereis() do
+      pid when is_pid(pid) ->
+        DesiredStateSync.reconcile()
+
+      nil ->
+        self_node = Node.self()
+
+        case find_coordinator() do
+          node when is_atom(node) and node != self_node ->
+            :rpc.cast(node, DesiredStateSync, :reconcile, [])
+            :ok
+
+          _ ->
+            :ok
+        end
+    end
+  end
+
+  defp find_coordinator do
+    ClusterStatus.find_coordinator()
+  rescue
+    _ -> nil
+  end
 
   defp non_blank(value) when is_binary(value) do
     case String.trim(value) do
