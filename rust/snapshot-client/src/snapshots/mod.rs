@@ -1,7 +1,9 @@
+mod anomaly_config;
 mod attribution_oui;
 mod network_edge;
 mod settings_rules;
 
+pub use self::anomaly_config::*;
 pub use self::attribution_oui::*;
 pub use self::network_edge::*;
 pub use self::settings_rules::*;

@@ -9,7 +9,8 @@ pub const DEFAULT_MANIFEST_BUCKET: &str = "SERVICERADAR_WRITER_SNAPSHOTS";
 /// Default NATS JetStream Object Store bucket holding large snapshot payloads.
 pub const DEFAULT_PAYLOAD_BUCKET: &str = "SERVICERADAR_WRITER_PAYLOADS";
 
-/// Canonical names of the nine D8 snapshots published by core for the telemetry writer.
+/// Canonical names of the snapshots published by core (nine D8 writer snapshots
+/// plus the optional `anomaly_config` snapshot for `serviceradar-anomaly-scorer`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnapshotName {
@@ -22,10 +23,11 @@ pub enum SnapshotName {
     NetworkTries,
     AxisMqtt,
     EdgeGrants,
+    AnomalyConfig,
 }
 
 impl SnapshotName {
-    pub const ALL: [SnapshotName; 9] = [
+    pub const ALL: [SnapshotName; 10] = [
         SnapshotName::Settings,
         SnapshotName::RuleSet,
         SnapshotName::ZenBundle,
@@ -35,6 +37,7 @@ impl SnapshotName {
         SnapshotName::NetworkTries,
         SnapshotName::AxisMqtt,
         SnapshotName::EdgeGrants,
+        SnapshotName::AnomalyConfig,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -48,6 +51,7 @@ impl SnapshotName {
             SnapshotName::NetworkTries => "network_tries",
             SnapshotName::AxisMqtt => "axis_mqtt",
             SnapshotName::EdgeGrants => "edge_grants",
+            SnapshotName::AnomalyConfig => "anomaly_config",
         }
     }
 
@@ -66,6 +70,7 @@ impl SnapshotName {
             "network_tries" => Some(SnapshotName::NetworkTries),
             "axis_mqtt" => Some(SnapshotName::AxisMqtt),
             "edge_grants" => Some(SnapshotName::EdgeGrants),
+            "anomaly_config" => Some(SnapshotName::AnomalyConfig),
             _ => None,
         }
     }

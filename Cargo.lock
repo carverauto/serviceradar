@@ -6883,6 +6883,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-anomaly-scorer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-nats",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "futures",
+ "hex",
+ "jetstream-pull",
+ "jetstream-push",
+ "prost",
+ "serde",
+ "serde_json",
+ "serviceradar-anomaly-core",
+ "serviceradar-anomaly-engine",
+ "serviceradar-metric-proto",
+ "serviceradar-telemetry-proto",
+ "serviceradar-telemetry-writer",
+ "sha2 0.11.0",
+ "snapshot-client",
+ "tempfile",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "serviceradar-bmp-collector"
 version = "0.1.0"
 dependencies = [

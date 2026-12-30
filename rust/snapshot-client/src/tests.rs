@@ -1,12 +1,12 @@
 use crate::{
     AgentAttributionEntry, AxisEventRule, AxisMqttSnapshot, ConfirmedAddressEntry,
-    DEFAULT_MANIFEST_BUCKET, DeviceAttributionSnapshot, EdgeGrantsSnapshot,
-    FlowAppRulesSnapshot, GeoEntry, GeoPrefixEntry, InterfaceMetadataEntry, MqttDeviceAttribution,
-    NetworkTriesSnapshot, OuiTableSnapshot, PluginAssignmentEntry, PrefixTagEntry,
-    ProviderPrefixEntry, RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot,
-    RawFlowAppRule, RawFlowAppRulesSnapshot, RawNetworkTriesSnapshot, RawOuiTableSnapshot,
-    RevokedInterval, SnapshotError, SnapshotManifest, SnapshotName, SnapshotRegistry, SnapshotSlot,
-    SnapshotStorage, TelemetryWriterSettingsSnapshot, sha256_hex,
+    DEFAULT_MANIFEST_BUCKET, DeviceAttributionSnapshot, EdgeGrantsSnapshot, FlowAppRulesSnapshot,
+    GeoEntry, GeoPrefixEntry, InterfaceMetadataEntry, MqttDeviceAttribution, NetworkTriesSnapshot,
+    OuiTableSnapshot, PluginAssignmentEntry, PrefixTagEntry, ProviderPrefixEntry,
+    RawAxisMqttSnapshot, RawDeviceAttributionSnapshot, RawEdgeGrantsSnapshot, RawFlowAppRule,
+    RawFlowAppRulesSnapshot, RawNetworkTriesSnapshot, RawOuiTableSnapshot, RevokedInterval,
+    SnapshotError, SnapshotManifest, SnapshotName, SnapshotRegistry, SnapshotSlot, SnapshotStorage,
+    TelemetryWriterSettingsSnapshot, sha256_hex,
 };
 use chrono::{DateTime, TimeZone, Utc};
 use std::collections::BTreeMap;
@@ -304,19 +304,82 @@ fn flow_app_rules_match_preparsed_cidr_port_and_protocol_by_priority() {
     })
     .expect("builds");
 
-    assert_eq!(FlowAppRulesSnapshot::default().classify("default", Some(6), None, None, None, Some(443)), "https");
+    assert_eq!(
+        FlowAppRulesSnapshot::default().classify("default", Some(6), None, None, None, Some(443)),
+        "https"
+    );
     let v4_src: IpAddr = "192.0.2.42".parse().unwrap();
     let v4_dst: IpAddr = "198.51.100.7".parse().unwrap();
     let other_dst: IpAddr = "203.0.113.7".parse().unwrap();
-    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(v4_dst), Some(8443), Some(443)), "example-api");
-    assert_eq!(rules.classify("other", Some(6), Some(v4_src), Some(v4_dst), Some(8443), Some(443)), "https");
-    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(v4_dst), Some(1234), Some(443)), "https");
-    assert_eq!(rules.classify("default", Some(6), Some(v4_src), Some(other_dst), None, Some(443)), "https");
-    assert_eq!(rules.classify("default", Some(17), Some(v4_src), Some(other_dst), None, Some(443)), "unknown");
+    assert_eq!(
+        rules.classify(
+            "default",
+            Some(6),
+            Some(v4_src),
+            Some(v4_dst),
+            Some(8443),
+            Some(443)
+        ),
+        "example-api"
+    );
+    assert_eq!(
+        rules.classify(
+            "other",
+            Some(6),
+            Some(v4_src),
+            Some(v4_dst),
+            Some(8443),
+            Some(443)
+        ),
+        "https"
+    );
+    assert_eq!(
+        rules.classify(
+            "default",
+            Some(6),
+            Some(v4_src),
+            Some(v4_dst),
+            Some(1234),
+            Some(443)
+        ),
+        "https"
+    );
+    assert_eq!(
+        rules.classify(
+            "default",
+            Some(6),
+            Some(v4_src),
+            Some(other_dst),
+            None,
+            Some(443)
+        ),
+        "https"
+    );
+    assert_eq!(
+        rules.classify(
+            "default",
+            Some(17),
+            Some(v4_src),
+            Some(other_dst),
+            None,
+            Some(443)
+        ),
+        "unknown"
+    );
 
     let v6_src: IpAddr = "2001:db8::1".parse().unwrap();
     let v6_dst: IpAddr = "2001:db8::53".parse().unwrap();
-    assert_eq!(rules.classify("default", Some(17), Some(v6_src), Some(v6_dst), None, Some(53)), "dns");
+    assert_eq!(
+        rules.classify(
+            "default",
+            Some(17),
+            Some(v6_src),
+            Some(v6_dst),
+            None,
+            Some(53)
+        ),
+        "dns"
+    );
 }
 
 #[test]
@@ -467,14 +530,19 @@ fn registry_readiness_gates_on_enabled_datasets_only() {
 fn malformed_rule_update_keeps_the_compiled_log_matcher() {
     let reg = SnapshotRegistry::new();
     let name = SnapshotName::RuleSet;
-    let good = br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_contains":"alert"}}]}"#;
-    reg.apply_snapshot_bytes(&manifest_for(name, 1, good), good).unwrap();
+    let good =
+        br#"{"log_rules":[{"rule_id":"one","signal":"log","match":{"body_contains":"alert"}}]}"#;
+    reg.apply_snapshot_bytes(&manifest_for(name, 1, good), good)
+        .unwrap();
     for bad in [
         br#"{"log_rules":[{"rule_id":"bad","signal":"log","match":[]}]}"#.as_slice(),
         br#"{"log_rules":[null]}"#.as_slice(),
         br#"{"promotion_rules":[false]}"#.as_slice(),
     ] {
-        assert!(reg.apply_snapshot_bytes(&manifest_for(name, 2, bad), bad).is_err());
+        assert!(
+            reg.apply_snapshot_bytes(&manifest_for(name, 2, bad), bad)
+                .is_err()
+        );
         let active = reg.rule_set.load().unwrap();
         assert_eq!(active.version, 1);
         assert_eq!(active.value.index.stats().log_rules, 1);
@@ -485,15 +553,91 @@ mod zen;
 
 #[test]
 fn malformed_limits_do_not_disable_flush_or_discard_valid_snapshot_entries() {
-    let s: TelemetryWriterSettingsSnapshot = serde_json::from_str(r#"{
+    let s: TelemetryWriterSettingsSnapshot = serde_json::from_str(
+        r#"{
         "flush_rows":{"logs":4294967296,"events":42},
         "flush_bytes":{"logs":18446744073709551616},
         "flush_age_ms":{"logs":-1},
         "bucket_counts":{"logs":1025,"events":8}
-    }"#).unwrap();
+    }"#,
+    )
+    .unwrap();
     assert_eq!(s.flush_rows_for("logs", 100), 100);
     assert_eq!(s.flush_rows_for("events", 100), 42);
     assert_eq!(s.flush_bytes_for("logs", 4096), 4096);
     assert_eq!(s.flush_age_ms_for("logs", 250), 250);
     assert_eq!(s.bucket_counts, BTreeMap::from([("events".into(), 8)]));
+}
+
+#[test]
+fn anomaly_config_snapshot_is_optional_validates_and_preserves_previous_version() {
+    assert_eq!(
+        SnapshotName::parse("anomaly_config"),
+        Some(SnapshotName::AnomalyConfig)
+    );
+    assert_eq!(SnapshotName::AnomalyConfig.as_str(), "anomaly_config");
+
+    let registry = SnapshotRegistry::new();
+    for dataset in [
+        "logs",
+        "events",
+        "metrics",
+        "snmp_traps",
+        "trivy",
+        "falco",
+        "otel_metrics",
+        "otel_traces",
+        "rum",
+        "mtr",
+        "availability",
+        "flows",
+        "flow_attribution",
+        "axis_mqtt",
+        "edge_records",
+    ] {
+        assert!(
+            !crate::required_snapshots_for_dataset(dataset).contains(&SnapshotName::AnomalyConfig),
+            "existing dataset '{dataset}' must not require anomaly_config"
+        );
+    }
+
+    let v1 = br#"{
+        "window_size": 300,
+        "min_samples": 30,
+        "n_sigma": 3.5,
+        "confirm_slots": 5,
+        "scorer_enabled": true,
+        "gnmi_evaluation_interval_secs": 10,
+        "emission": {"cooldown_secs": 120, "budget_per_tick": 50},
+        "metric_denylist": ["gnmi.interface.mtu"],
+        "metric_class_overrides": {
+            "interface": {"enabled": false, "drift_mode": "off", "min_std_floor": 65536.0}
+        }
+    }"#;
+    registry
+        .apply_snapshot_bytes(&manifest_for(SnapshotName::AnomalyConfig, 1, v1), v1)
+        .expect("valid anomaly_config loads");
+
+    let loaded = registry.anomaly_config.load().expect("slot populated");
+    assert_eq!(loaded.version, 1);
+    assert_eq!(loaded.value.gnmi_evaluation_interval_secs, Some(10));
+    assert_eq!(
+        loaded
+            .value
+            .metric_class_overrides
+            .get("interface")
+            .and_then(|c| c.enabled),
+        Some(false)
+    );
+
+    let invalid = br#"{"window_size": 20, "min_samples": 30}"#;
+    let err = registry
+        .apply_snapshot_bytes(
+            &manifest_for(SnapshotName::AnomalyConfig, 2, invalid),
+            invalid,
+        )
+        .expect_err("min_samples > window_size must fail");
+    assert!(matches!(err, SnapshotError::Build { .. }));
+    assert_eq!(registry.anomaly_config.version(), Some(1));
+    assert_eq!(registry.anomaly_config.health().rejected_version, Some(2));
 }

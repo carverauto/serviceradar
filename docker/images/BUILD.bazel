@@ -766,6 +766,36 @@ declare_multiarch_image_index(
 )
 
 declare_service_container_amd64(
+    name = "anomaly_scorer_image_amd64",
+    empty_dirs = [
+        "etc/serviceradar/certs",
+        "etc/serviceradar/creds",
+        "var/log/serviceradar",
+        "var/lib/serviceradar",
+        "var/lib/serviceradar/anomaly-scorer/checkpoints",
+    ],
+    entrypoint = ["/usr/local/bin/serviceradar-anomaly-scorer"],
+    exposed_ports = [
+        "8080/tcp",
+    ],
+    files = {
+        "//rust/anomaly-scorer:serviceradar-anomaly-scorer": "usr/local/bin/serviceradar-anomaly-scorer",
+    },
+    image_title = "serviceradar-anomaly-scorer",
+    modes = {
+        "usr/local/bin/serviceradar-anomaly-scorer": "0755",
+    },
+    repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-anomaly-scorer:local"],
+    runtime = "distroless_cc",
+    workdir = "/var/lib/serviceradar",
+)
+
+declare_multiarch_image_index(
+    name = "anomaly_scorer_image_multiarch",
+    image = ":anomaly_scorer_image_amd64",
+)
+
+declare_service_container_amd64(
     name = "faker_image_amd64",
     cmd = [
         "/usr/local/bin/serviceradar-faker",
@@ -981,6 +1011,7 @@ py_test(
 _MULTIARCH_INDEXES = [
     "agent_gateway_image_multiarch",
     "agent_image_multiarch",
+    "anomaly_scorer_image_multiarch",
     "bmp_collector_image_multiarch",
     "cert_generator_image_multiarch",
     "config_updater_image_multiarch",
@@ -1004,6 +1035,7 @@ _MULTIARCH_INDEXES = [
 _DISTROLESS_INDEXES = [
     "agent_gateway_image_multiarch",
     "agent_image_multiarch",
+    "anomaly_scorer_image_multiarch",
     "bmp_collector_image_multiarch",
     "cert_generator_image_multiarch",
     "config_updater_image_multiarch",

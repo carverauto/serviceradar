@@ -1,8 +1,8 @@
 use crate::manifest::{SnapshotError, SnapshotManifest, SnapshotName};
 use crate::snapshots::{
-    AxisMqttSnapshot, DeviceAttributionSnapshot, EdgeGrantsSnapshot, FlowAppRulesSnapshot,
-    NetworkTriesSnapshot, OuiTableSnapshot, RuleSetSnapshot, TelemetryWriterSettingsSnapshot,
-    ZenBundleSnapshot,
+    AnomalyConfigSnapshot, AxisMqttSnapshot, DeviceAttributionSnapshot, EdgeGrantsSnapshot,
+    FlowAppRulesSnapshot, NetworkTriesSnapshot, OuiTableSnapshot, RuleSetSnapshot,
+    TelemetryWriterSettingsSnapshot, ZenBundleSnapshot,
 };
 use crate::store::{SnapshotHealth, SnapshotSlot};
 use chrono::{DateTime, Utc};
@@ -53,7 +53,7 @@ pub fn required_snapshots_for_dataset(dataset: &str) -> &'static [SnapshotName] 
     }
 }
 
-/// Holds all nine D8 snapshot slots shared read-only across writer workers.
+/// Holds all snapshot slots shared read-only across workers.
 pub struct SnapshotRegistry {
     pub settings: SnapshotSlot<TelemetryWriterSettingsSnapshot>,
     pub rule_set: SnapshotSlot<RuleSetSnapshot>,
@@ -64,6 +64,7 @@ pub struct SnapshotRegistry {
     pub network_tries: SnapshotSlot<NetworkTriesSnapshot>,
     pub axis_mqtt: SnapshotSlot<AxisMqttSnapshot>,
     pub edge_grants: SnapshotSlot<EdgeGrantsSnapshot>,
+    pub anomaly_config: SnapshotSlot<AnomalyConfigSnapshot>,
 }
 
 impl Default for SnapshotRegistry {
@@ -84,6 +85,7 @@ impl SnapshotRegistry {
             network_tries: SnapshotSlot::new(SnapshotName::NetworkTries.as_str()),
             axis_mqtt: SnapshotSlot::new(SnapshotName::AxisMqtt.as_str()),
             edge_grants: SnapshotSlot::new(SnapshotName::EdgeGrants.as_str()),
+            anomaly_config: SnapshotSlot::new(SnapshotName::AnomalyConfig.as_str()),
         }
     }
 
@@ -139,6 +141,13 @@ impl SnapshotRegistry {
                 self.edge_grants
                     .apply_json(manifest, payload, EdgeGrantsSnapshot::from_raw)?;
             }
+            SnapshotName::AnomalyConfig => {
+                self.anomaly_config.apply_json(
+                    manifest,
+                    payload,
+                    AnomalyConfigSnapshot::from_raw,
+                )?;
+            }
         }
         Ok(())
     }
@@ -156,6 +165,7 @@ impl SnapshotRegistry {
             SnapshotName::NetworkTries => self.network_tries.record_rejection(version, reason),
             SnapshotName::AxisMqtt => self.axis_mqtt.record_rejection(version, reason),
             SnapshotName::EdgeGrants => self.edge_grants.record_rejection(version, reason),
+            SnapshotName::AnomalyConfig => self.anomaly_config.record_rejection(version, reason),
         }
     }
 
@@ -170,6 +180,7 @@ impl SnapshotRegistry {
             SnapshotName::NetworkTries => self.network_tries.is_ready(),
             SnapshotName::AxisMqtt => self.axis_mqtt.is_ready(),
             SnapshotName::EdgeGrants => self.edge_grants.is_ready(),
+            SnapshotName::AnomalyConfig => self.anomaly_config.is_ready(),
         }
     }
 
@@ -207,6 +218,7 @@ impl SnapshotRegistry {
             self.network_tries.health_at(now),
             self.axis_mqtt.health_at(now),
             self.edge_grants.health_at(now),
+            self.anomaly_config.health_at(now),
         ]
     }
 }
