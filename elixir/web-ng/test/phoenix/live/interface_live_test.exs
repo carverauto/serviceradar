@@ -40,6 +40,54 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
     end
   end
 
+  defmodule DeadRenderRecordingSRQL do
+    @moduledoc false
+
+    def query(query, opts) do
+      caller =
+        case Process.get(:"$callers") do
+          callers when is_list(callers) and callers != [] -> List.last(callers)
+          _ -> self()
+        end
+
+      if pid = Application.get_env(:serviceradar_web_ng, :test_srql_recorder_pid) do
+        send(pid, {:recorded_srql, query})
+      else
+        send(caller, {:recorded_srql, query})
+      end
+
+      ServiceRadarWebNG.SRQL.query(query, opts)
+    end
+  end
+
+  defp use_dead_render_recorder do
+    old_mod = Application.fetch_env(:serviceradar_web_ng, :srql_module)
+    old_pid = Application.fetch_env(:serviceradar_web_ng, :test_srql_recorder_pid)
+
+    on_exit(fn ->
+      case old_mod do
+        {:ok, module} -> Application.put_env(:serviceradar_web_ng, :srql_module, module)
+        :error -> Application.delete_env(:serviceradar_web_ng, :srql_module)
+      end
+
+      case old_pid do
+        {:ok, pid} -> Application.put_env(:serviceradar_web_ng, :test_srql_recorder_pid, pid)
+        :error -> Application.delete_env(:serviceradar_web_ng, :test_srql_recorder_pid)
+      end
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :test_srql_recorder_pid, self())
+    Application.put_env(:serviceradar_web_ng, :srql_module, DeadRenderRecordingSRQL)
+  end
+
+  defp collect_recorded_srql(acc \\ []) do
+    receive do
+      {:recorded_srql, query} -> collect_recorded_srql([query | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   defp use_interface_rates do
     old = Application.fetch_env(:serviceradar_web_ng, :srql_module)
 
@@ -392,7 +440,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       assert has_element?(reloaded, "[phx-click=delete_group]")
       reloaded |> element("[phx-click=toggle_favorite]") |> render_click()
-      {:ok, grouped, html} = live(conn, path)
+      {:ok, grouped, _html} = live(conn, path)
+      html = render_async(grouped)
       assert html =~ "Packet rates"
 
       rates = combined_rates(html)
@@ -3710,7 +3759,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
       }
 
       {:ok, _} = InterfaceSettings.upsert(id, uid, settings, scope: scope)
-      {:ok, view, html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+      {:ok, view, _html} = live(conn, ~p"/devices/#{id}/interfaces/#{uid}")
+      html = render_async(view)
       rates = combined_rates(html)
       assert [{"Inbound Traffic", _, 27.0}, {"Outbound Traffic", _, 19.0}] = rates
 
@@ -3813,6 +3863,37 @@ defmodule ServiceRadarWebNGWeb.InterfaceLiveTest do
 
       # Modal should be closed
       refute render(view) =~ "Create Chart Group"
+    end
+
+    test "disconnected render skips metrics queries and gNMI enrichment for non-gNMI interface UIDs", %{
+      conn: conn,
+      scope: scope,
+      device_uid: device_uid,
+      interface_uid: interface_uid
+    } do
+      use_dead_render_recorder()
+
+      {:ok, _} =
+        InterfaceSettings.upsert(
+          device_uid,
+          interface_uid,
+          %{metrics_enabled: true, metrics_selected: ["ifInOctets"]},
+          scope: scope
+        )
+
+      resp = get(conn, ~p"/devices/#{device_uid}/interfaces/#{interface_uid}")
+      assert html_response(resp, 200) =~ "eth2"
+
+      dead_queries = collect_recorded_srql()
+      refute Enum.any?(dead_queries, &(&1 =~ "in:gnmi_metrics"))
+      refute Enum.any?(dead_queries, &(&1 =~ "in:snmp_metrics"))
+      refute Enum.any?(dead_queries, &(&1 =~ "in:timeseries_metrics"))
+
+      {:ok, view, _html} = live(conn, ~p"/devices/#{device_uid}/interfaces/#{interface_uid}")
+      _ = render_async(view)
+
+      connected_queries = collect_recorded_srql()
+      assert Enum.any?(connected_queries, &(&1 =~ "in:snmp_metrics"))
     end
   end
 end
