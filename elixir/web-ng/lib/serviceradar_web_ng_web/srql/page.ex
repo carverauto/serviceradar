@@ -752,7 +752,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
 
       field ->
         not dynamic_tag_or_metadata_field?(field) and
-          field not in @srql_control_fields and field in known_catalog_filter_fields() and
+          field not in @srql_control_fields and
+          field in known_catalog_filter_fields() and
           field not in allowed_entity_filter_fields(entity)
     end
   end
@@ -760,7 +761,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   defp invalid_entity_filter_token?(_token, _entity), do: false
 
   defp dynamic_tag_or_metadata_field?(field) when is_binary(field) do
-    String.starts_with?(field, "tags.") or String.starts_with?(field, "metadata.")
+    down = String.downcase(field)
+    String.starts_with?(down, "tags.") or String.starts_with?(down, "metadata.")
   end
 
   defp token_field("!" <> token), do: token_field(token)

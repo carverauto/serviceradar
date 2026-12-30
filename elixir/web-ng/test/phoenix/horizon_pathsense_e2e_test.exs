@@ -678,6 +678,8 @@ defmodule ServiceRadarWebNG.HorizonPathSenseE2ETest do
       [projected] =
         project_bgp_rows([
           bgp_anomaly_row("bgp-t3-3", %{
+            "watchlist_id" => "wl-edge-1",
+            "label" => "edge-peer",
             "pathsense_score" => 0.875,
             "pathsense_band" => "unusual",
             "pathsense_model_date" => "20261203"

@@ -12,6 +12,9 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Srql do
   import Phoenix.LiveView, only: [push_patch: 2]
 
   alias ServiceRadarWebNGWeb.SRQL.Builder, as: SRQLBuilder
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
+
+  @dashboard_entities ~w(dashboards dashboard authored_dashboards authored_dashboard)
 
   @default_query "in:dashboards limit:100"
   @current_path "/dashboards"
@@ -25,8 +28,20 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Srql do
   end
 
   def handle_event("srql_submit", params, socket) do
-    query = params |> Map.get("q", socket.assigns.srql[:draft] || @default_query) |> normalize()
-    {:noreply, push_patch(socket, to: ~p"/dashboards?#{%{q: query}}")}
+    raw_query =
+      params
+      |> Map.get("q", socket.assigns.srql[:draft] || @default_query)
+      |> to_string()
+      |> String.trim()
+
+    entity = SRQLPage.entity_from_query(raw_query)
+
+    if is_binary(entity) and entity not in @dashboard_entities do
+      {:noreply, SRQLPage.handle_event(socket, "srql_submit", params, fallback_path: "/dashboard")}
+    else
+      query = normalize(raw_query)
+      {:noreply, push_patch(socket, to: ~p"/dashboards?#{%{q: query}}")}
+    end
   end
 
   def handle_event("srql_reset", _params, socket) do

@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   alias ServiceRadarWebNGWeb.DashboardLive.Data.RumSummary
   alias ServiceRadarWebNGWeb.DashboardLive.EventRange
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Page
+  alias ServiceRadarWebNGWeb.DashboardLive.Index.QueryResultPresenter
   alias ServiceRadarWebNGWeb.DashboardLive.Window
   alias ServiceRadarWebNGWeb.DashboardLive.WindowRefresh
   alias ServiceRadarWebNGWeb.ObservabilityPaths
@@ -36,6 +37,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
       |> assign(:rum_summary, RumSummary.empty())
       |> assign(:query_results, nil)
       |> assign(:srql, %{enabled: false})
+      |> reset_query_result_detail()
       |> assign_dashboard(Data.empty())
       |> assign_window_preferences()
 
@@ -63,6 +65,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
 
     {:noreply,
      socket
+     |> reset_query_result_detail()
      |> SRQLPage.init(entity)
      |> SRQLPage.load_list(params, uri, :query_results,
        default_limit: @query_results_limit,
@@ -71,7 +74,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   end
 
   def handle_params(_params, _uri, socket) do
-    {:noreply, assign(socket, query_results: nil, srql: %{enabled: false})}
+    {:noreply,
+     socket
+     |> reset_query_result_detail()
+     |> assign(query_results: nil, srql: %{enabled: false})}
   end
 
   @impl true
@@ -189,6 +195,43 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     {:noreply, assign(socket, :rum_summary, rum_summary)}
   end
 
+  def handle_async({:query_result_series, ref}, {:ok, {:ok, rows}}, socket) do
+    if Map.get(socket.assigns, :query_result_series_ref) == ref do
+      {:noreply,
+       socket
+       |> assign(:query_result_series, rows)
+       |> assign(:query_result_series_loading, false)
+       |> assign(:query_result_series_error, nil)
+       |> assign(:query_result_series_ref, nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async({:query_result_series, ref}, {:ok, {:error, reason}}, socket) do
+    if Map.get(socket.assigns, :query_result_series_ref) == ref do
+      {:noreply,
+       socket
+       |> assign(:query_result_series_loading, false)
+       |> assign(:query_result_series_error, to_string(reason))
+       |> assign(:query_result_series_ref, nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async({:query_result_series, ref}, {:exit, _reason}, socket) do
+    if Map.get(socket.assigns, :query_result_series_ref) == ref do
+      {:noreply,
+       socket
+       |> assign(:query_result_series_loading, false)
+       |> assign(:query_result_series_error, "history query failed")
+       |> assign(:query_result_series_ref, nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_async(name, {:exit, reason}, socket) do
     Logger.warning("Dashboard slice #{inspect(name)} failed: #{inspect(reason)}")
     {:noreply, fail_dashboard_slice(socket, name)}
@@ -199,7 +242,39 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
 
   @impl true
   def handle_event("srql_" <> _ = event, params, socket) do
-    {:noreply, SRQLPage.handle_event(socket, event, params, fallback_path: "/dashboard")}
+    {:noreply,
+     socket
+     |> reset_query_result_detail()
+     |> SRQLPage.handle_event(event, params, fallback_path: "/dashboard")}
+  end
+
+  def handle_event("open_query_result_detail", %{"index" => raw_index}, socket) do
+    rows = Map.get(socket.assigns, :query_results) || []
+
+    with {idx, ""} when idx >= 0 <- Integer.parse(to_string(raw_index)),
+         row when is_map(row) <- Enum.at(rows, idx) do
+      socket =
+        socket
+        |> cancel_query_result_series()
+        |> assign(:selected_query_result, %{index: idx, row: row})
+        |> assign(:query_result_chart_mode, "auto")
+        |> assign(:query_result_series, [])
+        |> assign(:query_result_series_error, nil)
+        |> assign(:query_result_series_loading, false)
+        |> maybe_fetch_query_result_series(row)
+
+      {:noreply, socket}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("close_query_result_detail", _params, socket) do
+    {:noreply, reset_query_result_detail(socket)}
+  end
+
+  def handle_event("select_query_result_chart_mode", %{"mode" => mode}, socket) do
+    {:noreply, assign(socket, :query_result_chart_mode, QueryResultPresenter.normalize_chart_mode(mode))}
   end
 
   def handle_event("select_dashboard_window", %{"kind" => kind, "window" => value}, socket)
@@ -537,4 +612,63 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   defp normalize_map_view("dashboard:" <> route_slug) when route_slug != "", do: "dashboard:" <> route_slug
 
   defp normalize_map_view(_), do: "netflow"
+
+  defp reset_query_result_detail(socket) do
+    socket
+    |> cancel_query_result_series()
+    |> assign(:selected_query_result, nil)
+    |> assign(:query_result_chart_mode, "auto")
+    |> assign(:query_result_series, [])
+    |> assign(:query_result_series_loading, false)
+    |> assign(:query_result_series_error, nil)
+  end
+
+  defp cancel_query_result_series(socket) do
+    case Map.get(socket.assigns, :query_result_series_ref) do
+      ref when is_reference(ref) ->
+        socket
+        |> cancel_async({:query_result_series, ref})
+        |> assign(:query_result_series_ref, nil)
+
+      _ ->
+        assign(socket, :query_result_series_ref, nil)
+    end
+  end
+
+  defp maybe_fetch_query_result_series(socket, row) do
+    srql = Map.get(socket.assigns, :srql, %{})
+
+    with true <- connected?(socket),
+         true <- QueryResultPresenter.metric_row?(srql, row),
+         query when is_binary(query) <- QueryResultPresenter.build_series_query(srql, row) do
+      scope = socket.assigns.current_scope
+      srql_mod = Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)
+      ref = make_ref()
+
+      socket
+      |> assign(:query_result_series_ref, ref)
+      |> assign(:query_result_series_loading, true)
+      |> start_async({:query_result_series, ref}, fn ->
+        fetch_metric_series(srql_mod, query, scope)
+      end)
+    else
+      _ -> socket
+    end
+  end
+
+  defp fetch_metric_series(srql_mod, query, scope) do
+    case srql_mod.query(query, %{limit: 200, scope: scope}) do
+      {:ok, %{"results" => results}} when is_list(results) ->
+        {:ok, results}
+
+      {:ok, _other} ->
+        {:error, "unexpected response"}
+
+      {:error, reason} when is_binary(reason) ->
+        {:error, reason}
+
+      {:error, _reason} ->
+        {:error, "unable to load series history"}
+    end
+  end
 end

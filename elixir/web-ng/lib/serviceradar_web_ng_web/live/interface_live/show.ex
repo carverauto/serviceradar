@@ -16,8 +16,11 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
   alias ServiceRadarWebNGWeb.InterfaceLive.SettingsAuth
   alias ServiceRadarWebNGWeb.InterfaceLive.Show.Edits
   alias ServiceRadarWebNGWeb.InterfaceLive.Show.Page
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Logger
+
+  @interface_entities ~w(interfaces interface discovered_interfaces)
 
   @settings_edits ~w(toggle_metric toggle_favorite save_egress_settings save_metric_settings save_group delete_group)
   @edit_modals ~w(open_metric_modal open_group_modal)
@@ -254,10 +257,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show do
         other -> other
       end
 
-    {:noreply,
-     push_patch(socket,
-       to: page_path <> "?" <> URI.encode_query(%{"q" => query})
-     )}
+    entity = SRQLPage.entity_from_query(query)
+
+    if is_binary(entity) and entity not in @interface_entities do
+      {:noreply, SRQLPage.handle_event(socket, "srql_submit", %{"q" => query}, fallback_path: page_path)}
+    else
+      {:noreply,
+       push_patch(socket,
+         to: page_path <> "?" <> URI.encode_query(%{"q" => query})
+       )}
+    end
   end
 
   def handle_event("set_interface_metrics_time_range", %{"range" => range}, socket) when range in @valid_time_ranges do
