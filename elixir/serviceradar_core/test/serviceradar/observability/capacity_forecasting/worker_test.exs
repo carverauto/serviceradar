@@ -1768,6 +1768,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
         case {row["if_index"], get_in(row, ["tags", "interface"])} do
           {7, _} -> "Ethernet1/1"
           {8, _} -> "Ethernet1/2"
+          {9, _} -> "Ethernet1/3"
           {_, name} -> name
         end
 
@@ -2318,7 +2319,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
 
   defmodule GnmiInterfaceRunner do
     @moduledoc false
-    @start ~U[2026-06-01 00:00:00Z]
+    @start ~U[2026-06-01 20:00:00Z]
 
     def query("in:timeseries_metrics metric_type:\"gnmi\"" <> _, _opts) do
       in_rows = gnmi_counter_series("gnmi.interface.in_octets", "Ethernet1/1", 100_000)
@@ -2380,7 +2381,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
 
   defmodule MixedSnmpGnmiRunner do
     @moduledoc false
-    @start ~U[2026-06-01 00:00:00Z]
+    @start ~U[2026-06-01 22:00:00Z]
 
     def query("in:timeseries_metrics metric_type:\"gnmi\"" <> _, _opts) do
       rows =
