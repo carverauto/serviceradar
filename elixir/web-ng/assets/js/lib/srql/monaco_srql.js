@@ -241,8 +241,13 @@ function valueItems(catalog, state) {
   const canonicalId = resolveEntityId(catalog, state.entity)
   const entity = catalog.entities[canonicalId]
   const position = state.activeRange?.start ?? 0
-  const field = nearestField(state.tokens, position)
-  const fieldName = field ? baseFieldName(field.text) : null
+  const directControl = directValueControl(state.tokens, position)
+  const field = directControl ? null : nearestField(state.tokens, position)
+  const fieldName = directControl?.text?.endsWith(":")
+    ? baseFieldName(directControl.text.slice(0, -1))
+    : field
+      ? baseFieldName(field.text)
+      : null
 
   if (fieldName && entity?.enums?.[fieldName]) {
     return entity.enums[fieldName].map(value => ({
@@ -262,7 +267,7 @@ function valueItems(catalog, state) {
     return SORT_DIRECTIONS.map(value => ({label: value, insert: value, kind: "value", detail: "sort direction"}))
   }
 
-  if (directValueControl(state.tokens, position)?.text === "time:") {
+  if (directControl?.text === "time:") {
     return TIME_VALUES.map(value => ({label: value, insert: value, kind: "value", detail: "time range"}))
   }
 
