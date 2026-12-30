@@ -203,38 +203,50 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrDataBackendTest do
       :ok
     end
 
-    test "the trace list reads the warehouse and shapes rows like CNPG's" do
+    test "the trace list probes 24h first, falls back when short, and fetches terminal hops with literal time bounds" do
+      trace_cols = Enum.take(@list_columns, 16)
+      hop_cols = ~w(id time trace_id hop_number sent received avg_us)
+
+      trace_row = [
+        @trace_id,
+        ~N[2026-01-01 12:00:00.250000],
+        "agent-01",
+        "check-01",
+        "ping",
+        "sr:device-01",
+        "host01.example.com",
+        "192.0.2.10",
+        1,
+        4,
+        4,
+        4,
+        "icmp",
+        nil,
+        4,
+        nil
+      ]
+
       warehouse = fn sql ->
         send(self(), {:warehouse, sql})
 
-        {:ok,
-         %{
-           columns: @list_columns,
-           rows: [
-             [
-               @trace_id,
-               ~N[2026-01-01 12:00:00.250000],
-               "agent-01",
-               "check-01",
-               "ping",
-               "sr:device-01",
-               "host01.example.com",
-               "192.0.2.10",
-               1,
-               4,
-               4,
-               4,
-               "icmp",
-               nil,
-               4,
-               nil,
-               10,
-               8,
-               2_500,
-               Decimal.new("20.0")
-             ]
-           ]
-         }}
+        cond do
+          sql =~ "FROM serviceradar.mtr_traces" and sql =~ "UTC_TIMESTAMP() - INTERVAL 24 HOUR" ->
+            # Fewer than limit (20) triggers the unbounded fallback.
+            {:ok, %{columns: trace_cols, rows: []}}
+
+          sql =~ "FROM serviceradar.mtr_traces" ->
+            {:ok, %{columns: trace_cols, rows: [trace_row]}}
+
+          sql =~ "FROM serviceradar.mtr_hops" ->
+            {:ok,
+             %{
+               columns: hop_cols,
+               rows: [
+                 ["hop-01", ~N[2026-01-01 12:00:00.250000], @trace_id, 4, 10, 5, 9_000],
+                 ["hop-02", ~N[2026-01-01 12:00:00.250000], @trace_id, 4, 10, 8, 2_500]
+               ]
+             }}
+        end
       end
 
       assert {:ok, [trace]} =
@@ -247,31 +259,108 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrDataBackendTest do
                )
 
       refute_received {:cnpg, _sql, _params}
-      assert_received {:warehouse, sql}
+      assert_received {:warehouse, probe_sql}
+      assert_received {:warehouse, fallback_sql}
+      assert_received {:warehouse, hops_sql}
 
-      assert sql =~ "FROM serviceradar.mtr_traces"
-      assert sql =~ "FROM serviceradar.mtr_hops h"
-      refute sql =~ "platform."
-      refute sql =~ "ILIKE"
-      refute sql =~ "::"
-      refute sql =~ "FILTER ("
+      assert probe_sql =~ "FROM serviceradar.mtr_traces"
+      assert probe_sql =~ "UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+      assert probe_sql =~ "LIMIT 20"
 
-      assert sql =~
+      assert fallback_sql =~ "FROM serviceradar.mtr_traces"
+      refute fallback_sql =~ "UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+      refute fallback_sql =~ "mtr_hops"
+      refute fallback_sql =~ "platform."
+      refute fallback_sql =~ "ILIKE"
+      refute fallback_sql =~ "::"
+      refute fallback_sql =~ "FILTER ("
+
+      assert fallback_sql =~
                "WHERE (LOWER(`target`) LIKE LOWER('%host01%') OR LOWER(`target_ip`) LIKE LOWER('%host01%')) " <>
                  "AND `device_id` = 'sr:device-01'"
 
-      assert sql =~ "LIMIT 20"
-      # The #4625 bounds: a hop is never older than its trace, and the hop scan
-      # starts at the oldest selected trace.
-      assert sql =~ "AND h.`time` = st.`time`"
-      assert sql =~ "WHERE h.`time` >= (SELECT MIN(`time`) FROM selected_traces)"
-      assert sql =~ "ORDER BY h.`time` DESC, h.`id` DESC"
+      assert fallback_sql =~ "LIMIT 20"
+
+      # Literal min/max timestamps and trace_id IN (...) enable StarRocks partition pruning.
+      assert hops_sql =~ "FROM serviceradar.mtr_hops"
+      refute hops_sql =~ "SELECT MIN(`time`)"
+      assert hops_sql =~ "`time` >= '2026-01-01 12:00:00.250000'"
+      assert hops_sql =~ "`time` <= '2026-01-01 12:00:00.250000'"
+      assert hops_sql =~ "trace_id IN ('#{@trace_id}')"
+      assert hops_sql =~ "hop_number IN (4)"
+      assert hops_sql =~ "ORDER BY `time` DESC, `id` DESC"
 
       assert trace["id"] == @trace_id
       assert trace["time"] == @trace_time
       assert trace["target_reached"] == true
+      assert trace["destination_sent"] == 10
+      assert trace["destination_received"] == 8
+      assert trace["destination_avg_us"] == 2_500
       assert trace["destination_loss_pct"] == 20.0
       assert %{latency: [{@trace_time, 2_500}]} = MtrData.build_trends([trace])
+    end
+
+    test "the trace list skips fallback when the 24h probe fills limit and skips hops when none reached" do
+      trace_cols = Enum.take(@list_columns, 16)
+
+      unreached_row = [
+        @trace_id,
+        ~N[2026-01-01 12:00:00.250000],
+        "agent-01",
+        "check-01",
+        "ping",
+        "sr:device-01",
+        "host01.example.com",
+        "192.0.2.10",
+        0,
+        4,
+        2,
+        2,
+        "icmp",
+        nil,
+        4,
+        nil
+      ]
+
+      warehouse = fn sql ->
+        send(self(), {:warehouse, sql})
+        {:ok, %{columns: trace_cols, rows: [unreached_row]}}
+      end
+
+      assert {:ok, [trace]} =
+               MtrData.list_traces(
+                 device_uid: "sr:device-01",
+                 limit: 1,
+                 starrocks_query: warehouse
+               )
+
+      assert_received {:warehouse, probe_sql}
+      assert probe_sql =~ "UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+      refute_received {:warehouse, _second_sql}
+      assert trace["destination_sent"] == nil
+      assert trace["destination_avg_us"] == nil
+      assert trace["destination_loss_pct"] == nil
+    end
+
+    test "the trace list skips the 24h probe when terms include an explicit time lower bound" do
+      trace_cols = Enum.take(@list_columns, 16)
+
+      warehouse = fn sql ->
+        send(self(), {:warehouse, sql})
+        {:ok, %{columns: trace_cols, rows: []}}
+      end
+
+      assert {:ok, %{rows: []}} =
+               MtrWarehouse.list_traces(
+                 [{:time_range, ~U[2026-01-01 00:00:00Z], nil}],
+                 10,
+                 starrocks_query: warehouse
+               )
+
+      assert_received {:warehouse, sql}
+      assert sql =~ "`time` >= '2026-01-01 00:00:00'"
+      refute sql =~ "UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+      refute_received {:warehouse, _second_sql}
     end
 
     test "the trace existence probe scans traces alone, one single-column equality per probe" do

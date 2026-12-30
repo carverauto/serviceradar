@@ -52,6 +52,10 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse do
     probed_hops last_responding_hop protocol tcp_port ip_version error
   )
 
+  @destination_columns ~w(
+    destination_sent destination_received destination_avg_us destination_loss_pct
+  )
+
   @detail_trace_columns ~w(
     id time agent_id gateway_id check_id check_name device_id target target_ip target_reached
     total_hops probed_hops last_responding_hop protocol tcp_port ip_version packet_size partition
@@ -134,51 +138,145 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse do
   @doc """
   The newest `limit` traces matching `terms`, each with its reached terminal
   hop's destination figures. Mirrors `MtrData.list_traces/1`.
+
+  When `terms` carries no explicit `:time_range` lower bound, trace selection
+  probes the last 24 hours first so StarRocks prunes cold day partitions, and
+  falls back to an unbounded scan only when fewer than `limit` traces match.
+  Terminal hops are fetched in a second query bounded by literal min/max
+  timestamps and the reached trace IDs so StarRocks prunes `mtr_hops`
+  partitions without a non-constant CTE subquery.
   """
   @spec list_traces([tuple()], pos_integer(), keyword()) :: {:ok, map()} | {:error, term()}
   def list_traces(terms, limit, opts \\ []) when is_integer(limit) and limit > 0 do
-    with {:ok, where} <- where_clause(terms, "") do
-      sql = """
-      WITH selected_traces AS (
-        SELECT #{columns(@list_trace_columns)}
-        FROM #{table("mtr_traces")}
-        #{where}
-        ORDER BY `time` DESC, `id` DESC
-        LIMIT #{limit}
-      ),
-      terminal_hops AS (
-        SELECT trace_id, sent, received, avg_us
-        FROM (
-          SELECT h.trace_id, h.sent, h.received, h.avg_us,
-                 ROW_NUMBER() OVER (
-                   PARTITION BY h.trace_id
-                   ORDER BY h.`time` DESC, h.`id` DESC
-                 ) AS terminal_rank
-          FROM #{table("mtr_hops")} h
-          INNER JOIN selected_traces st
-            ON st.`id` = h.trace_id
-            AND st.target_reached
-            AND h.hop_number = st.total_hops
-            AND h.`time` = st.`time`
-          WHERE h.`time` >= (SELECT MIN(`time`) FROM selected_traces)
-        ) ranked_terminal_hops
-        WHERE terminal_rank = 1
-      )
-      SELECT #{aliased(@list_trace_columns, "st")},
-             destination.sent AS destination_sent,
-             destination.received AS destination_received,
-             destination.avg_us AS destination_avg_us,
-             CASE
-               WHEN destination.sent > 0 THEN
-                 100.0 * CAST(destination.sent - destination.received AS DOUBLE) / CAST(destination.sent AS DOUBLE)
-             END AS destination_loss_pct
-      FROM selected_traces st
-      LEFT JOIN terminal_hops destination ON destination.trace_id = st.`id`
-      ORDER BY st.`time` DESC, st.`id` DESC
-      """
+    with {:ok, where} <- where_clause(terms, ""),
+         {:ok, %{columns: trace_cols, rows: trace_rows}} <-
+           select_recent_traces(terms, where, limit, opts),
+         trace_maps = Enum.map(trace_rows, &row_map(trace_cols, &1)),
+         {:ok, terminal_hops} <- fetch_terminal_hops(trace_maps, opts) do
+      rows =
+        Enum.map(trace_maps, fn trace ->
+          hop = Map.get(terminal_hops, trace["id"])
+          base_values = Enum.map(@list_trace_columns, &Map.get(trace, &1))
+          base_values ++ destination_values(hop)
+        end)
 
-      run(opts, sql)
+      {:ok, %{columns: @list_trace_columns ++ @destination_columns, rows: rows}}
     end
+  end
+
+  defp select_recent_traces(terms, where, limit, opts) do
+    if has_time_lower_bound?(terms) do
+      run(opts, select_traces_sql(where, limit, false))
+    else
+      case run(opts, select_traces_sql(where, limit, true)) do
+        {:ok, %{rows: rows} = result} when length(rows) >= limit ->
+          {:ok, result}
+
+        {:ok, _partial} ->
+          run(opts, select_traces_sql(where, limit, false))
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  defp has_time_lower_bound?(terms) do
+    Enum.any?(terms, fn
+      {:time_range, %DateTime{}, _end_at} -> true
+      _other -> false
+    end)
+  end
+
+  defp select_traces_sql(where, limit, recent_24h?) do
+    effective_where =
+      cond do
+        not recent_24h? -> where
+        where == "" -> "WHERE `time` >= UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+        true -> where <> " AND `time` >= UTC_TIMESTAMP() - INTERVAL 24 HOUR"
+      end
+
+    """
+    SELECT #{columns(@list_trace_columns)}
+    FROM #{table("mtr_traces")}
+    #{effective_where}
+    ORDER BY `time` DESC, `id` DESC
+    LIMIT #{limit}
+    """
+  end
+
+  defp fetch_terminal_hops(trace_maps, opts) do
+    reached =
+      Enum.filter(trace_maps, fn trace ->
+        to_boolean(trace["target_reached"]) == true and
+          match?(%DateTime{}, trace["time"]) and
+          valid_text?(trace["id"]) and
+          is_integer(trace["total_hops"])
+      end)
+
+    case reached do
+      [] ->
+        {:ok, %{}}
+
+      _ ->
+        min_time = reached |> Enum.map(& &1["time"]) |> Enum.min(DateTime)
+        max_time = reached |> Enum.map(& &1["time"]) |> Enum.max(DateTime)
+        trace_ids = reached |> Enum.map(& &1["id"]) |> Enum.uniq()
+        hop_numbers = reached |> Enum.map(& &1["total_hops"]) |> Enum.uniq() |> Enum.sort()
+        targets_by_id = Map.new(reached, &{&1["id"], {&1["total_hops"], &1["time"]}})
+
+        hop_sql = """
+        SELECT `id`, `time`, trace_id, hop_number, sent, received, avg_us
+        FROM #{table("mtr_hops")}
+        WHERE `time` >= #{datetime(min_time)}
+          AND `time` <= #{datetime(max_time)}
+          AND trace_id IN (#{Enum.map_join(trace_ids, ", ", &string/1)})
+          AND hop_number IN (#{Enum.map_join(hop_numbers, ", ", &Integer.to_string/1)})
+        ORDER BY `time` DESC, `id` DESC
+        """
+
+        with {:ok, %{columns: hop_cols, rows: hop_rows}} <- run(opts, hop_sql) do
+          {:ok, select_latest_terminal_hops(hop_cols, hop_rows, targets_by_id)}
+        end
+    end
+  end
+
+  defp select_latest_terminal_hops(hop_cols, hop_rows, targets_by_id) do
+    hop_rows
+    |> Enum.map(&row_map(hop_cols, &1))
+    |> Enum.reduce(%{}, fn hop, acc ->
+      trace_id = hop["trace_id"]
+
+      with {total_hops, trace_time} <- Map.get(targets_by_id, trace_id),
+           true <- hop["hop_number"] == total_hops,
+           %DateTime{} = hop_time <- hop["time"],
+           :eq <- DateTime.compare(hop_time, trace_time) do
+        Map.update(acc, trace_id, hop, fn current ->
+          if hop_recency_key(hop) > hop_recency_key(current), do: hop, else: current
+        end)
+      else
+        _ -> acc
+      end
+    end)
+  end
+
+  defp hop_recency_key(hop) do
+    {DateTime.to_unix(hop["time"], :microsecond), hop["id"] || ""}
+  end
+
+  defp destination_values(nil), do: [nil, nil, nil, nil]
+
+  defp destination_values(hop) do
+    sent = hop["sent"]
+    received = hop["received"]
+    avg_us = hop["avg_us"]
+
+    loss_pct =
+      if is_number(sent) and sent > 0 and is_number(received) do
+        100.0 * (sent - received) / sent
+      end
+
+    [sent, received, avg_us, loss_pct]
   end
 
   @doc """
@@ -1061,8 +1159,6 @@ defmodule ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse do
   defp table(name), do: Env.table(name)
 
   defp columns(names), do: Enum.map_join(names, ", ", &"`#{&1}`")
-
-  defp aliased(names, prefix), do: Enum.map_join(names, ", ", &"#{prefix}.`#{&1}` AS `#{&1}`")
 
   defp column("", field), do: "`#{field}`"
   defp column(prefix, field), do: "#{prefix}`#{field}`"
