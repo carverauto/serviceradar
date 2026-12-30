@@ -263,13 +263,20 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_collector_permissions(component) do
-    api =
+    api_prefixes =
       case edge_site_id(component) do
-        nil -> "$JS.API"
-        id -> "$JS.#{jetstream_domain(id)}.API"
+        nil -> ["$JS.API"]
+        id -> ["$JS.API", "$JS.#{jetstream_domain(id)}.API"]
       end
 
     pool_id = gnmi_pool_id(component)
+
+    kv_subjects =
+      api_prefixes
+      |> Enum.flat_map(fn prefix ->
+        gnmi_desired_bucket_read_subjects(prefix) ++ gnmi_block_leases_subjects(prefix)
+      end)
+      |> Enum.uniq()
 
     %{
       publish:
@@ -285,8 +292,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         ] ++
           stream_requests(component, "metrics") ++
           stream_requests(component, "events") ++
-          gnmi_desired_bucket_read_subjects(api) ++
-          gnmi_block_leases_subjects(api),
+          kv_subjects,
       publish_deny: ["$KV.#{@gnmi_desired_bucket}.>"],
       subscribe: [
         "_INBOX.>",
@@ -297,12 +303,16 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   end
 
   defp gnmi_pool_id(component) do
+    collector = if is_map(component), do: Map.get(component, :collector)
+
     candidates = [
       Map.get(component, :pool_id),
       Map.get(component, "pool_id"),
-      nested_value(component, :metadata, "pool_id", :pool_id),
       nested_value(component, :config_overrides, "pool_id", :pool_id),
-      nested_value(component, :nats_permissions, "pool_id", :pool_id)
+      nested_value(component, :metadata, "pool_id", :pool_id),
+      nested_value(component, :nats_permissions, "pool_id", :pool_id),
+      nested_value(collector, :config_overrides, "pool_id", :pool_id),
+      nested_value(collector, :metadata, "pool_id", :pool_id)
     ]
 
     Enum.find_value(candidates, "*", fn
@@ -326,6 +336,8 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
         nil
     end
   end
+
+  defp nested_value(_other, _field, _string_key, _atom_key), do: nil
 
   @doc "Stable JetStream domain for one edge site's independent persistence store."
   def jetstream_domain(edge_site_id) when is_binary(edge_site_id),

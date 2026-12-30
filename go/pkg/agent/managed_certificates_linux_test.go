@@ -529,21 +529,31 @@ func sameSorted(actual, expected []string) bool {
 }
 
 func TestManagedCertificatesInstallBMPIdentity(t *testing.T) {
-	f := newManagedCertificateFixture(t)
-	p, _ := f.prepare(t, "bmp-request", "bmp-collector")
-	csr, err := x509.ParseCertificateRequest(p.CSRs["client"].CSRDER)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(csr.URIs) != 0 || csr.Subject.CommonName != "component-synthetic.default.serviceradar" {
-		t.Fatal("BMP certificate has the wrong service identity")
-	}
-	result, err := f.store.install(context.Background(), f.issue(t, p, nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != "serviceradar-bmp-collector.service" || f.operations[0].operation != "restart" || f.operations[0].owner != "serviceradar" {
-		t.Fatalf("BMP activation did not use its packaged service: %+v", f.operations)
+	for _, tc := range []struct {
+		service string
+		unit    string
+	}{
+		{service: "bmp-collector", unit: "serviceradar-bmp-collector.service"},
+		{service: "gnmi-collector", unit: "serviceradar-gnmi-collector.service"},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			f := newManagedCertificateFixture(t)
+			p, _ := f.prepare(t, tc.service+"-request", tc.service)
+			csr, err := x509.ParseCertificateRequest(p.CSRs["client"].CSRDER)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(csr.URIs) != 0 || csr.Subject.CommonName != "component-synthetic.default.serviceradar" {
+				t.Fatalf("%s certificate has the wrong service identity", tc.service)
+			}
+			result, err := f.store.install(context.Background(), f.issue(t, p, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != tc.unit || f.operations[0].operation != "restart" || f.operations[0].owner != "serviceradar" {
+				t.Fatalf("%s activation did not use its packaged service: %+v", tc.service, f.operations)
+			}
+		})
 	}
 }
 

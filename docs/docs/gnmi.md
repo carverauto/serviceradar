@@ -167,12 +167,21 @@ site `local-leaf` NATS domain:
    presence masks.
 
 3. **Security & NATS leaf boundaries**:
-   - Collectors on a `local-leaf` read desired state from the local mirror of
-     `KV_serviceradar-gnmi-desired` and coordinate HA leases on local
-     `KV_gnmi_block_leases`, eliminating WAN round-trips for lease renewals.
-   - `ManagedComponentNatsPermissions` grants enrolled collectors access to
-     telemetry publishing, desired-state watches, lease updates, credential
-     redemption and [capability probes](#stage-2-active-unary-capabilities-probe).
+   - The Helm chart grants `serviceradar-core` permission to inspect and create
+     the `KV_serviceradar-gnmi-desired` mirror and the local
+     `KV_gnmi_block_leases` stream in each edge JetStream domain.
+   - On a `local-leaf`, collectors read desired state from the local mirror of
+     `KV_serviceradar-gnmi-desired` and renew leases on local
+     `KV_gnmi_block_leases` without a WAN round-trip. Their KV permissions
+     cover both the local client API (`$JS.API`) and the site API
+     (`$JS.edge_<site_id>.API`, with hyphens removed from the site ID).
+     Collectors cannot write desired state.
+   - `ManagedComponentNatsPermissions` grants enrolled collectors telemetry
+     publishing on `metrics.v1.*.gnmi.>`, `events.ocsf.gnmi.v1`, and
+     `events.v1.*.ocsf.gnmi`, credential redemption on
+     `serviceradar.control.gnmi.credentials.redeem`, and
+     [capability probes](#stage-2-active-unary-capabilities-probe) scoped to
+     `serviceradar.control.gnmi.probe.<pool_id>` when a `pool_id` is configured.
    - Raw telemetry subjects (`metrics.>`, `events.>`) remain denied on core-NATS
      leaf links; hub ingestion reads JetStream leaf streams through durable
      JetStream sourcing.

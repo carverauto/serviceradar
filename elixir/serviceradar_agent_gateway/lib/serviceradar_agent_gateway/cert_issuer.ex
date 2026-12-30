@@ -103,7 +103,15 @@ defmodule ServiceRadarAgentGateway.CertIssuer do
 
   def issue_from_csr(_, _, _, _, _), do: {:error, :invalid_identity}
 
-  @managed_pkix_types [:nats_leaf, :nats_leaf_server, :log_collector, :flow_collector, :bmp_collector, :trapd]
+  @managed_pkix_types [
+    :nats_leaf,
+    :nats_leaf_server,
+    :log_collector,
+    :flow_collector,
+    :bmp_collector,
+    :gnmi_collector,
+    :trapd
+  ]
 
   defp managed_pkix?(component_type), do: component_type in @managed_pkix_types
 
@@ -113,7 +121,8 @@ defmodule ServiceRadarAgentGateway.CertIssuer do
     server_host_sans(["localhost", "127.0.0.1" | List.wrap(Keyword.get(opts, :server_hosts, []))])
   end
 
-  defp extra_sans(type, _partition_id, opts) when type in [:log_collector, :flow_collector, :bmp_collector, :trapd] do
+  defp extra_sans(type, _partition_id, opts)
+       when type in [:log_collector, :flow_collector, :bmp_collector, :gnmi_collector, :trapd] do
     server_host_sans(List.wrap(Keyword.get(opts, :server_hosts, [])))
   end
 
@@ -178,6 +187,7 @@ defmodule ServiceRadarAgentGateway.CertIssuer do
               :log_collector,
               :flow_collector,
               :bmp_collector,
+              :gnmi_collector,
               :trapd
             ], do: :ok
 

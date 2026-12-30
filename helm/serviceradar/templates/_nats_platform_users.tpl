@@ -217,6 +217,10 @@
       - "$JS.API.>"
       - "$JS.*.API.STREAM.INFO.SNMP_TRAPS"
       - "$JS.*.API.STREAM.CREATE.SNMP_TRAPS"
+      - "$JS.*.API.STREAM.INFO.KV_serviceradar-gnmi-desired"
+      - "$JS.*.API.STREAM.CREATE.KV_serviceradar-gnmi-desired"
+      - "$JS.*.API.STREAM.INFO.KV_gnmi_block_leases"
+      - "$JS.*.API.STREAM.CREATE.KV_gnmi_block_leases"
       - "$JS.ACK.>"
       - "_INBOX.>"
     deny:

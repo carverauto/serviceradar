@@ -49,7 +49,7 @@ func managedAdapter(service string) (managedCertificateAdapter, error) {
 	switch service {
 	case managedServiceNATSLeaf:
 		return managedCertificateAdapter{"serviceradar-nats.service", "reload-or-restart", "nats", []string{"upstream_client", managedRoleLocalServer}}, nil
-	case "log-collector", "flow-collector", "bmp-collector", "trapd":
+	case "log-collector", "flow-collector", "bmp-collector", "gnmi-collector", "trapd":
 		return managedCertificateAdapter{"serviceradar-" + service + ".service", "restart", "serviceradar", []string{"client"}}, nil
 	default:
 		return managedCertificateAdapter{}, fmt.Errorf("%w: unsupported service %q", errManagedCertificates, service)

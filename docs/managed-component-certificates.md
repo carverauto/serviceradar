@@ -2,7 +2,8 @@
 
 Managed enrollment binds an existing edge site or collector package to an enrolled
 agent. Each host can own one instance of each fixed service: NATS leaf, log collector,
-flow collector, BMP collector, and trapd. Syslog and OTEL share the log service;
+flow collector, BMP collector, gNMI collector (`gnmi-collector`), and trapd.
+Syslog and OTEL share the log service.
 NetFlow and sFlow share the flow service. Distinct services have distinct identities.
 
 The combined log collector owns a single health listener at `health.listen_addr`.
