@@ -157,7 +157,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
       if String.contains?(query, "in:timeseries_metrics") do
         assert query =~ "time:[2026-06-26T06:30:00Z,2026-06-26T08:30:00Z]"
         assert query =~ "bucket:1m"
-        send(self(), {:detail_metric_query, query})
+        send(owner_pid(), {:detail_metric_query, query})
       end
 
       {:ok, %{"results" => [], "pagination" => %{}}}
@@ -177,6 +177,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
         window_label: "around Jun 26 07:30 UTC"
       )
 
+    assert Enum.all?(sections, &is_nil(&1.error))
+
     assert Enum.map(sections, & &1.subtitle) == [
              "around Jun 26 07:30 UTC · overall utilization",
              "around Jun 26 07:30 UTC · used percent",
@@ -188,7 +190,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
     previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
 
     Application.put_env(:serviceradar_web_ng, :sysmon_metrics_test_responder, fn query, _opts ->
-      if String.contains?(query, "in:timeseries_metrics"), do: send(self(), {:custom_range_query, query})
+      if String.contains?(query, "in:timeseries_metrics"), do: send(owner_pid(), {:custom_range_query, query})
       {:ok, %{"results" => [], "pagination" => %{}}}
     end)
 
@@ -409,6 +411,105 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
 
     assert cpu.error == "CPU core SRQL error: :statement_timeout"
     refute cpu.error =~ "unexpected CPU overall"
+  end
+
+  test "load_metric_sections runs CPU overall, CPU per-core, memory, and disk queries concurrently in order" do
+    previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
+    barrier = start_barrier(4, self())
+    ts = "2026-07-18T04:05:00Z"
+
+    Application.put_env(:serviceradar_web_ng, :sysmon_metrics_test_responder, fn query, _opts ->
+      key =
+        cond do
+          String.contains?(query, ~s|metric_type:"sysmon.cpu"|) and String.contains?(query, "series:core_id") ->
+            :cpu_core
+
+          String.contains?(query, ~s|metric_type:"sysmon.cpu"|) ->
+            :cpu_overall
+
+          String.contains?(query, ~s|metric_type:"sysmon.memory"|) ->
+            :memory
+
+          String.contains?(query, ~s|metric_type:"sysmon.disk"|) ->
+            :disk
+        end
+
+      send(barrier, {:enter, key, self()})
+
+      receive do
+        :barrier_release -> :ok
+        :barrier_timeout -> exit(:barrier_timeout)
+      after
+        2_500 -> exit(:barrier_timeout)
+      end
+
+      rows =
+        case key do
+          :cpu_overall -> [%{"timestamp" => ts, "value" => 22.5}]
+          :cpu_core -> [%{"timestamp" => ts, "value" => 35.0, "core_id" => 0}]
+          :memory -> [%{"timestamp" => ts, "value" => 61.0}]
+          :disk -> [%{"timestamp" => ts, "value" => 44.0}]
+        end
+
+      {:ok, %{"results" => rows, "pagination" => %{}}}
+    end)
+
+    on_exit(fn ->
+      restore_env(:sysmon_metrics_test_responder, previous_responder)
+    end)
+
+    sections =
+      SysmonMetrics.load_metric_sections(
+        RecordingSRQLStub,
+        [~s|device_id:"sysmon-parallel-test"|],
+        :scope
+      )
+
+    assert_received {:barrier_released, [:cpu_core, :cpu_overall, :disk, :memory]}
+    assert Enum.map(sections, & &1.key) == ["cpu", "memory", "disk"]
+    assert Enum.all?(sections, &is_nil(&1.error))
+    assert Enum.map(sections, & &1.header_value) == [22.5, 61.0, 44.0]
+  end
+
+  test "load_metric_sections isolates an exiting query without crashing sibling sections" do
+    previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
+    ts = "2026-07-18T04:05:00Z"
+
+    Application.put_env(:serviceradar_web_ng, :sysmon_metrics_test_responder, fn query, _opts ->
+      cond do
+        String.contains?(query, ~s|metric_type:"sysmon.cpu"|) and String.contains?(query, "series:core_id") ->
+          exit(:core_boom)
+
+        String.contains?(query, ~s|metric_type:"sysmon.cpu"|) ->
+          {:ok, %{"results" => [%{"timestamp" => ts, "value" => 12.5}]}}
+
+        String.contains?(query, ~s|metric_type:"sysmon.memory"|) ->
+          {:ok, %{"results" => [%{"timestamp" => ts, "value" => 58.0}]}}
+
+        String.contains?(query, ~s|metric_type:"sysmon.disk"|) ->
+          {:ok, %{"results" => [%{"timestamp" => ts, "value" => 41.0}]}}
+      end
+    end)
+
+    on_exit(fn ->
+      restore_env(:sysmon_metrics_test_responder, previous_responder)
+    end)
+
+    [cpu, memory, disk] =
+      SysmonMetrics.load_metric_sections(
+        RecordingSRQLStub,
+        [~s|device_id:"sysmon-exit-isolation-test"|],
+        :scope
+      )
+
+    assert cpu.key == "cpu"
+    assert cpu.error == "CPU core SRQL error: :core_boom"
+    assert memory.key == "memory"
+    assert is_nil(memory.error)
+    assert memory.header_value == 58.0
+    assert disk.key == "disk"
+    assert is_nil(disk.error)
+    assert disk.header_value == 41.0
   end
 
   test "process metrics carry a per-process CPU history series for sparklines" do
@@ -647,6 +748,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
       SysmonMetrics.annotate_metric_sections([section], %{anomaly_rows: [row]})
 
     assert Map.get(assigns, :annotations, []) == []
+  end
+
+  defp owner_pid do
+    case Process.get(:"$callers") do
+      [_ | _] = callers -> List.last(callers)
+      _ -> self()
+    end
+  end
+
+  defp start_barrier(expected_count, notify_pid) do
+    spawn_link(fn -> barrier_loop(expected_count, notify_pid, []) end)
+  end
+
+  defp barrier_loop(expected_count, notify_pid, waiting) do
+    receive do
+      {:enter, key, from} ->
+        waiting = [{key, from} | waiting]
+
+        if length(waiting) == expected_count do
+          keys = waiting |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+          Enum.each(waiting, fn {_key, pid} -> send(pid, :barrier_release) end)
+          send(notify_pid, {:barrier_released, keys})
+        else
+          barrier_loop(expected_count, notify_pid, waiting)
+        end
+    after
+      2_000 ->
+        Enum.each(waiting, fn {_key, pid} -> send(pid, :barrier_timeout) end)
+        send(notify_pid, {:barrier_timeout, Enum.map(waiting, &elem(&1, 0))})
+    end
   end
 
   defp parse_number(value) when is_number(value), do: value * 1.0

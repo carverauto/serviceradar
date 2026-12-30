@@ -12,12 +12,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataMetricsTest do
 
     @impl true
     def query(query, _opts) do
-      send(self(), {:srql, query})
+      send(owner_pid(), {:srql, query})
       {:ok, %{"results" => []}}
     end
 
     @impl true
     def query_request(%{"query" => query}), do: query(query, %{})
+
+    defp owner_pid do
+      case Process.get(:"$callers") do
+        [_ | _] = callers -> List.last(callers)
+        _ -> self()
+      end
+    end
   end
 
   defmodule SampleSRQL do

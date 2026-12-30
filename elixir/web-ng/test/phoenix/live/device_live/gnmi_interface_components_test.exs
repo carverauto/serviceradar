@@ -399,12 +399,175 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
 
     @impl true
     def query(query, _opts) do
-      send(self(), {:srql, query})
+      send(owner_pid(), {:srql, query})
       {:ok, %{"results" => []}}
     end
 
     @impl true
     def query_request(%{"query" => query}), do: query(query, %{})
+
+    defp owner_pid do
+      case Process.get(:"$callers") do
+        [_ | _] = callers -> List.last(callers)
+        _ -> self()
+      end
+    end
+  end
+
+  defmodule ParallelGnmiSRQL do
+    @moduledoc false
+    @behaviour ServiceRadarWebNG.SRQLBehaviour
+
+    @impl true
+    def query("in:interfaces" <> _, %{scope: %{barrier: barrier}}) do
+      await_barrier(barrier, :interfaces)
+
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "device_id" => "sr:synth-leaf-01",
+             "interface_uid" => "ifindex:4",
+             "if_index" => 4,
+             "if_name" => "Ethernet1/1",
+             "if_descr" => "Uplink Spine-01"
+           }
+         ]
+       }}
+    end
+
+    def query("in:gnmi_metrics" <> _ = query, %{scope: scope}) do
+      panel = classify_gnmi_query(query)
+      iface = extract_interface(query)
+
+      if barrier = Map.get(scope, :barrier) do
+        key = if panel == :summary, do: :gnmi_summary, else: {iface, panel}
+        await_barrier(barrier, key)
+      end
+
+      if MapSet.member?(Map.get(scope, :exit_on, MapSet.new()), {iface, panel}) do
+        exit(:"#{panel}_boom")
+      end
+
+      gnmi_response(iface, panel)
+    end
+
+    def query(_query, _opts), do: {:ok, %{"results" => []}}
+
+    @impl true
+    def query_request(%{"query" => query}), do: query(query, %{scope: %{}})
+
+    defp await_barrier(barrier, key) do
+      send(barrier, {:enter, key, self()})
+
+      receive do
+        :barrier_release -> :ok
+        :barrier_timeout -> exit(:barrier_timeout)
+      after
+        2_500 -> exit(:barrier_timeout)
+      end
+    end
+
+    defp classify_gnmi_query(query) do
+      cond do
+        String.contains?(query, "gnmi.interface.in_octets") -> :counter
+        String.contains?(query, "gnmi.interface.fcs_errors") -> :errors
+        String.contains?(query, "gnmi.qos.queue_drops") -> :qos
+        String.contains?(query, "gnmi.transceiver.tx_power") -> :optics
+        String.contains?(query, "gnmi.interface.mtu") -> :mtu
+        true -> :summary
+      end
+    end
+
+    defp extract_interface(query) do
+      case Regex.run(~r/interface:"([^"]+)"/, query) do
+        [_, iface] -> iface
+        _ -> nil
+      end
+    end
+
+    defp gnmi_response(_iface, :summary) do
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "interface" => "Ethernet1/2",
+             "metric_name" => "gnmi.interface.mtu",
+             "timestamp" => "2026-01-01T00:05:10Z",
+             "value" => 9216
+           }
+         ]
+       }}
+    end
+
+    defp gnmi_response(iface, :counter) do
+      bps = if iface == "ethernet-1/1", do: 500_000_000.0, else: 250_000_000.0
+
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "series" => "gnmi.interface.in_octets",
+             "value" => bps
+           }
+         ]
+       }}
+    end
+
+    defp gnmi_response(_iface, :errors) do
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "series" => "gnmi.interface.in_discards",
+             "value" => 1.0
+           }
+         ]
+       }}
+    end
+
+    defp gnmi_response(_iface, :qos) do
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "series" => "gnmi.qos.queue_drops",
+             "value" => 2.0
+           }
+         ]
+       }}
+    end
+
+    defp gnmi_response(_iface, :optics) do
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "series" => "gnmi.transceiver.tx_power",
+             "value" => -1.5
+           }
+         ]
+       }}
+    end
+
+    defp gnmi_response(iface, :mtu) do
+      mtu = if iface == "ethernet-1/1", do: 9216.0, else: 9000.0
+
+      {:ok,
+       %{
+         "results" => [
+           %{
+             "timestamp" => "2026-01-01T00:05:00Z",
+             "series" => "gnmi.interface.mtu",
+             "value" => mtu
+           }
+         ]
+       }}
+    end
   end
 
   test "gNMI family queries run even when displaced from summary and deduplicate individual selected error counters" do
@@ -768,6 +931,157 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.GnmiInterfaceComponentsTest do
 
     for counter <- ~w(in_octets out_octets in_errors out_errors in_discards out_discards fcs_errors mtu oper_status) do
       assert counters_doc |> LazyHTML.query("#gnmi-counter-toggle-#{counter}") |> Enum.any?()
+    end
+  end
+
+  test "load_interfaces runs inventory and gNMI summary queries concurrently" do
+    barrier = start_barrier(2, self())
+
+    {interfaces, error} =
+      InterfaceData.load_interfaces(ParallelGnmiSRQL, "sr:synth-leaf-01", %{barrier: barrier})
+
+    assert is_nil(error)
+    assert_received {:barrier_released, [:gnmi_summary, :interfaces]}
+    assert Enum.map(interfaces, & &1["if_name"]) == ["Ethernet1/1", "Ethernet1/2"]
+  end
+
+  test "load_interface_metrics runs gNMI interfaces and panel queries concurrently in deterministic order" do
+    interfaces = [
+      %{
+        "interface_uid" => "ifindex:1",
+        "if_index" => 1,
+        "if_name" => "ethernet-1/1",
+        "speed_bps" => 1_000_000_000,
+        "gnmi_available" => true,
+        "telemetry_source" => "gnmi"
+      },
+      %{
+        "interface_uid" => "ifindex:2",
+        "if_index" => 2,
+        "if_name" => "ethernet-1/2",
+        "speed_bps" => 1_000_000_000,
+        "gnmi_available" => true,
+        "telemetry_source" => "gnmi"
+      }
+    ]
+
+    barrier = start_barrier(10, self())
+
+    metrics =
+      InterfaceData.load_interface_metrics(
+        ParallelGnmiSRQL,
+        "sr:synth-leaf-01",
+        MapSet.new(),
+        MapSet.new(),
+        interfaces,
+        %{barrier: barrier}
+      )
+
+    assert_received {:barrier_released, keys}
+    assert length(keys) == 10
+    assert is_nil(metrics.error)
+
+    assert Enum.map(metrics.panels, & &1.assigns.interface_label) == [
+             "ethernet-1/1 (gNMI)",
+             "ethernet-1/2 (gNMI)"
+           ]
+
+    assert Enum.map(metrics.gnmi_extra_panels, & &1.id) == [
+             "gnmi-errors-ethernet-1/1",
+             "gnmi-qos-ethernet-1/1",
+             "gnmi-optics-ethernet-1/1",
+             "gnmi-errors-ethernet-1/2",
+             "gnmi-qos-ethernet-1/2",
+             "gnmi-optics-ethernet-1/2"
+           ]
+
+    assert metrics.gnmi_gauges == [
+             %{
+               interface: "ethernet-1/1",
+               mtu: 9216,
+               utilization_pct: 50.0,
+               speed_bps: 1_000_000_000
+             },
+             %{
+               interface: "ethernet-1/2",
+               mtu: 9000,
+               utilization_pct: 25.0,
+               speed_bps: 1_000_000_000
+             }
+           ]
+  end
+
+  @tag :capture_log
+  test "load_interface_metrics isolates exiting gNMI optional and counter panels without crashing siblings" do
+    interfaces = [
+      %{
+        "interface_uid" => "ifindex:1",
+        "if_index" => 1,
+        "if_name" => "ethernet-1/1",
+        "speed_bps" => 1_000_000_000,
+        "gnmi_available" => true,
+        "telemetry_source" => "gnmi"
+      },
+      %{
+        "interface_uid" => "ifindex:2",
+        "if_index" => 2,
+        "if_name" => "ethernet-1/2",
+        "speed_bps" => 1_000_000_000,
+        "gnmi_available" => true,
+        "telemetry_source" => "gnmi"
+      }
+    ]
+
+    exit_on = MapSet.new([{"ethernet-1/1", :qos}, {"ethernet-1/2", :counter}])
+
+    metrics =
+      InterfaceData.load_interface_metrics(
+        ParallelGnmiSRQL,
+        "sr:synth-leaf-01",
+        MapSet.new(),
+        MapSet.new(),
+        interfaces,
+        %{exit_on: exit_on}
+      )
+
+    assert is_nil(metrics.error)
+    assert Enum.map(metrics.panels, & &1.assigns.interface_label) == ["ethernet-1/1 (gNMI)"]
+
+    assert Enum.map(metrics.gnmi_extra_panels, & &1.id) == [
+             "gnmi-errors-ethernet-1/1",
+             "gnmi-optics-ethernet-1/1"
+           ]
+
+    assert metrics.gnmi_gauges == [
+             %{
+               interface: "ethernet-1/1",
+               mtu: 9216,
+               utilization_pct: 50.0,
+               speed_bps: 1_000_000_000
+             }
+           ]
+  end
+
+  defp start_barrier(expected_count, notify_pid) do
+    spawn_link(fn -> barrier_loop(expected_count, notify_pid, []) end)
+  end
+
+  defp barrier_loop(expected_count, notify_pid, waiting) do
+    receive do
+      {:enter, key, from} ->
+        waiting = [{key, from} | waiting]
+
+        if length(waiting) == expected_count do
+          keys = waiting |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+          Enum.each(waiting, fn {_key, pid} -> send(pid, :barrier_release) end)
+          send(notify_pid, {:barrier_released, keys})
+        else
+          barrier_loop(expected_count, notify_pid, waiting)
+        end
+    after
+      2_000 ->
+        Enum.each(waiting, fn {_key, pid} -> send(pid, :barrier_timeout) end)
+        send(notify_pid, {:barrier_timeout, Enum.map(waiting, &elem(&1, 0))})
     end
   end
 

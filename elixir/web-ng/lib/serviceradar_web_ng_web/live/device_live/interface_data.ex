@@ -11,29 +11,55 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
 
+  require Logger
+
   @interfaces_limit 200
-  @gnmi_summary_limit 2_000
+  @gnmi_summary_limit 500
   @gnmi_auto_preview_limit 4
   @snmp_presence_window "last_24h"
+  @metrics_query_concurrency 5
+  @gnmi_panel_concurrency 5
+  @metrics_query_timeout_ms 15_000
+  # Give the outer interface stream headroom over the inner panel stream so a
+  # single timed-out panel degrades cleanly without dropping healthy siblings.
+  @interface_task_timeout_ms @metrics_query_timeout_ms + 1_000
 
   def load_interfaces(srql_module, device_uid, scope) do
     query = QueryData.default_interfaces_query(device_uid)
 
-    case srql_module.query(query, %{scope: scope}) do
-      {:ok, %{"results" => results}} when is_list(results) and results != [] ->
-        gnmi_by_name = load_gnmi_interface_summaries(srql_module, device_uid, scope)
+    [interfaces_result, gnmi_result] =
+      run_parallel(
+        [
+          fn -> srql_module.query(query, %{scope: scope}) end,
+          fn -> load_gnmi_interface_summaries(srql_module, device_uid, scope) end
+        ],
+        & &1.(),
+        max_concurrency: 2,
+        timeout: @metrics_query_timeout_ms
+      )
+
+    gnmi_by_name =
+      case gnmi_result do
+        {:ok, map} when is_map(map) -> map
+        _ -> %{}
+      end
+
+    case interfaces_result do
+      {:ok, {:ok, %{"results" => results}}} when is_list(results) and results != [] ->
         merged = merge_gnmi_interfaces(Enum.filter(results, &is_map/1), gnmi_by_name, device_uid)
         {merged, nil}
 
-      {:ok, %{"results" => []}} ->
+      {:ok, {:ok, %{"results" => []}}} ->
         snmp_rows = load_snmp_derived_interfaces(srql_module, device_uid, scope)
-        gnmi_by_name = load_gnmi_interface_summaries(srql_module, device_uid, scope)
         {merge_gnmi_interfaces(snmp_rows, gnmi_by_name, device_uid), nil}
 
-      {:ok, other} ->
+      {:ok, {:ok, other}} ->
         {[], "unexpected SRQL response: #{inspect(other)}"}
 
-      {:error, reason} ->
+      {:ok, {:error, reason}} ->
+        {[], "SRQL error: #{format_error(reason)}"}
+
+      {:exit, reason} ->
         {[], "SRQL error: #{format_error(reason)}"}
     end
   end
@@ -600,9 +626,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
         |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
       {all_panels, gnmi_extra_panels, gnmi_gauges, errors} =
-        Enum.reduce(favorited_interfaces, {[], [], [], []}, fn fav_iface, acc ->
-          query_interface_metrics(srql_module, device_uid, fav_iface, scope, query_opts, acc)
-        end)
+        favorited_interfaces
+        |> Enum.reject(&hidden_interface?/1)
+        |> run_parallel(
+          fn fav_iface ->
+            query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, query_opts)
+          end,
+          max_concurrency: @metrics_query_concurrency,
+          timeout: @interface_task_timeout_ms
+        )
+        |> Enum.reduce({[], [], [], []}, &merge_interface_metric_result/2)
 
       cond do
         all_panels != [] or gnmi_extra_panels != [] ->
@@ -732,30 +765,57 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     end
   end
 
-  defp query_interface_metrics(_srql_module, _device_uid, %{source: source, hidden: true}, _scope, _query_opts, acc)
-       when source in [:sysmon, :gnmi], do: acc
+  defp hidden_interface?(%{source: source, hidden: true}) when source in [:sysmon, :gnmi], do: true
+  defp hidden_interface?(_iface), do: false
 
-  defp query_interface_metrics(
-         srql_module,
-         device_uid,
-         fav_iface,
-         scope,
-         query_opts,
+  defp merge_interface_metric_result(
+         {:ok, {:ok, panels, extra_panels, gauge_info}},
          {panels_acc, extra_acc, gauges_acc, errs}
        ) do
-    case query_interface_metric_panels(srql_module, device_uid, fav_iface, scope, query_opts) do
-      {:ok, panels, extra_panels, gauge_info} ->
-        {panels_acc ++ panels, extra_acc ++ extra_panels, maybe_append_gauge(gauges_acc, gauge_info), errs}
+    {panels_acc ++ panels, extra_acc ++ extra_panels, maybe_append_gauge(gauges_acc, gauge_info), errs}
+  end
 
-      {:ok, panels} ->
-        {panels_acc ++ panels, extra_acc, gauges_acc, errs}
+  defp merge_interface_metric_result({:ok, {:ok, panels}}, {panels_acc, extra_acc, gauges_acc, errs}) do
+    {panels_acc ++ panels, extra_acc, gauges_acc, errs}
+  end
 
-      {:empty, _query} ->
-        {panels_acc, extra_acc, gauges_acc, errs}
+  defp merge_interface_metric_result({:ok, {:empty, _query}}, acc), do: acc
 
-      {:error, error} ->
-        {panels_acc, extra_acc, gauges_acc, [error | errs]}
-    end
+  defp merge_interface_metric_result({:ok, {:error, error}}, {panels_acc, extra_acc, gauges_acc, errs}) do
+    {panels_acc, extra_acc, gauges_acc, [error | errs]}
+  end
+
+  defp merge_interface_metric_result({:exit, reason}, {panels_acc, extra_acc, gauges_acc, errs}) do
+    {panels_acc, extra_acc, gauges_acc, [format_error(reason) | errs]}
+  end
+
+  defp run_parallel([], _fun, _opts), do: []
+
+  defp run_parallel(items, fun, opts) when is_function(fun, 1) do
+    max_concurrency = Keyword.fetch!(opts, :max_concurrency)
+    timeout = Keyword.get(opts, :timeout, @metrics_query_timeout_ms)
+
+    items
+    |> Task.async_stream(
+      fn item -> safe_task_call(fn -> fun.(item) end) end,
+      max_concurrency: max_concurrency,
+      ordered: true,
+      timeout: timeout,
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, reason} -> {:exit, reason}
+    end)
+  end
+
+  defp safe_task_call(fun) do
+    {:ok, fun.()}
+  rescue
+    error -> {:exit, {:exception, error}}
+  catch
+    :exit, reason -> {:exit, reason}
+    kind, reason -> {:exit, {kind, reason}}
   end
 
   defp maybe_append_gauge(list, nil), do: list
@@ -810,38 +870,69 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
     optics_query = MetricsQuery.build_gnmi_optics_query(device_uid, iface_name, query_opts)
 
-    counter_res = fetch_gnmi_panels(srql_module, counter_query, scope, "#{iface_name} (gNMI)", iface.reference_lines)
-
-    errors_panels =
-      fetch_optional_gnmi_panels(
-        srql_module,
-        errors_query,
-        scope,
-        "#{iface_name} · Errors & Discards",
-        "gnmi-errors-#{iface_name}",
-        combine_all_series: true,
-        combined_title: "Errors & Discards"
+    [counter_task, errors_task, qos_task, optics_task, mtu_task] =
+      run_parallel(
+        [
+          fn ->
+            fetch_gnmi_panels(srql_module, counter_query, scope, "#{iface_name} (gNMI)", iface.reference_lines)
+          end,
+          fn ->
+            fetch_optional_gnmi_panels(
+              srql_module,
+              errors_query,
+              scope,
+              "#{iface_name} · Errors & Discards",
+              "gnmi-errors-#{iface_name}",
+              combine_all_series: true,
+              combined_title: "Errors & Discards"
+            )
+          end,
+          fn ->
+            fetch_optional_gnmi_panels(
+              srql_module,
+              qos_query,
+              scope,
+              "#{iface_name} · RoCEv2 QoS",
+              "gnmi-qos-#{iface_name}"
+            )
+          end,
+          fn ->
+            fetch_optional_gnmi_panels(
+              srql_module,
+              optics_query,
+              scope,
+              "#{iface_name} · Optics DOM",
+              "gnmi-optics-#{iface_name}"
+            )
+          end,
+          fn ->
+            fetch_gnmi_mtu(srql_module, mtu_query, scope)
+          end
+        ],
+        & &1.(),
+        max_concurrency: @gnmi_panel_concurrency,
+        timeout: @metrics_query_timeout_ms
       )
 
-    qos_panels =
-      fetch_optional_gnmi_panels(
-        srql_module,
-        qos_query,
-        scope,
-        "#{iface_name} · RoCEv2 QoS",
-        "gnmi-qos-#{iface_name}"
-      )
+    counter_res =
+      case counter_task do
+        {:ok, result} ->
+          result
 
-    optics_panels =
-      fetch_optional_gnmi_panels(
-        srql_module,
-        optics_query,
-        scope,
-        "#{iface_name} · Optics DOM",
-        "gnmi-optics-#{iface_name}"
-      )
+        {:exit, reason} ->
+          Logger.warning("gNMI counter panel query exited",
+            device_uid: device_uid,
+            label: "#{iface_name} (gNMI)",
+            reason: format_error(reason)
+          )
 
-    mtu = fetch_gnmi_mtu(srql_module, mtu_query, scope)
+          {:error, format_error(reason)}
+      end
+
+    errors_panels = unwrap_optional_gnmi_result(errors_task, device_uid, "#{iface_name} · Errors & Discards", [])
+    qos_panels = unwrap_optional_gnmi_result(qos_task, device_uid, "#{iface_name} · RoCEv2 QoS", [])
+    optics_panels = unwrap_optional_gnmi_result(optics_task, device_uid, "#{iface_name} · Optics DOM", [])
+    mtu = unwrap_optional_gnmi_result(mtu_task, device_uid, "#{iface_name} · MTU", nil)
 
     extra_panels = errors_panels ++ qos_panels ++ optics_panels
 
@@ -875,6 +966,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       other ->
         other
     end
+  end
+
+  defp unwrap_optional_gnmi_result({:ok, value}, _device_uid, _label, _fallback), do: value
+
+  defp unwrap_optional_gnmi_result({:exit, reason}, device_uid, label, fallback) do
+    Logger.warning("gNMI optional panel query exited",
+      device_uid: device_uid,
+      label: label,
+      reason: format_error(reason)
+    )
+
+    fallback
   end
 
   defp fetch_gnmi_panels(_srql_module, nil, _scope, _label, _reference_lines), do: {:empty, nil}

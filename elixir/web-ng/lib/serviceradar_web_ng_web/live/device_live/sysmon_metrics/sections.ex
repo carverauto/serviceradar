@@ -12,26 +12,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Sections do
   # 24h at 5m buckets is 288 points per core; keep CPU above the SRQL default cap.
   @cpu_metrics_limit 20_000
   @disk_metrics_limit @metrics_limit
+  @metrics_query_concurrency 4
+  @metrics_query_timeout_ms 15_000
 
   def load_metric_sections(_srql_module, [], _scope, _opts), do: []
 
   def load_metric_sections(srql_module, filter_tokens, scope, opts) do
     reference_lines = ReferenceLines.sysmon_reference_lines(filter_tokens, scope, opts)
-
-    Enum.filter(
-      [
-        build_cpu_section(srql_module, filter_tokens, scope, Map.get(reference_lines, :cpu, []), opts),
-        build_memory_section(srql_module, filter_tokens, scope, Map.get(reference_lines, :memory, []), opts),
-        build_disk_section(srql_module, filter_tokens, scope, Map.get(reference_lines, :disk, []), opts)
-      ],
-      & &1
-    )
-  end
-
-  defp build_cpu_section(srql_module, filter_tokens, scope, reference_lines, opts) do
     query_opts = metric_query_opts(opts)
 
-    overall_query =
+    cpu_overall_query =
       Query.timeseries_metric_query(
         "sysmon.cpu",
         "cpu.usage_percent",
@@ -41,7 +31,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Sections do
         query_opts
       )
 
-    per_core_query =
+    cpu_per_core_query =
       Query.timeseries_metric_query(
         "sysmon.cpu",
         "cpu.usage_percent",
@@ -51,9 +41,89 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Sections do
         Keyword.put(query_opts, :agg, "max")
       )
 
+    memory_query =
+      Query.timeseries_metric_query(
+        "sysmon.memory",
+        "memory.used_percent",
+        filter_tokens,
+        nil,
+        Keyword.get(opts, :metrics_limit, @metrics_limit),
+        query_opts
+      )
+
+    disk_query =
+      Query.timeseries_metric_query(
+        "sysmon.disk",
+        "disk.used_percent",
+        filter_tokens,
+        nil,
+        Keyword.get(opts, :disk_metrics_limit, @disk_metrics_limit),
+        query_opts
+      )
+
+    [cpu_overall_result, cpu_per_core_result, memory_result, disk_result] =
+      run_queries(srql_module, [cpu_overall_query, cpu_per_core_query, memory_query, disk_query], scope)
+
+    Enum.filter(
+      [
+        build_cpu_section(
+          cpu_overall_query,
+          cpu_overall_result,
+          cpu_per_core_result,
+          Map.get(reference_lines, :cpu, []),
+          opts
+        ),
+        build_single_series_section(
+          memory_query,
+          memory_result,
+          "memory",
+          "Memory",
+          "used_percent",
+          Map.get(reference_lines, :memory, []),
+          opts
+        ),
+        build_single_series_section(
+          disk_query,
+          disk_result,
+          "disk",
+          "Disk",
+          "used_percent",
+          Map.get(reference_lines, :disk, []),
+          opts
+        )
+      ],
+      & &1
+    )
+  end
+
+  defp run_queries(srql_module, queries, scope) do
+    queries
+    |> Task.async_stream(
+      fn query ->
+        try do
+          srql_module.query(query, %{scope: scope})
+        rescue
+          error -> {:error, error}
+        catch
+          :exit, reason -> {:error, reason}
+          kind, reason -> {:error, {kind, reason}}
+        end
+      end,
+      max_concurrency: @metrics_query_concurrency,
+      ordered: true,
+      timeout: @metrics_query_timeout_ms,
+      on_timeout: :kill_task
+    )
+    |> Enum.map(fn
+      {:ok, result} -> result
+      {:exit, reason} -> {:error, reason}
+    end)
+  end
+
+  defp build_cpu_section(overall_query, overall_result, core_result, reference_lines, opts) do
     base = section_base("cpu", "CPU", "#{window_label(opts)} · overall utilization", overall_query)
 
-    case {srql_module.query(overall_query, %{scope: scope}), srql_module.query(per_core_query, %{scope: scope})} do
+    case {overall_result, core_result} do
       {{:ok, %{"results" => overall_results}}, {:ok, %{"results" => core_results}}}
       when is_list(overall_results) and is_list(core_results) and (overall_results != [] or core_results != []) ->
         overall_rows =
@@ -104,38 +174,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Sections do
     end
   end
 
-  defp build_memory_section(srql_module, filter_tokens, scope, reference_lines, opts) do
-    query =
-      Query.timeseries_metric_query(
-        "sysmon.memory",
-        "memory.used_percent",
-        filter_tokens,
-        nil,
-        Keyword.get(opts, :metrics_limit, @metrics_limit),
-        metric_query_opts(opts)
-      )
-
-    build_single_series_section(srql_module, scope, query, "memory", "Memory", "used_percent", reference_lines, opts)
-  end
-
-  defp build_disk_section(srql_module, filter_tokens, scope, reference_lines, opts) do
-    query =
-      Query.timeseries_metric_query(
-        "sysmon.disk",
-        "disk.used_percent",
-        filter_tokens,
-        nil,
-        Keyword.get(opts, :disk_metrics_limit, @disk_metrics_limit),
-        metric_query_opts(opts)
-      )
-
-    build_single_series_section(srql_module, scope, query, "disk", "Disk", "used_percent", reference_lines, opts)
-  end
-
-  defp build_single_series_section(srql_module, scope, query, key, title, value_field, reference_lines, opts) do
+  defp build_single_series_section(query, result, key, title, value_field, reference_lines, opts) do
     base = section_base(key, title, "#{window_label(opts)} · used percent", query)
 
-    case srql_module.query(query, %{scope: scope}) do
+    case result do
       {:ok, %{"results" => results}} when is_list(results) and results != [] ->
         normalized = Series.normalize_metric_results(results, value_field)
         viz = Series.timeseries_viz(value_field, nil)
