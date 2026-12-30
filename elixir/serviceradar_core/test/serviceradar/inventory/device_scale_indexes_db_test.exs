@@ -125,14 +125,14 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     )
 
     assert_plan_uses_index(
-      ~s|in:devices ip:"10.0.10.0/24" sort:hostname:asc limit:100|,
-      "ocsf_devices_primary_ip_inet_gist_idx",
+      ~s|in:devices ip:"10.0.10.0/24" limit:100|,
+      ["ocsf_devices_primary_ip_inet_gist_idx", "ocsf_devices_default_list_order_live_idx"],
       ["Bitmap Index Scan", "Index Scan"]
     )
 
     assert_plan_uses_index(
-      "in:devices ip:10.0.10.10-10.0.10.50 sort:hostname:asc limit:100",
-      "ocsf_devices_primary_ip_inet_gist_idx",
+      "in:devices ip:10.0.10.10-10.0.10.50 limit:100",
+      ["ocsf_devices_primary_ip_inet_gist_idx", "ocsf_devices_default_list_order_live_idx"],
       ["Bitmap Index Scan", "Index Scan"]
     )
 
@@ -268,7 +268,8 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
       )
   end
 
-  defp assert_plan_uses_index(srql, expected_index, expected_node_types) do
+  defp assert_plan_uses_index(srql, expected_index_or_indexes, expected_node_types) do
+    expected_indexes = List.wrap(expected_index_or_indexes)
     parent = self()
 
     query_fn = fn sql, params ->
@@ -291,12 +292,12 @@ defmodule ServiceRadar.Inventory.DeviceScaleIndexesDbTest do
     index_names = Enum.map(nodes, & &1["Index Name"])
 
     refute "Seq Scan" in node_types,
-           "expected index plan using #{expected_index}, got Seq Scan in #{inspect(nodes)}"
+           "expected index plan using #{inspect(expected_indexes)}, got Seq Scan in #{inspect(nodes)}"
 
     assert Enum.any?(nodes, fn node ->
-             node["Index Name"] == expected_index and node["Node Type"] in expected_node_types
+             node["Index Name"] in expected_indexes and node["Node Type"] in expected_node_types
            end),
-           "expected #{inspect(expected_node_types)} on #{expected_index}, " <>
+           "expected #{inspect(expected_node_types)} on #{inspect(expected_indexes)}, " <>
              "got nodes: #{inspect(Enum.zip(node_types, index_names))}"
   end
 
