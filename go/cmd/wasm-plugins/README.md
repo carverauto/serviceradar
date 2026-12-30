@@ -27,6 +27,13 @@ Run the tests (uses the standard Go toolchain, not TinyGo):
 go test ./...
 ```
 
+The AXIS, ONVIF, generic RTSP and UniFi Protect plugins share the H.264 receiver
+in `internal/camerartsp`. Run Go commands inside the plugin directory with
+workspace discovery enabled. Each plugin's `go.work` includes the receiver and
+uses that plugin's vendored SDK. Use `go work vendor` when updating dependencies.
+The `//build/wasm_plugins:plugin_runtime_test` target exercises the four compiled
+plugins with packet loss and fragmented RTSP input.
+
 ## Publish
 
 ```sh

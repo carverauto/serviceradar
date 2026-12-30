@@ -20,10 +20,6 @@ type StreamConfig struct {
 	Relay RelayConfig `json:"relay"`
 }
 
-type axisMediaOpenRequest = sdk.CameraMediaOpenRequest
-type axisMediaChunkMetadata = sdk.CameraMediaChunkMetadata
-type axisMediaHeartbeat = sdk.CameraMediaHeartbeat
-
 func webSocketConnect(rawURL string, headers map[string]string, timeout time.Duration, insecureSkipVerify bool) (*sdk.WebSocketConn, error) {
 	return sdk.WebSocketDialRequestContext(
 		context.Background(),
@@ -34,22 +30,6 @@ func webSocketConnect(rawURL string, headers map[string]string, timeout time.Dur
 		},
 		timeout,
 	)
-}
-
-func openAxisMediaSession(req axisMediaOpenRequest) (*sdk.CameraMediaStream, error) {
-	return sdk.OpenCameraMediaStream(req)
-}
-
-func writeAxisMedia(stream *sdk.CameraMediaStream, meta axisMediaChunkMetadata, payload []byte) error {
-	return stream.Write(meta, payload)
-}
-
-func heartbeatAxisMedia(stream *sdk.CameraMediaStream, heartbeat axisMediaHeartbeat) error {
-	return stream.Heartbeat(heartbeat)
-}
-
-func closeAxisMedia(stream *sdk.CameraMediaStream, reason string) error {
-	return stream.Close(reason)
 }
 
 func loadStreamConfig() (StreamConfig, error) {

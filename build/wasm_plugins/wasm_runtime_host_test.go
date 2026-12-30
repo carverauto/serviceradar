@@ -89,6 +89,14 @@ type wasmHTTPEnvelopeResponse struct {
 	TLS        *wasmHTTPTLSInfo  `json:"tls,omitempty"`
 }
 
+// wasmMediaChunk is one env.camera_media_write call.
+type wasmMediaChunk struct {
+	Sequence uint64 `json:"sequence"`
+	PTS      int64  `json:"pts"`
+	Keyframe bool   `json:"keyframe"`
+	Payload  []byte `json:"-"`
+}
+
 // wasmHost stands in for the agent's env host module. A host call the guest
 // makes that the fixture did not provide fails the test.
 type wasmHost struct {
@@ -106,6 +114,11 @@ type wasmHost struct {
 
 	conns      map[uint32]net.Conn
 	nextHandle uint32
+	// closedReads counts tcp_read calls in a row on a connection the peer closed.
+	closedReads int
+
+	mediaOpened bool
+	media       []wasmMediaChunk
 
 	results          []map[string]any
 	telemetry        [][]byte
@@ -179,7 +192,10 @@ func (h *wasmHost) run(t *testing.T, wasm []byte, export string) {
 	if mem := module.Memory(); mem != nil {
 		h.lastMemoryBytes = mem.Size()
 	}
-	if len(h.results) == 0 {
+	if export == "stream_camera" && !h.mediaOpened {
+		t.Fatal("stream_camera did not open a media stream")
+	}
+	if export != "stream_camera" && len(h.results) == 0 {
 		t.Fatal("plugin did not submit a result")
 	}
 }
@@ -327,6 +343,11 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			stack[0] = api.EncodeI32(-5)
 			return
 		}
+		if n > 0 {
+			h.closedReads = 0
+		} else if h.closedReads++; h.closedReads > 100 {
+			t.Fatal("plugin keeps reading a connection its peer closed")
+		}
 		if n > 0 && !module.Memory().Write(bufPtr, buf[:n]) {
 			t.Fatal("tcp_read write exceeds guest memory")
 		}
@@ -355,6 +376,19 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			_ = conn.Close()
 			delete(h.conns, handle)
 		}
+		stack[0] = 0
+	case "camera_media_open":
+		h.mediaOpened = true
+		stack[0] = 1
+	case "camera_media_write":
+		var chunk wasmMediaChunk
+		if err := json.Unmarshal(read(stack[1], stack[2]), &chunk); err != nil {
+			t.Fatal(err)
+		}
+		chunk.Payload = read(stack[3], stack[4])
+		h.media = append(h.media, chunk)
+		stack[0] = uint64(len(chunk.Payload))
+	case "camera_media_heartbeat", "camera_media_close":
 		stack[0] = 0
 	default:
 		t.Fatalf("unexpected host call %s", name)

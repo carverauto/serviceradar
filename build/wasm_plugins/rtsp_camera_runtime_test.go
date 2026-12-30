@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-func servePipeRTSP(conn net.Conn, sdp string) {
+// servePipeRTSP answers RTSP requests. When there is media it follows the PLAY
+// response, the first element in the same write, and then the connection closes.
+func servePipeRTSP(conn net.Conn, sdp string, media [][]byte) {
 	defer func() { _ = conn.Close() }()
 	reader := bufio.NewReader(conn)
 
@@ -45,7 +47,20 @@ func servePipeRTSP(conn net.Conn, sdp string) {
 		case "DESCRIBE":
 			_, _ = fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\nContent-Type: application/sdp\r\nContent-Length: %d\r\n\r\n%s", cseq, len(sdp), sdp)
 		default:
-			_, _ = fmt.Fprintf(conn, "RTSP/1.0 200 OK\r\nCSeq: %s\r\n\r\n", cseq)
+			response := fmt.Sprintf("RTSP/1.0 200 OK\r\nCSeq: %s\r\nSession: synthetic\r\n\r\n", cseq)
+			if method != "PLAY" || len(media) == 0 {
+				_, _ = conn.Write([]byte(response))
+				continue
+			}
+			for i, data := range media {
+				if i == 0 {
+					data = append([]byte(response), data...)
+				}
+				if _, err := conn.Write(data); err != nil {
+					return
+				}
+			}
+			return
 		}
 	}
 }
@@ -68,7 +83,7 @@ func TestRTSPCameraInventoryAndSourceResolutionUnderWasm(t *testing.T) {
 				t.Fatalf("unexpected tcp dial %s:%d", targetHost, port)
 			}
 			client, server := net.Pipe()
-			go servePipeRTSP(server, sdp)
+			go servePipeRTSP(server, sdp, nil)
 			return client, 0
 		},
 	}

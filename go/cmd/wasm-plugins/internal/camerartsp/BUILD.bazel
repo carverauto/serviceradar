@@ -1,0 +1,20 @@
+# gazelle:ignore
+# Each plugin workspace supplies its own pinned copy of the SDK.
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "go_sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+)
+
+filegroup(
+    name = "srcs",
+    srcs = [
+        "go.mod",
+        "go.sum",
+        ":go_sources",
+    ],
+)

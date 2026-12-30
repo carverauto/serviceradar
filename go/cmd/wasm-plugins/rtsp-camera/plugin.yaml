@@ -1,6 +1,6 @@
 id: rtsp-camera
 name: Generic RTSP Camera
-version: 0.1.0
+version: 0.1.1
 description: Probes generic RTSP/RTSPS IP cameras and multi-path RTSP servers for camera inventory, stream profiles, and availability
 entrypoint: run_check
 runtime: wasi-preview1
