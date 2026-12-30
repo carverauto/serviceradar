@@ -134,8 +134,36 @@ func TestIdleLaneReclaimsAndResumesAdmissionOnceTheRecoverySlotIsFree(t *testing
 	}
 }
 
-func TestIdleLateGenerationsReclaimAndResumeAdmissionOnceTheRecoverySlotIsFree(t *testing.T) {
+func admitLateBacklog(t *testing.T, store *agent.RecordSpool) []byte {
+	t.Helper()
 	const recordsPerOrigin = 16
+	store.SetTrustProvider(func() *edgerecord.TrustSnapshot { return senderLateTestTrust(t, senderLateTestAgentID, 2) })
+	store.SetLatePeerProvider(func() uint32 { return edgerecord.LateAdmissionProtocolVersion })
+
+	base := time.Now().Add(-6 * 24 * time.Hour)
+	var firstHoldID []byte
+	for i := range recordsPerOrigin {
+		_, ownRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i)*time.Minute), senderLateTestAgentID)
+		ownReceipt, err := store.AdmitLate(ownRaw)
+		if err != nil || ownReceipt.Destination != agent.LateDestinationOwn {
+			t.Fatalf("admit own %d = (%+v, %v), want LateDestinationOwn", i, ownReceipt, err)
+		}
+		holdID, holdRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i+1)*time.Minute), senderLateTestForeignID)
+		holdReceipt, err := store.AdmitLate(holdRaw)
+		if err != nil || holdReceipt.Destination != agent.LateDestinationHold {
+			t.Fatalf("admit hold %d = (%+v, %v), want LateDestinationHold", i, holdReceipt, err)
+		}
+		if i == 0 {
+			firstHoldID = holdID
+		}
+	}
+	if pending := store.LatePending(); pending != 2*recordsPerOrigin {
+		t.Fatalf("late pending = %d, want %d", pending, 2*recordsPerOrigin)
+	}
+	return firstHoldID
+}
+
+func TestIdleLateGenerationsReclaimAndResumeAdmissionOnceTheRecoverySlotIsFree(t *testing.T) {
 	for name, restart := range map[string]bool{"slot_released": false, "agent_restarted": true} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -145,29 +173,10 @@ func TestIdleLateGenerationsReclaimAndResumeAdmissionOnceTheRecoverySlotIsFree(t
 				t.Fatal(err)
 			}
 			defer func() { _ = store.Close() }()
-			store.SetTrustProvider(func() *edgerecord.TrustSnapshot { return senderLateTestTrust(t, senderLateTestAgentID, 2) })
-			store.SetLatePeerProvider(func() uint32 { return edgerecord.LateAdmissionProtocolVersion })
-
-			base := time.Now().Add(-6 * 24 * time.Hour)
-			var holdIDs [][]byte
-			for i := range recordsPerOrigin {
-				_, ownRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i)*time.Minute), senderLateTestAgentID)
-				ownReceipt, err := store.AdmitLate(ownRaw)
-				if err != nil || ownReceipt.Destination != agent.LateDestinationOwn {
-					t.Fatalf("admit own %d = (%+v, %v), want LateDestinationOwn", i, ownReceipt, err)
-				}
-				holdID, holdRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i+1)*time.Minute), senderLateTestForeignID)
-				holdReceipt, err := store.AdmitLate(holdRaw)
-				if err != nil || holdReceipt.Destination != agent.LateDestinationHold {
-					t.Fatalf("admit hold %d = (%+v, %v), want LateDestinationHold", i, holdReceipt, err)
-				}
-				holdIDs = append(holdIDs, holdID)
-			}
-			if pending := store.LatePending(); pending != 2*recordsPerOrigin {
-				t.Fatalf("late pending = %d, want %d", pending, 2*recordsPerOrigin)
-			}
-			var lateDirs []string
-			for _, source := range store.LateSources() {
+			firstHoldID := admitLateBacklog(t, store)
+			sources := store.LateSources()
+			lateDirs := make([]string, 0, len(sources))
+			for _, source := range sources {
 				lateDirs = append(lateDirs, source.Source.(*spool.Generation).Directory())
 			}
 			if len(lateDirs) != 2 {
@@ -188,7 +197,7 @@ func TestIdleLateGenerationsReclaimAndResumeAdmissionOnceTheRecoverySlotIsFree(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, forbidEventID: holdIDs[0]}
+			gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, forbidEventID: firstHoldID}
 			address := listenLateAdmissionTestGateway(t, gw)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
