@@ -22,6 +22,8 @@ defmodule ServiceRadar.Notifications.Grouping do
 
   @max_members 50
   @member_text_bytes 1_000
+  # Far more than the characters of a member text take.
+  @member_window_bytes 8 * @member_text_bytes
 
   @doc "Maximum distinct alert snapshots retained in one grouped delivery."
   @spec max_members() :: pos_integer()
@@ -152,7 +154,7 @@ defmodule ServiceRadar.Notifications.Grouping do
     title = text(member["title"], "ServiceRadar alert")
     detail = text(member["message"] || member["description"], "No further detail was reported.")
 
-    "- [#{severity}] #{bounded(title)} - #{bounded(detail)}"
+    "- [#{severity}] #{member_text(title)} - #{member_text(detail)}"
   end
 
   defp occurrence_count(members) do
@@ -168,7 +170,27 @@ defmodule ServiceRadar.Notifications.Grouping do
     |> Enum.max(fn -> nil end)
   end
 
-  defp bounded(value), do: String.slice(value, 0, @member_text_bytes)
+  @doc "What a line of a grouped notification holds of a text."
+  @spec member_text(String.t()) :: String.t()
+  def member_text(value), do: String.slice(value, 0, @member_text_bytes)
+
+  @doc "Whether `text` ends where a line of a grouped notification cut one of its texts."
+  @spec cut_member_text?(String.t()) :: boolean()
+  def cut_member_text?(text) do
+    {before, member} =
+      text |> last_bytes(@member_window_bytes) |> String.split_at(-@member_text_bytes)
+
+    String.length(member) == @member_text_bytes and String.ends_with?(before, [" - ", "] "])
+  end
+
+  # The caller asks for many places in one text, so only its end is read.
+  defp last_bytes(text, size) when byte_size(text) <= size, do: text
+
+  defp last_bytes(text, size),
+    do: text |> binary_part(byte_size(text) - size, size) |> character()
+
+  defp character(<<2::2, _rest::6, text::binary>>), do: character(text)
+  defp character(text), do: text
 
   defp text(value, _default) when is_binary(value) and value != "", do: value
   defp text(value, _default) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)

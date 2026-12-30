@@ -24,6 +24,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 2.7 Change the trap service default to `externalTrafficPolicy: Local`, with a chart test and an upgrade note.
 - [ ] 2.8 Add a trap sources page from stored rows: source, device, last trap time and count, with the address that devices must send to.
 - [ ] 2.9 Correct `docs/docs/snmp.md`: how to confirm delivery, what sets severity, and how to keep the source address on Compose and behind a gateway.
+- [ ] 2.10 Enqueue and verify bounded, restartable historical SNMP community cleanup for CNPG and enabled StarRocks, including copied text and delivery keys.
 
 ## 3. Compiler, catalog and MIB releases
 

@@ -26,20 +26,19 @@ defmodule ServiceRadarWebNG.SRQL do
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Analytics.StarRocks.CatalogAllowlist
-  alias ServiceRadar.Analytics.StarRocks.EventDocuments
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
   alias ServiceRadar.Analytics.StarRocks.TraceSummaries
   alias ServiceRadar.Repo
-  alias ServiceRadar.TelemetryWriter.Settings
-  alias ServiceRadarSRQL.Redaction
   alias ServiceRadarWebNG.SRQL.EntityAccess
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.GraphQuery
+  alias ServiceRadarWebNG.SRQL.Inputs
   alias ServiceRadarWebNG.SRQL.Native
   alias ServiceRadarWebNG.SRQL.Provider
   alias ServiceRadarWebNG.SRQL.ResourceContext
+  alias ServiceRadarWebNG.SRQL.Results
   alias ServiceRadarWebNG.SRQL.VulnerabilityNotice
 
   require Logger
@@ -63,9 +62,9 @@ defmodule ServiceRadarWebNG.SRQL do
 
   @impl true
   def query_arrow(query, opts \\ %{}) when is_binary(query) do
-    limit = parse_limit(Map.get(opts, :limit))
-    cursor = normalize_optional_string(Map.get(opts, :cursor))
-    direction = normalize_direction(Map.get(opts, :direction))
+    limit = Inputs.parse_limit(Map.get(opts, :limit))
+    cursor = Inputs.normalize_optional_string(Map.get(opts, :cursor))
+    direction = Inputs.normalize_direction(Map.get(opts, :direction))
     scope = Map.get(opts, :scope)
 
     with {:ok, access} <- read_access(query, scope),
@@ -79,21 +78,21 @@ defmodule ServiceRadarWebNG.SRQL do
              &translate(query, limit, cursor, direction, &1, access)
            ),
          {:ok, result, translation} <- raw_result(Map.put(translation, "_scope", scope), mode),
-         {:ok, pagination} <- build_pagination(translation, result),
-         {:ok, payload} <- encode_result_arrow(result, query, warehouse_shape(query, mode)) do
+         {:ok, pagination} <- Results.build_pagination(translation, result),
+         {:ok, payload} <- Results.encode_result_arrow(result, query, Results.warehouse_shape(query, mode)) do
       {:ok,
        %{
          payload: payload,
          schema: %{"columns" => result.columns},
          pagination: pagination,
-         viz: extract_viz(translation)
+         viz: Results.extract_viz(translation)
        }}
     end
   end
 
   @impl true
   def query_request(%{} = request) do
-    case normalize_request(request) do
+    case Inputs.normalize_request(request) do
       {:ok, query, limit, cursor, direction} ->
         execute_query(
           query,
@@ -115,16 +114,16 @@ defmodule ServiceRadarWebNG.SRQL do
   # the matched rows before returning. Never reachable via `query/2`,
   # `query_request/1`, HTTP, or MCP.
   def preview_match(query, opts \\ %{}, matcher) when is_binary(query) and is_function(matcher, 1) do
-    limit = parse_limit(Map.get(opts, :limit))
-    cursor = normalize_optional_string(Map.get(opts, :cursor))
-    direction = normalize_direction(Map.get(opts, :direction))
+    limit = Inputs.parse_limit(Map.get(opts, :limit))
+    cursor = Inputs.normalize_optional_string(Map.get(opts, :cursor))
+    direction = Inputs.normalize_direction(Map.get(opts, :direction))
     scope = Map.get(opts, :scope)
     deadline = statement_deadline(opts)
 
     with {:ok, %{"results" => rows} = response} <-
            execute_query(query, limit, cursor, direction, scope, deadline, false),
          {:ok, %{"results" => matched}} <- matcher.(rows),
-         {:ok, redacted} <- Redaction.redact_rows(matched, query, default_redaction_policy()) do
+         {:ok, redacted} <- Results.redact(matched, %{"_query" => query}) do
       {:ok, Map.put(response, "results", redacted)}
     end
   end
@@ -249,7 +248,7 @@ defmodule ServiceRadarWebNG.SRQL do
   defp execute_backend(%{"read_model" => %{"kind" => "provider"} = plan} = translation, _mode) do
     with {:ok, %Postgrex.Result{columns: columns, rows: rows} = result, translated} <-
            execute_read_model(plan, translation) do
-      response(translated, result, build_arrow_rows(columns, rows))
+      Results.response(translated, result, Results.build_arrow_rows(columns, rows))
     end
   end
 
@@ -331,7 +330,7 @@ defmodule ServiceRadarWebNG.SRQL do
   defp execute_translation(%{"sql" => sql} = translation) when is_binary(sql) do
     translation
     |> Map.get("params", [])
-    |> decode_params()
+    |> Inputs.decode_params()
     |> case do
       {:ok, params} ->
         with {:ok, opts} <- statement_opts(translation),
@@ -351,7 +350,7 @@ defmodule ServiceRadarWebNG.SRQL do
   defp execute_translation_raw(%{"sql" => sql} = translation) when is_binary(sql) do
     translation
     |> Map.get("params", [])
-    |> decode_params()
+    |> Inputs.decode_params()
     |> case do
       {:ok, params} -> run_sql(sql, params, srql_query_timeout_ms())
       {:error, reason} -> {:error, reason}
@@ -493,375 +492,12 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
-  # Public for the example answers in contracts/mobile, which show the apps real rows.
   @doc false
-  def build_response(translation, result, mode \\ nil)
-
-  def build_response(translation, %Postgrex.Result{columns: columns, rows: rows} = result, mode)
-      when mode in ["starrocks", "starrocks_raw"] do
-    results =
-      columns
-      |> build_arrow_rows(rows)
-      |> warehouse_shape(Map.get(translation, "_query"), mode).()
-      |> enrich_downsample_aliases(translation)
-
-    response(translation, result, results)
-  end
-
-  def build_response(translation, %Postgrex.Result{columns: columns, rows: rows} = result, _mode) do
-    results = columns |> build_results(rows) |> enrich_downsample_aliases(translation)
-    response(translation, result, results)
-  end
-
-  defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
-    with {:ok, pagination} <- build_pagination(translation, result),
-         {:ok, results} <- maybe_redact(results, translation) do
-      {:ok,
-       %{
-         "results" => results,
-         "pagination" => pagination,
-         "schema" => %{"columns" => columns},
-         "viz" => extract_viz(translation),
-         "error" => nil
-       }}
-    end
-  end
-
-  defp maybe_redact(results, %{"_redact" => false}), do: {:ok, results}
-  defp maybe_redact(results, translation), do: redact(results, translation)
-
-  # A warehouse event row carries its documents as JSON text; CNPG hands back
-  # maps. Rows are reshaped where they are built, so neither the JSON nor the
-  # Arrow consumer can tell which backend answered.
-  defp warehouse_shape(query, mode) when is_binary(query) and mode in ["starrocks", "starrocks_raw"] do
-    entity = EntityAccess.extract_entity(query)
-    &EventDocuments.decode_rows(&1, entity)
-  end
-
-  defp warehouse_shape(_query, _mode), do: & &1
-
-  defp encode_result_arrow(%Postgrex.Result{columns: columns, rows: rows}, query, shape) do
-    row_maps = columns |> build_arrow_rows(rows) |> shape.()
-
-    with {:ok, row_maps} <- redact(row_maps, %{"_query" => query}),
-         {:ok, rows_json} <- Jason.encode(row_maps) do
-      Native.encode_arrow_json(columns, rows_json)
-    end
-  end
-
-  defp redact(rows, translation) do
-    policy = default_redaction_policy()
-    Redaction.redact_rows(rows, Map.get(translation, "_query"), policy)
-  end
-
-  defp default_redaction_policy do
-    Application.get_env(:serviceradar_web_ng, :srql_redaction_policy, &Settings.redaction_policy/0)
-  end
-
-  defp build_arrow_rows(columns, rows) do
-    Enum.map(rows, fn row ->
-      columns
-      |> Enum.zip(row)
-      |> Map.new(fn {col, val} -> {col, normalize_value(val)} end)
-    end)
-  end
-
-  defp build_results([single], rows) when is_binary(single) do
-    Enum.map(rows, fn
-      [value] -> normalize_value(value)
-      other -> normalize_value(other)
-    end)
-  end
-
-  defp build_results(columns, rows) do
-    Enum.map(rows, fn row ->
-      columns
-      |> Enum.zip(row)
-      |> Map.new(fn {col, val} -> {col, normalize_value(val)} end)
-      |> normalize_row_aliases()
-    end)
-  end
-
-  defp extract_viz(translation) do
-    case Map.get(translation, "viz") do
-      value when is_map(value) -> value
-      _ -> nil
-    end
-  end
-
-  defp build_pagination(translation, %Postgrex.Result{} = result) do
-    limit = pagination_limit(translation)
-
-    with {:ok, next} <- next_cursor(translation, limit, result) do
-      {:ok,
-       %{
-         "next_cursor" => next,
-         "prev_cursor" => get_in(translation, ["pagination", "prev_cursor"]),
-         "limit" => limit
-       }}
-    end
-  end
-
-  defp pagination_limit(translation) do
-    case get_in(translation, ["pagination", "limit"]) do
-      value when is_integer(value) -> value
-      _ -> nil
-    end
-  end
-
-  # A keyset-paged translation (`pagination.keyset`) carries no cursor: SRQL
-  # never sees the rows, so the next cursor is signed here from the last row's
-  # key. Failing to mint one for a full page is an error, never a short walk.
-  defp next_cursor(%{"pagination" => %{"keyset" => %{} = keyset}}, limit, %Postgrex.Result{} = result)
-       when is_integer(limit) do
-    if length(result.rows) >= limit do
-      mint_keyset_cursor(keyset, result.columns, List.last(result.rows))
-    else
-      {:ok, nil}
-    end
-  end
-
-  defp next_cursor(translation, limit, %Postgrex.Result{rows: rows}) do
-    candidate = get_in(translation, ["pagination", "next_cursor"])
-
-    if is_integer(limit) and is_binary(candidate) and length(rows) >= limit do
-      {:ok, candidate}
-    else
-      {:ok, nil}
-    end
-  end
-
-  defp mint_keyset_cursor(%{"entity" => entity, "column" => column, "direction" => direction}, columns, last_row)
-       when is_list(last_row) do
-    case keyset_key(columns, last_row, column) do
-      key when is_binary(key) and key != "" -> Native.keyset_cursor(entity, column, direction, key)
-      _ -> {:error, {:keyset_key_missing, column}}
-    end
-  end
-
-  defp mint_keyset_cursor(_keyset, _columns, _last_row), do: {:error, :invalid_srql_keyset}
-
-  # An entity that returns each row as one JSON document has the key inside it.
-  defp keyset_key(columns, row, column) do
-    case columns |> Enum.zip(row) |> Map.new() do
-      %{^column => key} -> key
-      %{"payload" => %{^column => key}} -> key
-      _ -> nil
-    end
-  end
-
-  defp normalize_row_aliases(row) when is_map(row) do
-    row
-    |> maybe_alias("device_id", "uid")
-    |> maybe_alias("type", "device_type")
-    |> maybe_alias("first_seen_time", "first_seen")
-    |> maybe_alias("last_seen_time", "last_seen")
-  end
-
-  # A downsample query may name only one of its two fields.
-  defp maybe_alias(row, _from, nil), do: row
-
-  defp maybe_alias(row, from, to) do
-    cond do
-      Map.has_key?(row, to) -> row
-      Map.has_key?(row, from) -> Map.put(row, to, Map.get(row, from))
-      true -> row
-    end
-  end
-
-  defp enrich_downsample_aliases(results, translation) when is_list(results) and is_map(translation) do
-    query = Map.get(translation, "_query")
-    series_field = extract_query_token(query, "series")
-
-    value_field =
-      extract_query_token(query, "value_field") || extract_query_token(query, "value-field")
-
-    if is_nil(series_field) and is_nil(value_field) do
-      results
-    else
-      Enum.map(results, fn
-        %{} = row ->
-          row
-          |> maybe_alias("series", series_field)
-          |> maybe_alias("value", value_field)
-
-        other ->
-          other
-      end)
-    end
-  end
-
-  defp enrich_downsample_aliases(results, _translation), do: results
-
-  defp extract_query_token(query, key) when is_binary(query) and is_binary(key) do
-    regex = ~r/(?:^|\s)#{Regex.escape(key)}:([^\s]+)/i
-
-    case Regex.run(regex, query, capture: :all_but_first) do
-      [value] ->
-        value
-        |> String.trim()
-        |> String.trim("\"")
-        |> case do
-          "" -> nil
-          v -> v
-        end
-
-      _ ->
-        nil
-    end
-  end
-
-  defp extract_query_token(_, _), do: nil
+  defdelegate build_response(translation, result, mode \\ nil), to: Results
 
   @doc false
-  def encode_result_value(value), do: normalize_value(value)
+  defdelegate encode_result_value(value), to: Results
 
-  defp normalize_value(%DateTime{} = value), do: DateTime.to_iso8601(value)
-
-  defp normalize_value(%NaiveDateTime{} = value) do
-    # Postgrex returns timestamp-without-time-zone as NaiveDateTime. In this
-    # schema those columns store UTC. An offset-less ISO string is the same
-    # shape as a syslog source wall-clock, so the UI will not localize it.
-    value |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
-  end
-
-  defp normalize_value(%Date{} = value), do: Date.to_iso8601(value)
-  defp normalize_value(%Time{} = value), do: Time.to_iso8601(value)
-  defp normalize_value(%Decimal{} = value), do: Decimal.to_string(value)
-
-  defp normalize_value(value) when is_binary(value) do
-    if String.valid?(value) do
-      value
-    else
-      case Ecto.UUID.load(value) do
-        {:ok, uuid} -> uuid
-        :error -> Base.encode16(value)
-      end
-    end
-  end
-
-  defp normalize_value(value), do: value
-
-  defp decode_params(params) when is_list(params) do
-    params
-    |> Enum.reduce_while({:ok, []}, fn param, {:ok, acc} ->
-      case decode_param(param) do
-        {:ok, decoded} -> {:cont, {:ok, [decoded | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, decoded} -> {:ok, Enum.reverse(decoded)}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp decode_params(_), do: {:error, :invalid_srql_params}
-
-  # `@doc false` (rather than `defp`) so `decode_param/1` can be exercised
-  # directly by a `:db_free` unit test, matching `session_setup_sql/0` below.
   @doc false
-  def decode_param(%{"t" => "text", "v" => value}) when is_binary(value), do: {:ok, value}
-
-  def decode_param(%{"t" => "bool", "v" => value}) when is_boolean(value), do: {:ok, value}
-  def decode_param(%{"t" => "int", "v" => value}) when is_integer(value), do: {:ok, value}
-
-  def decode_param(%{"t" => "int_array", "v" => values}) when is_list(values) do
-    if Enum.all?(values, &is_integer/1) do
-      {:ok, values}
-    else
-      {:error, :invalid_int_array_param}
-    end
-  end
-
-  def decode_param(%{"t" => "float", "v" => value}) when is_float(value), do: {:ok, value}
-  def decode_param(%{"t" => "float", "v" => value}) when is_integer(value), do: {:ok, value / 1}
-
-  def decode_param(%{"t" => "text_array", "v" => values}) when is_list(values) do
-    if Enum.all?(values, &is_binary/1) do
-      {:ok, values}
-    else
-      {:error, :invalid_text_array_param}
-    end
-  end
-
-  def decode_param(%{"t" => "timestamptz", "v" => value}) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _offset} -> {:ok, datetime}
-      _ -> {:error, :invalid_timestamptz_param}
-    end
-  end
-
-  def decode_param(%{"t" => "date", "v" => value}) when is_binary(value) do
-    case Date.from_iso8601(value) do
-      {:ok, date} -> {:ok, date}
-      _ -> {:error, :invalid_date_param}
-    end
-  end
-
-  def decode_param(%{"t" => "uuid", "v" => value}) when is_binary(value) do
-    # UUID is passed as a string, but Postgrex expects 16-byte binary
-    # Use Ecto.UUID.dump to convert string to binary format
-    case Ecto.UUID.dump(value) do
-      {:ok, binary_uuid} -> {:ok, binary_uuid}
-      :error -> {:error, :invalid_uuid_param}
-    end
-  end
-
-  def decode_param(%{"t" => type, "v" => value}) when type in ["inet", "cidr"] and is_binary(value) do
-    case ServiceRadar.Types.Cidr.dump_to_native(value, []) do
-      {:ok, inet} -> {:ok, inet}
-      _ -> {:error, :invalid_inet_param}
-    end
-  end
-
-  def decode_param(_), do: {:error, :invalid_srql_param}
-
-  # Backend routing is a server-side decision: a request-supplied "mode" is
-  # ignored so a caller cannot read a warehouse dataset from CNPG or skip the
-  # rollup-freshness gate.
-  defp normalize_request(%{"query" => query} = request) when is_binary(query) do
-    limit = parse_limit(Map.get(request, "limit"))
-    cursor = normalize_optional_string(Map.get(request, "cursor"))
-    direction = normalize_direction(Map.get(request, "direction"))
-    {:ok, query, limit, cursor, direction}
-  end
-
-  defp normalize_request(%{query: query} = request) when is_binary(query) do
-    limit = parse_limit(Map.get(request, :limit))
-    cursor = normalize_optional_string(Map.get(request, :cursor))
-    direction = normalize_direction(Map.get(request, :direction))
-    {:ok, query, limit, cursor, direction}
-  end
-
-  defp normalize_request(_request) do
-    {:error, "missing required field: query"}
-  end
-
-  defp parse_limit(nil), do: nil
-  defp parse_limit(limit) when is_integer(limit), do: limit
-
-  defp parse_limit(limit) when is_binary(limit) do
-    case Integer.parse(limit) do
-      {value, ""} -> value
-      _ -> nil
-    end
-  end
-
-  defp normalize_optional_string(nil), do: nil
-  defp normalize_optional_string(""), do: nil
-  defp normalize_optional_string(value) when is_binary(value), do: value
-  defp normalize_optional_string(value), do: to_string(value)
-
-  defp normalize_direction(nil), do: nil
-
-  defp normalize_direction(direction) when direction in ["next", "prev"] do
-    direction
-  end
-
-  defp normalize_direction(direction) when direction in [:next, :prev] do
-    Atom.to_string(direction)
-  end
-
-  defp normalize_direction(_direction), do: nil
+  defdelegate decode_param(param), to: Inputs
 end

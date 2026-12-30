@@ -277,7 +277,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.View do
                       </span>
                       <span class={severity_class(log["severity_text"])}>{log["severity_text"]}</span>
                       <span class="truncate">{truncate(
-                        SecretRedaction.redact_text(log["body"] || log["message"]),
+                        SecretRedaction.redact_log_text(log, log["body"] || log["message"]),
                         60
                       )}</span>
                     </div>

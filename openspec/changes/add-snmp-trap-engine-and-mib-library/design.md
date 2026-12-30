@@ -14,13 +14,24 @@ Related changes:
   are selected.
 - `scale-alert-evaluation-pipeline` defines block subjects, load coalescing and
   redelivery rules for telemetry.
-- `add-rust-telemetry-writer` (proposed, issue #7829) replaces the Elixir
-  EventWriter with a Rust writer, the `serviceradar-telemetry-writer` service,
-  coalesces loads there, and stops redacting
-  stored records on the write path.
+- `add-rust-telemetry-writer` owns persistence. "The writer" below refers to
+  the Rust telemetry writer.
 
-In this document "the writer" is the component that stores traps: EventWriter
-until the Rust writer is released, then the Rust writer.
+## Historical community cleanup
+
+The migration only enqueues a maintenance job. After older Core nodes leave,
+the job pages through CNPG and, when enabled, StarRocks. It masks matching
+copies before discarding source evidence. It uses trap structure and rendered
+text to identify copies, never global replacement of a community word. It
+preserves operational inputs and unrelated grouping fields. Ambiguous or
+oversized rows count as unchecked. Progress and errors contain counts, never
+community strings. A clean result needs a subsequent complete verification
+pass. Retry transient failures with bounded pages and terminate with an
+explicit incomplete result if no progress is possible.
+
+Rolling back the migration cancels pending work only. It cannot undo a
+redaction. This repair does not add a receiver format, republish old traps or
+change the compressed protobuf path.
 
 ## Goals and non-goals
 

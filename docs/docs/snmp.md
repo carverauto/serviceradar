@@ -68,6 +68,35 @@ state directory survives replacement of the receiver.
    subject and resolves the sender against confirmed device addresses. It
    writes log rows to StarRocks when enabled and to CNPG otherwise.
 
+## Previously stored communities
+
+The upgrade schedules one background job to mask historical SNMP communities
+in CNPG and, when enabled, StarRocks. It waits until all connected Core nodes
+support the repair and the one-hour grace period has passed. New traps keep
+using the binary pipeline described above.
+
+The job replaces communities and identifiable copies with `[REDACTED]` in
+logs, events, alerts, notifications, grouping and delivery keys, and saved
+action records. It leaves unrelated rows alone. A changed historical document
+may have other credentials masked as on the log page. Pending action inputs
+keep their operational values. Review saved queries and rules that matched
+`attributes.snmp.community`, as those filters are not rewritten.
+
+Watch the Core logs for the result.
+
+- `SNMP community scrub waits` means a node or store is unavailable or the
+  job has to retry a page.
+- `SNMP community scrub is not finished` reports progress between passes.
+- `SNMP community scrub finished` requires a full verification pass with no
+  remaining matches or unchecked rows.
+- `SNMP community scrub ended` reports incomplete work. Review the counts of
+  unwritten and unchecked rows. Truncated copies without a surviving source
+  trap and oversized text can be impossible to classify safely.
+
+Masking is permanent. Rolling the migration back cancels only pending work.
+The job cannot change backups, exports or messages already sent. When
+communities may have been exposed, rotate the affected credentials.
+
 ## Trap rules
 
 Create log alert or promotion rules using the source `snmp` and fields such as

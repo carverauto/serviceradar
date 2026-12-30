@@ -58,7 +58,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
 
             initial_values = %{
               "name" => generate_rule_name(log),
-              "body_contains" => SecretRedaction.redact_text(Map.get(log, "body") || Map.get(log, "message") || ""),
+              "body_contains" =>
+                SecretRedaction.redact_log_text(log, Map.get(log, "body") || Map.get(log, "message") || ""),
               "body_contains_enabled" => true,
               "severity_text" => Map.get(log, "severity_text") || "",
               "severity_enabled" => Map.get(log, "severity_text") != nil,

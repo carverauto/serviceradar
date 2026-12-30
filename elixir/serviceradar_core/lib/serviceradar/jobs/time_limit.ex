@@ -106,6 +106,7 @@ defmodule ServiceRadar.Jobs.TimeLimit do
        "ServiceRadar.Observability.NetflowExporterCacheRefreshWorker",
        "ServiceRadar.Observability.NetflowInterfaceCacheRefreshWorker",
        "ServiceRadar.Observability.NetflowSecurityRefreshWorker",
+       "ServiceRadar.Observability.SnmpCommunityScrubWorker",
        "ServiceRadar.Plugins.PluginUpdatePolicyBackfillWorker",
        "ServiceRadar.PrefixTags.DnsPolicyMaterializeWorker",
        "ServiceRadar.PrefixTags.ThreatIntelMaterializeWorker",

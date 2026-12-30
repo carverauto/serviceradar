@@ -94,6 +94,27 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
       }
     end
 
+    test "masks stored trap text before optional policy filtering and preserves the backend document type", %{
+      translation: translation
+    } do
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, %{"enabled" => false})
+
+      attrs = %{"snmp" => %{"community" => "example, value", "varbinds" => []}}
+
+      for original <- [attrs, Jason.encode!(attrs)] do
+        result = %Postgrex.Result{
+          columns: ["uid", "body", "attributes"],
+          rows: [["row-0001", "SNMP trap from 192.0.2.30: example, value", original]],
+          num_rows: 1
+        }
+
+        assert {:ok, %{"results" => [row]}} = SRQL.build_response(translation, result)
+        assert row["body"] == "SNMP trap from 192.0.2.30: [REDACTED]"
+        assert is_binary(row["attributes"]) == is_binary(original)
+        refute inspect(row) =~ "example, value"
+      end
+    end
+
     test "returns rows unchanged under a disabled policy", %{result: result, translation: translation} do
       Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy(%{}))
 
