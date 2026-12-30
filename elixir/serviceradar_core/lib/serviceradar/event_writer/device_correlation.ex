@@ -123,6 +123,53 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
 
   def snmp_interface_metric_cache_key(_), do: nil
 
+  @doc """
+  Cache-backed `(device_uid, if_name)` lookup against
+  `platform.discovered_interfaces` for gNMI episode correlation.
+
+  Returns `%{interface_uid: String.t(), if_index: pos_integer() | nil}` on a
+  match, or `nil` when inventory has not yet discovered the interface or the
+  database is unavailable. Never caches lookup timeouts or database errors.
+  """
+  @spec resolve_interface_by_name(String.t() | nil, String.t() | nil) ::
+          %{interface_uid: String.t(), if_index: pos_integer() | nil} | nil
+  def resolve_interface_by_name(device_uid, if_name) do
+    with uid when is_binary(uid) <- normalize(device_uid),
+         name when is_binary(name) <- normalize(if_name) do
+      key = interface_by_name_cache_key(uid, name)
+
+      case DeviceCorrelationCache.lookup(key) do
+        {:hit, %{interface_uid: _} = resolved} ->
+          resolved
+
+        :negative ->
+          nil
+
+        :miss ->
+          Process.delete(@lookup_aborted_key)
+          resolved = query_interface_by_name(uid, name)
+
+          if Process.delete(@lookup_aborted_key) == true do
+            nil
+          else
+            cache_interface_by_name(key, resolved)
+            resolved
+          end
+      end
+    else
+      _ -> nil
+    end
+  rescue
+    error ->
+      Logger.debug("Interface name correlation lookup failed: #{Exception.message(error)}")
+      nil
+  end
+
+  @doc false
+  def interface_by_name_cache_key(device_uid, if_name) do
+    {:interface_by_name, normalize(device_uid), normalize(if_name)}
+  end
+
   @doc false
   @spec resolve_uncached(candidate()) :: String.t() | nil
   def resolve_uncached(candidate) when is_map(candidate) do
@@ -458,6 +505,47 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
       {:ok, %{rows: [[device_uid] | _]}} -> normalize(device_uid)
       _ -> nil
     end
+  end
+
+  defp query_interface_by_name(device_uid, if_name) do
+    caller = {__MODULE__, :interface_by_name}
+
+    sql = """
+    SELECT interface_uid, if_index
+    FROM platform.discovered_interfaces
+    WHERE device_id = $1
+      AND if_name = $2
+    ORDER BY timestamp DESC
+    LIMIT 1
+    """
+
+    case bounded_lookup(:interface_by_name, fn ->
+           Repo.query(sql, [device_uid, if_name],
+             timeout: @lookup_timeout_ms,
+             telemetry_options: [caller: caller, timeout_ms: @lookup_timeout_ms]
+           )
+         end) do
+      {:ok, %{rows: [[interface_uid, if_index] | _]}} ->
+        case normalize(interface_uid) do
+          nil -> nil
+          uid -> %{interface_uid: uid, if_index: normalize_if_index(if_index)}
+        end
+
+      {:ok, %{rows: []}} ->
+        nil
+
+      _ ->
+        Process.put(@lookup_aborted_key, true)
+        nil
+    end
+  end
+
+  defp cache_interface_by_name(key, %{interface_uid: _} = resolved) do
+    DeviceCorrelationCache.put_value(key, resolved)
+  end
+
+  defp cache_interface_by_name(key, nil) do
+    DeviceCorrelationCache.put(key, nil)
   end
 
   defp resolve_snmp_metric_uid(nil, _actor), do: nil

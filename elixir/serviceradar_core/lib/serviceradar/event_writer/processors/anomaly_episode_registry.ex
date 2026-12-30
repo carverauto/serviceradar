@@ -81,6 +81,32 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
     FROM platform.anomaly_episodes
     WHERE detector = $8::text AND (episode_uid = $1::text
        OR (status = 'open' AND device_uid = $3::text AND series_key = $4::text AND metric_class = $7::text)
+       OR (
+         status = 'open'
+         AND device_uid = $3::text
+         AND $27::text IS NOT NULL
+         AND (
+           last_payload #>> '{episode_registry,metric_family}' = $27::text
+           OR (
+             last_payload #>> '{episode_registry,metric_family}' IS NULL
+             AND (
+               ($27::text = 'in_octets' AND metric_name IN ('ifHCInOctets', 'ifInOctets', 'gnmi.interface.in_octets'))
+               OR ($27::text = 'out_octets' AND metric_name IN ('ifHCOutOctets', 'ifOutOctets', 'gnmi.interface.out_octets'))
+               OR ($27::text = 'in_errors' AND metric_name IN ('ifInErrors', 'gnmi.interface.in_errors'))
+               OR ($27::text = 'out_errors' AND metric_name IN ('ifOutErrors', 'gnmi.interface.out_errors'))
+               OR ($27::text = 'in_discards' AND metric_name IN ('ifInDiscards', 'gnmi.interface.in_discards'))
+               OR ($27::text = 'out_discards' AND metric_name IN ('ifOutDiscards', 'gnmi.interface.out_discards'))
+               OR ($27::text = 'fcs_errors' AND metric_name = 'gnmi.interface.fcs_errors')
+             )
+           )
+         )
+         AND (
+           ($26::text IS NOT NULL AND last_payload #>> '{episode_registry,interface_uid}' = $26::text)
+           OR ($6::bigint IS NOT NULL AND if_index IS NOT NULL AND if_index = $6::bigint)
+         )
+         AND (metric_class IN ('snmp', 'gnmi') OR metric_class LIKE 'snmp.%' OR metric_class LIKE 'gnmi.%')
+         AND ($7::text IN ('snmp', 'gnmi') OR $7::text LIKE 'snmp.%' OR $7::text LIKE 'gnmi.%')
+       )
        OR (finding_uid = $2::text AND status = 'open')
        OR (
          finding_uid = $2::text
@@ -94,9 +120,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         -- the finding open. The edge flap window is intentionally longer than
         -- this registry's fold window, so exact-id priority created dual opens
         -- in that gap.
-        WHEN status = 'open' THEN 0
-        WHEN episode_uid = $1::text THEN 1
-        ELSE 2
+        WHEN status = 'open' AND (
+          episode_uid = $1::text
+          OR (device_uid = $3::text AND series_key = $4::text AND metric_class = $7::text)
+          OR finding_uid = $2::text
+        ) THEN 0
+        WHEN status = 'open' THEN 1
+        WHEN episode_uid = $1::text THEN 2
+        ELSE 3
       END,
       last_seen_at DESC
     LIMIT 1
@@ -179,9 +210,29 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       WHERE last_seen_at > $15::timestamp(6) + make_interval(secs => $24::integer)
     )
   ),
-  aggregate AS (
+  precedence AS (
     SELECT
       producer_state.*,
+      (
+        (SELECT episode_uid FROM existing) IS NOT NULL
+        AND previous_status = 'open'
+        AND $22::text NOT LIKE 'gnmi:%'
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_each(producer_states) AS producer(key, state)
+          WHERE producer.key LIKE 'gnmi:%'
+            AND producer.state ->> 'status' = 'open'
+            AND COALESCE(
+              NULLIF(producer.state ->> 'last_seen_at', '')::timestamp(6),
+              '-infinity'::timestamp
+            ) >= $15::timestamp(6) - make_interval(secs => $24::integer)
+        )
+      ) AS snmp_folded_under_fresh_gnmi
+    FROM producer_state
+  ),
+  aggregate AS (
+    SELECT
+      precedence.*,
       CASE
         WHEN EXISTS (
           SELECT 1
@@ -194,22 +245,40 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         ) THEN 'open'
         ELSE 'cleared'
       END AS aggregate_status,
-      jsonb_set(
-        COALESCE(previous_payload, '{}'::jsonb) || COALESCE($21::jsonb, '{}'::jsonb),
-        '{episode_registry}',
-        COALESCE($21::jsonb -> 'episode_registry', '{}'::jsonb) ||
-          jsonb_build_object(
-            'producer_states', producer_states,
-            'finding_device_uid', $3::text
-          ),
-        true
-      ) AS payload,
+      CASE
+        WHEN precedence.snmp_folded_under_fresh_gnmi THEN
+          jsonb_set(
+            previous_payload,
+            '{episode_registry}',
+            COALESCE(previous_payload -> 'episode_registry', '{}'::jsonb) ||
+              jsonb_build_object('producer_states', producer_states),
+            true
+          )
+        ELSE
+          jsonb_set(
+            COALESCE(previous_payload, '{}'::jsonb) || COALESCE($21::jsonb, '{}'::jsonb),
+            '{episode_registry}',
+            COALESCE($21::jsonb -> 'episode_registry', '{}'::jsonb) ||
+              jsonb_strip_nulls(
+                jsonb_build_object(
+                  'interface_uid', $26::text,
+                  'metric_family', $27::text,
+                  'if_name', $28::text
+                )
+              ) ||
+              jsonb_build_object(
+                'producer_states', producer_states,
+                'finding_device_uid', $3::text
+              ),
+            true
+          )
+      END AS payload,
       -- A clear that resolves no episode (nothing open, no exact id, nothing
       -- inside the fold window) has nothing to close. Inserting it minted a
       -- zero-length "cleared" episode for every central seasonal clear that
       -- arrived after the stale sweep had already closed the breach.
       ($9::text <> 'open' AND (SELECT episode_uid FROM existing) IS NULL) AS orphan_clear
-    FROM producer_state
+    FROM precedence
   ),
   upserted AS (
     INSERT INTO platform.anomaly_episodes (
@@ -269,28 +338,49 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
     FROM aggregate
     WHERE NOT aggregate.orphan_clear
     ON CONFLICT (episode_uid) DO UPDATE SET
-      finding_uid = EXCLUDED.finding_uid,
+      finding_uid = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.finding_uid
+        ELSE EXCLUDED.finding_uid
+      END,
       device_uid = EXCLUDED.device_uid,
-      series_key = EXCLUDED.series_key,
-      metric_name = COALESCE(EXCLUDED.metric_name, platform.anomaly_episodes.metric_name),
+      series_key = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.series_key
+        ELSE EXCLUDED.series_key
+      END,
+      metric_name = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.metric_name
+        ELSE COALESCE(EXCLUDED.metric_name, platform.anomaly_episodes.metric_name)
+      END,
       if_index = COALESCE(EXCLUDED.if_index, platform.anomaly_episodes.if_index),
-      metric_class = COALESCE(EXCLUDED.metric_class, platform.anomaly_episodes.metric_class),
+      metric_class = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.metric_class
+        ELSE COALESCE(EXCLUDED.metric_class, platform.anomaly_episodes.metric_class)
+      END,
       detector = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.detector
         WHEN $20::text = 'clear' AND EXCLUDED.status = 'open' THEN platform.anomaly_episodes.detector
         ELSE EXCLUDED.detector
       END,
       status = EXCLUDED.status,
       severity_id = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.severity_id
         WHEN $20::text = 'clear' AND EXCLUDED.status = 'open' THEN platform.anomaly_episodes.severity_id
         ELSE EXCLUDED.severity_id
       END,
-      peak_severity_id = GREATEST(
-        platform.anomaly_episodes.peak_severity_id,
-        EXCLUDED.peak_severity_id,
-        EXCLUDED.severity_id
-      ),
-      effect_size = COALESCE(EXCLUDED.effect_size, platform.anomaly_episodes.effect_size),
+      peak_severity_id = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.peak_severity_id
+        ELSE GREATEST(
+          platform.anomaly_episodes.peak_severity_id,
+          EXCLUDED.peak_severity_id,
+          EXCLUDED.severity_id
+        )
+      END,
+      effect_size = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.effect_size
+        ELSE COALESCE(EXCLUDED.effect_size, platform.anomaly_episodes.effect_size)
+      END,
       peak_score = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.peak_score
         WHEN platform.anomaly_episodes.peak_score IS NULL THEN EXCLUDED.peak_score
         WHEN EXCLUDED.peak_score IS NULL THEN platform.anomaly_episodes.peak_score
         ELSE GREATEST(platform.anomaly_episodes.peak_score, EXCLUDED.peak_score)
@@ -310,8 +400,14 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         WHEN platform.anomaly_episodes.status <> 'open' AND EXCLUDED.status = 'open' THEN 1
         ELSE 0
       END,
-      producer_version = COALESCE(EXCLUDED.producer_version, platform.anomaly_episodes.producer_version),
-      last_transition = EXCLUDED.last_transition,
+      producer_version = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.producer_version
+        ELSE COALESCE(EXCLUDED.producer_version, platform.anomaly_episodes.producer_version)
+      END,
+      last_transition = CASE
+        WHEN (SELECT snmp_folded_under_fresh_gnmi FROM aggregate) THEN platform.anomaly_episodes.last_transition
+        ELSE EXCLUDED.last_transition
+      END,
       last_payload = EXCLUDED.last_payload,
       updated_at = (now() AT TIME ZONE 'utc')
     RETURNING episode_uid, status, severity_id, peak_severity_id, last_transition
@@ -325,14 +421,17 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
                $21 #>> '{anomaly,reason}', $21 ->> 'message'),
       COALESCE($21 -> 'anomaly', '{}'::jsonb), $22
     FROM upserted
-    WHERE last_transition = 'clear'
-       OR (SELECT previous_status FROM aggregate) <> 'open'
-       OR (
-         (last_transition = 'update' OR $10 > (SELECT previous_peak_severity_id FROM aggregate))
-         AND (SELECT count(*) FROM platform.anomaly_transitions t
-              WHERE t.episode_uid = upserted.episode_uid
-                AND t.observed_at > $15 - interval '1 hour') < $25::integer
-       )
+    WHERE NOT COALESCE((SELECT snmp_folded_under_fresh_gnmi FROM aggregate), false)
+      AND (
+        last_transition = 'clear'
+        OR (SELECT previous_status FROM aggregate) <> 'open'
+        OR (
+          (last_transition = 'update' OR $10 > (SELECT previous_peak_severity_id FROM aggregate))
+          AND (SELECT count(*) FROM platform.anomaly_transitions t
+               WHERE t.episode_uid = upserted.episode_uid
+                 AND t.observed_at > $15 - interval '1 hour') < $25::integer
+        )
+      )
     ON CONFLICT DO NOTHING
   ),
   lineage AS (
@@ -362,7 +461,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       COALESCE($15::timestamp(6), (now() AT TIME ZONE 'utc'))
     FROM upserted
     JOIN existing ON existing.episode_uid = upserted.episode_uid
-    WHERE NULLIF(btrim(existing.finding_uid), '') IS NOT NULL
+    WHERE NOT COALESCE((SELECT snmp_folded_under_fresh_gnmi FROM aggregate), false)
+      AND NULLIF(btrim(existing.finding_uid), '') IS NOT NULL
       AND NULLIF(btrim($2::text), '') IS NOT NULL
       AND existing.finding_uid IS DISTINCT FROM $2::text
     ON CONFLICT (previous_finding_uid, new_finding_uid) DO NOTHING
@@ -541,20 +641,51 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       opened_at = episode_opened_at(anomaly, dimensions, row_time)
       cleared_at = if status == "cleared", do: episode_cleared_at(anomaly, dimensions, row_time)
 
+      metric_name =
+        first_non_blank([
+          service_radar["metric_name"],
+          detection["metric_name"],
+          dimensions["metric_name"],
+          anomaly["metric_name"],
+          payload["metric_name"]
+        ])
+
+      metric_class =
+        first_non_blank([
+          service_radar["metric_class"],
+          detection["metric_class"],
+          dimensions["metric_class"],
+          anomaly["metric_class"],
+          payload["metric_class"]
+        ])
+
+      interface_uid =
+        first_non_blank([
+          service_radar["interface_uid"],
+          detection["interface_uid"],
+          dimensions["interface_uid"],
+          anomaly["interface_uid"],
+          payload["interface_uid"]
+        ])
+
+      if_name =
+        first_non_blank([
+          service_radar["interface_name"],
+          detection["interface_name"],
+          dimensions["interface_name"],
+          anomaly["interface_name"],
+          get_in(payload, ["source_identity", "interface_name"]),
+          get_in(payload, ["source_identity", "tags", "interface"]),
+          payload["interface_name"]
+        ])
+
       {:ok,
        %{
          episode_uid: episode_uid(payload, anomaly, finding_uid, opened_at),
          finding_uid: finding_uid,
          device_uid: device_uid,
          series_key: series_key,
-         metric_name:
-           first_non_blank([
-             service_radar["metric_name"],
-             detection["metric_name"],
-             dimensions["metric_name"],
-             anomaly["metric_name"],
-             payload["metric_name"]
-           ]),
+         metric_name: metric_name,
          if_index:
            [
              service_radar["if_index"],
@@ -566,14 +697,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
            |> first_present()
            |> normalize_int()
            |> positive_int(),
-         metric_class:
-           first_non_blank([
-             service_radar["metric_class"],
-             detection["metric_class"],
-             dimensions["metric_class"],
-             anomaly["metric_class"],
-             payload["metric_class"]
-           ]),
+         interface_uid: interface_uid,
+         if_name: if_name,
+         metric_family: interface_metric_family(metric_class, metric_name),
+         metric_class: metric_class,
          detector: episode_detector(payload, anomaly, service_radar, detection),
          status: status,
          severity_id: row_severity(row),
@@ -607,7 +734,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
              anomaly["producer_version"],
              service_radar["producer_version"]
            ]),
-         producer_uid: producer_uid(payload, anomaly, service_radar, finding_uid, opened_at),
+         producer_uid:
+           producer_uid(payload, anomaly, service_radar, finding_uid, opened_at, device_uid),
          last_transition: transition,
          last_payload: payload
        }}
@@ -665,23 +793,95 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
   # while another poller is still anomalous.  Legacy producers lack it, so their
   # own stable edge episode id is a safe contributor key rather than collapsing
   # unrelated old payloads into one producer.
-  defp producer_uid(payload, anomaly, service_radar, finding_uid, opened_at) do
+  defp producer_uid(payload, anomaly, service_radar, finding_uid, opened_at, device_uid) do
     source_identity = Map.get(payload, "source_identity") || %{}
 
-    first_non_blank([
-      source_identity["agent_id"],
-      payload["producer_agent_uid"],
-      anomaly["producer_agent_uid"],
-      service_radar["agent_uid"]
-    ]) ||
-      if episode_detector(payload, anomaly, service_radar, %{}) == "central_seasonal" do
+    cond do
+      gnmi_source?(payload, anomaly, service_radar) ->
+        "gnmi:#{device_uid}"
+
+      agent_id =
+          first_non_blank([
+            source_identity["agent_id"],
+            payload["producer_agent_uid"],
+            anomaly["producer_agent_uid"],
+            service_radar["agent_uid"]
+          ]) ->
+        agent_id
+
+      episode_detector(payload, anomaly, service_radar, %{}) == "central_seasonal" ->
         # Central disposition has no edge-agent identity and may omit an
         # episode timestamp. Its stable finding identity is one producer, not
         # a new producer-state entry for every evaluation row.
         "central:#{finding_uid}"
-      else
+
+      true ->
         "edge:#{episode_uid(payload, anomaly, finding_uid, opened_at)}"
-      end
+    end
+  end
+
+  defp gnmi_source?(payload, anomaly, service_radar) do
+    verdict_source =
+      first_non_blank([
+        payload["verdict_source"],
+        anomaly["verdict_source"],
+        service_radar["verdict_source"]
+      ])
+
+    metric_class =
+      first_non_blank([
+        service_radar["metric_class"],
+        anomaly["metric_class"],
+        get_in(payload, ["source_identity", "metric_class"]),
+        payload["metric_class"]
+      ])
+
+    verdict_source in ["jetstream-spike", "jetstream-drift"] or
+      (is_binary(metric_class) and
+         (metric_class == "gnmi" or String.starts_with?(metric_class, "gnmi.")))
+  end
+
+  @doc false
+  def interface_metric_family(metric_class, metric_name)
+      when is_binary(metric_class) and is_binary(metric_name) do
+    if metric_class in ["snmp", "gnmi"] or
+         String.starts_with?(metric_class, "snmp.") or
+         String.starts_with?(metric_class, "gnmi.") do
+      normalize_interface_metric_family(metric_name)
+    end
+  end
+
+  def interface_metric_family(_metric_class, _metric_name), do: nil
+
+  defp normalize_interface_metric_family(metric_name) do
+    case String.trim(metric_name) do
+      name when name in ["ifHCInOctets", "ifInOctets", "gnmi.interface.in_octets"] ->
+        "in_octets"
+
+      name when name in ["ifHCOutOctets", "ifOutOctets", "gnmi.interface.out_octets"] ->
+        "out_octets"
+
+      name when name in ["ifInErrors", "gnmi.interface.in_errors"] ->
+        "in_errors"
+
+      name when name in ["ifOutErrors", "gnmi.interface.out_errors"] ->
+        "out_errors"
+
+      name when name in ["ifInDiscards", "gnmi.interface.in_discards"] ->
+        "in_discards"
+
+      name when name in ["ifOutDiscards", "gnmi.interface.out_discards"] ->
+        "out_discards"
+
+      "gnmi.interface.fcs_errors" ->
+        "fcs_errors"
+
+      "gnmi.interface." <> suffix when suffix != "" ->
+        suffix
+
+      _ ->
+        nil
+    end
   end
 
   @doc false
@@ -701,10 +901,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       ])
 
     cond do
-      verdict_source == "edge-drift" or detector_method == "cusum_drift" ->
+      verdict_source in ["edge-drift", "jetstream-drift"] or detector_method == "cusum_drift" ->
         "drift"
 
-      verdict_source == "edge-spike" or detector_method in ["rolling_z", "z_score", "zscore"] ->
+      verdict_source in ["edge-spike", "jetstream-spike"] or
+          detector_method in ["rolling_z", "rolling_robust_zscore", "z_score", "zscore"] ->
         "spike"
 
       verdict_source in ["central", "central-seasonal", "central_seasonal"] ->
@@ -744,7 +945,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       attrs.producer_uid,
       flap_window_seconds(),
       producer_stale_seconds(),
-      rate_limit_per_hour()
+      rate_limit_per_hour(),
+      attrs.interface_uid,
+      attrs.metric_family,
+      attrs.if_name
     ]
 
     case repo.query(@upsert_sql, params) do

@@ -11,6 +11,8 @@ defmodule ServiceRadar.Observability.AnomalyDetectionConfig do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.TelemetryWriter.QueueRuleSnapshot
+
   @manage_check {ServiceRadar.Policies.Checks.ActorHasPermission,
                  permission: "observability.alerts.manage"}
   @fields [
@@ -84,11 +86,13 @@ defmodule ServiceRadar.Observability.AnomalyDetectionConfig do
       description "Create anomaly detection configuration"
       accept @fields
       change set_attribute(:key, "default")
+      change QueueRuleSnapshot
     end
 
     update :update do
       description "Update anomaly detection configuration"
       accept @fields
+      change QueueRuleSnapshot
     end
   end
 

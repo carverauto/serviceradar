@@ -36,7 +36,10 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
     series_key = detection_series_key(payload, capacity_forecast?, device_uid)
     metric_class = detection_metric_class(payload, capacity_forecast?)
     metric_name = AnomalyDevice.anomaly_detection_metric_name(payload, metric_class)
-    if_index = AnomalyDevice.anomaly_detection_if_index(payload)
+    resolved_interface = resolve_interface_enrichment(device_uid, payload, capacity_forecast?)
+    if_index = AnomalyDevice.anomaly_detection_if_index(payload) || resolved_interface.if_index
+    interface_uid = resolved_interface.interface_uid
+    interface_name = resolved_interface.interface_name
 
     normalized
     |> Map.put("signal_type", "prediction")
@@ -53,27 +56,33 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
         "series_key" => series_key,
         "metric_class" => metric_class,
         "metric_name" => metric_name,
-        "if_index" => if_index
+        "if_index" => if_index,
+        "interface_uid" => interface_uid
       }
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)
       |> Map.new()
     )
-    |> Map.put("service_radar", %{
-      "source_type" => source_type,
-      "addon_id" => addon_id,
-      "finding_uid" => finding_info["uid"],
-      "device_uid" => device_uid,
-      "device_id" => device_uid,
-      "series_key" => series_key,
-      "metric_class" => metric_class,
-      "metric_name" => metric_name,
-      "if_index" => if_index,
-      # verdict_source distinguishes an edge spike verdict ("edge-spike") from a
-      # central one (default "central", later "central-seasonal"). SRQL/alerts
-      # can filter/group on metadata.service_radar.verdict_source.
-      "verdict_source" => finding_source,
-      "ocsf_class" => "detection_finding"
-    })
+    |> Map.put(
+      "service_radar",
+      %{
+        "source_type" => source_type,
+        "addon_id" => addon_id,
+        "finding_uid" => finding_info["uid"],
+        "device_uid" => device_uid,
+        "device_id" => device_uid,
+        "series_key" => series_key,
+        "metric_class" => metric_class,
+        "metric_name" => metric_name,
+        "if_index" => if_index,
+        # verdict_source distinguishes an edge spike verdict ("edge-spike") from a
+        # central one (default "central", later "central-seasonal"). SRQL/alerts
+        # can filter/group on metadata.service_radar.verdict_source.
+        "verdict_source" => finding_source,
+        "ocsf_class" => "detection_finding"
+      }
+      |> maybe_put_non_nil("interface_uid", interface_uid)
+      |> maybe_put_non_nil("interface_name", interface_name)
+    )
     |> Map.put(
       "detection_finding",
       %{
@@ -84,6 +93,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
         "metric_class" => metric_class,
         "metric_name" => metric_name,
         "if_index" => if_index,
+        "interface_uid" => interface_uid,
+        "interface_name" => interface_name,
         "state" => get_in(payload, ["anomaly", "state"]),
         "score" => get_in(payload, ["anomaly", "score"]),
         "reason" => get_in(payload, ["anomaly", "reason"]),
@@ -151,7 +162,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
 
   defp anomaly_detection_finding_dimensions(payload, device_uid, series_key, metric_class) do
     metric_name = AnomalyDevice.anomaly_detection_metric_name(payload, metric_class)
-    if_index = AnomalyDevice.anomaly_detection_if_index(payload)
+    resolved_interface = resolve_interface_enrichment(device_uid, payload, false)
+    if_index = AnomalyDevice.anomaly_detection_if_index(payload) || resolved_interface.if_index
 
     %{
       "class_uid" => @ocsf_detection_finding_class_uid,
@@ -163,7 +175,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
       "metric_name" => metric_name,
       "target_device_ip" => AnomalyDevice.anomaly_detection_target_device_ip(payload),
       "if_index" => if_index,
-      "interface_name" => get_in(payload, ["anomaly", "interface_name"]),
+      "interface_uid" => resolved_interface.interface_uid,
+      "interface_name" => resolved_interface.interface_name,
       "resource_label" => AnomalyDevice.anomaly_detection_display_label(payload, series_key),
       "state" => get_in(payload, ["anomaly", "state"]),
       "subject" => get_in(payload, ["anomaly", "subject"]),
@@ -245,4 +258,25 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals.AnomalyMetadata d
       |> AnomalyDevice.put_canonical_device_id(device_uid)
     end
   end
+
+  defp resolve_interface_enrichment(_device_uid, payload, true) do
+    %{
+      interface_uid: nil,
+      if_index: nil,
+      interface_name: get_in(payload, ["anomaly", "interface_name"])
+    }
+  end
+
+  defp resolve_interface_enrichment(device_uid, payload, false) do
+    resolved = AnomalyDevice.resolve_gnmi_interface(device_uid, payload) || %{}
+
+    %{
+      interface_uid: Map.get(resolved, :interface_uid),
+      if_index: Map.get(resolved, :if_index),
+      interface_name: AnomalyDevice.anomaly_detection_interface_name(payload)
+    }
+  end
+
+  defp maybe_put_non_nil(map, _key, nil), do: map
+  defp maybe_put_non_nil(map, key, value), do: Map.put(map, key, value)
 end

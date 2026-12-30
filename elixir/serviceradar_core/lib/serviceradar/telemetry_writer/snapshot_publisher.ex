@@ -1,7 +1,8 @@
 defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   @moduledoc """
-  Publishes the nine D8 versioned snapshots and manifests consumed by
-  `rust/snapshot-client` (add-rust-telemetry-writer task 6.1).
+  Publishes the versioned snapshots and manifests consumed by
+  `rust/snapshot-client` (add-rust-telemetry-writer task 6.1 and the optional
+  `"anomaly_config"` snapshot for `serviceradar-anomaly-scorer`).
 
   Small payloads (`<= 512 KiB`) are stored in NATS JetStream KV bucket
   `SERVICERADAR_WRITER_SNAPSHOTS`. Larger payloads are stored in Object Store
@@ -15,6 +16,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
   alias ServiceRadar.NATS.Connection
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NATS.StateBucketSizing
+  alias ServiceRadar.Observability.AnomalyDetectionConfig
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadar.TelemetryWriter.SnapshotSyncWorker.ManifestKV
 
@@ -39,6 +41,7 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     network_tries
     axis_mqtt
     edge_grants
+    anomaly_config
   )
 
   @doc "Canonical D8 snapshot names in publication order."
@@ -558,6 +561,53 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
     })
   end
 
+  @doc """
+  Encodes `AnomalyDetectionConfig` into JSON matching the optional
+  `"anomaly_config"` snapshot consumed by `rust/snapshot-client`.
+  """
+  @spec encode_anomaly_config_snapshot(AnomalyDetectionConfig.t() | map(), keyword()) :: binary()
+  def encode_anomaly_config_snapshot(%{} = config, opts \\ []) do
+    overrides =
+      config
+      |> fetch(:metric_class_overrides, %{})
+      |> normalize_anomaly_class_overrides()
+
+    denylist =
+      config
+      |> fetch(:metric_denylist, [])
+      |> normalize_string_list()
+
+    emission =
+      config
+      |> fetch(:emission, %{})
+      |> normalize_string_key_map()
+
+    payload = %{
+      "n_sigma" => fetch(config, :n_sigma, 3.0),
+      "window_size" => fetch(config, :window_size, 300),
+      "min_samples" => fetch(config, :min_samples, 30),
+      "confirm_slots" => fetch(config, :confirm_slots, 5),
+      "metric_class_overrides" => overrides,
+      "metric_denylist" => denylist,
+      "emission" => emission
+    }
+
+    eval_interval_ns =
+      positive_int(
+        Keyword.get(opts, :evaluation_interval_ns) ||
+          fetch(config, :evaluation_interval_ns, nil)
+      )
+
+    payload =
+      if is_integer(eval_interval_ns) do
+        Map.put(payload, "evaluation_interval_ns", eval_interval_ns)
+      else
+        payload
+      end
+
+    Jason.encode!(payload)
+  end
+
   defp write_payload(%{"kind" => "kv", "bucket" => bucket, "key" => key}, payload, kv_put, _obj) do
     kv_put.(bucket, key, payload)
   end
@@ -589,4 +639,62 @@ defmodule ServiceRadar.TelemetryWriter.SnapshotPublisher do
       :error -> Map.get(map, Atom.to_string(key), default)
     end
   end
+
+  defp normalize_anomaly_class_overrides(overrides) when is_map(overrides) do
+    Map.new(overrides, fn {class, values} ->
+      {to_string(class), normalize_anomaly_class_values(values)}
+    end)
+  end
+
+  defp normalize_anomaly_class_overrides(_), do: %{}
+
+  defp normalize_anomaly_class_values(values) when is_map(values) do
+    values
+    |> Enum.flat_map(fn {key, value} ->
+      key = to_string(key)
+
+      case {key, value} do
+        {"drift_mode", false} -> [{key, "off"}]
+        {"drift_mode", true} -> []
+        {_key, nil} -> []
+        {key, value} -> [{key, normalize_snapshot_value(value)}]
+      end
+    end)
+    |> Map.new()
+  end
+
+  defp normalize_anomaly_class_values(_), do: %{}
+
+  defp normalize_string_key_map(map) when is_map(map) do
+    Map.new(map, fn {key, value} -> {to_string(key), normalize_snapshot_value(value)} end)
+  end
+
+  defp normalize_string_key_map(_), do: %{}
+
+  defp normalize_snapshot_value(value) when is_map(value), do: normalize_string_key_map(value)
+
+  defp normalize_snapshot_value(value) when is_list(value),
+    do: Enum.map(value, &normalize_snapshot_value/1)
+
+  defp normalize_snapshot_value(value) when is_boolean(value), do: value
+  defp normalize_snapshot_value(value) when is_atom(value), do: Atom.to_string(value)
+  defp normalize_snapshot_value(value), do: value
+
+  defp normalize_string_list(list) when is_list(list) do
+    list
+    |> Enum.flat_map(fn
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: [], else: [trimmed]
+
+      _ ->
+        []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp normalize_string_list(_), do: []
+
+  defp positive_int(value) when is_integer(value) and value > 0, do: value
+  defp positive_int(_), do: nil
 end
