@@ -401,7 +401,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "merge_audit",
       label: "Device Merges",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "created_at",
       default_sort_dir: "desc",
@@ -424,7 +425,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_revival_audit",
       label: "Device Revivals",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "revived_at",
       default_sort_dir: "desc",
@@ -472,7 +474,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_identifiers",
       label: "Device Identifiers",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "last_seen",
       default_sort_dir: "desc",
@@ -507,7 +510,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_reconciliation_runs",
       label: "Identity Reconciliation Runs",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "started_at",
       default_sort_dir: "desc",
@@ -539,7 +543,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_evidence_edges",
       label: "Identity Evidence",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "depth",
       default_sort_dir: "asc",
@@ -564,7 +569,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "identity_decisions",
       label: "Identity Decisions",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "last_decided_at",
       default_sort_dir: "desc",
@@ -1152,7 +1158,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_outages",
       label: "Horizon Outages",
-      route: "/explore",
+      route: "/observability/horizon",
+      supported_shapes: [:rows],
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1187,7 +1194,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_bgp",
       label: "Horizon BGP Anomalies",
-      route: "/explore",
+      route: "/observability/horizon",
+      supported_shapes: [:rows],
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1217,7 +1225,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_zombies",
       label: "Horizon BGP Zombies",
-      route: "/explore",
+      route: "/observability/horizon",
+      supported_shapes: [:rows],
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1242,7 +1251,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_paths",
       label: "Horizon Multipath Hops",
-      route: "/explore",
+      route: "/observability/horizon",
+      supported_shapes: [:rows],
       default_time: "last_24h",
       default_sort_field: "time",
       default_sort_dir: "desc",
@@ -1283,7 +1293,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "horizon_isp_accountability",
       label: "Horizon ISP Accountability",
-      route: "/explore",
+      route: "/observability/horizon",
+      supported_shapes: [:rows],
       default_time: "last_24h",
       default_sort_field: "bucket_hour",
       default_sort_dir: "desc",
@@ -2416,7 +2427,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_inventory_status",
       label: "Endpoint Inventory Status",
-      route: "/explore",
+      route: "/inventory/software",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "last_scan_at",
       default_sort_dir: "desc",
@@ -2441,7 +2453,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_packages",
       label: "Endpoint Packages",
-      route: "/explore",
+      route: "/inventory/software",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "updated_at",
       default_sort_dir: "desc",
@@ -2481,7 +2494,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_vulnerability_assessments",
       label: "Vulnerability Assessments",
-      route: "/explore",
+      route: "/inventory/software",
+      supported_shapes: [:rows],
       default_time: "",
       # Actionability, KEV, exploit availability, CVSS, and recency form the
       # engine's compound default. An empty UI default preserves all of it.
@@ -3021,7 +3035,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_clusters",
       label: "Virtualization Clusters",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3047,7 +3062,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_hosts",
       label: "Virtualization Hosts",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3081,7 +3097,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_guests",
       label: "Virtualization Guests",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3131,7 +3148,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_datastores",
       label: "Virtualization Datastores",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3178,7 +3196,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_host_disks",
       label: "Virtualization Host Disks",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3215,7 +3234,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_network_interfaces",
       label: "Virtualization Network Interfaces",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3263,7 +3283,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "virtualization_storage_systems",
       label: "Virtualization Storage Systems",
-      route: "/explore",
+      route: "/inventory/virtualization",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -3355,7 +3376,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "endpoint_package_catalog",
       label: "Package Catalog",
-      route: "/explore",
+      route: "/inventory/software",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "updated_at",
       default_sort_dir: "desc",
@@ -3393,7 +3415,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "source_fact_disagreements",
       label: "Source Fact Disagreements",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "",
       default_sort_field: "last_detected_at",
       default_sort_dir: "desc",
@@ -3409,7 +3432,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "device_availability_history",
       label: "Device Availability History",
-      route: "/explore",
+      route: "/devices/identity",
+      supported_shapes: [:rows],
       default_time: "last_7d",
       default_sort_field: "changed_at",
       default_sort_dir: "desc",
