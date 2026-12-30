@@ -456,7 +456,7 @@ mod tests {
         let mut cfg = PublisherConfig::plain(addr);
         cfg.max_in_flight = 2;
         let slots = SlotTable::new(cfg.max_in_flight);
-        let mut inbox_prefix = [0u8; 64];
+        let mut inbox_prefix = [0u8; 160];
         let prefix = b"_INBOX.test.1.";
         inbox_prefix[..prefix.len()].copy_from_slice(prefix);
         let hs = HandshakeOutput {
