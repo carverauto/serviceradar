@@ -396,3 +396,14 @@ export function isDynamicKeyField(field = "") {
 
   return DYNAMIC_KEY_PREFIXES.includes(text.slice(0, dot)) && isValidJsonbKey(text.slice(dot + 1))
 }
+
+// Resolves an SRQL entity id or parser alias to its canonical key in `catalog.entities`.
+export function resolveEntityId(catalog, rawId) {
+  if (!catalog?.entities || !rawId) return null
+  const normalized = String(rawId).trim().replace(/^["']|["']$/g, "").toLowerCase()
+  if (!normalized) return null
+  if (catalog.entities[normalized]) return normalized
+  const aliasTarget = catalog.entity_aliases?.[normalized]
+  if (aliasTarget && catalog.entities[aliasTarget]) return aliasTarget
+  return null
+}

@@ -1,4 +1,6 @@
-import {baseFieldName, tokenize} from "./tokenizer.js"
+import {baseFieldName, resolveEntityId, tokenize} from "./tokenizer.js"
+
+export {resolveEntityId}
 
 const SRQL_LANGUAGE_ID = "serviceradar-srql"
 const SRQL_MARKER_OWNER = "serviceradar-srql"
@@ -179,7 +181,8 @@ function entityItems(catalog, {bare = false} = {}) {
 }
 
 function controlItems(catalog, state) {
-  const controls = (catalog.entities[state.entity]?.control_tokens || catalog.control_tokens || []).map(token => ({
+  const canonicalId = resolveEntityId(catalog, state.entity)
+  const controls = (catalog.entities[canonicalId]?.control_tokens || catalog.control_tokens || []).map(token => ({
     label: token,
     insert: token === "where" ? "where " : token,
     kind: "control",
@@ -190,13 +193,14 @@ function controlItems(catalog, state) {
 
   // A bare `field:value` filter is valid at the control position, so once an
   // entity is chosen lead with its fields; otherwise lead with `in:<entity>`.
-  const lead = state?.entity && catalog.entities[state.entity] ? fieldItems(catalog, state) : entityItems(catalog)
+  const lead = canonicalId ? fieldItems(catalog, state) : entityItems(catalog)
 
   return [...lead, ...controls]
 }
 
 function fieldItems(catalog, state) {
-  const entity = catalog.entities[state.entity]
+  const canonicalId = resolveEntityId(catalog, state.entity)
+  const entity = catalog.entities[canonicalId]
   const arrayFields = new Set(entity?.fields?.array || [])
   const enums = entity?.enums || {}
 
@@ -211,14 +215,15 @@ function fieldItems(catalog, state) {
       snippet: isArray,
       kind: "field",
       detail: fieldType(entity, field),
-      documentation: fieldDoc(state.entity, field, isArray, enums[field]),
+      documentation: fieldDoc(canonicalId || state.entity, field, isArray, enums[field]),
       retrigger: true,
     }
   })
 }
 
 function operatorItems(catalog, state) {
-  const entity = catalog.entities[state.entity]
+  const canonicalId = resolveEntityId(catalog, state.entity)
+  const entity = catalog.entities[canonicalId]
   const field = nearestField(state.tokens, state.activeRange?.start ?? 0)
   const operators = (entity?.field_operators?.[field?.text] || entity?.operators || catalog.operators || []).map(op => ({
     label: op,
@@ -233,10 +238,16 @@ function operatorItems(catalog, state) {
 }
 
 function valueItems(catalog, state) {
-  const entity = catalog.entities[state.entity]
+  const canonicalId = resolveEntityId(catalog, state.entity)
+  const entity = catalog.entities[canonicalId]
   const position = state.activeRange?.start ?? 0
-  const field = nearestField(state.tokens, position)
-  const fieldName = field ? baseFieldName(field.text) : null
+  const directControl = directValueControl(state.tokens, position)
+  const field = directControl ? null : nearestField(state.tokens, position)
+  const fieldName = directControl?.text?.endsWith(":")
+    ? baseFieldName(directControl.text.slice(0, -1))
+    : field
+      ? baseFieldName(field.text)
+      : null
 
   if (fieldName && entity?.enums?.[fieldName]) {
     return entity.enums[fieldName].map(value => ({
@@ -256,7 +267,7 @@ function valueItems(catalog, state) {
     return SORT_DIRECTIONS.map(value => ({label: value, insert: value, kind: "value", detail: "sort direction"}))
   }
 
-  if (directValueControl(state.tokens, position)?.text === "time:") {
+  if (directControl?.text === "time:") {
     return TIME_VALUES.map(value => ({label: value, insert: value, kind: "value", detail: "time range"}))
   }
 

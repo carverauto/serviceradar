@@ -1756,6 +1756,7 @@ defmodule ServiceRadarWebNGWeb.Router do
         ShellHook
       ] do
       live("/analytics", AuthoredDashboardLive.Index, :index)
+      live("/explore", ExploreLive.Index, :index)
       live("/dashboard", DashboardLive.Index, :index)
       live("/dashboard/new-devices", DeviceLive.Index, :new_devices)
       live("/dashboard/:dashboard_id", AuthoredDashboardLive.Show, :show)
@@ -1769,6 +1770,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/security/threat-intel", Security.ThreatIntelLive.Index, :index)
       live("/devices", DeviceLive.Index, :index)
       live("/devices/wifi", DeviceLive.Wifi, :index)
+      live("/devices/identity", IdentityAuditLive.Index, :index)
       live("/devices/deduplication", DeduplicationLive.Index, :index)
       live("/devices/deleted-seen", DeletedDevicesLive.Index, :index)
       live("/devices/:uid", DeviceLive.Show, :show)
@@ -1791,6 +1793,8 @@ defmodule ServiceRadarWebNGWeb.Router do
 
       # Kubernetes public VIP / Gateway ownership inventory
       live("/inventory/public-endpoints", PublicEndpointsLive.Index, :index)
+      live("/inventory/virtualization", VirtualizationLive.Index, :index)
+      live("/inventory/software", SoftwareInventoryLive.Index, :index)
       live("/websites", WebPropertyLive.Index, :index)
       live("/websites/:id", WebPropertyLive.Show, :show)
       live("/events", EventLive.Index, :index)
@@ -1811,6 +1815,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/observability/bgp", BGPLive.Index, :index)
       live("/observability/anomalies", AnomalyLive.Index, :index)
       live("/observability/health", ObservabilityHealthLive.Index, :index)
+      live("/observability/horizon", HorizonLive.Index, :index)
       live("/observability/camera-relays", CameraRelayLive.Index, :index)
       live("/observability/camera-relays/workers", CameraAnalysisWorkerLive.Index, :index)
       live("/observability/camera-analysis-workers", CameraAnalysisWorkerLive.Index, :legacy)

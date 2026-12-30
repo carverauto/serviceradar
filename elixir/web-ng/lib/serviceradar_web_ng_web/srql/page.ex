@@ -510,24 +510,75 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   def route_for_query(_query, fallback_path), do: fallback_path
 
   def route_target_for_query(query, fallback_path) when is_binary(query) do
-    query
-    |> entity_from_query()
-    |> route_target_for_entity(fallback_path)
+    shape = query_shape(query)
+
+    case entity_from_query(query) do
+      nil ->
+        {fallback_path, %{}}
+
+      raw_entity ->
+        normalized = normalize_entity_token(raw_entity)
+        config = Catalog.entity(normalized)
+        supported = Catalog.supported_shapes(config)
+
+        if shape != :rows and shape not in supported do
+          {"/explore", %{}}
+        else
+          route_target_for_entity(normalized, fallback_path)
+        end
+    end
   end
 
   def route_target_for_query(_query, fallback_path), do: {fallback_path, %{}}
 
+  @doc """
+  Classifies an SRQL query string into `:stats`, `:downsample`, or `:rows`
+  based on top-level control tokens outside quoted strings.
+  """
+  @spec query_shape(String.t() | nil) :: :stats | :downsample | :rows
+  def query_shape(query) when is_binary(query) do
+    tokens = tokenize_query(query)
+
+    cond do
+      Enum.any?(tokens, &token_has_prefix?(&1, "stats:")) -> :stats
+      Enum.any?(tokens, &token_has_prefix?(&1, "bucket:")) -> :downsample
+      Enum.any?(tokens, &token_has_prefix?(&1, "agg:")) -> :downsample
+      true -> :rows
+    end
+  end
+
+  def query_shape(_), do: :rows
+
+  defp normalize_entity_token(raw) do
+    raw
+    |> String.trim()
+    |> String.trim("\"")
+    |> String.trim("'")
+    |> String.downcase()
+  end
+
+  defp token_has_prefix?(token, prefix) when is_binary(token) do
+    String.starts_with?(String.downcase(token), prefix)
+  end
+
   def route_target_for_entity(entity, fallback_path) when is_binary(entity) do
-    config = Catalog.entity(entity)
+    normalized = normalize_entity_token(entity)
+    config = Catalog.entity(normalized)
     route = Map.get(config, :route)
 
-    # Blank routes must fall back — empty string is truthy in Elixir and would
-    # make push_navigate receive only a query string ("?q=...").
+    # Blank routes fall back to `/explore` for recognized entities (including
+    # provider-backed entities like `cases`/`recommendations`) so queries are
+    # never trapped on an unrelated page; unknown strings keep `fallback_path`.
     path =
-      if is_binary(route) and String.trim(route) != "" do
-        route
-      else
-        fallback_path
+      cond do
+        is_binary(route) and String.trim(route) != "" ->
+          route
+
+        Provider.entity?(normalized) ->
+          "/explore"
+
+        true ->
+          fallback_path
       end
 
     {
@@ -681,9 +732,14 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   end
 
   def entity_from_query(query) when is_binary(query) do
-    Enum.find_value(tokenize_query(query), fn
-      "in:" <> entity when entity != "" -> entity
-      _ -> nil
+    Enum.find_value(tokenize_query(query), fn token ->
+      case String.split(token, ":", parts: 2) do
+        [key, entity] when entity != "" ->
+          if String.downcase(key) == "in", do: String.trim(entity, "\"'")
+
+        _ ->
+          nil
+      end
     end)
   end
 
@@ -695,12 +751,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
         false
 
       field ->
-        field not in @srql_control_fields and field in known_catalog_filter_fields() and
+        not dynamic_tag_or_metadata_field?(field) and
+          field not in @srql_control_fields and field in known_catalog_filter_fields() and
           field not in allowed_entity_filter_fields(entity)
     end
   end
 
   defp invalid_entity_filter_token?(_token, _entity), do: false
+
+  defp dynamic_tag_or_metadata_field?(field) when is_binary(field) do
+    String.starts_with?(field, "tags.") or String.starts_with?(field, "metadata.")
+  end
 
   defp token_field("!" <> token), do: token_field(token)
 

@@ -15,7 +15,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogRumTest do
   test "catalog exposes rum entity with expected route, defaults, and aliases" do
     entity = Catalog.entity("rum")
     assert entity.id == "rum"
-    assert entity.route == "/dashboards/web-rum"
+    assert entity.route == "/explore"
     assert entity.default_sort_field == "observed_at"
     assert entity.default_sort_dir == "desc"
     assert "has_error" in entity.boolean_fields
@@ -40,9 +40,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogRumTest do
              "in:rum time:last_24h sort:observed_at:desc limit:50"
   end
 
-  test "page routing resolves in:rum to /dashboards/web-rum" do
+  test "page routing resolves in:rum to /explore" do
     assert Page.route_target_for_query("in:rum has_error:true", "/devices") ==
-             {"/dashboards/web-rum", %{}}
+             {"/explore", %{}}
   end
 
   test "Rust translator builds both CNPG and StarRocks queries for in:rum" do

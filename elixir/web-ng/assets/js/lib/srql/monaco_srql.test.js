@@ -1,6 +1,6 @@
 import {describe, expect, test} from "vitest"
 
-import {srqlCompletionItems} from "./monaco_srql.js"
+import {resolveEntityId, srqlCompletionItems} from "./monaco_srql.js"
 
 const catalog = {
   control_tokens: ["limit:", "sort:", "time:", "where"],
@@ -141,4 +141,55 @@ test("scoped entities offer only declared filters and controls", () => {
   expect(recommend("in:recommendations ").includes("title")).toBe(false)
   expect(recommend("in:recommendations confidence:").sort()).toEqual([":", "<", "<=", ">", ">="])
   expect(recommend("in:recommendations case_id:").sort()).toEqual([":"])
+})
+
+test("resolves entity aliases for completions, enums, and controls", () => {
+  const withAliases = {
+    ...catalog,
+    entity_aliases: {
+      metrics: "otel_metrics",
+      vms: "virtualization_guests",
+    },
+    entities: {
+      ...catalog.entities,
+      otel_metrics: {
+        label: "Metrics",
+        default_sort: {field: "timestamp", direction: "desc"},
+        fields: {
+          array: [],
+          boolean: ["is_slow"],
+          filter: ["service_name", "metric_type", "is_slow"],
+          numeric: [],
+          series: [],
+          stats: [],
+          value: [],
+        },
+        enums: {metric_type: ["span", "http"]},
+      },
+      virtualization_guests: {
+        label: "Virtualization Guests",
+        default_sort: {field: "observed_at", direction: "desc"},
+        fields: {
+          array: [],
+          boolean: [],
+          filter: ["name", "status", "guest_type"],
+          numeric: [],
+          series: [],
+          stats: [],
+          value: [],
+        },
+        enums: {status: ["running", "stopped"]},
+      },
+    },
+  }
+
+  expect(resolveEntityId(withAliases, "metrics")).toBe("otel_metrics")
+  expect(resolveEntityId(withAliases, "VMS")).toBe("virtualization_guests")
+  expect(resolveEntityId(withAliases, "nonexistent")).toBeNull()
+
+  const metricFields = labels(srqlCompletionItems({catalog: withAliases, linePrefix: "in:metrics "}))
+  expect(metricFields).toEqual(expect.arrayContaining(["service_name", "metric_type", "is_slow"]))
+
+  const vmStatuses = labels(srqlCompletionItems({catalog: withAliases, linePrefix: "in:vms status:"}))
+  expect(vmStatuses.slice(0, 2)).toEqual(["running", "stopped"])
 })

@@ -164,6 +164,8 @@ describe("JSONB key validation", () => {
   test("isDynamicKeyField accepts metadata./tags. with valid keys", () => {
     expect(isDynamicKeyField("metadata.gateway_id")).toBe(true)
     expect(isDynamicKeyField("tags.owner")).toBe(true)
+    expect(isDynamicKeyField("tags.interface")).toBe(true)
+    expect(isDynamicKeyField("tags.worker")).toBe(true)
   })
 
   test("isDynamicKeyField rejects malformed keys and unsupported prefixes", () => {

@@ -16,6 +16,12 @@ filegroup(
 )
 
 filegroup(
+    name = "entity_parser_src",
+    srcs = ["src/parser/entity.rs"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
     name = "srcs",
     srcs = glob(
         ["**"],

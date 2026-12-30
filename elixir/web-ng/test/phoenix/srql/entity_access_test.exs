@@ -164,11 +164,11 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     end
   end
 
-  test "audit catalog advertises the browsing vocabulary without query navigation" do
+  test "audit catalog advertises the browsing vocabulary and routes to /explore" do
     event = Catalog.entity("security_events")
     assert event.id == "security_events"
-    assert Catalog.structured()["entities"]["security_events"]["route"] == nil
-    assert Page.route_for_query("in:security_events severity:critical", "/devices") == "/devices"
+    assert Catalog.structured()["entities"]["security_events"]["route"] == "/explore"
+    assert Page.route_for_query("in:security_events severity:critical", "/devices") == "/explore"
     assert event.default_time == "last_24h"
     assert event.default_sort_field == "occurred_at"
     assert event.default_sort_dir == "desc"
