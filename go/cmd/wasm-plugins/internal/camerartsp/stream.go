@@ -2,6 +2,10 @@ package camerartsp
 
 import (
 	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"os"
 	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
@@ -19,6 +23,31 @@ type reader interface {
 	Read([]byte, time.Duration) (int, error)
 }
 
+func isRetryableReadError(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var hostErr sdk.HostError
+	if errors.As(err, &hostErr) {
+		return hostErr.Code == -5 || hostErr.Code == -6
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+func closeForReadError(err error, truncated bool) (string, error) {
+	if errors.Is(err, io.EOF) {
+		if truncated {
+			return "rtsp stream truncated", io.ErrUnexpectedEOF
+		}
+		return "rtsp stream closed", nil
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return "rtsp stream truncated", err
+	}
+	return "rtsp read failed", err
+}
+
 // Relay preserves bytes read with PLAY and handles any number of complete
 // frames per TCP read. The returned reason is sent to camera_media_close.
 func (b Bridge) Relay(conn reader, initial []byte) (string, error) {
@@ -27,6 +56,7 @@ func (b Bridge) Relay(conn reader, initial []byte) (string, error) {
 	pending := buf[:0]
 	pending = append(pending, initial...)
 	var video receiver
+	var terminalErr error
 	idle := 0
 	last := b.Now()
 	for {
@@ -38,14 +68,26 @@ func (b Bridge) Relay(conn reader, initial []byte) (string, error) {
 			size += int(binary.BigEndian.Uint16(pending[2:4]))
 		}
 		if len(pending) < size {
+			if terminalErr != nil {
+				return closeForReadError(terminalErr, len(pending) > 0)
+			}
 			// Compact only the unread suffix. Consume any bytes returned
 			// alongside an error before observing EOF or another timeout.
 			copy(buf, pending)
-			n, _ := conn.Read(buf[len(pending):], 1500*time.Millisecond)
+			n, err := conn.Read(buf[len(pending):], 1500*time.Millisecond)
 			pending = buf[:len(pending)+n]
+			if err == nil && n == 0 {
+				err = io.EOF
+			}
+			if err != nil && !isRetryableReadError(err) {
+				terminalErr = err
+			}
 			if n > 0 {
 				idle = 0
 				continue
+			}
+			if terminalErr != nil {
+				return closeForReadError(terminalErr, len(pending) > 0)
 			}
 			idle++
 			if idle >= 5 {

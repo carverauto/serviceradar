@@ -117,8 +117,10 @@ type wasmHost struct {
 	// closedReads counts tcp_read calls in a row on a connection the peer closed.
 	closedReads int
 
-	mediaOpened bool
-	media       []wasmMediaChunk
+	mediaOpened      bool
+	mediaClosed      bool
+	mediaCloseReason string
+	media            []wasmMediaChunk
 
 	results          []map[string]any
 	telemetry        [][]byte
@@ -345,7 +347,7 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 		}
 		if n > 0 {
 			h.closedReads = 0
-		} else if h.closedReads++; h.closedReads > 100 {
+		} else if h.closedReads++; h.closedReads > 1 {
 			t.Fatal("plugin keeps reading a connection its peer closed")
 		}
 		if n > 0 && !module.Memory().Write(bufPtr, buf[:n]) {
@@ -376,6 +378,7 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 			_ = conn.Close()
 			delete(h.conns, handle)
 		}
+		h.closedReads = 0
 		stack[0] = 0
 	case "camera_media_open":
 		h.mediaOpened = true
@@ -388,7 +391,11 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 		chunk.Payload = read(stack[3], stack[4])
 		h.media = append(h.media, chunk)
 		stack[0] = uint64(len(chunk.Payload))
-	case "camera_media_heartbeat", "camera_media_close":
+	case "camera_media_heartbeat":
+		stack[0] = 0
+	case "camera_media_close":
+		h.mediaClosed = true
+		h.mediaCloseReason = string(read(stack[1], stack[2]))
 		stack[0] = 0
 	default:
 		t.Fatalf("unexpected host call %s", name)

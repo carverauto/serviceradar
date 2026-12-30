@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -11,23 +12,30 @@ import (
 )
 
 type fakeProtectRTSPReader struct {
-	chunks [][]byte
-	index  int
-	err    error
+	chunks    [][]byte
+	chunkErrs []error
+	index     int
+	reads     int
+	err       error
 }
 
 func (r *fakeProtectRTSPReader) Read(buf []byte, _ time.Duration) (int, error) {
+	r.reads++
 	if r.index >= len(r.chunks) {
 		if r.err != nil {
 			return 0, r.err
 		}
-		return 0, errors.New("eof")
+		return 0, io.EOF
 	}
 
 	chunk := r.chunks[r.index]
+	var err error
+	if r.index < len(r.chunkErrs) {
+		err = r.chunkErrs[r.index]
+	}
 	r.index++
 	copy(buf, chunk)
-	return len(chunk), nil
+	return len(chunk), err
 }
 
 func (r *fakeProtectRTSPReader) Close() error {
@@ -150,7 +158,7 @@ func TestStreamProtectRTSPIdlesAfterRepeatedReadErrors(t *testing.T) {
 
 	newProtectRTSPSession = func(_ StreamConfig, _ time.Duration, _ string) (*protectRTSPSession, error) {
 		return &protectRTSPSession{
-			reader:   &fakeProtectRTSPReader{err: errors.New("read failed")},
+			reader:   &fakeProtectRTSPReader{err: sdk.HostError{Code: -5, Op: "tcp_read"}},
 			teardown: func() error { return nil },
 		}, nil
 	}
@@ -212,7 +220,7 @@ func TestStreamProtectRTSPReturnsHeartbeatFailureOnIdle(t *testing.T) {
 
 	newProtectRTSPSession = func(_ StreamConfig, _ time.Duration, _ string) (*protectRTSPSession, error) {
 		return &protectRTSPSession{
-			reader:   &fakeProtectRTSPReader{err: errors.New("read failed")},
+			reader:   &fakeProtectRTSPReader{err: sdk.HostError{Code: -5, Op: "tcp_read"}},
 			teardown: func() error { return nil },
 		}, nil
 	}
@@ -256,6 +264,112 @@ func TestStreamProtectRTSPAcceptsRTSPSURLs(t *testing.T) {
 	err := streamProtectRTSP(StreamConfig{}, time.Second, "rtsps://192.168.1.1:7441/example")
 	if err == nil || err.Error() != "dial attempted" {
 		t.Fatalf("unexpected error %v", err)
+	}
+}
+
+func TestStreamProtectRTSPDrainsFramesBeforeExplicitEOFAndTerminalErrors(t *testing.T) {
+	origSession := newProtectRTSPSession
+	origOpen := openProtectMediaSessionF
+	origWrite := writeProtectMediaF
+	origHeartbeat := heartbeatProtectMediaF
+	origClose := closeProtectMediaF
+	origNow := protectNow
+	t.Cleanup(func() {
+		newProtectRTSPSession = origSession
+		openProtectMediaSessionF = origOpen
+		writeProtectMediaF = origWrite
+		heartbeatProtectMediaF = origHeartbeat
+		closeProtectMediaF = origClose
+		protectNow = origNow
+	})
+
+	frame1 := mustInterleavedRTPFrame(t, 0, 1, 90000, []byte{0x65, 0x88, 0x84})
+	frame2 := mustInterleavedRTPFrame(t, 0, 2, 93000, []byte{0x41, 0x9A, 0x01})
+	badHandleErr := sdk.HostError{Code: -7, Op: "tcp_read"}
+
+	cases := []struct {
+		name            string
+		reader          *fakeProtectRTSPReader
+		wantFrames      int
+		wantReads       int
+		wantCloseReason string
+		wantErr         error
+	}{
+		{
+			name: "coalesced frames with explicit EOF",
+			reader: &fakeProtectRTSPReader{
+				chunks:    [][]byte{append(append([]byte(nil), frame1...), frame2...)},
+				chunkErrs: []error{io.EOF},
+			},
+			wantFrames:      2,
+			wantReads:       1,
+			wantCloseReason: "rtsp stream closed",
+		},
+		{
+			name: "coalesced frame plus truncated frame with explicit EOF",
+			reader: &fakeProtectRTSPReader{
+				chunks:    [][]byte{append(append([]byte(nil), frame1...), '$', 0, 0, 20, 0x80)},
+				chunkErrs: []error{io.EOF},
+			},
+			wantFrames:      1,
+			wantReads:       1,
+			wantCloseReason: "rtsp stream truncated",
+			wantErr:         io.ErrUnexpectedEOF,
+		},
+		{
+			name: "non-retryable host read error stops immediately",
+			reader: &fakeProtectRTSPReader{
+				err: badHandleErr,
+			},
+			wantFrames:      0,
+			wantReads:       1,
+			wantCloseReason: "rtsp read failed",
+			wantErr:         badHandleErr,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames int
+			var closeReason string
+
+			newProtectRTSPSession = func(_ StreamConfig, _ time.Duration, _ string) (*protectRTSPSession, error) {
+				return &protectRTSPSession{
+					reader:   tc.reader,
+					teardown: func() error { return nil },
+				}, nil
+			}
+			openProtectMediaSessionF = func(req protectMediaOpenRequest) (*sdk.CameraMediaStream, error) {
+				return &sdk.CameraMediaStream{}, nil
+			}
+			writeProtectMediaF = func(_ *sdk.CameraMediaStream, _ protectMediaChunkMetadata, _ []byte) error {
+				frames++
+				return nil
+			}
+			heartbeatProtectMediaF = func(_ *sdk.CameraMediaStream, _ protectMediaHeartbeat) error {
+				t.Fatalf("unexpected heartbeat")
+				return nil
+			}
+			closeProtectMediaF = func(_ *sdk.CameraMediaStream, reason string) error {
+				closeReason = reason
+				return nil
+			}
+			protectNow = func() time.Time { return time.Unix(0, 0) }
+
+			err := streamProtectRTSP(StreamConfig{}, time.Second, "rtsp://camera.local:7447/stream")
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if frames != tc.wantFrames {
+				t.Fatalf("frames = %d, want %d", frames, tc.wantFrames)
+			}
+			if tc.reader.reads != tc.wantReads {
+				t.Fatalf("reads = %d, want %d", tc.reader.reads, tc.wantReads)
+			}
+			if closeReason != tc.wantCloseReason {
+				t.Fatalf("closeReason = %q, want %q", closeReason, tc.wantCloseReason)
+			}
+		})
 	}
 }
 

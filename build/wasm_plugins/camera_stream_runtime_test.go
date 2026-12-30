@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -21,11 +23,34 @@ func syntheticRTP(sequence uint16, frame uint32, marker bool, payload []byte) []
 	return append(data, payload...)
 }
 
+func syntheticPaddedRTP(sequence uint16, frame uint32, marker bool, payload []byte, paddingLen byte) []byte {
+	padded := make([]byte, len(payload)+int(paddingLen))
+	copy(padded, payload)
+	padded[len(padded)-1] = paddingLen
+	pkt := syntheticRTP(sequence, frame, marker, padded)
+	pkt[4] |= 0x20
+	return pkt
+}
+
 // readLimitedConn also splits RTSP headers and SDP across reads.
 type readLimitedConn struct{ net.Conn }
 
 func (c readLimitedConn) Read(buf []byte) (int, error) {
 	return c.Conn.Read(buf[:min(len(buf), 7)])
+}
+
+type timeoutAfterEOFConn struct {
+	net.Conn
+	timeouts int
+}
+
+func (c *timeoutAfterEOFConn) Read(buf []byte) (int, error) {
+	n, err := c.Conn.Read(buf)
+	if err == io.EOF {
+		c.timeouts++
+		return 0, os.ErrDeadlineExceeded
+	}
+	return n, err
 }
 
 // The recorder finds missing video only through a skipped chunk number, so each
@@ -39,7 +64,8 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 	malformed := syntheticRTP(12, 8, true, nil)
 	malformed[4] |= 0x10 // claims an RTP header extension that isn't present
 	packets := [][]byte{
-		// Joining on a trailing slice must not create a partial first frame.
+		// Joining on an empty packet or trailing slice must not lose the next intact frame.
+		syntheticRTP(65533, 0, false, nil),
 		syntheticRTP(65534, 0, true, []byte{0x41, 0x26, 0}),
 		syntheticRTP(65535, 1, true, []byte{0x65, 0x88, 1}),
 		{'$', 1, 0, 4, 0x80, 0xc8, 0, 0},
@@ -64,6 +90,18 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		// The timestamp advances before the end of the previous picture.
 		syntheticRTP(18, 12, false, []byte{0x41, 0x9A, 13}),
 		syntheticRTP(19, 13, true, []byte{0x65, 0x88, 14}),
+		// Mismatched FU-A continuation NAL type must be discarded, not promoted to keyframe.
+		syntheticRTP(20, 14, false, []byte{0x5C, 0x81, 0x9A, 15}),
+		syntheticRTP(21, 14, true, []byte{0x5C, 0x45, 16}),
+		// Empty packet at timestamp 15 after damage must not drop the intact first slice at 15.
+		syntheticRTP(22, 15, false, nil),
+		syntheticRTP(23, 15, true, []byte{0x41, 0x9A, 17}),
+		// Mismatched FU-A indicator bits (NRI) must be discarded.
+		syntheticRTP(24, 16, false, []byte{0x5C, 0x81, 0x9A, 18}),
+		syntheticRTP(25, 16, true, []byte{0x7C, 0x41, 19}),
+		// Padding-only packet at timestamp 17 after loss must not drop the intact first slice at 17.
+		syntheticPaddedRTP(27, 17, false, nil, 3),
+		syntheticRTP(28, 17, true, []byte{0x65, 0x88, 20}),
 	}
 	want := []struct {
 		frame    int64
@@ -79,6 +117,8 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		{frame: 9, payload: []byte{0, 0, 0, 1, 0x67, 0x42, 0xC0, 0, 0, 0, 1, 0x65, 0x88, 10}, keyframe: true, gap: true},
 		{frame: 11, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 12}, gap: true},
 		{frame: 13, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 14}, keyframe: true, gap: true},
+		{frame: 15, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 17}, gap: true},
+		{frame: 17, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 20}, keyframe: true, gap: true},
 	}
 	stream := slices.Concat(packets...)
 
@@ -112,6 +152,9 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 				}
 				host.run(t, wasm, "stream_camera")
 
+				if !host.mediaClosed || host.mediaCloseReason != "rtsp stream closed" {
+					t.Fatalf("close = (%v, %q), want (true, %q)", host.mediaClosed, host.mediaCloseReason, "rtsp stream closed")
+				}
 				if len(host.media) != len(want) {
 					t.Fatalf("got %d chunks, want %d: %+v", len(host.media), len(want), host.media)
 				}
@@ -127,5 +170,95 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCameraPluginsHandleJoinOnEmptyPacketTruncatedEOFAndIdle(t *testing.T) {
+	const sdp = "v=0\r\nm=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=control:trackID=0\r\n"
+
+	for _, plugin := range []string{"axis_camera", "onvif_camera", "rtsp_camera", "unifi_protect_camera"} {
+		wasm := loadBuiltWasm(t, plugin+".wasm")
+
+		t.Run(plugin+"/join on empty packet preserves first frame", func(t *testing.T) {
+			writes := [][]byte{
+				slices.Concat(
+					syntheticRTP(10, 1, false, nil),
+					syntheticRTP(11, 1, true, []byte{0x65, 0x88, 1}),
+				),
+			}
+			host := &wasmHost{
+				config: []byte(`{"host":"192.0.2.10","relay":{"source_url":"rtsp://192.0.2.10:554/synthetic"}}`),
+				httpEnvelope: func(*testing.T, wasmHTTPRequest) wasmHTTPEnvelopeResponse {
+					return wasmHTTPEnvelopeResponse{Status: 200, Body: []byte(`{"data":{"propertyList":{"ProdNbr":"SYNTHETIC"}}}`)}
+				},
+				tcpDial: func(*testing.T, string, uint16, time.Duration) (net.Conn, int32) {
+					client, server := net.Pipe()
+					go servePipeRTSP(server, sdp, writes)
+					return client, 0
+				},
+			}
+			host.run(t, wasm, "stream_camera")
+			if !host.mediaClosed || host.mediaCloseReason != "rtsp stream closed" {
+				t.Fatalf("close = (%v, %q), want (true, %q)", host.mediaClosed, host.mediaCloseReason, "rtsp stream closed")
+			}
+			if len(host.media) != 1 || host.media[0].Sequence != 1 || !host.media[0].Keyframe {
+				t.Fatalf("media = %+v, want single keyframe sequence 1", host.media)
+			}
+		})
+
+		t.Run(plugin+"/truncated interleaved frame at EOF", func(t *testing.T) {
+			truncated := []byte{'$', 0, 0, 20, 0x80, 96}
+			writes := [][]byte{
+				slices.Concat(
+					syntheticRTP(1, 1, true, []byte{0x65, 0x88, 1}),
+					truncated,
+				),
+			}
+			host := &wasmHost{
+				config: []byte(`{"host":"192.0.2.10","relay":{"source_url":"rtsp://192.0.2.10:554/synthetic"}}`),
+				httpEnvelope: func(*testing.T, wasmHTTPRequest) wasmHTTPEnvelopeResponse {
+					return wasmHTTPEnvelopeResponse{Status: 200, Body: []byte(`{"data":{"propertyList":{"ProdNbr":"SYNTHETIC"}}}`)}
+				},
+				tcpDial: func(*testing.T, string, uint16, time.Duration) (net.Conn, int32) {
+					client, server := net.Pipe()
+					go servePipeRTSP(server, sdp, writes)
+					return client, 0
+				},
+			}
+			host.run(t, wasm, "stream_camera")
+			if !host.mediaClosed || host.mediaCloseReason != "rtsp stream truncated" {
+				t.Fatalf("close = (%v, %q), want (true, %q)", host.mediaClosed, host.mediaCloseReason, "rtsp stream truncated")
+			}
+			if len(host.media) != 1 || host.media[0].Sequence != 1 {
+				t.Fatalf("media = %+v, want complete frame before truncation", host.media)
+			}
+		})
+
+		t.Run(plugin+"/read timeouts exhaust idle budget", func(t *testing.T) {
+			writes := [][]byte{syntheticRTP(1, 1, true, []byte{0x65, 0x88, 1})}
+			var wrapped *timeoutAfterEOFConn
+			host := &wasmHost{
+				config: []byte(`{"host":"192.0.2.10","relay":{"source_url":"rtsp://192.0.2.10:554/synthetic"}}`),
+				httpEnvelope: func(*testing.T, wasmHTTPRequest) wasmHTTPEnvelopeResponse {
+					return wasmHTTPEnvelopeResponse{Status: 200, Body: []byte(`{"data":{"propertyList":{"ProdNbr":"SYNTHETIC"}}}`)}
+				},
+				tcpDial: func(*testing.T, string, uint16, time.Duration) (net.Conn, int32) {
+					client, server := net.Pipe()
+					go servePipeRTSP(server, sdp, writes)
+					wrapped = &timeoutAfterEOFConn{Conn: client}
+					return wrapped, 0
+				},
+			}
+			host.run(t, wasm, "stream_camera")
+			if !host.mediaClosed || host.mediaCloseReason != "rtsp stream idle" {
+				t.Fatalf("close = (%v, %q), want (true, %q)", host.mediaClosed, host.mediaCloseReason, "rtsp stream idle")
+			}
+			if wrapped == nil || wrapped.timeouts != 5 {
+				t.Fatalf("timeouts = %v, want 5", wrapped)
+			}
+			if len(host.media) != 1 || host.media[0].Sequence != 1 {
+				t.Fatalf("media = %+v, want complete frame before idle", host.media)
+			}
+		})
 	}
 }

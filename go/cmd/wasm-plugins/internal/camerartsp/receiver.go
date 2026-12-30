@@ -15,17 +15,19 @@ type receiver struct {
 	sequence uint64
 	gap      bool
 
-	seen       bool
-	packet     uint16
-	timestamp  uint32
-	assembling bool
-	fragmented bool
-	damaged    bool
+	seen         bool
+	packet       uint16
+	hasTimestamp bool
+	timestamp    uint32
+	assembling   bool
+	fragmented   bool
+	fragmentNAL  byte
+	damaged      bool
 }
 
 func (r *receiver) discard() {
 	r.decoder = sdk.RTSPH264Depacketizer{}
-	r.assembling, r.fragmented = false, false
+	r.assembling, r.fragmented, r.fragmentNAL = false, false, 0
 	r.damaged = true
 	r.gap = r.sequence != 0
 }
@@ -46,14 +48,14 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 	// A new connection can join in the middle of a picture. Treat it like
 	// a discontinuity, but do not skip a number before the first frame.
 	// Unsigned addition wraps at the RTP sequence boundary.
-	newTime := !r.seen || timestamp != r.timestamp
-	if !r.seen || seq != r.packet+1 || (newTime && r.assembling) {
+	if !r.seen || seq != r.packet+1 {
 		r.discard()
 	}
-	r.packet, r.timestamp, r.seen = seq, timestamp, true
+	r.packet, r.seen = seq, true
 	if packet[0]&0x20 != 0 {
 		padding := int(packet[len(packet)-1])
 		if padding == 0 || padding > len(payload) {
+			r.timestamp, r.hasTimestamp = timestamp, true
 			r.discard()
 			return empty, nil
 		}
@@ -62,6 +64,11 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 	if len(payload) == 0 {
 		return empty, nil
 	}
+	newTime := !r.hasTimestamp || timestamp != r.timestamp
+	if newTime && r.assembling {
+		r.discard()
+	}
+	r.timestamp, r.hasTimestamp = timestamp, true
 	if r.damaged {
 		// After joining part way through a picture or losing a packet,
 		// don't start again on a trailing fragment or a second slice.
@@ -79,11 +86,18 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 			return empty, nil
 		}
 		start, end := payload[1]&0x80 != 0, payload[1]&0x40 != 0
-		if start == r.fragmented || (start && end) || (marker && !end) {
+		nalHeader := (payload[0] & 0xe0) | (payload[1] & 0x1f)
+		nalType := nalHeader & 0x1f
+		if start == r.fragmented || (start && end) || (marker && !end) ||
+			nalType == 0 || nalType > 23 || (!start && nalHeader != r.fragmentNAL) {
 			r.discard()
 			return empty, nil
 		}
-		r.fragmented = !end
+		if start {
+			r.fragmented, r.fragmentNAL = true, nalHeader
+		} else if end {
+			r.fragmented, r.fragmentNAL = false, 0
+		}
 	} else if r.fragmented {
 		r.discard()
 		return empty, nil
