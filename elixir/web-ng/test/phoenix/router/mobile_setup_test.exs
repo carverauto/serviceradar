@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.MobileSetupTest do
   test "the complete address is canonical for a verified hostname or IP installation" do
     for {host, port, path, expected} <- [
           {"Monitor.Example.com", 9443, "/ops/site_1/", "https://monitor.example.com:9443/ops/site_1"},
+          {"localhost.example.com", 443, "/", "https://localhost.example.com"},
           {"192.0.2.10", 443, "/", "https://192.0.2.10"},
           {"2001:db8::1", 8443, "/base", "https://[2001:db8::1]:8443/base"},
           {"[2001:db8::2]", 443, "", "https://[2001:db8::2]"}
@@ -21,6 +22,21 @@ defmodule ServiceRadarWebNGWeb.MobileSetupTest do
 
     for option <- [
           [scheme: "http"],
+          [host: "localhost"],
+          [host: "LOCALHOST"],
+          [host: "app.localhost"],
+          [host: "localhost.localdomain"],
+          [host: "127.0.0.1"],
+          [host: "127.255.255.254"],
+          [host: "0.0.0.0"],
+          [host: "::1"],
+          [host: "[::1]"],
+          [host: "[0:0:0:0:0:0:0:1]"],
+          [host: "::"],
+          [host: "[::]"],
+          [host: "::ffff:127.0.0.1"],
+          [host: "[::ffff:127.0.0.1]"],
+          [host: "[::ffff:7f00:1]"],
           [host: "somebody@example.com"],
           [host: "example.com?next=elsewhere"],
           [host: "127.1"],

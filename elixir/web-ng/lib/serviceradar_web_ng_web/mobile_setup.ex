@@ -51,7 +51,7 @@ defmodule ServiceRadarWebNGWeb.MobileSetup do
     with true <- String.ends_with?(rest, "]"),
          address = binary_part(rest, 0, byte_size(rest) - 1),
          {:ok, ip} <- :inet.parse_ipv6strict_address(String.to_charlist(address)) do
-      {:ok, "[#{:inet.ntoa(ip)}]"}
+      format_ip(ip)
     end
   end
 
@@ -59,16 +59,14 @@ defmodule ServiceRadarWebNGWeb.MobileSetup do
     value = String.downcase(value, :ascii)
 
     case :inet.parse_strict_address(String.to_charlist(value)) do
-      {:ok, ip} when tuple_size(ip) == 8 ->
-        {:ok, "[#{:inet.ntoa(ip)}]"}
-
       {:ok, ip} ->
-        {:ok, to_string(:inet.ntoa(ip))}
+        format_ip(ip)
 
       _ ->
         labels = String.split(value, ".")
 
         if Enum.all?(labels, &Regex.match?(@label, &1)) and
+             not loopback_hostname?(value, labels) and
              not Regex.match?(~r/\A(?:[0-9]+|0x[a-f0-9]*)\z/, List.last(labels)) do
           {:ok, value}
         end
@@ -76,6 +74,39 @@ defmodule ServiceRadarWebNGWeb.MobileSetup do
   end
 
   defp host(_), do: :error
+
+  defp format_ip(ip) do
+    if loopback_or_unspecified?(ip) do
+      :error
+    else
+      case ip do
+        ip when tuple_size(ip) == 8 -> {:ok, "[#{:inet.ntoa(ip)}]"}
+        ip -> {:ok, to_string(:inet.ntoa(ip))}
+      end
+    end
+  end
+
+  defp loopback_hostname?(value, labels) do
+    List.last(labels) == "localhost" or value == "localhost.localdomain" or
+      String.ends_with?(value, ".localhost.localdomain")
+  end
+
+  defp loopback_or_unspecified?({0, _, _, _}), do: true
+  defp loopback_or_unspecified?({127, _, _, _}), do: true
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
+
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0xFFFF, high, low}),
+    do: embedded_ipv4_loopback_or_unspecified?(high, low)
+
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, high, low}),
+    do: embedded_ipv4_loopback_or_unspecified?(high, low)
+
+  defp loopback_or_unspecified?(_), do: false
+
+  defp embedded_ipv4_loopback_or_unspecified?(high, low) do
+    loopback_or_unspecified?({div(high, 256), rem(high, 256), div(low, 256), rem(low, 256)})
+  end
 
   defp prefix(path) when path in ["", "/"], do: {:ok, ""}
 

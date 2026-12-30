@@ -279,7 +279,6 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   defp device_path(:mine, page), do: ~p"/settings/mobile-devices?#{[page: page]}"
 
   defp auth_method(:oidc), do: "Single sign-on"
-  defp auth_method(:passkey), do: "Passkey"
   defp auth_method(:password), do: "Password"
 
   defp status_label(:active), do: "Active"
