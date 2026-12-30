@@ -581,7 +581,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.PageTest do
     assert Catalog.entity("timeseries").id == "timeseries_metrics"
     assert Catalog.entity("metrics").id == "otel_metrics"
     assert Catalog.entity("snmp").id == "snmp_metrics"
-    assert Catalog.entity("traces").id == "otel_traces"
+    assert Catalog.entity("traces").route == "/observability/traces"
     assert Catalog.entity("trace_spans").id == "otel_traces"
     assert Catalog.entity("flow").id == "flows"
     assert Catalog.entity("network_activity").id == "flows"

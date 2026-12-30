@@ -786,7 +786,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
     assert_redirect(
       view,
-      ~p"/devices?#{%{q: "in:devices metadata.proxmox_candidate:true", limit: 50}}"
+      ~p"/devices?#{%{q: "in:devices metadata.proxmox_candidate:true"}}"
     )
   end
 
@@ -814,7 +814,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     |> form("#srql-query-bar", %{q: "192.168.2.10"})
     |> render_submit()
 
-    assert_redirect(view, ~p"/devices?#{%{q: ~s(in:devices ip:"192.168.2.10"), limit: 50}}")
+    assert_redirect(view, ~p"/devices?#{%{q: ~s(in:devices ip:"192.168.2.10")}}")
   end
 
   @tag :web_ng_shared_fixture_db
