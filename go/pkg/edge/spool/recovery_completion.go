@@ -173,14 +173,14 @@ func (o *RecoveryOperation) archiveCleanupTarget(g *Generation, name string, art
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if !full && s.nextSeq-1 > s.baseSeq {
-			proof, _, eligible, err := s.terminalProof()
+			proof, eligible, err := s.terminalProof()
 			if err != nil {
 				return err
 			}
 			if !eligible {
 				return ErrRecoveryCleanupPending
 			}
-			target.TerminalSHA256 = bytes.Clone(proof[:])
+			target.TerminalSHA256 = bytes.Clone(proof.digest[:])
 		}
 		target.Identity = g.Identity()
 		target.Base = s.baseSeq

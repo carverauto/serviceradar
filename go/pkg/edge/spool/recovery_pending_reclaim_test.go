@@ -11,7 +11,9 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // A recovery can wait a long time for its control records to be accepted. The
@@ -166,5 +168,106 @@ func TestPendingRecoveryCheckpointFailureKeepsSourceAndStopsDestruction(t *testi
 		return nil
 	}); err == nil {
 		t.Fatal("storage failure left recovery enabled")
+	}
+}
+
+func TestPendingRecoveryDefersLateAdmissionRequiredUntilRecoverySlotIsFree(t *testing.T) {
+	s, g := ordinarySpoolDuringRecovery(t, nil)
+	ack, err := proto.Marshal(&edgev1.EdgeDeliveryAckV1{
+		SpoolId:                 evid(88),
+		SessionNonce:            evid(89),
+		ResolvedThroughSequence: 1,
+		Dispositions: []*edgev1.EdgeRecordDisposition{{
+			Sequence:      1,
+			EventId:       evid(1),
+			Kind:          edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_PERMANENT,
+			RejectionCode: edgerecord.RejectionLateAdmissionRequired,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResolveWithEvidence(1, ack); err != nil {
+		t.Fatal(err)
+	}
+	assertRetainedSegment(t, s)
+	if err := g.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ReleaseSource(g.lane, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.ReleaseArtifacts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReclaimResolved(); err != nil {
+		t.Fatal(err)
+	}
+	if ptr, err := os.Readlink(filepath.Join(s.dir, segmentFile)); err != nil || ptr != dataName(1) {
+		t.Fatalf("retry did not publish reclaimed layout: %q, %v", ptr, err)
+	}
+	if entries := quarantinedFiles(t, s.dir); len(entries) != 0 {
+		t.Fatalf("late relocation produced %d quarantine entries, want 0", len(entries))
+	}
+	if usage := s.alloc.Usage(); usage.ActiveRecoveries != 0 || usage.OrdinaryUsed != diskBytes(t, s.dir) {
+		t.Fatalf("unexpected allocator charge after retry: %+v", usage)
+	}
+}
+
+func TestReclaimSkipsCompletedCleanupOnSubsequentPollsAfterRestart(t *testing.T) {
+	root := t.TempDir()
+	input, key, identity := attributionAppend(t, fixtureKindMetrics)
+	newAlloc := func() *Allocator {
+		a, err := NewAllocator(AllocatorConfig{Capacity: 128 << 20, Recovery: DefaultRecoveryFootprint(), MaxConcurrentRecoveries: 1, MinFree: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	allocator := newAlloc()
+	ls := openAttributedLanes(t, root, identity, allocator, nil)
+	source := closedRecoverySource(t, ls, key, identity, input)
+	source.spool.beforeBarrier = func(b barrier) error {
+		if b == barrierReclaimPublished {
+			return syscall.EIO
+		}
+		return nil
+	}
+	_, terminal := recoveryAuthoritativeAck(t, source, []AttributedAppend{input}, edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_AUTHORITATIVE)
+	if err := source.ResolveWithEvidence(1, terminal); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("interrupted publish = %v, want EIO", err)
+	}
+	if err := ls.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	allocator = newAlloc()
+	ls = openAttributedLanes(t, root, identity, allocator, nil)
+	defer func() { _ = ls.Close() }()
+	source = ls.Generations(key)[0]
+	beforeCleanup := allocator.Usage().OrdinaryUsed
+	obsoleteEvidence := filepath.Join(source.Directory(), evidenceDirName(copyA))
+	if _, err := os.Stat(obsoleteEvidence); err != nil {
+		t.Fatalf("expected leftover evidence before first post-restart cleanup: %v", err)
+	}
+
+	if err := source.ReclaimResolved(); err != nil {
+		t.Fatalf("first post-restart reclaim: %v", err)
+	}
+	if _, err := os.Stat(obsoleteEvidence); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first post-restart reclaim did not remove obsolete evidence: %v", err)
+	}
+	if afterCleanup := allocator.Usage().OrdinaryUsed; afterCleanup >= beforeCleanup {
+		t.Fatalf("first post-restart reclaim did not reduce charge: before=%d after=%d", beforeCleanup, afterCleanup)
+	}
+
+	moved := source.Directory() + ".absent"
+	if err := os.Rename(source.Directory(), moved); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Rename(moved, source.Directory()) }()
+	if err := source.ReclaimResolved(); err != nil {
+		t.Fatalf("subsequent idle reclaim touched filesystem for completed generation: %v", err)
 	}
 }

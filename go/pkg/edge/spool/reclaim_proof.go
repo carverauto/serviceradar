@@ -30,15 +30,20 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type terminalReclaimProof struct {
+	digest       [sha256.Size]byte
+	permanent    []permanentSlot
+	acceptedOnly bool
+}
+
 // terminalProof reports whether durable terminal evidence covers every retained
 // record with an accepted or permanently rejected disposition, the digest of that
 // evidence, and the permanently rejected records reclaim must quarantine first.
-func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
-	var proof [32]byte
-	var permanent []permanentSlot
+func (s *Spool) terminalProof() (terminalReclaimProof, bool, error) {
+	proof := terminalReclaimProof{acceptedOnly: true}
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return proof, nil, false, err
+		return terminalReclaimProof{}, false, err
 	}
 	next := s.baseSeq + 1
 	hash := sha256.New()
@@ -49,11 +54,11 @@ func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
 		}
 		b, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
 		if err != nil {
-			return proof, nil, false, err
+			return terminalReclaimProof{}, false, err
 		}
 		var ack edgev1.EdgeDeliveryAckV1
 		if proto.Unmarshal(b, &ack) != nil || ack.GetResolvedThroughSequence() != through {
-			return proof, nil, false, nil
+			return terminalReclaimProof{}, false, nil
 		}
 		for _, d := range ack.GetDispositions() {
 			seq := d.GetSequence()
@@ -61,7 +66,7 @@ func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
 				continue
 			}
 			if seq != next || seq > through {
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			}
 			rejected := false
 			switch d.GetKind() {
@@ -70,29 +75,30 @@ func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
 				edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_QUARANTINE:
 			case edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_PERMANENT:
 				rejected = true
+				proof.acceptedOnly = false
 			case edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_UNSPECIFIED,
 				edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_RETRYABLE:
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			default:
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			}
 			loc := s.slots[seq-s.baseSeq-1]
 			if !loc.committed {
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			}
 			rec, err := readRecordAt(s.seg, loc)
 			if err != nil {
-				return proof, nil, false, err
+				return terminalReclaimProof{}, false, err
 			}
 			if rec.Sequence != seq {
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			}
 			if id := d.GetEventId(); len(id) == 0 {
 				if !rejected {
-					return proof, nil, false, nil
+					return terminalReclaimProof{}, false, nil
 				}
 			} else if !bytes.Equal(rec.EventID, id) {
-				return proof, nil, false, nil
+				return terminalReclaimProof{}, false, nil
 			}
 			// A record resolved LATE_ADMISSION_REQUIRED was relocated to a late
 			// generation before this resolution was persisted; it is not a rejection to
@@ -100,19 +106,19 @@ func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
 			if rejected && d.GetRejectionCode() != edgerecord.RejectionLateAdmissionRequired {
 				disposition, err := proto.MarshalOptions{Deterministic: true}.Marshal(d)
 				if err != nil {
-					return proof, nil, false, err
+					return terminalReclaimProof{}, false, err
 				}
-				permanent = append(permanent, permanentSlot{seq: seq, eventID: rec.EventID, loc: loc, disposition: disposition})
+				proof.permanent = append(proof.permanent, permanentSlot{seq: seq, eventID: rec.EventID, loc: loc, disposition: disposition})
 			}
 			next++
 		}
 		if next != through+1 {
-			return proof, nil, false, nil
+			return terminalReclaimProof{}, false, nil
 		}
 		_, _ = hash.Write(b)
 	}
-	copy(proof[:], hash.Sum(nil))
-	return proof, permanent, next == s.nextSeq, nil
+	copy(proof.digest[:], hash.Sum(nil))
+	return proof, next == s.nextSeq, nil
 }
 
 func terminalSequence(name string) (uint64, bool) {

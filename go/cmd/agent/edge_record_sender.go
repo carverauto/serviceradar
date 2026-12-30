@@ -213,6 +213,10 @@ func (s *edgeLaneSender) runSource(ctx context.Context, source agent.RecordSpool
 	}
 
 	if generation, ok := source.Source.(*spool.Generation); ok {
+		drained := generation.NextSequence() == generation.Resolved()+1
+		if drained && !generation.NeedsReclaim() {
+			return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
+		}
 		held, err := generation.RecoverySourceHeld()
 		if err != nil {
 			return edgesender.Result{}, err
@@ -220,13 +224,9 @@ func (s *edgeLaneSender) runSource(ctx context.Context, source agent.RecordSpool
 		if held {
 			return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 		}
-		if resolved := generation.Resolved(); generation.NextSequence() == resolved+1 {
-			// A previous acknowledgement may have drained the lane while reclaim
-			// had no space. Paused producers cannot trigger another delivery.
-			if resolved > 0 {
-				if err := generation.ReclaimResolved(); err != nil {
-					return edgesender.Result{}, err
-				}
+		if drained {
+			if err := generation.ReclaimResolved(); err != nil {
+				return edgesender.Result{}, err
 			}
 			return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
 		}
@@ -274,14 +274,20 @@ type edgeLateSender struct {
 }
 
 func (s *edgeLateSender) RunOnce(ctx context.Context) (edgesender.Result, error) {
-	if s.store.LatePeerVersion() < edgerecord.LateAdmissionProtocolVersion {
-		return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
-	}
 	var (
 		last   edgesender.Result
 		failed edgesender.Result
 		errs   []error
 	)
+	if err := s.store.ReclaimResolvedLate(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	if s.store.LatePeerVersion() < edgerecord.LateAdmissionProtocolVersion {
+		if len(errs) > 0 {
+			return edgesender.Result{}, errors.Join(errs...)
+		}
+		return edgesender.Result{}, edgesender.ErrNoUnresolvedRecords
+	}
 	for _, source := range s.store.LateSources() {
 		if err := ctx.Err(); err != nil {
 			errs = append(errs, err)

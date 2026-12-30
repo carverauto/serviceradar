@@ -5,11 +5,15 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/agent"
 	"github.com/carverauto/serviceradar/go/pkg/edge/admission"
+	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
 	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
@@ -125,6 +129,134 @@ func TestIdleLaneReclaimsAndResumesAdmissionOnceTheRecoverySlotIsFree(t *testing
 			_, resume := edgeSpoolWatermarks(budget.allocator)
 			if charged > resume || gate.AdmitFlow("synthetic-flow", 1, time.Now()) != admission.Admit {
 				t.Fatalf("idle poll did not restore admission with the recovery slot free (%d bytes charged, resume threshold %d)", charged, resume)
+			}
+		})
+	}
+}
+
+func TestIdleLateGenerationsReclaimAndResumeAdmissionOnceTheRecoverySlotIsFree(t *testing.T) {
+	const recordsPerOrigin = 16
+	for name, restart := range map[string]bool{"slot_released": false, "agent_restarted": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			cfg := &agent.ServerConfig{EdgeRecordSender: &agent.EdgeRecordSenderConfig{SpoolDir: dir}}
+			store, gate, budget, err := openEdgeRecordSpool(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			store.SetTrustProvider(func() *edgerecord.TrustSnapshot { return senderLateTestTrust(t, senderLateTestAgentID, 2) })
+			store.SetLatePeerProvider(func() uint32 { return edgerecord.LateAdmissionProtocolVersion })
+
+			base := time.Now().Add(-6 * 24 * time.Hour)
+			var holdIDs [][]byte
+			for i := range recordsPerOrigin {
+				_, ownRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i)*time.Minute), senderLateTestAgentID)
+				ownReceipt, err := store.AdmitLate(ownRaw)
+				if err != nil || ownReceipt.Destination != agent.LateDestinationOwn {
+					t.Fatalf("admit own %d = (%+v, %v), want LateDestinationOwn", i, ownReceipt, err)
+				}
+				holdID, holdRaw := senderLateSignedRecord(t, base.Add(time.Duration(2*i+1)*time.Minute), senderLateTestForeignID)
+				holdReceipt, err := store.AdmitLate(holdRaw)
+				if err != nil || holdReceipt.Destination != agent.LateDestinationHold {
+					t.Fatalf("admit hold %d = (%+v, %v), want LateDestinationHold", i, holdReceipt, err)
+				}
+				holdIDs = append(holdIDs, holdID)
+			}
+			if pending := store.LatePending(); pending != 2*recordsPerOrigin {
+				t.Fatalf("late pending = %d, want %d", pending, 2*recordsPerOrigin)
+			}
+			var lateDirs []string
+			for _, source := range store.LateSources() {
+				lateDirs = append(lateDirs, source.Source.(*spool.Generation).Directory())
+			}
+			if len(lateDirs) != 2 {
+				t.Fatalf("late generation count = %d, want 2 (own and hold)", len(lateDirs))
+			}
+
+			full := budget.allocator.Usage()
+			capacity := full.Floor + full.OrdinaryUsed
+			if err := budget.Apply(capacity); err != nil {
+				t.Fatal(err)
+			}
+			if !gate.BulkPaused() {
+				t.Fatal("a full late backlog did not pause producer admission")
+			}
+
+			slotDir := t.TempDir()
+			slot, err := budget.allocator.AcquireRecovery(slotDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, forbidEventID: holdIDs[0]}
+			address := listenLateAdmissionTestGateway(t, gw)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, late, closeWorkers, err := newEdgeRecordSenders(ctx, address, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { closeWorkers() }()
+
+			if _, err := late.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if pending := store.LatePending(); pending != 0 {
+				t.Fatalf("late pending after delivery = %d, want 0", pending)
+			}
+			if sources := store.LateSources(); len(sources) != 0 {
+				t.Fatalf("late sources after delivery = %d, want 0", len(sources))
+			}
+			if !gate.BulkPaused() {
+				t.Fatal("drained late generations released their charge while the recovery slot was busy and ordinary headroom was exhausted")
+			}
+
+			if restart {
+				closeWorkers()
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store, gate, budget, err = openEdgeRecordSpool(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := budget.Apply(capacity); err != nil {
+					t.Fatal(err)
+				}
+				_, late, closeWorkers, err = newEdgeRecordSenders(ctx, address, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := slot.Finish(); err != nil {
+					t.Fatal(err)
+				}
+				if err := slot.ReleaseSource(slotDir, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err := slot.ReleaseArtifacts(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if active := budget.allocator.Usage().ActiveRecoveries; active != 0 {
+				t.Fatalf("active recoveries = %d, want a free slot", active)
+			}
+
+			drainEdgeRecordSender(ctx, late, logger.NewTestLogger())
+
+			if pending := store.LatePending(); pending != 0 {
+				t.Fatalf("late pending after idle reclaim = %d, want 0", pending)
+			}
+			charged := budget.allocator.Usage().OrdinaryUsed
+			_, resume := edgeSpoolWatermarks(budget.allocator)
+			if charged > resume || gate.AdmitFlow("synthetic-flow", 1, time.Now()) != admission.Admit {
+				t.Fatalf("idle late poll did not restore admission (%d bytes charged, resume threshold %d)", charged, resume)
+			}
+			for _, genDir := range lateDirs {
+				target, err := os.Readlink(filepath.Join(genDir, "lane.seg"))
+				if err != nil || !strings.HasPrefix(target, ".spool-data-") {
+					t.Fatalf("late generation %s was not reclaimed (lane.seg link = %q, err = %v)", genDir, target, err)
+				}
 			}
 		})
 	}

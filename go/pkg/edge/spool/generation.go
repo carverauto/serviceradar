@@ -211,6 +211,10 @@ func readRecoveryDestination(dir string, id GenerationIdentity) ([]byte, uint32,
 func (g *Generation) withOpen(fn func(*Spool) error) (err error) {
 	g.lifecycle.Lock()
 	defer g.lifecycle.Unlock()
+	return g.withOpenLocked(fn)
+}
+
+func (g *Generation) withOpenLocked(fn func(*Spool) error) (err error) {
 	if g.shut {
 		return ErrLaneSetClosed
 	}
@@ -244,8 +248,33 @@ func (g *Generation) ResolveWithEvidence(through uint64, evidence []byte) error 
 	return g.withOpen(func(s *Spool) error { return s.ResolveWithEvidence(through, evidence) })
 }
 
+func (g *Generation) NeedsReclaim() bool {
+	g.lifecycle.Lock()
+	defer g.lifecycle.Unlock()
+	if g.shut {
+		return true
+	}
+	return g.spool.needsReclaim()
+}
+
 func (g *Generation) ReclaimResolved() error {
-	return g.withOpen(func(s *Spool) error { return s.ReclaimResolved() })
+	g.lifecycle.Lock()
+	defer g.lifecycle.Unlock()
+	if g.shut {
+		return ErrLaneSetClosed
+	}
+	s := g.spool
+	s.mu.Lock()
+	err := s.storageErrLocked()
+	needed := s.needsReclaimLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if !needed {
+		return nil
+	}
+	return g.withOpenLocked(func(s *Spool) error { return s.ReclaimResolved() })
 }
 
 func (g *Generation) Health(now time.Time) (Health, error) {

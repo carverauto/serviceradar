@@ -156,7 +156,27 @@ func (s *Spool) refreshLayout() error {
 func (s *Spool) ReclaimResolved() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reclaimLocked()
+	return s.reclaimLocked(false)
+}
+
+func (s *Spool) storageErrLocked() error {
+	if s.failErr != nil {
+		return s.failErr
+	}
+	if s.alloc != nil {
+		return s.alloc.Err()
+	}
+	return nil
+}
+
+func (s *Spool) needsReclaimLocked() bool {
+	return s.baseSeq != s.cleanedBase || (s.resolved > s.baseSeq && s.resolved == s.nextSeq-1)
+}
+
+func (s *Spool) needsReclaim() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.storageErrLocked() != nil || s.needsReclaimLocked()
 }
 
 // reclaimPreconditionsLocked requires s.mu. Verify storage health even when
@@ -177,7 +197,7 @@ func (s *Spool) reclaimPreconditionsLocked() error {
 	return nil
 }
 
-func (s *Spool) reclaimLocked() error {
+func (s *Spool) reclaimLocked(remeasure bool) error {
 	if err := s.reclaimPreconditionsLocked(); err != nil {
 		return err
 	}
@@ -199,18 +219,22 @@ func (s *Spool) reclaimLocked() error {
 		return err
 	}
 	// A previous publication may have completed before its cleanup did.
-	if err := s.cleanupReclaimed(); err != nil {
-		return s.stopReclaim(nil, err)
+	if s.cleanedBase != s.baseSeq {
+		if err := s.cleanupReclaimed(); err != nil {
+			return s.stopReclaim(nil, err)
+		}
+		remeasure = true
 	}
-	if s.alloc != nil {
+	if remeasure && s.alloc != nil {
 		if err := s.chargeLane(); err != nil {
 			return err
 		}
 	}
+	s.cleanedBase = s.baseSeq
 	if s.resolved <= s.baseSeq || s.resolved != s.nextSeq-1 {
 		return nil
 	}
-	proof, permanent, eligible, err := s.terminalProof()
+	proof, eligible, err := s.terminalProof()
 	if err != nil || !eligible {
 		return err
 	}
@@ -225,11 +249,10 @@ func (s *Spool) reclaimLocked() error {
 	if s.alloc != nil {
 		grant, err = s.alloc.AcquireRecovery(s.dir)
 		if errors.Is(err, ErrRecoveryConcurrencyExhausted) {
-			// Quarantine needs the recovery grant to bound its copies and evictions.
-			if len(permanent) != 0 {
+			if !proof.acceptedOnly {
 				return nil
 			}
-			return s.reclaimDuringRecovery(proof)
+			return s.reclaimDuringRecovery(proof.digest)
 		}
 		if errors.Is(err, ErrReserveUnbacked) {
 			return nil
@@ -238,16 +261,19 @@ func (s *Spool) reclaimLocked() error {
 			return err
 		}
 	}
-	quarantined, err := s.quarantine(grant, permanent)
+	quarantined, err := s.quarantine(grant, proof.permanent)
 	if err != nil {
 		return s.stopReclaim(grant, err)
 	}
-	if err := s.publishCheckpoint(grant, proof); err != nil {
+	if err := s.publishCheckpoint(grant, proof.digest); err != nil {
 		return s.stopReclaim(grant, err)
 	}
 	if grant != nil {
-		return s.settleReclaim(grant, before, quarantined)
+		if err := s.settleReclaim(grant, before, quarantined); err != nil {
+			return err
+		}
 	}
+	s.cleanedBase = s.baseSeq
 	return nil
 }
 
@@ -271,6 +297,7 @@ func (s *Spool) reclaimDuringRecovery(proof [sha256.Size]byte) error {
 	if err := s.chargeLane(); err != nil {
 		return s.stopReclaim(nil, err)
 	}
+	s.cleanedBase = s.baseSeq
 	return nil
 }
 

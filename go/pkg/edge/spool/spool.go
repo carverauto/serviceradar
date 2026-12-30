@@ -220,6 +220,7 @@ type Spool struct {
 	nextSeq         uint64
 	nextGen         uint64
 	resolved        uint64
+	cleanedBase     uint64
 	slots           []slotLoc // index seq-baseSeq-1, for every allocated sequence
 	restart         Resolution
 	// failErr is set by the first failed barrier, and every later commit is refused
@@ -799,7 +800,7 @@ func (s *Spool) ResolveWithEvidence(through uint64, evidence []byte) error {
 		return err
 	}
 	if through <= s.resolved {
-		return s.reclaimLocked()
+		return s.reclaimLocked(false)
 	}
 	if through >= s.nextSeq {
 		return ErrResolveBeyondHighWater
@@ -833,7 +834,7 @@ func (s *Spool) ResolveWithEvidence(through uint64, evidence []byte) error {
 		return s.failErr
 	}
 	s.resolved = through
-	return s.reclaimLocked()
+	return s.reclaimLocked(true)
 }
 
 func (s *Spool) persistResolution(through uint64, evidence []byte) error {

@@ -18,6 +18,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -311,6 +312,32 @@ func (s *RecordSpool) LatePending() uint64 {
 		count += generation.NextSequence() - 1 - generation.Resolved()
 	}
 	return count
+}
+
+func (s *RecordSpool) ReclaimResolvedLate(ctx context.Context) error {
+	if s == nil || s.late == nil {
+		return nil
+	}
+	var errs []error
+	for _, set := range s.late.sets() {
+		for _, key := range set.Lanes() {
+			for _, generation := range set.Generations(key) {
+				if !generation.NeedsReclaim() {
+					continue
+				}
+				if ctx != nil {
+					if err := ctx.Err(); err != nil {
+						errs = append(errs, err)
+						return errors.Join(errs...)
+					}
+				}
+				if err := generation.ReclaimResolved(); err != nil {
+					errs = append(errs, fmt.Errorf("late generation %x: %w", generation.Identity().SpoolID, err))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RelocateLate is the sender hook for a LATE_ADMISSION_REQUIRED live disposition:
