@@ -27,6 +27,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   alias ServiceRadar.Credentials.NetworkCredentialSecretBinding
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheckCredentialBinding
+  alias ServiceRadar.Gnmi.GnmiDeviceOverride
   alias ServiceRadar.Gnmi.GnmiProfile
   alias ServiceRadar.Gnmi.GnmiTargetAssignment
   alias ServiceRadar.Integrations.HorizonSettings
@@ -195,6 +196,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       {:installed_solution_pack_credential_bindings,
        &load_installed_solution_pack_credential_bindings/1},
       {:gnmi_profiles, &load_gnmi_profiles/1},
+      {:gnmi_device_overrides, &load_gnmi_device_overrides/1},
       {:gnmi_target_assignments, &load_gnmi_target_assignments/1}
     ]
 
@@ -270,6 +272,19 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       [:id, :credential_secret_id, :name]
     )
     |> map_direct(:gnmi_profile, :credential_secret_id, :name)
+  end
+
+  defp load_gnmi_device_overrides(ids) do
+    GnmiDeviceOverride
+    |> read_selected(
+      Ash.Query.filter(GnmiDeviceOverride, credential_secret_id in ^ids),
+      [:id, :credential_secret_id, :device_uid]
+    )
+    |> map_direct(
+      :gnmi_device_override,
+      :credential_secret_id,
+      fn row -> "#{row.device_uid} (device override)" end
+    )
   end
 
   defp load_gnmi_target_assignments(ids) do

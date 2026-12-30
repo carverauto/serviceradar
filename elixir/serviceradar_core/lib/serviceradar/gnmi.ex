@@ -13,6 +13,7 @@ defmodule ServiceRadar.Gnmi do
 
   resources do
     resource ServiceRadar.Gnmi.GnmiProfile
+    resource ServiceRadar.Gnmi.GnmiDeviceOverride
     resource ServiceRadar.Gnmi.GnmiTargetAssignment
   end
 

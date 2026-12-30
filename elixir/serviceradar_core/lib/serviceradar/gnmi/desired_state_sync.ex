@@ -1,9 +1,10 @@
 defmodule ServiceRadar.Gnmi.DesiredStateSync do
   @moduledoc """
-  Coordinator GenServer that periodically reconciles `GnmiProfile` resources
-  into the `serviceradar-gnmi-desired` NATS KV bucket (handling proactive
-  `CredentialBrokerGrant` renewal before expiry) and provisions gNMI JetStream
-  streams/mirrors on active edge NATS leaves.
+  Coordinator GenServer that periodically reconciles `GnmiProfile` and
+  `GnmiDeviceOverride` resources into the `serviceradar-gnmi-desired` NATS KV
+  bucket (handling proactive `CredentialBrokerGrant` renewal before expiry),
+  serializes targeted single-device incremental reconciles, and provisions gNMI
+  JetStream streams/mirrors on active edge NATS leaves.
   """
 
   use GenServer
@@ -17,6 +18,7 @@ defmodule ServiceRadar.Gnmi.DesiredStateSync do
 
   @initial_delay_ms 5_000
   @reconcile_interval_ms to_timeout(minute: 5)
+  @device_reconcile_timeout_ms 15_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -35,6 +37,45 @@ defmodule ServiceRadar.Gnmi.DesiredStateSync do
     end
   end
 
+  @doc """
+  Serializes an immediate targeted single-device reconcile through
+  `DesiredStateSync` when running. Returns `{:ok, :deferred}` when the
+  coordinator is unavailable or NATS/Repo is disabled.
+  """
+  @spec reconcile_device(String.t(), keyword()) ::
+          {:ok, DesiredStateCompiler.device_reconcile_summary() | :deferred} | {:error, term()}
+  def reconcile_device(device_uid, opts \\ []) when is_binary(device_uid) and device_uid != "" do
+    case whereis() do
+      nil ->
+        {:ok, :deferred}
+
+      pid ->
+        GenServer.call(pid, {:reconcile_device, device_uid, opts}, @device_reconcile_timeout_ms)
+    end
+  catch
+    :exit, {:timeout, _} ->
+      reconcile_device_async(device_uid, opts)
+      {:ok, :deferred}
+
+    :exit, reason ->
+      Logger.warning("gNMI single-device reconcile call failed",
+        device_uid: device_uid,
+        reason: inspect(reason)
+      )
+
+      {:ok, :deferred}
+  end
+
+  @doc "Triggers an asynchronous targeted single-device reconcile when running."
+  @spec reconcile_device_async(String.t(), keyword()) :: :ok
+  def reconcile_device_async(device_uid, opts \\ [])
+      when is_binary(device_uid) and device_uid != "" do
+    case whereis() do
+      nil -> :ok
+      pid -> GenServer.cast(pid, {:reconcile_device, device_uid, opts})
+    end
+  end
+
   @impl true
   def init(_opts) do
     Process.send_after(self(), :reconcile, @initial_delay_ms)
@@ -42,8 +83,19 @@ defmodule ServiceRadar.Gnmi.DesiredStateSync do
   end
 
   @impl true
+  def handle_call({:reconcile_device, device_uid, opts}, _from, state) do
+    reply = run_device_reconcile(device_uid, opts)
+    {:reply, reply, state}
+  end
+
+  @impl true
   def handle_cast(:reconcile, state) do
     run_reconcile()
+    {:noreply, state}
+  end
+
+  def handle_cast({:reconcile_device, device_uid, opts}, state) do
+    _ = run_device_reconcile(device_uid, opts)
     {:noreply, state}
   end
 
@@ -65,6 +117,30 @@ defmodule ServiceRadar.Gnmi.DesiredStateSync do
         {:error, reason} ->
           Logger.warning("gNMI desired-state reconcile deferred", reason: inspect(reason))
       end
+    end
+  end
+
+  defp run_device_reconcile(device_uid, opts) do
+    if repo_enabled?() and nats_enabled?() do
+      case DesiredStateCompiler.reconcile_device(device_uid, opts) do
+        {:ok, summary} ->
+          Logger.debug("gNMI device reconcile complete",
+            device_uid: device_uid,
+            summary: summary
+          )
+
+          {:ok, summary}
+
+        {:error, reason} = error ->
+          Logger.warning("gNMI device reconcile failed",
+            device_uid: device_uid,
+            reason: inspect(reason)
+          )
+
+          error
+      end
+    else
+      {:ok, :deferred}
     end
   end
 

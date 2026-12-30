@@ -16,6 +16,7 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
 
   @compiled_fields [
     :profile_id,
+    :override_id,
     :device_uid,
     :pool_id,
     :partition_id,
@@ -41,7 +42,13 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
 
     references do
       reference :profile, on_delete: :delete
+      reference :override, on_delete: :nilify
       reference :credential_secret, on_delete: :restrict
+    end
+
+    check_constraints do
+      check_constraint :profile_id, "gnmi_target_assignments_source_present",
+        message: "target assignment requires either profile_id or override_id"
     end
   end
 
@@ -105,6 +112,7 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
     update :reconcile_compiled do
       accept [
         :profile_id,
+        :override_id,
         :partition_id,
         :endpoint,
         :server_name,
@@ -149,7 +157,14 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
     end
 
     update :record_sync_status do
-      accept [:sync_status, :last_update_at, :last_puback_at, :gap_count, :redacted_error]
+      accept [
+        :enabled,
+        :sync_status,
+        :last_update_at,
+        :last_puback_at,
+        :gap_count,
+        :redacted_error
+      ]
     end
 
     update :cache_capabilities do
@@ -174,7 +189,12 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
     uuid_v7_primary_key :id
 
     attribute :profile_id, :uuid do
-      allow_nil? false
+      allow_nil? true
+      public? true
+    end
+
+    attribute :override_id, :uuid do
+      allow_nil? true
       public? true
     end
 
@@ -291,10 +311,18 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
 
   relationships do
     belongs_to :profile, ServiceRadar.Gnmi.GnmiProfile do
-      allow_nil? false
+      allow_nil? true
       public? true
       define_attribute? false
       source_attribute :profile_id
+      destination_attribute :id
+    end
+
+    belongs_to :override, ServiceRadar.Gnmi.GnmiDeviceOverride do
+      allow_nil? true
+      public? true
+      define_attribute? false
+      source_attribute :override_id
       destination_attribute :id
     end
 
@@ -323,6 +351,7 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
       unchanged? =
         data.enabled == true and
           data.profile_id == Ash.Changeset.get_attribute(changeset, :profile_id) and
+          data.override_id == Ash.Changeset.get_attribute(changeset, :override_id) and
           data.partition_id == Ash.Changeset.get_attribute(changeset, :partition_id) and
           data.revision == Ash.Changeset.get_attribute(changeset, :revision) and
           data.endpoint == Ash.Changeset.get_attribute(changeset, :endpoint) and
@@ -369,6 +398,7 @@ defmodule ServiceRadar.Gnmi.GnmiTargetAssignment do
         expr(
           enabled == true and
             ^field_matches_expr(changeset, :profile_id) and
+            ^field_matches_expr(changeset, :override_id) and
             ^field_matches_expr(changeset, :partition_id) and
             ^field_matches_expr(changeset, :revision) and
             ^field_matches_expr(changeset, :endpoint) and

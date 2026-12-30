@@ -333,8 +333,8 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
     mappings = Ash.Changeset.get_attribute(changeset, :metric_mappings) || []
 
     changeset
-    |> validate_subscriptions(subscriptions)
-    |> validate_mappings(mappings)
+    |> validate_subscriptions_list(:subscriptions, subscriptions)
+    |> validate_mappings_list(:metric_mappings, mappings)
   end
 
   @doc false
@@ -350,11 +350,8 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
     end)
   end
 
-  defp empty_list?(nil), do: true
-  defp empty_list?([]), do: true
-  defp empty_list?(_), do: false
-
-  defp validate_subscriptions(changeset, subs) when is_list(subs) do
+  @doc false
+  def validate_subscriptions_list(changeset, field, subs) when is_list(subs) do
     invalid =
       Enum.find(subs, fn
         %{} = sub ->
@@ -367,7 +364,7 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
 
     if invalid do
       Ash.Changeset.add_error(changeset,
-        field: :subscriptions,
+        field: field,
         message: "each subscription must specify a non-empty path and mode (SAMPLE or ON_CHANGE)"
       )
     else
@@ -375,7 +372,8 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
     end
   end
 
-  defp validate_mappings(changeset, mappings) when is_list(mappings) do
+  @doc false
+  def validate_mappings_list(changeset, field, mappings) when is_list(mappings) do
     invalid =
       Enum.find(mappings, fn
         %{} = mapping ->
@@ -390,7 +388,7 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
 
     if invalid do
       Ash.Changeset.add_error(changeset,
-        field: :metric_mappings,
+        field: field,
         message:
           "each metric mapping must specify gnmi_path_pattern and signal (metric or ocsf_event)"
       )
@@ -398,6 +396,10 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
       changeset
     end
   end
+
+  defp empty_list?(nil), do: true
+  defp empty_list?([]), do: true
+  defp empty_list?(_), do: false
 
   defp present_string?(value) when is_binary(value), do: String.trim(value) != ""
   defp present_string?(_), do: false
