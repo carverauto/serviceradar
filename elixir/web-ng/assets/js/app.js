@@ -59,8 +59,41 @@ window.addEventListener("phx:page-loading-start", _info => {
   topbar.show(120)
   topbarFallbackTimer = setTimeout(() => topbar.hide(), 2500)
 })
-window.addEventListener("phx:page-loading-stop", _info => hideTopbar())
+window.addEventListener("phx:page-loading-stop", _info => {
+  hideTopbar()
+  syncOpsTopbarOffset()
+})
 registerGlobalWindowEvents()
+
+let opsTopbarObserver = null
+let observedOpsTopbar = null
+function syncOpsTopbarOffset() {
+  const topbarEl = document.getElementById("ops-topbar")
+  const shellEl = topbarEl?.closest(".sr-ops-shell")
+  if (!topbarEl || !shellEl) return
+
+  const updateOffset = () => {
+    const height = Math.ceil(topbarEl.getBoundingClientRect().height)
+    if (height > 0) {
+      shellEl.style.setProperty("--sr-ops-topbar-offset", `${height}px`)
+    }
+  }
+
+  updateOffset()
+
+  if (typeof globalThis.ResizeObserver === "function" && observedOpsTopbar !== topbarEl) {
+    opsTopbarObserver?.disconnect()
+    observedOpsTopbar = topbarEl
+    opsTopbarObserver = new globalThis.ResizeObserver(updateOffset)
+    opsTopbarObserver.observe(topbarEl)
+  }
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", syncOpsTopbarOffset, {once: true})
+} else {
+  syncOpsTopbarOffset()
+}
 
 document.addEventListener("submit", event => {
   const form = event.target

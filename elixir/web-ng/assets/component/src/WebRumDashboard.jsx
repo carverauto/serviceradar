@@ -45,6 +45,7 @@ import {canonicalUtcInstant, formatUserTime} from "../../js/utils/user_time"
 const DEFAULT_TIME_ZONE = "Etc/UTC"
 const DEFAULT_WINDOW = "last_24h"
 const BEACONS_PAGE_SIZE = 15
+const ROUTES_PAGE_SIZE = 20
 const ALLOWED_WINDOWS = ["last_1h", "last_6h", "last_24h", "last_7d"]
 const WINDOW_BUCKET_CONFIG = {
   last_1h: {bucket: "5m", limit: 24, label: "1h · 5m buckets"},
@@ -441,6 +442,31 @@ export function summarizeNetperfLinks(samples, prefixTag = "") {
 }
 
 function LatencyTrendChart({rows, hasCdnTiming}) {
+  const containerRef = useRef(null)
+  const [measuredWidth, setMeasuredWidth] = useState(0)
+
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el) return undefined
+
+    const updateWidth = () => {
+      const next = Math.round(el.getBoundingClientRect?.().width || el.clientWidth || 0)
+      if (next > 0) {
+        setMeasuredWidth((prev) => (prev === next ? prev : next))
+      }
+    }
+
+    updateWidth()
+
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(updateWidth)
+      observer.observe(el)
+      return () => observer.disconnect()
+    }
+
+    return undefined
+  }, [])
+
   if (!Array.isArray(rows) || rows.length === 0) return null
 
   const points = rows.map((row, idx) => {
@@ -471,8 +497,8 @@ function LatencyTrendChart({rows, hasCdnTiming}) {
   )
   if (allValues.length === 0) return null
 
-  const width = 560
-  const height = 112
+  const width = measuredWidth > 0 ? Math.max(280, measuredWidth) : 560
+  const height = 132
   const padX = 12
   const padY = 12
   const maxVal = Math.max(100, ...allValues)
@@ -483,14 +509,14 @@ function LatencyTrendChart({rows, hasCdnTiming}) {
   const yFor = (val) => height - padY - (Math.max(0, val) / maxVal) * (height - padY * 2)
 
   return (
-    <div style={{margin: "6px 0 8px"}}>
+    <div ref={containerRef} data-rum-trend-chart="true" style={{margin: "6px 0 8px", width: "100%"}}>
       <svg
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        height="112"
+        height={height}
         role="img"
         aria-label="Latency trendline chart"
-        style={{display: "block", overflow: "visible"}}
+        style={{display: "block", width: "100%", overflow: "visible"}}
       >
         <line
           x1={padX}
@@ -616,6 +642,7 @@ export function WebRumDashboard() {
 
   const [selectedBeacon, setSelectedBeacon] = useState(null)
   const [beaconsPage, setBeaconsPage] = useState(1)
+  const [routesPage, setRoutesPage] = useState(1)
   const [cachedRecentBeacons, setCachedRecentBeacons] = useState([])
   const [cachedCwvSummary, setCachedCwvSummary] = useState(null)
 
@@ -905,6 +932,14 @@ export function WebRumDashboard() {
     [netperfLinks],
   )
 
+  const totalRoutePages = Math.max(1, Math.ceil(filteredRouteRows.length / ROUTES_PAGE_SIZE))
+  const safeRoutesPage = Math.min(routesPage, totalRoutePages)
+  const routesPageStart = (safeRoutesPage - 1) * ROUTES_PAGE_SIZE
+  const pagedRouteRows = useMemo(
+    () => filteredRouteRows.slice(routesPageStart, routesPageStart + ROUTES_PAGE_SIZE),
+    [filteredRouteRows, routesPageStart],
+  )
+
   const totalBeaconPages = Math.max(1, Math.ceil(filteredBeacons.length / BEACONS_PAGE_SIZE))
   const safeBeaconsPage = Math.min(beaconsPage, totalBeaconPages)
   const beaconsPageStart = (safeBeaconsPage - 1) * BEACONS_PAGE_SIZE
@@ -915,6 +950,7 @@ export function WebRumDashboard() {
 
   useEffect(() => {
     setBeaconsPage(1)
+    setRoutesPage(1)
   }, [
     filters.state.timeWindow,
     filters.state.webPropertyId,
@@ -1368,62 +1404,101 @@ export function WebRumDashboard() {
           </Card>
         ) : null}
 
-        <Card compact className="sr-rum-table-card">
+        <Card compact className="sr-rum-table-card" data-rum-section="route-hotspots">
           <div className="sr-rum-section-card">
             <div className="sr-rum-section-head">
               <span className="sr-rum-section-title">Route Hotspots</span>
-              <span className="sr-rum-cell-sub">Grouped by normalized metric_path</span>
+              <span className="sr-rum-cell-sub">
+                {filteredRouteRows.length === 0
+                  ? "Grouped by normalized metric_path"
+                  : `Showing ${INT_FORMATTER.format(routesPageStart + 1)}–${INT_FORMATTER.format(routesPageStart + pagedRouteRows.length)} of ${INT_FORMATTER.format(filteredRouteRows.length)} · grouped by normalized metric_path`}
+              </span>
             </div>
             {filteredRouteRows.length === 0 ? (
               <NonIdealState icon={<SearchIcon size={24} />} title="No matching routes" />
             ) : (
-              <HTMLTable striped compact className="sr-rum-table">
-                <thead>
-                  <tr>
-                    <th>Route</th>
-                    <th>Beacons</th>
-                    <th>LCP p75</th>
-                    <th>INP p75</th>
-                    <th>CLS p75</th>
-                    <th>Errors</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredRouteRows.map((row, idx) => {
-                    const routeLcp = evaluateCwvThreshold(
-                      row.p75_lcp_ms,
-                      thresholds.lcpGood,
-                      thresholds.lcpPoor,
-                    )
-                    return (
-                      <tr key={`${row.canonical_origin || ""}-${row.metric_path || idx}`}>
-                        <td>
-                          <div className="sr-rum-cell-main">
-                            <strong>{row.metric_path || "/"}</strong>
-                            <span className="sr-rum-cell-sub">{row.canonical_origin || "—"}</span>
-                          </div>
-                        </td>
-                        <td>{INT_FORMATTER.format(numericValue(row.beacons) ?? 0)}</td>
-                        <td>
-                          <Tag minimal intent={routeLcp.intent}>
-                            {formatMs(row.p75_lcp_ms)}
-                          </Tag>
-                        </td>
-                        <td>{formatMs(row.p75_inp_ms)}</td>
-                        <td>{formatCls(row.p75_cls)}</td>
-                        <td>
-                          <Tag
-                            minimal
-                            intent={(numericValue(row.error_beacons) ?? 0) > 0 ? "danger" : "none"}
-                          >
-                            {INT_FORMATTER.format(numericValue(row.error_beacons) ?? 0)}
-                          </Tag>
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </HTMLTable>
+              <>
+                <HTMLTable striped compact className="sr-rum-table">
+                  <thead>
+                    <tr>
+                      <th>Route</th>
+                      <th>Beacons</th>
+                      <th>LCP p75</th>
+                      <th>INP p75</th>
+                      <th>CLS p75</th>
+                      <th>Errors</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pagedRouteRows.map((row, idx) => {
+                      const routeLcp = evaluateCwvThreshold(
+                        row.p75_lcp_ms,
+                        thresholds.lcpGood,
+                        thresholds.lcpPoor,
+                      )
+                      return (
+                        <tr key={`${row.canonical_origin || ""}-${row.metric_path || idx}`}>
+                          <td>
+                            <div className="sr-rum-cell-main">
+                              <strong>{row.metric_path || "/"}</strong>
+                              <span className="sr-rum-cell-sub">{row.canonical_origin || "—"}</span>
+                            </div>
+                          </td>
+                          <td>{INT_FORMATTER.format(numericValue(row.beacons) ?? 0)}</td>
+                          <td>
+                            <Tag minimal intent={routeLcp.intent}>
+                              {formatMs(row.p75_lcp_ms)}
+                            </Tag>
+                          </td>
+                          <td>{formatMs(row.p75_inp_ms)}</td>
+                          <td>{formatCls(row.p75_cls)}</td>
+                          <td>
+                            <Tag
+                              minimal
+                              intent={(numericValue(row.error_beacons) ?? 0) > 0 ? "danger" : "none"}
+                            >
+                              {INT_FORMATTER.format(numericValue(row.error_beacons) ?? 0)}
+                            </Tag>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </HTMLTable>
+
+                {totalRoutePages > 1 ? (
+                  <div
+                    data-rum-pagination="route-hotspots"
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      paddingTop: "10px",
+                      borderTop: "1px solid var(--sr-bp-line, rgba(148, 163, 184, 0.2))",
+                    }}
+                  >
+                    <span className="sr-rum-cell-sub">
+                      Page {safeRoutesPage} of {totalRoutePages}
+                    </span>
+                    <div style={{display: "flex", gap: "6px"}}>
+                      <Button
+                        small
+                        variant="outlined"
+                        text="Prev"
+                        disabled={safeRoutesPage <= 1}
+                        onClick={() => setRoutesPage((p) => Math.max(1, p - 1))}
+                      />
+                      <Button
+                        small
+                        variant="outlined"
+                        text="Next"
+                        disabled={safeRoutesPage >= totalRoutePages}
+                        onClick={() => setRoutesPage((p) => Math.min(totalRoutePages, p + 1))}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
         </Card>
