@@ -8,7 +8,7 @@ use std::io::{Write, stderr};
 use tokio::sync::watch;
 
 #[cfg(feature = "otel")]
-use serviceradar_log_collector::otel_pipeline::{OtelEnvOverrides, resolve_active_otel_overrides};
+use serviceradar_log_collector::otel_pipeline::resolve_active_otel_overrides;
 #[cfg(test)]
 use serviceradar_log_collector::unexpected_pipeline_exit;
 use serviceradar_log_collector::{
