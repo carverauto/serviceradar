@@ -96,8 +96,21 @@ def openssl(*args):
 
 
 class GnmiCollectorDemoContractTest(unittest.TestCase):
-    def test_demo_overlay_deploys_isolated_two_replica_pool(self):
+    def test_demo_overlay_keeps_in_cluster_gnmi_collector_disabled(self):
         release = render_release({}, namespace=NAMESPACE, values_files=DEMO_VALUES)
+        deployments = [
+            doc
+            for doc in release
+            if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "serviceradar-gnmi-collector"
+        ]
+        self.assertEqual(deployments, [])
+
+    def test_enabling_gnmi_collector_on_demo_overlay_isolates_network_policy(self):
+        release = render_release(
+            {"gnmiCollector.enabled": True, "gnmiCollector.replicaCount": 2},
+            namespace=NAMESPACE,
+            values_files=DEMO_VALUES,
+        )
         deployments = [
             doc
             for doc in release
