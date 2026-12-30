@@ -32,7 +32,7 @@ defmodule ServiceRadar.Edge.ProjectionWatermark do
 
     case repo.query!(sql, key(record)) do
       %{rows: []} -> false
-      %{rows: [[prior]]} -> DateTime.before?(produced_at, prior)
+      %{rows: [[prior]]} -> DateTime.before?(produced_at, to_utc_datetime(prior))
     end
   end
 
@@ -58,8 +58,11 @@ defmodule ServiceRadar.Edge.ProjectionWatermark do
     """
 
     %{rows: [[newest]]} = repo.query!(sql, key(record) ++ [produced_at])
-    DateTime.before?(produced_at, newest)
+    DateTime.before?(produced_at, to_utc_datetime(newest))
   end
+
+  defp to_utc_datetime(%DateTime{} = dt), do: dt
+  defp to_utc_datetime(%NaiveDateTime{} = ndt), do: DateTime.from_naive!(ndt, "Etc/UTC")
 
   defp key(%EdgeRecordV1{
          output_contract: %{contract_id: contract_id, contract_version: contract_version},

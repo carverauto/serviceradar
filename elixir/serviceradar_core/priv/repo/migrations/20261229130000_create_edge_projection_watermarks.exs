@@ -19,8 +19,8 @@ defmodule ServiceRadar.Repo.Migrations.CreateEdgeProjectionWatermarks do
       add(:contract_version, :integer, null: false, primary_key: true)
       add(:network_scope_id, :uuid, null: false, primary_key: true)
       add(:producer_assignment_id, :uuid, null: false, primary_key: true)
-      add(:newest_produced_at, :utc_datetime_usec, null: false)
-      add(:updated_at, :utc_datetime_usec, null: false, default: fragment("now()"))
+      add(:newest_produced_at, :timestamptz, null: false)
+      add(:updated_at, :timestamptz, null: false, default: fragment("now()"))
     end
 
     create(index(@table, [:newest_produced_at], prefix: @prefix))
