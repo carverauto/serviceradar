@@ -42,6 +42,7 @@ members = [
     "rust/ownership-index",
     "rust/powerdns",
     "rust/flow-collector",
+    "rust/flow-collector-addon",
     "rust/gnmi-collector",
     "rust/gnmi-addon",
     "rust/srql",

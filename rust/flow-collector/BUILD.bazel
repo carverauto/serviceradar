@@ -1,6 +1,7 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
 load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -37,14 +38,33 @@ cargo_build_script(
     deps = ["@crates//:tonic-prost-build"],
 )
 
-rust_binary(
-    name = "flow-collector",
-    srcs = glob(["src/**/*.rs"]),
+rust_library(
+    name = "serviceradar_flow_collector",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
     # Needed for include_str!("../flow-collector.json") in unit tests (and
     # rust_test(crate = ...) inherits compile_data from the crate).
     compile_data = ["flow-collector.json"],
-    crate_root = "src/main.rs",
+    crate_name = "serviceradar_flow_collector",
+    crate_root = "src/lib.rs",
     deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/cert-policy:cert_policy",
+        "//rust/jetstream-push:jetstream_push",
+        ":build_script",
+    ],
+)
+
+rust_binary(
+    name = "flow-collector",
+    srcs = ["src/main.rs"],
+    compile_data = ["flow-collector.json"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_flow_collector"] + all_crate_deps(
         cargo_only = True,
         normal = True,
     ) + [
@@ -57,16 +77,25 @@ rust_binary(
 rust_test(
     name = "flow_collector_test",
     compile_data = ["flow-collector.json"],
-    crate = ":flow-collector",
+    crate = ":serviceradar_flow_collector",
     # The stream permission tests run a real broker.
     data = ["//third_party/binaries:nats_server_linux_amd64"],
     env = {
         "NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)",
     },
-    # `crate` inherits the binary's srcs/deps/features/compile_data, so only
+    # `crate` inherits the library's srcs/deps/features/compile_data, so only
     # test-only extras belong here; re-listing normal deps duplicates the
     # inherited labels and puts the package in error. rcgen is the sole
     # dev-dependency (runtime-invented test PKI) and is not a normal dep.
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "flow_collector_bin_test",
+    crate = ":flow-collector",
     deps = all_crate_deps(
         cargo_only = True,
         normal_dev = True,

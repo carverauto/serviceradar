@@ -1,0 +1,344 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Flow Collector Add-on Configuration",
+  "description": "Operator configuration delivered over the Configure RPC and parsed by serviceradar-flow-collector-addon into a Config for serviceradar-flow-collector.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["nats", "listeners"],
+  "properties": {
+    "nats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "NATS server and JetStream connectivity settings.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(nats|tls)://",
+          "description": "NATS endpoint URL using nats:// or tls:// without embedded userinfo."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional JetStream domain."
+        },
+        "creds_file": {
+          "type": "string",
+          "description": "Optional path to a NATS .creds file."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional mTLS settings. Supply either all three *_file paths OR all three inline *_pem fields; mixed and partial configurations are rejected. Inline PEMs are materialized to mode-0600 temporary files for the active runtime only.",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "Path to the NATS CA certificate PEM file."
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "Path to the NATS client certificate PEM file."
+            },
+            "key_file": {
+              "type": "string",
+              "description": "Path to the NATS client private key PEM file."
+            },
+            "ca_pem": {
+              "type": "string",
+              "description": "Control-plane injected CA certificate PEM. Do not persist in an operator profile."
+            },
+            "cert_pem": {
+              "type": "string",
+              "description": "Control-plane injected client certificate PEM. Do not persist in an operator profile."
+            },
+            "key_pem": {
+              "type": "string",
+              "description": "Control-plane injected client private key PEM. Do not persist in an operator profile."
+            }
+          }
+        }
+      }
+    },
+    "stream_name": {
+      "type": "string",
+      "minLength": 1,
+      "default": "flows",
+      "description": "Dedicated JetStream stream name for flow batches."
+    },
+    "stream_subjects": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Optional additional concrete subjects to ensure on the flows stream."
+    },
+    "stream_max_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10737418240,
+      "description": "JetStream stream max_bytes limit."
+    },
+    "stream_max_age_secs": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 21600,
+      "description": "JetStream stream max_age limit in seconds."
+    },
+    "stream_replicas": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 1,
+      "description": "JetStream stream replica count."
+    },
+    "partition": {
+      "type": "string",
+      "minLength": 1,
+      "default": "default",
+      "description": "Partition identifier for host-slice filtering."
+    },
+    "channel_size": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 10000,
+      "description": "Default bounded per-listener mpsc queue capacity."
+    },
+    "batch_size": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 100,
+      "description": "Maximum flow messages per FlowBatch."
+    },
+    "publish_timeout_ms": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 5000,
+      "description": "JetStream publish acknowledgement timeout in milliseconds."
+    },
+    "rehome_state_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path to persist in-progress subject rehome state."
+    },
+    "ready_state_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional path for the publisher readiness marker file."
+    },
+    "metrics_addr": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional Prometheus metrics listener socket address (host:port)."
+    },
+    "host_slices": {
+      "type": "array",
+      "description": "Optional per-host flow slice definitions for netprobe attribution.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["agent_id"],
+        "properties": {
+          "agent_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "partition": {
+            "type": "string",
+            "minLength": 1,
+            "default": "default"
+          },
+          "host_ips": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "host_network_visibility": {
+            "type": "string",
+            "enum": ["enabled", "unavailable"],
+            "default": "unavailable"
+          }
+        }
+      }
+    },
+    "host_slice_allowlist": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Allowlist of agent IDs permitted to receive host-slice fan-out."
+    },
+    "listeners": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One or more NetFlow, sFlow, or IPFIX-over-TLS listeners.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["protocol", "listen_addr", "subject"],
+            "properties": {
+              "protocol": {
+                "const": "sflow"
+              },
+              "listen_addr": {
+                "type": "string",
+                "minLength": 1
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1
+              },
+              "buffer_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "channel_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_samples_per_datagram": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_sampling_rate": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["protocol", "listen_addr", "subject"],
+            "properties": {
+              "protocol": {
+                "const": "netflow"
+              },
+              "listen_addr": {
+                "type": "string",
+                "minLength": 1
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1
+              },
+              "allow_unauthenticated_templates": {
+                "type": "boolean",
+                "default": false
+              },
+              "buffer_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "channel_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_templates": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_template_fields": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "pending_flows": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "max_pending_flows": { "type": "integer", "minimum": 1 },
+                  "max_entries_per_template": { "type": "integer", "minimum": 1 },
+                  "max_entry_size_bytes": { "type": "integer", "minimum": 1 },
+                  "ttl_secs": { "type": "integer", "minimum": 1 }
+                }
+              },
+              "default_sampling_rate": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "max_sampling_rate": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "sampling_rate_overrides": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "max_sources": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["protocol", "listen_addr", "subject", "cert_file", "key_file", "client_ca_file", "exporters"],
+            "properties": {
+              "protocol": {
+                "const": "ipfix_tls"
+              },
+              "listen_addr": {
+                "type": "string",
+                "minLength": 1
+              },
+              "subject": {
+                "type": "string",
+                "minLength": 1
+              },
+              "channel_size": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "cert_file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "key_file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "client_ca_file": {
+                "type": "string",
+                "minLength": 1
+              },
+              "exporters": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "max_sessions": { "type": "integer", "minimum": 1 },
+              "max_sessions_per_exporter": { "type": "integer", "minimum": 1 },
+              "handshake_timeout_secs": { "type": "integer", "minimum": 1 },
+              "read_timeout_secs": { "type": "integer", "minimum": 1 },
+              "max_message_size": { "type": "integer", "minimum": 16 },
+              "max_sources": { "type": "integer", "minimum": 1 },
+              "max_templates": { "type": "integer", "minimum": 1 },
+              "max_template_fields": { "type": "integer", "minimum": 1 },
+              "pending_flows": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "max_pending_flows": { "type": "integer", "minimum": 1 },
+                  "max_entries_per_template": { "type": "integer", "minimum": 1 },
+                  "max_entry_size_bytes": { "type": "integer", "minimum": 1 },
+                  "ttl_secs": { "type": "integer", "minimum": 1 }
+                }
+              },
+              "default_sampling_rate": { "type": "integer", "minimum": 1 },
+              "max_sampling_rate": { "type": "integer", "minimum": 1 }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

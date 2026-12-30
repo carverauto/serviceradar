@@ -7074,6 +7074,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serviceradar-flow-collector-addon"
+version = "0.1.0"
+dependencies = [
+ "addon-sdk",
+ "anyhow",
+ "async-trait",
+ "hex",
+ "serde",
+ "serde_json",
+ "serviceradar-flow-collector",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "serviceradar-flowgger"
 version = "0.0.0"
 dependencies = [

@@ -1130,6 +1130,7 @@ _TEST_RUNTIME_DATA = glob(
     # stage it. Attribution load_columns coverage reads these files.
     "//elixir/serviceradar_core/priv/starrocks:schema_sql",
     "//addons/bumblebee-scan:bumblebee_scan_manifest",
+    "//addons/flow-collector:flow_collector_manifest",
     "//addons/gnmi-collector:gnmi_collector_manifest",
     "//addons/netprobe:netprobe_manifest",
     "//addons/otel-collector:otel_collector_manifest",
@@ -1383,6 +1384,7 @@ CORE_SRCS = [
     # under their own package path, which is what makes the five-levels-up path
     # resolve here the same way it resolves to the repo root under plain mix.
     "//addons/bumblebee-scan:bumblebee_scan_manifest",
+    "//addons/flow-collector:flow_collector_manifest",
     "//addons/gnmi-collector:gnmi_collector_manifest",
     "//addons/netprobe:netprobe_manifest",
     "//addons/otel-collector:otel_collector_manifest",

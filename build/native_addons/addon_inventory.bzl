@@ -259,4 +259,23 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge NetFlow/sFlow/IPFIX flow collector add-on (flow-collector:v1).
+        # Runs serviceradar-flow-collector as an unprivileged agent-sidecar
+        # go-plugin binary packaged as a signed per-arch pushed-artifact bundle.
+        "name": "flow_collector_addon_bundle",
+        "addon_id": "flow-collector",
+        "repository_name": "serviceradar-addon-flow-collector",
+        "language": "rust",
+        "binary": "//rust/flow-collector-addon:serviceradar-flow-collector-addon",
+        "binary_name": "serviceradar-flow-collector-addon",
+        "platforms": [
+            ("linux", "amd64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/flow-collector:addon.yaml"),
+            ("config.schema.json", "//addons/flow-collector:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]
