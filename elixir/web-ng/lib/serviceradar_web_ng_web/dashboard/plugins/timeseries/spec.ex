@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Spec do
     ifOutUcastPkts
     ifHCInUcastPkts
     ifHCOutUcastPkts
+    gnmi.interface.in_octets
+    gnmi.interface.out_octets
   )
 
   def parse_timeseries_spec(%{"suggestions" => suggestions}) when is_list(suggestions) do

@@ -3,11 +3,20 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
 
   alias ServiceRadar.Inventory.InterfaceMetrics
 
-  @error_counters ~w(ifInErrors ifOutErrors)
+  @gnmi_traffic_counters ~w(gnmi.interface.in_octets gnmi.interface.out_octets)
+  @gnmi_byte_gauges ~w(gnmi.interface.mtu gnmi.qos.buffer_watermark)
+  @error_counters ~w(
+    ifInErrors ifOutErrors
+    gnmi.interface.in_errors gnmi.interface.out_errors gnmi.interface.fcs_errors
+  )
   @packet_counters ~w(
     network.packets_recv network.packets_sent
     ifInUcastPkts ifOutUcastPkts ifInMulticastPkts ifOutMulticastPkts
     ifInBroadcastPkts ifOutBroadcastPkts ifInDiscards ifOutDiscards
+    gnmi.interface.in_discards gnmi.interface.out_discards
+    gnmi.qos.ecn_marked gnmi.qos.pfc_rx gnmi.qos.pfc_tx
+    gnmi.qos.cnp_rx gnmi.qos.cnp_tx gnmi.qos.queue_drops
+    gnmi.transceiver.post_fec_uncorrectable
   )
 
   @counter_max_32 4_294_967_295.0
@@ -50,6 +59,9 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
       rate_mode == :counter ->
         if traffic_series?(series), do: :bytes_per_sec, else: :count_per_sec
 
+      rate_mode == :rate and gnmi_traffic_series?(series) ->
+        :bits_per_sec
+
       rate_mode == :rate and traffic_series?(series) ->
         :bytes_per_sec
 
@@ -61,6 +73,9 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
 
       explicit_unit != nil ->
         explicit_unit
+
+      series_base_name(series) in @gnmi_byte_gauges ->
+        :bytes
 
       percent_field?(spec) ->
         :percent
@@ -122,17 +137,34 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   def humanize_series_name(name), do: name
 
   def traffic_series?(name) when is_binary(name) do
-    series_base_name(name) in ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets network.bytes_recv network.bytes_sent)
+    series_base_name(name) in ~w(
+      ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets
+      network.bytes_recv network.bytes_sent
+      gnmi.interface.in_octets gnmi.interface.out_octets
+    )
   end
 
   def traffic_series?(_), do: false
 
-  def compute_utilization(value, max_speed) when is_number(value) and is_number(max_speed) and max_speed > 0 do
+  defp gnmi_traffic_series?(name) when is_binary(name) do
+    series_base_name(name) in @gnmi_traffic_counters
+  end
+
+  defp gnmi_traffic_series?(_), do: false
+
+  def compute_utilization(value, max_speed, unit \\ :bytes_per_sec)
+
+  def compute_utilization(value, max_speed, :bits_per_sec)
+      when is_number(value) and is_number(max_speed) and max_speed > 0 do
+    compute_utilization(value, max_speed * 8, :bytes_per_sec)
+  end
+
+  def compute_utilization(value, max_speed, _unit) when is_number(value) and is_number(max_speed) and max_speed > 0 do
     percentage = value / max_speed * 100
     Float.round(percentage, 1)
   end
 
-  def compute_utilization(_, _), do: nil
+  def compute_utilization(_, _, _), do: nil
 
   def utilization_badge_variant(pct) when pct >= 90, do: "error"
   def utilization_badge_variant(pct) when pct >= 75, do: "warning"
@@ -155,6 +187,27 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Metrics do
   defp humanize_base_series_name("ifHCOutOctets"), do: "Outbound Traffic"
   defp humanize_base_series_name("ifHCInUcastPkts"), do: "Inbound Packets"
   defp humanize_base_series_name("ifHCOutUcastPkts"), do: "Outbound Packets"
+  defp humanize_base_series_name("gnmi.interface.in_octets"), do: "Inbound Traffic"
+  defp humanize_base_series_name("gnmi.interface.out_octets"), do: "Outbound Traffic"
+  defp humanize_base_series_name("gnmi.interface.in_errors"), do: "Inbound Errors"
+  defp humanize_base_series_name("gnmi.interface.out_errors"), do: "Outbound Errors"
+  defp humanize_base_series_name("gnmi.interface.in_discards"), do: "Inbound Discards"
+  defp humanize_base_series_name("gnmi.interface.out_discards"), do: "Outbound Discards"
+  defp humanize_base_series_name("gnmi.interface.fcs_errors"), do: "FCS Errors"
+  defp humanize_base_series_name("gnmi.interface.mtu"), do: "Interface MTU"
+  defp humanize_base_series_name("gnmi.qos.ecn_marked"), do: "ECN Marked"
+  defp humanize_base_series_name("gnmi.qos.pfc_rx"), do: "PFC Pause RX"
+  defp humanize_base_series_name("gnmi.qos.pfc_tx"), do: "PFC Pause TX"
+  defp humanize_base_series_name("gnmi.qos.cnp_rx"), do: "RoCE CNP RX"
+  defp humanize_base_series_name("gnmi.qos.cnp_tx"), do: "RoCE CNP TX"
+  defp humanize_base_series_name("gnmi.qos.queue_drops"), do: "Queue Drops"
+  defp humanize_base_series_name("gnmi.qos.buffer_watermark"), do: "Buffer Watermark"
+  defp humanize_base_series_name("gnmi.transceiver.tx_power"), do: "TX Optical Power"
+  defp humanize_base_series_name("gnmi.transceiver.rx_power"), do: "RX Optical Power"
+  defp humanize_base_series_name("gnmi.transceiver.temperature"), do: "Transceiver Temp"
+  defp humanize_base_series_name("gnmi.transceiver.voltage"), do: "Transceiver Voltage"
+  defp humanize_base_series_name("gnmi.transceiver.pre_fec_ber"), do: "Pre-FEC BER"
+  defp humanize_base_series_name("gnmi.transceiver.post_fec_uncorrectable"), do: "Post-FEC Uncorrectable"
   defp humanize_base_series_name(name), do: name
 
   defp counter_in?(name, counters) when is_binary(name) do

@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNG.SRQLParityShape do
     "disk_metrics" => ~w(disk_metrics disk),
     "process_metrics" => ~w(process_metrics processes),
     "snmp_metrics" => ~w(snmp_metrics snmp),
+    "gnmi_metrics" => ~w(gnmi_metrics gnmi_metric gnmi),
     "netperf_metrics" => ~w(netperf_metrics netperf),
     "logs" => ~w(logs),
     "events" => ~w(events activity),

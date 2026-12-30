@@ -43,6 +43,14 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
 
   @gnmi_default_counters ~w(gnmi.interface.in_octets gnmi.interface.out_octets)
 
+  @gnmi_error_metrics ~w(
+    gnmi.interface.in_errors
+    gnmi.interface.out_errors
+    gnmi.interface.in_discards
+    gnmi.interface.out_discards
+    gnmi.interface.fcs_errors
+  )
+
   @gnmi_qos_metrics ~w(
     gnmi.qos.ecn_marked
     gnmi.qos.pfc_rx
@@ -65,6 +73,9 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
 
   @doc "All supported gNMI gauge metric names."
   def gnmi_gauge_metrics, do: @gnmi_gauge_metrics
+
+  @doc "Interface error and discard counter names."
+  def gnmi_error_metrics, do: @gnmi_error_metrics
 
   @doc "RoCEv2 / Lossless QoS counter names."
   def gnmi_qos_metrics, do: @gnmi_qos_metrics
@@ -283,9 +294,16 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
 
   def build_gnmi_gauge_query(_device_uid, _interface_name, _metric_names, _opts), do: nil
 
+  @doc "Builds an SRQL `in:gnmi_metrics` query for interface error and discard counters."
+  def build_gnmi_errors_query(device_uid, interface_name, opts \\ []) do
+    exclude = opts |> Keyword.get(:exclude, []) |> selected_metrics(:gnmi)
+    build_gnmi_counter_query(device_uid, interface_name, @gnmi_error_metrics -- exclude, opts)
+  end
+
   @doc "Builds an SRQL `in:gnmi_metrics` query for RoCEv2 / lossless QoS counters."
   def build_gnmi_qos_query(device_uid, interface_name, opts \\ []) do
-    build_gnmi_counter_query(device_uid, interface_name, @gnmi_qos_metrics, opts)
+    exclude = opts |> Keyword.get(:exclude, []) |> selected_metrics(:gnmi)
+    build_gnmi_counter_query(device_uid, interface_name, @gnmi_qos_metrics -- exclude, opts)
   end
 
   @doc "Builds an SRQL `in:gnmi_metrics` query for Optics / Transceiver DOM gauges."

@@ -646,6 +646,48 @@ pub fn metrics(anchor: Anchor) -> Vec<MetricRow> {
         }
     }
 
+    // 9b2. gNMI streaming interface octet counters and MTU gauge on Ethernet1/1.
+    for (metric_name, step_bytes) in [
+        ("gnmi.interface.in_octets", 1.2e6),
+        ("gnmi.interface.out_octets", 4.5e5),
+    ] {
+        let series = Series {
+            gateway: GATEWAY_1,
+            agent: AGENT_1,
+            device: DEVICE_A,
+            metric_type: "gnmi",
+            metric_name,
+            if_index: None,
+            counter_width: Some(64),
+            tags: Some(r#"{"source":"gnmi","interface":"Ethernet1/1"}"#.into()),
+            metadata: None,
+            target_device_ip: None,
+            key_suffix: "gnmi-eth1-1",
+        };
+        for poll in 0..60_i64 {
+            rows.push(series.row(
+                anchor.at(poll * POLL_SECONDS),
+                1.0e8 + step_bytes * poll as f64,
+            ));
+        }
+    }
+    let gnmi_mtu = Series {
+        gateway: GATEWAY_1,
+        agent: AGENT_1,
+        device: DEVICE_A,
+        metric_type: "gnmi",
+        metric_name: "gnmi.interface.mtu",
+        if_index: None,
+        counter_width: None,
+        tags: Some(r#"{"source":"gnmi","interface":"Ethernet1/1"}"#.into()),
+        metadata: None,
+        target_device_ip: None,
+        key_suffix: "gnmi-eth1-1-mtu",
+    };
+    for poll in (0..60_i64).step_by(5) {
+        rows.push(gnmi_mtu.row(anchor.at(poll * POLL_SECONDS), 9216.0));
+    }
+
     // 9c. Sweep availability of one device probed at two addresses by one agent: the first
     //     answers every sweep but one, the second never answers. A per-address series keeps
     //     them apart, so a backend that ignores `target_device_ip` folds them into one series.

@@ -437,6 +437,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               device_uid={@device_uid}
               timezone={@current_scope.user.timezone}
               interface_metrics={@interface_metrics}
+              interface_metrics_time_range={@interface_metrics_time_range}
               loading={
                 DeviceTabRuntime.tab_content_loading?(
                   @interfaces_loading,

@@ -127,7 +127,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
     chart_left_pad = Paths.chart_left_pad(y_ticks)
     geometry = geometry_with_window(%{chart_left_pad: chart_left_pad}, Map.get(opts, :time_window))
     paths = chart_points |> Paths.chart_paths(y_domain, Map.put(geometry, :gaps, gaps)) |> Map.merge(raw_stats)
-    utilization = Metrics.compute_utilization(paths.avg, effective_max)
+    utilization = Metrics.compute_utilization(paths.avg, effective_max, unit)
 
     %{
       series: display_name,

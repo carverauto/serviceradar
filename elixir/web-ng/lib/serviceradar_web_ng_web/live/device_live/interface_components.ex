@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:device_uid, :string, required: true)
   attr(:timezone, :string, required: true)
   attr(:interface_metrics, :map, default: nil)
+  attr(:interface_metrics_time_range, :string, default: nil)
   attr(:loading, :boolean, default: false)
   attr(:metrics_loading, :boolean, default: false)
   attr(:discovery_job, :any, default: nil)
@@ -94,6 +95,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
     <InterfaceMetricsSection.interface_metrics_section
       :if={!@loading && @interface_metrics}
       metrics={@interface_metrics}
+      time_range={@interface_metrics_time_range}
       can_edit={@can_edit}
       device_uid={@device_uid}
       timezone={@timezone}

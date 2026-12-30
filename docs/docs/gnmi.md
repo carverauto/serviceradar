@@ -240,7 +240,20 @@ target or a failed delivery. The request, reply and CLI report remain JSON.
 3. **Step 3 -- Device Details > Interfaces**:
    Review discovered interfaces with the `:gnmi` source badge (and
    `gNMI Candidate` badge on unconfigured candidates), run **Test Capabilities**,
-   and inspect bps rates, MTU, RoCEv2 QoS, and transceiver DOM charts.
+   and inspect the interface charts. With no favorites, the tab previews up to
+   four gNMI interfaces automatically. Star interfaces to show your favorites
+   instead.
+
+On **Device Details > Interfaces** and **Interface Details**, active gNMI
+charts refresh every 10 seconds over the LiveView WebSocket. The default
+window is **1h**. Select **15m**, **1h**, **6h**, or **24h** to change the
+range without changing the collector's sampling interval.
+
+The traffic charts show inbound and outbound bits per second. Utilization
+compares that rate with the link speed in bits per second. **Errors & Discards**
+shows interface and FCS errors per second and discards per second. Depending
+on the available samples, you can also inspect MTU in bytes, RoCEv2 QoS
+counters, and transceiver DOM readings.
 
 ## AI Fabric and GPU Cluster Capabilities (`otel-nv` Parity)
 
@@ -430,11 +443,8 @@ in:events log_provider:(gnmi-collector,gnmi-capabilities) time:last_24h sort:tim
   `InterfaceLive.MetricsQuery` matches `tags.interface` directly against
   inventory `if_name` / `if_descr` without fabricating an `if_index` and without
   double-counting SNMP and gNMI rows for the same interface.
-- **Query-time rate & reset suppression**: Bitrates (`bps`) are derived at query
-  time from cumulative `uint64` counter deltas over positive elapsed device
-  time. Whenever `value < previous_value` (counter reset/rollover), or across
-  staleness gaps, reconnect boundaries, or `series_key` switches, SRQL returns
-  `NULL` rather than fabricating zero or negative spikes.
+- See the [SRQL reference](./srql-language-reference.md#gnmi_metrics) for
+  counter units and when SRQL suppresses rates.
 
 ## Performance and Synthetic Benchmark Honesty
 

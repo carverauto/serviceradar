@@ -101,9 +101,49 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Page do
             class="sr-ui-card bg-sr-surface border border-sr-line"
           >
             <div class="sr-ui-card-body">
-              <h2 class="sr-ui-card-title text-lg">
-                <.icon name="hero-chart-bar" class="size-5 text-sr-brand" /> Metrics History
-              </h2>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="sr-ui-card-title text-lg flex flex-wrap items-center gap-2">
+                  <.icon name="hero-chart-bar" class="size-5 text-sr-brand" /> Metrics History
+                  <.ui_badge :if={@metric_source == :gnmi} variant="info" size="xs">gNMI</.ui_badge>
+                  <span
+                    :if={@metric_source == :gnmi}
+                    id="interface-gnmi-live-indicator"
+                    class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-400"
+                    title="Streaming live updates over LiveView WebSocket every 10 seconds"
+                  >
+                    <span class="size-1.5 rounded-full bg-emerald-400 animate-pulse" /> Live · 10s
+                  </span>
+                </h2>
+                <div
+                  :if={@metric_source == :gnmi}
+                  id="interface-detail-window-selector"
+                  class="flex items-center gap-1"
+                >
+                  <% active_range = Map.get(assigns, :metrics_time_range) || "last_1h" %>
+                  <button
+                    :for={
+                      {value, label} <- [
+                        {"last_15m", "15m"},
+                        {"last_1h", "1h"},
+                        {"last_6h", "6h"},
+                        {"last_24h", "24h"}
+                      ]
+                    }
+                    type="button"
+                    phx-click="set_interface_metrics_time_range"
+                    phx-value-range={value}
+                    class={[
+                      "rounded-md px-2 py-0.5 text-xs font-medium transition-colors",
+                      if(active_range == value,
+                        do: "bg-sr-brand text-white",
+                        else: "text-sr-muted hover:bg-sr-subtle hover:text-sr-ink"
+                      )
+                    ]}
+                  >
+                    {label}
+                  </button>
+                </div>
+              </div>
 
               <%!-- Error state --%>
               <div :if={@metrics.error} class="py-4">
