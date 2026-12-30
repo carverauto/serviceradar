@@ -28,7 +28,11 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   @default_horizon_seconds 90 * 24 * 60 * 60
   @default_min_points 24
   @default_seasonal_period 24
-  @interface_octet_metrics ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets)
+  @snmp_interface_octet_metrics ~w(ifInOctets ifOutOctets ifHCInOctets ifHCOutOctets)
+  @gnmi_interface_octet_metrics ~w(gnmi.interface.in_octets gnmi.interface.out_octets)
+  @interface_octet_metrics @snmp_interface_octet_metrics ++ @gnmi_interface_octet_metrics
+  @inbound_interface_metrics ~w(ifInOctets ifHCInOctets gnmi.interface.in_octets)
+  @outbound_interface_metrics ~w(ifOutOctets ifHCOutOctets gnmi.interface.out_octets)
 
   # SNMP octet counters wrap/reset; the hourly rollup then reports astronomically high
   # per-second "rates" for the affected bucket. Converted to utilization these become
@@ -117,29 +121,29 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
     runner = Keyword.get(opts, :runner, SRQLRunner)
     runner_opts = Keyword.get(opts, :runner_opts, [])
 
-    case fetch_row_groups(runner, source, runner_opts, opts) do
-      {:ok, row_groups} ->
-        Enum.reduce_while(row_groups, :ok, fn {_resource_key, rows}, :ok ->
-          case forecast_rows(source, rows, opts) do
-            {:ok, attrs} ->
-              attrs
-              |> persist_and_emit(opts)
-              |> case do
-                :ok ->
-                  emit_source_telemetry(source, attrs, length(rows), :ok)
-                  {:cont, :ok}
+    with {:ok, row_groups} <- fetch_row_groups(runner, source, runner_opts, opts),
+         {:ok, candidates} <- prepare_source_candidates(source, row_groups, opts) do
+      Enum.reduce_while(candidates, :ok, fn {_resource_key, rows, context, extra_metadata}, :ok ->
+        case forecast_rows(source, rows, opts, context, extra_metadata) do
+          {:ok, attrs} ->
+            attrs
+            |> persist_and_emit(opts)
+            |> case do
+              :ok ->
+                emit_source_telemetry(source, attrs, length(rows), :ok)
+                {:cont, :ok}
 
-                {:error, reason} ->
-                  emit_source_error_telemetry(source, :persist, reason)
-                  {:halt, {:error, reason}}
-              end
+              {:error, reason} ->
+                emit_source_error_telemetry(source, :persist, reason)
+                {:halt, {:error, reason}}
+            end
 
-            {:error, reason} ->
-              emit_source_error_telemetry(source, :forecast, reason)
-              {:halt, {:error, reason}}
-          end
-        end)
-
+          {:error, reason} ->
+            emit_source_error_telemetry(source, :forecast, reason)
+            {:halt, {:error, reason}}
+        end
+      end)
+    else
       # A warehouse-only dataset has nothing to forecast from while StarRocks
       # is off. That is a configured state, so the source is skipped
       # instead of failing the whole run and taking the other sources with it.
@@ -151,6 +155,10 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
         )
 
         :ok
+
+      {:error, {:context, reason}} ->
+        emit_source_error_telemetry(source, :forecast, reason)
+        {:error, reason}
 
       {:error, reason} ->
         Logger.warning(
@@ -167,10 +175,53 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   defp fetch_row_groups(runner, source, runner_opts, opts) do
     opts = Keyword.put_new(opts, :max_history_pages, 100_000)
 
+    with {:ok, primary_groups} <-
+           fetch_query_groups(runner, source.query, source, runner_opts, opts),
+         {:ok, merged_groups} <-
+           fetch_companion_gnmi_groups(primary_groups, runner, source, runner_opts, opts) do
+      {:ok, finalize_source_groups(merged_groups, source)}
+    end
+  end
+
+  defp fetch_companion_gnmi_groups(
+         groups,
+         runner,
+         %Source{gnmi_query: gnmi_query} = source,
+         runner_opts,
+         opts
+       )
+       when is_binary(gnmi_query) and gnmi_query != "" do
+    case fetch_query_groups(runner, gnmi_query, source, runner_opts, opts) do
+      {:ok, gnmi_groups} ->
+        merged =
+          Enum.reduce(gnmi_groups, groups, fn {key, rows}, acc ->
+            Map.update(acc, key, rows, &(&1 ++ rows))
+          end)
+
+        {:ok, merged}
+
+      {:error, :starrocks_required} ->
+        Logger.info(
+          "Capacity forecast gNMI query skipped; dataset requires StarRocks " <>
+            "source=#{source.name}",
+          source: source.name
+        )
+
+        {:ok, groups}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp fetch_companion_gnmi_groups(groups, _runner, _source, _runner_opts, _opts),
+    do: {:ok, groups}
+
+  defp fetch_query_groups(runner, query, source, runner_opts, opts) do
     if function_exported?(runner, :query_page, 2) do
       PagedQuery.fetch(
         runner,
-        source.query,
+        query,
         runner_opts,
         opts,
         %{},
@@ -180,14 +231,14 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
         fn other -> {:unexpected_capacity_forecast_page, other} end
       )
     else
-      case runner.query(source.query, runner_opts) do
+      case runner.query(query, runner_opts) do
         {:ok, rows} when is_list(rows) -> {:ok, group_rows(rows, source)}
         other -> other
       end
     end
   end
 
-  defp forecast_rows(%Source{} = source, rows, opts) do
+  defp forecast_rows(%Source{} = source, rows, opts, resolved_context, extra_metadata) do
     source = apply_capacity_config(source, opts)
     forecasted_at = Keyword.fetch!(opts, :forecasted_at)
     horizon_seconds = Keyword.fetch!(opts, :horizon_seconds)
@@ -214,11 +265,18 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
           "key_fields" => source.key_fields,
           "sustained_statistic" => source.sustained_statistic
         }
+        |> Map.merge(extra_metadata)
         |> Enum.reject(fn {_key, value} -> is_nil(value) end)
         |> Map.new()
     }
 
-    case value_context(source, first_row, opts) do
+    context_result =
+      case resolved_context do
+        :unresolved -> value_context(source, first_row, opts)
+        context when is_map(context) -> {:ok, context}
+      end
+
+    case context_result do
       {:ok, %{skip_reason: reason} = context} ->
         points =
           rows
@@ -1033,6 +1091,343 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
     Map.new(groups, fn {resource_key, rows} -> {resource_key, Enum.reverse(rows)} end)
   end
 
+  defp finalize_source_groups(groups, %Source{resource_type: "interface"} = source) do
+    Enum.reduce(groups, %{}, fn {key, rows}, acc ->
+      case normalize_gnmi_group_rows(rows, source) do
+        [] -> acc
+        normalized -> Map.put(acc, key, normalized)
+      end
+    end)
+  end
+
+  defp finalize_source_groups(groups, _source), do: groups
+
+  defp prepare_source_candidates(%Source{resource_type: "interface"} = source, row_groups, opts) do
+    row_groups
+    |> Enum.reduce_while({:ok, []}, fn {resource_key, rows}, {:ok, acc} ->
+      first_row = List.first(rows) || %{}
+
+      case value_context(source, first_row, opts) do
+        {:ok, context} ->
+          telemetry_source = interface_telemetry_source(first_row)
+          dedup_key = interface_dedup_key(first_row, context)
+
+          metadata =
+            maybe_put_gnmi_query(
+              %{
+                "telemetry_source" => telemetry_source,
+                "interface_name" => Map.get(context, :if_name) || interface_name(first_row)
+              },
+              telemetry_source,
+              source.gnmi_query
+            )
+
+          candidate = %{
+            resource_key: resource_key,
+            rows: rows,
+            context: context,
+            metadata: metadata,
+            telemetry_source: telemetry_source,
+            dedup_key: dedup_key,
+            valid_capacity?: valid_capacity?(context)
+          }
+
+          {:cont, {:ok, [candidate | acc]}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:context, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, candidates} ->
+        deduped =
+          candidates
+          |> Enum.reverse()
+          |> deduplicate_interface_candidates()
+          |> Enum.map(fn candidate ->
+            {candidate.resource_key, candidate.rows, candidate.context, candidate.metadata}
+          end)
+
+        {:ok, deduped}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp prepare_source_candidates(_source, row_groups, _opts) do
+    {:ok, Enum.map(row_groups, fn {key, rows} -> {key, rows, :unresolved, %{}} end)}
+  end
+
+  defp maybe_put_gnmi_query(metadata, "gnmi", gnmi_query)
+       when is_binary(gnmi_query) and gnmi_query != "",
+       do: Map.put(metadata, "query", gnmi_query)
+
+  defp maybe_put_gnmi_query(metadata, _source, _gnmi_query), do: metadata
+
+  defp deduplicate_interface_candidates(candidates) do
+    decisions =
+      candidates
+      |> Enum.reject(&is_nil(&1.dedup_key))
+      |> Enum.group_by(& &1.dedup_key)
+      |> Enum.reduce(%{}, fn {dedup_key, group}, acc ->
+        gnmi = Enum.filter(group, &(&1.telemetry_source == "gnmi"))
+        snmp = Enum.filter(group, &(&1.telemetry_source == "snmp"))
+
+        cond do
+          gnmi == [] or snmp == [] ->
+            acc
+
+          Enum.any?(gnmi, & &1.valid_capacity?) or not Enum.any?(snmp, & &1.valid_capacity?) ->
+            Map.put(acc, dedup_key, :prefer_gnmi)
+
+          true ->
+            Map.put(acc, dedup_key, :prefer_snmp)
+        end
+      end)
+
+    Enum.flat_map(candidates, fn candidate ->
+      case Map.get(decisions, candidate.dedup_key) do
+        :prefer_gnmi when candidate.telemetry_source == "snmp" ->
+          []
+
+        :prefer_gnmi when candidate.telemetry_source == "gnmi" ->
+          [update_in(candidate.metadata, &Map.put(&1, "deduplicated_sources", ["snmp"]))]
+
+        :prefer_snmp when candidate.telemetry_source == "gnmi" ->
+          []
+
+        :prefer_snmp when candidate.telemetry_source == "snmp" ->
+          [update_in(candidate.metadata, &Map.put(&1, "deduplicated_sources", ["gnmi"]))]
+
+        _ ->
+          [candidate]
+      end
+    end)
+  end
+
+  defp valid_capacity?(%{speed_bps: speed_bps}) when is_integer(speed_bps) and speed_bps > 0,
+    do: true
+
+  defp valid_capacity?(_context), do: false
+
+  defp interface_telemetry_source(row) do
+    metric_name = string_value(row, "metric_name")
+    metric_type = string_value(row, "metric_type")
+
+    if metric_name in @gnmi_interface_octet_metrics or metric_type == "gnmi" do
+      "gnmi"
+    else
+      "snmp"
+    end
+  end
+
+  defp interface_dedup_key(row, context) do
+    direction = interface_metric_direction(row)
+    device = present_string_value(context, :device_id) || interface_device_id(row)
+
+    partition =
+      present_string_value(context, :partition) || present_string_value(row, "partition")
+
+    interface_key =
+      present_string_value(context, :if_name) ||
+        interface_name(row) ||
+        case value(context, :if_index) || value(row, "if_index") do
+          idx when is_integer(idx) and idx > 0 -> "if#{idx}"
+          idx when is_binary(idx) and idx != "" -> "if#{idx}"
+          _ -> nil
+        end
+
+    if direction && device && interface_key do
+      {partition, device, interface_key, direction}
+    end
+  end
+
+  defp interface_metric_direction(row) do
+    case string_value(row, "metric_name") do
+      name when name in @inbound_interface_metrics -> "in"
+      name when name in @outbound_interface_metrics -> "out"
+      _ -> nil
+    end
+  end
+
+  defp normalize_gnmi_group_rows(rows, source) do
+    {raw_gnmi, other} = Enum.split_with(rows, &gnmi_raw_counter_row?(&1, source))
+
+    if raw_gnmi == [] do
+      rows
+    else
+      derived = derive_gnmi_hourly_rates(raw_gnmi, source)
+      other ++ derived
+    end
+  end
+
+  defp gnmi_raw_counter_row?(row, source) do
+    interface_telemetry_source(row) == "gnmi" and
+      is_nil(number_value(row, source.value_field)) and
+      is_number(raw_number_value(row, "value"))
+  end
+
+  defp derive_gnmi_hourly_rates(rows, source) do
+    rows
+    |> Enum.reject(&delta_row?/1)
+    |> Enum.flat_map(fn row ->
+      case {datetime_value(row, "timestamp") || datetime_value(row, source.bucket_field),
+            raw_number_value(row, "value")} do
+        {%DateTime{} = at, val} when is_number(val) ->
+          [
+            %{
+              at: at,
+              val: val,
+              metadata: decode_map(value(row, "metadata")),
+              stream_key: gnmi_stream_key(row),
+              row: row
+            }
+          ]
+
+        _ ->
+          []
+      end
+    end)
+    |> Enum.group_by(& &1.stream_key)
+    |> Enum.flat_map(fn {_stream_key, samples} ->
+      samples
+      |> Enum.sort_by(&point_time_micros/1)
+      |> pair_counter_deltas()
+    end)
+    |> Enum.group_by(fn entry -> truncate_to_hour(entry.at) end)
+    |> Enum.sort_by(fn {bucket, _entries} -> DateTime.to_unix(bucket, :microsecond) end)
+    |> Enum.map(fn {bucket, entries} ->
+      delta_sum = Enum.reduce(entries, 0.0, fn entry, acc -> acc + entry.delta_bytes end)
+      elapsed_sum = Enum.reduce(entries, 0.0, fn entry, acc -> acc + entry.elapsed_seconds end)
+      rate = delta_sum / elapsed_sum
+      sample_row = entries |> List.last() |> Map.fetch!(:row)
+
+      sample_row
+      |> Map.put("bucket", bucket)
+      |> Map.put(source.bucket_field, bucket)
+      |> Map.put("avg_rate_per_second", rate)
+      |> Map.put(source.value_field, rate)
+      |> Map.put("sample_count", length(entries) + 1)
+    end)
+  end
+
+  defp pair_counter_deltas([prev, curr | rest]) do
+    elapsed = DateTime.diff(curr.at, prev.at, :microsecond) / 1_000_000.0
+
+    entry =
+      if elapsed > 0 and prev.val >= 0 and curr.val >= 0 and curr.val >= prev.val and
+           not gnmi_discontinuity?(prev.metadata, curr.metadata) do
+        [
+          %{
+            at: curr.at,
+            delta_bytes: (curr.val - prev.val) * 1.0,
+            elapsed_seconds: elapsed,
+            row: curr.row
+          }
+        ]
+      else
+        []
+      end
+
+    entry ++ pair_counter_deltas([curr | rest])
+  end
+
+  defp pair_counter_deltas(_samples), do: []
+
+  defp gnmi_discontinuity?(prev_meta, curr_meta) do
+    flag_set?(curr_meta, "discontinuity") or
+      flag_set?(curr_meta, "reconnect") or
+      flag_set?(curr_meta, "gap") or
+      reset_anchor_changed?(prev_meta, curr_meta) or
+      start_time_changed?(prev_meta, curr_meta)
+  end
+
+  defp flag_set?(meta, key) when is_map(meta) do
+    case value(meta, key) do
+      val when val in [true, 1, "1", "true"] -> true
+      _ -> false
+    end
+  end
+
+  defp reset_anchor_changed?(prev_meta, curr_meta) do
+    curr = non_empty_string(value(curr_meta, "reset_anchor"))
+    prev = non_empty_string(value(prev_meta, "reset_anchor"))
+
+    cond do
+      is_nil(curr) -> false
+      String.downcase(curr) in ["reconnect", "gap", "reset", "true", "1"] -> true
+      curr != prev -> true
+      true -> false
+    end
+  end
+
+  defp start_time_changed?(prev_meta, curr_meta) do
+    curr = non_empty_string(value(curr_meta, "start_time_unix_nano"))
+    prev = non_empty_string(value(prev_meta, "start_time_unix_nano"))
+
+    not is_nil(curr) and not is_nil(prev) and curr != prev
+  end
+
+  defp non_empty_string(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_empty_string(value) when is_integer(value), do: Integer.to_string(value)
+  defp non_empty_string(_value), do: nil
+
+  defp gnmi_stream_key(row) do
+    {
+      string_value(row, "gateway_id"),
+      string_value(row, "agent_id"),
+      string_value(row, "device_id"),
+      string_value(row, "partition"),
+      string_value(row, "target_device_ip"),
+      string_value(row, "metric_type"),
+      string_value(row, "metric_name"),
+      string_value(row, "series_key"),
+      interface_name(row)
+    }
+  end
+
+  defp delta_row?(row) do
+    case value(row, "is_delta") do
+      val when val in [true, 1, "1", "true"] -> true
+      _ -> false
+    end
+  end
+
+  defp truncate_to_hour(%DateTime{} = dt) do
+    %{dt | minute: 0, second: 0, microsecond: {0, 0}}
+  end
+
+  defp decode_map(map) when is_map(map), do: map
+
+  defp decode_map(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, map} when is_map(map) -> map
+      _ -> %{}
+    end
+  end
+
+  defp decode_map(_other), do: %{}
+
+  defp raw_number_value(row, field) do
+    case value(row, field) do
+      val when is_integer(val) or is_float(val) -> val
+      val when is_binary(val) -> parse_raw_number(val)
+      _ -> nil
+    end
+  end
+
+  defp parse_raw_number(val) do
+    case Integer.parse(val) do
+      {int, ""} -> int
+      _ -> parse_float(val)
+    end
+  end
+
   defp latest_contiguous_points(points) do
     sorted_points = Enum.sort_by(points, &point_time_micros/1)
     gap_count = Enum.count(sorted_points, &Map.get(&1, :gap?, false))
@@ -1245,6 +1640,21 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
 
   defp resource_key(%Source{key_fields: []} = source, _row), do: source.name
 
+  defp resource_key(%Source{resource_type: "interface"} = source, row) do
+    if_index = present_string_value(row, "if_index")
+    if_name = interface_name(row)
+
+    values =
+      source.key_fields
+      |> Enum.flat_map(fn
+        "if_index" when is_nil(if_index) and is_binary(if_name) -> [if_name]
+        field -> [string_value(row, field)]
+      end)
+      |> Enum.reject(&(&1 in [nil, ""]))
+
+    Enum.join([source.name | values], ":")
+  end
+
   defp resource_key(%Source{} = source, row) do
     values =
       source.key_fields
@@ -1263,24 +1673,13 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   defp resource_id(%Source{key_fields: []} = source, _row), do: source.name
 
   defp resource_id(%Source{resource_type: "interface"} = source, row) do
-    device =
-      Enum.find_value(
-        [
-          "device_id",
-          "target_device_id",
-          "device_uid",
-          "source_device_uid",
-          "target_device_ip",
-          "host",
-          "agent_id"
-        ],
-        &present_string_value(row, &1)
-      )
-
+    device = interface_device_id(row)
     if_index = present_string_value(row, "if_index")
+    if_name = interface_name(row)
 
     cond do
       device && if_index -> "#{device}:if#{if_index}"
+      device && if_name -> "#{device}:#{if_name}"
       device -> device
       true -> resource_key(source, row)
     end
@@ -1290,6 +1689,41 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
     source.key_fields
     |> Enum.find_value(&present_string_value(row, &1))
     |> Kernel.||(resource_key(source, row))
+  end
+
+  defp interface_device_id(row) do
+    Enum.find_value(
+      [
+        "device_id",
+        "target_device_id",
+        "device_uid",
+        "source_device_uid",
+        "target_device_ip",
+        "host",
+        "agent_id"
+      ],
+      &present_string_value(row, &1)
+    )
+  end
+
+  defp interface_name(row) do
+    tags = decode_map(value(row, "tags"))
+
+    Enum.find_value(
+      [
+        value(row, "if_name"),
+        value(row, "interface"),
+        value(tags, "interface")
+      ],
+      fn
+        val when is_binary(val) ->
+          trimmed = String.trim(val)
+          if trimmed == "", do: nil, else: trimmed
+
+        _ ->
+          nil
+      end
+    )
   end
 
   # A key field that is present but blank (e.g. the sysmon series uid resolves to "")
@@ -1305,6 +1739,22 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   end
 
   defp resource_label(%Source{label_fields: []} = source, _row), do: source.name
+
+  defp resource_label(%Source{resource_type: "interface"} = source, row) do
+    if_index = present_string_value(row, "if_index")
+    if_name = interface_name(row)
+
+    source.label_fields
+    |> Enum.flat_map(fn
+      "if_index" when is_nil(if_index) and is_binary(if_name) -> [if_name]
+      field -> [string_value(row, field)]
+    end)
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> case do
+      [] -> resource_key(source, row)
+      values -> Enum.join(values, " / ")
+    end
+  end
 
   defp resource_label(%Source{} = source, row) do
     source.label_fields

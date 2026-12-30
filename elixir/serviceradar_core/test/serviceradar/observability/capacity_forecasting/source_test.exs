@@ -72,6 +72,9 @@ defmodule ServiceRadar.Observability.CapacityForecasting.SourceTest do
     assert interface_source.threshold == 90.0
     assert interface_source.sustained_statistic == "daily_p95"
 
+    assert interface_source.gnmi_query ==
+             ~s|in:timeseries_metrics metric_type:"gnmi" metric_name:("gnmi.interface.in_octets","gnmi.interface.out_octets") time:last_180d sort:timestamp:desc window_scan:true limit:50000|
+
     assert sources
            |> Enum.filter(&(&1.resource_type in ["cpu", "memory", "disk"]))
            |> Enum.all?(&(&1.value_unit == "percent"))
@@ -109,6 +112,19 @@ defmodule ServiceRadar.Observability.CapacityForecasting.SourceTest do
       })
 
     assert source.value_unit == "percent"
+    assert source.gnmi_query == nil
+
+    with_gnmi =
+      Source.from_config(%{
+        "name" => "interface_rate",
+        "resource_type" => "interface",
+        "metric_class" => "interface",
+        "metric_name" => "utilization_percent",
+        "query" => "in:timeseries_metric_interface_hourly",
+        "gnmi_query" => ~s|in:timeseries_metrics metric_type:"gnmi"|
+      })
+
+    assert with_gnmi.gnmi_query == ~s|in:timeseries_metrics metric_type:"gnmi"|
   end
 
   test "disk usage reads the per-mount hourly aggregate keyed by device and mount" do

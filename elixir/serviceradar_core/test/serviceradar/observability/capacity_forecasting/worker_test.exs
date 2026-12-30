@@ -847,7 +847,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
              )
 
     queries =
-      for _ <- 1..4 do
+      for _ <- 1..5 do
         assert_receive {:capacity_forecast_query, query}
         query
       end
@@ -856,6 +856,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
     assert Enum.any?(queries, &String.contains?(&1, ~s|metric_type:"sysmon.memory"|))
     assert Enum.any?(queries, &String.contains?(&1, ~s|metric_type:"sysmon.disk"|))
     assert Enum.any?(queries, &String.contains?(&1, "in:timeseries_metric_interface_hourly"))
+    assert Enum.any?(queries, &String.contains?(&1, ~s|metric_type:"gnmi"|))
     refute Enum.any?(queries, &String.contains?(&1, "in:flows"))
   end
 
@@ -915,8 +916,9 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
                runtime_opts_fetcher: runtime_opts_fetcher
              )
 
-    queries = collect_queries(3)
+    queries = collect_queries(4)
     assert Enum.any?(queries, &String.contains?(&1, "in:timeseries_metric_interface_hourly"))
+    assert Enum.any?(queries, &String.contains?(&1, ~s|metric_type:"gnmi"|))
     refute Enum.any?(queries, &String.contains?(&1, ~s|metric_type:"sysmon.cpu"|))
     refute_receive {:capacity_forecast_query, _query}
   end
@@ -1676,6 +1678,172 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
     assert attrs.metadata["capacity_skip_reason"] == "unsupported_interface_metric"
   end
 
+  test "interface forecasts derive hourly rates from gNMI cumulative octet counters" do
+    source = %{
+      interface_source()
+      | gnmi_query:
+          ~s|in:timeseries_metrics metric_type:"gnmi" metric_name:("gnmi.interface.in_octets","gnmi.interface.out_octets") time:last_180d|
+    }
+
+    resolver = fn row, _opts ->
+      send(self(), {:gnmi_capacity_row, row})
+
+      {:ok,
+       %{
+         device_id: "switch-core-01",
+         if_name: "Ethernet1/1",
+         partition: "edge-a",
+         speed_bps: 10_000_000,
+         source: "discovered_interfaces",
+         timestamp: @forecasted_at
+       }}
+    end
+
+    upsert_fun = fn attrs, _actor ->
+      send(self(), {:capacity_forecast_gnmi, attrs})
+      {:ok, attrs}
+    end
+
+    job = %Oban.Job{args: %{"forecasted_at" => DateTime.to_iso8601(@forecasted_at)}}
+
+    assert :ok =
+             Worker.run(job,
+               sources: [source],
+               runner: __MODULE__.GnmiInterfaceRunner,
+               interface_capacity_resolver: resolver,
+               upsert_fun: upsert_fun,
+               emit_verdicts?: false,
+               horizon_seconds: 24 * 3_600,
+               min_points: 24
+             )
+
+    assert_received {:gnmi_capacity_row,
+                     %{
+                       "if_index" => nil,
+                       "metric_name" => "gnmi.interface.in_octets",
+                       "tags" => %{"interface" => "Ethernet1/1"}
+                     }}
+
+    assert_received {:capacity_forecast_gnmi, inbound}
+    assert_received {:capacity_forecast_gnmi, outbound}
+
+    by_metric =
+      Map.new([inbound, outbound], fn attrs ->
+        metric =
+          if String.contains?(attrs.resource_key, "in_octets"), do: :in, else: :out
+
+        {metric, attrs}
+      end)
+
+    in_attrs = by_metric[:in]
+    out_attrs = by_metric[:out]
+
+    assert in_attrs.resource_id == "switch-core-01:Ethernet1/1"
+    assert in_attrs.resource_label == "192.0.2.10 / Ethernet1/1 / gnmi.interface.in_octets"
+    assert in_attrs.metric_name == "utilization_percent"
+    assert in_attrs.metadata["telemetry_source"] == "gnmi"
+    assert in_attrs.metadata["interface_name"] == "Ethernet1/1"
+    assert in_attrs.metadata["query"] == source.gnmi_query
+    assert in_attrs.metadata["capacity_bps"] == 10_000_000
+    assert in_attrs.metadata["forecast_value_unit"] == "percent"
+    assert in_attrs.metadata["raw_value_unit"] == "bytes_per_second"
+    assert in_attrs.sample_count == 28
+    assert is_nil(in_attrs.metadata["gap_count"])
+    assert out_attrs.resource_id == "switch-core-01:Ethernet1/1"
+    assert out_attrs.metadata["telemetry_source"] == "gnmi"
+    # Confirm reconnect discontinuity and counter reset rows did not poison the series.
+    assert in_attrs.status == "skipped"
+    assert in_attrs.skip_reason == "no_projected_exhaustion"
+  end
+
+  test "interface forecasts deduplicate SNMP and gNMI per interface direction" do
+    source = %{
+      interface_source()
+      | gnmi_query:
+          ~s|in:timeseries_metrics metric_type:"gnmi" metric_name:("gnmi.interface.in_octets","gnmi.interface.out_octets") time:last_180d|
+    }
+
+    resolver = fn row, _opts ->
+      if_name =
+        case {row["if_index"], get_in(row, ["tags", "interface"])} do
+          {7, _} -> "Ethernet1/1"
+          {8, _} -> "Ethernet1/2"
+          {9, _} -> "Ethernet1/3"
+          {_, name} -> name
+        end
+
+      speed =
+        if if_name == "Ethernet1/3" and row["metric_type"] == "gnmi",
+          do: nil,
+          else: 10_000_000
+
+      {:ok,
+       %{
+         device_id: "switch-core-01",
+         if_index: row["if_index"],
+         if_name: if_name,
+         partition: "edge-a",
+         speed_bps: speed,
+         source: "discovered_interfaces",
+         timestamp: @forecasted_at
+       }}
+    end
+
+    upsert_fun = fn attrs, _actor ->
+      send(self(), {:capacity_forecast_dedup, attrs})
+      {:ok, attrs}
+    end
+
+    job = %Oban.Job{args: %{"forecasted_at" => DateTime.to_iso8601(@forecasted_at)}}
+
+    assert :ok =
+             Worker.run(job,
+               sources: [source],
+               runner: __MODULE__.MixedSnmpGnmiRunner,
+               interface_capacity_resolver: resolver,
+               upsert_fun: upsert_fun,
+               emit_verdicts?: false,
+               horizon_seconds: 24 * 3_600,
+               min_points: 24
+             )
+
+    results = collect_messages(:capacity_forecast_dedup, 4)
+    refute_received {:capacity_forecast_dedup, _extra}
+
+    by_key = Map.new(results, fn attrs -> {attrs.resource_key, attrs} end)
+
+    # Ethernet1/1 inbound: both SNMP and gNMI have valid capacity -> prefer gNMI.
+    assert Enum.any?(by_key, fn {key, attrs} ->
+             String.contains?(key, "gnmi.interface.in_octets") and
+               attrs.metadata["telemetry_source"] == "gnmi" and
+               attrs.metadata["interface_name"] == "Ethernet1/1" and
+               attrs.metadata["deduplicated_sources"] == ["snmp"]
+           end)
+
+    refute Enum.any?(by_key, fn {key, _} ->
+             String.contains?(key, "snmp:switch-core-01:7:ifHCInOctets")
+           end)
+
+    # Ethernet1/1 outbound: SNMP only -> preserved.
+    assert Enum.any?(by_key, fn {key, attrs} ->
+             String.contains?(key, "snmp:switch-core-01:7:ifHCOutOctets") and
+               attrs.metadata["telemetry_source"] == "snmp"
+           end)
+
+    # Ethernet1/2 inbound: SNMP only -> preserved.
+    assert Enum.any?(by_key, fn {key, attrs} ->
+             String.contains?(key, "snmp:switch-core-01:8:ifHCInOctets") and
+               attrs.metadata["telemetry_source"] == "snmp"
+           end)
+
+    # Ethernet1/3 inbound: gNMI missing capacity while SNMP resolved -> keep SNMP.
+    assert Enum.any?(by_key, fn {key, attrs} ->
+             String.contains?(key, "snmp:switch-core-01:9:ifHCInOctets") and
+               attrs.metadata["telemetry_source"] == "snmp" and
+               attrs.metadata["deduplicated_sources"] == ["gnmi"]
+           end)
+  end
+
   test "worker returns an error when forecast persistence fails" do
     source = %Source{
       name: "cpu_usage",
@@ -2146,6 +2314,133 @@ defmodule ServiceRadar.Observability.CapacityForecasting.WorkerTest do
         end
 
       {:ok, rows}
+    end
+  end
+
+  defmodule GnmiInterfaceRunner do
+    @moduledoc false
+    @start ~U[2026-06-01 20:00:00Z]
+
+    def query("in:timeseries_metrics metric_type:\"gnmi\"" <> _, _opts) do
+      in_rows = gnmi_counter_series("gnmi.interface.in_octets", "Ethernet1/1", 100_000)
+      out_rows = gnmi_counter_series("gnmi.interface.out_octets", "Ethernet1/1", 80_000)
+      {:ok, in_rows ++ out_rows}
+    end
+
+    def query(_query, _opts), do: {:ok, []}
+
+    defp gnmi_counter_series(metric_name, if_name, base_bytes_per_sec) do
+      # Two samples per hour across 28 hours plus one reconnect marker and one counter reset.
+      samples =
+        for hour <- 0..27, sub <- [0, 30] do
+          offset_seconds = hour * 3_600 + sub * 60
+          {hour, sub, offset_seconds, base_bytes_per_sec + hour * 500}
+        end
+
+      {rows, _acc} =
+        Enum.map_reduce(samples, 1_000_000_000, fn {hour, sub, offset_seconds, rate}, prev ->
+          # Deliberately reset the counter at hour 10 so reset suppression is exercised.
+          raw_value =
+            if metric_name == "gnmi.interface.in_octets" and hour == 10 and sub == 0 do
+              1_000
+            else
+              prev + 1_800 * rate
+            end
+
+          metadata =
+            if metric_name == "gnmi.interface.in_octets" and hour == 5 and sub == 0 do
+              %{"reconnect" => true}
+            else
+              %{}
+            end
+
+          row = %{
+            "timestamp" => DateTime.shift(@start, second: offset_seconds),
+            "partition" => "edge-a",
+            "device_id" => "switch-core-01",
+            "target_device_ip" => "192.0.2.10",
+            "gateway_id" => "gw-01",
+            "agent_id" => "collector-01",
+            "if_index" => nil,
+            "metric_type" => "gnmi",
+            "metric_name" => metric_name,
+            "series_key" => "gnmi:switch-core-01:#{if_name}:#{metric_name}",
+            "tags" => %{"interface" => if_name},
+            "unit" => "By",
+            "is_delta" => false,
+            "metadata" => metadata,
+            "value" => raw_value
+          }
+
+          {row, raw_value}
+        end)
+
+      rows
+    end
+  end
+
+  defmodule MixedSnmpGnmiRunner do
+    @moduledoc false
+    @start ~U[2026-06-01 22:00:00Z]
+
+    def query("in:timeseries_metrics metric_type:\"gnmi\"" <> _, _opts) do
+      rows =
+        for {if_name, metric} <- [
+              {"Ethernet1/1", "gnmi.interface.in_octets"},
+              {"Ethernet1/3", "gnmi.interface.in_octets"}
+            ],
+            hour <- 0..25 do
+          %{
+            "timestamp" => DateTime.shift(@start, hour: hour),
+            "partition" => "edge-a",
+            "device_id" => "switch-core-01",
+            "target_device_ip" => "192.0.2.10",
+            "gateway_id" => "gw-01",
+            "agent_id" => "collector-01",
+            "if_index" => nil,
+            "metric_type" => "gnmi",
+            "metric_name" => metric,
+            "series_key" => "gnmi:switch-core-01:#{if_name}:#{metric}",
+            "tags" => %{"interface" => if_name},
+            "unit" => "By",
+            "is_delta" => false,
+            "value" => 1_000_000_000 + hour * 360_000_000 + hour * hour * 1_000_000
+          }
+        end
+
+      {:ok, rows}
+    end
+
+    def query(_query, _opts) do
+      rows =
+        for {if_index, metric} <- [
+              {7, "ifHCInOctets"},
+              {7, "ifHCOutOctets"},
+              {8, "ifHCInOctets"},
+              {9, "ifHCInOctets"}
+            ],
+            hour <- 0..25 do
+          %{
+            "bucket" => DateTime.shift(@start, hour: hour),
+            "partition" => "edge-a",
+            "device_id" => "switch-core-01",
+            "target_device_ip" => "192.0.2.10",
+            "if_index" => if_index,
+            "metric_type" => "snmp",
+            "metric_name" => metric,
+            "series_key" => "snmp:switch-core-01:#{if_index}:#{metric}",
+            "avg_rate_per_second" => 100_000.0 + hour * 1_000.0
+          }
+        end
+
+      {:ok, rows}
+    end
+  end
+
+  defp collect_messages(tag, count) do
+    for _ <- 1..count do
+      assert_receive {^tag, payload}
+      payload
     end
   end
 

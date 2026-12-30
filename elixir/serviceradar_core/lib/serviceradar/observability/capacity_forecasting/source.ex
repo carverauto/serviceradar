@@ -14,6 +14,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
           metric_class: String.t(),
           metric_name: String.t(),
           query: String.t(),
+          gnmi_query: String.t() | nil,
           value_field: String.t(),
           bucket_field: String.t(),
           key_fields: [String.t()],
@@ -29,6 +30,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
             metric_class: nil,
             metric_name: nil,
             query: nil,
+            gnmi_query: nil,
             value_field: "value",
             bucket_field: "bucket",
             key_fields: [],
@@ -121,6 +123,8 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
         metric_name: "utilization_percent",
         query:
           "in:timeseries_metric_interface_hourly time:#{time_range} sort:bucket:desc window_scan:true limit:#{limit}",
+        gnmi_query:
+          ~s|in:timeseries_metrics metric_type:"gnmi" metric_name:("gnmi.interface.in_octets","gnmi.interface.out_octets") time:#{time_range} sort:timestamp:desc window_scan:true limit:#{limit}|,
         value_field: "avg_rate_per_second",
         key_fields: [
           "partition",
@@ -163,6 +167,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
       metric_class: string_value(values, :metric_class),
       metric_name: string_value(values, :metric_name),
       query: string_value(values, :query),
+      gnmi_query: optional_string_value(values, :gnmi_query),
       value_field: string_value(values, :value_field, "value"),
       bucket_field: string_value(values, :bucket_field, "bucket"),
       key_fields: string_list(values, :key_fields),
@@ -172,6 +177,16 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Source do
       value_unit: string_value(values, :value_unit),
       sustained_statistic: string_value(values, :sustained_statistic)
     })
+  end
+
+  defp optional_string_value(values, key) do
+    case Map.get(values, key, Map.get(values, to_string(key))) do
+      nil -> nil
+      "" -> nil
+      value when is_binary(value) -> value
+      value when is_atom(value) -> Atom.to_string(value)
+      value -> to_string(value)
+    end
   end
 
   defp string_value(values, key, default \\ nil) do

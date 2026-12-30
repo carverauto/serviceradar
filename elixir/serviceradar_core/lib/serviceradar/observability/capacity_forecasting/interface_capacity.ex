@@ -15,36 +15,38 @@ defmodule ServiceRadar.Observability.CapacityForecasting.InterfaceCapacity do
   def resolve(row, opts \\ []) when is_map(row) do
     repo = Keyword.get(opts, :repo, Repo)
 
-    with {:ok, if_index} <- if_index(row),
+    with {:ok, selector} <- interface_selector(row),
          {:ok, partition} <- partition(row),
          identifiers when identifiers != [] <- identifiers(row) do
       query =
-        from(i in "discovered_interfaces",
-          where: i.partition == ^partition,
-          where: i.if_index == ^if_index,
-          where:
-            fragment(
-              "? = ANY(?) OR ? = ANY(?) OR ? = ANY(?)",
-              i.device_id,
-              type(^identifiers, {:array, :string}),
-              i.device_ip,
-              type(^identifiers, {:array, :string}),
-              i.gateway_id,
-              type(^identifiers, {:array, :string})
-            ),
-          order_by: [desc: i.timestamp],
-          limit: 1,
-          select: %{
-            device_id: i.device_id,
-            device_ip: i.device_ip,
-            if_index: i.if_index,
-            if_name: i.if_name,
-            if_alias: i.if_alias,
-            speed_bps: i.speed_bps,
-            if_speed: i.if_speed,
-            timestamp: i.timestamp,
-            partition: i.partition
-          }
+        apply_interface_selector(
+          from(i in "discovered_interfaces",
+            where: i.partition == ^partition,
+            where:
+              fragment(
+                "? = ANY(?) OR ? = ANY(?) OR ? = ANY(?)",
+                i.device_id,
+                type(^identifiers, {:array, :string}),
+                i.device_ip,
+                type(^identifiers, {:array, :string}),
+                i.gateway_id,
+                type(^identifiers, {:array, :string})
+              ),
+            order_by: [desc: i.timestamp],
+            limit: 1,
+            select: %{
+              device_id: i.device_id,
+              device_ip: i.device_ip,
+              if_index: i.if_index,
+              if_name: i.if_name,
+              if_alias: i.if_alias,
+              speed_bps: i.speed_bps,
+              if_speed: i.if_speed,
+              timestamp: i.timestamp,
+              partition: i.partition
+            }
+          ),
+          selector
         )
 
       case repo.one(query) do
@@ -80,11 +82,65 @@ defmodule ServiceRadar.Observability.CapacityForecasting.InterfaceCapacity do
 
   defp maybe_mark_missing_capacity(match, _speed_bps), do: match
 
+  defp apply_interface_selector(query, {:if_index, if_index}),
+    do: where(query, [i], i.if_index == ^if_index)
+
+  defp apply_interface_selector(query, {:if_name, if_name}),
+    do: where(query, [i], i.if_name == ^if_name)
+
+  defp interface_selector(row) do
+    case if_index(row) do
+      {:ok, if_index} ->
+        {:ok, {:if_index, if_index}}
+
+      {:error, :missing_if_index} ->
+        case if_name(row) do
+          {:ok, name} -> {:ok, {:if_name, name}}
+          :error -> {:error, :missing_if_index}
+        end
+    end
+  end
+
   defp if_index(row) do
     case value(row, "if_index") do
       value when is_integer(value) and value > 0 -> {:ok, value}
       value when is_binary(value) -> parse_positive_integer(value)
       _ -> {:error, :missing_if_index}
+    end
+  end
+
+  defp if_name(row) do
+    [
+      value(row, "if_name"),
+      value(row, "interface"),
+      tag_value(row, "interface")
+    ]
+    |> Enum.find_value(fn
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: trimmed
+
+      _ ->
+        nil
+    end)
+    |> case do
+      nil -> :error
+      name -> {:ok, name}
+    end
+  end
+
+  defp tag_value(row, key) do
+    case value(row, "tags") do
+      tags when is_map(tags) -> value(tags, key)
+      tags when is_binary(tags) -> decode_tag_value(tags, key)
+      _ -> nil
+    end
+  end
+
+  defp decode_tag_value(tags_json, key) do
+    case Jason.decode(tags_json) do
+      {:ok, tags} when is_map(tags) -> value(tags, key)
+      _ -> nil
     end
   end
 
