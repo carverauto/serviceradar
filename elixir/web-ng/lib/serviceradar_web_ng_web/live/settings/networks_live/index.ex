@@ -123,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:sweep_command_statuses, %{})
         |> assign(:can_enable_banner_grab, can_enable_banner_grab?(scope))
         |> assign(:banner_preview_device_count, nil)
-        |> SRQLQueryPanel.init_srql("sweep_groups", default_limit: 50)
+        |> SRQLQueryPanel.init_srql("sweep_groups", default_limit: 50, builder_available: false)
 
       {:ok, socket}
     else
