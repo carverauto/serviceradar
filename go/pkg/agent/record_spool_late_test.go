@@ -22,6 +22,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -800,4 +801,145 @@ func TestLegacyHandoffAfterACrashKeepsOneCopy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, report.HandedOff)
 	require.Equal(t, uint64(1), sp.LatePending())
+}
+
+// A legacy record whose origin principal is not the authenticated agent is routed
+// to its per-principal hold (<root>/late/hold/<origin principal hex>/...), marked
+// Hold=true and LateAdmissibleSecurity, while the host's own record lands under
+// <root>/late/own/ and the flat spool still retires cleanly.
+func TestForeignPrincipalRecordIsRoutedToItsHold(t *testing.T) {
+	root := t.TempDir()
+	const predecessor = "agent-predecessor-001"
+	base := time.Now().Add(-6 * 24 * time.Hour)
+	ownRaw := daysOldRelayRecord(t, base)
+	foreignRaw := daysOldRelayRecordFrom(t, base.Add(time.Minute), predecessor)
+	writeFlatSpoolTail(t, root, ownRaw, foreignRaw)
+
+	sp, err := openTestRecordSpool(t, root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sp.Close() })
+	sp.SetTrustProvider(func() *edgerecord.TrustSnapshot { return lateTrust(t, "valid") })
+
+	report, err := sp.HandOffLegacy()
+	require.NoError(t, err)
+	require.Equal(t, 2, report.HandedOff)
+	require.Zero(t, report.Rejected)
+	require.Zero(t, sp.RetainedLegacyBytes())
+
+	holdDir := filepath.Join(root, spool.LateRootEntry, lateHoldEntry, hex.EncodeToString([]byte(predecessor)))
+	holdEntries, err := os.ReadDir(holdDir)
+	require.NoError(t, err)
+	require.NotEmpty(t, holdEntries, "foreign-origin record must land in its per-principal hold directory")
+
+	sources := sp.LateSources()
+	require.Len(t, sources, 2)
+	var sawOwn, sawHold bool
+	for _, src := range sources {
+		if src.Hold {
+			require.Equal(t, []byte(predecessor), src.Identity.Identity.AgentID)
+			sawHold = true
+		} else {
+			require.Equal(t, []byte(sysmonEdgeAgentID), src.Identity.Identity.AgentID)
+			sawOwn = true
+		}
+	}
+	require.True(t, sawOwn && sawHold, "expected one own source and one hold source")
+
+	// Direct AdmitLate also classifies foreign origin as Hold + security quarantine only.
+	receipt, err := sp.AdmitLate(daysOldRelayRecordFrom(t, base.Add(2*time.Minute), predecessor))
+	require.NoError(t, err)
+	require.Equal(t, LateDestinationHold, receipt.Destination)
+	require.Equal(t, edgerecord.LateAdmissibleSecurity, receipt.Outcome)
+}
+
+// invalidKeyLegacyRecord returns a structurally valid record whose production
+// capability signature does not verify against the installed issuer key.
+func invalidKeyLegacyRecord(t *testing.T, producedAt time.Time) []byte {
+	t.Helper()
+	raw := daysOldRelayRecord(t, producedAt)
+	record, err := edgerecord.DecodeRecord(raw)
+	require.NoError(t, err)
+	sig := record.GetProductionCapability().GetSignature()
+	require.NotEmpty(t, sig)
+	sig[0] ^= 0xff
+	tampered, err := edgerecord.CanonicalRecordBytes(record)
+	require.NoError(t, err)
+	return tampered
+}
+
+// A legacy record with an INVALID signature/key cannot be admitted late: handoff
+// writes it to rejection evidence with magic SRLR0001 and resolves the flat slot
+// so the tail still retires without stranding records behind it.
+func TestInvalidKeyLegacyRecordIsWrittenToRejectionEvidence(t *testing.T) {
+	root := t.TempDir()
+	bad := invalidKeyLegacyRecord(t, time.Now().Add(-6*24*time.Hour))
+	good := daysOldRelayRecord(t, time.Now().Add(-5*24*time.Hour))
+	writeFlatSpoolTail(t, root, bad, good)
+
+	sp, err := openTestRecordSpool(t, root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sp.Close() })
+	sp.SetTrustProvider(func() *edgerecord.TrustSnapshot { return lateTrust(t, "valid") })
+
+	report, err := sp.HandOffLegacy()
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Rejected)
+	require.Equal(t, 1, report.HandedOff)
+	require.Zero(t, report.Pending)
+	require.Zero(t, sp.RetainedLegacyBytes())
+	require.Equal(t, uint64(1), sp.LatePending())
+
+	rejectedDir := filepath.Join(root, spool.LateRootEntry, rejectionEvidenceDir)
+	entries, err := os.ReadDir(rejectedDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+	evidence, err := os.ReadFile(filepath.Join(rejectedDir, entries[0].Name()))
+	require.NoError(t, err)
+	require.True(t, bytes.HasPrefix(evidence, []byte(rejectionEvidenceMagic)))
+	reasonLen := binary.LittleEndian.Uint32(evidence[len(rejectionEvidenceMagic) : len(rejectionEvidenceMagic)+4])
+	bodyStart := len(rejectionEvidenceMagic) + 4 + int(reasonLen)
+	require.Equal(t, bad, evidence[bodyStart:len(evidence)-sha256.Size])
+}
+
+// A refused rejection-evidence write (here, because the evidence store is full)
+// is retryable: the legacy record stays unresolved in the flat spool until room
+// is freed, and nothing is evicted.
+func TestRefusedEvidenceWriteLeavesLegacyRecordUnresolved(t *testing.T) {
+	root := t.TempDir()
+	bad := invalidKeyLegacyRecord(t, time.Now().Add(-6*24*time.Hour))
+	writeFlatSpoolTail(t, root, bad)
+	segment := filepath.Join(root, "lane.seg")
+	before, err := os.ReadFile(segment)
+	require.NoError(t, err)
+
+	rejectedDir := filepath.Join(root, spool.LateRootEntry, rejectionEvidenceDir)
+	require.NoError(t, os.MkdirAll(rejectedDir, 0o700))
+	filler := filepath.Join(rejectedDir, "existing-evidence.pb")
+	require.NoError(t, os.WriteFile(filler, make([]byte, rejectionEvidenceMaxBytes), 0o600))
+
+	sp, err := openTestRecordSpool(t, root)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sp.Close() })
+	sp.SetTrustProvider(func() *edgerecord.TrustSnapshot { return lateTrust(t, "valid") })
+
+	report, err := sp.HandOffLegacy()
+	require.ErrorIs(t, err, ErrRejectionEvidenceFull)
+	require.Equal(t, uint64(1), report.Pending)
+	require.Zero(t, report.Rejected)
+	require.Equal(t, ErrRejectionEvidenceFull.Error(), report.Reason)
+	after, err := os.ReadFile(segment)
+	require.NoError(t, err)
+	require.Equal(t, before, after, "legacy record must stay unresolved when evidence write is refused")
+	_, statErr := os.Stat(filler)
+	require.NoError(t, statErr, "full evidence store must never evict existing entries")
+
+	// Once room is available, the retry writes evidence and retires the flat spool.
+	require.NoError(t, os.Remove(filler))
+	report, err = sp.HandOffLegacy()
+	require.NoError(t, err)
+	require.Equal(t, 1, report.Rejected)
+	require.Zero(t, report.Pending)
+	require.Zero(t, sp.RetainedLegacyBytes())
+	_, statErr = os.Lstat(segment)
+	require.ErrorIs(t, statErr, os.ErrNotExist)
 }

@@ -19,6 +19,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -41,6 +43,8 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/edge/spool"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
+	srproto "github.com/carverauto/serviceradar/proto"
+	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
@@ -1342,4 +1346,445 @@ func TestEdgeLateSenderPreservesProgressWhenLaterSourceIsEmpty(t *testing.T) {
 	if !madeEdgeRecordProgress(result) || len(result.Sent) != 1 || result.RemoteResolvedThrough != 1 {
 		t.Fatalf("late.RunOnce result = %+v, want 1 sent and resolved through 1", result)
 	}
+}
+
+const (
+	senderLateTestIssuer    = "late-sender-test-issuer"
+	senderLateTestIssuerKey = "late-sender-test-key-1"
+	senderLateTestAgentID   = "agent-late-sender-01"
+	senderLateTestForeignID = "agent-late-predecessor-01"
+)
+
+func senderLateTestKey() ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, ed25519.SeedSize))
+}
+
+func senderLateTestScope() []byte {
+	return []byte{0x5c, 0x0f, 0xe0, 0xaa, 0xbb, 0xcc, 0x7d, 0xee, 0x81, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88}
+}
+
+func senderLateTestAssignment() []byte {
+	return []byte{0x01, 0x95, 0x00, 0x00, 0x00, 0x00, 0x70, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa}
+}
+
+func senderLateTestTrust(t *testing.T, agentID string, fenceEpoch uint64) *edgerecord.TrustSnapshot {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"keys": []any{map[string]any{
+			"issuer_id": []byte(senderLateTestIssuer), "issuer_key_id": []byte(senderLateTestIssuerKey),
+			"public_key": []byte(senderLateTestKey().Public().(ed25519.PublicKey)),
+			"purposes":   []string{"production", "source", "delivery"}, "status": "valid",
+		}},
+		"fences": []any{map[string]any{
+			"network_scope_id": senderLateTestScope(), "producer_assignment_id": senderLateTestAssignment(),
+			"run_shard": 0, "authority_epoch": fenceEpoch,
+		}},
+		"scopes": []any{map[string]any{"agent_id": agentID, "network_scope_ids": [][]byte{senderLateTestScope()}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := edgerecord.ParseTrustDocument(raw, []byte(agentID), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+func senderLateSignedRecord(t *testing.T, producedAt time.Time, origin string) ([]byte, []byte) {
+	t.Helper()
+	digest := sha256.Sum256([]byte("synthetic-late-sender-contract"))
+	capability := &edgev1.EdgeSignedCapabilityV1{
+		CapabilityVersion: 1, IssuerId: []byte(senderLateTestIssuer), IssuerKeyId: []byte(senderLateTestIssuerKey), Algorithm: "ed25519",
+		NotBeforeUnixNano: producedAt.Add(-time.Hour).UnixNano(), ExpiresAtUnixNano: producedAt.Add(time.Hour).UnixNano(),
+		Claims: &edgev1.EdgeSignedCapabilityV1_Production{Production: &edgev1.EdgeProductionClaimsV1{
+			ContractId: edgerecord.OtlpRelayContractID, ContractVersion: edgerecord.OtlpRelayContractVersion,
+			ContractBundleSha256: digest[:], RegistryEpoch: 1, RegistrySnapshotSha256: digest[:], EffectiveGrantSha256: digest[:],
+			NetworkScopeId: senderLateTestScope(), ProducerAssignmentId: senderLateTestAssignment(), RunId: senderLateTestAssignment(),
+			AuthorityEpoch: 1, ScopeId: senderLateTestAssignment(), ScopeSha256: digest[:],
+			OriginKind: edgev1.EdgeOriginKind_EDGE_ORIGIN_KIND_AGENT, OriginPrincipalId: []byte(origin),
+			ProducerInstanceId: []byte(origin),
+			RouteProfile:       edgev1.EdgeRecordRouteProfile_EDGE_RECORD_ROUTE_PROFILE_DURABLE_RECORDS_V1,
+			TrafficClass:       edgev1.EdgeRecordTrafficClass_EDGE_RECORD_TRAFFIC_CLASS_BULK,
+			PackageId:          "serviceradar.agent.otlp_relay", PackageSha256: digest[:], CostModelVersion: 1,
+			MaxProjectedRowCount: 1024, MaxProjectedWriteBytes: uint64(edgerecord.MaxRecordBytes),
+		}},
+	}
+	edgerecord.SignCapability(capability, senderLateTestKey())
+	frame := &addonpb.OtlpRelayFrame{RelayId: 7, Batch: &addonpb.TelemetryBatch{
+		Counters: &addonpb.TelemetryCounters{Received: 1, Emitted: 1},
+		Records: []*addonpb.TelemetryRecord{{
+			EventId:     "01950000-0000-7000-8000-000000000007",
+			PayloadKind: addonpb.TelemetryPayloadKind_TELEMETRY_PAYLOAD_KIND_OTLP_TRACES,
+			Payload:     []byte{0x0a, 0x04, 's', 'p', 'a', 'n'},
+		}},
+	}}
+	payload, err := proto.MarshalOptions{Deterministic: true}.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compression, encoded, err := edgerecord.EncodeRecordPayload(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventID := make([]byte, 16)
+	binary.BigEndian.PutUint64(eventID[:8], uint64(producedAt.UnixMilli())<<16)
+	eventID[6], eventID[7], eventID[8] = 0x70, 0x01, 0x80
+	c := capability.GetProduction()
+	payloadSum := sha256.Sum256(encoded)
+	record := &edgev1.EdgeRecordV1{
+		EventId: eventID, PayloadFamily: edgev1.EdgeRecordPayloadFamily_EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1,
+		Compression: compression, EncodedSize: uint32(len(encoded)), UncompressedSize: uint32(len(payload)),
+		PayloadSha256: payloadSum[:], Payload: encoded,
+		OutputContract: &edgev1.EdgeOutputContractRef{
+			ContractId: c.GetContractId(), ContractVersion: c.GetContractVersion(),
+			ContractBundleSha256: c.GetContractBundleSha256(), RegistryEpoch: c.GetRegistryEpoch(),
+			RegistrySnapshotSha256: c.GetRegistrySnapshotSha256(), EffectiveGrantSha256: c.GetEffectiveGrantSha256(),
+		},
+		ProducerContext: &edgev1.EdgeProducerContext{
+			OriginKind: c.GetOriginKind(), OriginPrincipalId: c.GetOriginPrincipalId(),
+			ProducerInstanceId: c.GetProducerInstanceId(), ProducerAssignmentId: c.GetProducerAssignmentId(),
+			RunId: c.GetRunId(), RunShard: c.GetRunShard(), AuthorityEpoch: proto.Uint64(c.GetAuthorityEpoch()),
+			ScopeId: c.GetScopeId(), ScopeSha256: c.GetScopeSha256(),
+			PackageId: c.GetPackageId(), PackageSha256: c.GetPackageSha256(),
+		},
+		RouteProfile: c.GetRouteProfile(), TrafficClass: c.GetTrafficClass(), NetworkScopeId: c.GetNetworkScopeId(),
+		ProductionCapability: capability, ProjectedRowCount: 1, ProjectedWriteBytes: uint64(len(payload)),
+		CostModelVersion: c.GetCostModelVersion(),
+	}
+	record.SemanticEnvelopeSha256 = edgerecord.SemanticEnvelopeDigest(record)
+	raw, err := edgerecord.CanonicalRecordBytes(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eventID, raw
+}
+
+type lateAdmissionTestGateway struct {
+	*startupProbeGateway
+	edgev1.UnimplementedEdgeRecordIngestServiceServer
+
+	mu            sync.Mutex
+	opens         []*edgev1.EdgeRecordLaneOpen
+	frames        []*edgev1.EdgeDeliveryFrameV1
+	grantRequests [][]byte
+	rejectCode    string
+	forbidEventID []byte
+}
+
+func (g *lateAdmissionTestGateway) IssueEdgeLateAdmissionGrants(_ context.Context, req *srproto.EdgeDeliveryGrantRequest) (*srproto.EdgeDeliveryGrantResponse, error) {
+	now := time.Now()
+	results := make([]*srproto.EdgeDeliveryGrantResult, 0, len(req.GetRecords()))
+	for _, rec := range req.GetRecords() {
+		record, err := edgerecord.DecodeRecord(rec.GetRecordBytes())
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "decode record: %v", err)
+		}
+		g.mu.Lock()
+		g.grantRequests = append(g.grantRequests, append([]byte(nil), record.GetEventId()...))
+		forbidden := len(g.forbidEventID) > 0 && bytes.Equal(record.GetEventId(), g.forbidEventID)
+		g.mu.Unlock()
+		if forbidden {
+			return nil, status.Error(codes.PermissionDenied, "hold records must not request late grants")
+		}
+		producedAt, err := edgerecord.ProducedAtUnixNano(record)
+		if err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "produced_at: %v", err)
+		}
+		sum := sha256.Sum256(rec.GetRecordBytes())
+		grant := &edgev1.EdgeSignedCapabilityV1{
+			CapabilityVersion: 1, IssuerId: []byte(senderLateTestIssuer), IssuerKeyId: []byte(senderLateTestIssuerKey), Algorithm: "ed25519",
+			NotBeforeUnixNano: now.Add(-time.Minute).UnixNano(), ExpiresAtUnixNano: now.Add(15 * time.Minute).UnixNano(),
+			Claims: &edgev1.EdgeSignedCapabilityV1_Delivery{Delivery: &edgev1.EdgeDeliveryClaimsV1{
+				EventId: record.GetEventId(), RecordSha256: sum[:], SpoolId: req.GetSpoolId(), Sequence: rec.GetSequence(),
+				Transition: &edgev1.EdgeDeliveryClaimsV1_LateAdmission{LateAdmission: &edgev1.EdgeDeliveryLateAdmissionV1{
+					ProducedAtUnixNano: producedAt, AuthorityEpoch: record.GetProducerContext().GetAuthorityEpoch(),
+					Publication: edgev1.EdgeLatePublication_EDGE_LATE_PUBLICATION_PRIMARY,
+					Reason:      edgev1.EdgeLateDecisionReason_EDGE_LATE_DECISION_REASON_ADMITTED,
+				}},
+			}},
+		}
+		edgerecord.SignCapability(grant, senderLateTestKey())
+		results = append(results, &srproto.EdgeDeliveryGrantResult{Sequence: rec.GetSequence(), DeliveryCapability: grant})
+	}
+	return &srproto.EdgeDeliveryGrantResponse{Results: results}, nil
+}
+
+func (g *lateAdmissionTestGateway) Stream(stream grpc.BidiStreamingServer[edgev1.EdgeRecordClientMessage, edgev1.EdgeRecordServerMessage]) error {
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	open := first.GetLaneOpen()
+	if open == nil {
+		return status.Error(codes.InvalidArgument, "expected lane_open")
+	}
+	g.mu.Lock()
+	g.opens = append(g.opens, proto.Clone(open).(*edgev1.EdgeRecordLaneOpen))
+	rejectCode := g.rejectCode
+	g.mu.Unlock()
+	if err := stream.Send(&edgev1.EdgeRecordServerMessage{
+		Payload: &edgev1.EdgeRecordServerMessage_LaneOpenAck{LaneOpenAck: &edgev1.EdgeRecordLaneOpenAck{
+			SpoolId: open.GetSpoolId(), SessionNonce: open.GetSessionNonce(),
+			GrantedByteCredits: open.GetRequestedByteCredits(), GrantedFrameCredits: open.GetRequestedFrameCredits(),
+			RouteProfile: open.GetRouteProfile(), TrafficClass: open.GetTrafficClass(),
+		}},
+	}); err != nil {
+		return err
+	}
+	resolvedThrough := open.GetFirstUnresolvedSequence() - 1
+	var disps []*edgev1.EdgeRecordDisposition
+	for {
+		msg, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		frame := msg.GetDeliveryFrame()
+		if frame == nil {
+			return status.Error(codes.InvalidArgument, "expected delivery_frame")
+		}
+		g.mu.Lock()
+		g.frames = append(g.frames, proto.Clone(frame).(*edgev1.EdgeDeliveryFrameV1))
+		g.mu.Unlock()
+		record, err := edgerecord.DecodeRecord(frame.GetRecordBytes())
+		if err != nil {
+			return status.Errorf(codes.InvalidArgument, "decode record: %v", err)
+		}
+		kind := edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_AUTHORITATIVE
+		if rejectCode != "" {
+			kind = edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_PERMANENT
+		}
+		disps = append(disps, &edgev1.EdgeRecordDisposition{
+			Sequence: frame.GetSequence(), EventId: record.GetEventId(), Kind: kind, RejectionCode: rejectCode,
+		})
+		resolvedThrough = frame.GetSequence()
+	}
+	return stream.Send(&edgev1.EdgeRecordServerMessage{
+		Payload: &edgev1.EdgeRecordServerMessage_Ack{Ack: &edgev1.EdgeDeliveryAckV1{
+			SpoolId: open.GetSpoolId(), SessionNonce: open.GetSessionNonce(),
+			ResolvedThroughSequence: resolvedThrough, Dispositions: disps,
+		}},
+	})
+}
+
+func listenLateAdmissionTestGateway(t *testing.T, gw *lateAdmissionTestGateway) string {
+	t.Helper()
+	lis, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	server := grpc.NewServer()
+	srproto.RegisterAgentGatewayServiceServer(server, gw)
+	edgev1.RegisterEdgeRecordIngestServiceServer(server, gw)
+	go func() { _ = server.Serve(lis) }()
+	t.Cleanup(func() {
+		server.Stop()
+		_ = lis.Close()
+	})
+	return lis.Addr().String()
+}
+
+// A foreign-origin hold frame is sent without requesting a late grant and does not
+// stall the agent's own late records, which request and carry their late grants.
+func TestEdgeLateSenderSendsHoldWithoutGrantAndDoesNotStallOwnRecords(t *testing.T) {
+	store, _, _, err := openEdgeRecordSpool(&agent.ServerConfig{EdgeRecordSender: &agent.EdgeRecordSenderConfig{SpoolDir: t.TempDir()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	store.SetTrustProvider(func() *edgerecord.TrustSnapshot { return senderLateTestTrust(t, senderLateTestAgentID, 2) })
+	store.SetLatePeerProvider(func() uint32 { return edgerecord.LateAdmissionProtocolVersion })
+
+	base := time.Now().Add(-6 * 24 * time.Hour)
+	ownID, ownRaw := senderLateSignedRecord(t, base, senderLateTestAgentID)
+	holdID, holdRaw := senderLateSignedRecord(t, base.Add(time.Minute), senderLateTestForeignID)
+	ownReceipt, err := store.AdmitLate(ownRaw)
+	if err != nil || ownReceipt.Destination != agent.LateDestinationOwn {
+		t.Fatalf("admit own = (%+v, %v), want LateDestinationOwn", ownReceipt, err)
+	}
+	holdReceipt, err := store.AdmitLate(holdRaw)
+	if err != nil || holdReceipt.Destination != agent.LateDestinationHold {
+		t.Fatalf("admit hold = (%+v, %v), want LateDestinationHold", holdReceipt, err)
+	}
+
+	gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, forbidEventID: holdID}
+	addr := listenLateAdmissionTestGateway(t, gw)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, late, closeAll, err := newEdgeRecordSenders(ctx, addr, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+
+	result, err := late.RunOnce(ctx)
+	if err != nil || !madeEdgeRecordProgress(result) {
+		t.Fatalf("late.RunOnce = (%+v, %v), want progress without error", result, err)
+	}
+	if store.LatePending() != 0 {
+		t.Fatalf("late pending = %d, want 0", store.LatePending())
+	}
+
+	gw.mu.Lock()
+	defer gw.mu.Unlock()
+	if len(gw.opens) != 2 {
+		t.Fatalf("late sessions opened = %d, want 2", len(gw.opens))
+	}
+	for _, open := range gw.opens {
+		if !open.GetLateAdmission() || open.GetLateAdmissionProtocolVersion() != edgerecord.LateAdmissionProtocolVersion {
+			t.Fatalf("late lane open = (%v, %d), want (true, %d)", open.GetLateAdmission(), open.GetLateAdmissionProtocolVersion(), edgerecord.LateAdmissionProtocolVersion)
+		}
+	}
+	if len(gw.grantRequests) != 1 || !bytes.Equal(gw.grantRequests[0], ownID) {
+		t.Fatalf("late grant requests = %x, want only own event %x", gw.grantRequests, ownID)
+	}
+	if len(gw.frames) != 2 {
+		t.Fatalf("delivered frames = %d, want 2", len(gw.frames))
+	}
+	var sawOwn, sawHold bool
+	for _, frame := range gw.frames {
+		switch {
+		case bytes.Equal(frame.GetRecordBytes(), ownRaw):
+			if frame.GetDeliveryCapability().GetDelivery().GetLateAdmission() == nil {
+				t.Fatal("own late frame missing late-admission grant")
+			}
+			sawOwn = true
+		case bytes.Equal(frame.GetRecordBytes(), holdRaw):
+			if frame.GetDeliveryCapability() != nil {
+				t.Fatal("hold frame must be sent without a delivery grant")
+			}
+			sawHold = true
+		}
+	}
+	if !sawOwn || !sawHold {
+		t.Fatalf("sawOwn=%v sawHold=%v, want both delivered", sawOwn, sawHold)
+	}
+}
+
+// Live-session late-admission version gating: when Hello advertises version >= 1,
+// live lane opens carry late_admission_protocol_version = 1 and
+// LATE_ADMISSION_REQUIRED relocates the exact bytes durably to late storage
+// without copying them to the evicting local quarantine. When Hello advertises 0,
+// neither late-admission field is sent on lane open, and an unexpected
+// LATE_ADMISSION_REQUIRED is refused without resolving the slot.
+func TestEdgeLaneSenderLateAdmissionRequiredVersionGating(t *testing.T) {
+	bulk := spool.LaneKey{
+		RouteProfile: edgev1.EdgeRecordRouteProfile_EDGE_RECORD_ROUTE_PROFILE_DURABLE_RECORDS_V1,
+		TrafficClass: edgev1.EdgeRecordTrafficClass_EDGE_RECORD_TRAFFIC_CLASS_BULK,
+	}
+	newLiveStore := func(t *testing.T, peerVersion uint32) (*agent.RecordSpool, []byte, *spool.Generation) {
+		t.Helper()
+		dir := t.TempDir()
+		store, _, _, err := openEdgeRecordSpool(&agent.ServerConfig{EdgeRecordSender: &agent.EdgeRecordSenderConfig{SpoolDir: dir}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		store.SetTrustProvider(func() *edgerecord.TrustSnapshot { return senderLateTestTrust(t, senderLateTestAgentID, 1) })
+		store.SetLatePeerProvider(func() uint32 { return peerVersion })
+		_, raw := senderLateSignedRecord(t, time.Now(), senderLateTestAgentID)
+		prepared, err := store.PrepareRecord(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AppendPrepared("synthetic", prepared); err != nil {
+			t.Fatal(err)
+		}
+		gens := store.Lanes().Generations(bulk)
+		if len(gens) != 1 {
+			t.Fatalf("live generations = %d, want 1", len(gens))
+		}
+		return store, raw, gens[0]
+	}
+
+	t.Run("peer version 1 relocates without quarantine", func(t *testing.T) {
+		store, raw, gen := newLiveStore(t, edgerecord.LateAdmissionProtocolVersion)
+		gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, rejectCode: edgerecord.RejectionLateAdmissionRequired}
+		addr := listenLateAdmissionTestGateway(t, gw)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		senders, _, closeAll, err := newEdgeRecordSenders(ctx, addr, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAll()
+		var laneSender *edgeLaneSender
+		for _, candidate := range senders {
+			if candidate.lane == bulk {
+				laneSender = candidate
+			}
+		}
+		if laneSender == nil {
+			t.Fatal("missing bulk lane sender")
+		}
+		if _, err := laneSender.RunOnce(ctx); err != nil {
+			t.Fatalf("laneSender.RunOnce: %v", err)
+		}
+		gw.mu.Lock()
+		opens := gw.opens
+		gw.mu.Unlock()
+		if len(opens) != 1 || opens[0].GetLateAdmission() || opens[0].GetLateAdmissionProtocolVersion() != edgerecord.LateAdmissionProtocolVersion {
+			t.Fatalf("live lane opens = %+v, want late_admission=false version=1", opens)
+		}
+		if gen.Resolved() != 1 {
+			t.Fatalf("live resolved = %d, want 1", gen.Resolved())
+		}
+		if q, err := gen.QuarantineHealth(); err != nil || q.Records != 0 {
+			t.Fatalf("quarantine health = (%+v, %v), want 0 records", q, err)
+		}
+		if store.LatePending() != 1 {
+			t.Fatalf("late pending = %d, want 1", store.LatePending())
+		}
+		sources := store.LateSources()
+		if len(sources) != 1 {
+			t.Fatalf("late sources = %d, want 1", len(sources))
+		}
+		var relocated []byte
+		if err := sources[0].Source.ScanFrom(0, func(rec spool.Record) bool {
+			relocated = append([]byte(nil), rec.Body...)
+			return false
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(relocated, raw) {
+			t.Fatal("relocated late record bytes differ from the live record")
+		}
+	})
+
+	t.Run("peer version 0 omits late-admission fields and refuses relocation", func(t *testing.T) {
+		store, _, gen := newLiveStore(t, 0)
+		gw := &lateAdmissionTestGateway{startupProbeGateway: &startupProbeGateway{}, rejectCode: edgerecord.RejectionLateAdmissionRequired}
+		addr := listenLateAdmissionTestGateway(t, gw)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		senders, _, closeAll, err := newEdgeRecordSenders(ctx, addr, &models.SecurityConfig{Mode: models.SecurityModeNone}, store, logger.NewTestLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAll()
+		var laneSender *edgeLaneSender
+		for _, candidate := range senders {
+			if candidate.lane == bulk {
+				laneSender = candidate
+			}
+		}
+		if laneSender == nil {
+			t.Fatal("missing bulk lane sender")
+		}
+		if _, err := laneSender.RunOnce(ctx); !errors.Is(err, sender.ErrUnexpectedPayload) {
+			t.Fatalf("laneSender.RunOnce = %v, want ErrUnexpectedPayload", err)
+		}
+		gw.mu.Lock()
+		opens := gw.opens
+		gw.mu.Unlock()
+		if len(opens) != 1 || opens[0].GetLateAdmission() || opens[0].GetLateAdmissionProtocolVersion() != 0 {
+			t.Fatalf("live lane opens = %+v, want late_admission=false version=0", opens)
+		}
+		if gen.Resolved() != 0 || store.LatePending() != 0 {
+			t.Fatalf("resolved=%d latePending=%d, want 0 and 0", gen.Resolved(), store.LatePending())
+		}
+	})
 }
