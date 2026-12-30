@@ -1,4 +1,4 @@
-"""Exercise opt-in DSM listeners in the SPK generated from the release project."""
+"""Exercise DSM listeners and agent releases in generated SPKs."""
 
 import gzip
 import hashlib
@@ -24,6 +24,15 @@ LOCAL = {"caddy": ["127.0.0.1:18080:80"]}
 SYSLOG = [f"{LAN}:5514:1514/tcp", f"{LAN}:5514:1514/udp"]
 OTLP = [f"{LAN}:14317:4317/tcp"]
 TRAPS = [f"{LAN}:1162:1162/udp"]
+RELEASE_KEY = "SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY"
+GATEWAY_SETTINGS = [
+    "DATASVC_HOST=datasvc",
+    "DATASVC_PORT=50057",
+    "DATASVC_SEC_MODE=mtls",
+    "DATASVC_CERT_DIR=/etc/serviceradar/certs",
+    "DATASVC_CERT_NAME=gateway",
+    "DATASVC_SERVER_NAME=datasvc.serviceradar",
+]
 
 
 class IngestPackageTest(unittest.TestCase):
@@ -55,6 +64,54 @@ class IngestPackageTest(unittest.TestCase):
                     for item in inner if item.name.endswith((".docker.toml", ".docker.json"))
                 }
             return project["services"], collectors
+
+    def release_with_settings(self, web, gateway):
+        source = dict(original)
+        path = "serviceradar/docker-compose.yml"
+        project = yaml.safe_load(source[path])
+        for service, settings, overrides in (
+            ("web-ng", {RELEASE_KEY}, web),
+            ("agent-gateway", {item.partition("=")[0] for item in GATEWAY_SETTINGS}, gateway),
+        ):
+            env = project["services"][service]["environment"]
+            env[:] = [v for v in env if v.partition("=")[0] not in settings] + overrides
+        source[path] = yaml.safe_dump(project).encode()
+        return gzip.compress(spk.pack(source))
+
+    def test_local_and_remote_packages_can_verify_and_deliver_agent_releases(self):
+        key = f"{RELEASE_KEY}={public_key}"
+        for args, web, gateway in (
+            ([], [], []),
+            (["--lan-ip", LAN, "--agent-host", "monitor.example.com"], [], []),
+            ([], [key], []),
+            ([], [key], GATEWAY_SETTINGS),
+        ):
+            with self.subTest(args=args, key=bool(web), mtls=bool(gateway)):
+                services, _ = self.build(*args, source=self.release_with_settings(web, gateway))
+                for service, required in (("web-ng", [key]), ("agent-gateway", GATEWAY_SETTINGS)):
+                    env = services[service]["environment"]
+                    for entry in required:
+                        name = entry.partition("=")[0]
+                        self.assertEqual([v for v in env if v.partition("=")[0] == name], [entry])
+                self.assertIn("/var/packages/ServiceRadar/var/data/cert-data:/etc/serviceradar/certs:ro",
+                              services["agent-gateway"]["volumes"])
+
+    def test_conflicting_release_settings_leave_no_package(self):
+        for web, gateway, error in (
+            ([f"{RELEASE_KEY}=untrusted"], [], RELEASE_KEY),
+            ([], ["DATASVC_SEC_MODE=plaintext"], "DATASVC_SEC_MODE"),
+            ([], ["DATASVC_CERT_NAME=core", "DATASVC_CERT_NAME=gateway"], "DATASVC_CERT_NAME"),
+        ):
+            with self.subTest(error=error):
+                self.build(source=self.release_with_settings(web, gateway), error=error)
+
+    def test_gateway_requires_read_only_client_certificates(self):
+        source = dict(original)
+        path = "serviceradar/docker-compose.yml"
+        project = yaml.safe_load(source[path])
+        project["services"]["agent-gateway"]["volumes"].remove("cert-data:/etc/serviceradar/certs:ro")
+        source[path] = yaml.safe_dump(project).encode()
+        self.build(source=gzip.compress(spk.pack(source)), error="gateway certificates")
 
     def test_only_requested_endpoints_are_published(self):
         for args, expected in [
@@ -152,7 +209,8 @@ class IngestPackageTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    archive_path, version_path = sys.argv[1:]
+    archive_path, version_path, key_path = sys.argv[1:]
+    public_key, = [s for s in Path(key_path).read_text().splitlines() if s and not s.startswith("#")]
     release = Path(archive_path).read_bytes()
     version = Path(version_path).read_text().strip()
     with tarfile.open(fileobj=io.BytesIO(release), mode="r:gz") as archive:

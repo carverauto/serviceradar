@@ -32,7 +32,7 @@ class SynologyPackageTest(unittest.TestCase):
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
             "serviceradar/docker-compose.yml": yaml.safe_dump({
-                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None},
+                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None, "cert-data": None},
                 "services": {
                     "core-elx": {
                         "image": "example.invalid/core:v1.15.1",
@@ -58,7 +58,8 @@ class SynologyPackageTest(unittest.TestCase):
                             "volume": {"subpath": "writer"},
                         }],
                     },
-                    "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"]},
+                    "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"],
+                                      "volumes": ["cert-data:/etc/serviceradar/certs:ro"]},
                     "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
                     "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                     "db-credentials": {"image": "alpine:3.24",
@@ -467,13 +468,15 @@ class SynologyPackageTest(unittest.TestCase):
             stopped = subprocess.run([str(script), "status"], check=False)
             self.assertEqual(stopped.returncode, 3)
 
-    def test_other_releases_do_not_receive_a_version_specific_library(self):
-        source = gzip.compress(gzip.decompress(self.source).replace(b"1.15.1", b"2.33.4"))
-        files = spk.project_files(source, "2.33.4")
-        self.assertNotIn("serviceradar/mdex.so", files)
-        self.assertNotIn("serviceradar/MDEx-LICENSE.txt", files)
-        compose = yaml.safe_load(files["serviceradar/compose.yaml"])
-        self.assertEqual(compose["services"]["web-ng"].get("volumes", []), [])
+    def test_portable_library_only_for_affected_releases(self):
+        for version, needed in [("1.16.1", True), ("1.16.2", True), ("1.16.3", False), ("2.33.4", False)]:
+            with self.subTest(version=version):
+                source = gzip.compress(gzip.decompress(self.source).replace(b"1.15.1", version.encode()))
+                files = spk.project_files(source, version)
+                self.assertEqual("serviceradar/mdex.so" in files, needed)
+                self.assertEqual("serviceradar/MDEx-LICENSE.txt" in files, needed)
+                web = yaml.safe_load(files["serviceradar/compose.yaml"])["services"]["web-ng"]
+                self.assertEqual(any(v.startswith("./mdex.so:") for v in web.get("volumes", [])), needed)
 
     def test_mislabeled_release_fails(self):
         with self.assertRaisesRegex(ValueError, "version"):

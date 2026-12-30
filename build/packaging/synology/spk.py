@@ -1,6 +1,7 @@
 """Wrap a checksummed ServiceRadar Compose release in a DSM Package Center SPK."""
 
 import argparse
+import base64
 import gzip
 import hashlib
 import io
@@ -142,6 +143,46 @@ def bind_storage(project):
                 }
 
 
+def ensure_settings(service, required):
+    """Keep a single value for each release setting, including on newer archives."""
+    env = service.get("environment", [])
+    if not isinstance(env, list):
+        raise ValueError("expected an environment list for agent releases")
+    retained = []
+    for entry in env:
+        key, _, value = entry.partition("=")
+        if key not in required:
+            retained.append(entry)
+        elif value != required[key]:
+            raise ValueError(f"conflicting agent release setting: {key}")
+    service["environment"] = retained + [f"{k}={v}" for k, v in required.items()]
+
+
+def configure_agent_releases(services):
+    """Backfill release verification and mirrored artifact access for existing archives."""
+    from python.runfiles import runfiles
+
+    # Use the same public key compiled into the agent, independent of enrollment.
+    path = runfiles.Create().Rlocation(os.environ["AGENT_RELEASE_KEY_PATH"])
+    lines = (line.strip() for line in Path(path).read_text().splitlines())
+    key = next((line for line in lines if line and not line.startswith("#")), "")
+    if len(base64.b64decode(key, validate=True)) != 32:
+        raise ValueError("invalid agent release public key")
+    ensure_settings(services["web-ng"], {"SERVICERADAR_AGENT_RELEASE_PUBLIC_KEY": key})
+
+    gateway = services["agent-gateway"]
+    if "cert-data:/etc/serviceradar/certs:ro" not in gateway.get("volumes", []):
+        raise ValueError("agent releases require read-only gateway certificates")
+    ensure_settings(gateway, {
+        "DATASVC_HOST": "datasvc",
+        "DATASVC_PORT": "50057",
+        "DATASVC_SEC_MODE": "mtls",
+        "DATASVC_CERT_DIR": "/etc/serviceradar/certs",
+        "DATASVC_CERT_NAME": "gateway",
+        "DATASVC_SERVER_NAME": "datasvc.serviceradar",
+    })
+
+
 def require_enrollment_signing(services):
     """A gateway without signed onboarding bundles cannot enroll remote agents."""
     web = services["web-ng"]
@@ -237,12 +278,13 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
             source = mount if isinstance(mount, str) else mount.get("source", "") if isinstance(mount, dict) else ""
             if isinstance(source, str) and "docker.sock" in source:
                 raise ValueError(f"{name}: Docker socket mount")
+    configure_agent_releases(services)
     if listeners.selected:
         listeners.publish(files, services, lan_ip, agent_host)
     if agent_host is not None or not listeners.selected:
         agent_access(services, agent_host, lan_ip)
     bind_storage(project)
-    if version == "1.15.1":
+    if version in {"1.15.1", "1.16.1", "1.16.2"}:
         if not services["web-ng"]["image"].endswith(":v" + version):
             raise ValueError("release version and web image differ")
         install_mdex(files, services["web-ng"])

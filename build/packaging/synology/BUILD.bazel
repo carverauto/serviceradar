@@ -1,6 +1,11 @@
 load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_test.bzl", "py_test")
 
+_PACKAGE_ENV = {
+    "AGENT_RELEASE_KEY_PATH": "$(rlocationpath //go/pkg/agent:release_signing_key.txt)",
+    "MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)",
+}
+
 py_binary(
     name = "spk",
     srcs = [
@@ -12,9 +17,10 @@ py_binary(
         "MDEx-LICENSE.txt",
         "PACKAGE_ICON.PNG",
         "PACKAGE_ICON_256.PNG",
+        "//go/pkg/agent:release_signing_key.txt",
         "@mdex_native_nif_legacy_cpu//file",
     ],
-    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
+    env = _PACKAGE_ENV,
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",
@@ -36,11 +42,11 @@ py_test(
         "PACKAGE_ICON_256.PNG",
         "//:VERSION",
         "//docker/compose:release_archive",
+        "//go/pkg/agent:release_signing_key.txt",
         "@mdex_native_nif_legacy_cpu//file",
     ],
-    env = {
+    env = _PACKAGE_ENV | {
         "COMPOSE_ARCHIVE": "$(rlocationpath //docker/compose:release_archive)",
-        "MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)",
         "RELEASE_VERSION": "$(rlocationpath //:VERSION)",
     },
     deps = [
@@ -61,6 +67,7 @@ py_test(
     args = [
         "$(rootpath //docker/compose:release_archive)",
         "$(rootpath //:VERSION)",
+        "$(rootpath //go/pkg/agent:release_signing_key.txt)",
     ],
     data = [
         "MDEx-LICENSE.txt",
@@ -68,9 +75,10 @@ py_test(
         "PACKAGE_ICON_256.PNG",
         "//:VERSION",
         "//docker/compose:release_archive",
+        "//go/pkg/agent:release_signing_key.txt",
         "@mdex_native_nif_legacy_cpu//file",
     ],
-    env = {"MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)"},
+    env = _PACKAGE_ENV,
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",

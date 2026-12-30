@@ -13,6 +13,22 @@ import yaml
 
 
 class ReleaseArchiveTest(unittest.TestCase):
+    def test_gateway_artifact_client_matches_datasvc_mtls_listener(self):
+        with tarfile.open(archive_path, "r:gz") as archive:
+            project = yaml.safe_load(archive.extractfile("serviceradar/docker-compose.yml"))
+            datasvc = yaml.safe_load(archive.extractfile("serviceradar/docker/compose/datasvc.mtls.json"))
+
+        gateway = project["services"]["agent-gateway"]
+        env = dict(entry.split("=", 1) for entry in gateway["environment"])
+        security = datasvc["security"]
+        self.assertEqual(security["mode"], "mtls")
+        self.assertEqual(env.get("DATASVC_SEC_MODE"), security["mode"])
+        self.assertEqual(env["DATASVC_HOST"], "datasvc")
+        self.assertEqual(env["DATASVC_PORT"], datasvc["listen_addr"].rsplit(":", 1)[1])
+        self.assertEqual(env["DATASVC_SERVER_NAME"], security["server_name"])
+        self.assertEqual(env["DATASVC_CERT_NAME"], "gateway")
+        self.assertIn(f"cert-data:{env['DATASVC_CERT_DIR']}:ro", gateway["volumes"])
+
     def test_enrollment_signing_key_survives_bootstrap_and_only_web_reads_it(self):
         with tarfile.open(archive_path, "r:gz") as archive:
             project = yaml.safe_load(archive.extractfile("serviceradar/docker-compose.yml"))
