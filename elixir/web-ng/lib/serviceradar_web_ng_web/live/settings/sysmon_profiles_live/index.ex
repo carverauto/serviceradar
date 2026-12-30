@@ -72,6 +72,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     socket
     |> assign(:page_title, "New Host Health Profile")
     |> assign(:show_form, :new_profile)
+    |> assign(:selected_profile, nil)
     |> assign(:ash_form, ash_form)
     |> assign(:form, to_form(ash_form))
     |> assign(:json_preview, nil)
@@ -121,7 +122,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   @impl true
   def handle_event("validate_profile", %{"form" => params}, socket) do
     scope = socket.assigns.current_scope
-    params = transform_array_fields(params)
+    params = transform_array_fields(params, socket.assigns.selected_profile)
     target_query = Map.get(params, "target_query")
     device_count = count_target_devices(scope, target_query)
     ash_form = Form.validate(socket.assigns.ash_form, params)
@@ -146,7 +147,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
   end
 
   def handle_event("save_profile", %{"form" => params}, socket) do
-    params = transform_array_fields(params)
+    params = transform_array_fields(params, socket.assigns.selected_profile)
     ash_form = Form.validate(socket.assigns.ash_form, params)
     scope = socket.assigns.current_scope
 
@@ -419,11 +420,10 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     Map.new(Form.params(ash_form) || %{}, fn {k, v} -> {to_string(k), v} end)
   end
 
-  # Transform comma-separated string fields to arrays for Ash
-  defp transform_array_fields(params) do
+  defp transform_array_fields(params, original) do
     params
-    |> transform_csv_to_array("disk_paths")
-    |> transform_csv_to_array("disk_exclude_paths")
+    |> transform_csv_to_array("disk_paths", original && original.disk_paths)
+    |> transform_csv_to_array("disk_exclude_paths", original && original.disk_exclude_paths)
     |> normalize_process_limit()
   end
 
@@ -435,20 +435,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     end
   end
 
-  defp transform_csv_to_array(params, field) do
+  defp transform_csv_to_array(params, field, original) do
     case Map.get(params, field) do
       nil ->
         params
 
-      "" ->
-        Map.put(params, field, [])
-
       value when is_binary(value) ->
         array =
-          value
-          |> String.split(",")
-          |> Enum.map(&String.trim/1)
-          |> Enum.reject(&(&1 == ""))
+          if is_list(original) and value == path_text(original) do
+            original
+          else
+            parse_csv_paths(value)
+          end
 
         Map.put(params, field, array)
 
@@ -458,5 +456,14 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
       _ ->
         params
     end
+  end
+
+  defp parse_csv_paths(""), do: []
+
+  defp parse_csv_paths(value) do
+    value
+    |> String.split(",")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
   end
 end

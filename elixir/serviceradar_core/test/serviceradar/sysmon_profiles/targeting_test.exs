@@ -18,6 +18,29 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
           "in:devices time:last_24h",
           "hostname:node time:last_1h",
           "hostname:node mode:raw",
+          "hostname:node sort:hostname:asc,ip:desc mode:raw",
+          ~s|hostname:node sort:"hostname:asc , ip:desc" mode:raw|,
+          ~s|hostname:node sort:"hostname:asc\\,ip:desc" mode:raw|,
+          "hostname:node order:",
+          ~s|hostname:node sort:""|,
+          ~s|hostname:node sort:"   "|,
+          ~s|hostname:node sort:"hostname:asc,"|,
+          ~s|hostname:node sort:"hostname:asc\\,"|,
+          ~s|hostname:node order:",hostname:asc"|,
+          "hostname:node sort:hostname:sideways",
+          ~s|hostname:node sort:"hostname: asc"|,
+          ~s|hostname:node sort:"hostname:\\ asc"|,
+          ~s|hostname:node sort:hostname:asc\\,ip:desc|,
+          ~s|hostname:node sort:"hostname:asc\\\\,ip:desc"|,
+          ~s|hostname:node order:"hostname:asc , ip:sideways"|,
+          ~s|hostname:node order:"hostname:asc\\,ip:sideways"|,
+          ~s|hostname:node sort:"hostname:asc'|,
+          "sort:hostname:asc include_retired:true",
+          ~s|order:"hostname:asc , ip:desc" include_retired:true|,
+          ~s|order:"hostname:asc\\,ip:desc" include_retired:true|,
+          "in:devices order:ip:desc",
+          ~s|in:devices sort:"hostname:asc , ip:desc"|,
+          ~s|in:devices sort:"hostname:asc\\,ip:desc"|,
           "hostname:node limit:1",
           "hostname:node ignored_field:example",
           "!hostname:node",
@@ -67,6 +90,7 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
 
   test "selectors from Settings narrow the device matcher to the intended host" do
     selected = %Device{
+      hostname: "example",
       ip: "192.0.2.7",
       mac: "02:00:00:00:00:07",
       gateway_id: "gateway-a",
@@ -88,6 +112,15 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
     }
 
     for selector <- [
+          "in:devices hostname:example sort:hostname:asc",
+          "order:ip:desc,uid:asc hostname:example",
+          ~s|hostname:example sort:"hostname:asc , ip:desc"|,
+          ~s|hostname:example sort:"hostname:asc\\,ip:desc"|,
+          ~s|hostname:example order:" hostname:asc , ip:desc "|,
+          "hostname:example order:' hostname:asc , ip:desc '",
+          ~s|hostname:example order:'hostname:asc\\,ip:desc'|,
+          ~s|hostname:example sort:"hostname :asc , ip:desc"|,
+          ~s|hostname:example sort:"hostname\\:asc , ip\\:desc"|,
           "ip:%192.0.2.%",
           "mac:02:00:00:00:00:07",
           "gateway_id:gateway-a",
@@ -177,6 +210,25 @@ defmodule ServiceRadar.SysmonProfiles.TargetingTest do
       for changeset <- [create_attrs(%{thresholds: bad}), change(profile, %{thresholds: bad})] do
         refute changeset.valid?, inspect(bad)
         assert Enum.any?(changeset.errors, &match?(%{field: :thresholds}, &1)), inspect(bad)
+      end
+    end
+  end
+
+  test "the process limit must fit the signed 32-bit configuration field before persistence" do
+    profile = %SysmonProfile{name: "Test profile"}
+
+    for value <- [0, 2_147_483_647] do
+      assert create_attrs(%{process_limit: value}).valid?
+      assert change(profile, %{process_limit: value}).valid?
+    end
+
+    for bad <- [-1, 2_147_483_648] do
+      for changeset <- [
+            create_attrs(%{process_limit: bad}),
+            change(profile, %{process_limit: bad})
+          ] do
+        refute changeset.valid?
+        assert Enum.any?(changeset.errors, &match?(%{field: :process_limit}, &1))
       end
     end
   end

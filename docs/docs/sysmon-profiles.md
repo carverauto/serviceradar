@@ -79,6 +79,11 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
    to replace it with the builder filters.
 3. Click **Save Changes**.
 
+Settings accepts comma-separated lists for monitored and excluded mount points.
+Leaving either field unchanged preserves its saved array, even if a path
+contains a comma or a line break. Use the API or CLI to edit such paths
+as JSON array entries.
+
 ### Deleting a Profile
 
 1. Click the delete icon on the profile row
@@ -101,9 +106,14 @@ An empty target leaves the profile unassigned. Use `in:devices` alone only
 when you intend to include every eligible device. The inclusion options
 `include_inactive` and `include_retired` require a device filter. For example,
 `in:devices agent_id:example-agent include_inactive:true` restricts the
-selection to that agent. Time ranges, limits and unsupported filters fail
-validation. Existing unsupported selectors are
-skipped during assignment. Correct them before re-enabling the profile.
+selection to that agent.
+
+A valid `sort:` or `order:` clause requires a device filter and does not
+change which devices match. For example, `hostname:example sort:ip:asc`
+selects the same devices as `hostname:example`. Malformed ordering clauses,
+time ranges, limits and unsupported filters fail validation. Existing
+unsupported selectors are skipped during assignment. Correct them before
+re-enabling the profile.
 
 ### API and CLI
 
@@ -192,7 +202,7 @@ from the cache.
 | `collect_disk` | Collect disk metrics | `true` |
 | `collect_network` | Collect network interface metrics | `false` |
 | `collect_processes` | Collect process list | `false` |
-| `process_limit` | Maximum processes retained per sample; `0` means all processes | `25` |
+| `process_limit` | Maximum processes retained per sample, an integer from `0` through `2147483647`. Use `0` for all processes. | `25` |
 | `disk_paths` | Mount points to monitor | `["/", "/var", "/data"]` |
 | `disk_exclude_paths` | Mount points to omit | `["/mnt/archive"]` |
 | `thresholds` | JSON object with nonblank keys and string values. Dotted entries below represent keys inside this object. | `{"cpu_warning":"75"}` |

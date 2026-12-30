@@ -39,6 +39,50 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
     refute Enum.any?(profiles, &(&1.name == name))
   end
 
+  test "editing a profile retains the monitored and excluded mount lists", %{conn: conn, scope: scope} do
+    name = "Storage #{Ash.UUID.generate()}"
+    paths = ["/mnt/data\narchive", "/mnt/a,b"]
+    excludes = ["/var/cache\r\nold", "/tmp/c\rd,e"]
+    displayed_paths = "/mnt/dataarchive, /mnt/a,b"
+    displayed_excludes = "/var/cacheold, /tmp/cd,e"
+    attrs = %{name: name, disk_paths: paths, disk_exclude_paths: excludes}
+
+    assert {:ok, profile} = ServiceRadarWebNG.HostHealth.create(scope, attrs)
+    {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/#{profile.id}/edit")
+
+    assert has_element?(lv, "input[name='form[disk_paths]'][value='#{displayed_paths}']")
+    assert has_element?(lv, "input[name='form[disk_exclude_paths]'][value='#{displayed_excludes}']")
+    assert has_element?(lv, "input[name='form[process_limit]'][max='2147483647']")
+
+    unrelated = %{
+      name: name <> " updated",
+      disk_paths: displayed_paths,
+      disk_exclude_paths: displayed_excludes
+    }
+
+    lv |> form("#sysmon-profile-form", form: unrelated) |> render_change()
+    lv |> form("#sysmon-profile-form", form: unrelated) |> render_submit()
+
+    assert {:ok, saved} = ServiceRadarWebNG.HostHealth.get(scope, profile.id)
+    assert saved.name == name <> " updated"
+    assert saved.disk_paths == paths
+    assert saved.disk_exclude_paths == excludes
+
+    {:ok, edit_lv, _html} = live(conn, ~p"/settings/sysmon/#{profile.id}/edit")
+
+    edit_lv
+    |> form("#sysmon-profile-form", form: %{disk_paths: "/, /srv", disk_exclude_paths: displayed_excludes})
+    |> render_change()
+
+    edit_lv
+    |> form("#sysmon-profile-form", form: %{disk_paths: "/, /srv", disk_exclude_paths: displayed_excludes})
+    |> render_submit()
+
+    assert {:ok, updated} = ServiceRadarWebNG.HostHealth.get(scope, profile.id)
+    assert updated.disk_paths == ["/", "/srv"]
+    assert updated.disk_exclude_paths == excludes
+  end
+
   test "syncs builder when SRQL query is pasted", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/new")
 

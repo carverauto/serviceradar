@@ -100,6 +100,22 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
     refute Enum.any?(profiles(token), &(&1["name"] == name <> "-bad"))
   end
 
+  test "a profile cannot exceed the agent process limit on create or update", %{token: token, name: name} do
+    max_limit = 2_147_483_647
+    too_large = %{"process_limit" => max_limit + 1}
+    assert post(request(token), @path, Map.put(too_large, "name", name)).status == 422
+
+    assert %{"data" => %{"id" => id, "process_limit" => ^max_limit}} =
+             token
+             |> request()
+             |> post(@path, %{"name" => name, "process_limit" => max_limit})
+             |> json_response(201)
+
+    path = @path <> "/" <> id
+    assert patch(request(token), path, too_large).status == 422
+    assert %{"data" => %{"process_limit" => ^max_limit}} = token |> request() |> get(path) |> json_response(200)
+  end
+
   test "unknown or mistyped input cannot silently use defaults", %{token: token, name: name} do
     for attrs <- [
           %{"collect_disks" => true},

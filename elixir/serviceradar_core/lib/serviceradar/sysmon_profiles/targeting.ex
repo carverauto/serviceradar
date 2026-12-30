@@ -25,6 +25,9 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
   @item ~S/(?:[^\s"'`()\[\],]+|"(?:[^"\\]|\\.)+"|'(?:[^'\\]|\\.)+')/
   @items "\\s*#{@item}(?:\\s*,\\s*#{@item})*\\s*"
   @value ~r/\A(?:#{@item}|\(#{@items}\)|\[#{@items}\])\z/u
+  @order_clause ~S/[a-z_][a-z0-9_.-]*(?:\s*:(?:asc|desc))?/
+  @order_clauses ~r/\A\s*#{@order_clause}(?:\s*,\s*#{@order_clause})*\s*\z/iu
+  @quoted_order ~r/\A(["'])((?:(?!\1)[^\\]|\\.)+)\1\z/su
 
   @spec preview(term(), term()) :: {:ok, non_neg_integer()} | {:error, String.t() | Ash.Error.t()}
   def preview(query, actor) do
@@ -99,10 +102,16 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
     end
   end
 
-  # Controls such as mode: and repeated in: tokens disappear from the AST.
-  # Every token after the entity must correspond to one enforceable filter.
+  # Sorting does not affect membership. Ignore it only alongside actual filters
+  # so that a sort alone cannot turn an implicit in:devices into a fleet target.
+  # Other controls such as mode: and repeated in: must still fail the count.
   defp complete_selector?(normalized, filters) do
-    case DeviceHostnameRdns.srql_tokens(normalized) do
+    tokens = DeviceHostnameRdns.srql_tokens(normalized)
+
+    terms =
+      if filters == [], do: tokens, else: Enum.reject(tokens, &order_token?/1)
+
+    case terms do
       ["in:devices" | tokens] when length(tokens) == length(filters) ->
         Enum.all?(tokens, fn token ->
           case String.split(token, ":", parts: 2) do
@@ -113,6 +122,24 @@ defmodule ServiceRadar.SysmonProfiles.Targeting do
 
       _ ->
         false
+    end
+  end
+
+  defp order_token?(token) do
+    case String.split(token, ":", parts: 2) do
+      [key, value] ->
+        String.downcase(key) in ["sort", "order"] and
+          Regex.match?(@order_clauses, decode_order_value(value))
+
+      _ ->
+        false
+    end
+  end
+
+  defp decode_order_value(value) do
+    case Regex.run(@quoted_order, value) do
+      [_, _quote, inner] -> Regex.replace(~r/\\(.)/su, inner, fn _, ch -> ch end)
+      nil -> value
     end
   end
 
