@@ -6,6 +6,6 @@
 
 ## 2. Fresh stack option
 
-- [ ] 2.1 Add and test native mode, persistent signing, release verification and loopback gateway and artifact access so one native agent replaces the bundled agent for both host telemetry and local monitoring jobs. Preserve the default stack, existing deployments and optional LAN behavior.
+- [ ] 2.1 Add and test native mode, persistent signing, release verification and loopback gateway and artifact access so one native agent replaces the bundled agent for both host telemetry and local monitoring jobs. Preserve the default stack and optional LAN behavior, and refuse native-mode installation on a host with an existing stack without disturbing it.
 - [ ] 2.2 Document normal installation, enrollment, local monitoring assignment, release delivery, rollback and safe removal separately from the acceptance trial.
-- [ ] 2.3 Validate a fresh single-agent project independently of any existing deployment. Verify both host telemetry and a local monitoring job run under one persistent native identity across restart and produce fresh results from each workload after a signed release update.
+- [ ] 2.3 Validate a fresh single-agent stack in a clean environment separate from any existing deployment, without running concurrent stacks on the same NAS. Verify both host telemetry and a local monitoring job run under one persistent native identity across restart and produce fresh results from each workload after a signed release update.

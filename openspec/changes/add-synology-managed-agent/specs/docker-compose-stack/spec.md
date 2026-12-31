@@ -16,5 +16,5 @@ The Synology stack builder SHALL support an opt-in fresh project where one separ
 - **THEN** the stack keeps its bundled, externally managed agent and existing port defaults
 
 #### Scenario: Existing deployments preserved
-- **WHEN** an operator evaluates the companion or installs a new native-mode project on a host with an existing stack
-- **THEN** existing Compose deployments and running agents remain untouched without migration or enrollment takeover
+- **WHEN** an operator attempts to install a native-mode stack on a host that already has an existing stack
+- **THEN** the installation is refused without disturbing, migrating or taking over the existing Compose deployment or its running agents

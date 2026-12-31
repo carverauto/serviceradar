@@ -35,7 +35,10 @@ should keep a single enrollment across release switches and restarts.
    private keys out of the SPKs. Operators provision enrollment and assign
    local monitoring jobs through the existing workflows, and both host
    telemetry and local monitoring jobs must resume and report fresh results
-   under that same identity after restarts and signed release updates.
+   under that same identity after restarts and signed release updates. Refuse
+   native-mode stack installation on a host that already has an existing stack
+   without disturbing, migrating or taking over the existing deployment or its
+   running agents; do not run two stacks concurrently on the same NAS.
 
 ## Acceptance trial
 
@@ -46,5 +49,6 @@ test enrollment, verifying the running executable digest against the signed
 artifact, rollout confirmation under the same identity, fresh NAS host
 telemetry, fresh results from an assigned local monitoring job and continued
 operation of the independent Docker collector. Validate fresh native-mode
-single-agent installs separately in an independent project so a companion
-trial does not stand in for fresh-project verification.
+single-agent installs separately in a clean environment rather than alongside
+an existing stack on the same NAS, so a companion trial does not stand in for
+fresh-project verification.
