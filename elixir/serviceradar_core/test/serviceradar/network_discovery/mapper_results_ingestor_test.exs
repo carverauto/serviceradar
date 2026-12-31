@@ -3,6 +3,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
   use ExUnit.Case, async: true
 
+  alias Ecto.Adapters.Postgres
+  alias Ecto.Query.Planner
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.Repo
 
@@ -1459,6 +1461,86 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
       assert index.ip_to_uid["192.0.2.51"] == "sr:ocsf-device"
       assert index.name_to_uid[{"default", "edge-rtr-01.example.com"}] == "sr:ocsf-device"
       assert index.name_to_uid[{"default", "edge-rtr-01"}] == "sr:ocsf-device"
+    end
+  end
+
+  describe "topology_device_lookup_queries/5" do
+    test "skips empty lookup buckets and returns indexed per-bucket queries" do
+      assert MapperResultsIngestor.topology_device_lookup_queries(
+               [],
+               ["192.0.2.1"],
+               ["sr:1"],
+               ["rtr01"],
+               ["AABBCCDDEEFF"]
+             ) ==
+               []
+
+      assert MapperResultsIngestor.topology_device_lookup_queries(["default"], [], [], [], []) ==
+               []
+
+      [ip_query] =
+        MapperResultsIngestor.topology_device_lookup_queries(
+          ["default"],
+          ["192.0.2.1"],
+          [],
+          [],
+          []
+        )
+
+      {ip_sql, ip_params} = compile_sql(ip_query)
+      assert ip_sql =~ ~s|NOT (o0."ip" IS NULL)|
+      assert ip_sql =~ ~s("ip" != '')
+      assert ip_sql =~ ~s("ip" = ANY()
+      assert ip_params == [["default"], ["192.0.2.1"]]
+
+      [uid_query] =
+        MapperResultsIngestor.topology_device_lookup_queries(["default"], [], ["sr:1"], [], [])
+
+      {uid_sql, uid_params} = compile_sql(uid_query)
+      assert uid_sql =~ ~s("uid" = ANY()
+      assert uid_params == [["default"], ["sr:1"]]
+
+      [name_query] =
+        MapperResultsIngestor.topology_device_lookup_queries(["default"], [], [], ["rtr01"], [])
+
+      {name_sql, name_params} = compile_sql(name_query)
+      refute name_sql =~ "REGEXP_REPLACE"
+      assert name_sql =~ "btrim("
+      assert name_sql =~ "split_part("
+      assert name_sql =~ "sys_name"
+      assert name_sql =~ "sysName"
+      assert name_sql =~ "&& CAST("
+      assert name_params == [["default"], ["rtr01"]]
+
+      [mac_query] =
+        MapperResultsIngestor.topology_device_lookup_queries(["default"], [], [], [], [
+          "AABBCCDDEEFF"
+        ])
+
+      {mac_sql, mac_params} = compile_sql(mac_query)
+      assert mac_sql =~ ~s|NOT (o0."mac" IS NULL)|
+      assert mac_sql =~ "regexp_split_to_array(upper(translate("
+      assert mac_sql =~ "upper(translate("
+      assert mac_sql =~ "= ANY(CAST("
+      assert mac_params == [["default"], ["AABBCCDDEEFF"], ["AABBCCDDEEFF"]]
+
+      all_queries =
+        MapperResultsIngestor.topology_device_lookup_queries(
+          ["default"],
+          ["192.0.2.1"],
+          ["sr:1"],
+          ["rtr01"],
+          ["AABBCCDDEEFF"]
+        )
+
+      assert length(all_queries) == 4
+    end
+
+    defp compile_sql(query) do
+      {planned, params, _key} = Planner.plan(query, :all, Postgres)
+      {cast_params, _dump_params} = Enum.unzip(params)
+      {normalized, _select} = Planner.normalize(planned, :all, Postgres, 0)
+      {IO.iodata_to_binary(Ecto.Adapters.Postgres.Connection.all(normalized)), cast_params}
     end
   end
 
