@@ -132,7 +132,9 @@ class AppModel(
     fun cancelAdding() {
         when (val current = shown.value) {
             is AppState.Checking -> show(AppState.Connect(current.input))
+
             is AppState.Connect -> openActive()
+
             else -> {
                 val installation = current.installation
                 if (installation != null && registry.value?.find(installation.id) == null) {

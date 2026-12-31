@@ -10,7 +10,7 @@ import com.serviceradar.mobile.core.SignInStatus
 
 /** The screen the app is on. */
 sealed interface AppState {
-    /** The saved installation this screen is about. */
+    /** During sign-in, the displayed installation may differ from the active saved one. */
     val installation: Installation?
         get() = null
 

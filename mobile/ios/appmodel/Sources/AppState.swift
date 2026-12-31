@@ -22,7 +22,7 @@ public enum AppState: Equatable, Sendable {
         case signOut(Installation)
     }
 
-    /// The saved installation this screen is about.
+    /// During sign-in, the displayed installation may differ from the active saved one.
     public var installation: Installation? {
         switch self {
         case .starting, .connect, .checking, .failed(_, during: .start), .failed(_, during: .check): nil

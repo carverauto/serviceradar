@@ -1,7 +1,7 @@
 import Foundation
 import ServiceRadarCore
 
-/// A saved installation.
+/// A new installation remains provisional until sign-in succeeds.
 public struct Installation: Identifiable, Equatable, Sendable {
     /// Random. The server also gets it at sign-in, to tell this app from the user's other devices.
     public let id: UUID

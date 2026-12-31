@@ -74,7 +74,14 @@ private fun CurrentScreen(model: AppModel, saved: Registry?, isCovered: Boolean,
             SignInScreen(now.installation, now.notice, isBusy = false, model::signIn, openInstallations, changeAddress)
 
         is AppState.SigningIn ->
-            SignInScreen(now.installation, notice = null, isBusy = true, model::signIn, openInstallations, changeAddress)
+            SignInScreen(
+                now.installation,
+                notice = null,
+                isBusy = true,
+                model::signIn,
+                openInstallations,
+                changeAddress,
+            )
 
         is AppState.Loading -> WaitingScreen(
             stringResource(R.string.opening, now.installation.displayName),

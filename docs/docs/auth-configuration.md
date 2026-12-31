@@ -259,34 +259,17 @@ To get a refresh token:
 
 ### Connect A Phone
 
-1. Sign in to the web app. In **Settings -> Mobile Devices**, choose
-   **Add a phone**. The code and the text show the same installation address.
-   Admins see the same code in **All users**. It carries no account information
-   or sign-in credentials.
-2. In the Flutter app on iOS or Android, choose **Scan a code**. Allow camera
-   access, point the camera at the code and check the full address. For
-   example, a server at `https://radar.example.com:8443/ops` needs both the
-   port and the `/ops` prefix. You can edit the address or type it instead.
-3. Choose **Connect** or **Sign in**. Use **Switch account** to change a
-   remembered account. Review the account in the browser and approve the
-   mobile request. A new installation is saved only after successful sign-in.
-
-The phone reads the code locally and discards the images. Cancelling or
-denying camera access leaves manual entry available. If no code appears,
-check the configured public HTTPS address and mobile sign-in availability.
-Manual entry uses the same discovery and authorization checks.
+Give users the public HTTPS address of the installation, including any
+nonstandard port and path prefix, such as `https://radar.example.com:8443/ops`.
+They can enter it manually in the Flutter app even if the web app does
+not offer a setup code. See the [mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
+for scanning and browser approval.
 
 For private installations, make sure the phone can reach the address on
 the local network or VPN. The certificate must cover that exact host name
 or IP address. Provision the issuing CA in the trust stores used by the app
 and browser. If either rejects the certificate, correct the address, chain or
 trust configuration. A setup code cannot install a CA or bypass validation.
-
-For a dashboard with a web destination, **Open in browser** opens it on the
-phone. **Copy link** puts its URL and applicable folder on the clipboard.
-The URL can reveal the host and dashboard name, so share it only with the
-intended recipients. It carries no session or panel data. Recipients need
-their own permissions and may need to sign in.
 
 ### Lost Or Replaced Devices
 
