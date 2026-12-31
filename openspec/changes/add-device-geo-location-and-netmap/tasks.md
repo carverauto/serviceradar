@@ -1,0 +1,25 @@
+## 1. Domain Service, Ash Resource & API
+- [ ] 1.1 Add `ServiceRadar.Inventory.DeviceLocation` domain service handling coordinate validation (`lat` in `[-90, 90]`, `lon` in `[-180, 180]`, reject `(0, 0)`), `location_source`, `location_pinned`, `site_code`, `site_name`, and audit events.
+- [ ] 1.2 Expose `latitude`, `longitude`, `location_source`, `location_pinned`, `site_code`, and `site_name` projections/actions on `ServiceRadar.Inventory.Device`.
+- [ ] 1.3 Add RBAC-protected HTTP/JSON endpoints (`GET /api/v1/devices/:uid/location`, `PATCH /api/v1/devices/:uid/location`, `DELETE /api/v1/devices/:uid/location`) and register narrow-scope route coverage in `NarrowScopes`.
+- [ ] 1.4 Update `DeviceDiscoveryIngestor` to respect `location_pinned: true` (never overwriting operator-pinned coordinates) while applying incoming IPAM coordinates when unpinned.
+
+## 2. SRQL Spatial Projection & Filtering
+- [ ] 2.1 Project `latitude`, `longitude`, `site_code`, `site_name`, `location_source`, and `has_location` in `rust/srql/src/query/devices.rs`.
+- [ ] 2.2 Add PostGIS `near:lat,lng,radius` (using `ST_DWithin(location, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, radius_m)`) and `has_location:true|false` filters to `in:devices`.
+- [ ] 2.3 Register the new fields and spatial filter hints in `elixir/web-ng/lib/serviceradar_web_ng_web/srql/catalog.ex` and add Rust + Elixir regression tests.
+
+## 3. Device Details Mapbox Location Picker UI
+- [ ] 3.1 Extend `MapboxLocationPicker.js` hook to support bidirectional synchronization with latitude/longitude text inputs, pin drag/click updates, coordinate clearing, and token-free fallback basemap rendering.
+- [ ] 3.2 Add the Device Location panel/modal to `device_live` showing current map placement, synced latitude/longitude inputs, site label, source badge (`manual` vs IPAM), and pin-override toggle backed by `DeviceLocation`.
+- [ ] 3.3 Add LiveView and API tests covering pin placement, manual coordinate entry, invalid coordinate rejection, and clearing.
+
+## 4. IPAM Site Coordinate Ingestion
+- [ ] 4.1 Update NetBox Wasm plugin (`go/cmd/wasm-plugins/netbox/main.go`) to fetch site `latitude`/`longitude` from `/api/dcim/sites/` (cached per run) and populate `sdk.DeviceLocation`.
+- [ ] 4.2 Update Armis syncsource (`go/pkg/agent/syncsources/armis/`) to extract site latitude/longitude when present in site metadata and emit `DeviceLocation`.
+- [ ] 4.3 Define and test the standard IPAM geo contract for Infoblox/future IPAM plugins using synthetic RFC 5737 fixtures.
+
+## 5. Backbone NetMap Replay & Dashboard SDK Package
+- [ ] 5.1 Add bounded periodic topology + directional link utilization/error snapshot storage and `GET /api/v1/topology/replay` time-range endpoint.
+- [ ] 5.2 Build and publish the `backbone-netmap` dashboard package using `@carverauto/serviceradar-dashboard-sdk` with Mapbox/deck.gl rendering, site/node CPU+memory+uptime cards, speed-scaled utilization links, error/discard outline alerts, map lenses, and historical replay scrubber.
+- [ ] 5.3 Add end-to-end verification tests for replay API and NetMap package manifest/frame contracts.

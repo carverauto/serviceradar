@@ -1,0 +1,65 @@
+## ADDED Requirements
+
+### Requirement: Chasm Native Add-On Execution and Control-Plane Orchestration
+The system SHALL execute interactive device configuration capture through a Go `agent-sidecar` native add-on (`addons/ncm-chasm/`, `serviceradar-ncm-chasm`) embedding `github.com/google/chasm/go`, managed from `web-ng` and `core` via SRQL-targeted NCM backup profiles, `Configure` RPC, `record-relay:v1`, and `record-return:v1`.
+The add-on MUST run non-root, MUST NOT store device credentials on disk, and MUST redact credential inputs from Chasm execution histories and logs. Operators MUST be able to trigger both scheduled captures and on-demand single-device captures from the control plane.
+
+#### Scenario: Scheduled running-config capture via Chasm add-on
+- **GIVEN** an active NCM profile targeting `in:devices vendor_name:Arista` with the built-in Arista EOS Chasm FSM and a matching SSH credential rule
+- **WHEN** the scheduled capture window fires
+- **THEN** the `ncm-chasm` add-on redeems the short-lived credential grant, runs the Arista EOS Chasm FSM over SSH, disables paging, captures running configuration, and relays the payload over `record-relay:v1`
+- **AND** Core ingests the revision into `platform.network_config_revisions` without logging the SSH password or key
+
+#### Scenario: On-demand capture dispatched from Device Details
+- **GIVEN** an authenticated operator clicking "Backup Now" on device `sr:leaf-1` (`192.0.2.27`)
+- **WHEN** Core publishes an addressed capture request to `addons.returns.ncm.v1`
+- **THEN** the assigned `ncm-chasm` add-on instance executes the capture and returns the result within the configured timeout
+
+### Requirement: Unified Credential Custody and Host Key Policy Enforcement
+NCM captures SHALL resolve device SSH, gNMI, or NETCONF credentials exclusively from `platform.network_credential_secrets` via `platform.network_credential_rules` and SHALL enforce the rule's `ssh_host_key_policy` (`known_hosts`, `trust_on_first_use`, `skip_verify`).
+Credentials MUST NOT be passed via environment variables, Helm values, or plaintext config columns.
+
+#### Scenario: Host key mismatch rejected under known_hosts policy
+- **GIVEN** a credential rule with `ssh_host_key_policy: :known_hosts` and a recorded host key for `192.0.2.27`
+- **WHEN** the target presents a different SSH host key during capture
+- **THEN** the `ncm-chasm` add-on aborts the session with `ssh_host_key_mismatch`, records a failed capture audit event, and does not write a revision
+
+### Requirement: Content-Addressed Revisions and Stanza Decomposition
+Core SHALL deduplicate identical captures on `(device_uid, config_kind, content_hash)` after deterministic volatile-header normalization, and SHALL decompose each new revision via `rust/network-config-downparser` (`network_config_v2`) into typed hierarchical rows in `platform.network_config_stanzas`.
+Each stanza row MUST record `stanza_kind`, `stanza_key`, `parent_stanza_key`, `line_start`, `line_end`, `body_hash`, `body`, secret-scrubbed `body_searchable`, and structured `facts` JSONB, while preserving `platform.network_config_interface_facts` projection.
+
+#### Scenario: Unchanged poll does not duplicate revisions
+- **GIVEN** a router whose running config changed only in its `! Last configuration change at ...` timestamp header
+- **WHEN** a subsequent capture is ingested
+- **THEN** the normalized `content_hash` matches the latest revision, `last_verified_at` is updated, and no duplicate revision or stanza rows are inserted
+
+#### Scenario: Multi-stanza config decomposed into typed rows
+- **GIVEN** a captured Cisco/Arista running config containing `interface Ethernet1/1`, `router bgp 65536`, `ip access-list standard VTY-ACL`, and `ntp server 192.0.2.123`
+- **WHEN** `network_config_v2` parses the revision
+- **THEN** `platform.network_config_stanzas` contains distinct rows with `stanza_kind` values `interface`, `router_bgp`, `acl`, and `ntp` along with accurate line ranges and `body_hash` values
+
+### Requirement: Secret-Scrubbed Fleet Configuration Search
+The system SHALL scrub recognized secret values (SNMP community strings, `enable secret`, `password 7`, TACACS/RADIUS/BGP keys, pre-shared keys) into `body_searchable` before indexing, and SHALL provide fast ranked full-text and substring search across revisions and stanzas via authenticated API and UI.
+Raw `body` MUST remain marked `sensitive? true` and restricted to operator-or-higher RBAC roles.
+
+#### Scenario: Operator searches fleet configs without exposing secrets
+- **GIVEN** a revision containing `enable secret 9 $9$synthetic_hash` and `no ip http server`
+- **WHEN** an operator searches for `ip http server`
+- **THEN** the matching revision and stanza are returned ranked by relevance
+- **AND** `body_searchable` and search snippets replace the secret hash with `[REDACTED]`
+
+### Requirement: Revision, Cross-Device, and Stanza Diff Engine
+The system SHALL compute deterministic side-by-side and unified diffs with inline word-level change highlights and copyable unified patch output between any two revisions of a device, between revisions of two different devices, or scoped to a specific `stanza_kind` / `stanza_key`.
+
+#### Scenario: Side-by-side diff highlights modified lines and words
+- **GIVEN** revision `#1` with `no ip http server` and `20 deny any log` and revision `#2` with `ip http server` and `20 permit any`
+- **WHEN** an operator requests `GET /api/v1/network-configs/diff?from=<rev1>&to=<rev2>`
+- **THEN** the API returns hunks with exact line numbers, added/removed counts (`+2 / -2`), inline word diff spans, and a valid unified patch string
+
+### Requirement: Native Configuration Compliance Policy Packs
+The system SHALL evaluate declarative compliance policy packs containing full-config and stanza-scoped rules (`required`, `forbidden`, `all`/`any` match modes, literal or regex) against stored CNPG revisions and stanzas, emitting per-device compliance verdicts, failing rules, and compliance drift events without requiring external NCM software.
+
+#### Scenario: Management-plane hardening pack flags insecure HTTP server
+- **GIVEN** the built-in management-plane hardening pack requiring `no ip http server` and forbidding `ip http server`
+- **WHEN** revision `#2` enabling `ip http server` is ingested for `sr:core-sw-01`
+- **THEN** the compliance evaluator records a `non_compliant` verdict citing the failed rule and affected line range, and surfaces the violation in the Compliance UI and API
