@@ -20,6 +20,7 @@ function SearchIcon() {
 export default function SearchBar() {
   const history = useHistory();
   const {withBaseUrl} = useBaseUrlUtils();
+  const indexUrl = withBaseUrl('/search-index.json');
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -42,9 +43,9 @@ export default function SearchBar() {
     input.current.select();
     if (!search) {
       setFailed(false);
-      loadSearch().then((find) => setSearch(() => find), () => setFailed(true));
+      loadSearch(indexUrl).then((find) => setSearch(() => find), () => setFailed(true));
     }
-  }, [search]);
+  }, [indexUrl, search]);
 
   useEffect(() => {
     if (/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut('⌘ K');

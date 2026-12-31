@@ -155,9 +155,29 @@ export function createSearch(chunks) {
   };
 }
 
-let search;
-export async function loadSearch() {
-  const {default: chunks} = await import('@generated/docs-search/default/index.json');
-  search ??= createSearch(chunks);
-  return search;
+/** @type {Map<string, Promise<ReturnType<typeof createSearch>>>} */
+const searchPromises = new Map();
+
+/** Load and cache the search index from a stable URL; clear failed entries so retries refetch. */
+export function loadSearch(indexUrl = '/search-index.json', fetchImpl = globalThis.fetch) {
+  const cached = searchPromises.get(indexUrl);
+  if (cached) return cached;
+
+  const request = (async () => {
+    const response = await fetchImpl(indexUrl);
+    if (!response.ok) {
+      throw new Error(`Failed to load search index from ${indexUrl} (${response.status})`);
+    }
+    const chunks = await response.json();
+    if (!Array.isArray(chunks)) {
+      throw new Error(`Invalid search index from ${indexUrl}: expected a JSON array`);
+    }
+    return createSearch(chunks);
+  })().catch((error) => {
+    searchPromises.delete(indexUrl);
+    throw error;
+  });
+
+  searchPromises.set(indexUrl, request);
+  return request;
 }
