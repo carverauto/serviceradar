@@ -1054,26 +1054,48 @@ defmodule ServiceRadarWebNGWeb.Settings.ThreatIntelLive.Index do
 
   defp fetch_page(socket) do
     scope = socket.assigns.current_scope
-    packages = Packages.list(%{"plugin_id" => @plugin_id, "limit" => 20}, scope: scope)
+
+    results =
+      [
+        packages: fn -> Packages.list(%{"plugin_id" => @plugin_id, "limit" => 20}, scope: scope) end,
+        otx_settings: fn -> load_otx_settings(scope) end,
+        agents: fn -> list_agents(scope) end,
+        sync_statuses: fn -> list_sync_statuses(scope) end,
+        retrohunt_runs: fn -> list_retrohunt_runs(scope) end,
+        retrohunt_findings: fn -> list_retrohunt_findings(scope) end,
+        netflow_findings: fn -> netflow_findings_summary(scope) end,
+        indicators: fn -> list_indicators(scope) end,
+        source_objects: fn -> list_source_objects(scope) end,
+        otx_credentials: fn -> list_otx_credentials(scope) end
+      ]
+      |> Task.async_stream(
+        fn {key, fun} -> {key, fun.()} end,
+        max_concurrency: 4,
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Map.new(fn {:ok, pair} -> pair end)
+
+    packages = results.packages
     approved_package = Enum.find(packages, &(&1.status == :approved))
     latest_package = List.first(packages)
-    otx_settings = load_otx_settings(scope)
+    otx_settings = results.otx_settings
 
     socket
     |> assign(:page_title, "Threat Intel")
     |> assign(:plugin_id, @plugin_id)
-    |> assign(:agents, list_agents(scope))
+    |> assign(:agents, results.agents)
     |> assign(:packages, packages)
     |> assign(:latest_package, latest_package)
     |> assign(:approved_package, approved_package)
     |> assign(:assignments, list_assignments(approved_package, scope))
-    |> assign(:sync_statuses, list_sync_statuses(scope))
-    |> assign(:retrohunt_runs, list_retrohunt_runs(scope))
-    |> assign(:retrohunt_findings, list_retrohunt_findings(scope))
-    |> assign(:netflow_findings, netflow_findings_summary(scope))
-    |> assign(:indicators, list_indicators(scope))
-    |> assign(:source_objects, list_source_objects(scope))
-    |> assign(:otx_credentials, list_otx_credentials(scope))
+    |> assign(:sync_statuses, results.sync_statuses)
+    |> assign(:retrohunt_runs, results.retrohunt_runs)
+    |> assign(:retrohunt_findings, results.retrohunt_findings)
+    |> assign(:netflow_findings, results.netflow_findings)
+    |> assign(:indicators, results.indicators)
+    |> assign(:source_objects, results.source_objects)
+    |> assign(:otx_credentials, results.otx_credentials)
     |> assign(:otx_settings, otx_settings)
     |> assign(:otx_settings_form, otx_settings_to_form(otx_settings))
     |> assign(:assignment_form, @default_form)

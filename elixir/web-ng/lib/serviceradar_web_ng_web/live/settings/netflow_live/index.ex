@@ -27,14 +27,33 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.netflow.manage") do
-      settings = load_settings(scope)
+      loaded =
+        if connected?(socket) do
+          [
+            settings: fn -> load_settings(scope) end,
+            cidrs: fn -> load_cidrs(scope) end,
+            app_rules: fn -> load_app_rules(scope) end,
+            mapbox: fn -> load_mapbox(scope) end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 4,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{settings: nil, cidrs: [], app_rules: [], mapbox: nil}
+        end
+
+      settings = loaded.settings
 
       {:ok,
        socket
        |> assign(:page_title, "Network Flow Settings")
        |> assign(:current_path, "/settings/flows")
-       |> assign(:cidrs, load_cidrs(scope))
-       |> assign(:app_rules, load_app_rules(scope))
+       |> assign(:cidrs, loaded.cidrs)
+       |> assign(:app_rules, loaded.app_rules)
        |> assign(:settings, settings)
        |> assign(:settings_form, settings_to_form(settings))
        |> assign(:can_manage_anomaly?, RBAC.can?(scope, "observability.alerts.manage"))
@@ -42,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
        |> assign(:ash_form, nil)
        |> assign(:form, nil)
        |> assign(:form_kind, nil)
-       |> assign(:mapbox, load_mapbox(scope))}
+       |> assign(:mapbox, loaded.mapbox)}
     else
       {:ok,
        socket

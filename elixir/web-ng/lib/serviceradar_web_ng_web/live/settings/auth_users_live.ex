@@ -19,8 +19,26 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUsersLive do
 
     if ServiceRadarWebNG.RBAC.can?(scope, "settings.auth.manage") do
       socket = assign(socket, :page_title, "Auth Users")
-      users = list_users(scope)
-      role_profiles = list_role_profiles(scope)
+
+      loaded =
+        if connected?(socket) do
+          [
+            users: fn -> list_users(scope) end,
+            role_profiles: fn -> list_role_profiles(scope) end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 2,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{users: [], role_profiles: []}
+        end
+
+      users = loaded.users
+      role_profiles = loaded.role_profiles
       default_profile_id = default_system_profile_id(role_profiles, "viewer")
       active_admin_count = count_active_admins(users)
 

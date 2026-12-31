@@ -34,25 +34,57 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
 
     if RBAC.can?(scope, "settings.integrations.manage") do
       actor = get_actor(socket)
-      partitions = list_partitions(actor)
-      agents = list_agents(actor)
-      agent_index = build_agent_index(agents)
-      agent_options = build_agent_options(agents)
-      sync_agent_available = sync_agent_available?(actor)
+
+      loaded =
+        if connected?(socket) do
+          results =
+            [
+              sources: fn -> list_sources(actor) end,
+              available_credentials: fn -> list_available_credentials(actor) end,
+              partitions: fn -> list_partitions(actor) end,
+              agents: fn -> list_agents(actor) end,
+              composite_check_options: fn -> composite_check_options(socket) end,
+              sync_agent_available: fn -> sync_agent_available?(actor) end,
+              mapbox_settings: fn -> load_mapbox_settings(actor) end
+            ]
+            |> Task.async_stream(
+              fn {key, fun} -> {key, fun.()} end,
+              max_concurrency: 4,
+              ordered: true,
+              timeout: :infinity
+            )
+            |> Map.new(fn {:ok, pair} -> pair end)
+
+          results
+        else
+          %{
+            sources: [],
+            available_credentials: [],
+            partitions: [],
+            agents: [],
+            composite_check_options: [],
+            sync_agent_available: false,
+            mapbox_settings: nil
+          }
+        end
+
+      partitions = loaded.partitions
+      agents = loaded.agents
+      mapbox_settings = loaded.mapbox_settings
 
       socket =
         socket
         |> assign(:page_title, "Integration Sources")
         |> assign(:settings_tab, "crm_ipam")
-        |> assign(:sources, list_sources(actor))
-        |> assign(:available_credentials, list_available_credentials(actor))
+        |> assign(:sources, loaded.sources)
+        |> assign(:available_credentials, loaded.available_credentials)
         |> assign(:partitions, partitions)
         |> assign(:partition_options, build_partition_options(partitions))
         |> assign(:agents, agents)
-        |> assign(:agent_index, agent_index)
-        |> assign(:agent_options, agent_options)
-        |> assign(:composite_check_options, composite_check_options(socket))
-        |> assign(:sync_agent_available, sync_agent_available)
+        |> assign(:agent_index, build_agent_index(agents))
+        |> assign(:agent_options, build_agent_options(agents))
+        |> assign(:composite_check_options, loaded.composite_check_options)
+        |> assign(:sync_agent_available, loaded.sync_agent_available)
         |> assign(:show_create_modal, false)
         |> assign(:show_edit_modal, false)
         |> assign(:show_details_modal, false)
@@ -69,8 +101,8 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
         |> assign(:form_queries, [default_query()])
         |> assign(:form_network_blacklist, "")
         |> assign(:form_custom_fields, "")
-        |> assign(:mapbox_settings, load_mapbox_settings(actor))
-        |> assign(:mapbox_form, mapbox_settings_to_form(load_mapbox_settings(actor)))
+        |> assign(:mapbox_settings, mapbox_settings)
+        |> assign(:mapbox_form, mapbox_settings_to_form(mapbox_settings))
         |> assign(:prefix_tag_preview_ip, "")
         |> assign(:prefix_tag_preview_result, nil)
         |> assign(:prefix_tag_preview_error, nil)
@@ -115,7 +147,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
       |> assign(:settings_tab, settings_tab)
       |> then(fn s ->
         # Keep Mapbox settings up to date when navigating tabs.
-        if settings_tab == "mapbox" do
+        if settings_tab == "mapbox" and connected?(s) do
           settings = load_mapbox_settings(get_actor(s))
 
           s
@@ -126,7 +158,14 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
         end
       end)
 
-    {:noreply, apply_action(socket, socket.assigns.live_action, params)}
+    socket =
+      if connected?(socket) do
+        apply_action(socket, socket.assigns.live_action, params)
+      else
+        socket
+      end
+
+    {:noreply, socket}
   end
 
   defp apply_action(socket, :index, _params), do: socket

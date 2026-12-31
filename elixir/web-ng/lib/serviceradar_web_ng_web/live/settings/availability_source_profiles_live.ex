@@ -18,8 +18,25 @@ defmodule ServiceRadarWebNGWeb.Settings.AvailabilitySourceProfilesLive do
     scope = socket.assigns.current_scope
 
     if can_manage?(scope) do
-      profiles = load_profiles(scope)
-      agents = load_agents(scope)
+      loaded =
+        if connected?(socket) do
+          [
+            profiles: fn -> load_profiles(scope) end,
+            agents: fn -> load_agents(scope) end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 2,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{profiles: [], agents: []}
+        end
+
+      profiles = loaded.profiles
+      agents = loaded.agents
       profile_params = default_profile_params()
 
       {:ok,

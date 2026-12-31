@@ -28,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
         socket
         |> assign(:page_title, "Visibility Profiles")
         |> assign(:current_path, @current_path)
-        |> assign(:profiles, load_profiles(scope))
+        |> assign(:profiles, if(connected?(socket), do: load_profiles(scope), else: []))
         |> assign(:selected_profile, nil)
         |> assign(:show_form, nil)
         |> assign(:form, default_form())

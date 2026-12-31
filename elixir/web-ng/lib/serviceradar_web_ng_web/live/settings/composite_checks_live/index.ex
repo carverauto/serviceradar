@@ -80,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
        |> assign(:enable_error, nil)
        |> assign(:sweep_context, [])
        |> assign(:coverage_intervals, %{})
-       |> assign(:checks, list_checks(socket))
+       |> assign(:checks, if(connected?(socket), do: list_checks(socket), else: []))
        |> SRQLQueryPanel.init_srql("composite_results", default_limit: 50)}
     else
       {:ok,
@@ -92,10 +92,14 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
 
   @impl true
   def handle_params(params, uri, socket) do
+    socket = apply_action(socket, socket.assigns.live_action, params)
+
     socket =
-      socket
-      |> apply_action(socket.assigns.live_action, params)
-      |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "composite_results", @srql_opts)
+      if connected?(socket) do
+        SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "composite_results", @srql_opts)
+      else
+        socket
+      end
 
     {:noreply, socket}
   end

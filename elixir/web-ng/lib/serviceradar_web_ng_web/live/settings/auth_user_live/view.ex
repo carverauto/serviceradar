@@ -18,7 +18,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show.View do
         palette={@settings_palette}
         stats={@settings_stats}
       >
-        <div class="space-y-6">
+        <div :if={is_nil(@user)} class="py-12 text-center text-sm text-sr-muted">
+          Loading account...
+        </div>
+
+        <div :if={@user} class="space-y-6">
           <div class="flex flex-wrap items-start justify-between gap-4">
             <div class="space-y-1">
               <div class="flex items-center gap-2">
@@ -272,6 +276,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show.View do
         </div>
 
         <.ui_modal
+          :if={@user}
           id="set-password-modal"
           open={@show_password_modal}
           on_cancel="close_password_modal"

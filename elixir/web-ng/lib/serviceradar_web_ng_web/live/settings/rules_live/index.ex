@@ -31,13 +31,32 @@ defmodule ServiceRadarWebNGWeb.Settings.RulesLive.Index do
 
     if RBAC.can?(scope, "observability.rules.update") or
          RBAC.can?(scope, "observability.rules.create") do
+      loaded =
+        if connected?(socket) do
+          [
+            zen_rules: fn -> list_zen_rules(scope) end,
+            event_rules: fn -> list_event_rules(scope) end,
+            stateful_rules: fn -> list_stateful_rules(scope) end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 3,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{zen_rules: [], event_rules: [], stateful_rules: []}
+        end
+
       socket =
         socket
         |> assign(:page_title, "Events")
         |> assign(:active_tab, "logs")
-        |> assign(:zen_rules, list_zen_rules(scope))
-        |> assign(:event_rules, list_event_rules(scope))
-        |> assign(:stateful_rules, list_stateful_rules(scope))
+        |> assign(:alert_evaluation_mode, nil)
+        |> assign(:zen_rules, loaded.zen_rules)
+        |> assign(:event_rules, loaded.event_rules)
+        |> assign(:stateful_rules, loaded.stateful_rules)
         |> assign(:show_stateful_rule_editor, false)
         |> assign(:editing_stateful_rule, nil)
         |> assign(:stateful_rule_error, nil)
@@ -63,10 +82,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RulesLive.Index do
       |> Map.get("tab", "logs")
       |> normalize_tab()
 
+    alert_evaluation_mode =
+      if connected?(socket), do: ClusterStatus.alert_evaluation_mode()
+
     {:noreply,
      socket
      |> assign(:active_tab, tab)
-     |> assign(:alert_evaluation_mode, ClusterStatus.alert_evaluation_mode())}
+     |> assign(:alert_evaluation_mode, alert_evaluation_mode)}
   end
 
   @impl true
@@ -685,7 +707,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RulesLive.Index do
 
         <div :if={@active_tab == "alerts"} class="space-y-6">
           <div
-            :if={@alert_evaluation_mode != :active}
+            :if={not is_nil(@alert_evaluation_mode) and @alert_evaluation_mode != :active}
             data-testid="alert-rules-evaluation-not-activated"
             class="flex flex-wrap items-center justify-between gap-2 rounded-sr-surface border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200"
           >

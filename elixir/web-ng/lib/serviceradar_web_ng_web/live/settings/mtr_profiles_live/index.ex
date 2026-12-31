@@ -48,18 +48,36 @@ defmodule ServiceRadarWebNGWeb.Settings.MtrProfilesLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.networks.manage") do
+      loaded =
+        if connected?(socket) do
+          [
+            profiles: fn -> load_profiles(scope) end,
+            mtr_settings: fn -> load_mtr_settings(scope) end,
+            agents: fn -> list_connected_agents() end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 3,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{profiles: [], mtr_settings: nil, agents: []}
+        end
+
       {:ok,
        socket
        |> assign(:page_title, "MTR Automation")
        |> assign(:current_path, "/settings/networks/mtr")
-       |> assign(:profiles, load_profiles(scope))
-       |> assign_mtr_settings(scope)
+       |> assign(:profiles, loaded.profiles)
+       |> assign_loaded_mtr_settings(loaded.mtr_settings)
        |> assign(:show_form, nil)
        |> assign(:selected_profile, nil)
        |> assign(:form, nil)
        |> assign(:target_scope_summary, nil)
        |> assign(:bulk_interval_guidance, nil)
-       |> assign(:agents, list_connected_agents())
+       |> assign(:agents, loaded.agents)
        |> assign(:builder_open, false)
        |> assign(:builder, default_builder_state())
        |> assign(:builder_sync, true)}
@@ -1091,15 +1109,15 @@ defmodule ServiceRadarWebNGWeb.Settings.MtrProfilesLive.Index do
     end
   end
 
-  defp assign_mtr_settings(socket, scope) do
-    settings = load_mtr_settings(scope)
+  defp assign_loaded_mtr_settings(socket, settings) do
     params = mtr_settings_to_params(settings)
+    retention_status = if connected?(socket), do: MtrSettings.retention_status(settings)
 
     socket
     |> assign(:mtr_settings, settings)
     |> assign(:mtr_settings_params, params)
     |> assign(:mtr_settings_form, to_form(params, as: :settings))
-    |> assign(:mtr_retention_status, MtrSettings.retention_status(settings))
+    |> assign(:mtr_retention_status, retention_status)
     |> assign(:retention_lowering?, false)
   end
 
