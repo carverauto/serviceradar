@@ -1,0 +1,70 @@
+name: Seed js/cli npm Cache
+
+# GitHub Actions scopes caches to the triggering ref and the default branch.
+# Release tags (v*) cannot restore caches written by earlier tags, so
+# solution-packs.yml starts with a cold npm cache unless staging seeds and
+# refreshes it. Keep the Node version, OS/arch, and lockfile path aligned with
+# solution-packs.yml so actions/setup-node computes the same cache key.
+on:
+  push:
+    branches:
+      - staging
+    paths:
+      - "js/cli/**"
+      - ".github/workflows/js-cli-cache.yml"
+      - "!**/*.md"
+      - "js/cli/**/vendor/**/*.md"
+      - "js/cli/**/priv/**/*.md"
+      - "js/cli/**/testdata/**/*.md"
+      - "js/cli/templates/**/*.md"
+  schedule:
+    # Weekly refresh keeps the 7-day GitHub Actions cache TTL warm between js/cli edits.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: js-cli-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  seed-cache:
+    runs-on: arc-runner-set
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+
+      - name: Install Socket Firewall
+        run: bash scripts/ci/install-sfw.sh
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: js/cli/package-lock.json
+
+      - name: Install and build ServiceRadar CLI
+        working-directory: js/cli
+        run: |
+          set -euo pipefail
+          installed=0
+          for attempt in 1 2 3; do
+            if sfw npm ci; then
+              installed=1
+              break
+            fi
+            if [[ "${attempt}" -lt 3 ]]; then
+              delay=$((attempt == 1 ? 5 : 15))
+              echo "sfw npm ci failed on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+              sleep "${delay}"
+            fi
+          done
+          if [[ "${installed}" -ne 1 ]]; then
+            echo "sfw npm ci failed after 3 attempts." >&2
+            exit 1
+          fi
+          npm run build
