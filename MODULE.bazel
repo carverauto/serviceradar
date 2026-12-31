@@ -574,6 +574,12 @@ use_repo(
 )
 
 # --- OCI Toolchain  ----------------------------------
+# Bazel does not expose WWW-Authenticate headers to rules_oci. Even public
+# Harbor images need a repository-scoped bearer token for anonymous pulls.
+HARBOR_PULL_CHALLENGES = {
+    "registry.carverauto.dev": 'Bearer realm="https://registry.carverauto.dev/service/token",service="harbor-registry"',
+}
+
 # Base images are pinned by digest, so they never pick up OS security fixes on their
 # own. To refresh one, copy the current upstream digest into Harbor's `mirror` project
 # under a dated tag (e.g. `crane copy docker.io/library/ubuntu:24.04@sha256:<d>
@@ -595,6 +601,7 @@ oci_ext.pull(
     platforms = [
         "linux/amd64",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "arc_runner",
@@ -606,6 +613,7 @@ oci_ext.pull(
     platforms = [
         "linux/amd64",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "alpine_3_24",
@@ -615,6 +623,7 @@ oci_ext.pull(
         "linux/amd64",
         "linux/arm64/v8",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "ubuntu_noble",
@@ -624,6 +633,7 @@ oci_ext.pull(
         "linux/amd64",
         "linux/arm64/v8",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "debian_bookworm_slim",
@@ -633,6 +643,7 @@ oci_ext.pull(
         "linux/amd64",
         "linux/arm64/v8",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 
 # Mirrored from gcr.io/distroless/{static,cc}-debian13:nonroot under retention tag
@@ -645,6 +656,7 @@ oci_ext.pull(
         "linux/amd64",
         "linux/arm64/v8",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "distroless_cc_debian13",
@@ -654,6 +666,7 @@ oci_ext.pull(
         "linux/amd64",
         "linux/arm64/v8",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 oci_ext.pull(
     name = "serviceradar_tools",
@@ -665,10 +678,11 @@ oci_ext.pull(
     platforms = [
         "linux/amd64",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 
-# Pinned by digest: a tag pull re-resolves against ghcr.io on every refetch, and anonymous
-# token requests are rate limited -- a throttled one fails Bazel's loading phase.
+# Bazel pulls the pinned digest from Harbor. Resolve the upstream tag on
+# ghcr.io only when refreshing the mirror to avoid anonymous rate limits.
 #
 # Re-resolve deliberately:
 #   crane digest ghcr.io/cloudnative-pg/postgresql:18.4-system-bookworm
@@ -684,6 +698,7 @@ oci_ext.pull(
     platforms = [
         "linux/amd64",
     ],
+    www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 use_repo(
     oci_ext,
