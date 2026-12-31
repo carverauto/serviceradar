@@ -113,6 +113,8 @@ defmodule ServiceRadarWebNGWeb.TimezoneSurfaceCTest do
         settings_palette: [],
         settings_stats: [],
         can_stage_plugins: true,
+        can_manage_plugins: true,
+        runtime_toggles: [],
         packages: [package],
         package_page: 1,
         package_page_size: 25,

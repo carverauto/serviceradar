@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNG.Application do
       |> maybe_add_grpc_supervisor()
       |> maybe_add_first_party_plugin_sync_scheduler()
       |> maybe_add_native_addon_sync_scheduler()
-      |> Kernel.++(ServiceRadarWebNG.Jobs.CronScheduler.children())
+      |> maybe_add_cron_scheduler()
       |> maybe_add_first_party_dashboard_seeder()
       |> maybe_add_system_report_seeder()
       |> Kernel.++([
@@ -221,13 +221,10 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_first_party_plugin_sync_scheduler(children) do
-    config = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
-
-    if Keyword.get(config, :auto_sync_enabled, false) do
-      # A new release's plugin index must not wait for the next hourly tick:
-      # once supervision is up, a changed SERVICERADAR_RELEASE_VERSION triggers
-      # the sync immediately. The task never blocks boot; failures are logged
-      # by the worker.
+    # Started whenever seeders_enabled is true (always true in prod/dev; false in
+    # config/test.exs so background ObanEnsureScheduled/version tasks do not run
+    # against the SQL Sandbox). Workers gate on RuntimeFeatureSettingsRuntime.enabled?/1.
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
       children ++
         [
           ServiceRadarWebNG.Plugins.FirstPartySyncScheduler,
@@ -253,14 +250,23 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_native_addon_sync_scheduler(children) do
-    config = Application.get_env(:serviceradar_web_ng, :native_addon_import, [])
-
-    if Keyword.get(config, :auto_sync_enabled, false) do
+    # Started whenever seeders_enabled is true (always true in prod/dev; false in
+    # config/test.exs so background ObanEnsureScheduled/version tasks do not run
+    # against the SQL Sandbox). Workers gate on RuntimeFeatureSettingsRuntime.enabled?/1.
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
       children ++
         [
           ServiceRadarWebNG.Plugins.NativeAddonSyncScheduler,
           version_sync_task(:native_addon_version_sync, ServiceRadarWebNG.Plugins.NativeAddonSyncWorker)
         ]
+    else
+      children
+    end
+  end
+
+  defp maybe_add_cron_scheduler(children) do
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
+      children ++ ServiceRadarWebNG.Jobs.CronScheduler.children()
     else
       children
     end

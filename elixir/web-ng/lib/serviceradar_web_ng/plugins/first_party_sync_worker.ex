@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.OutboundFeedPolicy
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Plugins.BulkImport
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
@@ -547,7 +548,7 @@ defmodule ServiceRadarWebNG.Plugins.FirstPartySyncWorker do
   end
 
   defp auto_sync_enabled? do
-    Keyword.get(config(), :auto_sync_enabled, false)
+    RuntimeFeatureSettingsRuntime.enabled?(:first_party_plugin_auto_sync)
   end
 
   defp release_tag(args) do

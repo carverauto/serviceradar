@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
   alias ServiceRadar.Observability.NetflowSettings
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -27,6 +28,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.netflow.manage") do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
       loaded =
         if connected?(socket) do
           [
@@ -52,6 +55,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
        socket
        |> assign(:page_title, "Network Flow Settings")
        |> assign(:current_path, "/settings/flows")
+       |> assign(:runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:geoip))
        |> assign(:cidrs, loaded.cidrs)
        |> assign(:app_rules, loaded.app_rules)
        |> assign(:settings, settings)
@@ -165,6 +169,30 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, assign(socket, :runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:geoip))}
+  end
+
+  @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :geoip,
+      "settings.netflow.manage",
+      key,
+      enabled
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(
+      socket,
+      :geoip,
+      "settings.netflow.manage",
+      key
+    )
+  end
+
   def handle_event("validate", %{"form" => params}, socket) do
     ash_form = socket.assigns.ash_form
     ash_form = Form.validate(ash_form, params)
@@ -378,6 +406,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetflowLive.Index do
                 queries and enrichment pipelines to label flows as inbound/outbound/internal/external.
               </p>
             </div>
+
+            <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+              id="geoip-runtime-toggles"
+              title="GeoIP Enrichment"
+              description="Enables or disables GeoLite2 City lookups live across cluster nodes when GeoLite2-City.mmdb is present on disk."
+              toggles={@runtime_toggles}
+            />
 
             <div class="rounded-xl border border-sr-line bg-sr-surface p-4">
               <h2 class="text-sm font-semibold">Optional Enrichment and Security</h2>

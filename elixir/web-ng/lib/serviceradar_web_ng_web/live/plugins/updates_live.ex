@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.UpdatesLive do
 
   alias ServiceRadarWebNG.Plugins.Packages
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @package_page_size 10
@@ -23,9 +24,18 @@ defmodule ServiceRadarWebNGWeb.Plugins.UpdatesLive do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "plugins.view") do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
       {:ok,
        socket
        |> assign(:can_stage_plugins, RBAC.can?(scope, "plugins.stage"))
+       |> assign(:can_manage_plugins, RBAC.can?(scope, "settings.plugins.manage"))
+       |> assign(
+         :runtime_toggles,
+         RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [
+           :first_party_plugin_auto_sync
+         ])
+       )
        |> assign(:page_title, "Plugin updates")
        |> assign(:current_path, nil)
        |> assign(:plugins_base_path, "/admin/plugins")
@@ -58,6 +68,39 @@ defmodule ServiceRadarWebNGWeb.Plugins.UpdatesLive do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :runtime_toggles,
+       RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [
+         :first_party_plugin_auto_sync
+       ])
+     )}
+  end
+
+  @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :artifact_sync,
+      "settings.plugins.manage",
+      key,
+      enabled,
+      [:first_party_plugin_auto_sync]
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(
+      socket,
+      :artifact_sync,
+      "settings.plugins.manage",
+      key,
+      [:first_party_plugin_auto_sync]
+    )
+  end
+
   def handle_event("filter", params, socket) do
     {:noreply,
      socket
@@ -123,6 +166,14 @@ defmodule ServiceRadarWebNGWeb.Plugins.UpdatesLive do
             </.ui_button>
           </:actions>
         </.plugins_nav>
+
+        <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+          id="first-party-plugin-sync-runtime-toggles"
+          title="First-Party Plugin Auto-Sync"
+          description="Control automatic background checks and imports of signed first-party Wasm plugin releases without restarting web-ng."
+          toggles={@runtime_toggles}
+          writable={@can_manage_plugins}
+        />
 
         <.ui_panel id="imported-plugin-packages">
           <:header>

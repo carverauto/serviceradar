@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Settings.PrefixTagsLive do
   alias ServiceRadar.PrefixTags.Preview
   alias ServiceRadar.PrefixTags.Store
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @current_path "/settings/networks/prefix-tags"
@@ -28,10 +29,13 @@ defmodule ServiceRadarWebNGWeb.Settings.PrefixTagsLive do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, @permission) do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
       {:ok,
        socket
        |> assign(:page_title, "Prefix Tags")
        |> assign(:current_path, @current_path)
+       |> assign(:runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:prefix_tags))
        |> assign(:source_tab, "manual")
        |> assign(:source_tabs, @source_tabs)
        |> assign(:snapshot_backed?, true)
@@ -84,6 +88,25 @@ defmodule ServiceRadarWebNGWeb.Settings.PrefixTagsLive do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, assign(socket, :runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:prefix_tags))}
+  end
+
+  @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :prefix_tags,
+      @permission,
+      key,
+      enabled
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(socket, :prefix_tags, @permission, key)
+  end
+
   def handle_event("select_source", %{"source" => source}, socket) do
     case authorize_socket(socket) do
       {:ok, socket} ->
@@ -311,6 +334,13 @@ defmodule ServiceRadarWebNGWeb.Settings.PrefixTagsLive do
               </.ui_button>
             </div>
           </header>
+
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="prefix-tags-runtime-toggles"
+            title="Enrichment Settings"
+            description="Changes apply live across all cluster nodes without restarting pods. Reset clears the database override to inherit the deployment bootstrap default."
+            toggles={@runtime_toggles}
+          />
 
           <.ui_panel>
             <:header>

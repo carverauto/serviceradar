@@ -15,6 +15,7 @@ defmodule ServiceRadar.Jobs.CoreCrontabTest do
 
   alias Oban.Cron.Expression
   alias ServiceRadar.Jobs.CoreCrontab
+  alias ServiceRadar.ObjectStore.RetentionWorker
 
   # Its uniqueness lapses after 240 seconds on a five-minute schedule. Left as it is while
   # the sweep lease pass is reworked.
@@ -82,6 +83,22 @@ defmodule ServiceRadar.Jobs.CoreCrontabTest do
     assert :available in unique.states
     assert :scheduled in unique.states
     assert :executing in unique.states
+  end
+
+  test "schedules ObjectStoreRetentionWorker unconditionally without forcing enabled args" do
+    fetch = fn
+      "OBJECT_STORE_RETENTION_ENABLED", _default -> "false"
+      _name, default -> default
+    end
+
+    entry =
+      Enum.find(entries(fetch), fn {_expr, worker, _opts} ->
+        worker == RetentionWorker
+      end)
+
+    assert {"0 3 * * *", RetentionWorker, opts} = entry
+    assert Keyword.get(opts, :queue) == :maintenance
+    refute Map.has_key?(Keyword.get(opts, :args, %{}), "enabled")
   end
 
   defp entries(fetch \\ fn _name, default -> default end) do

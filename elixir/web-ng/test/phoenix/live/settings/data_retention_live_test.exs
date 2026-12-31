@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLiveTest do
   alias ServiceRadar.Analytics.StarRocks.Retention
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Catalog
   alias ServiceRadarWebNGWeb.Settings.DataRetentionLive
   alias ServiceRadarWebNGWeb.Settings.StatusCards
@@ -78,6 +79,12 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLiveTest do
       current_path: path,
       current_scope: scope,
       can_manage?: Keyword.get(opts, :can_manage?, RBAC.can?(scope, "settings.data_retention.manage")),
+      runtime_toggles:
+        Keyword.get(
+          opts,
+          :runtime_toggles,
+          RuntimeFeatureTogglesComponents.load_toggles(:artifact_retention)
+        ),
       warehouse_enabled?: Keyword.get(opts, :warehouse_enabled?, true),
       entries: Keyword.get(opts, :entries, []),
       drafts: %{},
@@ -538,6 +545,20 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLiveTest do
       assert html_applied =~ "applied"
       assert html_applied =~ "90 days"
       refute html_applied =~ "id=\"retention-no-applier-alert\""
+    end
+  end
+
+  describe "artifact retention runtime toggles" do
+    test "renders toggle controls for managers and read-only status for viewers" do
+      manager_html = rendered_to_string(DataRetentionLive.render(base_assigns(scope: admin_scope())))
+      assert manager_html =~ "artifact-retention-runtime-toggles"
+      assert manager_html =~ "runtime-toggle-object_store_retention_enabled-switch"
+      assert manager_html =~ "runtime-toggle-object_store_retention_dry_run-switch"
+      assert manager_html =~ "runtime-toggle-dashboard_package_retention_enabled-switch"
+
+      viewer_html = rendered_to_string(DataRetentionLive.render(base_assigns(scope: viewer_scope())))
+      assert viewer_html =~ "artifact-retention-runtime-toggles"
+      refute viewer_html =~ "runtime-toggle-object_store_retention_enabled-switch"
     end
   end
 end

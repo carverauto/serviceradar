@@ -11,6 +11,12 @@ defmodule ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  alias Phoenix.LiveView.Socket
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Security.RuntimeFeatureSettings
+  alias ServiceRadar.Security.RuntimeFeatureSettings.Notifier, as: RuntimeFeatureNotifier
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
+
   attr :id, :string, required: true
   attr :title, :string, required: true
   attr :description, :string, default: nil
@@ -100,4 +106,108 @@ defmodule ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents do
 
   defp toggle_configured_enabled?(%{db_override: override}) when is_boolean(override), do: override
   defp toggle_configured_enabled?(%{bootstrap_default: default}), do: default == true
+
+  @doc "Subscribes a connected LiveView process to runtime feature toggle change broadcasts."
+  @spec subscribe_if_connected(Socket.t()) :: :ok
+  def subscribe_if_connected(socket) do
+    if Phoenix.LiveView.connected?(socket) and is_pid(Process.whereis(ServiceRadar.PubSub)) do
+      Phoenix.PubSub.subscribe(ServiceRadar.PubSub, RuntimeFeatureNotifier.topic())
+    end
+
+    :ok
+  end
+
+  @doc "Describes toggles for `group`, optionally filtered to a subset of atom keys."
+  @spec load_toggles(atom(), [atom()] | nil) :: [map()]
+  def load_toggles(group, only_keys \\ nil) do
+    toggles = RuntimeFeatureSettingsRuntime.describe_group(group)
+
+    case only_keys do
+      keys when is_list(keys) ->
+        allowed = MapSet.new(keys, &Atom.to_string/1)
+        Enum.filter(toggles, &MapSet.member?(allowed, &1.key))
+
+      _ ->
+        toggles
+    end
+  end
+
+  @doc "Handles a `set_runtime_toggle` LiveView event with fresh RBAC enforcement."
+  @spec handle_set_event(
+          Socket.t(),
+          atom(),
+          String.t(),
+          String.t(),
+          String.t(),
+          [atom()] | nil
+        ) :: {:noreply, Socket.t()}
+  def handle_set_event(socket, group, permission, key, enabled, only_keys \\ nil) do
+    case parse_toggle_bool(enabled) do
+      {:ok, value} -> update_toggle(socket, group, permission, key, value, only_keys)
+      :error -> {:noreply, Phoenix.LiveView.put_flash(socket, :error, "Invalid toggle value.")}
+    end
+  end
+
+  @doc "Handles a `reset_runtime_toggle` LiveView event with fresh RBAC enforcement."
+  @spec handle_reset_event(
+          Socket.t(),
+          atom(),
+          String.t(),
+          String.t(),
+          [atom()] | nil
+        ) :: {:noreply, Socket.t()}
+  def handle_reset_event(socket, group, permission, key, only_keys \\ nil) do
+    update_toggle(socket, group, permission, key, nil, only_keys)
+  end
+
+  defp update_toggle(socket, group, permission, key, value, only_keys) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.has_permission?(scope.user, permission, fresh?: true) do
+      actor = actor_for_scope(scope)
+
+      case RuntimeFeatureSettings.update_group(group, %{key => value}, actor) do
+        {:ok, updated} ->
+          RuntimeFeatureSettingsRuntime.put_record(updated)
+
+          {:noreply,
+           socket
+           |> Phoenix.Component.assign(:runtime_toggles, load_toggles(group, only_keys))
+           |> Phoenix.LiveView.put_flash(:info, "Runtime setting updated.")}
+
+        {:error, :forbidden} ->
+          {:noreply,
+           Phoenix.LiveView.put_flash(
+             socket,
+             :error,
+             "You don't have permission to update this setting."
+           )}
+
+        {:error, reason} ->
+          {:noreply,
+           Phoenix.LiveView.put_flash(
+             socket,
+             :error,
+             "Failed to update setting: #{inspect(reason)}"
+           )}
+      end
+    else
+      {:noreply,
+       Phoenix.LiveView.put_flash(
+         socket,
+         :error,
+         "You don't have permission to update this setting."
+       )}
+    end
+  end
+
+  defp actor_for_scope(%{user: %{} = user, permissions: %MapSet{} = permissions}) do
+    Map.put(user, :permissions, permissions)
+  end
+
+  defp actor_for_scope(%{user: %{} = user}), do: user
+
+  defp parse_toggle_bool("true"), do: {:ok, true}
+  defp parse_toggle_bool("false"), do: {:ok, false}
+  defp parse_toggle_bool(_other), do: :error
 end

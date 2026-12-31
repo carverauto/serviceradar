@@ -2,6 +2,7 @@ defmodule ServiceRadar.ObjectStore.RetentionWorkerTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.ObjectStore.RetentionWorker
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
 
   defmodule ReleaseRetentionProbe do
     @moduledoc false
@@ -120,5 +121,30 @@ defmodule ServiceRadar.ObjectStore.RetentionWorkerTest do
     assert {:error, :release_retention_failed} = RetentionWorker.perform(job)
     assert_receive {:release_retention_run, _opts}
     refute_receive {:native_addon_retention_run, _opts}
+  end
+
+  test "perform/1 reads enabled and dry_run from RuntimeFeatureSettingsRuntime when job args omit them" do
+    if is_nil(Process.whereis(RuntimeFeatureSettingsRuntime)) do
+      start_supervised!(RuntimeFeatureSettingsRuntime)
+    end
+
+    on_exit(fn -> RuntimeFeatureSettingsRuntime.put_record(nil) end)
+
+    RuntimeFeatureSettingsRuntime.put_record(%{
+      object_store_retention_enabled: false,
+      object_store_retention_dry_run: true
+    })
+
+    assert :ok = RetentionWorker.perform(%Oban.Job{args: %{}})
+    refute_receive {:release_retention_run, _opts}
+
+    RuntimeFeatureSettingsRuntime.put_record(%{
+      object_store_retention_enabled: true,
+      object_store_retention_dry_run: false
+    })
+
+    assert :ok = RetentionWorker.perform(%Oban.Job{args: %{}})
+    assert_receive {:release_retention_run, opts}
+    assert opts[:dry_run?] == false
   end
 end

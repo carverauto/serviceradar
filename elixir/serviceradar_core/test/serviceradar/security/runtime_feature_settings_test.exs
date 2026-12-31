@@ -184,6 +184,32 @@ defmodule ServiceRadar.Security.RuntimeFeatureSettingsTest do
       assert %{source: "bootstrap_default", db_override: nil} =
                RuntimeFeatureSettingsRuntime.describe(:mcp_enabled)
     end
+
+    test "availability/1 infers GeoLite2-City.mmdb beside sibling databases when city is disabled at boot" do
+      orig_dbs = Application.get_env(:serviceradar_core, :geolite_databases)
+      dir = Path.join(System.tmp_dir!(), "geolite-infer-#{System.unique_integer([:positive])}")
+      city_path = Path.join(dir, "GeoLite2-City.mmdb")
+      File.mkdir_p!(dir)
+
+      on_exit(fn ->
+        restore_env(:serviceradar_core, :geolite_databases, orig_dbs)
+        File.rm_rf!(dir)
+      end)
+
+      Application.put_env(:serviceradar_core, :geolite_databases, [
+        %{id: :geolite2_asn, source: Path.join(dir, "GeoLite2-ASN.mmdb")}
+      ])
+
+      assert %{available: false, reason: reason} =
+               RuntimeFeatureSettings.availability(:geolite_city_enabled)
+
+      assert reason =~ city_path
+
+      File.write!(city_path, "stub")
+
+      assert %{available: true, reason: nil} =
+               RuntimeFeatureSettings.availability(:geolite_city_enabled)
+    end
   end
 
   defp restore_env(app, key, nil), do: Application.delete_env(app, key)

@@ -6,9 +6,13 @@ defmodule ServiceRadar.Observability.GeoIP do
   `config/runtime.exs`.
   """
 
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
+
   require Logger
 
   @geolix_loaded_key {__MODULE__, :geolix_loaded}
+  @city_db_id :geolite2_city
+  @city_filename "GeoLite2-City.mmdb"
 
   @type geo_asn :: %{
           optional(:asn) => integer(),
@@ -50,6 +54,66 @@ defmodule ServiceRadar.Observability.GeoIP do
   def reload do
     :persistent_term.put(@geolix_loaded_key, false)
     ensure_loaded()
+  end
+
+  @doc """
+  Returns true when GeoLite2 City enrichment is enabled by runtime settings and
+  the `GeoLite2-City.mmdb` file is available on disk.
+  """
+  @spec city_enabled?() :: boolean()
+  def city_enabled? do
+    @city_db_id |> to_toggle_key() |> RuntimeFeatureSettingsRuntime.enabled?()
+  end
+
+  @doc """
+  Dynamically loads or unloads `:geolite2_city` in Geolix to match the current
+  `geolite_city_enabled` runtime feature setting. Safe to call when the MMDB
+  file is missing or Geolix is not yet started.
+  """
+  @spec sync_city_database() :: :ok | {:error, term()}
+  def sync_city_database do
+    if RuntimeFeatureSettingsRuntime.value(:geolite_city_enabled) do
+      case city_database_spec() do
+        %{source: source} = db when is_binary(source) ->
+          if File.regular?(source) do
+            load_city_database(db)
+          else
+            unload_city_database()
+            Logger.debug("GeoIP: GeoLite2-City.mmdb is unavailable at #{source}")
+            :ok
+          end
+
+        nil ->
+          unload_city_database()
+          :ok
+      end
+    else
+      unload_city_database()
+      :ok
+    end
+  end
+
+  @doc """
+  Resolves the `:geolite2_city` Geolix database spec from explicit config or by
+  deriving `GeoLite2-City.mmdb` beside the configured GeoLite2 databases.
+  """
+  @spec city_database_spec() :: map() | nil
+  def city_database_spec do
+    candidates = candidate_databases()
+
+    case Enum.find(candidates, &city_db_entry?/1) do
+      %{} = spec ->
+        spec
+
+      nil ->
+        case Enum.find_value(candidates, &sibling_city_source/1) || configured_mmdb_dir_city() do
+          source when is_binary(source) and source != "" ->
+            %{id: @city_db_id, adapter: Geolix.Adapter.MMDB2, source: source}
+
+          _ ->
+            nil
+        end
+    end
   end
 
   @spec lookup(String.t()) :: {:ok, geo_asn()} | {:error, term()}
@@ -94,36 +158,14 @@ defmodule ServiceRadar.Observability.GeoIP do
   defp load_all_databases do
     with {:ok, _} <- ensure_started(:geolix),
          {:ok, _} <- ensure_started(:mmdb2_decoder) do
-      databases = present_databases(candidate_databases())
+      databases = present_databases(runtime_candidate_databases())
       Application.put_env(:geolix, :databases, databases)
 
       # `Geolix.reload_databases/0` only reloads already-loaded DBs; ensure each configured
       # DB is loaded at least once for this node.
       databases
       |> Enum.filter(&is_map/1)
-      |> Enum.each(fn db ->
-        try do
-          case Geolix.load_database(db) do
-            :ok ->
-              :ok
-
-            {:error, :enoent} ->
-              Logger.debug("GeoIP: configured database is unavailable",
-                id: Map.get(db, :id),
-                source: Map.get(db, :source)
-              )
-
-            {:error, reason} ->
-              log_database_failure(db, reason)
-
-            unexpected ->
-              log_database_failure(db, {:unexpected_result, unexpected})
-          end
-        rescue
-          e ->
-            log_database_failure(db, Exception.message(e))
-        end
-      end)
+      |> Enum.each(&load_single_database/1)
 
       :ok
     else
@@ -131,6 +173,107 @@ defmodule ServiceRadar.Observability.GeoIP do
         err
     end
   end
+
+  defp runtime_candidate_databases do
+    candidates = candidate_databases()
+    city_on? = RuntimeFeatureSettingsRuntime.value(:geolite_city_enabled)
+
+    filtered =
+      if city_on? do
+        candidates
+      else
+        Enum.reject(candidates, &city_db_entry?/1)
+      end
+
+    if city_on? and not Enum.any?(filtered, &city_db_entry?/1) do
+      case city_database_spec() do
+        %{} = spec -> filtered ++ [spec]
+        nil -> filtered
+      end
+    else
+      filtered
+    end
+  end
+
+  defp load_city_database(db) do
+    with {:ok, _} <- ensure_started(:geolix),
+         {:ok, _} <- ensure_started(:mmdb2_decoder) do
+      current = Application.get_env(:geolix, :databases, [])
+      updated = Enum.reject(current, &city_db_entry?/1) ++ [db]
+      Application.put_env(:geolix, :databases, updated)
+      load_single_database(db)
+      :ok
+    end
+  end
+
+  defp unload_city_database do
+    current = Application.get_env(:geolix, :databases, [])
+    updated = Enum.reject(current, &city_db_entry?/1)
+
+    if updated != current do
+      Application.put_env(:geolix, :databases, updated)
+    end
+
+    if geolix_started?() do
+      _ = Geolix.unload_database(@city_db_id)
+    end
+
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  defp load_single_database(db) do
+    case Geolix.load_database(db) do
+      :ok ->
+        :ok
+
+      {:error, :enoent} ->
+        Logger.debug("GeoIP: configured database is unavailable",
+          id: Map.get(db, :id),
+          source: Map.get(db, :source)
+        )
+
+      {:error, reason} ->
+        log_database_failure(db, reason)
+
+      unexpected ->
+        log_database_failure(db, {:unexpected_result, unexpected})
+    end
+  rescue
+    e ->
+      log_database_failure(db, Exception.message(e))
+  end
+
+  defp city_db_entry?(%{id: @city_db_id}), do: true
+  defp city_db_entry?(%{"id" => "geolite2_city"}), do: true
+  defp city_db_entry?(entry) when is_map(entry), do: Map.get(entry, :id) == "geolite2_city"
+  defp city_db_entry?(_other), do: false
+
+  defp sibling_city_source(entry) when is_map(entry) do
+    case Map.get(entry, :source) || Map.get(entry, "source") do
+      source when is_binary(source) and source != "" ->
+        Path.join(Path.dirname(source), @city_filename)
+
+      _ ->
+        nil
+    end
+  end
+
+  defp sibling_city_source(_other), do: nil
+
+  defp configured_mmdb_dir_city do
+    case Application.get_env(:serviceradar_core, :geolite_mmdb_dir) do
+      dir when is_binary(dir) and dir != "" -> Path.join(dir, @city_filename)
+      _ -> nil
+    end
+  end
+
+  defp geolix_started? do
+    Enum.any?(Application.started_applications(), fn {app, _desc, _vsn} -> app == :geolix end)
+  end
+
+  defp to_toggle_key(@city_db_id), do: :geolite_city_enabled
 
   defp log_database_failure(db, reason) do
     Logger.warning("GeoIP: failed to load configured database",

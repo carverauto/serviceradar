@@ -53,6 +53,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   alias ServiceRadar.NetworkDiscovery.TopologyLink
   alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
 
   require Ash.Query
   require Logger
@@ -133,6 +134,7 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
           error: reason
         )
 
+        # A record whose row another one superseded still names its observer.
         {:error, reason}
     end
   end
@@ -144,7 +146,6 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
          actor
        ) do
     if written_records != [] do
-      # A record whose row another one superseded still names its observer.
       ensure_candidate_devices_safe(candidate_entries(grouped_updates), resolved_records, actor)
 
       device_ids =
@@ -1297,6 +1298,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   defp promote_topology_sightings([], _actor), do: {:ok, []}
 
   defp promote_topology_sightings(records, actor) do
+    if identity_auto_promotion_allowed?() do
+      do_promote_topology_sightings(records, actor)
+    else
+      {:ok, records}
+    end
+  end
+
+  defp do_promote_topology_sightings(records, actor) do
     endpoint_promotion? = endpoint_identity_promotion_enabled?()
 
     %{endpoint: endpoint_candidates, ip: candidates, suppressed: suppressed_count} =
@@ -1395,9 +1404,13 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     %{endpoint: endpoint_candidates, ip: candidates, suppressed: suppressed_count}
   end
 
+  defp identity_auto_promotion_allowed? do
+    not RuntimeFeatureSettingsRuntime.enabled?(:sightings_only_mode) and
+      RuntimeFeatureSettingsRuntime.enabled?(:identity_promotion_enabled)
+  end
+
   defp endpoint_identity_promotion_enabled? do
-    Application.get_env(:serviceradar_core, :topology_endpoint_identity_promotion_enabled, false) ==
-      true
+    RuntimeFeatureSettingsRuntime.enabled?(:topology_endpoint_identity_promotion_enabled)
   end
 
   defp topology_sighting_candidate?(record) when is_map(record) do

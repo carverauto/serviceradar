@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
   alias ServiceRadar.Catalog.PackArchive
   alias ServiceRadarWebNG.Catalog
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
 
   @view_permission "catalog.view"
   @install_permission "catalog.packs.install"
@@ -31,10 +32,13 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
     scope = socket.assigns.current_scope
 
     if can_view?(scope) do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
       socket =
         socket
         |> assign(:page_title, "Solution Packs Catalog")
         |> assign(:current_path, "/catalog")
+        |> assign(:runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:catalog_refresh))
         |> assign(:can_install, RBAC.can?(scope, @install_permission))
         |> assign(:can_export, RBAC.can?(scope, @export_permission))
         |> assign(:can_manage_repos, RBAC.can?(scope, @manage_repos_permission))
@@ -81,7 +85,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    current_path =
+      case URI.parse(uri).path do
+        path when is_binary(path) and path != "" -> path
+        _ -> "/catalog"
+      end
+
+    socket = assign(socket, :current_path, current_path)
+
     if connected?(socket) do
       socket =
         socket
@@ -94,9 +106,33 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
     end
   end
 
+  @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, assign(socket, :runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:catalog_refresh))}
+  end
+
   ## Gallery Filtering Events
 
   @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :catalog_refresh,
+      @manage_repos_permission,
+      key,
+      enabled
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(
+      socket,
+      :catalog_refresh,
+      @manage_repos_permission,
+      key
+    )
+  end
+
   def handle_event("search", %{"q" => query}, socket) do
     {:noreply,
      socket
@@ -718,6 +754,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
             </.ui_button>
           </div>
         </header>
+
+        <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+          :if={@can_manage_repos or String.starts_with?(@current_path || "", "/settings/catalog")}
+          id="catalog-refresh-runtime-toggles"
+          title="Catalog Refresh Settings"
+          description="Enable or disable periodic Bumblebee catalog metadata refreshes without restarting core-elx."
+          toggles={@runtime_toggles}
+          writable={@can_manage_repos}
+        />
 
         <section class="rounded-xl border border-sr-line bg-sr-surface p-4 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-3">

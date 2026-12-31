@@ -3,6 +3,7 @@ defmodule ServiceRadar.EventWriter.FlowEnrichmentTest do
 
   alias ServiceRadar.EventWriter.FlowEnrichment
   alias ServiceRadar.PrefixTags.Store
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
 
   setup do
     previous_flag = Application.get_env(:serviceradar_core, :prefix_tag_enrichment_enabled)
@@ -440,6 +441,43 @@ defmodule ServiceRadar.EventWriter.FlowEnrichmentTest do
 
       assert expired_only.src_prefix_tags == nil
       assert expired_only.src_prefix_tags_source == nil
+    end
+
+    test "runtime feature overrides control prefix_tag and geo_tag enrichment flags" do
+      if is_nil(Process.whereis(RuntimeFeatureSettingsRuntime)) do
+        start_supervised!(RuntimeFeatureSettingsRuntime)
+      end
+
+      prev_prefix = Application.get_env(:serviceradar_core, :prefix_tag_enrichment_enabled)
+      prev_geo = Application.get_env(:serviceradar_core, :geo_tag_derivation_enabled)
+
+      on_exit(fn ->
+        restore_env(:prefix_tag_enrichment_enabled, prev_prefix)
+        restore_env(:geo_tag_derivation_enabled, prev_geo)
+        RuntimeFeatureSettingsRuntime.put_record(nil)
+      end)
+
+      Application.put_env(:serviceradar_core, :prefix_tag_enrichment_enabled, false)
+      Application.put_env(:serviceradar_core, :geo_tag_derivation_enabled, false)
+
+      refute FlowEnrichment.prefix_tag_enrichment_enabled?()
+      refute FlowEnrichment.geo_tag_derivation_enabled?()
+
+      RuntimeFeatureSettingsRuntime.put_record(%{
+        prefix_tag_enrichment_enabled: true,
+        geo_tag_derivation_enabled: true
+      })
+
+      assert FlowEnrichment.prefix_tag_enrichment_enabled?()
+      assert FlowEnrichment.geo_tag_derivation_enabled?()
+
+      RuntimeFeatureSettingsRuntime.put_record(%{
+        prefix_tag_enrichment_enabled: nil,
+        geo_tag_derivation_enabled: nil
+      })
+
+      refute FlowEnrichment.prefix_tag_enrichment_enabled?()
+      refute FlowEnrichment.geo_tag_derivation_enabled?()
     end
   end
 
