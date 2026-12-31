@@ -76,9 +76,8 @@ switch is turned off:
 
 Sign-ins through SSO or a gateway proxy are not affected.
 
-A password sign-in and an SSO or gateway sign-in never share an MCP
-authorization. When a user authorizes MCP in one way after the other, the MCP
-clients authorized before sign in again.
+Switching sign-in methods can end an existing
+[MCP authorization](./mcp-integration.md#connect-an-agent-sso).
 
 An MCP client that was authorized behind a gateway proxy can need one new approval
 after the update to this version, if its user also has a password and may not sign
@@ -101,7 +100,8 @@ ServiceRadar supports three instance-level modes:
 
 ## Password Only
 
-Users authenticate with email + password.
+Users sign in with email and password. Administrators can also enable
+[local passkeys](#local-passkeys) without changing this mode.
 
 - Sign-in UI: `GET /users/log-in`
 - Password reset: `POST /auth/password-reset` (the reset link is valid for 1 hour
@@ -190,7 +190,7 @@ Gateway JWTs must include the mapped `email` and `sub` claims. New users are JIT
 
 Passkeys are off by default. They work on the web and in the system browser
 that handles mobile sign-in. Mobile users still review the account and
-approve each installation. The browser or passkey provider stores the private
+approve each sign-in. The browser or passkey provider stores the private
 key. ServiceRadar stores the public credential and its verification state.
 
 ### Enable Passkeys
@@ -198,8 +198,8 @@ key. ServiceRadar stores the public credential and its verification state.
 1. Apply the database migration and upgrade every Core and Web-NG node
    before enabling the feature. Verify that password recovery, SSO and
    mobile session revocation work.
-2. Configure the public HTTPS URL for Web-NG with a DNS hostname. The
-   hostname is the relying party ID. Use the exact configured origin,
+2. Configure the public HTTPS URL for Web-NG with a fully qualified DNS
+   hostname. The hostname is the relying party ID. Use the exact configured origin,
    including any nonstandard HTTPS port, in the browser. Every device
    needs to trust the certificate chain for that hostname. For a private
    CA, distribute trust to the phone and its browser through the normal
@@ -207,7 +207,8 @@ key. ServiceRadar stores the public credential and its verification state.
 3. With `settings.auth.manage`, open **Settings -> Authentication** and
    enable **Allow passkeys for local accounts**.
 
-An active local user needs a password and permission to sign in locally.
+An active local user needs a password. With Direct SSO or Gateway Proxy,
+enable [Local password login](#local-password-login-with-sso) for the account.
 An account linked to an identity provider cannot use a local passkey,
 even if it still has a password. Emergency password access grants no
 extra passkey rights. Unsupported browsers retain the usual sign-in choices.
@@ -226,7 +227,7 @@ choices available. For mobile access, review and approve the installation
 in the system browser before returning to the app.
 
 Use **Rename** or **Remove** on your own entries in Profile. An administrator
-with `settings.auth.manage` can open an account in **Settings -> Users**
+with `settings.auth.manage` can open an account in **Settings -> Auth -> Users**
 and choose **Remove all passkeys**. Changing or resetting the local password
 also removes all registered passkeys and cancels pending enrollments. Use
 the normal password recovery process if you lose your authenticator.
@@ -242,19 +243,12 @@ Use JSON with the interactive browser session and send the CSRF token in
 Each challenge expires after two minutes and can be used once. Starting a
 new prompt supersedes the previous prompt of that kind in the same session.
 
-| Operation | Endpoint |
-| --- | --- |
-| List your passkeys | `GET /api/v1/user/passkeys` |
-| Start enrollment with your password and a label | `POST /api/v1/user/passkeys/registration/options` |
-| Submit the new credential | `POST /api/v1/user/passkeys/registration/finish` |
-| Rename or remove your passkey | `PATCH` or `DELETE /api/v1/user/passkeys/:id` |
-| Read or change the administrator policy | `GET` or `PUT /api/v1/auth/passkey-policy` |
-| Clear a user's passkeys as an administrator | `DELETE /api/v1/users/:id/passkeys` |
-| Start or finish browser sign-in | `POST /auth/passkeys/options` or `POST /auth/passkeys/finish` |
-
-Both options responses contain `publicKey`. Submit the browser's
-`PublicKeyCredential.toJSON()` result as `credential` at the matching finish
-endpoint. Sign-in returns a local `redirect_to` path.
+Search for `passkey` in your installation's generated OpenAPI document at
+`/api/docs/v1/admin/openapi.json` for management, enrollment and sign-in
+endpoints and schemas. For enrollment and sign-in, use the browser's
+WebAuthn JSON conversion methods. Send the result of the credential's
+`toJSON()` method in the `credential` field to the matching finish endpoint
+in the same browser session.
 
 To suspend use, disable **Allow passkeys for local accounts**. This blocks
 enrollment, new sign-ins, approvals and token renewal through passkeys.
