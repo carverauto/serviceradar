@@ -139,17 +139,28 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   defp redact_pair(value, form, redacted, scope) do
-    case SnmpSerializedJson.unique_mask_ranges(form, redacted) do
-      {:ok, ranges} ->
+    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
+
+    matched? =
+      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted
+
+    cond do
+      scope == :alert and matched? ->
+        # The alert engine supplies forms for known spans. A remaining pair
+        # only proves the complete phrase, including in a decoded string.
+        kind = SnmpSerializedTrap.form_kind(form, ranges)
+        found = copy_ranges(value, {:exact, form, ranges}, kind, scope, false)
+        TextMask.mask(value, found, SecretRedaction.redacted())
+
+      matched? ->
         redact(value, new(form, ranges, false), scope)
 
-      :error ->
-        if scope != :traps or count_words(redacted) > 2 or
-             SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form do
-          redact_raw_pair(value, form, redacted)
-        else
-          value
-        end
+      scope != :traps or count_words(redacted) > 2 or
+        SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
+        redact_raw_pair(value, form, redacted)
+
+      true ->
+        value
     end
   end
 
@@ -208,6 +219,12 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       end)
 
     SnmpSerializedTrap.form_kind(text(form), ranges)
+  end
+
+  defp matches(value, {:exact, text, ranges}) do
+    for {offset, _} <- TextMask.whole_words(value, [text], &TextMask.apart?/2),
+        {at, size} <- ranges,
+        do: {offset + at, size}
   end
 
   defp matches(value, {[{words, community} | _] = parts, tail, cut_words}) do

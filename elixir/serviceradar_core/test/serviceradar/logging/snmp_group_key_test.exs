@@ -137,6 +137,44 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
              "Keep blue [REDACTED] and [REDACTED] [REDACTED]."
   end
 
+  test "an ambiguous group still masks complete copies in serialized alert values" do
+    raw = "unit blue team blue team today"
+    masked = "unit [REDACTED] [REDACTED] today"
+    snapshot = note_snapshot(raw, masked)
+    source = ~S({"detail":"Received: unit blue team blue team today","load":1.00})
+    escaped = String.replace(source, "blue", ~S(\u0062lue))
+    expected = String.replace(source, raw, masked)
+
+    for {value, clean} <- [
+          {source, expected},
+          {escaped, expected},
+          {Jason.encode!([escaped]), Jason.encode!([expected])}
+        ] do
+      event = %{attributes: %{"summary" => value}, message: "Keep blue and team. #{raw}."}
+      rule = %{group_by: ["note"]}
+      {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+      assert Record.render_template("{summary}", output) == clean
+      assert output.message == "Keep blue and team. #{masked}."
+    end
+
+    for phrase <- ["unit [REDACTED] blue team today", "unit blue team [REDACTED] today"] do
+      event = %{message: "Received: #{phrase}. Keep blue team."}
+      rule = %{group_by: ["note"]}
+      {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+      assert output.message == "Received: #{masked}. Keep blue team."
+    end
+  end
+
+  test "different lengths in an ambiguous group only identify the complete serialized copy" do
+    raw = "unit blue team down today"
+    masked = "unit [REDACTED] [REDACTED] today"
+    snapshot = note_snapshot(raw, masked)
+    rule = %{group_by: ["note"]}
+    message = Jason.encode!(%{"detail" => "Alarm: #{raw}. Keep unit blue [REDACTED] today."})
+    {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, %{message: message})
+    assert output.message == String.replace(message, raw, masked)
+  end
+
   defp note_snapshot(raw, masked) do
     %{
       group_key: "note=#{raw}",

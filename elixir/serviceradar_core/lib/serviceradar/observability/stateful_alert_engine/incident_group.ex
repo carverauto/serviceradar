@@ -8,7 +8,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpCopyForms
-  alias ServiceRadar.Logging.SnmpSerializedJson
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Observability.StatefulAlertEngine.Diagnostics
@@ -151,14 +150,31 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   defp combine(_left, _left_ranges, _right, _right_ranges, _raw),
     do: {SecretRedaction.redacted(), []}
 
+  # A single trap can repeat its community in the same note. The number of
+  # hidden bytes determines the width only if every substitution restores
+  # exactly the same text. Combined masks carry their own saved spans.
   defp partial_ranges(raw, masked) when is_binary(raw) and raw != "" and is_binary(masked) do
-    if partial_mask?(masked) do
-      case SnmpSerializedJson.unique_mask_ranges(raw, masked) do
-        {:ok, ranges} -> ranges
-        :error -> []
-      end
+    marker = SecretRedaction.redacted()
+    pieces = String.split(masked, marker)
+    count = length(pieces) - 1
+    hidden = byte_size(raw) - byte_size(masked) + count * byte_size(marker)
+
+    with true <- count > 0 and String.trim(masked) != marker and hidden > 0,
+         0 <- rem(hidden, count),
+         size = div(hidden, count),
+         value = binary_part(raw, byte_size(hd(pieces)), size),
+         true <- value != marker and Enum.join(pieces, value) == raw do
+      {ranges, _} =
+        pieces
+        |> Enum.take(count)
+        |> Enum.map_reduce(0, fn piece, offset ->
+          start = offset + byte_size(piece)
+          {{start, size}, start + size}
+        end)
+
+      ranges
     else
-      []
+      _ -> []
     end
   end
 
@@ -172,7 +188,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   defp put_retained(snapshot, fields, ranges, original) do
     persisted =
       for {key, field_ranges} <- ranges,
-          encode_ranges?(original[key], fields[key], field_ranges),
+          partial_ranges(original[key], fields[key]) != field_ranges,
           into: %{} do
         {key, Enum.map(field_ranges, fn {at, size} -> [at, size] end)}
       end
@@ -187,11 +203,6 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
       end)
 
     %{snapshot | diagnostics: diagnostics}
-  end
-
-  defp encode_ranges?(raw, masked, ranges) do
-    not partial_mask?(masked) or
-      SnmpSerializedJson.unique_mask_ranges(raw, masked) != {:ok, ranges}
   end
 
   defp merge_adjacent(ranges) do
