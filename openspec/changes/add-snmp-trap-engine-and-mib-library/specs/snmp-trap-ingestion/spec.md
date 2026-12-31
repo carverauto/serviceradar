@@ -186,6 +186,10 @@ The trap engine SHALL answer a valid inform only after its batch is stored in th
 The trap engine SHALL omit SNMP community strings in headers and varbinds.
 Raw packets SHALL NOT be published, stored or logged. Readers SHALL hide
 any sensitive values in stored records.
+An upgrade SHALL enqueue a one-time, restartable maintenance job to permanently
+redact stored SNMP communities and their identifiable copies in CNPG and in
+StarRocks when enabled. It SHALL preserve unrelated data and report incomplete
+work without logging sensitive values.
 
 #### Scenario: Trap with a community
 - **WHEN** a v2c trap is received
@@ -194,6 +198,30 @@ any sensitive values in stored records.
 #### Scenario: Forwarded community
 - **WHEN** the receiver decodes a forwarded `snmpTrapCommunity.0` varbind
 - **THEN** the batch omits its value and any byte representation
+
+#### Scenario: Upgrade with historical traps
+- **WHEN** all older Core nodes have left
+- **THEN** the job processes bounded pages of logs, events, alerts, notification deliveries and action records, including copied text and grouping keys
+- **AND** it reports clean completion only after a complete pass finds no remaining matches or unchecked rows
+
+#### Scenario: Refused community and copies
+- **WHEN** trap text identifies a refused SNMP community, including a truncated quoted value, or a record repeats identifiable trap text
+- **THEN** readers and the job mask the sensitive part while preserving surrounding text
+- **AND** overlapping community values leave no partial disclosure, even in recognizable truncated copies
+
+#### Scenario: Notification deduplication
+- **WHEN** a delivery key is reproducible from its alert and current or historical template
+- **THEN** the job regenerates a stable key from the redacted alert
+- **AND** for an unknown template it masks identifiable copies, including transformed text
+
+#### Scenario: Unrelated or operational values
+- **WHEN** an unrelated log, varbind or operator input contains the same word as a community
+- **THEN** a word match alone never changes it, including BGP communities and inputs of pending actions
+
+#### Scenario: Incomplete cleanup
+- **WHEN** a statement times out or a row cannot be updated or verified
+- **THEN** the job reduces the page size on timeout, retains the evidence needed to retry and continues other rows
+- **AND** persistent failures and ambiguous or oversized values are counted as incomplete without indefinite retries
 
 ### Requirement: Trap reception is observable
 The trap engine SHALL report received, kernel-dropped, truncated, malformed, unresolved, published, spooled and refused traps, and the requested and granted receive buffer size, through JetStream metrics. The UI SHALL show the address devices must send to and the last trap time of each source, computed from stored traps. The system SHALL raise one event when traps from all sources stop for a configured period, 24 hours by default.

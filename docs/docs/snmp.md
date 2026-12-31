@@ -68,6 +68,48 @@ state directory survives replacement of the receiver.
    subject and resolves the sender against confirmed device addresses. It
    writes log rows to StarRocks when enabled and to CNPG otherwise.
 
+## Previously stored communities
+
+The upgrade schedules one background job to mask historical SNMP communities
+in CNPG and, when enabled, StarRocks. It waits until all connected Core nodes
+support the repair and the one-hour grace period has passed. New traps keep
+using the binary pipeline described above.
+
+While cleanup runs, SRQL masks trap communities in logs, promoted events,
+refused-community messages and alert grouping fields even when optional
+redaction is off. The cleanup leaves configured device credentials intact.
+
+The job replaces communities and identifiable copies with `[REDACTED]` in
+logs, events, alerts, notifications and saved action records. It also masks
+grouping keys and regenerates affected delivery keys when possible. A changed
+historical document may have other credentials masked as on the log page.
+
+The job checks pending alert inputs and rule state without rewriting them
+so the evaluator can still match and recover open incidents. A community
+remaining in either prevents a clean result. Pending actions keep their
+operator-supplied values. Review saved queries and rules that matched
+`attributes.snmp.community`, as those filters are not rewritten.
+
+Watch the Core logs for the result.
+
+- `SNMP community scrub waits` means the job is waiting for nodes or a store
+  to be ready, or retrying a read of the StarRocks migration ledger, alert
+  rules or notification routes. Repeated timeouts on these reads end the
+  job with incomplete coverage. A page timeout triggers a smaller retry
+  when possible.
+- `SNMP community scrub is not finished` means some rows could not be
+  written. The job tries again in a day.
+- `SNMP community scrub finished` requires a full verification pass with no
+  remaining matches or unchecked rows.
+- `SNMP community scrub ended` reports incomplete work. Check the failed
+  read or review the counts of unwritten and unchecked rows. Unchecked
+  results include skipped ranges, oversized text and truncated copies that
+  cannot be classified safely without the original trap.
+
+Masking is permanent. Rolling the migration back cancels only pending work.
+The job cannot change backups, exports or messages already sent. When
+communities may have been exposed, rotate the affected credentials.
+
 ## Trap rules
 
 Create log alert or promotion rules using the source `snmp` and fields such as

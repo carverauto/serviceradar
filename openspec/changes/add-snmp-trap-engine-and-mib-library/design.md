@@ -14,13 +14,31 @@ Related changes:
   are selected.
 - `scale-alert-evaluation-pipeline` defines block subjects, load coalescing and
   redelivery rules for telemetry.
-- `add-rust-telemetry-writer` (proposed, issue #7829) replaces the Elixir
-  EventWriter with a Rust writer, the `serviceradar-telemetry-writer` service,
-  coalesces loads there, and stops redacting
-  stored records on the write path.
+- `add-rust-telemetry-writer` owns persistence. "The writer" below refers to
+  the Rust telemetry writer.
 
-In this document "the writer" is the component that stores traps: EventWriter
-until the Rust writer is released, then the Rust writer.
+## Historical community cleanup
+
+The migration only enqueues a maintenance job. After older Core nodes leave,
+the job pages through CNPG and, when enabled, StarRocks. It masks matching
+copies before discarding source evidence. It uses trap structure and rendered
+text to identify copies, never global replacement of a community word. It
+preserves operational inputs and unrelated grouping fields. Ambiguous or
+oversized rows count as unchecked. Progress and errors contain counts, never
+community strings. A clean result needs a subsequent complete verification
+pass. Retry transient failures with bounded pages and terminate with an
+explicit incomplete result if no progress is possible.
+
+StarRocks evaluates edits from substring offsets and a fixed mask. The job
+keeps row contents out of update statements even when a later page will
+identify another copy. It checkpoints smaller pages after timeouts. It
+reports incomplete coverage when a range cannot be read or an edit cannot
+be reproduced. The job checks rule state without rewriting incident identity
+or closing an active incident. A surviving copy there blocks a clean result.
+
+Rolling back the migration cancels pending work only. It cannot undo a
+redaction. This repair does not add a receiver format, republish old traps or
+change the compressed protobuf path.
 
 ## Goals and non-goals
 
@@ -311,16 +329,13 @@ What was measured, on one StarRocks pod with 8 CPUs, local disk and one replica:
 
 This supports bulk writes. It is not a rating: runs were short, the data was
 repetitive, and production uses shared storage. Too many small loads broke the logs
-table, not the row rate, and EventWriter is the first limit.
+table. In that benchmark, EventWriter was the first bottleneck.
 
-**No redaction needed.** Trap rows need no write-path redaction: the receiver
-already leaves out the community. This change does not depend on redaction.
+**Community handling.** The receiver omits communities before publication.
+See [Historical community cleanup](#historical-community-cleanup) for older rows.
 
-**Where loads are built.** The bulk loads, their limits and their load share are
-built once, in `serviceradar-telemetry-writer` (`add-rust-telemetry-writer`), which consumes the
-trap stream. No second batcher is built in Elixir. Until that writer is released,
-EventWriter stores the trap stream with its existing Logs path. That is correct, but
-it does not claim the target rate.
+**Where loads are built.** The Rust telemetry writer consumes the trap stream
+and builds bulk loads. There is no Elixir trap batcher.
 
 The Rust writer, for traps:
 
@@ -328,10 +343,8 @@ The Rust writer, for traps:
    StarRocks refuses JSON loads over 100 MiB by default.
 2. Has its own share of concurrent loads and waiting memory for traps, so a trap
    storm cannot block other data.
-3. Treats "too many versions" and "memory limit exceeded" as temporary. Today
-   EventWriter retries them without a pause and drops them after five attempts.
-   #7823 makes a store outage or overload never discard telemetry, and is an early
-   task.
+3. Treats "too many versions" and "memory limit exceeded" as temporary.
+   A store outage or overload must never cause telemetry loss.
 
 **Then we measure** the Rust writer for at least an hour on shared storage with
 three compute nodes. The gate: a 30-minute peak (150 million traps) is stored within
@@ -441,8 +454,8 @@ children on demand.
 2. Hub and edge trap receivers publish only compressed protobuf. Configuration
    and permissions contain no selector for an alternate encoding.
 3. The rule editor and default rule catalog exclude traps. The Rust writer
-   rejects JSON trap subjects. Stored rows remain unchanged and readers
-   continue to hide sensitive data.
+   rejects JSON trap subjects. Readers mask communities while the upgrade
+   job repairs stored rows as described in [Historical community cleanup](#historical-community-cleanup).
 4. On Kubernetes, a dedicated PVC preserves the spool across pod replacement.
    A single receiver owns the claim. A temporary volume survives container
    restarts only while its pod exists.

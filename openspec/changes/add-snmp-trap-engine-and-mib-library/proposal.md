@@ -20,6 +20,11 @@ the remaining limitations:
 
 ## What Changes
 
+- **Clean up previously stored communities.** An upgrade schedules one
+  maintenance job to mask historical SNMP communities in the stores that
+  contain them, including copies in alerts, notifications and actions. This
+  permanently replaces matched text. Readers keep masking during cleanup.
+
 - **Readable traps first.** Names, enumerations and descriptions appear in the UI
   for stored and new traps before the receiver is rewritten.
 - **A large preloaded MIB library.** MIB sources live in the public repository

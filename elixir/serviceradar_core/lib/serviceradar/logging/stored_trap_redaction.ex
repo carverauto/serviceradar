@@ -1,0 +1,353 @@
+defmodule ServiceRadar.Logging.StoredTrapRedaction do
+  @moduledoc """
+  Applies the redaction of `ServiceRadar.Logging.SecretRedaction` to a stored row.
+
+  A row is a map of column names to the text of each column, as the database
+  returns it; `json` names the columns whose text is a JSON document. The result
+  reads as the log detail page shows the row: `redact_body/1` for text,
+  `redact_value/1` for documents, and `redact_snmp_trap/1` for a trap's text
+  together with the attributes that carry its community. These are a log's `body`
+  with its `attributes`, and an event's `message` with the `log_attributes` it
+  kept of the log it was made from. An accepted alert input holds either kind as
+  one document, and is redacted as such a row. Any other text of the row that
+  repeats the trap is redacted as a copy of it.
+
+  A column that needs no redaction keeps its exact text.
+  """
+
+  alias ServiceRadar.Logging.ExactJson
+  alias ServiceRadar.Logging.RenderedCopies
+  alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpTrapCopies
+  alias ServiceRadar.Logging.SnmpTrapRedaction
+
+  @type row :: %{String.t() => String.t() | nil}
+
+  @doc """
+  Returns the redacted row, and what identifies the community in copies of its
+  trap's text, so that those can be redacted too. A row that holds no SNMP
+  community or refused name is returned as it is, whatever other credential it
+  holds, and so is a row with a document that cannot be read.
+  """
+  @spec redact(row(), [String.t()]) :: {row(), [SnmpTrapCopies.trap_text()]}
+  def redact(row, json), do: redact(row, json, :all)
+
+  @doc """
+  Does the same for a row with values that are still used, such as the inputs of
+  an action: only the traps and the alert groups in it are redacted, and no other
+  credential.
+  """
+  @spec redact_traps(row(), [String.t()]) :: {row(), [SnmpTrapCopies.trap_text()]}
+  def redact_traps(row, json), do: redact(row, json, :traps)
+
+  defp redact(row, json, scope) do
+    record = decode(row, json)
+
+    if readable?(record, json) do
+      evidence = evidence(record, scope)
+      trap_texts = evidence |> trap_texts() |> Enum.uniq()
+      known = for {:trap, community, _name} <- trap_texts, do: community
+
+      repeated =
+        for community <- SnmpTrapRedaction.trap_communities(evidence) -- known,
+            text = {:trap, community, nil},
+            SnmpTrapCopies.redact_copies(record, [text], scope) != record,
+            do: text
+
+      trap_texts = trap_texts ++ repeated
+      redacted = redact_rendered(record, &redact_by_traps(&1, evidence, trap_texts, scope))
+      {if(redacted == record, do: row, else: encode(row, record, redacted)), trap_texts}
+    else
+      {row, []}
+    end
+  end
+
+  # First what a trap explains: a redaction that does not know the trap can remove a part of a
+  # community.
+  defp redact_by_traps(record, evidence, trap_texts, scope) do
+    known =
+      record |> redact_own_texts(evidence) |> SnmpTrapCopies.redact_copies(trap_texts, scope)
+
+    if scope == :traps,
+      do: SnmpTrapRedaction.redact_traps(known),
+      else: redact_all(known, record)
+  end
+
+  # A template made the deduplication key from the alert in the same row.
+  defp redact_rendered(%{"dedupe_key" => key} = record, redact) when is_binary(key) do
+    redacted = redact.(record)
+
+    rendered = RenderedCopies.redact(key, Map.delete(record, "dedupe_key"), redacted)
+
+    if rendered in [key, redacted["dedupe_key"]],
+      do: redacted,
+      else: %{
+        redacted
+        | "dedupe_key" => redact.(%{record | "dedupe_key" => rendered})["dedupe_key"]
+      }
+  end
+
+  defp redact_rendered(record, redact), do: redact.(record)
+
+  # What shows the community of a trap. An operator can have entered a value that looks like it.
+  defp evidence(record, :traps), do: SnmpTrapRedaction.only_traps(record)
+  defp evidence(record, :all), do: record
+
+  # Another credential is redacted only in a row that the redaction of the community changes.
+  defp redact_all(known, record) do
+    known = known |> SnmpGroupKey.redact(record) |> SnmpTrapRedaction.redact_snmp_maps()
+
+    if redact_fields(known, &SecretRedaction.redact_snmp_body/1) == record,
+      do: record,
+      else: redact_fields(known, &SecretRedaction.redact_body/1)
+  end
+
+  # The text of a trap is redacted by what its own attributes show, at any depth.
+  defp redact_own_texts(value, evidence)
+       when is_map(value) and not is_struct(value) and is_map(evidence) do
+    nested =
+      Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key])} end)
+
+    for {key, attributes} <- SnmpTrapCopies.trap_places(evidence),
+        is_binary(nested[key]),
+        into: nested,
+        do: {key, redact_own_text(nested[key], attributes)}
+  end
+
+  defp redact_own_texts([_ | _] = value, [_ | _] = evidence),
+    do: Enum.zip_with(value, evidence, &redact_own_texts/2)
+
+  defp redact_own_texts(value, _evidence), do: value
+
+  # The text can be cut, or name a refused community.
+  defp redact_own_text(text, attributes) do
+    text = SnmpTrapCopies.redact_copies(text, SnmpTrapCopies.trap_texts(text, attributes))
+
+    %{"body" => text, "attributes" => attributes}
+    |> SecretRedaction.redact_snmp_trap()
+    |> Map.fetch!("body")
+    |> SecretRedaction.redact_snmp_body()
+  end
+
+  @doc """
+  Redacts the copies of `trap_texts` in a row. A row that this changes is then redacted
+  as `redact/2` does it, unless its values are still used (`:traps`). A text that is too
+  large for that is withheld (`withheld?/2`).
+
+  The text of a trap in the row is no copy of another one. While the row shows the
+  community of a trap that is not among `trap_texts`, only this row tells what the copies of
+  it are, so nothing else in it is redacted: `redact/2` does that afterwards.
+  """
+  @spec redact_copies(row(), [String.t()], [SnmpTrapCopies.trap_text()], :all | :traps) :: row()
+  def redact_copies(row, json, trap_texts, scope \\ :all) do
+    redact_record(row, json, fn record ->
+      redacted = SnmpTrapCopies.redact_copies(record, trap_texts, scope)
+
+      if scope == :traps or redacted == record or not explained?(trap_texts(record), trap_texts),
+        do: redacted,
+        else: redacted |> redact_own_texts(record) |> redact_all(record)
+    end)
+  end
+
+  @doc "Redacts the copies of `trap_texts` in a row, and nothing else."
+  @spec redact_only_copies(row(), [String.t()], [SnmpTrapCopies.trap_text()], :all | :traps) ::
+          row()
+  def redact_only_copies(row, json, trap_texts, scope),
+    do: redact_record(row, json, &SnmpTrapCopies.redact_copies(&1, trap_texts, scope))
+
+  defp redact_record(row, json, redact) do
+    record = decode(row, json)
+    encode(row, record, redact_rendered(record, redact))
+  end
+
+  defp explained?(own, trap_texts) do
+    known = for {:trap, community, _name} <- trap_texts, do: community
+
+    Enum.all?(own, fn
+      {:trap, community, _name} -> community in known
+      text -> text in trap_texts
+    end)
+  end
+
+  @doc """
+  Whether a text of `row` was withheld in `redacted`, because it is too large for a
+  pattern. Such a row was not checked.
+  """
+  @spec withheld?(row(), row()) :: boolean()
+  def withheld?(row, redacted) do
+    Enum.any?(redacted, fn {column, text} ->
+      text != row[column] and String.contains?(text, SecretRedaction.withheld_text())
+    end)
+  end
+
+  @doc "Whether `row` holds a text that is too large for the redaction of every credential."
+  @spec too_large?(row(), [String.t()]) :: boolean()
+  def too_large?(row, json) do
+    record = decode(row, json)
+    withheld?(row, encode(row, record, redact_fields(record, &SecretRedaction.redact_body/1)))
+  end
+
+  @doc """
+  Whether a redacted row shows that it holds no community.
+
+  It does not when a document that may name one cannot be read, when a group key
+  holds text behind a redaction that can belong to the community, or when the row
+  holds the text of a trap but neither the varbinds that tell what the text is
+  nor a redacted community. `origin` is what the row itself says about where it comes from.
+  `group_names` are the names by which the alert rules group: in a group key, only one
+  of them, or of those in the row's own group values, ends a community.
+  """
+  @spec checked?(row(), [String.t()], String.t() | nil, [String.t()]) :: boolean()
+  def checked?(row, json, origin, group_names \\ []) do
+    record = decode(row, json)
+    trap? = is_binary(origin) and String.contains?(origin, "snmp")
+    verified = verified_trap_texts(record)
+    names = SnmpGroupKey.names(record) ++ group_names
+
+    cond do
+      not readable?(record, json) ->
+        false
+
+      trap? and Enum.any?(json, &unreadable_community?(record[&1])) ->
+        false
+
+      SnmpGroupKey.open?(record, names) ->
+        false
+
+      (trap? or trap_attributes?(record)) and not own_text_checked?(record, verified) ->
+        false
+
+      true ->
+        not open_trap_text?(record, verified)
+    end
+  end
+
+  # A document that was decoded is no text any more.
+  defp readable?(record, json) do
+    Enum.all?(json, fn column ->
+      text = record[column]
+      not (is_binary(text) and SnmpTrapRedaction.names_snmp_community?(text))
+    end)
+  end
+
+  defp unreadable_community?(text),
+    do: is_binary(text) and text |> String.downcase() |> String.contains?("community")
+
+  defp verified_trap_texts(value) do
+    for {key, %{"snmp" => snmp}} <- SnmpTrapCopies.trap_places(value),
+        SnmpTrapRedaction.trap?(snmp),
+        do: key
+  end
+
+  defp own_text_checked?(record, verified) do
+    Enum.all?(["body", "message"], fn key ->
+      case record[key] do
+        text when is_binary(text) -> key in verified or closed_text?(text)
+        _no_text -> true
+      end
+    end)
+  end
+
+  # The historical record names the subject that a log arrived on.
+  defp trap_attributes?(%{"attributes" => %{"serviceradar.ingest" => %{"subject" => subject}}})
+       when is_binary(subject),
+       do: String.starts_with?(subject, "logs.snmp")
+
+  defp trap_attributes?(_record), do: false
+
+  defp closed_text?(text) do
+    SnmpTrapCopies.bare_trap_text?(text) or SecretRedaction.community_marker?(text)
+  end
+
+  defp open_trap_text?(value, verified \\ nil)
+
+  defp open_trap_text?(value, _verified) when is_binary(value),
+    do: SnmpTrapCopies.open_trap_text?(value)
+
+  defp open_trap_text?(value, verified) when is_map(value) and not is_struct(value) do
+    verified = verified || verified_trap_texts(value)
+
+    Enum.any?(value, fn {key, nested} ->
+      cond do
+        key == "snmp" ->
+          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested)
+
+        key in verified ->
+          false
+
+        key == "snmp.detail" and is_binary(nested) ->
+          open_trap_text?("snmp.detail=" <> nested)
+
+        true ->
+          open_trap_text?(nested)
+      end
+    end)
+  end
+
+  defp open_trap_text?(value, _verified) when is_list(value),
+    do: Enum.any?(value, &open_trap_text?/1)
+
+  defp open_trap_text?(_value, _verified), do: false
+
+  defp open_snmp_map?(%{"detail" => detail} = snmp) when is_binary(detail) do
+    open_trap_text?("snmp.detail=" <> detail) or open_trap_text?(Map.delete(snmp, "detail"))
+  end
+
+  defp open_snmp_map?(snmp), do: open_trap_text?(snmp)
+
+  # What identifies the copies of each trap in a value, at any depth.
+  defp trap_texts(value) when is_map(value) and not is_struct(value) do
+    own =
+      Enum.flat_map(SnmpTrapCopies.trap_places(value), fn {key, attributes} ->
+        SnmpTrapCopies.trap_texts(value[key], attributes)
+      end)
+
+    own ++ Enum.flat_map(value, fn {_key, nested} -> trap_texts(nested) end)
+  end
+
+  defp trap_texts(value) when is_list(value), do: Enum.flat_map(value, &trap_texts/1)
+  defp trap_texts(_value), do: []
+
+  defp redact_fields(record, clean),
+    do: Map.new(record, fn {key, value} -> {key, redact_field(value, clean)} end)
+
+  defp redact_field(%{"message" => _, "unmapped" => _} = record, clean),
+    do: redact_fields(record, clean)
+
+  defp redact_field(%{"body" => _, "attributes" => _} = record, clean),
+    do: redact_fields(record, clean)
+
+  # The alert of a delivery, and those that were grouped with it. Their texts are redacted as
+  # the columns of the alert are.
+  defp redact_field(%{"title" => _, "metadata" => _} = record, clean),
+    do: redact_fields(record, clean)
+
+  defp redact_field([%{"title" => _, "metadata" => _} | _] = records, clean),
+    do: Enum.map(records, &redact_field(&1, clean))
+
+  defp redact_field(value, clean), do: clean.(value)
+
+  defp decode(row, json) do
+    Map.new(row, fn {column, text} ->
+      with true <- column in json and is_binary(text),
+           {:ok, document} when is_map(document) or is_list(document) <- ExactJson.decode(text) do
+        {column, document}
+      else
+        _text -> {column, text}
+      end
+    end)
+  end
+
+  defp encode(row, record, redacted) do
+    Map.new(row, fn {column, text} ->
+      value = redacted[column]
+
+      cond do
+        value == record[column] -> {column, text}
+        is_binary(value) -> {column, value}
+        true -> {column, ExactJson.encode!(value)}
+      end
+    end)
+  end
+end

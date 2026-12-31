@@ -169,11 +169,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.LogComponents do
   defp log_service(_log), do: "—"
 
   defp log_message(log) when is_map(log) do
-    log
-    |> first_present(["body", "message", "short_message"])
-    |> present_or_dash()
-    |> SecretRedaction.redact_text()
-    |> String.slice(0, 300)
+    message = log |> first_present(["body", "message", "short_message"]) |> present_or_dash()
+
+    log |> SecretRedaction.redact_log_text(message) |> String.slice(0, 300)
   end
 
   defp log_message(_log), do: "—"

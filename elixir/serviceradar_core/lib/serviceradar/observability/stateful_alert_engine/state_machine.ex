@@ -16,6 +16,9 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   import ServiceRadar.Observability.StatefulAlertEngine.Record
   import ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
 
+  alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey
+
   require Logger
 
   def process_log_rules(log, rules, state) do
@@ -230,12 +233,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
         rollover_incident(snapshot, rule, record, now, state)
 
       is_binary(snapshot.alert_id) ->
-        snapshot
-        |> sync_active_incident(rule, now)
-        |> maybe_renotify(rule, now)
+        sync_incident(snapshot, rule, now)
+        maybe_renotify(snapshot, rule, now)
 
       cooldown_until && DateTime.before?(now, cooldown_until) ->
-        record_history(rule, snapshot, :cooldown, now, nil, %{
+        record_history(rule, incident_copy(snapshot), :cooldown, now, nil, %{
           "window_count" => snapshot.window_count
         })
 
@@ -249,7 +251,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
             |> Map.put(:last_fired_at, now)
             |> Map.put(:last_notification_at, now)
             |> Map.put(:cooldown_until, add_seconds(now, rule.cooldown_seconds))
-            |> sync_active_incident(rule, now, reset?: true)
+            |> tap(&sync_incident(&1, rule, now, reset?: true))
             |> Map.put(:flush_required, true)
 
           {:error, reason} ->
@@ -310,12 +312,50 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   end
 
   defp resolve_snapshot_alert(snapshot, rule, now, _state) do
-    resolve_alert(snapshot.alert_id, rule, snapshot, now)
+    resolve_alert(snapshot.alert_id, rule, incident_copy(snapshot), now)
   end
 
   defp create_snapshot_alert(rule, snapshot, record, now, _state) do
-    create_event_and_alert(rule, snapshot, record, now)
+    create_event_and_alert(rule, incident_copy(snapshot), event_copy(record), now)
   end
+
+  # A matching input can reload an older incident after the alert and deliveries
+  # were scrubbed. Only the evaluator retains its original lookup key.
+  defp sync_incident(snapshot, rule, now, opts \\ []) do
+    copy = incident_copy(snapshot)
+
+    if copy.group_key == snapshot.group_key do
+      sync_active_incident(copy, rule, now, opts)
+    else
+      key = DeliveryKey.scope_group_key(copy.group_key, snapshot.alert_id)
+      sync_active_incident(%{copy | group_key: key}, rule, now, opts)
+    end
+  end
+
+  defp incident_copy(snapshot) do
+    clean =
+      SecretRedaction.redact_snmp_trap(%{
+        "group_key" => snapshot.group_key,
+        "group_values" => snapshot.group_values,
+        "diagnostics" => snapshot.diagnostics
+      })
+
+    %{
+      snapshot
+      | group_key: clean["group_key"],
+        group_values: clean["group_values"],
+        diagnostics: clean["diagnostics"]
+    }
+  end
+
+  # The accepted record has atom fields, while the shared redactor uses column names.
+  defp event_copy(record) when is_map(record) and not is_struct(record) do
+    columns = Map.new(record, fn {key, value} -> {to_string(key), value} end)
+    clean = SecretRedaction.redact_snmp_trap(columns)
+    Map.new(record, fn {key, _value} -> {key, Map.fetch!(clean, to_string(key))} end)
+  end
+
+  defp event_copy(record), do: record
 
   # Resolve every open snapshot for `rule` whose last matching record predates
   # `cutoff` (the series went silent, so no `anomaly_clear` will arrive) — unless
@@ -378,9 +418,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
     if (renotify_seconds > 0 and last_notification) &&
          DateTime.diff(now, last_notification, :second) >= renotify_seconds do
-      case send_renotify(snapshot.alert_id, rule, snapshot, now) do
+      copy = incident_copy(snapshot)
+
+      case send_renotify(snapshot.alert_id, rule, copy, now) do
         :ok ->
-          record_history(rule, snapshot, :renotify, now, snapshot.alert_id, %{})
+          record_history(rule, copy, :renotify, now, snapshot.alert_id, %{})
 
           snapshot
           |> Map.put(:last_notification_at, now)

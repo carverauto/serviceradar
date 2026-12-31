@@ -18,9 +18,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   session is opened with the server limit equal to the default client timeout
   (`prepare_session/3`). A caller that passes a different `:timeout` gets the
   same server limit for its statement through a `SET_VAR` hint on that one
-  statement, which leaves the session untouched. An INSERT or DELETE always
-  carries its limit that way, because StarRocks bounds writes by
-  `insert_timeout`, which no session sets. Only SELECT, INSERT and DELETE
+  statement, which leaves the session untouched. An INSERT, UPDATE or DELETE
+  always carries its limit that way, because StarRocks bounds writes by
+  `insert_timeout`, which no session sets. Only SELECT, INSERT, UPDATE and DELETE
   statements, with or without a leading WITH clause, take the hint; any other
   statement runs under the session's limit. The schema migrator sets its DDL
   limit on a dedicated connection (`limit_session/3`) and closes it after
@@ -42,6 +42,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   @query_timeout_ms 15_000
   # StarRocks accepts query_timeout values up to 259200 seconds (three days).
   @max_server_timeout_s 259_200
+  # The first word of a statement, behind blanks and comments.
+  @first_word ~r/\A(?:\s++|\/\*.*?\*\/|--[^\n]*+)*+([A-Za-z_]++)/s
   # Quoted text and comments are single tokens, so a keyword inside one is never
   # taken for the statement's own.
   @statement_token ~r/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`|\/\*.*?\*\/|--[^\n]*|\(|\)|[A-Za-z_][A-Za-z0-9_]*/s
@@ -85,7 +87,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
               else: {:error, :connect_failed}
 
           {:error, %MyXQL.Error{} = error} ->
-            {:error, {:starrocks_mysql, Exception.message(error)}}
+            # Without the statement, which the driver appends to its message: callers tell errors
+            # apart by their words, and a statement can hold the same ones.
+            {:error, {:starrocks_mysql, Exception.message(%{error | statement: nil})}}
 
           {:error, reason} ->
             {:error, reason}
@@ -94,10 +98,10 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   end
 
   # The timeout becomes a `SET_VAR` hint on the outermost statement -- after a
-  # leading WITH clause, the final SELECT, INSERT or DELETE -- which is where
+  # leading WITH clause, the final SELECT, INSERT, UPDATE or DELETE -- which is where
   # StarRocks reads it. A read is bounded by `query_timeout`, which a pooled
   # session already holds at the default, so a read with the default timeout
-  # is sent as is. An INSERT or DELETE is bounded by `insert_timeout`, which no
+  # is sent as is. An INSERT, UPDATE or DELETE is bounded by `insert_timeout`, which no
   # session sets, so a write always carries it.
   defp limit_statement(sql, timeout_ms) do
     case outer_statement(sql) do
@@ -121,23 +125,26 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
   defp timeout_vars(_write, seconds),
     do: "insert_timeout = #{seconds}, query_timeout = #{seconds}"
 
-  # The end of the outermost statement keyword and the keyword, or nil.
+  # The end of the outermost statement keyword and the keyword, or nil. Only a statement that
+  # begins with WITH is read any further: an UPDATE can hold megabytes of text, which is more
+  # than a pattern can match.
   defp outer_statement(sql) do
+    with [_all, {start, length}] <- Regex.run(@first_word, sql, return: :index) do
+      at = start + length
+
+      case sql |> binary_part(start, length) |> String.upcase() do
+        keyword when keyword in ["SELECT", "INSERT", "UPDATE", "DELETE"] -> {at, keyword}
+        "WITH" -> sql |> tokens(at) |> after_with(0)
+        _other -> nil
+      end
+    end
+  end
+
+  defp tokens(sql, from) do
     @statement_token
-    |> Regex.scan(sql, return: :index)
+    |> Regex.scan(sql, return: :index, offset: from)
     |> Enum.map(fn [{start, length}] -> {start + length, binary_part(sql, start, length)} end)
     |> Enum.reject(fn {_end, token} -> comment?(token) end)
-    |> case do
-      [{at, word} | rest] ->
-        case String.upcase(word) do
-          keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
-          "WITH" -> after_with(rest, 0)
-          _other -> nil
-        end
-
-      [] ->
-        nil
-    end
   end
 
   defp after_with([], _depth), do: nil
@@ -146,7 +153,7 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
 
   defp after_with([{at, word} | rest], 0) do
     case String.upcase(word) do
-      keyword when keyword in ["SELECT", "INSERT", "DELETE"] -> {at, keyword}
+      keyword when keyword in ["SELECT", "INSERT", "UPDATE", "DELETE"] -> {at, keyword}
       _other -> after_with(rest, 0)
     end
   end

@@ -269,10 +269,26 @@ defmodule ServiceRadar.Observability.EventTitle do
   defp message_title(nil), do: nil
 
   defp message_title(message) do
+    if text = title_text(message), do: cut(text)
+  end
+
+  @doc "The text that the title of a message shows, before it is cut. `nil` when it is blank."
+  @spec title_text(String.t()) :: String.t() | nil
+  def title_text(message) do
+    message = String.trim(message)
+
     message
     |> extract_message_field()
     |> extract_cef_name(message)
-    |> normalize_title()
+    |> one_line()
+  end
+
+  @doc "Cuts the text of a title to the length of a title."
+  @spec cut(String.t()) :: String.t()
+  def cut(text) do
+    if String.length(text) > @max_title_length,
+      do: String.slice(text, 0, @max_title_length) <> "...",
+      else: text
   end
 
   defp extract_message_field(message) do
@@ -341,23 +357,14 @@ defmodule ServiceRadar.Observability.EventTitle do
 
   defp present?(value), do: is_binary(value) and String.trim(value) != ""
 
-  defp normalize_title(nil), do: nil
+  defp normalize_title(value) do
+    if text = one_line(value), do: cut(text)
+  end
 
-  defp normalize_title(value) when is_binary(value) do
-    value =
-      value
-      |> String.trim()
-      |> String.replace(~r/\s+/, " ")
-
-    cond do
-      value == "" ->
-        nil
-
-      String.length(value) > @max_title_length ->
-        String.slice(value, 0, @max_title_length) <> "..."
-
-      true ->
-        value
+  defp one_line(value) do
+    case value |> String.trim() |> String.replace(~r/\s+/, " ") do
+      "" -> nil
+      line -> line
     end
   end
 end

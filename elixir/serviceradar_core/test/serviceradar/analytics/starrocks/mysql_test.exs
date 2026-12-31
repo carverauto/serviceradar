@@ -7,7 +7,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
 
   # A Frontend connection that reports every text statement MyXQL hands it and
   # answers with an empty result. A statement on the table `closed_after_<ms>`
-  # finds its connection closed after that time instead.
+  # finds its connection closed after that time instead, and one on `no_such_table`
+  # is refused, with the statement in the error as the driver puts it there.
   defmodule RecordingFrontend do
     @moduledoc false
     @behaviour DBConnection
@@ -32,12 +33,19 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
       statement = IO.iodata_to_binary(statement)
       send(recorder, {:statement, statement})
 
-      if statement =~ "closed_after" do
-        [ms] = Regex.run(~r/closed_after_(\d+)/, statement, capture: :all_but_first)
-        ms |> String.to_integer() |> Process.sleep()
-        {:disconnect, DBConnection.ConnectionError.exception("closed"), recorder}
-      else
-        {:ok, query, %MyXQL.Result{columns: [], rows: [], num_rows: 0}, recorder}
+      cond do
+        statement =~ "closed_after" ->
+          [ms] = Regex.run(~r/closed_after_(\d+)/, statement, capture: :all_but_first)
+          ms |> String.to_integer() |> Process.sleep()
+          {:disconnect, DBConnection.ConnectionError.exception("closed"), recorder}
+
+        statement =~ "no_such_table" ->
+          mysql = %{code: 5502, name: nil}
+          error = %MyXQL.Error{message: "Unknown table", mysql: mysql, statement: statement}
+          {:error, error, recorder}
+
+        true ->
+          {:ok, query, %MyXQL.Result{columns: [], rows: [], num_rows: 0}, recorder}
       end
     end
 
@@ -94,10 +102,10 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
   end
 
   # StarRocks reads a SET_VAR hint placed right after the outermost statement's
-  # SELECT, INSERT or DELETE keyword; after a leading WITH clause that is the
+  # SELECT, INSERT, UPDATE or DELETE keyword; after a leading WITH clause that is the
   # final statement, not a CTE body, whose hint it ignores
   # (docs.starrocks.io, "Query hints"). query_timeout bounds a read and
-  # insert_timeout an INSERT or DELETE ("System variables"; StmtExecutor picks
+  # insert_timeout an INSERT, UPDATE or DELETE ("System variables"; StmtExecutor picks
   # insert_timeout for DML), in whole seconds. A pooled session holds
   # query_timeout at 15 seconds and sets no insert_timeout.
   test "a CTE query carries the hint on its final SELECT, not inside the CTE", %{conn: conn} do
@@ -115,7 +123,7 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
              "\n  select /*+ SET_VAR(query_timeout = 31) */ 1"
   end
 
-  test "an INSERT or DELETE is bounded by insert_timeout as well", %{conn: conn} do
+  test "an INSERT, UPDATE or DELETE is bounded by insert_timeout as well", %{conn: conn} do
     assert sent(conn, "INSERT INTO t SELECT * FROM u", 120_000) ==
              "INSERT /*+ SET_VAR(insert_timeout = 120, query_timeout = 120) */ " <>
                "INTO t SELECT * FROM u"
@@ -123,6 +131,23 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
     assert sent(conn, "DELETE FROM t WHERE day < '2000-01-01'", 60_000) ==
              "DELETE /*+ SET_VAR(insert_timeout = 60, query_timeout = 60) */ " <>
                "FROM t WHERE day < '2000-01-01'"
+
+    assert sent(conn, "UPDATE t SET note = 'select' WHERE id = 1", 60_000) ==
+             "UPDATE /*+ SET_VAR(insert_timeout = 60, query_timeout = 60) */ " <>
+               "t SET note = 'select' WHERE id = 1"
+  end
+
+  test "a write of several megabytes carries its limit like any other", %{conn: conn} do
+    set = " t SET note = '" <> String.duplicate("\\'", 4_000_000) <> "'"
+
+    assert sent(conn, "UPDATE" <> set, 60_000) ==
+             "UPDATE /*+ SET_VAR(insert_timeout = 60, query_timeout = 60) */" <> set
+  end
+
+  # Callers look for words such as "timeout" in it, which the hint and any value can hold.
+  test "the message of an error does not repeat the statement", %{conn: conn} do
+    assert MySQL.query("UPDATE no_such_table SET note = 'timeout'", conn: conn, timeout: 60_000) ==
+             {:error, {:starrocks_mysql, "(5502) Unknown table"}}
   end
 
   # The session's 15-second query_timeout does not bound a write, so a write at

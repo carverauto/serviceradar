@@ -40,41 +40,25 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   because ExSTUN carries the TURN HMAC key in it. `key` is sensitive only by the
   shape of its value: raw bytes, such as that HMAC key, are redacted, and a
   printable `key` (an object key, a cache key) is kept. U+FFFD counts as a raw
-  byte: the log collector and EventWriter store it in place of NUL.
+  byte: the log collector and telemetry writer store it in place of NUL.
 
-  An SNMP community is a device credential. Keep `snmp_community` scoped to
+  An SNMP community is a device credential. A device that refuses one can send it
+  back in a trap, behind `community name` or `community string`, so the value
+  behind those words is redacted as well. Keep `snmp_community` scoped to
   SNMP because masking a bare `community` key would also erase BGP attributes
-  at ingest. See `ServiceRadar.Logging.SnmpTrapRedaction` for decoded SNMP
+  in historical rows. See `ServiceRadar.Logging.SnmpTrapRedaction` for decoded SNMP
   maps, forwarded varbinds and copies in older trap records.
   """
 
+  alias ServiceRadar.Logging.RefusedCommunity
+  alias ServiceRadar.Logging.SecretPatterns
   alias ServiceRadar.Logging.SnmpTrapRedaction
 
   @redacted "[REDACTED]"
 
-  @sensitive_keys ~w(
-    api_key apikey authorization bearer cookie credential credentials integrity jwt nkey
-    nkey_seed passphrase passwd password private_key pwd secret secret_key seed signing_key
-    snmp_community token
-  )
-
+  @sensitive_keys SecretPatterns.sensitive_keys()
   @sensitive_key_set MapSet.new(@sensitive_keys)
   @sensitive_key_suffixes Enum.map(@sensitive_keys, &("_" <> &1))
-
-  # The shortest names every redacted key contains: `sensitive_keys/0`, `key` and `community`,
-  # without those that contain another. `community` finds `snmp.community`, which is looked up
-  # before its separator is folded to the one in `snmp_community`. Most text and most keys hold
-  # none of them, and finding that out costs far less than the patterns, which run on every
-  # string of every stored log.
-  @key_fragments Enum.reject(["key", "community" | @sensitive_keys], fn name ->
-                   Enum.any?(
-                     ["key", "community" | @sensitive_keys],
-                     &(&1 != name and String.contains?(name, &1))
-                   )
-                 end)
-
-  # Every pattern needs one of these between a key and its value, or in front of the pair.
-  @text_separators ["=", ":", "{"]
 
   # Terms larger than this are not walked. The OTLP exporter renders any value
   # this large as `<truncated>` (see `otel_exporter_logs_otlp.erl`,
@@ -83,10 +67,25 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   @max_term_words 4096
 
   @withheld_message "[log event withheld: secret redaction failed]"
+  @withheld_text "[text withheld: too large for secret redaction]"
 
   @doc "The marker that replaces a redacted value."
   @spec redacted() :: String.t()
   def redacted, do: @redacted
+
+  @doc "What replaces a whole text that no pattern could be applied to."
+  @spec withheld_text() :: String.t()
+  def withheld_text, do: @withheld_text
+
+  @doc false
+  # A pattern gives up on a very large text of an unusual shape. Such a text can hold a secret,
+  # so it is hidden.
+  @spec withhold_at_limit((-> String.t())) :: String.t()
+  def withhold_at_limit(redact) do
+    redact.()
+  rescue
+    SystemLimitError -> @withheld_text
+  end
 
   @doc "Key names (and `_`-suffixes) whose values are always redacted."
   @spec sensitive_keys() :: [String.t()]
@@ -112,14 +111,16 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   Redacts decoded log data: maps with string or atom keys, lists and strings.
   """
   @spec redact_value(term()) :: term()
-  def redact_value(value) when is_map(value) and not is_struct(value) do
+  def redact_value(value), do: redact_value(value, :all)
+
+  defp redact_value(value, scope) when is_map(value) and not is_struct(value) do
     redacted =
       value
       |> SnmpTrapRedaction.redact_varbind()
       |> Map.new(fn {key, nested} ->
-        if sensitive_entry?(key, nested),
+        if sensitive_entry?(key, nested, scope),
           do: {key, @redacted},
-          else: {key, key |> redact_snmp_community(nested) |> redact_value()}
+          else: {key, key |> redact_snmp_community(nested) |> redact_value(scope)}
       end)
 
     case {value, redacted} do
@@ -132,18 +133,18 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     end
   end
 
-  def redact_value(value) when is_list(value) do
+  defp redact_value(value, scope) when is_list(value) do
     if printable_charlist?(value) do
       text = List.to_string(value)
-      redacted = redact_text(text)
+      redacted = redact_text(text, scope)
       if redacted == text, do: value, else: redacted
     else
-      Enum.map(value, &redact_value/1)
+      Enum.map(value, &redact_value(&1, scope))
     end
   end
 
-  def redact_value(value) when is_binary(value), do: redact_text(value)
-  def redact_value(value), do: value
+  defp redact_value(value, scope) when is_binary(value), do: redact_text(value, scope)
+  defp redact_value(value, _scope), do: value
 
   @doc """
   Redacts a log body or message in whatever form it arrives: a decoded map or list
@@ -151,28 +152,36 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   trap redaction of a serialized JSON body (see `ServiceRadar.Logging.SnmpTrapRedaction`).
   """
   @spec redact_body(term()) :: term()
-  def redact_body(body) when is_binary(body),
-    do: body |> SnmpTrapRedaction.redact_serialized() |> redact_text()
-
-  def redact_body(body) when is_map(body) or is_list(body), do: redact_value(body)
-  def redact_body(body), do: body
+  def redact_body(body), do: redact_body(body, :all)
 
   @doc """
-  Removes the SNMP community from a trap daemon's message before trap rules see
-  it: the `community` field, every snmpTrapCommunity varbind, and that varbind's
-  text where the daemon ended its `body` with it.
+  Redacts only the SNMP communities and refused names that `redact_body/1` redacts, and
+  no other credential.
   """
-  @spec strip_snmp_trap_community(map()) :: map()
-  def strip_snmp_trap_community(payload) when is_map(payload),
-    do: SnmpTrapRedaction.strip(payload)
+  @spec redact_snmp_body(term()) :: term()
+  def redact_snmp_body(body), do: redact_body(body, :snmp)
+
+  defp redact_body(body, scope) when is_binary(body),
+    do:
+      body |> SnmpTrapRedaction.redact_serialized(&redact_value(&1, scope)) |> redact_text(scope)
+
+  defp redact_body(body, scope), do: redact_value(body, scope)
 
   @doc """
-  Redacts a stored SNMP trap log record whose `attributes` are decoded: its
-  `snmp` attributes as `redact_value/1` does, and the community where the
-  record's `body` ends with it. Any other record is returned unchanged.
+  Masks SNMP trap communities in logs, promoted events, refused-community
+  messages and alert grouping fields. Document fields retain their original
+  representation as decoded values or JSON text. Call this before
+  `redact_body/1`, which can remove only part of a community.
   """
-  @spec redact_snmp_trap(map()) :: map()
+  @spec redact_snmp_trap(term()) :: term()
   def redact_snmp_trap(record), do: SnmpTrapRedaction.redact_record(record)
+
+  @doc """
+  Redacts `text`, the text of a stored log row, for a page that shows no more of the
+  row: as `redact_snmp_trap/1` with the row's attributes, and as `redact_body/1`.
+  """
+  @spec redact_log_text(map(), String.t()) :: String.t()
+  def redact_log_text(log, text), do: SnmpTrapRedaction.redact_log_text(log, text)
 
   @doc """
   Redacts an arbitrary Erlang term: maps and structs by key, `{key, value}`
@@ -224,26 +233,42 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   Erlang `~p`, JSON, tuple and `key=value` renderings.
   """
   @spec redact_text(String.t()) :: String.t()
-  def redact_text(text) when is_binary(text) do
-    %{
-      assignment: assignment,
-      pair: pair,
-      raw_key: raw_key,
-      snmp_community_hash: snmp_community_hash
-    } = patterns = patterns()
+  def redact_text(text) when is_binary(text), do: redact_text(text, :all)
+  def redact_text(text), do: text
+
+  defp redact_text(text, scope) do
+    patterns = SecretPatterns.patterns()
 
     if may_hold_secret?(text, patterns) do
-      text
-      |> replace_values(assignment)
-      |> replace_values(pair)
-      |> replace_values(raw_key)
-      |> replace_values(snmp_community_hash)
+      withhold_at_limit(fn ->
+        patterns |> Map.fetch!(scope) |> Enum.reduce(text, &replace_values(&2, &1))
+      end)
     else
       text
     end
   end
 
-  def redact_text(text), do: text
+  @doc "Redacts only the community that a device reports as refused."
+  @spec redact_refused_community(String.t()) :: String.t()
+  def redact_refused_community(text), do: redact_text(text, :refused)
+
+  @doc """
+  Whether a marker in `text` can stand for the community of a trap: behind the name of a
+  community, or behind words that name no credential. One behind `password=` or behind a
+  refused name says nothing about the community.
+  """
+  @spec community_marker?(String.t()) :: boolean()
+  def community_marker?(text) do
+    [first | rest] = String.split(text, @redacted)
+    marks = for index <- 1..length(rest)//1, do: "mark#{index}mark"
+    # A word in the place of each marker is redacted again when the text names it.
+    marked = IO.iodata_to_binary([first | Enum.zip_with(marks, rest, &[&1, &2])])
+    redacted = redact_text(marked)
+    named = redact_text(marked, :community)
+
+    @withheld_text not in [redacted, named] and
+      Enum.any?(marks, &(String.contains?(redacted, &1) or not String.contains?(named, &1)))
+  end
 
   @doc """
   `:logger` filter (arity-2 filter fun contract). Returns the event with its
@@ -336,6 +361,13 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     sensitive_key?(key) or raw_key_material?(key, value)
   end
 
+  defp sensitive_entry?(key, value, :all), do: sensitive_entry?(key, value)
+
+  defp sensitive_entry?(key, _value, :snmp) do
+    normalized = normalize_key(key)
+    normalized != nil and String.ends_with?("_" <> normalized, "_snmp_community")
+  end
+
   defp raw_key_material?(key, value) when is_binary(value) do
     normalize_key(key) == "key" and
       (not String.printable?(value) or String.contains?(value, "\uFFFD"))
@@ -367,7 +399,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp fold_key(key) do
     key = String.downcase(key)
-    if holds_key_fragment?(key, patterns()), do: String.replace(key, ~r/[^a-z0-9_]+/, "_")
+
+    if holds_key_fragment?(key, SecretPatterns.patterns()),
+      do: String.replace(key, ~r/[^a-z0-9_]+/, "_")
   end
 
   defp chardata_to_binary(chardata) do
@@ -385,6 +419,8 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp printable_charlist?(_value), do: false
 
+  defp replace_values(text, RefusedCommunity), do: RefusedCommunity.redact(text, @redacted)
+
   defp replace_values(text, regex) do
     Regex.replace(regex, text, fn _match, prefix, value -> prefix <> replacement(value) end)
   end
@@ -393,100 +429,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   # still reads as one.
   defp replacement(~s(<<") <> _rest), do: ~s(<<"#{@redacted}">>)
   defp replacement(~s(") <> _rest), do: ~s("#{@redacted}")
+  # A template can have changed the letters of a key that is redacted already.
+  defp replacement("[redacted]"), do: "[redacted]"
   defp replacement(_value), do: @redacted
-
-  # The patterns are built from the key lists, so they are compiled once and
-  # cached rather than recompiled for every log line.
-  defp patterns do
-    case :persistent_term.get({__MODULE__, :patterns}, nil) do
-      nil ->
-        patterns = compile_patterns()
-        :persistent_term.put({__MODULE__, :patterns}, patterns)
-        patterns
-
-      patterns ->
-        patterns
-    end
-  end
-
-  # In text, the words of `snmp_community` are joined by one `_`, `.`, `-` or space.
-  defp key_name_pattern("snmp_community"), do: ~S/snmp[._ -]community/
-
-  defp key_name_pattern(name), do: Regex.escape(name)
-
-  defp compile_patterns do
-    # Erlang binary string, optionally depth-truncated: <<"abc">>, <<"ab"...>>
-    binary_string = ~S/<<"(?:[^"\\]|\\.)*"(?:\.\.\.)?>>/
-    # Erlang or Elixir byte list, possibly across lines: <<1,2,...>>, <<1, 2,\n 3>>
-    byte_list = ~S/<<[\d\s,.]*>>/
-    double_quoted = ~S/"(?:[^"\\]|\\.)*"(?:\.\.\.)?/
-    single_quoted = ~S/'(?:[^'\\]|\\.)*'/
-    charlist_sigil = ~S/~c"(?:[^"\\]|\\.)*"/
-    # A flat tuple, map or list, possibly across lines: {true, <<1, 2>>},
-    # %{a: 1}, %Mod{a: 1}, #{a => 1}, [1, 2]
-    braced = ~S/(?:%[A-Za-z0-9_.]*|#)?\{[^{}]*\}|\[[^\[\]]*\]/
-    # An existing marker, plus the binary that a pre-fix redaction left behind it.
-    already_redacted = ~S/\[REDACTED\]\]*(?:\s+(?:/ <> binary_string <> "|" <> byte_list <> "))?"
-
-    bare =
-      ~S/(?:(?:Bearer|Basic|Digest|Token)\s+)?(?!%[A-Za-z0-9_.]*\{)[^\s,;&"'}\])>#{\[][^\s,;&"'}\])>]*/
-
-    value =
-      Enum.join(
-        [
-          already_redacted,
-          binary_string,
-          byte_list,
-          braced,
-          charlist_sigil,
-          double_quoted,
-          single_quoted,
-          bare
-        ],
-        "|"
-      )
-
-    names =
-      @sensitive_keys
-      |> Enum.sort_by(&byte_size/1, :desc)
-      |> Enum.map_join("|", &key_name_pattern/1)
-      |> then(&(~S/(?:[a-z0-9]+_)*?(?:/ <> &1 <> ")"))
-
-    quoted_name = ~S/["']?/ <> names <> ~S/["']?/
-
-    snmp_community_name =
-      ~S/["']?(?:[a-z0-9]+_)*?/ <> key_name_pattern("snmp_community") <> ~S/["']?/
-
-    separator = ~S/\s*(?:=>|:|=)\s*/
-    word_start = ~S/(?<![A-Za-z0-9_])/
-
-    %{
-      text_separator: :binary.compile_pattern(@text_separators),
-      key_fragment: :binary.compile_pattern(@key_fragments),
-      # password: "x" / password => <<"x">> / "password":"x" / password=x
-      assignment:
-        Regex.compile!("(" <> word_start <> quoted_name <> separator <> ")(" <> value <> ")", "i"),
-      # {password,<<"x">>} / {:password, "x"}
-      pair: Regex.compile!(~S/(\{\s*:?/ <> quoted_name <> ~S/\s*,\s*)(/ <> value <> ")", "i"),
-      # snmp_community=#x / {snmp_community, #x}: a community may start with `#`, which the
-      # bare value of every other key refuses because Erlang terms (`#{`, `#Ref<`) start with it
-      snmp_community_hash:
-        Regex.compile!(
-          "(" <>
-            word_start <>
-            snmp_community_name <>
-            separator <>
-            ~S/|\{\s*:?/ <>
-            snmp_community_name <>
-            ~S/\s*,\s*)(#(?!\{)[^\s,;&"'}\])>]*)/,
-          "i"
-        ),
-      # key: <<241, 159, ...>> / key => <<241,159,...>>: raw key material only
-      raw_key:
-        Regex.compile!(
-          "(" <> word_start <> ~S/["']?key["']?/ <> separator <> ")(" <> byte_list <> ")",
-          "i"
-        )
-    }
-  end
 end

@@ -52,26 +52,6 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
     assert SecretRedaction.redact_snmp_trap(bgp_log) == bgp_log
   end
 
-  test "strips the community from a trap daemon message before trap rules see it" do
-    uptime = %{"oid" => "1.3.6.1.2.1.1.3.0", "value" => "TIMETICKS: 100"}
-
-    payload = %{
-      "source_ip" => "192.0.2.10",
-      "community" => "example-community",
-      "body" => "SNMP trap from 192.0.2.10: example-community",
-      "varbinds" => [
-        uptime,
-        %{"oid" => ".1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: example-community"}
-      ]
-    }
-
-    assert SecretRedaction.strip_snmp_trap_community(payload) == %{
-             "source_ip" => "192.0.2.10",
-             "body" => "SNMP trap from 192.0.2.10: [REDACTED]",
-             "varbinds" => [uptime]
-           }
-  end
-
   test "masks a forwarded community the stored trap kept with surrounding whitespace" do
     # The earlier trap rule kept the text after the value's type with its trailing
     # whitespace; the trap daemon trimmed it.
@@ -120,19 +100,190 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
 
       assert redacted["body"] == "SNMP trap from 192.0.2.10: [REDACTED]"
       assert redacted["attributes"]["snmp"]["detail"] == "[REDACTED]"
+    end
+  end
 
-      payload = %{
-        "community" => header,
-        "body" => "SNMP trap from 192.0.2.10: " <> forwarded,
-        "varbinds" => [
-          %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: " <> forwarded}
-        ]
+  test "keeps a word that another varbind of the trap shows, however common the community is" do
+    for {community, text} <- [
+          {"1", "slot 1 fan 1 failed"},
+          {"1", "Gi1/0/1 is down"},
+          {"public", "SSID public is down on ge-0/0/1"}
+        ] do
+      body = "SNMP trap from 192.0.2.10: " <> text
+      varbinds = [%{"oid" => "1.3.6.1.4.1.99999.1.1", "value" => "OCTET STRING: " <> text}]
+      snmp = %{"community" => community, "detail" => text, "varbinds" => varbinds}
+
+      assert %{"body" => ^body, "attributes" => %{"snmp" => %{"detail" => ^text}}} =
+               SecretRedaction.redact_snmp_trap(%{
+                 "body" => body,
+                 "attributes" => %{"snmp" => snmp}
+               })
+
+      # The same word outside the varbind text still identifies the community.
+      other = %{"oid" => "1.3.6.1.4.1.99999.1.2", "value" => community}
+      log = %{"attributes" => %{"snmp" => %{snmp | "varbinds" => [other | varbinds]}}}
+
+      assert SecretRedaction.redact_log_text(log, "#{body}, sent with #{community} today") ==
+               "#{body}, sent with [REDACTED] today"
+    end
+  end
+
+  test "keeps the last word of a varbind that is the same as the community" do
+    head = "SNMP trap 1.3.6.1.4.1.99999.0.1 from 192.0.2.10: "
+
+    record = fn community ->
+      %{
+        "body" => head <> "SSID: public",
+        "attributes" => %{
+          "snmp" => %{
+            "community" => community,
+            "detail" => "SSID: public",
+            "varbinds" => [
+              %{"oid" => "1.3.6.1.4.1.99999.1", "value" => "OCTET STRING: SSID: public"}
+            ]
+          }
+        }
       }
+    end
 
-      assert SecretRedaction.strip_snmp_trap_community(payload) == %{
-               "body" => "SNMP trap from 192.0.2.10: [REDACTED]",
-               "varbinds" => []
+    assert SecretRedaction.redact_snmp_trap(record.("public")) == record.("[REDACTED]")
+  end
+
+  test "masks a community as long as a datagram" do
+    community = String.duplicate("example-", 8_000) <> "value"
+
+    payload = %{
+      "community" => community,
+      "body" => "SNMP trap from 192.0.2.10: " <> community,
+      "varbinds" => [
+        %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: " <> community}
+      ]
+    }
+
+    log = %{"attributes" => %{"snmp" => Map.delete(payload, "body")}}
+
+    assert SecretRedaction.redact_log_text(log, payload["body"]) ==
+             "SNMP trap from 192.0.2.10: [REDACTED]"
+  end
+
+  test "keeps the other fields of a log line that names a community" do
+    line = &"poll failed snmp.community=#{&1} host=host01 error=timeout|next=30s"
+    assert SecretRedaction.redact_body(line.("example")) == line.("[REDACTED]")
+
+    assert SecretRedaction.redact_value(%{"note" => line.("example")}) == %{
+             "note" => line.("[REDACTED]")
+           }
+  end
+
+  test "keeps a longer word that holds the community, also with letters outside of ASCII" do
+    for {community, text, redacted} <- [
+          {"caf", "Zugang caf\u00E9 down", "Zugang caf\u00E9 down"},
+          {"stra", "Fehler stra\u00DFe", "Fehler stra\u00DFe"},
+          {"zug", "\u00DCbergangzug, Bergzug, zug", "\u00DCbergangzug, Bergzug, [REDACTED]"},
+          {"cafe", "Zugang cafe\u0301 down", "Zugang cafe\u0301 down"},
+          {"one", "1.\u00E9.one one", "1.\u00E9.one [REDACTED]"},
+          # Neither quotes nor the letters of a script without spaces belong to the word.
+          {"example", "\u201Eexample\u201C received", "\u201E[REDACTED]\u201C received"},
+          {"example", "\u53D7\u4FE1example\u3092", "\u53D7\u4FE1[REDACTED]\u3092"},
+          {"caf\u00E9", "from caf\u00E9 today", "from [REDACTED] today"},
+          {"caf", "ends with \u00E9: caf", "ends with \u00E9: [REDACTED]"}
+        ] do
+      log = %{"body" => text, "attributes" => %{"snmp" => %{"community" => community}}}
+      assert SecretRedaction.redact_snmp_trap(log)["body"] == redacted
+    end
+  end
+
+  test "leaves nothing of a community with a space or a comma where the trap is known" do
+    for character <- [" ", ",", ";", "&", "\"", "'", "}", "]", ")", ">", "|"] do
+      community = "ex#{character}ample"
+      text = &"grouped by snmp.community=#{&1} (1/3 in 300s), SNMP community: #{&1} received"
+      expected = text.("[REDACTED]")
+      snmp = %{"community" => community, "varbinds" => []}
+
+      attributes = %{"snmp" => snmp, "group" => "snmp.community=" <> community}
+      log = %{"body" => text.(community), "message" => text.(community)}
+
+      assert %{"body" => ^expected, "message" => ^expected, "attributes" => shown} =
+               log |> Map.put("attributes", attributes) |> SecretRedaction.redact_snmp_trap()
+
+      assert shown["group"] == "snmp.community=[REDACTED]"
+      assert SecretRedaction.redact_body(expected) == expected
+
+      # SRQL returns the attributes of a row in each of these forms.
+      for stored <- [attributes, %{"attributes" => attributes}, Jason.encode!(attributes)] do
+        assert SecretRedaction.redact_log_text(%{"attributes" => stored}, log["body"]) == expected
+      end
+    end
+
+    assert SecretRedaction.redact_log_text(%{}, "SNMP community: example-value") ==
+             "SNMP community: [REDACTED]"
+  end
+
+  test "masks the community of a trap whose attributes are one level deeper, beside others" do
+    snmp = %{"community" => "blue", "detail" => "unit sent blue today", "varbinds" => []}
+    others = %{"serviceradar.ingest" => %{"subject" => "logs.snmp.processed"}}
+
+    record = fn snmp, text ->
+      %{"body" => text, "attributes" => Map.put(others, "attributes", %{"snmp" => snmp})}
+    end
+
+    redacted = SecretRedaction.redact_snmp_trap(record.(snmp, "unit sent blue today"))
+    text = "unit sent [REDACTED] today"
+
+    assert redacted ==
+             record.(%{snmp | "community" => "[REDACTED]", "detail" => text}, text)
+  end
+
+  test "masks serialized SNMP trap JSON in plain-text fields while keeping string types and BGP values" do
+    trap_json = ~s({"event":"trap","snmp":{"community":"example-community"},"password":"keep"})
+    bgp_json = ~s({"community":"64500:100","peer":"192.0.2.1"})
+
+    record = %{
+      "body" => trap_json,
+      "message" => trap_json,
+      "title" => trap_json,
+      "description" => trap_json,
+      "metadata" => Jason.encode!(%{"event_summary" => %{"body" => trap_json}, "bgp" => bgp_json})
+    }
+
+    redacted = SecretRedaction.redact_snmp_trap(record)
+
+    for key <- ["body", "message", "title", "description"] do
+      assert is_binary(redacted[key])
+      refute redacted[key] =~ "example-community"
+
+      assert Jason.decode!(redacted[key]) == %{
+               "event" => "trap",
+               "snmp" => %{"community" => "[REDACTED]"},
+               "password" => "keep"
              }
     end
+
+    assert is_binary(redacted["metadata"])
+    decoded_meta = Jason.decode!(redacted["metadata"])
+    assert is_binary(decoded_meta["event_summary"]["body"])
+
+    assert Jason.decode!(decoded_meta["event_summary"]["body"]) == %{
+             "event" => "trap",
+             "snmp" => %{"community" => "[REDACTED]"},
+             "password" => "keep"
+           }
+
+    assert decoded_meta["bgp"] == bgp_json
+
+    bgp_record = %{
+      "body" => bgp_json,
+      "message" => bgp_json,
+      "title" => bgp_json,
+      "description" => bgp_json
+    }
+
+    assert SecretRedaction.redact_snmp_trap(bgp_record) == bgp_record
+  end
+
+  test "hides a text that is too large for a pattern instead of raising" do
+    # Longer than what a pattern can read of such names.
+    names = "password " <> String.duplicate("a_", 1_000_000) <> "="
+    assert SecretRedaction.redact_text(names) == SecretRedaction.withheld_text()
   end
 end
