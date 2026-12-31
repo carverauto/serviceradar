@@ -51,6 +51,34 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     end
   end
 
+  test "an action's own event text preserves operator input alongside a genuine trap" do
+    config = ~s(poll {"snmp":{"community":"example-operator"}})
+    extra = "poll snmp.community=example-operator"
+    attrs = %{"snmp" => snmp("example-trap")}
+    event = %{"message" => config, "unmapped" => %{"log_attributes" => attrs}}
+    log = %{"body" => extra, "attributes" => attrs}
+    rendered = %{"body" => "unit 7 sent example-trap today", "attributes" => attrs}
+
+    targets = for target <- Target.all(false), column <- target.used, do: {target, column}
+    assert targets != []
+
+    for {target, column} <- targets do
+      plain = %{column => Jason.encode!(log)}
+      assert {kept, _, true} = Columns.redact(target, plain, [])
+      assert Jason.decode!(kept[column])["body"] == extra
+      refute Columns.checked?(target, kept, nil, [])
+
+      row = %{column => Jason.encode!(%{"items" => [event, rendered]})}
+      assert {clean, texts, true} = Columns.redact(target, row, [])
+      assert {swept, true} = Columns.redact_copies(target, clean, texts, [])
+      assert [event, rendered] = Jason.decode!(swept[column])["items"]
+      assert event["message"] == config
+      assert rendered["body"] == "unit 7 sent [REDACTED] today"
+      refute swept[column] =~ "example-trap"
+      assert Columns.checked?(target, swept, nil, [])
+    end
+  end
+
   test "only explicit trap evidence permits changing a serialized action input" do
     target = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
     config = %{"snmp" => %{"community" => "example-community"}}

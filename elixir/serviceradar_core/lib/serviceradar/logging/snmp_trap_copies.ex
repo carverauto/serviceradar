@@ -138,7 +138,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
         SnmpSerializedTrap.redact_string(text, &SecretRedaction.redact_snmp_body/1)
       ])
 
-    known = Enum.flat_map(variants, &forms(&1, snmp))
+    known = Enum.flat_map(variants ++ SnmpSerializedTrap.messages(text), &forms(&1, snmp))
 
     forms =
       for {form, ranges, cut?} <- known, own_words?(form, ranges), uniq: true do

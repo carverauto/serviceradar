@@ -441,7 +441,11 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp found_words(text, snmp) do
     {words, _rest} = SnmpTrapCopies.split_trap_words(text)
-    found = TextMask.whole_words(text, communities(snmp))
+
+    found =
+      TextMask.whole_words(text, communities(snmp)) ++
+        SnmpSerializedTrap.escaped_ranges(text, snmp)
+
     Enum.filter(found, &(elem(&1, 0) >= byte_size(words)))
   end
 

@@ -391,6 +391,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
         "body" => ~s({"event":"trap","snmp":{"community":"example-pending"},})
       })
 
+    serialized = fn body -> Jason.encode!(%{"body" => body}) end
+    masked = ~s("community":"[REDACTED]","varbinds":[])
+    trap = ~s("event":"trap","snmp":{#{masked}})
+    custom = "unit 7 sent example-pending today"
+
     copy_only = Jason.encode!(%{"message" => @text <> @community, "unmapped" => %{}})
 
     clean =
@@ -402,6 +407,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
     for {payload, expected_unchecked} <- [
           {truncated, 1},
           {malformed, 1},
+          {serialized.(~s({#{trap},"message":"#{custom}",})), 1},
+          {serialized.(~s({#{trap},"body":"#{custom}",})), 1},
+          {serialized.(~s({"event":"trap","snmp":{#{masked},"detail":"#{custom}"},})), 1},
+          {serialized.(~s({#{trap},"message":"interface down"})), 0},
+          {serialized.(~s({#{trap},"message":"unit 7 sent [REDACTED] today"})), 0},
+          {serialized.(~s({"bgp":{"community":"example-route"},"message":"route update",})), 0},
           {copy_only, 1},
           {clean, 0}
         ] do

@@ -3,6 +3,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpTrapCopies
+  alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Notifications.Dedupe
   alias ServiceRadar.Notifications.Grouping
   alias ServiceRadar.Observability.EventTitle
@@ -11,6 +12,47 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
   @name "SNMP trap 1.3.6.1.4.1.99999.0.1"
   @head @name <> " from 192.0.2.10: "
   @community "example value of host01"
+
+  test "enclosing attributes identify escaped JSON text and the plain messages copied from it" do
+    for value <- [~s(example"secret), ~S(example\secret), "example-plain"],
+        key <- ["message", "body"] do
+      message = "unit 7 sent #{value} today"
+      masked = "unit 7 sent [REDACTED] today"
+      attrs = %{"snmp" => %{"community" => value, "varbinds" => []}}
+
+      others =
+        if key == "message", do: %{}, else: %{"note" => value, "bgp" => %{"community" => value}}
+
+      body = Jason.encode!(Map.put(others, key, message))
+      expected = Jason.encode!(Map.put(others, key, masked))
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == expected
+      assert StoredTrapRedaction.checked?(clean, ["attributes"], "snmp")
+      assert SecretRedaction.redact_log_text(log, body) == expected
+
+      event = %{"message" => body, "unmapped" => %{"log_attributes" => attrs}}
+      row = %{"input_values" => Jason.encode!(%{"event" => event, "note" => message})}
+
+      assert {action, [_ | _]} = StoredTrapRedaction.redact_traps(row, ["input_values"])
+
+      assert %{"event" => %{"message" => ^expected}, "note" => ^masked} =
+               Jason.decode!(action["input_values"])
+
+      copies = %{"title" => "Fired: #{message}", "group_key" => "body=#{body}|site=SITE01"}
+
+      assert StoredTrapRedaction.redact_copies(copies, [], forms) == %{
+               "title" => "Fired: #{masked}",
+               "group_key" => "body=#{expected}|site=SITE01"
+             }
+
+      words = SnmpTrapCopies.copy_words(forms)
+      assert Enum.any?(words, &String.contains?(body, &1))
+      assert Enum.any?(words, &String.contains?(message, &1))
+      refute Enum.any?(words, &String.contains?(&1, "example"))
+    end
+  end
 
   describe "a trap's text that was cut" do
     test "in a deduplication key" do

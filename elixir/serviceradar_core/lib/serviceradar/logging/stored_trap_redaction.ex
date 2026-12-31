@@ -71,7 +71,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   # community.
   defp redact_by_traps(record, evidence, trap_texts, :traps) do
     record
-    |> redact_own_texts(evidence)
+    |> redact_own_texts(evidence, :traps)
     |> SnmpSerializedTrap.redact_all(&SnmpTrapRedaction.redact_snmp_maps(&1, :serialized))
     |> SnmpTrapCopies.redact_copies(trap_texts, :traps)
     |> SnmpTrapRedaction.redact_traps()
@@ -115,24 +115,31 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   end
 
   # The text of a trap is redacted by what its own attributes show, at any depth.
-  defp redact_own_texts(value, evidence)
+  defp redact_own_texts(value, evidence, scope \\ :all)
+
+  defp redact_own_texts(value, evidence, scope)
        when is_map(value) and not is_struct(value) and is_map(evidence) do
     nested =
-      Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key])} end)
+      Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key], scope)} end)
 
     for {key, attributes} <- SnmpTrapCopies.trap_places(evidence),
         is_binary(nested[key]),
         into: nested,
-        do: {key, redact_own_text(nested[key], attributes)}
+        do: {key, redact_own_text(nested[key], attributes, scope)}
   end
 
-  defp redact_own_texts([_ | _] = value, [_ | _] = evidence),
-    do: Enum.zip_with(value, evidence, &redact_own_texts/2)
+  defp redact_own_texts([_ | _] = value, [_ | _] = evidence, scope),
+    do: Enum.zip_with(value, evidence, &redact_own_texts(&1, &2, scope))
 
-  defp redact_own_texts(value, _evidence), do: value
+  defp redact_own_texts(value, _evidence, _scope), do: value
+
+  # Active inputs get their own scoped cleanup after matching cuts. The display
+  # redactor would also mask operator settings embedded beside the trap.
+  defp redact_own_text(text, attributes, :traps),
+    do: SnmpTrapCopies.redact_copies(text, SnmpTrapCopies.trap_texts(text, attributes), :traps)
 
   # The text can be cut, or name a refused community.
-  defp redact_own_text(text, attributes) do
+  defp redact_own_text(text, attributes, :all) do
     text = SnmpTrapCopies.redact_copies(text, SnmpTrapCopies.trap_texts(text, attributes))
 
     %{"body" => text, "attributes" => attributes}

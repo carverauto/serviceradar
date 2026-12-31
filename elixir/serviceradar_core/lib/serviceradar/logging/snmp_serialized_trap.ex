@@ -50,6 +50,55 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   @spec protected_ranges(String.t()) :: [TextMask.range()]
   defdelegate protected_ranges(text), to: SnmpSerializedJson
 
+  # A log's attributes can supply the only evidence for the text in a JSON
+  # body. Keep its rendered leaves for copies, even without a community key.
+  @spec messages(String.t()) :: [String.t()]
+  def messages(text) do
+    for {:complete, _, _, doc} <- own_documents(text), message <- messages_in(doc), do: message
+  end
+
+  defp messages_in(doc) when is_map(doc) and not is_struct(doc) do
+    Enum.flat_map(doc, fn
+      {key, text} when key in ["body", "message"] and is_binary(text) -> [text]
+      {_, nested} -> messages_in(nested)
+    end)
+  end
+
+  defp messages_in(list) when is_list(list), do: Enum.flat_map(list, &messages_in/1)
+  defp messages_in(_), do: []
+
+  @spec escaped_ranges(String.t(), map()) :: [TextMask.range()]
+  def escaped_ranges(text, snmp) do
+    if String.contains?(text, "\\") do
+      for {:complete, start, size, doc} <- own_documents(text),
+          clean = mask_messages(doc, snmp),
+          clean != doc,
+          slice = binary_part(text, start, size),
+          {offset, length} <- SnmpSerializedJson.changed_ranges(slice, clean),
+          do: {start + offset, length}
+    else
+      []
+    end
+  end
+
+  defp own_documents(text) do
+    if has_json?(text), do: SnmpSerializedJson.scan_spans(text, false), else: []
+  end
+
+  defp mask_messages(doc, snmp) when is_map(doc) and not is_struct(doc) do
+    Map.new(doc, fn
+      {key, text} when key in ["body", "message"] and is_binary(text) ->
+        ranges = SnmpTrapRedaction.ranges(text, snmp)
+        {key, TextMask.mask(text, ranges, SecretRedaction.redacted())}
+
+      {key, nested} ->
+        {key, mask_messages(nested, snmp)}
+    end)
+  end
+
+  defp mask_messages(list, snmp) when is_list(list), do: Enum.map(list, &mask_messages(&1, snmp))
+  defp mask_messages(value, _snmp), do: value
+
   @spec trap_texts(term(), :all | :traps) :: [tuple()]
   def trap_texts(value, scope \\ :all), do: value |> collect_trap_texts(scope) |> Enum.uniq()
 
@@ -313,9 +362,8 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   end
 
   defp open_unresolved_text?(fragment) do
-    not String.contains?(fragment, ~s("varbinds")) and
-      ~r/"(?:body|message)"\s*:\s*"((?:[^"\\]++|\\.)*+)(?:"|\z)/i
-      |> Regex.scan(fragment, capture: :all_but_first)
-      |> Enum.any?(fn [text] -> not closed_text?(text) end)
+    ~r/"(?:body|message)"\s*:\s*"((?:[^"\\]++|\\.)*+)(?:"|\z)/i
+    |> Regex.scan(fragment, capture: :all_but_first)
+    |> Enum.any?(fn [text] -> not closed_text?(text) end)
   end
 end
