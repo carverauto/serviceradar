@@ -681,8 +681,8 @@ oci_ext.pull(
     www_authenticate_challenges = HARBOR_PULL_CHALLENGES,
 )
 
-# Pinned by digest: a tag pull re-resolves against ghcr.io on every refetch, and anonymous
-# token requests are rate limited -- a throttled one fails Bazel's loading phase.
+# Bazel pulls the pinned digest from Harbor. Resolve the upstream tag on
+# ghcr.io only when refreshing the mirror to avoid anonymous rate limits.
 #
 # Re-resolve deliberately:
 #   crane digest ghcr.io/cloudnative-pg/postgresql:18.4-system-bookworm
