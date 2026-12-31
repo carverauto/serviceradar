@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporterTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadarWebNG.Edge.ReleaseSourceImporter
+  alias ServiceRadarWebNG.ReleaseSourceCache
 
   @moduletag :unit
   @moduletag :db_free
@@ -482,5 +483,95 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporterTest do
     assert_received {:request, "https://release-assets.githubusercontent.com/signed/manifest-101", redirect_headers}
 
     refute Enum.any?(redirect_headers, &match?({"accept", "application/octet-stream"}, &1))
+  end
+
+  defmodule CachingHTTPClient do
+    @moduledoc false
+
+    def get(_url, _opts) do
+      Agent.get_and_update(__MODULE__, fn {calls, responses} ->
+        case responses do
+          [next | rest] -> {next, {calls + 1, rest}}
+          [] -> {{:ok, %Req.Response{status: 500, body: %{}}}, {calls + 1, []}}
+        end
+      end)
+    end
+  end
+
+  test "list_recent_releases caches successful responses, bypasses on force: true, expires after TTL, and skips caching errors" do
+    ReleaseSourceCache.init()
+    ReleaseSourceCache.clear()
+
+    on_exit(fn ->
+      ReleaseSourceCache.clear()
+    end)
+
+    agent_assets = [
+      %{"name" => "serviceradar-agent-release-manifest.json"},
+      %{"name" => "serviceradar-agent-release-manifest.sig"}
+    ]
+
+    ok_response = fn tag ->
+      {:ok,
+       %Req.Response{
+         status: 200,
+         body: [
+           %{
+             "tag_name" => tag,
+             "name" => "ServiceRadar #{tag}",
+             "published_at" => "2026-12-28T12:00:00Z",
+             "assets" => agent_assets
+           }
+         ]
+       }}
+    end
+
+    start_supervised!(%{
+      id: CachingHTTPClient,
+      start:
+        {Agent, :start_link,
+         [
+           fn ->
+             {0,
+              [
+                {:ok, %Req.Response{status: 502, body: %{}}},
+                ok_response.("v1.0.0"),
+                ok_response.("v1.0.1"),
+                ok_response.("v1.0.2")
+              ]}
+           end,
+           [name: CachingHTTPClient]
+         ]}
+    })
+
+    Application.put_env(:serviceradar_web_ng, :agent_release_import_http_client, CachingHTTPClient)
+
+    attrs = %{"repo_url" => "https://github.com/carverauto/serviceradar"}
+
+    # Errors are not cached.
+    assert {:error, "Recent releases could not be loaded (HTTP 502)"} =
+             ReleaseSourceImporter.list_recent_releases(attrs, 5)
+
+    assert {:ok, [%{tag: "v1.0.0"}]} = ReleaseSourceImporter.list_recent_releases(attrs, 5)
+    assert {:ok, [%{tag: "v1.0.0"}]} = ReleaseSourceImporter.list_recent_releases(attrs, 5)
+    assert {2, _} = Agent.get(CachingHTTPClient, & &1)
+
+    # force: true bypasses the cache and refreshes the cached value.
+    assert {:ok, [%{tag: "v1.0.1"}]} =
+             ReleaseSourceImporter.list_recent_releases(attrs, 5, force: true)
+
+    assert {:ok, [%{tag: "v1.0.1"}]} = ReleaseSourceImporter.list_recent_releases(attrs, 5)
+    assert {3, _} = Agent.get(CachingHTTPClient, & &1)
+
+    # An expired entry triggers a refetch once its TTL has elapsed.
+    assert {:ok, [%{tag: "v1.0.2"}]} =
+             ReleaseSourceImporter.list_recent_releases(attrs, 5, force: true, cache_ttl_ms: 1)
+
+    Process.sleep(10)
+
+    assert {:error, "Recent releases could not be loaded (HTTP 500)"} =
+             ReleaseSourceImporter.list_recent_releases(attrs, 5)
+
+    assert {5, _} = Agent.get(CachingHTTPClient, & &1)
   end
 end
