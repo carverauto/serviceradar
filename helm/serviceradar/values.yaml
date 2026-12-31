@@ -984,12 +984,21 @@ core:
       cpu: "500m"
       memory: "1Gi"
   # Extra environment variables for the core-elx pod.
-  # Prefix-tag flow enrichment (requires migration 20260718010000 first):
+  # Prefix-tag flow enrichment (requires migration 20260718010000 first).
+  # SERVICERADAR_PREFIX_TAG_ENRICHMENT_ENABLED and
+  # SERVICERADAR_GEO_TAG_DERIVATION_ENABLED are initial bootstrap defaults when
+  # no CNPG Settings override exists (managed live on
+  # /settings/networks/prefix-tags and
+  # /api/v1/settings/runtime-features/prefix_tags). The other prefix-tag/trie
+  # flags remain env-managed:
   #   SERVICERADAR_PREFIX_TAG_ENRICHMENT_ENABLED: "true"
   #   SERVICERADAR_PREFIX_TAG_PROVIDER_TRIE_ENABLED: "true"
   #   SERVICERADAR_THREAT_INTEL_ENGINE_MATCH_ENABLED: "true"
   #   SERVICERADAR_GEO_TAG_DERIVATION_ENABLED: "false"
   #   SERVICERADAR_PREFIX_TAGS_LOADER_ENABLED: "true"
+  # SERVICERADAR_TOPOLOGY_ENDPOINT_IDENTITY_PROMOTION is also an initial
+  # bootstrap default managed live on /settings/networks/inventory-cleanup and
+  # /api/v1/settings/runtime-features/identity_policy.
   # FQDN-allowlist CONNECT proxy (Smokescreen). Finch uses this for every
   # outbound HTTPS fetch (GeoLite, OTX, …). Pair it with a
   # default-deny egress NetworkPolicy that admits only that Service:
@@ -1119,7 +1128,12 @@ core:
     ttl: "24h"
   identity:
     enabled: true
-    # Enable promotion so sightings are turned into devices automatically.
+    # Identity policy toggles (sightingsOnlyMode, promotion.enabled, and
+    # fingerprinting.enabled) are managed live in CNPG via
+    # /settings/networks/inventory-cleanup and
+    # /api/v1/settings/runtime-features/identity_policy (along with the
+    # SERVICERADAR_TOPOLOGY_ENDPOINT_IDENTITY_PROMOTION bootstrap default).
+    # These chart keys are not rendered into core-elx env vars.
     sightingsOnlyMode: true
     promotion:
       enabled: false
@@ -1575,6 +1589,10 @@ cnpg:
 # This must be mounted wherever enrichment jobs run (core) and anywhere that
 # might need local lookups (web-ng). Enrichment should never do external API calls
 # at query time.
+# Storage/mount provisioning (geoipMmdb.*) and GeoLite2-City.mmdb file presence
+# remain deployment-managed availability gates. GEOLITE_CITY_ENABLED serves as
+# the initial bootstrap default when no CNPG Settings override exists (managed
+# live on /settings/flows and /api/v1/settings/runtime-features/geoip).
 geoipMmdb:
   # Enabled by default using a per-replica emptyDir. The MMDB is scratch data
   # each pod downloads itself (GEOLITE_MMDB_DOWNLOAD_ENABLED /
@@ -1652,6 +1670,10 @@ webNg:
     # Import newly published signed first-party Wasm plugin releases
     # automatically so the catalog stays current (matching nativeAddonImport).
     # First versions and widened grants still require explicit operator review.
+    # Initial bootstrap default when no CNPG Settings override exists; managed
+    # live on /settings/agents/plugins/updates and
+    # /api/v1/settings/runtime-features/artifact_sync. Cosign keys and registry
+    # pull credentials remain deployment-managed.
     autoSyncEnabled: true
     syncReleaseLimit: 10
     syncIntervalSeconds: 3600
@@ -1699,6 +1721,9 @@ webNg:
     # updates are silently inert. An installation that never turned this on sat
     # on anomaly 0.3.6 for days while 0.3.7 had been published. Importing only
     # stages the package; nothing changes on an agent until it is approved.
+    # Initial bootstrap default when no CNPG Settings override exists; managed
+    # live on /settings/agents/addons and
+    # /api/v1/settings/runtime-features/artifact_sync.
     autoSyncEnabled: true
     syncReleaseLimit: 10
     syncIntervalSeconds: 3600
@@ -1730,10 +1755,14 @@ webNg:
   # Filtering follows godViewEnabled. topologyBitmapEnabled and
   # SERVICERADAR_TOPOLOGY_BITMAP_ENABLED are retired and ignored.
   topologyBitmapTagKeys: []
-  # MCP server at /mcp. Off by default. extraEnv.SERVICERADAR_MCP_ENABLED is ignored.
+  # MCP server at /mcp. Off by default. Initial bootstrap default when no CNPG
+  # Settings override exists (managed live on /settings/mcp-sessions and
+  # /api/v1/settings/runtime-features/mcp). extraEnv.SERVICERADAR_MCP_ENABLED is ignored.
   mcpEnabled: "false"
   # When false, grant_type=client_credentials cannot mint mcp-scoped tokens.
   # SSO-mandated deployments should set this to "false" and use /oauth/authorize.
+  # Initial bootstrap default when no CNPG Settings override exists (managed live
+  # on /settings/mcp-sessions and /api/v1/settings/runtime-features/mcp).
   mcpClientCredentialsEnabled: "true"
   # Refresh-token backstop TTL in seconds. SSO grants also require a live IdP session.
   mcpRefreshTtlSeconds: "28800"
@@ -1937,6 +1966,8 @@ webNg:
 # off no agent ever receives a catalog, every scan fails on catalog load, and
 # a deployment upgraded from a release older than v1.4.53 keeps serving a
 # catalog the scanner cannot read (#439).
+# Initial bootstrap default when no CNPG Settings override exists; managed live
+# on /settings/catalog and /api/v1/settings/runtime-features/catalog_refresh.
 bumblebeeCatalogRefresh:
   enabled: true
 #
@@ -1945,6 +1976,10 @@ bumblebeeCatalogRefresh:
 # artifacts to make room -- JetStream rejects every new upload with error 10077
 # "maximum bytes exceeded", and agent release imports fail until space is freed
 # by hand. This cron is the only thing that reclaims that space.
+# enabled and dryRun (along with DASHBOARD_PACKAGE_RETENTION_ENABLED) are
+# initial bootstrap defaults when no CNPG Settings override exists; managed live
+# on /settings/data-retention and
+# /api/v1/settings/runtime-features/artifact_retention.
 objectStoreRetention:
   enabled: true
   dryRun: false
@@ -3397,6 +3432,16 @@ webrtc:
 # values. Keep the default workload scope to web-ng, which owns interactive
 # remote-access sessions; enable core only in deployments that route issuance
 # through core-elx instead.
+#
+# Protocol and SSH policy toggles (desktop.rdp.enabled, ssh.enabled,
+# ssh.browserKeyRemember.enabled, sshCaSigner.enabled, and the
+# SERVICERADAR_REMOTE_ACCESS_* env vars for app/TCP, skip-verify, and target
+# host/port overrides) serve as initial bootstrap defaults when no CNPG
+# Settings override exists. Manage them live on /settings/networks/host-keys,
+# /settings/networks/desktop-targets, and
+# /api/v1/settings/runtime-features/remote_access. Secret mounts and binaries
+# (sshCaSigner key/command, sshCertificatePolicy Secret, and webRTC.turn
+# Secret) remain deployment-managed availability gates.
 remoteAccess:
   desktop:
     rdp:

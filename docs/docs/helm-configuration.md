@@ -73,7 +73,7 @@ Optional public endpoint inventory
 - `k8sInventory.enabled` (default `false`) deploys a cluster-plane collector that
   maps LoadBalancer / Gateway API public addresses to Services, routes, and
   backend pods. Helm creates the ServiceAccount, read-only ClusterRole, and
-  Deployment together—do not create the SA by hand for normal installs.
+  Deployment together -- do not create the SA by hand for normal installs.
 - Full IR workflow, Argo CD vs manual install notes, and RBAC details:
   [Kubernetes Public Endpoint Inventory](./k8s-public-endpoint-inventory.md).
 
@@ -141,8 +141,8 @@ The chart exposes the full sweep configuration tree (`sweep.networks`,
 `sweep.ports`, `sweep.modes`, `sweep.tcp.*`, `sweep.icmp.*`, and related tuning
 knobs). Rather than duplicate that reference here, see:
 
-- [Network Sweeps](./network-sweeps.md) — sweep concepts, modes, and behavior.
-- [SYN Scanner Tuning and Conntrack Mitigation](./syn-scanner-tuning.md) — the
+- [Network Sweeps](./network-sweeps.md) -- sweep concepts, modes, and behavior.
+- [SYN Scanner Tuning and Conntrack Mitigation](./syn-scanner-tuning.md) -- the
   per-knob reference for `sweep.tcp` SYN-scan tuning and conntrack mitigation.
 
 Inspect the current defaults for your chart version with
@@ -785,7 +785,7 @@ core:
 
 UI management:
 
-- Open **Settings → Network → Device Enrichment**.
+- Open **Settings -> Network -> Device Enrichment**.
 - Use the typed rule editor to create/update/delete rules.
 - The editor rejects rule files that exceed the YAML decoder's heap limit,
   15-second timeout or 4 MiB decoded size limit. These limits do not apply
@@ -877,4 +877,48 @@ On the public HTTP/HTTPS listener (port 4000), `/metrics` requires bearer token 
 - Scrapes against port 4000 require an `Authorization: Bearer <token>` header.
 - The bearer token is auto-generated in `serviceradar-secrets` under the `web-ng-metrics-token` key.
 - If `observability.prometheus.serviceMonitors.targets.webNg.port` is changed to `http`, the chart automatically wires `bearerTokenSecret` to supply the token from `serviceradar-secrets`.
+
+## Settings-Managed Runtime Feature Toggles
+
+Operator-facing runtime feature switches are stored in CNPG
+(`platform.runtime_feature_settings`) and propagate live across `web-ng` and
+`core-elx` replicas without pod restarts. Existing Helm values and environment
+variables remain supported as initial bootstrap defaults.
+
+### Precedence
+
+1. **Database override (`true` or `false`)**: authoritative across all replicas
+   once saved in the Settings UI or via `PATCH /api/v1/settings/runtime-features/:group`.
+2. **Bootstrap default (`NULL` in DB or no row yet)**: inherits the Helm/env
+   value loaded at boot (or the compiled-in default when unset).
+3. **Availability gate (read-only)**: deployment-level infrastructure or
+   entitlement checks (sidecars, Secrets, mounted binaries, or local files such
+   as `GeoLite2-City.mmdb`) always gate the effective enabled state.
+
+To restore inheritance from the deployment's Helm/env bootstrap default, reset
+the toggle in the Settings UI or send `null` for that key in
+`PATCH /api/v1/settings/runtime-features/:group`.
+
+### Toggle Groups
+
+| Group (`:group`) | Toggle keys | Bootstrap Helm / env keys | Settings page | RBAC permission |
+| --- | --- | --- | --- | --- |
+| `mcp` | `mcp_enabled`, `mcp_client_credentials_enabled` | `webNg.mcpEnabled`, `webNg.mcpClientCredentialsEnabled` | `/settings/mcp-sessions` | `settings.mcp.manage` |
+| `remote_access` | `remote_access_ssh_enabled`, `remote_access_browser_key_remember_enabled`, `remote_access_ssh_ca_signer_enabled`, `remote_access_ssh_host_key_skip_verify_enabled`, `remote_access_target_host_override_enabled`, `remote_access_target_port_override_enabled`, `remote_access_desktop_rdp_enabled`, `remote_access_app_enabled`, `remote_access_tcp_enabled` | `remoteAccess.*`, `SERVICERADAR_REMOTE_ACCESS_*` | `/settings/networks/host-keys`, `/settings/networks/desktop-targets` | `settings.remote_access_host_keys.manage` (SSH policies) or `settings.edge.manage` (desktop/app/TCP) |
+| `prefix_tags` | `prefix_tag_enrichment_enabled`, `geo_tag_derivation_enabled` | `SERVICERADAR_PREFIX_TAG_ENRICHMENT_ENABLED`, `SERVICERADAR_GEO_TAG_DERIVATION_ENABLED` | `/settings/networks/prefix-tags` | `settings.prefix_tags.manage` |
+| `geoip` | `geolite_city_enabled` | `GEOLITE_CITY_ENABLED` | `/settings/flows` | `settings.netflow.manage` |
+| `artifact_sync` | `native_addon_auto_sync`, `first_party_plugin_auto_sync` | `webNg.nativeAddonImport.autoSyncEnabled`, `webNg.firstPartyPluginImport.autoSyncEnabled` | `/settings/agents/addons`, `/settings/agents/plugins/updates` | `settings.plugins.manage` |
+| `artifact_retention` | `object_store_retention_enabled`, `object_store_retention_dry_run`, `dashboard_package_retention_enabled` | `objectStoreRetention.enabled`, `objectStoreRetention.dryRun`, `DASHBOARD_PACKAGE_RETENTION_ENABLED` | `/settings/data-retention` | `settings.data_retention.manage` |
+| `identity_policy` | `sightings_only_mode`, `identity_promotion_enabled`, `identity_fingerprinting_enabled`, `topology_endpoint_identity_promotion_enabled` | `SERVICERADAR_TOPOLOGY_ENDPOINT_IDENTITY_PROMOTION` (`core.identity.*` chart keys are not rendered into `core-elx`) | `/settings/networks/inventory-cleanup` | `settings.networks.manage` |
+| `catalog_refresh` | `bumblebee_catalog_refresh_enabled` | `bumblebeeCatalogRefresh.enabled` / `BUMBLEBEE_CATALOG_REFRESH_ENABLED` | `/settings/catalog` | `catalog.repositories.manage` |
+
+Deployment-managed sidecars, entitlements, and secrets (`trivy`, `falco`,
+`vantage`, `nvr`, SSH CA signer key mount and command, `sshCertificatePolicy`
+Secret, WebRTC TURN shared secret, Cosign public keys, registry pull
+credentials, and `GeoLite2-City.mmdb` storage/presence) remain Helm- and
+Secret-managed. Docker container resource metrics (`collect_docker_metrics`) are
+configured per Workload Identity add-on profile (`addons/workload-identity/config.schema.json`)
+rather than in `/api/v1/settings/runtime-features`; see
+[Workload Identity](./workload-identity.md#optional-docker-resource-metrics)
+and [Sysmon Profiles](./sysmon-profiles.md#docker-hosts-and-nas-devices).
 

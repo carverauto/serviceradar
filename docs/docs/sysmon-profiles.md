@@ -51,7 +51,7 @@ falls back to the local address selected by a UDP dial.
 
 ## Accessing Sysmon Profiles
 
-Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
+Navigate to **Settings -> Host Health** (`/settings/sysmon`) in the web UI
 (catalog title: **Host Health**; this is the Sysmon Profiles surface).
 
 ## Profile Management
@@ -274,6 +274,13 @@ On a Docker host, enable sysmon and configure
 in Workload Identity. Leave `collect_cgroups` off. Only the add-on needs Docker socket access.
 When cgroup collection is enabled, sysmon ignores Docker snapshots.
 
+Linux cgroup v2 workload resource metrics (`collect_cgroups`) are configured per
+Sysmon Profile on **Settings -> Host Health** (`/settings/sysmon`). Docker
+container resource metrics (`collect_docker_metrics`) are configured per
+Workload Identity add-on profile or assignment on **Settings -> Agents -> Add-ons**
+(`/settings/agents/addons`, backed by `addons/workload-identity/config.schema.json`),
+not as a global toggle under `/api/v1/settings/runtime-features`.
+
 The agent looks for `resource-metrics.json` beside the inventory snapshot.
 Inventory alone does not supply resource readings. The file must be at most
 1 MiB and contain at most 128 containers. Both the snapshot and each container
@@ -315,9 +322,9 @@ in:timeseries_metrics uid:"sr:example-device" metric_type:"sysmon.workload" metr
 1. **Create a baseline profile** - Use a catch-all SRQL query (e.g., `in:devices`) if you want default monitoring
 
 2. **Use tags for scalability** - Instead of assigning profiles to individual devices, use tags:
-   - `environment:production` → High-frequency monitoring
-   - `role:database` → Include disk I/O metrics
-   - `tier:frontend` → Skip process collection
+   - `environment:production` -> High-frequency monitoring
+   - `role:database` -> Include disk I/O metrics
+   - `tier:frontend` -> Skip process collection
 
 3. **Set appropriate intervals**:
    - Production critical systems: 5-10 seconds
