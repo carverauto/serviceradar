@@ -81,6 +81,7 @@ class AppModel(
     private var isStarted = false
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
+    private var retryRestores = false
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
@@ -95,14 +96,14 @@ class AppModel(
         isStarted = true
         val answer = earlyAnswer
         earlyAnswer = null
-        if (answer == null || !finishSignIn(answer)) openActive()
+        if (answer == null || !finishSignIn(answer)) openActive(restoring = true)
     }
 
     /** Tries again what led to [AppState.Failed]. */
     fun retry() {
         when (val step = (shown.value as? AppState.Failed)?.during) {
             AppState.Step.Start -> start()
-            is AppState.Step.Open -> open(step.installation)
+            is AppState.Step.Open -> open(step.installation, restoring = retryRestores)
             is AppState.Step.SignOut -> signOut(step.installation)
             null -> Unit
         }
@@ -164,11 +165,12 @@ class AppModel(
         open(installation)
     }
 
-    private fun open(installation: Installation) {
+    private fun open(installation: Installation, restoring: Boolean = false) {
         if (!isStarted || installation.id in removing.value) return
         val target = saved(installation.id) ?: connections.known(installation.id) ?: installation
-        begin(AppState.Loading(target)) {
-            activate(target.id)
+        begin(AppState.Loading(target), restoring) {
+            // Restoring the last screen at startup leaves an unfinished browser sign-in alone.
+            if (!restoring) activate(target.id)
             load(target)
         }
     }
@@ -192,7 +194,7 @@ class AppModel(
                 stillSaved.value = installation
             }
             beingRemoved.update { it - id }
-            if (shown.value.installation?.id == id) openActive()
+            if (shown.value.installation?.id == id) openActive(restoring = true)
         }
     }
 
@@ -200,7 +202,7 @@ class AppModel(
         stillSaved.value = null
     }
 
-    private fun openActive() {
+    private fun openActive(restoring: Boolean = false) {
         val active = registry.value?.active
         when {
             active == null -> show(AppState.Connect())
@@ -208,16 +210,20 @@ class AppModel(
             // The end of its removal shows the next screen.
             active.id in removing.value -> show(AppState.SigningOut(active))
 
-            else -> open(active.id)
+            else -> open(active, restoring)
         }
     }
 
     private fun check(input: String, address: InstallationAddress) = begin(AppState.Checking(input, address)) {
+        // A different, valid address replaces the provisional one even if discovery fails.
+        discardProvisionalIf { it.newAddress != address }
         val endpoints = connections.discover(address)
         // An installation with this address may be on its way out.
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
         val old = saved.load().find(address)
         val installation = old ?: connections.known(address)
+            ?: pending?.takeIf { it.newAddress == address }
+                ?.let { Installation(it.installationId, address, clock.instant()) }
             ?: Installation(UUID.randomUUID(), address, clock.instant())
         activate(installation.id)
         connections.keep(installation, endpoints)
@@ -231,13 +237,17 @@ class AppModel(
     private suspend fun activate(id: UUID) {
         // A provisional sign-in leaves the previous installation active in the registry.
         // Returning to it must still retire the provisional request across restarts.
+        discardProvisionalIf { it.installationId != id }
+        if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
+    }
+
+    private suspend fun discardProvisionalIf(mismatch: (PendingSignIn) -> Boolean) {
         val waiting = pending
-        if (waiting?.newAddress != null && waiting.installationId != id) {
+        if (waiting?.newAddress != null && mismatch(waiting)) {
             // Keep the request until deletion succeeds so a failed switch can be retried.
             stored { storage.pendingSignIn.delete() }
             pending = null
         }
-        if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
     }
 
     /** An exchange can finish while a different installation is on screen. */
@@ -333,7 +343,7 @@ class AppModel(
     private fun refresh(id: UUID) {
         val ready = (shown.value as? AppState.Ready)?.takeIf { it.installation.id == id } ?: return
         if (refreshing?.isActive == true && refreshing === work) return
-        begin(ready) {
+        begin(ready, restoring = true) {
             try {
                 val bootstrap = ready.session.bootstrap()
                 ready.screens.show(Home.of(bootstrap))
@@ -423,7 +433,7 @@ class AppModel(
 
     // The screen
 
-    private fun begin(first: AppState, block: suspend () -> Unit) {
+    private fun begin(first: AppState, restoring: Boolean = false, block: suspend () -> Unit) {
         show(first)
         work = scope.launch {
             try {
@@ -431,7 +441,7 @@ class AppModel(
                 block()
             } catch (e: Exception) {
                 ensureActive()
-                fail(e)
+                fail(e, restoring)
             }
         }
     }
@@ -445,12 +455,13 @@ class AppModel(
     private fun replace(next: AppState) {
         page.value = null
         isBrowserOpen = false
+        retryRestores = false
         val left = (shown.value as? AppState.Ready)?.screens
         if (left != (next as? AppState.Ready)?.screens) left?.close()
         shown.value = next
     }
 
-    private fun fail(e: Exception) {
+    private fun fail(e: Exception, restoring: Boolean) {
         val failure = Failure.of(e) ?: throw e
         val current = shown.value
         if (current is AppState.Checking) {
@@ -464,5 +475,6 @@ class AppModel(
                 else -> AppState.Step.Open(installation)
             }
         replace(AppState.Failed(failure, step))
+        retryRestores = restoring && step is AppState.Step.Open
     }
 }

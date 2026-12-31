@@ -76,13 +76,13 @@ final _scannedAddress = RegExp(
   caseSensitive: false,
 );
 final _manualAddress = RegExp(
-  r"^https://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?((?:/[a-z0-9_.~!$&'()*+,;=:@%-]+)*/?)$",
+  r"^https://(\[[0-9a-f:.]+\]|[a-z0-9_.-]+)(?::([0-9]{1,5}))?((?:/[a-z0-9_.~!$&'()*+,;=:@%-]+)*/?)$",
   caseSensitive: false,
 );
 final _nonAscii = RegExp(r'[^\x00-\x7f]+');
 final _unsafeText = RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true);
 final _hexPair = RegExp(r'^[0-9a-fA-F]{2}$');
-final _label = RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$');
+final _label = RegExp(r'^[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?$');
 final _numericHost = RegExp(
   r'^(?:0[xX][a-fA-F0-9]+|\d+)(?:\.(?:0[xX][a-fA-F0-9]+|\d+))*$',
 );
