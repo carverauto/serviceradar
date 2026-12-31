@@ -64,22 +64,38 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   defp messages_in(list) when is_list(list), do: Enum.flat_map(list, &messages_in/1)
   defp messages_in(_), do: []
 
-  # Raw matches are valid only outside complete JSON documents. Inside them
-  # match decoded messages so an escape like \n is never mistaken for the word n.
-  @spec text_ranges(String.t(), map(), (String.t(), non_neg_integer() -> [TextMask.range()])) ::
-          [TextMask.range()]
+  # Raw matches inside complete JSON objects are invalid: match decoded
+  # messages there so an escape like \n is never mistaken for the word n,
+  # while still matching communities that span or equal JSON-looking text.
+  @spec text_ranges(String.t(), map(), (String.t() -> [TextMask.range()])) :: [TextMask.range()]
   def text_ranges(text, snmp, plain) do
-    {pos, ranges} =
-      for {:complete, start, size, _} <- SnmpSerializedJson.scan_spans(text, false),
-          reduce: {0, []} do
-        {pos, acc} ->
-          prefix = plain.(binary_part(text, pos, start - pos), pos)
-          slice = binary_part(text, start, size)
-          inside = SnmpSerializedJson.message_ranges(slice, &SnmpTrapRedaction.ranges(&1, snmp))
-          {start + size, shift(inside, start) ++ shift(prefix, pos) ++ acc}
-      end
+    docs =
+      for {:complete, start, size, doc} <- own_documents(text),
+          structured_doc?(doc),
+          do: {start, size}
 
-    shift(plain.(binary_part(text, pos, byte_size(text) - pos), pos), pos) ++ ranges
+    raw = Enum.reject(plain.(text), &strictly_inside?(&1, docs))
+
+    inside =
+      Enum.flat_map(docs, fn {start, size} ->
+        slice = binary_part(text, start, size)
+
+        slice
+        |> SnmpSerializedJson.message_ranges(&SnmpTrapRedaction.ranges(&1, snmp))
+        |> shift(start)
+      end)
+
+    raw ++ inside
+  end
+
+  defp structured_doc?(doc) when is_map(doc), do: true
+  defp structured_doc?(doc) when is_list(doc), do: Enum.any?(doc, &structured_doc?/1)
+  defp structured_doc?(_doc), do: false
+
+  defp strictly_inside?({at, len}, docs) do
+    Enum.any?(docs, fn {start, size} ->
+      at >= start and at + len <= start + size and len < size
+    end)
   end
 
   defp shift(ranges, 0), do: ranges

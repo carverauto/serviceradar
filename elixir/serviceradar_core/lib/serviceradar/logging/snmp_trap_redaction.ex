@@ -438,10 +438,10 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     values = communities(snmp)
     {words, _rest} = SnmpTrapCopies.split_trap_words(text)
 
-    plain = fn part, offset ->
-      found = TextMask.whole_words(part, values)
-      ending = if offset + byte_size(part) == finish, do: end_ranges(part, values), else: []
-      ending ++ Enum.filter(found, &(elem(&1, 0) + offset >= byte_size(words)))
+    plain = fn full ->
+      found = TextMask.whole_words(full, values)
+      ending = if finish == byte_size(full), do: end_ranges(full, values), else: []
+      ending ++ Enum.filter(found, &(elem(&1, 0) >= byte_size(words)))
     end
 
     with [_ | _] <- values,

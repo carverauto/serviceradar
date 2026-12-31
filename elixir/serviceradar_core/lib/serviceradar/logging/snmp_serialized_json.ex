@@ -269,7 +269,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
         decode_span(text, start, stop, size, markers_only?, covered, acc)
 
       {:unclosed, stop, stack, in_string?} ->
-        detail = grouped_detail(text, start, stop)
+        detail = grouped_detail(text, start, stop, size)
         resume = detail || stop
 
         extent =
@@ -343,17 +343,56 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   end
 
   # An unfinished title can consume the opening brace and quote of its detail.
-  defp grouped_detail(text, start, stop) do
-    text
-    |> :binary.matches(" - ", scope: {start, stop - start})
-    |> Enum.find_value(fn {at, len} ->
-      detail = skip_ws(text, at + len, stop)
+  defp grouped_detail(text, start, stop, size) do
+    case grouped_prefix(text, start) do
+      nil ->
+        nil
 
-      if not is_nil(detail) and json_start?(text, detail, stop) and
-           (truncated_before?(text, at) or Grouping.cut_member_text?(binary_part(text, 0, at))),
-         do: detail
-    end)
+      title_prefix ->
+        in_title? = not String.contains?(title_prefix, " - ")
+        limit = min(size, stop + 2)
+
+        text
+        |> :binary.matches(" - ", scope: {start, limit - start})
+        |> Enum.find_value(fn {at, len} ->
+          detail = at + len
+
+          if (truncated_before?(text, at) or
+                Grouping.cut_member_text?(binary_part(text, 0, at))) and
+               (in_title? or has_json_start?(text, detail, stop)),
+             do: detail
+        end)
+    end
   end
+
+  defp grouped_prefix(text, start) do
+    line = line_start(text, start)
+
+    case binary_part(text, line, start - line) do
+      "- [" <> rest ->
+        case :binary.split(rest, "] ") do
+          [severity, title_prefix] when severity != "" -> title_prefix
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp line_start(_text, 0), do: 0
+
+  defp line_start(text, pos),
+    do: if(:binary.at(text, pos - 1) == ?\n, do: pos, else: line_start(text, pos - 1))
+
+  defp has_json_start?(text, pos, stop) when pos < stop do
+    case :binary.match(text, @json_open, scope: {pos, stop - pos}) do
+      :nomatch -> false
+      {at, 1} -> json_start?(text, at, stop) or has_json_start?(text, at + 1, stop)
+    end
+  end
+
+  defp has_json_start?(_text, _pos, _stop), do: false
 
   defp cut_mark?(text, pos, size) do
     (pos + 3 <= size and binary_part(text, pos, 3) == "...") or
