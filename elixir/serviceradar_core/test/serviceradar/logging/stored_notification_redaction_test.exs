@@ -40,7 +40,7 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
       value = if column == "metadata", do: doc, else: %{"items" => [doc]}
       row = %{column => Jason.encode!(value)}
 
-      assert {clean, []} = StoredTrapRedaction.redact(row, [column])
+      assert {clean, [_ | _]} = StoredTrapRedaction.redact(row, [column])
       decoded = Jason.decode!(clean[column])
       result = if column == "metadata", do: decoded, else: hd(decoded["items"])
       text = result["event_summary"][key]
@@ -76,7 +76,7 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     row = %{"target_snapshots" => Jason.encode!([%{"message" => message}])}
     refute StoredTrapRedaction.checked?(row, ["target_snapshots"], nil)
 
-    assert {clean, []} = StoredTrapRedaction.redact(row, ["target_snapshots"])
+    assert {clean, [_ | _]} = StoredTrapRedaction.redact(row, ["target_snapshots"])
     assert [%{"message" => text}] = Jason.decode!(clean["target_snapshots"])
     expected = %{"oid" => oid, "value" => "[REDACTED]"}
     assert Jason.decode!(text) == [%{"snmp" => %{"varbinds" => [expected]}}]
@@ -88,6 +88,67 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     row = %{"metadata" => Jason.encode!(doc)}
     assert StoredTrapRedaction.redact(row, ["metadata"]) == {row, []}
     assert StoredTrapRedaction.checked?(row, ["metadata"], nil)
+  end
+
+  test "masks and verifies embedded serialized trap JSON in group keys, summaries, and truncated copies" do
+    body = ~s({"event":"trap","snmp":{"community":"example-value"}})
+    clean_body = ~s({"event":"trap","snmp":{"community":"[REDACTED]"}})
+    group_key = "body=#{body}|site=SITE01"
+    clean_key = "body=#{clean_body}|site=SITE01"
+
+    alerts =
+      for id <- ["alert-1", "alert-2"] do
+        %{
+          "id" => id,
+          "severity" => "warning",
+          "title" => body,
+          "description" => body,
+          "metadata" => %{
+            "incident_group_key" => group_key,
+            "incident_group_values" => %{"body" => body, "site" => "SITE01"}
+          }
+        }
+      end
+
+    snapshot = Grouping.aggregate_snapshots(alerts)
+
+    delivery = %{
+      "alert_snapshot" => Jason.encode!(snapshot),
+      "dedupe_key" => "rule=1|group=#{group_key}"
+    }
+
+    refute StoredTrapRedaction.checked?(delivery, ["alert_snapshot"], nil)
+    refute StoredTrapRedaction.checked?(%{"group_key" => group_key}, [], nil)
+    refute StoredTrapRedaction.checked?(%{"group_summary" => snapshot["group_summary"]}, [], nil)
+    refute StoredTrapRedaction.checked?(%{"title" => snapshot["title"]}, [], nil)
+
+    assert {clean_delivery, [_ | _]} = StoredTrapRedaction.redact(delivery, ["alert_snapshot"])
+    decoded = Jason.decode!(clean_delivery["alert_snapshot"])
+    assert decoded["title"] == "#{clean_body} (+1 grouped)"
+    assert decoded["group_summary"] =~ "- [WARNING] #{clean_body} - #{clean_body}"
+    assert decoded["message"] == decoded["group_summary"]
+    assert decoded["description"] == decoded["group_summary"]
+    assert clean_delivery["dedupe_key"] == "rule=1|group=#{clean_key}"
+    refute inspect(clean_delivery) =~ "example-value"
+    assert StoredTrapRedaction.checked?(clean_delivery, ["alert_snapshot"], nil)
+
+    assert {clean_history, [_ | _]} = StoredTrapRedaction.redact(%{"group_key" => group_key}, [])
+    assert clean_history["group_key"] == clean_key
+    assert StoredTrapRedaction.checked?(clean_history, [], nil)
+
+    long_body =
+      ~s({"event":"trap","snmp":{"community":"example-value","note":"#{String.duplicate("w", 200)}"}})
+
+    log = %{"body" => long_body, "attributes" => "{}"}
+    assert {clean_log, trap_texts} = StoredTrapRedaction.redact(log, @log_json)
+    refute clean_log["body"] =~ "example-value"
+    assert trap_texts != []
+
+    cut_title = String.slice(long_body, 0, 48) <> "..."
+    refute StoredTrapRedaction.checked?(%{"title" => cut_title}, [], nil)
+    clean_alert = StoredTrapRedaction.redact_copies(%{"title" => cut_title}, [], trap_texts)
+    assert clean_alert["title"] == ~s({"event":"trap","snmp":{"community":"[REDACTED]...)
+    assert StoredTrapRedaction.checked?(clean_alert, [], nil)
   end
 
   test "redacts copies of a trap's text in the forms an alert or a notification gives them" do

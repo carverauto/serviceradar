@@ -36,7 +36,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
       }
 
       row = %{"input_values" => Jason.encode!(inputs)}
-      assert {clean, []} = StoredTrapRedaction.redact_traps(row, ["input_values"])
+      assert {clean, [_ | _]} = StoredTrapRedaction.redact_traps(row, ["input_values"])
       decoded = Jason.decode!(clean["input_values"])
       cleaned = decoded["event_summary"]["message"]
       assert is_binary(cleaned)
@@ -56,13 +56,29 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     text = Jason.encode!(%{"events" => [trap], "configuration" => config})
     row = %{"input_values" => Jason.encode!(%{"body" => text, "title" => Jason.encode!(config)})}
     refute Columns.checked?(target, row, nil, [])
-    assert {clean, [], true} = Columns.redact(target, row, [])
+    assert {clean, [_ | _], true} = Columns.redact(target, row, [])
     inputs = Jason.decode!(clean["input_values"])
     assert inputs["title"] == Jason.encode!(config)
     assert %{"events" => [event], "configuration" => ^config} = Jason.decode!(inputs["body"])
     assert event["snmp"]["community"] == "[REDACTED]"
     assert Columns.checked?(target, clean, nil, [])
     refute Columns.checked?(target, %{"result_summary" => clean["input_values"]}, nil, [])
+
+    embedded = %{
+      "note" => "body=#{Jason.encode!(trap)}|site=SITE01",
+      "operator" => "body=#{Jason.encode!(config)}|site=SITE01"
+    }
+
+    embedded_row = %{"input_values" => Jason.encode!(embedded)}
+    refute Columns.checked?(target, embedded_row, nil, [])
+    assert {clean_embedded, [_ | _], true} = Columns.redact(target, embedded_row, [])
+    decoded = Jason.decode!(clean_embedded["input_values"])
+
+    assert decoded["note"] ==
+             ~s(body={"event":"trap","snmp":{"community":"[REDACTED]"}}|site=SITE01)
+
+    assert decoded["operator"] == embedded["operator"]
+    assert Columns.checked?(target, clean_embedded, nil, [])
   end
 
   test "redacts the traps in values that are still used, and no other credential" do

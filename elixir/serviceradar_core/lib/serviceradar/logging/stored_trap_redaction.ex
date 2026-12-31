@@ -19,6 +19,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   alias ServiceRadar.Logging.RenderedCopies
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.SnmpTrapRedaction
 
@@ -46,7 +47,10 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
     if readable?(record, json) do
       evidence = evidence(record, scope)
-      trap_texts = evidence |> trap_texts() |> Enum.uniq()
+
+      trap_texts =
+        Enum.uniq(trap_texts(evidence) ++ SnmpSerializedTrap.trap_texts(evidence, scope))
+
       known = for {:trap, community, _name} <- trap_texts, do: community
 
       repeated =
@@ -65,13 +69,20 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   # First what a trap explains: a redaction that does not know the trap can remove a part of a
   # community.
-  defp redact_by_traps(record, evidence, trap_texts, scope) do
-    known =
-      record |> redact_own_texts(evidence) |> SnmpTrapCopies.redact_copies(trap_texts, scope)
+  defp redact_by_traps(record, evidence, trap_texts, :traps) do
+    record
+    |> redact_own_texts(evidence)
+    |> SnmpSerializedTrap.redact_all(&SnmpTrapRedaction.redact_snmp_maps(&1, :serialized))
+    |> SnmpTrapCopies.redact_copies(trap_texts, :traps)
+    |> SnmpTrapRedaction.redact_traps()
+  end
 
-    if scope == :traps,
-      do: SnmpTrapRedaction.redact_traps(known),
-      else: redact_all(known, record)
+  defp redact_by_traps(record, evidence, trap_texts, :all) do
+    record
+    |> redact_own_texts(evidence)
+    |> SnmpSerializedTrap.redact_all(&SecretRedaction.redact_snmp_body/1)
+    |> SnmpTrapCopies.redact_copies(trap_texts, :all)
+    |> redact_all(record)
   end
 
   # A template made the deduplication key from the alert in the same row.
@@ -144,9 +155,13 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
     redact_record(row, json, fn record ->
       redacted = SnmpTrapCopies.redact_copies(record, trap_texts, scope)
 
-      if scope == :traps or redacted == record or not explained?(trap_texts(record), trap_texts),
-        do: redacted,
-        else: redacted |> redact_own_texts(record) |> redact_all(record)
+      if scope == :traps or redacted == record or
+           not explained?(
+             trap_texts(record) ++ SnmpSerializedTrap.trap_texts(record, scope),
+             trap_texts
+           ),
+         do: redacted,
+         else: redacted |> redact_own_texts(record) |> redact_all(record)
     end)
   end
 
@@ -263,8 +278,8 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp open_trap_text?(value, scope, verified \\ nil)
 
-  defp open_trap_text?(value, _scope, _verified) when is_binary(value),
-    do: SnmpTrapCopies.open_trap_text?(value)
+  defp open_trap_text?(value, scope, _verified) when is_binary(value),
+    do: SnmpTrapCopies.open_trap_text?(value) or SnmpSerializedTrap.open?(value, scope)
 
   defp open_trap_text?(value, scope, verified) when is_map(value) and not is_struct(value) do
     verified = verified || verified_trap_texts(value)
@@ -274,7 +289,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
         key == "snmp" ->
           not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested, scope)
 
-        SnmpTrapRedaction.open_serialized_trap?(key, nested, scope) ->
+        is_binary(nested) and SnmpSerializedTrap.open?(nested, scope) ->
           true
 
         key in verified ->
@@ -332,7 +347,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
     do: Enum.map(records, &redact_field(&1, clean))
 
   defp redact_field(value, clean) when is_map(value) or is_list(value),
-    do: value |> SnmpTrapRedaction.redact_plain_text_fields(clean) |> clean.()
+    do: value |> SnmpSerializedTrap.redact_all(clean) |> clean.()
 
   defp redact_field(value, clean), do: clean.(value)
 

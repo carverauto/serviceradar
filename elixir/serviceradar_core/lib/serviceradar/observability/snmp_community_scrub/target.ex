@@ -96,8 +96,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
 
   defp targets do
     [
-      postgres("lifecycle_pending_admissions", [{"occurrence", :jsonb}], id: "occurrence_id"),
-      postgres("alert_evaluation_work", [{"payload", :jsonb}]),
+      postgres(
+        "lifecycle_pending_admissions",
+        [{"occurrence", :jsonb}],
+        id: "occurrence_id",
+        copies?: true
+      ),
+      postgres("alert_evaluation_work", [{"payload", :jsonb}], copies?: true),
       postgres(
         "alerts",
         [{"title", :text}, {"description", :text}, {"metadata", :jsonb}],
@@ -180,7 +185,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   end
 
   defp postgres(table, columns, opts), do: new("cnpg", Postgres, table, columns, opts)
-  defp postgres(table, columns), do: postgres(table, columns, [])
   defp warehouse(table, columns, opts), do: new("starrocks", Warehouse, table, columns, opts)
 
   defp new(prefix, store, table, columns, opts) do

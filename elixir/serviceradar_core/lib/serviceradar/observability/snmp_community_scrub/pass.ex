@@ -405,8 +405,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   # A copy of its text is left, and nothing else tells what that copy is.
   defp held?(pass, row), do: not last?(pass) and Enum.any?(row.trap_texts, &(not pass.swept[&1]))
 
-  # An accepted alert input has no such time and is gone once it is evaluated.
-  defp earlier_release?(_pass, %{created: nil}), do: false
+  defp earlier_release?(_pass, %{created: nil}), do: true
 
   defp earlier_release?(pass, %{created: created}),
     do: NaiveDateTime.before?(created, pass.before)

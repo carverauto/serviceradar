@@ -254,6 +254,53 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
         assert arrow =~ "[REDACTED]"
         refute arrow =~ "example-community"
       end
+
+      embedded_alert = %Postgrex.Result{
+        columns: ["id", "title", "description", "metadata"],
+        rows: [
+          [
+            "al-embed",
+            "#{trap_json} (+1 grouped)",
+            "- [WARNING] #{trap_json} - #{trap_json}",
+            %{"incident_group_key" => "body=#{trap_json}|site=SITE01"}
+          ]
+        ],
+        num_rows: 1
+      }
+
+      assert {:ok, %{"results" => [embed_row]}} =
+               SRQL.build_response(
+                 %{"_query" => "in:alerts time:last_1h", "pagination" => %{"limit" => 1}},
+                 embedded_alert
+               )
+
+      refute inspect(embed_row) =~ "example-community"
+      assert embed_row["metadata"]["incident_group_key"] =~ "[REDACTED]"
+
+      custom_event = %Postgrex.Result{
+        columns: ["id", "message", "unmapped"],
+        rows: [
+          [
+            "ev-custom",
+            "unit 7 sent example-custom today",
+            %{
+              "log_attributes" => %{"snmp" => %{"community" => "example-custom", "varbinds" => []}},
+              "note" => "unit 7 sent example-custom today"
+            }
+          ]
+        ],
+        num_rows: 1
+      }
+
+      assert {:ok, %{"results" => [custom_row]}} =
+               SRQL.build_response(
+                 %{"_query" => "in:events time:last_1h", "pagination" => %{"limit" => 1}},
+                 custom_event
+               )
+
+      assert custom_row["message"] == "unit 7 sent [REDACTED] today"
+      assert custom_row["unmapped"]["note"] == "unit 7 sent [REDACTED] today"
+      refute inspect(custom_row) =~ "example-custom"
     end
 
     test "returns rows unchanged under a disabled policy", %{result: result, translation: translation} do

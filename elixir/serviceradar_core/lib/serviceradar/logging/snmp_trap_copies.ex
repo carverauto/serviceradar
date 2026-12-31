@@ -29,6 +29,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpCopyForms
   alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapRedaction
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Notifications.Grouping
@@ -316,11 +317,19 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   # A text of one or two words can be a part of what an operator entered.
   defp redact_copy(value, {:text, forms, pairs}, :traps) when is_binary(value) do
     whole? = &(String.trim(value) == &1)
-    forms = Enum.filter(forms, &(SnmpCopyForms.words(&1) > 2 or whole?.(SnmpCopyForms.text(&1))))
+
+    forms =
+      Enum.filter(
+        forms,
+        &(SnmpCopyForms.words(&1) > 2 or
+            SnmpSerializedTrap.serialized_form?(SnmpCopyForms.text(&1)) or
+            whole?.(SnmpCopyForms.text(&1)))
+      )
 
     pairs =
       Enum.filter(pairs, fn {left, redacted} ->
-        SnmpCopyForms.count_words(redacted) > 2 or whole?.(left)
+        SnmpCopyForms.count_words(redacted) > 2 or SnmpSerializedTrap.serialized_form?(left) or
+          whole?.(left)
       end)
 
     redact_copy(value, {:text, forms, pairs}, :all)

@@ -281,6 +281,78 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
     assert SecretRedaction.redact_snmp_trap(bgp_record) == bgp_record
   end
 
+  test "masks embedded and truncated serialized trap JSON in group keys and grouped summaries" do
+    trap_json = ~s({"event":"trap","snmp":{"community":"example-community"},"password":"keep"})
+
+    long_json =
+      ~s({"event":"trap","snmp":{"community":"example-community","note":"#{String.duplicate("x", 180)}"}})
+
+    truncated = String.slice(long_json, 0, 48) <> "..."
+    bgp_json = ~s({"community":"64500:100","peer":"192.0.2.1"})
+
+    record = %{
+      "title" => "#{trap_json} (+1 grouped)",
+      "description" => long_json,
+      "summary" => "- [WARNING] #{trap_json} - #{trap_json}",
+      "metadata" => %{
+        "incident_group_key" => "body=#{trap_json}|site=SITE01",
+        "incident_group_values" => %{"body" => trap_json, "site" => "SITE01"},
+        "truncated_title" => truncated,
+        "bgp_key" => "body=#{bgp_json}|site=SITE01"
+      }
+    }
+
+    redacted = SecretRedaction.redact_snmp_trap(record)
+    clean_json = ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"password":"keep"})
+
+    assert redacted["title"] == "#{clean_json} (+1 grouped)"
+    assert redacted["summary"] == "- [WARNING] #{clean_json} - #{clean_json}"
+    assert redacted["metadata"]["incident_group_key"] == "body=#{clean_json}|site=SITE01"
+    assert redacted["metadata"]["incident_group_values"]["body"] == clean_json
+
+    assert redacted["metadata"]["truncated_title"] ==
+             ~s({"event":"trap","snmp":{"community":"[REDACTED]...)
+
+    assert redacted["metadata"]["bgp_key"] == "body=#{bgp_json}|site=SITE01"
+    refute inspect(redacted) =~ "example-community"
+  end
+
+  test "masks custom trap copies in sibling attributes and event unmapped fields" do
+    custom = "unit 7 sent example-value today"
+    masked = "unit 7 sent [REDACTED] today"
+    snmp = %{"community" => "example-value", "varbinds" => []}
+
+    event = %{
+      "message" => custom,
+      "title" => "Fired: " <> custom,
+      "unmapped" => %{
+        "log_attributes" => %{"snmp" => snmp, "inner_note" => custom},
+        "note" => custom
+      }
+    }
+
+    redacted_event = SecretRedaction.redact_snmp_trap(event)
+    assert redacted_event["message"] == masked
+    assert redacted_event["title"] == "Fired: " <> masked
+    assert redacted_event["unmapped"]["note"] == masked
+    assert redacted_event["unmapped"]["log_attributes"]["inner_note"] == masked
+    assert redacted_event["unmapped"]["log_attributes"]["snmp"]["community"] == "[REDACTED]"
+
+    wrapped = %{
+      "body" => custom,
+      "attributes" => %{
+        "attributes" => %{"snmp" => snmp, "inner_note" => custom},
+        "outer_note" => custom
+      }
+    }
+
+    redacted_wrapped = SecretRedaction.redact_snmp_trap(wrapped)
+    assert redacted_wrapped["body"] == masked
+    assert redacted_wrapped["attributes"]["outer_note"] == masked
+    assert redacted_wrapped["attributes"]["attributes"]["inner_note"] == masked
+    assert redacted_wrapped["attributes"]["attributes"]["snmp"]["community"] == "[REDACTED]"
+  end
+
   test "hides a text that is too large for a pattern instead of raising" do
     # Longer than what a pattern can read of such names.
     names = "password " <> String.duplicate("a_", 1_000_000) <> "="

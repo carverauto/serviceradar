@@ -298,6 +298,61 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
              )
   end
 
+  test "replayed custom-text trap grouped by unmapped note preserves identity and masks outputs",
+       %{rule: rule, actor: actor} do
+    rule =
+      rule
+      |> Ash.Changeset.for_update(
+        :update,
+        %{threshold: 1, group_by: ["note", "site"], window_seconds: 300, cooldown_seconds: 3_600},
+        actor: actor
+      )
+      |> Ash.update!()
+
+    value = "custom-note-secret"
+    custom_text = "unit 7 sent #{value} today"
+    masked_text = "unit 7 sent [REDACTED] today"
+
+    trap = %{
+      event()
+      | time: @time,
+        message: custom_text,
+        unmapped: %{
+          "log_attributes" => %{
+            "snmp" => %{"community" => value, "varbinds" => []},
+            "site" => "lab",
+            "kind" => "trap"
+          },
+          "note" => custom_text
+        }
+    }
+
+    assert {:ok, [_]} = Inbox.admit(:event, [trap])
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    snapshot =
+      StatefulAlertRuleState
+      |> Ash.Query.filter(rule_id == ^rule.id)
+      |> Ash.read_one!(actor: actor)
+
+    assert snapshot.group_key == "note=#{custom_text}|site=lab"
+    assert is_binary(snapshot.alert_id)
+
+    alert = Ash.get!(Alert, snapshot.alert_id, actor: actor)
+
+    assert alert.metadata["incident_group_key"] ==
+             "alert=#{alert.id}|note=#{masked_text}|site=lab"
+
+    assert alert.metadata["incident_group_values"] == %{"note" => masked_text, "site" => "lab"}
+    refute inspect({alert.title, alert.description, alert.metadata}) =~ value
+
+    assert [["fired", "note=" <> ^masked_text <> "|site=lab"]] =
+             Scrub.query!(
+               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
+               [Ecto.UUID.dump!(alert.id)]
+             )
+  end
+
   defp group_traps(rule, actor) do
     rule
     |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["snmp.community", "site"]},
