@@ -1,8 +1,9 @@
 defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   @moduledoc """
   Retains the masked fields of a group while the evaluator keeps matching on
-  its original values. Only the changed fields travel with the durable
-  snapshot, separate from the samples projected by Diagnostics.
+  its original values. The snapshot stores changed fields separately from
+  the samples projected by Diagnostics. It also keeps byte ranges when the
+  masked text alone cannot recover the boundaries of a combined mask.
   """
 
   alias ServiceRadar.Logging.SecretRedaction

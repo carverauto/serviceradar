@@ -90,7 +90,11 @@ The job checks pending alert inputs and rule state without rewriting them,
 including snapshots created after the grace period from queued traps.
 The evaluator keeps the original group key and values to match and recover
 incidents. It saves masked fields separately so later alerts and history
-can reuse them. The job counts a snapshot as unchecked if its group key or
+can reuse them. Later alert messages and templates can mask a known group
+phrase even inside JSON or when part of the phrase is already masked.
+Individual words from the phrase alone do not identify a copy.
+
+The job counts a snapshot as unchecked if its group key or
 values still contain the original text for a masked field.
 Remaining copies and trap data the job cannot verify prevent a clean result.
 
