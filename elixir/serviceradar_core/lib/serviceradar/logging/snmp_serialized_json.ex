@@ -192,20 +192,30 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   # Translate the selected bytes of decoded message leaves back into their
   # original JSON string tokens. A literal mask or repeated word is unambiguous.
-  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy) :: [
-          TextMask.range()
-        ]
+  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy | :nested) ::
+          [
+            TextMask.range()
+          ]
   def message_ranges(slice, match, purpose), do: walk_rendered(slice, {:match, match}, purpose)
 
-  @spec rendered_ranges(String.t(), :body | :copy) :: [TextMask.range()]
+  @spec rendered_ranges(String.t(), :body | :copy | :nested) :: [TextMask.range()]
   def rendered_ranges(slice, purpose),
     do: slice |> walk_rendered(:tokens, purpose) |> Enum.reverse()
+
+  @spec rendered_key?(term(), :body | :copy | :nested) :: boolean()
+  def rendered_key?(key, purpose) do
+    key in ["body", "message"] or
+      (purpose != :body and key in ["title", "description", "group_summary"])
+  end
 
   defp walk_rendered(slice, mode, purpose) do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], ranges} = text_leaf(slice, true, ordered, {mode, purpose}, {tokens, []})
+
+        {[], ranges} =
+          text_leaf(slice, purpose != :nested, ordered, {mode, purpose}, {tokens, []})
+
         ranges
 
       {:error, _} ->
@@ -215,11 +225,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   defp text_leaf(slice, _, %Jason.OrderedObject{} = object, {_, purpose} = ctx, acc) do
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
-      rendered? =
-        key in ["body", "message"] or
-          (purpose == :copy and key in ["title", "description", "group_summary"])
-
-      text_leaf(slice, rendered?, value, ctx, {tokens, ranges})
+      text_leaf(slice, rendered_key?(key, purpose), value, ctx, {tokens, ranges})
     end)
   end
 

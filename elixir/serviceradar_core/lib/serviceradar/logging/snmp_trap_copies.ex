@@ -29,6 +29,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpCopyForms
   alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpSerializedJson
   alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapRedaction
   alias ServiceRadar.Logging.TextMask
@@ -343,12 +344,14 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     |> Enum.reduce(value, &redact_copy(&2, &1, scope))
   end
 
-  defp redact_copy(value, {:all_text, _forms, _pairs}, :traps), do: value
+  defp redact_copy(value, trap_text, scope, field \\ nil)
 
-  defp redact_copy(value, {:all_text, forms, pairs}, scope),
+  defp redact_copy(value, {:all_text, _forms, _pairs}, :traps, _), do: value
+
+  defp redact_copy(value, {:all_text, forms, pairs}, scope, _),
     do: redact_copy(value, {:text, forms, pairs}, scope)
 
-  defp redact_copy(value, trap_text, scope) when is_map(value) and not is_struct(value) do
+  defp redact_copy(value, trap_text, scope, field) when is_map(value) and not is_struct(value) do
     texts = for {k, _} <- trap_places(value), is_binary(value[k]) or is_list(value[k]), do: k
 
     Map.new(value, fn {key, nested} ->
@@ -356,15 +359,17 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
         key == "snmp" and is_map(nested) -> {key, nested}
         key in texts -> {key, nested}
         SnmpGroupKey.alert_group?(value, key) -> {key, redact_entry(key, nested, trap_text, :all)}
+        scope == :traps and rendered?(field, key) -> {key, redact_copy(nested, trap_text, scope)}
         true -> {key, redact_entry(key, nested, trap_text, scope)}
       end
     end)
   end
 
-  defp redact_copy(value, trap_text, scope) when is_list(value),
-    do: Enum.map(value, &redact_copy(&1, trap_text, scope))
+  # Lists inherit the field that holds them, even through nested arrays.
+  defp redact_copy(value, trap_text, scope, field) when is_list(value),
+    do: Enum.map(value, &redact_copy(&1, trap_text, scope, field))
 
-  defp redact_copy(value, {:trap, community, name}, scope) when is_binary(value) do
+  defp redact_copy(value, {:trap, community, name}, scope, _) when is_binary(value) do
     SecretRedaction.withhold_at_limit(fn ->
       places = places(value, scope)
       forms = if places != [], do: community_forms(community)
@@ -382,36 +387,25 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     end)
   end
 
-  # A text of one or two words can be a part of what an operator entered.
-  defp redact_copy(value, {:text, forms, pairs}, :traps) when is_binary(value) do
-    whole? = &(String.trim(value) == &1)
-
-    forms =
-      Enum.filter(
-        forms,
-        &(SnmpCopyForms.words(&1) > 2 or
-            SnmpSerializedTrap.serialized_form?(SnmpCopyForms.text(&1)) or
-            whole?.(SnmpCopyForms.text(&1)))
-      )
-
-    pairs =
-      Enum.filter(pairs, fn {left, redacted} ->
-        SnmpCopyForms.count_words(redacted) > 2 or SnmpSerializedTrap.serialized_form?(left) or
-          whole?.(left)
-      end)
-
-    redact_copy(value, {:text, forms, pairs}, :all)
+  # A phrase in operator input can coincide with a custom trap text. Only
+  # rendered fields in embedded documents identify copies there.
+  defp redact_copy(value, {:text, forms, pairs}, :traps, field)
+       when is_binary(value) and not is_nil(field) do
+    if SnmpSerializedJson.has_json?(value),
+      do: SnmpCopyForms.redact_text(value, forms, pairs, :nested),
+      else: value
   end
 
-  defp redact_copy(value, {:text, forms, pairs}, _scope) when is_binary(value) do
-    value = Enum.reduce(forms, value, &SnmpCopyForms.redact(&2, &1))
+  defp redact_copy(value, {:text, forms, pairs}, scope, _) when is_binary(value),
+    do: SnmpCopyForms.redact_text(value, forms, pairs, scope)
 
-    Enum.reduce(pairs, value, fn {form, redacted}, value ->
-      SnmpCopyForms.redact_pair(value, form, redacted)
-    end)
+  defp redact_copy(value, _trap_text, _scope, _), do: value
+
+  defp rendered?(parent, key) do
+    SnmpSerializedJson.rendered_key?(key, :copy) or
+      (parent in [nil, "input_values"] and key in ["note", "reason"]) or
+      (parent in [nil, "metadata"] and key in ["dedupe_key", "last_dedupe_key"])
   end
-
-  defp redact_copy(value, _trap_text, _scope), do: value
 
   # The words behind which `value` can show the community of a trap. In a value that is still
   # used, an operator can have entered a name like the ones of a group key.
@@ -435,7 +429,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     end
   end
 
-  defp redact_entry(_key, value, trap_text, scope), do: redact_copy(value, trap_text, scope)
+  defp redact_entry(key, value, trap_text, scope), do: redact_copy(value, trap_text, scope, key)
 
   # The community can begin with blanks, which are missing where a text was trimmed. `text`
   # begins at a place in the whole value, which shows where it was cut.

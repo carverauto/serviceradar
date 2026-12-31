@@ -304,11 +304,12 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
         key == "snmp" ->
           not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested, scope)
 
-        is_binary(nested) and SnmpSerializedTrap.open?(nested, scope) ->
-          true
-
         key in verified ->
-          false
+          # A verified trap can carry an unchecked event in its rendered text.
+          Enum.any?(
+            SnmpSerializedTrap.rendered_texts(nested),
+            &SnmpSerializedTrap.open?(&1, scope)
+          )
 
         key == "snmp.detail" and is_binary(nested) ->
           open_trap_text?("snmp.detail=" <> nested, scope)

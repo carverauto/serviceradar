@@ -22,6 +22,24 @@ defmodule ServiceRadar.Logging.StoredTrapRedactionTest do
     }
   end
 
+  test "a verified outer trap cannot vouch for a serialized trap in a pending array" do
+    attrs = %{"snmp" => %{"community" => "[REDACTED]", "varbinds" => []}}
+    event = %{"unmapped" => %{"log_attributes" => attrs}}
+    bad = ~s({"event":"trap","snmp":{"community":"example-pending"},})
+    masked = ~s({"event":"trap","snmp":{"community":"[REDACTED]"}})
+
+    for {key, outer} <- [{"body", %{"attributes" => attrs}}, {"message", event}],
+        wrap <- [&Function.identity/1, &Jason.encode!(%{"body" => &1})] do
+      row = fn text ->
+        values = ["ordinary message", [nil, wrap.(text)]]
+        %{"payload" => Jason.encode!(Map.put(outer, key, values))}
+      end
+
+      refute StoredTrapRedaction.checked?(row.(bad), ["payload"], nil)
+      assert StoredTrapRedaction.checked?(row.(masked), ["payload"], nil)
+    end
+  end
+
   test "redacts a trap's log row and names the text that copies repeat" do
     row = %{
       "body" => @head <> "example-community",

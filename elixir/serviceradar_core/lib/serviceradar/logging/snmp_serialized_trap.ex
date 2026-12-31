@@ -117,28 +117,33 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
           String.t(),
           [TextMask.range()],
           :plain | :rendered_json | :serialized_trap,
+          :copy | :nested,
           (String.t() -> [TextMask.range()])
         ) :: [TextMask.range()]
-  def scoped_copy_ranges(text, raw, :plain, decoded), do: scoped_ranges(text, raw, decoded, :copy)
+  def scoped_copy_ranges(text, raw, :plain, purpose, decoded),
+    do: scoped_ranges(text, raw, decoded, purpose)
 
-  def scoped_copy_ranges(text, raw, :serialized_trap, decoded) do
+  def scoped_copy_ranges(text, raw, :serialized_trap, _purpose, decoded) do
     if String.contains?(text, "\\"),
       do: raw ++ decoded_doc_ranges(text, complete_docs(text), decoded, :copy),
       else: raw
   end
 
-  def scoped_copy_ranges(text, raw, :rendered_json, decoded) do
+  def scoped_copy_ranges(text, raw, :rendered_json, purpose, decoded) do
     docs = complete_docs(text)
-    rendered = rendered_doc_ranges(text, docs, :copy)
+    rendered = rendered_doc_ranges(text, docs, purpose)
 
-    reject_inside_docs(raw, docs) ++
-      keep_inside(raw, rendered) ++ decoded_doc_ranges(text, docs, decoded, :copy)
+    outside(raw, docs, purpose) ++
+      keep_inside(raw, rendered) ++ decoded_doc_ranges(text, docs, decoded, purpose)
   end
 
   defp scoped_ranges(text, raw, decoded, purpose) do
     docs = complete_docs(text)
-    reject_inside_docs(raw, docs) ++ decoded_doc_ranges(text, docs, decoded, purpose)
+    outside(raw, docs, purpose) ++ decoded_doc_ranges(text, docs, decoded, purpose)
   end
+
+  defp outside(_raw, _docs, :nested), do: []
+  defp outside(raw, docs, _purpose), do: reject_inside_docs(raw, docs)
 
   defp complete_docs(text),
     do:

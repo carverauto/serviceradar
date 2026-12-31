@@ -118,23 +118,52 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   def count_words(redacted),
     do: redacted |> String.replace(SecretRedaction.redacted(), " ") |> String.split() |> length()
 
-  @doc "Redacts the communities of each copy of the text in `value`."
-  @spec redact(String.t(), t()) :: String.t()
-  def redact(value, form) do
-    ranges = copy_ranges(value, form, form_kind(form))
+  @doc "Masks copies in a stored text, an active input or only rendered fields nested in that input."
+  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps | :nested) ::
+          String.t()
+  def redact_text(value, forms, pairs, scope) do
+    {forms, pairs} = if scope == :all, do: {forms, pairs}, else: active_forms(value, forms, pairs)
+    value = Enum.reduce(forms, value, &redact(&2, &1, scope))
+
+    Enum.reduce(pairs, value, fn {form, redacted}, value ->
+      redact_pair(value, form, redacted, scope)
+    end)
+  end
+
+  # A text of one or two words can be a part of what an operator entered.
+  defp active_forms(value, forms, pairs) do
+    whole? = &(String.trim(value) == &1)
+
+    forms =
+      Enum.filter(
+        forms,
+        &(words(&1) > 2 or SnmpSerializedTrap.serialized_form?(text(&1)) or whole?.(text(&1)))
+      )
+
+    pairs =
+      Enum.filter(pairs, fn {left, redacted} ->
+        count_words(redacted) > 2 or SnmpSerializedTrap.serialized_form?(left) or whole?.(left)
+      end)
+
+    {forms, pairs}
+  end
+
+  defp redact(value, form, scope) do
+    ranges = copy_ranges(value, form, form_kind(form), scope)
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
 
-  @doc "Redacts each copy of a pre-redacted `form` in `value`."
-  @spec redact_pair(String.t(), String.t(), String.t()) :: String.t()
-  def redact_pair(value, form, redacted) do
-    case SnmpSerializedJson.relative_mask_ranges(form, redacted) do
-      [_ | _] = ranges ->
-        if TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted,
-          do: redact(value, new(form, ranges, false)),
-          else: redact_raw_pair(value, form, redacted)
+  defp redact_pair(value, form, redacted, scope) do
+    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
 
-      [] ->
+    cond do
+      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
+        redact(value, new(form, ranges, false), scope)
+
+      scope == :nested ->
+        value
+
+      true ->
         redact_raw_pair(value, form, redacted)
     end
   end
@@ -150,7 +179,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
     TextMask.mask(value, ranges, redacted)
   end
 
-  defp copy_ranges(value, form, kind) do
+  defp copy_ranges(value, form, kind, scope) do
     found = matches(value, form)
 
     cond do
@@ -161,7 +190,15 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
         []
 
       true ->
-        SnmpSerializedTrap.scoped_copy_ranges(value, found, kind, &copy_ranges(&1, form, kind))
+        purpose = if scope == :nested, do: :nested, else: :copy
+
+        SnmpSerializedTrap.scoped_copy_ranges(
+          value,
+          found,
+          kind,
+          purpose,
+          &copy_ranges(&1, form, kind, :all)
+        )
     end
   end
 
