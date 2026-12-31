@@ -118,9 +118,10 @@ stdin. Grant the package user read access to the published snapshots and
 traversal of their parent directories only. Keep Docker socket access and
 collector management separate. The companion does not install a collector.
 
-The importer requires an authenticated agent bundle, checks the mTLS
-key pair, writes private configuration and refuses to replace an existing
-enrollment. Remove temporary copies of the enrollment JSON, header and
+Use only the bundle fetched from your authenticated stack. The importer
+checks the mTLS key pair and parses the CA bundle but cannot authenticate
+the archive's source. It writes private configuration and refuses to replace
+an existing enrollment. Remove temporary copies of the enrollment JSON, header and
 bundle on both machines after successful import. Start **ServiceRadar
 Agent** in Package Center. Confirm the new agent in ServiceRadar, record
 its UID and assign [both monitoring workloads](README.md#optional-native-agent-on-dsm).
@@ -147,9 +148,13 @@ or fails three consecutive starts, the supervisor can restore the previous
 executable. Check the rollout error and active version before retrying.
 Repeated crashes without a pending release leave the package stopped.
 Recover the gateway or repair the configuration and start it explicitly.
-Keep the private directory intact. A companion SPK upgrade that changes
-the updater digest requires an administrator to retire the verified old
-helper and provision the new one while the service is stopped.
+Keep the private directory intact. The seed initializes a new runtime
+only. Upgrading the companion SPK preserves the active agent. If the
+updater digest changes, stop the companion and have an administrator
+verify and remove only the old helper as described under [Remove](#remove)
+before upgrading. The install hooks reject a mismatched helper. Provision
+the new helper with its new digest, leaving the runtime link in place,
+before starting the companion.
 
 ## Remove
 

@@ -82,11 +82,16 @@ from earlier trials. Do not install it over a named-volume deployment.
 The package keeps private state under `/var/packages/ServiceRadar/var/data`
 on its installation volume. Individual containers receive only the bind
 mounts they need. Stop the package before taking a consistent backup and
-preserve file ownership and permissions.
+preserve file ownership, permissions and hidden files, including the
+`.agent-mode` marker written on new installs.
 
-Uninstall keeps data by default. Reinstall on the same volume and use the
-previous login even though the install wizard asks for a password.
-Missing or conflicting wizard selections also keep data.
+Uninstall keeps data by default. Missing or conflicting wizard selections
+also keep data. Reinstall on the same volume with the same agent mode and
+use the previous login even though the install wizard asks for a password.
+Upgrades and reinstalls reject conflicting or ambiguous storage. Older
+data without a marker is accepted only in bundled mode with the
+`bootstrap`, `agent-data` and `agent-checkers` directories intact.
+Switching modes requires a fresh installation.
 
 If you confirm permanent deletion, the uninstall hook moves only the private
 data directory into DSM temporary storage on the same filesystem. The hook
@@ -108,14 +113,16 @@ bazel run --config=remote --platforms=@platforms//host //build/packaging/synolog
 ```
 
 The project omits the agent container and its private data and checker
-directories. Keep the same mode on upgrades and when reinstalling over
-retained data. Switching modes in place is unsupported. Keep the bundled
+directories. See [Data and uninstall](#data-and-uninstall) for retained
+storage requirements. Keep the bundled
 agent if you depend on its raw socket privileges for ICMP or traceroute.
 
 1. Check that TCP 50052 and 50053 are free on `127.0.0.1` in addition to
    the web port. Install and start the stack first. Confirm Container
-   Manager shows the gateway, with no `agent` service. Both additional
-   ports bind only to loopback unless you opt into remote agents below.
+   Manager shows the gateway, with no `agent` service. Both ports bind to
+   loopback. The [remote agent options](#optional-remote-agents) also
+   publish TCP 50052 on the LAN. TCP 50053 stays local, so remote agents
+   need separate connectivity for artifact delivery.
 2. Follow the [companion setup](companion.md) to install ServiceRadarAgent,
    import its own enrollment bundle and start the package. Use the
    NAS address for host monitoring. The importer sets `gateway_addr` to
@@ -130,17 +137,8 @@ agent if you depend on its raw socket privileges for ICMP or traceroute.
    service IP and its known listening port. Confirm new CPU or memory
    samples on the NAS device and a successful connection result from this
    agent. The package's own readiness check does not verify monitoring.
-4. Target only this agent with a different signed Linux amd64 version in
-   **Settings > Agents > Releases**. Confirm the new executable digest and
-   version as described in the companion guide. Restart ServiceRadarAgent
-   in Package Center. Verify the same UID, activated version and fresh
-   results for both monitoring jobs after restart. Missing or stale results
-   mean the rollout still needs investigation.
-
-With `--agent-host` and `--lan-ip`, remote bundles advertise the chosen
-DNS name on TCP 50052. The companion importer still sets its own address
-to loopback. Release artifact delivery on TCP 50053 stays local even in
-this mode. Remote agents need separate connectivity for artifact delivery.
+4. Follow the [companion rollout checks](companion.md#update-and-verify)
+   to verify activation and both monitoring jobs after restart.
 
 ## Optional remote agents
 
