@@ -29,7 +29,7 @@ esac
 """
 
 
-def pack(files):
+def pack(files, *, executables=()):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as archive:
         for name, content in sorted(files.items()):
@@ -39,7 +39,7 @@ def pack(files):
                 item.mode = 0o755
                 archive.addfile(item)
             else:
-                item.mode = 0o755 if name.startswith("scripts/") or name.endswith(".sh") else 0o644
+                item.mode = 0o755 if name in executables or name.startswith("scripts/") or name.endswith(".sh") else 0o644
                 item.size = len(content)
                 archive.addfile(item, io.BytesIO(content))
     return output.getvalue()
@@ -184,7 +184,7 @@ def configure_agent_releases(services):
 
 
 def require_enrollment_signing(services):
-    """A gateway without signed onboarding bundles cannot enroll remote agents."""
+    """Agents outside the project require signed onboarding tokens."""
     web = services["web-ng"]
     bootstrap = services["config-updater"]
     signing = "/etc/serviceradar/onboarding-signing"
@@ -196,12 +196,10 @@ def require_enrollment_signing(services):
             or any(entry.partition("=")[0] == setting for entry in env)
             or mount + ":ro" not in web.get("volumes", [])
             or mount not in bootstrap.get("volumes", [])):
-        raise ValueError("remote agents require a Compose release with persistent enrollment signing")
+        raise ValueError("native and remote agents require a Compose release with persistent enrollment signing")
 
 
-def agent_access(services, host, lan_ip):
-    if host is None and lan_ip is None:
-        return
+def remote_address(host, lan_ip):
     label = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
     if (not host or not lan_ip or len(host) > 253 or not re.fullmatch(rf"(?:{label}\.)+[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]", host)
             or len(host.split(".")[-1]) > 63):
@@ -209,20 +207,38 @@ def agent_access(services, host, lan_ip):
     address = ipaddress.IPv4Address(lan_ip)
     if not address.is_private or address.is_loopback or address.is_link_local or address.is_reserved or address.is_unspecified:
         raise ValueError("expected a private NAS LAN address")
+    return address
+
+
+def agent_access(services, host, lan_ip, native_agent):
+    if host is None and lan_ip is None and not native_agent:
+        return
+    ports = []
+    settings = {"SERVICERADAR_GATEWAY_SERVER_NAME": "agent-gateway.serviceradar"}
+    if host is not None or lan_ip is not None:
+        address = remote_address(host, lan_ip)
+        ports.append(f"{address}:50052:50052")
+        settings.update({
+            "PHX_HOST": host,
+            "PHX_CHECK_ORIGIN": f"https://{host},http://localhost:18080,http://127.0.0.1:18080",
+        })
     require_enrollment_signing(services)
-    services["agent-gateway"]["ports"] = [f"{address}:50052:50052"]
+    gateway = services["agent-gateway"]
+    if native_agent:
+        ports.extend(["127.0.0.1:50052:50052", "127.0.0.1:50053:50053"])
+        ensure_settings(gateway, {"GATEWAY_GRPC_PORT": "50052"})
+        # The port in the release command must match the gateway listener.
+        for name in ("agent-gateway", "core-elx", "web-ng"):
+            ensure_settings(services[name], {"GATEWAY_ARTIFACT_PORT": "50053"})
+
+    gateway["ports"] = ports
     web = services["web-ng"]
-    settings = {
-        "PHX_HOST": host,
-        "PHX_CHECK_ORIGIN": f"https://{host},http://localhost:18080,http://127.0.0.1:18080",
-        "SERVICERADAR_GATEWAY_ADDR": host + ":50052",
-        "SERVICERADAR_GATEWAY_SERVER_NAME": "agent-gateway.serviceradar",
-    }
+    settings["SERVICERADAR_GATEWAY_ADDR"] = (host or "127.0.0.1") + ":50052"
     env = [v for v in web.get("environment", []) if v.partition("=")[0] not in settings]
     web["environment"] = env + [f"{key}={value}" for key, value in settings.items()]
 
 
-def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners()):
+def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners(), native_agent=False):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for item in archive:
@@ -241,6 +257,11 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
         raise ValueError("release version and core image differ")
     # Fresh installations have no PG16 data. Never grant containers the NAS socket.
     del services["cnpg-migrator"]
+    if native_agent:
+        services.pop("agent", None)
+        files.pop("serviceradar/docker/compose/agent.mtls.json", None)
+        for name in ("agent-data", "agent-checkers"):
+            project["volumes"].pop(name, None)
     for name, service in list(services.items()):
         if name == "trapd":
             if listeners.trap is None:
@@ -259,6 +280,8 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
                 for entry in env
             ]
         dependencies = service.get("depends_on", {})
+        if native_agent and "agent" in dependencies:
+            raise ValueError(f"{name} depends on agent and cannot run in native mode")
         dependencies.pop("cnpg-migrator", None)
         if not dependencies:
             service.pop("depends_on", None)
@@ -281,8 +304,8 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
     configure_agent_releases(services)
     if listeners.selected:
         listeners.publish(files, services, lan_ip, agent_host)
-    if agent_host is not None or not listeners.selected:
-        agent_access(services, agent_host, lan_ip)
+    gateway_ip = lan_ip if agent_host is not None or not listeners.selected else None
+    agent_access(services, agent_host, gateway_ip, native_agent)
     bind_storage(project)
     if version in {"1.15.1", "1.16.1", "1.16.2"}:
         if not services["web-ng"]["image"].endswith(":v" + version):
@@ -294,8 +317,30 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
     return files
 
 
-def package(source, version, revision, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners()):
-    project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip, listeners=listeners)
+def agent_mode_check(native_agent):
+    """The two agent directories are exclusive to the bundled installation."""
+    expected = b"native" if native_agent else b"bundled"
+    return b"""#!/bin/sh
+set -eu
+data="${SYNOPKG_PKGVAR:-/var/packages/ServiceRadar/var}/data"
+if [ -e "$data" ] || [ -L "$data" ]; then
+    mode=bundled
+    if [ -d "$data/onboarding-signing" ] && [ -d "$data/bootstrap" ] &&
+       [ ! -e "$data/agent-data" ] && [ ! -e "$data/agent-checkers" ]; then
+        mode=native
+    fi
+    if [ "$mode" != """ + expected + b""" ]; then
+        echo "Keep the existing agent mode. Switching modes requires a fresh installation." >&2
+        exit 1
+    fi
+fi
+"""
+
+
+def package(source, version, revision, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners(), native_agent=False):
+    project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip,
+                            listeners=listeners, native_agent=native_agent)
+    guard = agent_mode_check(native_agent)
     payload = gzip.compress(pack(project), mtime=0)
     resource = {"docker-project": {"projects": [{
         "name": "serviceradar",
@@ -319,14 +364,15 @@ startable="yes"
         "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
         "WIZARD_UIFILES/uninstall_uifile": wizard.uninstall_ui(),
         "scripts/preuninst": wizard.PREUNINST,
-        "scripts/preinst": wizard.VALIDATE,
-        "scripts/postinst": wizard.postinst(yaml.safe_load(project["serviceradar/compose.yaml"])["services"]),
+        "scripts/preupgrade": guard,
+        "scripts/preinst": guard + wizard.VALIDATE,
+        "scripts/postinst": guard + wizard.postinst(yaml.safe_load(project["serviceradar/compose.yaml"])["services"]),
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),
         "scripts/start-stop-status": STATUS,
     }
-    for step in ("postuninst", "preupgrade", "postupgrade"):
+    for step in ("postuninst", "postupgrade"):
         members["scripts/" + step] = b"#!/bin/sh\nexit 0\n"
     return pack(members)
 
@@ -335,6 +381,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--revision", type=int, default=1)
+    parser.add_argument("--native-agent", action="store_true",
+                        help="use a separately enrolled DSM agent instead of the bundled container on fresh installs")
     parser.add_argument("--agent-host", help="DNS name served by the trusted DSM HTTPS reverse proxy")
     parser.add_argument("--lan-ip", help="NAS LAN IPv4 address for selected listeners or the agent gateway")
     parser.add_argument("--syslog-port", type=int, help="publish syslog on this TCP and UDP port")
@@ -354,7 +402,7 @@ def main():
     listeners = ingest.Listeners(syslog=args.syslog_port, otlp=args.otlp_port, trap=args.trap_port)
     try:
         content = package(data, version, args.revision, agent_host=args.agent_host,
-                          lan_ip=args.lan_ip, listeners=listeners)
+                          lan_ip=args.lan_ip, listeners=listeners, native_agent=args.native_agent)
     except ValueError as error:
         parser.error(str(error))
     output.write_bytes(content)

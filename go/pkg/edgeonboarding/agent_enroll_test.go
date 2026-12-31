@@ -33,7 +33,7 @@ func TestMergeEnvOverridesAddsSafeSettingToEmptyFile(t *testing.T) {
 
 func TestExtractBundleReadsOptionalOverridesFile(t *testing.T) {
 	t.Parallel()
-	payload, err := extractBundle(testAgentBundle(t, "SAFE_SETTING=test-key\n"))
+	payload, err := ReadAgentBundle(testAgentBundle(t, "SAFE_SETTING=test-key\n"))
 	require.NoError(t, err)
 	assert.Equal(t, "SAFE_SETTING=test-key\n", string(payload.EnvOverrides))
 }
@@ -41,9 +41,9 @@ func TestExtractBundleReadsOptionalOverridesFile(t *testing.T) {
 func TestExtractAgentBundleIgnoresCollectorCredentials(t *testing.T) {
 	t.Parallel()
 
-	plain, err := extractBundle(testAgentBundleWith(t))
+	plain, err := ReadAgentBundle(testAgentBundleWith(t))
 	require.NoError(t, err)
-	withExtra, err := extractBundle(testAgentBundleWith(t, withNATSCreds("collector-only")))
+	withExtra, err := ReadAgentBundle(testAgentBundleWith(t, withNATSCreds("collector-only")))
 	require.NoError(t, err)
 	require.Equal(t, plain, withExtra)
 }
@@ -201,7 +201,7 @@ func TestEnrollAgentPublishesRootTrustOutsideRenewableCerts(t *testing.T) {
 		// Only the downloaded config reveals this non-default destination.
 		err = publishAgentBundle(t.Context(), EnrollOptions{
 			ConfigPath: config, NATSCredsPath: creds, HostIP: "192.0.2.8", RestartService: noopRestartService,
-		}, &bundlePayload{ConfigJSON: bundleCfg, CAChain: ca})
+		}, &AgentBundle{ConfigJSON: bundleCfg, CAChain: ca})
 		require.ErrorIs(t, err, errAgentDestinationInvalid)
 		require.ErrorContains(t, err, "component-key.pem")
 		require.JSONEq(t, string(priorCfg), readFile(t, config))

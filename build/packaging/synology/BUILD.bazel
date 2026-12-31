@@ -84,3 +84,45 @@ py_test(
         "@rules_python//python/runfiles",
     ],
 )
+
+_COMPANION_SRCS = [
+    "companion.py",
+    "ingest.py",
+    "spk.py",
+    "wizard.py",
+]
+
+_COMPANION_ICONS = [
+    "PACKAGE_ICON.PNG",
+    "PACKAGE_ICON_256.PNG",
+]
+
+py_binary(
+    name = "companion",
+    srcs = _COMPANION_SRCS,
+    data = _COMPANION_ICONS + [
+        "//go/cmd/dsm-agent:dsm_agent",
+        "//go/cmd/dsm-seed:dsm_seed",
+        "//go/pkg/agent:release_signing_key.txt",
+    ],
+    env = {
+        "AGENT_RELEASE_KEY_PATH": "$(rlocationpath //go/pkg/agent:release_signing_key.txt)",
+        "DSM_AGENT": "$(rlocationpath //go/cmd/dsm-agent:dsm_agent)",
+        "DSM_SEED": "$(rlocationpath //go/cmd/dsm-seed:dsm_seed)",
+    },
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_test(
+    name = "companion_test",
+    size = "small",
+    srcs = _COMPANION_SRCS + ["companion_test.py"],
+    data = _COMPANION_ICONS,
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)

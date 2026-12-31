@@ -3,8 +3,11 @@
 This target wraps a trusted, checksummed ServiceRadar Compose release from
 the same source version. It is for fresh installations on x86_64 DSM 7.2.1-69057+
 with Container Manager 20.10.23-1432+. It does not migrate pre-existing
-Compose projects. By default, the SPK publishes only the web interface
-on loopback. You can enable [remote agents](#optional-remote-agents) and
+Compose projects. By default, the SPK publishes only the web interface on
+loopback. The bundled agent updates with the stack image. To update the local
+agent through Agent Releases, choose the
+[native agent](#optional-native-agent-on-dsm) before installing. You can
+enable [remote agents](#optional-remote-agents) and
 [ingestion listeners](#optional-ingestion-listeners) independently.
 The result is unsigned. Do not disable DSM signature checks or change global
 trust settings to install it.
@@ -28,9 +31,8 @@ builder fills in missing settings even when packaging older Compose archives.
 Web-ng verifies release manifests with the public key embedded in ServiceRadar
 agents. The gateway uses its own client certificate to retrieve mirrored
 artifacts from DataService over mTLS. The build rejects conflicting settings
-or a missing read-only gateway certificate mount. These settings leave the
-Docker agent, enrollment and published ports unchanged. Native agent release
-activation on DSM remains unverified.
+or a missing read-only gateway certificate mount. Release verification alone
+leaves the Docker agent, enrollment and published ports unchanged.
 
 ## Install and test
 
@@ -54,7 +56,8 @@ need verification.
    `ssh -L 18080:127.0.0.1:18080 user@nas.example.com`. Open
    <http://localhost:18080> and sign in as `root@localhost` with the password
    you chose in Package Center. The SSH account needs local forwarding to
-   `127.0.0.1:18080`. Confirm the local agent connects.
+   `127.0.0.1:18080`. Confirm the bundled agent connects, or follow the
+   [native setup](#optional-native-agent-on-dsm) to enroll the companion.
 4. Stop the package in Package Center. Verify the project stops and the URL
    becomes unreachable. Start it again and verify the same login and data.
    Back up the package data before upgrades or removal. Do not use uninstall as
@@ -92,6 +95,53 @@ the staged data during uninstall. This permanently deletes database records,
 history, configuration, credentials and keys. Older named volumes and backups
 stored outside the data directory are unaffected.
 
+## Optional native agent on DSM
+
+Choose this mode for a fresh stack with one local agent managed through
+**Settings > Agents > Releases**. Fresh single-agent installs still need
+end-to-end DSM validation. Build with a matching Compose release that
+provisions a persistent enrollment signing key.
+
+```sh
+bazel run --config=remote --platforms=@platforms//host //build/packaging/synology:spk -- \
+  "$PWD/serviceradar-compose-$(cat VERSION).tar.gz" --revision 2 --native-agent
+```
+
+The project omits the agent container and its private data and checker
+directories. Keep the same mode on upgrades and when reinstalling over
+retained data. Switching modes in place is unsupported. Keep the bundled
+agent if you depend on its raw socket privileges for ICMP or traceroute.
+
+1. Check that TCP 50052 and 50053 are free on `127.0.0.1` in addition to
+   the web port. Install and start the stack first. Confirm Container
+   Manager shows the gateway, with no `agent` service. Both additional
+   ports bind only to loopback unless you opt into remote agents below.
+2. Follow the [companion setup](companion.md) to install ServiceRadarAgent,
+   import its own enrollment bundle and start the package. Use the
+   NAS address for host monitoring. The importer sets `gateway_addr` to
+   `127.0.0.1:50052` and `gateway_security.server_name` to
+   `agent-gateway.serviceradar` in
+   `/var/packages/ServiceRadarAgent/var/private/config/agent.json`.
+   Both the control and release artifact connections use mTLS and must
+   verify this gateway identity against the enrollment CA.
+3. Record the agent UID and version. Target the NAS with a Host Health
+   profile. Under **Settings > Networks**, assign a `tcp_connect` group
+   to just this UID using **Selected agents**. Use a single approved local
+   service IP and its known listening port. Confirm new CPU or memory
+   samples on the NAS device and a successful connection result from this
+   agent. The package's own readiness check does not verify monitoring.
+4. Target only this agent with a different signed Linux amd64 version in
+   **Settings > Agents > Releases**. Confirm the new executable digest and
+   version as described in the companion guide. Restart ServiceRadarAgent
+   in Package Center. Verify the same UID, activated version and fresh
+   results for both monitoring jobs after restart. Missing or stale results
+   mean the rollout still needs investigation.
+
+With `--agent-host` and `--lan-ip`, remote bundles advertise the chosen
+DNS name on TCP 50052. The companion importer still sets its own address
+to loopback. Release artifact delivery on TCP 50053 stays local even in
+this mode. Remote agents need separate connectivity for artifact delivery.
+
 ## Optional remote agents
 
 Set `NAS_LAN_IPV4` to the private IPv4 address of the NAS. Add
@@ -110,8 +160,8 @@ Use a matching Compose release that provisions a persistent enrollment signing
 key through config-updater. For remote enrollment, the builder rejects archives
 that lack this setup or override the key file with an inline setting, even
 an empty one. It stops before writing the SPK. This check applies even
-when remote agents and ingestion listeners are enabled together. Local-only
-and listener-only builds do not require enrollment signing.
+when remote agents and ingestion listeners are enabled together. Builds
+with the bundled agent and no remote agents can omit enrollment signing.
 
 Use that HTTPS origin when creating an agent package. The remote agent
 downloads its bundle over HTTPS and connects to the same DNS name on

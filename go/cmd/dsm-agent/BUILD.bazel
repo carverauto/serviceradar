@@ -1,0 +1,41 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dsm_agent_lib",
+    srcs = [
+        "configure.go",
+        "main.go",
+        "runtime.go",
+        "supervisor.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/dsm-agent",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//go/pkg/agent",
+        "//go/pkg/agent/updaterflags",
+        "//go/pkg/edgeonboarding",
+    ],
+)
+
+go_binary(
+    name = "dsm_agent",
+    embed = [":dsm_agent_lib"],
+    goarch = "amd64",
+    goos = "linux",
+    pure = "on",
+    static = "on",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dsm_agent_test",
+    size = "medium",
+    srcs = [
+        "configure_test.go",
+        "supervisor_test.go",
+    ],
+    embed = [":dsm_agent_lib"],
+    deps = [
+        "//go/pkg/agent",
+    ],
+)

@@ -1,0 +1,173 @@
+# ServiceRadar Agent for DSM
+
+This experimental x86-64 companion runs one native Linux agent under
+[DSM's systemd user unit worker](https://help.synology.com/developer-guide/resource_acquisition/systemd_user_unit.html).
+Use it with a [fresh native-mode stack](README.md#optional-native-agent-on-dsm).
+The stack supplies the local mTLS gateway and stores the release artifacts.
+The agent keeps its own enrollment and active executable across restarts.
+The default Compose agent still updates with the Compose images.
+
+## Build from a signed release
+
+On a trusted build host, choose a stable release that includes the agent
+manifest and detached signature. Run from the repository root. Use a new
+output directory for each release.
+
+```sh
+version=$(cat VERSION)
+out="$PWD/dsm-$version"
+mkdir -m 700 "$out"
+gh release download "v$version" --repo carverauto/serviceradar -D "$out" \
+  -p "serviceradar-agent_${version}_linux_amd64.tar.gz" \
+  -p serviceradar-agent-release-manifest.json \
+  -p serviceradar-agent-release-manifest.sig
+bazel run --config=remote -c opt --platforms=@platforms//host \
+  //build/packaging/synology:companion -- \
+  "$out/serviceradar-agent_${version}_linux_amd64.tar.gz" --revision 1
+```
+
+The builder verifies the manifest against the agent's embedded signing
+public key, checks the archive SHA-256 and packages its Linux amd64
+executable with the DSM supervisor. Keep the printed **Updater SHA-256**
+and the SPK checksum from the trusted build host. The SPK itself is
+unsigned. Use a trusted transfer, verify the checksum and leave DSM's
+global trust settings unchanged. No enrollment or private key ships in
+either SPK.
+
+## Install the companion
+
+1. Start the fresh native-mode ServiceRadar stack. Verify its health and
+   confirm it has no bundled agent. Never install a second stack to test
+   this package.
+2. Check that both `/var/lib/serviceradar` and
+   `/usr/local/bin/serviceradar-agent-updater` are absent, including
+   dangling symlinks. Stop here if either path belongs to another install.
+3. In Package Center, choose **Manual Install**, select
+   `ServiceRadarAgent-<version>-0001.spk` and clear **Run after installation**.
+   Complete the one-time host setup below before starting the service.
+
+Published Linux agents have fixed runtime and updater paths. In an
+administrator's root shell set `UPDATER_SHA256` to the trusted build's
+updater digest. The following commands stage a regular root-owned helper
+without setuid or setgid and link the package's private data directory.
+They refuse to replace existing paths. Keep a record of these two paths
+and the digest for removal.
+
+```sh
+(
+  set -eu
+  umask 077
+  p=/var/packages/ServiceRadarAgent
+  updater=/usr/local/bin/serviceradar-agent-updater
+  runtime=/var/lib/serviceradar
+  test -n "$UPDATER_SHA256"
+  test ! -e "$runtime" && test ! -L "$runtime" || exit 1
+  test ! -e "$updater" && test ! -L "$updater" || exit 1
+  test ! -L "$p/var/private"
+  test "$(stat -c '%u:%a' "$p/var/private")" = "$(id -u ServiceRadarAgent):700"
+  tmp=$(mktemp /usr/local/bin/.serviceradar-updater.XXXXXX)
+  trap 'unlink "$tmp"' EXIT
+  cat "$p/target/bin/serviceradar-agent-updater" > "$tmp"
+  printf '%s  %s\n' "$UPDATER_SHA256" "$tmp" | sha256sum -c -
+  chmod 755 "$tmp"
+  ln -T "$tmp" "$updater"
+  ln -sT "$p/var/private" "$runtime"
+)
+```
+
+The package account runs the helper. Never run it as root. A system
+update that removes either path prevents startup. Inspect the remaining
+path and its ownership before restoring only the missing one.
+
+## Enroll once
+
+Use the JavaScript `serviceradar-cli` authenticated to this stack with
+permission to issue an agent package. The example uses an SSH tunnel to
+the stack's loopback web port and requires jq and curl. Choose a unique
+label. Keep the output in a new private directory. Fetch the bundle
+once using the complete signed onboarding token.
+
+```sh
+(
+  set -eu
+  umask 077
+  url=http://127.0.0.1:18080
+  mkdir -m 700 agent-enrollment
+  cd agent-enrollment
+  serviceradar-cli edge package create --instance "$url" --label nas-example \
+    --component-type agent --security-mode mtls --json > enrollment.json
+  id=$(jq -er '.package.package_id' enrollment.json)
+  jq -er '.onboarding_token | select(length > 0) | "X-ServiceRadar-Download-Token: " + .' enrollment.json > token.header
+  curl --noproxy '*' --fail --silent --show-error -X POST -H @token.header \
+    -H 'Accept: application/gzip' "$url/api/edge-packages/$id/bundle" -o bundle.tar.gz
+)
+```
+
+Transfer the bundle privately to a directory accessible only to the
+administrator on the NAS. In that directory, set `NAS_LAN_IPV4` to the
+NAS address and run the following from the administrator's root shell.
+
+```sh
+sudo -u ServiceRadarAgent /usr/local/bin/serviceradar-agent-updater \
+  configure --host-ip "$NAS_LAN_IPV4" < bundle.tar.gz
+```
+
+For an existing independent Workload Identity collector, append
+`--snapshot /absolute/path/to/latest.json` to configure before redirecting
+stdin. Grant the package user read access to the published snapshots and
+traversal of their parent directories only. Keep Docker socket access and
+collector management separate. The companion does not install a collector.
+
+The importer requires an authenticated agent bundle, checks the mTLS
+key pair, writes private configuration and refuses to replace an existing
+enrollment. Remove temporary copies of the enrollment JSON, header and
+bundle on both machines after successful import. Start **ServiceRadar
+Agent** in Package Center. Confirm the new agent in ServiceRadar, record
+its UID and assign [both monitoring workloads](README.md#optional-native-agent-on-dsm).
+
+## Update and verify
+
+1. Under **Settings > Agents > Releases**, publish a different signed
+   release with a Linux amd64 artifact. Select only the enrolled NAS
+   agent for rollout. Check the selected UID and target count before
+   starting. Confirm a command was dispatched.
+2. Wait for gateway confirmation and verify that the same UID reports
+   the target version. On the NAS, check
+   `readlink /var/lib/serviceradar/agent/current` and compare
+   `sha256sum /proc/<agent-pid>/exe` with the executable extracted from
+   the independently verified release archive. The archive and executable
+   have different digests.
+3. Check fresh host measurements and a new local job result. Stop and
+   start the companion in Package Center. Confirm the same UID, executable
+   and new results from both workloads. The separate collector should
+   continue refreshing its snapshot during the stop.
+
+If a pending candidate fails to confirm before its activation deadline
+or fails three consecutive starts, the supervisor can restore the previous
+executable. Check the rollout error and active version before retrying.
+Repeated crashes without a pending release leave the package stopped.
+Recover the gateway or repair the configuration and start it explicitly.
+Keep the private directory intact. A companion SPK upgrade that changes
+the updater digest requires an administrator to retire the verified old
+helper and provision the new one while the service is stopped.
+
+## Remove
+
+Stop the companion. Back up the private package data securely if needed
+and revoke a retired enrollment in ServiceRadar. Remove only the two
+administrator-created paths recorded during installation. Check that
+`readlink /var/lib/serviceradar` exactly matches
+`/var/packages/ServiceRadarAgent/var/private` before unlinking that
+symlink. For the helper, verify it is a regular file, owned by root
+with mode 0755, with the recorded SHA-256 before unlinking it. If
+either check fails, stop and investigate. Never recursively remove the
+runtime path. Uninstall **ServiceRadar Agent** in Package Center.
+Manage the separate collector and the ServiceRadar stack independently.
+
+## Acceptance on an existing test deployment
+
+Use a separate test enrollment with its own assignments and a reachable
+local mTLS gateway. Leave existing agents and the stack running. Exercise
+the lifecycle and signed rollout checks above, then retire only the trial
+enrollment and companion package. Verify a clean single-agent stack
+separately on an unused host.

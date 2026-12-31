@@ -390,7 +390,7 @@ func TestEnrollAgentRejectsInvalidLegacyCredsCandidates(t *testing.T) {
 	token, err := EncodeToken("pkg-legacy-creds", "download-token", server.URL)
 	require.NoError(t, err)
 
-	bundle := &bundlePayload{
+	bundle := &AgentBundle{
 		ConfigJSON:    []byte(`{"agent_id":"agent-enrolled","partition":"edge-a","host_ip":"192.0.2.10"}`),
 		ComponentCert: []byte("cert"), ComponentKey: []byte("key"), CAChain: []byte("ca"),
 	}
