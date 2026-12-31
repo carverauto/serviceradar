@@ -5,6 +5,15 @@ NATS credential on the agent. Use this procedure only when an operator has
 deliberately selected `output.backend = "jetstream"` for an add-on assigned to
 an active, connected EdgeSite with a registered leaf URL.
 
+New edge deployments run the leaf as the `nats-leaf` native add-on
+(`serviceradar-addon-nats-leaf`), supervised by `serviceradar-agent`. The
+standalone `serviceradar-nats` OS package is retired from release artifacts
+(`RELEASE_PACKAGES = ["agent", "cli"]`). On hosts running the `nats-leaf`
+add-on, config and direct-leaf identity updates are delivered over
+`ControlStream` and live-reloaded via `SIGHUP` without running `setup.sh`. To
+migrate an existing `serviceradar-nats.service` host, see the
+[Edge NATS Leaf Migration Runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md).
+
 Direct access uses a short-lived certificate issued through the authenticated
 agent gateway. The certificate and private key are encrypted in CNPG and are
 materialized only in the running add-on. The base agent bundle never contains
@@ -48,12 +57,16 @@ tuple.
    fix the reported cause before continuing. The certificate is valid for 30
    days. Note the printed `direct_access_generation`; step 5 needs it.
 
-3. Download a fresh bundle from the EdgeSite admin page. The generated
-   `nats-leaf.conf` contains the assignment certificate identity and its exact
-   OTEL publish, stream-management, and request/ack subject permissions. The
-   bundle does not contain the add-on certificate or key.
-4. Install the bundle on the leaf and let `setup.sh` validate and restart the
-   `serviceradar-nats` service. Verify the service is healthy before continuing.
+3. For edge sites running the `nats-leaf` native add-on, reconcile/push the
+   updated `nats-leaf` add-on assignment so `direct_leaf_identities` is
+   delivered over `ControlStream` and live-reloaded via `SIGHUP`.
+4. For legacy `serviceradar-nats.service` hosts only, download a fresh bundle
+   from the EdgeSite admin page, install it with `setup.sh` (which validates
+   and restarts `serviceradar-nats`), and verify the service is healthy before
+   continuing. The generated `nats-leaf.conf` contains the assignment
+   certificate identity and its exact OTEL publish, stream-management, and
+   request/ack subject permissions. The bundle does not contain the add-on
+   certificate or key.
 5. Mark the exact issued generation ready:
 
    ```bash

@@ -145,6 +145,11 @@ func assertPreparedManagedLeafIdentities(t *testing.T, p *ManagedCertificatePrep
 	}
 }
 
+// assertManagedLeafInstalled exercises the legacy systemd serviceradar-nats.service
+// certificate adapter retained for pre-migration hosts. The standalone
+// serviceradar-nats OS package is retired from RELEASE_PACKAGES; new edge leaves
+// run as the nats-leaf native add-on (serviceradar-addon-nats-leaf) with mTLS
+// rotation delivered over ControlStream and live-reloaded via SIGHUP.
 func assertManagedLeafInstalled(t *testing.T, f *managedCertificateFixture, store managedCertificateStore, p *ManagedCertificatePreparation) {
 	t.Helper()
 	req := f.issue(t, p, nil)

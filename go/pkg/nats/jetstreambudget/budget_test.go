@@ -23,6 +23,7 @@
 package jetstreambudget
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -62,6 +63,7 @@ const (
 	packagedNATSConf   = "build/packaging/nats/config/nats-server.conf"
 	packagedSizesFile  = "build/packaging/nats/config/jetstream-sizes.env"
 	installedSizesPath = "/etc/serviceradar/jetstream-sizes.env"
+	natsLeafSchemaPath = "addons/nats-leaf/config.schema.json"
 
 	natsService              = "nats"
 	natsCredsInitService     = "nats-creds-init"
@@ -143,6 +145,7 @@ func unpackagedServices() map[string]string {
 		"log-collector":  "native add-on and container image only; the deb/rpm package was removed",
 		"flow-collector": "native add-on and container image only; the deb/rpm package was removed",
 		"bmp-collector":  "native add-on and container image only; the deb/rpm package was removed",
+		"nats-leaf":      "native add-on (serviceradar-addon-nats-leaf); serviceradar-nats is retired from RELEASE_PACKAGES",
 	}
 }
 
@@ -849,6 +852,75 @@ func TestComposePresetsFitBudget(t *testing.T) {
 
 func TestPackagedSizesFitBudget(t *testing.T) {
 	checkShippedSizing(t, packagedSizesFile, packagedNATSConf)
+}
+
+// TestNatsLeafAddonSchemaRequiresFinitePositiveBounds ensures that after
+// retiring serviceradar-nats from RELEASE_PACKAGES, edge leaf sizing remains
+// bounded via the nats-leaf native add-on config schema.
+func TestNatsLeafAddonSchemaRequiresFinitePositiveBounds(t *testing.T) {
+	var schema struct {
+		Required []string `json:"required"`
+		Defs     map[string]struct {
+			OneOf []struct {
+				Type    string `json:"type"`
+				Minimum *int64 `json:"minimum"`
+				Pattern string `json:"pattern"`
+			} `json:"oneOf"`
+		} `json:"$defs"`
+		Properties map[string]struct {
+			Ref string `json:"$ref"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(readRepoFile(t, natsLeafSchemaPath), &schema); err != nil {
+		t.Fatalf("parse %s: %v", natsLeafSchemaPath, err)
+	}
+	required := map[string]bool{}
+	for _, field := range schema.Required {
+		required[field] = true
+	}
+	for _, field := range []string{"jetstream_max_memory", "jetstream_max_file"} {
+		if !required[field] {
+			t.Errorf("%s: required must include %s", natsLeafSchemaPath, field)
+		}
+		prop, ok := schema.Properties[field]
+		if !ok || prop.Ref != "#/$defs/byteSize" {
+			t.Errorf("%s: %s must reference #/$defs/byteSize, got %+v", natsLeafSchemaPath, field, prop)
+		}
+	}
+	byteSize, ok := schema.Defs["byteSize"]
+	if !ok {
+		t.Fatalf("%s: missing $defs.byteSize", natsLeafSchemaPath)
+	}
+	hasPositiveInt := false
+	var sizePattern *regexp.Regexp
+	for _, branch := range byteSize.OneOf {
+		if branch.Type == "integer" && branch.Minimum != nil && *branch.Minimum >= 1 {
+			hasPositiveInt = true
+		}
+		if branch.Type == "string" && branch.Pattern != "" {
+			re, err := regexp.Compile(branch.Pattern)
+			if err != nil {
+				t.Fatalf("%s: invalid byteSize pattern %q: %v", natsLeafSchemaPath, branch.Pattern, err)
+			}
+			sizePattern = re
+		}
+	}
+	if !hasPositiveInt {
+		t.Errorf("%s: $defs.byteSize must require integer minimum >= 1", natsLeafSchemaPath)
+	}
+	if sizePattern == nil {
+		t.Fatalf("%s: $defs.byteSize must constrain string sizes with a pattern", natsLeafSchemaPath)
+	}
+	for _, valid := range []string{"1", "512MiB", "10G", "256MB"} {
+		if !sizePattern.MatchString(valid) {
+			t.Errorf("%s: byteSize pattern rejected valid size %q", natsLeafSchemaPath, valid)
+		}
+	}
+	for _, invalid := range []string{"0", "-1", "-1G", "0G", ""} {
+		if sizePattern.MatchString(invalid) {
+			t.Errorf("%s: byteSize pattern accepted non-positive size %q", natsLeafSchemaPath, invalid)
+		}
+	}
 }
 
 func TestPackagedSizesAreTheSmallPreset(t *testing.T) {
