@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
   import ServiceRadarWebNGWeb.ManagedDeploymentComponents
 
   alias ServiceRadar.Edge.EdgeSite
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
@@ -28,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
         |> assign(:show_create_modal, false)
         |> assign(:filter_status, nil)
         |> assign(:sites, [])
+        |> assign(:nats_leaf_addon_statuses, %{})
 
       socket =
         if connected?(socket) do
@@ -207,7 +209,10 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
                         <.deployment_badge record={site} />
                       </td>
                       <td>
-                        <.leaf_status site={site} />
+                        <.leaf_status
+                          site={site}
+                          addon_status={Map.get(assigns[:nats_leaf_addon_statuses] || %{}, site.id)}
+                        />
                       </td>
                       <td class="text-xs text-sr-muted">
                         {format_relative_time(last_update(site))}
@@ -331,35 +336,56 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
 
   defp leaf_status(assigns) do
     leaf_server = assigns.site.nats_leaf_server
+    addon = assigns[:addon_status]
+    {addon_label, addon_variant} = NatsLeafAddonStatus.display_state(addon)
 
-    assigns = assign(assigns, :leaf_server, leaf_server)
+    assigns =
+      assigns
+      |> assign(:leaf_server, leaf_server)
+      |> assign(:addon, addon)
+      |> assign(:addon_label, addon_label)
+      |> assign(:addon_variant, addon_variant)
 
     ~H"""
-    <%= if managed?(@site) do %>
-      <.deployment_badge record={@site} />
-    <% else %>
-      <%= if @leaf_server do %>
-        <div class="flex items-center gap-2">
-          <%= case @leaf_server.status do %>
-            <% :connected -> %>
-              <span class="status status-success"></span>
-              <span class="text-xs">Connected</span>
-            <% :provisioned -> %>
-              <span class="status status-warning"></span>
-              <span class="text-xs">Ready</span>
-            <% :disconnected -> %>
-              <span class="status status-error"></span>
-              <span class="text-xs">Disconnected</span>
-            <% :pending -> %>
-              <.ui_spinner size="xs" />
-              <span class="text-xs">Provisioning</span>
-            <% _ -> %>
-              <span class="status status-neutral"></span>
-              <span class="text-xs">Unknown</span>
-          <% end %>
+    <%= if @addon do %>
+      <div id={"edge-site-#{@site.id}-addon-status"} class="flex flex-col gap-1">
+        <.ui_badge variant={@addon_variant} size="xs">{@addon_label}</.ui_badge>
+        <div class="flex flex-wrap gap-2 text-[11px] text-sr-muted">
+          <span :if={is_boolean(@addon.jetstream_ready)}>
+            JS: {if @addon.jetstream_ready, do: "ready", else: "not ready"}
+          </span>
+          <span :if={is_integer(@addon.store_dir_bytes)}>
+            {NatsLeafAddonStatus.format_bytes(@addon.store_dir_bytes)}
+          </span>
         </div>
+      </div>
+    <% else %>
+      <%= if managed?(@site) do %>
+        <.deployment_badge record={@site} />
       <% else %>
-        <span class="text-xs text-sr-muted">-</span>
+        <%= if @leaf_server do %>
+          <div class="flex items-center gap-2">
+            <%= case @leaf_server.status do %>
+              <% :connected -> %>
+                <span class="status status-success"></span>
+                <span class="text-xs">Connected</span>
+              <% :provisioned -> %>
+                <span class="status status-warning"></span>
+                <span class="text-xs">Ready</span>
+              <% :disconnected -> %>
+                <span class="status status-error"></span>
+                <span class="text-xs">Disconnected</span>
+              <% :pending -> %>
+                <.ui_spinner size="xs" />
+                <span class="text-xs">Provisioning</span>
+              <% _ -> %>
+                <span class="status status-neutral"></span>
+                <span class="text-xs">Unknown</span>
+            <% end %>
+          </div>
+        <% else %>
+          <span class="text-xs text-sr-muted">-</span>
+        <% end %>
       <% end %>
     <% end %>
     """
@@ -391,7 +417,14 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
         {:error, _} -> []
       end
 
-    assign(socket, :sites, sites)
+    addon_statuses =
+      sites
+      |> NatsLeafAddonStatus.load_by_site(actor: actor)
+      |> Map.new(fn {site_id, status} -> {site_id, NatsLeafAddonStatus.project(status)} end)
+
+    socket
+    |> assign(:sites, sites)
+    |> assign(:nats_leaf_addon_statuses, addon_statuses)
   end
 
   # Actions

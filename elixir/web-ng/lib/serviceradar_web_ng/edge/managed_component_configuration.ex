@@ -10,13 +10,20 @@ defmodule ServiceRadarWebNG.Edge.ManagedComponentConfiguration do
 
   def build(%{component_type: "nats-leaf"} = component, opts) do
     with {:ok, site} <- Ash.get(EdgeSite, component.edge_site_id, Keyword.put(opts, :load, :nats_leaf_server)),
-         %{nats_leaf_server: %{upstream_url: url} = leaf} when is_binary(url) <- site do
+         %{nats_leaf_server: %{upstream_url: url} = leaf} when is_binary(url) <- site,
+         addon_opts =
+           opts
+           |> Keyword.get(:nats_leaf_opts, [])
+           |> Keyword.put(:managed_component_id, component.component_id),
+         {:ok, addon_config} <- NatsLeafConfigGenerator.compile_addon_config(site, leaf, addon_opts) do
       {:ok,
        %{
          configuration: %{
            "nats-leaf.conf" =>
-             NatsLeafConfigGenerator.generate_config(site, leaf, managed_component_id: component.component_id)
+             NatsLeafConfigGenerator.generate_config(site, leaf, managed_component_id: component.component_id),
+           "nats-leaf.json" => Jason.encode!(addon_config, pretty: true)
          },
+         addon_config: NatsLeafConfigGenerator.redact_addon_config(addon_config),
          local_leaf_binding: nil
        }}
     else

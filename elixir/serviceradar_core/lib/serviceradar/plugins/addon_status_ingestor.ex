@@ -17,7 +17,11 @@ defmodule ServiceRadar.Plugins.AddonStatusIngestor do
   @addon_prefix "addon:"
   @max_identifier_bytes 256
   @max_error_bytes 65_536
+  @max_detail_keys 32
+  @max_detail_key_bytes 64
+  @max_detail_value_bytes 256
   @valid_dispositions ["permanent_failure", "transient_failure"]
+  @secret_detail_key_regex ~r/(secret|password|passwd|token|creds|credential|private_key|key_pem|cert_pem|ca_pem|api_key|authorization)/i
 
   @doc """
   Ingests add-on statuses from a forwarded agent service status map (atom-keyed,
@@ -136,6 +140,7 @@ defmodule ServiceRadar.Plugins.AddonStatusIngestor do
           unix_nanos_to_datetime(
             Map.get(sidecar, "apply_observed_at") || Map.get(sidecar, "applyObservedAt")
           ),
+        details: sanitize_details(Map.get(sidecar, "details")),
         reported_at: reported_at
       }
 
@@ -204,6 +209,66 @@ defmodule ServiceRadar.Plugins.AddonStatusIngestor do
         "[unknown]"
     end
   end
+
+  @doc """
+  Sanitizes optional add-on health `details` to a bounded scalar map while
+  dropping any secret-named keys or PEM-bearing values.
+  """
+  @spec sanitize_details(term()) :: map()
+  def sanitize_details(details) when is_map(details) do
+    details
+    |> Enum.reduce_while([], fn {raw_key, raw_value}, acc ->
+      if length(acc) >= @max_detail_keys do
+        {:halt, acc}
+      else
+        case sanitize_detail_entry(raw_key, raw_value) do
+          {:ok, entry} -> {:cont, [entry | acc]}
+          :drop -> {:cont, acc}
+        end
+      end
+    end)
+    |> Map.new()
+  end
+
+  def sanitize_details(_details), do: %{}
+
+  defp sanitize_detail_entry(raw_key, raw_value) do
+    with key when is_binary(key) <- normalize_detail_key(raw_key),
+         false <- Regex.match?(@secret_detail_key_regex, key),
+         {:ok, value} <- sanitize_detail_value(raw_value) do
+      {:ok, {key, value}}
+    else
+      _ -> :drop
+    end
+  end
+
+  defp normalize_detail_key(key) when is_binary(key) do
+    trimmed = String.trim(key)
+
+    if trimmed != "" and byte_size(trimmed) <= @max_detail_key_bytes do
+      trimmed
+    end
+  end
+
+  defp normalize_detail_key(key) when is_atom(key),
+    do: key |> Atom.to_string() |> normalize_detail_key()
+
+  defp normalize_detail_key(_key), do: nil
+
+  defp sanitize_detail_value(value) when is_boolean(value) or is_nil(value), do: {:ok, value}
+  defp sanitize_detail_value(value) when is_integer(value) or is_float(value), do: {:ok, value}
+
+  defp sanitize_detail_value(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    cond do
+      String.contains?(trimmed, "-----BEGIN ") -> :drop
+      byte_size(trimmed) <= @max_detail_value_bytes -> {:ok, trimmed}
+      true -> :drop
+    end
+  end
+
+  defp sanitize_detail_value(_value), do: :drop
 
   defp emit_invalid_field(agent_uid, addon_id, field, kind, bytes) do
     :telemetry.execute(

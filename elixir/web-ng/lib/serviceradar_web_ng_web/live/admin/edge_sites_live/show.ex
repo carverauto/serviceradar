@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadarWebNG.Capabilities
   alias ServiceRadarWebNG.Edge.EdgeSiteBundles
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
@@ -20,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.edge.manage") do
-      socket = assign(socket, page_title: "Edge Site", site: nil, site_id: id)
+      socket = assign(socket, page_title: "Edge Site", site: nil, site_id: id, nats_leaf_addon: nil)
 
       if connected?(socket) do
         Process.send_after(self(), :refresh_deployments, 10_000)
@@ -47,11 +48,18 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
 
     case load_site(socket.assigns.site_id, scope) do
       {:ok, site} ->
+        addon_status =
+          [site]
+          |> NatsLeafAddonStatus.load_by_site(scope: scope)
+          |> Map.get(site.id)
+          |> NatsLeafAddonStatus.project()
+
         socket
         |> assign(
           page_title: site.name,
           site: site,
           leaf_server: site.nats_leaf_server,
+          nats_leaf_addon: addon_status,
           collectors_enabled: Capabilities.collectors_enabled?()
         )
         |> load_collectors(site.id, scope)
@@ -189,6 +197,10 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
             />
           </div>
 
+          <.nats_leaf_addon_card
+            :if={assigns[:nats_leaf_addon]}
+            addon={assigns[:nats_leaf_addon]}
+          />
           <.managed_deployment_details record={@site} />
           <.nats_url_card site={@site} />
 
@@ -314,6 +326,74 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
     </.ui_panel>
     """
   end
+
+  defp nats_leaf_addon_card(assigns) do
+    {label, variant} = NatsLeafAddonStatus.display_state(assigns.addon)
+    assigns = assigns |> assign(:label, label) |> assign(:variant, variant)
+
+    ~H"""
+    <.ui_panel id="nats-leaf-addon-status-card">
+      <:header>
+        <div class="flex items-center gap-2">
+          <.icon name="hero-cube" class="size-4 text-sr-brand" />
+          <span class="font-semibold text-sm">nats-leaf Native Add-on</span>
+        </div>
+        <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
+      </:header>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+        <div>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">JetStream</div>
+          <div class="font-medium">
+            {bool_label(@addon.jetstream_ready, "Ready", "Not ready")}
+          </div>
+        </div>
+        <div>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Upstream Link</div>
+          <div class="font-medium">
+            {bool_label(@addon.upstream_connected, "Connected", "Disconnected")}
+          </div>
+        </div>
+        <div>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Store Usage</div>
+          <div class="font-mono text-xs">
+            {NatsLeafAddonStatus.format_bytes(@addon.store_dir_bytes)}
+          </div>
+        </div>
+        <div>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Memory Store</div>
+          <div class="font-mono text-xs">
+            {NatsLeafAddonStatus.format_bytes(@addon.memory_store_bytes)}
+          </div>
+        </div>
+        <div :if={@addon.store_dir} class="col-span-2">
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Store Dir</div>
+          <code class="text-xs font-mono">{@addon.store_dir}</code>
+        </div>
+        <div :if={@addon.version}>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Version</div>
+          <code class="text-xs font-mono">{@addon.version}</code>
+        </div>
+        <div>
+          <div class="text-xs uppercase tracking-wide text-sr-muted">Restarts</div>
+          <span class="font-mono text-xs">{@addon.restart_count}</span>
+        </div>
+      </div>
+
+      <p
+        :if={@addon.degradation_reason}
+        id="nats-leaf-addon-degradation-reason"
+        class={ui_alert_class(variant: "error", class: "mt-4 text-xs")}
+      >
+        {@addon.degradation_reason}
+      </p>
+    </.ui_panel>
+    """
+  end
+
+  defp bool_label(true, true_label, _false_label), do: true_label
+  defp bool_label(false, _true_label, false_label), do: false_label
+  defp bool_label(_, _true_label, _false_label), do: "Unknown"
 
   defp nats_url_card(assigns) do
     ~H"""

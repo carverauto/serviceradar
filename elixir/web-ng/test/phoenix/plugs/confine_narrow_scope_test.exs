@@ -350,6 +350,20 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       end
     end
 
+    test "non-edge narrow scopes cannot reach edge-site health routes" do
+      id = Ecto.UUID.generate()
+
+      for scope <- ["plugin.publish", "plugins.manage", "mobile", "visibility.read"],
+          {method, path} <- [
+            {"GET", "/api/admin/edge-sites"},
+            {"GET", "/api/admin/edge-sites/#{id}"}
+          ] do
+        conn = run(method, path, scope)
+        assert conn.halted, "expected #{method} #{path} to be refused for #{scope}"
+        assert conn.status == 403
+      end
+    end
+
     test "non-edge narrow scopes cannot reach unified collector fleet routes" do
       id = Ecto.UUID.generate()
 

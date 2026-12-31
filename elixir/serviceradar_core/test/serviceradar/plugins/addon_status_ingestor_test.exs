@@ -166,4 +166,41 @@ defmodule ServiceRadar.Plugins.AddonStatusIngestorTest do
     assert by_id["overflow"].degradation_reason == "[overflow:70000_bytes]"
     assert by_id["overflow"].apply_disposition == "[unknown]"
   end
+
+  test "sanitizes add-on health details and drops secret-bearing entries", %{
+    agent_uid: agent_uid
+  } do
+    :ok =
+      AddonStatusIngestor.ingest(
+        agent_status(agent_uid, [
+          %{
+            "name" => "addon:nats-leaf",
+            "state" => "running",
+            "details" => %{
+              "jetstream_ready" => true,
+              "upstream_connected" => false,
+              "store_dir" => "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+              "file_store_bytes" => 4_194_304,
+              "memory_store_bytes" => 131_072,
+              "creds_content" => "SYNTH-SECRET",
+              "private_key_pem" => "-----BEGIN PRIVATE KEY-----synth",
+              "random_note" => "-----BEGIN CERTIFICATE-----synth",
+              "nested" => %{"ignored" => true}
+            }
+          }
+        ])
+      )
+
+    assert [row] = statuses_for(agent_uid)
+    assert row.addon_id == "nats-leaf"
+    assert row.active == true
+
+    assert row.details == %{
+             "jetstream_ready" => true,
+             "upstream_connected" => false,
+             "store_dir" => "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+             "file_store_bytes" => 4_194_304,
+             "memory_store_bytes" => 131_072
+           }
+  end
 end
