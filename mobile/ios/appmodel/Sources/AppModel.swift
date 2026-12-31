@@ -300,16 +300,15 @@ public final class AppModel {
     }
 
     private func check(_ address: InstallationAddress) {
-        let saved = list.installation(at: address)
-        if let saved, !removing.contains(saved.id) { return open(saved) }
+        if let saved = list.installation(at: address), !removing.contains(saved.id) { return open(saved) }
         run(.checking(address)) {
             do {
                 let endpoints = try await self.discover(address)
-                // An installation with this address may be on its way out.
-                if let saved { await self.removals[saved.id]?.value }
+                // A sign-in can save this address during discovery, and its removal may already have started.
+                if let saved = self.list.installation(at: address) { await self.removals[saved.id]?.value }
                 guard !Task.isCancelled else { return self.state }
                 if let known = self.list.installation(at: address) {
-                    // The removal failed. Keep its identity and reopen the saved installation.
+                    // Keep the identity saved during discovery or retained after a failed removal.
                     self.open(known)
                     return self.state
                 }
