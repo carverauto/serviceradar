@@ -5975,61 +5975,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
   end
 
   defp merge_device_topology_index(identifier_index, records, partitions, ips, uids, names, macs) do
-    query =
-      from(d in Device,
-        where: is_nil(d.deleted_at),
-        where: d.partition in ^partitions,
-        where:
-          d.ip in ^ips or d.uid in ^uids or
-            fragment(
-              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
-              d.name
-            ) in ^names or
-            fragment(
-              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
-              d.name
-            ) in ^names or
-            fragment(
-              "LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g'))",
-              d.hostname
-            ) in ^names or
-            fragment(
-              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?, ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
-              d.hostname
-            ) in ^names or
-            fragment(
-              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g'))",
-              d.metadata
-            ) in ^names or
-            fragment(
-              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sys_name', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
-              d.metadata
-            ) in ^names or
-            fragment(
-              "LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g'))",
-              d.metadata
-            ) in ^names or
-            fragment(
-              "SPLIT_PART(LOWER(REGEXP_REPLACE(COALESCE(?->>'sysName', ''), '^\\s+|\\s+$', '', 'g')), '.', 1)",
-              d.metadata
-            ) in ^names or
-            fragment(
-              "REPLACE(REPLACE(REPLACE(UPPER(COALESCE(?, '')), ':', ''), '-', ''), '.', '')",
-              d.mac
-            ) in ^macs,
-        select: %{
-          uid: d.uid,
-          partition: d.partition,
-          ip: d.ip,
-          name: d.name,
-          hostname: d.hostname,
-          mac: d.mac,
-          metadata: d.metadata
-        }
-      )
-
-    query
-    |> Repo.all()
+    partitions
+    |> topology_device_lookup_queries(ips, uids, names, macs)
+    |> Enum.flat_map(&Repo.all/1)
+    |> Enum.uniq_by(& &1.uid)
     |> build_topology_device_index_maps(identifier_index)
     |> merge_client_owner_index(records)
     |> merge_alias_state_topology_index(ips, partitions)
@@ -6042,6 +5991,117 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
       |> Map.take([:client_owners])
       |> Map.merge(empty_topology_device_index())
       |> Map.put(:client_owners_unavailable, true)
+  end
+
+  @doc false
+  def topology_device_lookup_queries([], _ips, _uids, _names, _macs), do: []
+
+  def topology_device_lookup_queries(partitions, ips, uids, names, macs) do
+    Enum.reject(
+      [
+        topology_devices_by_ip_query(partitions, ips),
+        topology_devices_by_uid_query(partitions, uids),
+        topology_devices_by_name_query(partitions, names),
+        topology_devices_by_mac_query(partitions, macs)
+      ],
+      &is_nil/1
+    )
+  end
+
+  defp topology_devices_by_ip_query(_partitions, []), do: nil
+
+  defp topology_devices_by_ip_query(partitions, ips) do
+    partitions
+    |> topology_device_base_query()
+    |> where([d], not is_nil(d.ip) and d.ip != "")
+    |> where([d], d.ip in ^ips)
+  end
+
+  defp topology_devices_by_uid_query(_partitions, []), do: nil
+
+  defp topology_devices_by_uid_query(partitions, uids) do
+    partitions
+    |> topology_device_base_query()
+    |> where([d], d.uid in ^uids)
+  end
+
+  defp topology_devices_by_name_query(_partitions, []), do: nil
+
+  defp topology_devices_by_name_query(partitions, names) do
+    # Expression and predicate must match ocsf_devices_topology_names_gin_idx.
+    partitions
+    |> topology_device_base_query()
+    |> where(
+      [d],
+      not is_nil(d.name) or not is_nil(d.hostname) or
+        not is_nil(fragment("?->>'sys_name'", d.metadata)) or
+        not is_nil(fragment("?->>'sysName'", d.metadata))
+    )
+    |> where(
+      [d],
+      fragment(
+        """
+        ARRAY[
+          lower(btrim(?, E' \\t\\n\\r\\f\\x0b')),
+          split_part(lower(btrim(?, E' \\t\\n\\r\\f\\x0b')), '.', 1),
+          lower(btrim(?, E' \\t\\n\\r\\f\\x0b')),
+          split_part(lower(btrim(?, E' \\t\\n\\r\\f\\x0b')), '.', 1),
+          lower(btrim(?->>'sys_name', E' \\t\\n\\r\\f\\x0b')),
+          split_part(lower(btrim(?->>'sys_name', E' \\t\\n\\r\\f\\x0b')), '.', 1),
+          lower(btrim(?->>'sysName', E' \\t\\n\\r\\f\\x0b')),
+          split_part(lower(btrim(?->>'sysName', E' \\t\\n\\r\\f\\x0b')), '.', 1)
+        ] && CAST(? AS text[])
+        """,
+        d.name,
+        d.name,
+        d.hostname,
+        d.hostname,
+        d.metadata,
+        d.metadata,
+        d.metadata,
+        d.metadata,
+        ^names
+      )
+    )
+  end
+
+  defp topology_devices_by_mac_query(_partitions, []), do: nil
+
+  defp topology_devices_by_mac_query(partitions, macs) do
+    # Token expression and predicate must match ocsf_devices_normalized_macs_gin_idx.
+    # The exact recheck preserves single-MAC equality semantics (multi-MAC rows
+    # matched by the token GIN index must not join the general index).
+    partitions
+    |> topology_device_base_query()
+    |> where([d], not is_nil(d.mac))
+    |> where(
+      [d],
+      fragment(
+        "regexp_split_to_array(upper(translate(?, ':-.', '')), '[,;[:space:]]+') && CAST(? AS text[])",
+        d.mac,
+        ^macs
+      )
+    )
+    |> where(
+      [d],
+      fragment("upper(translate(?, ':-.', '')) = ANY(CAST(? AS text[]))", d.mac, ^macs)
+    )
+  end
+
+  defp topology_device_base_query(partitions) do
+    from(d in Device,
+      where: is_nil(d.deleted_at),
+      where: d.partition in ^partitions,
+      select: %{
+        uid: d.uid,
+        partition: d.partition,
+        ip: d.ip,
+        name: d.name,
+        hostname: d.hostname,
+        mac: d.mac,
+        metadata: d.metadata
+      }
+    )
   end
 
   # A device column can hold several MACs. These rows only claim controller

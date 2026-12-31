@@ -29,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Index do
      socket
      |> assign(:page_title, "Dashboards")
      |> assign(:current_path, @current_path)
-     |> assign(:loading?, connected?(socket))
+     |> assign(:loading?, true)
      |> assign(:request, %{folder_id: nil, q: nil, filters: [], page: 0})
      |> assign(:view, nil)
      |> assign(:moving, nil)
