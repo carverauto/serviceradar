@@ -4,6 +4,17 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
   @base "passive_fingerprint"
   @fingerprint_source "serviceradar-license-clean"
   @protocol_atoms %{"tcp" => :tcp, "tls" => :tls, "http" => :http}
+  @recog_protocols [
+    {"http", :http},
+    {"ssh", :ssh},
+    {"smb", :smb},
+    {"ftp", :ftp},
+    {"telnet", :telnet},
+    {"smtp", :smtp},
+    {"ntp", :ntp},
+    {"rdp", :rdp},
+    {"dns", :dns}
+  ]
 
   @spec enrich_metadata(map()) :: map()
   def enrich_metadata(metadata) when is_map(metadata) do
@@ -14,6 +25,8 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
       |> put_protocol("tcp", tcp_payload(metadata, nested), metadata)
       |> put_protocol("tls", tls_payload(metadata, nested), metadata)
       |> put_protocol("http", http_payload(metadata, nested), metadata)
+      |> put_nested("os", os_metadata_payload(metadata, nested))
+      |> put_nested("recog", recog_payload(metadata, nested))
 
     if map_size(enriched) == 0 do
       metadata
@@ -38,65 +51,161 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
 
   defp tcp_payload(metadata, nested) do
     tcp = get_map(nested, ["tcp", :tcp])
-    observed_at = observed_at(metadata, tcp)
-    signature = passive_string(metadata, tcp, "tcp.signature", ["signature", "p0f_signature"])
 
-    %{}
-    |> maybe_put("p0f_signature", signature)
-    |> maybe_put("signature", signature)
-    |> maybe_put("os_family", passive_string(metadata, tcp, "tcp.os_family", ["os_family"]))
-    |> maybe_put("os_name", passive_string(metadata, tcp, "tcp.os_name", ["os_name"]))
-    |> maybe_put(
-      "confidence",
-      passive_number(metadata, tcp, "tcp.confidence", ["confidence"])
-    )
-    |> merge_common_payload(metadata, observed_at)
+    if preserve_existing_protocol?(metadata, tcp, "tcp") do
+      tcp
+    else
+      observed_at = observed_at(metadata, tcp)
+      signature = passive_string(metadata, tcp, "tcp.signature", ["signature", "p0f_signature"])
+
+      %{}
+      |> maybe_put("p0f_signature", signature)
+      |> maybe_put("signature", signature)
+      |> maybe_put("os_family", passive_string(metadata, tcp, "tcp.os_family", ["os_family"]))
+      |> maybe_put("os_name", passive_string(metadata, tcp, "tcp.os_name", ["os_name"]))
+      |> maybe_put(
+        "confidence",
+        passive_number(metadata, tcp, "tcp.confidence", ["confidence"])
+      )
+      |> maybe_merge_common(metadata, observed_at)
+    end
   end
 
   defp tls_payload(metadata, nested) do
     tls = get_map(nested, ["tls", :tls])
-    observed_at = observed_at(metadata, tls)
 
-    %{}
-    |> maybe_put("ja4", passive_string(metadata, tls, "tls.ja4", ["ja4"]))
-    |> maybe_put("ja4s", passive_string(metadata, tls, "tls.ja4s", ["ja4s"]))
-    |> maybe_put(
-      "sni_redacted",
-      passive_string(metadata, tls, "tls.sni_redacted", ["sni_redacted"])
-    )
-    |> merge_common_payload(metadata, observed_at)
+    if preserve_existing_protocol?(metadata, tls, "tls") do
+      tls
+    else
+      observed_at = observed_at(metadata, tls)
+
+      %{}
+      |> maybe_put("ja4", passive_string(metadata, tls, "tls.ja4", ["ja4"]))
+      |> maybe_put("ja4s", passive_string(metadata, tls, "tls.ja4s", ["ja4s"]))
+      |> maybe_put(
+        "sni_redacted",
+        passive_string(metadata, tls, "tls.sni_redacted", ["sni_redacted"])
+      )
+      |> maybe_merge_common(metadata, observed_at)
+    end
   end
 
   defp http_payload(metadata, nested) do
     http = get_map(nested, ["http", :http])
-    observed_at = observed_at(metadata, http)
 
-    %{}
-    |> maybe_put("user_agent", passive_string(metadata, http, "http.user_agent", ["user_agent"]))
-    |> maybe_put("server", passive_string(metadata, http, "http.server", ["server"]))
-    |> maybe_put(
-      "accept_language",
-      passive_string(metadata, http, "http.accept_language", ["accept_language"])
-    )
-    |> merge_common_payload(metadata, observed_at)
+    if preserve_existing_protocol?(metadata, http, "http") do
+      http
+    else
+      observed_at = observed_at(metadata, http)
+
+      %{}
+      |> maybe_put(
+        "user_agent",
+        passive_string(metadata, http, "http.user_agent", ["user_agent"])
+      )
+      |> maybe_put("server", passive_string(metadata, http, "http.server", ["server"]))
+      |> maybe_put(
+        "accept_language",
+        passive_string(metadata, http, "http.accept_language", ["accept_language"])
+      )
+      |> maybe_merge_common(metadata, observed_at)
+    end
+  end
+
+  defp os_metadata_payload(metadata, nested) do
+    os = get_map(nested, ["os", :os])
+
+    if preserve_existing_protocol?(metadata, os, "os") do
+      os
+    else
+      observed_at = observed_at(metadata, os)
+
+      evidence =
+        %{}
+        |> maybe_put("name", passive_string(metadata, os, "os.name", ["name"]))
+        |> maybe_put("family", passive_string(metadata, os, "os.family", ["family"]))
+        |> maybe_put(
+          "version_range",
+          passive_string(metadata, os, "os.version_range", ["version_range"])
+        )
+        |> maybe_put("confidence", passive_number(metadata, os, "os.confidence", ["confidence"]))
+
+      if os_evidence_present?(evidence) do
+        evidence
+        |> then(&Map.merge(os, &1))
+        |> merge_common_payload(metadata, observed_at)
+      else
+        %{}
+      end
+    end
+  end
+
+  defp recog_payload(metadata, nested) do
+    existing = get_map(nested, ["recog", :recog])
+
+    Enum.reduce(@recog_protocols, existing, fn {protocol, protocol_atom}, acc ->
+      nested_protocol = get_map(existing, [protocol, protocol_atom])
+
+      payload =
+        %{}
+        |> maybe_put(
+          "product",
+          passive_string(metadata, nested_protocol, "recog.#{protocol}.product", ["product"])
+        )
+        |> maybe_put(
+          "version",
+          passive_string(metadata, nested_protocol, "recog.#{protocol}.version", ["version"])
+        )
+        |> maybe_put(
+          "os_family",
+          passive_string(metadata, nested_protocol, "recog.#{protocol}.os_family", ["os_family"])
+        )
+
+      put_nested(acc, protocol, payload)
+    end)
   end
 
   defp os_payload(metadata) do
     nested = get_map(metadata, [@base, :passive_fingerprint])
+    os = get_map(nested, ["os", :os])
     tcp = get_map(nested, ["tcp", :tcp])
 
-    family = passive_string(metadata, tcp, "tcp.os_family", ["os_family"])
-    version = passive_string(metadata, tcp, "tcp.os_name", ["os_name"])
+    os_evidence =
+      %{}
+      |> maybe_put("name", passive_string(metadata, os, "os.name", ["name"]))
+      |> maybe_put("family", passive_string(metadata, os, "os.family", ["family"]))
+      |> maybe_put(
+        "version_range",
+        passive_string(metadata, os, "os.version_range", ["version_range"])
+      )
+      |> maybe_put("confidence", passive_number(metadata, os, "os.confidence", ["confidence"]))
+
+    has_os_evidence = os_evidence_present?(os_evidence)
+    tcp_family = passive_string(metadata, tcp, "tcp.os_family", ["os_family"])
+    tcp_name = passive_string(metadata, tcp, "tcp.os_name", ["os_name"])
+    tcp_confidence = passive_number(metadata, tcp, "tcp.confidence", ["confidence"])
+
+    family = if(has_os_evidence, do: os_evidence["family"]) || tcp_family
+    name = if(has_os_evidence, do: os_evidence["name"])
+    version_range = if(has_os_evidence, do: os_evidence["version_range"])
+    version = version_range || name || tcp_name
+    confidence = if(has_os_evidence, do: os_evidence["confidence"]) || tcp_confidence
+
+    observed =
+      if(has_os_evidence, do: observed_at(metadata, os), else: observed_at(metadata, tcp))
 
     %{}
     |> maybe_put("family", family)
+    |> maybe_put("name", name)
+    |> maybe_put("version_range", version_range)
     |> maybe_put("version", version)
-    |> maybe_put("confidence", passive_number(metadata, tcp, "tcp.confidence", ["confidence"]))
+    |> maybe_put("confidence", confidence)
     |> maybe_put("source", @fingerprint_source)
-    |> maybe_put("observed_at", observed_at(metadata, tcp))
+    |> maybe_put("observed_at", observed)
     |> case do
       payload
-      when is_map_key(payload, "family") or is_map_key(payload, "version") or
+      when is_map_key(payload, "family") or is_map_key(payload, "name") or
+             is_map_key(payload, "version_range") or is_map_key(payload, "version") or
              is_map_key(payload, "confidence") ->
         payload
 
@@ -104,6 +213,25 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
         nil
     end
   end
+
+  defp os_evidence_present?(evidence) do
+    is_map_key(evidence, "name") or
+      is_map_key(evidence, "family") or
+      is_map_key(evidence, "version_range") or
+      case Map.get(evidence, "confidence") do
+        value when is_number(value) and value > 0 -> true
+        _ -> false
+      end
+  end
+
+  defp preserve_existing_protocol?(metadata, nested_protocol, protocol) do
+    map_size(nested_protocol) > 0 and not flat_protocol_observed?(metadata, protocol)
+  end
+
+  defp maybe_merge_common(payload, _metadata, _observed_at) when map_size(payload) == 0, do: %{}
+
+  defp maybe_merge_common(payload, metadata, observed_at),
+    do: merge_common_payload(payload, metadata, observed_at)
 
   defp merge_common_payload(payload, metadata, observed_at) do
     payload
@@ -113,6 +241,9 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
     |> maybe_put("interface", get_string(metadata, ["#{@base}.interface"]))
     |> maybe_put("observed_at", observed_at)
   end
+
+  defp put_nested(map, _key, payload) when map_size(payload) == 0, do: map
+  defp put_nested(map, key, payload), do: Map.put(map, key, payload)
 
   defp put_protocol(nested, protocol, payload, metadata) when map_size(payload) == 0 do
     if protocol_observed?(nested, metadata, protocol) do

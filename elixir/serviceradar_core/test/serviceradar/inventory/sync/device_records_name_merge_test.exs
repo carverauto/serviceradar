@@ -94,6 +94,65 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecordsNameMergeTest do
            }
   end
 
+  test "merge_records_by_uid deep-merges dpi and passive_fingerprint maps across protocols" do
+    first =
+      Normalize.normalize_update(%{
+        "ip" => "192.0.2.30",
+        "source" => "passive-netprobe",
+        "metadata" => %{
+          "dpi.dns.count" => "2",
+          "dpi.dns.confidence" => "0.95",
+          "dpi.dns.last_observed_at" => "2026-06-01T10:05:00Z",
+          "passive_fingerprint.tcp.signature" => "64240:64:1:60:M1460,S,T,N,W7",
+          "passive_fingerprint.tcp.os_family" => "linux",
+          "passive_fingerprint.recog.http.product" => "nginx"
+        }
+      })
+
+    second =
+      Normalize.normalize_update(%{
+        "ip" => "192.0.2.30",
+        "source" => "passive-netprobe",
+        "metadata" => %{
+          "dpi.dns.count" => "3",
+          "dpi.dns.last_observed_at" => "2026-06-01T10:00:00Z",
+          "dpi.gnmi.candidate.count" => "1",
+          "dpi.gnmi.candidate.confidence" => "0.70",
+          "dpi.gnmi.candidate.last_observed_at" => "2026-06-01T10:06:00Z",
+          "passive_fingerprint.os.name" => "Ubuntu",
+          "passive_fingerprint.os.family" => "Linux",
+          "passive_fingerprint.recog.ssh.product" => "OpenSSH"
+        }
+      })
+
+    [rec1] = DeviceRecords.build_device_upsert_records([{first, "sr:vis"}], @timestamp)
+    [rec2] = DeviceRecords.build_device_upsert_records([{second, "sr:vis"}], @timestamp)
+    [merged] = DeviceRecords.merge_records_by_uid([rec1, rec2])
+
+    assert merged.metadata["dpi"]["dns"] == %{
+             "count" => 3,
+             "confidence" => 0.95,
+             "last_observed_at" => "2026-06-01T10:05:00Z"
+           }
+
+    assert merged.metadata["dpi"]["gnmi.candidate"] == %{
+             "count" => 1,
+             "confidence" => 0.7,
+             "last_observed_at" => "2026-06-01T10:06:00Z"
+           }
+
+    assert merged.metadata["passive_fingerprint"]["tcp"]["signature"] ==
+             "64240:64:1:60:M1460,S,T,N,W7"
+
+    assert merged.metadata["passive_fingerprint"]["os"]["name"] == "Ubuntu"
+    assert merged.metadata["passive_fingerprint"]["os"]["family"] == "Linux"
+
+    assert merged.metadata["passive_fingerprint"]["recog"] == %{
+             "http" => %{"product" => "nginx"},
+             "ssh" => %{"product" => "OpenSSH"}
+           }
+  end
+
   # :one_build is a census snapshot: every binding for one device in one
   # build_device_upsert_records call. :merge_by_uid builds each update alone
   # and folds the records afterwards, as a later uid remap does.

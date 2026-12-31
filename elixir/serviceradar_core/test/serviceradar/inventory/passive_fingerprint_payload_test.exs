@@ -89,4 +89,96 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayloadTest do
              "source" => "serviceradar-license-clean"
            }
   end
+
+  @tag :visibility
+  test "normalizes license_clean OS and recog data without emitting empty TCP/TLS/HTTP shells" do
+    metadata = %{
+      "passive_fingerprint.source" => "passive-netprobe",
+      "passive_fingerprint.profile_id" => "profile-2",
+      "passive_fingerprint.interface" => "eth0",
+      "passive_fingerprint.observed_at" => "2026-06-01T08:15:00Z",
+      "passive_fingerprint.protocol" => "license_clean",
+      "passive_fingerprint.os.name" => "Ubuntu",
+      "passive_fingerprint.os.family" => "Linux",
+      "passive_fingerprint.os.version_range" => "22.04-24.04",
+      "passive_fingerprint.os.confidence" => "0.875",
+      "passive_fingerprint.recog.ssh.product" => "OpenSSH",
+      "passive_fingerprint.recog.ssh.version" => "9.6",
+      "passive_fingerprint.recog.ssh.os_family" => "Linux",
+      "passive_fingerprint.recog.http.product" => "nginx",
+      "passive_fingerprint.recog.http.version" => "",
+      "passive_fingerprint.recog.http.os_family" => ""
+    }
+
+    enriched = PassiveFingerprintPayload.enrich_metadata(metadata)
+    pf = enriched["passive_fingerprint"]
+
+    refute Map.has_key?(pf, "tcp")
+    refute Map.has_key?(pf, "tls")
+    refute Map.has_key?(pf, "http")
+
+    assert pf["os"] == %{
+             "name" => "Ubuntu",
+             "family" => "Linux",
+             "version_range" => "22.04-24.04",
+             "confidence" => 0.875,
+             "source" => "passive-netprobe",
+             "profile_id" => "profile-2",
+             "interface" => "eth0",
+             "observed_at" => "2026-06-01T08:15:00Z"
+           }
+
+    assert pf["recog"] == %{
+             "ssh" => %{
+               "product" => "OpenSSH",
+               "version" => "9.6",
+               "os_family" => "Linux"
+             },
+             "http" => %{
+               "product" => "nginx"
+             }
+           }
+
+    os = PassiveFingerprintPayload.enrich_os(%{}, enriched)
+
+    assert os["passive_fingerprint"] == %{
+             "family" => "Linux",
+             "name" => "Ubuntu",
+             "version_range" => "22.04-24.04",
+             "version" => "22.04-24.04",
+             "confidence" => 0.875,
+             "source" => "serviceradar-license-clean",
+             "observed_at" => "2026-06-01T08:15:00Z"
+           }
+  end
+
+  @tag :visibility
+  test "drops empty zero-confidence license_clean OS shells and preserves existing TCP entries" do
+    metadata = %{
+      "passive_fingerprint" => %{
+        "tcp" => %{
+          "os_family" => "linux",
+          "source" => "passive-netprobe",
+          "observed_at" => "2026-05-27T12:00:00Z"
+        }
+      },
+      "passive_fingerprint.source" => "passive-netprobe",
+      "passive_fingerprint.observed_at" => "2026-06-01T09:00:00Z",
+      "passive_fingerprint.protocol" => "license_clean",
+      "passive_fingerprint.os.name" => "",
+      "passive_fingerprint.os.family" => "",
+      "passive_fingerprint.os.version_range" => "",
+      "passive_fingerprint.os.confidence" => "0.000",
+      "passive_fingerprint.recog.dns.product" => "BIND"
+    }
+
+    enriched = PassiveFingerprintPayload.enrich_metadata(metadata)
+    pf = enriched["passive_fingerprint"]
+
+    refute Map.has_key?(pf, "os")
+    refute Map.has_key?(pf, "tls")
+    refute Map.has_key?(pf, "http")
+    assert pf["tcp"]["observed_at"] == "2026-05-27T12:00:00Z"
+    assert pf["recog"] == %{"dns" => %{"product" => "BIND"}}
+  end
 end
