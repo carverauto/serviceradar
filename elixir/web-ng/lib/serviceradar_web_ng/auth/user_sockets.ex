@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNG.Auth.UserSockets do
   @doc """
   Does so for every user with an open socket on this node.
 
-  Call it on each node when the installation starts to require single sign-on.
+  See `ServiceRadarWebNGWeb.Auth.ConfigCache` for the policy changes that trigger this check.
   """
   @spec recheck_node() :: :ok
   def recheck_node do

@@ -8,7 +8,7 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   user and the sign-in (`McpOAuthGrant`) it was issued under: a revoked sign-in, a
   user who is no longer active and a user whose tokens were revoked are refused as
   they are for the access token, and an account or sign-in that cannot be read is
-  unavailable rather than refused. A sign-in made with a password
+  unavailable rather than refused. A password or passkey sign-in
   must also still be permitted, because the app's token may run out before the ticket.
 
   It proves who is asking and for which window. Whether that user may see the

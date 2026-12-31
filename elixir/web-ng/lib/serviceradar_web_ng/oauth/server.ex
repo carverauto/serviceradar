@@ -228,9 +228,8 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  # A sign-in with a password goes on only while the account may still sign in
-  # with one. Settings that cannot be read leave the grant and its tokens as they
-  # are, and the client tries again.
+  # A policy denial ends the grant. A temporary settings failure must leave
+  # the grant and refresh token intact so the client can retry.
   defp issue(client, settings, grant, family_id, spend \\ nil) do
     with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor) do
       case SignInRule.grant(grant, user, settings) do
