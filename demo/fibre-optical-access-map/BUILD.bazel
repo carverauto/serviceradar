@@ -1,0 +1,22 @@
+# gazelle:ignore
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+sh_test(
+    name = "model_tests",
+    srcs = ["bazel_test.sh"],
+    data = [
+        "dashboard.config.mjs",
+        "fixtures/synthetic.json",
+        "model.js",
+        "model.test.mjs",
+        "package.json",
+    ],
+    local = True,
+    tags = [
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+)

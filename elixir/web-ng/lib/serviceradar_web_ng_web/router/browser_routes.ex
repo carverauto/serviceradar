@@ -89,6 +89,8 @@ defmodule ServiceRadarWebNGWeb.Router.BrowserRoutes do
         live("/observability/flows/attributed", Flows.AttributedLive, :index)
         live("/observability/bmp", BmpLive.Index, :index)
         live("/observability/bgp", BGPLive.Index, :index)
+        live("/accounting", AccountingLive.Index, :index)
+        live("/power", PowerLive.Index, :index)
         live("/observability/anomalies", AnomalyLive.Index, :index)
         live("/observability/health", ObservabilityHealthLive.Index, :index)
         live("/observability/horizon", HorizonLive.Index, :index)

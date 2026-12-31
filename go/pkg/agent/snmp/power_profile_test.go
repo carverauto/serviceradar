@@ -1,0 +1,97 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package snmp
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestClassifyPowerOID(t *testing.T) {
+	cases := []struct {
+		name string
+		oid  string
+		want PowerReadingMetadata
+		ok   bool
+	}{
+		{
+			name: "RFC1628 UPS input voltage phase A",
+			oid:  ".1.3.6.1.2.1.33.1.3.3.1.3.1",
+			want: PowerReadingMetadata{Vendor: "ups-mib", Subsystem: "input", Phase: "A", Unit: "V", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "RFC1628 UPS output current phase C",
+			oid:  "1.3.6.1.2.1.33.1.4.4.1.3.3",
+			want: PowerReadingMetadata{Vendor: "ups-mib", Subsystem: "output", Phase: "C", Unit: "A", Scale: 0.1},
+			ok:   true,
+		},
+		{
+			name: "RFC1628 UPS battery charge scalar",
+			oid:  ".1.3.6.1.2.1.33.1.2.4.0",
+			want: PowerReadingMetadata{Vendor: "ups-mib", Subsystem: "battery", Phase: "total", Unit: "pct", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "APC rPDU2 phase B active power",
+			oid:  ".1.3.6.1.4.1.318.1.1.26.6.3.1.7.2",
+			want: PowerReadingMetadata{Vendor: "apc", Subsystem: "pdu_phase", Phase: "B", Unit: "W", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "APC rPDU2 cumulative kWh",
+			oid:  ".1.3.6.1.4.1.318.1.1.26.4.3.1.9.1",
+			want: PowerReadingMetadata{Vendor: "apc", Subsystem: "output", Phase: "total", Unit: "kWh", Scale: 0.1},
+			ok:   true,
+		},
+		{
+			name: "Eaton XUPS output watts phase A",
+			oid:  ".1.3.6.1.4.1.534.1.4.4.1.4.1",
+			want: PowerReadingMetadata{Vendor: "eaton", Subsystem: "output", Phase: "A", Unit: "W", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "Vertiv DC bus voltage",
+			oid:  ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.6.1",
+			want: PowerReadingMetadata{Vendor: "vertiv", Subsystem: "dc_bus", Phase: "total", Unit: "V", Scale: 0.1},
+			ok:   true,
+		},
+		{
+			name: "Raritan PDU2 active energy",
+			oid:  ".1.3.6.1.4.1.13742.6.5.2.3.1.6.1.1",
+			want: PowerReadingMetadata{Vendor: "raritan", Subsystem: "input", Phase: "A", Unit: "kWh", Scale: 0.001},
+			ok:   true,
+		},
+		{
+			name: "non-power IF-MIB OID",
+			oid:  ".1.3.6.1.2.1.31.1.1.1.6.10",
+			ok:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := ClassifyPowerOID(tc.oid)
+			require.Equal(t, tc.ok, ok)
+			if tc.ok {
+				assert.Equal(t, tc.want, got)
+			}
+		})
+	}
+}

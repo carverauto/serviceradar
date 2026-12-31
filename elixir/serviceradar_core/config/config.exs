@@ -247,6 +247,7 @@ config :serviceradar_core,
 config :serviceradar_core,
   ecto_repos: [ServiceRadar.Repo],
   ash_domains: [
+    ServiceRadar.Accounting,
     ServiceRadar.Camera,
     ServiceRadar.Catalog,
     ServiceRadar.CompositeChecks,

@@ -1,0 +1,31 @@
+{
+  "billing_accounts": {
+    "rows": [
+      {
+        "id": "00000000-0000-4000-8000-000000000101",
+        "name": "Transit-Customer-A",
+        "customer_name": "Example Transit LLC",
+        "calculation_method": "max_in_out_5m",
+        "commitment_bps": 5000000000,
+        "status": "active"
+      }
+    ]
+  },
+  "billing_overages": {
+    "rows": [
+      {
+        "account_name": "Transit-Customer-B",
+        "p95_billable_bps": 6200000000,
+        "commitment_bps": 5000000000,
+        "overage_bps": 1200000000
+      }
+    ]
+  },
+  "backbone_series": {
+    "rows": [
+      { "in_bps": 1000000000, "out_bps": 600000000 },
+      { "in_bps": 2000000000, "out_bps": 900000000 },
+      { "in_bps": 10000000000, "out_bps": 4000000000 }
+    ]
+  }
+}

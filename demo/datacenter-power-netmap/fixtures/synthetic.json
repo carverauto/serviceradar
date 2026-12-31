@@ -1,0 +1,32 @@
+{
+  "power_topology": {
+    "rows": [
+      {
+        "source_uid": "meter-dc1-a",
+        "source_kind": "utility_meter",
+        "source_label": "Utility Feed A",
+        "target_uid": "ups-dc1-a1",
+        "target_kind": "ups",
+        "target_label": "UPS-A1",
+        "phase": "3P",
+        "rated_kw": 250
+      },
+      {
+        "source_uid": "ups-dc1-a1",
+        "source_kind": "ups",
+        "source_label": "UPS-A1",
+        "target_uid": "pdu-dc1-r01",
+        "target_kind": "pdu",
+        "target_label": "PDU-R01",
+        "phase": "A",
+        "rated_kw": 20
+      }
+    ]
+  },
+  "power_metrics": {
+    "rows": [
+      { "device_id": "ups-dc1-a1", "metric_name": "lgpPwrOutputActivePowerKw", "value": 162.5 },
+      { "device_id": "pdu-dc1-r01", "metric_name": "pduActivePowerKw", "value": 18.4 }
+    ]
+  }
+}

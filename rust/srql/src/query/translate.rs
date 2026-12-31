@@ -1,5 +1,5 @@
 use super::{
-    PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, agents, alerts, bmp_events,
+    PaginationMeta, QueryRequest, TranslateResponse, accounting, addon_statuses, agents, alerts, bmp_events,
     bmp_peer_sessions, build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, declarative_check_results, device_availability_history, device_graph,
     device_hardware_entities, device_hardware_resources, device_sensors, device_sweep_overlap,
@@ -216,6 +216,11 @@ pub fn translate_request(
             Entity::SweepResults => sweep_results::to_sql_and_params(&plan)?,
             Entity::SweepCoverage => sweep_coverage::to_sql_and_params(&plan)?,
             Entity::DeviceSweepOverlap => device_sweep_overlap::to_sql_and_params(&plan)?,
+            Entity::BillingAccounts
+            | Entity::BillingPeriods
+            | Entity::PowerTopology
+            | Entity::PowerBillingAccounts
+            | Entity::PowerMetrics => accounting::to_sql_and_params(&plan)?,
             Entity::EndpointVulnerabilityAssessments => {
                 endpoint_vulnerability_assessments::to_sql_and_params(&plan)?
             }

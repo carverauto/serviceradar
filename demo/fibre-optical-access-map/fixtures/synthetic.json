@@ -1,0 +1,15 @@
+{
+  "access_devices": {
+    "rows": [
+      { "uid": "olt-north.example.net", "ip": "198.51.100.10", "lat": 0.1, "lon": 0.1 },
+      { "uid": "olt-west.example.net", "ip": "198.51.100.11", "lat": 0.2, "lon": -0.2 }
+    ]
+  },
+  "optical_metrics": {
+    "rows": [
+      { "id": "dist-north", "name": "District North", "lat": 0.1, "lon": 0.1, "rx_dbm": -18.5 },
+      { "id": "dist-west", "name": "District West", "lat": 0.2, "lon": -0.2, "rx_dbm": -24.1 },
+      { "id": "dist-south", "name": "District South", "lat": -0.1, "lon": 0.0, "rx_dbm": -28.4 }
+    ]
+  }
+}

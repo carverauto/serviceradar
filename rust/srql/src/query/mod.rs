@@ -12,6 +12,7 @@ mod starrocks;
 mod translate;
 mod types;
 
+mod accounting;
 mod addon_statuses;
 mod advisory;
 mod agents;

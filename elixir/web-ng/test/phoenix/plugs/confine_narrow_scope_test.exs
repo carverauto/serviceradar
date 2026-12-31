@@ -308,6 +308,59 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert "optical.read" in NarrowScopes.cli()
     end
 
+    test "accounting.read and accounting.manage enforce exact read/write boundaries" do
+      id = Ecto.UUID.generate()
+      uid = "ups-1.example.net"
+
+      for path <- [
+            "/api/v1/billing/accounts",
+            "/api/v1/billing/accounts/#{id}",
+            "/api/v1/billing/accounts/#{id}/periods",
+            "/api/v1/billing/periods/#{id}/statement.pdf",
+            "/api/v1/accounting/backbone-groups",
+            "/api/v1/accounting/backbone-groups/#{id}/series",
+            "/api/v1/accounting/interfaces/eth0/dual-axis",
+            "/api/v1/devices/#{uid}/power",
+            "/api/v1/power/topology",
+            "/api/v1/power/topology/edges",
+            "/api/v1/power/accounts",
+            "/api/v1/power/billing-accounts",
+            "/api/v1/power/billing-accounts/#{id}/periods",
+            "/api/v1/power/billing-periods/#{id}/statement.pdf"
+          ] do
+        refute run("GET", path, "accounting.read").halted,
+               "expected GET #{path} to pass for accounting.read"
+
+        refute run("GET", path, "accounting.manage").halted,
+               "expected GET #{path} to pass for accounting.manage"
+
+        assert run("GET", path, "visibility.read").status == 403
+        assert run("GET", path, "mobile").status == 403
+      end
+
+      for {method, path} <- [
+            {"POST", "/api/v1/billing/accounts"},
+            {"PATCH", "/api/v1/billing/accounts/#{id}"},
+            {"DELETE", "/api/v1/billing/accounts/#{id}"},
+            {"POST", "/api/v1/billing/accounts/#{id}/periods/finalize"},
+            {"POST", "/api/v1/billing/periods/#{id}/send"},
+            {"POST", "/api/v1/accounting/billing-periods/#{id}/email-statement"},
+            {"POST", "/api/v1/power/topology/edges"},
+            {"DELETE", "/api/v1/power/topology/edges/#{id}"},
+            {"POST", "/api/v1/power/billing-accounts"},
+            {"POST", "/api/v1/power/billing-accounts/#{id}/periods/finalize"}
+          ] do
+        assert run(method, path, "accounting.read").status == 403,
+               "expected accounting.read to be refused #{method} #{path}"
+
+        refute run(method, path, "accounting.manage").halted,
+               "expected accounting.manage to pass #{method} #{path}"
+      end
+
+      assert "accounting.read" in NarrowScopes.cli()
+      assert "accounting.manage" in NarrowScopes.cli()
+    end
+
     test "a settings.restore token reaches the four Terraform declarative settings families only" do
       id = Ecto.UUID.generate()
 

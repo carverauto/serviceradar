@@ -1686,5 +1686,69 @@
     "fingerprint": "daaa8622cc61c35ee460a00e1c83ba228cc1f28a8b6b0d9392e11cf4bb9b0f8c",
     "classification": "canonical_machine",
     "reason": "Canonical ISO-8601 timestamp serialization for optical/hardware JSON API responses."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/accounting_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "0058345132255e820571c1cbf025a7f3bdb99e18d2d7052849e6d16743d6d973",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/accounting_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "00826c4599c4fe927c1aab0b082ed08dacccf95ae7d63c67f520083bd21baf92",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/accounting_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "7954ec01c41fe8963f443f3298c27d19d81c57261c031bf21d09a1ad2434f432",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/accounting_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 4,
+    "fingerprint": "1c07d84b4706b0568612f2c9a23a822c8b982a0fcc8668de20d24ea33f68600c",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/power_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "293afea0df172a21aa44a438a2e43f73a164e1f8e5d5b669614b15210b50cce4",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/power_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "00826c4599c4fe927c1aab0b082ed08dacccf95ae7d63c67f520083bd21baf92",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/power_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "7954ec01c41fe8963f443f3298c27d19d81c57261c031bf21d09a1ad2434f432",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/power_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 4,
+    "fingerprint": "1c07d84b4706b0568612f2c9a23a822c8b982a0fcc8668de20d24ea33f68600c",
+    "classification": "canonical_machine",
+    "reason": "Accounting/power JSON API ISO-8601 machine timestamp serialization; not localized display."
   }
 ]

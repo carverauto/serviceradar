@@ -197,6 +197,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
 
       e
       when e in ~w(timeseries_metrics timeseries snmp_metrics snmp gnmi_metrics gnmi_metric gnmi rperf_metrics rperf netperf_metrics netperf
+                   power_metrics power_metric ups_metrics pdu_metrics
                    timeseries_metric_interface_hourly timeseries_metrics_interface_hourly
                    interface_timeseries_metrics_hourly interface_metrics_hourly
                    timeseries_metric_disk_hourly timeseries_metrics_disk_hourly
