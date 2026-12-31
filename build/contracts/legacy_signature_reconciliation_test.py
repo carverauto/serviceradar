@@ -380,6 +380,84 @@ class SignerIntegrationTest(unittest.TestCase):
                         self.assertEqual([call for call in observed if call in ("cosign sign", "cosign sign-blob")],
                                          signing)
 
+    def test_parallel_signers_merge_ledger_in_deterministic_order_and_keep_failed_worker_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            for name in ("cosign_common.sh", "cosign_receipt.py", "oci_registry.sh", "wasm-plugin-publish-context.sh",
+                         "sign-native-addon-publish.sh", "sign-wasm-plugin-publish.sh"):
+                shutil.copy2(ROOT / "scripts" / name, scripts / name)
+            sigstore = root / "docs/sigstore"
+            sigstore.mkdir(parents=True)
+            shutil.copy2(ROOT / "docs/sigstore/rekor.pub", sigstore / "rekor.pub")
+            log_id = subprocess.run([sys.executable, str(scripts / "cosign_receipt.py"), "log-id", str(sigstore / "rekor.pub")],
+                                    check=True, capture_output=True, text=True).stdout.strip()
+            (scripts / "reconcile-legacy-signature.py").write_text("print('absent')\n")
+            tool = root / "tool/k8s/harbor/promote-artifacts.py"
+            tool.parent.mkdir(parents=True)
+            tool.write_text("pass\n")
+            metadata = root / "metadata"
+            metadata.mkdir()
+            digests = {}
+            for index, name in enumerate(("alpha", "beta", "gamma"), 1):
+                (metadata / f"{name}.metadata.json").write_text(json.dumps({"repository_name": name}))
+                digests[name] = f"sha256:{index:064x}"
+            binaries = root / "bin"
+            binaries.mkdir()
+            def fake(name, body):
+                path = binaries / name
+                path.write_text("#!" + sys.executable + "\nimport os,sys,json,time\n" + body)
+                path.chmod(0o755)
+            fake("git", "print('a'*40)\n")
+            fake("bazel", "pass\n")
+            fake("oras", f"digests={digests!r}\nref=sys.argv[-1]\nrepo=ref.rsplit('/',1)[-1].split(':')[0]\n"
+                 "print(json.dumps({'digest': digests[repo]}))\n")
+            fake("jq", "d=json.load(sys.stdin); print(d.get('digest',d.get('token','')))\n")
+            fake("curl", "if os.environ.get('FAIL_PUT') and 'manifests/' in sys.argv[-1]: raise SystemExit(1)\n"
+                 "print('200' if '-I' in sys.argv else '{\"token\":\"synthetic\"}')\n")
+            fake("cosign", "command=sys.argv[1]\n"
+                 "if command=='public-key': print('synthetic key')\n"
+                 "elif command=='triangulate': print(sys.argv[-1].replace('@sha256:',':sha256-')+'.sig')\n"
+                 "elif command=='generate': print(json.dumps({'ref': sys.argv[-1]}))\n"
+                 "elif command=='sign-blob':\n"
+                 " time.sleep(0.05)\n"
+                 " open(sys.argv[sys.argv.index('--output-signature')+1],'w').write('c3ludGhldGlj')\n"
+                 " receipt={'SignedEntryTimestamp':'c3ludGhldGlj','Payload':{'body':'e30=','integratedTime':1,'logIndex':1,"
+                 "'logID':os.environ['LOG_ID']}}\n"
+                 " open(sys.argv[sys.argv.index('--bundle')+1],'w').write(json.dumps({'rekorBundle':receipt}))\n"
+                 "else: raise SystemExit(2)\n")
+            base_env = os.environ | {
+                "PATH": str(binaries) + os.pathsep + os.environ["PATH"],
+                "OCI_REGISTRY": "registry.example", "OCI_PROJECT": "serviceradar-builds",
+                "OCI_USERNAME": "synthetic", "OCI_TOKEN": "synthetic",
+                "HARBOR_LIFECYCLE_DIR": str(root), "COSIGN_KEY_REF": "env://SYNTHETIC_KEY",
+                "SERVICERADAR_REPO_ROOT": str(root), "BAZEL_BIN_DIR": str(root),
+                "METADATA_DIR": str(metadata), "WASM_PLUGIN_METADATA_DIR": str(metadata),
+                "LOG_ID": log_id, "SIGN_CONCURRENCY": "2",
+            }
+            for script in ("sign-native-addon-publish.sh", "sign-wasm-plugin-publish.sh"):
+                with self.subTest(script=script):
+                    ledger = root / f"{script}.jsonl"
+                    ledger.unlink(missing_ok=True)
+                    result = subprocess.run(["bash", str(scripts / script), "sha-synthetic", "v1.0.0"],
+                                            env=base_env | {"SERVICERADAR_SIGNING_LEDGER": str(ledger)},
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    lines = [json.loads(raw) for raw in ledger.read_text().splitlines()]
+                    # Deterministic order: tag 1 (alpha, beta, gamma), then tag 2 (alpha, beta, gamma).
+                    subjects_order = [line["subject"].rsplit("/", 1)[-1] for line in lines if line["event"] == "sign"]
+                    expected_repos = [f"{name}@{digests[name]}" for name in ("alpha", "beta", "gamma")]
+                    self.assertEqual(subjects_order, expected_repos + expected_repos)
+                    # Partial failure still retains every worker's ledger entries before exiting non-zero.
+                    ledger.unlink()
+                    failed = subprocess.run(["bash", str(scripts / script), "sha-synthetic"],
+                                            env=base_env | {"SERVICERADAR_SIGNING_LEDGER": str(ledger), "FAIL_PUT": "1"},
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(failed.returncode, 0)
+                    failed_lines = [json.loads(raw) for raw in ledger.read_text().splitlines()]
+                    self.assertEqual({line["digest"] for line in failed_lines}, set(digests.values()))
+
 
 class KeySelectionTest(unittest.TestCase):
     def test_current_key_precedence_export_failure_and_snapshot_cleanup(self):
