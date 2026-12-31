@@ -308,7 +308,11 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
                   No observed subnets found yet.
                 </td>
               </tr>
-              <tr :for={{dom_id, track} <- @streams.tracks} id={dom_id} class="hover:bg-sr-line/20 transition align-top">
+              <tr
+                :for={{dom_id, track} <- @streams.tracks}
+                id={dom_id}
+                class="hover:bg-sr-line/20 transition align-top"
+              >
                 <td class="px-4 py-3">
                   <div class="font-mono font-medium">{track.cidr}</div>
                   <div class="font-mono text-[11px] text-sr-muted">
@@ -321,7 +325,8 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
                     :for={iface <- Enum.take(track.interfaces || [], 5)}
                     class="font-mono text-[11px]"
                   >
-                    {iface["ip_address"] || iface[:ip_address]} · {iface["device_uid"] || iface[:device_uid]} ({iface["if_name"] || iface[:if_name]})
+                    {iface["ip_address"] || iface[:ip_address]} · {iface["device_uid"] ||
+                      iface[:device_uid]} ({iface["if_name"] || iface[:if_name]})
                   </div>
                 </td>
                 <td class="px-4 py-3 space-y-1 text-xs">
@@ -343,7 +348,9 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
                     :for={peer <- Enum.take(Map.get(track, :routing_entries, []), 5)}
                     class="font-mono text-[11px]"
                   >
-                    {String.upcase(to_string(peer["protocol"] || peer[:protocol] || "routing"))} {peer["peer_ip"] || peer[:peer_ip]} ({peer["state"] || peer[:state]})
+                    {String.upcase(to_string(peer["protocol"] || peer[:protocol] || "routing"))} {peer[
+                      "peer_ip"
+                    ] || peer[:peer_ip]} ({peer["state"] || peer[:state]})
                   </div>
                 </td>
                 <td class="px-4 py-3">

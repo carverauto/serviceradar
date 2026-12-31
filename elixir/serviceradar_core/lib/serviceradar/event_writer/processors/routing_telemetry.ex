@@ -99,9 +99,7 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
            }}
           | {:error, term()}
   def process_message(payload, opts \\ []) when is_map(payload) do
-    with {:ok, summary} <- process_payloads([payload], opts) do
-      {:ok, summary}
-    end
+    process_payloads([payload], opts)
   end
 
   defp process_payloads(payloads, opts) do
@@ -329,7 +327,8 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
     metrics = [
       {"routing.bgp.prefixes_received", to_float(fetch(payload, :prefixes_received)), "1", false},
       {"routing.bgp.prefixes_accepted", to_float(fetch(payload, :prefixes_accepted)), "1", false},
-      {"routing.bgp.prefixes_advertised", to_float(fetch(payload, :prefixes_advertised)), "1", false},
+      {"routing.bgp.prefixes_advertised", to_float(fetch(payload, :prefixes_advertised)), "1",
+       false},
       {"routing.bgp.updates_in", to_float(fetch(payload, :updates_in)), "1", true},
       {"routing.bgp.updates_out", to_float(fetch(payload, :updates_out)), "1", true},
       {"routing.bgp.session_up", if(state == "established", do: 1.0, else: 0.0), "1", false}
@@ -424,7 +423,7 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
       partition: "default",
       scale: 1.0,
       is_delta: is_delta,
-      counter_width: if(is_delta, do: 64, else: nil),
+      counter_width: if(is_delta, do: 64),
       target_device_ip: tags["peer_ip"] || tags["remote_ip"],
       tags: tags
     }

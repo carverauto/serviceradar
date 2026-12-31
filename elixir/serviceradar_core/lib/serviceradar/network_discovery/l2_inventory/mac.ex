@@ -19,7 +19,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Mac do
 
     if byte_size(hex) == 12 and String.match?(hex, ~r/\A[0-9a-f]{12}\z/) do
       <<a::binary-size(2), b::binary-size(2), c::binary-size(2), d::binary-size(2),
-        e::binary-size(2), f::binary-size(2)>> = hex
+        e::binary-size(2), f::binary-size(2)>> =
+        hex
 
       "#{a}:#{b}:#{c}:#{d}:#{e}:#{f}"
     else

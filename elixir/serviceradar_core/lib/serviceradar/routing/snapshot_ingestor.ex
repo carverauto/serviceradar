@@ -51,9 +51,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
       with :ok <- ingest_bgp(repo, device_uid, observed_at, now, bgp_peers, opts),
            :ok <- ingest_igp(repo, device_uid, observed_at, now, igp_adjacencies, opts),
-           :ok <- ingest_bfd(repo, device_uid, observed_at, now, bfd_sessions, opts),
-           :ok <- ingest_l2vpn(repo, device_uid, observed_at, now, l2vpn_services) do
-        :ok
+           :ok <- ingest_bfd(repo, device_uid, observed_at, now, bfd_sessions, opts) do
+        ingest_l2vpn(repo, device_uid, observed_at, now, l2vpn_services)
       end
     end
   end
@@ -163,7 +162,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
   defp ingest_bgp(repo, device_uid, observed_at, now, peers, opts) do
     normalized =
-      Enum.map(peers, fn peer ->
+      peers
+      |> Enum.map(fn peer ->
         %{
           device_uid: device_uid,
           vrf: get_val(peer, :vrf) || "default",
@@ -266,7 +266,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       if neighbor_id == "" do
         {:cont, :ok}
       else
-        transition_at = if old_state != new_state, do: observed_at, else: nil
+        transition_at = if old_state == new_state, do: nil, else: observed_at
 
         params = [
           device_uid,
@@ -366,7 +366,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       if remote_ip == "" do
         {:cont, :ok}
       else
-        transition_at = if old_state != new_state, do: observed_at, else: nil
+        transition_at = if old_state == new_state, do: nil, else: observed_at
 
         params = [
           device_uid,
@@ -528,14 +528,20 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
   end
 
   defp normalize_igp_protocol(p) when p in ["isis", "ospf", "ospfv3"], do: p
-  defp normalize_igp_protocol(p) when is_binary(p), do: p |> String.downcase() |> normalize_igp_protocol_str()
+
+  defp normalize_igp_protocol(p) when is_binary(p),
+    do: p |> String.downcase() |> normalize_igp_protocol_str()
+
   defp normalize_igp_protocol(_), do: "ospf"
 
   defp normalize_igp_protocol_str(p) when p in ["isis", "ospf", "ospfv3"], do: p
   defp normalize_igp_protocol_str(_), do: "ospf"
 
   defp normalize_l2vpn_type(t) when t in ["vpls", "vpws", "spbm", "vrf"], do: t
-  defp normalize_l2vpn_type(t) when is_binary(t), do: t |> String.downcase() |> normalize_l2vpn_type_str()
+
+  defp normalize_l2vpn_type(t) when is_binary(t),
+    do: t |> String.downcase() |> normalize_l2vpn_type_str()
+
   defp normalize_l2vpn_type(_), do: "vrf"
 
   defp normalize_l2vpn_type_str(t) when t in ["vpls", "vpws", "spbm", "vrf"], do: t

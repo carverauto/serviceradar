@@ -241,19 +241,21 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   @spec project_payload(binary(), keyword()) ::
           {:ok, :updated | :stale | :not_found} | :ignored | {:error, :transient}
   def project_payload(body, opts \\ []) when is_binary(body) do
-    with {:ok, event} <- decode_event(body) do
-      case parse_lifecycle_event(event) do
-        {:ok, parsed} ->
-          apply_transition(parsed, opts)
+    case decode_event(body) do
+      {:ok, event} ->
+        case parse_lifecycle_event(event) do
+          {:ok, parsed} ->
+            apply_transition(parsed, opts)
 
-        :ignored ->
-          case parse_routing_event(event) do
-            {:ok, routing_event} -> apply_routing_event(routing_event, opts)
-            :ignored -> :ignored
-          end
-      end
-    else
-      {:error, _reason} -> :ignored
+          :ignored ->
+            case parse_routing_event(event) do
+              {:ok, routing_event} -> apply_routing_event(routing_event, opts)
+              :ignored -> :ignored
+            end
+        end
+
+      {:error, _reason} ->
+        :ignored
     end
   end
 
@@ -286,7 +288,8 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
          local_ip: attrs["local_address"] || attrs["local_ip"],
          remote_asn: attrs["peer_as"] || attrs["remote_asn"],
          interface_name: attrs["interface"] || attrs["interface_id"] || attrs["id"] || "",
-         level_or_area: attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
+         level_or_area:
+           attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
          neighbor_id: attrs["neighbor_id"] || attrs["system_id"] || attrs["neighbor"] || "",
          neighbor_ip: attrs["neighbor"] || attrs["neighbor_ip"],
          remote_ip:

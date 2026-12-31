@@ -99,7 +99,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </thead>
               <tbody class="divide-y divide-sr-line">
                 <tr :if={@stp_ports == []}>
-                  <td colspan="5" class="px-3 py-6 text-center text-sr-muted">No STP ports persisted.</td>
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
+                    No STP ports persisted.
+                  </td>
                 </tr>
                 <tr :for={p <- @stp_ports}>
                   <td class="px-3 py-2 font-mono">{p.if_name}</td>
@@ -125,7 +127,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </thead>
               <tbody class="divide-y divide-sr-line">
                 <tr :if={@arp_entries == []}>
-                  <td colspan="5" class="px-3 py-6 text-center text-sr-muted">No ARP/NDP entries persisted.</td>
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
+                    No ARP/NDP entries persisted.
+                  </td>
                 </tr>
                 <tr :for={a <- @arp_entries}>
                   <td class="px-3 py-2 font-mono">{a.ip_address}</td>
@@ -150,7 +154,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </thead>
               <tbody class="divide-y divide-sr-line">
                 <tr :if={@fdb_entries == []}>
-                  <td colspan="4" class="px-3 py-6 text-center text-sr-muted">No FDB entries persisted.</td>
+                  <td colspan="4" class="px-3 py-6 text-center text-sr-muted">
+                    No FDB entries persisted.
+                  </td>
                 </tr>
                 <tr :for={f <- @fdb_entries}>
                   <td class="px-3 py-2 font-mono">{f.mac_address}</td>
@@ -246,7 +252,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
           </thead>
           <tbody class="divide-y divide-sr-line">
             <tr :if={@bgp_peers == []}>
-              <td colspan="6" class="px-3 py-4 text-center text-sr-muted">No BGP peers for this device.</td>
+              <td colspan="6" class="px-3 py-4 text-center text-sr-muted">
+                No BGP peers for this device.
+              </td>
             </tr>
             <tr :for={peer <- @bgp_peers}>
               <td class="px-3 py-2">{peer.vrf}</td>
@@ -254,7 +262,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               <td class="px-3 py-2 font-mono">AS{peer.remote_asn || "-"}</td>
               <td class="px-3 py-2">{peer.state}</td>
               <td class="px-3 py-2 uppercase">{peer.source}</td>
-              <td class="px-3 py-2 font-mono">{peer.prefixes_received} / {peer.prefixes_advertised}</td>
+              <td class="px-3 py-2 font-mono">
+                {peer.prefixes_received} / {peer.prefixes_advertised}
+              </td>
             </tr>
           </tbody>
         </table>
@@ -276,7 +286,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
           </thead>
           <tbody class="divide-y divide-sr-line">
             <tr :if={@igp_adjacencies == []}>
-              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">No IGP adjacencies for this device.</td>
+              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
+                No IGP adjacencies for this device.
+              </td>
             </tr>
             <tr :for={adj <- @igp_adjacencies}>
               <td class="px-3 py-2 uppercase">{adj.protocol}</td>
@@ -305,7 +317,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
           </thead>
           <tbody class="divide-y divide-sr-line">
             <tr :if={@bfd_sessions == []}>
-              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">No BFD sessions for this device.</td>
+              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
+                No BFD sessions for this device.
+              </td>
             </tr>
             <tr :for={s <- @bfd_sessions}>
               <td class="px-3 py-2 font-mono">{s.remote_ip}</td>
@@ -334,7 +348,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
           </thead>
           <tbody class="divide-y divide-sr-line">
             <tr :if={@l2vpn_services == []}>
-              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">No L2VPN or VRF services for this device.</td>
+              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
+                No L2VPN or VRF services for this device.
+              </td>
             </tr>
             <tr :for={svc <- @l2vpn_services}>
               <td class="px-3 py-2 uppercase">{svc.service_type}</td>

@@ -384,7 +384,10 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
                 >
                   {label}
                 </span>
-                <span :if={address_family_labels(peer.address_families) == []} class="text-xs text-sr-muted">
+                <span
+                  :if={address_family_labels(peer.address_families) == []}
+                  class="text-xs text-sr-muted"
+                >
                   -
                 </span>
               </div>
@@ -630,7 +633,8 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
                   :for={ac <- svc.attachment_circuits || []}
                   class="rounded border border-sr-line bg-sr-line/20 px-1.5 py-0.5 font-mono text-[11px]"
                 >
-                  {ac["interface_name"] || ac[:interface_name] || ac["peer_ip"] || ac[:peer_ip] || "circuit"}
+                  {ac["interface_name"] || ac[:interface_name] || ac["peer_ip"] || ac[:peer_ip] ||
+                    "circuit"}
                 </span>
                 <span :if={(svc.attachment_circuits || []) == []} class="text-xs text-sr-muted">-</span>
               </div>

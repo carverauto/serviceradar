@@ -45,11 +45,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.EventsData
-  alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
@@ -545,7 +545,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             />
           </div>
 
-          <div :if={@active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")}>
+          <div :if={
+            @active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")
+          }>
             <RoutingL2Components.device_routing_panel
               bgp_peers={Map.get(assigns, :device_routing_bgp, [])}
               igp_adjacencies={Map.get(assigns, :device_routing_igp, [])}

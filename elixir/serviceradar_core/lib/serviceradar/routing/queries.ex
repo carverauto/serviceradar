@@ -141,17 +141,20 @@ defmodule ServiceRadar.Routing.Queries do
       end
 
     totals =
-      Enum.reduce(by_os, %{total: 0, up: 0, down: 0, flapping: 0, flaps_1h: 0, flaps_24h: 0}, fn row,
-                                                                                                 acc ->
-        %{
-          total: acc.total + row.total,
-          up: acc.up + row.up,
-          down: acc.down + row.down,
-          flapping: acc.flapping + row.flapping,
-          flaps_1h: acc.flaps_1h + row.flaps_1h,
-          flaps_24h: acc.flaps_24h + row.flaps_24h
-        }
-      end)
+      Enum.reduce(
+        by_os,
+        %{total: 0, up: 0, down: 0, flapping: 0, flaps_1h: 0, flaps_24h: 0},
+        fn row, acc ->
+          %{
+            total: acc.total + row.total,
+            up: acc.up + row.up,
+            down: acc.down + row.down,
+            flapping: acc.flapping + row.flapping,
+            flaps_1h: acc.flaps_1h + row.flaps_1h,
+            flaps_24h: acc.flaps_24h + row.flaps_24h
+          }
+        end
+      )
 
     periods =
       [

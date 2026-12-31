@@ -161,7 +161,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
 
   test "SubnetExplorerController rejects unauthorized callers and returns sanitized error on invalid CIDR" do
     conn =
-      Plug.Test.conn(:get, "/api/v1/ipam/subnets")
+      :get
+      |> Plug.Test.conn("/api/v1/ipam/subnets")
       |> assign(:current_scope, %Scope{user: nil, permissions: MapSet.new()})
       |> SubnetExplorerController.explore(%{})
 
@@ -169,7 +170,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert Jason.decode!(conn.resp_body) == %{"error" => "forbidden"}
 
     invalid_conn =
-      Plug.Test.conn(:get, "/api/v1/ipam/subnets?cidr=bad-cidr")
+      :get
+      |> Plug.Test.conn("/api/v1/ipam/subnets?cidr=bad-cidr")
       |> assign(:current_scope, %Scope{user: nil, permissions: MapSet.new(["devices.view"])})
       |> SubnetExplorerController.explore(%{"cidr" => "bad-cidr"})
 

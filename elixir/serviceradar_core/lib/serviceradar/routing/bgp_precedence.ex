@@ -241,7 +241,9 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   defp on_conflict_set_sql do
     inc = rank_case_sql("EXCLUDED.source")
     cur = rank_case_sql("platform.routing_bgp_peers.source")
-    winner = "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
+
+    winner =
+      "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
 
     """
       local_ip = CASE WHEN #{winner}

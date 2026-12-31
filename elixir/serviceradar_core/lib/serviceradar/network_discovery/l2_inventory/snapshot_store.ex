@@ -238,9 +238,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
            AND EXCLUDED.observed_at >= platform.device_vlans.observed_at)
     """
 
-    deduped =
-      rows
-      |> Enum.uniq_by(&get_val(&1, :vlan_id, 0))
+    deduped = Enum.uniq_by(rows, &get_val(&1, :vlan_id, 0))
 
     exec_chunked_insert(
       repo,

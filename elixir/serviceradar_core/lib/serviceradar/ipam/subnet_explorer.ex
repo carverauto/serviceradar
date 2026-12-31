@@ -94,7 +94,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
           ip = row[:ip_address] || row["ip_address"]
           is_binary(ip) and ip_in_cidr?(ip, info.cidr) and not network_address_only?(ip, info)
         end)
-        |> Enum.uniq_by(&{&1[:device_uid] || &1["device_uid"], &1[:if_name] || &1["if_name"], &1[:ip_address] || &1["ip_address"]})
+        |> Enum.uniq_by(
+          &{&1[:device_uid] || &1["device_uid"], &1[:if_name] || &1["if_name"],
+           &1[:ip_address] || &1["ip_address"]}
+        )
 
       iface_ips = MapSet.new(in_iface, &(&1[:ip_address] || &1["ip_address"]))
 
@@ -146,7 +149,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
           ip = row[:peer_ip] || row["peer_ip"] || row[:neighbor_ip] || row["neighbor_ip"]
           is_binary(ip) and ip_in_cidr?(ip, info.cidr)
         end)
-        |> Enum.uniq_by(&{&1[:protocol] || &1["protocol"], &1[:device_uid] || &1["device_uid"], &1[:peer_ip] || &1["peer_ip"] || &1[:neighbor_ip] || &1["neighbor_ip"]})
+        |> Enum.uniq_by(
+          &{&1[:protocol] || &1["protocol"], &1[:device_uid] || &1["device_uid"],
+           &1[:peer_ip] || &1["peer_ip"] || &1[:neighbor_ip] || &1["neighbor_ip"]}
+        )
 
       observed_ips =
         iface_ips
@@ -214,7 +220,13 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
          {:ok, fdb_rows} <- fetch_fdb_rows_for_macs(repo, macs),
          {:ok, routing_rows} <- fetch_routing_rows_for_cidr(repo, info.cidr),
          {:ok, track} <-
-           classify_subnet(info.cidr, iface_ips, arp_rows, index_fdb_by_mac(fdb_rows), routing_rows) do
+           classify_subnet(
+             info.cidr,
+             iface_ips,
+             arp_rows,
+             index_fdb_by_mac(fdb_rows),
+             routing_rows
+           ) do
       {:ok, filter_tracks([track], search_query)}
     end
   end
@@ -291,8 +303,6 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     q_filter =
       if is_binary(search_query) and String.trim(search_query) != "" do
         "%#{String.downcase(String.trim(search_query))}%"
-      else
-        nil
       end
 
     sql = """
@@ -463,8 +473,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   end
 
   defp network_address_only?(ip, %{family: 4, prefix_len: len, network_address: net})
-       when len < 31,
-       do: ip == net
+       when len < 31, do: ip == net
 
   defp network_address_only?(_ip, _info), do: false
 

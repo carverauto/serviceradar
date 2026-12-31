@@ -155,7 +155,11 @@ defmodule ServiceRadarWebNGWeb.VlanLive.Index do
                     No VLAN records persisted yet.
                   </td>
                 </tr>
-                <tr :for={{dom_id, vlan} <- @streams.vlans} id={dom_id} class="hover:bg-sr-line/20 transition align-top">
+                <tr
+                  :for={{dom_id, vlan} <- @streams.vlans}
+                  id={dom_id}
+                  class="hover:bg-sr-line/20 transition align-top"
+                >
                   <td class="px-4 py-3 font-mono font-semibold">{vlan.vlan_id}</td>
                   <td class="px-4 py-3">{Enum.join(vlan.names, ", ")}</td>
                   <td class="px-4 py-3">
@@ -188,10 +192,16 @@ defmodule ServiceRadarWebNGWeb.VlanLive.Index do
                         <span class="text-sr-muted">{sw.name}</span>
                       </div>
                       <div class="font-mono text-[11px] text-sr-muted">
-                        Tagged: {if((sw.tagged_ports || []) == [], do: "-", else: Enum.join(sw.tagged_ports, ", "))}
+                        Tagged: {if((sw.tagged_ports || []) == [],
+                          do: "-",
+                          else: Enum.join(sw.tagged_ports, ", ")
+                        )}
                       </div>
                       <div class="font-mono text-[11px] text-sr-muted">
-                        Untagged: {if((sw.untagged_ports || []) == [], do: "-", else: Enum.join(sw.untagged_ports, ", "))}
+                        Untagged: {if((sw.untagged_ports || []) == [],
+                          do: "-",
+                          else: Enum.join(sw.untagged_ports, ", ")
+                        )}
                       </div>
                     </div>
                   </td>

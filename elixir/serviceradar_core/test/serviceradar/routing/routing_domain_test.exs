@@ -60,7 +60,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         observed_at: t2
       }
 
-      # Both orderings must produce the exact same merged result (newer BMP wins, counter reset preserved, SNMP fills local_asn).
+      # In either order, the newer BMP counters win after reset and SNMP fills local_asn.
       [merged_a] = BgpPrecedence.merge_observations([older_bmp, newer_bmp_after_reset, snmp])
       [merged_b] = BgpPrecedence.merge_observations([snmp, newer_bmp_after_reset, older_bmp])
 
@@ -154,8 +154,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                )
 
       assert_receive {:jetstream_pub, "routing.telemetry.bgp", %{"peer_ip" => "198.51.100.2"}}
-      assert_receive {:jetstream_pub, "routing.telemetry.igp", %{"protocol" => "isis", "new_state" => "down"}}
-      assert_receive {:jetstream_pub, "routing.telemetry.bfd", %{"remote_ip" => "192.0.2.2", "new_state" => "down"}}
+
+      assert_receive {:jetstream_pub, "routing.telemetry.igp",
+                      %{"protocol" => "isis", "new_state" => "down"}}
+
+      assert_receive {:jetstream_pub, "routing.telemetry.bfd",
+                      %{"remote_ip" => "192.0.2.2", "new_state" => "down"}}
     end
   end
 
@@ -210,8 +214,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             send(parent, {:starrocks_load, dataset, rows})
             {:ok, %{loaded: length(rows)}}
           end,
-          insert_cnpg_metrics: fn _rows -> flunk("must not write CNPG metrics when StarRocks is active") end,
-          insert_cnpg_events: fn _rows -> flunk("must not write CNPG events when StarRocks is active") end
+          insert_cnpg_metrics: fn _rows ->
+            flunk("must not write CNPG metrics when StarRocks is active")
+          end,
+          insert_cnpg_events: fn _rows ->
+            flunk("must not write CNPG events when StarRocks is active")
+          end
         )
 
       assert result.backend == :starrocks
@@ -227,8 +235,16 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
              end)
 
       assert length(Enum.uniq_by(metric_rows, & &1.series_key)) == length(metric_rows)
-      assert Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.prefixes_received" and &1.value == 42.0))
-      assert Enum.any?(metric_rows, &(&1.metric_name == "routing.bfd.flaps_1h" and &1.value == 3.0))
+
+      assert Enum.any?(
+               metric_rows,
+               &(&1.metric_name == "routing.bgp.prefixes_received" and &1.value == 42.0)
+             )
+
+      assert Enum.any?(
+               metric_rows,
+               &(&1.metric_name == "routing.bfd.flaps_1h" and &1.value == 3.0)
+             )
 
       assert_receive {:starrocks_load, :events, [ocsf_event]}
       assert ocsf_event.class_uid == 4001

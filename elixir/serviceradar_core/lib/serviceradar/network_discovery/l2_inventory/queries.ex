@@ -110,11 +110,14 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
       []
     else
       rows_query =
-        from(v in DeviceVlan,
-          where: v.vlan_id in ^page_vlan_ids,
-          order_by: [asc: v.vlan_id, asc: v.device_uid]
+        maybe_eq(
+          from(v in DeviceVlan,
+            where: v.vlan_id in ^page_vlan_ids,
+            order_by: [asc: v.vlan_id, asc: v.device_uid]
+          ),
+          :device_uid,
+          device_uid
         )
-        |> maybe_eq(:device_uid, device_uid)
 
       rows = repo.all(rows_query)
       distinct_macs = fetch_distinct_fdb_mac_counts(repo, page_vlan_ids, device_uid)

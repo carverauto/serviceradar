@@ -53,7 +53,10 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       assert_receive {:sql_query, vlan_sql, vlan_params}
       assert vlan_sql =~ "INSERT INTO platform.device_vlans"
-      assert vlan_sql =~ "WHERE EXCLUDED.last_seen_generation > platform.device_vlans.last_seen_generation"
+
+      assert vlan_sql =~
+               "WHERE EXCLUDED.last_seen_generation > platform.device_vlans.last_seen_generation"
+
       # tagged_ports normalized from nil to [], metadata passed as native map (not JSON string), observed_at preserved
       assert Enum.at(vlan_params, 4) == []
       assert Enum.at(vlan_params, 5) == ["Ethernet1/1"]
@@ -78,7 +81,14 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       # Missing complete flag defaults to false -> no DELETEs executed
       assert :ok =
                SnapshotStore.ingest_status(
-                 %{message: Jason.encode!(%{"device_uid" => "sr:sw-1", "generation" => 11, "vlans" => []})},
+                 %{
+                   message:
+                     Jason.encode!(%{
+                       "device_uid" => "sr:sw-1",
+                       "generation" => 11,
+                       "vlans" => []
+                     })
+                 },
                  repo: FakeRepo
                )
 

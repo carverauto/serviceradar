@@ -158,7 +158,14 @@ defmodule ServiceRadar.Gnmi.GnmiProfile do
       allow_nil? false
       default :standard_interface
       public? true
-      constraints one_of: [:standard_interface, :spectrum_x_roce, :arista_sonic_optics, :routing_control_plane, :custom]
+
+      constraints one_of: [
+                    :standard_interface,
+                    :spectrum_x_roce,
+                    :arista_sonic_optics,
+                    :routing_control_plane,
+                    :custom
+                  ]
     end
 
     attribute :target_query, :string do

@@ -167,9 +167,8 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
       max_age: @stream_max_age_ns
     }
 
-    with :ok <- ensure_stream(conn, stream_payload),
-         :ok <- ensure_consumer(conn) do
-      :ok
+    with :ok <- ensure_stream(conn, stream_payload) do
+      ensure_consumer(conn)
     end
   end
 

@@ -180,8 +180,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
   def load_l2_data(socket, _uid), do: socket
 
-  defp maybe_load_lag_members_for_active_tab(socket, "interfaces", uid)
-       when is_binary(uid) and uid != "" do
+  defp maybe_load_lag_members_for_active_tab(socket, "interfaces", uid) when is_binary(uid) and uid != "" do
     members = safe_call(fn -> L2Queries.lag_members_by_interface(uid) end, %{})
     assign(socket, :lag_members_by_interface, members)
   end
@@ -191,8 +190,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   defp maybe_load_l2_for_active_tab(socket, "l2", uid), do: load_l2_data(socket, uid)
   defp maybe_load_l2_for_active_tab(socket, _tab, _uid), do: socket
 
-  defp maybe_load_routing_for_active_tab(socket, "routing", uid)
-       when is_binary(uid) and uid != "" do
+  defp maybe_load_routing_for_active_tab(socket, "routing", uid) when is_binary(uid) and uid != "" do
     if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
       socket
       |> assign(

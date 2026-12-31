@@ -11,9 +11,9 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   alias ServiceRadar.NATS.JetStreamPublish
   alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore, as: L2SnapshotStore
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
-  alias ServiceRadar.Routing.SnapshotIngestor, as: RoutingSnapshotIngestor
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.CausalPredictionSubject
+  alias ServiceRadar.Routing.SnapshotIngestor, as: RoutingSnapshotIngestor
 
   require Logger
 
@@ -233,6 +233,8 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
       }
     )
 
+    # A mis-bucketed metric is dropped at the source, not republished. It is not
+    # a transport failure, so ack it (:ok) rather than logging a publish error.
     :ok
   end
 
@@ -257,8 +259,6 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
         )
       end
     else
-      # A mis-bucketed metric is dropped at the source, not republished. It is not
-      # a transport failure, so ack it (:ok) rather than logging a publish error.
       {:drop, :misbucketed_metric} ->
         :ok
 
