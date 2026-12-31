@@ -28,6 +28,12 @@ import (
 	"github.com/gosnmp/gosnmp"
 )
 
+const (
+	sensorStatusUnknown = "unknown"
+	sensorClassFan      = "fan"
+	sensorClassPower    = "power"
+)
+
 // Canonical SNMP OID prefixes for hardware inventory, environmental sensors,
 // host resources, optical DOM, and vendor TCAM/forwarding utilization.
 const (
@@ -361,7 +367,7 @@ func ParseEntitySensorTable(
 	ensure := func(idx string) *rawSensor {
 		s, ok := raw[idx]
 		if !ok {
-			s = &rawSensor{scaleCode: 9, status: "unknown"}
+			s = &rawSensor{scaleCode: 9, status: sensorStatusUnknown}
 			raw[idx] = s
 		}
 		return s
@@ -552,6 +558,10 @@ func ParseJuniperDOMTable(entries []SNMPWalkEntry) []OpticalDOMSample {
 		}
 	}
 
+	return sortedDOMSamples(byIf)
+}
+
+func sortedDOMSamples(byIf map[int]*OpticalDOMSample) []OpticalDOMSample {
 	ifIDs := make([]int, 0, len(byIf))
 	for id := range byIf {
 		ifIDs = append(ifIDs, id)
@@ -799,13 +809,13 @@ func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSam
 		switch s.SensorClass {
 		case "temperature":
 			metricName = "hardware.sensor.temperature"
-		case "fan":
+		case sensorClassFan:
 			metricName = "hardware.sensor.fan_rpm"
 		case "voltage":
 			metricName = "hardware.sensor.voltage"
 		case "current":
 			metricName = "hardware.sensor.current"
-		case "power":
+		case sensorClassPower:
 			metricName = "hardware.sensor.power"
 		}
 		out = append(out, HardwareMetricEnvelope{
@@ -965,8 +975,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 		}
 	}
 
-	var sensorEntries []SNMPWalkEntry
-	sensorEntries = append(sensorEntries, walk("1.3.6.1.2.1.99.1.1.1")...)
+	sensorEntries := walk("1.3.6.1.2.1.99.1.1.1")
 	sensorEntries = append(sensorEntries, walk("1.3.6.1.4.1.9.9.91.1.1.1.1")...)
 	sensors := ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 
@@ -977,12 +986,10 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 		}
 	}
 
-	var resources []HardwareResourceSample
-	resources = append(resources, ParseHostResourcesCPU(walk(OIDHrProcessorLoad))...)
+	resources := ParseHostResourcesCPU(walk(OIDHrProcessorLoad))
 	resources = append(resources, ParseAristaHardwareUtilTable(walk("1.3.6.1.4.1.30065.3.22.1.1.1"))...)
 
-	var out []HardwareMetricEnvelope
-	out = append(out, BuildEntityJetStreamEnvelopes(deviceID, entities)...)
+	out := BuildEntityJetStreamEnvelopes(deviceID, entities)
 	out = append(out, BuildSensorJetStreamEnvelopes(deviceID, sensors)...)
 	out = append(out, BuildOpticalJetStreamEnvelopes(deviceID, domSamples)...)
 	out = append(out, BuildResourceJetStreamEnvelopes(deviceID, resources)...)
@@ -1065,7 +1072,7 @@ func entityClassFromCode(code int) string {
 	case 6:
 		return "power_supply"
 	case 7:
-		return "fan"
+		return sensorClassFan
 	case 8:
 		return "sensor"
 	case 9:
@@ -1088,15 +1095,15 @@ func sensorClassFromCode(code int) (string, string) {
 	case 5:
 		return "current", "A"
 	case 6:
-		return "power", "W"
+		return sensorClassPower, "W"
 	case 8:
 		return "temperature", "Cel"
 	case 9:
 		return "humidity", "%"
 	case 10:
-		return "fan", "rpm"
+		return sensorClassFan, "rpm"
 	case 14:
-		return "power", "dBm"
+		return sensorClassPower, "dBm"
 	default:
 		return "other", ""
 	}
@@ -1106,11 +1113,9 @@ func sensorStatusFromCode(code int) string {
 	switch code {
 	case 1:
 		return "ok"
-	case 2:
-		return "unknown"
 	case 3:
 		return "alert"
 	default:
-		return "unknown"
+		return sensorStatusUnknown
 	}
 }

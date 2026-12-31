@@ -142,7 +142,7 @@ func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
 
 	dbm, ok := MWToDBM(1.0)
 	assert.True(t, ok)
-	assert.True(t, math.Abs(dbm) < 0.0001)
+	assert.Less(t, math.Abs(dbm), 0.0001)
 	_, ok = MWToDBM(0)
 	assert.False(t, ok)
 }
