@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createSearch} from '../src/search/search.mjs';
+import {createSearch, loadSearch} from '../src/search/search.mjs';
 
 test('a guide named by its URL outranks incidental headings and body matches', () => {
   const find = createSearch([
@@ -137,4 +137,85 @@ test('after a partial match, a longer phrase starting later can still win', () =
 
   const [hit] = find('wind flying kite');
   assert.match(hit.snippet, /Attach the line to the flying kite/);
+});
+
+test('loadSearch fetches once, deduplicates concurrent calls, and reuses the cached searcher', async () => {
+  const url = '/search-index-cache-test.json';
+  let calls = 0;
+  let resolveFetch;
+  const fetchImpl = (requestedUrl) => {
+    assert.equal(requestedUrl, url);
+    calls++;
+    return new Promise((resolve) => {
+      resolveFetch = () => resolve({
+        ok: true,
+        status: 200,
+        json: async () => [
+          {path: '/docs/kites', page: 'Kites', title: 'Kites', body: 'Fold carefully.'},
+        ],
+      });
+    });
+  };
+
+  const firstPromise = loadSearch(url, fetchImpl);
+  const secondPromise = loadSearch(url, fetchImpl);
+  assert.equal(calls, 1);
+  assert.equal(firstPromise, secondPromise);
+
+  resolveFetch();
+  const first = await firstPromise;
+  const second = await secondPromise;
+  const cached = await loadSearch(url, fetchImpl);
+
+  assert.equal(calls, 1);
+  assert.equal(first, second);
+  assert.equal(first, cached);
+  assert.deepEqual(cached('kites').map((hit) => hit.path), ['/docs/kites']);
+});
+
+test('loadSearch clears failed loads so a retry performs a fresh fetch', async () => {
+  const url = '/search-index-retry-test.json';
+  const responses = [
+    {ok: false, status: 503, json: async () => []},
+    {
+      ok: true,
+      status: 200,
+      json: async () => [
+        {path: '/docs/lanterns', page: 'Lanterns', title: 'Lanterns', body: 'Paper frame.'},
+      ],
+    },
+  ];
+  let calls = 0;
+  const fetchImpl = async (requestedUrl) => {
+    assert.equal(requestedUrl, url);
+    return responses[calls++];
+  };
+
+  await assert.rejects(loadSearch(url, fetchImpl), /503/);
+  const find = await loadSearch(url, fetchImpl);
+
+  assert.equal(calls, 2);
+  assert.deepEqual(find('lanterns').map((hit) => hit.path), ['/docs/lanterns']);
+});
+
+test('loadSearch rejects non-array JSON payloads and allows retry', async () => {
+  const url = '/search-index-invalid-test.json';
+  const responses = [
+    {ok: true, status: 200, json: async () => ({error: 'unexpected object'})},
+    {
+      ok: true,
+      status: 200,
+      json: async () => [
+        {path: '/docs/baskets', page: 'Baskets', title: 'Baskets', body: 'Weave tightly.'},
+      ],
+    },
+  ];
+  let calls = 0;
+  const fetchImpl = async () => responses[calls++];
+
+  await assert.rejects(loadSearch(url, fetchImpl), /JSON array/);
+  const find = await loadSearch(url, fetchImpl);
+
+  assert.equal(calls, 2);
+  assert.deepEqual(find('baskets').map((hit) => hit.path), ['/docs/baskets']);
 });
