@@ -2,6 +2,7 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
   @moduledoc "How grouped trap alerts retain evaluator identity and mask public copies."
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Logging.SnmpCopyForms
   alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
@@ -62,6 +63,78 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
       {^retained, _, output} = IncidentGroup.remember(retained, retained, rule, event)
       assert output.message == "Received: #{masked}. Check link or down separately."
     end
+  end
+
+  test "combined multiword group masks keep partial boundaries across reload and rollover" do
+    raw = "blue team down"
+    first = note_snapshot(raw, "blue team [REDACTED]")
+    second = %{first | group_values: %{"note" => "[REDACTED] down"}}
+    rule = %{group_by: ["note"]}
+    masked = "[REDACTED] [REDACTED]"
+
+    second_event = %{attributes: %{"summary" => "Received: [REDACTED] down"}}
+    {retained, _, fired} = IncidentGroup.remember(first, second, rule, second_event)
+    assert retained.diagnostics["masked_group_fields"]["note"] == masked
+    assert Record.render_template("{summary}", fired) == "Received: #{masked}"
+
+    encoded_diag = Jason.encode!(retained.diagnostics)
+    refute encoded_diag =~ "blue"
+    refute encoded_diag =~ "team"
+    refute encoded_diag =~ "down"
+
+    reloaded = %{retained | diagnostics: Jason.decode!(encoded_diag)}
+
+    rolled = %{
+      reloaded
+      | diagnostics: IncidentGroup.reset_samples(reloaded, %{}, ~U[2026-01-01 00:00:00Z])
+    }
+
+    for snapshot <- [retained, reloaded, rolled],
+        phrase <- [
+          raw,
+          "[REDACTED] down",
+          "blue team [REDACTED]",
+          "blue [REDACTED] down",
+          masked
+        ] do
+      plain = "Received: #{phrase}. Keep blue, team, down, blue team, blue [REDACTED]."
+      expected = "Received: #{masked}. Keep blue, team, down, blue team, blue [REDACTED]."
+      json = Jason.encode!(%{"detail" => "Received: #{phrase}"})
+      expected_json = Jason.encode!(%{"detail" => "Received: #{masked}"})
+
+      event = %{message: plain, attributes: %{"summary" => json}}
+      {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+      assert output.message == expected
+      assert Record.render_template("{summary}", output) == expected_json
+    end
+  end
+
+  test "overlapping partial group masks still recognize the phrase without matching words alone" do
+    raw = "blue team down"
+    first = note_snapshot(raw, "[REDACTED] down")
+    second = %{first | group_values: %{"note" => "blue [REDACTED]"}}
+    rule = %{group_by: ["note"]}
+
+    {retained, _, _} = IncidentGroup.remember(first, second, rule, nil)
+    assert retained.diagnostics["masked_group_fields"]["note"] == "[REDACTED]"
+
+    encoded_diag = Jason.encode!(retained.diagnostics)
+    reloaded = %{retained | diagnostics: Jason.decode!(encoded_diag)}
+
+    for phrase <- [raw, "[REDACTED] down", "blue [REDACTED]"] do
+      event = %{message: "Received: #{phrase}. Keep blue team or team down separately."}
+      {^reloaded, _, output} = IncidentGroup.remember(reloaded, reloaded, rule, event)
+      assert output.message == "Received: [REDACTED]. Keep blue team or team down separately."
+    end
+  end
+
+  test "ambiguous pair masking does not guess a first separator" do
+    pairs = [{"blue team down", "[REDACTED] [REDACTED]"}]
+
+    text = "Keep blue [REDACTED] and blue team down."
+
+    assert SnmpCopyForms.redact_text(text, [], pairs, :alert) ==
+             "Keep blue [REDACTED] and [REDACTED] [REDACTED]."
   end
 
   defp note_snapshot(raw, masked) do

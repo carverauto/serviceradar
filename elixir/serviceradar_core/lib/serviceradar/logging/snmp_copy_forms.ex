@@ -139,18 +139,17 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   defp redact_pair(value, form, redacted, scope) do
-    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
-
-    cond do
-      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
+    case SnmpSerializedJson.unique_mask_ranges(form, redacted) do
+      {:ok, ranges} ->
         redact(value, new(form, ranges, false), scope)
 
-      scope != :traps or count_words(redacted) > 2 or
-        SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
-        redact_raw_pair(value, form, redacted)
-
-      true ->
-        value
+      :error ->
+        if scope != :traps or count_words(redacted) > 2 or
+             SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form do
+          redact_raw_pair(value, form, redacted)
+        else
+          value
+        end
     end
   end
 

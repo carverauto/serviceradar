@@ -15,12 +15,13 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
 
   @fields "masked_group_fields"
+  @ranges "masked_group_ranges"
 
   def fields_key, do: @fields
 
   def reset_samples(snapshot, record, now) do
     snapshot.diagnostics
-    |> Map.take([@fields])
+    |> Map.take([@fields, @ranges])
     |> Diagnostics.update_diagnostics(record, now)
   end
 
@@ -30,49 +31,166 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   def remember(snapshot, copy, rule, event) do
     original = snapshot.group_values
     prior = Map.get_lazy(snapshot.diagnostics, @fields, fn -> restored_fields(snapshot, rule) end)
+    prior_ranges = stored_ranges(snapshot.diagnostics, prior, original)
     changed = masked_fields(original, copy.group_values)
-    fields = Map.merge(prior, changed, &combine(&1, &2, &3, original))
+    {fields, ranges} = merge_fields(prior, prior_ranges, changed, original)
 
     if map_size(fields) == 0 do
       # A sweep can mask the open alert between two inputs. Never cache a miss.
       {snapshot, copy, event}
     else
-      snapshot = put_in(snapshot.diagnostics[@fields], fields)
+      snapshot = put_retained(snapshot, fields, ranges, original)
       values = Map.merge(original, fields)
       {:ok, key, values} = Record.build_group(rule.group_by, %{attributes: values})
 
       copy =
         copy
         |> Map.merge(%{group_key: key, group_values: values})
-        |> Map.replace_lazy(:diagnostics, &mask_diagnostics(&1, fields, original))
+        |> Map.replace_lazy(:diagnostics, &mask_diagnostics(&1, fields, ranges, original))
 
-      {snapshot, copy, render(event, fields, original, changed)}
+      {snapshot, copy, render(event, fields, ranges, original, changed)}
     end
+  end
+
+  defp stored_ranges(diagnostics, prior, original) do
+    case Map.get(diagnostics, @ranges) do
+      saved when is_map(saved) ->
+        for {key, entries} <- saved,
+            ranges = decode_ranges(entries, original[key], prior[key]),
+            ranges != [],
+            into: %{},
+            do: {key, ranges}
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp decode_ranges(entries, raw, masked)
+       when is_list(entries) and entries != [] and is_binary(raw) and is_binary(masked) do
+    size = byte_size(raw)
+
+    ranges =
+      Enum.reduce_while(entries, [], fn
+        [at, len], acc
+        when is_integer(at) and is_integer(len) and at >= 0 and len > 0 and at + len <= size ->
+          {:cont, [{at, len} | acc]}
+
+        _, _acc ->
+          {:halt, :invalid}
+      end)
+
+    with list when is_list(list) <- ranges,
+         ordered = Enum.reverse(list),
+         ^ordered <- merge_adjacent(ordered),
+         true <- TextMask.mask(raw, ordered, SecretRedaction.redacted()) == masked do
+      ordered
+    else
+      _ -> []
+    end
+  end
+
+  defp decode_ranges(_, _, _), do: []
+
+  defp merge_fields(prior, prior_ranges, changed, original) do
+    keys = Enum.uniq(Map.keys(prior) ++ Map.keys(changed))
+
+    Enum.reduce(keys, {%{}, %{}}, fn key, {fields, ranges} ->
+      {masked, field_ranges} =
+        merge_field(
+          Map.fetch(prior, key),
+          Map.get(prior_ranges, key),
+          Map.fetch(changed, key),
+          original[key]
+        )
+
+      fields = Map.put(fields, key, masked)
+      ranges = if field_ranges != [], do: Map.put(ranges, key, field_ranges), else: ranges
+      {fields, ranges}
+    end)
+  end
+
+  defp merge_field({:ok, left}, left_ranges, :error, raw),
+    do: {left, left_ranges || partial_ranges(raw, left)}
+
+  defp merge_field(:error, _left_ranges, {:ok, right}, raw),
+    do: {right, partial_ranges(raw, right)}
+
+  defp merge_field({:ok, same}, left_ranges, {:ok, same}, raw),
+    do: {same, left_ranges || partial_ranges(raw, same)}
+
+  defp merge_field({:ok, left}, left_ranges, {:ok, right}, raw) do
+    combine(
+      left,
+      left_ranges || partial_ranges(raw, left),
+      right,
+      partial_ranges(raw, right),
+      raw
+    )
   end
 
   # Two different partial masks of one value must never undo each other.
-  defp combine(_key, same, same, _original), do: same
-
-  defp combine(key, left, right, original) do
-    raw = original[key]
+  defp combine(left, left_ranges, right, right_ranges, raw)
+       when is_binary(raw) and raw != "" and is_binary(left) and is_binary(right) do
     marker = SecretRedaction.redacted()
 
-    with true <- is_binary(raw) and is_binary(left) and is_binary(right),
-         false <- left == marker or right == marker,
-         [_ | _] = left_ranges <- mask_ranges(raw, left),
-         [_ | _] = right_ranges <- mask_ranges(raw, right) do
-      TextMask.mask(raw, merge_adjacent(left_ranges ++ right_ranges), marker)
-    else
-      _ -> marker
+    cond do
+      left != marker and right != marker and left_ranges != [] and right_ranges != [] ->
+        merged = merge_adjacent(left_ranges ++ right_ranges)
+        {TextMask.mask(raw, merged, marker), merged}
+
+      left_ranges != [] or right_ranges != [] ->
+        {marker, [{0, byte_size(raw)}]}
+
+      true ->
+        {marker, []}
     end
   end
 
-  defp mask_ranges(raw, masked) do
-    ranges = SnmpSerializedJson.relative_mask_ranges(raw, masked)
+  defp combine(_left, _left_ranges, _right, _right_ranges, _raw),
+    do: {SecretRedaction.redacted(), []}
 
-    if ranges != [] and TextMask.mask(raw, ranges, SecretRedaction.redacted()) == masked,
-      do: ranges,
-      else: []
+  defp partial_ranges(raw, masked) when is_binary(raw) and raw != "" and is_binary(masked) do
+    if partial_mask?(masked) do
+      case SnmpSerializedJson.unique_mask_ranges(raw, masked) do
+        {:ok, ranges} -> ranges
+        :error -> []
+      end
+    else
+      []
+    end
+  end
+
+  defp partial_ranges(_, _), do: []
+
+  defp partial_mask?(masked) do
+    marker = SecretRedaction.redacted()
+    String.contains?(masked, marker) and String.trim(masked) != marker
+  end
+
+  defp put_retained(snapshot, fields, ranges, original) do
+    persisted =
+      for {key, field_ranges} <- ranges,
+          encode_ranges?(original[key], fields[key], field_ranges),
+          into: %{} do
+        {key, Enum.map(field_ranges, fn {at, size} -> [at, size] end)}
+      end
+
+    diagnostics =
+      snapshot.diagnostics
+      |> Map.put(@fields, fields)
+      |> then(fn diag ->
+        if map_size(persisted) == 0,
+          do: Map.delete(diag, @ranges),
+          else: Map.put(diag, @ranges, persisted)
+      end)
+
+    %{snapshot | diagnostics: diagnostics}
+  end
+
+  defp encode_ranges?(raw, masked, ranges) do
+    not partial_mask?(masked) or
+      SnmpSerializedJson.unique_mask_ranges(raw, masked) != {:ok, ranges}
   end
 
   defp merge_adjacent(ranges) do
@@ -123,10 +241,10 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   # Templates resolve attributes first. Default messages read the body or
   # message directly, including when a later input repeats a known group value.
-  defp render(nil, _, _, _), do: nil
+  defp render(nil, _, _, _, _), do: nil
 
-  defp render(event, fields, original, changed) do
-    event = mask_copies(event, fields, original)
+  defp render(event, fields, ranges, original, changed) do
+    event = mask_copies(event, fields, ranges, original)
     event = Map.put(event, :attributes, Map.merge(event[:attributes] || %{}, fields))
 
     Enum.reduce([:body, :message, "body", "message"], event, fn key, out ->
@@ -145,47 +263,58 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
     end)
   end
 
-  defp mask_diagnostics(diagnostics, fields, original) when is_map(diagnostics) do
-    case Map.pop(diagnostics, @fields) do
-      {nil, rest} -> mask_copies(rest, fields, original)
-      {retained, rest} -> Map.put(mask_copies(rest, fields, original), @fields, retained)
-    end
+  defp mask_diagnostics(diagnostics, fields, ranges, original) when is_map(diagnostics) do
+    {retained, rest} = Map.split(diagnostics, [@fields, @ranges])
+    Map.merge(mask_copies(rest, fields, ranges, original), retained)
   end
 
-  defp mask_diagnostics(diagnostics, _fields, _original), do: diagnostics
+  defp mask_diagnostics(diagnostics, _fields, _ranges, _original), do: diagnostics
 
-  # One marker alone gives us no context. Two independently masked words
-  # still identify the whole phrase, even if neither word remains visible.
-  defp mask_copies(value, fields, original) do
-    pairs =
+  # One marker alone gives us no context. Retained ranges keep the exact
+  # community boundaries even when combining partial masks hides the words.
+  defp mask_copies(value, fields, ranges, original) do
+    {forms, pairs} =
       fields
-      |> Enum.flat_map(fn {key, masked} ->
+      |> Enum.sort_by(fn {key, _masked} ->
+        if is_binary(original[key]), do: -byte_size(original[key]), else: 0
+      end)
+      |> Enum.reduce({[], []}, fn {key, masked}, {forms, pairs} ->
         raw = original[key]
 
-        if is_binary(raw) and raw != "" and is_binary(masked) and
-             String.contains?(masked, SecretRedaction.redacted()) and
-             String.trim(masked) != SecretRedaction.redacted() do
-          [{raw, masked}]
-        else
-          []
+        cond do
+          not (is_binary(raw) and raw != "" and is_binary(masked)) ->
+            {forms, pairs}
+
+          is_list(ranges[key]) and ranges[key] != [] ->
+            {[SnmpCopyForms.new(raw, ranges[key], false) | forms], pairs}
+
+          partial_mask?(masked) ->
+            {forms, [{raw, masked} | pairs]}
+
+          true ->
+            {forms, pairs}
         end
       end)
-      |> Enum.sort_by(fn {raw, _masked} -> -byte_size(raw) end)
 
-    case pairs do
-      [] -> value
-      _ -> mask_value(value, pairs)
-    end
+    forms = Enum.reverse(forms)
+    pairs = Enum.reverse(pairs)
+
+    if forms == [] and pairs == [],
+      do: value,
+      else: mask_value(value, forms, pairs)
   end
 
-  defp mask_value(value, pairs) when is_binary(value) do
-    if String.valid?(value), do: SnmpCopyForms.redact_text(value, [], pairs, :alert), else: value
+  defp mask_value(value, forms, pairs) when is_binary(value) do
+    if String.valid?(value),
+      do: SnmpCopyForms.redact_text(value, forms, pairs, :alert),
+      else: value
   end
 
-  defp mask_value(value, pairs) when is_map(value) and not is_struct(value),
-    do: Map.new(value, fn {key, nested} -> {key, mask_value(nested, pairs)} end)
+  defp mask_value(value, forms, pairs) when is_map(value) and not is_struct(value),
+    do: Map.new(value, fn {key, nested} -> {key, mask_value(nested, forms, pairs)} end)
 
-  defp mask_value(value, pairs) when is_list(value), do: Enum.map(value, &mask_value(&1, pairs))
+  defp mask_value(value, forms, pairs) when is_list(value),
+    do: Enum.map(value, &mask_value(&1, forms, pairs))
 
-  defp mask_value(value, _pairs), do: value
+  defp mask_value(value, _forms, _pairs), do: value
 end

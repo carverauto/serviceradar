@@ -97,6 +97,184 @@ defmodule ServiceRadar.Logging.TextMask do
     |> Enum.reverse()
   end
 
+  @doc "Finds byte ranges in `orig` that `mask/3` replaces with `marker` to produce `clean`."
+  @spec relative_ranges(String.t(), String.t(), String.t()) :: [range()]
+  def relative_ranges(orig, clean, marker) do
+    case split_clean(orig, clean, marker) do
+      {:ok, start, stop, pieces} -> match_left(orig, start, stop, pieces, marker, [])
+      :error -> []
+    end
+  end
+
+  @doc "Unique byte ranges in `orig` that `mask/3` replaces with `marker` to produce `clean`."
+  @spec unique_ranges(String.t(), String.t(), String.t()) :: {:ok, [range()]} | :error
+  def unique_ranges(orig, clean, marker) do
+    with {:ok, start, stop, pieces} <- split_clean(orig, clean, marker),
+         [_ | _] = left <- match_left(orig, start, stop, pieces, marker, []),
+         true <- mask(orig, left, marker) == clean,
+         ^left <- match_right(orig, start, stop, Enum.reverse(pieces), marker, []) do
+      {:ok, left}
+    else
+      _ -> :error
+    end
+  end
+
+  defp split_clean(orig, clean, marker)
+       when is_binary(orig) and is_binary(clean) and is_binary(marker) and marker != "" do
+    case String.split(clean, marker) do
+      [_unchanged] ->
+        :error
+
+      [first | rest] ->
+        if String.starts_with?(orig, first) do
+          {start, rest} = strip_leading(orig, byte_size(first), rest, marker)
+          {pieces, [last]} = Enum.split(rest, -1)
+          stop = byte_size(orig) - byte_size(last)
+
+          if stop > start and String.ends_with?(orig, last) do
+            {stop, pieces} = strip_trailing(orig, start, stop, Enum.reverse(pieces), marker)
+            {:ok, start, stop, pieces}
+          else
+            :error
+          end
+        else
+          :error
+        end
+    end
+  end
+
+  defp split_clean(_orig, _clean, _marker), do: :error
+
+  defp strip_leading(orig, start, [piece | [_ | _] = rest], marker) do
+    chunk = marker <> piece
+    len = byte_size(chunk)
+
+    if start + len < byte_size(orig) and binary_part(orig, start, len) == chunk,
+      do: strip_leading(orig, start + len, rest, marker),
+      else: {start, [piece | rest]}
+  end
+
+  defp strip_leading(_orig, start, rest, _marker), do: {start, rest}
+
+  defp strip_trailing(orig, start, stop, [piece | rest], marker) do
+    chunk = piece <> marker
+    len = byte_size(chunk)
+
+    if stop - len > start and binary_part(orig, stop - len, len) == chunk,
+      do: strip_trailing(orig, start, stop - len, rest, marker),
+      else: {stop, Enum.reverse([piece | rest])}
+  end
+
+  defp strip_trailing(_orig, _start, stop, [], _marker), do: {stop, []}
+
+  defp match_left(orig, pos, stop, [], marker, acc) do
+    if stop > pos, do: Enum.reverse(maybe_add_range(orig, pos, stop - pos, marker, acc)), else: []
+  end
+
+  defp match_left(orig, pos, stop, ["" | rest], marker, acc) do
+    case first_match(orig, marker, pos + 1, stop) do
+      nil ->
+        []
+
+      found ->
+        match_left(
+          orig,
+          found,
+          stop,
+          rest,
+          marker,
+          maybe_add_range(orig, pos, found - pos, marker, acc)
+        )
+    end
+  end
+
+  defp match_left(orig, pos, stop, [piece | rest], marker, acc) do
+    case first_match(orig, piece, pos + 1, stop - 1) do
+      nil ->
+        []
+
+      found ->
+        match_left(
+          orig,
+          found + byte_size(piece),
+          stop,
+          rest,
+          marker,
+          maybe_add_range(orig, pos, found - pos, marker, acc)
+        )
+    end
+  end
+
+  defp match_right(orig, start, stop, [], marker, acc) do
+    if stop > start, do: maybe_add_range(orig, start, stop - start, marker, acc), else: []
+  end
+
+  defp match_right(orig, start, stop, ["" | rest], marker, acc) do
+    case last_match(orig, marker, start + 1, stop) do
+      nil ->
+        []
+
+      found ->
+        match_right(
+          orig,
+          start,
+          found,
+          rest,
+          marker,
+          maybe_add_range(orig, found, stop - found, marker, acc)
+        )
+    end
+  end
+
+  defp match_right(orig, start, stop, [piece | rest], marker, acc) do
+    case last_match(orig, piece, start + 1, stop - 1) do
+      nil ->
+        []
+
+      found ->
+        after_piece = found + byte_size(piece)
+
+        match_right(
+          orig,
+          start,
+          found,
+          rest,
+          marker,
+          maybe_add_range(orig, after_piece, stop - after_piece, marker, acc)
+        )
+    end
+  end
+
+  defp first_match(orig, piece, min_pos, max_end) when max_end - min_pos >= byte_size(piece) do
+    case :binary.match(orig, piece, scope: {min_pos, max_end - min_pos}) do
+      {found, _size} -> found
+      :nomatch -> nil
+    end
+  end
+
+  defp first_match(_orig, _piece, _min_pos, _max_end), do: nil
+
+  defp last_match(orig, piece, min_pos, max_end) when max_end - min_pos >= byte_size(piece) do
+    case :binary.matches(orig, piece, scope: {min_pos, max_end - min_pos}) do
+      [] ->
+        nil
+
+      matches ->
+        {found, size} = List.last(matches)
+        top = min(found + size - 1, max_end - size)
+
+        Enum.find(top..found//-1, fn at ->
+          at == found or binary_part(orig, at, size) == piece
+        end)
+    end
+  end
+
+  defp last_match(_orig, _piece, _min_pos, _max_end), do: nil
+
+  defp maybe_add_range(orig, pos, len, marker, acc) do
+    if binary_part(orig, pos, len) == marker, do: acc, else: [{pos, len} | acc]
+  end
+
   # The character in front of a place and the one at it, or `nil` at the ends of the text.
   defp before(text, at) do
     Enum.find_value(1..4//1, fn size ->

@@ -98,51 +98,12 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   end
 
   @spec relative_mask_ranges(String.t(), String.t()) :: [TextMask.range()]
-  def relative_mask_ranges(orig, clean) do
-    case String.split(clean, SecretRedaction.redacted()) do
-      [_unchanged] ->
-        []
+  def relative_mask_ranges(orig, clean),
+    do: TextMask.relative_ranges(orig, clean, SecretRedaction.redacted())
 
-      [first | rest] ->
-        if String.starts_with?(orig, first),
-          do: match_pieces(orig, byte_size(first), rest, []),
-          else: []
-    end
-  end
-
-  defp match_pieces(orig, pos, [last], acc) do
-    stop = byte_size(orig) - byte_size(last)
-
-    if stop > pos and String.ends_with?(orig, last),
-      do: Enum.reverse(maybe_add_range(orig, pos, stop - pos, acc)),
-      else: []
-  end
-
-  defp match_pieces(orig, pos, ["" | rest], acc) do
-    case :binary.match(orig, SecretRedaction.redacted(), scope: {pos, byte_size(orig) - pos}) do
-      {found, _size} when found > pos ->
-        match_pieces(orig, found, rest, maybe_add_range(orig, pos, found - pos, acc))
-
-      _ ->
-        []
-    end
-  end
-
-  defp match_pieces(orig, pos, [piece | rest], acc) do
-    case :binary.match(orig, piece, scope: {pos, byte_size(orig) - pos}) do
-      {found, size} when found > pos ->
-        match_pieces(orig, found + size, rest, maybe_add_range(orig, pos, found - pos, acc))
-
-      _ ->
-        []
-    end
-  end
-
-  defp maybe_add_range(orig, pos, len, acc) do
-    if binary_part(orig, pos, len) == SecretRedaction.redacted(),
-      do: acc,
-      else: [{pos, len} | acc]
-  end
+  @spec unique_mask_ranges(String.t(), String.t()) :: {:ok, [TextMask.range()]} | :error
+  def unique_mask_ranges(orig, clean),
+    do: TextMask.unique_ranges(orig, clean, SecretRedaction.redacted())
 
   defp map_decoded_ranges(_raw, []), do: []
 
