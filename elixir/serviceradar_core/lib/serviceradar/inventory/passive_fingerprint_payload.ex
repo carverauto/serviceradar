@@ -3,7 +3,7 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
 
   @base "passive_fingerprint"
   @fingerprint_source "serviceradar-license-clean"
-  @protocol_atoms %{"tcp" => :tcp, "tls" => :tls, "http" => :http}
+  @protocol_atoms %{"tcp" => :tcp, "tls" => :tls, "http" => :http, "ssh" => :ssh, "dhcp" => :dhcp}
   @recog_protocols [
     {"http", :http},
     {"ssh", :ssh},
@@ -25,6 +25,8 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
       |> put_protocol("tcp", tcp_payload(metadata, nested), metadata)
       |> put_protocol("tls", tls_payload(metadata, nested), metadata)
       |> put_protocol("http", http_payload(metadata, nested), metadata)
+      |> put_nested("ssh", ssh_payload(metadata, nested))
+      |> put_nested("dhcp", dhcp_payload(metadata, nested))
       |> put_nested("os", os_metadata_payload(metadata, nested))
       |> put_nested("recog", recog_payload(metadata, nested))
 
@@ -112,6 +114,83 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
     end
   end
 
+  defp ssh_payload(metadata, nested) do
+    ssh = get_map(nested, ["ssh", :ssh])
+
+    if preserve_existing_protocol?(metadata, ssh, "ssh") do
+      ssh
+    else
+      observed_at = observed_at(metadata, ssh)
+
+      hassh_match =
+        ssh_hassh_match(metadata, ssh)
+
+      %{}
+      |> maybe_put("hassh", passive_string(metadata, ssh, "ssh.hassh", ["hassh"]))
+      |> maybe_put(
+        "hassh_server",
+        passive_string(metadata, ssh, "ssh.hassh_server", ["hassh_server"])
+      )
+      |> maybe_put("hassh_match", hassh_match)
+      |> maybe_merge_common(metadata, observed_at)
+    end
+  end
+
+  defp ssh_hassh_match(metadata, ssh) do
+    existing = get_map(ssh, ["hassh_match", :hassh_match])
+
+    match_map =
+      %{}
+      |> maybe_put("name", passive_string(metadata, existing, "ssh.hassh_match.name", ["name"]))
+      |> maybe_put(
+        "version_range",
+        passive_string(metadata, existing, "ssh.hassh_match.version_range", ["version_range"])
+      )
+
+    cond do
+      map_size(match_map) > 0 -> match_map
+      is_binary(val = passive_string(metadata, ssh, "ssh.hassh_match", ["hassh_match"])) -> val
+      true -> nil
+    end
+  end
+
+  defp dhcp_payload(metadata, nested) do
+    dhcp = get_map(nested, ["dhcp", :dhcp])
+
+    if preserve_existing_protocol?(metadata, dhcp, "dhcp") do
+      dhcp
+    else
+      observed_at = observed_at(metadata, dhcp)
+
+      %{}
+      |> maybe_put("hostname", passive_string(metadata, dhcp, "dhcp.hostname", ["hostname"]))
+      |> maybe_put(
+        "vendor_class",
+        passive_string(metadata, dhcp, "dhcp.vendor_class", ["vendor_class"])
+      )
+      |> maybe_put(
+        "message_type",
+        passive_string(metadata, dhcp, "dhcp.message_type", ["message_type"])
+      )
+      |> maybe_put(
+        "option_order",
+        passive_string_or_list(metadata, dhcp, "dhcp.option_order", ["option_order"])
+      )
+      |> maybe_put(
+        "parameter_request_list",
+        passive_string_or_list(metadata, dhcp, "dhcp.parameter_request_list", [
+          "parameter_request_list",
+          "prl"
+        ])
+      )
+      |> maybe_put_bool(
+        "mac_randomized",
+        passive_bool(metadata, dhcp, "dhcp.mac_randomized", ["mac_randomized"])
+      )
+      |> maybe_merge_common(metadata, observed_at)
+    end
+  end
+
   defp os_metadata_payload(metadata, nested) do
     os = get_map(nested, ["os", :os])
 
@@ -129,6 +208,14 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
           passive_string(metadata, os, "os.version_range", ["version_range"])
         )
         |> maybe_put("confidence", passive_number(metadata, os, "os.confidence", ["confidence"]))
+        |> maybe_put(
+          "agreement_count",
+          passive_integer(metadata, os, "os.agreement_count", ["agreement_count"])
+        )
+        |> maybe_put_bool(
+          "disagreement",
+          passive_bool(metadata, os, "os.disagreement", ["disagreement"])
+        )
 
       if os_evidence_present?(evidence) do
         evidence
@@ -159,6 +246,12 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
         |> maybe_put(
           "os_family",
           passive_string(metadata, nested_protocol, "recog.#{protocol}.os_family", ["os_family"])
+        )
+        |> maybe_put(
+          "observed_at",
+          passive_string(metadata, nested_protocol, "recog.#{protocol}.observed_at", [
+            "observed_at"
+          ])
         )
 
       put_nested(acc, protocol, payload)
@@ -191,6 +284,16 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
     version = version_range || name || tcp_name
     confidence = if(has_os_evidence, do: os_evidence["confidence"]) || tcp_confidence
 
+    agreement_count =
+      if has_os_evidence do
+        passive_integer(metadata, os, "os.agreement_count", ["agreement_count"])
+      end
+
+    disagreement =
+      if has_os_evidence do
+        passive_bool(metadata, os, "os.disagreement", ["disagreement"])
+      end
+
     observed =
       if(has_os_evidence, do: observed_at(metadata, os), else: observed_at(metadata, tcp))
 
@@ -200,6 +303,8 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
     |> maybe_put("version_range", version_range)
     |> maybe_put("version", version)
     |> maybe_put("confidence", confidence)
+    |> maybe_put("agreement_count", agreement_count)
+    |> maybe_put_bool("disagreement", disagreement)
     |> maybe_put("source", @fingerprint_source)
     |> maybe_put("observed_at", observed)
     |> case do
@@ -301,6 +406,88 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayload do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp maybe_put_bool(map, key, value) when is_boolean(value), do: Map.put(map, key, value)
+  defp maybe_put_bool(map, _key, _value), do: map
+
+  defp passive_integer(metadata, nested_protocol, suffix, nested_keys) do
+    metadata
+    |> get_value(["#{@base}.#{suffix}"])
+    |> parse_integer()
+    |> case do
+      nil ->
+        nested_protocol
+        |> get_value(nested_keys)
+        |> parse_integer()
+
+      value ->
+        value
+    end
+  end
+
+  defp passive_bool(metadata, nested_protocol, suffix, nested_keys) do
+    metadata
+    |> get_value(["#{@base}.#{suffix}"])
+    |> parse_bool()
+    |> case do
+      nil ->
+        nested_protocol
+        |> get_value(nested_keys)
+        |> parse_bool()
+
+      value ->
+        value
+    end
+  end
+
+  defp passive_string_or_list(metadata, nested_protocol, suffix, nested_keys) do
+    val =
+      case get_value(metadata, ["#{@base}.#{suffix}"]) do
+        nil -> get_value(nested_protocol, nested_keys)
+        found -> found
+      end
+
+    cond do
+      is_list(val) ->
+        cleaned =
+          val
+          |> Enum.map(&to_trimmed_string/1)
+          |> Enum.reject(&is_nil/1)
+
+        if cleaned == [], do: nil, else: cleaned
+
+      is_binary(val) ->
+        val |> String.trim() |> blank_to_nil()
+
+      is_integer(val) ->
+        Integer.to_string(val)
+
+      true ->
+        nil
+    end
+  end
+
+  defp to_trimmed_string(value) when is_binary(value),
+    do: value |> String.trim() |> blank_to_nil()
+
+  defp to_trimmed_string(value) when is_integer(value), do: Integer.to_string(value)
+  defp to_trimmed_string(_value), do: nil
+
+  defp parse_integer(value) when is_integer(value) and value >= 0, do: value
+
+  defp parse_integer(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} when parsed >= 0 -> parsed
+      _ -> nil
+    end
+  end
+
+  defp parse_integer(_value), do: nil
+
+  defp parse_bool(value) when is_boolean(value), do: value
+  defp parse_bool("true"), do: true
+  defp parse_bool("false"), do: false
+  defp parse_bool(_value), do: nil
 
   defp get_map(map, keys) do
     case get_value(map, keys) do

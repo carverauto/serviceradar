@@ -111,6 +111,9 @@ defmodule ServiceRadar.Application do
         # Runtime feature toggle cache (shared ETS + PubSub + :nodeup refresh)
         ServiceRadar.Security.RuntimeFeatureSettingsRuntime,
 
+        # Passive visibility rollup cache (shared ETS, lock-free reads)
+        ServiceRadar.Inventory.PassiveVisibility.Cache,
+
         # Applies stored warehouse retention; subscribes to setting changes, so
         # it starts after PubSub.
         Children.starrocks_retention_child(),

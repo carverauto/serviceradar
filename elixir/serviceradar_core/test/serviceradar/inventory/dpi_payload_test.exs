@@ -63,4 +63,40 @@ defmodule ServiceRadar.Inventory.DpiPayloadTest do
 
     refute Map.has_key?(metadata["dpi"], "gnmi")
   end
+
+  @tag :visibility
+  test "parses extended trailing suffixes, accepts arbitrary valid keys, and drops invalid keys" do
+    metadata =
+      DpiPayload.enrich_metadata(%{
+        "dpi" => %{
+          "bad key!" => %{"count" => 99},
+          "custom_proto.v2" => %{"count" => 2}
+        },
+        "dpi.source" => "passive-netprobe",
+        "dpi.interface" => "vmbr0",
+        "dpi.profile_id" => "prof-1",
+        "dpi.modbus_tcp.count" => "5",
+        "dpi.modbus_tcp.confidence" => "0.95",
+        "dpi.modbus_tcp.first_observed_at" => "2026-12-30T08:00:00Z",
+        "dpi.modbus_tcp.last_observed_at" => "2026-12-30T09:00:00Z",
+        "dpi.modbus_tcp.source" => "passive-netprobe",
+        "dpi.modbus_tcp.interface" => "vmbr0",
+        "dpi.modbus_tcp.profile_id" => "prof-1",
+        "dpi.modbus_tcp.category" => "ot_ics"
+      })
+
+    assert metadata["dpi"]["modbus_tcp"] == %{
+             "count" => 5,
+             "confidence" => 0.95,
+             "first_observed_at" => "2026-12-30T08:00:00Z",
+             "last_observed_at" => "2026-12-30T09:00:00Z",
+             "source" => "passive-netprobe",
+             "interface" => "vmbr0",
+             "profile_id" => "prof-1",
+             "category" => "ot_ics"
+           }
+
+    assert metadata["dpi"]["custom_proto.v2"]["count"] == 2
+    refute Map.has_key?(metadata["dpi"], "bad key!")
+  end
 end

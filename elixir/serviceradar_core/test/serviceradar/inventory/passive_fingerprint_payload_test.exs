@@ -181,4 +181,63 @@ defmodule ServiceRadar.Inventory.PassiveFingerprintPayloadTest do
     assert pf["tcp"]["observed_at"] == "2026-05-27T12:00:00Z"
     assert pf["recog"] == %{"dns" => %{"product" => "BIND"}}
   end
+
+  @tag :visibility
+  test "normalizes ssh hassh, ensemble os fields, recog observed_at, and dhcp identity attributes" do
+    metadata = %{
+      "passive_fingerprint.source" => "passive-netprobe",
+      "passive_fingerprint.interface" => "vmbr0",
+      "passive_fingerprint.observed_at" => "2026-12-30T10:00:00Z",
+      "passive_fingerprint.ssh.hassh" => "0123456789abcdef0123456789abcdef",
+      "passive_fingerprint.ssh.hassh_server" => "fedcba9876543210fedcba9876543210",
+      "passive_fingerprint.ssh.hassh_match.name" => "OpenSSH",
+      "passive_fingerprint.ssh.hassh_match.version_range" => "9.x",
+      "passive_fingerprint.os.family" => "Linux",
+      "passive_fingerprint.os.name" => "Debian",
+      "passive_fingerprint.os.version_range" => "12",
+      "passive_fingerprint.os.confidence" => "0.91",
+      "passive_fingerprint.os.agreement_count" => "3",
+      "passive_fingerprint.os.disagreement" => "false",
+      "passive_fingerprint.recog.ssh.product" => "OpenSSH",
+      "passive_fingerprint.recog.ssh.observed_at" => "2026-12-30T10:01:00Z",
+      "passive_fingerprint.dhcp.hostname" => "sensor-node-01",
+      "passive_fingerprint.dhcp.vendor_class" => "LinuxBoot",
+      "passive_fingerprint.dhcp.message_type" => "DHCPREQUEST",
+      "passive_fingerprint.dhcp.parameter_request_list" => "1,3,6,15,28,121",
+      "passive_fingerprint.dhcp.mac_randomized" => "true"
+    }
+
+    enriched = PassiveFingerprintPayload.enrich_metadata(metadata)
+    pf = enriched["passive_fingerprint"]
+
+    assert pf["ssh"] == %{
+             "hassh" => "0123456789abcdef0123456789abcdef",
+             "hassh_server" => "fedcba9876543210fedcba9876543210",
+             "hassh_match" => %{"name" => "OpenSSH", "version_range" => "9.x"},
+             "source" => "passive-netprobe",
+             "interface" => "vmbr0",
+             "observed_at" => "2026-12-30T10:00:00Z"
+           }
+
+    assert pf["os"]["agreement_count"] == 3
+    assert pf["os"]["disagreement"] == false
+    assert pf["recog"]["ssh"]["observed_at"] == "2026-12-30T10:01:00Z"
+
+    assert pf["dhcp"] == %{
+             "hostname" => "sensor-node-01",
+             "vendor_class" => "LinuxBoot",
+             "message_type" => "DHCPREQUEST",
+             "parameter_request_list" => "1,3,6,15,28,121",
+             "mac_randomized" => true,
+             "source" => "passive-netprobe",
+             "interface" => "vmbr0",
+             "observed_at" => "2026-12-30T10:00:00Z"
+           }
+
+    refute Map.has_key?(pf, "tls")
+
+    os = PassiveFingerprintPayload.enrich_os(%{}, enriched)
+    assert os["passive_fingerprint"]["agreement_count"] == 3
+    assert os["passive_fingerprint"]["disagreement"] == false
+  end
 end

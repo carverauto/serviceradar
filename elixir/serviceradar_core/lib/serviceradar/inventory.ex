@@ -61,6 +61,7 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.DeviceGroupMembership
     resource ServiceRadar.Inventory.DeviceIdentifier
     resource ServiceRadar.Inventory.DeviceInterfaceMac
+    resource ServiceRadar.Inventory.DevicePassiveBaseline
     resource ServiceRadar.Inventory.DeviceSourceObservation
     resource ServiceRadar.Inventory.DeviceSourceSnapshot
     resource ServiceRadar.Inventory.SyncIngestRun

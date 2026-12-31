@@ -14,6 +14,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     classification_confidence
     classification_reason
     classification_pack_version
+    classification_chain
     device_class
     purdue_level
     os_family
@@ -629,6 +630,8 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     existing_pack_version =
       if is_map(metadata), do: Map.get(metadata, "classification_pack_version")
 
+    existing_chain = if is_map(metadata), do: Map.get(metadata, "classification_chain")
+
     metadata = strip_classification_metadata(metadata)
 
     metadata =
@@ -659,6 +662,10 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     |> maybe_put_map_value(
       "classification_pack_version",
       Map.get(classification, :pack_version) || existing_pack_version
+    )
+    |> maybe_put_map_value(
+      "classification_chain",
+      Map.get(classification, :classification_chain) || existing_chain
     )
     |> maybe_put_map_value(
       "device_class",

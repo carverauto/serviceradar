@@ -222,6 +222,36 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert denied_other.status == 403
     end
 
+    test "a visibility.read token reaches only the read-only passive visibility routes" do
+      uid = "sr%3Asynth-host-01"
+
+      for path <- [
+            "/api/v1/visibility/summary",
+            "/api/v1/visibility/protocols",
+            "/api/v1/visibility/classification",
+            "/api/v1/visibility/fingerprints",
+            "/api/v1/visibility/sensors",
+            "/api/v1/visibility/changes",
+            "/api/v1/devices/#{uid}/visibility"
+          ] do
+        refute run("GET", path, "visibility.read").halted,
+               "expected GET #{path} to pass for visibility.read"
+
+        assert run("POST", path, "visibility.read").status == 403
+        assert run("DELETE", path, "visibility.read").status == 403
+
+        for other_scope <- ["mobile", "plugin.publish", "dashboard.publish", "edge.manage", "gnmi.manage", "snmp.read"] do
+          conn = run("GET", path, other_scope)
+          assert conn.halted, "expected #{other_scope} to be refused GET #{path}"
+          assert conn.status == 403
+        end
+      end
+
+      assert run("GET", "/api/devices", "visibility.read").status == 403
+      assert run("GET", "/api/v1/settings/runtime-features", "visibility.read").status == 403
+      assert "visibility.read" in NarrowScopes.cli()
+    end
+
     test "a settings.restore token reaches the four Terraform declarative settings families only" do
       id = Ecto.UUID.generate()
 
