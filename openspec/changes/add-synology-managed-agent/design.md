@@ -25,19 +25,26 @@ should keep a single enrollment across release switches and restarts.
    stops and limit restart attempts. Reuse the activation deadline and
    rollback report if a candidate fails to become healthy. Preserve the
    previous executable until successful gateway confirmation.
-4. In native mode omit the Compose agent and its exclusive storage. Supply
-   the public release verification key, persistent enrollment signing and
-   host-loopback routes for gateway gRPC and HTTPS artifact downloads.
-   Preserve certificate verification and explicit LAN settings. Reuse the
-   existing authorized release manager and UI. Keep private keys out of
-   the SPKs. Operators provision enrollment through the existing workflow.
+4. In native mode omit the Compose agent and its exclusive storage so the
+   single enrolled native agent handles both NAS host telemetry and the local
+   monitoring jobs formerly assigned to the bundled Compose agent under one
+   persistent identity. Supply the public release verification key, persistent
+   enrollment signing and host-loopback routes for gateway gRPC and HTTPS
+   artifact downloads. Preserve certificate verification and explicit LAN
+   settings. Reuse the existing authorized release manager and UI. Keep
+   private keys out of the SPKs. Operators provision enrollment and assign
+   local monitoring jobs through the existing workflows, and both host
+   telemetry and local monitoring jobs must resume and report fresh results
+   under that same identity after restarts and signed release updates.
 
-## Trial and recovery
+## Acceptance trial
 
-Test the companion against a running stack before testing a fresh project.
-Stop only the manual native process before taking over its enrollment.
-Keep a recoverable copy of its configuration and executable. Check the
-running executable against the signed artifact, the rollout result, new
-host metrics and fresh Docker observations. Restore the manual process on
-failure after stopping the companion. A companion trial does not establish
-fresh-project support. Do not migrate existing Compose installations.
+Keep acceptance trials separate from normal installation and never interrupt,
+migrate or take over an existing Compose deployment or running agent. Exercise
+the companion package lifecycle and one signed rollout using an independent
+test enrollment, verifying the running executable digest against the signed
+artifact, rollout confirmation under the same identity, fresh NAS host
+telemetry, fresh results from an assigned local monitoring job and continued
+operation of the independent Docker collector. Validate fresh native-mode
+single-agent installs separately in an independent project so a companion
+trial does not stand in for fresh-project verification.

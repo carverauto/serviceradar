@@ -6,6 +6,7 @@ The native DSM package SHALL run the agent without elevated privileges and apply
 #### Scenario: Successful release switch
 - **WHEN** an operator targets the enrolled native agent with a valid signed release of a different version
 - **THEN** the supervisor starts the verified executable after activation and the same identity confirms the release through the gateway
+- **AND** the activated agent produces fresh NAS host telemetry and fresh results for its assigned local monitoring jobs under that same identity
 - **AND** a package restart preserves the activated version and enrollment
 
 #### Scenario: Invalid release or incompatible installation

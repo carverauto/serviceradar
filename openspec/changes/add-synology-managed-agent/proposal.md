@@ -5,14 +5,18 @@
 The Synology stack ships a container agent whose lifetime and binary belong to
 Compose. A second, manually launched host agent can collect NAS metrics, but
 has no supervisor to restart it after a signed release switch. Operators need
-a single agent they can update from Settings > Agents > Releases.
+a single enrolled agent that handles both NAS host telemetry and local
+monitoring jobs and can be updated from Settings > Agents > Releases.
 
 ## What Changes
 
 - Package a supervised native Linux amd64 agent for DSM 7.2.1+ with a verified
   seed, persistent private state and a non-privileged release helper.
-- Offer a fresh-install stack option that uses the native agent in place of the
-  bundled one. Preserve existing projects and the default installation.
+- Offer an opt-in fresh-install stack option where one enrolled native agent
+  replaces the bundled Compose agent and runs both NAS host telemetry and local
+  monitoring jobs under one persistent identity, with local loopback gateway and
+  artifact access. Preserve the default stack and existing deployments without
+  migration or takeover.
 - Reuse signed releases, gateway enrollment, artifact delivery, health reporting
   and rollback. Keep the optional Docker collector separate.
 
