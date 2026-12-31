@@ -7,7 +7,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 ## 1. Settle the unknowns
 
 - [x] 1.1 Run `mib-rs` on the Cisco SMIv2 set, a multi-vendor set and hostile files. Result: accepted with named fixes, in a separate limited process (Decision 3).
-- [x] 1.2 Measure bulk loads into one StarRocks pod. Result: bulk writes work; EventWriter is the first limit (Decision 10).
+- [x] 1.2 Measure bulk loads into one StarRocks pod. See Decision 10 for the results.
 - [ ] 1.3 Measure receive only, before building on it: one worker at 83,334 and 250,000 datagrams per second. Record datagrams per call, CPU, drops and the granted buffer size.
 - [ ] 1.4 Test the source-address filter on a real kernel as a non-root user, for IPv4, IPv6 and IPv4 on an IPv6 socket.
 - [ ] 1.5 Check that an object written by core's NATS client can be read by `async-nats`.
@@ -72,7 +72,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 
 ## 7. Bulk storage and the load test
 
-- [ ] 7.1 In `serviceradar-telemetry-writer` (`add-rust-telemetry-writer`), consume the trap stream with row, byte and age load limits, its own concurrency and its own share of load admission. Build no trap batcher in Elixir; until the Rust writer is released, EventWriter stores the trap stream with its existing Logs path.
+- [ ] 7.1 In `serviceradar-telemetry-writer` (`add-rust-telemetry-writer`), consume the trap stream with row, byte and age load limits, its own concurrency and its own share of load admission. See Decision 10 for the ingestion path.
 - [ ] 7.2 Publish from core the snapshot of confirmed device addresses by partition that the Rust writer uses for task 2.6, and test a trap stored by the Rust writer with an overlapping address in two partitions.
 - [ ] 7.3 Store traps with the Rust writer at rising rates for at least one hour on shared storage with three compute nodes, and on CNPG. Record rows per second, CPU, table versions and stored size. Apply the gate in Decision 10.
 - [ ] 7.4 Only if 7.3 fails: add the separate trap table, or improve the Rust writer's load encoding or replica count, whichever limit was reached, and measure again.

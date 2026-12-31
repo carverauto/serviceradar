@@ -322,16 +322,13 @@ What was measured, on one StarRocks pod with 8 CPUs, local disk and one replica:
 
 This supports bulk writes. It is not a rating: runs were short, the data was
 repetitive, and production uses shared storage. Too many small loads broke the logs
-table, not the row rate, and EventWriter is the first limit.
+table. In that benchmark, EventWriter was the first bottleneck.
 
-**No redaction needed.** Trap rows need no write-path redaction: the receiver
-already leaves out the community. This change does not depend on redaction.
+**Community handling.** The receiver omits communities before publication.
+See [Historical community cleanup](#historical-community-cleanup) for older rows.
 
-**Where loads are built.** The bulk loads, their limits and their load share are
-built once, in `serviceradar-telemetry-writer` (`add-rust-telemetry-writer`), which consumes the
-trap stream. No second batcher is built in Elixir. Until that writer is released,
-EventWriter stores the trap stream with its existing Logs path. That is correct, but
-it does not claim the target rate.
+**Where loads are built.** The Rust telemetry writer consumes the trap stream
+and builds bulk loads. There is no Elixir trap batcher.
 
 The Rust writer, for traps:
 
@@ -339,10 +336,8 @@ The Rust writer, for traps:
    StarRocks refuses JSON loads over 100 MiB by default.
 2. Has its own share of concurrent loads and waiting memory for traps, so a trap
    storm cannot block other data.
-3. Treats "too many versions" and "memory limit exceeded" as temporary. Today
-   EventWriter retries them without a pause and drops them after five attempts.
-   #7823 makes a store outage or overload never discard telemetry, and is an early
-   task.
+3. Treats "too many versions" and "memory limit exceeded" as temporary.
+   A store outage or overload must never cause telemetry loss.
 
 **Then we measure** the Rust writer for at least an hour on shared storage with
 three compute nodes. The gate: a 30-minute peak (150 million traps) is stored within
