@@ -9,9 +9,10 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   is matched in the form that rule extracted (the text after the value's type,
   with its trailing whitespace) and in the trimmed form the trap daemon used. A
   custom rule can place the community anywhere in the text, so it is also masked
-  where it is a whole word. Two places are left as they are: the words `SNMP trap
-  <oid> from <address>: ` that begin the text, and a longer text that another
-  varbind of the trap shows, because a common word such as `public` is no secret there.
+  where it is a whole word. Matching skips the `SNMP trap <oid> from <address>: `
+  prefix and longer values from other varbinds, where a common word such as
+  `public` need not identify a community. Inside embedded JSON objects, only
+  decoded `body` and `message` strings use this whole-word rule.
 
   `SnmpSerializedTrap` also recognizes JSON embedded in strings within nested
   records, including group keys and notification summaries. Collect the original

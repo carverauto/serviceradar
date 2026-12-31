@@ -148,9 +148,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp redact_value(value, _scope), do: value
 
   @doc """
-  Redacts a log body or message in whatever form it arrives: a decoded map or list
-  as `redact_value/1` does, and a string as `redact_text/1` does after the SNMP
-  trap redaction of a serialized JSON body (see `ServiceRadar.Logging.SnmpTrapRedaction`).
+  Redacts decoded maps and lists with `redact_value/1`. For strings, applies
+  `ServiceRadar.Logging.SnmpTrapRedaction` to serialized traps embedded in
+  the text before calling `redact_text/1`.
   """
   @spec redact_body(term()) :: term()
   def redact_body(body), do: redact_body(body, :all)
