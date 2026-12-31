@@ -274,21 +274,43 @@ import Testing
         #expect(app.state == .connect && app.list.installations.isEmpty)
     }
 
-    @Test(arguments: [false, true])
-    func anAddressThatIsBeingRemovedCanBeAddedAgain(isRemovalFailing: Bool) async throws {
-        let installation = try await device.signIn(to: host)
+    @Test(arguments: [false, true], [false, true])
+    func anAddressThatIsBeingRemovedCanBeAddedAgain(isRemovalFailing: Bool, savedDuringDiscovery: Bool) async throws {
+        let installation: Installation
+        if savedDuringDiscovery {
+            app.start()
+            app.addressInput = host
+            app.connect()
+            try await device.settle()
+            device.network.isHolding = true
+            app.signIn()
+            try await device.wait { device.network.heldPaths == ["/oauth/token"] }
+
+            // Check the address again before the first sign-in finishes saving it.
+            app.addInstallation()
+            app.addressInput = host
+            app.connect()
+            try await device.wait { device.network.heldPaths.count == 2 }
+            device.network.deliver(0)
+            try await device.wait { app.list.active != nil }
+            installation = try #require(app.list.active)
+        } else {
+            installation = try await device.signIn(to: host)
+            device.network.isHolding = true
+        }
         if isRemovalFailing { device.storage.lock(.data) }
-        device.network.isHolding = true
         app.remove(installation)
-        app.addInstallation()
-        app.addressInput = host
-        app.connect()
+        if !savedDuringDiscovery {
+            app.addInstallation()
+            app.addressInput = host
+            app.connect()
+        }
         try await device.wait { device.network.heldPaths.count == 2 }
         device.network.deliver(device.network.heldPaths[0] == "/oauth/revoke" ? 1 : 0)
         try await device.letLateAnswersArrive()
         #expect(app.state == .checking(installation.address))
         device.network.isHolding = false
-        try await device.settle()
+        try await device.settle("stuck at \(app.state)")
 
         let shown = try #require(app.state.installation)
         #expect(app.list.installations.count == (isRemovalFailing ? 1 : 0))

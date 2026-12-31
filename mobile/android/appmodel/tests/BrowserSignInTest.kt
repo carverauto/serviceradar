@@ -2,6 +2,7 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.SignInAttempt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -166,7 +167,10 @@ class BrowserSignInTest {
         phone.restart()
         phone.app.start()
         assertEquals(AppState.Connect(), phone.settle())
-
+        phone.app.connect("https://")
+        phone.app.browserAnswered(answer)
+        assertTrue((phone.settle() as AppState.Connect).problem is ConnectProblem.NotAnAddress)
+        assertTrue("/oauth/token" !in host.paths)
         phone.app.connect("https://HOST01.example.com/")
         assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
 
@@ -188,9 +192,13 @@ class BrowserSignInTest {
         assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
 
         phone.app.addInstallation()
+        val answer = other.approve(page)
+        phone.app.browserAnswered(answer)
+        assertEquals(AppState.Connect(), phone.settle())
+        assertTrue("/oauth/token" !in other.paths)
         phone.app.connect("https://HOST02.example.com/")
         assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
-        phone.app.browserAnswered(other.approve(page))
+        phone.app.browserAnswered(answer)
         assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
         assertEquals(1, other.sessions)
         assertNull(phone.storage.texts["pending"])
@@ -222,34 +230,6 @@ class BrowserSignInTest {
         assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
         assertEquals(1, other.sessions)
         assertNull(phone.storage.texts["pending"])
-    }
-
-    @Test
-    fun explicitlyOpeningSavedInstallationFromFailedStartupDiscardsPendingSignIn() = runTest {
-        val phone = phoneAddingAnotherInstallation()
-        val saved = checkNotNull(phone.app.registry.value?.activeId)
-        val answer = other.approve(phone.askToSignIn())
-
-        phone.restart()
-        host.isReachable = false
-        phone.app.start()
-        assertEquals(Problem.OFFLINE, (phone.settle() as AppState.Failed).failure.problem)
-
-        host.isReachable = true
-        phone.storage.isReadOnly = true
-        phone.app.open(saved)
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
-
-        phone.storage.isReadOnly = false
-        phone.app.retry()
-        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
-        assertNull(phone.storage.texts["pending"])
-
-        phone.restart()
-        phone.app.start()
-        phone.app.browserAnswered(answer)
-        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
-        assertTrue("/oauth/token" !in other.paths)
     }
 
     @Test
@@ -299,6 +279,42 @@ class BrowserSignInTest {
         phone.app.browserAnswered(answer)
         assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
         assertEquals(1, other.sessions)
+    }
+
+    @Test
+    fun aBrowserAnswerCanFollowStartupWithNoSavedInstallation() = runTest { phone().answerAfterRestore(host) }
+
+    @Test
+    fun aBrowserAnswerCanFollowStartupRestore() = runTest { phoneAddingAnotherInstallation().answerAfterRestore(other) }
+
+    @Test
+    fun aBrowserAnswerCanArriveAfterRetryingTheStartupRestore() = runTest {
+        phoneAddingAnotherInstallation().answerAfterRestore(other, offline = true)
+    }
+
+    private suspend fun Phone.answerAfterRestore(target: FakeInstallation, offline: Boolean = false) {
+        val saved = app.registry.value?.activeId
+        val provisional = checkNotNull(state.installation).id
+        val page = askToSignIn()
+        restart()
+        if (offline) host.isReachable = false
+        app.start()
+        if (offline) {
+            assertEquals(Problem.OFFLINE, (settle() as AppState.Failed).failure.problem)
+            host.isReachable = true
+            app.retry()
+        }
+        val restored = settle()
+        assertEquals(saved, (restored as? AppState.Ready)?.installation?.id)
+        if (saved == null) assertEquals(AppState.Connect(), restored)
+        app.browserAnswered(callback("code=ignored&state=unknown"))
+        assertEquals(restored, settle())
+        assertTrue("/oauth/token" !in target.paths)
+        app.browserAnswered(target.approve(page))
+        assertEquals(provisional, (settle() as? AppState.Ready)?.installation?.id)
+        assertEquals(provisional, app.registry.value?.activeId)
+        assertEquals(1, target.sessions)
+        assertNull(storage.texts["pending"])
     }
 
     @Test
@@ -440,18 +456,45 @@ class BrowserSignInTest {
     }
 
     @Test
-    fun tokensThatCannotBeStoredAreNotLost() = runTest {
+    fun aBackgroundSignInCannotLeaveTokensOutsideTheRegistry() = runTest {
         val phone = phone()
-        val answer = host.approve(phone.askToSignIn())
-        val storage = phone.storage
-        phone.app.browserAnswered(answer)
-        // The attempt is used up, and the code is on its way.
+        val id = checkNotNull(phone.state.installation).id
+        phone.storage.isRegistryReadOnly = true
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        // Leave while the exchange is in flight, so nothing on screen retries the failed write.
         advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
-        storage.isReadOnly = true
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
-        storage.isReadOnly = false
-        phone.app.retry()
-        assertTrue(phone.settle() is AppState.Ready)
+        phone.app.addInstallation()
+        assertEquals(AppState.Connect(), phone.settle())
         assertEquals(1, host.sessions)
+        assertTrue(phone.app.registry.value?.installations?.isEmpty() == true)
+        assertTrue("tokens/$id" !in phone.storage.texts)
+
+        phone.storage.isRegistryReadOnly = false
+        phone.app.connect(host.host)
+        assertEquals(id, (phone.settle() as AppState.Ready).installation.id)
+        assertEquals(id, phone.app.registry.value?.activeId)
+        assertTrue("tokens/$id" in phone.storage.texts)
+        assertEquals(1, host.paths.count { it == "/oauth/token" })
+    }
+
+    @Test
+    fun tokensThatCannotBeStoredAreNotLost() = retryAfterWriteFailure(published = false)
+
+    @Test
+    fun aTokenWriteCanBeRetriedAfterSavingTheInstallation() = retryAfterWriteFailure(published = true)
+
+    private fun retryAfterWriteFailure(published: Boolean) = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        if (published) phone.app.registry.first { it?.activeId != null } else advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
+        phone.storage.isReadOnly = true
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as? AppState.Failed)?.failure?.problem)
+        phone.storage.isReadOnly = false
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("tokens/$id" in phone.storage.texts)
+        assertEquals(1, host.sessions)
+        assertEquals(1, host.paths.count { it == "/oauth/token" })
     }
 }

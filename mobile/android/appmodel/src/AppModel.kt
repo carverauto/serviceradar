@@ -11,6 +11,7 @@ import com.serviceradar.mobile.core.InstallationAddress
 import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
+import com.serviceradar.mobile.core.TokenStore
 import com.serviceradar.mobile.core.bootstrap
 import java.time.Clock
 import java.util.UUID
@@ -54,7 +55,7 @@ class AppModel(
             lock.awaitOpen()
             transport.send(request)
         }
-    private val connections = Connections(lockedTransport, storage, scope, clock)
+    private val connections = Connections(lockedTransport, storage, scope, clock, ::tokensFor)
     private val shown = MutableStateFlow<AppState>(AppState.Starting)
     private val beingRemoved = MutableStateFlow(emptySet<UUID>())
     private val stillSaved = MutableStateFlow<Installation?>(null)
@@ -82,6 +83,7 @@ class AppModel(
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
     private var retryRestores = false
+    private var canResumeProvisional = false
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
@@ -93,6 +95,7 @@ class AppModel(
     fun start() = begin(AppState.Starting) {
         saved.load()
         pending = stored { storage.pendingSignIn.read() }?.let(PendingSignIn::decode)
+        canResumeProvisional = pending?.newAddress != null
         isStarted = true
         val answer = earlyAnswer
         earlyAnswer = null
@@ -158,6 +161,13 @@ class AppModel(
         if (known == null) check(input, address) else open(known.id)
     }
 
+    /** Re-selecting the current row keeps its screens unless it cancels a provisional sign-in. */
+    fun chooseFromList(id: UUID) {
+        val waiting = pending
+        val cancelsSignIn = waiting?.newAddress != null && waiting.installationId != id
+        if (shown.value.installation?.id != id || cancelsSignIn) open(id)
+    }
+
     /** Makes an installation the active one and shows it. */
     fun open(id: UUID) {
         if (!isStarted || id in removing.value) return
@@ -185,7 +195,7 @@ class AppModel(
         scope.launch {
             try {
                 connections.signOut(installation)
-                if (pending?.installationId == id) usePending()
+                pending?.takeIf { it.installationId == id }?.let { usePending(it) }
                 val left = saved.update { it.remove(id) }
                 connections.forget(id)
                 exchanges.remove(id)
@@ -205,7 +215,7 @@ class AppModel(
     private fun openActive(restoring: Boolean = false) {
         val active = registry.value?.active
         when {
-            active == null -> show(AppState.Connect())
+            active == null -> show(AppState.Connect(), restoring)
 
             // The end of its removal shows the next screen.
             active.id in removing.value -> show(AppState.SigningOut(active))
@@ -243,11 +253,13 @@ class AppModel(
 
     private suspend fun discardProvisionalIf(mismatch: (PendingSignIn) -> Boolean) {
         val waiting = pending
-        if (waiting?.newAddress != null && mismatch(waiting)) {
-            // Keep the request until deletion succeeds so a failed switch can be retried.
-            stored { storage.pendingSignIn.delete() }
-            pending = null
-        }
+        if (waiting?.newAddress != null && mismatch(waiting)) usePending(waiting)
+    }
+
+    private fun tokensFor(installation: Installation): TokenStore {
+        val store = TokenDocument(storage.tokens(installation.id))
+        if (registry.value?.find(installation.id) != null) return store
+        return ProvisionalTokenStore(store) { check(remember(installation).id == installation.id) }
     }
 
     /** An exchange can finish while a different installation is on screen. */
@@ -369,9 +381,10 @@ class AppModel(
         val attempt = request.attempt
         val id = request.installationId
         if (id in removing.value) return false
-        // Only resume a provisional installation if the callback started the process.
+        // The redirect can arrive before or after startup restores the previous screen.
         val installation = when {
-            shown.value != AppState.Starting -> shown.value.installation?.takeIf { it.id == id }
+            shown.value != AppState.Starting && !canResumeProvisional ->
+                shown.value.installation?.takeIf { it.id == id }
 
             request.newAddress != null && registry.value?.find(request.newAddress) == null ->
                 Installation(id, request.newAddress, clock.instant())
@@ -391,19 +404,13 @@ class AppModel(
         begin(AppState.SigningIn(installation)) {
             activate(installation.id)
             if (refusal != null) {
-                usePending()
+                usePending(request)
                 val byUser = refusal.error == "access_denied"
                 return@begin showSignIn(installation, if (byUser) null else SignInNotice.NOT_ACCEPTED)
             }
             val session = connections.to(installation).session
-            usePending()
-            val exchange = scope.async {
-                runCatching {
-                    session.signIn(attempt, callback)
-                    remember(installation)
-                    Unit
-                }
-            }
+            usePending(request)
+            val exchange = scope.async { runCatching { session.signIn(attempt, callback) } }
             exchanges[installation.id] = exchange
             try {
                 exchange.await().getOrThrow()
@@ -418,9 +425,9 @@ class AppModel(
     }
 
     /** An attempt is good for one answer. */
-    private suspend fun usePending() {
-        pending = null
+    private suspend fun usePending(request: PendingSignIn) {
         stored { storage.pendingSignIn.delete() }
+        if (pending === request) pending = null
     }
 
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */
@@ -434,7 +441,7 @@ class AppModel(
     // The screen
 
     private fun begin(first: AppState, restoring: Boolean = false, block: suspend () -> Unit) {
-        show(first)
+        show(first, restoring)
         work = scope.launch {
             try {
                 lock.awaitOpen()
@@ -446,8 +453,9 @@ class AppModel(
         }
     }
 
-    private fun show(next: AppState) {
+    private fun show(next: AppState, restoring: Boolean = false) {
         work?.cancel()
+        if (!restoring) canResumeProvisional = false
         replace(next)
     }
 
