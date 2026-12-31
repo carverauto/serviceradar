@@ -142,6 +142,21 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/power/billing-periods/#{@uuid_segment}/statement\.pdf\z}},
       {"POST", ~r{\A/api/v1/power/billing-periods/#{@uuid_segment}/send\z}}
     ],
+    "routing.read" => [
+      {"GET", ~r{\A/api/v1/routing/bgp\z}},
+      {"GET", ~r{\A/api/v1/routing/igp\z}},
+      {"GET", ~r{\A/api/v1/routing/bfd\z}},
+      {"GET", ~r{\A/api/v1/routing/l2vpn\z}}
+    ],
+    "l2.read" => [
+      {"GET", ~r{\A/api/v1/l2/vlans\z}},
+      {"GET", ~r{\A/api/v1/l2/stp\z}},
+      {"GET", ~r{\A/api/v1/l2/arp\z}},
+      {"GET", ~r{\A/api/v1/l2/fdb\z}},
+      {"GET", ~r{\A/api/v1/l2/lags\z}},
+      {"GET", ~r{\A/api/v1/ipam/subnets\z}},
+      {"GET", ~r{\A/api/v1/subnets/explore\z}}
+    ],
     "snmp.walk" => [
       {"POST", ~r{\A/api/v1/snmp/walk\z}},
       {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}

@@ -31,7 +31,18 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         }
         "bmp_events" | "bmp_event" | "bmp_routing_events" => Ok(Entity::BmpEvents),
         "bmp_peer_sessions" | "bmp_peer_session" | "bgp_peer_sessions" | "bgp_peer_session"
-        | "bgp_peers" | "bmp_peers" => Ok(Entity::BmpPeerSessions),
+        | "bmp_peers" => Ok(Entity::BmpPeerSessions),
+        "bgp_peers" | "routing_bgp_peers" => Ok(Entity::BgpPeers),
+        "igp_adjacencies" | "routing_igp_adjacencies" | "isis_adjacencies" | "ospf_neighbors" => {
+            Ok(Entity::IgpAdjacencies)
+        }
+        "bfd_sessions" | "routing_bfd_sessions" => Ok(Entity::BfdSessions),
+        "l2vpn_services" | "routing_l2vpn_services" | "l2vpn" | "vrfs" => Ok(Entity::L2vpnServices),
+        "vlans" | "device_vlans" => Ok(Entity::Vlans),
+        "stp_ports" | "device_stp_ports" | "stp" => Ok(Entity::StpPorts),
+        "arp_entries" | "device_arp_entries" | "arp" | "ndp_entries" => Ok(Entity::ArpEntries),
+        "fdb_entries" | "device_fdb_entries" | "fdb" | "mac_table" => Ok(Entity::FdbEntries),
+        "subnets" | "observed_subnets" => Ok(Entity::Subnets),
         "horizon_outages" => Ok(Entity::HorizonOutages),
         "horizon_bgp" => Ok(Entity::HorizonBgp),
         "horizon_zombies" => Ok(Entity::HorizonZombies),

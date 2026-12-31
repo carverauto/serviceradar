@@ -486,6 +486,15 @@ fn lookup_profile(name: &str) -> Option<Profile> {
         | "gnmi.collector.dropped_points"
         | "gnmi.collector.gap_events" => counter("1", Optional),
         "gnmi.collector.puback_latency_ns" => gauge("ns", Uint64, Optional),
+        // Control-plane routing telemetry (openconfig-network-instance)
+        "gnmi.routing.bgp.prefixes_received"
+        | "gnmi.routing.bgp.prefixes_sent"
+        | "gnmi.routing.isis.adjacency_count"
+        | "gnmi.routing.ospf.neighbor_count"
+        | "gnmi.routing.bfd.session_up" => gauge("1", Uint64, Optional),
+        "gnmi.routing.bgp.updates_received" | "gnmi.routing.bgp.updates_sent" => {
+            counter("1", Optional)
+        }
         _ => return None,
     })
 }

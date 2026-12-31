@@ -148,6 +148,15 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::DnsActivity => events::dns_activity(),
         Entity::BmpEvents => network::bmp_events(),
         Entity::BmpPeerSessions => network::bmp_peer_sessions(),
+        Entity::BgpPeers
+        | Entity::IgpAdjacencies
+        | Entity::BfdSessions
+        | Entity::L2vpnServices
+        | Entity::Vlans
+        | Entity::StpPorts
+        | Entity::ArpEntries
+        | Entity::FdbEntries
+        | Entity::Subnets => network::generic_table(),
         Entity::HorizonOutages => horizon::outages(),
         Entity::HorizonBgp => horizon::bgp_events(),
         Entity::HorizonZombies => horizon::bgp_zombies(),

@@ -76,6 +76,13 @@ pub enum MetricId {
     PlatformCpuUtilization = 47,
     PlatformMemoryUsed = 48,
     PlatformMemoryAvailable = 49,
+    RoutingBgpPrefixesReceived = 50,
+    RoutingBgpPrefixesSent = 51,
+    RoutingBgpUpdatesReceived = 52,
+    RoutingBgpUpdatesSent = 53,
+    RoutingIsisAdjacencyCount = 54,
+    RoutingOspfNeighborCount = 55,
+    RoutingBfdSessionUp = 56,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,7 +112,7 @@ pub struct MetricDef {
 }
 
 impl MetricId {
-    pub const COUNT: usize = 50;
+    pub const COUNT: usize = 57;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::InterfaceInOctets,
@@ -158,6 +165,13 @@ impl MetricId {
         Self::PlatformCpuUtilization,
         Self::PlatformMemoryUsed,
         Self::PlatformMemoryAvailable,
+        Self::RoutingBgpPrefixesReceived,
+        Self::RoutingBgpPrefixesSent,
+        Self::RoutingBgpUpdatesReceived,
+        Self::RoutingBgpUpdatesSent,
+        Self::RoutingIsisAdjacencyCount,
+        Self::RoutingOspfNeighborCount,
+        Self::RoutingBfdSessionUp,
     ];
 
     #[inline]
@@ -568,6 +582,62 @@ impl MetricId {
                 value_spec: ValueTypeSpec::Uint64,
                 required_attr: RequiredAttr::ComponentOrInterface,
             },
+            Self::RoutingBgpPrefixesReceived => MetricDef {
+                id: self,
+                name: "gnmi.routing.bgp.prefixes_received",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingBgpPrefixesSent => MetricDef {
+                id: self,
+                name: "gnmi.routing.bgp.prefixes_sent",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingBgpUpdatesReceived => MetricDef {
+                id: self,
+                name: "gnmi.routing.bgp.updates_received",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingBgpUpdatesSent => MetricDef {
+                id: self,
+                name: "gnmi.routing.bgp.updates_sent",
+                is_counter: true,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingIsisAdjacencyCount => MetricDef {
+                id: self,
+                name: "gnmi.routing.isis.adjacency_count",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingOspfNeighborCount => MetricDef {
+                id: self,
+                name: "gnmi.routing.ospf.neighbor_count",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
+            Self::RoutingBfdSessionUp => MetricDef {
+                id: self,
+                name: "gnmi.routing.bfd.session_up",
+                is_counter: false,
+                unit: "1",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::Optional,
+            },
         }
     }
 
@@ -596,6 +666,7 @@ pub enum ProfilePreset {
     AiFabricRocev2,
     OpticsDom,
     AiFabricFull,
+    RoutingControlPlane,
     #[serde(other)]
     Custom,
 }
@@ -649,6 +720,9 @@ pub struct MetricMappingSpec {
 pub enum OnChangeEventKind {
     InterfaceOperStatus,
     BgpSessionState,
+    IsisAdjacencyState,
+    OspfNeighborState,
+    BfdSessionState,
     #[serde(alias = "wjh_hardware_drop")]
     HardwareDropWjh,
 }
@@ -1437,6 +1511,71 @@ fn extend_preset(
                 events,
             );
             extend_preset(ProfilePreset::OpticsDom, interval_ms, subs, maps, events);
+        }
+        ProfilePreset::RoutingControlPlane => {
+            for (path, metric) in [
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/received",
+                    "gnmi.routing.bgp.prefixes_received",
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/sent",
+                    "gnmi.routing.bgp.prefixes_sent",
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
+                    "gnmi.routing.bgp.updates_received",
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
+                    "gnmi.routing.bgp.updates_sent",
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency/state/count",
+                    "gnmi.routing.isis.adjacency_count",
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor/state/count",
+                    "gnmi.routing.ospf.neighbor_count",
+                ),
+                (
+                    "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
+                    "gnmi.routing.bfd.session_up",
+                ),
+            ] {
+                add_sample(path, metric, subs, maps);
+            }
+            for (path, kind) in [
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
+                    OnChangeEventKind::BgpSessionState,
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency/state/adjacency-state",
+                    OnChangeEventKind::IsisAdjacencyState,
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor/state/adjacency-state",
+                    OnChangeEventKind::OspfNeighborState,
+                ),
+                (
+                    "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
+                    OnChangeEventKind::BfdSessionState,
+                ),
+            ] {
+                subs.push(SubscriptionSpec {
+                    path: path.to_owned(),
+                    origin: Some("openconfig".to_owned()),
+                    mode: SubscriptionModeSpec::OnChange,
+                    suppress_redundant: true,
+                    ..Default::default()
+                });
+                events.push(EventMappingSpec {
+                    path: path.to_owned(),
+                    kind,
+                    origin: None,
+                });
+            }
         }
         ProfilePreset::Custom => {}
     }

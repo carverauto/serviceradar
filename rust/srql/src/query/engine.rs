@@ -7,7 +7,7 @@ use super::{
     devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
     endpoint_packages, endpoint_vulnerability_assessments, events, field_survey, gateways,
     graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces, ncm,
-    otel_metric_points, otel_metrics, otel_services, public_endpoints, rum_beacons,
+    otel_metric_points, otel_metrics, otel_services, public_endpoints, routing_l2, rum_beacons,
     security_events, services, source_fact_disagreements, sweep_coverage, sweep_executions,
     sweep_groups, sweep_profiles, sweep_results, threat_intel_matches, timeseries_metrics,
     trace_summaries, traces, transceivers, translate_request, virtualization, websites, wifi_map,
@@ -177,6 +177,15 @@ impl QueryEngine {
                 | Entity::DnsActivity => events::execute(&mut conn, &plan).await?,
                 Entity::BmpEvents => bmp_events::execute(&mut conn, &plan).await?,
                 Entity::BmpPeerSessions => bmp_peer_sessions::execute(&mut conn, &plan).await?,
+                Entity::BgpPeers
+                | Entity::IgpAdjacencies
+                | Entity::BfdSessions
+                | Entity::L2vpnServices
+                | Entity::Vlans
+                | Entity::StpPorts
+                | Entity::ArpEntries
+                | Entity::FdbEntries
+                | Entity::Subnets => routing_l2::execute(&mut conn, &plan).await?,
                 Entity::HorizonOutages
                 | Entity::HorizonBgp
                 | Entity::HorizonZombies

@@ -635,7 +635,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
             bmp_peer_session
             bgp_peer_sessions
             bgp_peer_session
-            bgp_peers
             bmp_peers
           ) do
         assert {:ok, "observability.events.view"} = EntityAccess.permission_for_entity(alias_name)
@@ -663,6 +662,29 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
       assert :ok = EntityAccess.authorize("in:horizon_paths limit:1", traces_scope)
       assert {:error, :forbidden} = EntityAccess.authorize("in:horizon_paths limit:1", events_scope)
       assert {:error, :forbidden} = EntityAccess.authorize("in:horizon_paths limit:1", nil)
+    end
+
+    test "routing and L2 inventory SRQL entities enforce RBAC and match Catalog" do
+      events_scope = %Scope{user: nil, permissions: MapSet.new(["observability.events.view"])}
+      devices_scope = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+
+      for entity <- ~w(bgp_peers igp_adjacencies bfd_sessions l2vpn_services) do
+        assert {:ok, "observability.events.view"} = EntityAccess.permission_for_entity(entity)
+        assert :ok = EntityAccess.authorize("in:#{entity} limit:1", events_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", nil)
+        assert Catalog.entity(entity).id == entity
+        assert {:ok, _ast} = Native.parse_ast("in:#{entity} limit:1")
+      end
+
+      for entity <- ~w(vlans stp_ports arp_entries fdb_entries subnets) do
+        assert {:ok, "devices.view"} = EntityAccess.permission_for_entity(entity)
+        assert :ok = EntityAccess.authorize("in:#{entity} limit:1", devices_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", events_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", nil)
+        assert Catalog.entity(entity).id == entity
+        assert {:ok, _ast} = Native.parse_ast("in:#{entity} limit:1")
+      end
     end
 
     test "removed Horizon aliases are forbidden by RBAC and rejected by the Rust parser" do

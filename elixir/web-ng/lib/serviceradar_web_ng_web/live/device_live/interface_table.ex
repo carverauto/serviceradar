@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
 
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
+  alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
   alias ServiceRadarWebNGWeb.OpticalHealthLive.Components, as: OpticalComponents
@@ -19,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   attr(:timezone, :string, required: true)
   attr(:can_edit, :boolean, required: true)
   attr(:interface_metrics_busy, :boolean, required: true)
+  attr(:lag_members_by_interface, :map, default: %{})
 
   def table(assigns) do
     all_uids =
@@ -198,6 +200,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                     {egress_badge_label(iface)}
                   </.ui_badge>
                 </div>
+                <RoutingL2Components.lag_member_badges members={
+                  Map.get(@lag_members_by_interface, interface_label(iface), [])
+                } />
                 <div :if={interface_secondary(iface)} class="text-[11px] text-sr-muted">
                   {interface_secondary(iface)}
                 </div>

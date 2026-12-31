@@ -289,6 +289,36 @@ fn notification_spec(kind: OnChangeEventKind, value: &str) -> (i32, i32, i32, i3
                 "gNMI BGP session-state transition on ",
             )
         }
+        OnChangeEventKind::IsisAdjacencyState => {
+            let up = value.eq_ignore_ascii_case("UP");
+            (
+                4001,
+                if up { 6 } else { 3 },
+                if up { 1 } else { 4 },
+                if up { 1 } else { 2 },
+                "gNMI IS-IS adjacency-state transition on ",
+            )
+        }
+        OnChangeEventKind::OspfNeighborState => {
+            let full = value.eq_ignore_ascii_case("FULL");
+            (
+                4001,
+                if full { 6 } else { 3 },
+                if full { 1 } else { 4 },
+                if full { 1 } else { 2 },
+                "gNMI OSPF neighbor-state transition on ",
+            )
+        }
+        OnChangeEventKind::BfdSessionState => {
+            let up = value.eq_ignore_ascii_case("UP");
+            (
+                4001,
+                if up { 6 } else { 3 },
+                if up { 1 } else { 4 },
+                if up { 1 } else { 2 },
+                "gNMI BFD session-state transition on ",
+            )
+        }
         OnChangeEventKind::HardwareDropWjh => (1008, 2, 4, 2, "gNMI hardware drop (WJH) on "),
     }
 }

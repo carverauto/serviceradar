@@ -335,6 +335,25 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
     }
   end
 
+  @doc """
+  Routing control-plane telemetry stream (`ROUTING_TELEMETRY`, capturing
+  `routing.telemetry.>`). Buffers BGP prefix/update counters, IGP adjacency
+  transitions, and BFD session-state flap events before EventWriter persists
+  them to the active telemetry backend.
+  """
+  def routing_telemetry_stream do
+    %{
+      name: "ROUTING_TELEMETRY",
+      stream_name: "routing_telemetry",
+      subject: "routing.telemetry.>",
+      stream_retention: "limits",
+      stream_storage: "file",
+      stream_discard: "old",
+      stream_max_bytes: 536_870_912,
+      stream_max_age: 86_400_000_000_000
+    }
+  end
+
   @doc "Whether the opt-in native NATS MQTT ingress stream is enabled."
   def mqtt_events_enabled? do
     Application.get_env(:serviceradar, :nats_mqtt_enabled, false) == true
