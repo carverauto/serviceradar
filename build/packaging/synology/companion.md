@@ -164,10 +164,43 @@ either check fails, stop and investigate. Never recursively remove the
 runtime path. Uninstall **ServiceRadar Agent** in Package Center.
 Manage the separate collector and the ServiceRadar stack independently.
 
-## Acceptance on an existing test deployment
+## Supervised trial on an existing two-agent deployment
 
-Use a separate test enrollment with its own assignments and a reachable
-local mTLS gateway. Leave existing agents and the stack running. Exercise
-the lifecycle and signed rollout checks above, then retire only the trial
-enrollment and companion package. Verify a clean single-agent stack
-separately on an unused host.
+This procedure applies only to an authorized trial on an existing
+two-agent stack that already runs a manual native host agent alongside
+the bundled container agent. Keep fresh single-agent setup and enrollment
+above separate; a clean single-agent deployment remains a separate,
+unverified scenario.
+
+1. Leave the existing ServiceRadar stack, its bundled container agent,
+   and any independent Workload Identity collector running throughout the
+   trial. Do not stop or reconfigure the stack, do not create a separate
+   trial enrollment, and do not retire the existing host enrollment.
+2. Back up the existing native host enrollment directory (configuration,
+   mTLS certificates, private key, and any Workload Identity snapshot
+   settings) in an administrator-only directory so the manual host agent
+   can be restored unchanged on failure.
+3. Install `ServiceRadarAgent-<version>-0001.spk` in Package Center with
+   **Run after installation** cleared, and complete the verified helper
+   and `/var/lib/serviceradar` mapping steps above (confirming neither
+   path belongs to another installation first).
+4. Copy the preserved host enrollment configuration and credentials into
+   `/var/packages/ServiceRadarAgent/var/private`, owned by
+   `ServiceRadarAgent` with `0700` directories and `0600` private files,
+   pointing at the reachable local mTLS gateway and keeping read access
+   to any independent Workload Identity collector snapshots.
+5. Stop the manually started native host agent and verify the process
+   has exited before starting **ServiceRadar Agent** in Package Center.
+   Never run the manual process and the supervised companion concurrently
+   against the same enrollment.
+6. Confirm the supervised companion reconnects under the existing host
+   agent UID with its existing monitoring assignments intact, while the
+   bundled container agent and independent collector keep running.
+7. Run the signed release publish, rollout, running executable SHA-256
+   check, and Package Center stop/start checks above targeting only the
+   existing native host agent UID.
+8. If startup, reconnection, or confirmation fails under the existing
+   enrollment, stop **ServiceRadar Agent** in Package Center, confirm no
+   supervised agent process remains running, and restore and restart the
+   previous manual native host agent from the preserved enrollment before
+   investigating.

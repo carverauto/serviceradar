@@ -72,7 +72,7 @@ esac
 """
 
 
-def postinst(services):
+def data_keys(services):
     prefix = DATA_ROOT + "/"
     keys = set()
     for service in services.values():
@@ -87,7 +87,13 @@ def postinst(services):
             elif not DATA_KEY_RE.fullmatch(rel):
                 raise ValueError("invalid DSM data directory")
             keys.add(rel)
-    ordered = sorted(keys)
+    return sorted(keys)
+
+
+def postinst(services, *, mode="bundled"):
+    if mode not in ("bundled", "native"):
+        raise ValueError(f"invalid agent mode: {mode}")
+    ordered = data_keys(services)
     return VALIDATE + b"""
 umask 077
 root="${SYNOPKG_PKGVAR:?}/data"
@@ -104,6 +110,14 @@ tmp=$(mktemp "$dir/.password.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 printf '%s' "$password" > "$tmp"
 mv -f "$tmp" "$dir/admin-password"
+marker="$root/.agent-mode"
+[ ! -L "$marker" ] || exit 1
+if [ ! -e "$marker" ]; then
+    tmp=$(mktemp "$root/.agent-mode.XXXXXX")
+    printf '%s\\n' """ + mode.encode() + b""" > "$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$marker"
+fi
 """
 
 # The Alpine task runs at / with only its existing volumes and the private

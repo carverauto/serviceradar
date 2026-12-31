@@ -317,30 +317,92 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
     return files
 
 
-def agent_mode_check(native_agent):
-    """The two agent directories are exclusive to the bundled installation."""
+def agent_mode_check(native_agent, *, require_agent_dirs=True):
+    """Require an unambiguous, matching agent mode for existing package storage."""
     expected = b"native" if native_agent else b"bundled"
+    if native_agent:
+        prerequisites = b"""    if [ -L "$data/onboarding-signing" ] || [ ! -d "$data/onboarding-signing" ] ||
+       [ -e "$data/agent-data" ] || [ -L "$data/agent-data" ] ||
+       [ -e "$data/agent-checkers" ] || [ -L "$data/agent-checkers" ]; then
+        mode_fail "Incomplete or conflicting ServiceRadar storage for native agent mode."
+    fi
+"""
+    else:
+        prerequisites = b"""    if [ -L "$data/onboarding-signing" ] ||
+       [ -L "$data/agent-data" ] || [ -L "$data/agent-checkers" ] ||
+       ([ -e "$data/agent-data" ] && [ ! -d "$data/agent-data" ]) ||
+       ([ -e "$data/agent-checkers" ] && [ ! -d "$data/agent-checkers" ]); then
+        mode_fail "Invalid ServiceRadar storage for bundled agent mode."
+    fi
+"""
+        if require_agent_dirs:
+            prerequisites += b"""    if [ ! -d "$data/agent-data" ] || [ ! -d "$data/agent-checkers" ]; then
+        mode_fail "Incomplete ServiceRadar storage for bundled agent mode."
+    fi
+"""
     return b"""#!/bin/sh
 set -eu
 data="${SYNOPKG_PKGVAR:-/var/packages/ServiceRadar/var}/data"
 if [ -e "$data" ] || [ -L "$data" ]; then
-    mode=bundled
-    if [ -d "$data/onboarding-signing" ] && [ -d "$data/bootstrap" ] &&
-       [ ! -e "$data/agent-data" ] && [ ! -e "$data/agent-checkers" ]; then
-        mode=native
+    mode_fail() {
+        printf '%s\\n' "$1" >&2
+        if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+            printf '%s\\n' "$1" > "$SYNOPKG_TEMP_LOGFILE"
+        fi
+        exit 1
+    }
+    if [ -L "$data" ] || [ ! -d "$data" ]; then
+        mode_fail "Cannot verify ServiceRadar agent mode for existing storage."
+    fi
+    marker="$data/.agent-mode"
+    mode=""
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        if [ -L "$marker" ] || [ ! -f "$marker" ] || [ ! -r "$marker" ]; then
+            mode_fail "Invalid ServiceRadar agent mode marker."
+        fi
+        size=$(wc -c < "$marker")
+        if [ "$((size))" -eq 7 ] || [ "$((size))" -eq 8 ]; then
+            {
+                if IFS= read -r line && ! IFS= read -r extra && [ -z "$extra" ]; then
+                    mode=$line
+                fi
+            } < "$marker"
+            case "$mode" in
+                bundled) [ "$((size))" -eq 8 ] || mode="" ;;
+                native) [ "$((size))" -eq 7 ] || mode="" ;;
+                *) mode="" ;;
+            esac
+        fi
+        if [ -z "$mode" ]; then
+            mode_fail "Invalid ServiceRadar agent mode marker."
+        fi
+    elif [ ! -L "$data/bootstrap" ] && [ -d "$data/bootstrap" ] &&
+         [ ! -L "$data/agent-data" ] && [ -d "$data/agent-data" ] &&
+         [ ! -L "$data/agent-checkers" ] && [ -d "$data/agent-checkers" ]; then
+        mode=bundled
+    else
+        mode_fail "Cannot determine existing ServiceRadar agent mode. Switching modes requires a fresh installation."
     fi
     if [ "$mode" != """ + expected + b""" ]; then
-        echo "Keep the existing agent mode. Switching modes requires a fresh installation." >&2
-        exit 1
+        mode_fail "Keep the existing agent mode. Switching modes requires a fresh installation."
     fi
-fi
+    if [ -L "$data/bootstrap" ] || [ ! -d "$data/bootstrap" ]; then
+        mode_fail "Incomplete ServiceRadar storage for existing agent mode."
+    fi
+""" + prerequisites + b"""fi
 """
 
 
 def package(source, version, revision, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners(), native_agent=False):
     project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip,
                             listeners=listeners, native_agent=native_agent)
-    guard = agent_mode_check(native_agent)
+    services = yaml.safe_load(project["serviceradar/compose.yaml"])["services"]
+    keys = set(wizard.data_keys(services))
+    guard = agent_mode_check(
+        native_agent,
+        require_agent_dirs="agent-data" in keys and "agent-checkers" in keys,
+    )
+    mode = "native" if native_agent else "bundled"
     payload = gzip.compress(pack(project), mtime=0)
     resource = {"docker-project": {"projects": [{
         "name": "serviceradar",
@@ -366,7 +428,7 @@ startable="yes"
         "scripts/preuninst": wizard.PREUNINST,
         "scripts/preupgrade": guard,
         "scripts/preinst": guard + wizard.VALIDATE,
-        "scripts/postinst": guard + wizard.postinst(yaml.safe_load(project["serviceradar/compose.yaml"])["services"]),
+        "scripts/postinst": guard + wizard.postinst(services, mode=mode),
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),

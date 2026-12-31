@@ -97,6 +97,12 @@ _COMPANION_ICONS = [
     "PACKAGE_ICON_256.PNG",
 ]
 
+_COMPANION_ENV = {
+    "AGENT_RELEASE_KEY_PATH": "$(rlocationpath //go/pkg/agent:release_signing_key.txt)",
+    "DSM_AGENT": "$(rlocationpath //go/cmd/dsm-agent:dsm_agent)",
+    "DSM_SEED": "$(rlocationpath //go/cmd/dsm-seed:dsm_seed)",
+}
+
 py_binary(
     name = "companion",
     srcs = _COMPANION_SRCS,
@@ -105,11 +111,7 @@ py_binary(
         "//go/cmd/dsm-seed:dsm_seed",
         "//go/pkg/agent:release_signing_key.txt",
     ],
-    env = {
-        "AGENT_RELEASE_KEY_PATH": "$(rlocationpath //go/pkg/agent:release_signing_key.txt)",
-        "DSM_AGENT": "$(rlocationpath //go/cmd/dsm-agent:dsm_agent)",
-        "DSM_SEED": "$(rlocationpath //go/cmd/dsm-seed:dsm_seed)",
-    },
+    env = _COMPANION_ENV,
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",
@@ -120,7 +122,15 @@ py_test(
     name = "companion_test",
     size = "small",
     srcs = _COMPANION_SRCS + ["companion_test.py"],
-    data = _COMPANION_ICONS,
+    data = _COMPANION_ICONS + [
+        ":companion",
+        "//go/cmd/dsm-agent:dsm_agent",
+        "//go/cmd/dsm-seed:dsm_seed",
+        "//go/pkg/agent:release_signing_key.txt",
+    ],
+    env = _COMPANION_ENV | {
+        "COMPANION_CLI": "$(rlocationpath :companion)",
+    },
     deps = [
         "@pyyaml//:yaml",
         "@rules_python//python/runfiles",
