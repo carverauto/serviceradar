@@ -6,6 +6,7 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
   alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
+  alias ServiceRadar.Observability.StatefulAlertEngine.Record
   alias ServiceRadar.Observability.StatefulAlertEngine.StateMachine
 
   @text "unit n next day"
@@ -395,13 +396,36 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
 
     log = %{
       body: "#{@text} / #{@text}.",
-      attributes: %{"summary" => "n: #{@text}, unit n next days"}
+      attributes: %{"summary" => "n: #{@text}, unit n next days"},
+      unmapped: %{"log_attributes" => %{"snmp" => %{"detail" => "Received: #{@text}, n"}}}
     }
 
     assert {^snapshot, copy, output} = IncidentGroup.remember(snapshot, snapshot, rule, log)
     assert copy.group_values == masked
     assert output.body == "#{@masked} / #{@masked}."
     assert output.attributes["summary"] == "n: #{@masked}, unit n next days"
+    assert Record.render_template("{snmp.detail}", output) == "Received: #{@masked}, n"
+  end
+
+  test "combining partial group masks retains surrounding words across later matches" do
+    raw = "route public to private today"
+    combined = "route [REDACTED] to [REDACTED] today"
+    rule = %{group_by: ["note"]}
+    base = %{group_key: "note=#{raw}", group_values: %{"note" => raw}, diagnostics: %{}}
+
+    first = %{base | group_values: %{"note" => "route [REDACTED] to private today"}}
+    second = %{base | group_values: %{"note" => "route public to [REDACTED] today"}}
+    third = %{message: "Received: #{raw}", unmapped: %{"snmp" => %{"detail" => "Seen: #{raw}"}}}
+
+    {snap1, _, _} = IncidentGroup.remember(base, first, rule, %{message: raw})
+    {snap2, copy2, _} = IncidentGroup.remember(snap1, second, rule, %{message: raw})
+    {^snap2, copy3, output} = IncidentGroup.remember(snap2, snap2, rule, third)
+
+    assert snap2.diagnostics["masked_group_fields"] == %{"note" => combined}
+    assert copy2.group_values == %{"note" => combined}
+    assert copy3.group_values == %{"note" => combined}
+    assert output.message == "Received: #{combined}"
+    assert Record.render_template("{snmp.detail}", output) == "Seen: #{combined}"
   end
 
   test "below-threshold serialized trap retains masked group fields on the rule snapshot" do
