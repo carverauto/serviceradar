@@ -4,8 +4,7 @@ title: Outbound Mail
 
 # Outbound Mail
 
-ServiceRadar has one outbound mailer. Alert email, dashboard reports, and
-account email (password reset, confirmation) all go through it.
+ServiceRadar has one outbound mailer for [all sending features](#what-uses-these-settings).
 
 Configure it in the Web UI. Open **Settings -> System -> Platform -> Mail** (`/settings/mail`).
 You need the `settings.mail.manage` permission (built-in `admin` has it).
@@ -178,6 +177,7 @@ When **Enable outbound mail** is on:
 | --- | --- |
 | Email notification channels | Yes |
 | Dashboard report email | Yes |
+| [Traffic and power statements](./api-reference.md#close-a-period-and-send-a-statement) | Yes |
 | Password-reset and confirmation email from the identity senders | Yes |
 
 When the toggle is off, those same features fall back to the process mailer

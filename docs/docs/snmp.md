@@ -24,6 +24,7 @@ SNMP polling is an **embedded service inside the ServiceRadar agent** — not a 
 
 - Start with 60-second intervals for critical devices and 5-minute intervals for access-layer gear.
 - Group OIDs into logical bundles (interfaces, CPU/memory, trap status) to minimize round trips.
+- For three-phase UPS and PDU readings, choose the matching built-in Power template (UPS-MIB RFC 1628, APC PowerNet, Eaton XUPS, Vertiv/Liebert, or Raritan PDU2). Check recent samples with `in:power_metrics time:last_1h`.
 - Track historical polls with [SRQL timeseries queries](./srql-language-reference.md#timeseries_metrics) for long-term trend analysis on the configured telemetry backend.
 
 ## Enable Traps

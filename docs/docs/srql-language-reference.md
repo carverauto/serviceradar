@@ -553,6 +553,11 @@ fields; using a field that the entity does not support returns an
 | `device_sensors` | | Current hardware sensor readings and status |
 | `device_hardware_entities` | | Physical inventory, including field-replaceable units |
 | `device_hardware_resources` | | Hardware resource utilization, including TCAM |
+| `billing_accounts` | | Traffic billing accounts and commitments. Requires `accounting.view`. |
+| `billing_periods` | | Traffic usage and overage by billing period. Requires `accounting.view`. |
+| `power_topology` | | Connections between power equipment. Requires `accounting.view`. |
+| `power_billing_accounts` | | Power billing scopes and rates. Requires `accounting.view`. |
+| `power_metrics` | | SNMP power readings. Supports time buckets, e.g. `in:power_metrics time:last_1h bucket:5m agg:avg`. Requires `accounting.view`. |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |

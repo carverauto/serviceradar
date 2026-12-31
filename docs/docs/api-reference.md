@@ -389,6 +389,66 @@ When a request body is required, send a JSON object with
 A `202 Accepted` response means the work may still be pending. For bulk alert
 actions, check both `succeeded` and `failed` before retrying any alerts.
 
+## Traffic and power accounting
+
+Open `/accounting` for traffic or `/power` for datacenter power. For narrow
+API tokens tied to a user, use `accounting.read` for reads or `accounting.manage` for reads
+and writes. The caller also needs the corresponding permission
+(`accounting.view` for reads, `accounting.manage` for configuration and
+finalization, or `accounting.statements.send` for manual email).
+
+### Set up metering
+
+- **Traffic** - Create an account with `POST /api/v1/billing/accounts`.
+  Add each member port with `POST /api/v1/billing/accounts/:id/ports` using
+  `device_uid` and `interface_uid`. For capacity monitoring, use
+  `GET /api/v1/accounting/backbone-groups/:id/series` or compare traffic
+  with errors and discards at `GET /api/v1/accounting/interfaces/:uid/dual-axis`.
+- **Power** - Check [SNMP polling](./snmp.md#build-polling-plans) with
+  `GET /api/v1/devices/:uid/power`. Add connections with
+  `POST /api/v1/power/topology/edges` and inspect `GET /api/v1/power/topology`.
+  Create an account with `POST /api/v1/power/billing-accounts`. Set
+  `scope_kind` to `rack`, `suite`, `cage`, or `colocation_feed` and supply
+  `scope_ref`. Use `target_device_uids` to select meters explicitly.
+  The estimate adds energy in kWh times `kwh_rate` to peak demand in kW
+  times `demand_kw_rate`.
+
+Traffic accounting averages each port's inbound and outbound rates in
+five-minute UTC buckets, then sums the ports in each direction. For each
+bucket, `calculation_method` selects the larger total (`max_in_out_5m`,
+the default), their sum (`combined_5m`), or one direction (`in_only_5m`
+or `out_only_5m`). Missing ports contribute zero in partial buckets.
+Empty buckets are excluded. For N observed buckets, the billable rate is
+the value at rank `ceil(0.95 * N)` in ascending order, counting from one.
+The estimate multiplies that rate in Mbps by `rate_per_mbps`.
+
+### Close a period and send a statement
+
+Active accounts close monthly at the UTC midnight boundary on `billing_day`
+(1 through 28). To email statements automatically, set `recipient_emails`
+and enable `auto_email_on_close`. Configure [outbound mail](./outbound-mail.md)
+before sending.
+
+For a manual close, check telemetry coverage first. Send `period_start`
+and `period_end` as ISO 8601 timestamps aligned to five-minute UTC
+boundaries. Closing preserves the period and its PDF. Repeating the close
+for the same account and window returns the existing statement.
+
+All paths below are relative to `/api/v1`. Use the account ID for the first
+two operations and the returned period ID for download and email.
+
+| Operation | Traffic | Power |
+| --- | --- | --- |
+| List periods (GET) | `/billing/accounts/:id/periods` | `/power/billing-accounts/:id/periods` |
+| Finalize (POST) | `/billing/accounts/:id/periods/finalize` | `/power/billing-accounts/:id/periods/finalize` |
+| Download (GET) | `/billing/periods/:id/statement.pdf` | `/power/billing-periods/:id/statement.pdf` |
+| Email (POST) | `/billing/periods/:id/send` | `/power/billing-periods/:id/send` |
+
+Downloads and email use the stored PDF after verifying its SHA-256 digest.
+Compare the downloaded file's digest with `statement_sha256` on the period
+or the `X-Statement-SHA256` response header. For manual email, supply
+`recipients` as an array of email addresses and optionally include `notes`.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted
