@@ -129,6 +129,10 @@ if [[ -z "${oras_bin}" || ! -x "${oras_bin}" ]]; then
   exit 1
 fi
 
+if [[ "${oras_bin}" != /* ]]; then
+  oras_bin="$(cd "$(dirname "${oras_bin}")" && pwd)/$(basename "${oras_bin}")"
+fi
+
 if [[ ! -x "${upload_signature_tool}" ]]; then
   echo "error: upload signature tool is not executable: ${upload_signature_tool}" >&2
   exit 1
@@ -170,11 +174,14 @@ if [[ ! "${commit_sha}" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 tags=("sha-${commit_sha}")
-tmp_dir="$(mktemp -d "${PWD}/.wasm-upload-signature.XXXXXX")"
-trap 'rm -rf "${tmp_dir}"' EXIT
-upload_signature_path="${tmp_dir#"${PWD}/"}/upload-signature.json"
+staging="$(mktemp -d "${TMPDIR:-/tmp}/wasm-plugin-publish.XXXXXX")"
+trap 'rm -rf "${staging}"' EXIT
 
-"${upload_signature_tool}" sign --bundle "${bundle}" --metadata "${metadata}" --out "${upload_signature_path}"
+bundle_name="$(basename "${bundle}")"
+cp "${bundle}" "${staging}/${bundle_name}"
+upload_signature_name="upload-signature.json"
+
+"${upload_signature_tool}" sign --bundle "${staging}/${bundle_name}" --metadata "${metadata}" --out "${staging}/${upload_signature_name}"
 
 if [[ -n "${extra_tag}" ]]; then
   tags+=("${extra_tag}")
@@ -184,12 +191,18 @@ fi
 # org.opencontainers.image.created timestamp, so a push per tag would give the
 # commit and release tags different digests whenever the pushes straddle a
 # second, and promotion (harbor-publish.py) refuses tags that disagree.
+#
+# Stage every layer in one directory and push by basename: oras push rejects
+# absolute file paths without --disable-path-validation, and sets each layer's
+# org.opencontainers.image.title to the path as given.
 reference="${repo}:$(IFS=,; echo "${tags[*]}")"
 echo "publishing ${reference}"
-"${oras_bin}" push \
-  --artifact-type "${artifact_type}" \
-  "${reference}" \
-  "${bundle}:${bundle_media_type}" \
-  "${upload_signature_path}:${upload_signature_media_type}" \
-  --annotation "org.opencontainers.image.title=$(basename "${bundle}")" \
-  --annotation "io.serviceradar.plugin.id=${plugin_id}"
+(
+  cd "${staging}" && "${oras_bin}" push \
+    --artifact-type "${artifact_type}" \
+    "${reference}" \
+    "${bundle_name}:${bundle_media_type}" \
+    "${upload_signature_name}:${upload_signature_media_type}" \
+    --annotation "org.opencontainers.image.title=${bundle_name}" \
+    --annotation "io.serviceradar.plugin.id=${plugin_id}"
+)

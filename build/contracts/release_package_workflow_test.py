@@ -216,6 +216,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             set(jobs["finalize"]["needs"]),
             {"publish-images", "publish", "image-security-dispatch", "solution-packs"},
         )
+        self.assertEqual(jobs["finalize"]["permissions"], {"contents": "write", "actions": "read"})
         self.assertEqual(dispatcher["permissions"], {"contents": "write", "actions": "write"})
 
     def test_failed_macos_installer_cannot_skip_jobs_downstream_of_it(self):
@@ -363,6 +364,166 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(rejection, result.stderr)
                     self.assertEqual(output, "")
+
+    def run_parallel_asset_wait(self, curl_responses, gh_runs_by_workflow=None, gh_exit=0):
+        step = next(s for s in self.release["jobs"]["finalize"]["steps"]
+                    if s.get("id") == "parallel_assets")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "jq").symlink_to(_pinned_jq_binary())
+            state_file = root / "curl-index"
+            state_file.write_text("0")
+            responses_file = root / "curl-responses.json"
+            responses_file.write_text(json.dumps(curl_responses))
+            curl = root / "curl"
+            curl.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, pathlib, sys\n"
+                f"idx_path = pathlib.Path({str(state_file)!r})\n"
+                f"responses = json.loads(pathlib.Path({str(responses_file)!r}).read_text())\n"
+                "idx = int(idx_path.read_text())\n"
+                "idx_path.write_text(str(min(idx + 1, len(responses) - 1)))\n"
+                "print(json.dumps(responses[idx]))\n"
+            )
+            curl.chmod(0o755)
+            gh_map_file = root / "gh-runs.json"
+            gh_map_file.write_text(json.dumps(gh_runs_by_workflow or {}))
+            gh = root / "gh"
+            gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, pathlib, sys\n"
+                f"if {gh_exit} != 0: sys.exit({gh_exit})\n"
+                "endpoint = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+                f"mapping = json.loads(pathlib.Path({str(gh_map_file)!r}).read_text())\n"
+                "for wf, payload in mapping.items():\n"
+                "    if f'/workflows/{wf}/runs?' in endpoint:\n"
+                "        print(json.dumps(payload)); break\n"
+                "else:\n"
+                "    print(json.dumps({'workflow_runs': []}))\n"
+            )
+            gh.chmod(0o755)
+            output = root / "output"
+            env = dict(
+                os.environ,
+                PATH=f"{root}:{os.environ['PATH']}",
+                RELEASE_TAG="v9.8.7",
+                RELEASE_COMMIT="a" * 40,
+                RELEASE_ID="123",
+                PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS="2",
+                PARALLEL_ASSET_POLL_SECONDS="1",
+                PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS="1",
+                GITHUB_OUTPUT=str(output),
+                GITHUB_REPOSITORY="example/release-fixture",
+                GITHUB_TOKEN="invented-test-token",
+            )
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
+                                    text=True, timeout=20)
+            return result, output.read_text() if output.exists() else ""
+
+    def test_parallel_asset_wait_fails_fast_when_sibling_workflow_failed(self):
+        all_assets = [
+            "serviceradar-native-addon-index.json",
+            "serviceradar-wasm-plugin-index.json",
+            "serviceradar-pack-index.json",
+            "serviceradar-source-security.tar.gz",
+            "serviceradar-image-security-v9.8.7.tar.gz",
+        ]
+        mappings = (
+            ("serviceradar-native-addon-index.json", "native-addons.yml", "Publish Native Add-ons"),
+            ("serviceradar-wasm-plugin-index.json", "wasm-plugins.yml", "Publish Wasm Plugins"),
+            ("serviceradar-source-security.tar.gz", "source-security.yml", "Source Security Scan"),
+            ("serviceradar-image-security-v9.8.7.tar.gz", "image-security.yml", "Image Security Scan"),
+        )
+        for asset, workflow_file, workflow_name in mappings:
+            release = {
+                "id": 123,
+                "tag_name": "v9.8.7",
+                "draft": True,
+                "assets": [{"name": name, "size": 100} for name in all_assets if name != asset],
+            }
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                run_url = f"https://github.com/example/release-fixture/actions/runs/9001"
+                with self.subTest(workflow=workflow_file, conclusion=conclusion):
+                    result, output = self.run_parallel_asset_wait(
+                        [release],
+                        gh_runs_by_workflow={
+                            workflow_file: {
+                                "workflow_runs": [{
+                                    "id": 9001,
+                                    "head_branch": "v9.8.7",
+                                    "status": "completed",
+                                    "conclusion": conclusion,
+                                    "created_at": "2026-01-01T00:00:00Z",
+                                    "html_url": run_url,
+                                }],
+                            },
+                        },
+                    )
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("Timed out waiting", result.stderr)
+                    self.assertIn(workflow_name, result.stderr)
+                    self.assertIn(conclusion, result.stderr)
+                    self.assertIn(run_url, result.stderr)
+                    self.assertEqual(output, "")
+
+    def test_parallel_asset_wait_keeps_waiting_when_failure_is_superseded_or_api_unavailable(self):
+        all_assets = [
+            "serviceradar-native-addon-index.json",
+            "serviceradar-wasm-plugin-index.json",
+            "serviceradar-pack-index.json",
+            "serviceradar-source-security.tar.gz",
+            "serviceradar-image-security-v9.8.7.tar.gz",
+        ]
+        missing = {
+            "id": 123,
+            "tag_name": "v9.8.7",
+            "draft": True,
+            "assets": [{"name": name, "size": 100} for name in all_assets if name != "serviceradar-wasm-plugin-index.json"],
+        }
+        complete = {
+            "id": 123,
+            "tag_name": "v9.8.7",
+            "draft": True,
+            "assets": [{"name": name, "size": 100} for name in all_assets],
+        }
+        cases = (
+            ("gh_api_error", {}, 22),
+            ("no_runs_yet", {"wasm-plugins.yml": {"workflow_runs": []}}, 0),
+            ("wrong_branch", {"wasm-plugins.yml": {"workflow_runs": [{
+                "id": 1, "head_branch": "staging", "status": "completed",
+                "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
+                "html_url": "https://github.com/example/release-fixture/actions/runs/1",
+            }]}}, 0),
+            ("newer_in_progress", {"wasm-plugins.yml": {"workflow_runs": [
+                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
+                 "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
+                {"id": 2, "head_branch": "v9.8.7", "status": "in_progress",
+                 "conclusion": None, "created_at": "2026-01-01T00:05:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+            ]}}, 0),
+            ("newer_queued", {"wasm-plugins.yml": {"workflow_runs": [
+                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
+                 "conclusion": "cancelled", "created_at": "2026-01-01T00:00:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
+                {"id": 2, "head_branch": "v9.8.7", "status": "queued",
+                 "conclusion": None, "created_at": "2026-01-01T00:05:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+            ]}}, 0),
+            ("newer_success", {"wasm-plugins.yml": {"workflow_runs": [
+                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
+                 "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
+                {"id": 2, "head_branch": "v9.8.7", "status": "completed",
+                 "conclusion": "success", "created_at": "2026-01-01T00:05:00Z",
+                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+            ]}}, 0),
+        )
+        for label, runs, gh_exit in cases:
+            with self.subTest(case=label):
+                result, output = self.run_parallel_asset_wait([missing, complete], runs, gh_exit)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(output, "release_id=123\n")
 
 
 

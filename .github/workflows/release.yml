@@ -1523,6 +1523,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 95
     environment: release
+    permissions:
+      contents: write
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
@@ -1538,9 +1541,11 @@ jobs:
         id: parallel_assets
         env:
           RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.publish.outputs.commit }}
           RELEASE_ID: ${{ needs.publish.outputs.release_id }}
           PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS: "5400"
           PARALLEL_ASSET_POLL_SECONDS: "10"
+          PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS: "60"
         run: |
           set -euo pipefail
 
@@ -1548,11 +1553,86 @@ jobs:
             echo "Verified release id is invalid for ${RELEASE_TAG}: ${RELEASE_ID}" >&2
             exit 1
           fi
+          if [[ -n "${RELEASE_COMMIT:-}" && ! "${RELEASE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Verified release commit is invalid for ${RELEASE_TAG}: ${RELEASE_COMMIT}" >&2
+            exit 1
+          fi
           if [[ ! "${PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS}" =~ ^[1-9][0-9]*$ ]] || \
-             [[ ! "${PARALLEL_ASSET_POLL_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
+             [[ ! "${PARALLEL_ASSET_POLL_SECONDS}" =~ ^[1-9][0-9]*$ ]] || \
+             [[ ! "${PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
             echo "Parallel asset wait bounds must be positive integers" >&2
             exit 1
           fi
+
+          workflow_for_asset() {
+            case "$1" in
+              "serviceradar-native-addon-index.json")
+                printf 'native-addons.yml\tPublish Native Add-ons\n'
+                ;;
+              "serviceradar-wasm-plugin-index.json")
+                printf 'wasm-plugins.yml\tPublish Wasm Plugins\n'
+                ;;
+              "serviceradar-source-security.tar.gz")
+                printf 'source-security.yml\tSource Security Scan\n'
+                ;;
+              "serviceradar-image-security-${RELEASE_TAG}.tar.gz")
+                printf 'image-security.yml\tImage Security Scan\n'
+                ;;
+              *)
+                return 1
+                ;;
+            esac
+          }
+
+          # Defensively detect completed-failed sibling workflows so finalize fails
+          # fast instead of polling until timeout. Transient API errors, missing
+          # runs, or active/successful runs leave the wait loop running normally.
+          check_failed_sibling_workflow() {
+            local workflow_file="$1"
+            local workflow_name="$2"
+            local runs_json=""
+
+            if [[ -z "${RELEASE_COMMIT:-}" ]] || ! command -v gh >/dev/null 2>&1; then
+              return 0
+            fi
+
+            if ! runs_json="$(gh api \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow_file}/runs?head_sha=${RELEASE_COMMIT}&per_page=50" \
+              2>/dev/null)"; then
+              return 0
+            fi
+
+            local failed_info=""
+            if ! failed_info="$(jq -r \
+              --arg tag "${RELEASE_TAG}" \
+              '
+                [(.workflow_runs // [])[] | select(.head_branch == $tag)] as $runs
+                | if ($runs | length) == 0 then
+                    empty
+                  elif any($runs[]; .status != "completed") then
+                    empty
+                  else
+                    ($runs | sort_by(.created_at // "", .id // 0) | last) as $latest
+                    | if ($latest.conclusion == "failure"
+                          or $latest.conclusion == "cancelled"
+                          or $latest.conclusion == "timed_out") then
+                        "\($latest.conclusion)\t\($latest.html_url // "")"
+                      else
+                        empty
+                      end
+                  end
+              ' <<<"${runs_json}" 2>/dev/null)"; then
+              return 0
+            fi
+
+            if [[ -n "${failed_info}" ]]; then
+              local conclusion html_url
+              IFS=$'\t' read -r conclusion html_url <<<"${failed_info}"
+              echo "Sibling workflow '${workflow_name}' (${workflow_file}) completed with conclusion '${conclusion}' for ${RELEASE_TAG} (${RELEASE_COMMIT}): ${html_url}" >&2
+              return 1
+            fi
+            return 0
+          }
 
           api_url="https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}"
           required_assets=(
@@ -1563,6 +1643,7 @@ jobs:
             "serviceradar-image-security-${RELEASE_TAG}.tar.gz"
           )
           deadline=$((SECONDS + PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS))
+          next_workflow_check=0
           last_state="GitHub API unavailable"
 
           while (( SECONDS <= deadline )); do
@@ -1598,7 +1679,26 @@ jobs:
                 printf 'release_id=%s\n' "${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
                 exit 0
               fi
+
               last_state="$(IFS=,; echo "${missing_assets[*]}")"
+
+              if (( SECONDS >= next_workflow_check )); then
+                failed_workflow=0
+                for asset in "${missing_assets[@]}"; do
+                  if workflow_entry="$(workflow_for_asset "${asset}")"; then
+                    IFS=$'\t' read -r workflow_file workflow_name <<<"${workflow_entry}"
+                    if ! check_failed_sibling_workflow "${workflow_file}" "${workflow_name}"; then
+                      failed_workflow=1
+                    fi
+                  fi
+                done
+                if (( failed_workflow != 0 )); then
+                  echo "Release ${RELEASE_TAG} remains a draft; refusing finalization and demo branch advancement." >&2
+                  echo "Recovery: fix or rerun the failed sibling workflow(s) for ${RELEASE_TAG}, then rerun failed release jobs. Never re-tag the release." >&2
+                  exit 1
+                fi
+                next_workflow_check=$((SECONDS + PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS))
+              fi
             fi
 
             if (( SECONDS >= deadline )); then

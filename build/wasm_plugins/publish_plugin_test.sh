@@ -43,6 +43,30 @@ chmod +x "${tmp_dir}/upload_signature_tool"
 
 cat >"${tmp_dir}/oras" <<'SH'
 #!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "push" ]]; then
+  for arg in "$@"; do
+    case "${arg}" in
+      *:*)
+        path="${arg%%:*}"
+        if [[ "${path}" == /* ]]; then
+          echo "Error: absolute file path detected: ${path}" >&2
+          exit 1
+        fi
+        if [[ "${arg}" == *:application/zip || "${arg}" == *:application/test-signature ]]; then
+          if [[ "${path}" == */* ]]; then
+            echo "Error: expected clean basename layer path, got: ${path}" >&2
+            exit 1
+          fi
+          if [[ ! -f "${PWD}/${path}" ]]; then
+            echo "Error: staged layer file missing from working directory: ${PWD}/${path}" >&2
+            exit 1
+          fi
+        fi
+        ;;
+    esac
+  done
+fi
 printf '%s\n' "$*" >>"${ORAS_LOG}"
 SH
 chmod +x "${tmp_dir}/oras"
@@ -63,6 +87,28 @@ chmod +x "${tmp_dir}/oras"
 )
 
 grep -F "registry.test/serviceradar-builds/wasm-plugin-test:sha-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,v0.1.0" "${oras_log}" >/dev/null
+grep -F " test.zip:application/zip upload-signature.json:application/test-signature " "${oras_log}" >/dev/null
+
+# Relative --oras path must resolve before changing into the staging directory.
+mkdir -p "${tmp_dir}/rel"
+cp "${tmp_dir}/oras" "${tmp_dir}/rel/custom-oras"
+chmod +x "${tmp_dir}/rel/custom-oras"
+: >"${oras_log}"
+(
+  cd "${tmp_dir}"
+  ORAS_LOG="${oras_log}" \
+    OCI_REGISTRY=registry.test \
+    OCI_PROJECT=serviceradar-builds \
+    PATH="/usr/bin:/bin" \
+    "${script}" \
+      --bundle "${bundle}" \
+      --metadata "${metadata}" \
+      --oras "./rel/custom-oras" \
+      --upload-signature-tool "${tmp_dir}/upload_signature_tool" \
+      --commit-sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+      --tag v0.1.0
+)
+grep -F " test.zip:application/zip upload-signature.json:application/test-signature " "${oras_log}" >/dev/null
 
 cat >"${tmp_dir}/oras" <<'SH'
 #!/usr/bin/env bash
