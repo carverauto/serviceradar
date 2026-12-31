@@ -79,7 +79,7 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
 
   defp observation(%DpiEvent{} = event, chosen_subject, opts) do
     protocol = event.protocol |> trim() |> String.downcase()
-    ip = subject_ip(event, chosen_subject)
+    ip = subject_ip(event, chosen_subject, protocol)
 
     cond do
       protocol == "" ->
@@ -99,6 +99,17 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
 
   defp observation(_event, _chosen_subject, _opts), do: {:skip, :skipped_no_protocol}
 
+  # For `gnmi.candidate`, the dissector matches a TCP TLS ClientHello sent from
+  # a client to a gNMI server port, so the destination endpoint is always the
+  # candidate network device -- even when an older netprobe binary populated
+  # `subject_ips` with the originating collector/source address.
+  defp subject_ip(%DpiEvent{} = event, chosen_subject, @gnmi_candidate_protocol) do
+    case trim(event.destination_ip) do
+      "" -> subject_ip(event, chosen_subject, nil)
+      destination -> destination
+    end
+  end
+
   # A DPI event has two endpoints and the device is a choice between them. The
   # collector's own address wins when it is EITHER one -- and only netprobe can
   # apply that rule, because only netprobe knows its own address. So it makes the
@@ -108,7 +119,7 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   # alone. It is reached when the producer is too old to send a subject, or sent
   # an empty one -- and it is WRONG whenever the collector was the destination,
   # which is precisely why the choice moved to the producer.
-  defp subject_ip(%DpiEvent{} = event, chosen_subject) do
+  defp subject_ip(%DpiEvent{} = event, chosen_subject, _protocol) do
     case trim(chosen_subject) do
       "" ->
         case trim(event.source_ip) do

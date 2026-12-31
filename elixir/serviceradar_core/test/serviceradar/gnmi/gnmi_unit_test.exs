@@ -587,31 +587,47 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
         dissector_id: "gnmi_tls_alpn_h2"
       }
 
-      payload = DpiEventBatch.encode(%DpiEventBatch{events: [event], subject_ips: ["192.0.2.10"]})
+      # Even when a legacy netprobe batch puts the originating client/collector IP
+      # in `subject_ips` (or omits it), Core must attribute `gnmi.candidate` to
+      # the destination gNMI server IP.
+      for subject_ips <- [["192.0.2.50"], [], ["192.0.2.10"]] do
+        payload = DpiEventBatch.encode(%DpiEventBatch{events: [event], subject_ips: subject_ips})
 
-      publish = fn subject, json, _opts ->
-        send(test_pid, {:dpi_ocsf, subject, Jason.decode!(json)})
-        :ok
+        publish = fn subject, json, _opts ->
+          send(test_pid, {:dpi_ocsf, subject, Jason.decode!(json)})
+          :ok
+        end
+
+        assert {:ok, [obs], %{observations: 1}} =
+                 Decoders.Dpi.decode(payload, publish: publish, suppress?: fn _ -> false end)
+
+        assert obs["ip"] == "192.0.2.10"
+        assert obs["metadata"]["dpi.protocol"] == "gnmi.candidate"
+        assert obs["metadata"]["gnmi_candidate"]["detected"] == true
+        assert obs["metadata"]["gnmi_candidate"]["port"] == 6030
+        assert obs["metadata"]["gnmi_candidate"]["dissector_id"] == "gnmi_tls_alpn_h2"
+
+        assert_received {:dpi_ocsf, "events.internal.inventory", ocsf}
+        assert ocsf["category_uid"] == 4
+        assert ocsf["class_uid"] == 4001
+        assert ocsf["activity_id"] == 99
+        assert ocsf["type_uid"] == 400_199
+        assert ocsf["log_provider"] == "netprobe-dpi"
+        assert ocsf["device"]["ip"] == "192.0.2.10"
+        assert ocsf["message"] =~ "192.0.2.10:6030"
+
+        assert Enum.any?(
+                 ocsf["observables"],
+                 &(&1["type_id"] == 2 and &1["name"] == "192.0.2.10")
+               )
+
+        refute Enum.any?(
+                 ocsf["observables"],
+                 &(&1["type_id"] == 2 and &1["name"] == "192.0.2.50")
+               )
+
+        assert Enum.any?(ocsf["observables"], &(&1["type_id"] == 8 and &1["name"] == "6030"))
       end
-
-      assert {:ok, [obs], %{observations: 1}} =
-               Decoders.Dpi.decode(payload, publish: publish, suppress?: fn _ -> false end)
-
-      assert obs["ip"] == "192.0.2.10"
-      assert obs["metadata"]["dpi.protocol"] == "gnmi.candidate"
-      assert obs["metadata"]["gnmi_candidate"]["detected"] == true
-      assert obs["metadata"]["gnmi_candidate"]["port"] == 6030
-      assert obs["metadata"]["gnmi_candidate"]["dissector_id"] == "gnmi_tls_alpn_h2"
-
-      assert_received {:dpi_ocsf, "events.internal.inventory", ocsf}
-      assert ocsf["category_uid"] == 4
-      assert ocsf["class_uid"] == 4001
-      assert ocsf["activity_id"] == 99
-      assert ocsf["type_uid"] == 400_199
-      assert ocsf["log_provider"] == "netprobe-dpi"
-
-      assert Enum.any?(ocsf["observables"], &(&1["type_id"] == 2 and &1["name"] == "192.0.2.10"))
-      assert Enum.any?(ocsf["observables"], &(&1["type_id"] == 8 and &1["name"] == "6030"))
     end
   end
 
