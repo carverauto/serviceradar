@@ -29,4 +29,38 @@ defmodule ServiceRadar.Inventory.DpiPayloadTest do
              "last_observed_at" => "2026-05-27T14:31:02Z"
            }
   end
+
+  @tag :visibility
+  test "parses dotted protocol names and preserves existing nested protocols" do
+    metadata =
+      DpiPayload.enrich_metadata(%{
+        "dpi" => %{
+          "dns" => %{
+            "count" => 4,
+            "confidence" => 0.9,
+            "last_observed_at" => "2026-05-27T14:00:00Z"
+          }
+        },
+        "dpi.source" => "passive-netprobe",
+        "dpi.protocol" => "gnmi.candidate",
+        "dpi.observed_at" => "2026-05-27T14:35:00Z",
+        "dpi.gnmi.candidate.count" => "3",
+        "dpi.gnmi.candidate.confidence" => "0.650",
+        "dpi.gnmi.candidate.last_observed_at" => "2026-05-27T14:35:00Z"
+      })
+
+    assert metadata["dpi"]["dns"] == %{
+             "count" => 4,
+             "confidence" => 0.9,
+             "last_observed_at" => "2026-05-27T14:00:00Z"
+           }
+
+    assert metadata["dpi"]["gnmi.candidate"] == %{
+             "count" => 3,
+             "confidence" => 0.65,
+             "last_observed_at" => "2026-05-27T14:35:00Z"
+           }
+
+    refute Map.has_key?(metadata["dpi"], "gnmi")
+  end
 end

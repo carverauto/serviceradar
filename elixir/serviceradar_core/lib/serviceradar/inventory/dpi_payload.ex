@@ -2,6 +2,7 @@ defmodule ServiceRadar.Inventory.DpiPayload do
   @moduledoc false
 
   @base "dpi"
+  @field_suffixes [".count", ".confidence", ".last_observed_at"]
 
   @spec enrich_metadata(map()) :: map()
   def enrich_metadata(metadata) when is_map(metadata) do
@@ -38,16 +39,7 @@ defmodule ServiceRadar.Inventory.DpiPayload do
     flat_protocols =
       metadata
       |> Map.keys()
-      |> Enum.flat_map(fn
-        key when is_binary(key) ->
-          case String.split(key, ".", parts: 3) do
-            [@base, protocol, _field] -> protocol_name(protocol)
-            _ -> []
-          end
-
-        _ ->
-          []
-      end)
+      |> Enum.flat_map(&flat_protocol_from_key/1)
 
     explicit =
       metadata
@@ -57,16 +49,37 @@ defmodule ServiceRadar.Inventory.DpiPayload do
     Enum.uniq(nested_protocols ++ flat_protocols ++ explicit)
   end
 
+  defp flat_protocol_from_key(key) when is_binary(key) do
+    prefix = "#{@base}."
+
+    if String.starts_with?(key, prefix) do
+      rest = String.replace_prefix(key, prefix, "")
+
+      Enum.find_value(@field_suffixes, fn suffix ->
+        if String.ends_with?(rest, suffix) do
+          rest
+          |> String.replace_suffix(suffix, "")
+          |> protocol_name()
+        end
+      end) || []
+    else
+      []
+    end
+  end
+
+  defp flat_protocol_from_key(_key), do: []
+
   defp protocol_payload(metadata, nested, protocol) do
     nested_protocol = get_protocol_map(nested, protocol)
 
-    %{}
+    nested_protocol
     |> maybe_put("count", dpi_integer(metadata, nested_protocol, protocol, "count"))
     |> maybe_put("confidence", dpi_number(metadata, nested_protocol, protocol, "confidence"))
     |> maybe_put(
       "last_observed_at",
-      get_string(nested_protocol, ["last_observed_at"]) ||
-        get_string(metadata, ["#{@base}.#{protocol}.last_observed_at", "#{@base}.observed_at"])
+      get_string(metadata, ["#{@base}.#{protocol}.last_observed_at"]) ||
+        get_string(nested_protocol, ["last_observed_at"]) ||
+        get_string(metadata, ["#{@base}.observed_at"])
     )
   end
 

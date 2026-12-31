@@ -688,6 +688,107 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
 
   def strip_classification_metadata(_metadata), do: %{}
 
+  @doc """
+  Merges `incoming` metadata into `existing`, deep-merging nested `"dpi"`
+  (per protocol) and `"passive_fingerprint"` (per protocol, `os`, and `recog`
+  protocol) maps so observations accumulate across protocols instead of
+  overwriting earlier ones.
+  """
+  def merge_device_metadata(existing, incoming) when is_map(existing) and is_map(incoming) do
+    existing
+    |> Map.merge(incoming)
+    |> merge_nested_key("dpi", existing, incoming, &merge_dpi_map/2)
+    |> merge_nested_key(
+      "passive_fingerprint",
+      existing,
+      incoming,
+      &merge_passive_fingerprint_map/2
+    )
+  end
+
+  def merge_device_metadata(existing, _incoming) when is_map(existing), do: existing
+  def merge_device_metadata(_existing, incoming) when is_map(incoming), do: incoming
+  def merge_device_metadata(_existing, _incoming), do: %{}
+
+  defp merge_nested_key(merged, key, existing, incoming, merge_fn) do
+    case {Map.get(existing, key), Map.get(incoming, key)} do
+      {existing_map, incoming_map} when is_map(existing_map) and is_map(incoming_map) ->
+        Map.put(merged, key, merge_fn.(existing_map, incoming_map))
+
+      _ ->
+        merged
+    end
+  end
+
+  defp merge_dpi_map(existing, incoming) do
+    Map.merge(existing, incoming, fn _protocol, existing_val, incoming_val ->
+      if is_map(existing_val) and is_map(incoming_val) do
+        merge_protocol_entry(existing_val, incoming_val, "last_observed_at")
+      else
+        if is_nil(incoming_val), do: existing_val, else: incoming_val
+      end
+    end)
+  end
+
+  defp merge_passive_fingerprint_map(existing, incoming) do
+    Map.merge(existing, incoming, fn
+      "recog", existing_recog, incoming_recog
+      when is_map(existing_recog) and is_map(incoming_recog) ->
+        Map.merge(existing_recog, incoming_recog, fn _proto, ex_proto, in_proto ->
+          if is_map(ex_proto) and is_map(in_proto) do
+            merge_non_nil_map(ex_proto, in_proto)
+          else
+            if is_nil(in_proto), do: ex_proto, else: in_proto
+          end
+        end)
+
+      _key, existing_val, incoming_val
+      when is_map(existing_val) and is_map(incoming_val) ->
+        merge_protocol_entry(existing_val, incoming_val, "observed_at")
+
+      _key, existing_val, incoming_val ->
+        if is_nil(incoming_val), do: existing_val, else: incoming_val
+    end)
+  end
+
+  defp merge_protocol_entry(existing, incoming, ts_key) do
+    base =
+      if Map.keys(incoming) == ["observed"] do
+        existing
+      else
+        Map.delete(existing, "observed")
+      end
+
+    merged = merge_non_nil_map(base, incoming)
+
+    case latest_iso8601(Map.get(existing, ts_key), Map.get(incoming, ts_key)) do
+      nil -> merged
+      latest -> Map.put(merged, ts_key, latest)
+    end
+  end
+
+  defp merge_non_nil_map(existing, incoming) do
+    Enum.reduce(incoming, existing, fn
+      {_k, nil}, acc -> acc
+      {k, v}, acc -> Map.put(acc, k, v)
+    end)
+  end
+
+  defp latest_iso8601(nil, incoming), do: incoming
+  defp latest_iso8601(existing, nil), do: existing
+
+  defp latest_iso8601(existing, incoming) when is_binary(existing) and is_binary(incoming) do
+    case {DateTime.from_iso8601(existing), DateTime.from_iso8601(incoming)} do
+      {{:ok, existing_dt, _}, {:ok, incoming_dt, _}} ->
+        if DateTime.after?(existing_dt, incoming_dt), do: existing, else: incoming
+
+      _ ->
+        incoming
+    end
+  end
+
+  defp latest_iso8601(_existing, incoming), do: incoming
+
   defp maybe_put_map_value(map, _key, value) when value in [nil, ""], do: map
   defp maybe_put_map_value(map, key, value), do: Map.put(map, key, value)
 

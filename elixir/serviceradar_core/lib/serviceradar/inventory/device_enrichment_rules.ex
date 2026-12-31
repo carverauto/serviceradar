@@ -25,6 +25,8 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     passive_fingerprint.tcp.signature
     passive_fingerprint.tcp.os_family
     passive_fingerprint.tcp.os_name
+    passive_fingerprint.os.family
+    passive_fingerprint.os.name
     passive_fingerprint.tls.ja4
     passive_fingerprint.tls.ja4s
     passive_fingerprint.http.server
@@ -32,6 +34,8 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     metadata.passive_fingerprint.tcp.signature
     metadata.passive_fingerprint.tcp.os_family
     metadata.passive_fingerprint.tcp.os_name
+    metadata.passive_fingerprint.os.family
+    metadata.passive_fingerprint.os.name
     metadata.passive_fingerprint.tls.ja4
     metadata.passive_fingerprint.tls.ja4s
     metadata.passive_fingerprint.http.server
@@ -760,8 +764,21 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
   defp passive_fingerprint_context(metadata) when is_map(metadata) do
     nested = get_map(metadata, ["passive_fingerprint", :passive_fingerprint])
     tcp = get_map(nested, ["tcp", :tcp])
+    os = get_map(nested, ["os", :os])
     tls = get_map(nested, ["tls", :tls])
     http = get_map(nested, ["http", :http])
+
+    tcp_os_family =
+      passive_value(metadata, tcp, "passive_fingerprint.tcp.os_family", ["os_family"])
+
+    os_family =
+      passive_value(metadata, os, "passive_fingerprint.os.family", ["family"])
+
+    tcp_os_name =
+      passive_value(metadata, tcp, "passive_fingerprint.tcp.os_name", ["os_name"])
+
+    os_name =
+      passive_value(metadata, os, "passive_fingerprint.os.name", ["name"])
 
     duplicate_metadata_selector_keys(%{
       "passive_fingerprint.tcp.signature" =>
@@ -769,10 +786,10 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
           "signature",
           "p0f_signature"
         ]),
-      "passive_fingerprint.tcp.os_family" =>
-        passive_value(metadata, tcp, "passive_fingerprint.tcp.os_family", ["os_family"]),
-      "passive_fingerprint.tcp.os_name" =>
-        passive_value(metadata, tcp, "passive_fingerprint.tcp.os_name", ["os_name"]),
+      "passive_fingerprint.tcp.os_family" => tcp_os_family || os_family,
+      "passive_fingerprint.tcp.os_name" => tcp_os_name || os_name,
+      "passive_fingerprint.os.family" => os_family || tcp_os_family,
+      "passive_fingerprint.os.name" => os_name || tcp_os_name,
       "passive_fingerprint.tls.ja4" =>
         passive_value(metadata, tls, "passive_fingerprint.tls.ja4", ["ja4"]),
       "passive_fingerprint.tls.ja4s" =>

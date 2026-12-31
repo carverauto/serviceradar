@@ -140,6 +140,35 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRulesTest do
     assert classification.rule_id == "passive-fingerprint-linux-host"
   end
 
+  test "classifies license_clean passive OS family via TCP os_family fallback" do
+    for metadata <- [
+          %{
+            "passive_fingerprint.protocol" => "license_clean",
+            "passive_fingerprint.os.family" => "linux",
+            "passive_fingerprint.os.name" => "Ubuntu"
+          },
+          %{
+            "passive_fingerprint" => %{
+              "os" => %{"family" => "windows", "name" => "Windows Server"}
+            }
+          }
+        ] do
+      classification =
+        DeviceEnrichmentRules.classify(%{
+          hostname: "passive-license-clean-host",
+          source: "passive-netprobe",
+          metadata: metadata
+        })
+
+      expected_rule =
+        if Map.has_key?(metadata, "passive_fingerprint.os.family"),
+          do: "passive-fingerprint-linux-host",
+          else: "passive-fingerprint-windows-host"
+
+      assert classification.rule_id == expected_rule
+    end
+  end
+
   test "classifies nested passive HTTP server evidence" do
     update = %{
       hostname: "passive-http-host",

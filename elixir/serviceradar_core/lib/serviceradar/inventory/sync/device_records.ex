@@ -151,7 +151,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
       # uid in a batch must not leave the first update's derived attribution
       # sitting under the second update's vendor.
       |> MacVendor.strip_provenance()
-      |> Map.merge(incoming.metadata || %{})
+      |> Enrichment.merge_device_metadata(incoming.metadata || %{})
       |> merge_awx_metadata(existing.metadata, incoming.metadata)
 
     merged_tags = Map.merge(existing.tags || %{}, incoming.tags || %{})

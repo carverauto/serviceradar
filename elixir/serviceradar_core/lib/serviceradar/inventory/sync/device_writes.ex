@@ -2666,6 +2666,111 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                        AND lower(COALESCE(NULLIF(btrim(?), ''), 'unknown')) <> 'unknown'
                 END)
               ||
+              CASE
+                WHEN jsonb_typeof(?->'dpi') = 'object'
+                 AND jsonb_typeof(EXCLUDED.metadata->'dpi') = 'object'
+                THEN jsonb_build_object(
+                  'dpi',
+                  (SELECT COALESCE(jsonb_object_agg(
+                     dpi_k,
+                     CASE
+                       WHEN jsonb_typeof(?->'dpi'->dpi_k) = 'object'
+                        AND jsonb_typeof(EXCLUDED.metadata->'dpi'->dpi_k) = 'object'
+                       THEN (
+                         SELECT (dp || jsonb_strip_nulls(ep))
+                           || CASE
+                                WHEN dp->>'last_observed_at' ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+){0,1}Z$'
+                                 AND ep->>'last_observed_at' ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+){0,1}Z$'
+                                 AND (left(dp->>'last_observed_at', 19),
+                                      rpad(COALESCE(substring(dp->>'last_observed_at' from '\\.(\\d+)Z$'), ''), 9, '0'))
+                                   > (left(ep->>'last_observed_at', 19),
+                                      rpad(COALESCE(substring(ep->>'last_observed_at' from '\\.(\\d+)Z$'), ''), 9, '0'))
+                                THEN jsonb_build_object('last_observed_at', dp->'last_observed_at')
+                                ELSE '{}'::jsonb
+                              END
+                         FROM (SELECT ?->'dpi'->dpi_k AS dp, EXCLUDED.metadata->'dpi'->dpi_k AS ep) AS dpi_pair
+                       )
+                       ELSE COALESCE(EXCLUDED.metadata->'dpi'->dpi_k, ?->'dpi'->dpi_k)
+                     END
+                   ), '{}'::jsonb)
+                   FROM (
+                     SELECT jsonb_object_keys(
+                       CASE WHEN jsonb_typeof(?->'dpi') = 'object' THEN ?->'dpi' ELSE '{}'::jsonb END
+                     ) AS dpi_k
+                     UNION
+                     SELECT jsonb_object_keys(
+                       CASE WHEN jsonb_typeof(EXCLUDED.metadata->'dpi') = 'object' THEN EXCLUDED.metadata->'dpi' ELSE '{}'::jsonb END
+                     ) AS dpi_k
+                   ) AS dpi_keys)
+                )
+                ELSE '{}'::jsonb
+              END
+              ||
+              CASE
+                WHEN jsonb_typeof(?->'passive_fingerprint') = 'object'
+                 AND jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint') = 'object'
+                THEN jsonb_build_object(
+                  'passive_fingerprint',
+                  (SELECT COALESCE(jsonb_object_agg(
+                     pf_k,
+                     CASE
+                       WHEN pf_k = 'recog'
+                        AND jsonb_typeof(?->'passive_fingerprint'->'recog') = 'object'
+                        AND jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint'->'recog') = 'object'
+                       THEN (
+                         SELECT COALESCE(jsonb_object_agg(
+                           rk,
+                           CASE
+                             WHEN jsonb_typeof(?->'passive_fingerprint'->'recog'->rk) = 'object'
+                              AND jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint'->'recog'->rk) = 'object'
+                             THEN (?->'passive_fingerprint'->'recog'->rk) || jsonb_strip_nulls(EXCLUDED.metadata->'passive_fingerprint'->'recog'->rk)
+                             ELSE COALESCE(EXCLUDED.metadata->'passive_fingerprint'->'recog'->rk, ?->'passive_fingerprint'->'recog'->rk)
+                           END
+                         ), '{}'::jsonb)
+                         FROM (
+                           SELECT jsonb_object_keys(
+                             CASE WHEN jsonb_typeof(?->'passive_fingerprint'->'recog') = 'object' THEN ?->'passive_fingerprint'->'recog' ELSE '{}'::jsonb END
+                           ) AS rk
+                           UNION
+                           SELECT jsonb_object_keys(
+                             CASE WHEN jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint'->'recog') = 'object' THEN EXCLUDED.metadata->'passive_fingerprint'->'recog' ELSE '{}'::jsonb END
+                           ) AS rk
+                         ) AS recog_keys
+                       )
+                       WHEN jsonb_typeof(?->'passive_fingerprint'->pf_k) = 'object'
+                        AND jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint'->pf_k) = 'object'
+                       THEN (
+                         SELECT ((dp - CASE WHEN ep - 'observed' <> '{}'::jsonb THEN 'observed' ELSE '' END)
+                                 || jsonb_strip_nulls(ep))
+                           || CASE
+                                WHEN dp->>'observed_at' ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+){0,1}Z$'
+                                 AND ep->>'observed_at' ~ '^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+){0,1}Z$'
+                                 AND (left(dp->>'observed_at', 19),
+                                      rpad(COALESCE(substring(dp->>'observed_at' from '\\.(\\d+)Z$'), ''), 9, '0'))
+                                   > (left(ep->>'observed_at', 19),
+                                      rpad(COALESCE(substring(ep->>'observed_at' from '\\.(\\d+)Z$'), ''), 9, '0'))
+                                THEN jsonb_build_object('observed_at', dp->'observed_at')
+                                ELSE '{}'::jsonb
+                              END
+                         FROM (SELECT ?->'passive_fingerprint'->pf_k AS dp,
+                                      EXCLUDED.metadata->'passive_fingerprint'->pf_k AS ep) AS pf_pair
+                       )
+                       ELSE COALESCE(EXCLUDED.metadata->'passive_fingerprint'->pf_k, ?->'passive_fingerprint'->pf_k)
+                     END
+                   ), '{}'::jsonb)
+                   FROM (
+                     SELECT jsonb_object_keys(
+                       CASE WHEN jsonb_typeof(?->'passive_fingerprint') = 'object' THEN ?->'passive_fingerprint' ELSE '{}'::jsonb END
+                     ) AS pf_k
+                     UNION
+                     SELECT jsonb_object_keys(
+                       CASE WHEN jsonb_typeof(EXCLUDED.metadata->'passive_fingerprint') = 'object' THEN EXCLUDED.metadata->'passive_fingerprint' ELSE '{}'::jsonb END
+                     ) AS pf_k
+                   ) AS pf_keys)
+                )
+                ELSE '{}'::jsonb
+              END
+              ||
               (SELECT CASE
                  WHEN EXCLUDED.metadata -> 'awx_memberships' IS NOT NULL
                       OR s.m -> 'awx_memberships' IS NOT NULL
@@ -2721,6 +2826,26 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
               d.metadata,
               d.discovery_sources,
               d.type,
+              # dpi deep merge (6 placeholders)
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              # passive_fingerprint deep merge (12 placeholders)
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
               # awx_memberships additive union
               d.metadata
             ),
