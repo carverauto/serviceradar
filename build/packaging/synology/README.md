@@ -18,8 +18,8 @@ already have ServiceRadar on this NAS, check
 [Data and uninstall](#data-and-uninstall) before proceeding.
 
 - Install **Container Manager** 20.10.23-1432 or later and **Web Station**
-  (4.x recommended) in Package Center. Check memory and disk space against the
-  [Compose release guide](../../../docker/compose/self-hosted.md). The NAS
+  (3.0.0-0302 or later, 4.x recommended) in Package Center. Check memory and
+  disk space against the [Compose release guide](../../../docker/compose/self-hosted.md). The NAS
   needs access to image registries and Alpine mirrors.
 - Sign in to DSM over HTTPS using a NAS name covered by a certificate your
   browser trusts. Check that TCP `18443` and loopback port `18080` are free.
@@ -50,8 +50,10 @@ already have ServiceRadar on this NAS, check
 Web Station handles HTTPS and WebSocket connections through the
 [DSM Web Service worker](https://help.synology.com/developer-guide/resource_acquisition/web_service.html).
 It forwards requests to Caddy on `127.0.0.1:18080` on the NAS. Keep this
-backend private. To check readiness, open `/health/ready` on the same
-HTTPS address and look for HTTP 200.
+backend private. Direct HTTP access on loopback serves only `/health/ready`.
+An SSH tunnel to that port cannot open the portal sign-in page. To check
+readiness in your browser, open `/health/ready` on the same HTTPS address
+and look for HTTP 200.
 
 Use the wizard account for this evaluation. The package has no fixed
 public hostname. Generated password reset links and OIDC callback URLs
@@ -168,9 +170,11 @@ bazel run --config=remote --platforms=@platforms//host //build/packaging/synolog
 
 The builder writes the SPK and a SHA256 sidecar beside the archive. Use
 a higher revision when rebuilding for the same application version.
-New builders create a Web Station portal by default for a fresh evaluation
-with the bundled agent. Add `--private-web` to omit the portal. See
-[Private packages](#private-packages) for older builders and custom options.
+Check the builder in your checkout. If it supports `--private-web`, the
+command above creates a Web Station portal for a fresh evaluation with the
+bundled agent. Add `--private-web` when upgrading a private installation.
+Older builders without this flag already produce
+[private packages](#private-packages).
 
 For native agents managed through **Settings > Agents > Releases**, the
 builder fills in missing settings even when packaging older Compose archives.
