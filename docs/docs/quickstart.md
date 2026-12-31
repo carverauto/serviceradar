@@ -1,6 +1,6 @@
 ---
 title: ServiceRadar Quickstart
-description: Install ServiceRadar with Docker Compose or Helm, retrieve your admin password, ingest your first telemetry, and verify data with SRQL in minutes.
+description: Evaluate ServiceRadar on a Synology NAS or install with Docker Compose or Helm. Sign in, check your agent and verify data with SRQL.
 ---
 
 # ServiceRadar Quickstart
@@ -12,6 +12,48 @@ If you are onboarding a **hosted** environment rather than running the stack you
 :::
 
 ## 1. Install ServiceRadar
+
+### Synology NAS evaluation
+
+Use this path for a fresh installation on an x86_64 NAS with DSM
+7.2.1-69057 or later and Container Manager 20.10.23-1432 or later. Package
+Center manages the stack and its bundled agent. Choose this path **or** a
+standalone Compose installation. Stop here if the NAS already has a
+ServiceRadar installation or old ServiceRadar Docker volumes.
+
+Start with 4 CPU cores and 8 GiB of RAM. Allow at least 36 GiB for NATS
+alone, plus space for images, databases, logs and backups. The NAS needs
+access to GHCR, Docker Hub and Alpine mirrors. Check that loopback port
+`18080` is free and that your SSH account can forward to it.
+
+1. Choose a stable [GitHub release](https://github.com/carverauto/serviceradar/releases).
+   If it includes `ServiceRadar-<version>-0001.spk`, download it and its
+   `.spk.sha256` file, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from that
+   release. [Verify the download](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#verify-a-download)
+   on your workstation. For v1.16.8 and earlier releases without an SPK,
+   [build it from the verified Compose archive](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#build).
+   The SPK has no DSM signature. Keep DSM signature and trust settings intact.
+2. In **Package Center > Manual Install**, select the verified
+   `ServiceRadar-<version>-0001.spk`. Choose and save a password for
+   `root@localhost` in the wizard. Start **ServiceRadar**. Container Manager
+   may show stopped setup jobs. Check that they exited successfully.
+3. On your workstation, replace the SSH user and host below. Leave the
+   tunnel open while you use ServiceRadar.
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 user@nas.example.com
+   ```
+
+4. Wait for [readiness](http://127.0.0.1:18080/health/ready) to return
+   HTTP 200. Open [ServiceRadar](http://127.0.0.1:18080), sign in as
+   `root@localhost` with the wizard password and check that the bundled
+   agent is connected under **Agents**. The password stays out of container logs.
+
+Continue with [Verify Data with SRQL](#4-verify-data-with-srql). The default
+SPK publishes only the local web port. Use the
+[Synology guide](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md)
+for remote agents, ingestion listeners or native NAS monitoring. To end the
+trial, stop ServiceRadar in Package Center. Uninstall keeps data by default.
 
 ### Option A: Docker Compose (fastest local install)
 

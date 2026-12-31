@@ -13,6 +13,9 @@ management interface.
 - Publish one versioned Compose archive and checksum per release, for Unraid and a
   Linux VM on Proxmox VE. Wrap the same default stack in a native Synology
   SPK for manual Package Center installation with Container Manager.
+- Attach the default x86_64 evaluation SPK to stable GitHub releases. Cover
+  it with the release checksums and signature. Keep custom listener builds,
+  native-agent mode and the separate agent companion as manual builds.
 - Generate the archive from the release tree. Pull prebuilt images and keep
   optional profiles disabled by default in the archive. Preserve source
   checkout defaults.

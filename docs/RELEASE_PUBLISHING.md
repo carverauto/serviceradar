@@ -232,6 +232,11 @@ Before the GitHub release becomes public, verify that it contains:
 - `serviceradar-compose-<version>.tar.gz`, the standalone Compose project
   built by `//docker/compose:release_archive` with its
   [installation guide](../docker/compose/self-hosted.md)
+- for stable releases, `ServiceRadar-<version>-0001.spk` built from the same
+  archive by `//build/packaging/synology:release_spk`. The [Synology evaluation
+  package](../build/packaging/synology/README.md) includes the bundled agent
+  and publishes only the loopback web port. The release signature covers the
+  checksum manifest. The SPK itself is unsigned by DSM.
 - the signed checksum manifest and all [required sidecars](#release-checksums)
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
@@ -271,7 +276,7 @@ the bundle.
 
 | Asset | Contents |
 | --- | --- |
-| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for each `.deb`, `.rpm`, `.pkg`, `.msi` and installable `.tar.gz` (agent, Terraform provider or Compose) |
+| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for each `.deb`, `.rpm`, `.pkg`, `.msi`, `.spk` and installable `.tar.gz` (agent, Terraform provider or Compose) |
 | `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
@@ -296,7 +301,8 @@ The publisher refuses to continue in three places:
 3. The `Verify uploaded release assets via GitHub API` step checks that the
    draft contains exactly one non-empty copy of the Compose archive, docs bundle, `SHA256SUMS`
    and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
-   sidecar for each installable.
+   sidecar for each installable. Stable releases require both the SPK and
+   its sidecar. A version suffix or an explicit prerelease flag skips the SPK.
 
 A failure in any of them leaves the release as a draft.
 

@@ -73,12 +73,13 @@ func withoutAsset(plan []uploadAsset, name string) []uploadAsset {
 // that expects sha256sum(1) lines keyed by the asset's filename.
 func TestReleaseChecksumFilesUseSha256sumFormat(t *testing.T) {
 	const (
+		spk        = "ServiceRadar-2.3.4-0001.spk"
 		deb        = "serviceradar-agent_2.3.4_arm64.deb"
 		runtime    = "serviceradar-agent_2.3.4_linux_arm64.tar.gz"
 		msi        = "serviceradar-agent_2.3.4_windows_amd64.msi"
 		provenance = "serviceradar-agent_2.3.4_windows_amd64.provenance.json"
 	)
-	plan := syntheticChecksumPlan(t, runtime, provenance, msi, deb)
+	plan := syntheticChecksumPlan(t, runtime, provenance, msi, deb, spk)
 
 	line := func(name string) string {
 		return digestBytes([]byte("synthetic bytes of "+name)) + "  " + name + "\n"
@@ -90,6 +91,7 @@ func TestReleaseChecksumFilesUseSha256sumFormat(t *testing.T) {
 	sort.Strings(names)
 	wantNames := []string{
 		checksumManifestAssetName, checksumSignatureAssetName,
+		spk, spk + ".sha256",
 		deb, deb + ".sha256",
 		runtime, runtime + ".sha256",
 		msi, msi + ".sha256",
@@ -99,7 +101,7 @@ func TestReleaseChecksumFilesUseSha256sumFormat(t *testing.T) {
 	if strings.Join(names, "\n") != strings.Join(wantNames, "\n") {
 		t.Fatalf("upload plan = %v, want %v", names, wantNames)
 	}
-	for _, name := range []string{deb, runtime, msi} {
+	for _, name := range []string{spk, deb, runtime, msi} {
 		got, err := os.ReadFile(planAsset(t, plan, name+".sha256").sourcePath)
 		if err != nil {
 			t.Fatal(err)
@@ -112,7 +114,7 @@ func TestReleaseChecksumFilesUseSha256sumFormat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := line(deb) + line(runtime) + line(msi) + line(provenance); string(got) != want {
+	if want := line(spk) + line(deb) + line(runtime) + line(msi) + line(provenance); string(got) != want {
 		t.Fatalf("SHA256SUMS = %q, want %q", got, want)
 	}
 }

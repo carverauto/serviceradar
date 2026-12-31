@@ -37,6 +37,22 @@ The package SHALL provide an upgrade and recovery procedure that preserves proje
 - **WHEN** an upgrade cannot complete after changing the database schema
 - **THEN** the documented recovery restores the previous package with its matching backup and verifies login and the saved record
 
+### Requirement: Synology evaluation download
+Each stable release SHALL include one default x86_64 ServiceRadar stack SPK for manual installation, its SHA-256 sidecar and its digest in the signed release checksum list.
+
+#### Scenario: Stable release
+- **WHEN** a stable release is prepared
+- **THEN** the SPK is built from that release's Compose archive with revision 0001, the bundled agent and only loopback web access
+- **AND** the operator can install the verified download without a source checkout or a local build
+
+#### Scenario: Incomplete package publication
+- **WHEN** the stable release draft lacks the required SPK or checksum, or the uploaded package digest differs from the release plan
+- **THEN** publication stops before the draft is finalized
+
+#### Scenario: Prerelease
+- **WHEN** the release version has a prerelease suffix
+- **THEN** no evaluation SPK is built or required for publication
+
 ### Requirement: Native Synology package lifecycle
 The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
 

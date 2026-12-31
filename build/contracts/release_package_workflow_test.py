@@ -289,7 +289,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 if not options.get("fail_post"):
                     self.assertEqual(len(requests), 1)
 
-    def run_asset_verification(self, macos_result, assets):
+    def run_asset_verification(self, macos_result, assets, version="9.8.7", prerelease="false"):
         step = next(s for s in self.release["jobs"]["publish"]["steps"]
                     if s.get("id") == "release_assets")
         with tempfile.TemporaryDirectory() as directory:
@@ -300,9 +300,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             curl.chmod(0o755)
             output = root / "output"
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", MACOS_RESULT=macos_result,
-                       RELEASE_TAG="v9.8.7", VERSION="9.8.7", GITHUB_OUTPUT=str(output),
+                       RELEASE_TAG=f"v{version}", VERSION=version, PRERELEASE=prerelease, GITHUB_OUTPUT=str(output),
                        GITHUB_REPOSITORY="example/release-fixture", GITHUB_TOKEN="invented-test-token",
-                       RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": "v9.8.7", "draft": True,
+                       RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": f"v{version}", "draft": True,
                                                    "assets": assets}))
             result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
                                     text=True, timeout=20)
@@ -312,6 +312,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         step = next(s for s in self.release["jobs"]["publish"]["steps"]
                     if s.get("id") == "release_assets")
         self.assertEqual(step["env"]["MACOS_RESULT"], "${{ needs.macos.result }}")
+        self.assertEqual(step["env"]["PRERELEASE"], "${{ steps.release.outputs.prerelease }}")
         installables = (
             "serviceradar-agent_9.8.7_amd64.deb", "serviceradar-agent_9.8.7_arm64.deb",
             "serviceradar-compose-9.8.7.tar.gz",
@@ -330,6 +331,16 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 *(f"{name}.sha256" for name in installables),
             )
         ]
+        for version, prerelease in (("9.8.7-rc.1", "false"), ("9.8.7", "true")):
+            with self.subTest(version=version, prerelease=prerelease):
+                preview = [dict(a, name=a["name"].replace("9.8.7", version)) for a in common]
+                result, output = self.run_asset_verification("failure", preview, version, prerelease)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(output, "release_id=123\n")
+
+        spk = "ServiceRadar-9.8.7-0001.spk"
+        stable = (spk, f"{spk}.sha256")
+        common.extend({"name": name, "size": 100} for name in stable)
         installer = {"name": "serviceradar-agent_9.8.7_darwin_arm64.pkg", "size": 100}
         installer_sum = {"name": "serviceradar-agent_9.8.7_darwin_arm64.pkg.sha256", "size": 100}
         provenance = {"name": "serviceradar-agent_9.8.7_darwin_arm64.provenance.json", "size": 100}
@@ -354,6 +365,14 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz"), missing),
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz.sha256"), unchecked),
         ]
+        for name in stable:
+            empty = {"name": name, "size": 0}
+            cases.extend([
+                ("failure", without(name), name),
+                ("failure", without(name) + [empty], name),
+                ("failure", common + [empty], name),
+                ("failure", common + [{"name": name, "size": 100}], name),
+            ])
         for status, assets, rejection in cases:
             with self.subTest(status=status, assets=[a["name"] for a in assets]):
                 result, output = self.run_asset_verification(status, assets)

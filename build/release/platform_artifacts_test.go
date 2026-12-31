@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/tar"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +11,84 @@ import (
 	"strings"
 	"testing"
 )
+
+func TestPrereleaseStackOnlyShipsCompose(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "compose.tar.gz")
+	if err := os.WriteFile(archive, []byte("synthetic compose archive"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"2.3.4-rc.1", "2.3.4"} {
+		ctx := &publishContext{
+			releaseVersion: version,
+			config:         publishConfig{prerelease: version == "2.3.4"},
+			resolver:       &runfileResolver{manifest: map[string]string{"docker/compose/serviceradar-compose.tar.gz": archive}},
+		}
+		assets, err := prepareStackArtifacts(ctx)
+		if err != nil || len(assets) != 1 || assets[0].uploadName != "serviceradar-compose-"+version+".tar.gz" {
+			t.Fatalf("prerelease %s stack = %v, %v", version, assets, err)
+		}
+	}
+}
+
+func TestReleaseStackIncludesMatchingSynologyPackage(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") == "" {
+		t.Skip("requires the stack artifacts declared by the Bazel target")
+	}
+	resolver, err := newRunfileResolver()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err := readMaybeRunfile(resolver, "VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	version = strings.TrimSpace(version)
+	assets, err := prepareStackArtifacts(&publishContext{releaseVersion: version, resolver: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planAsset(t, assets, "serviceradar-compose-"+version+".tar.gz")
+	if strings.Contains(version, "-") {
+		if len(assets) != 1 {
+			t.Fatalf("unexpected prerelease assets: %v", assets)
+		}
+		return
+	}
+	spk := planAsset(t, assets, "ServiceRadar-"+version+"-0001.spk")
+	file, err := os.Open(spk.sourcePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	reader := tar.NewReader(file)
+	present := map[string]bool{}
+	for {
+		header, err := reader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		present[header.Name] = header.Size > 0
+		if header.Name == "INFO" {
+			info, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range []string{`package="ServiceRadar"`, `arch="x86_64"`, `version="` + version + `-0001"`} {
+				if !strings.Contains("\n"+string(info), "\n"+line+"\n") {
+					t.Errorf("SPK INFO missing %s", line)
+				}
+			}
+		}
+	}
+	for _, name := range []string{"INFO", "WIZARD_UIFILES/install_uifile", "package.tgz"} {
+		if !present[name] {
+			t.Errorf("missing or empty SPK member %s", name)
+		}
+	}
+}
 
 func TestManagedLinuxManifestRequiresCompleteUniquePlatforms(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.tar.gz")

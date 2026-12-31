@@ -105,14 +105,12 @@ func prepareReleaseArtifacts(ctx *publishContext) error {
 	if err != nil {
 		return err
 	}
-	composePath, err := ctx.resolver.resolve("docker/compose/serviceradar-compose.tar.gz")
+	stack, err := prepareStackArtifacts(ctx)
 	if err != nil {
-		return fmt.Errorf("missing Compose release archive: %w", err)
+		return err
 	}
-	ctx.packages = append(ctx.packages, docsBundle, uploadAsset{
-		sourcePath: composePath,
-		uploadName: "serviceradar-compose-" + ctx.releaseVersion + ".tar.gz",
-	})
+	ctx.packages = append(ctx.packages, docsBundle)
+	ctx.packages = append(ctx.packages, stack...)
 	for _, platform := range []struct{ arch, runfile string }{
 		{defaultAgentRuntimeArch, defaultAgentRuntimeRunfile},
 		{linuxARM64, arm64AgentRuntimeRunfile},
@@ -132,6 +130,28 @@ func prepareReleaseArtifacts(ctx *publishContext) error {
 		}
 	}
 	return prepareReleaseChecksums(ctx)
+}
+
+func prepareStackArtifacts(ctx *publishContext) ([]uploadAsset, error) {
+	compose, err := ctx.resolver.resolve("docker/compose/serviceradar-compose.tar.gz")
+	if err != nil {
+		return nil, fmt.Errorf("missing Compose release archive: %w", err)
+	}
+	assets := []uploadAsset{{
+		sourcePath: compose,
+		uploadName: "serviceradar-compose-" + ctx.releaseVersion + ".tar.gz",
+	}}
+	if ctx.config.prerelease || strings.Contains(ctx.releaseVersion, "-") {
+		return assets, nil
+	}
+	spk, err := ctx.resolver.resolve("build/packaging/synology/ServiceRadar.spk")
+	if err != nil {
+		return nil, fmt.Errorf("missing Synology evaluation package: %w", err)
+	}
+	return append(assets, uploadAsset{
+		sourcePath: spk,
+		uploadName: "ServiceRadar-" + ctx.releaseVersion + "-0001.spk",
+	}), nil
 }
 
 // prepareReleaseChecksums runs before the release is created or changed, so a

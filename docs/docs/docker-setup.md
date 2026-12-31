@@ -31,6 +31,10 @@ as `prim_tty` can initialize under Rosetta 2.
 
 ## Quick Start
 
+For Synology Package Center, follow the [Synology quickstart](./quickstart.md#synology-nas-evaluation)
+to verify the SPK and sign in with the password you choose in the wizard.
+Package Center manages the project. Skip the Compose commands below on that NAS.
+
 For a release archive, follow the [self-hosted Compose guide](https://github.com/carverauto/serviceradar/blob/staging/docker/compose/self-hosted.md)
 or the included `README.md` for installation and upgrades. The commands below
 use a source checkout.

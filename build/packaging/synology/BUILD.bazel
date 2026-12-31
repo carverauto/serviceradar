@@ -7,25 +7,62 @@ _PACKAGE_ENV = {
     "MDEX_LEGACY": "$(rlocationpath @mdex_native_nif_legacy_cpu//file)",
 }
 
+_SPK_SRCS = [
+    "ingest.py",
+    "spk.py",
+    "wizard.py",
+]
+
+_SPK_DATA = [
+    "MDEx-LICENSE.txt",
+    "PACKAGE_ICON.PNG",
+    "PACKAGE_ICON_256.PNG",
+    "//go/pkg/agent:release_signing_key.txt",
+    "@mdex_native_nif_legacy_cpu//file",
+]
+
+_SPK_DEPS = [
+    "@pyyaml//:yaml",
+    "@rules_python//python/runfiles",
+]
+
 py_binary(
     name = "spk",
+    srcs = _SPK_SRCS,
+    data = _SPK_DATA,
+    env = _PACKAGE_ENV,
+    deps = _SPK_DEPS,
+)
+
+py_binary(
+    name = "release_spk_builder",
+    srcs = _SPK_SRCS + ["release_spk_builder.py"],
+    data = _SPK_DATA,
+    deps = _SPK_DEPS,
+)
+
+# Use the same declared archive as the Compose download. The publisher hashes
+# both outputs and signs the shared checksum list after Bazel finishes.
+genrule(
+    name = "release_spk",
     srcs = [
-        "ingest.py",
-        "spk.py",
-        "wizard.py",
-    ],
-    data = [
-        "MDEx-LICENSE.txt",
-        "PACKAGE_ICON.PNG",
-        "PACKAGE_ICON_256.PNG",
+        "//:VERSION",
+        "//docker/compose:release_archive",
         "//go/pkg/agent:release_signing_key.txt",
         "@mdex_native_nif_legacy_cpu//file",
     ],
-    env = _PACKAGE_ENV,
-    deps = [
-        "@pyyaml//:yaml",
-        "@rules_python//python/runfiles",
-    ],
+    outs = ["ServiceRadar.spk"],
+    cmd = " ".join([
+        "AGENT_RELEASE_KEY_PATH=" + _PACKAGE_ENV["AGENT_RELEASE_KEY_PATH"],
+        "MDEX_LEGACY=" + _PACKAGE_ENV["MDEX_LEGACY"],
+        "$(execpath :release_spk_builder)",
+        "$(execpath //:VERSION)",
+        "$(execpath //docker/compose:release_archive)",
+        "$@",
+    ]),
+    tags = ["manual"],
+    tools = [":release_spk_builder"],
+    visibility = ["//build/release:__pkg__"],
 )
 
 py_test(
