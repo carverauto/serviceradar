@@ -133,9 +133,11 @@ its UID and assign [both monitoring workloads](README.md#optional-native-agent-o
    with a Linux amd64 artifact and wait for it to appear as mirrored.
    Select **Use for Rollout** on that release. Check the selected version,
    the native UID under **Custom Agent IDs**, and the preview showing one
-   selected and one compatible agent. Leave the bundled agent out. Start
-   once and follow **Recent Rollouts > Details**. Confirm a command was
-   dispatched. Selecting the already active version can skip dispatch.
+   selected and one compatible agent. Leave the bundled agent out. Check
+   **Recent Rollouts** for an active rollout for this UID and version.
+   If none exists, choose **Start Rollout** once. Open **Details** on
+   the rollout and confirm a command was dispatched. Selecting the
+   already active version can skip dispatch.
 2. Wait for gateway confirmation and verify that the same UID reports
    the target version. On the NAS, check
    `readlink /var/lib/serviceradar/agent/current` and compare
@@ -241,8 +243,10 @@ unverified scenario.
    - If the host uses an independent Workload Identity collector, write
      its absolute snapshot path to
      `/var/packages/ServiceRadarAgent/var/private/config/checkers/workload-identity-snapshot.path`
-     (mode `0600`) and grant `ServiceRadarAgent` read access to the
-     published snapshots and traversal of their parent directories only.
+     (mode `0600`). Verify that `ServiceRadarAgent` can already traverse
+     the parent directories and read the published snapshots. If access
+     is missing, stop the trial before switching agents. Leave account
+     permissions unchanged.
 5. Stop the manually started native host agent and verify the process
    has exited before starting **ServiceRadar Agent** in Package Center.
    Never run the manual process and the supervised companion concurrently
@@ -251,12 +255,12 @@ unverified scenario.
    agent UID with its existing monitoring assignments intact, while the
    bundled container agent and independent collector keep running. On
    Agent Details, wait for a new acknowledgment under **Config Apply**.
-   Check that both `bumblebee` and `endpoint_inventory` show **ok**.
+   Verify **healthy** and check that both `bumblebee` and
+   `endpoint_inventory` show **ok**.
    A connected agent can still fail to write either runtime profile,
    even when collection is disabled.
-7. Run the signed release publish, rollout, running executable SHA-256
-   check, and Package Center stop/start checks above targeting only the
-   existing native host agent UID.
+7. Follow [Update and verify](#update-and-verify) for the existing
+   native host agent UID only.
 8. If startup, reconnection, or confirmation fails under the existing
    enrollment, stop **ServiceRadar Agent** in Package Center, confirm no
    supervised agent process remains running, and restore and restart the
