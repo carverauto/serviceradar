@@ -271,6 +271,19 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
 
     assert decoded_meta["bgp"] == bgp_json
 
+    nested_summary =
+      Jason.encode!(%{"event_summary" => %{"body" => trap_json, "bgp" => bgp_json}})
+
+    redacted_nested = SecretRedaction.redact_snmp_trap(%{"message" => nested_summary})
+    decoded_nested = Jason.decode!(redacted_nested["message"])
+    assert decoded_nested["event_summary"]["bgp"] == bgp_json
+
+    assert Jason.decode!(decoded_nested["event_summary"]["body"]) == %{
+             "event" => "trap",
+             "snmp" => %{"community" => "[REDACTED]"},
+             "password" => "keep"
+           }
+
     bgp_record = %{
       "body" => bgp_json,
       "message" => bgp_json,

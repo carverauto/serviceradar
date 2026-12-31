@@ -9,6 +9,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @json_open ["{", "["]
   @ws [?\s, ?\t, ?\n, ?\r]
   @string_token ~r/"(?:[^"\\]++|\\.)*+"/s
+  @cut_hex ~r/\A[0-9a-f]{16}\z/
 
   @type span ::
           {:complete, non_neg_integer(), pos_integer(), term()}
@@ -32,7 +33,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   @spec scan_spans(String.t(), boolean()) :: [span()]
   def scan_spans(text, markers_only? \\ true),
-    do: scan_spans(text, 0, byte_size(text), markers_only?, [])
+    do: scan_spans(text, 0, byte_size(text), markers_only?, 0, [])
 
   @spec protected_ranges(String.t()) :: [TextMask.range()]
   def protected_ranges(text) when is_binary(text) do
@@ -55,7 +56,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], ranges} = changed_leaves(ordered, redacted, {tokens, []})
+        {[], ranges} = changed_leaves(slice, ordered, redacted, {tokens, []})
         TextMask.merge(ranges)
 
       {:error, _} ->
@@ -63,29 +64,30 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp changed_leaves(%Jason.OrderedObject{} = object, clean, acc) do
+  defp changed_leaves(slice, %Jason.OrderedObject{} = object, clean, acc) do
     fields = if is_map(clean), do: clean, else: %{}
 
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
       # Forwarded varbinds drop the raw copy when their value is masked.
       replacement = Map.get(fields, key, if(key == "raw", do: SecretRedaction.redacted()))
-      changed_leaves(value, replacement, {tokens, ranges})
+      changed_leaves(slice, value, replacement, {tokens, ranges})
     end)
   end
 
-  defp changed_leaves([value | tail], [clean | rest], acc),
-    do: changed_leaves(tail, rest, changed_leaves(value, clean, acc))
+  defp changed_leaves(slice, [value | tail], [clean | rest], acc),
+    do: changed_leaves(slice, tail, rest, changed_leaves(slice, value, clean, acc))
 
-  defp changed_leaves([value | tail], _clean, acc),
-    do: changed_leaves(tail, nil, changed_leaves(value, nil, acc))
+  defp changed_leaves(slice, [value | tail], _clean, acc),
+    do: changed_leaves(slice, tail, nil, changed_leaves(slice, value, nil, acc))
 
-  defp changed_leaves(value, clean, {[[{at, size}] | tokens], ranges}) when is_binary(value) do
-    {tokens, leaf_ranges(value, clean, at + 1, size - 2) ++ ranges}
+  defp changed_leaves(slice, value, clean, {[[{at, size}] | tokens], ranges})
+       when is_binary(value) do
+    {tokens, leaf_ranges(slice, value, clean, at + 1, size - 2) ++ ranges}
   end
 
-  defp changed_leaves(_value, _clean, acc), do: acc
+  defp changed_leaves(_slice, _value, _clean, acc), do: acc
 
-  defp leaf_ranges(value, clean, start, size) do
+  defp leaf_ranges(slice, value, clean, start, size) do
     cond do
       value == clean or not is_binary(clean) or size == 0 ->
         []
@@ -94,17 +96,11 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
         [{start, size}]
 
       true ->
-        original = string_contents(value)
+        raw = binary_part(slice, start, size)
 
-        for {offset, length} <- relative_mask_ranges(original, string_contents(clean)),
-            byte_size(original) == size,
+        for {offset, length} <- map_decoded_ranges(raw, relative_mask_ranges(value, clean)),
             do: {start + offset, length}
     end
-  end
-
-  defp string_contents(value) do
-    encoded = Jason.encode!(value)
-    binary_part(encoded, 1, byte_size(encoded) - 2)
   end
 
   defp relative_mask_ranges(orig, clean) do
@@ -123,19 +119,87 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     stop = byte_size(orig) - byte_size(last)
 
     if stop > pos and String.ends_with?(orig, last),
-      do: Enum.reverse([{pos, stop - pos} | acc]),
+      do: Enum.reverse(maybe_add_range(orig, pos, stop - pos, acc)),
       else: []
   end
 
-  defp match_pieces(orig, pos, [piece | rest], acc) do
-    case :binary.match(orig, piece, scope: {pos, byte_size(orig) - pos}) do
-      {found, size} when found > pos ->
-        match_pieces(orig, found + size, rest, [{pos, found - pos} | acc])
+  defp match_pieces(orig, pos, ["" | rest], acc) do
+    case :binary.match(orig, SecretRedaction.redacted(), scope: {pos, byte_size(orig) - pos}) do
+      {found, _size} when found > pos ->
+        match_pieces(orig, found, rest, maybe_add_range(orig, pos, found - pos, acc))
 
       _ ->
         []
     end
   end
+
+  defp match_pieces(orig, pos, [piece | rest], acc) do
+    case :binary.match(orig, piece, scope: {pos, byte_size(orig) - pos}) do
+      {found, size} when found > pos ->
+        match_pieces(orig, found + size, rest, maybe_add_range(orig, pos, found - pos, acc))
+
+      _ ->
+        []
+    end
+  end
+
+  defp maybe_add_range(orig, pos, len, acc) do
+    if binary_part(orig, pos, len) == SecretRedaction.redacted(),
+      do: acc,
+      else: [{pos, len} | acc]
+  end
+
+  defp map_decoded_ranges(_raw, []), do: []
+
+  defp map_decoded_ranges(raw, ranges) do
+    if :binary.match(raw, "\\") == :nomatch,
+      do: ranges,
+      else: map_ranges(raw, 0, 0, ranges, nil, [])
+  end
+
+  defp map_ranges(_rest, _raw_pos, _dec_pos, [], nil, acc), do: Enum.reverse(acc)
+
+  defp map_ranges(rest, raw_pos, dec_pos, [{dec_start, dec_len} | more], open, acc)
+       when open != nil and dec_pos >= dec_start + dec_len do
+    map_ranges(rest, raw_pos, dec_pos, more, nil, [{open, raw_pos - open} | acc])
+  end
+
+  defp map_ranges(rest, raw_pos, dec_pos, [{dec_start, _dec_len} | _] = ranges, nil, acc)
+       when dec_pos >= dec_start do
+    map_ranges(rest, raw_pos, dec_pos, ranges, raw_pos, acc)
+  end
+
+  defp map_ranges(<<>>, raw_pos, _dec_pos, _ranges, open, acc) do
+    acc = if open != nil and raw_pos > open, do: [{open, raw_pos - open} | acc], else: acc
+    Enum.reverse(acc)
+  end
+
+  defp map_ranges(rest, raw_pos, dec_pos, ranges, open, acc) do
+    {raw_step, dec_step, tail} = next_json_unit(rest)
+    map_ranges(tail, raw_pos + raw_step, dec_pos + dec_step, ranges, open, acc)
+  end
+
+  defp next_json_unit(<<"\\u", h1, h2, h3, h4, "\\u", l1, l2, l3, l4, tail::binary>> = rest) do
+    hi = :erlang.list_to_integer([h1, h2, h3, h4], 16)
+    lo = :erlang.list_to_integer([l1, l2, l3, l4], 16)
+
+    if hi in 0xD800..0xDBFF and lo in 0xDC00..0xDFFF do
+      {12, 4, tail}
+    else
+      <<_::binary-size(6), rest6::binary>> = rest
+      {6, utf8_size(hi), rest6}
+    end
+  end
+
+  defp next_json_unit(<<"\\u", h1, h2, h3, h4, tail::binary>>),
+    do: {6, utf8_size(:erlang.list_to_integer([h1, h2, h3, h4], 16)), tail}
+
+  defp next_json_unit(<<"\\", _esc, tail::binary>>), do: {2, 1, tail}
+  defp next_json_unit(<<_byte, tail::binary>>), do: {1, 1, tail}
+
+  defp utf8_size(cp) when cp <= 0x7F, do: 1
+  defp utf8_size(cp) when cp <= 0x7FF, do: 2
+  defp utf8_size(_cp), do: 3
 
   defp protected_span_ranges(text, start, len) do
     slice = binary_part(text, start, len)
@@ -143,7 +207,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], open} = open_text_leaves(ordered, start, {tokens, []})
+        {[], open} = open_text_leaves(slice, ordered, start, {tokens, []})
         subtract_ranges({start, len}, open)
 
       {:error, _} ->
@@ -151,29 +215,46 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp open_text_leaves(%Jason.OrderedObject{} = object, offset, acc) do
+  defp open_text_leaves(slice, %Jason.OrderedObject{} = object, offset, acc) do
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], open} ->
-      open_text_leaf(key, value, offset, {tokens, open})
+      open_text_leaf(slice, key, value, offset, {tokens, open})
     end)
   end
 
-  defp open_text_leaves([value | tail], offset, acc),
-    do: open_text_leaves(tail, offset, open_text_leaf(nil, value, offset, acc))
+  defp open_text_leaves(slice, [value | tail], offset, acc),
+    do: open_text_leaves(slice, tail, offset, open_text_leaf(slice, nil, value, offset, acc))
 
-  defp open_text_leaves(_value, _offset, acc), do: acc
+  defp open_text_leaves(_slice, _value, _offset, acc), do: acc
 
-  defp open_text_leaf(key, value, offset, {[[{at, size}] | tokens], open})
+  defp open_text_leaf(slice, key, value, offset, {[[{at, size}] | tokens], open})
        when is_binary(value) do
     if key in ["body", "message"] and size > 2,
-      do: {tokens, [{offset + at + 1, size - 2} | open]},
+      do: {tokens, open_leaf_ranges(slice, value, offset, at + 1, size - 2) ++ open},
       else: {tokens, open}
   end
 
-  defp open_text_leaf(_key, value, offset, acc)
+  defp open_text_leaf(slice, _key, value, offset, acc)
        when is_struct(value, Jason.OrderedObject) or is_list(value),
-       do: open_text_leaves(value, offset, acc)
+       do: open_text_leaves(slice, value, offset, acc)
 
-  defp open_text_leaf(_key, _value, _offset, acc), do: acc
+  defp open_text_leaf(_slice, _key, _value, _offset, acc), do: acc
+
+  defp open_leaf_ranges(slice, value, offset, start, size) do
+    leaf = {offset + start, size}
+
+    case protected_ranges(value) do
+      [] ->
+        [leaf]
+
+      nested ->
+        raw = binary_part(slice, start, size)
+
+        shifted =
+          for {from, len} <- map_decoded_ranges(raw, nested), do: {offset + start + from, len}
+
+        subtract_ranges(leaf, shifted)
+    end
+  end
 
   defp subtract_ranges({span_start, span_len}, open_ranges) do
     span_end = span_start + span_len
@@ -194,70 +275,143 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   defp has_json_object?(text, pos, size) do
     case :binary.match(text, "{", scope: {pos, size - pos}) do
-      :nomatch ->
-        false
-
-      {start, 1} ->
-        case skip_ws(text, start + 1, size) do
-          nil ->
-            false
-
-          next ->
-            if :binary.at(text, next) == ?",
-              do: true,
-              else: has_json_object?(text, start + 1, size)
-        end
+      :nomatch -> false
+      {start, 1} -> json_object_at?(text, start, size)
     end
   end
 
-  defp scan_spans(_text, pos, size, _markers_only?, acc) when pos >= size, do: Enum.reverse(acc)
+  defp json_object_at?(text, start, size) do
+    case skip_ws(text, start + 1, size) do
+      nil -> false
+      next -> :binary.at(text, next) == ?" or has_json_object?(text, start + 1, size)
+    end
+  end
 
-  defp scan_spans(text, pos, size, markers_only?, acc) do
+  defp scan_spans(_text, pos, size, _markers_only?, _covered, acc) when pos >= size,
+    do: Enum.reverse(acc)
+
+  defp scan_spans(text, pos, size, markers_only?, covered, acc) do
     case :binary.match(text, @json_open, scope: {pos, size - pos}) do
       :nomatch -> Enum.reverse(acc)
-      {start, 1} -> maybe_scan_span(text, start, size, markers_only?, acc)
+      {start, 1} -> maybe_scan_span(text, start, size, markers_only?, covered, acc)
     end
   end
 
-  defp maybe_scan_span(text, start, size, markers_only?, acc) do
+  defp maybe_scan_span(text, start, size, markers_only?, covered, acc) do
     if json_start?(text, start, size),
-      do: handle_span(text, start, size, markers_only?, acc),
-      else: scan_spans(text, start + 1, size, markers_only?, acc)
+      do: handle_span(text, start, size, markers_only?, covered, acc),
+      else: scan_spans(text, start + 1, size, markers_only?, covered, acc)
   end
 
-  defp handle_span(text, start, size, markers_only?, acc) do
+  defp handle_span(text, start, size, markers_only?, covered, acc) do
     close = if :binary.at(text, start) == ?{, do: ?}, else: ?]
 
     case balance(text, start + 1, size, [close], false) do
       {:balanced, stop} ->
-        decode_span(text, start, stop, size, markers_only?, acc)
+        decode_span(text, start, stop, size, markers_only?, covered, acc)
 
-      {:unclosed, stop} ->
-        scan_spans(
-          text,
-          max(stop, start + 1),
-          size,
-          markers_only?,
-          [{:unclosed, start, stop} | acc]
-        )
+      {:unclosed, stop, stack, in_string?} ->
+        {covered, acc} =
+          if markers_only? do
+            extent = unclosed_extent(text, start, stop, size, stack, in_string?, covered)
+            {max(covered, extent), [{:unclosed, start, extent} | acc]}
+          else
+            {covered, acc}
+          end
+
+        scan_spans(text, max(stop, start + 1), size, markers_only?, covered, acc)
     end
   end
 
-  defp decode_span(text, start, stop, size, markers_only?, acc) do
+  defp unclosed_extent(text, start, stop, size, stack, in_string?, covered) do
+    if start < covered or truncated_span?(text, start, stop),
+      do: stop,
+      else: malformed_extent(text, stop, size, stack, in_string?)
+  end
+
+  defp decode_span(text, start, stop, size, markers_only?, covered, acc) do
     len = stop - start
     slice = binary_part(text, start, len)
 
     if markers_only? and :binary.match(slice, @serialized_markers) == :nomatch do
-      scan_spans(text, stop, size, markers_only?, acc)
+      scan_spans(text, stop, size, markers_only?, covered, acc)
     else
       case ExactJson.decode(slice) do
         {:ok, doc} when is_map(doc) or is_list(doc) ->
-          scan_spans(text, stop, size, markers_only?, [{:complete, start, len, doc} | acc])
+          acc = [{:complete, start, len, doc} | acc]
+          scan_spans(text, stop, size, markers_only?, covered, acc)
 
         _ ->
           acc = if markers_only?, do: [{:ambiguous, start, stop} | acc], else: acc
-          scan_spans(text, start + 1, size, markers_only?, acc)
+          scan_spans(text, start + 1, size, markers_only?, covered, acc)
       end
+    end
+  end
+
+  defp malformed_extent(_text, stop, size, _stack, _in_string?) when stop >= size, do: size
+
+  defp malformed_extent(text, stop, size, stack, true) do
+    if truncated_before?(text, stop) or grouped_line_at?(text, stop, size),
+      do: stop,
+      else: recover_balance(text, stop + 1, size, stack, true)
+  end
+
+  defp malformed_extent(text, stop, size, stack, false) do
+    if cut_mark?(text, stop, size),
+      do: stop,
+      else: recover_balance(text, stop + 1, size, stack, false)
+  end
+
+  defp recover_balance(_text, pos, size, _stack, _in_string?) when pos >= size, do: size
+
+  defp recover_balance(text, pos, size, stack, true) do
+    case :binary.at(text, pos) do
+      ?\\ when pos + 1 < size -> recover_balance(text, pos + 2, size, stack, true)
+      ?\\ -> size
+      ?" -> recover_balance(text, pos + 1, size, stack, false)
+      byte when byte in [?\n, ?\r] -> recover_newline(text, pos, size, stack)
+      _ -> recover_balance(text, pos + 1, size, stack, true)
+    end
+  end
+
+  defp recover_balance(text, pos, size, [expected | rest] = stack, false) do
+    byte = :binary.at(text, pos)
+
+    cond do
+      cut_mark?(text, pos, size) -> pos
+      byte == ?" -> recover_balance(text, pos + 1, size, stack, true)
+      byte == ?{ -> recover_balance(text, pos + 1, size, [?} | stack], false)
+      byte == ?[ -> recover_balance(text, pos + 1, size, [?] | stack], false)
+      byte == expected and rest == [] -> pos + 1
+      byte == expected -> recover_balance(text, pos + 1, size, rest, false)
+      byte in [?\n, ?\r] and grouped_line_at?(text, pos, size) -> pos
+      true -> recover_balance(text, pos + 1, size, stack, false)
+    end
+  end
+
+  defp recover_newline(text, pos, size, stack) do
+    if truncated_before?(text, pos) or grouped_line_at?(text, pos, size),
+      do: pos,
+      else: recover_balance(text, pos + 1, size, stack, true)
+  end
+
+  defp truncated_span?(text, start, stop) do
+    stop > start and :binary.match(text, "... - ", scope: {start, stop - start}) != :nomatch
+  end
+
+  defp cut_mark?(text, pos, size) do
+    (pos + 3 <= size and binary_part(text, pos, 3) == "...") or
+      (pos + 17 <= size and :binary.at(text, pos) == ?# and
+         binary_part(text, pos + 1, 16) =~ @cut_hex)
+  end
+
+  defp truncated_before?(text, pos),
+    do: Enum.any?([3, 17], &(pos >= &1 and cut_mark?(text, pos - &1, pos)))
+
+  defp grouped_line_at?(text, pos, size) do
+    case skip_ws(text, pos, size) do
+      nil -> false
+      next -> next + 3 <= size and binary_part(text, next, 3) == "- ["
     end
   end
 
@@ -280,14 +434,15 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   defp skip_ws(text, pos, size),
     do: if(:binary.at(text, pos) in @ws, do: skip_ws(text, pos + 1, size), else: pos)
 
-  defp balance(_text, pos, size, _stack, _in_string?) when pos >= size, do: {:unclosed, size}
+  defp balance(_text, pos, size, stack, in_string?) when pos >= size,
+    do: {:unclosed, size, stack, in_string?}
 
   defp balance(text, pos, size, stack, true) do
     case :binary.at(text, pos) do
       ?\\ when pos + 1 < size -> balance(text, pos + 2, size, stack, true)
-      ?\\ -> {:unclosed, size}
+      ?\\ -> {:unclosed, size, stack, true}
       ?" -> balance(text, pos + 1, size, stack, false)
-      byte when byte in [?\n, ?\r] -> {:unclosed, pos}
+      byte when byte in [?\n, ?\r] -> {:unclosed, pos, stack, true}
       _ -> balance(text, pos + 1, size, stack, true)
     end
   end
@@ -312,25 +467,21 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   defp balance_token(text, pos, size, byte, stack) when byte in [?-, ?+, ?.] do
     if next_digit?(text, pos + 1, size),
       do: balance(text, pos + 1, size, stack, false),
-      else: {:unclosed, pos}
+      else: {:unclosed, pos, stack, false}
   end
 
   defp balance_token(text, pos, size, byte, stack) when byte in [?e, ?E] do
     if next_exponent?(text, pos + 1, size),
       do: balance(text, pos + 1, size, stack, false),
-      else: {:unclosed, pos}
+      else: {:unclosed, pos, stack, false}
   end
 
-  defp balance_token(text, pos, size, ?t, stack),
-    do: match_literal(text, pos, size, "true", stack)
+  defp balance_token(text, pos, size, byte, stack) when byte in [?t, ?f, ?n] do
+    literal = %{?t => "true", ?f => "false", ?n => "null"}[byte]
+    match_literal(text, pos, size, literal, stack)
+  end
 
-  defp balance_token(text, pos, size, ?f, stack),
-    do: match_literal(text, pos, size, "false", stack)
-
-  defp balance_token(text, pos, size, ?n, stack),
-    do: match_literal(text, pos, size, "null", stack)
-
-  defp balance_token(_text, pos, _size, _byte, _stack), do: {:unclosed, pos}
+  defp balance_token(_text, pos, _size, _byte, stack), do: {:unclosed, pos, stack, false}
 
   defp next_digit?(text, pos, size), do: pos < size and :binary.at(text, pos) in ?0..?9
 
@@ -342,6 +493,6 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
     if pos + len <= size and binary_part(text, pos, len) == literal,
       do: balance(text, pos + len, size, stack, false),
-      else: {:unclosed, pos}
+      else: {:unclosed, pos, stack, false}
   end
 end

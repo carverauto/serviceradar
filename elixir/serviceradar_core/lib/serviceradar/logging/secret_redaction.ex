@@ -144,7 +144,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     end
   end
 
-  defp redact_value(value, scope) when is_binary(value), do: redact_text(value, scope)
+  defp redact_value(value, scope) when is_binary(value), do: redact_body(value, scope)
   defp redact_value(value, _scope), do: value
 
   @doc """

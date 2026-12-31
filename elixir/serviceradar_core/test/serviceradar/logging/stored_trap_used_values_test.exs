@@ -109,6 +109,20 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
     assert decoded["operator"] == embedded["operator"]
     assert Columns.checked?(target, clean_embedded, nil, [])
+
+    nested_trap = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(trap)}})
+    nested_config = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(config)}})
+
+    nested_row = %{
+      "input_values" => Jason.encode!(%{"note" => nested_trap, "cfg" => nested_config})
+    }
+
+    refute Columns.checked?(target, nested_row, nil, [])
+    assert {clean_nested, [_ | _], true} = Columns.redact(target, nested_row, [])
+    decoded_nested = Jason.decode!(clean_nested["input_values"])
+    assert decoded_nested["cfg"] == nested_config
+    refute decoded_nested["note"] =~ "example-community"
+    assert Columns.checked?(target, clean_nested, nil, [])
   end
 
   test "a serialized copy keeps an identical BGP community and the source formatting" do

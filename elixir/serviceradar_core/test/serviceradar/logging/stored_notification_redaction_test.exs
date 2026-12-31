@@ -99,11 +99,17 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     end
   end
 
-  test "verification rejects balanced but undecodable serialized trap documents" do
+  test "verification rejects balanced and invalid-token undecodable serialized trap documents" do
     for malformed <- [
           ~s({"event":"trap","snmp":{"community":"example-pending"},}),
           ~s([{"event":"trap","snmp":{"community":"example-pending"},}]),
-          ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"message":"unit 7 sent example-pending today",})
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"message":"unit 7 sent example-pending today",}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]","varbinds":[]},INVALID,"message":"unit 7 sent example-pending today"}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]","varbinds":[]},INVALID,"body":"unit 7 sent example-pending today"}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]","varbinds":[]},INVALID,"detail":"example-pending"}),
+          ~s({"event":"trap",INVALID,"snmp":{"community":"example-pending"}}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"note":"a\nb","message":"unit 7 sent example-pending today"}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]","varbinds":[]},INVALID,"message":{"raw":"example-pending"}})
         ] do
       row = %{"payload" => Jason.encode!(%{"body" => malformed})}
       assert StoredTrapRedaction.redact(row, ["payload"]) == {row, []}
@@ -120,12 +126,57 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     refute clean_wrapped["payload"] =~ "example-pending"
     assert StoredTrapRedaction.checked?(clean_wrapped, ["payload"], nil)
 
-    masked_malformed = %{
-      "payload" =>
-        Jason.encode!(%{"body" => ~s({"event":"trap","snmp":{"community":"[REDACTED]"},})})
+    for clean_malformed <- [
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]"},}),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]","varbinds":[]},INVALID,"message":"unit 7 sent [REDACTED] today"}),
+          ~s(- [WARNING] {"event":"trap","snmp":{"community":"[REDACTED]... - {"event":"other","message":"host01 ok"}\n- [WARNING] {"event":"other","message":"host02 ok"})
+        ] do
+      row = %{"payload" => Jason.encode!(%{"body" => clean_malformed})}
+      assert StoredTrapRedaction.checked?(row, ["payload"], nil)
+    end
+  end
+
+  test "masks, extracts copies from, and verifies nested serialized trap string leaves" do
+    inner =
+      ~s({"event":"trap","snmp":{"community":"example-inner"},"message":"unit 7 sent example-inner today"})
+
+    bgp = ~s({"community":"64500:100","peer":"192.0.2.1"})
+    outer = Jason.encode!(%{"event_summary" => %{"body" => inner, "route" => bgp}})
+
+    clean_inner =
+      ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"message":"unit 7 sent [REDACTED] today"})
+
+    clean_outer = Jason.encode!(%{"event_summary" => %{"body" => clean_inner, "route" => bgp}})
+
+    row = %{"message" => outer, "dedupe_key" => "rule=1|body=" <> outer}
+    refute StoredTrapRedaction.checked?(row, [], nil)
+
+    assert {clean, [_ | _] = trap_texts} = StoredTrapRedaction.redact(row, [])
+    assert clean["message"] == clean_outer
+    assert clean["dedupe_key"] == "rule=1|body=" <> clean_outer
+    assert StoredTrapRedaction.checked?(clean, [], nil)
+
+    copies = %{
+      "title" => "Fired: " <> inner,
+      "description" => "unit 7 sent example-inner today",
+      "dedupe_key" => "rule=1|body=" <> outer
     }
 
-    assert StoredTrapRedaction.checked?(masked_malformed, ["payload"], nil)
+    assert StoredTrapRedaction.redact_copies(copies, [], trap_texts) == %{
+             "title" => "Fired: " <> clean_inner,
+             "description" => "unit 7 sent [REDACTED] today",
+             "dedupe_key" => "rule=1|body=" <> clean_outer
+           }
+
+    unverified_nested =
+      Jason.encode!(%{
+        "event_summary" => %{
+          "body" =>
+            ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"message":"unit 7 sent example-inner today"})
+        }
+      })
+
+    refute StoredTrapRedaction.checked?(%{"message" => unverified_nested}, [], nil)
   end
 
   test "verification rejects unmasked and unreadable serialized trap text at any depth" do

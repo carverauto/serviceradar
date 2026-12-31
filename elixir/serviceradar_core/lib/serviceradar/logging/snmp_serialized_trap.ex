@@ -59,7 +59,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
 
   defp messages_in(doc) when is_map(doc) and not is_struct(doc) do
     Enum.flat_map(doc, fn
-      {key, text} when key in ["body", "message"] and is_binary(text) -> [text]
+      {key, text} when key in ["body", "message"] and is_binary(text) -> [text | messages(text)]
       {_, nested} -> messages_in(nested)
     end)
   end
@@ -122,29 +122,33 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
 
   defp span_items(slice, doc, :traps) do
     clean = clean_for_scope(doc, :traps)
-    if clean == doc, do: [], else: span_trap_texts(slice, doc, clean, :text, :traps)
+    own = if clean == doc, do: [], else: span_trap_texts(slice, doc, clean, :text, :traps)
+    own ++ collect_trap_texts(doc, :traps)
   end
 
   defp span_items(slice, doc, :all) do
     clean_all = clean_for_scope(doc, :all)
 
-    if clean_all == doc do
-      []
-    else
-      clean_traps = clean_for_scope(doc, :traps)
+    own =
+      if clean_all == doc do
+        []
+      else
+        clean_traps = clean_for_scope(doc, :traps)
 
-      cond do
-        clean_traps == doc ->
-          span_trap_texts(slice, doc, clean_all, :all_text, :all)
+        cond do
+          clean_traps == doc ->
+            span_trap_texts(slice, doc, clean_all, :all_text, :all)
 
-        clean_traps == clean_all ->
-          span_trap_texts(slice, doc, clean_all, :text, :all)
+          clean_traps == clean_all ->
+            span_trap_texts(slice, doc, clean_all, :text, :all)
 
-        true ->
-          span_trap_texts(slice, doc, clean_all, :all_text, :all) ++
-            span_trap_texts(slice, doc, clean_traps, :text, :traps)
+          true ->
+            span_trap_texts(slice, doc, clean_all, :all_text, :all) ++
+              span_trap_texts(slice, doc, clean_traps, :text, :traps)
+        end
       end
-    end
+
+    own ++ collect_trap_texts(doc, :all)
   end
 
   defp span_trap_texts(slice, doc, clean, tag, scope) do
@@ -258,13 +262,17 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
 
   defp only_serialized_traps(value), do: value
 
-  defp clean_for_scope(doc, :traps), do: SnmpTrapRedaction.redact_snmp_maps(doc, :serialized)
-  defp clean_for_scope(doc, :all), do: SecretRedaction.redact_snmp_body(doc)
+  defp clean_for_scope(doc, :traps),
+    do: redact_doc(doc, &SnmpTrapRedaction.redact_snmp_maps(&1, :serialized))
+
+  defp clean_for_scope(doc, :all), do: redact_doc(doc, &SecretRedaction.redact_snmp_body/1)
+
+  defp redact_doc(doc, clean), do: doc |> clean.() |> redact_all(clean)
 
   defp apply_edits(spans, text, clean) do
     edits =
       for {:complete, start, len, doc} <- spans,
-          redacted = clean.(doc),
+          redacted = redact_doc(doc, clean),
           redacted != doc do
         {start, len, encode_replacement(binary_part(text, start, len), redacted)}
       end
@@ -316,6 +324,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   defp open_trap_doc?(value, scope) when is_list(value),
     do: Enum.any?(value, &open_trap_doc?(&1, scope))
 
+  defp open_trap_doc?(value, scope) when is_binary(value), do: open?(value, scope)
   defp open_trap_doc?(_value, _scope), do: false
 
   defp unverified_doc_snmps(value, :all),
@@ -362,8 +371,12 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   end
 
   defp open_unresolved_text?(fragment) do
-    ~r/"(?:body|message)"\s*:\s*"((?:[^"\\]++|\\.)*+)(?:"|\z)/i
+    ~r/"(?:body|message)"\s*:\s*(?:null\b|"((?:[^"\\]++|\\.)*+)(?:"|\z)|(\S|\z))/i
     |> Regex.scan(fragment, capture: :all_but_first)
-    |> Enum.any?(fn [text] -> not closed_text?(text) end)
+    |> Enum.any?(fn
+      [] -> false
+      [text] -> not closed_text?(text)
+      [_, _non_string] -> true
+    end)
   end
 end

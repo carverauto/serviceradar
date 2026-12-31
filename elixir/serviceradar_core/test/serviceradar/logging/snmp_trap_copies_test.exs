@@ -52,6 +52,35 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
       assert Enum.any?(words, &String.contains?(message, &1))
       refute Enum.any?(words, &String.contains?(&1, "example"))
     end
+
+    for {community, raw_value} <- [
+          {"example/value", ~S(example\/value)},
+          {"example-value", ~S(\u0065xample-value)}
+        ] do
+      attrs = %{"snmp" => %{"community" => community, "varbinds" => []}}
+      body = ~s({"bgp":{"community":"#{raw_value}"},"message":"unit 7 sent #{raw_value} today"})
+      expected = ~s({"bgp":{"community":"#{raw_value}"},"message":"unit 7 sent [REDACTED] today"})
+      plain = "unit 7 sent #{community} today"
+      masked_plain = "unit 7 sent [REDACTED] today"
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == expected
+      assert StoredTrapRedaction.checked?(clean, ["attributes"], "snmp")
+      assert SecretRedaction.redact_log_text(log, body) == expected
+
+      assert SecretRedaction.redact_snmp_trap(%{
+               "body" => body,
+               "attributes" => attrs
+             })["body"] == expected
+
+      copies = %{"title" => "Fired: #{plain}", "group_key" => "body=#{body}|site=SITE01"}
+
+      assert StoredTrapRedaction.redact_copies(copies, [], forms) == %{
+               "title" => "Fired: #{masked_plain}",
+               "group_key" => "body=#{expected}|site=SITE01"
+             }
+    end
   end
 
   describe "a trap's text that was cut" do
