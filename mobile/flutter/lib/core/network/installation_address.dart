@@ -5,7 +5,12 @@ import 'dart:io';
 Uri? installationAddress(String input, {required bool scanned}) {
   final text = scanned ? input : input.trim();
   if (text.isEmpty || text.length > 1024) return null;
-  final address = scanned || text.contains('://') ? text : 'https://$text';
+  final raw = scanned || text.contains('://') ? text : 'https://$text';
+  // Decode percent escapes once, including paths with a mix of typed
+  // Unicode and escaped octets. QR input stays on the narrower grammar.
+  final address = scanned
+      ? raw
+      : raw.replaceAllMapped(_nonAscii, (m) => Uri.encodeComponent(m[0]!));
   final parts = (scanned ? _scannedAddress : _manualAddress).firstMatch(
     address,
   );
@@ -28,9 +33,10 @@ Uri? installationAddress(String input, {required bool scanned}) {
       return null;
     }
   }
-  return Uri.tryParse(
+  final uri = Uri.tryParse(
     address.endsWith('/') ? address.substring(0, address.length - 1) : address,
   );
+  return uri != null && uri.toString().length <= 1024 ? uri : null;
 }
 
 bool _validPath(String path) {
@@ -52,10 +58,14 @@ bool _validPath(String path) {
       final String decoded;
       try {
         decoded = Uri.decodeComponent(segment);
+      } on FormatException {
+        return false;
       } on ArgumentError {
         return false;
       }
-      if (decoded == '.' || decoded == '..') return false;
+      if (decoded == '.' || decoded == '..' || _unsafeText.hasMatch(decoded)) {
+        return false;
+      }
     }
   }
   return true;
@@ -69,6 +79,8 @@ final _manualAddress = RegExp(
   r"^https://(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(?::([0-9]{1,5}))?((?:/[a-z0-9_.~!$&'()*+,;=:@%-]+)*/?)$",
   caseSensitive: false,
 );
+final _nonAscii = RegExp(r'[^\x00-\x7f]+');
+final _unsafeText = RegExp(r'[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]', unicode: true);
 final _hexPair = RegExp(r'^[0-9a-fA-F]{2}$');
 final _label = RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$');
 final _numericHost = RegExp(

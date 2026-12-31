@@ -102,6 +102,40 @@ void main() {
     },
   );
 
+  test('manual prefixes survive saving and reject incomplete UTF-8', () {
+    Uri? parse(String input) => ServiceRadarApi.normalizeServerAddress(input);
+    const host = 'desk.example.com/';
+    for (final invalid in ['%FF', '%C3', '%E2%82', 'café%2fwest', '..%2F']) {
+      expect(parse('$host$invalid'), isNull, reason: invalid);
+    }
+    for (final input in ['café', 'caf%C3%A9', 'café%20west', '東京']) {
+      final address = parse('$host$input');
+      expect(address, isNotNull, reason: input);
+      expect(parse(address.toString()), address);
+      expect(
+        ServiceRadarApi.normalizeServerAddress(
+          'https://$host$input',
+          scanned: true,
+        ),
+        isNull,
+      );
+    }
+    expect(parse('${host}café'), parse('${host}caf%C3%A9'));
+    expect(parse('${host}café%20west')?.path, '/caf%C3%A9%20west');
+  });
+
+  test('the saved HTTPS address fits the limit after canonicalization', () {
+    Uri? parse(String input) => ServiceRadarApi.normalizeServerAddress(input);
+    const host = 'desk.example.com/';
+    final max = 1024 - 'https://$host'.length;
+    final input = '$host${'a' * max}';
+    final saved = parse(input);
+    expect(saved.toString(), 'https://$input');
+    expect(parse(saved.toString()), saved);
+    expect(parse('${input}x'), isNull);
+    expect(parse('$host${'a' * (max - 5)}é'), isNull);
+  });
+
   test('discovery rejects a different OAuth contract or ambiguous path', () {
     final valid = jsonDecode(
       File('../../contracts/mobile/discovery.json').readAsStringSync(),

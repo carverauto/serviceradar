@@ -242,10 +242,16 @@ void main() {
   }
 
   testWidgets(
-    'accepts published package slugs with consecutive or trailing hyphens and saved RFC 3986 prefixes',
+    'accepts admin and published package slugs on saved RFC 3986 prefixes',
     (tester) async {
       final session = await startSession(_plusOrigin);
-      for (final slug in ['energy--west', 'energy-']) {
+      for (final slug in [
+        'energy--west',
+        'energy-',
+        'energy_west',
+        'e',
+        '_ops',
+      ]) {
         server
           ..packageSlug = slug
           ..id = slug
@@ -268,6 +274,9 @@ void main() {
       expect(copied, [
         '$_plusOrigin/dashboards/energy--west',
         '$_plusOrigin/dashboards/energy-',
+        '$_plusOrigin/dashboards/energy_west',
+        '$_plusOrigin/dashboards/e',
+        '$_plusOrigin/dashboards/_ops',
       ]);
       expect(opened, isEmpty);
     },

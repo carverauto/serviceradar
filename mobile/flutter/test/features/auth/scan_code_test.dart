@@ -21,7 +21,7 @@ const _field = ValueKey('connect_server_field');
 class _Camera extends CameraPlatform {
   late StreamController<CameraImageData> frames;
   late final errors = StreamController<CameraErrorEvent>.broadcast();
-  bool denied = false;
+  String? failure;
   int opens = 0;
   int closes = 0;
 
@@ -44,7 +44,7 @@ class _Camera extends CameraPlatform {
     MediaSettings settings,
   ) async {
     opens++;
-    if (denied) throw CameraException('CameraAccessDenied', null);
+    if (failure case final code?) throw CameraException(code, null);
     expect(settings.enableAudio, false);
     return opens;
   }
@@ -95,10 +95,12 @@ class _Camera extends CameraPlatform {
   }
 
   void show(String payload, {String? alongside}) {
-    const side = 260;
     final codes = [
       for (final text in [payload, ?alongside]) qrFixtures[text]!,
     ];
+    // Match the Settings canvas for one code. The two-code scene is synthetic.
+    final modules = codes.first.length + 8;
+    final side = alongside == null ? (320 ~/ modules) * modules : 260;
     final width = codes.length * side;
     final stride = width + 8;
     final bytes = Uint8List(stride * side)..fillRange(0, stride * side, 255);
@@ -312,18 +314,60 @@ void main() {
       },
     );
 
-    testWidgets('$platform denial keeps manual entry available', (
-      tester,
-    ) async {
-      camera.denied = true;
-      await open(tester, platform);
-      expect(find.textContaining('Camera access is off'), findsOneWidget);
-      await tester.enterText(find.byKey(_field), _other);
-      expect(_address(tester), _other);
-      expect(await store.loadInstallations(), isEmpty);
-      expect(network.sent, isEmpty);
-    });
+    for (final locale in const [Locale('es', 'ES'), Locale('fr')]) {
+      final spanish = locale.languageCode == 'es';
+      final ios = platform == TargetPlatform.iOS;
+      final settings = switch ((spanish, ios)) {
+        (true, true) => 'Ajustes > Apps > ServiceRadar > Cámara',
+        (true, false) =>
+          'Ajustes > Aplicaciones > ServiceRadar > Permisos > Cámara',
+        (false, true) => 'Settings > Apps > ServiceRadar > Camera',
+        (false, false) =>
+          'Settings > Apps > ServiceRadar > Permissions > Camera',
+      };
+      for (final denied in [true, false]) {
+        final failure = denied
+            ? (ios ? 'CameraAccessDeniedWithoutPrompt' : 'CameraAccessDenied')
+            : 'CameraUnavailable';
+        testWidgets('$platform $locale $failure keeps manual entry available', (
+          tester,
+        ) async {
+          final dispatcher = tester.binding.platformDispatcher;
+          addTearDown(dispatcher.clearLocalesTestValue);
+          dispatcher.localesTestValue = [locale];
+          camera.failure = failure;
+          await open(tester, platform);
+          final status = switch ((spanish, denied)) {
+            (true, true) => 'acceso a la cámara está desactivado',
+            (true, false) => 'cámara no está disponible',
+            (false, true) => 'Camera access is off',
+            (false, false) => 'camera is unavailable',
+          };
+          expect(find.textContaining(status), findsOneWidget);
+          expect(find.textContaining(settings), findsOneWidget);
+          expect(
+            find.textContaining(spanish ? 'manualmente' : 'manually'),
+            findsOneWidget,
+          );
+          await tester.enterText(find.byKey(_field), _other);
+          expect(_address(tester), _other);
+          expect(await store.loadInstallations(), isEmpty);
+          expect(network.sent, isEmpty);
+          expect(browser.visits, isEmpty);
+        });
+      }
+    }
   }
+
+  testWidgets('iOS restrictions only offer manual entry', (tester) async {
+    camera.failure = 'CameraAccessRestricted';
+    await open(tester, TargetPlatform.iOS);
+    expect(find.textContaining('Camera access is restricted'), findsOneWidget);
+    expect(find.textContaining('Settings >'), findsNothing);
+    await tester.enterText(find.byKey(_field), _other);
+    expect(_address(tester), _other);
+    expect(network.sent, isEmpty);
+  });
 
   testWidgets(
     'rejects a QR containing account data without replacing typed input',

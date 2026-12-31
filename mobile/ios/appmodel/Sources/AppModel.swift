@@ -338,8 +338,8 @@ public final class AppModel {
                 }
                 return .signIn(installation, nil)
             }
-            try remember(installation)
-            return .ready(installation, try await connection.client.bootstrap())
+            let saved = try remember(installation)
+            return .ready(saved, try await connection.client.bootstrap())
         } catch APIError.sessionEnded {
             return await sessionEnded(installation)
         } catch {
@@ -348,11 +348,16 @@ public final class AppModel {
     }
 
     /// The one-time code may finish after the user has returned to another installation.
-    private func remember(_ installation: Installation) throws {
-        guard list.installation(at: installation.address) == nil else { return }
+    private func remember(_ installation: Installation) throws -> Installation {
+        if let saved = list.installation(at: installation.address) { return saved }
+        // The user may have discovered this address long before signing in.
+        let activate = state.installation?.id == installation.id
+        var published = installation
+        if activate { published.lastUsed = now() }
         var changed = list
-        changed.add(installation, activate: state.installation?.id == installation.id)
+        changed.add(published, activate: activate)
         guard save(changed) else { throw AppFailure.storageUnavailable }
+        return published
     }
 
     private func signIn(to installation: Installation) async -> AppState {
@@ -376,7 +381,7 @@ public final class AppModel {
             // when the user goes elsewhere before they arrive.
             let exchange = Task {
                 try await connection.session.signIn(with: code)
-                try remember(installation)
+                _ = try remember(installation)
             }
             exchanges[installation.id] = exchange
             try await exchange.value

@@ -217,9 +217,9 @@ class AppModel(
         // An installation with this address may be on its way out.
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
         val old = saved.load().find(address)
-        if (old != null) activate(old.id) // The removal failed, so reopen the saved installation.
         val installation = old ?: connections.known(address)
             ?: Installation(UUID.randomUUID(), address, clock.instant())
+        activate(installation.id)
         connections.keep(installation, endpoints)
         load(installation)
     }
@@ -229,6 +229,14 @@ class AppModel(
         registry.value?.find(id)?.takeIf { isStarted && it.id !in removing.value }
 
     private suspend fun activate(id: UUID) {
+        // A provisional sign-in leaves the previous installation active in the registry.
+        // Returning to it must still retire the provisional request across restarts.
+        val waiting = pending
+        if (waiting?.newAddress != null && waiting.installationId != id) {
+            // Keep the request until deletion succeeds so a failed switch can be retried.
+            stored { storage.pendingSignIn.delete() }
+            pending = null
+        }
         if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
     }
 

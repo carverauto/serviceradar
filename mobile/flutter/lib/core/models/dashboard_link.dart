@@ -3,7 +3,7 @@ import '../network/installation_address.dart';
 final _authoredPath = RegExp(
   r'^/dashboard/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\?folder=([0-9a-f-]+))?$',
 );
-final _packagePath = RegExp(r'^/dashboards/([a-z0-9][a-z0-9-]{1,62})$');
+final _packagePath = RegExp(r'^/dashboards/([a-z0-9_][a-z0-9_-]*)$');
 final _folderId = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
 );

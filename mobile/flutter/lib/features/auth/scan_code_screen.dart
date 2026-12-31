@@ -17,6 +17,45 @@ import '../../core/network/serviceradar_api.dart';
 typedef ScanResult = ({Uri? address, String? notice});
 typedef _Luma = ({Uint8List bytes, int stride, int width, int height});
 
+enum _CameraIssue {
+  denied,
+  restricted,
+  unavailable;
+
+  String guidance(TargetPlatform platform, List<Locale> preferences) {
+    // These directions refer to the phone's Settings app. MaterialApp currently
+    // resolves to English even when the device uses another language.
+    final locale = basicLocaleListResolution(preferences, const [
+      Locale('en'),
+      Locale('es'),
+    ]);
+    final ios = platform == TargetPlatform.iOS;
+    if (locale.languageCode == 'es') {
+      final path = ios
+          ? 'Ajustes > Apps > ServiceRadar > Cámara'
+          : 'Ajustes > Aplicaciones > ServiceRadar > Permisos > Cámara';
+      return switch (this) {
+        denied =>
+          'El acceso a la cámara está desactivado. Escribe la dirección del servidor manualmente o activa el acceso en $path.',
+        restricted => 'El acceso a la cámara está restringido. Escribe la dirección del servidor manualmente.',
+        unavailable =>
+          'La cámara no está disponible. Escribe la dirección del servidor manualmente o revisa los permisos en $path.',
+      };
+    }
+    final path = ios
+        ? 'Settings > Apps > ServiceRadar > Camera'
+        : 'Settings > Apps > ServiceRadar > Permissions > Camera';
+    return switch (this) {
+      denied =>
+        'Camera access is off. Enter the server address manually or allow access in $path.',
+      restricted =>
+        'Camera access is restricted. Enter the server address manually.',
+      unavailable =>
+        'The camera is unavailable. Enter the server address manually or check access in $path.',
+    };
+  }
+}
+
 List<String> _readCodes(_Luma frame) {
   final source = PlanarYUVLuminanceSource(
     frame.bytes,
@@ -75,19 +114,12 @@ class _ScanCodeScreenState extends ConsumerState<ScanCodeScreen>
       await camera.startImageStream(_frame);
       if (!_closed) setState(() {});
     } on CameraException catch (e) {
-      if (!mounted || _closed) return;
-      if (e.code.startsWith('CameraAccess')) {
-        final location = Theme.of(context).platform == TargetPlatform.iOS
-            ? 'Settings > Apps > ServiceRadar'
-            : 'Settings > Apps > ServiceRadar > Permissions';
-        _finish((
-          address: null,
-          notice:
-              'Camera access is off. Enter the address manually or allow camera access in $location.',
-        ));
-      } else {
-        _unavailable();
-      }
+      _unavailable(switch (e.code) {
+        'CameraAccessDenied' ||
+        'CameraAccessDeniedWithoutPrompt' => _CameraIssue.denied,
+        'CameraAccessRestricted' => _CameraIssue.restricted,
+        _ => _CameraIssue.unavailable,
+      });
     } on Object {
       _unavailable();
     }
@@ -97,10 +129,14 @@ class _ScanCodeScreenState extends ConsumerState<ScanCodeScreen>
     if (_camera?.value.hasError ?? false) _unavailable();
   }
 
-  void _unavailable() => _finish((
-    address: null,
-    notice: 'The camera is unavailable. Enter the server address manually.',
-  ));
+  void _unavailable([_CameraIssue issue = _CameraIssue.unavailable]) {
+    if (_closed || !mounted) return;
+    final notice = issue.guidance(
+      Theme.of(context).platform,
+      WidgetsBinding.instance.platformDispatcher.locales,
+    );
+    _finish((address: null, notice: notice));
+  }
 
   void _frame(CameraImage image) {
     if (_closed ||

@@ -26,6 +26,40 @@ import Testing
         #expect(device.storage.content.tileDeletions == before)
     }
 
+    @Test func aRetriedInstallationBecomesMostRecentWhenSignInSucceeds() async throws {
+        let first = try await device.signIn(to: host)
+        app.addInstallation()
+        app.addressInput = otherHost
+        app.connect()
+        try await device.settle()
+        let provisional = try #require(app.state.installation)
+        app.cancelAdding()
+
+        device.clock.advance(by: 10)
+        app.open(first)
+        try await device.settle()
+        try device.shown(host)
+        app.addInstallation()
+        app.addressInput = otherHost
+        app.connect()
+        try await device.settle()
+        device.clock.advance(by: 10)
+        app.signIn()
+        try await device.settle()
+        let published = try device.shown(otherHost)
+        #expect(published.id == provisional.id)
+        #expect(published.lastUsed == device.clock.now)
+
+        device.clock.advance(by: 10)
+        let third = try await device.signIn(to: "host03.example.com")
+        device.relaunch()
+        app.start()
+        try await device.settle()
+        app.remove(third)
+        try await device.settle()
+        #expect(try device.shown(otherHost).id == provisional.id)
+    }
+
     @Test func anAddressThatIsSavedIsOpenedInsteadOfAddedAgain() async throws {
         let installation = try await device.signIn(to: host)
         try await device.signIn(to: otherHost)
