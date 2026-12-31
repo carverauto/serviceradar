@@ -225,7 +225,14 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
   defp uncheckable_conditions(target, columns) do
     origin = if target.origin, do: [Filter.trap_origin(columns, target.origin)], else: []
-    Enum.join([Filter.open_trap(columns) | origin], " OR ")
+
+    masked =
+      case List.keyfind(target.columns, "diagnostics", 0) do
+        nil -> []
+        column -> [Filter.masked_group([read(column)])]
+      end
+
+    Enum.join([Filter.open_trap(columns) | origin ++ masked], " OR ")
   end
 
   defp custom_copies([], _target), do: {[], []}

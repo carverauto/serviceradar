@@ -9,6 +9,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpTrapRedaction
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   @doc """
   Matches a row that can hold an SNMP community under its name, in any case of
@@ -52,6 +53,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
   def trap_origin(columns, origin) do
     "(#{origin} LIKE '%snmp%' OR #{any(columns, ~s(%"logs.snmp%))})"
   end
+
+  @doc "Matches a rule-state snapshot that retains masked group fields."
+  @spec masked_group([String.t()]) :: String.t()
+  def masked_group(columns), do: any(columns, ~s(%"#{IncidentGroup.fields_key()}"%))
 
   @doc """
   Search already-redacted words for a fragment that survives JSON escaping.

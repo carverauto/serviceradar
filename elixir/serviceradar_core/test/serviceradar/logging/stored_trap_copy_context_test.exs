@@ -5,6 +5,7 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
   alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
+  alias ServiceRadar.Observability.StatefulAlertEngine.StateMachine
 
   @text "unit n next day"
   @masked "unit [REDACTED] next day"
@@ -258,6 +259,140 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
       %{"note" => pair_note.("[REDACTED] password=[REDACTED]")},
       pair_copies
     )
+  end
+
+  test "rule-state snapshots with masked group fields fail verification until evaluator identity matches" do
+    target = target("stateful_alert_rule_states")
+
+    row = fn key, values, diag ->
+      %{
+        "group_key" => key,
+        "group_values" => if(is_binary(values), do: values, else: Jason.encode!(values)),
+        "diagnostics" => if(is_binary(diag), do: diag, else: Jason.encode!(diag))
+      }
+    end
+
+    masked = %{"masked_group_fields" => %{"note" => @masked}}
+
+    refute Columns.checked?(
+             target,
+             row.("note=#{@text}|site=lab", %{"note" => @text, "site" => "lab"}, masked),
+             nil,
+             []
+           )
+
+    refute Columns.checked?(
+             target,
+             row.("note=#{@text}|site=lab", %{"note" => @masked, "site" => "lab"}, masked),
+             nil,
+             []
+           )
+
+    refute Columns.checked?(
+             target,
+             row.("note=#{@masked}|site=lab", %{"site" => "lab"}, masked),
+             nil,
+             []
+           )
+
+    refute Columns.checked?(target, row.("note=#{@masked}|site=lab", "{", masked), nil, [])
+
+    refute Columns.checked?(
+             target,
+             row.("note=#{@masked}|site=lab", %{"note" => @masked}, ~s({"masked_group_fields":)),
+             nil,
+             []
+           )
+
+    refute Columns.checked?(
+             target,
+             row.("note=#{@masked}|site=lab", %{"note" => @masked}, %{
+               "masked_group_fields" => "bad"
+             }),
+             nil,
+             []
+           )
+
+    assert Columns.checked?(
+             target,
+             row.("note=#{@masked}|site=lab", %{"note" => @masked, "site" => "lab"}, masked),
+             nil,
+             []
+           )
+
+    assert Columns.checked?(
+             target,
+             row.("note=#{@text}|site=lab", %{"note" => @text, "site" => "lab"}, %{
+               "masked_group_fields" => %{}
+             }),
+             nil,
+             []
+           )
+
+    pipe_masked = "unit|7 [REDACTED]"
+    pipe_diag = %{"masked_group_fields" => %{"note" => pipe_masked}}
+
+    assert Columns.checked?(
+             target,
+             row.(
+               "note=#{pipe_masked}|site=lab",
+               %{"note" => pipe_masked, "site" => "lab"},
+               pipe_diag
+             ),
+             nil,
+             []
+           )
+
+    refute Columns.checked?(
+             target,
+             row.(
+               "note=#{pipe_masked} extra|site=lab",
+               %{"note" => pipe_masked, "site" => "lab"},
+               pipe_diag
+             ),
+             nil,
+             []
+           )
+  end
+
+  test "below-threshold serialized trap retains masked group fields on the rule snapshot" do
+    table = :ets.new(:serialized_group_test, [:set, :public])
+
+    try do
+      rule = %{
+        id: "rule-1",
+        signal: :event,
+        threshold: 2,
+        window_seconds: 300,
+        bucket_seconds: 60,
+        cooldown_seconds: 3_600,
+        renotify_seconds: 60,
+        group_by: ["note", "site"],
+        match: %{"attribute_equals" => %{"kind" => "trap"}}
+      }
+
+      serialized =
+        Jason.encode!(%{
+          "event" => "trap",
+          "snmp" => %{"community" => "n", "varbinds" => []},
+          "message" => @text
+        })
+
+      event = %{
+        id: "evt-1",
+        time: ~U[2026-01-01 00:00:00Z],
+        message: serialized,
+        unmapped: %{"log_attributes" => %{"kind" => "trap", "site" => "lab"}, "note" => @text}
+      }
+
+      assert :ok = StateMachine.process_event_rules(event, [rule], %{table: table})
+      assert [{_, snapshot}] = :ets.tab2list(table)
+      assert is_nil(snapshot.alert_id)
+      assert snapshot.group_key == "note=#{@text}|site=lab"
+      assert snapshot.diagnostics["masked_group_fields"] == %{"note" => @masked}
+    after
+      :ets.delete(table)
+    end
   end
 
   defp copies(body) do

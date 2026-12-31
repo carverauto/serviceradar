@@ -221,7 +221,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
       is_binary(snapshot.alert_id) ->
         handle_recovery(snapshot, rule, record, now)
 
-      IncidentGroup.trap_input?(record) ->
+      rule.signal in [:log, :event] and snapshot.group_values != %{} ->
         # The input that crosses the threshold may carry only the group.
         {remembered, _, _} = delivery_copies(snapshot, rule, record)
         remembered

@@ -13,14 +13,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   @fields "masked_group_fields"
 
-  def trap_input?(record) do
-    trap_attributes?(Map.get(record, :attributes)) or
-      trap_attributes?(Record.event_log_attributes(record))
-  end
-
-  defp trap_attributes?(%{"snmp" => snmp}) when is_map(snmp), do: true
-  defp trap_attributes?(%{"attributes" => %{"snmp" => snmp}}) when is_map(snmp), do: true
-  defp trap_attributes?(_), do: false
+  def fields_key, do: @fields
 
   def reset_samples(snapshot, record, now) do
     snapshot.diagnostics

@@ -24,6 +24,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.SnmpTrapRedaction
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   @type row :: %{String.t() => String.t() | nil}
 
@@ -244,6 +245,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
       SnmpGroupKey.open?(record, names) ->
         false
 
+      open_masked_group?(record) ->
+        false
+
       (trap? or trap_attributes?(record)) and not own_text_checked?(record, verified) ->
         false
 
@@ -262,6 +266,47 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp unreadable_community?(text),
     do: is_binary(text) and text |> String.downcase() |> String.contains?("community")
+
+  defp open_masked_group?(%{"diagnostics" => diagnostics}) when is_binary(diagnostics),
+    do: String.contains?(diagnostics, IncidentGroup.fields_key())
+
+  defp open_masked_group?(%{"diagnostics" => %{} = diagnostics} = record) do
+    case Map.fetch(diagnostics, IncidentGroup.fields_key()) do
+      :error -> false
+      {:ok, fields} when is_map(fields) -> masked_group_mismatch?(record, fields)
+      {:ok, _invalid} -> true
+    end
+  end
+
+  defp open_masked_group?(_record), do: false
+
+  defp masked_group_mismatch?(_record, fields) when map_size(fields) == 0, do: false
+
+  defp masked_group_mismatch?(%{"group_values" => values} = record, fields) when is_map(values) do
+    group_key = Map.get(record, "group_key")
+    has_key? = is_map_key(record, "group_key")
+
+    Enum.any?(fields, fn {field, masked} ->
+      not is_binary(field) or not is_binary(masked) or
+        Map.get(values, field) != masked or
+        (has_key? and not group_key_masked?(group_key, field, masked))
+    end)
+  end
+
+  defp masked_group_mismatch?(_record, _fields), do: true
+
+  defp group_key_masked?(group_key, field, masked) when is_binary(group_key) do
+    pair = field <> "=" <> masked
+    size = byte_size(pair)
+    total = byte_size(group_key)
+
+    Enum.any?(:binary.matches(group_key, pair), fn {at, ^size} ->
+      (at == 0 or :binary.at(group_key, at - 1) == ?|) and
+        (at + size == total or :binary.at(group_key, at + size) == ?|)
+    end)
+  end
+
+  defp group_key_masked?(_group_key, _field, _masked), do: false
 
   defp verified_trap_texts(value) do
     for {key, %{"snmp" => snmp}} <- SnmpTrapCopies.trap_places(value),

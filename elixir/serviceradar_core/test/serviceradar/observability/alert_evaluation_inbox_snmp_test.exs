@@ -24,8 +24,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   setup {ServiceRadar.TestSupport.AlertInbox, :setup_inbox}
 
   test "a stale open trap group prevents clean completion without changing the incident",
-       context do
-    %{rule: rule, actor: actor} = context
+       %{rule: rule, actor: actor} do
     rule = group_traps(rule, actor)
     snapshot = admit_trap(rule, actor, "historical-value")
 
@@ -45,8 +44,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   end
 
   test "matching a restored trap group keeps the incident and its distinct masked delivery key",
-       context do
-    %{rule: rule, actor: actor} = context
+       %{rule: rule, actor: actor} do
     rule = group_traps(rule, actor)
 
     for value <- ["example-first", "example-second"] do
@@ -63,29 +61,24 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
       assert alert.metadata["incident_group_key"] ==
                "alert=#{alert.id}|snmp.community=[REDACTED]|site=lab"
 
-      assert alert.metadata["incident_group_values"] == %{
-               "snmp.community" => "[REDACTED]",
-               "site" => "lab"
-             }
+      assert alert.metadata["incident_group_values"] ==
+               %{"snmp.community" => "[REDACTED]", "site" => "lab"}
 
       refute inspect({alert.title, alert.description, alert.metadata}) =~ value
 
-      assert %{rows: [[history_key]]} =
-               Repo.query!(
+      assert [["snmp.community=[REDACTED]|site=lab"]] =
+               Scrub.query!(
                  "SELECT group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
                  [Ecto.UUID.dump!(alert.id)]
                )
-
-      assert history_key == "snmp.community=[REDACTED]|site=lab"
     end
   end
 
   test "scrub before evaluation keeps queued trap groups distinct, preserves recovery, and masks outputs",
        %{rule: rule, actor: actor} do
     rule =
-      rule
-      |> Ash.Changeset.for_update(
-        :update,
+      update_rule(
+        rule,
         %{
           threshold: 2,
           group_by: ["snmp.community", "site"],
@@ -98,9 +91,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
             }
           }
         },
-        actor: actor
+        actor
       )
-      |> Ash.update!()
 
     assert {:ok, [_, _]} =
              Inbox.admit(:event, [
@@ -129,8 +121,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
              &(is_nil(&1.alert_id) and &1.bucket_counts == %{"1767225600" => 1})
            )
 
-    assert {:ok, [_]} = Inbox.admit(:event, [trap_event("alpha-value", "trap")])
-    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+    admit_and_advance(rule, [trap_event("alpha-value", "trap")])
 
     fired =
       StatefulAlertRuleState
@@ -149,11 +140,11 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     assert is_nil(recovered.alert_id)
     assert Ash.get!(Alert, fired.alert_id, actor: actor).status == :resolved
 
-    assert %{rows: rows} =
-             Repo.query!(
-               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1 ORDER BY event_time, event_type",
-               [Ecto.UUID.dump!(fired.alert_id)]
-             )
+    rows =
+      Scrub.query!(
+        "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1 ORDER BY event_time, event_type",
+        [Ecto.UUID.dump!(fired.alert_id)]
+      )
 
     assert ["recovered", "snmp.community=[REDACTED]|site=lab"] in rows
     refute inspect(rows) =~ "alpha-value"
@@ -161,10 +152,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
 
   test "evaluating a queued trap masks alert outputs even when the rule does not group by community",
        %{rule: rule, actor: actor} do
-    rule =
-      rule
-      |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["site"]}, actor: actor)
-      |> Ash.update!()
+    rule = update_rule(rule, %{threshold: 1, group_by: ["site"]}, actor)
 
     assert {:ok, [_]} = Inbox.admit(:event, [trap_event("unguarded-secret", "trap")])
     assert {:cancel, _} = Scrub.run_to_end(Scrub.insert_job!())
@@ -186,9 +174,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   test "renotifying an open trap group writes a masked history key while keeping evaluator identity",
        %{rule: rule, actor: actor} do
     rule =
-      rule
-      |> Ash.Changeset.for_update(
-        :update,
+      update_rule(
+        rule,
         %{
           threshold: 1,
           group_by: ["snmp.community", "site"],
@@ -196,9 +183,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
           cooldown_seconds: 3_600,
           renotify_seconds: 60
         },
-        actor: actor
+        actor
       )
-      |> Ash.update!()
 
     first_time = DateTime.truncate(DateTime.utc_now(), :second)
     second_time = DateTime.shift(first_time, minute: 2)
@@ -211,11 +197,11 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     assert updated.group_key == "snmp.community=renotify-secret|site=lab"
     assert DateTime.compare(updated.last_notification_at, second_time) == :eq
 
-    assert %{rows: rows} =
-             Repo.query!(
-               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
-               [Ecto.UUID.dump!(snapshot.alert_id)]
-             )
+    rows =
+      Scrub.query!(
+        "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
+        [Ecto.UUID.dump!(snapshot.alert_id)]
+      )
 
     assert ["renotify", "snmp.community=[REDACTED]|site=lab"] in rows
     refute inspect(rows) =~ "renotify-secret"
@@ -224,9 +210,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   test "replayed detail and body groups keep their lookup identity but mask every incident copy",
        %{rule: rule, actor: actor} do
     rule =
-      rule
-      |> Ash.Changeset.for_update(
-        :update,
+      update_rule(
+        rule,
         %{
           threshold: 2,
           group_by: ["snmp.detail", "body", "site"],
@@ -234,9 +219,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
           cooldown_seconds: 3_600,
           renotify_seconds: 60
         },
-        actor: actor
+        actor
       )
-      |> Ash.update!()
 
     start = DateTime.utc_now()
     value = "queued-example"
@@ -249,8 +233,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
         |> trap_event("trap", DateTime.shift(start, minute: minutes))
         |> put_in([:unmapped, "log_attributes", "snmp", "detail"], value)
 
-      assert {:ok, [_]} = Inbox.admit(:event, [trap])
-      assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+      admit_and_advance(rule, [trap])
 
       StatefulAlertRuleState
       |> Ash.Query.filter(rule_id == ^rule.id)
@@ -318,9 +301,8 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   test "replayed custom-text trap grouped by unmapped note preserves identity and masks outputs",
        %{rule: rule, actor: actor} do
     rule =
-      rule
-      |> Ash.Changeset.for_update(
-        :update,
+      update_rule(
+        rule,
         %{
           threshold: 1,
           group_by: ["note", "site"],
@@ -333,38 +315,23 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
             "recovery" => %{"attribute_equals" => %{"kind" => "clear"}}
           }
         },
-        actor: actor
+        actor
       )
-      |> Ash.update!()
 
     value = "custom-note-secret"
     custom_text = "unit 7 sent #{value} today"
     masked_text = "unit 7 sent [REDACTED] today"
     start = DateTime.truncate(DateTime.utc_now(), :second)
 
-    trap = %{
-      event()
-      | time: start,
-        message: custom_text,
-        unmapped: %{
-          "log_attributes" => %{
-            "snmp" => %{"community" => value, "varbinds" => []},
-            "site" => "lab",
-            "kind" => "trap"
-          },
-          "note" => custom_text
-        }
-    }
+    trap =
+      note_event(start, 0, custom_text, custom_text, %{
+        "snmp" => %{"community" => value, "varbinds" => []},
+        "site" => "lab",
+        "kind" => "trap"
+      })
 
-    assert {:ok, [_]} = Inbox.admit(:event, [trap])
-    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
-
-    snapshot =
-      StatefulAlertRuleState
-      |> Ash.Query.filter(rule_id == ^rule.id)
-      |> Ash.read_one!(actor: actor)
-
-    assert snapshot.group_key == "note=#{custom_text}|site=lab"
+    admit_and_advance(rule, [trap])
+    snapshot = rule_snapshot(rule, "note=#{custom_text}|site=lab", actor)
     assert is_binary(snapshot.alert_id)
 
     masked_key = "note=#{masked_text}|site=lab"
@@ -379,21 +346,17 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     end
 
     assert_masked.(snapshot.alert_id, 1)
+    assert_unchecked_snapshot(snapshot, value, actor)
 
     # Only the first event carries the trap that explains the copied note.
     follow_up = fn kind, seconds ->
-      input = %{
-        event()
-        | time: DateTime.shift(start, second: seconds),
-          message: "device check: #{kind}",
-          unmapped: %{
-            "log_attributes" => %{"kind" => kind, "site" => "lab"},
-            "note" => custom_text
-          }
-      }
+      input =
+        note_event(start, seconds, "device check: #{kind}", custom_text, %{
+          "kind" => kind,
+          "site" => "lab"
+        })
 
-      assert {:ok, [_]} = Inbox.admit(:event, [input])
-      assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+      admit_and_advance(rule, [input])
 
       current = Ash.get!(StatefulAlertRuleState, snapshot.id, actor: actor)
       assert current.group_key == snapshot.group_key
@@ -442,15 +405,70 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
              history.(snapshot.alert_id)
 
     assert [["fired", ^masked_key], ["recovered", ^masked_key]] = history.(rolled.alert_id)
+
+    rule = update_rule(rule, %{threshold: 2}, actor)
+    s_val = "serialized-note-secret"
+    s_text = "unit 7 sent #{s_val} today"
+    s_masked = "unit 7 sent [REDACTED] today"
+    s_key = "note=#{s_masked}|site=lab"
+
+    s_doc = %{
+      "event" => "trap",
+      "snmp" => %{"community" => s_val, "varbinds" => []},
+      "message" => s_text
+    }
+
+    for {msg, sec} <- [{Jason.encode!(s_doc), 4_100}, {"device check: trap", 4_110}] do
+      admit_and_advance(rule, [note_event(start, sec, msg, s_text)])
+    end
+
+    s_snap = rule_snapshot(rule, "note=#{s_text}|site=lab", actor)
+    assert is_binary(s_snap.alert_id)
+    s_alert = Ash.get!(Alert, s_snap.alert_id, actor: actor)
+    assert s_alert.description == "Received " <> s_masked
+    assert s_alert.metadata["incident_group_values"] == %{"note" => s_masked, "site" => "lab"}
+    assert [["fired", ^s_key]] = history.(s_snap.alert_id)
+    refute inspect({s_alert.title, s_alert.description, s_alert.metadata}) =~ s_val
   end
 
-  defp group_traps(rule, actor) do
-    rule
-    |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["snmp.community", "site"]},
-      actor: actor
-    )
-    |> Ash.update!()
+  defp note_event(start, sec, msg, note, attrs \\ %{"kind" => "trap", "site" => "lab"}) do
+    %{
+      event()
+      | time: DateTime.shift(start, second: sec),
+        message: msg,
+        unmapped: %{"log_attributes" => attrs, "note" => note}
+    }
   end
+
+  defp rule_snapshot(rule, key, actor) do
+    StatefulAlertRuleState
+    |> Ash.Query.filter(rule_id == ^rule.id and group_key == ^key)
+    |> Ash.read_one!(actor: actor)
+  end
+
+  defp assert_unchecked_snapshot(snapshot, value, actor) do
+    job = Scrub.insert_job!()
+
+    assert {:cancel, reason} =
+             Scrub.run_to_end(job, DateTime.shift(snapshot.inserted_at, hour: -2))
+
+    assert %{"unchecked" => 1, "unresolved" => 0} = Scrub.reload(job).args
+    refute inspect(reason) =~ value
+    retained = Ash.get!(StatefulAlertRuleState, snapshot.id, actor: actor)
+    assert retained.group_key == snapshot.group_key
+    assert retained.group_values == snapshot.group_values
+  end
+
+  defp admit_and_advance(rule, events) do
+    assert {:ok, _} = Inbox.admit(:event, events)
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+  end
+
+  defp update_rule(rule, attrs, actor),
+    do: rule |> Ash.Changeset.for_update(:update, attrs, actor: actor) |> Ash.update!()
+
+  defp group_traps(rule, actor),
+    do: update_rule(rule, %{threshold: 1, group_by: ["snmp.community", "site"]}, actor)
 
   defp trap_event(value, kind, time \\ @time) do
     attributes = %{
@@ -468,15 +486,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
   end
 
   defp admit_trap(rule, actor, value, time \\ @time) do
-    trap = trap_event(value, "trap", time)
-
-    assert {:ok, [_]} = Inbox.admit(:event, [trap])
-    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
-
-    key = "snmp.community=#{value}|site=lab"
-
-    StatefulAlertRuleState
-    |> Ash.Query.filter(rule_id == ^rule.id and group_key == ^key)
-    |> Ash.read_one!(actor: actor)
+    admit_and_advance(rule, [trap_event(value, "trap", time)])
+    rule_snapshot(rule, "snmp.community=#{value}|site=lab", actor)
   end
 end
