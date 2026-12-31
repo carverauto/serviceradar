@@ -5,14 +5,18 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
 
   Guarantees:
   - Per-device row caps prevent unbounded CNPG write amplification on core switches.
-  - Every unchanged row re-observed during a completed poll advances its
-    `observed_at` and `last_seen_generation` in place so live entries never
-    expire under TTL pruning.
-  - TTL pruning deletes only rows absent past the TTL window; truncated or
-    incomplete polls never trigger eviction of skipped rows.
+  - Batched multi-row upserts minimize database round-trips and advance
+    `observed_at` / `last_seen_generation` in place for unchanged re-observed rows.
+  - Stale / out-of-order generations never overwrite newer attributes or refresh TTL.
+  - TTL pruning deletes only rows absent from completed snapshots
+    (`last_seen_generation < completed_generation AND observed_at < cutoff`),
+    never evicting entries from truncated, failed, or incomplete polls.
   """
 
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
   alias ServiceRadar.Repo
+
+  require Logger
 
   @default_caps %{
     vlans: 4_096,
@@ -22,7 +26,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
     lag_members: 1_024
   }
 
+  @all_tables [:vlans, :stp_ports, :arp_entries, :fdb_entries, :lag_members]
   @default_ttl_seconds 86_400
+  @batch_chunk_size 200
 
   @type table_key :: :vlans | :stp_ports | :arp_entries | :fdb_entries | :lag_members
 
@@ -40,12 +46,52 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
   end
 
   @doc """
+  Ingests a `mapper_l2_inventory` status payload from an edge agent, persisting
+  all observed rows and pruning absent expired rows strictly for completed tables.
+  """
+  @spec ingest_status(map(), keyword()) :: :ok | {:error, term()}
+  def ingest_status(status, opts \\ [])
+
+  def ingest_status(%{message: message}, opts) when is_binary(message) do
+    case Jason.decode(message) do
+      {:ok, %{} = snapshot} ->
+        device_uid = to_string(get_val(snapshot, :device_uid, "") || "")
+        generation = parse_generation(get_val(snapshot, :generation))
+
+        if device_uid == "" or generation <= 0 do
+          {:error, :invalid_l2_snapshot}
+        else
+          with {:ok, result} <- ingest_snapshot(device_uid, generation, snapshot, opts) do
+            if result.completed_tables != [] do
+              prune_opts =
+                opts
+                |> Keyword.put(:complete, true)
+                |> Keyword.put(:completed_generation, generation)
+                |> Keyword.put(:completed_tables, result.completed_tables)
+                |> Keyword.put_new(:now, result.observed_at)
+
+              _ = prune_absent(device_uid, prune_opts)
+            end
+
+            :ok
+          end
+        end
+
+      {:error, reason} ->
+        Logger.warning("l2 inventory snapshot decode failed", reason: inspect(reason))
+        {:error, {:invalid_json, reason}}
+    end
+  end
+
+  def ingest_status(_status, _opts), do: :ok
+
+  @doc """
   Ingests a device L2 inventory snapshot map.
 
-  Advances `observed_at` and `last_seen_generation` for all present rows
-  (including unchanged ones), returning counts and truncation telemetry.
-  When `complete?: true` (default) and no table was truncated, absent rows older
-  than `ttl_seconds` may be safely pruned with `prune_absent/2`.
+  Uses the snapshot's `observed_at` timestamp (falling back to `:now` only when
+  absent), honors incoming per-table `truncated` / `failed_tables` flags, and
+  defaults missing `complete` to `false` so partial polls can never authorize
+  TTL eviction.
   """
   @spec ingest_snapshot(String.t(), integer(), map(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -53,7 +99,11 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
       when is_binary(device_uid) and is_integer(generation) and is_map(snapshot) do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
-    complete? = Map.get(snapshot, :complete, Map.get(snapshot, "complete", true)) == true
+    observed_at = parse_timestamp(get_val(snapshot, :observed_at)) || now
+    snapshot_complete? = get_val(snapshot, :complete, false) == true
+
+    incoming_truncated = normalize_table_flags(get_val(snapshot, :truncated, %{}))
+    incoming_failed = normalize_table_flags(get_val(snapshot, :failed_tables, %{}))
 
     {vlans, vlans_trunc} = bound_rows(get_list(snapshot, :vlans), :vlans, opts)
     {stp_ports, stp_trunc} = bound_rows(get_list(snapshot, :stp_ports), :stp_ports, opts)
@@ -62,23 +112,42 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
     {lag_members, lag_trunc} = bound_rows(get_list(snapshot, :lag_members), :lag_members, opts)
 
     truncated = %{
-      vlans: vlans_trunc,
-      stp_ports: stp_trunc,
-      arp_entries: arp_trunc,
-      fdb_entries: fdb_trunc,
-      lag_members: lag_trunc
+      vlans: vlans_trunc or Map.get(incoming_truncated, :vlans, false),
+      stp_ports: stp_trunc or Map.get(incoming_truncated, :stp_ports, false),
+      arp_entries: arp_trunc or Map.get(incoming_truncated, :arp_entries, false),
+      fdb_entries: fdb_trunc or Map.get(incoming_truncated, :fdb_entries, false),
+      lag_members: lag_trunc or Map.get(incoming_truncated, :lag_members, false)
     }
 
-    with :ok <- upsert_vlans(repo, device_uid, generation, now, vlans),
-         :ok <- upsert_stp_ports(repo, device_uid, generation, now, stp_ports),
-         :ok <- upsert_arp_entries(repo, device_uid, generation, now, arp_entries),
-         :ok <- upsert_fdb_entries(repo, device_uid, generation, now, fdb_entries),
-         :ok <- upsert_lag_members(repo, device_uid, generation, now, lag_members) do
+    failed_tables = %{
+      vlans: Map.get(incoming_failed, :vlans, false),
+      stp_ports: Map.get(incoming_failed, :stp_ports, false),
+      arp_entries: Map.get(incoming_failed, :arp_entries, false),
+      fdb_entries: Map.get(incoming_failed, :fdb_entries, false),
+      lag_members: Map.get(incoming_failed, :lag_members, false)
+    }
+
+    completed_tables =
+      if snapshot_complete? do
+        Enum.filter(@all_tables, fn t ->
+          not Map.get(truncated, t, false) and not Map.get(failed_tables, t, false)
+        end)
+      else
+        []
+      end
+
+    with :ok <- upsert_vlans(repo, device_uid, generation, observed_at, now, vlans),
+         :ok <- upsert_stp_ports(repo, device_uid, generation, observed_at, now, stp_ports),
+         :ok <- upsert_arp_entries(repo, device_uid, generation, observed_at, now, arp_entries),
+         :ok <- upsert_fdb_entries(repo, device_uid, generation, observed_at, now, fdb_entries),
+         :ok <- upsert_lag_members(repo, device_uid, generation, observed_at, now, lag_members) do
       {:ok,
        %{
          device_uid: device_uid,
          generation: generation,
-         complete: complete? and not Enum.any?(Map.values(truncated)),
+         observed_at: observed_at,
+         complete: snapshot_complete? and length(completed_tables) == length(@all_tables),
+         completed_tables: completed_tables,
          counts: %{
            vlans: length(vlans),
            stp_ports: length(stp_ports),
@@ -86,150 +155,128 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
            fdb_entries: length(fdb_entries),
            lag_members: length(lag_members)
          },
-         truncated: truncated
+         truncated: truncated,
+         failed_tables: failed_tables
        }}
     end
   end
 
   @doc """
-  Prunes L2 inventory rows absent from completed snapshots whose `observed_at`
-  is strictly older than `now - ttl_seconds`.
+  Prunes L2 inventory rows absent from completed snapshots whose
+  `last_seen_generation < completed_generation` AND `observed_at < now - ttl_seconds`.
+
+  Refuses to evict any rows unless `complete: true` and a positive
+  `completed_generation` are supplied, and skips any table not listed in
+  `completed_tables`.
   """
   @spec prune_absent(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def prune_absent(device_uid, opts \\ []) when is_binary(device_uid) do
-    repo = Keyword.get(opts, :repo, Repo)
-    now = Keyword.get(opts, :now, DateTime.utc_now())
-    ttl_seconds = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
-    cutoff = DateTime.shift(now, second: -ttl_seconds)
+    complete? = Keyword.get(opts, :complete, false) == true
+    completed_generation = Keyword.get(opts, :completed_generation)
+    completed_tables = Keyword.get(opts, :completed_tables, @all_tables)
 
-    tables = [
-      vlans: "platform.device_vlans",
-      stp_ports: "platform.device_stp_ports",
-      arp_entries: "platform.device_arp_entries",
-      fdb_entries: "platform.device_fdb_entries",
-      lag_members: "platform.interface_lag_members"
-    ]
+    zero_result = Map.new(@all_tables, &{&1, 0})
 
-    Enum.reduce_while(tables, {:ok, %{}}, fn {key, table}, {:ok, acc} ->
-      sql = "DELETE FROM #{table} WHERE device_uid = $1 AND observed_at < $2"
+    if not complete? or not is_integer(completed_generation) or completed_generation <= 0 do
+      {:ok, zero_result}
+    else
+      repo = Keyword.get(opts, :repo, Repo)
+      now = Keyword.get(opts, :now, DateTime.utc_now())
+      ttl_seconds = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
+      cutoff = DateTime.shift(now, second: -ttl_seconds)
 
-      case repo.query(sql, [device_uid, cutoff]) do
-        {:ok, %{num_rows: deleted}} -> {:cont, {:ok, Map.put(acc, key, deleted)}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
+      tables = [
+        vlans: "platform.device_vlans",
+        stp_ports: "platform.device_stp_ports",
+        arp_entries: "platform.device_arp_entries",
+        fdb_entries: "platform.device_fdb_entries",
+        lag_members: "platform.interface_lag_members"
+      ]
 
-  @doc """
-  Pure helper demonstrating snapshot retention semantics for in-memory rows:
-  advances `observed_at` / `last_seen_generation` for all rows observed on a
-  completed poll and evicts only rows absent past `ttl_seconds`.
-  """
-  @spec reconcile_retention(
-          [map()],
-          [map()],
-          integer(),
-          DateTime.t(),
-          non_neg_integer(),
-          (map() -> term()),
-          boolean()
-        ) ::
-          [map()]
-  def reconcile_retention(
-        existing,
-        observed,
-        generation,
-        now,
-        ttl_seconds,
-        key_fn,
-        complete? \\ true
-      ) do
-    observed_by_key = Map.new(observed, fn row -> {key_fn.(row), row} end)
-    cutoff = DateTime.shift(now, second: -ttl_seconds)
+      Enum.reduce_while(tables, {:ok, zero_result}, fn {key, table}, {:ok, acc} ->
+        if key in completed_tables do
+          sql =
+            "DELETE FROM #{table} WHERE device_uid = $1 AND last_seen_generation < $2 AND observed_at < $3"
 
-    updated =
-      Enum.flat_map(existing, fn row ->
-        key = key_fn.(row)
-
-        case Map.get(observed_by_key, key) do
-          nil ->
-            if not complete? or DateTime.compare(row.observed_at, cutoff) != :lt do
-              [row]
-            else
-              []
-            end
-
-          fresh ->
-            [
-              row
-              |> Map.merge(fresh)
-              |> Map.put(:observed_at, now)
-              |> Map.put(:last_seen_generation, generation)
-            ]
+          case repo.query(sql, [device_uid, completed_generation, cutoff]) do
+            {:ok, %{num_rows: deleted}} -> {:cont, {:ok, Map.put(acc, key, deleted)}}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+        else
+          {:cont, {:ok, acc}}
         end
       end)
-
-    existing_keys = MapSet.new(existing, key_fn)
-
-    new_rows =
-      observed
-      |> Enum.reject(fn row -> MapSet.member?(existing_keys, key_fn.(row)) end)
-      |> Enum.map(fn row ->
-        row
-        |> Map.put(:observed_at, now)
-        |> Map.put(:last_seen_generation, generation)
-      end)
-
-    updated ++ new_rows
+    end
   end
 
-  defp upsert_vlans(_repo, _device_uid, _gen, _now, []), do: :ok
+  defp upsert_vlans(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
 
-  defp upsert_vlans(repo, device_uid, generation, now, rows) do
-    sql = """
-    INSERT INTO platform.device_vlans (
-      id, device_uid, vlan_id, name, status, tagged_ports, untagged_ports,
-      unique_mac_count, last_seen_generation, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $9, $9)
+  defp upsert_vlans(repo, device_uid, generation, observed_at, now, rows) do
+    cols =
+      "id, device_uid, vlan_id, name, status, tagged_ports, untagged_ports, " <>
+        "unique_mac_count, last_seen_generation, observed_at, metadata, inserted_at, updated_at"
+
+    conflict = """
     ON CONFLICT (device_uid, vlan_id) DO UPDATE SET
-      name = EXCLUDED.name,
-      status = EXCLUDED.status,
-      tagged_ports = EXCLUDED.tagged_ports,
-      untagged_ports = EXCLUDED.untagged_ports,
-      unique_mac_count = EXCLUDED.unique_mac_count,
-      last_seen_generation = GREATEST(EXCLUDED.last_seen_generation, platform.device_vlans.last_seen_generation),
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.device_vlans.observed_at),
-      metadata = EXCLUDED.metadata,
+      name = CASE WHEN EXCLUDED.name IS DISTINCT FROM platform.device_vlans.name
+        THEN EXCLUDED.name ELSE platform.device_vlans.name END,
+      status = CASE WHEN EXCLUDED.status IS DISTINCT FROM platform.device_vlans.status
+        THEN EXCLUDED.status ELSE platform.device_vlans.status END,
+      tagged_ports = CASE WHEN EXCLUDED.tagged_ports IS DISTINCT FROM platform.device_vlans.tagged_ports
+        THEN EXCLUDED.tagged_ports ELSE platform.device_vlans.tagged_ports END,
+      untagged_ports = CASE WHEN EXCLUDED.untagged_ports IS DISTINCT FROM platform.device_vlans.untagged_ports
+        THEN EXCLUDED.untagged_ports ELSE platform.device_vlans.untagged_ports END,
+      unique_mac_count = CASE WHEN EXCLUDED.unique_mac_count IS DISTINCT FROM platform.device_vlans.unique_mac_count
+        THEN EXCLUDED.unique_mac_count ELSE platform.device_vlans.unique_mac_count END,
+      last_seen_generation = EXCLUDED.last_seen_generation,
+      observed_at = EXCLUDED.observed_at,
+      metadata = CASE WHEN EXCLUDED.metadata IS DISTINCT FROM platform.device_vlans.metadata
+        THEN platform.device_vlans.metadata || EXCLUDED.metadata ELSE platform.device_vlans.metadata END,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.last_seen_generation > platform.device_vlans.last_seen_generation
+       OR (EXCLUDED.last_seen_generation = platform.device_vlans.last_seen_generation
+           AND EXCLUDED.observed_at >= platform.device_vlans.observed_at)
     """
 
-    exec_batch(repo, sql, rows, fn r ->
-      [
-        device_uid,
-        get_val(r, :vlan_id, 0),
-        to_string(get_val(r, :name, "")),
-        to_string(get_val(r, :status, "active")),
-        get_val(r, :tagged_ports, []),
-        get_val(r, :untagged_ports, []),
-        get_val(r, :unique_mac_count, 0),
-        generation,
-        now,
-        Jason.encode!(get_val(r, :metadata, %{}))
-      ]
-    end)
+    deduped =
+      rows
+      |> Enum.uniq_by(&get_val(&1, :vlan_id, 0))
+
+    exec_chunked_insert(
+      repo,
+      "platform.device_vlans",
+      cols,
+      conflict,
+      deduped,
+      fn r ->
+        [
+          device_uid,
+          get_val(r, :vlan_id, 0) || 0,
+          to_string(get_val(r, :name, "") || ""),
+          to_string(get_val(r, :status, "unknown") || "unknown"),
+          normalize_string_list(get_val(r, :tagged_ports, [])),
+          normalize_string_list(get_val(r, :untagged_ports, [])),
+          get_val(r, :unique_mac_count, 0) || 0,
+          generation,
+          observed_at,
+          normalize_map(get_val(r, :metadata, %{})),
+          now,
+          now
+        ]
+      end,
+      [10]
+    )
   end
 
-  defp upsert_stp_ports(_repo, _device_uid, _gen, _now, []), do: :ok
+  defp upsert_stp_ports(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
 
-  defp upsert_stp_ports(repo, device_uid, generation, now, rows) do
-    sql = """
-    INSERT INTO platform.device_stp_ports (
-      id, device_uid, instance_id, if_index, if_name, bridge_port,
-      port_role, port_state, path_cost, priority, designated_root, designated_bridge,
-      is_root_bridge, last_seen_generation, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $14, $14)
+  defp upsert_stp_ports(repo, device_uid, generation, observed_at, now, rows) do
+    cols =
+      "id, device_uid, instance_id, if_index, if_name, bridge_port, " <>
+        "port_role, port_state, path_cost, priority, designated_root, designated_bridge, " <>
+        "is_root_bridge, last_seen_generation, observed_at, metadata, inserted_at, updated_at"
+
+    conflict = """
     ON CONFLICT (device_uid, instance_id, if_name) DO UPDATE SET
       if_index = EXCLUDED.if_index,
       bridge_port = EXCLUDED.bridge_port,
@@ -240,43 +287,60 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
       designated_root = EXCLUDED.designated_root,
       designated_bridge = EXCLUDED.designated_bridge,
       is_root_bridge = EXCLUDED.is_root_bridge,
-      last_seen_generation = GREATEST(EXCLUDED.last_seen_generation, platform.device_stp_ports.last_seen_generation),
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.device_stp_ports.observed_at),
-      metadata = EXCLUDED.metadata,
+      last_seen_generation = EXCLUDED.last_seen_generation,
+      observed_at = EXCLUDED.observed_at,
+      metadata = platform.device_stp_ports.metadata || EXCLUDED.metadata,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.last_seen_generation > platform.device_stp_ports.last_seen_generation
+       OR (EXCLUDED.last_seen_generation = platform.device_stp_ports.last_seen_generation
+           AND EXCLUDED.observed_at >= platform.device_stp_ports.observed_at)
     """
 
-    exec_batch(repo, sql, rows, fn r ->
-      [
-        device_uid,
-        get_val(r, :instance_id, 0),
-        get_val(r, :if_index),
-        to_string(get_val(r, :if_name, "")),
-        get_val(r, :bridge_port),
-        to_string(get_val(r, :port_role, "unknown")),
-        to_string(get_val(r, :port_state, "unknown")),
-        get_val(r, :path_cost),
-        get_val(r, :priority),
-        get_val(r, :designated_root),
-        get_val(r, :designated_bridge),
-        get_val(r, :is_root_bridge, false) == true,
-        generation,
-        now,
-        Jason.encode!(get_val(r, :metadata, %{}))
-      ]
-    end)
+    deduped =
+      Enum.uniq_by(rows, fn r ->
+        {get_val(r, :instance_id, 0) || 0, to_string(get_val(r, :if_name, "") || "")}
+      end)
+
+    exec_chunked_insert(
+      repo,
+      "platform.device_stp_ports",
+      cols,
+      conflict,
+      deduped,
+      fn r ->
+        [
+          device_uid,
+          get_val(r, :instance_id, 0) || 0,
+          get_val(r, :if_index),
+          to_string(get_val(r, :if_name, "") || ""),
+          get_val(r, :bridge_port),
+          to_string(get_val(r, :port_role, "unknown") || "unknown"),
+          to_string(get_val(r, :port_state, "unknown") || "unknown"),
+          get_val(r, :path_cost),
+          get_val(r, :priority),
+          get_val(r, :designated_root),
+          get_val(r, :designated_bridge),
+          get_val(r, :is_root_bridge, false) == true,
+          generation,
+          observed_at,
+          normalize_map(get_val(r, :metadata, %{})),
+          now,
+          now
+        ]
+      end,
+      [15]
+    )
   end
 
-  defp upsert_arp_entries(_repo, _device_uid, _gen, _now, []), do: :ok
+  defp upsert_arp_entries(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
 
-  defp upsert_arp_entries(repo, device_uid, generation, now, rows) do
-    sql = """
-    INSERT INTO platform.device_arp_entries (
-      id, device_uid, vrf, ip_address, ip_version, mac_address,
-      if_index, if_name, vlan_id, entry_type,
-      last_seen_generation, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $11, $11)
+  defp upsert_arp_entries(repo, device_uid, generation, observed_at, now, rows) do
+    cols =
+      "id, device_uid, vrf, ip_address, ip_version, mac_address, " <>
+        "if_index, if_name, vlan_id, entry_type, " <>
+        "last_seen_generation, observed_at, metadata, inserted_at, updated_at"
+
+    conflict = """
     ON CONFLICT (device_uid, vrf, ip_address) DO UPDATE SET
       ip_version = EXCLUDED.ip_version,
       mac_address = EXCLUDED.mac_address,
@@ -284,115 +348,241 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
       if_name = EXCLUDED.if_name,
       vlan_id = EXCLUDED.vlan_id,
       entry_type = EXCLUDED.entry_type,
-      last_seen_generation = GREATEST(EXCLUDED.last_seen_generation, platform.device_arp_entries.last_seen_generation),
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.device_arp_entries.observed_at),
-      metadata = EXCLUDED.metadata,
+      last_seen_generation = EXCLUDED.last_seen_generation,
+      observed_at = EXCLUDED.observed_at,
+      metadata = platform.device_arp_entries.metadata || EXCLUDED.metadata,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.last_seen_generation > platform.device_arp_entries.last_seen_generation
+       OR (EXCLUDED.last_seen_generation = platform.device_arp_entries.last_seen_generation
+           AND EXCLUDED.observed_at >= platform.device_arp_entries.observed_at)
     """
 
-    exec_batch(repo, sql, rows, fn r ->
-      ip = to_string(get_val(r, :ip_address, ""))
-      ip_version = if String.contains?(ip, ":"), do: 6, else: 4
+    deduped =
+      Enum.uniq_by(rows, fn r ->
+        {to_string(get_val(r, :vrf, "default") || "default"),
+         to_string(get_val(r, :ip_address, "") || "")}
+      end)
 
-      [
-        device_uid,
-        to_string(get_val(r, :vrf, "default")),
-        ip,
-        get_val(r, :ip_version, ip_version),
-        normalize_mac(get_val(r, :mac_address, "")),
-        get_val(r, :if_index),
-        get_val(r, :if_name),
-        get_val(r, :vlan_id),
-        to_string(get_val(r, :entry_type, "dynamic")),
-        generation,
-        now,
-        Jason.encode!(get_val(r, :metadata, %{}))
-      ]
-    end)
+    exec_chunked_insert(
+      repo,
+      "platform.device_arp_entries",
+      cols,
+      conflict,
+      deduped,
+      fn r ->
+        ip = to_string(get_val(r, :ip_address, "") || "")
+        ip_version = if String.contains?(ip, ":"), do: 6, else: 4
+
+        [
+          device_uid,
+          to_string(get_val(r, :vrf, "default") || "default"),
+          ip,
+          get_val(r, :ip_version, ip_version) || ip_version,
+          Mac.canonicalize(get_val(r, :mac_address, "")),
+          get_val(r, :if_index),
+          get_val(r, :if_name),
+          get_val(r, :vlan_id),
+          to_string(get_val(r, :entry_type, "unknown") || "unknown"),
+          generation,
+          observed_at,
+          normalize_map(get_val(r, :metadata, %{})),
+          now,
+          now
+        ]
+      end,
+      [12]
+    )
   end
 
-  defp upsert_fdb_entries(_repo, _device_uid, _gen, _now, []), do: :ok
+  defp upsert_fdb_entries(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
 
-  defp upsert_fdb_entries(repo, device_uid, generation, now, rows) do
-    sql = """
-    INSERT INTO platform.device_fdb_entries (
-      id, device_uid, vlan_id, mac_address, if_index, if_name, bridge_port,
-      entry_status, last_seen_generation, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $9, $9)
+  defp upsert_fdb_entries(repo, device_uid, generation, observed_at, now, rows) do
+    cols =
+      "id, device_uid, vlan_id, mac_address, if_index, if_name, bridge_port, " <>
+        "entry_status, last_seen_generation, observed_at, metadata, inserted_at, updated_at"
+
+    conflict = """
     ON CONFLICT (device_uid, vlan_id, mac_address, if_name) DO UPDATE SET
       if_index = EXCLUDED.if_index,
       bridge_port = EXCLUDED.bridge_port,
       entry_status = EXCLUDED.entry_status,
-      last_seen_generation = GREATEST(EXCLUDED.last_seen_generation, platform.device_fdb_entries.last_seen_generation),
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.device_fdb_entries.observed_at),
-      metadata = EXCLUDED.metadata,
+      last_seen_generation = EXCLUDED.last_seen_generation,
+      observed_at = EXCLUDED.observed_at,
+      metadata = platform.device_fdb_entries.metadata || EXCLUDED.metadata,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.last_seen_generation > platform.device_fdb_entries.last_seen_generation
+       OR (EXCLUDED.last_seen_generation = platform.device_fdb_entries.last_seen_generation
+           AND EXCLUDED.observed_at >= platform.device_fdb_entries.observed_at)
     """
 
-    exec_batch(repo, sql, rows, fn r ->
-      [
-        device_uid,
-        get_val(r, :vlan_id, 0),
-        normalize_mac(get_val(r, :mac_address, "")),
-        get_val(r, :if_index),
-        to_string(get_val(r, :if_name, "")),
-        get_val(r, :bridge_port),
-        to_string(get_val(r, :entry_status, "learned")),
-        generation,
-        now,
-        Jason.encode!(get_val(r, :metadata, %{}))
-      ]
-    end)
+    deduped =
+      Enum.uniq_by(rows, fn r ->
+        {get_val(r, :vlan_id, 0) || 0, Mac.canonicalize(get_val(r, :mac_address, "")),
+         to_string(get_val(r, :if_name, "") || "")}
+      end)
+
+    exec_chunked_insert(
+      repo,
+      "platform.device_fdb_entries",
+      cols,
+      conflict,
+      deduped,
+      fn r ->
+        [
+          device_uid,
+          get_val(r, :vlan_id, 0) || 0,
+          Mac.canonicalize(get_val(r, :mac_address, "")),
+          get_val(r, :if_index),
+          to_string(get_val(r, :if_name, "") || ""),
+          get_val(r, :bridge_port),
+          to_string(get_val(r, :entry_status, "unknown") || "unknown"),
+          generation,
+          observed_at,
+          normalize_map(get_val(r, :metadata, %{})),
+          now,
+          now
+        ]
+      end,
+      [10]
+    )
   end
 
-  defp upsert_lag_members(_repo, _device_uid, _gen, _now, []), do: :ok
+  defp upsert_lag_members(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
 
-  defp upsert_lag_members(repo, device_uid, generation, now, rows) do
-    sql = """
-    INSERT INTO platform.interface_lag_members (
-      id, device_uid, lag_if_index, lag_if_name, member_if_index, member_if_name,
-      lacp_state, oper_state, source, last_seen_generation, observed_at, metadata,
-      inserted_at, updated_at
-    )
-    VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $10, $10)
+  defp upsert_lag_members(repo, device_uid, generation, observed_at, now, rows) do
+    cols =
+      "id, device_uid, lag_if_index, lag_if_name, member_if_index, member_if_name, " <>
+        "lacp_state, oper_state, source, last_seen_generation, observed_at, metadata, " <>
+        "inserted_at, updated_at"
+
+    conflict = """
     ON CONFLICT (device_uid, lag_if_name, member_if_name) DO UPDATE SET
       lag_if_index = EXCLUDED.lag_if_index,
       member_if_index = EXCLUDED.member_if_index,
       lacp_state = EXCLUDED.lacp_state,
       oper_state = EXCLUDED.oper_state,
       source = EXCLUDED.source,
-      last_seen_generation = GREATEST(EXCLUDED.last_seen_generation, platform.interface_lag_members.last_seen_generation),
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.interface_lag_members.observed_at),
-      metadata = EXCLUDED.metadata,
+      last_seen_generation = EXCLUDED.last_seen_generation,
+      observed_at = EXCLUDED.observed_at,
+      metadata = platform.interface_lag_members.metadata || EXCLUDED.metadata,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.last_seen_generation > platform.interface_lag_members.last_seen_generation
+       OR (EXCLUDED.last_seen_generation = platform.interface_lag_members.last_seen_generation
+           AND EXCLUDED.observed_at >= platform.interface_lag_members.observed_at)
     """
 
-    exec_batch(repo, sql, rows, fn r ->
-      [
-        device_uid,
-        get_val(r, :lag_if_index),
-        to_string(get_val(r, :lag_if_name, "")),
-        get_val(r, :member_if_index),
-        to_string(get_val(r, :member_if_name, "")),
-        to_string(get_val(r, :lacp_state, "unknown")),
-        to_string(get_val(r, :oper_state, "unknown")),
-        to_string(get_val(r, :source, "snmp")),
-        generation,
-        now,
-        Jason.encode!(get_val(r, :metadata, %{}))
-      ]
-    end)
+    deduped =
+      Enum.uniq_by(rows, fn r ->
+        {to_string(get_val(r, :lag_if_name, "") || ""),
+         to_string(get_val(r, :member_if_name, "") || "")}
+      end)
+
+    exec_chunked_insert(
+      repo,
+      "platform.interface_lag_members",
+      cols,
+      conflict,
+      deduped,
+      fn r ->
+        [
+          device_uid,
+          get_val(r, :lag_if_index),
+          to_string(get_val(r, :lag_if_name, "") || ""),
+          get_val(r, :member_if_index),
+          to_string(get_val(r, :member_if_name, "") || ""),
+          to_string(get_val(r, :lacp_state, "unknown") || "unknown"),
+          to_string(get_val(r, :oper_state, "unknown") || "unknown"),
+          to_string(get_val(r, :source, "snmp") || "snmp"),
+          generation,
+          observed_at,
+          normalize_map(get_val(r, :metadata, %{})),
+          now,
+          now
+        ]
+      end,
+      [11]
+    )
   end
 
-  defp exec_batch(repo, sql, rows, params_fn) do
-    Enum.reduce_while(rows, :ok, fn row, :ok ->
-      case repo.query(sql, params_fn.(row)) do
+  defp exec_chunked_insert(repo, table, cols, conflict, rows, params_fn, jsonb_positions) do
+    jsonb_set = MapSet.new(jsonb_positions)
+
+    rows
+    |> Enum.chunk_every(@batch_chunk_size)
+    |> Enum.reduce_while(:ok, fn chunk, :ok ->
+      {tuples_sql, flat_params, _} =
+        Enum.reduce(chunk, {[], [], 1}, fn row, {sql_acc, p_acc, next_idx} ->
+          row_params = params_fn.(row)
+          arity = length(row_params)
+
+          placeholders =
+            row_params
+            |> Enum.with_index(1)
+            |> Enum.map_join(", ", fn {_val, col_pos} ->
+              param_num = next_idx + col_pos - 1
+
+              if MapSet.member?(jsonb_set, col_pos) do
+                "$#{param_num}::jsonb"
+              else
+                "$#{param_num}"
+              end
+            end)
+
+          tuple = "(gen_random_uuid(), #{placeholders})"
+          {[tuple | sql_acc], p_acc ++ row_params, next_idx + arity}
+        end)
+
+      values_sql = tuples_sql |> Enum.reverse() |> Enum.join(", ")
+      sql = "INSERT INTO #{table} (#{cols}) VALUES #{values_sql} #{conflict}"
+
+      case repo.query(sql, flat_params) do
         {:ok, _} -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end
+
+  defp normalize_table_flags(map) when is_map(map) do
+    Enum.reduce(@all_tables, %{}, fn key, acc ->
+      val = Map.get(map, key) == true or Map.get(map, Atom.to_string(key)) == true
+      Map.put(acc, key, val)
+    end)
+  end
+
+  defp normalize_table_flags(_), do: %{}
+
+  defp normalize_string_list(list) when is_list(list) do
+    list
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(&to_string/1)
+  end
+
+  defp normalize_string_list(_), do: []
+
+  defp normalize_map(map) when is_map(map), do: map
+  defp normalize_map(_), do: %{}
+
+  defp parse_generation(gen) when is_integer(gen), do: gen
+
+  defp parse_generation(gen) when is_binary(gen) do
+    case Integer.parse(String.trim(gen)) do
+      {int, ""} -> int
+      _ -> 0
+    end
+  end
+
+  defp parse_generation(_), do: 0
+
+  defp parse_timestamp(%DateTime{} = dt), do: dt
+
+  defp parse_timestamp(raw) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _} -> dt
+      _ -> nil
+    end
+  end
+
+  defp parse_timestamp(_), do: nil
 
   defp get_list(map, key) do
     case Map.get(map, key) || Map.get(map, Atom.to_string(key)) do
@@ -403,11 +593,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
 
   defp get_val(map, key, default \\ nil) do
     case Map.fetch(map, key) do
+      {:ok, nil} -> default
       {:ok, val} -> val
       :error -> Map.get(map, Atom.to_string(key), default)
     end
   end
-
-  defp normalize_mac(mac) when is_binary(mac), do: mac |> String.trim() |> String.downcase()
-  defp normalize_mac(_), do: ""
 end

@@ -264,7 +264,48 @@ defmodule ServiceRadar.Gnmi.Presets do
     [
       %{
         "path" =>
-          "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes",
+          "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/received",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/sent",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/received/UPDATE",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/sent/UPDATE",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance/protocols/protocol/isis/interfaces/interface/levels/level/adjacencies/adjacency/state/count",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
+          "/network-instances/network-instance/protocols/protocol/ospfv2/areas/area/interfaces/interface/neighbors/neighbor/state/count",
+        "mode" => "SAMPLE",
+        "sample_interval_ns" => sample_ns,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" => "/bfd/interfaces/interface/peers/peer/state/session-up",
         "mode" => "SAMPLE",
         "sample_interval_ns" => sample_ns,
         "heartbeat_interval_ns" => heartbeat_ns

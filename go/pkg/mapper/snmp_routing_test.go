@@ -47,7 +47,93 @@ func TestParseBGPPeersFromPDUs(t *testing.T) {
 	assert.Equal(t, "snmp", peers[0].Source)
 }
 
-func TestParseISISOSPFAndBFDSnapshots(t *testing.T) {
+func TestParseVendorBGPv2IPv6Peers(t *testing.T) {
+	// Cisco BGP v2 index: type=2 (IPv6), len=16, 2001:db8::2
+	ipv6Suffix := ".2.16.32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.2"
+	peers := parseVendorBGPv2PeersFromPDUs(
+		oidCiscoBGPPeer2State,
+		oidCiscoBGPPeer2RemoteAs,
+		oidCiscoBGPPeer2InUpdates,
+		oidCiscoBGPPeer2OutUpdates,
+		oidCiscoBGPPeer2Uptime,
+		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2State + ipv6Suffix, Type: gosnmp.Integer, Value: 6}},
+		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2RemoteAs + ipv6Suffix, Type: gosnmp.Integer, Value: 64501}},
+		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2InUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(75)}},
+		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2OutUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(30)}},
+		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2Uptime + ipv6Suffix, Type: gosnmp.Gauge32, Value: uint32(1800)}},
+	)
+
+	require.Len(t, peers, 1)
+	assert.Equal(t, "2001:db8::2", peers[0].PeerIP)
+	assert.Equal(t, int64(64501), peers[0].RemoteASN)
+	assert.Equal(t, "established", peers[0].State)
+	assert.Equal(t, int64(75), peers[0].UpdatesIn)
+	assert.Equal(t, int64(30), peers[0].UpdatesOut)
+	assert.Equal(t, int64(1800), peers[0].UptimeSeconds)
+}
+
+func TestParseOSPFCompositeIndexAndOSPFv3(t *testing.T) {
+	ifNames := map[int32]string{
+		512: "Ethernet512",
+		10:  "Ethernet1/10",
+	}
+	areaByKey := map[string]string{
+		"ip:192.0.2.2": "0.0.0.1",
+		"ip:198.0.2.2": "0.0.0.2",
+		"if:512":       "0.0.0.5",
+	}
+
+	// Two neighbors differing ONLY in first octet (192.0.2.2 vs 198.0.2.2) plus addressless ifIndex > 255
+	ospf := parseOSPFNeighborsWithContext(
+		[]gosnmp.SnmpPDU{
+			{Name: oidOSPFNbrIPAddr + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
+			{Name: oidOSPFNbrIPAddr + ".198.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("198.0.2.2")},
+			{Name: oidOSPFNbrIPAddr + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidOSPFNbrRtrID + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
+			{Name: oidOSPFNbrRtrID + ".198.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("198.0.2.2")},
+			{Name: oidOSPFNbrRtrID + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidOSPFNbrState + ".192.0.2.2.0", Type: gosnmp.Integer, Value: 8},
+			{Name: oidOSPFNbrState + ".198.0.2.2.0", Type: gosnmp.Integer, Value: 4},
+			{Name: oidOSPFNbrState + ".203.0.113.5.512", Type: gosnmp.Integer, Value: 8},
+		},
+		ifNames,
+		areaByKey,
+	)
+
+	require.Len(t, ospf, 3)
+	assert.Equal(t, "192.0.2.2", ospf[0].NeighborIP)
+	assert.Equal(t, "0.0.0.1", ospf[0].LevelOrArea)
+	assert.Equal(t, "full", ospf[0].State)
+
+	assert.Equal(t, "198.0.2.2", ospf[1].NeighborIP)
+	assert.Equal(t, "0.0.0.2", ospf[1].LevelOrArea)
+	assert.Equal(t, "twoWay", ospf[1].State)
+
+	assert.Equal(t, "203.0.113.5", ospf[2].NeighborIP)
+	assert.Equal(t, "Ethernet512", ospf[2].InterfaceName)
+	assert.Equal(t, "0.0.0.5", ospf[2].LevelOrArea)
+	assert.Equal(t, "full", ospf[2].State)
+
+	// OSPFv3 neighbor: ifIndex=10, instId=0, rtrId=3221225986 (192.0.2.2)
+	ospfv3 := parseOSPFv3NeighborsFromPDUs(
+		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrRtrID + ".10.0.3221225986", Type: gosnmp.Gauge32, Value: uint32(3221225986)}},
+		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrAddress + ".10.0.3221225986", Type: gosnmp.OctetString, Value: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}}},
+		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrState + ".10.0.3221225986", Type: gosnmp.Integer, Value: 8}},
+		ifNames,
+	)
+	require.Len(t, ospfv3, 1)
+	assert.Equal(t, "ospfv3", ospfv3[0].Protocol)
+	assert.Equal(t, "Ethernet1/10", ospfv3[0].InterfaceName)
+	assert.Equal(t, "192.0.2.2", ospfv3[0].NeighborID)
+	assert.Equal(t, "2001:db8::2", ospfv3[0].NeighborIP)
+	assert.Equal(t, "full", ospfv3[0].State)
+}
+
+func TestParseISISBFDAndL2VPNServices(t *testing.T) {
 	isis := parseISISAdjacenciesFromPDUs(
 		[]gosnmp.SnmpPDU{{Name: oidISISAdjState + ".1.1", Type: gosnmp.Integer, Value: 3}},
 		[]gosnmp.SnmpPDU{{Name: oidISISAdjNeighSysID + ".1.1", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x02}}},
@@ -58,15 +144,6 @@ func TestParseISISOSPFAndBFDSnapshots(t *testing.T) {
 	assert.Equal(t, "L2", isis[0].LevelOrArea)
 	assert.Equal(t, "up", isis[0].State)
 
-	ospf := parseOSPFNeighborsFromPDUs(
-		[]gosnmp.SnmpPDU{{Name: oidOSPFNbrIPAddr + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")}},
-		[]gosnmp.SnmpPDU{{Name: oidOSPFNbrRtrID + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")}},
-		[]gosnmp.SnmpPDU{{Name: oidOSPFNbrState + ".192.0.2.2.0", Type: gosnmp.Integer, Value: 8}},
-	)
-	require.Len(t, ospf, 1)
-	assert.Equal(t, "ospf", ospf[0].Protocol)
-	assert.Equal(t, "full", ospf[0].State)
-
 	bfd := parseBFDSessionsFromPDUs(
 		[]gosnmp.SnmpPDU{{Name: oidBFDSessState + ".42", Type: gosnmp.Integer, Value: 4}},
 		[]gosnmp.SnmpPDU{{Name: oidBFDSessDiag + ".42", Type: gosnmp.Integer, Value: 0}},
@@ -75,4 +152,54 @@ func TestParseISISOSPFAndBFDSnapshots(t *testing.T) {
 	require.Len(t, bfd, 1)
 	assert.Equal(t, "192.0.2.2", bfd[0].RemoteIP)
 	assert.Equal(t, "up", bfd[0].State)
+
+	services := parseL2VPNServicesFromPDUs(
+		map[int32]string{10: "Ethernet1/10"},
+		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfRD + ".4.99.111.114.112", Type: gosnmp.OctetString, Value: []byte("64500:100")}},
+		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfOperState + ".4.99.111.114.112", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfActiveIfs + ".4.99.111.114.112", Type: gosnmp.Gauge32, Value: uint32(2)}},
+		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNIfConfRowStatus + ".4.99.111.114.112.10", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidPWName + ".7", Type: gosnmp.OctetString, Value: []byte("VPWS-7")}},
+		[]gosnmp.SnmpPDU{{Name: oidPWOperStatus + ".7", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidPWAdminStatus + ".7", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidPWPeerAddr + ".7", Type: gosnmp.OctetString, Value: []byte{198, 51, 100, 9}}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigName + ".1001", Type: gosnmp.OctetString, Value: []byte("VPLS-1001")}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigAdminStatus + ".1001", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusOperStatus + ".1001", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusPeerCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(4)}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusMacCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(950)}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigMacLimit + ".1001", Type: gosnmp.Gauge32, Value: uint32(1000)}},
+		[]gosnmp.SnmpPDU{{Name: oidVPLSPwBindRowStatus + ".1001.7", Type: gosnmp.Integer, Value: 1}},
+		[]gosnmp.SnmpPDU{{Name: oidSPBMTopSrvIsid + ".1.100", Type: gosnmp.Gauge32, Value: uint32(100)}},
+	)
+
+	require.Len(t, services, 4)
+	byType := map[string]L2VPNServiceSnapshot{}
+	for _, s := range services {
+		byType[s.ServiceType] = s
+	}
+
+	vpls := byType["vpls"]
+	assert.Equal(t, "VPLS-1001", vpls.ServiceName)
+	assert.Equal(t, 4, vpls.PECount)
+	assert.Equal(t, int64(950), vpls.MACFDBCount)
+	require.NotNil(t, vpls.MACFDBLimit)
+	assert.Equal(t, int64(1000), *vpls.MACFDBLimit)
+	require.Len(t, vpls.AttachmentCircuits, 1)
+	assert.Equal(t, "198.51.100.9", vpls.AttachmentCircuits[0].PeerIP)
+
+	spbm := byType["spbm"]
+	assert.Equal(t, "SPBM-ISID-100", spbm.ServiceName)
+	assert.Equal(t, 1, spbm.PECount)
+
+	vrf := byType["vrf"]
+	assert.Equal(t, "corp", vrf.ServiceName)
+	assert.Equal(t, "64500:100", vrf.VrfRD)
+	assert.Equal(t, 2, vrf.PECount)
+	require.Len(t, vrf.AttachmentCircuits, 1)
+	assert.Equal(t, "Ethernet1/10", vrf.AttachmentCircuits[0].InterfaceName)
+
+	vpws := byType["vpws"]
+	assert.Equal(t, "VPWS-7", vpws.ServiceName)
+	assert.Equal(t, 1, vpws.PECount)
 }

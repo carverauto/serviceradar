@@ -301,6 +301,54 @@ func (s *MapperService) AckRunReports(acked []RunReportAck) {
 	publisher.AckRunReports(acked)
 }
 
+func (s *MapperService) PeekL2Snapshots() []*mapper.L2InventorySnapshot {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return nil
+	}
+
+	return publisher.PeekL2Snapshots()
+}
+
+func (s *MapperService) AckL2Snapshots(acked []SnapshotAck) {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return
+	}
+
+	publisher.AckL2Snapshots(acked)
+}
+
+func (s *MapperService) PeekRoutingSnapshots() []*mapper.RoutingSnapshot {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return nil
+	}
+
+	return publisher.PeekRoutingSnapshots()
+}
+
+func (s *MapperService) AckRoutingSnapshots(acked []SnapshotAck) {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return
+	}
+
+	publisher.AckRoutingSnapshots(acked)
+}
+
 func (s *MapperService) DrainResults(max int) ([]map[string]interface{}, bool) {
 	s.mu.RLock()
 	publisher := s.publisher
@@ -355,24 +403,34 @@ type RunReportAck struct {
 	DiscoveryID string
 }
 
+// SnapshotAck identifies a specific per-device L2 or routing snapshot delivered to the gateway.
+type SnapshotAck struct {
+	DeviceUID  string
+	Generation int64
+}
+
 // MapperResultPublisher buffers discovered devices for push-based ingestion.
 type MapperResultPublisher struct {
+	hardwareTelemetry []mapper.HardwareMetricEnvelope
 	mu                sync.Mutex
 	results           []map[string]interface{}
 	ifaces            []map[string]interface{}
 	links             []map[string]interface{}
-	hardwareTelemetry []mapper.HardwareMetricEnvelope
 	runReports        map[string]*mapper.RunReport
+	l2Snapshots       map[string]*mapper.L2InventorySnapshot
+	routingSnapshots  map[string]*mapper.RoutingSnapshot
 	seq               uint64
 }
 
 func NewMapperResultPublisher() *MapperResultPublisher {
 	return &MapperResultPublisher{
+		hardwareTelemetry: make([]mapper.HardwareMetricEnvelope, 0, 256),
 		results:           make([]map[string]interface{}, 0, 256),
 		ifaces:            make([]map[string]interface{}, 0, 256),
 		links:             make([]map[string]interface{}, 0, 256),
-		hardwareTelemetry: make([]mapper.HardwareMetricEnvelope, 0, 256),
 		runReports:        make(map[string]*mapper.RunReport),
+		l2Snapshots:       make(map[string]*mapper.L2InventorySnapshot),
+		routingSnapshots:  make(map[string]*mapper.RoutingSnapshot),
 	}
 }
 
@@ -560,6 +618,128 @@ func (p *MapperResultPublisher) AckRunReports(acked []RunReportAck) {
 			if cur != nil && cur.DiscoveryID == ack.DiscoveryID {
 				delete(p.runReports, key)
 			}
+		}
+	}
+}
+
+// PublishL2Inventory implements mapper.L2InventoryPublisher, retaining the latest
+// bounded L2 switching snapshot per device until acknowledged by PushLoop.
+func (p *MapperResultPublisher) PublishL2Inventory(_ context.Context, snapshot *mapper.L2InventorySnapshot) error {
+	if snapshot == nil || strings.TrimSpace(snapshot.DeviceUID) == "" {
+		return nil
+	}
+
+	snapCopy := *snapshot
+	p.mu.Lock()
+	if p.l2Snapshots == nil {
+		p.l2Snapshots = make(map[string]*mapper.L2InventorySnapshot)
+	}
+	p.l2Snapshots[snapCopy.DeviceUID] = &snapCopy
+	p.seq++
+	p.mu.Unlock()
+
+	return nil
+}
+
+// PeekL2Snapshots returns copies of pending L2 snapshots without removing them.
+func (p *MapperResultPublisher) PeekL2Snapshots() []*mapper.L2InventorySnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.l2Snapshots) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(p.l2Snapshots))
+	for k := range p.l2Snapshots {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]*mapper.L2InventorySnapshot, 0, len(keys))
+	for _, k := range keys {
+		if snap := p.l2Snapshots[k]; snap != nil {
+			cp := *snap
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+// AckL2Snapshots removes delivered L2 snapshots matching (DeviceUID, Generation).
+func (p *MapperResultPublisher) AckL2Snapshots(acked []SnapshotAck) {
+	if len(acked) == 0 {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, ack := range acked {
+		cur := p.l2Snapshots[ack.DeviceUID]
+		if cur != nil && cur.Generation == ack.Generation {
+			delete(p.l2Snapshots, ack.DeviceUID)
+		}
+	}
+}
+
+// PublishRoutingSnapshot implements mapper.RoutingSnapshotPublisher, retaining
+// the latest control-plane routing snapshot per device until acknowledged.
+func (p *MapperResultPublisher) PublishRoutingSnapshot(_ context.Context, snapshot *mapper.RoutingSnapshot) error {
+	if snapshot == nil || strings.TrimSpace(snapshot.DeviceUID) == "" {
+		return nil
+	}
+
+	snapCopy := *snapshot
+	p.mu.Lock()
+	if p.routingSnapshots == nil {
+		p.routingSnapshots = make(map[string]*mapper.RoutingSnapshot)
+	}
+	p.routingSnapshots[snapCopy.DeviceUID] = &snapCopy
+	p.seq++
+	p.mu.Unlock()
+
+	return nil
+}
+
+// PeekRoutingSnapshots returns copies of pending routing snapshots without removing them.
+func (p *MapperResultPublisher) PeekRoutingSnapshots() []*mapper.RoutingSnapshot {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.routingSnapshots) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(p.routingSnapshots))
+	for k := range p.routingSnapshots {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make([]*mapper.RoutingSnapshot, 0, len(keys))
+	for _, k := range keys {
+		if snap := p.routingSnapshots[k]; snap != nil {
+			cp := *snap
+			out = append(out, &cp)
+		}
+	}
+	return out
+}
+
+// AckRoutingSnapshots removes delivered routing snapshots matching (DeviceUID, ObservedAt).
+func (p *MapperResultPublisher) AckRoutingSnapshots(acked []SnapshotAck) {
+	if len(acked) == 0 {
+		return
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	for _, ack := range acked {
+		cur := p.routingSnapshots[ack.DeviceUID]
+		if cur != nil && cur.ObservedAt.UnixNano() == ack.Generation {
+			delete(p.routingSnapshots, ack.DeviceUID)
 		}
 	}
 }

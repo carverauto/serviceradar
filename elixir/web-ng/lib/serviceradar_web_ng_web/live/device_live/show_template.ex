@@ -45,6 +45,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.EventsData
+  alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
@@ -233,6 +234,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             has_hardware_health={@has_hardware_health}
             has_hardware_inventory={@has_hardware_inventory}
             power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
+            can_view_l2={RBAC.can?(@current_scope, "devices.view")}
+            can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
           />
 
           <div :if={@active_tab == "details"}>
@@ -527,6 +530,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               gnmi_probe_error={@gnmi_probe_error}
               snmp_polling_source={@snmp_polling_source}
               interface_metrics_busy={@interface_metrics_busy}
+              lag_members_by_interface={Map.get(assigns, :lag_members_by_interface, %{})}
+            />
+          </div>
+
+          <div :if={@active_tab == "l2" and RBAC.can?(@current_scope, "devices.view")}>
+            <RoutingL2Components.l2_switching_panel
+              subtab={Map.get(assigns, :l2_subtab, "vlans")}
+              vlans={Map.get(assigns, :device_l2_vlans, [])}
+              stp_ports={Map.get(assigns, :device_l2_stp_ports, [])}
+              arp_entries={Map.get(assigns, :device_l2_arp_entries, [])}
+              fdb_entries={Map.get(assigns, :device_l2_fdb_entries, [])}
+              neighbours={Map.get(assigns, :device_l2_neighbours, [])}
+            />
+          </div>
+
+          <div :if={@active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")}>
+            <RoutingL2Components.device_routing_panel
+              bgp_peers={Map.get(assigns, :device_routing_bgp, [])}
+              igp_adjacencies={Map.get(assigns, :device_routing_igp, [])}
+              bfd_sessions={Map.get(assigns, :device_routing_bfd, [])}
+              l2vpn_services={Map.get(assigns, :device_routing_l2vpn, [])}
             />
           </div>
 

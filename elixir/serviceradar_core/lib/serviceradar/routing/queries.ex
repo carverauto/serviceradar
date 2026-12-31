@@ -21,11 +21,13 @@ defmodule ServiceRadar.Routing.Queries do
   def list_bgp_peers(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(p in BgpPeer,
         order_by: [asc: p.device_uid, asc: p.vrf, asc: p.peer_ip],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:vrf, get_param(filters, :vrf))
@@ -40,11 +42,13 @@ defmodule ServiceRadar.Routing.Queries do
   def list_igp_adjacencies(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(a in IgpAdjacency,
         order_by: [asc: a.device_uid, asc: a.protocol, asc: a.interface_name, asc: a.neighbor_id],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:protocol, get_param(filters, :protocol))
@@ -57,11 +61,13 @@ defmodule ServiceRadar.Routing.Queries do
   def list_bfd_sessions(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(s in BfdSession,
         order_by: [desc: s.is_flapping, desc: s.flaps_1h, asc: s.device_uid, asc: s.remote_ip],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:state, get_param(filters, :state))
@@ -77,17 +83,125 @@ defmodule ServiceRadar.Routing.Queries do
   def list_l2vpn_services(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(s in L2vpnService,
         order_by: [asc: s.device_uid, asc: s.service_type, asc: s.service_name],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:service_type, get_param(filters, :service_type))
       |> maybe_eq(:oper_state, get_param(filters, :oper_state))
 
     query |> repo.all() |> Enum.map(&l2vpn_to_map/1)
+  end
+
+  @doc """
+  Computes BFD device/OS health breakdowns and multi-period state counts (`1h`,
+  `24h`, `7d`) for the BFD Session Monitor UI and API.
+  """
+  @spec bfd_health_summary(keyword()) :: map()
+  def bfd_health_summary(opts \\ []) do
+    repo = Keyword.get(opts, :repo, Repo)
+
+    sql = """
+    SELECT
+      COALESCE(NULLIF(d.os->>'name', ''), NULLIF(d.vendor_name, ''), 'Unknown OS') AS os_name,
+      COUNT(*)::bigint AS total,
+      COUNT(*) FILTER (WHERE lower(s.state) = 'up')::bigint AS up_count,
+      COUNT(*) FILTER (WHERE lower(s.state) <> 'up')::bigint AS down_count,
+      COUNT(*) FILTER (WHERE s.is_flapping)::bigint AS flapping_count,
+      COALESCE(SUM(s.flaps_1h), 0)::bigint AS flaps_1h,
+      COALESCE(SUM(s.flaps_24h), 0)::bigint AS flaps_24h
+    FROM platform.routing_bfd_sessions s
+    LEFT JOIN platform.ocsf_devices d ON d.uid = s.device_uid
+    GROUP BY 1
+    ORDER BY flapping_count DESC, down_count DESC, total DESC
+    """
+
+    by_os =
+      case repo.query(sql, []) do
+        {:ok, %{rows: rows}} ->
+          Enum.map(rows, fn [os_name, total, up, down, flapping, f1h, f24h] ->
+            %{
+              os_name: os_name,
+              total: total || 0,
+              up: up || 0,
+              down: down || 0,
+              flapping: flapping || 0,
+              flaps_1h: f1h || 0,
+              flaps_24h: f24h || 0
+            }
+          end)
+
+        _ ->
+          []
+      end
+
+    totals =
+      Enum.reduce(by_os, %{total: 0, up: 0, down: 0, flapping: 0, flaps_1h: 0, flaps_24h: 0}, fn row,
+                                                                                                 acc ->
+        %{
+          total: acc.total + row.total,
+          up: acc.up + row.up,
+          down: acc.down + row.down,
+          flapping: acc.flapping + row.flapping,
+          flaps_1h: acc.flaps_1h + row.flaps_1h,
+          flaps_24h: acc.flaps_24h + row.flaps_24h
+        }
+      end)
+
+    periods =
+      [
+        %{period: "1h", up: totals.up, down: totals.down, flaps: totals.flaps_1h},
+        %{period: "24h", up: totals.up, down: totals.down, flaps: totals.flaps_24h},
+        %{
+          period: "7d",
+          up: totals.up,
+          down: totals.down,
+          flaps: totals.flaps_24h
+        }
+      ]
+
+    %{totals: totals, by_os: by_os, periods: periods}
+  end
+
+  @doc """
+  Returns recent BGP update series points keyed by `{device_uid, peer_ip}` for
+  sparkline rendering.
+  """
+  @spec bgp_update_sparklines([map()], keyword()) :: %{{String.t(), String.t()} => [number()]}
+  def bgp_update_sparklines(peers, opts \\ []) when is_list(peers) do
+    repo = Keyword.get(opts, :repo, Repo)
+    device_uids = peers |> Enum.map(& &1.device_uid) |> Enum.uniq()
+
+    if device_uids == [] do
+      %{}
+    else
+      sql = """
+      SELECT device_id, COALESCE(target_device_ip, tags->>'peer_ip', '') AS peer_ip, value
+      FROM platform.timeseries_metrics
+      WHERE metric_name IN ('routing.bgp.updates_in', 'routing.bgp.updates_out')
+        AND device_id = ANY($1)
+        AND "timestamp" >= now() - interval '24 hours'
+      ORDER BY "timestamp" ASC
+      LIMIT 2000
+      """
+
+      case repo.query(sql, [device_uids]) do
+        {:ok, %{rows: rows}} ->
+          rows
+          |> Enum.group_by(fn [dev, peer, _val] -> {dev, peer} end, fn [_dev, _peer, val] ->
+            val || 0.0
+          end)
+          |> Map.new(fn {k, vals} -> {k, Enum.take(vals, -12)} end)
+
+        _ ->
+          %{}
+      end
+    end
   end
 
   @doc "Computes MAC FDB utilization percentage (0.0..100.0) or nil if unlimited."
@@ -112,7 +226,7 @@ defmodule ServiceRadar.Routing.Queries do
       state: p.state,
       admin_status: p.admin_status,
       source: p.source,
-      address_families: p.address_families,
+      address_families: p.address_families || %{},
       prefixes_received: p.prefixes_received,
       prefixes_accepted: p.prefixes_accepted,
       prefixes_advertised: p.prefixes_advertised,
@@ -122,7 +236,7 @@ defmodule ServiceRadar.Routing.Queries do
       last_error: p.last_error,
       last_transition_at: p.last_transition_at,
       observed_at: p.observed_at,
-      metadata: p.metadata
+      metadata: p.metadata || %{}
     }
   end
 
@@ -142,7 +256,7 @@ defmodule ServiceRadar.Routing.Queries do
       source: a.source,
       last_transition_at: a.last_transition_at,
       observed_at: a.observed_at,
-      metadata: a.metadata
+      metadata: a.metadata || %{}
     }
   end
 
@@ -167,7 +281,7 @@ defmodule ServiceRadar.Routing.Queries do
       source: s.source,
       last_transition_at: s.last_transition_at,
       observed_at: s.observed_at,
-      metadata: s.metadata
+      metadata: s.metadata || %{}
     }
   end
 
@@ -182,13 +296,13 @@ defmodule ServiceRadar.Routing.Queries do
       oper_state: s.oper_state,
       admin_state: s.admin_state,
       pe_count: s.pe_count,
-      attachment_circuits: s.attachment_circuits,
+      attachment_circuits: s.attachment_circuits || [],
       mac_fdb_count: s.mac_fdb_count,
       mac_fdb_limit: s.mac_fdb_limit,
       mac_fdb_utilization_pct: mac_fdb_utilization_pct(s.mac_fdb_count, s.mac_fdb_limit),
       source: s.source,
       observed_at: s.observed_at,
-      metadata: s.metadata
+      metadata: s.metadata || %{}
     }
   end
 
@@ -231,6 +345,17 @@ defmodule ServiceRadar.Routing.Queries do
   end
 
   defp clamp_limit(_), do: @default_limit
+
+  defp clamp_offset(offset) when is_integer(offset) and offset >= 0, do: offset
+
+  defp clamp_offset(offset) when is_binary(offset) do
+    case Integer.parse(String.trim(offset)) do
+      {int, ""} when int >= 0 -> int
+      _ -> 0
+    end
+  end
+
+  defp clamp_offset(_), do: 0
 
   defp get_param(filters, key) when is_list(filters), do: Keyword.get(filters, key)
 

@@ -344,7 +344,7 @@ defmodule ServiceRadar.EventWriter.Config.Streams do
   def routing_telemetry_stream do
     %{
       name: "ROUTING_TELEMETRY",
-      stream_name: "routing_telemetry",
+      stream_name: "ROUTING_TELEMETRY",
       subject: "routing.telemetry.>",
       stream_retention: "limits",
       stream_storage: "file",

@@ -22,6 +22,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:has_hardware_health, :boolean, default: false)
   attr(:has_hardware_inventory, :boolean, default: false)
   attr(:power_tab_visible, :boolean, default: false)
+  attr(:can_view_l2, :boolean, default: false)
+  attr(:can_view_routing, :boolean, default: false)
 
   def device_tabs(assigns) do
     ~H"""
@@ -174,6 +176,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
         class={["sr-ui-tab", @active_tab == "hardware_inventory" && "sr-ui-tab-active"]}
       >
         <.icon name="hero-server" class="size-4 mr-1.5" /> Inventory
+      </button>
+      <button
+        :if={@can_view_l2}
+        id="device-tab-l2"
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="l2"
+        class={["sr-ui-tab", @active_tab == "l2" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-squares-plus" class="size-4 mr-1.5" /> L2 Switching
+      </button>
+      <button
+        :if={@can_view_routing}
+        id="device-tab-routing"
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="routing"
+        class={["sr-ui-tab", @active_tab == "routing" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-globe-alt" class="size-4 mr-1.5" /> Routing
       </button>
       <button
         type="button"

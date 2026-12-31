@@ -24,62 +24,11 @@ defmodule ServiceRadar.Routing.BgpPeer do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :vrf,
-        :peer_ip,
-        :local_ip,
-        :local_asn,
-        :remote_asn,
-        :remote_bgp_id,
-        :state,
-        :admin_status,
-        :source,
-        :address_families,
-        :prefixes_received,
-        :prefixes_accepted,
-        :prefixes_advertised,
-        :updates_in,
-        :updates_out,
-        :uptime_seconds,
-        :last_error,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :peer_identity
-
-      upsert_fields [
-        :local_ip,
-        :local_asn,
-        :remote_asn,
-        :remote_bgp_id,
-        :state,
-        :admin_status,
-        :source,
-        :address_families,
-        :prefixes_received,
-        :prefixes_accepted,
-        :prefixes_advertised,
-        :updates_in,
-        :updates_out,
-        :uptime_seconds,
-        :last_error,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -97,7 +46,6 @@ defmodule ServiceRadar.Routing.BgpPeer do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

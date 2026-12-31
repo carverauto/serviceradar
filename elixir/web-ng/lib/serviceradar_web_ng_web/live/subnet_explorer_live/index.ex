@@ -2,17 +2,24 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
   @moduledoc """
   Interactive Subnet Explorer LiveView (`/subnets`).
 
-  Provides observed IPv4/IPv6 CIDR tracks, ARP-only host discovery, IP/MAC
-  switchport tracing, and a live binary CIDR calculator.
+  Provides observed IPv4/IPv6 CIDR tracks (with allocated interfaces, ARP-only
+  hosts, and routing evidence), IP/MAC switchport tracing, and a live binary
+  CIDR calculator.
   """
 
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadar.IPAM.SubnetExplorer
+  alias ServiceRadarWebNG.RBAC
+
+  require Logger
+
+  @page_size 100
 
   @impl true
   def mount(_params, _session, socket) do
+    authorized? = RBAC.can?(socket.assigns[:current_scope], "devices.view")
+
     {:ok,
      socket
      |> assign(:page_title, "Subnet Explorer")
@@ -20,20 +27,59 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
      |> assign(:cidr_result, calculate_default("192.0.2.0/24"))
      |> assign(:trace_input, "")
      |> assign(:trace_result, nil)
-     |> assign(:tracks, [])
-     |> assign(:authorized?, authorized?(socket.assigns[:current_scope]))}
+     |> assign(:trace_error, nil)
+     |> assign(:explore_error, nil)
+     |> assign(:page, 1)
+     |> assign(:has_next_page, false)
+     |> assign(:track_count, 0)
+     |> assign(:authorized?, authorized?)
+     |> stream_configure(:tracks, dom_id: &"subnet-track-#{String.replace(&1.cidr, ["/", ":", "."], "-")}")
+     |> stream(:tracks, [])}
   end
 
   @impl true
-  def handle_params(_params, _uri, socket) do
+  def handle_params(params, _uri, socket) do
+    page = parse_page(params["page"])
+    offset = (page - 1) * @page_size
+
     socket =
       if connected?(socket) and socket.assigns.authorized? do
-        case SubnetExplorer.explore(%{}) do
-          {:ok, tracks} -> assign(socket, :tracks, tracks)
-          _ -> socket
+        query_params =
+          %{limit: @page_size + 1, offset: offset}
+          |> maybe_put(:cidr, params["cidr"])
+          |> maybe_put(:q, params["q"])
+
+        case SubnetExplorer.explore(query_params) do
+          {:ok, tracks} ->
+            {page_tracks, has_next?} = split_page(tracks)
+
+            socket
+            |> assign(:page, page)
+            |> assign(:has_next_page, has_next?)
+            |> assign(:track_count, length(page_tracks))
+            |> assign(:explore_error, nil)
+            |> stream(:tracks, page_tracks, reset: true)
+
+          {:error, :invalid_cidr} ->
+            socket
+            |> assign(:page, page)
+            |> assign(:has_next_page, false)
+            |> assign(:track_count, 0)
+            |> assign(:explore_error, "Invalid CIDR filter supplied.")
+            |> stream(:tracks, [], reset: true)
+
+          {:error, reason} ->
+            Logger.error("SubnetExplorerLive explore failed", reason: inspect(reason))
+
+            socket
+            |> assign(:page, page)
+            |> assign(:has_next_page, false)
+            |> assign(:track_count, 0)
+            |> assign(:explore_error, "Unable to load observed subnets right now.")
+            |> stream(:tracks, [], reset: true)
         end
       else
-        socket
+        assign(socket, :page, page)
       end
 
     {:noreply, socket}
@@ -57,20 +103,34 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
   def handle_event("trace_endpoint", %{"query" => raw_query}, socket) do
     trimmed = String.trim(raw_query)
 
-    result =
-      if trimmed == "" or not socket.assigns.authorized? do
-        nil
-      else
-        case SubnetExplorer.trace_endpoint(trimmed) do
-          {:ok, data} -> data
-          _ -> nil
-        end
+    {result, trace_error} =
+      cond do
+        trimmed == "" ->
+          {nil, nil}
+
+        not socket.assigns.authorized? ->
+          {nil, "Permission devices.view is required to trace endpoints."}
+
+        true ->
+          case SubnetExplorer.trace_endpoint(trimmed) do
+            {:ok, data} ->
+              {data, nil}
+
+            {:error, reason} ->
+              Logger.error("SubnetExplorerLive trace failed", reason: inspect(reason))
+              {nil, "Unable to trace endpoint right now."}
+          end
       end
 
     {:noreply,
      socket
      |> assign(:trace_input, raw_query)
-     |> assign(:trace_result, result)}
+     |> assign(:trace_result, result)
+     |> assign(:trace_error, trace_error)}
+  end
+
+  def handle_event("paginate", %{"page" => raw_page}, socket) do
+    {:noreply, push_patch(socket, to: ~p"/subnets?page=#{parse_page(raw_page)}")}
   end
 
   defp calculate_default(cidr) do
@@ -80,15 +140,27 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
     end
   end
 
-  defp authorized?(%{permissions: %MapSet{} = perms}) do
-    CoreRBAC.Catalog.holds?(perms, "devices.view")
+  defp split_page(rows) do
+    if length(rows) > @page_size do
+      {Enum.take(rows, @page_size), true}
+    else
+      {rows, false}
+    end
   end
 
-  defp authorized?(%{user: user}) when not is_nil(user) do
-    CoreRBAC.Catalog.holds?(CoreRBAC.permissions_for_user(user), "devices.view")
+  defp parse_page(raw) when is_binary(raw) do
+    case Integer.parse(String.trim(raw)) do
+      {n, ""} when n > 0 -> n
+      _ -> 1
+    end
   end
 
-  defp authorized?(_), do: false
+  defp parse_page(n) when is_integer(n) and n > 0, do: n
+  defp parse_page(_), do: 1
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, _key, ""), do: map
+  defp maybe_put(map, key, val), do: Map.put(map, key, val)
 
   @impl true
   def render(assigns) do
@@ -98,7 +170,7 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
         <div class="border-b border-sr-line pb-4">
           <h1 class="text-2xl font-semibold tracking-tight text-sr-ink">Subnet Explorer</h1>
           <p class="mt-1 text-sm text-sr-muted">
-            Observed IPv4/IPv6 CIDR utilization tracks, ARP-only host correlation, switchport tracing, and binary CIDR calculator.
+            Observed IPv4/IPv6 CIDR utilization tracks, allocated interfaces, ARP-only host correlation, routing evidence, and binary CIDR calculator.
           </p>
         </div>
 
@@ -179,6 +251,13 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
                 Trace
               </button>
             </form>
+            <div
+              :if={@trace_error}
+              id="trace-endpoint-error"
+              class="rounded-sr-control border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-700"
+            >
+              {@trace_error}
+            </div>
             <div :if={@trace_result} class="space-y-2 text-xs">
               <p class="text-sr-muted">
                 Matched {length(@trace_result.arp_entries)} ARP/NDP row(s) and {length(
@@ -197,6 +276,14 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
           </section>
         </div>
 
+        <div
+          :if={@explore_error}
+          id="subnet-explore-error"
+          class="rounded-sr-control border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-700"
+        >
+          {@explore_error}
+        </div>
+
         <section
           id="observed-subnets-panel"
           class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface"
@@ -204,24 +291,61 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
           <table class="min-w-full divide-y divide-sr-line text-sm">
             <thead class="bg-sr-surface/70 text-left text-xs uppercase tracking-wider text-sr-muted">
               <tr>
-                <th class="px-4 py-3">CIDR</th>
-                <th class="px-4 py-3">Interfaces</th>
-                <th class="px-4 py-3">ARP Hosts</th>
-                <th class="px-4 py-3">ARP-Only</th>
+                <th class="px-4 py-3">CIDR &amp; Boundaries</th>
+                <th class="px-4 py-3">Allocated Interfaces</th>
+                <th class="px-4 py-3">ARP-Only Hosts</th>
+                <th class="px-4 py-3">Routing Breakdown</th>
                 <th class="px-4 py-3">Utilization</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-sr-line text-sr-ink">
-              <tr :if={@tracks == []}>
+            <tbody
+              id="observed-subnets-rows"
+              phx-update="stream"
+              class="divide-y divide-sr-line text-sr-ink"
+            >
+              <tr :if={@track_count == 0 and is_nil(@explore_error)} id="observed-subnets-empty">
                 <td colspan="5" class="px-4 py-8 text-center text-sr-muted">
                   No observed subnets found yet.
                 </td>
               </tr>
-              <tr :for={track <- @tracks} class="hover:bg-sr-line/20 transition">
-                <td class="px-4 py-3 font-mono font-medium">{track.cidr}</td>
-                <td class="px-4 py-3 font-mono text-xs">{track.interface_count}</td>
-                <td class="px-4 py-3 font-mono text-xs">{track.arp_count}</td>
-                <td class="px-4 py-3 font-mono text-xs">{track.arp_only_count}</td>
+              <tr :for={{dom_id, track} <- @streams.tracks} id={dom_id} class="hover:bg-sr-line/20 transition align-top">
+                <td class="px-4 py-3">
+                  <div class="font-mono font-medium">{track.cidr}</div>
+                  <div class="font-mono text-[11px] text-sr-muted">
+                    {track.first_host} – {track.last_host}
+                  </div>
+                </td>
+                <td class="px-4 py-3 space-y-1 text-xs">
+                  <div class="font-mono text-sr-muted">{track.interface_count} interface(s)</div>
+                  <div
+                    :for={iface <- Enum.take(track.interfaces || [], 5)}
+                    class="font-mono text-[11px]"
+                  >
+                    {iface["ip_address"] || iface[:ip_address]} · {iface["device_uid"] || iface[:device_uid]} ({iface["if_name"] || iface[:if_name]})
+                  </div>
+                </td>
+                <td class="px-4 py-3 space-y-1 text-xs">
+                  <div class="font-mono text-sr-muted">
+                    {track.arp_only_count} ARP-only ({track.arp_count} total ARP)
+                  </div>
+                  <div
+                    :for={host <- Enum.take(track.arp_only_hosts || [], 5)}
+                    class="font-mono text-[11px]"
+                  >
+                    {host.ip_address} · {host.mac_address}
+                  </div>
+                </td>
+                <td class="px-4 py-3 space-y-1 text-xs">
+                  <div class="font-mono text-sr-muted">
+                    {Map.get(track, :routing_count, 0)} peer(s)
+                  </div>
+                  <div
+                    :for={peer <- Enum.take(Map.get(track, :routing_entries, []), 5)}
+                    class="font-mono text-[11px]"
+                  >
+                    {String.upcase(to_string(peer["protocol"] || peer[:protocol] || "routing"))} {peer["peer_ip"] || peer[:peer_ip]} ({peer["state"] || peer[:state]})
+                  </div>
+                </td>
                 <td class="px-4 py-3">
                   <div class="flex items-center gap-2">
                     <div class="h-2 w-28 overflow-hidden rounded-full bg-sr-line/40">
@@ -234,6 +358,32 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
             </tbody>
           </table>
         </section>
+
+        <div id="subnet-pagination" class="flex items-center justify-between text-xs text-sr-muted">
+          <span>Page {@page} · Showing {@track_count} subnet(s)</span>
+          <div class="flex items-center gap-2">
+            <button
+              :if={@page > 1}
+              id="subnet-prev-page"
+              type="button"
+              phx-click="paginate"
+              phx-value-page={@page - 1}
+              class="rounded-sr-control border border-sr-line bg-sr-surface px-3 py-1 text-sr-ink hover:bg-sr-line/30"
+            >
+              Previous
+            </button>
+            <button
+              :if={@has_next_page}
+              id="subnet-next-page"
+              type="button"
+              phx-click="paginate"
+              phx-value-page={@page + 1}
+              class="rounded-sr-control border border-sr-line bg-sr-surface px-3 py-1 text-sr-ink hover:bg-sr-line/30"
+            >
+              Next
+            </button>
+          </div>
+        </div>
       </div>
     </Layouts.app>
     """

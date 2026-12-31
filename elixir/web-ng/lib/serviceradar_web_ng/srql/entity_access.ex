@@ -85,11 +85,11 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       identity_evidence_edges identity_evidence evidence_edges
       identity_decisions identity_decision dire_decisions
       deduplication_tasks deduplication_task dedup_tasks identity_deduplication_tasks
-      vlans device_vlans
-      stp_ports device_stp_ports stp
-      arp_entries device_arp_entries arp ndp_entries
-      fdb_entries device_fdb_entries fdb mac_table
-      subnets observed_subnets
+      vlans
+      stp_ports
+      arp_entries
+      fdb_entries
+      subnets
     ),
     "services.view" => ~w(
       services service
@@ -131,10 +131,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       dns_activity dns_activities dns_security_activity powerdns pdns
       bmp_events bmp_event bmp_routing_events
       bmp_peer_sessions bmp_peer_session bgp_peer_sessions bgp_peer_session bmp_peers
-      bgp_peers routing_bgp_peers
-      igp_adjacencies routing_igp_adjacencies isis_adjacencies ospf_neighbors
-      bfd_sessions routing_bfd_sessions
-      l2vpn_services routing_l2vpn_services l2vpn vrfs
+      bgp_peers
+      igp_adjacencies
+      bfd_sessions
+      l2vpn_services
       horizon_outages
       horizon_bgp
       horizon_zombies

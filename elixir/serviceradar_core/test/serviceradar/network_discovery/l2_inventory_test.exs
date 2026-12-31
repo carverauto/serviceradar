@@ -1,79 +1,128 @@
 defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Queries
   alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore
 
-  describe "SnapshotStore retention and bounding" do
-    test "advances freshness for stable entries and prunes only absent entries past TTL" do
-      t0 = ~U[2026-12-30 00:00:00Z]
-      t1 = ~U[2026-12-31 02:00:00Z]
+  defmodule FakeRepo do
+    def query(sql, params) do
+      if pid = Process.get(:fake_repo_pid) do
+        send(pid, {:sql_query, sql, params})
+      end
 
-      existing = [
-        %{
-          mac_address: "02:00:5e:00:00:01",
-          vlan_id: 100,
-          if_name: "Ethernet1/1",
-          observed_at: t0,
-          last_seen_generation: 1
-        },
-        %{
-          mac_address: "02:00:5e:00:00:02",
-          vlan_id: 100,
-          if_name: "Ethernet1/2",
-          observed_at: t0,
-          last_seen_generation: 1
-        }
-      ]
+      {:ok, %{num_rows: 1, rows: [], columns: []}}
+    end
+  end
 
-      observed = [
-        %{mac_address: "02:00:5e:00:00:01", vlan_id: 100, if_name: "Ethernet1/1"}
-      ]
+  describe "SnapshotStore ingestion, completeness, and safe TTL pruning" do
+    test "batches writes with native JSONB maps, non-nil VLAN arrays, canonical MACs, observed_at, and stale-generation guard" do
+      Process.put(:fake_repo_pid, self())
+      observed_at = ~U[2026-12-31 08:00:00Z]
 
-      result =
-        SnapshotStore.reconcile_retention(
-          existing,
-          observed,
-          2,
-          t1,
-          86_400,
-          &{&1.vlan_id, &1.mac_address, &1.if_name},
-          true
-        )
+      snapshot = %{
+        "device_uid" => "sr:sw-1",
+        "generation" => 10,
+        "observed_at" => DateTime.to_iso8601(observed_at),
+        "complete" => true,
+        "vlans" => [
+          %{
+            "vlan_id" => 100,
+            "name" => "ACCESS_ONLY",
+            "status" => "active",
+            "tagged_ports" => nil,
+            "untagged_ports" => ["Ethernet1/1"],
+            "metadata" => %{"source" => "snmp"}
+          }
+        ],
+        "fdb_entries" => [
+          %{
+            "vlan_id" => 100,
+            "mac_address" => "02005ECD20F3",
+            "if_name" => "Ethernet1/1",
+            "entry_status" => "learned"
+          }
+        ]
+      }
 
-      assert length(result) == 1
-      [retained] = result
-      assert retained.mac_address == "02:00:5e:00:00:01"
-      assert retained.last_seen_generation == 2
-      assert retained.observed_at == t1
+      assert :ok =
+               SnapshotStore.ingest_status(%{message: Jason.encode!(snapshot)},
+                 repo: FakeRepo,
+                 now: ~U[2026-12-31 09:00:00Z]
+               )
+
+      assert_receive {:sql_query, vlan_sql, vlan_params}
+      assert vlan_sql =~ "INSERT INTO platform.device_vlans"
+      assert vlan_sql =~ "WHERE EXCLUDED.last_seen_generation > platform.device_vlans.last_seen_generation"
+      # tagged_ports normalized from nil to [], metadata passed as native map (not JSON string), observed_at preserved
+      assert Enum.at(vlan_params, 4) == []
+      assert Enum.at(vlan_params, 5) == ["Ethernet1/1"]
+      assert Enum.at(vlan_params, 8) == observed_at
+      assert Enum.at(vlan_params, 9) == %{"source" => "snmp"}
+
+      assert_receive {:sql_query, fdb_sql, fdb_params}
+      assert fdb_sql =~ "INSERT INTO platform.device_fdb_entries"
+      assert Enum.at(fdb_params, 2) == "02:00:5e:cd:20:f3"
+
+      # Completed snapshot triggers generation-guarded TTL prune across all 5 tables
+      for _ <- 1..5 do
+        assert_receive {:sql_query, delete_sql, ["sr:sw-1", 10, _cutoff]}
+        assert delete_sql =~ "DELETE FROM platform."
+        assert delete_sql =~ "last_seen_generation < $2 AND observed_at < $3"
+      end
     end
 
-    test "never evicts absent entries on an incomplete or truncated snapshot" do
-      t0 = ~U[2026-12-30 00:00:00Z]
-      t1 = ~U[2026-12-31 02:00:00Z]
+    test "incomplete, missing-complete, truncated, or failed snapshots never trigger DELETE on affected tables" do
+      Process.put(:fake_repo_pid, self())
 
-      existing = [
-        %{
-          mac_address: "02:00:5e:00:00:01",
-          vlan_id: 100,
-          if_name: "Ethernet1/1",
-          observed_at: t0,
-          last_seen_generation: 1
-        }
-      ]
+      # Missing complete flag defaults to false -> no DELETEs executed
+      assert :ok =
+               SnapshotStore.ingest_status(
+                 %{message: Jason.encode!(%{"device_uid" => "sr:sw-1", "generation" => 11, "vlans" => []})},
+                 repo: FakeRepo
+               )
 
-      result =
-        SnapshotStore.reconcile_retention(
-          existing,
-          [],
-          2,
-          t1,
-          86_400,
-          &{&1.vlan_id, &1.mac_address, &1.if_name},
-          false
-        )
+      refute_receive {:sql_query, _, _}
 
-      assert length(result) == 1
+      # Truncated FDB table skips DELETE for fdb_entries while still allowing other completed tables
+      partial_snapshot = %{
+        "device_uid" => "sr:sw-1",
+        "generation" => 12,
+        "complete" => true,
+        "truncated" => %{"fdb_entries" => true},
+        "failed_tables" => %{"arp_entries" => true}
+      }
+
+      assert :ok =
+               SnapshotStore.ingest_status(%{message: Jason.encode!(partial_snapshot)},
+                 repo: FakeRepo
+               )
+
+      deleted_tables =
+        for _ <- 1..3 do
+          assert_receive {:sql_query, sql, ["sr:sw-1", 12, _cutoff]}
+          sql
+        end
+
+      refute Enum.any?(deleted_tables, &(&1 =~ "device_fdb_entries"))
+      refute Enum.any?(deleted_tables, &(&1 =~ "device_arp_entries"))
+      refute_receive {:sql_query, _, _}
+    end
+
+    test "prune_absent refuses to delete when complete is false or completed_generation is missing" do
+      Process.put(:fake_repo_pid, self())
+
+      assert {:ok, %{vlans: 0, fdb_entries: 0}} =
+               SnapshotStore.prune_absent("sr:sw-1", repo: FakeRepo)
+
+      assert {:ok, %{vlans: 0, fdb_entries: 0}} =
+               SnapshotStore.prune_absent("sr:sw-1",
+                 repo: FakeRepo,
+                 complete: false,
+                 completed_generation: 5
+               )
+
+      refute_receive {:sql_query, _, _}
     end
 
     test "bounds per-device snapshot rows and reports truncation" do
@@ -87,11 +136,18 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
     end
   end
 
-  describe "VLAN matrix name variation detection" do
-    test "flags name_variation when switches disagree on VLAN name" do
+  describe "MAC canonicalization and VLAN matrix distinct MAC counting" do
+    test "canonicalizes colon, dash, dot, and bare hex MACs to one representation" do
+      assert Mac.canonicalize("02005ECD20F3") == "02:00:5e:cd:20:f3"
+      assert Mac.canonicalize("02-00-5E-CD-20-F3") == "02:00:5e:cd:20:f3"
+      assert Mac.canonicalize("0200.5ecd.20f3") == "02:00:5e:cd:20:f3"
+      assert Mac.canonicalize("02:00:5e:cd:20:f3") == "02:00:5e:cd:20:f3"
+    end
+
+    test "flags name_variation and counts distinct fleet MACs without double-counting overlapping switches" do
       now = ~U[2026-12-31 12:00:00Z]
 
-      rows = [
+      vlan_rows = [
         %{
           device_uid: "sr:sw-1",
           vlan_id: 100,
@@ -99,7 +155,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
           status: "active",
           tagged_ports: ["Ethernet49/1"],
           untagged_ports: ["Ethernet1/1"],
-          unique_mac_count: 20,
+          unique_mac_count: 2,
           observed_at: now
         },
         %{
@@ -109,42 +165,26 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
           status: "active",
           tagged_ports: ["Ethernet49/1"],
           untagged_ports: ["Ethernet1/2"],
-          unique_mac_count: 22,
-          observed_at: now
-        },
-        %{
-          device_uid: "sr:sw-1",
-          vlan_id: 200,
-          name: "MGMT",
-          status: "active",
-          tagged_ports: [],
-          untagged_ports: ["Ethernet2/1"],
-          unique_mac_count: 4,
-          observed_at: now
-        },
-        %{
-          device_uid: "sr:sw-2",
-          vlan_id: 200,
-          name: "MGMT",
-          status: "active",
-          tagged_ports: [],
-          untagged_ports: ["Ethernet2/1"],
           unique_mac_count: 2,
           observed_at: now
         }
       ]
 
-      [v100, v200] = Queries.build_vlan_matrix(rows)
+      # MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2; independent distinct total is 3 (not 2+2=4).
+      fdb_rows = [
+        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:01"},
+        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:02"},
+        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02-00-5E-00-00-02"},
+        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02:00:5e:00:00:03"}
+      ]
+
+      [v100] = Queries.build_vlan_matrix(vlan_rows, fdb_rows)
 
       assert v100.vlan_id == 100
       assert v100.name_variation == true
       assert v100.switch_count == 2
-      assert v100.unique_mac_count == 42
+      assert v100.unique_mac_count == 3
       assert v100.names == ["CORP-DATA", "CORP_DATA"]
-
-      assert v200.vlan_id == 200
-      assert v200.name_variation == false
-      assert v200.unique_mac_count == 6
     end
   end
 end

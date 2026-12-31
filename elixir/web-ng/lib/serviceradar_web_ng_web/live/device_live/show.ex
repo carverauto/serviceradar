@@ -1774,6 +1774,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
      |> push_patch(to: path, replace: true)}
   end
 
+  def handle_event("switch_l2_subtab", %{"subtab" => subtab}, socket)
+      when subtab in ~w(vlans stp arp fdb neighbours) do
+    if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
+      socket =
+        socket
+        |> assign(:l2_subtab, subtab)
+        |> DeviceTabRuntime.load_l2_data(socket.assigns.device_uid)
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_event("set_interface_metrics_time_range", %{"range" => range}, socket)
       when range in ~w(last_15m last_1h last_6h last_24h) do
     socket =

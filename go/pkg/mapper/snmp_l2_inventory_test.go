@@ -25,16 +25,51 @@ import (
 )
 
 func TestDecodePortBitmap(t *testing.T) {
-	// MSB of byte 0 is port 1; 0xA0 = 1010_0000 => ports 1, 3; 0x01 => port 16
 	ports := decodePortBitmap([]byte{0xA0, 0x01})
 	assert.Equal(t, []int32{1, 3, 16}, ports)
 }
 
-func TestExtractLAGMembersFromPDUs(t *testing.T) {
+func TestCanonicalizeMAC(t *testing.T) {
+	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02005ECD20F3"))
+	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02-00-5E-CD-20-F3"))
+	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02:00:5e:cd:20:f3"))
+	assert.Equal(t, "", canonicalizeMAC("invalid"))
+}
+
+func TestParseIPToPhysicalEntryIPv4AndIPv6(t *testing.T) {
+	// IPv4 with length prefix: ifIndex=12, type=1, len=4, 192.0.2.10
+	ifIdx, ip, ver, ok := parseIPToPhysicalEntry(
+		oidIPToPhysicalPhys+".12.1.4.192.0.2.10",
+		oidIPToPhysicalPhys,
+	)
+	require.True(t, ok)
+	assert.Equal(t, int32(12), ifIdx)
+	assert.Equal(t, "192.0.2.10", ip)
+	assert.Equal(t, 4, ver)
+
+	// IPv6 (RFC 3849 2001:db8::1) with length prefix: ifIndex=14, type=2, len=16
+	ifIdx6, ip6, ver6, ok6 := parseIPToPhysicalEntry(
+		oidIPToPhysicalPhys+".14.2.16.32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.1",
+		oidIPToPhysicalPhys,
+	)
+	require.True(t, ok6)
+	assert.Equal(t, int32(14), ifIdx6)
+	assert.Equal(t, "2001:db8::1", ip6)
+	assert.Equal(t, 6, ver6)
+}
+
+func TestExtractLAGMembersRespectsObservedOperAndLACPState(t *testing.T) {
 	ifNames := map[int32]string{
 		100: "Port-Channel2000",
 		55:  "Ethernet55/1",
 		56:  "Ethernet56/1",
+	}
+	ifOper := map[int32]string{
+		55: "up",
+		56: "down",
+	}
+	lacpStates := map[int32]string{
+		55: lacpOperStateName([]byte{0x1c}), // sync+collecting+distributing => active
 	}
 
 	dot3ad := []gosnmp.SnmpPDU{
@@ -44,20 +79,53 @@ func TestExtractLAGMembersFromPDUs(t *testing.T) {
 		{Name: oidIfStackStatus + ".100.56", Type: gosnmp.Integer, Value: 1},
 	}
 
-	members := extractLAGMembersFromPDUs(ifNames, dot3ad, ifStack)
+	members := extractLAGMembersWithState(ifNames, ifOper, lacpStates, dot3ad, ifStack)
 	require.Len(t, members, 2)
 
 	assert.Equal(t, "Port-Channel2000", members[0].LAGIfName)
 	assert.Equal(t, "Ethernet55/1", members[0].MemberIfName)
+	assert.Equal(t, "active", members[0].LACPState)
+	assert.Equal(t, "up", members[0].OperState)
 	assert.Equal(t, "dot3ad", members[0].Source)
 
 	assert.Equal(t, "Port-Channel2000", members[1].LAGIfName)
 	assert.Equal(t, "Ethernet56/1", members[1].MemberIfName)
+	assert.Equal(t, "unknown", members[1].LACPState)
+	assert.Equal(t, "down", members[1].OperState)
 	assert.Equal(t, "ifStackTable", members[1].Source)
+
+	// Without observed oper/LACP state, defaults must be "unknown" rather than fabricated "up"/"selected".
+	unknownMembers := extractLAGMembersFromPDUs(ifNames, dot3ad, ifStack)
+	require.Len(t, unknownMembers, 2)
+	assert.Equal(t, "unknown", unknownMembers[0].OperState)
+	assert.Equal(t, "unknown", unknownMembers[0].LACPState)
 }
 
-func TestSTPPortStateName(t *testing.T) {
+func TestSTPPortStateAndRoleDerivation(t *testing.T) {
 	assert.Equal(t, "forwarding", stpPortStateName(5))
 	assert.Equal(t, "blocking", stpPortStateName(2))
 	assert.Equal(t, "unknown", stpPortStateName(99))
+
+	localBridge := "32768:02:00:5e:00:00:01"
+	remoteRoot := "4096:02:00:5e:00:00:aa"
+
+	assert.Equal(t, "designated", deriveSTPPortRole("forwarding", remoteRoot, localBridge, localBridge, "02:00:5e:00:00:01"))
+	assert.Equal(t, "root", deriveSTPPortRole("forwarding", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
+	assert.Equal(t, "alternate", deriveSTPPortRole("blocking", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
+	assert.Equal(t, "disabled", deriveSTPPortRole("disabled", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
+	assert.Equal(t, "unknown", deriveSTPPortRole("forwarding", "", "", "", ""))
+}
+
+func TestFDBVLANAndARPEntryStatusNames(t *testing.T) {
+	assert.Equal(t, "learned", fdbStatusName(3))
+	assert.Equal(t, "self", fdbStatusName(4))
+	assert.Equal(t, "unknown", fdbStatusName(99))
+
+	assert.Equal(t, "active", vlanRowStatusName(1))
+	assert.Equal(t, "suspended", vlanRowStatusName(2))
+	assert.Equal(t, "unknown", vlanRowStatusName(9))
+
+	assert.Equal(t, "dynamic", arpEntryTypeName(3))
+	assert.Equal(t, "static", arpEntryTypeName(4))
+	assert.Equal(t, "unknown", arpEntryTypeName(9))
 }

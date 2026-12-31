@@ -3,6 +3,16 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
 
   alias ServiceRadar.IPAM.SubnetExplorer
 
+  defmodule FakeRepo do
+    def query(sql, params) do
+      if pid = Process.get(:fake_subnet_repo_pid) do
+        send(pid, {:subnet_sql, sql, params})
+      end
+
+      {:ok, %{columns: [], rows: []}}
+    end
+  end
+
   test "calculates IPv4 and IPv6 CIDR boundaries accurately" do
     {:ok, v4} = SubnetExplorer.calculate_cidr("192.0.2.42/24")
     assert v4.cidr == "192.0.2.0/24"
@@ -20,8 +30,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
     assert v6.network_address == "2001:db8:abcd::"
   end
 
-  test "identifies ARP-only hosts and correlates FDB switchports within an observed /24" do
+  test "excludes network address, matches canonicalized MACs, and correlates interfaces, ARP-only hosts, and routing peers" do
     interfaces = [
+      # Network address .0 must NOT be counted as an allocated host IP on a /24
+      %{device_uid: "sr:gw-1", if_name: "Vlan100", ip_address: "192.0.2.0"},
       %{device_uid: "sr:gw-1", if_name: "Vlan100", ip_address: "192.0.2.1"}
     ]
 
@@ -36,7 +48,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
       %{
         device_uid: "sr:gw-1",
         ip_address: "192.0.2.10",
-        mac_address: "02:00:5e:00:01:10",
+        mac_address: "02005E000110",
         if_name: "Vlan100",
         vlan_id: 100
       },
@@ -44,13 +56,6 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
         device_uid: "sr:gw-1",
         ip_address: "192.0.2.11",
         mac_address: "02:00:5e:00:01:11",
-        if_name: "Vlan100",
-        vlan_id: 100
-      },
-      %{
-        device_uid: "sr:gw-1",
-        ip_address: "192.0.2.12",
-        mac_address: "02:00:5e:00:01:12",
         if_name: "Vlan100",
         vlan_id: 100
       },
@@ -67,26 +72,51 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
       %{
         device_uid: "sr:sw-1",
         vlan_id: 100,
-        mac_address: "02:00:5e:00:01:10",
+        mac_address: "02-00-5E-00-01-10",
         if_name: "Ethernet1/10"
       }
     ]
 
-    {:ok, track} = SubnetExplorer.classify_subnet("192.0.2.0/24", interfaces, arp_rows, fdb_rows)
+    routing_rows = [
+      %{protocol: "bgp", device_uid: "sr:gw-1", peer_ip: "192.0.2.254", state: "established"}
+    ]
+
+    {:ok, track} =
+      SubnetExplorer.classify_subnet("192.0.2.0/24", interfaces, arp_rows, fdb_rows, routing_rows)
 
     assert track.interface_count == 1
-    assert track.arp_count == 4
-    assert track.arp_only_count == 3
+    assert track.arp_count == 3
+    assert track.arp_only_count == 2
+    assert track.routing_count == 1
     assert track.observed_count == 4
 
     assert Enum.map(track.arp_only_hosts, & &1.ip_address) == [
              "192.0.2.10",
-             "192.0.2.11",
-             "192.0.2.12"
+             "192.0.2.11"
            ]
 
     host10 = Enum.find(track.arp_only_hosts, &(&1.ip_address == "192.0.2.10"))
+    assert host10.mac_address == "02:00:5e:00:01:10"
     assert host10.switchports == [%{device_uid: "sr:sw-1", if_name: "Ethernet1/10", vlan_id: 100}]
+  end
+
+  test "targeted CIDR exploration scopes SQL queries to the CIDR and queries discovered interfaces and routing evidence" do
+    Process.put(:fake_subnet_repo_pid, self())
+
+    assert {:ok, [track]} = SubnetExplorer.explore(%{cidr: "192.0.2.0/24"}, repo: FakeRepo)
+    assert track.cidr == "192.0.2.0/24"
+
+    assert_receive {:subnet_sql, iface_sql, ["192.0.2.0/24"]}
+    assert iface_sql =~ "platform.discovered_interfaces"
+    assert iface_sql =~ "<<= $1::cidr"
+
+    assert_receive {:subnet_sql, arp_sql, ["192.0.2.0/24"]}
+    assert arp_sql =~ "platform.device_arp_entries"
+    assert arp_sql =~ "<<= $1::cidr"
+
+    assert_receive {:subnet_sql, routing_sql, [["192.0.2.0/24"]]}
+    assert routing_sql =~ "platform.routing_bgp_peers"
+    assert routing_sql =~ "platform.routing_igp_adjacencies"
   end
 
   test "rejects invalid CIDRs" do

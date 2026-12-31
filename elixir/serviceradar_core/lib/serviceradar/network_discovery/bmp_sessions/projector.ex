@@ -845,6 +845,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     if num_rows == 0 do
       :discarded
     else
+      _ = project_canonical_bgp_peer(event, join, now)
+
       devices =
         []
         |> maybe_add_new_edge_device(new_edge, new_edge_existed_before?)
@@ -853,6 +855,41 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
       {:applied, devices}
     end
+  end
+
+  defp project_canonical_bgp_peer(event, join, now) do
+    device_uid = join.device_uid || event.router_ip
+
+    _ =
+      ServiceRadar.Routing.BgpPrecedence.project_bmp_session(
+        %{
+          device_uid: device_uid,
+          router_ip: event.router_ip,
+          peer_ip: event.peer_ip,
+          peer_asn: event.peer_asn,
+          local_asn: event.local_asn,
+          peer_bgp_id: event.peer_bgp_id,
+          peer_type: event.peer_type,
+          peer_distinguisher: event.peer_distinguisher,
+          state: event.state,
+          reason: event.reason,
+          connection_id: event.connection_id,
+          timestamp: event.timestamp
+        },
+        now: now
+      )
+
+    _ =
+      ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(%{
+        "device_uid" => device_uid,
+        "peer_ip" => event.peer_ip,
+        "remote_asn" => event.peer_asn,
+        "state" => if(event.state == "up", do: "established", else: event.state),
+        "source" => "bmp",
+        "observed_at" => DateTime.to_iso8601(event.timestamp || now)
+      })
+
+    :ok
   end
 
   defp fetch_session_edge(event) do

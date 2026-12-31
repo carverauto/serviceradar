@@ -3,7 +3,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   Shared read/query service for persisted L2 switching inventory.
 
   Provides fleet VLAN matrix aggregation with cross-switch `name_variation`
-  detection and inline LAG member lookup for Device Ports views.
+  detection, distinct fleet-wide MAC counting from `platform.device_fdb_entries`,
+  and inline LAG member lookup for Device Ports views.
   """
 
   import Ecto.Query, only: [from: 2, where: 3]
@@ -13,6 +14,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceStpPort
   alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan
   alias ServiceRadar.NetworkDiscovery.L2Inventory.InterfaceLagMember
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
+  alias ServiceRadar.NetworkDiscovery.TopologyLink
   alias ServiceRadar.Repo
 
   @default_limit 200
@@ -22,9 +25,15 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   Groups per-device VLAN rows into a fleet VLAN matrix, flagging
   `name_variation: true` whenever the same `vlan_id` carries more than one
   distinct non-empty name across switches.
+
+  When `distinct_macs_by_vlan` (a `%{vlan_id => count}` map or list of FDB rows)
+  is supplied, fleet `unique_mac_count` reflects distinct MAC addresses across
+  all switches rather than summing overlapping per-switch counts.
   """
-  @spec build_vlan_matrix([map()]) :: [map()]
-  def build_vlan_matrix(vlan_rows) when is_list(vlan_rows) do
+  @spec build_vlan_matrix([map()], map() | [map()]) :: [map()]
+  def build_vlan_matrix(vlan_rows, distinct_source \\ %{}) when is_list(vlan_rows) do
+    distinct_counts = normalize_distinct_mac_counts(distinct_source)
+
     vlan_rows
     |> Enum.group_by(& &1.vlan_id)
     |> Enum.sort_by(fn {vlan_id, _} -> vlan_id end)
@@ -36,13 +45,24 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
         |> Enum.uniq()
         |> Enum.sort()
 
+      unique_macs =
+        case Map.fetch(distinct_counts, vlan_id) do
+          {:ok, count} ->
+            count
+
+          :error ->
+            entries
+            |> Enum.map(&(&1.unique_mac_count || 0))
+            |> Enum.max(fn -> 0 end)
+        end
+
       %{
         vlan_id: vlan_id,
         names: names,
         name: List.first(names) || "VLAN #{vlan_id}",
         name_variation: length(names) > 1,
         switch_count: entries |> Enum.map(& &1.device_uid) |> Enum.uniq() |> length(),
-        unique_mac_count: Enum.reduce(entries, 0, &((&1.unique_mac_count || 0) + &2)),
+        unique_mac_count: unique_macs,
         switches:
           entries
           |> Enum.sort_by(& &1.device_uid)
@@ -61,32 +81,58 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
     end)
   end
 
+  @doc """
+  Computes complete fleet VLAN groups and distinct FDB MAC counts per VLAN
+  before applying `offset` and `limit` pagination.
+  """
   @spec list_vlan_matrix(keyword() | map(), keyword()) :: [map()]
   def list_vlan_matrix(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
+    device_uid = get_param(filters, :device_uid)
+    vlan_id = parse_opt_int(get_param(filters, :vlan_id))
 
-    query =
+    vlan_id_query =
       from(v in DeviceVlan,
-        order_by: [asc: v.vlan_id, asc: v.device_uid],
-        limit: ^limit
+        select: v.vlan_id,
+        distinct: true,
+        order_by: [asc: v.vlan_id],
+        limit: ^limit,
+        offset: ^offset
       )
-      |> maybe_eq(:device_uid, get_param(filters, :device_uid))
-      |> maybe_int_eq(:vlan_id, get_param(filters, :vlan_id))
+      |> maybe_eq(:device_uid, device_uid)
+      |> maybe_int_eq(:vlan_id, vlan_id)
 
-    rows = repo.all(query)
-    build_vlan_matrix(rows)
+    page_vlan_ids = repo.all(vlan_id_query)
+
+    if page_vlan_ids == [] do
+      []
+    else
+      rows_query =
+        from(v in DeviceVlan,
+          where: v.vlan_id in ^page_vlan_ids,
+          order_by: [asc: v.vlan_id, asc: v.device_uid]
+        )
+        |> maybe_eq(:device_uid, device_uid)
+
+      rows = repo.all(rows_query)
+      distinct_macs = fetch_distinct_fdb_mac_counts(repo, page_vlan_ids, device_uid)
+      build_vlan_matrix(rows, distinct_macs)
+    end
   end
 
   @spec list_vlans(keyword() | map(), keyword()) :: [map()]
   def list_vlans(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(v in DeviceVlan,
         order_by: [asc: v.vlan_id, asc: v.device_uid],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_int_eq(:vlan_id, get_param(filters, :vlan_id))
@@ -98,11 +144,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   def list_stp_ports(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(s in DeviceStpPort,
         order_by: [asc: s.device_uid, asc: s.instance_id, asc: s.if_name],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:port_state, get_param(filters, :port_state))
@@ -115,11 +163,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   def list_arp_entries(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(a in DeviceArpEntry,
         order_by: [asc: a.device_uid, asc: a.ip_address],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:ip_address, get_param(filters, :ip_address))
@@ -133,11 +183,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   def list_fdb_entries(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(f in DeviceFdbEntry,
         order_by: [asc: f.device_uid, asc: f.vlan_id, asc: f.if_name, asc: f.mac_address],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_int_eq(:vlan_id, get_param(filters, :vlan_id))
@@ -151,11 +203,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   def list_lag_members(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(get_param(filters, :limit))
+    offset = clamp_offset(get_param(filters, :offset))
 
     query =
       from(m in InterfaceLagMember,
         order_by: [asc: m.device_uid, asc: m.lag_if_name, asc: m.member_if_name],
-        limit: ^limit
+        limit: ^limit,
+        offset: ^offset
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:lag_if_name, get_param(filters, :lag_if_name))
@@ -170,6 +224,61 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
     |> list_lag_members(opts)
     |> Enum.group_by(& &1.lag_if_name)
   end
+
+  @doc "Returns LLDP/CDP/L2 topology neighbours observed for `device_uid`."
+  @spec list_device_neighbours(String.t(), keyword()) :: [map()]
+  def list_device_neighbours(device_uid, opts \\ []) when is_binary(device_uid) do
+    repo = Keyword.get(opts, :repo, Repo)
+    limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
+
+    from(l in TopologyLink,
+      where: l.local_device_id == ^device_uid,
+      order_by: [desc: l.timestamp],
+      limit: ^limit
+    )
+    |> repo.all()
+    |> Enum.map(fn l ->
+      %{
+        protocol: l.protocol || "l2",
+        local_if_name: l.local_if_name,
+        neighbor_name: l.neighbor_system_name,
+        neighbor_id: l.neighbor_device_id || l.neighbor_chassis_id,
+        neighbor_port: l.neighbor_port_id || l.neighbor_port_descr,
+        neighbor_ip: l.neighbor_mgmt_addr
+      }
+    end)
+  end
+
+  defp fetch_distinct_fdb_mac_counts(repo, vlan_ids, device_uid) do
+    base =
+      from(f in DeviceFdbEntry,
+        where: f.vlan_id in ^vlan_ids,
+        group_by: f.vlan_id,
+        select: {f.vlan_id, count(f.mac_address, :distinct)}
+      )
+
+    query = maybe_eq(base, :device_uid, device_uid)
+    query |> repo.all() |> Map.new()
+  end
+
+  defp normalize_distinct_mac_counts(map) when is_map(map), do: map
+
+  defp normalize_distinct_mac_counts(fdb_rows) when is_list(fdb_rows) do
+    fdb_rows
+    |> Enum.group_by(&(&1[:vlan_id] || &1["vlan_id"]))
+    |> Map.new(fn {vlan_id, rows} ->
+      count =
+        rows
+        |> Enum.map(&Mac.canonicalize(&1[:mac_address] || &1["mac_address"]))
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.uniq()
+        |> length()
+
+      {vlan_id, count}
+    end)
+  end
+
+  defp normalize_distinct_mac_counts(_), do: %{}
 
   defp vlan_to_map(v) do
     %{
@@ -258,7 +367,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   defp maybe_mac_eq(query, _field, ""), do: query
 
   defp maybe_mac_eq(query, field, value) do
-    normalized = value |> to_string() |> String.trim() |> String.downcase()
+    normalized = value |> to_string() |> Mac.canonicalize()
     where(query, [r], field(r, ^field) == ^normalized)
   end
 
@@ -276,6 +385,17 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
     end
   end
 
+  defp parse_opt_int(val) when is_integer(val), do: val
+
+  defp parse_opt_int(val) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {int, ""} -> int
+      _ -> nil
+    end
+  end
+
+  defp parse_opt_int(_), do: nil
+
   defp clamp_limit(limit) when is_integer(limit) and limit > 0, do: min(limit, @max_limit)
 
   defp clamp_limit(limit) when is_binary(limit) do
@@ -286,6 +406,17 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   end
 
   defp clamp_limit(_), do: @default_limit
+
+  defp clamp_offset(offset) when is_integer(offset) and offset >= 0, do: offset
+
+  defp clamp_offset(offset) when is_binary(offset) do
+    case Integer.parse(String.trim(offset)) do
+      {int, ""} when int >= 0 -> int
+      _ -> 0
+    end
+  end
+
+  defp clamp_offset(_), do: 0
 
   defp get_param(filters, key) when is_list(filters), do: Keyword.get(filters, key)
 

@@ -4,6 +4,9 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
 
   Canonical key: `{device_uid, vrf, peer_ip}`.
   Precedence order: `bmp > gnmi > snmp`.
+  Equal-precedence observations use freshness (`incoming.observed_at >= existing.observed_at`)
+  so delayed samples never overwrite newer state, timestamps, counters, or metadata,
+  while newer observations from the winning source may reset counters cleanly.
   """
 
   alias ServiceRadar.Repo
@@ -47,30 +50,29 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
 
   @doc """
   Merges a list of BGP peer observation maps keyed by `{device_uid, vrf, peer_ip}`
-  using deterministic `bmp > gnmi > snmp` precedence.
+  using deterministic `bmp > gnmi > snmp` precedence and freshness tie-breaking.
   """
   @spec merge_observations([map()]) :: [map()]
   def merge_observations(observations) when is_list(observations) do
     observations
     |> Enum.reduce(%{}, fn obs, acc ->
-      key = identity_key(obs)
+      candidate = normalize_observation(obs)
+      key = {candidate.device_uid, candidate.vrf, candidate.peer_ip}
 
       case Map.get(acc, key) do
         nil ->
-          Map.put(acc, key, normalize_observation(obs))
+          Map.put(acc, key, candidate)
 
         existing ->
-          candidate = normalize_observation(obs)
-
           if replace?(
                existing.source,
                existing.observed_at,
                candidate.source,
                candidate.observed_at
              ) do
-            Map.put(acc, key, merge_fields(existing, candidate))
+            Map.put(acc, key, merge_winner(candidate, existing))
           else
-            Map.put(acc, key, fill_missing(existing, candidate))
+            Map.put(acc, key, merge_winner(existing, candidate))
           end
       end
     end)
@@ -79,8 +81,101 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   end
 
   @doc """
+  Projects a single BMP peer session observation into `platform.routing_bgp_peers`.
+  """
+  @spec project_bmp_session(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def project_bmp_session(attrs, opts \\ []) when is_map(attrs) do
+    device_uid = fetch(attrs, :device_uid) || fetch(attrs, :router_ip)
+    peer_ip = fetch(attrs, :peer_ip)
+
+    if is_binary(device_uid) and device_uid != "" and is_binary(peer_ip) and peer_ip != "" do
+      vrf =
+        case fetch(attrs, :peer_distinguisher) do
+          d when is_binary(d) and d not in ["", "0:0"] -> d
+          _ -> fetch(attrs, :vrf) || "default"
+        end
+
+      obs = %{
+        device_uid: device_uid,
+        vrf: vrf,
+        peer_ip: peer_ip,
+        local_ip: fetch(attrs, :router_ip),
+        local_asn: fetch(attrs, :local_asn),
+        remote_asn: fetch(attrs, :peer_asn) || fetch(attrs, :remote_asn),
+        remote_bgp_id: fetch(attrs, :peer_bgp_id) || fetch(attrs, :remote_bgp_id),
+        state: fetch(attrs, :state),
+        admin_status: "enabled",
+        source: "bmp",
+        last_error: fetch(attrs, :last_reason) || fetch(attrs, :reason),
+        last_transition_at: fetch(attrs, :last_transition_at) || fetch(attrs, :timestamp),
+        observed_at: fetch(attrs, :observed_at) || fetch(attrs, :timestamp) || DateTime.utc_now(),
+        metadata: %{
+          "bmp_connection_id" => fetch(attrs, :connection_id),
+          "bmp_peer_type" => fetch(attrs, :peer_type)
+        }
+      }
+
+      upsert_peers([obs], opts)
+    else
+      {:ok, 0}
+    end
+  end
+
+  @doc """
+  Backfills existing rows from `platform.bmp_peer_sessions` into canonical
+  `platform.routing_bgp_peers` using the same precedence-and-freshness rule.
+  """
+  @spec backfill_from_bmp_sessions(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def backfill_from_bmp_sessions(opts \\ []) do
+    repo = Keyword.get(opts, :repo, Repo)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+
+    sql = """
+    INSERT INTO platform.routing_bgp_peers (
+      id, device_uid, vrf, peer_ip, local_ip, local_asn, remote_asn, remote_bgp_id,
+      state, admin_status, source, address_families,
+      prefixes_received, prefixes_accepted, prefixes_advertised,
+      updates_in, updates_out, uptime_seconds,
+      last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
+    )
+    SELECT
+      gen_random_uuid(),
+      COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
+      CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
+           THEN s.peer_distinguisher ELSE 'default' END,
+      s.peer_ip,
+      s.router_ip,
+      s.local_asn,
+      s.peer_asn,
+      s.peer_bgp_id,
+      CASE WHEN lower(s.state) = 'up' THEN 'established' ELSE lower(s.state) END,
+      'enabled',
+      'bmp',
+      '{}'::jsonb,
+      0, 0, 0, 0, 0, 0,
+      s.last_reason,
+      s.last_transition_at,
+      COALESCE(s.last_transition_at, s.updated_at, $1),
+      jsonb_strip_nulls(jsonb_build_object('bmp_connection_id', s.connection_id, 'bmp_peer_type', s.peer_type)),
+      $1,
+      $1
+    FROM platform.bmp_peer_sessions s
+    WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
+      AND s.peer_ip IS NOT NULL
+    ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
+      #{on_conflict_set_sql()}
+    """
+
+    case repo.query(sql, [now]) do
+      {:ok, %{num_rows: count}} -> {:ok, count}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
   Upserts a batch of BGP peer observations into `platform.routing_bgp_peers`
-  enforcing `bmp > gnmi > snmp` precedence inside PostgreSQL `ON CONFLICT`.
+  enforcing `bmp > gnmi > snmp` precedence and freshness tie-breaking inside
+  PostgreSQL `ON CONFLICT`.
   """
   @spec upsert_peers([map()], keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def upsert_peers(observations, opts \\ [])
@@ -107,53 +202,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       $18, $19, $20, $21::jsonb, $22, $22
     )
     ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
-      local_ip = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.local_ip, platform.routing_bgp_peers.local_ip)
-        ELSE COALESCE(platform.routing_bgp_peers.local_ip, EXCLUDED.local_ip) END,
-      local_asn = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.local_asn, platform.routing_bgp_peers.local_asn)
-        ELSE COALESCE(platform.routing_bgp_peers.local_asn, EXCLUDED.local_asn) END,
-      remote_asn = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.remote_asn, platform.routing_bgp_peers.remote_asn)
-        ELSE COALESCE(platform.routing_bgp_peers.remote_asn, EXCLUDED.remote_asn) END,
-      remote_bgp_id = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.remote_bgp_id, platform.routing_bgp_peers.remote_bgp_id)
-        ELSE COALESCE(platform.routing_bgp_peers.remote_bgp_id, EXCLUDED.remote_bgp_id) END,
-      state = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN EXCLUDED.state
-        ELSE platform.routing_bgp_peers.state END,
-      admin_status = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN EXCLUDED.admin_status
-        ELSE platform.routing_bgp_peers.admin_status END,
-      source = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN EXCLUDED.source
-        ELSE platform.routing_bgp_peers.source END,
-      address_families = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN CASE WHEN EXCLUDED.address_families = '{}'::jsonb THEN platform.routing_bgp_peers.address_families ELSE EXCLUDED.address_families END
-        ELSE CASE WHEN platform.routing_bgp_peers.address_families = '{}'::jsonb THEN EXCLUDED.address_families ELSE platform.routing_bgp_peers.address_families END END,
-      prefixes_received = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN GREATEST(EXCLUDED.prefixes_received, 0)
-        ELSE platform.routing_bgp_peers.prefixes_received END,
-      prefixes_accepted = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN GREATEST(EXCLUDED.prefixes_accepted, 0)
-        ELSE platform.routing_bgp_peers.prefixes_accepted END,
-      prefixes_advertised = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN GREATEST(EXCLUDED.prefixes_advertised, 0)
-        ELSE platform.routing_bgp_peers.prefixes_advertised END,
-      updates_in = GREATEST(EXCLUDED.updates_in, platform.routing_bgp_peers.updates_in),
-      updates_out = GREATEST(EXCLUDED.updates_out, platform.routing_bgp_peers.updates_out),
-      uptime_seconds = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN GREATEST(EXCLUDED.uptime_seconds, 0)
-        ELSE platform.routing_bgp_peers.uptime_seconds END,
-      last_error = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.last_error, platform.routing_bgp_peers.last_error)
-        ELSE platform.routing_bgp_peers.last_error END,
-      last_transition_at = CASE WHEN #{rank_case_sql("EXCLUDED.source")} >= #{rank_case_sql("platform.routing_bgp_peers.source")}
-        THEN COALESCE(EXCLUDED.last_transition_at, platform.routing_bgp_peers.last_transition_at)
-        ELSE platform.routing_bgp_peers.last_transition_at END,
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.routing_bgp_peers.observed_at),
-      metadata = platform.routing_bgp_peers.metadata || EXCLUDED.metadata,
-      updated_at = EXCLUDED.updated_at
+      #{on_conflict_set_sql()}
     """
 
     Enum.reduce_while(merged, {:ok, 0}, fn peer, {:ok, count} ->
@@ -168,7 +217,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         peer.state,
         peer.admin_status,
         peer.source,
-        Jason.encode!(peer.address_families),
+        peer.address_families,
         peer.prefixes_received,
         peer.prefixes_accepted,
         peer.prefixes_advertised,
@@ -178,7 +227,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         peer.last_error,
         peer.last_transition_at,
         peer.observed_at,
-        Jason.encode!(peer.metadata),
+        peer.metadata,
         now
       ]
 
@@ -189,15 +238,89 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     end)
   end
 
+  defp on_conflict_set_sql do
+    inc = rank_case_sql("EXCLUDED.source")
+    cur = rank_case_sql("platform.routing_bgp_peers.source")
+    winner = "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
+
+    """
+      local_ip = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.local_ip, platform.routing_bgp_peers.local_ip)
+        ELSE COALESCE(platform.routing_bgp_peers.local_ip, EXCLUDED.local_ip) END,
+      local_asn = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.local_asn, platform.routing_bgp_peers.local_asn)
+        ELSE COALESCE(platform.routing_bgp_peers.local_asn, EXCLUDED.local_asn) END,
+      remote_asn = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.remote_asn, platform.routing_bgp_peers.remote_asn)
+        ELSE COALESCE(platform.routing_bgp_peers.remote_asn, EXCLUDED.remote_asn) END,
+      remote_bgp_id = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.remote_bgp_id, platform.routing_bgp_peers.remote_bgp_id)
+        ELSE COALESCE(platform.routing_bgp_peers.remote_bgp_id, EXCLUDED.remote_bgp_id) END,
+      state = CASE WHEN #{winner}
+        THEN EXCLUDED.state
+        ELSE platform.routing_bgp_peers.state END,
+      admin_status = CASE WHEN #{winner}
+        THEN EXCLUDED.admin_status
+        ELSE platform.routing_bgp_peers.admin_status END,
+      source = CASE WHEN #{winner}
+        THEN EXCLUDED.source
+        ELSE platform.routing_bgp_peers.source END,
+      address_families = CASE WHEN #{winner}
+        THEN CASE WHEN EXCLUDED.address_families = '{}'::jsonb THEN platform.routing_bgp_peers.address_families ELSE EXCLUDED.address_families END
+        ELSE CASE WHEN platform.routing_bgp_peers.address_families = '{}'::jsonb THEN EXCLUDED.address_families ELSE platform.routing_bgp_peers.address_families END END,
+      prefixes_received = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.prefixes_received, 0)
+        ELSE platform.routing_bgp_peers.prefixes_received END,
+      prefixes_accepted = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.prefixes_accepted, 0)
+        ELSE platform.routing_bgp_peers.prefixes_accepted END,
+      prefixes_advertised = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.prefixes_advertised, 0)
+        ELSE platform.routing_bgp_peers.prefixes_advertised END,
+      updates_in = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.updates_in, 0)
+        ELSE platform.routing_bgp_peers.updates_in END,
+      updates_out = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.updates_out, 0)
+        ELSE platform.routing_bgp_peers.updates_out END,
+      uptime_seconds = CASE WHEN #{winner}
+        THEN GREATEST(EXCLUDED.uptime_seconds, 0)
+        ELSE platform.routing_bgp_peers.uptime_seconds END,
+      last_error = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.last_error, platform.routing_bgp_peers.last_error)
+        ELSE platform.routing_bgp_peers.last_error END,
+      last_transition_at = CASE WHEN #{winner}
+        THEN COALESCE(EXCLUDED.last_transition_at, platform.routing_bgp_peers.last_transition_at)
+        ELSE platform.routing_bgp_peers.last_transition_at END,
+      observed_at = CASE WHEN #{winner}
+        THEN EXCLUDED.observed_at
+        ELSE platform.routing_bgp_peers.observed_at END,
+      metadata = CASE WHEN #{winner}
+        THEN platform.routing_bgp_peers.metadata || EXCLUDED.metadata
+        ELSE EXCLUDED.metadata || platform.routing_bgp_peers.metadata END,
+      updated_at = EXCLUDED.updated_at
+    """
+  end
+
   defp rank_case_sql(col) do
     "CASE #{col} WHEN 'bmp' THEN 3 WHEN 'gnmi' THEN 2 WHEN 'snmp' THEN 1 ELSE 0 END"
   end
 
-  defp identity_key(obs) do
-    {
-      fetch(obs, :device_uid) || "",
-      normalize_vrf(fetch(obs, :vrf)),
-      fetch(obs, :peer_ip) || ""
+  defp merge_winner(winner, loser) do
+    %{
+      winner
+      | local_ip: winner.local_ip || loser.local_ip,
+        local_asn: winner.local_asn || loser.local_asn,
+        remote_asn: winner.remote_asn || loser.remote_asn,
+        remote_bgp_id: winner.remote_bgp_id || loser.remote_bgp_id,
+        address_families:
+          if(winner.address_families == %{},
+            do: loser.address_families,
+            else: winner.address_families
+          ),
+        last_error: winner.last_error || loser.last_error,
+        last_transition_at: winner.last_transition_at || loser.last_transition_at,
+        metadata: Map.merge(loser.metadata, winner.metadata)
     }
   end
 
@@ -221,43 +344,9 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       updates_out: to_int(fetch(obs, :updates_out)),
       uptime_seconds: to_int(fetch(obs, :uptime_seconds)),
       last_error: fetch(obs, :last_error),
-      last_transition_at: fetch(obs, :last_transition_at),
-      observed_at: fetch(obs, :observed_at) || DateTime.utc_now(),
-      metadata: normalize_map(fetch(obs, :metadata))
-    }
-  end
-
-  defp merge_fields(lower, winner) do
-    %{
-      winner
-      | local_ip: winner.local_ip || lower.local_ip,
-        local_asn: winner.local_asn || lower.local_asn,
-        remote_asn: winner.remote_asn || lower.remote_asn,
-        remote_bgp_id: winner.remote_bgp_id || lower.remote_bgp_id,
-        address_families:
-          if(winner.address_families == %{},
-            do: lower.address_families,
-            else: winner.address_families
-          ),
-        updates_in: max(winner.updates_in, lower.updates_in),
-        updates_out: max(winner.updates_out, lower.updates_out),
-        metadata: Map.merge(lower.metadata, winner.metadata)
-    }
-  end
-
-  defp fill_missing(winner, lower) do
-    %{
-      winner
-      | local_ip: winner.local_ip || lower.local_ip,
-        local_asn: winner.local_asn || lower.local_asn,
-        remote_asn: winner.remote_asn || lower.remote_asn,
-        remote_bgp_id: winner.remote_bgp_id || lower.remote_bgp_id,
-        address_families:
-          if(winner.address_families == %{},
-            do: lower.address_families,
-            else: winner.address_families
-          ),
-        metadata: Map.merge(lower.metadata, winner.metadata)
+      last_transition_at: parse_timestamp(fetch(obs, :last_transition_at)),
+      observed_at: parse_timestamp(fetch(obs, :observed_at)) || DateTime.utc_now(),
+      metadata: normalize_metadata(fetch(obs, :metadata))
     }
   end
 
@@ -278,6 +367,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   defp normalize_source(_), do: "snmp"
 
   defp normalize_state("up"), do: "established"
+  defp normalize_state("UP"), do: "established"
   defp normalize_state("ESTABLISHED"), do: "established"
   defp normalize_state(state) when is_binary(state), do: String.downcase(String.trim(state))
   defp normalize_state(state) when is_atom(state), do: Atom.to_string(state)
@@ -285,6 +375,25 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
 
   defp normalize_map(map) when is_map(map), do: map
   defp normalize_map(_), do: %{}
+
+  defp normalize_metadata(map) when is_map(map) do
+    map
+    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+    |> Map.new(fn {k, v} -> {to_string(k), v} end)
+  end
+
+  defp normalize_metadata(_), do: %{}
+
+  defp parse_timestamp(%DateTime{} = dt), do: dt
+
+  defp parse_timestamp(raw) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _offset} -> dt
+      _ -> nil
+    end
+  end
+
+  defp parse_timestamp(_), do: nil
 
   defp to_int(val) when is_integer(val) and val >= 0, do: val
   defp to_int(_), do: 0

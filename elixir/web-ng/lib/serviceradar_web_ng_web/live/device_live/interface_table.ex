@@ -32,7 +32,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
     all_selected =
       MapSet.size(all_uids) > 0 and MapSet.equal?(all_uids, assigns.selected_interfaces)
 
-    assigns = assign(assigns, :all_selected, all_selected)
+    interface_uid_by_name =
+      Enum.reduce(assigns.interfaces, %{}, fn iface, acc ->
+        uid = Map.get(iface, "interface_uid")
+        label = interface_label(iface)
+
+        if is_binary(uid) and is_binary(label) and label != "" do
+          Map.put(acc, label, uid)
+        else
+          acc
+        end
+      end)
+
+    assigns =
+      assigns
+      |> assign(:all_selected, all_selected)
+      |> assign(:interface_uid_by_name, interface_uid_by_name)
 
     ~H"""
     <div class="sr-ui-table-shell">
@@ -200,9 +215,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
                     {egress_badge_label(iface)}
                   </.ui_badge>
                 </div>
-                <RoutingL2Components.lag_member_badges members={
-                  Map.get(@lag_members_by_interface, interface_label(iface), [])
-                } />
+                <RoutingL2Components.lag_member_badges
+                  members={Map.get(@lag_members_by_interface, interface_label(iface), [])}
+                  device_uid={@device_uid}
+                  interface_uid_by_name={@interface_uid_by_name}
+                />
                 <div :if={interface_secondary(iface)} class="text-[11px] text-sr-muted">
                   {interface_secondary(iface)}
                 </div>

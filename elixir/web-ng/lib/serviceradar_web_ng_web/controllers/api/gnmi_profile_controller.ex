@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Api.GnmiProfileController do
     "standard_interface" => :standard_interface,
     "spectrum_x_roce" => :spectrum_x_roce,
     "arista_sonic_optics" => :arista_sonic_optics,
+    "routing_control_plane" => :routing_control_plane,
     "custom" => :custom
   }
 

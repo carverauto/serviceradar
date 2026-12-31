@@ -1,14 +1,21 @@
 defmodule ServiceRadar.IPAM.SubnetExplorer do
   @moduledoc """
-  Correlates configured interface CIDRs, `network_config_interface_facts`,
-  observed ARP/NDP-only hosts (`platform.device_arp_entries`), FDB switchport
-  observations (`platform.device_fdb_entries`), and routing prefixes into
+  Correlates current configured interface CIDRs (`network_config_interface_facts`
+  on the latest revision per device), actual assigned interface IPs
+  (`platform.discovered_interfaces`), observed ARP/NDP-only hosts
+  (`platform.device_arp_entries`), FDB switchport observations
+  (`platform.device_fdb_entries`), and routing peer evidence
+  (`platform.routing_bgp_peers`, `platform.routing_igp_adjacencies`) into
   observed IPv4/IPv6 address-space tracks with an exact binary CIDR calculator.
   """
 
   import Bitwise
 
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
   alias ServiceRadar.Repo
+
+  @default_limit 100
+  @max_limit 500
 
   @type cidr_info :: %{
           cidr: String.t(),
@@ -73,25 +80,30 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   def ip_in_cidr?(_, _), do: false
 
   @doc """
-  Correlates a CIDR track against interface-assigned IPs and observed ARP/NDP
-  entries, separating allocated interface addresses from ARP-only hosts.
+  Correlates a CIDR track against assigned interface IPs, observed ARP/NDP
+  entries, FDB switchports (list or pre-built MAC index map), and routing peers,
+  separating allocated interface addresses from ARP-only hosts.
   """
-  @spec classify_subnet(String.t(), [map()], [map()], [map()]) ::
+  @spec classify_subnet(String.t(), [map()], [map()], [map()] | map(), [map()]) ::
           {:ok, map()} | {:error, :invalid_cidr}
-  def classify_subnet(cidr, interface_rows, arp_rows, fdb_rows \\ []) do
+  def classify_subnet(cidr, interface_rows, arp_rows, fdb_rows_or_index \\ [], routing_rows \\ []) do
     with {:ok, info} <- calculate_cidr(cidr) do
       in_iface =
-        Enum.filter(interface_rows, fn row ->
+        interface_rows
+        |> Enum.filter(fn row ->
           ip = row[:ip_address] || row["ip_address"]
-          is_binary(ip) and ip_in_cidr?(ip, info.cidr)
+          is_binary(ip) and ip_in_cidr?(ip, info.cidr) and not network_address_only?(ip, info)
         end)
+        |> Enum.uniq_by(&{&1[:device_uid] || &1["device_uid"], &1[:if_name] || &1["if_name"], &1[:ip_address] || &1["ip_address"]})
 
       iface_ips = MapSet.new(in_iface, &(&1[:ip_address] || &1["ip_address"]))
 
       fdb_by_mac =
-        Enum.group_by(fdb_rows, fn row ->
-          String.downcase(row[:mac_address] || row["mac_address"] || "")
-        end)
+        if is_map(fdb_rows_or_index) do
+          fdb_rows_or_index
+        else
+          index_fdb_by_mac(fdb_rows_or_index)
+        end
 
       in_arp =
         Enum.filter(arp_rows, fn row ->
@@ -107,7 +119,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         end)
         |> Enum.uniq_by(&(&1[:ip_address] || &1["ip_address"]))
         |> Enum.map(fn row ->
-          mac = String.downcase(row[:mac_address] || row["mac_address"] || "")
+          mac = Mac.canonicalize(row[:mac_address] || row["mac_address"] || "")
           switchports = Map.get(fdb_by_mac, mac, [])
 
           %{
@@ -128,10 +140,24 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         end)
         |> Enum.sort_by(& &1.ip_address)
 
-      observed_count =
+      in_routing =
+        routing_rows
+        |> Enum.filter(fn row ->
+          ip = row[:peer_ip] || row["peer_ip"] || row[:neighbor_ip] || row["neighbor_ip"]
+          is_binary(ip) and ip_in_cidr?(ip, info.cidr)
+        end)
+        |> Enum.uniq_by(&{&1[:protocol] || &1["protocol"], &1[:device_uid] || &1["device_uid"], &1[:peer_ip] || &1["peer_ip"] || &1[:neighbor_ip] || &1["neighbor_ip"]})
+
+      observed_ips =
         iface_ips
         |> MapSet.union(MapSet.new(in_arp, &(&1[:ip_address] || &1["ip_address"])))
-        |> MapSet.size()
+        |> MapSet.union(
+          MapSet.new(in_routing, fn r ->
+            r[:peer_ip] || r["peer_ip"] || r[:neighbor_ip] || r["neighbor_ip"]
+          end)
+        )
+
+      observed_count = MapSet.size(observed_ips)
 
       utilization_pct =
         if info.usable_hosts > 0 do
@@ -145,56 +171,71 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
          interface_count: length(in_iface),
          arp_count: length(in_arp),
          arp_only_count: length(arp_only_hosts),
+         routing_count: length(in_routing),
          observed_count: observed_count,
          utilization_pct: utilization_pct,
          interfaces: in_iface,
-         arp_only_hosts: arp_only_hosts
+         arp_only_hosts: arp_only_hosts,
+         routing_entries: in_routing
        })}
     end
   end
 
   @doc """
-  Explores observed subnets from CNPG (`network_config_interface_facts`,
-  `device_arp_entries`, `device_fdb_entries`, and `device_vlans`), optionally
-  filtering to a single `cidr` or searching by IP/MAC.
+  Explores observed subnets from CNPG using current config revisions, actual
+  discovered interface IP addresses, ARP/NDP caches, FDB switchports, and
+  routing peers. Scopes database queries to `cidr` when targeting a specific
+  prefix so fleet-scale tables never drop matching hosts before classification.
   """
   @spec explore(map() | keyword(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def explore(params \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     target_cidr = get_param(params, :cidr)
     search_query = get_param(params, :q)
+    limit = clamp_limit(get_param(params, :limit))
+    offset = clamp_offset(get_param(params, :offset))
 
-    with {:ok, iface_rows} <- fetch_interface_facts(repo),
-         {:ok, arp_rows} <- fetch_arp_rows(repo),
-         {:ok, fdb_rows} <- fetch_fdb_rows(repo) do
-      cidrs =
-        if is_binary(target_cidr) and String.trim(target_cidr) != "" do
-          [String.trim(target_cidr)]
-        else
-          iface_rows
-          |> Enum.flat_map(&List.wrap(&1.prefixes))
-          |> Enum.uniq()
-          |> Enum.sort()
-        end
+    if is_binary(target_cidr) and String.trim(target_cidr) != "" do
+      explore_single_cidr(repo, String.trim(target_cidr), search_query)
+    else
+      explore_fleet_cidrs(repo, search_query, limit, offset)
+    end
+  end
 
-      flat_interfaces =
-        Enum.flat_map(iface_rows, fn row ->
-          for prefix <- row.prefixes, ip = extract_ip(prefix), ip != nil do
-            %{
-              device_uid: row.device_uid,
-              if_name: row.if_name,
-              ip_address: ip,
-              prefix: prefix,
-              vrf: row.vrf,
-              vlan: row.vlan
-            }
-          end
-        end)
+  defp explore_single_cidr(repo, raw_cidr, search_query) do
+    with {:ok, info} <- calculate_cidr(raw_cidr),
+         {:ok, iface_ips} <- fetch_discovered_interface_ips(repo, info.cidr),
+         {:ok, arp_rows} <- fetch_arp_rows_for_cidr(repo, info.cidr),
+         macs =
+           arp_rows
+           |> Enum.map(&Mac.canonicalize(&1["mac_address"]))
+           |> Enum.reject(&(&1 == ""))
+           |> Enum.uniq(),
+         {:ok, fdb_rows} <- fetch_fdb_rows_for_macs(repo, macs),
+         {:ok, routing_rows} <- fetch_routing_rows_for_cidr(repo, info.cidr),
+         {:ok, track} <-
+           classify_subnet(info.cidr, iface_ips, arp_rows, index_fdb_by_mac(fdb_rows), routing_rows) do
+      {:ok, filter_tracks([track], search_query)}
+    end
+  end
+
+  defp explore_fleet_cidrs(repo, search_query, limit, offset) do
+    with {:ok, cidrs} <- fetch_current_cidrs(repo, search_query, limit, offset),
+         {:ok, iface_ips} <- fetch_discovered_interface_ips(repo, nil),
+         {:ok, arp_rows} <- fetch_arp_rows_for_cidrs(repo, cidrs),
+         macs =
+           arp_rows
+           |> Enum.map(&Mac.canonicalize(&1["mac_address"]))
+           |> Enum.reject(&(&1 == ""))
+           |> Enum.uniq(),
+         {:ok, fdb_rows} <- fetch_fdb_rows_for_macs(repo, macs),
+         {:ok, routing_rows} <- fetch_routing_rows_for_cidrs(repo, cidrs) do
+      fdb_index = index_fdb_by_mac(fdb_rows)
 
       tracks =
         cidrs
         |> Enum.flat_map(fn cidr ->
-          case classify_subnet(cidr, flat_interfaces, arp_rows, fdb_rows) do
+          case classify_subnet(cidr, iface_ips, arp_rows, fdb_index, routing_rows) do
             {:ok, track} -> [track]
             {:error, :invalid_cidr} -> []
           end
@@ -209,13 +250,15 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   @spec trace_endpoint(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def trace_endpoint(query, opts \\ []) when is_binary(query) do
     repo = Keyword.get(opts, :repo, Repo)
-    needle = query |> String.trim() |> String.downcase()
+    trimmed = String.trim(query)
+    ip_needle = String.downcase(trimmed)
+    mac_needle = Mac.canonicalize(trimmed)
 
     sql_arp = """
     SELECT a.device_uid, d.hostname, a.vrf, a.ip_address, a.mac_address, a.if_name, a.vlan_id, a.observed_at
     FROM platform.device_arp_entries a
     LEFT JOIN platform.ocsf_devices d ON d.uid = a.device_uid
-    WHERE lower(a.ip_address) = $1 OR lower(a.mac_address) = $1
+    WHERE lower(a.ip_address) = $1 OR lower(a.mac_address) = $2
     ORDER BY a.observed_at DESC
     LIMIT 100
     """
@@ -225,7 +268,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     FROM platform.device_fdb_entries f
     LEFT JOIN platform.ocsf_devices d ON d.uid = f.device_uid
     LEFT JOIN platform.device_vlans v ON v.device_uid = f.device_uid AND v.vlan_id = f.vlan_id
-    WHERE lower(f.mac_address) = $1
+    WHERE lower(f.mac_address) = $2
        OR lower(f.mac_address) IN (
          SELECT lower(mac_address) FROM platform.device_arp_entries WHERE lower(ip_address) = $1
        )
@@ -233,66 +276,197 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     LIMIT 100
     """
 
-    with {:ok, arp_res} <- repo.query(sql_arp, [needle]),
-         {:ok, fdb_res} <- repo.query(sql_fdb, [needle]) do
+    with {:ok, arp_res} <- repo.query(sql_arp, [ip_needle, mac_needle]),
+         {:ok, fdb_res} <- repo.query(sql_fdb, [ip_needle, mac_needle]) do
       {:ok,
        %{
-         query: needle,
+         query: trimmed,
          arp_entries: rows_to_maps(arp_res),
          switchports: rows_to_maps(fdb_res)
        }}
     end
   end
 
-  defp fetch_interface_facts(repo) do
+  defp fetch_current_cidrs(repo, search_query, limit, offset) do
+    q_filter =
+      if is_binary(search_query) and String.trim(search_query) != "" do
+        "%#{String.downcase(String.trim(search_query))}%"
+      else
+        nil
+      end
+
     sql = """
-    SELECT device_uid, if_name, ipv4_prefix, ipv6_prefix, vlan, vrf
-    FROM platform.network_config_interface_facts
-    WHERE ipv4_prefix IS NOT NULL OR ipv6_prefix IS NOT NULL
-    ORDER BY device_uid, if_name
-    LIMIT 5000
+    WITH latest_revisions AS (
+      SELECT DISTINCT ON (device_uid) id
+      FROM platform.network_config_revisions
+      ORDER BY device_uid, retrieved_at DESC NULLS LAST, inserted_at DESC
+    ),
+    raw_prefixes AS (
+      SELECT ipv4_prefix AS prefix
+      FROM platform.network_config_interface_facts f
+      JOIN latest_revisions r ON r.id = f.revision_id
+      WHERE ipv4_prefix IS NOT NULL AND ipv4_prefix <> ''
+      UNION
+      SELECT ipv6_prefix AS prefix
+      FROM platform.network_config_interface_facts f
+      JOIN latest_revisions r ON r.id = f.revision_id
+      WHERE ipv6_prefix IS NOT NULL AND ipv6_prefix <> ''
+    )
+    SELECT DISTINCT prefix
+    FROM raw_prefixes
+    WHERE ($1::text IS NULL OR lower(prefix) LIKE $1)
+    ORDER BY prefix ASC
+    LIMIT $2 OFFSET $3
     """
 
-    case repo.query(sql, []) do
+    case repo.query(sql, [q_filter, limit, offset]) do
       {:ok, %{rows: rows}} ->
-        {:ok,
-         Enum.map(rows, fn [device_uid, if_name, ipv4, ipv6, vlan, vrf] ->
-           prefixes = Enum.reject([ipv4, ipv6], &(is_nil(&1) or &1 == ""))
-           %{device_uid: device_uid, if_name: if_name, prefixes: prefixes, vlan: vlan, vrf: vrf}
-         end)}
+        cidrs =
+          rows
+          |> Enum.map(fn [prefix] -> prefix end)
+          |> Enum.flat_map(fn prefix ->
+            case calculate_cidr(prefix) do
+              {:ok, info} -> [info.cidr]
+              _ -> []
+            end
+          end)
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        {:ok, cidrs}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
 
-  defp fetch_arp_rows(repo) do
+  defp fetch_discovered_interface_ips(repo, target_cidr) do
+    {sql, params} =
+      if is_binary(target_cidr) do
+        {"""
+         SELECT DISTINCT ON (di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr)
+           di.device_id AS device_uid,
+           COALESCE(di.if_name, di.if_descr, '') AS if_name,
+           ip_addr AS ip_address
+         FROM platform.discovered_interfaces di,
+              LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
+         WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
+           AND ip_addr::inet <<= $1::cidr
+         ORDER BY di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr, di.timestamp DESC
+         LIMIT 5000
+         """, [target_cidr]}
+      else
+        {"""
+         SELECT DISTINCT ON (di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr)
+           di.device_id AS device_uid,
+           COALESCE(di.if_name, di.if_descr, '') AS if_name,
+           ip_addr AS ip_address
+         FROM platform.discovered_interfaces di,
+              LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
+         WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
+         ORDER BY di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr, di.timestamp DESC
+         LIMIT 20000
+         """, []}
+      end
+
+    case repo.query(sql, params) do
+      {:ok, res} -> {:ok, rows_to_maps(res)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp fetch_arp_rows_for_cidr(repo, cidr) do
     sql = """
     SELECT device_uid, ip_address, mac_address, if_name, vlan_id
     FROM platform.device_arp_entries
+    WHERE ip_address ~ '^[0-9a-fA-F:.]+$'
+      AND ip_address::inet <<= $1::cidr
     ORDER BY observed_at DESC
     LIMIT 10000
     """
 
-    case repo.query(sql, []) do
+    case repo.query(sql, [cidr]) do
       {:ok, res} -> {:ok, rows_to_maps(res)}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp fetch_fdb_rows(repo) do
+  defp fetch_arp_rows_for_cidrs(_repo, []), do: {:ok, []}
+
+  defp fetch_arp_rows_for_cidrs(repo, cidrs) do
+    sql = """
+    SELECT a.device_uid, a.ip_address, a.mac_address, a.if_name, a.vlan_id
+    FROM platform.device_arp_entries a
+    WHERE a.ip_address ~ '^[0-9a-fA-F:.]+$'
+      AND EXISTS (
+        SELECT 1 FROM unnest($1::text[]) AS c(net)
+        WHERE a.ip_address::inet <<= c.net::cidr
+      )
+    ORDER BY a.observed_at DESC
+    LIMIT 20000
+    """
+
+    case repo.query(sql, [cidrs]) do
+      {:ok, res} -> {:ok, rows_to_maps(res)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp fetch_fdb_rows_for_macs(_repo, []), do: {:ok, []}
+
+  defp fetch_fdb_rows_for_macs(repo, macs) do
     sql = """
     SELECT device_uid, vlan_id, mac_address, if_name
     FROM platform.device_fdb_entries
+    WHERE lower(mac_address) = ANY($1)
     ORDER BY observed_at DESC
-    LIMIT 10000
+    LIMIT 20000
     """
 
-    case repo.query(sql, []) do
+    case repo.query(sql, [macs]) do
       {:ok, res} -> {:ok, rows_to_maps(res)}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp fetch_routing_rows_for_cidr(repo, cidr) do
+    fetch_routing_rows_for_cidrs(repo, [cidr])
+  end
+
+  defp fetch_routing_rows_for_cidrs(_repo, []), do: {:ok, []}
+
+  defp fetch_routing_rows_for_cidrs(repo, cidrs) do
+    sql = """
+    SELECT 'bgp' AS protocol, device_uid, vrf, peer_ip, state
+    FROM platform.routing_bgp_peers p
+    WHERE p.peer_ip ~ '^[0-9a-fA-F:.]+$'
+      AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS c(net) WHERE p.peer_ip::inet <<= c.net::cidr)
+    UNION ALL
+    SELECT protocol, device_uid, level_or_area AS vrf, neighbor_ip AS peer_ip, state
+    FROM platform.routing_igp_adjacencies a
+    WHERE a.neighbor_ip IS NOT NULL
+      AND a.neighbor_ip ~ '^[0-9a-fA-F:.]+$'
+      AND EXISTS (SELECT 1 FROM unnest($1::text[]) AS c(net) WHERE a.neighbor_ip::inet <<= c.net::cidr)
+    LIMIT 5000
+    """
+
+    case repo.query(sql, [cidrs]) do
+      {:ok, res} -> {:ok, rows_to_maps(res)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp index_fdb_by_mac(fdb_rows) when is_list(fdb_rows) do
+    Enum.group_by(fdb_rows, fn row ->
+      Mac.canonicalize(row[:mac_address] || row["mac_address"] || "")
+    end)
+  end
+
+  defp network_address_only?(ip, %{family: 4, prefix_len: len, network_address: net})
+       when len < 31,
+       do: ip == net
+
+  defp network_address_only?(_ip, _info), do: false
 
   defp rows_to_maps(%{columns: cols, rows: rows}) do
     Enum.map(rows, fn row ->
@@ -307,12 +481,13 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
 
   defp filter_tracks(tracks, q) do
     needle = q |> String.trim() |> String.downcase()
+    mac_needle = Mac.canonicalize(q)
 
     Enum.filter(tracks, fn track ->
       String.contains?(String.downcase(track.cidr), needle) or
         Enum.any?(track.arp_only_hosts, fn h ->
           String.contains?(String.downcase(h.ip_address), needle) or
-            String.contains?(String.downcase(h.mac_address), needle)
+            String.contains?(h.mac_address, mac_needle)
         end)
     end)
   end
@@ -409,16 +584,30 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       end
 
     tuple = List.to_tuple(for_result)
-
     tuple |> :inet.ntoa() |> List.to_string()
   end
 
-  defp extract_ip(prefix) when is_binary(prefix) do
-    case String.split(String.trim(prefix), "/", parts: 2) do
-      [ip | _] when ip != "" -> ip
-      _ -> nil
+  defp clamp_limit(limit) when is_integer(limit) and limit > 0, do: min(limit, @max_limit)
+
+  defp clamp_limit(limit) when is_binary(limit) do
+    case Integer.parse(String.trim(limit)) do
+      {int, ""} when int > 0 -> min(int, @max_limit)
+      _ -> @default_limit
     end
   end
+
+  defp clamp_limit(_), do: @default_limit
+
+  defp clamp_offset(offset) when is_integer(offset) and offset >= 0, do: offset
+
+  defp clamp_offset(offset) when is_binary(offset) do
+    case Integer.parse(String.trim(offset)) do
+      {int, ""} when int >= 0 -> int
+      _ -> 0
+    end
+  end
+
+  defp clamp_offset(_), do: 0
 
   defp get_param(params, key) when is_list(params), do: Keyword.get(params, key)
 

@@ -7,7 +7,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   import ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents,
     only: [active_fingerprint_tab_visible?: 2]
 
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.Queries, as: L2Queries
+  alias ServiceRadar.Routing.Queries, as: RoutingQueries
   alias ServiceRadarWebNG.Devices.MergedAvailability
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.AvailabilityData
   alias ServiceRadarWebNGWeb.DeviceLive.FlowData
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
@@ -36,6 +39,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     mtr
     health
     hardware_inventory
+    l2
+    routing
     guests
     events
     alerts
@@ -93,6 +98,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     if active_fingerprint_tab_visible?(row, scope), do: "active-fingerprint", else: "details"
   end
 
+  def authorize_active_tab("l2", _row, scope) do
+    if RBAC.can?(scope, "devices.view"), do: "l2", else: "details"
+  end
+
+  def authorize_active_tab("routing", _row, scope) do
+    if RBAC.can?(scope, "observability.events.view"), do: "routing", else: "details"
+  end
+
   def authorize_active_tab(tab, _row, _scope), do: tab
 
   # A same-device details refresh sets details_loading while the supplemental
@@ -134,7 +147,81 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     |> maybe_reload_logs_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_snmp_traps_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_interfaces_for_active_tab(active_tab, uid, srql_module)
+    |> maybe_load_lag_members_for_active_tab(active_tab, uid)
+    |> maybe_load_l2_for_active_tab(active_tab, uid)
+    |> maybe_load_routing_for_active_tab(active_tab, uid)
     |> maybe_reload_profiles_for_active_tab(active_tab, uid)
+  end
+
+  def load_l2_data(socket, uid) when is_binary(uid) and uid != "" do
+    if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
+      socket
+      |> assign(:device_l2_vlans, safe_call(fn -> L2Queries.list_vlans(%{device_uid: uid}) end, []))
+      |> assign(
+        :device_l2_stp_ports,
+        safe_call(fn -> L2Queries.list_stp_ports(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_l2_arp_entries,
+        safe_call(fn -> L2Queries.list_arp_entries(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_l2_fdb_entries,
+        safe_call(fn -> L2Queries.list_fdb_entries(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_l2_neighbours,
+        safe_call(fn -> L2Queries.list_device_neighbours(uid) end, [])
+      )
+    else
+      socket
+    end
+  end
+
+  def load_l2_data(socket, _uid), do: socket
+
+  defp maybe_load_lag_members_for_active_tab(socket, "interfaces", uid)
+       when is_binary(uid) and uid != "" do
+    members = safe_call(fn -> L2Queries.lag_members_by_interface(uid) end, %{})
+    assign(socket, :lag_members_by_interface, members)
+  end
+
+  defp maybe_load_lag_members_for_active_tab(socket, _tab, _uid), do: socket
+
+  defp maybe_load_l2_for_active_tab(socket, "l2", uid), do: load_l2_data(socket, uid)
+  defp maybe_load_l2_for_active_tab(socket, _tab, _uid), do: socket
+
+  defp maybe_load_routing_for_active_tab(socket, "routing", uid)
+       when is_binary(uid) and uid != "" do
+    if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
+      socket
+      |> assign(
+        :device_routing_bgp,
+        safe_call(fn -> RoutingQueries.list_bgp_peers(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_routing_igp,
+        safe_call(fn -> RoutingQueries.list_igp_adjacencies(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_routing_bfd,
+        safe_call(fn -> RoutingQueries.list_bfd_sessions(%{device_uid: uid}) end, [])
+      )
+      |> assign(
+        :device_routing_l2vpn,
+        safe_call(fn -> RoutingQueries.list_l2vpn_services(%{device_uid: uid}) end, [])
+      )
+    else
+      socket
+    end
+  end
+
+  defp maybe_load_routing_for_active_tab(socket, _tab, _uid), do: socket
+
+  defp safe_call(fun, fallback) do
+    fun.()
+  rescue
+    _ -> fallback
   end
 
   def maybe_reload_availability_for_active_tab(socket, "details", uid, srql_module) do

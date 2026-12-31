@@ -682,7 +682,7 @@ func (p *PushLoop) pushStatus(ctx context.Context) {
 		if decision.shouldPush {
 			if p.pushRegularStatuses(ctx, statuses, decision.reason) {
 				p.recordStatusPush(decision.signature, now)
-				p.ackMapperRunReports(mapperReportAcks)
+				p.ackMapperStatusAcks(mapperReportAcks)
 			}
 		} else {
 			p.logger.Debug().Msg("Status unchanged; skipping status push")

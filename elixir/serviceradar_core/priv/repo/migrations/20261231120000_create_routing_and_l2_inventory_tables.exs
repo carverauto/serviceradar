@@ -31,9 +31,13 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
     create_device_arp_entries()
     create_device_fdb_entries()
     create_interface_lag_members()
+
+    backfill_bmp_peer_sessions()
+    update_gnmi_preset_constraints()
   end
 
   def down do
+    restore_gnmi_preset_constraints()
     drop_if_exists(table(:interface_lag_members, prefix: "platform"))
     drop_if_exists(table(:device_fdb_entries, prefix: "platform"))
     drop_if_exists(table(:device_arp_entries, prefix: "platform"))
@@ -540,5 +544,83 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
         prefix: "platform"
       )
     )
+  end
+
+  defp backfill_bmp_peer_sessions do
+    execute("""
+    DO $$
+    BEGIN
+      IF to_regclass('platform.bmp_peer_sessions') IS NOT NULL THEN
+        INSERT INTO platform.routing_bgp_peers (
+          id, device_uid, vrf, peer_ip, local_ip, local_asn, remote_asn, remote_bgp_id,
+          state, admin_status, source, address_families,
+          prefixes_received, prefixes_accepted, prefixes_advertised,
+          updates_in, updates_out, uptime_seconds,
+          last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
+        )
+        SELECT
+          gen_random_uuid(),
+          COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
+          CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
+               THEN s.peer_distinguisher ELSE 'default' END,
+          s.peer_ip,
+          s.router_ip,
+          s.local_asn,
+          s.peer_asn,
+          s.peer_bgp_id,
+          CASE WHEN lower(s.state) = 'up' THEN 'established' ELSE lower(s.state) END,
+          'enabled',
+          'bmp',
+          '{}'::jsonb,
+          0, 0, 0, 0, 0, 0,
+          s.last_reason,
+          s.last_transition_at,
+          COALESCE(s.last_transition_at, s.updated_at, now()),
+          jsonb_strip_nulls(jsonb_build_object('bmp_connection_id', s.connection_id, 'bmp_peer_type', s.peer_type)),
+          now(),
+          now()
+        FROM platform.bmp_peer_sessions s
+        WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
+          AND s.peer_ip IS NOT NULL
+        ON CONFLICT (device_uid, vrf, peer_ip) DO NOTHING;
+      END IF;
+    END $$;
+    """)
+  end
+
+  defp update_gnmi_preset_constraints do
+    execute("""
+    DO $$
+    BEGIN
+      IF to_regclass('platform.gnmi_profiles') IS NOT NULL THEN
+        ALTER TABLE platform.gnmi_profiles DROP CONSTRAINT IF EXISTS gnmi_profiles_preset_check;
+        ALTER TABLE platform.gnmi_profiles ADD CONSTRAINT gnmi_profiles_preset_check
+          CHECK (preset IN ('standard_interface', 'spectrum_x_roce', 'arista_sonic_optics', 'routing_control_plane', 'custom'));
+      END IF;
+      IF to_regclass('platform.gnmi_device_overrides') IS NOT NULL THEN
+        ALTER TABLE platform.gnmi_device_overrides DROP CONSTRAINT IF EXISTS gnmi_device_overrides_preset_check;
+        ALTER TABLE platform.gnmi_device_overrides ADD CONSTRAINT gnmi_device_overrides_preset_check
+          CHECK (preset IS NULL OR preset IN ('standard_interface', 'spectrum_x_roce', 'arista_sonic_optics', 'routing_control_plane', 'custom'));
+      END IF;
+    END $$;
+    """)
+  end
+
+  defp restore_gnmi_preset_constraints do
+    execute("""
+    DO $$
+    BEGIN
+      IF to_regclass('platform.gnmi_profiles') IS NOT NULL THEN
+        ALTER TABLE platform.gnmi_profiles DROP CONSTRAINT IF EXISTS gnmi_profiles_preset_check;
+        ALTER TABLE platform.gnmi_profiles ADD CONSTRAINT gnmi_profiles_preset_check
+          CHECK (preset IN ('standard_interface', 'spectrum_x_roce', 'arista_sonic_optics', 'custom'));
+      END IF;
+      IF to_regclass('platform.gnmi_device_overrides') IS NOT NULL THEN
+        ALTER TABLE platform.gnmi_device_overrides DROP CONSTRAINT IF EXISTS gnmi_device_overrides_preset_check;
+        ALTER TABLE platform.gnmi_device_overrides ADD CONSTRAINT gnmi_device_overrides_preset_check
+          CHECK (preset IS NULL OR preset IN ('standard_interface', 'spectrum_x_roce', 'arista_sonic_optics', 'custom'));
+      END IF;
+    END $$;
+    """)
   end
 end

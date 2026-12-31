@@ -95,6 +95,12 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
       description: "Interface telemetry plus Optics transceiver DOM and ON_CHANGE BGP neighbor state transitions."
     },
     %{
+      id: "routing_control_plane",
+      label: "Routing Control Plane",
+      description:
+        "OpenConfig network-instance BGP prefix/update counters, IS-IS/OSPF adjacency counts, and BFD session-state transitions."
+    },
+    %{
       id: "custom",
       label: "Custom",
       description: "Compose custom gNMI subscription paths and metric_mappings."
@@ -107,6 +113,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
   def preset_label("standard_interface"), do: "Standard Interface"
   def preset_label("spectrum_x_roce"), do: "Spectrum-X RoCEv2"
   def preset_label("arista_sonic_optics"), do: "Arista / SONiC Optics"
+  def preset_label("routing_control_plane"), do: "Routing Control Plane"
   def preset_label("custom"), do: "Custom"
   def preset_label(nil), do: "Custom"
   def preset_label(""), do: "Custom"
@@ -141,6 +148,9 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
 
       "arista_sonic_optics" ->
         ~w(in_octets out_octets mtu errors_discards_fcs optics_dom bgp_state)
+
+      "routing_control_plane" ->
+        ~w(bgp_state)
 
       _ ->
         ~w(in_octets out_octets mtu)
