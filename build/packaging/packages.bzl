@@ -6,15 +6,14 @@
 `RELEASE_PACKAGES` is the subset published to GitHub Releases on every tagged release.
 Control-plane services (core-elx, web-ng, agent-gateway, datasvc, faker, etc.)
 are container/Helm only, and edge collectors (log-collector, flow-collector,
-bmp-collector, trapd, gnmi-collector) ship as first-party native add-ons
-managed through serviceradar-agent. Only the agent, NATS, and CLI helper ship
-as standalone Linux deb/rpm packages.
+bmp-collector, trapd, gnmi-collector) plus the edge NATS leaf (nats-leaf) ship
+as first-party native add-ons managed through serviceradar-agent. Only the
+agent and CLI helper ship as standalone Linux deb/rpm packages.
 """
 
 # Packages uploaded by //build/release:publish_packages / the release workflow.
 RELEASE_PACKAGES = [
     "agent",
-    "nats",
     "cli",
 ]
 

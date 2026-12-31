@@ -11,6 +11,7 @@ go_test(
     srcs = ["budget_test.go"],
     data = [
         "//:docker-compose.yml",
+        "//addons/nats-leaf:config.schema.json",
         "//build/packaging/core-elx:systemd/serviceradar-core-elx.service",
         "//build/packaging/datasvc:systemd/serviceradar-datasvc.service",
         "//build/packaging/nats:config/jetstream-sizes.env",

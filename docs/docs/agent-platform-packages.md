@@ -17,6 +17,14 @@ managed-updater layout and is not advertised as a selectable managed runtime.
 Native add-ons have their own supported platform lists; an ARM64 agent package
 does not imply every add-on supports that host.
 
+Standalone Linux release packages are limited to `serviceradar-agent` and
+`serviceradar-cli` (`RELEASE_PACKAGES = ["agent", "cli"]`). The standalone
+`serviceradar-nats` `.deb`/`.rpm` package is retired from release artifacts;
+deploy edge NATS leaf nodes as the `nats-leaf` native add-on
+(`serviceradar-addon-nats-leaf`) via [Native Add-ons](./native-addons.md). To
+migrate an existing `serviceradar-nats.service` host, follow the
+[Edge NATS Leaf Migration Runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md).
+
 ## Verify a downloaded package
 
 Releases published after v1.5.2 include a SHA256 checksum for every installer.

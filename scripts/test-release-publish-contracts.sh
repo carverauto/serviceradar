@@ -797,7 +797,6 @@ if not match:
 names = re.findall(r'"([^"]+)"', match.group(1))
 required = {
     "agent",
-    "nats",
     "cli",
 }
 if set(names) != required:
@@ -813,6 +812,7 @@ forbidden = {
     "flow-collector",
     "bmp-collector",
     "trapd",
+    "nats",
 }
 if forbidden & set(names):
     raise SystemExit(f"RELEASE_PACKAGES still includes non-release packages: {sorted(forbidden & set(names))}")

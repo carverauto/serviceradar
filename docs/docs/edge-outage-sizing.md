@@ -99,6 +99,10 @@ A measurement is better than either table. On the leaf host, note the size of
 each stream, wait an hour of normal activity, and look again:
 
 ```bash
+# Native add-on leaf (default for new deployments)
+sudo sh -c 'du -sB1 /var/lib/serviceradar/addons/nats-leaf/jetstream/jetstream/*/streams/*'
+
+# Legacy serviceradar-nats package host
 sudo sh -c 'du -sB1 /var/lib/nats/jetstream/jetstream/*/streams/*'
 ```
 
@@ -139,7 +143,26 @@ hold.
 
 ### On the leaf host
 
-Set `max_file_store` in the `jetstream` block of `/etc/nats/nats-server.conf`:
+For hosts running the `nats-leaf` native add-on (`serviceradar-addon-nats-leaf`,
+which replaces the retired `serviceradar-nats` OS package), set explicit finite
+positive bounds directly in the add-on assignment configuration (validated
+against `addons/nats-leaf/config.schema.json`):
+
+```json
+{
+  "jetstream_max_memory": "512MiB",
+  "jetstream_max_file": "48G"
+}
+```
+
+The agent pushes the updated config over `ControlStream`, validates it with
+`nats-server -t`, and keeps existing JetStream state at
+`/var/lib/serviceradar/addons/nats-leaf/jetstream`. See the
+[Edge NATS Leaf Migration Runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md)
+for migrating legacy systemd hosts.
+
+For legacy `serviceradar-nats.service` hosts only, set `max_file_store` in the
+`jetstream` block of `/etc/nats/nats-server.conf`:
 
 ```text
 max_file_store: 48G
@@ -229,6 +252,10 @@ an outage.
 On the leaf host, each stream's applied limits are in its `meta.inf` file:
 
 ```bash
+# Native add-on leaf (default for new deployments)
+sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/serviceradar/addons/nats-leaf/jetstream/jetstream/*/streams/*/meta.inf'
+
+# Legacy serviceradar-nats package host
 sudo sh -c 'grep -oE "\"(max_bytes|max_age)\":-?[0-9]+" /var/lib/nats/jetstream/jetstream/*/streams/*/meta.inf'
 ```
 

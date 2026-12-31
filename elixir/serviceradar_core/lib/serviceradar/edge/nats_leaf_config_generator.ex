@@ -980,6 +980,11 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   It validates the config with `nats-server -t` before enabling and restarting
   `serviceradar-nats.service`. It runs from any working directory.
 
+  Deprecated for new edge deployments: the standalone `serviceradar-nats` OS
+  package is retired from `RELEASE_PACKAGES`. Deploy new edge leaves as the
+  `nats-leaf` native add-on (`serviceradar-addon-nats-leaf`) and follow
+  `docs/nats-leaf-addon-migration-runbook.md` when migrating legacy hosts.
+
   Options:
     * `:with_credentials` - also install `creds/account.creds` (default: false)
   """
@@ -1003,8 +1008,12 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     # NATS Leaf Server Setup Script
     # Generated for EdgeSite: #{edge_site.name} (#{edge_site.slug})
     #
-    # Requires the serviceradar-nats package (provides /usr/bin/nats-server and
-    # serviceradar-nats.service). Run as root from anywhere.
+    # Requires the legacy serviceradar-nats package (provides /usr/bin/nats-server
+    # and serviceradar-nats.service). Run as root from anywhere.
+    #
+    # DEPRECATED: serviceradar-nats is retired from RELEASE_PACKAGES. New edge
+    # deployments use the nats-leaf native add-on (serviceradar-addon-nats-leaf).
+    # See docs/nats-leaf-addon-migration-runbook.md for migrating legacy hosts.
 
     set -euo pipefail
 
@@ -1129,7 +1138,12 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   end
 
   @doc """
-  Generates the README for the edge site bundle.
+  Generates the README for the legacy edge site bundle.
+
+  Deprecated for new edge deployments: the standalone `serviceradar-nats` OS
+  package is retired from `RELEASE_PACKAGES`. Use the `nats-leaf` native add-on
+  (`serviceradar-addon-nats-leaf`) and see
+  `docs/nats-leaf-addon-migration-runbook.md` to migrate existing hosts.
   """
   @spec generate_readme(map(), keyword()) :: String.t()
   def generate_readme(edge_site, opts \\ []) do
@@ -1141,7 +1155,14 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
       end
 
     """
-    # NATS Leaf Server Bundle
+    # NATS Leaf Server Bundle (Legacy)
+
+    > **Deprecated:** The standalone `serviceradar-nats` OS package is retired
+    > from release artifacts (`RELEASE_PACKAGES = ["agent", "cli"]`). New edge
+    > deployments should run the `nats-leaf` native add-on
+    > (`serviceradar-addon-nats-leaf`) managed by `serviceradar-agent`. To
+    > migrate an existing `serviceradar-nats.service` host, follow
+    > `docs/nats-leaf-addon-migration-runbook.md`.
 
     **Site:** #{edge_site.name}
     **Generated:** #{DateTime.to_iso8601(DateTime.utc_now())}

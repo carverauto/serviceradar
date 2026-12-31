@@ -24,6 +24,9 @@ the first-party add-on runbooks:
 - [gNMI Streaming Telemetry](./gnmi.md#edge-native-add-on-delivery-recommended) covers
   `serviceradar-gnmi-addon`, packaging `serviceradar-gnmi-collector` as an
   unprivileged edge add-on with health-gated upgrades and bounded lease handoff.
+- [Edge NATS Leaf Migration Runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md)
+  covers moving legacy `serviceradar-nats.service` hosts onto the
+  `nats-leaf` native add-on (`serviceradar-nats-leaf-addon`).
 - [Telemetry Display Contracts](./telemetry-display-contracts.md) covers the
   schema-driven log/event display contracts used by add-ons and plugins.
 
@@ -122,6 +125,7 @@ ServiceRadar currently ships these native add-ons:
 | `workload-identity` | `serviceradar-workload-identity.service` | Container, pod, namespace, image, and runtime metadata | Kubernetes workers, Docker hosts, and Docker Compose hosts |
 | `powerdns` | `serviceradar-powerdns-addon` | PowerDNS Recursor protobuf ingest and RPZ-to-OCSF DNS Activity mapping | DNS resolver hosts running ServiceRadar Agent |
 | `webhook` | `serviceradar-webhook-addon` | [Receive signed GitHub webhooks](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md#agent-placement) through the [record relay](./data-pipeline.md#native-add-on-record-relay) | Linux agents behind a local HTTPS proxy |
+| `nats-leaf` | `serviceradar-nats-leaf-addon` | Managed edge NATS leaf with persistent JetStream buffering, desired-state mirrors, fenced HA leases, and mTLS upstream connectivity (replaces the retired `serviceradar-nats` OS package; see the [migration runbook](https://github.com/carverauto/serviceradar/blob/staging/docs/nats-leaf-addon-migration-runbook.md)) | Linux edge sites running `serviceradar-agent` |
 
 Native add-ons are assigned from **Settings > Agents > Add-ons**, not from the base
 agent release page. The base agent release catalog only rolls the `serviceradar-agent`
@@ -318,7 +322,11 @@ systemd-supervised add-on executes.
 ```
 
 `state/` sits beside `versions/` and `current`, so an upgrade or rollback does not
-remove it. For an agent-sidecar add-on the agent creates it (mode `0700`, owned by
+remove it. The `nats-leaf` add-on keeps its version-independent JetStream store at
+`/var/lib/serviceradar/addons/nats-leaf/jetstream` (declared in `state_dirs`,
+mode `0750`, owned by `serviceradar:serviceradar`), and materializes rendered
+config, mTLS keys, and optional `.creds` into a private mode-`0700` runtime
+directory as mode-`0600` files removed on shutdown. For an agent-sidecar add-on the agent creates it (mode `0700`, owned by
 the agent user the sidecar also runs as) before every spawn and passes its path as
 `SERVICERADAR_ADDON_STATE_DIR`. The anomaly add-on writes its re-warm checkpoint
 there by default; an operator only sets `checkpoint_path` to move it somewhere else.

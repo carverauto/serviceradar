@@ -1,5 +1,10 @@
 # NATS JetStream sizes on upgraded packaged installs
 
+> **Note:** The standalone `serviceradar-nats` OS package is retired from
+> `RELEASE_PACKAGES` (only `agent` and `cli` ship as standalone Linux release
+> packages). For migrating an edge leaf host onto the `nats-leaf` native add-on,
+> see [nats-leaf-addon-migration-runbook.md](nats-leaf-addon-migration-runbook.md).
+
 Before upgrading a syslog collector, follow the
 [events backlog precautions](docs/edge-outage-sizing.md#before-upgrading-or-restarting-collectors)
 even if you already use a sizing profile.
