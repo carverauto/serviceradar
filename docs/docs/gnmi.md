@@ -416,6 +416,11 @@ plus jitter.
 
 ### Preset Profiles and Telemetry Families
 
+The **Routing Control Plane** preset (`routing_control_plane`) subscribes to
+OpenConfig BGP, IS-IS, OSPFv2 and BFD state changes. Its `gnmi.routing.*`
+samples include BGP prefix and UPDATE counters, IS-IS adjacency counts,
+OSPF neighbor counts and BFD session status.
+
 Built-in presets cover **NVIDIA Spectrum-X / Cumulus Linux / NVOS**,
 **Arista EOS**, **Nokia SR Linux**, and **SONiC**, supporting mixed `SAMPLE`
 and `ON_CHANGE` subscriptions and profile-driven `metric_mappings` per target:
@@ -504,6 +509,7 @@ subjects and grants. Agent and plugin events use `events.ocsf.collector.v1`.
 |---|---|---|---|
 | **Collector lifecycle, faults, gaps, and WJH drops** | System / Event Log Activity (`category_uid: 1`, `class_uid: 1008`) | `1` Synchronized (`100801`), `2` Fault, gap, or hardware drop (`100802`) | `gnmi-collector` |
 | **`ON_CHANGE` link/BGP transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `3` BGP session not established (`400103`), `4` Link down or absent (`400104`), `6` Other link state or established BGP session (`400106`) | `gnmi-collector` |
+| **`ON_CHANGE` IS-IS, OSPF and BFD transitions** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `6` for IS-IS or BFD `UP` and OSPF `FULL` (`400106`), `3` for other states (`400103`) | `gnmi-collector` |
 | **Passive DPI `gnmi.candidate` detections** | Network Activity (`category_uid: 4`, `class_uid: 4001`) | `99` Scan (`400199`) with IP + Port observables | `netprobe-dpi` |
 | **Collector `Capabilities` probe results** | Application Activity / Scan Activity (`category_uid: 6`, `class_uid: 6007`) | `2` Supported (`600702`), `6` Unsupported or failed (`600706`) | `gnmi-capabilities` |
 

@@ -221,6 +221,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert result.events_written == 1
 
       assert_receive {:starrocks_load, :metrics, metric_rows}
+      # The default StarRocks primary key budget is 128 bytes across all three columns.
+      assert Enum.all?(metric_rows, fn row ->
+               8 + byte_size(row.gateway_id) + byte_size(row.series_key) + 2 <= 128
+             end)
+
+      assert length(Enum.uniq_by(metric_rows, & &1.series_key)) == length(metric_rows)
       assert Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.prefixes_received" and &1.value == 42.0))
       assert Enum.any?(metric_rows, &(&1.metric_name == "routing.bfd.flaps_1h" and &1.value == 3.0))
 

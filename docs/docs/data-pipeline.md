@@ -43,6 +43,11 @@ flowchart LR
   Core -->|"flows; logs, metrics (when StarRocks on)"| Warehouse
 ```
 
+Core keeps current routing and switching inventory in CNPG. For routing
+telemetry published on `routing.telemetry.>`, EventWriter consumes the
+`ROUTING_TELEMETRY` stream, updates BFD flap counts and writes metrics and
+OCSF events to StarRocks when enabled or CNPG otherwise.
+
 Syslog arrives as OTLP protobuf. Trapd sends zstd-compressed OTLP protobuf
 to the dedicated `SNMP_TRAPS` work queue. The Rust telemetry writer reads
 both streams and writes logs to StarRocks when enabled or to CNPG otherwise.

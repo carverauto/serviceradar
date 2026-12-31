@@ -482,6 +482,26 @@ The period's `email_dispatched_at` records the latest dispatch of either
 kind. A manual send leaves `auto_email_dispatched_at` unchanged and does
 not cancel a pending automatic send.
 
+## Routing and switching inventory
+
+These authenticated GET requests return JSON under `data`. Narrowly scoped
+clients need the listed scope in addition to the caller's RBAC permission.
+
+| Paths relative to `/api/v1/` | Narrow scope | Permission |
+| --- | --- | --- |
+| `routing/bgp`, `routing/igp`, `routing/bfd`, `routing/l2vpn` | `routing.read` | `observability.events.view` |
+| `l2/vlans`, `l2/stp`, `l2/arp`, `l2/fdb`, `l2/lags` | `l2.read` | `devices.view` |
+| `ipam/subnets`, `subnets/explore` | `l2.read` | `devices.view` |
+
+Use `GET /api/v1/routing/bgp?source=snmp` to list [unified peers](./bgp-routing.md#routing-control-plane)
+whose selected source is SNMP. Routing lists accept `limit` and `offset`.
+The BFD response also includes a fleet-wide `summary`.
+
+Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
+paths accept `cidr` for a single prefix. A nonempty `trace` takes precedence
+and returns `arp_entries` and `switchports`, for example
+`GET /api/v1/subnets/explore?trace=192.0.2.10`.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted

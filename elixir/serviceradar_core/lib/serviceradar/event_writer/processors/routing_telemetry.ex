@@ -435,6 +435,14 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
   defp persist_metrics(rows, :starrocks, _repo, opts) do
     load = Keyword.get(opts, :load_warehouse, &Destination.persist_warehouse/2)
 
+    # StarRocks limits the encoded primary key, including timestamp and gateway.
+    # Keep the full dimensions in tags and use a fixed-width series identity.
+    rows =
+      Enum.map(rows, fn row ->
+        key = :sha256 |> :crypto.hash(row.series_key) |> Base.encode16(case: :lower)
+        %{row | series_key: key}
+      end)
+
     case load.(:metrics, rows) do
       {:ok, %{loaded: count}} -> {:ok, count}
       {:ok, _} -> {:ok, length(rows)}

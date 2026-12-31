@@ -15,6 +15,19 @@ BGP (Border Gateway Protocol) information is collected from network devices expo
 - **Topology Mapping**: Understand AS-level network topology and interconnections
 - **Traffic Analytics**: Aggregate traffic statistics by AS number and routing policy
 
+## Routing control plane
+
+Open `/routing` for BGP peers or select `/routing/igp`, `/routing/bfd` or
+`/routing/l2vpn` for IS-IS and OSPF adjacencies, BFD sessions or L2VPN services.
+For one device, open its **Routing** tab.
+
+`in:bgp_peers` reads one row per device, VRF and peer IP from
+`platform.routing_bgp_peers`. BMP takes precedence over gNMI, then SNMP.
+Within a source, the latest observation wins. Check `source` and `observed_at`
+to see which report supplied the state. For example, use
+`in:bgp_peers remote_asn:64496` to find peers in that AS. For BMP connection
+confidence and session identifiers, use [BMP sessions](./srql-language-reference.md#bmp_peer_sessions).
+
 ## Architecture
 
 ```
