@@ -107,7 +107,7 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     pack_result =
       case rule_pack() do
         nil -> nil
-        pack -> ClassificationRulePack.evaluate(pack, rule_pack_context(update, ctx))
+        pack -> ClassificationRulePack.evaluate(pack, rule_pack_context(update, ctx, yaml_result))
       end
 
     fuse_classifications(yaml_result, pack_result, ctx)
@@ -247,7 +247,7 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     end
   end
 
-  defp rule_pack_context(update, ctx) do
+  defp rule_pack_context(update, ctx, yaml_result) do
     metadata = Map.get(update, :metadata) || %{}
     passive = Map.get(metadata, "passive_classification") || %{}
     pf = Map.get(metadata, "passive_fingerprint") || %{}
@@ -277,6 +277,8 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     %{
       "sys_descr" => Map.get(ctx, "sys_descr_raw"),
       "sys_object_id" => Map.get(ctx, "sys_object_id"),
+      "device_role" => Map.get(ctx, "device_role"),
+      "type" => Map.get(ctx, "type") || Map.get(yaml_result, :type),
       "dhcp_vendor_class" =>
         passive["captured_vendor_class"] || metadata["dhcp_vendor_class"] ||
           pf_dhcp["vendor_class"],
@@ -542,6 +544,8 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
 
   defp matches_rule?(%{enabled: false}, _ctx), do: false
 
+  defp matches_rule?(%{id: "mdns-service-" <> _}, %{"mdns_reflector" => true}), do: false
+
   defp matches_rule?(rule, ctx) do
     match = rule.match || %{}
 
@@ -731,6 +735,17 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
 
     passive_context = passive_fingerprint_context(metadata)
     mdns = mdns_context(metadata)
+    device_role = get_string(metadata, ["device_role", "_device_role"])
+
+    device_type =
+      get_string(metadata, ["type", "device_type"]) || get_string(update, [:type, "type"])
+
+    mdns_reflector? =
+      ClassificationRulePack.mdns_reflector?(%{
+        "mdns_services" => Map.get(mdns, "mdns.service_types"),
+        "device_role" => device_role,
+        "type" => device_type
+      })
 
     Map.merge(
       %{
@@ -738,6 +753,9 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
         "sys_descr_raw" => sys_descr_raw,
         "sys_name" => String.downcase(sys_name),
         "sys_object_id" => sys_object_id,
+        "device_role" => device_role,
+        "type" => device_type,
+        "mdns_reflector" => mdns_reflector?,
         "hostname" => String.downcase(to_string(Map.get(update, :hostname) || "")),
         "model" =>
           String.downcase(

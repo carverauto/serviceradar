@@ -55,6 +55,83 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponentsPassiveClassificat
     assert html =~ "snmp-switch"
   end
 
+  test "marks passive classification and decision chain as overridden when higher-authority type disagrees" do
+    base_device = %{
+      "uid" => "dev-synthetic-router",
+      "type" => "Router",
+      "metadata" => %{
+        "device_role" => "router",
+        "device_class" => "printer",
+        "classification_confidence" => 82,
+        "classification_chain" => %{
+          "rule_pack_version" => "2026.12.1",
+          "confidence_tier" => "medium",
+          "winning_family" => "mdns",
+          "winning_rule_id" => "mdns-service-printer",
+          "signals" => [
+            %{
+              "family" => "mdns",
+              "signal" => "mdns_services_contains",
+              "value" => "_ipp._tcp,_airplay._tcp,_hap._tcp",
+              "authority_weight" => 0.75,
+              "confidence" => 0.82,
+              "selected" => true
+            }
+          ]
+        }
+      }
+    }
+
+    with_provenance =
+      Map.put(base_device, "attribute_provenance", %{
+        "type" => %{"source" => "mapper", "strength" => 3}
+      })
+
+    html =
+      render_component(&VisibilityComponents.network_visibility_section/1,
+        device_row: with_provenance
+      )
+
+    assert html =~ "Overridden by Mapper (Router)"
+    assert html =~ "Passive guess: mdns"
+    assert html =~ "Overridden"
+    refute html =~ ">Winning<"
+
+    srql_shape = Map.put(base_device, "discovery_sources", ["mapper", "netprobe-mdns"])
+
+    srql_html =
+      render_component(&VisibilityComponents.network_visibility_section/1,
+        device_row: srql_shape
+      )
+
+    assert srql_html =~ "Overridden by Mapper (Router)"
+    assert srql_html =~ "Overridden"
+    refute srql_html =~ ">Winning<"
+
+    low_strength =
+      Map.put(base_device, "attribute_provenance", %{
+        "type" => %{"source" => "netprobe-mdns", "strength" => 2}
+      })
+
+    low_html =
+      render_component(&VisibilityComponents.network_visibility_section/1,
+        device_row: low_strength
+      )
+
+    refute low_html =~ "Overridden by"
+    assert low_html =~ "Winning"
+
+    agreeing = Map.put(with_provenance, "type", "Printer")
+
+    agreeing_html =
+      render_component(&VisibilityComponents.network_visibility_section/1,
+        device_row: agreeing
+      )
+
+    refute agreeing_html =~ "Overridden by"
+    assert agreeing_html =~ "Winning"
+  end
+
   test "VisibilityProfiles FormState defaults OT dissectors, host creation, and capture flags to false" do
     form = FormState.default_form()
 

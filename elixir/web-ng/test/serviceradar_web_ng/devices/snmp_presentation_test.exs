@@ -290,6 +290,142 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentationTest do
     end
   end
 
+  test "formats sysUpTime and hrSystemUptime using scale provenance and derives booted_at" do
+    # scale: 0.01 means the stored value is already in seconds (matches BuiltinTemplates.Standard)
+    for oid <- [".1.3.6.1.2.1.1.3.0", "1.3.6.1.2.1.1.3.0"] do
+      fact = %{
+        @used
+        | oid: oid,
+          oid_index: "",
+          oid_name: "sysUpTime",
+          data_type: "gauge",
+          value: "1.234567e+06",
+          scale: 0.01,
+          delta: false
+      }
+
+      assert %{
+               value: "1.234567e+06",
+               formatted_value: "14d 6h 56m",
+               uptime_seconds: 1_234_567,
+               booted_at: expected_boot,
+               unit: nil
+             } = reading(fact, [])
+
+      assert expected_boot == DateTime.shift(@time, second: -1_234_567)
+    end
+
+    # Hours-only, minutes/seconds, and seconds-only durations with scale: 0.01
+    assert %{formatted_value: "10h 15m", uptime_seconds: 36_900} =
+             reading(
+               %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: "36900.4", scale: 0.01},
+               []
+             )
+
+    assert %{formatted_value: "4m 5s", uptime_seconds: 245} =
+             reading(
+               %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: "245.1", scale: 0.01},
+               []
+             )
+
+    assert %{formatted_value: "42s", uptime_seconds: 42} =
+             reading(
+               %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: 42, scale: 0.01},
+               []
+             )
+
+    # scale: 1.0 means raw centisecond TimeTicks (1/100s)
+    assert %{
+             value: "10000",
+             formatted_value: "1m 40s",
+             uptime_seconds: 100,
+             booted_at: ~U[2026-01-01 11:58:20Z]
+           } =
+             reading(
+               %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: "10000", scale: 1.0},
+               []
+             )
+
+    # hrSystemUptime with and without leading dot
+    for oid <- [".1.3.6.1.2.1.25.1.1.0", "1.3.6.1.2.1.25.1.1.0"] do
+      fact = %{
+        @used
+        | oid: oid,
+          oid_index: "",
+          oid_name: "hrSystemUptime",
+          data_type: "gauge",
+          value: "9000",
+          scale: 0.01,
+          delta: false
+      }
+
+      assert %{formatted_value: "2h 30m", uptime_seconds: 9_000, booted_at: ~U[2026-01-01 09:30:00Z]} =
+               reading(fact, [])
+    end
+
+    # Template provenance fills missing scale/delta when unambiguous (string-keyed DB template)
+    template_id = "tpl-uptime-1"
+    profile_with_tpl = Map.put(@profile, :oid_template_ids, [template_id])
+
+    template = %{
+      id: template_id,
+      oids: [
+        %{
+          "oid" => ".1.3.6.1.2.1.1.3.0",
+          "name" => "sysUpTime",
+          "scale" => 0.01,
+          "delta" => false
+        }
+      ]
+    }
+
+    snapshot =
+      @used
+      |> Map.drop([:scale, :delta])
+      |> Map.merge(%{oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: "7200.25"})
+
+    assert [%{formatted_value: "2h 0m", uptime_seconds: 7_200, booted_at: ~U[2026-01-01 10:00:00Z]}] =
+             SNMPPresentation.readings([snapshot], [profile_with_tpl], [], @time, [template])
+
+    # Missing or ambiguous template provenance withholds formatting and booted_at
+    assert [%{formatted_value: nil, uptime_seconds: nil, booted_at: nil}] =
+             SNMPPresentation.readings([snapshot], [@profile], [], @time, [])
+
+    conflicting_tpl = %{
+      id: "tpl-uptime-2",
+      oids: [
+        %{
+          "oid" => ".1.3.6.1.2.1.1.3.0",
+          "name" => "sysUpTime",
+          "scale" => 1.0,
+          "delta" => false
+        }
+      ]
+    }
+
+    ambiguous_profile = Map.put(@profile, :oid_template_ids, [template_id, "tpl-uptime-2"])
+
+    assert [%{formatted_value: nil, uptime_seconds: nil, booted_at: nil}] =
+             SNMPPresentation.readings([snapshot], [ambiguous_profile], [], @time, [template, conflicting_tpl])
+
+    # Unknown OIDs, delta observations, negative/invalid values, and textual sysUpTime stay untouched
+    unknown = %{@used | oid: "1.3.6.1.4.1.32473.99.0", oid_index: "", value: "1.234567e+06", scale: 0.01}
+
+    assert %{value: "1.234567e+06", formatted_value: nil, booted_at: nil, uptime_seconds: nil, unit: nil} =
+             reading(unknown, [])
+
+    assert %{formatted_value: nil, booted_at: nil} =
+             reading(%{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: "9000", scale: 0.01, delta: true}, [])
+
+    for bad <- ["-100", "not-a-number", "", nil] do
+      fact = %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", value: bad, scale: 0.01}
+      assert %{value: ^bad, formatted_value: nil, booted_at: nil, uptime_seconds: nil} = reading(fact, [])
+    end
+
+    textual = %{@used | oid: ".1.3.6.1.2.1.1.3.0", oid_index: "", data_type: "string", value: "9000", scale: 0.01}
+    assert %{value: "9000", formatted_value: nil, booted_at: nil, uptime_seconds: nil} = reading(textual, [])
+  end
+
   defp reading(fact, companions, profiles \\ [@profile]) do
     [result] = SNMPPresentation.readings([fact], profiles, companions, @time)
     result

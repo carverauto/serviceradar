@@ -146,7 +146,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
           class="rounded-sr-control border border-sr-line p-3 space-y-2 min-w-0"
         >
           <dt><.name row={row} /></dt>
-          <dd class="text-lg font-semibold"><.value row={row} /></dd>
+          <dd class="text-lg font-semibold"><.value row={row} timezone={@timezone} /></dd>
           <dd><.source row={row} timezone={@timezone} /></dd>
         </div>
       </dl>
@@ -165,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
                 <div class="text-xs text-sr-muted font-mono">Index {row.oid_index}</div>
               </th>
               <td><.name row={row} /></td>
-              <td><.value row={row} /></td>
+              <td><.value row={row} timezone={@timezone} /></td>
               <td><.source row={row} timezone={@timezone} /></td>
             </tr>
           </tbody>
@@ -187,8 +187,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPPanel do
     <div class="break-all tabular-nums">
       <span :if={@row.state}>{@row.state}</span>
       <span :if={@row.state} class="text-sr-muted text-sm">({@row.value})</span>
-      <span :if={!@row.state}>{@row.value || "Unavailable"}</span>
-      <span :if={@row.unit && @row.value} class="text-sm text-sr-muted">{@row.unit}</span>
+      <span :if={!@row.state}>{@row.formatted_value || @row.value || "Unavailable"}</span>
+      <span :if={@row.unit && @row.value && !@row.formatted_value} class="text-sm text-sr-muted">
+        {@row.unit}
+      </span>
+      <span :if={@row.booted_at} class="block text-xs font-normal text-sr-muted">
+        Booted
+        <.user_time
+          id={"snmp-booted-#{@row.oid}-#{@row.oid_index}"}
+          value={@row.booted_at}
+          timezone={@timezone}
+          style={:compact}
+          fallback=""
+        />
+      </span>
       <span :if={@row.capacity_bytes} class="block text-sm text-sr-muted">{@row.capacity_bytes} bytes</span>
     </div>
     """

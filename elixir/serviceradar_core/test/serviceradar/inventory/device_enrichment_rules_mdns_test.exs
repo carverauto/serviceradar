@@ -199,6 +199,60 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRulesMdnsTest do
     end
   end
 
+  describe "mDNS reflectors and proxies" do
+    test "suppresses bare service-type rules when >= 3 ecosystems are advertised" do
+      classification =
+        %{
+          "mdns.service_types" =>
+            "_airplay._tcp,_googlecast._tcp,_hap._tcp,_hue._tcp,_matter._tcp,_adisk._tcp,_ipp._tcp,_companion-link._tcp"
+        }
+        |> mdns_update()
+        |> DeviceEnrichmentRules.classify()
+
+      assert classification.rule_id == nil
+      assert classification.type == nil
+    end
+
+    test "suppresses bare service-type rules when device_role or type indicates infrastructure" do
+      for metadata <- [
+            %{"device_role" => "router", "mdns.service_types" => "_ipp._tcp,_http._tcp"},
+            %{"device_role" => "gateway", "mdns.service_types" => "_ipp._tcp"},
+            %{"device_role" => "switch", "mdns.service_types" => "_sonos._tcp"},
+            %{"device_role" => "firewall", "mdns.service_types" => "_ipp._tcp"},
+            %{"device_role" => "access_point", "mdns.service_types" => "_hap._tcp"},
+            %{"type" => "Router", "mdns.service_types" => "_ipp._tcp,_http._tcp"},
+            %{"type" => "Access Point", "mdns.service_types" => "_ipp._tcp"}
+          ] do
+        classification = metadata |> mdns_update() |> DeviceEnrichmentRules.classify()
+
+        assert classification.rule_id == nil, "expected suppression for #{inspect(metadata)}"
+        assert classification.type == nil
+      end
+    end
+
+    test "router SNMP match suppresses reflected mDNS printer signals in classification_chain" do
+      classification =
+        DeviceEnrichmentRules.classify(%{
+          hostname: "gw-core-01",
+          source: "mapper",
+          metadata: %{
+            "sys_object_id" => ".1.3.6.1.4.1.8072.3.2.10",
+            "sys_descr" => "Ubiquiti UniFi UDM-Pro 4.4.6 Linux 4.19.152 al324",
+            "sys_name" => "gw-core-01",
+            "ip_forwarding" => "1",
+            "mdns.service_types" => "_ipp._tcp,_http._tcp"
+          }
+        })
+
+      assert classification.rule_id == "ubiquiti-router-udm"
+      assert classification.type == "Router"
+      refute Map.get(classification, :device_class) == "printer"
+
+      signals = get_in(classification, [:classification_chain, "signals"]) || []
+      refute Enum.any?(signals, &(&1["rule_id"] == "mdns-service-printer"))
+    end
+  end
+
   describe "the shipped ruleset loads" do
     test "every built-in mDNS rule validates" do
       # A rule naming a selector outside @allowed_match_keys is REJECTED at

@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNG.Devices.SNMPReadings do
   invokes a poll, resolves a credential or changes a profile.
   """
   alias ServiceRadar.Inventory.DeviceSNMPFact
+  alias ServiceRadar.SNMPProfiles.BuiltinTemplates
+  alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadarWebNG.Api.Access
   alias ServiceRadarWebNG.Devices.SNMPPresentation
@@ -26,11 +28,12 @@ defmodule ServiceRadarWebNG.Devices.SNMPReadings do
          {:ok, rows} <- read_page(scope, id, page),
          facts = Enum.take(rows, @page_size),
          {:ok, profiles} <- read_profiles(scope, facts),
+         {:ok, templates} <- read_templates(scope, profiles),
          {:ok, companions} <- read_companions(scope, id, facts) do
       {:ok,
        %{
          device_uid: id,
-         data: SNMPPresentation.readings(facts, profiles, companions, DateTime.utc_now()),
+         data: SNMPPresentation.readings(facts, profiles, companions, DateTime.utc_now(), templates),
          pagination: %{page: page, page_size: @page_size, has_more: length(rows) > @page_size}
        }}
     end
@@ -68,9 +71,35 @@ defmodule ServiceRadarWebNG.Devices.SNMPReadings do
     else
       SNMPProfile
       |> Ash.Query.for_read(:read)
-      |> Ash.Query.select([:id, :name, :poll_interval, :enabled])
+      |> Ash.Query.select([:id, :name, :poll_interval, :enabled, :oid_template_ids])
       |> Ash.Query.filter(id in ^ids)
       |> Ash.read(scope: scope)
+    end
+  end
+
+  defp read_templates(scope, profiles) do
+    ids =
+      profiles
+      |> Enum.flat_map(&(Map.get(&1, :oid_template_ids) || []))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    if ids == [] do
+      {:ok, []}
+    else
+      with {:ok, rows} <-
+             SNMPOIDTemplate
+             |> Ash.Query.for_read(:read)
+             |> Ash.Query.select([:id, :oids])
+             |> Ash.Query.filter(id in ^ids)
+             |> Ash.read(scope: scope) do
+        found_ids = MapSet.new(rows, & &1.id)
+
+        builtin_fallbacks =
+          Enum.filter(BuiltinTemplates.seeded(), &(&1.id in ids and not MapSet.member?(found_ids, &1.id)))
+
+        {:ok, rows ++ builtin_fallbacks}
+      end
     end
   end
 
