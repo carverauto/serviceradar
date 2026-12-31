@@ -46,9 +46,8 @@ Implementation of this proposal depends on an explicit three-layer foundation:
      Proposal 2 and the NCM Durable Execution Foundation are merged.
 
 Note: root `go.mod` does not yet include `github.com/openconfig/gnmi`, so this
-change adds `github.com/openconfig/gnmi/proto/gnmi` (plus
-`google.golang.org/grpc` if not already transitive at the needed version)
-through the repo's Go/Bazel dependency workflow.
+change adds `github.com/openconfig/gnmi/proto/gnmi` through the
+repository Go/Bazel dependency workflow.
 
 ## Goals / Non-Goals
 
@@ -70,7 +69,7 @@ through the repo's Go/Bazel dependency workflow.
     mutating `SetRequest`s), and atomic `SetRequest` (`replace`/`delete`)
     rollback.
   - Prevent JSON and YANG path injection via strict JSON-type-safe variable
-    interpolation, static YANG element names, and RFC 7951 path key escaping.
+    interpolation, static YANG element names, and gNMI path key escaping.
 - Non-Goals:
   - Replacing `rust/gnmi-collector` streaming telemetry subscriptions (telemetry
     remains on JetStream via `add-gnmi-collector`).
@@ -128,9 +127,8 @@ Once Prerequisites 1 and 2 have landed, extend:
     with NO default value (historical rows remain `NULL` / unknown provenance)
     and `config_format text NOT NULL DEFAULT 'cli_text' CHECK (config_format IN ('cli_text', 'yang_json_ietf'))`.
   - Every new chronological capture event records the exact `transport_used`
-    for that capture, so an identical config captured first over `ssh` and
-    later over `gnmi` (or `telnet`) accurately reports each capture's own
-    transport even while referencing the same content-addressed revision.
+    for that capture, even when SSH and Telnet captures of identical CLI
+    text share a revision.
 - `platform.network_config_stanzas`:
   - Add `yang_path text` (nullable canonical OpenConfig/YANG path, e.g.
     `/interfaces/interface[name=Ethernet1]`), indexed by
@@ -201,10 +199,9 @@ Once Prerequisites 1 and 2 have landed, extend:
     as having no NCM gNMI credential.
 - **Why `CapabilityResponse` alone cannot prove configuration writability**:
   - Checked-in `gnmi.proto` (`CapabilityResponse`, lines 450-468) reports
-    only `supported_models` (`name`, `organization`, `version`),
-    `supported_encodings`, and `gNMI_version`. It has NO writability field; a
-    read-only telemetry endpoint and a writable configuration endpoint return
-    identical `CapabilityResponse` payloads.
+    `supported_models`, `supported_encodings`, `gNMI_version`, and extensions.
+    It has no standard writability field. Read-only and writable endpoints
+    can return identical responses.
 - **Independent configuration eligibility model**:
   - Track device NCM gNMI eligibility separately from raw `CapabilityResponse`
     (persisted alongside the device's NCM capability/probe state):
@@ -446,8 +443,8 @@ Once Prerequisites 1 and 2 have landed, extend:
   `elixir/serviceradar_core/native/network_config_nif/`**:
   - **Path-inclusive deterministic canonicalization**: for `yang_json_ietf`,
     `normalize_for_hash` resolves each update's canonical `(origin,
-    resolved_path)` (joining `notification.prefix` + `update.path` per gNMI
-    Section 2.2.2 with RFC 7951 key escaping), parses `val_json_ietf` and
+    resolved_path)` (joining `notification.prefix` + `update.path`
+    using the path rules in Decision 4), parses `val_json_ietf` and
     recursively sorts all JSON object keys, sorts the `(origin,
     resolved_path, canonical_value)` tuples deterministically (alongside
     sorted `requested_paths` for empty responses), and computes SHA-256
@@ -578,8 +575,8 @@ Once Prerequisites 1 and 2 have landed, extend:
   generic `yang_subtree` stanzas with canonical `yang_path`.
 - **JSON/path injection via operator-supplied script or diagnostic variables**:
   Mitigation: Typed node-level JSON interpolation (no string splicing of raw
-  JSON), strictly static YANG element names and `origin` (no variable
-  placeholders outside `[key=$var]`), strict RFC 7951/gNMI path key escaping,
+  JSON), strictly static YANG element names and `origin` (no
+  path placeholders outside `[key=$var]`), strict gNMI path key escaping,
   and redaction of `secret: true` values in previews, traces, and
   `AshPaperTrail` audit records.
 - **Read-only gNMI telemetry endpoints mistaken for writable config targets**:
@@ -624,6 +621,4 @@ Once Prerequisites 1 and 2 have landed, extend:
 
 - Should full-device gNMI `SetRequest(replace)` restore beyond 64 KiB use a
   chunked `record-return:v1` follow-up proposal or an object-store fetch
-  handle? Current design scopes rollbacks to `rollback_paths` subtrees and
-  verifies both forward and inverse rollback commands fit within `64 KiB`
-  before issuing any forward mutation.
+  handle? See Decision 5 for the current rollback size guard.

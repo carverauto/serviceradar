@@ -49,15 +49,9 @@ and cannot be implemented until both pending prerequisites are merged:
 
 - **Unified multi-transport, credential-purpose, and config-format schema**:
   - Extend `platform.network_config_profiles.transport` to
-    `'ssh' | 'telnet' | 'gnmi' | 'auto'`. Because gNMI `CapabilityResponse`
-    (`gnmi.proto`) reports only `supported_models`, `supported_encodings`, and
-    `gNMI_version` with no writability indicator, `'auto'` mode combines
-    verified `CapabilityResponse` evidence (`JSON_IETF` encoding and matching
-    OpenConfig/YANG models, integrating with DPI `gnmi.candidate` and the
-    capabilities cache), a dedicated `gnmi_config` CNPG credential rule, and
-    independent control-plane configuration eligibility (`config_read_verified`
-    for reads; explicit `gnmi_write_enabled` for writes). When eligibility is
-    unknown, `'auto'` falls back safely to Chasm `'ssh'`.
+    `'ssh' | 'telnet' | 'gnmi' | 'auto'`. See [Decision 2](design.md) for how
+    `auto` uses DPI `gnmi.candidate`, cached capabilities, credential rules,
+    and independent configuration eligibility to choose a transport.
   - Add `gnmi_config` as a dedicated purpose in
     `ServiceRadar.Credentials.NativeDescriptors.gnmi/0` alongside
     `gnmi_subscribe` so telemetry-only subscription rules never silently
@@ -65,8 +59,8 @@ and cannot be implemented until both pending prerequisites are merged:
   - Add gNMI profile columns: `gnmi_encoding` (`json_ietf` only),
     `gnmi_origin` (`openconfig | "" | vendor`), `gnmi_paths` (config roots,
     default `["/"]`), `gnmi_tls_mode` (`mtls | tls` only; verified TLS/mTLS
-    required), `gnmi_port` (nullable override, defaulting to `6030` or `9339`
-    by vendor/capability record), `gnmi_server_name` (optional TLS SNI
+    required), `gnmi_port` (nullable override, see Decision 1 in
+    [the design](design.md) for port resolution), `gnmi_server_name` (optional TLS SNI
     override), and `gnmi_write_enabled` (boolean default `false`), using ONLY
     unified CNPG credentials (`platform.network_credential_secrets` /
     `platform.network_credential_rules`).
@@ -105,7 +99,7 @@ and cannot be implemented until both pending prerequisites are merged:
     encrypted runtime secret handling as `platform.ncm_scripts`.
   - Enforce JSON-type-safe variable interpolation for `gnmi_set` payloads
     (strict typed coercion for `integer`, `boolean`, `ipv4`, `cidr`, `string`,
-    and `secret`) and gNMI/RFC 7951 path key escaping for `[key=$var]` in both
+    and `secret`) and gNMI path key escaping for `[key=$var]` in both
     scripts and diagnostics, keeping YANG element names and `origin` static
     literals in the authored template.
   - Support `dual` mode so a single Script or Diagnostic executes across a
