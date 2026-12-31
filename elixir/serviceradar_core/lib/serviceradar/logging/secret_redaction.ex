@@ -168,11 +168,10 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp redact_body(body, scope), do: redact_value(body, scope)
 
   @doc """
-  Redacts a stored SNMP trap log record whose `attributes` are decoded: its
-  `snmp` attributes as `redact_value/1` does, and the community where the
-  record's `body` or `message` holds it as a whole word or ends with it, and where
-  another attribute repeats it as a group key does. Any other record is returned
-  unchanged. Call it before `redact_body/1`, which can remove a part of a community.
+  Masks SNMP trap communities in logs, promoted events, refused-community
+  messages and alert grouping fields. Document fields retain their original
+  representation as decoded values or JSON text. Call this before
+  `redact_body/1`, which can remove only part of a community.
   """
   @spec redact_snmp_trap(term()) :: term()
   def redact_snmp_trap(record), do: SnmpTrapRedaction.redact_record(record)

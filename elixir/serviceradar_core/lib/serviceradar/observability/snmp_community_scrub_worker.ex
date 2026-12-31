@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
   @moduledoc """
-  Redacts the SNMP communities in stored rows, once per installation.
+  Redacts the SNMP communities in stored rows after migration.
 
   An SNMP community is a device credential. Ingestion removes it from every trap
   before the trap is stored; this job redacts it in the rows that an earlier
@@ -9,9 +9,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
   deployment has one, in the warehouse. CNPG is covered in both cases, because it
   keeps the rows from before a warehouse was enabled.
 
-  A row reads afterwards as the log detail page shows it, because both use
-  `ServiceRadar.Logging.SecretRedaction`. No row is deleted, and no key, time or
-  other column changes.
+  The job preserves row IDs and timestamps. It can rewrite incident grouping
+  and delivery keys. See `SnmpCommunityScrub.Target` for the affected fields.
 
   ## When it starts
 
@@ -33,17 +32,15 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
 
   Some rows can hold a community, but nothing tells whether they do: the trap whose
   text or group key they repeat is no longer stored, or a text is too large to read.
-  No later pass can learn more about them. The job then ends as cancelled instead of
-  completed, with the number of these rows and of those that could not be written.
-  After it has ended, nothing starts it again, also not after a rollback to the
-  earlier release and a second upgrade.
+  If verification leaves unchecked or unwritten rows, the job reports their
+  counts and ends as cancelled. Reapplying the migration enqueues a new job.
 
   ## Load and restarts
 
-  One small page of rows is handled at a time, and a run gives its queue slot
-  back after ten minutes. The position is stored in the job's arguments after
-  every page, so a run continues where the last one stopped. A run whose job was
-  taken over by another node finds the position changed and stops. Logs and
+  The worker checks its time budget between pages. A completed copy sweep
+  can extend the usual ten-minute budget up to forty minutes. The worker
+  checkpoints progress in the job arguments so another run can resume.
+  If another node advances the checkpoint, the current run stops. Logs and
   arguments hold counts and positions, never text of a row. A run that fails is
   repeated; the limit is high because the job can take weeks.
   """

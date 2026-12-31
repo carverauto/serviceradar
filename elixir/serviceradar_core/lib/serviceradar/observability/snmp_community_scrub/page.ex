@@ -25,7 +25,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
   @doc """
   The next rows of `target` that `filter` matches, the cursor behind them, which is
   `:done` at the end of the table, and the `part` for the next page. `window` is in
-  seconds. A page whose statement took too long has no rows and the same cursor.
+  seconds.
+  A timeout returns an empty page at the same cursor for a smaller retry.
+  At minimum size, `:too_long` carries the next position so the pass can
+  count the missed range and continue.
   """
   @spec read(Target.t(), tuple(), cursor(), pos_integer(), pos_integer(), keyword()) ::
           {:ok, [map()], cursor() | :done, pos_integer()}

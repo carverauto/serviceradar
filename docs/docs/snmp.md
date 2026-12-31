@@ -75,6 +75,10 @@ in CNPG and, when enabled, StarRocks. It waits until all connected Core nodes
 support the repair and the one-hour grace period has passed. New traps keep
 using the binary pipeline described above.
 
+While cleanup runs, SRQL masks trap communities in logs, promoted events,
+refused-community messages and alert grouping fields even when optional
+redaction is off. The cleanup leaves configured device credentials intact.
+
 The job replaces communities and identifiable copies with `[REDACTED]` in
 logs, events, alerts, notifications, grouping and delivery keys, and saved
 action records. It leaves unrelated rows alone. A changed historical document
