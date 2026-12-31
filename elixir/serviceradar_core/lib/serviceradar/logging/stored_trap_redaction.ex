@@ -298,32 +298,58 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp open_trap_text?(value, scope, verified) when is_map(value) and not is_struct(value) do
     verified = verified || verified_trap_texts(value)
-
-    Enum.any?(value, fn {key, nested} ->
-      cond do
-        key == "snmp" ->
-          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested, scope)
-
-        key in verified ->
-          # A verified trap can carry an unchecked event in its rendered text.
-          Enum.any?(
-            SnmpSerializedTrap.rendered_texts(nested),
-            &SnmpSerializedTrap.open?(&1, scope)
-          )
-
-        key == "snmp.detail" and is_binary(nested) ->
-          open_trap_text?("snmp.detail=" <> nested, scope)
-
-        true ->
-          open_trap_text?(nested, scope)
-      end
-    end)
+    Enum.any?(value, fn {key, nested} -> open_trap_entry?(key, nested, scope, verified) end)
   end
 
   defp open_trap_text?(value, scope, _verified) when is_list(value),
     do: Enum.any?(value, &open_trap_text?(&1, scope))
 
   defp open_trap_text?(_value, _scope, _verified), do: false
+
+  defp open_trap_entry?("snmp", nested, scope, _verified) do
+    if SnmpTrapRedaction.trap?(nested),
+      do: open_serialized?(nested, scope),
+      else: open_snmp_map?(nested, scope)
+  end
+
+  defp open_trap_entry?(key, nested, scope, verified) do
+    cond do
+      key in verified ->
+        open_verified_text?(nested, scope)
+
+      key == "snmp.detail" and is_binary(nested) ->
+        open_trap_text?("snmp.detail=" <> nested, scope)
+
+      true ->
+        open_trap_text?(nested, scope)
+    end
+  end
+
+  defp open_verified_text?(value, scope) when is_binary(value),
+    do: SnmpSerializedTrap.open?(value, scope)
+
+  defp open_verified_text?(value, scope) when is_list(value),
+    do: Enum.any?(value, &open_verified_text?(&1, scope))
+
+  defp open_verified_text?(value, scope) when is_map(value) and not is_struct(value) do
+    Enum.any?(value, fn
+      {key, nested} when key in ["body", "message"] -> open_verified_text?(nested, scope)
+      {key, nested} -> open_trap_entry?(key, nested, scope, [])
+    end)
+  end
+
+  defp open_verified_text?(_value, _scope), do: false
+
+  defp open_serialized?(value, scope) when is_binary(value),
+    do: SnmpSerializedTrap.open?(value, scope)
+
+  defp open_serialized?(value, scope) when is_list(value),
+    do: Enum.any?(value, &open_serialized?(&1, scope))
+
+  defp open_serialized?(value, scope) when is_map(value) and not is_struct(value),
+    do: Enum.any?(value, fn {_key, nested} -> open_serialized?(nested, scope) end)
+
+  defp open_serialized?(_value, _scope), do: false
 
   defp open_snmp_map?(%{"detail" => detail} = snmp, scope) when is_binary(detail) do
     open_trap_text?("snmp.detail=" <> detail, scope) or

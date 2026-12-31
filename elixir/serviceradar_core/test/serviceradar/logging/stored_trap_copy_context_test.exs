@@ -107,6 +107,55 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     end
   end
 
+  test "short custom messages apply the whole-value rule to decoded and serialized rendered leaves" do
+    attrs = %{"snmp" => %{"community" => "link", "varbinds" => []}}
+    log = %{"body" => "link down", "attributes" => Jason.encode!(attrs)}
+    assert {_, [_ | _] = copies} = StoredTrapRedaction.redact(log, ["attributes"])
+
+    serialized = fn leaf ->
+      ~s({"message":["#{leaf}","reset link down now"],"args":["link down"],"title":["#{String.replace(leaf, " ", ~S(\u0020))}","reset link\\u0020down now"]})
+    end
+
+    nested = fn leaf ->
+      Jason.encode!(%{
+        "message" =>
+          Jason.encode!(%{"message" => [leaf, "reset link down now"], "args" => ["link down"]}),
+        "args" => ["link down"]
+      })
+    end
+
+    inputs = fn leaf ->
+      %{
+        "note" => serialized.(leaf),
+        "reason" => "reset link down now",
+        "args" => serialized.(leaf),
+        "description" => Jason.encode!([leaf, "reset link down now"]),
+        "title" => "reset link down now " <> serialized.(leaf),
+        "group_summary" => nested.(leaf),
+        "event" => %{"message" => [leaf, "reset link down now"]},
+        "extra_vars" => %{"note" => "link down", "args" => ["link down"]}
+      }
+    end
+
+    assert_inputs(inputs.("link down"), inputs.("[REDACTED] down"), copies)
+
+    pair_log = %{"body" => "link password=example-pass", "attributes" => Jason.encode!(attrs)}
+    assert {_, [_ | _] = pair_copies} = StoredTrapRedaction.redact(pair_log, ["attributes"])
+
+    pair_note = fn leaf ->
+      Jason.encode!(%{
+        "message" => [leaf, "reset link password=[REDACTED] now"],
+        "args" => ["link password=[REDACTED]"]
+      })
+    end
+
+    assert_inputs(
+      %{"note" => pair_note.("link password=[REDACTED]")},
+      %{"note" => pair_note.("[REDACTED] password=[REDACTED]")},
+      pair_copies
+    )
+  end
+
   defp copies(body) do
     log = %{"body" => body, "attributes" => Jason.encode!(@attributes)}
     assert {_, [_ | _] = copies} = StoredTrapRedaction.redact(log, ["attributes"])

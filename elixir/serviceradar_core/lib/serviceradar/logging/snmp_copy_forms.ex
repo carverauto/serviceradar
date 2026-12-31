@@ -122,7 +122,6 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps | :nested) ::
           String.t()
   def redact_text(value, forms, pairs, scope) do
-    {forms, pairs} = if scope == :all, do: {forms, pairs}, else: active_forms(value, forms, pairs)
     value = Enum.reduce(forms, value, &redact(&2, &1, scope))
 
     Enum.reduce(pairs, value, fn {form, redacted}, value ->
@@ -131,25 +130,11 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   # A text of one or two words can be a part of what an operator entered.
-  defp active_forms(value, forms, pairs) do
-    whole? = &(String.trim(value) == &1)
-
-    forms =
-      Enum.filter(
-        forms,
-        &(words(&1) > 2 or SnmpSerializedTrap.serialized_form?(text(&1)) or whole?.(text(&1)))
-      )
-
-    pairs =
-      Enum.filter(pairs, fn {left, redacted} ->
-        count_words(redacted) > 2 or SnmpSerializedTrap.serialized_form?(left) or whole?.(left)
-      end)
-
-    {forms, pairs}
-  end
+  defp unrestricted?(form), do: words(form) > 2 or SnmpSerializedTrap.serialized_form?(text(form))
 
   defp redact(value, form, scope) do
-    ranges = copy_ranges(value, form, form_kind(form), scope)
+    short? = scope != :all and not unrestricted?(form)
+    ranges = copy_ranges(value, form, form_kind(form), scope, short?)
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
 
@@ -163,8 +148,12 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       scope == :nested ->
         value
 
-      true ->
+      scope == :all or count_words(redacted) > 2 or
+        SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
         redact_raw_pair(value, form, redacted)
+
+      true ->
+        value
     end
   end
 
@@ -179,26 +168,29 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
     TextMask.mask(value, ranges, redacted)
   end
 
-  defp copy_ranges(value, form, kind, scope) do
-    found = matches(value, form)
+  defp copy_ranges(value, form, kind, scope, short?) do
+    allow_raw? = not short? or (scope != :nested and String.trim(value) == text(form))
 
-    cond do
-      :binary.match(value, ["[", "{"]) == :nomatch ->
-        found
+    if :binary.match(value, ["[", "{"]) == :nomatch do
+      if scope != :nested and allow_raw?, do: matches(value, form), else: []
+    else
+      found = matches(value, form)
 
-      found == [] and not String.contains?(value, "\\") ->
+      if found == [] and not String.contains?(value, "\\") do
         []
-
-      true ->
+      else
         purpose = if scope == :nested, do: :nested, else: :copy
+        raw = if allow_raw?, do: found, else: []
+        leaf_scope = if scope == :all, do: :all, else: :traps
 
         SnmpSerializedTrap.scoped_copy_ranges(
           value,
-          found,
+          raw,
           kind,
           purpose,
-          &copy_ranges(&1, form, kind, :all)
+          &copy_ranges(&1, form, kind, leaf_scope, short?)
         )
+      end
     end
   end
 
