@@ -319,10 +319,29 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
       assert Enum.any?(Catalog.visible_categories(creds), &(&1.id == :system))
 
       mcp = %Scope{permissions: MapSet.new(["settings.mcp.manage"])}
+      assert :mcp_sessions in Enum.map(Catalog.visible_views(mcp, :system), & &1.id)
+    end
 
-      if ServiceRadarWebNGWeb.FeatureFlags.mcp_enabled?() do
-        assert :mcp_sessions in Enum.map(Catalog.visible_views(mcp, :system), & &1.id)
+    test "MCP and Remote Access settings pages are not gated behind boot-time feature flags" do
+      for id <- [:mcp_sessions, :host_keys, :desktop_targets] do
+        assert is_nil(Catalog.view(id).feature_flag),
+               "expected #{inspect(id)} to remain visible regardless of boot-time feature flags"
       end
+
+      scope = %Scope{
+        permissions:
+          MapSet.new([
+            "settings.mcp.manage",
+            "settings.remote_access_host_keys.manage",
+            "settings.edge.manage"
+          ])
+      }
+
+      visible_ids = scope |> Catalog.visible_views(:system) |> Enum.map(& &1.id)
+
+      assert :mcp_sessions in visible_ids
+      assert :host_keys in visible_ids
+      assert :desktop_targets in visible_ids
     end
 
     test "each category is reachable by some permission set" do

@@ -7,7 +7,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
 
   alias ServiceRadar.Edge.RemoteAccessHostKey
   alias ServiceRadar.Edge.RemoteAccessHostKeys
+  alias ServiceRadar.Security.RuntimeFeatureSettings
+  alias ServiceRadar.Security.RuntimeFeatureSettings.Notifier, as: RuntimeFeatureNotifier
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @current_path "/settings/networks/host-keys"
@@ -19,6 +24,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
     scope = socket.assigns.current_scope
 
     if can_manage?(scope) do
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(ServiceRadar.PubSub, RuntimeFeatureNotifier.topic())
+      end
+
       {:ok,
        socket
        |> assign(:page_title, "Remote Access Host Keys")
@@ -27,13 +36,19 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
        |> assign(:filters, %{"status" => "", "target_host" => "", "agent_id" => ""})
        |> assign(:loading?, true)
        |> assign(:rotation_host_key, nil)
-       |> assign(:rotation_candidates, [])}
+       |> assign(:rotation_candidates, [])
+       |> load_runtime_toggles()}
     else
       {:ok,
        socket
        |> put_flash(:error, "Not authorized to manage remote access host keys")
        |> redirect(to: ~p"/settings/profile")}
     end
+  end
+
+  @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, load_runtime_toggles(socket)}
   end
 
   @impl true
@@ -57,6 +72,21 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
   end
 
   @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    authorize_manage_event(socket, fn ->
+      case parse_toggle_bool(enabled) do
+        {:ok, value} -> update_runtime_toggle(socket, key, value)
+        :error -> {:noreply, put_flash(socket, :error, "Invalid toggle value.")}
+      end
+    end)
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    authorize_manage_event(socket, fn ->
+      update_runtime_toggle(socket, key, nil)
+    end)
+  end
+
   def handle_event("filter", params, socket) do
     authorize_manage_event(socket, fn ->
       {:noreply, push_patch(socket, to: filter_path(params))}
@@ -195,6 +225,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
               </p>
             </div>
           </div>
+
+          <div :if={!FeatureFlags.remote_access_ssh_enabled?()} class={ui_alert_class("info")}>
+            <span>SSH remote access is currently disabled. Enable it below to allow new sessions.</span>
+          </div>
+
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="remote-access-ssh-runtime-toggles"
+            title="SSH Remote Access & Policy"
+            description="Changes apply live across all cluster nodes without restarting pods. Reset clears the database override to inherit the deployment bootstrap default."
+            toggles={@runtime_toggles}
+          />
 
           <form
             id="host-key-filters"
@@ -419,6 +460,61 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessHostKeysLive do
     </dialog>
     """
   end
+
+  defp load_runtime_toggles(socket) do
+    actor = actor_for_scope(socket.assigns.current_scope)
+
+    toggles =
+      :remote_access
+      |> RuntimeFeatureSettings.group_keys()
+      |> Enum.filter(fn key ->
+        key in ssh_policy_keys() and RuntimeFeatureSettings.actor_can_manage_key?(actor, key)
+      end)
+      |> Enum.map(&RuntimeFeatureSettingsRuntime.describe/1)
+
+    assign(socket, :runtime_toggles, toggles)
+  end
+
+  defp ssh_policy_keys do
+    [
+      :remote_access_ssh_enabled,
+      :remote_access_browser_key_remember_enabled,
+      :remote_access_ssh_ca_signer_enabled,
+      :remote_access_ssh_host_key_skip_verify_enabled,
+      :remote_access_target_host_override_enabled,
+      :remote_access_target_port_override_enabled
+    ]
+  end
+
+  defp update_runtime_toggle(socket, key, value) do
+    actor = actor_for_scope(socket.assigns.current_scope)
+
+    case RuntimeFeatureSettings.update_group(:remote_access, %{key => value}, actor) do
+      {:ok, updated} ->
+        RuntimeFeatureSettingsRuntime.put_record(updated)
+
+        {:noreply,
+         socket
+         |> load_runtime_toggles()
+         |> put_flash(:info, "Runtime setting updated.")}
+
+      {:error, :forbidden} ->
+        {:noreply, unauthorized(socket)}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to update setting: #{format_error(reason)}")}
+    end
+  end
+
+  defp actor_for_scope(%{user: %{} = user, permissions: %MapSet{} = permissions}) do
+    Map.put(user, :permissions, permissions)
+  end
+
+  defp actor_for_scope(%{user: %{} = user}), do: user
+
+  defp parse_toggle_bool("true"), do: {:ok, true}
+  defp parse_toggle_bool("false"), do: {:ok, false}
+  defp parse_toggle_bool(_other), do: :error
 
   defp load_host_keys(socket) do
     case RemoteAccessHostKeys.list(active_filters(socket.assigns.filters), scope: socket.assigns.current_scope) do

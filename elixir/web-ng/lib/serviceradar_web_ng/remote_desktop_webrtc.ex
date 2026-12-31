@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNG.RemoteDesktopWebRTC do
   def transport_name, do: @webrtc_transport
 
   def enabled? do
-    Application.get_env(:serviceradar_web_ng, :remote_access_desktop_rdp_enabled, false) == true
+    ServiceRadar.Security.RuntimeFeatureSettingsRuntime.enabled?(:remote_access_desktop_rdp_enabled)
   end
 
   def metadata(%{id: session_id}) when is_binary(session_id), do: metadata(session_id)

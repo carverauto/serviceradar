@@ -10,9 +10,13 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Gateway
   alias ServiceRadar.Inventory.Device
+  alias ServiceRadar.Security.RuntimeFeatureSettings
+  alias ServiceRadar.Security.RuntimeFeatureSettings.Notifier, as: RuntimeFeatureNotifier
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.RemoteAccessDesktopTargets
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -37,36 +41,38 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope
 
-    cond do
-      not FeatureFlags.remote_access_desktop_rdp_enabled?() ->
-        {:ok,
-         socket
-         |> put_flash(:error, "RDP remote access is not enabled")
-         |> redirect(to: ~p"/settings/profile")}
+    if can_manage?(scope) do
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(ServiceRadar.PubSub, RuntimeFeatureNotifier.topic())
+      end
 
-      not can_manage?(scope) ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Not authorized to manage RDP hosts")
-         |> redirect(to: ~p"/settings/profile")}
-
-      true ->
-        {:ok,
-         socket
-         |> assign(:page_title, "RDP Access")
-         |> assign(:current_path, @current_path)
-         |> assign(:targets, [])
-         |> assign(:loading?, true)
-         |> assign(:form_mode, nil)
-         |> assign(:editing_target, nil)
-         |> assign(:device_options, [])
-         |> assign(:device_option_data, %{})
-         |> assign(:agent_options, [])
-         |> assign(:agent_option_data, %{})
-         |> assign(:gateway_options, [])
-         |> assign(:credential_rule_options, [])
-         |> assign(:target_form, target_form(default_target_params()))}
+      {:ok,
+       socket
+       |> assign(:page_title, "RDP Access")
+       |> assign(:current_path, @current_path)
+       |> assign(:targets, [])
+       |> assign(:loading?, true)
+       |> assign(:form_mode, nil)
+       |> assign(:editing_target, nil)
+       |> assign(:device_options, [])
+       |> assign(:device_option_data, %{})
+       |> assign(:agent_options, [])
+       |> assign(:agent_option_data, %{})
+       |> assign(:gateway_options, [])
+       |> assign(:credential_rule_options, [])
+       |> assign(:target_form, target_form(default_target_params()))
+       |> load_runtime_toggles()}
+    else
+      {:ok,
+       socket
+       |> put_flash(:error, "Not authorized to manage RDP hosts")
+       |> redirect(to: ~p"/settings/profile")}
     end
+  end
+
+  @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, load_runtime_toggles(socket)}
   end
 
   @impl true
@@ -88,6 +94,21 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   end
 
   @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    authorize_manage_event(socket, fn ->
+      case parse_toggle_bool(enabled) do
+        {:ok, value} -> update_runtime_toggle(socket, key, value)
+        :error -> {:noreply, put_flash(socket, :error, "Invalid toggle value.")}
+      end
+    end)
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    authorize_manage_event(socket, fn ->
+      update_runtime_toggle(socket, key, nil)
+    end)
+  end
+
   def handle_event("change_target", %{"desktop_target" => params}, socket) do
     authorize_manage_event(socket, fn ->
       params =
@@ -163,6 +184,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
               Add RDP Host
             </.ui_button>
           </div>
+
+          <div :if={!FeatureFlags.remote_access_desktop_rdp_enabled?()} class={ui_alert_class("info")}>
+            <span>RDP remote access is currently disabled. Enable it below to allow desktop sessions.</span>
+          </div>
+
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="remote-access-desktop-runtime-toggles"
+            title="Remote Access Protocols"
+            description="Changes apply live across all cluster nodes without restarting pods. Reset clears the database override to inherit the deployment bootstrap default."
+            toggles={@runtime_toggles}
+          />
 
           <div class="overflow-hidden rounded-lg border border-sr-line bg-sr-surface">
             <div class="sr-ui-table-shell">
@@ -1204,6 +1236,59 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLive do
   defp fresh_can_manage?(scope), do: can_manage?(scope)
 
   defp can_manage?(scope), do: RBAC.can?(scope, @manage_permission)
+
+  defp load_runtime_toggles(socket) do
+    actor = actor_for_scope(socket.assigns.current_scope)
+
+    toggles =
+      :remote_access
+      |> RuntimeFeatureSettings.group_keys()
+      |> Enum.filter(fn key ->
+        key in desktop_protocol_keys() and
+          RuntimeFeatureSettings.actor_can_manage_key?(actor, key)
+      end)
+      |> Enum.map(&RuntimeFeatureSettingsRuntime.describe/1)
+
+    assign(socket, :runtime_toggles, toggles)
+  end
+
+  defp desktop_protocol_keys do
+    [
+      :remote_access_desktop_rdp_enabled,
+      :remote_access_app_enabled,
+      :remote_access_tcp_enabled
+    ]
+  end
+
+  defp update_runtime_toggle(socket, key, value) do
+    actor = actor_for_scope(socket.assigns.current_scope)
+
+    case RuntimeFeatureSettings.update_group(:remote_access, %{key => value}, actor) do
+      {:ok, updated} ->
+        RuntimeFeatureSettingsRuntime.put_record(updated)
+
+        {:noreply,
+         socket
+         |> load_runtime_toggles()
+         |> put_flash(:info, "Runtime setting updated.")}
+
+      {:error, :forbidden} ->
+        {:noreply, unauthorized(socket)}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Failed to update setting: #{format_error(reason)}")}
+    end
+  end
+
+  defp actor_for_scope(%{user: %{} = user, permissions: %MapSet{} = permissions}) do
+    Map.put(user, :permissions, permissions)
+  end
+
+  defp actor_for_scope(%{user: %{} = user}), do: user
+
+  defp parse_toggle_bool("true"), do: {:ok, true}
+  defp parse_toggle_bool("false"), do: {:ok, false}
+  defp parse_toggle_bool(_other), do: :error
 
   defp format_error(%Ash.Error.Invalid{} = error), do: Exception.message(error)
   defp format_error(%Ash.Error.Forbidden{} = error), do: Exception.message(error)

@@ -10,6 +10,10 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
 
       get("/cli-sessions", CliSessionController, :index)
       delete("/cli-sessions/:jti", CliSessionController, :delete)
+
+      get("/settings/runtime-features", RuntimeFeatureSettingsController, :index)
+      get("/settings/runtime-features/:group", RuntimeFeatureSettingsController, :show)
+      patch("/settings/runtime-features/:group", RuntimeFeatureSettingsController, :update)
     end
 
     scope "/api/v1", ServiceRadarWebNGWeb do

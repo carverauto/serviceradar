@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNG.Mcp.OAuth do
 
   @spec client_credentials_enabled?() :: boolean()
   def client_credentials_enabled? do
-    Application.get_env(:serviceradar_web_ng, :mcp_client_credentials_enabled, true) != false
+    ServiceRadar.Security.RuntimeFeatureSettingsRuntime.enabled?(:mcp_client_credentials_enabled)
   end
 
   @spec mcp_resource(Plug.Conn.t()) :: String.t()

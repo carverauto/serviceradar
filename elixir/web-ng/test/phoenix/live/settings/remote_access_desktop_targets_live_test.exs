@@ -64,11 +64,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RemoteAccessDesktopTargetsLiveTest do
     assert reloaded.enabled
   end
 
-  test "route is blocked when RDP desktop access is disabled", %{conn: conn} do
+  test "route stays accessible with toggle card when RDP desktop access is disabled", %{conn: conn} do
     Application.put_env(:serviceradar_web_ng, :remote_access_desktop_rdp_enabled, false)
 
-    assert {:error, {:redirect, %{to: to}}} = live(conn, ~p"/settings/networks/desktop-targets")
-    assert to == ~p"/settings/profile"
+    {:ok, lv, html} = live(conn, ~p"/settings/networks/desktop-targets")
+
+    assert html =~ "RDP remote access is currently disabled"
+    assert has_element?(lv, "#remote-access-desktop-runtime-toggles")
+    assert has_element?(lv, "#runtime-toggle-remote_access_desktop_rdp_enabled-switch")
   end
 
   test "creates an RDP host from the settings form without a credential rule", %{
