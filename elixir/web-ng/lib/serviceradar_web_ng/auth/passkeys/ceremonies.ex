@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
   @moduledoc """
   Issue single-use challenges and commit verified credentials or assertions.
-  Denials consume the current challenge. Storage failures roll back all writes.
+  Denials consume the current challenge. A failed sign-in confirmation
+  does not restore the challenge or roll back the verified credential's
+  signature counter. Only confirmation records a successful login.
   """
 
   alias ServiceRadar.Actors.SystemActor
