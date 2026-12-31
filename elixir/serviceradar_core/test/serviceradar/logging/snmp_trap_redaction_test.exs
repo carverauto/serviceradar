@@ -2,6 +2,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.StoredTrapRedaction
 
   # Every value below is invented.
 
@@ -353,6 +354,74 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
 
     assert SecretRedaction.redact_log_text(log, body) ==
              ~s({"bgp":{"community":"example-value"},"snmp":{"community":"[REDACTED]"},"message":"unit 7 sent [REDACTED] today"})
+  end
+
+  test "rendered JSON arrays match decoded text and leave unrelated array values intact" do
+    attrs = Jason.encode!(%{"snmp" => %{"community" => "n", "varbinds" => []}})
+    raw = ~S(["unit n\n next"])
+    masked = ~S(["unit [REDACTED]\n next"])
+
+    for {body, expected} <- [
+          {raw, masked},
+          {~s([null,[#{raw}],{"note":["n"]}]), ~s([null,[#{masked}],{"note":["n"]}])},
+          {~s({"message":[#{raw}],"note":#{raw}}), ~s({"message":[#{masked}],"note":#{raw}})},
+          {~s({"body":#{raw},"bgp":{"community":"n"}}),
+           ~s({"body":#{masked},"bgp":{"community":"n"}})}
+        ] do
+      row = %{"body" => body, "attributes" => attrs}
+      assert {clean, forms} = StoredTrapRedaction.redact(row, ["attributes"])
+      assert clean["body"] == expected
+      assert SecretRedaction.redact_log_text(row, body) == expected
+
+      copy = %{"title" => "Fired: unit n next"}
+
+      assert StoredTrapRedaction.redact_copies(copy, [], forms)["title"] ==
+               "Fired: unit [REDACTED] next"
+    end
+
+    config = ~s({"configuration":{"snmp":{"community":"n"},"args":["n"]}})
+    row = %{"body" => ~s([#{config},#{raw}]), "attributes" => attrs}
+    assert {active, _} = StoredTrapRedaction.redact_traps(row, ["attributes"])
+    assert active["body"] == ~s([#{config},#{masked}])
+  end
+
+  test "copied array messages leave identical BGP and operator fields intact" do
+    attrs = Jason.encode!(%{"snmp" => %{"community" => "n", "varbinds" => []}})
+    duplicate = ~s(["unit n next day"])
+    keep = ~s("bgp":{"community":"unit n next day"},"args":#{duplicate})
+
+    for prefix <- ["", "Received: "] do
+      source = ~s(#{prefix}[{#{keep},"message":#{duplicate}}])
+      expected = ~s(#{prefix}[{#{keep},"message":["unit [REDACTED] next day"]}])
+      row = %{"body" => source, "attributes" => attrs}
+      assert {stored, forms} = StoredTrapRedaction.redact(row, ["attributes"])
+      assert stored["body"] == expected
+      assert {active, _} = StoredTrapRedaction.redact_traps(row, ["attributes"])
+      assert active["body"] == expected
+      copy = %{"title" => "Fired: #{source} - unit n next day"}
+
+      assert StoredTrapRedaction.redact_copies(copy, [], forms)["title"] ==
+               "Fired: #{expected} - unit [REDACTED] next day"
+    end
+
+    for body <- ["unit n next day", ~s({"message":#{duplicate}})],
+        key <- ["title", "description", "message"] do
+      row = %{"body" => body, "attributes" => attrs}
+      assert {_, forms} = StoredTrapRedaction.redact(row, ["attributes"])
+      copy = %{"title" => ~s({#{keep},"#{key}":"unit n next day"})}
+
+      assert StoredTrapRedaction.redact_copies(copy, [], forms)["title"] ==
+               ~s({#{keep},"#{key}":"unit [REDACTED] next day"})
+    end
+  end
+
+  test "a partial match across a JSON boundary leaves the whole document intact" do
+    body = ~s(prefix [1] {"message":"keep"} [2] suffix)
+
+    for community <- ["prefix [", "prefix [1] {", "} [2] suffix", "] suffix"] do
+      log = %{"attributes" => %{"snmp" => %{"community" => community, "varbinds" => []}}}
+      assert SecretRedaction.redact_log_text(log, body) == body
+    end
   end
 
   test "masks custom trap copies in sibling attributes and event unmapped fields" do

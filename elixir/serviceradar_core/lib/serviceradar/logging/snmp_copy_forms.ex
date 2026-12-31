@@ -15,6 +15,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   """
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Notifications.Grouping
 
@@ -118,17 +119,34 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
 
   @doc "Redacts the communities of each copy of the text in `value`."
   @spec redact(String.t(), t()) :: String.t()
-  def redact(value, {[{words, community} | _] = parts, tail, cut_words}) do
+  def redact(value, form) do
+    ranges = copy_ranges(value, form)
+    TextMask.mask(value, ranges, SecretRedaction.redacted())
+  end
+
+  # A complete serialized form already selects specific bytes. Its shorter
+  # message can also occur in an unrelated argument or BGP community. Match
+  # these copies only in the rendered parts of a complete document.
+  defp copy_ranges(value, form) do
+    found = matches(value, form)
+
+    cond do
+      :binary.match(value, ["[", "{"]) == :nomatch -> found
+      found == [] and not String.contains?(value, "\\") -> []
+      SnmpSerializedTrap.has_json?(text(form)) -> found
+      SnmpSerializedTrap.messages(text(form)) != [] -> found
+      true -> SnmpSerializedTrap.scoped_ranges(value, found, &copy_ranges(&1, form), :copy)
+    end
+  end
+
+  defp matches(value, {[{words, community} | _] = parts, tail, cut_words}) do
     # How much of the text's words have to stand in front of a cut.
     left = if cut_words, do: elem(cut_words, 1)
 
-    ranges =
-      for at <- starts(value, words, community),
-          TextMask.starts_apart?(value, at),
-          range <- match(value, at, at, parts, tail, left) || [],
-          do: range
-
-    TextMask.mask(value, ranges, SecretRedaction.redacted())
+    for at <- starts(value, words, community),
+        TextMask.starts_apart?(value, at),
+        range <- match(value, at, at, parts, tail, left) || [],
+        do: range
   end
 
   defp starts(value, "", community) do

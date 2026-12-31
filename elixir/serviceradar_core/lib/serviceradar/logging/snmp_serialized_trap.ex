@@ -51,59 +51,78 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   # body. Keep its rendered leaves for copies, even without a community key.
   @spec messages(String.t()) :: [String.t()]
   def messages(text) do
-    for {:complete, _, _, doc} <- own_documents(text), message <- messages_in(doc), do: message
+    for {:complete, _, _, doc} <- SnmpSerializedJson.scan_spans(text, false),
+        message <- messages_in(doc, true),
+        do: message
   end
 
-  defp messages_in(doc) when is_map(doc) and not is_struct(doc) do
-    Enum.flat_map(doc, fn
-      {key, text} when key in ["body", "message"] and is_binary(text) -> [text | messages(text)]
-      {_, nested} -> messages_in(nested)
-    end)
+  defp messages_in(doc, _) when is_map(doc) and not is_struct(doc) do
+    Enum.flat_map(doc, fn {key, value} -> messages_in(value, key in ["body", "message"]) end)
   end
 
-  defp messages_in(list) when is_list(list), do: Enum.flat_map(list, &messages_in/1)
-  defp messages_in(_), do: []
+  defp messages_in(list, rendered?) when is_list(list),
+    do: Enum.flat_map(list, &messages_in(&1, rendered?))
 
-  # Raw matches inside complete JSON objects are invalid: match decoded
-  # messages there so an escape like \n is never mistaken for the word n,
-  # while still matching communities that span or equal JSON-looking text.
+  defp messages_in(text, true) when is_binary(text), do: [text | messages(text)]
+  defp messages_in(_, _), do: []
+
+  # Inside JSON, only decoded message bytes are eligible. A raw community
+  # such as example[123] can still span one or more entire documents.
   @spec text_ranges(String.t(), map(), (String.t() -> [TextMask.range()])) :: [TextMask.range()]
-  def text_ranges(text, snmp, plain) do
+  def text_ranges(text, snmp, plain),
+    do: scoped_ranges(text, plain.(text), &SnmpTrapRedaction.ranges(&1, snmp), :body)
+
+  @spec scoped_ranges(
+          String.t(),
+          [TextMask.range()],
+          (String.t() -> [TextMask.range()]),
+          :copy | :body
+        ) ::
+          [TextMask.range()]
+  def scoped_ranges(text, raw, decoded, purpose) do
     docs =
-      for {:complete, start, size, doc} <- own_documents(text),
-          structured_doc?(doc),
+      for {:complete, start, size, _} <- SnmpSerializedJson.scan_spans(text, false),
           do: {start, size}
 
-    raw = Enum.reject(plain.(text), &strictly_inside?(&1, docs))
+    raw =
+      raw
+      |> reject_inside(docs, &elem(&1, 0))
+      |> reject_inside(docs, fn {at, size} -> at + size end)
 
     inside =
       Enum.flat_map(docs, fn {start, size} ->
         slice = binary_part(text, start, size)
 
         slice
-        |> SnmpSerializedJson.message_ranges(&SnmpTrapRedaction.ranges(&1, snmp))
+        |> SnmpSerializedJson.message_ranges(decoded, purpose)
         |> shift(start)
       end)
 
     raw ++ inside
   end
 
-  defp structured_doc?(doc) when is_map(doc), do: true
-  defp structured_doc?(doc) when is_list(doc), do: Enum.any?(doc, &structured_doc?/1)
-  defp structured_doc?(_doc), do: false
+  # Sweep ordered documents once per boundary. A match that starts or ends
+  # strictly inside a document would leave a fragment of JSON behind.
+  defp reject_inside(ranges, [], _edge), do: ranges
 
-  defp strictly_inside?({at, len}, docs) do
-    Enum.any?(docs, fn {start, size} ->
-      at >= start and at + len <= start + size and len < size
-    end)
+  defp reject_inside(ranges, docs, edge) do
+    {kept, _} =
+      ranges
+      |> Enum.sort_by(edge)
+      |> Enum.flat_map_reduce(docs, fn range, docs ->
+        point = edge.(range)
+
+        case Enum.drop_while(docs, fn {start, size} -> start + size <= point end) do
+          [{start, _} | _] = rest when start < point -> {[], rest}
+          rest -> {[range], rest}
+        end
+      end)
+
+    kept
   end
 
   defp shift(ranges, 0), do: ranges
   defp shift(ranges, offset), do: for({at, size} <- ranges, do: {at + offset, size})
-
-  defp own_documents(text) do
-    if has_json?(text), do: SnmpSerializedJson.scan_spans(text, false), else: []
-  end
 
   @spec trap_texts(term(), :all | :traps) :: [tuple()]
   def trap_texts(value, scope \\ :all), do: value |> collect_trap_texts(scope) |> Enum.uniq()

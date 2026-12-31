@@ -316,19 +316,19 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
   test "a truncated JSON title does not hide a complete trap in the grouped detail" do
     trap = ~s({"event":"trap","snmp":{"community":"example-value"}})
     masked = ~s({"event":"trap","snmp":{"community":"[REDACTED]"}})
+    cut = ~s({"note":"cut...)
     long = Jason.encode!(%{"note" => String.duplicate("x", 1_010)})
 
-    for title <- [~s({"note":"cut...), ~s(host01 - {"note":"cut...), long],
-        detail <- [trap, "Received: " <> trap] do
-      alerts =
-        for id <- ["alert-1", "alert-2"],
-            do: %{"id" => id, "severity" => "warning", "title" => title, "description" => detail}
+    for title <- [cut, "host01 - " <> cut, "host01\n" <> cut, long],
+        detail <- [trap, "Received: " <> trap],
+        heading <- ["", "Alerts: "] do
+      alert = %{"severity" => "warning", "title" => title, "description" => detail}
+      alerts = for id <- ["alert-1", "alert-2"], do: Map.put(alert, "id", id)
 
-      summary = Grouping.aggregate_snapshots(alerts)["group_summary"]
-      row = %{"group_summary" => summary}
+      row = %{"group_summary" => heading <> Grouping.aggregate_snapshots(alerts)["group_summary"]}
       refute StoredTrapRedaction.checked?(row, [], nil)
       assert {clean, [_ | _]} = StoredTrapRedaction.redact(row, [])
-      assert clean["group_summary"] == String.replace(summary, trap, masked)
+      assert clean["group_summary"] == String.replace(row["group_summary"], trap, masked)
       assert StoredTrapRedaction.checked?(clean, [], nil)
     end
   end

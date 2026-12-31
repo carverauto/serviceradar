@@ -191,12 +191,14 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   # Translate the selected bytes of decoded message leaves back into their
   # original JSON string tokens. A literal mask or repeated word is unambiguous.
-  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()])) :: [TextMask.range()]
-  def message_ranges(slice, match) do
+  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy) :: [
+          TextMask.range()
+        ]
+  def message_ranges(slice, match, purpose) do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], ranges} = text_leaves(slice, ordered, match, {tokens, []})
+        {[], ranges} = text_leaf(slice, true, ordered, {match, purpose}, {tokens, []})
         ranges
 
       {:error, _} ->
@@ -204,20 +206,23 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp text_leaves(slice, %Jason.OrderedObject{} = object, match, acc) do
+  defp text_leaf(slice, _, %Jason.OrderedObject{} = object, {_, purpose} = match, acc) do
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
-      text_leaf(slice, key, value, match, {tokens, ranges})
+      rendered? =
+        key in ["body", "message"] or
+          (purpose == :copy and key in ["title", "description", "group_summary"])
+
+      text_leaf(slice, rendered?, value, match, {tokens, ranges})
     end)
   end
 
-  defp text_leaves(slice, [value | tail], match, acc),
-    do: text_leaves(slice, tail, match, text_leaf(slice, nil, value, match, acc))
+  # An array inherits the rendering context of its parent, including a root body.
+  defp text_leaf(slice, rendered?, list, match, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &text_leaf(slice, rendered?, &1, match, &2))
 
-  defp text_leaves(_slice, _value, _match, acc), do: acc
-
-  defp text_leaf(slice, key, value, match, {[[{at, size}] | tokens], ranges})
+  defp text_leaf(slice, rendered?, value, {match, _}, {[[{at, size}] | tokens], ranges})
        when is_binary(value) do
-    if key in ["body", "message"] and size > 2 do
+    if rendered? and size > 2 do
       raw = binary_part(slice, at + 1, size - 2)
       matches = TextMask.merge(match.(value))
       found = for {pos, len} <- map_decoded_ranges(raw, matches), do: {at + 1 + pos, len}
@@ -227,7 +232,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp text_leaf(slice, _key, value, match, acc), do: text_leaves(slice, value, match, acc)
+  defp text_leaf(_slice, _rendered?, _value, _match, acc), do: acc
 
   defp has_json_object?(_text, pos, size) when pos >= size, do: false
 
@@ -269,7 +274,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
         decode_span(text, start, stop, size, markers_only?, covered, acc)
 
       {:unclosed, stop, stack, in_string?} ->
-        detail = grouped_detail(text, start, stop, size)
+        detail = grouped_detail(text, start, stop)
         resume = detail || stop
 
         extent =
@@ -342,48 +347,19 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  # An unfinished title can consume the opening brace and quote of its detail.
-  defp grouped_detail(text, start, stop, size) do
-    case grouped_prefix(text, start) do
-      nil ->
-        nil
+  # Grouping preserves newlines in the title. Recover a document swallowed
+  # by a cut title, but keep ordinary text like "wait... - pending" together.
+  defp grouped_detail(text, start, stop) do
+    detail =
+      text
+      |> :binary.matches(" - ", scope: {start, stop - start})
+      |> Enum.find_value(fn {at, len} ->
+        if truncated_before?(text, at) or Grouping.cut_member_text?(binary_part(text, 0, at)),
+          do: at + len
+      end)
 
-      title_prefix ->
-        in_title? = not String.contains?(title_prefix, " - ")
-        limit = min(size, stop + 2)
-
-        text
-        |> :binary.matches(" - ", scope: {start, limit - start})
-        |> Enum.find_value(fn {at, len} ->
-          detail = at + len
-
-          if (truncated_before?(text, at) or
-                Grouping.cut_member_text?(binary_part(text, 0, at))) and
-               (in_title? or has_json_start?(text, detail, stop)),
-             do: detail
-        end)
-    end
+    if detail && has_json_start?(text, detail, stop), do: detail
   end
-
-  defp grouped_prefix(text, start) do
-    line = line_start(text, start)
-
-    case binary_part(text, line, start - line) do
-      "- [" <> rest ->
-        case :binary.split(rest, "] ") do
-          [severity, title_prefix] when severity != "" -> title_prefix
-          _ -> nil
-        end
-
-      _ ->
-        nil
-    end
-  end
-
-  defp line_start(_text, 0), do: 0
-
-  defp line_start(text, pos),
-    do: if(:binary.at(text, pos - 1) == ?\n, do: pos, else: line_start(text, pos - 1))
 
   defp has_json_start?(text, pos, stop) when pos < stop do
     case :binary.match(text, @json_open, scope: {pos, stop - pos}) do
