@@ -135,6 +135,31 @@ defmodule ServiceRadarWebNGWeb.EventLive.PromotedTrapDisplayTest do
            )["message"] == @message
   end
 
+  test "promotion keeps the operator's suffix even when the trap OID and source agree" do
+    message = @message <> ": planned maintenance"
+
+    for body <- [nil, @message, @message <> ": #{@state} INTEGER: 2"] do
+      event = %{
+        "message" => message,
+        "short_message" => message,
+        "finding_title" => message,
+        "raw_data" => body,
+        "unmapped" => %{"log_attributes" => attributes()}
+      }
+
+      assert SnmpDisplay.event(event, &lookup/1) == event
+    end
+  end
+
+  test "a stored trap summary still resolves varbinds after SRQL trims the message" do
+    message = @message <> ": #{@state} INTEGER: 2"
+
+    for body <- [message, "  #{message}\n"] do
+      event = %{"message" => message, "raw_data" => body, "unmapped" => %{"log_attributes" => attributes()}}
+      assert %{"message" => @display, "raw_data" => ^body} = SnmpDisplay.event(event, &lookup/1)
+    end
+  end
+
   test "prefix-matched trap events preserve distinct unmatched OID suffixes" do
     prefix_lookup = fn
       "1.3.6.1.4.1.32473.9" -> {:ok, %{name: "sampleVendor", module: "SAMPLE-MIB", exact: false, instance: [9]}}

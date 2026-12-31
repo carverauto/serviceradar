@@ -91,6 +91,7 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
     original = row["message"] || row["short_message"]
 
     with {oid, source, tail} <- trap_line(original),
+         true <- original_summary?(row["raw_data"], original, tail),
          {:ok, shown} <- project_event_message(row, {oid, source, tail}, original, lookup) do
       for field <- @messages, row[field] == original, reduce: row do
         copy -> Map.put(copy, field, shown)
@@ -101,6 +102,13 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
   end
 
   def event(other, _), do: other
+
+  # Promotion can replace the message while retaining the trap's source and
+  # attributes. SRQL trims the message, but keeps the original body intact.
+  # Without that body a suffix could be an operator's explanation.
+  defp original_summary?(nil, _message, tail), do: tail == ""
+  defp original_summary?(body, message, _) when is_binary(body), do: body == message or String.trim(body) == message
+  defp original_summary?(_, _, _), do: false
 
   defp project_event_message(row, {oid, line_source, tail}, original, lookup) do
     normalized = normalize(oid)
