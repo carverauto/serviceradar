@@ -877,3 +877,57 @@ func TestInventorySyncPartialSiteFetchFailureIsNonFatal(t *testing.T) {
 		t.Fatalf("expected missing site-2 coords omitted, got %+v", devices[1].Metadata)
 	}
 }
+
+func TestInventorySyncSiteIDMissDoesNotFallbackToNameOrSlug(t *testing.T) {
+	fake := &fakeHTTP{responses: map[string]fakeResponse{
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
+			body: pageJSON(3, "",
+				deviceWithSiteJSON(1, "leaf-missing-id.example.net", "192.0.2.30/24",
+					`{"id": 99, "name": "shared-site", "slug": "shared"}`),
+				deviceWithSiteJSON(2, "leaf-matching-id.example.net", "192.0.2.31/24",
+					`{"id": 10, "name": "shared-site", "slug": "shared"}`),
+				deviceWithSiteJSON(3, "leaf-no-id.example.net", "192.0.2.32/24",
+					`{"name": "shared-site"}`),
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(1, "",
+				`{"id": 10, "name": "shared-site", "slug": "shared", "latitude": 51.5, "longitude": -0.1}`,
+			),
+		},
+	}}
+	swapHTTP(t, fake)
+
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
+	}
+
+	byHost := make(map[string]sdk.DiscoveredDevice)
+	for _, d := range result.DeviceDiscovery[0].Devices {
+		byHost[d.Hostname] = d
+	}
+
+	missed := byHost["leaf-missing-id.example.net"]
+	if _, ok := missed.Metadata["latitude"]; ok {
+		t.Fatalf("explicit site ID 99 miss must not inherit site 10 coordinates, got %+v", missed.Metadata)
+	}
+	if _, ok := missed.Metadata["longitude"]; ok {
+		t.Fatalf("explicit site ID 99 miss must not inherit site 10 longitude, got %+v", missed.Metadata)
+	}
+	if missed.Location != nil && (missed.Location.Latitude != 0 || missed.Location.Longitude != 0) {
+		t.Fatalf("explicit site ID 99 miss must omit location coordinates, got %+v", missed.Location)
+	}
+
+	matched := byHost["leaf-matching-id.example.net"]
+	if matched.Location == nil || matched.Location.Latitude != 51.5 || matched.Location.Longitude != -0.1 {
+		t.Fatalf("matching site ID 10 must receive site coordinates, got %+v", matched.Location)
+	}
+
+	byName := byHost["leaf-no-id.example.net"]
+	if byName.Location == nil || byName.Location.Latitude != 51.5 || byName.Location.Longitude != -0.1 {
+		t.Fatalf("site without explicit ID may still resolve by name, got %+v", byName.Location)
+	}
+}

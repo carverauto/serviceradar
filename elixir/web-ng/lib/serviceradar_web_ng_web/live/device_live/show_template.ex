@@ -184,7 +184,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_deleted={@device_deleted}
             source_retirement={@source_retirement}
             editing={@editing}
-            can_edit={@can_edit}
             can_edit_location={@can_edit_location}
             snmp_polling_source={@snmp_polling_source}
             timezone={@current_scope.user.timezone || "Etc/UTC"}

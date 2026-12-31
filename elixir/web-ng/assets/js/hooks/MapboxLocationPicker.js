@@ -65,6 +65,18 @@ function isValidCoords(lat, lng) {
   return true
 }
 
+function normalizeMapboxLngLat(lngLat) {
+  if (!lngLat) return null
+  const wrapped = typeof lngLat.wrap === "function" ? lngLat.wrap() : lngLat
+  const lat = Number(wrapped.lat)
+  let lng = Number(wrapped.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+  if (lng < -180 || lng > 180) {
+    lng = ((((lng + 180) % 360) + 360) % 360) - 180
+  }
+  return {lat, lng}
+}
+
 function isDarkTheme() {
   const htmlTheme = document.documentElement.getAttribute("data-theme") || ""
   if (htmlTheme.includes("dark")) return true
@@ -259,11 +271,10 @@ export default {
       this._syncMarkerFromDataset(false)
     })
     this._map.on("click", (event) => {
-      const nextLng = event.lngLat.lng
-      const nextLat = event.lngLat.lat
-      if (!isValidCoords(nextLat, nextLng)) return
-      this._setMarker(nextLng, nextLat)
-      this._emitPick(nextLat, nextLng)
+      const normalized = normalizeMapboxLngLat(event.lngLat)
+      if (!normalized || !isValidCoords(normalized.lat, normalized.lng)) return
+      this._setMarker(normalized.lng, normalized.lat)
+      this._emitPick(normalized.lat, normalized.lng)
     })
   },
 
@@ -313,9 +324,13 @@ export default {
         .setLngLat([lng, lat])
         .addTo(this._map)
       this._marker.on("dragend", () => {
-        const pos = this._marker?.getLngLat?.()
-        if (!pos || !isValidCoords(pos.lat, pos.lng)) return
-        this._emitPick(pos.lat, pos.lng)
+        const normalized = normalizeMapboxLngLat(this._marker?.getLngLat?.())
+        if (!normalized || !isValidCoords(normalized.lat, normalized.lng)) {
+          this._syncMarkerFromDataset(false)
+          return
+        }
+        this._marker.setLngLat([normalized.lng, normalized.lat])
+        this._emitPick(normalized.lat, normalized.lng)
       })
       return
     }

@@ -47,6 +47,12 @@ const CSS = `
 .sr-netmap-scrubber{flex:1;min-width:180px}
 `
 
+function formatSiteLabel(site) {
+  return site?.site_code && site.site_code !== site.site_name
+    ? `${site.site_name} (${site.site_code})`
+    : site?.site_name
+}
+
 function FallbackSvgMap({sites, links, dark, onSelectSite, onSelectLink}) {
   const bounds = useMemo(() => computeGeoBounds(sites), [sites])
   const width = 880
@@ -124,7 +130,7 @@ function FallbackSvgMap({sites, links, dark, onSelectSite, onSelectLink}) {
               fontSize="11"
               fontWeight="600"
             >
-              {site.site_name}
+              {formatSiteLabel(site)}
             </text>
           </g>
         )
@@ -373,9 +379,9 @@ export function BackboneNetmapDashboard({
             >
               <div style={{display: "flex", justifyContent: "space-between", alignItems: "center"}}>
                 {site.drilldown_url ? (
-                  <a href={site.drilldown_url}>{site.site_name}</a>
+                  <a href={site.drilldown_url}>{formatSiteLabel(site)}</a>
                 ) : (
-                  <strong>{site.site_name}</strong>
+                  <strong>{formatSiteLabel(site)}</strong>
                 )}
                 <span style={{opacity: 0.75}}>
                   {site.alert_count > 0 ? `${site.alert_count} alerts` : site.is_available ? "healthy" : "degraded"}
@@ -408,6 +414,15 @@ export function BackboneNetmapDashboard({
           onClick={() => setReplayState((prev) => returnToLiveMode(prev))}
         >
           Live
+        </button>
+        <button
+          type="button"
+          className="sr-netmap-btn"
+          aria-pressed={replayState.mode === "replay" ? "true" : "false"}
+          disabled={replayState.frames.length === 0}
+          onClick={() => setReplayState((prev) => selectReplayFrame(prev, prev.index))}
+        >
+          Replay
         </button>
         <button
           type="button"

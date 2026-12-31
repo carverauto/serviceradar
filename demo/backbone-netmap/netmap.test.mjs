@@ -338,3 +338,131 @@ test("decodes /api/v1/topology/replay envelope and isolates historical frames fr
   )
   assert.equal(interfaceDrilldownUrl("sr:bb-east-1", null), null)
 })
+
+test("single historical frame can enter replay at index 0, return to live, and re-enter replay", () => {
+  const singleFrame = {
+    id: "00000000-0000-0000-0000-000000000101",
+    captured_at: "2026-12-31T12:00:00Z",
+    nodes: [
+      {
+        uid: "sr:bb-hist-1",
+        hostname: "bb-hist-1.example.net",
+        site_code: "HIST1",
+        site_name: "Historic POP",
+        latitude: 39.7392,
+        longitude: -104.9903,
+        is_available: true,
+      },
+    ],
+    edges: [],
+  }
+
+  let state = createReplayState([singleFrame], null, "live")
+  assert.equal(state.mode, "live")
+  assert.equal(state.index, 0)
+  assert.equal(state.currentFrame, null)
+
+  // Entering replay at the already-current index 0 switches mode without needing a slider delta.
+  state = selectReplayFrame(state, state.index)
+  assert.equal(state.mode, "replay")
+  assert.equal(state.index, 0)
+  assert.equal(state.currentFrame.id, singleFrame.id)
+
+  const replayModel = buildNetmapViewModel({
+    devices: [
+      {
+        uid: "sr:bb-live-1",
+        hostname: "bb-live-1.example.net",
+        site_code: "LIVE1",
+        site_name: "Live POP",
+        latitude: 40.7128,
+        longitude: -74.006,
+      },
+    ],
+    replayFrames: state.frames,
+    replayIndex: state.index,
+    mode: state.mode,
+  })
+  assert.equal(replayModel.mode, "replay")
+  assert.deepEqual(
+    replayModel.sites.map((s) => s.site_code),
+    ["HIST1"],
+  )
+
+  state = returnToLiveMode(state)
+  assert.equal(state.mode, "live")
+  assert.equal(state.index, 0)
+  assert.equal(state.currentFrame, null)
+
+  state = selectReplayFrame(state, state.index)
+  assert.equal(state.mode, "replay")
+  assert.equal(state.index, 0)
+  assert.equal(state.currentFrame.id, singleFrame.id)
+})
+
+test("site aggregation keys by stable site_code first and keeps identity namespaces distinct", () => {
+  const devices = [
+    {
+      uid: "sr:rtr-east-1",
+      hostname: "rtr-east-1.example.net",
+      site_code: "EAST",
+      site_name: "Main",
+      latitude: 40.7128,
+      longitude: -74.006,
+      is_available: true,
+    },
+    {
+      uid: "sr:rtr-west-1",
+      hostname: "rtr-west-1.example.net",
+      site_code: "WEST",
+      site_name: "Main",
+      latitude: 37.7749,
+      longitude: -122.4194,
+      is_available: false,
+    },
+    {
+      uid: "sr:rtr-name-only",
+      hostname: "rtr-name-only.example.net",
+      site_name: "EAST",
+      latitude: 51.5074,
+      longitude: -0.1278,
+      is_available: true,
+    },
+  ]
+
+  const sites = aggregateSites(devices, [])
+  assert.equal(sites.length, 3)
+
+  const byId = new Map(sites.map((site) => [site.site_id, site]))
+  assert.ok(byId.has("code:EAST"))
+  assert.ok(byId.has("code:WEST"))
+  assert.ok(byId.has("name:EAST"))
+
+  assert.equal(byId.get("code:EAST").latitude, 40.7128)
+  assert.equal(byId.get("code:EAST").is_available, true)
+  assert.equal(byId.get("code:EAST").primary_device_uid, "sr:rtr-east-1")
+
+  assert.equal(byId.get("code:WEST").latitude, 37.7749)
+  assert.equal(byId.get("code:WEST").is_available, false)
+  assert.equal(byId.get("code:WEST").primary_device_uid, "sr:rtr-west-1")
+
+  assert.equal(byId.get("name:EAST").latitude, 51.5074)
+  assert.equal(byId.get("name:EAST").site_code, null)
+
+  const model = buildNetmapViewModel({
+    devices,
+    edges: [
+      {
+        source_uid: "sr:rtr-east-1",
+        target_uid: "sr:rtr-west-1",
+        capacity_bps: 100_000_000_000,
+        rx_bps: 40_000_000_000,
+        tx_bps: 35_000_000_000,
+        status: "up",
+      },
+    ],
+    mode: "live",
+  })
+  assert.equal(model.sites.length, 3)
+  assert.equal(model.links.length, 1)
+})

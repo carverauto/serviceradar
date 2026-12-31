@@ -12,7 +12,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
   attr(:device_deleted, :boolean, default: false)
   attr(:source_retirement, :map, default: nil)
   attr(:editing, :boolean, default: false)
-  attr(:can_edit, :boolean, default: false)
   attr(:can_edit_location, :boolean, default: false)
   attr(:snmp_polling_source, :map, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")

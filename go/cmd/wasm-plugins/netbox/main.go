@@ -351,9 +351,8 @@ func (c *siteCache) lookup(id int64, slug, name string) (netboxSite, bool) {
 		return netboxSite{}, false
 	}
 	if id > 0 {
-		if site, ok := c.byID[id]; ok {
-			return site, true
-		}
+		site, ok := c.byID[id]
+		return site, ok
 	}
 	if key := strings.ToLower(strings.TrimSpace(slug)); key != "" {
 		if site, ok := c.bySlug[key]; ok {

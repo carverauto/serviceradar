@@ -197,7 +197,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
         device_row: row,
         device_deleted: false,
         editing: false,
-        can_edit: true,
         can_edit_location: false
       )
 
@@ -208,7 +207,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
         device_row: row,
         device_deleted: false,
         editing: false,
-        can_edit: true,
         can_edit_location: true
       )
 

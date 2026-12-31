@@ -149,7 +149,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     }
 
     let query = page_window(build_query(plan)?, plan);
-    let sql = super::diesel_sql(&query)?;
+    let sql = append_geo_projections(super::diesel_sql(&query)?)?;
 
     let mut params = Vec::new();
 
@@ -184,6 +184,36 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     }
 
     Ok((sql, params))
+}
+
+const DEVICE_GEO_PROJECTION_SQL: &str = ", \
+    CASE WHEN \"ocsf_devices\".\"location\" IS NOT NULL \
+         THEN jsonb_build_object('type', 'Point', 'coordinates', jsonb_build_array(ST_X(CAST(\"ocsf_devices\".\"location\" AS geometry)), ST_Y(CAST(\"ocsf_devices\".\"location\" AS geometry)))) \
+         ELSE NULL END AS \"location\", \
+    CASE WHEN \"ocsf_devices\".\"location\" IS NOT NULL \
+         THEN ST_Y(CAST(\"ocsf_devices\".\"location\" AS geometry)) \
+         ELSE NULL END AS \"latitude\", \
+    CASE WHEN \"ocsf_devices\".\"location\" IS NOT NULL \
+         THEN ST_X(CAST(\"ocsf_devices\".\"location\" AS geometry)) \
+         ELSE NULL END AS \"longitude\", \
+    NULLIF(BTRIM(\"ocsf_devices\".\"metadata\"->>'site_code'), '') AS \"site_code\", \
+    NULLIF(BTRIM(\"ocsf_devices\".\"metadata\"->>'site_name'), '') AS \"site_name\", \
+    NULLIF(BTRIM(\"ocsf_devices\".\"metadata\"->>'location_source'), '') AS \"location_source\", \
+    (LOWER(BTRIM(COALESCE(\"ocsf_devices\".\"metadata\"->>'location_pinned', 'false'))) = 'true') AS \"location_pinned\", \
+    (\"ocsf_devices\".\"location\" IS NOT NULL) AS \"has_location\"";
+
+fn append_geo_projections(sql: String) -> Result<String> {
+    const FROM_MARKER: &str = " FROM \"ocsf_devices\"";
+    let Some(idx) = sql.find(FROM_MARKER) else {
+        return Err(ServiceError::Internal(anyhow::anyhow!(
+            "unexpected devices SQL without FROM \"ocsf_devices\""
+        )));
+    };
+    let mut projected = String::with_capacity(sql.len() + DEVICE_GEO_PROJECTION_SQL.len());
+    projected.push_str(&sql[..idx]);
+    projected.push_str(DEVICE_GEO_PROJECTION_SQL);
+    projected.push_str(&sql[idx..]);
+    Ok(projected)
 }
 
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
@@ -687,5 +717,48 @@ mod geo_location_tests {
                 "expected InvalidRequest for {raw}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn translated_device_sql_projects_all_geo_fields_without_extra_binds() {
+        let (sql, params) =
+            to_sql_and_params(&plan_for("in:devices has_location:true limit:500"))
+                .expect("devices query translates");
+        let from_idx = sql
+            .find(" FROM \"ocsf_devices\"")
+            .expect("query selects from ocsf_devices");
+        let select_clause = &sql[..from_idx];
+
+        for expected_alias in [
+            "AS \"location\"",
+            "AS \"latitude\"",
+            "AS \"longitude\"",
+            "AS \"site_code\"",
+            "AS \"site_name\"",
+            "AS \"location_source\"",
+            "AS \"location_pinned\"",
+            "AS \"has_location\"",
+        ] {
+            assert!(
+                select_clause.contains(expected_alias),
+                "missing translated projection {expected_alias} in: {select_clause}"
+            );
+        }
+        assert!(select_clause.contains("jsonb_build_object('type', 'Point'"));
+        assert!(select_clause.contains("ST_Y(CAST(\"ocsf_devices\".\"location\" AS geometry))"));
+        assert!(select_clause.contains("ST_X(CAST(\"ocsf_devices\".\"location\" AS geometry))"));
+        assert!(select_clause.contains(
+            "LOWER(BTRIM(COALESCE(\"ocsf_devices\".\"metadata\"->>'location_pinned', 'false'))) = 'true'"
+        ));
+        assert_eq!(params.len(), 2, "expected only limit and offset binds");
+
+        let (stats_sql, _) = to_sql_and_params(&plan_for(
+            r#"in:devices has_location:true stats:"count() as total""#,
+        ))
+        .expect("stats query translates");
+        assert!(
+            !stats_sql.contains("AS \"has_location\""),
+            "stats queries must not include row geo projections: {stats_sql}"
+        );
     }
 }

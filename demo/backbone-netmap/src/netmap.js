@@ -284,6 +284,31 @@ function enrichLiveEdgesWithInterfaces(edges = [], interfaces = []) {
   })
 }
 
+function resolveSiteIdentity(device, uid) {
+  const siteCode = String(device?.site_code || "").trim()
+  const siteName = String(device?.site_name || "").trim()
+
+  if (siteCode) {
+    return {
+      site_id: `code:${siteCode}`,
+      site_code: siteCode,
+      site_name: siteName || siteCode,
+    }
+  }
+  if (siteName) {
+    return {
+      site_id: `name:${siteName}`,
+      site_code: null,
+      site_name: siteName,
+    }
+  }
+  return {
+    site_id: `device:${uid}`,
+    site_code: null,
+    site_name: String(device?.hostname || uid),
+  }
+}
+
 export function aggregateSites(devices = [], metricsRows = []) {
   const metricsByDevice = indexMetricsByDevice(metricsRows)
   const siteMap = new Map()
@@ -301,12 +326,13 @@ export function aggregateSites(devices = [], metricsRows = []) {
     const isAvailable = device?.is_available !== false
     const alertCount = Math.max(0, Math.floor(toFiniteNumber(device?.alert_count) ?? 0))
 
-    const siteKey = String(device?.site_name || device?.site_code || uid).trim()
+    const identity = resolveSiteIdentity(device, uid)
+    const siteKey = identity.site_id
     if (!siteMap.has(siteKey)) {
       siteMap.set(siteKey, {
-        site_id: siteKey,
-        site_name: String(device?.site_name || device?.site_code || device?.hostname || uid),
-        site_code: device?.site_code || null,
+        site_id: identity.site_id,
+        site_name: identity.site_name,
+        site_code: identity.site_code,
         latitudeSum: 0,
         longitudeSum: 0,
         cpuValues: [],
@@ -367,7 +393,7 @@ export function aggregateSites(devices = [], metricsRows = []) {
         devices: bucket.devices,
       }
     })
-    .sort((a, b) => a.site_name.localeCompare(b.site_name))
+    .sort((a, b) => a.site_name.localeCompare(b.site_name) || a.site_id.localeCompare(b.site_id))
 }
 
 function offsetSegment(source, target, offsetAmount = 0.22) {
@@ -387,6 +413,9 @@ export function buildDirectionalLinks(edges = [], sites = [], lens = "utilizatio
   const coordByUid = new Map()
   for (const site of sites) {
     coordByUid.set(site.site_id, [site.longitude, site.latitude])
+    if (site.site_code) {
+      coordByUid.set(site.site_code, [site.longitude, site.latitude])
+    }
     for (const dev of site.devices) {
       coordByUid.set(dev.uid, [dev.longitude, dev.latitude])
     }
