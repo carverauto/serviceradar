@@ -114,6 +114,31 @@ class ReleasePackageWorkflowTest(unittest.TestCase):
         ])
         self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.commit)
 
+    def test_retry_uses_workflow_verifier_without_changing_the_tagged_checkout(self):
+        jobs = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]
+        verifier = self.repo / "build/release/draft_assets.jq"
+        verifier.parent.mkdir(parents=True)
+        verifier.write_text(".assets | length\n")
+        self.git("add", "build")
+        self.git("commit", "-qm", "synthetic workflow verifier")
+        self.env["GITHUB_WORKFLOW_SHA"] = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "--detach", "v9.8.7")
+
+        for job, after in (("publish", "Publish release packages and agent manifest assets"),
+                           ("finalize", "Wait for parallel release assets")):
+            with self.subTest(job=job):
+                steps = jobs[job]["steps"]
+                load = next(s for s in steps if s.get("id") == "draft_verifier")
+                names = [step.get("name") for step in steps]
+                self.assertLess(names.index("Checkout release commit"), steps.index(load))
+                self.assertLess(steps.index(load), names.index(after))
+                subprocess.run(["bash", "-c", load["run"]], cwd=self.repo, env=self.env, check=True)
+                staged = self.root / "draft_assets.jq"
+                self.assertEqual(staged.read_text(), ".assets | length\n")
+                staged.unlink()
+                self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.commit)
+                self.assertFalse(verifier.exists())
+
     def test_rejects_empty_release_tag(self):
         self.env["RELEASE_TAG"] = ""
         self.assert_rejected("Release tag is empty")
@@ -147,29 +172,32 @@ class ReleasePackageWorkflowTest(unittest.TestCase):
         self.assertTrue(self.record.exists())
 
 
-def _macos_tolerance_violations(condition, direct_needs):
-    """Return why a job `if` would let a failed macOS job skip it, or [] if none.
-
-    The expression must be a pure `&&` conjunction: `!cancelled()` replaces the
-    implicit success(), no term may reintroduce success() or always(), macOS must
-    not be required, and every other direct need must be required to succeed.
-    """
+def _job_runs(condition, results):
+    """Evaluate the supported conjunctions for a non-draft, non-dry-run release."""
     expression = condition.strip()
     if expression.startswith("${{") and expression.endswith("}}"):
         expression = expression[3:-2]
-    if "||" in expression:
-        return ["condition is not a pure && conjunction"]
-    terms = {" ".join(term.split()) for term in expression.split("&&")}
-    violations = []
-    if "!cancelled()" not in terms:
-        violations.append("missing !cancelled()")
-    violations += [f"status function term {t!r}" for t in sorted(terms)
-                   if re.search(r"\b(success|always)\s*\(", t)]
-    if "needs.macos.result == 'success'" in terms:
-        violations.append("requires macos to succeed")
-    violations += [f"does not require {need} to succeed" for need in direct_needs
-                   if need != "macos" and f"needs.{need}.result == 'success'" not in terms]
-    return violations
+    # A status function must opt out of Actions' implicit success() guard.
+    # Otherwise even a transitive macOS failure skips the job.
+    matches = True
+    has_status_guard = False
+    values = {f"needs.{job}.result": result for job, result in results.items()}
+    if "publish" in results:
+        values["needs.publish.outputs.dry_run"] = "false"
+        values["needs.publish.outputs.draft"] = "false"
+    for term in expression.split("&&"):
+        term = term.strip()
+        if re.fullmatch(r"!\s*cancelled\s*\(\s*\)", term):
+            has_status_guard = True
+            continue
+        match = re.fullmatch(r"([\w.-]+)\s*(==|!=)\s*'([^']*)'", term)
+        if not match or match[1] not in values:
+            raise ValueError(f"Unsupported release job predicate: {term!r}")
+        field, op, expected = match.groups()
+        equal = values[field].casefold() == expected.casefold()
+        if (op == "==" and not equal) or (op == "!=" and equal):
+            matches = False
+    return has_status_guard and matches
 
 
 class ReleaseJobDependencyTest(unittest.TestCase):
@@ -190,10 +218,18 @@ class ReleaseJobDependencyTest(unittest.TestCase):
         downstream = [name for name in jobs if downstream_of_macos(name)]
         self.assertIn("finalize", downstream)
         for name in downstream:
-            with self.subTest(job=name):
-                self.assertEqual(
-                    _macos_tolerance_violations(jobs[name].get("if", ""), needs(name)), []
-                )
+            condition = jobs[name].get("if", "")
+            results = dict.fromkeys(needs(name), "success")
+            if "macos" in results:
+                with self.subTest(job=name, macos="success"):
+                    self.assertTrue(_job_runs(condition, results), condition)
+                results["macos"] = "failure"
+            with self.subTest(job=name, macos="failure"):
+                self.assertTrue(_job_runs(condition, results), condition)
+            for required in sorted(set(results) - {"macos"}):
+                for state in ("failure", "skipped", "cancelled"):
+                    with self.subTest(job=name, required=required, state=state):
+                        self.assertFalse(_job_runs(condition, {**results, required: state}), condition)
 
 
 if __name__ == "__main__":

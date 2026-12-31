@@ -1216,6 +1216,12 @@ jobs:
           name: windows-agent-release
           path: ${{ runner.temp }}/windows-release
 
+      - name: Load draft verifier from the workflow revision
+        id: draft_verifier
+        run: |
+          set -euo pipefail
+          git show "${GITHUB_WORKFLOW_SHA}:build/release/draft_assets.jq" > "${RUNNER_TEMP}/draft_assets.jq"
+
       - name: Publish release packages and agent manifest assets
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
@@ -1387,7 +1393,7 @@ jobs:
           fi
           # Bind the verified files to this run. Parallel catalogs, security
           # bundles and signing ledgers may still arrive before finalization.
-          signed_plan_id="$(jq -ceS -f build/release/draft_assets.jq <<<"$response" | sha256sum | cut -d' ' -f1)"
+          signed_plan_id="$(jq -ceS -f "${RUNNER_TEMP}/draft_assets.jq" <<<"$response" | sha256sum | cut -d' ' -f1)"
           echo "Verified required platform packages, runtimes, checksums, and signed agent manifest."
           printf 'release_id=%s\n' "${release_id}" >> "${GITHUB_OUTPUT}"
           printf 'signed_plan_id=%s\n' "${signed_plan_id}" >> "${GITHUB_OUTPUT}"
@@ -1488,6 +1494,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           ref: ${{ needs.publish.outputs.commit }}
+
+      - name: Load draft verifier from the workflow revision
+        id: draft_verifier
+        run: |
+          set -euo pipefail
+          git show "${GITHUB_WORKFLOW_SHA}:build/release/draft_assets.jq" > "${RUNNER_TEMP}/draft_assets.jq"
 
       - name: Wait for parallel release assets
         id: parallel_assets
@@ -1623,7 +1635,7 @@ jobs:
                 echo "Release ${RELEASE_TAG} is no longer a draft; refusing parallel asset verification" >&2
                 exit 1
               fi
-              current_plan_id="$(jq -ceS -f build/release/draft_assets.jq <<<"$response" | sha256sum | cut -d' ' -f1)"
+              current_plan_id="$(jq -ceS -f "${RUNNER_TEMP}/draft_assets.jq" <<<"$response" | sha256sum | cut -d' ' -f1)"
               if [[ "${current_plan_id}" != "${SIGNED_PLAN_ID}" ]]; then
                 echo "Draft ${RELEASE_TAG} signed release plan changed since publish; refusing finalization." >&2
                 exit 1

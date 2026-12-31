@@ -572,6 +572,10 @@ job starts the scan if its bundle is still missing. If the scan itself fails,
 rerun **Image Security Scan** for that same tag first, then rerun the failed
 release jobs. A successful uploaded bundle is preserved on retry.
 
+For a manual retry, both jobs load the draft check from the workflow
+revision. The packages and the demo deployment still use the tagged
+release commit, even when that commit predates the check.
+
 If a retry changes the [verified package inventory](#release-checksums),
 finalize from the run that verified the new upload. If verification fails
 because an earlier attempt left macOS assets on the draft, rerun the macOS

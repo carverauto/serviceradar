@@ -171,7 +171,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                        GITHUB_REPOSITORY="example/release-fixture", GITHUB_TOKEN="invented-test-token",
                        RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": f"v{version}", "draft": draft,
                                                    "prerelease": is_pre, "assets": assets}))
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=ROOT, capture_output=True,
+            env["RUNNER_TEMP"] = str(root)
+            (root / "draft_assets.jq").symlink_to(ROOT / "build/release/draft_assets.jq")
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=root, capture_output=True,
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
@@ -331,7 +333,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 GITHUB_REPOSITORY="example/release-fixture",
                 GITHUB_TOKEN="invented-test-token",
             )
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=ROOT, capture_output=True,
+            env["RUNNER_TEMP"] = str(root)
+            (root / "draft_assets.jq").symlink_to(ROOT / "build/release/draft_assets.jq")
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=root, capture_output=True,
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
