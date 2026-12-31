@@ -152,7 +152,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     flush()
 
     assert {:snooze, 300} = run(job, @now)
-    assert {:snooze, 86_400} = run(job, @later)
     assert {:snooze, 3600} = run(job, @later)
     assert :ok = run(job, @later)
 

@@ -100,9 +100,11 @@ defmodule ServiceRadar.Logging.SecretPatterns do
       Regex.compile!(~S/(\{\s*:?/ <> name <> ~S/\s*,\s*)(/ <> value <> ")", "i")
     end
 
-    # snmp_community=#x / {snmp_community, #x}: a community may start with `#`, which the
-    # bare value of every other key refuses because Erlang terms (`#{`, `#Ref<`) start with it
-    snmp_community_hash =
+    # Bare communities can start with # or contain an apostrophe between
+    # characters. Match them before the general patterns cut the value short.
+    embedded_quote = ~S/(?!#\{)[^\s,;&"'}\])>{\[<][^\s,;&"'}\])>]*(?:'[^\s,;&"'}\])>]+)+/
+
+    snmp_community_bare =
       Regex.compile!(
         "(" <>
           word_start <>
@@ -110,7 +112,9 @@ defmodule ServiceRadar.Logging.SecretPatterns do
           separator <>
           ~S/|\{\s*:?/ <>
           snmp_community_name <>
-          ~S/\s*,\s*)(#(?!\{)[^\s,;&"'}\])>]*)/,
+          ~S/\s*,\s*)(/ <>
+          embedded_quote <>
+          ~S/|#(?!\{)[^\s,;&"'}\])>]*)/,
         "i"
       )
 
@@ -122,19 +126,19 @@ defmodule ServiceRadar.Logging.SecretPatterns do
       )
 
     community = [
+      snmp_community_bare,
       assignment.(snmp_community_name),
-      pair.(snmp_community_name),
-      snmp_community_hash
+      pair.(snmp_community_name)
     ]
 
     %{
       text_separator: :binary.compile_pattern(@text_separators),
       key_fragment: :binary.compile_pattern(@key_fragments),
       all: [
+        snmp_community_bare,
         assignment.(quoted_name),
         pair.(quoted_name),
         raw_key,
-        snmp_community_hash,
         RefusedCommunity
       ],
       snmp: community ++ [RefusedCommunity],

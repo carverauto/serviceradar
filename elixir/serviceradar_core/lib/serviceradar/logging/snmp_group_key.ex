@@ -292,11 +292,25 @@ defmodule ServiceRadar.Logging.SnmpGroupKey do
 
     for @prefix <> left <- [
           SecretRedaction.redact_text(key),
-          key |> mask() |> SecretRedaction.redact_text()
+          key |> mask() |> SecretRedaction.redact_text(),
+          legacy_group_key(community)
         ],
         String.trim(left) != SecretRedaction.redacted(),
         uniq: true,
         do: left
+  end
+
+  # Earlier text masking stopped at the first apostrophe in a bare value.
+  # Keep that rendering identifiable until its copies have been swept.
+  defp legacy_group_key(community) do
+    case String.split(community, "'", parts: 2) do
+      [head, tail] when head != "" and tail != "" ->
+        if SecretRedaction.redact_text(@prefix <> head) == @prefix <> SecretRedaction.redacted(),
+          do: @prefix <> SecretRedaction.redacted() <> "'" <> tail
+
+      _ ->
+        nil
+    end
   end
 
   @doc """
