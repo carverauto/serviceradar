@@ -32,8 +32,11 @@ class SynologyPackageTest(unittest.TestCase):
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
             "serviceradar/docker-compose.yml": yaml.safe_dump({
-                "volumes": {"admin-creds": None, "cnpg-credentials": None, "nats-creds": None, "cert-data": None},
+                "volumes": {"admin-creds": None, "agent-checkers": None, "agent-data": None,
+                            "cnpg-credentials": None, "nats-creds": None, "cert-data": None},
                 "services": {
+                    "agent": {"image": "example.invalid/agent:v1.15.1",
+                              "volumes": ["agent-data:/var/lib/serviceradar", "agent-checkers:/etc/serviceradar/checkers"]},
                     "core-elx": {
                         "image": "example.invalid/core:v1.15.1",
                         "environment": ["HOST=${PUBLIC_HOST:-${TURN_EXTERNAL_HOSTNAME}}"],
@@ -328,7 +331,7 @@ class SynologyPackageTest(unittest.TestCase):
                 self.assertEqual(entry["listen"], "0.0.0.0:1514")
         services = compose["services"]
         self.assertEqual(set(services), {
-            "caddy", "agent-gateway", "config-updater", "web-ng", "core-elx",
+            "agent", "caddy", "agent-gateway", "config-updater", "web-ng", "core-elx",
             "db-credentials", "dgraph", "telemetry-writer",
         })
         self.assertNotIn("depends_on", services["db-credentials"])

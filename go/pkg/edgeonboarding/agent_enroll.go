@@ -90,7 +90,7 @@ func EnrollAgentFromToken(ctx context.Context, opts EnrollOptions) error {
 	return publishAgentBundle(ctx, opts, bundle)
 }
 
-func publishAgentBundle(ctx context.Context, opts EnrollOptions, bundle *bundlePayload) error {
+func publishAgentBundle(ctx context.Context, opts EnrollOptions, bundle *AgentBundle) error {
 	configPath, err := resolveAgentConfigPath(opts.ConfigPath)
 	if err != nil {
 		return err
@@ -171,7 +171,7 @@ func resolveAgentBundleTarget(opts EnrollOptions) (*tokenPayload, string, error)
 }
 
 // downloadAgentBundle fetches and unpacks the package's bundle from Core.
-func downloadAgentBundle(ctx context.Context, payload *tokenPayload, baseURL string, opts EnrollOptions) (*bundlePayload, error) {
+func downloadAgentBundle(ctx context.Context, payload *tokenPayload, baseURL string, opts EnrollOptions) (*AgentBundle, error) {
 	bundleURL := fmt.Sprintf(
 		"%s/api/edge-packages/%s/bundle",
 		strings.TrimRight(baseURL, "/"),
@@ -203,7 +203,7 @@ func downloadAgentBundle(ctx context.Context, payload *tokenPayload, baseURL str
 		return nil, fmt.Errorf("%w (%s): %s", ErrBundleDownloadFailed, resp.Status, strings.TrimSpace(string(body)))
 	}
 
-	return extractBundle(resp.Body)
+	return ReadAgentBundle(resp.Body)
 }
 
 // backupExistingAgentAssets backs up the agent certificates, legacy credentials,
@@ -238,7 +238,7 @@ func backupExistingAgentAssets(configPath, certDir, natsCredsPath string, logf f
 
 // installAgentBundle atomically writes the agent config and the bundle's
 // certificate, key and CA chain.
-func installAgentBundle(configPath, certDir string, config []byte, bundle *bundlePayload) error {
+func installAgentBundle(configPath, certDir string, config []byte, bundle *AgentBundle) error {
 	if err := writeFileAtomic(configPath, config, 0644); err != nil {
 		return fmt.Errorf("write agent config: %w", err)
 	}
@@ -260,7 +260,8 @@ func installAgentBundle(configPath, certDir string, config []byte, bundle *bundl
 	return nil
 }
 
-type bundlePayload struct {
+// AgentBundle holds the configuration and credentials for one agent enrollment.
+type AgentBundle struct {
 	ConfigJSON    []byte
 	ComponentCert []byte
 	ComponentKey  []byte
@@ -268,7 +269,9 @@ type bundlePayload struct {
 	EnvOverrides  []byte
 }
 
-func extractBundle(reader io.Reader) (*bundlePayload, error) {
+// ReadAgentBundle selects agent files from an operator-provided or downloaded archive.
+// It does not authenticate the source or execute any packaged scripts.
+func ReadAgentBundle(reader io.Reader) (*AgentBundle, error) {
 	files, err := readBundleArchive(reader, []string{
 		"config/config.json", "certs/component.pem", "certs/component-key.pem", "certs/ca-chain.pem",
 		bundleAgentOverridesName,
@@ -276,7 +279,7 @@ func extractBundle(reader io.Reader) (*bundlePayload, error) {
 	if err != nil {
 		return nil, err
 	}
-	payload := &bundlePayload{
+	payload := &AgentBundle{
 		ConfigJSON:    files["config/config.json"],
 		ComponentCert: files["certs/component.pem"],
 		ComponentKey:  files["certs/component-key.pem"],

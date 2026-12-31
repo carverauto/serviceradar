@@ -113,6 +113,57 @@ class IngestPackageTest(unittest.TestCase):
         source[path] = yaml.safe_dump(project).encode()
         self.build(source=gzip.compress(spk.pack(source)), error="gateway certificates")
 
+    def test_native_agent_owns_local_gateway_and_release_delivery(self):
+        loopback = ["127.0.0.1:50052:50052", "127.0.0.1:50053:50053"]
+        for args, additional, advertised in (
+            ([], {}, "127.0.0.1"),
+            (["--lan-ip", LAN, "--otlp-port", "14317"], {"log-collector": OTLP}, "127.0.0.1"),
+            (["--lan-ip", LAN, "--agent-host", "monitor.example.com"], {}, "monitor.example.com"),
+        ):
+            with self.subTest(args=args):
+                services, _ = self.build("--native-agent", *args)
+                self.assertNotIn("agent", services)
+                self.assertFalse(any("agent" in s.get("depends_on", {}) for s in services.values()))
+                bindings = {name: s["ports"] for name, s in services.items() if "ports" in s}
+                gateway = ([f"{LAN}:50052:50052"] if "--agent-host" in args else []) + loopback
+                self.assertEqual(bindings, LOCAL | additional | {"agent-gateway": gateway})
+                web = services["web-ng"]
+                env = web["environment"]
+                for name, value in (
+                    ("SERVICERADAR_GATEWAY_ADDR", advertised + ":50052"),
+                    ("SERVICERADAR_GATEWAY_SERVER_NAME", "agent-gateway.serviceradar"),
+                    (RELEASE_KEY, public_key),
+                ):
+                    self.assertEqual([v for v in env if v.partition("=")[0] == name], [f"{name}={value}"])
+                mount = "/var/packages/ServiceRadar/var/data/onboarding-signing:/etc/serviceradar/onboarding-signing"
+                self.assertIn(mount + ":ro", web["volumes"])
+                self.assertIn(mount, services["config-updater"]["volumes"])
+
+    def test_native_agent_rejects_incompatible_archives(self):
+        path = "serviceradar/docker-compose.yml"
+        for failure, expected in (
+            ("unsigned", "enrollment signing"),
+            ("port", "GATEWAY_ARTIFACT_PORT"),
+            ("dependency", "depends on agent"),
+        ):
+            with self.subTest(failure=failure):
+                source = dict(original)
+                project = yaml.safe_load(source[path])
+                services = project["services"]
+                if failure == "unsigned":
+                    services["web-ng"]["environment"].append("SERVICERADAR_ONBOARDING_TOKEN_PRIVATE_KEY=")
+                elif failure == "port":
+                    services["agent-gateway"]["environment"].append("GATEWAY_ARTIFACT_PORT=51000")
+                else:
+                    services["web-ng"]["depends_on"]["agent"] = {"condition": "service_started"}
+                source[path] = yaml.safe_dump(project).encode()
+                self.build("--native-agent", source=gzip.compress(spk.pack(source)), error=expected)
+
+    def test_native_agent_flag_rejects_abbreviations(self):
+        for flag in ("--n", "--native", "--native-a"):
+            with self.subTest(flag=flag):
+                self.build(flag, error="unrecognized arguments")
+
     def test_only_requested_endpoints_are_published(self):
         for args, expected in [
             ([], {}),
@@ -129,6 +180,7 @@ class IngestPackageTest(unittest.TestCase):
         ]:
             with self.subTest(args=args):
                 services, files = self.build(*(["--lan-ip", LAN, *args] if args else []))
+                self.assertIn("agent", services)
                 ports = {name: s["ports"] for name, s in services.items() if "ports" in s}
                 self.assertEqual(ports, LOCAL | expected)
                 self.assertEqual("trapd" in services, "trapd" in expected)
@@ -170,6 +222,8 @@ class IngestPackageTest(unittest.TestCase):
             (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--otlp-port", "443"], "443/tcp"),
             (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--syslog-port", "50052"], "50052/tcp"),
             (["--lan-ip", LAN, "--agent-host", "monitor.example.com", "--otlp-port", "50052"], "50052/tcp"),
+            (["--native-agent", "--lan-ip", LAN, "--agent-host", "monitor.example.com",
+              "--syslog-port", "50052"], "50052/tcp"),
         ]:
             with self.subTest(args=args):
                 self.build(*args, error=error)
