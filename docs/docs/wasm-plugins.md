@@ -888,22 +888,11 @@ TinyGo against `serviceradar-sdk-go`, `--template rust` targets `wasm32-wasip1`
 against `serviceradar-sdk-rust`. `plugin validate` checks `plugin.yaml` against
 the same manifest contract the server enforces and makes no network calls.
 
-`github.com/carverauto/*` modules, including `serviceradar-sdk-go`, are not
-served by the public Go proxy or checksum database. Set both variables below for
-every `go get`, `go mod download`, `go mod vendor`, and `tinygo build` invocation
-that resolves modules, so Go fetches them directly from GitHub instead of failing
-against the proxy/checksum database:
-
-```
-export GOPRIVATE='github.com/carverauto/*'
-export GONOSUMDB='github.com/carverauto/*'
-go get github.com/carverauto/serviceradar-sdk-go/v2@latest
-```
-
-The module path carries the `/v2` major-version suffix. First-party plugins and
-the `plugin init --template go` scaffold commit a `vendor/` tree, so a build from
-that tree needs no module download; the same two settings are used by the Bazel
-plugin build and the CI workflows.
+First-party Go plugins and the `plugin init --template go` scaffold include a
+`vendor/` tree for offline builds. Before updating dependencies, follow the
+[Go SDK setup and vendoring instructions](./sdks.md#serviceradar-sdk-go)
+for standalone modules or camera plugin workspaces. The Bazel plugin build
+and CI workflows use the same `GOPRIVATE` and `GONOSUMDB` settings.
 
 Publishing does three calls: it stages the package, requests a short-lived
 storage token, then uploads the `plugin.wasm` bytes with that token. Track the
