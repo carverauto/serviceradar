@@ -1,21 +1,123 @@
 # Synology Package Center trial
 
-Use the SPK for a fresh install on x86_64 DSM 7.2.1-69057+ with Container
-Manager 20.10.23-1432+. It does not migrate existing Compose projects.
-The default SPK publishes only the web interface on loopback port `18080`.
-The bundled agent updates with the stack image. To update the local
-agent through Agent Releases, choose the
-[native agent](#optional-native-agent-on-dsm) before installing. You can
-enable [remote agents](#optional-remote-agents) and
-[ingestion listeners](#optional-ingestion-listeners) independently.
-The SPK has no DSM signature. Keep DSM signature checks and global trust
-settings intact.
+Install the full stack and its bundled agent from your browser. Look for
+**HTTPS on port 18443** in the SPK description in Package Center. With
+this package, DSM sets up the portal and **Open** takes you to ServiceRadar.
+You can install and use it without SSH or a manual reverse proxy.
+
+The first published SPK (v1.16.9) uses [private access](#private-packages).
+For v1.16.8, [build from the verified Compose archive](#build). The same
+filename pattern can apply to different builds, so check the description
+before installing.
+
+## Install and test
+
+Use an x86_64 NAS with DSM 7.2.1-69057 or later. The SPK requires a fresh
+installation and does not migrate existing projects or volumes. If you
+already have ServiceRadar on this NAS, check
+[Data and uninstall](#data-and-uninstall) before proceeding.
+
+- Install **Container Manager** 20.10.23-1432 or later and **Web Station**
+  (4.x recommended) in Package Center. Check memory and disk space against the
+  [Compose release guide](../../../docker/compose/self-hosted.md). The NAS
+  needs access to image registries and Alpine mirrors.
+- Sign in to DSM over HTTPS using a NAS name covered by a certificate your
+  browser trusts. Check that TCP `18443` and loopback port `18080` are free.
+  Restrict TCP `18443` to trusted clients with your firewall before installing.
+  Do not forward this port from the internet. The SPK adds no firewall rules.
+
+1. [Download and verify](#verify-a-download) the SPK on your workstation.
+   It has no DSM signature. Keep DSM signature checks and global trust
+   settings intact.
+2. Choose **Package Center > Manual Install** and select the SPK. Confirm
+   the description lists port `18443`. In **ServiceRadar administrator**,
+   set and confirm a password for `root@localhost`. Use 12-72 printable
+   ASCII characters with no leading or trailing spaces. Save it in a
+   password manager.
+3. Start **ServiceRadar**. Container Manager creates the `serviceradar`
+   project. Allow time for the images to download and the setup jobs to
+   finish. Those jobs should exit with code `0`. Keep package logs private.
+4. Select **Package Center > Installed > ServiceRadar > Open**. To open
+   it directly, use `https://nas.example.com:18443/` with your NAS name.
+   If your browser shows a certificate warning, check the hostname and
+   certificate in DSM before entering your password.
+5. Sign in as `root@localhost` with the wizard password. Open **Agents**
+   and confirm the bundled agent is connected. If the page keeps
+   reconnecting, check that Web Station is running and that the URL
+   still uses HTTPS and port `18443`. For IPv6, use the NAS hostname.
+   A literal IPv6 address can load the page but fail the live connection.
+
+Web Station handles HTTPS and WebSocket connections through the
+[DSM Web Service worker](https://help.synology.com/developer-guide/resource_acquisition/web_service.html).
+It forwards requests to Caddy on `127.0.0.1:18080` on the NAS. Keep this
+backend private. To check readiness, open `/health/ready` on the same
+HTTPS address and look for HTTP 200.
+
+Use the wizard account for this evaluation. The package has no fixed
+public hostname. Generated password reset links and OIDC callback URLs
+can still point to `https://localhost/` instead of the NAS portal.
+
+Stopping ServiceRadar stops the project and disables routing. Web Station
+can still answer with HTTP 404 on the reserved port until uninstall. Start
+the package again to check that the same login and data work. Back up the package
+data before upgrades or removal. Upgrade and restore support are still
+under test.
+
+The [install wizard](https://help.synology.com/developer-guide/synology_package/wizard/WIZARD_UIFILES_v2.html)
+runs only on a fresh installation. An unattended fresh install without wizard
+values fails. On first start, config-updater transfers the password from
+private package storage to the administrator directory and removes the
+staging copy. It suppresses credential output. Restarting or upgrading keeps
+the existing login. To change it, sign in and change your password in the
+application. Upgrading cannot erase old container logs from earlier trials.
+
+The package uses the [DSM Docker Project worker](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html).
+The package account checks `/health/ready` over loopback without direct Docker
+access. A login redirect alone does not confirm database readiness.
+
+## Private packages
+
+The v1.16.9 release SPK and older local builds bind the web interface
+to `127.0.0.1:18080` on the NAS. They have no Web Station portal. For an
+existing private installation, keep using a private build. With a builder
+that supports the portal, add `--private-web` to the [build command](#build).
+The installer rejects a change of access mode for existing or retained data.
+Custom [native agent](#optional-native-agent-on-dsm),
+[remote agent](#optional-remote-agents) and
+[ingestion listener](#optional-ingestion-listeners) builds also keep the
+web backend on loopback and omit the portal.
+
+Install private packages with **Package Center > Manual Install** and the
+same password wizard. They need Container Manager and a free loopback port
+`18080`. Web Station and TCP `18443` are unnecessary. If you configured
+[remote agents](#optional-remote-agents), use your configured HTTPS address.
+
+For an older or private build without an HTTPS address, forward the private
+port from your workstation. Use your own NAS account and hostname.
+The account must allow local forwarding to `127.0.0.1:18080`.
+
+```sh
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 user@nas.example.com
+```
+
+Keep the tunnel open while using this build. When
+<http://127.0.0.1:18080/health/ready> returns HTTP 200, open
+<http://127.0.0.1:18080> and sign in with the wizard password.
+Retained installations keep their existing login.
 
 ## Verify a download
 
-Choose a stable [GitHub release](https://github.com/carverauto/serviceradar/releases)
-and download these four files from its **Assets** into an empty directory
-on your workstation.
+Choose a stable [GitHub release](https://github.com/carverauto/serviceradar/releases).
+In **Assets**, download the SPK and its `.sha256` file. Use a checksum tool
+on your workstation to compare the SPK's SHA256 digest with the value in
+that file. Stop if they differ. Package Center only needs the SPK.
+
+### Verify the publisher signature
+
+To authenticate the download, check the signed list of release checksums.
+You can also use a package your administrator has verified. For the
+command-line check below, put these four files from the same release in
+an empty directory on your workstation.
 
 - `ServiceRadar-<version>-0001.spk` and `ServiceRadar-<version>-0001.spk.sha256`
 - `SHA256SUMS` and `SHA256SUMS.sigstore.json`
@@ -46,8 +148,8 @@ The release signature covers `SHA256SUMS`, which lists the digest of the
 downloaded SPK or Compose archive. For a local build such as v1.16.8, only
 the input archive is covered. The locally generated sidecar checks the
 integrity of your build. A sidecar alone cannot verify the publisher.
-For a verified SPK download, skip to
-[Install and test](#install-and-test).
+For a verified SPK, continue with [Install and test](#install-and-test)
+or [Private packages](#private-packages) as appropriate.
 
 ## Build
 
@@ -66,6 +168,9 @@ bazel run --config=remote --platforms=@platforms//host //build/packaging/synolog
 
 The builder writes the SPK and a SHA256 sidecar beside the archive. Use
 a higher revision when rebuilding for the same application version.
+New builders create a Web Station portal by default for a fresh evaluation
+with the bundled agent. Add `--private-web` to omit the portal. See
+[Private packages](#private-packages) for older builders and custom options.
 
 For native agents managed through **Settings > Agents > Releases**, the
 builder fills in missing settings even when packaging older Compose archives.
@@ -75,48 +180,6 @@ artifacts from DataService over mTLS. The build rejects conflicting settings
 or a missing read-only gateway certificate mount. Release verification alone
 leaves the Docker agent, enrollment and published ports unchanged.
 
-## Install and test
-
-An isolated DSM package exercised the install hooks and both uninstall
-choices with synthetic data and scripted wizard values. A fresh install
-through the graphical wizard and sign-in with the chosen password still
-need verification.
-
-1. Check that the host has no existing ServiceRadar project, containers or
-   volumes and that TCP port 18080 on loopback is free. Check available Docker
-   storage and memory against the Compose release guide. The images and
-   bootstrap packages require registry and Alpine mirror access.
-2. Verify the SPK checksum. Use Package Center > Manual Install and select
-   the SPK. In the ServiceRadar administrator step, enter and confirm a new
-   password for `root@localhost`. Use 12-72 printable ASCII characters with
-   no leading or trailing spaces. Save it in a password manager.
-   DSM registers the serviceradar project with Container Manager.
-   Start ServiceRadar in Package Center. Monitor project tasks and verify
-   bootstrap jobs complete successfully. Keep package logs private.
-3. From your workstation, run
-   `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 user@nas.example.com`.
-   Once <http://127.0.0.1:18080/health/ready> returns HTTP 200, open
-   <http://127.0.0.1:18080> and sign in as `root@localhost` with the password
-   you chose in Package Center. The SSH account needs local forwarding to
-   `127.0.0.1:18080`. Confirm the bundled agent connects, or follow the
-   [native setup](#optional-native-agent-on-dsm) to enroll the companion.
-4. Stop the package in Package Center. Verify the project stops and the URL
-   becomes unreachable. Start it again and verify the same login and data.
-   Back up the package data before upgrades or removal. Do not use uninstall as
-   a restart mechanism. Upgrade and restore support are still under test.
-
-The [install wizard](https://help.synology.com/developer-guide/synology_package/wizard/WIZARD_UIFILES_v2.html)
-runs only on a fresh installation. An unattended fresh install without wizard
-values fails. On first start, config-updater transfers the password from
-private package storage to the administrator directory and removes the
-staging copy. It suppresses credential output. Restarting or upgrading keeps
-the existing login. To change it, sign in and change your password in the
-application. Upgrading cannot erase old container logs from earlier trials.
-
-The package uses the [DSM Docker Project worker](https://help.synology.com/developer-guide/resource_acquisition/docker-project.html).
-The package account checks `/health/ready` over loopback without direct Docker
-access. A login redirect alone does not confirm database readiness.
-
 ## Data and uninstall
 
 This trial requires a fresh install. It does not migrate Docker volumes
@@ -125,13 +188,15 @@ The package keeps private state under `/var/packages/ServiceRadar/var/data`
 on its installation volume. Individual containers receive only the bind
 mounts they need. Stop the package before taking a consistent backup and
 preserve file ownership, permissions and hidden files, including the
-`.agent-mode` marker written on new installs.
+`.agent-mode` marker and the `.web-portal` directory on HTTPS installs.
+Storage without `.web-portal` is treated as private.
 
 Uninstall keeps data by default. Missing or conflicting wizard selections
-also keep data. Reinstall on the same volume with the same agent mode and
-use the previous login even though the install wizard asks for a password.
+also keep data. Keep the same agent and web access modes on upgrades or
+reinstalls. Reinstall on the same volume and use the previous login even
+though the install wizard asks for a password.
 Upgrades and reinstalls reject conflicting or ambiguous storage. Older
-data without a marker is accepted only in bundled mode with the
+data without `.agent-mode` is accepted only in bundled mode with the
 `bootstrap`, `agent-data` and `agent-checkers` directories intact.
 Switching modes requires a fresh installation.
 

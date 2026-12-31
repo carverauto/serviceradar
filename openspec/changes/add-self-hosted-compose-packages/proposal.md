@@ -13,6 +13,9 @@ management interface.
 - Publish one versioned Compose archive and checksum per release, for Unraid and a
   Linux VM on Proxmox VE. Wrap the same default stack in a native Synology
   SPK for manual Package Center installation with Container Manager.
+- Give fresh DSM evaluations a browser login through an HTTPS Web Station
+  portal. Keep the HTTP backend on loopback. Require neither SSH nor
+  manual reverse proxy configuration for installation or normal use.
 - Attach the default x86_64 evaluation SPK to stable GitHub releases. Cover
   it with the release checksums and signature. Keep custom listener builds,
   native-agent mode and the separate agent companion as manual builds.

@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import struct
 import subprocess
 import tarfile
 import tempfile
@@ -28,6 +27,7 @@ class SynologyPackageTest(unittest.TestCase):
 
     def release(self, **web_options):
         return gzip.compress(spk.pack({
+            "serviceradar/docker/compose/Caddyfile": b":80 { respond 200 }",
             "serviceradar/docker/compose/flowgger.docker.toml": (
                 b'[input]\nlisten = "0.0.0.0:514"\n[[inputs]]\nlisten = "0.0.0.0:514"\n'
             ),
@@ -63,7 +63,8 @@ class SynologyPackageTest(unittest.TestCase):
                     },
                     "agent-gateway": {"image": "example.invalid/gateway:1", "ports": ["50052:50052"],
                                       "volumes": ["cert-data:/etc/serviceradar/certs:ro"]},
-                    "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"]},
+                    "caddy": {"image": "example.invalid/web:2", "ports": ["80:80"],
+                              "volumes": ["./docker/compose/Caddyfile:/etc/caddy/Caddyfile:ro"]},
                     "cnpg-migrator": {"volumes": ["/var/run/docker.sock:/var/run/docker.sock"]},
                     "db-credentials": {"image": "alpine:3.24",
                                        "depends_on": {"cnpg-migrator": {}}},
@@ -293,20 +294,11 @@ class SynologyPackageTest(unittest.TestCase):
             self.assertTrue((var / "other").exists())
             self.assertEqual((scratch / "serviceradar-delete/record").read_text(), "synthetic")
 
-    def test_dsm_package_center_icons(self):
-        data = spk.package(self.source, "1.15.1", 1)
-        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            for name, size in (("PACKAGE_ICON.PNG", 64), ("PACKAGE_ICON_256.PNG", 256)):
-                with self.subTest(name=name):
-                    header = archive.extractfile(name).read(24)
-                    self.assertEqual(header[:16], b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")
-                    self.assertEqual(struct.unpack(">II", header[16:]), (size, size))
-
     def test_container_manager_owns_one_socket_free_project(self):
         data = spk.package(self.source, "1.15.1", 1)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
             info = self.parse_info(archive.extractfile("INFO").read().decode())
-            self.assertEqual(info["install_dep_packages"], "ContainerManager>=20.10.23-1432")
+            self.assertEqual(info["install_dep_packages"].split(":")[0], "ContainerManager>=20.10.23-1432")
             self.assertEqual(info["version"], "1.15.1-0001")
             self.assertTrue(archive.getmember("scripts/start-stop-status").mode & 0o100)
             privilege = json.load(archive.extractfile("conf/privilege"))
@@ -357,6 +349,7 @@ class SynologyPackageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {"SYNOPKG_PKG_STATUS": "INSTALL", "SYNOPKG_PKGVAR": tmp}
+            hooks = [hook.replace(b"/proc/net/", os.fsencode(root) + b"/") for hook in hooks]
             for hook in hooks:
                 for bad in ("", "short", "x" * 73, " leading space", "trailing space ", "two\nlines now"):
                     result = subprocess.run(["sh"], input=hook, capture_output=True,

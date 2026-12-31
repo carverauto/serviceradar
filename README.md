@@ -26,15 +26,24 @@ ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT obs
 
 ### Evaluate on a Synology NAS
 
-On an x86_64 NAS with DSM 7.2.1 or later and Container Manager, look for
-`ServiceRadar-<version>-0001.spk` in the stable [GitHub Releases](https://github.com/carverauto/serviceradar/releases).
-Follow the [Synology quickstart](./docs/docs/quickstart.md#synology-nas-evaluation)
-to verify the package or build it for an older release such as v1.16.8.
+For a fresh ServiceRadar install on an x86_64 NAS running DSM 7.2.1 or
+later, choose an SPK with the **Web Station** portal. You can install and
+use it in your browser. Install **Container Manager** and **Web Station**
+(we recommend 4.x) in Package Center. Use a NAS name covered by a trusted
+DSM certificate and restrict TCP `18443` to trusted clients on your network.
 
-Use **Package Center > Manual Install**, set the administrator password
-in the wizard and connect through an SSH tunnel. The default package
-includes the agent and only exposes the web interface on NAS loopback
-port `18080`. Skip the standalone Compose commands below on this NAS.
+1. [Download and verify the SPK](./build/packaging/synology/README.md#verify-a-download)
+   from a stable [GitHub release](https://github.com/carverauto/serviceradar/releases).
+2. In DSM, select **Package Center > Manual Install** and choose the SPK.
+   Check that its description lists HTTPS port `18443`. Set the password
+   for `root@localhost` in the wizard.
+3. Start **ServiceRadar**, click **Open** and sign in with that password.
+
+The SPK includes an agent. Skip the Compose steps below. See the
+[Synology quickstart](./docs/docs/quickstart.md#synology-nas-evaluation)
+for hardware requirements and older releases. The v1.16.9 SPK has
+[private access](./build/packaging/synology/README.md#private-packages)
+only. The v1.16.8 release has no SPK.
 
 ### Docker Compose (Single Node)
 

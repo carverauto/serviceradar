@@ -28,3 +28,6 @@
 - [x] 3.9 Build the default x86_64 SPK for stable releases and cover it with the signed checksums and a sidecar.
 - [x] 3.10 Verify stable draft completeness, failure cases and unchanged prerelease behavior with synthetic inputs.
 - [x] 3.11 Document package selection, verification and the evaluation login path.
+- [x] 3.12 Add HTTPS portal registration and browser launch for fresh DSM evaluations. Preserve private and custom modes.
+- [x] 3.13 Test launch metadata, proxy headers, WebSockets, isolation, conflicts and lifecycle behavior.
+- [x] 3.14 Document DSM installation, browser sign-in, certificate and firewall prerequisites, and the older package fallback.

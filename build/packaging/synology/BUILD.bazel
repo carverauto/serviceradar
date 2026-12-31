@@ -9,6 +9,8 @@ _PACKAGE_ENV = {
 
 _SPK_SRCS = [
     "ingest.py",
+    "portal.py",
+    "portal_proxy.py",
     "spk.py",
     "wizard.py",
 ]
@@ -68,12 +70,7 @@ genrule(
 py_test(
     name = "spk_test",
     size = "small",
-    srcs = [
-        "ingest.py",
-        "spk.py",
-        "spk_test.py",
-        "wizard.py",
-    ],
+    srcs = _SPK_SRCS + ["spk_test.py"],
     data = [
         "MDEx-LICENSE.txt",
         "PACKAGE_ICON.PNG",
@@ -96,12 +93,7 @@ py_test(
 py_test(
     name = "ingest_test",
     size = "small",
-    srcs = [
-        "ingest.py",
-        "ingest_test.py",
-        "spk.py",
-        "wizard.py",
-    ],
+    srcs = _SPK_SRCS + ["ingest_test.py"],
     args = [
         "$(rootpath //docker/compose:release_archive)",
         "$(rootpath //:VERSION)",
@@ -124,14 +116,25 @@ py_test(
 )
 
 py_test(
+    name = "portal_test",
+    size = "small",
+    srcs = _SPK_SRCS + ["portal_test.py"],
+    args = [
+        "$(rootpath //docker/compose:release_archive)",
+        "$(rootpath //:VERSION)",
+    ],
+    data = _SPK_DATA + [
+        "//:VERSION",
+        "//docker/compose:release_archive",
+    ],
+    env = _PACKAGE_ENV,
+    deps = _SPK_DEPS,
+)
+
+py_test(
     name = "mode_guard_test",
     size = "small",
-    srcs = [
-        "ingest.py",
-        "mode_guard_test.py",
-        "spk.py",
-        "wizard.py",
-    ],
+    srcs = _SPK_SRCS + ["mode_guard_test.py"],
     args = [
         "$(rootpath //docker/compose:release_archive)",
         "$(rootpath //:VERSION)",
@@ -152,12 +155,7 @@ py_test(
     ],
 )
 
-_COMPANION_SRCS = [
-    "companion.py",
-    "ingest.py",
-    "spk.py",
-    "wizard.py",
-]
+_COMPANION_SRCS = _SPK_SRCS + ["companion.py"]
 
 _COMPANION_ICONS = [
     "PACKAGE_ICON.PNG",
