@@ -1,6 +1,56 @@
 import mapboxgl from "mapbox-gl"
+import countries110m from "world-atlas/countries-110m.json"
+import {feature} from "topojson-client"
 
 import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
+
+const WORLD_COUNTRIES = feature(countries110m, countries110m.objects.countries)
+const FALLBACK_MAP_PALETTE = {
+  light: {sea: "#eff4f1", land: "#fcfdfd", border: "#74877e"},
+  dark: {sea: "#17252a", land: "#10191d", border: "#6d8077"},
+}
+
+function drawCountryRing(ctx, ring, width, height) {
+  if (!Array.isArray(ring) || ring.length < 2) return
+  let prevLon = null
+  for (let i = 0; i < ring.length; i += 1) {
+    const [lon, lat] = ring[i]
+    const x = ((lon + 180) / 360) * width
+    const y = ((90 - lat) / 180) * height
+    if (i === 0 || (prevLon !== null && Math.abs(lon - prevLon) > 180)) {
+      ctx.moveTo(x, y)
+    } else {
+      ctx.lineTo(x, y)
+    }
+    prevLon = lon
+  }
+}
+
+function drawWorldCountries(ctx, width, height, palette) {
+  ctx.fillStyle = palette.land
+  ctx.strokeStyle = palette.border
+  ctx.lineWidth = 0.75
+
+  for (const country of WORLD_COUNTRIES.features || []) {
+    const geometry = country?.geometry
+    if (!geometry) continue
+    const polygons =
+      geometry.type === "Polygon"
+        ? [geometry.coordinates]
+        : geometry.type === "MultiPolygon"
+          ? geometry.coordinates
+          : []
+
+    for (const rings of polygons) {
+      ctx.beginPath()
+      for (const ring of rings) {
+        drawCountryRing(ctx, ring, width, height)
+      }
+      ctx.fill()
+      ctx.stroke()
+    }
+  }
+}
 
 function parseCoord(value) {
   if (value == null || String(value).trim() === "") return null
@@ -361,11 +411,14 @@ export default {
     if (!ctx) return
 
     const dark = isDarkTheme()
-    ctx.fillStyle = dark ? "#0f172a" : "#e2e8f0"
+    const palette = dark ? FALLBACK_MAP_PALETTE.dark : FALLBACK_MAP_PALETTE.light
+    ctx.fillStyle = palette.sea
     ctx.fillRect(0, 0, width, height)
 
+    drawWorldCountries(ctx, width, height, palette)
+
     // Lat/lon graticule every 30 degrees
-    ctx.strokeStyle = dark ? "rgba(148, 163, 184, 0.2)" : "rgba(71, 85, 105, 0.2)"
+    ctx.strokeStyle = dark ? "rgba(148, 163, 184, 0.18)" : "rgba(71, 85, 105, 0.16)"
     ctx.lineWidth = 1
     for (let lon = -150; lon <= 150; lon += 30) {
       const x = ((lon + 180) / 360) * width

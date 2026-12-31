@@ -35,44 +35,52 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationControllerTest do
 
     def update(_scope, _uid, attrs) do
       with {:ok, {lat, lon}} <-
-             DeviceLocation.validate_coordinates(Map.get(attrs, "latitude"), Map.get(attrs, "longitude")) do
-        pinned =
-          case Map.get(attrs, "location_pinned") do
-            false -> false
-            "false" -> false
-            _ -> true
-          end
-
+             DeviceLocation.validate_coordinates(Map.get(attrs, "latitude"), Map.get(attrs, "longitude")),
+           {:ok, site_code} <- validate_optional_string(attrs, "site_code", :invalid_site_code),
+           {:ok, site_name} <- validate_optional_string(attrs, "site_name", :invalid_site_name),
+           {:ok, pinned} <- validate_pinned(Map.get(attrs, "location_pinned")) do
         {:ok,
          %{
            location: %{"type" => "Point", "coordinates" => [lon, lat]},
            latitude: lat,
            longitude: lon,
-           site_code: Map.get(attrs, "site_code"),
-           site_name: Map.get(attrs, "site_name"),
+           site_code: site_code,
+           site_name: site_name,
            location_source: "manual",
            location_pinned: pinned
          }}
       end
     end
 
-    def clear(%{user: %{role: :viewer}}, _uid, _opts), do: {:error, :forbidden}
-    def clear(_scope, "sr:missing", _opts), do: {:error, :not_found}
+    def clear(%{user: %{role: :viewer}}, _uid), do: {:error, :forbidden}
+    def clear(_scope, "sr:missing"), do: {:error, :not_found}
 
-    def clear(_scope, _uid, opts) do
-      clear_site? = Keyword.get(opts, :clear_site, false)
-
+    def clear(_scope, _uid) do
       {:ok,
        %{
          location: nil,
          latitude: nil,
          longitude: nil,
-         site_code: if(clear_site?, do: nil, else: "SFO1"),
-         site_name: if(clear_site?, do: nil, else: "San Francisco POP"),
+         site_code: "SFO1",
+         site_name: "San Francisco POP",
          location_source: nil,
          location_pinned: false
        }}
     end
+
+    defp validate_optional_string(attrs, key, err) do
+      case Map.get(attrs, key) do
+        nil -> {:ok, nil}
+        val when is_binary(val) -> {:ok, String.trim(val)}
+        _ -> {:error, err}
+      end
+    end
+
+    defp validate_pinned(nil), do: {:ok, true}
+    defp validate_pinned(val) when is_boolean(val), do: {:ok, val}
+    defp validate_pinned("true"), do: {:ok, true}
+    defp validate_pinned("false"), do: {:ok, false}
+    defp validate_pinned(_), do: {:error, :invalid_location_pinned}
   end
 
   setup do
@@ -146,7 +154,7 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationControllerTest do
     end
   end
 
-  test "PATCH rejects Null Island (0, 0) and out-of-range coordinates with 422" do
+  test "PATCH rejects Null Island (0, 0), out-of-range, non-string site fields, and invalid location_pinned with 422" do
     conn_null =
       :operator
       |> scoped_conn()
@@ -161,21 +169,45 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationControllerTest do
       |> DeviceLocationController.update(%{"uid" => "sr:router-1", "latitude" => 95.0, "longitude" => -122.0})
 
     assert %{"error" => "latitude_out_of_range"} = json_response(conn_oob, 422)
+
+    conn_bad_site =
+      :operator
+      |> scoped_conn()
+      |> DeviceLocationController.update(%{
+        "uid" => "sr:router-1",
+        "latitude" => 37.7749,
+        "longitude" => -122.4194,
+        "site_code" => %{"nested" => "bad"}
+      })
+
+    assert %{"error" => "invalid_site_code"} = json_response(conn_bad_site, 422)
+
+    conn_bad_pin =
+      :operator
+      |> scoped_conn()
+      |> DeviceLocationController.update(%{
+        "uid" => "sr:router-1",
+        "latitude" => 37.7749,
+        "longitude" => -122.4194,
+        "location_pinned" => "not-a-bool"
+      })
+
+    assert %{"error" => "invalid_location_pinned"} = json_response(conn_bad_pin, 422)
   end
 
-  test "DELETE clears coordinates and honors clear_site flag" do
+  test "DELETE clears coordinates while preserving site identity" do
     conn =
       :operator
       |> scoped_conn()
-      |> DeviceLocationController.delete(%{"uid" => "sr:router-1", "clear_site" => "true"})
+      |> DeviceLocationController.delete(%{"uid" => "sr:router-1"})
 
     assert %{
              "data" => %{
                "location" => nil,
                "latitude" => nil,
                "longitude" => nil,
-               "site_code" => nil,
-               "site_name" => nil,
+               "site_code" => "SFO1",
+               "site_name" => "San Francisco POP",
                "location_source" => nil,
                "location_pinned" => false
              }

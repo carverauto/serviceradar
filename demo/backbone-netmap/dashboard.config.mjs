@@ -8,7 +8,12 @@ export default defineDashboardConfig({
     vendor: "ServiceRadar",
     description:
       "Geographic backbone network map with site health summaries, speed-scaled utilization links, error/discard outlines, switchable lenses, and historical replay.",
-    capabilities: ["srql.execute", "map.render"],
+    capabilities: [
+      "srql.execute",
+      "map.deck.render",
+      "map.basemap.read",
+      "navigation.open",
+    ],
     data_frames: [
       {
         id: "devices",
@@ -37,33 +42,37 @@ export default defineDashboardConfig({
         limit: 2000,
         required: true,
         fields: [
-          "device_uid",
+          "uid",
+          "interface_uid",
           "if_index",
           "if_name",
           "if_descr",
           "if_speed",
+          "speed_bps",
           "if_oper_status",
           "if_admin_status",
+          "in_errors",
+          "out_errors",
         ],
       },
       {
         id: "device_metrics",
         query:
-          "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds,latency_ms) latest:true limit:2000",
+          "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds) time:last_1h sort:timestamp:desc limit:2000",
         encoding: "json_rows",
         limit: 2000,
         required: false,
       },
       {
         id: "snmp_metrics",
-        query: "in:snmp_metrics latest:true limit:2000",
+        query: "in:snmp_metrics time:last_1h sort:timestamp:desc limit:2000",
         encoding: "json_rows",
         limit: 2000,
         required: false,
       },
       {
         id: "gnmi_metrics",
-        query: "in:gnmi_metrics latest:true limit:2000",
+        query: "in:gnmi_metrics time:last_1h sort:timestamp:desc limit:2000",
         encoding: "json_rows",
         limit: 2000,
         required: false,

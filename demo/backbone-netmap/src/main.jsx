@@ -1,21 +1,29 @@
-import React, {useEffect, useMemo, useState} from "react"
+import React, {useCallback, useEffect, useMemo, useState} from "react"
 import {
   mountReactDashboard,
+  useDashboardApi,
+  useDashboardNavigation,
   useDashboardTheme,
   useFrameRows,
 } from "@carverauto/serviceradar-dashboard-sdk/react"
-import {scatter, useDeckLayers, useDeckMap} from "@carverauto/serviceradar-dashboard-sdk/map"
+import {line, scatter, useDeckLayers, useDeckMap} from "@carverauto/serviceradar-dashboard-sdk/map"
 
 import {
   LENSES,
   UTILIZATION_BANDS,
   buildNetmapViewModel,
   computeGeoBounds,
+  createReplayState,
+  decodeTopologyReplayResponse,
   projectGeoPoint,
+  returnToLiveMode,
   selectReplayFrame,
   stepReplayFrame,
   toggleReplayPlayback,
 } from "./netmap.js"
+
+const EMPTY_REPLAY_FRAMES = Object.freeze([])
+const EMPTY_LIVE_EDGES = Object.freeze([])
 
 const CSS = `
 .sr-netmap{display:grid;grid-template-rows:auto 1fr auto;height:100%;font-family:ui-sans-serif,system-ui,sans-serif;background:#0f172a;color:#e2e8f0}
@@ -32,13 +40,14 @@ const CSS = `
 .sr-netmap-card{border:1px solid rgba(148,163,184,.25);border-radius:.5rem;padding:.55rem .65rem;font-size:.78rem}
 .sr-netmap-card a{color:#60a5fa;text-decoration:none;font-weight:600}
 .sr-netmap-card-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:.35rem;margin-top:.35rem;font-variant-numeric:tabular-nums}
+.sr-netmap-members{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.4rem;font-size:.72rem}
 .sr-netmap-legend{display:flex;flex-wrap:wrap;gap:.5rem;font-size:.72rem;align-items:center}
 .sr-netmap-swatch{display:inline-block;width:.75rem;height:.3rem;border-radius:2px;margin-right:.25rem;vertical-align:middle}
 .sr-netmap-footer{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem;padding:.55rem 1rem;border-top:1px solid rgba(148,163,184,.25);font-size:.78rem}
 .sr-netmap-scrubber{flex:1;min-width:180px}
 `
 
-function FallbackSvgMap({sites, links, dark, onSelectSite}) {
+function FallbackSvgMap({sites, links, dark, onSelectSite, onSelectLink}) {
   const bounds = useMemo(() => computeGeoBounds(sites), [sites])
   const width = 880
   const height = 460
@@ -47,7 +56,14 @@ function FallbackSvgMap({sites, links, dark, onSelectSite}) {
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
-      style={{width: "100%", height: "100%", display: "block", background: dark ? "#0b1220" : "#e2e8f0"}}
+      style={{
+        position: "absolute",
+        inset: 0,
+        width: "100%",
+        height: "100%",
+        display: "block",
+        background: dark ? "#0b1220" : "#e2e8f0",
+      }}
       role="img"
       aria-label="Backbone NetMap geographic fallback basemap"
     >
@@ -55,7 +71,11 @@ function FallbackSvgMap({sites, links, dark, onSelectSite}) {
         const start = projectGeoPoint(link.source_position[1], link.source_position[0], bounds, width, height)
         const end = projectGeoPoint(link.target_position[1], link.target_position[0], bounds, width, height)
         return (
-          <g key={link.id}>
+          <g
+            key={link.id}
+            style={{cursor: "pointer"}}
+            onClick={() => onSelectLink?.(link)}
+          >
             {link.style.hasErrors ? (
               <line
                 x1={start.x}
@@ -113,7 +133,12 @@ function FallbackSvgMap({sites, links, dark, onSelectSite}) {
   )
 }
 
-export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []} = {}) {
+export function BackboneNetmapDashboard({
+  replayFrames: initialReplayFrames = EMPTY_REPLAY_FRAMES,
+  liveEdges: initialLiveEdges = EMPTY_LIVE_EDGES,
+} = {}) {
+  const api = useDashboardApi()
+  const navigation = useDashboardNavigation()
   const devices = useFrameRows("devices", {decode: "auto"})
   const interfaces = useFrameRows("interfaces", {decode: "auto"})
   const deviceMetrics = useFrameRows("device_metrics", {decode: "auto"})
@@ -122,33 +147,72 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
   const dark = useDashboardTheme() === "dark"
 
   const [lens, setLens] = useState("utilization")
-  const [replayFrames, setReplayFrames] = useState(initialReplayFrames)
-  const [replayState, setReplayState] = useState({
-    frames: initialReplayFrames,
-    index: Math.max(0, initialReplayFrames.length - 1),
-    playing: false,
-  })
+  const [liveEdges, setLiveEdges] = useState(initialLiveEdges)
+  const [replayState, setReplayState] = useState(() => createReplayState(initialReplayFrames, null, "live"))
   const [selectedSiteId, setSelectedSiteId] = useState(null)
 
+  const openPath = useCallback(
+    (path) => {
+      if (!path) return
+      try {
+        if (typeof navigation?.open === "function") {
+          navigation.open({type: "path", path})
+          return
+        }
+      } catch (_error) {}
+      if (typeof window !== "undefined" && typeof window.location?.assign === "function") {
+        window.location.assign(path)
+      }
+    },
+    [navigation],
+  )
+
+  const handleSiteClick = useCallback(
+    (site) => {
+      if (!site) return
+      setSelectedSiteId(site.site_id)
+      if (site.drilldown_url) openPath(site.drilldown_url)
+    },
+    [openPath],
+  )
+
+  const handleLinkClick = useCallback(
+    (link) => {
+      if (!link) return
+      const targetUrl = link.source_drilldown_url || link.source_device_url
+      if (targetUrl) openPath(targetUrl)
+    },
+    [openPath],
+  )
+
   useEffect(() => {
-    if (initialReplayFrames.length > 0 || typeof fetch !== "function") return undefined
+    if (initialReplayFrames.length > 0 && initialLiveEdges.length > 0) return undefined
+    const transport = typeof api?.fetch === "function" ? api.fetch : (typeof fetch === "function" ? fetch : null)
+    if (!transport) return undefined
+
     let active = true
-    fetch("/api/v1/topology/replay", {credentials: "same-origin"})
-      .then((res) => (res.ok ? res.json() : null))
+    transport("/api/v1/topology/replay", {
+      credentials: "same-origin",
+      headers: {accept: "application/json"},
+    })
+      .then((res) => (res && res.ok ? res.json() : null))
       .then((payload) => {
-        if (!active || !Array.isArray(payload?.frames)) return
-        setReplayFrames(payload.frames)
-        setReplayState({
-          frames: payload.frames,
-          index: Math.max(0, payload.frames.length - 1),
-          playing: false,
-        })
+        if (!active || !payload) return
+        const decoded = decodeTopologyReplayResponse(payload)
+        if (initialLiveEdges.length === 0 && Array.isArray(decoded.live?.edges)) {
+          setLiveEdges(decoded.live.edges)
+        }
+        if (initialReplayFrames.length === 0 && decoded.frames.length > 0) {
+          setReplayState((prev) =>
+            createReplayState(decoded.frames, prev.mode === "replay" ? prev.index : null, prev.mode),
+          )
+        }
       })
       .catch(() => {})
     return () => {
       active = false
     }
-  }, [initialReplayFrames])
+  }, [api, initialReplayFrames, initialLiveEdges])
 
   useEffect(() => {
     if (!replayState.playing || replayState.frames.length <= 1) return undefined
@@ -169,11 +233,18 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
         devices,
         interfaces,
         metrics,
-        replayFrames,
+        edges: liveEdges,
+        replayFrames: replayState.frames,
         replayIndex: replayState.index,
+        mode: replayState.mode,
         lens,
       }),
-    [devices, interfaces, metrics, replayFrames, replayState.index, lens],
+    [devices, interfaces, metrics, liveEdges, replayState.frames, replayState.index, replayState.mode, lens],
+  )
+
+  const erroredLinks = useMemo(
+    () => model.links.filter((link) => link.style.hasErrors),
+    [model.links],
   )
 
   const handle = useDeckMap({
@@ -182,6 +253,37 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
   })
 
   useDeckLayers(handle, {
+    linkOutlines: line("backbone-link-outlines", {
+      data: erroredLinks,
+      accessors: {
+        getSourcePosition: (link) => link.source_position,
+        getTargetPosition: (link) => link.target_position,
+        getColor: (link) => link.style.outlineColor,
+        getWidth: (link) => link.style.outlineWidth,
+      },
+      visualProps: {
+        pickable: false,
+        widthUnits: "pixels",
+      },
+    }),
+    links: line("backbone-links", {
+      data: model.links,
+      accessors: {
+        getSourcePosition: (link) => link.source_position,
+        getTargetPosition: (link) => link.target_position,
+        getColor: (link) => link.style.color,
+        getWidth: (link) => link.style.strokeWidth,
+      },
+      visualProps: {
+        pickable: true,
+        widthUnits: "pixels",
+      },
+      events: {
+        onClick: (info) => {
+          if (info?.object) handleLinkClick(info.object)
+        },
+      },
+    }),
     sites: scatter("backbone-sites", {
       data: model.sites,
       accessors: {
@@ -200,14 +302,14 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
       },
       events: {
         onClick: (info) => {
-          if (info?.object?.site_id) setSelectedSiteId(info.object.site_id)
+          if (info?.object) handleSiteClick(info.object)
         },
       },
     }),
   })
 
   const currentFrame = model.replay.currentFrame
-  const hasMapbox = Boolean(handle?.map)
+  const showFallbackSvg = !handle?.ready
 
   return (
     <div className={dark ? "sr-netmap" : "sr-netmap sr-netmap-light"}>
@@ -234,16 +336,19 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
 
       <div className="sr-netmap-body">
         <section className="sr-netmap-stage">
-          {hasMapbox ? (
-            <div ref={handle.containerRef} style={{width: "100%", height: "100%"}} />
-          ) : (
+          <div
+            ref={handle.containerRef}
+            style={{position: "absolute", inset: 0, width: "100%", height: "100%"}}
+          />
+          {showFallbackSvg ? (
             <FallbackSvgMap
               sites={model.sites}
               links={model.links}
               dark={dark}
-              onSelectSite={(site) => setSelectedSiteId(site.site_id)}
+              onSelectSite={handleSiteClick}
+              onSelectLink={handleLinkClick}
             />
-          )}
+          ) : null}
         </section>
 
         <aside className="sr-netmap-sidebar">
@@ -281,12 +386,29 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
                 <div>Mem: {site.memory_pct === null ? "n/a" : `${site.memory_pct}%`}</div>
                 <div>Up: {site.uptime_label}</div>
               </div>
+              {site.devices.length > 0 ? (
+                <div className="sr-netmap-members">
+                  {site.devices.map((dev) => (
+                    <a key={dev.uid} href={dev.drilldown_url}>
+                      {dev.hostname}
+                    </a>
+                  ))}
+                </div>
+              ) : null}
             </article>
           ))}
         </aside>
       </div>
 
       <footer className="sr-netmap-footer">
+        <button
+          type="button"
+          className="sr-netmap-btn"
+          aria-pressed={replayState.mode === "live" ? "true" : "false"}
+          onClick={() => setReplayState((prev) => returnToLiveMode(prev))}
+        >
+          Live
+        </button>
         <button
           type="button"
           className="sr-netmap-btn"
@@ -306,7 +428,7 @@ export function BackboneNetmapDashboard({replayFrames: initialReplayFrames = []}
           aria-label="Historical topology replay scrubber"
         />
         <span style={{fontVariantNumeric: "tabular-nums"}}>
-          {currentFrame?.captured_at || "Live view"}
+          {model.mode === "replay" && currentFrame?.captured_at ? currentFrame.captured_at : "Live view"}
         </span>
       </footer>
     </div>

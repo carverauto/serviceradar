@@ -65,28 +65,36 @@
       "refreshed_at": "2026-12-31T12:15:00Z",
       "results": [
         {
-          "device_uid": "sr:bb-west-1",
+          "uid": "sr:bb-west-1",
+          "interface_uid": "ifindex:1",
           "if_index": 1,
           "if_name": "et-0/0/1",
           "if_descr": "west-to-central 100G",
           "if_speed": 100000000000,
+          "speed_bps": 100000000000,
           "if_oper_status": "up",
-          "if_admin_status": "up"
+          "if_admin_status": "up",
+          "in_errors": 2.0,
+          "out_errors": 0.0
         },
         {
-          "device_uid": "sr:bb-central-1",
+          "uid": "sr:bb-central-1",
+          "interface_uid": "ifindex:2",
           "if_index": 2,
           "if_name": "et-0/0/2",
           "if_descr": "central-to-east 400G",
           "if_speed": 400000000000,
+          "speed_bps": 400000000000,
           "if_oper_status": "up",
-          "if_admin_status": "up"
+          "if_admin_status": "up",
+          "in_errors": 18.2,
+          "out_errors": 0.0
         }
       ]
     },
     {
       "id": "device_metrics",
-      "query": "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds,latency_ms) latest:true limit:2000",
+      "query": "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds) time:last_1h sort:timestamp:desc limit:2000",
       "encoding": "json_rows",
       "status": "ok",
       "refreshed_at": "2026-12-31T12:15:00Z",
@@ -94,7 +102,7 @@
     },
     {
       "id": "snmp_metrics",
-      "query": "in:snmp_metrics latest:true limit:2000",
+      "query": "in:snmp_metrics time:last_1h sort:timestamp:desc limit:2000",
       "encoding": "json_rows",
       "status": "ok",
       "refreshed_at": "2026-12-31T12:15:00Z",
@@ -102,12 +110,16 @@
     },
     {
       "id": "gnmi_metrics",
-      "query": "in:gnmi_metrics latest:true limit:2000",
+      "query": "in:gnmi_metrics time:last_1h sort:timestamp:desc limit:2000",
       "encoding": "json_rows",
       "status": "ok",
       "refreshed_at": "2026-12-31T12:15:00Z",
       "results": []
     }
+  ],
+  "live_edges": [
+    {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "capacity_bps": 100000000000, "rx_bps": 81000000000, "tx_bps": 79000000000, "utilization_pct": 81.0, "errors_per_sec": 2.0, "discards_per_sec": 5.0, "status": "error"},
+    {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "capacity_bps": 400000000000, "rx_bps": 380000000000, "tx_bps": 360000000000, "utilization_pct": 95.0, "errors_per_sec": 18.2, "discards_per_sec": 44.0, "status": "error"}
   ],
   "replay_frames": [
     {
@@ -120,8 +132,8 @@
         {"uid": "sr:bb-east-1", "hostname": "bb-rtr-east-1.example.net", "site_name": "east-pop", "latitude": 40.7128, "longitude": -74.006, "cpu_pct": 79.0, "memory_pct": 80.0, "uptime_seconds": 120, "is_available": true, "alert_count": 2}
       ],
       "edges": [
-        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "capacity_bps": 100000000000, "rx_bps": 68000000000, "tx_bps": 62000000000, "utilization_pct": 68.0, "errors_per_sec": 0, "discards_per_sec": 1.2, "latency_ms": 38.5, "status": "error"},
-        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "capacity_bps": 400000000000, "rx_bps": 344000000000, "tx_bps": 310000000000, "utilization_pct": 86.0, "errors_per_sec": 4.5, "discards_per_sec": 12.0, "latency_ms": 74.2, "status": "error"}
+        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "source_if_uid": "ifindex:1", "target_if_uid": "ifindex:1", "capacity_bps": 100000000000, "rx_bps": 68000000000, "tx_bps": 62000000000, "utilization_pct": 68.0, "errors_per_sec": 0, "discards_per_sec": 1.2, "status": "error"},
+        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "source_if_uid": "ifindex:2", "target_if_uid": "ifindex:1", "capacity_bps": 400000000000, "rx_bps": 344000000000, "tx_bps": 310000000000, "utilization_pct": 86.0, "errors_per_sec": 4.5, "discards_per_sec": 12.0, "status": "error"}
       ]
     },
     {
@@ -134,8 +146,8 @@
         {"uid": "sr:bb-east-1", "hostname": "bb-rtr-east-1.example.net", "site_name": "east-pop", "latitude": 40.7128, "longitude": -74.006, "cpu_pct": 92.0, "memory_pct": 88.0, "uptime_seconds": 420, "is_available": false, "alert_count": 4}
       ],
       "edges": [
-        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "capacity_bps": 100000000000, "rx_bps": 81000000000, "tx_bps": 79000000000, "utilization_pct": 81.0, "errors_per_sec": 2.0, "discards_per_sec": 5.0, "latency_ms": 51.0, "status": "error"},
-        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "capacity_bps": 400000000000, "rx_bps": 380000000000, "tx_bps": 360000000000, "utilization_pct": 95.0, "errors_per_sec": 18.2, "discards_per_sec": 44.0, "latency_ms": 112.5, "status": "error"}
+        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "source_if_uid": "ifindex:1", "target_if_uid": "ifindex:1", "capacity_bps": 100000000000, "rx_bps": 81000000000, "tx_bps": 79000000000, "utilization_pct": 81.0, "errors_per_sec": 2.0, "discards_per_sec": 5.0, "status": "error"},
+        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "source_if_uid": "ifindex:2", "target_if_uid": "ifindex:1", "capacity_bps": 400000000000, "rx_bps": 380000000000, "tx_bps": 360000000000, "utilization_pct": 95.0, "errors_per_sec": 18.2, "discards_per_sec": 44.0, "status": "error"}
       ]
     }
   ]

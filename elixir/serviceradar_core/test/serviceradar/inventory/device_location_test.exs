@@ -45,7 +45,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
     end
   end
 
-  describe "extract/1" do
+  describe "extract/1 and pinned?/1" do
     test "returns canonical 7-field view with GeoJSON [longitude, latitude] ordering" do
       device = %{
         metadata: %{
@@ -54,7 +54,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
           "site_code" => "SITE-A",
           "site_name" => "Synthetic POP A",
           "location_source" => "MANUAL",
-          "location_pinned" => "true"
+          "location_pinned" => " true "
         }
       }
 
@@ -69,7 +69,11 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
              }
     end
 
-    test "returns nil point and coords for invalid or null island metadata" do
+    test "returns nil point and coords for invalid or null island metadata and rejects non-true pin strings" do
+      for non_true <- ["yes", "1", "false", "", 1] do
+        refute DeviceLocation.pinned?(%{"location_pinned" => non_true})
+      end
+
       metadata = %{
         "latitude" => 0.0,
         "longitude" => 0.0,
@@ -90,104 +94,13 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
     end
   end
 
-  describe "preserve_pinned_location/2" do
-    test "preserves pinned manual coordinates and site metadata over incoming sync data" do
-      existing = %{
-        "latitude" => 37.7749,
-        "longitude" => -122.4194,
-        "location_source" => "manual",
-        "location_pinned" => true,
-        "site_code" => "PIN-1",
-        "site_name" => "Pinned POP"
-      }
-
-      incoming = %{
-        "latitude" => 37.78,
-        "longitude" => -122.41,
-        "location_source" => "netbox",
-        "site_code" => "NB-2",
-        "site_name" => "NetBox Site",
-        "vendor_name" => "ExampleNet"
-      }
-
-      merged = DeviceLocation.preserve_pinned_location(existing, incoming)
-
-      assert merged == %{
-               "latitude" => 37.7749,
-               "longitude" => -122.4194,
-               "location_source" => "manual",
-               "location_pinned" => true,
-               "site_code" => "PIN-1",
-               "site_name" => "Pinned POP",
-               "vendor_name" => "ExampleNet"
-             }
-    end
-
-    test "recognizes string location_pinned and strips incoming site keys absent on pinned row" do
-      existing = %{
-        "latitude" => 51.5,
-        "longitude" => 0.0,
-        "location_source" => "manual",
-        "location_pinned" => "true"
-      }
-
-      incoming = %{
-        "latitude" => 52.0,
-        "longitude" => 1.0,
-        "site_code" => "NB-2",
-        "site_name" => "NetBox Site",
-        "serial_number" => "SYN-0001"
-      }
-
-      merged = DeviceLocation.preserve_pinned_location(existing, incoming)
-
-      assert merged == %{
-               "latitude" => 51.5,
-               "longitude" => 0.0,
-               "location_source" => "manual",
-               "location_pinned" => true,
-               "serial_number" => "SYN-0001"
-             }
-    end
-
-    test "strips invalid incoming coordinates and location_pinned when unpinned" do
-      existing = %{"latitude" => 37.7749, "longitude" => -122.4194}
-
-      assert DeviceLocation.preserve_pinned_location(existing, %{
-               "latitude" => 0.0,
-               "longitude" => 0.0,
-               "location_source" => "netbox",
-               "location_pinned" => true,
-               "vendor_name" => "ExampleNet"
-             }) == %{"vendor_name" => "ExampleNet"}
-
-      assert DeviceLocation.preserve_pinned_location(existing, %{
-               "latitude" => 95.0,
-               "longitude" => -122.0,
-               "location_source" => "armis",
-               "vendor_name" => "ExampleNet"
-             }) == %{"vendor_name" => "ExampleNet"}
-
-      assert DeviceLocation.preserve_pinned_location(existing, %{
-               "latitude" => 0,
-               "longitude" => 30,
-               "location_source" => "netbox",
-               "location_pinned" => true
-             }) == %{
-               "latitude" => 0.0,
-               "longitude" => 30.0,
-               "location_source" => "netbox"
-             }
-    end
-  end
-
   describe "DeviceDiscoveryIngestor metadata normalization" do
     test "sets location_source and accepts equator and prime-meridian coordinates" do
       updates =
         capture_ingested_updates("netbox", [
           %{
             "ip" => "192.0.2.10",
-            "hostname" => "eq-router-1",
+            "hostname" => "eq-router-1.example.net",
             "location" => %{
               "latitude" => 0.0,
               "longitude" => 30.0,
@@ -198,7 +111,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
           },
           %{
             "ip" => "198.51.100.10",
-            "hostname" => "pm-router-1",
+            "hostname" => "pm-router-1.example.net",
             "location" => %{
               "latitude" => "51.5",
               "longitude" => "0.0",
@@ -225,19 +138,92 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
       refute Map.has_key?(meridian["metadata"], "location_pinned")
     end
 
+    test "recovers equator and prime-meridian coordinates after JSON SDK omitempty drops zero axis without mixing unrelated partials" do
+      # Exact wire shape emitted by Go sdk.DeviceLocation (json:",omitempty" drops 0.0)
+      # alongside the complete coordinate pair mirrored in metadata.
+      wire_json =
+        Jason.encode!(%{
+          "schema" => "serviceradar.device_discovery.v1",
+          "source" => "netbox",
+          "devices" => [
+            %{
+              "ip" => "192.0.2.30",
+              "hostname" => "eq-wire-1.example.net",
+              "location" => %{
+                "longitude" => 30.125,
+                "site_code" => "EQ-1",
+                "site_name" => "Equator Site"
+              },
+              "metadata" => %{
+                "latitude" => 0.0,
+                "longitude" => 30.125,
+                "location_source" => "netbox"
+              }
+            },
+            %{
+              "ip" => "198.51.100.30",
+              "hostname" => "pm-wire-1.example.net",
+              "location" => %{
+                "latitude" => 51.5,
+                "site_code" => "PM-1",
+                "site_name" => "Prime Meridian Site"
+              },
+              "metadata" => %{
+                "latitude" => 51.5,
+                "longitude" => 0.0,
+                "location_source" => "netbox"
+              }
+            },
+            %{
+              "ip" => "203.0.113.30",
+              "hostname" => "partial-mismatch.example.net",
+              "location" => %{
+                "latitude" => 37.7749,
+                "site_code" => "PART-1"
+              },
+              "metadata" => %{
+                "longitude" => -122.4194
+              }
+            }
+          ]
+        })
+
+      payload = Jason.decode!(wire_json)
+      updates = capture_ingested_payload(payload)
+
+      assert [equator, meridian, mismatched_partial] = updates
+
+      assert equator["metadata"]["latitude"] == 0.0
+      assert equator["metadata"]["longitude"] == 30.125
+      assert equator["metadata"]["location_source"] == "netbox"
+      assert equator["metadata"]["site_code"] == "EQ-1"
+
+      assert meridian["metadata"]["latitude"] == 51.5
+      assert meridian["metadata"]["longitude"] == 0.0
+      assert meridian["metadata"]["location_source"] == "netbox"
+      assert meridian["metadata"]["site_code"] == "PM-1"
+
+      refute Map.has_key?(mismatched_partial["metadata"], "latitude")
+      refute Map.has_key?(mismatched_partial["metadata"], "longitude")
+      refute Map.has_key?(mismatched_partial["metadata"], "location_source")
+    end
+
     test "rejects null island and out-of-range coordinates and avoids manual source" do
       updates =
         capture_ingested_updates("manual", [
           %{
             "ip" => "192.0.2.20",
+            "hostname" => "bad-null.example.net",
             "location" => %{"latitude" => 0.0, "longitude" => 0.0, "site_code" => "BAD-0"}
           },
           %{
             "ip" => "192.0.2.21",
+            "hostname" => "bad-oob.example.net",
             "location" => %{"latitude" => 95.0, "longitude" => -122.0}
           },
           %{
             "ip" => "192.0.2.22",
+            "hostname" => "spoofed-source.example.net",
             "location" => %{"latitude" => 40.7128, "longitude" => -74.006},
             "metadata" => %{"location_pinned" => true}
           }
@@ -262,13 +248,15 @@ defmodule ServiceRadar.Inventory.DeviceLocationTest do
   end
 
   defp capture_ingested_updates(source, devices) do
-    parent = self()
-
-    payload = %{
+    capture_ingested_payload(%{
       "schema" => "serviceradar.device_discovery.v1",
       "source" => source,
       "devices" => devices
-    }
+    })
+  end
+
+  defp capture_ingested_payload(payload) do
+    parent = self()
 
     assert :ok =
              DeviceDiscoveryIngestor.ingest(payload, %{"partition" => "default"},

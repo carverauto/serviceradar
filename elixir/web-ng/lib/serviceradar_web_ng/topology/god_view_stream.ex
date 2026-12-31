@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
   alias ServiceRadar.Camera.Source, as: CameraSource
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.Identity.Address
+  alias ServiceRadar.NetworkDiscovery.TopologyReplay
   alias ServiceRadar.Observability.BmpSettingsRuntime
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Topology.GodViewSnapshot
@@ -149,10 +150,12 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
         emit_snapshot_drop_telemetry(snapshot, build_ms, budget_ms, dropped)
         emit_snapshot_built_telemetry(snapshot, payload, build_ms, budget_ms)
         maybe_put_default_snapshot_cache(snapshot_opts, result)
+        maybe_record_topology_replay(snapshot_opts, snapshot)
         {:ok, result}
       else
         emit_snapshot_built_telemetry(snapshot, payload, build_ms, budget_ms)
         maybe_put_default_snapshot_cache(snapshot_opts, result)
+        maybe_record_topology_replay(snapshot_opts, snapshot)
         {:ok, result}
       end
     else
@@ -1892,6 +1895,8 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
       asn: node_meta_value(device, ["asn", "geo_asn", "armis_asn"]),
       geo_country: node_meta_value(device, ["country", "geo_country", "geoip_country"]),
       geo_city: node_meta_value(device, ["city", "geo_city", "geoip_city"]),
+      site_code: node_meta_value(device, ["site_code"]),
+      site_name: node_meta_value(device, ["site_name"]),
       geo_lat: node_geo_lat(device),
       geo_lon: node_geo_lon(device),
       identity_source: node_meta_value(device, ["identity_source"]),
@@ -6206,6 +6211,87 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
 
   defp maybe_put_default_snapshot_cache(snapshot_opts, result) when is_map(snapshot_opts) and is_map(result) do
     if default_snapshot_options?(snapshot_opts), do: put_snapshot_cache(result)
+  end
+
+  @doc """
+  Returns a compact live topology frame built from the current runtime graph so
+  Backbone NetMap can render live directional links alongside SRQL frames.
+  """
+  @spec live_replay_frame() :: map()
+  def live_replay_frame do
+    edges =
+      case RuntimeGraph.get_links() do
+        {:ok, links} when is_list(links) ->
+          links
+          |> runtime_links_to_edges()
+          |> Enum.map(&edge_to_replay_map/1)
+
+        _ ->
+          []
+      end
+
+    TopologyReplay.format_live_frame(edges)
+  rescue
+    _ -> TopologyReplay.format_live_frame([])
+  catch
+    :exit, _ -> TopologyReplay.format_live_frame([])
+  end
+
+  @doc false
+  @spec snapshot_to_replay_inputs(map()) :: {[map()], [map()]}
+  def snapshot_to_replay_inputs(%{nodes: nodes, edges: edges})
+      when is_list(nodes) and is_list(edges) do
+    {Enum.map(nodes, &node_to_replay_map/1), Enum.map(edges, &edge_to_replay_map/1)}
+  end
+
+  def snapshot_to_replay_inputs(_snapshot), do: {[], []}
+
+  defp maybe_record_topology_replay(snapshot_opts, snapshot)
+       when is_map(snapshot_opts) and is_map(snapshot) do
+    if default_snapshot_options?(snapshot_opts) do
+      {replay_nodes, replay_edges} = snapshot_to_replay_inputs(snapshot)
+
+      TopologyReplay.maybe_record_snapshot_async(replay_nodes, replay_edges,
+        captured_at: Map.get(snapshot, :generated_at),
+        task_supervisor: ServiceRadarWebNG.TaskSupervisor
+      )
+    end
+  end
+
+  defp node_to_replay_map(node) when is_map(node) do
+    details = decode_details_json(Map.get(node, :details_json))
+
+    %{
+      uid: Map.get(details, "device_uid") || Map.get(node, :id),
+      hostname: Map.get(details, "hostname") || Map.get(node, :label),
+      site_code: Map.get(details, "site_code"),
+      site_name: Map.get(details, "site_name") || Map.get(details, "geo_city"),
+      latitude: Map.get(node, :geo_lat) || Map.get(details, "geo_lat"),
+      longitude: Map.get(node, :geo_lon) || Map.get(details, "geo_lon"),
+      is_available: Map.get(node, :oper_up) != false and Map.get(node, :state) != 0,
+      alert_count: if(Map.get(node, :state) in [0, 1], do: 1, else: 0)
+    }
+  end
+
+  defp edge_to_replay_map(edge) when is_map(edge) do
+    metadata = Map.get(edge, :metadata) || %{}
+    flow_bps = Map.get(edge, :flow_bps, 0)
+    flow_bps_ab = Map.get(edge, :flow_bps_ab, 0)
+    flow_bps_ba = Map.get(edge, :flow_bps_ba, 0)
+
+    %{
+      source_uid: Map.get(edge, :source),
+      target_uid: Map.get(edge, :target),
+      source_if: Map.get(edge, :local_if_name_ab) || Map.get(edge, :local_if_name),
+      target_if: Map.get(edge, :local_if_name_ba) || Map.get(edge, :neighbor_if_name),
+      source_if_uid: Map.get(metadata, "source_if_uid") || Map.get(edge, :source_if_uid),
+      target_if_uid: Map.get(metadata, "target_if_uid") || Map.get(edge, :target_if_uid),
+      capacity_bps: Map.get(edge, :capacity_bps, 0),
+      rx_bps: if(flow_bps_ba > 0, do: flow_bps_ba, else: flow_bps),
+      tx_bps: if(flow_bps_ab > 0, do: flow_bps_ab, else: flow_bps),
+      errors_per_sec: Map.get(edge, :errors_per_sec) || Map.get(metadata, "errors_per_sec"),
+      discards_per_sec: Map.get(edge, :discards_per_sec) || Map.get(metadata, "discards_per_sec")
+    }
   end
 
   defp real_time_budget_ms do

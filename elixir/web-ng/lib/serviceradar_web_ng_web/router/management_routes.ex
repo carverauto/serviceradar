@@ -25,9 +25,14 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
     end
 
     scope "/api/v1", ServiceRadarWebNGWeb.Api do
-      pipe_through([:api_key_auth, :rate_limit_api_user])
+      pipe_through([:api_auth, :rate_limit_api_user])
 
       get("/topology/replay", TopologyController, :replay)
+    end
+
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :rate_limit_api_user])
+
       get("/visibility/summary", PassiveVisibilityController, :summary)
       get("/visibility/protocols", PassiveVisibilityController, :protocols)
       get("/visibility/classification", PassiveVisibilityController, :classification)

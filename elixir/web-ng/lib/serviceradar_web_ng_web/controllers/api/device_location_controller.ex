@@ -19,7 +19,10 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationController do
     :invalid_coordinates,
     :latitude_out_of_range,
     :longitude_out_of_range,
-    :null_island
+    :null_island,
+    :invalid_site_code,
+    :invalid_site_name,
+    :invalid_location_pinned
   ]
 
   @doc "GET /api/v1/devices/:uid/location"
@@ -47,10 +50,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationController do
   end
 
   @doc "DELETE /api/v1/devices/:uid/location"
-  def delete(conn, %{"uid" => uid} = params) do
-    clear_site? = parse_bool(Map.get(params, "clear_site"))
-
-    case service().clear(get_scope(conn), uid, clear_site: clear_site?) do
+  def delete(conn, %{"uid" => uid}) do
+    case service().clear(get_scope(conn), uid) do
       {:ok, view} ->
         json(conn, %{"data" => view_to_json(uid, view)})
 
@@ -94,11 +95,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceLocationController do
       location_pinned: Map.get(view, :location_pinned, false)
     }
   end
-
-  defp parse_bool(true), do: true
-  defp parse_bool("true"), do: true
-  defp parse_bool("1"), do: true
-  defp parse_bool(_), do: false
 
   defp get_scope(conn), do: conn.assigns[:current_scope]
 

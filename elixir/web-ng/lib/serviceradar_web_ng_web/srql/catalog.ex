@@ -307,9 +307,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "type_id",
         "type",
         "vendor_name",
-        "location",
-        "latitude",
-        "longitude",
         "site_code",
         "site_name",
         "location_source",
@@ -366,8 +363,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "source_retired",
         "kev"
       ],
-      numeric_fields: ["latitude", "longitude"],
       exact_fields: ["near"],
+      read_options: %{
+        "result_fields" => ~w(
+          location
+          latitude
+          longitude
+          site_code
+          site_name
+          location_source
+          location_pinned
+          has_location
+        )
+      },
       # Fields backed by array columns - builder will always use list syntax for these
       array_fields: ["discovery_sources", "tags", "observed_protocols"],
       # Low-cardinality fields with a stable, curated value set. Editors offer

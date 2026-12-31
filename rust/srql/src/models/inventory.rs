@@ -417,9 +417,7 @@ fn parse_meta_string(metadata: &serde_json::Value, key: &str) -> serde_json::Val
 fn parse_meta_bool(metadata: &serde_json::Value, key: &str) -> bool {
     match metadata.get(key) {
         Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::String(s)) => {
-            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
-        }
+        Some(serde_json::Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
         _ => false,
     }
 }

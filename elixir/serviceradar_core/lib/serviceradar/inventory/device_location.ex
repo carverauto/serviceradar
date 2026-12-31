@@ -20,10 +20,6 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Repo
 
-  @allowed_sources ~w(manual netbox armis starlink snmp)
-  @location_keys ~w(latitude longitude location_source location_pinned site_code site_name)
-  @coordinate_keys ~w(latitude longitude location_source location_pinned)
-
   @type geojson_point :: %{String.t() => String.t() | [float()]}
   @type location_view :: %{
           location: geojson_point() | nil,
@@ -41,12 +37,9 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
           | :latitude_out_of_range
           | :longitude_out_of_range
           | :null_island
-
-  @spec allowed_sources() :: [String.t()]
-  def allowed_sources, do: @allowed_sources
-
-  @spec location_metadata_keys() :: [String.t()]
-  def location_metadata_keys, do: @location_keys
+          | :invalid_site_code
+          | :invalid_site_name
+          | :invalid_location_pinned
 
   @doc """
   Validates a latitude/longitude pair.
@@ -146,44 +139,6 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
   end
 
   @doc """
-  Merges incoming sync metadata while enforcing operator pin precedence and
-  stripping invalid, Null Island, or partial coordinates from incoming sync data.
-
-  When `existing_metadata` has `location_pinned: true` (or `"true"`), the
-  existing `latitude`, `longitude`, `location_source`, `location_pinned`,
-  `site_code`, and `site_name` values always win (and keys missing on the pinned
-  record are removed from the incoming payload). Sync metadata can never set
-  `location_pinned`.
-  """
-  @spec preserve_pinned_location(map() | nil, map() | nil) :: map()
-  def preserve_pinned_location(existing_metadata, incoming_metadata) do
-    existing =
-      if is_map(existing_metadata), do: stringify_location_keys(existing_metadata), else: %{}
-
-    incoming =
-      if is_map(incoming_metadata), do: stringify_location_keys(incoming_metadata), else: %{}
-
-    sanitized_incoming = sanitize_incoming_location(incoming)
-
-    if pinned?(existing) do
-      Enum.reduce(@location_keys, sanitized_incoming, fn key, acc ->
-        cond do
-          key == "location_pinned" ->
-            Map.put(acc, "location_pinned", true)
-
-          Map.has_key?(existing, key) and not is_nil(Map.get(existing, key)) ->
-            Map.put(acc, key, Map.get(existing, key))
-
-          true ->
-            Map.delete(acc, key)
-        end
-      end)
-    else
-      sanitized_incoming
-    end
-  end
-
-  @doc """
   Reads canonical geographic location for `uid`, enforcing `devices.view`.
   """
   @spec get(term(), String.t()) ::
@@ -229,32 +184,27 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
 
   @doc """
   Clears geographic coordinates for `uid`, enforcing `devices.update` and
-  emitting an audit event.
-
-  Pass `clear_site: true` to also clear `site_code` and `site_name`.
+  emitting an audit event while preserving site identity (`site_code` / `site_name`).
   """
-  @spec clear(term(), String.t(), keyword()) ::
+  @spec clear(term(), String.t()) ::
           {:ok, location_view()} | {:error, :not_found | :forbidden | term()}
-  def clear(scope, uid, clear_opts \\ [])
-
-  def clear(scope, uid, clear_opts) when is_binary(uid) and is_list(clear_opts) do
+  def clear(scope, uid) when is_binary(uid) do
     opts = ash_opts(scope)
-    clear_site = Keyword.get(clear_opts, :clear_site, false) == true
 
     with {:ok, device} <- fetch_device(scope, uid),
          {:ok, updated} <-
            device
-           |> Ash.Changeset.for_update(:clear_location, %{clear_site: clear_site}, opts)
+           |> Ash.Changeset.for_update(:clear_location, %{}, opts)
            |> Ash.update(opts) do
       view = extract(updated)
-      emit_audit(:delete, scope, uid, updated, Map.put(view, :clear_site, clear_site))
+      emit_audit(:delete, scope, uid, updated, view)
       {:ok, view}
     else
       {:error, reason} -> {:error, normalize_error(reason)}
     end
   end
 
-  def clear(_scope, _uid, _clear_opts), do: {:error, :not_found}
+  def clear(_scope, _uid), do: {:error, :not_found}
 
   @doc false
   def format_validation_error(:missing_coordinates),
@@ -272,6 +222,15 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
 
   def format_validation_error(:invalid_coordinates),
     do: "latitude and longitude must be valid numbers"
+
+  def format_validation_error(:invalid_site_code),
+    do: "site_code must be a string or null"
+
+  def format_validation_error(:invalid_site_name),
+    do: "site_name must be a string or null"
+
+  def format_validation_error(:invalid_location_pinned),
+    do: "location_pinned must be a boolean"
 
   def format_validation_error(other), do: inspect(other)
 
@@ -293,7 +252,7 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
         {:ok, %{record | metadata: merged}}
 
       {:ok, %{rows: []}} ->
-        {:ok, record}
+        {:error, NotFound.exception(primary_key: %{uid: record.uid})}
 
       {:error, reason} ->
         {:error, reason}
@@ -317,7 +276,7 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
         {:ok, %{record | metadata: merged}}
 
       {:ok, %{rows: []}} ->
-        {:ok, record}
+        {:error, NotFound.exception(primary_key: %{uid: record.uid})}
 
       {:error, reason} ->
         {:error, reason}
@@ -435,15 +394,11 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
     alias ServiceRadar.Inventory.DeviceLocation
 
     @base_keys ~w(latitude longitude location_source location_pinned)
-    @site_keys ~w(site_code site_name)
 
     @impl true
     def change(changeset, _opts, _context) do
-      clear_site = Ash.Changeset.get_argument(changeset, :clear_site) == true
-      remove_keys = if clear_site, do: @base_keys ++ @site_keys, else: @base_keys
-
       Ash.Changeset.after_action(changeset, fn _changeset, record ->
-        DeviceLocation.remove_metadata_keys(record, remove_keys)
+        DeviceLocation.remove_metadata_keys(record, @base_keys)
       end)
     end
 
@@ -462,70 +417,49 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
   end
 
   defp build_update_args(lat, lon, params) do
-    args =
-      %{
-        latitude: lat,
-        longitude: lon,
-        location_pinned: parse_pinned_param(params)
-      }
-      |> maybe_put_site_arg(params, :site_code)
-      |> maybe_put_site_arg(params, :site_name)
-
-    {:ok, args}
+    with {:ok, location_pinned} <- parse_pinned_param(params),
+         {:ok, args} <-
+           maybe_put_site_arg(
+             %{latitude: lat, longitude: lon, location_pinned: location_pinned},
+             params,
+             :site_code,
+             :invalid_site_code
+           ),
+         {:ok, args} <- maybe_put_site_arg(args, params, :site_name, :invalid_site_name) do
+      {:ok, args}
+    end
   end
 
-  defp maybe_put_site_arg(args, params, key) do
+  defp maybe_put_site_arg(args, params, key, error_atom) do
     case fetch_param(params, key) do
-      :error -> args
-      {:ok, value} when is_binary(value) -> Map.put(args, key, String.trim(value))
-      {:ok, nil} -> Map.put(args, key, nil)
-      {:ok, value} -> Map.put(args, key, value |> to_string() |> String.trim())
+      :error -> {:ok, args}
+      {:ok, nil} -> {:ok, Map.put(args, key, nil)}
+      {:ok, value} when is_binary(value) -> {:ok, Map.put(args, key, String.trim(value))}
+      {:ok, _other} -> {:error, error_atom}
     end
   end
 
   defp parse_pinned_param(params) do
     case fetch_param(params, :location_pinned) do
-      {:ok, false} -> false
-      {:ok, value} when is_binary(value) -> String.downcase(String.trim(value)) != "false"
-      _ -> true
-    end
-  end
+      :error ->
+        {:ok, true}
 
-  defp sanitize_incoming_location(incoming) do
-    has_lat? = Map.has_key?(incoming, "latitude")
-    has_lon? = Map.has_key?(incoming, "longitude")
-    base = Map.delete(incoming, "location_pinned")
+      {:ok, nil} ->
+        {:ok, true}
 
-    if has_lat? or has_lon? do
-      case validate_coordinates(Map.get(incoming, "latitude"), Map.get(incoming, "longitude")) do
-        {:ok, {lat_f, lon_f}} ->
-          base
-          |> Map.put("latitude", lat_f)
-          |> Map.put("longitude", lon_f)
+      {:ok, value} when is_boolean(value) ->
+        {:ok, value}
 
-        {:error, _reason} ->
-          Map.drop(base, @coordinate_keys)
-      end
-    else
-      base
-    end
-  end
-
-  defp stringify_location_keys(map) do
-    Enum.reduce(map, %{}, fn {key, value}, acc ->
-      key_str = if is_atom(key), do: Atom.to_string(key), else: key
-
-      if key_str in @location_keys do
-        # Prefer existing string key if both string and atom keys are present.
-        if is_binary(key) or not Map.has_key?(acc, key_str) do
-          Map.put(acc, key_str, value)
-        else
-          acc
+      {:ok, value} when is_binary(value) ->
+        case String.downcase(String.trim(value)) do
+          "true" -> {:ok, true}
+          "false" -> {:ok, false}
+          _ -> {:error, :invalid_location_pinned}
         end
-      else
-        Map.put(acc, key, value)
-      end
-    end)
+
+      {:ok, _other} ->
+        {:error, :invalid_location_pinned}
+    end
   end
 
   defp unwrap_metadata(%{metadata: metadata}) when is_map(metadata), do: metadata

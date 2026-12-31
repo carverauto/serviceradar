@@ -8,15 +8,13 @@ use super::jsonb::parse_bool;
 use crate::{
     error::{Result, ServiceError},
     parser::{Filter, FilterOp},
-    query::BindParam,
+    query::{flows::literals::normalize_near_literal, BindParam},
 };
 use diesel::{
     dsl::{not, sql},
     prelude::*,
     sql_types::{Bool, Float8},
 };
-
-const MAX_NEAR_RADIUS_METERS: f64 = 20_000_000.0;
 
 /// SQL predicate for PostGIS proximity filtering in raw/grouped-stats queries.
 ///
@@ -36,9 +34,8 @@ pub(in crate::query::devices) struct NearPoint {
 
 /// Parse a `near` filter (`<lat>,<lon>,<radius>`) and return `(point, negated)`.
 ///
-/// Supported radius units: `m`, `km`, `mi`, `nm` (defaulting to `km` when
-/// omitted, matching flow proximity queries). Validates WGS84 bounds, rejects
-/// Null Island `(0, 0)`, and rejects non-positive or oversized radii. Valid
+/// Reuses the shared proximity literal parser (`m`, `km`, `mi`, defaulting to
+/// `km`) and adds the device-specific rejection of Null Island `(0, 0)`. Valid
 /// points on the equator `(0, lon)` or prime meridian `(lat, 0)` are accepted.
 pub(in crate::query::devices) fn parse_near_filter(filter: &Filter) -> Result<(NearPoint, bool)> {
     let negated = match filter.op {
@@ -56,80 +53,21 @@ pub(in crate::query::devices) fn parse_near_filter(filter: &Filter) -> Result<(N
 }
 
 pub(in crate::query::devices) fn normalize_device_near_literal(raw: &str) -> Result<NearPoint> {
-    let trimmed = raw.trim().trim_matches('"').trim_matches('\'').trim();
-    if trimmed.is_empty() {
-        return Err(ServiceError::InvalidRequest(
-            "near filter requires lat,lon,radius (e.g. 37.77,-122.42,50km)".into(),
-        ));
-    }
+    let parsed = normalize_near_literal(raw)?;
+    let lat = if parsed.lat == 0.0 { 0.0 } else { parsed.lat };
+    let lng = if parsed.lng == 0.0 { 0.0 } else { parsed.lng };
 
-    let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
-    if parts.len() != 3 {
-        return Err(ServiceError::InvalidRequest(
-            "near filter must be lat,lon,radius (exactly three comma-separated fields)".into(),
-        ));
-    }
-
-    let lat: f64 = parts[0].parse().map_err(|_| {
-        ServiceError::InvalidRequest(format!("near latitude is not a number: {}", parts[0]))
-    })?;
-    let lng: f64 = parts[1].parse().map_err(|_| {
-        ServiceError::InvalidRequest(format!("near longitude is not a number: {}", parts[1]))
-    })?;
-
-    if !(lat.is_finite() && (-90.0..=90.0).contains(&lat)) {
-        return Err(ServiceError::InvalidRequest(
-            "near latitude must be between -90 and 90".into(),
-        ));
-    }
-    if !(lng.is_finite() && (-180.0..=180.0).contains(&lng)) {
-        return Err(ServiceError::InvalidRequest(
-            "near longitude must be between -180 and 180".into(),
-        ));
-    }
     if lat == 0.0 && lng == 0.0 {
         return Err(ServiceError::InvalidRequest(
             "near coordinates cannot be Null Island (0, 0)".into(),
         ));
     }
 
-    let radius_m = parse_radius_meters(parts[2])?;
-    if !(radius_m.is_finite() && radius_m > 0.0 && radius_m <= MAX_NEAR_RADIUS_METERS) {
-        return Err(ServiceError::InvalidRequest(
-            "near radius must be a positive distance (max 20000 km)".into(),
-        ));
-    }
-
     Ok(NearPoint {
-        lat: if lat == 0.0 { 0.0 } else { lat },
-        lng: if lng == 0.0 { 0.0 } else { lng },
-        radius_m,
+        lat,
+        lng,
+        radius_m: parsed.radius_m,
     })
-}
-
-fn parse_radius_meters(raw: &str) -> Result<f64> {
-    let s = raw.trim().to_ascii_lowercase();
-    let (num_str, factor) = if let Some(rest) = s.strip_suffix("km") {
-        (rest.trim(), 1_000.0)
-    } else if let Some(rest) = s.strip_suffix("mi") {
-        (rest.trim(), 1_609.344)
-    } else if let Some(rest) = s.strip_suffix("nm") {
-        (rest.trim(), 1_852.0)
-    } else if let Some(rest) = s.strip_suffix('m') {
-        (rest.trim(), 1.0)
-    } else {
-        (s.as_str(), 1_000.0)
-    };
-
-    let value: f64 = num_str
-        .parse()
-        .map_err(|_| ServiceError::InvalidRequest(format!("near radius is not a number: {raw}")))?;
-    if !value.is_finite() {
-        return Err(ServiceError::InvalidRequest(format!(
-            "near radius must be finite: {raw}"
-        )));
-    }
-    Ok(value * factor)
 }
 
 pub(in crate::query::devices) fn apply_near_filter<'a>(
@@ -189,8 +127,8 @@ pub(in crate::query::devices) fn location_pinned_predicate(
     filter: &Filter,
 ) -> Result<&'static str> {
     if parse_geo_bool_filter(filter, "location_pinned")? {
-        Ok("LOWER(COALESCE(metadata->>'location_pinned', 'false')) = 'true'")
+        Ok("LOWER(BTRIM(COALESCE(metadata->>'location_pinned', 'false'))) = 'true'")
     } else {
-        Ok("LOWER(COALESCE(metadata->>'location_pinned', 'false')) <> 'true'")
+        Ok("LOWER(BTRIM(COALESCE(metadata->>'location_pinned', 'false'))) <> 'true'")
     }
 }

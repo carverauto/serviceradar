@@ -396,10 +396,10 @@ func hasNonNullField(r gjson.Result) bool {
 	return r.Exists() && r.Type != gjson.Null
 }
 
-// fetchSiteCache loads /api/dcim/sites/ once per sync cycle so devices can
-// resolve site coordinates without per-device HTTP requests. Failures and
-// partial pagination errors log a warning and keep whatever sites were fetched
-// so device discovery still succeeds.
+// fetchSiteCache performs one paginated /api/dcim/sites/ catalog pass per sync
+// cycle and caches results in memory across all devices (never per-device HTTP
+// requests). Failures and partial pagination errors log a warning and keep
+// whatever sites were fetched so device discovery still succeeds.
 func fetchSiteCache(src SourceConfig, origin, basePath, sourceID string) *siteCache {
 	cache := &siteCache{
 		byID:   make(map[int64]netboxSite),

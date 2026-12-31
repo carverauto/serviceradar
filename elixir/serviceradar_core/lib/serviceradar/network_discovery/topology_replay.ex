@@ -21,6 +21,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
   @snapshot_version 1
   @default_max_nodes 500
   @default_max_edges 2_000
+  @default_capture_interval_ms 300_000
   @default_retention_hours 168
   @default_prune_limit 500
   @max_prune_limit 1_000
@@ -30,6 +31,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
   @default_limit 120
   @max_limit 240
   @read_permissions ["devices.view", "settings.networks.manage"]
+  @throttle_key {__MODULE__, :last_capture_ms}
 
   @type range_params :: %{
           start_at: DateTime.t(),
@@ -80,6 +82,61 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
       nodes: compact_nodes,
       edges: compact_edges
     }
+  end
+
+  @doc """
+  Dispatches a non-blocking, interval-throttled replay snapshot write under a
+  `Task.Supervisor` so live topology publication is never blocked by database
+  writes or retention pruning.
+  """
+  @spec maybe_record_snapshot_async([map()], [map()], keyword()) ::
+          {:ok, pid()} | :throttled | :disabled | :skipped | {:error, term()}
+  def maybe_record_snapshot_async(nodes, edges, opts \\ [])
+      when is_list(nodes) and is_list(edges) do
+    enabled? =
+      Keyword.get_lazy(opts, :enabled, fn ->
+        Application.get_env(:serviceradar_core, :topology_replay_capture_enabled, true) == true
+      end)
+
+    interval_ms =
+      Keyword.get_lazy(opts, :interval_ms, fn ->
+        Application.get_env(
+          :serviceradar_core,
+          :topology_replay_capture_interval_ms,
+          @default_capture_interval_ms
+        )
+      end)
+
+    task_supervisor =
+      Keyword.get(opts, :task_supervisor, ServiceRadar.Reload.TaskSupervisor)
+
+    cond do
+      not enabled? ->
+        :disabled
+
+      nodes == [] and edges == [] ->
+        :skipped
+
+      is_nil(Process.whereis(task_supervisor)) ->
+        :skipped
+
+      not claim_capture_slot(interval_ms, Keyword.get(opts, :now_ms)) ->
+        :throttled
+
+      true ->
+        record_opts = Keyword.drop(opts, [:enabled, :interval_ms, :task_supervisor, :now_ms])
+
+        case Task.Supervisor.start_child(task_supervisor, fn ->
+               record_snapshot(nodes, edges, record_opts)
+             end) do
+          {:ok, pid} ->
+            {:ok, pid}
+
+          {:error, reason} = error ->
+            Logger.warning("Topology replay async capture dispatch failed: #{inspect(reason)}")
+            error
+        end
+    end
   end
 
   @doc """
@@ -189,6 +246,20 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
   end
 
   @doc """
+  Formats a compact live topology frame payload from current directional edges.
+  """
+  @spec format_live_frame([map()], keyword()) :: map()
+  def format_live_frame(edges, opts \\ []) when is_list(edges) do
+    payload = build_snapshot_payload([], edges, opts)
+
+    %{
+      captured_at: DateTime.to_iso8601(payload.captured_at),
+      edge_count: payload.edge_count,
+      edges: payload.edges
+    }
+  end
+
+  @doc """
   Formats replay snapshot records and validated window metadata for JSON API
   responses.
   """
@@ -235,12 +306,63 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
 
   defp authorized_reader?(_scope), do: false
 
+  defp claim_capture_slot(interval_ms, now_ms_override) do
+    now_ms =
+      if is_integer(now_ms_override) and now_ms_override > 0 do
+        now_ms_override
+      else
+        System.system_time(:millisecond)
+      end
+
+    bounded_interval =
+      if is_integer(interval_ms) and interval_ms >= 0,
+        do: interval_ms,
+        else: @default_capture_interval_ms
+
+    slot = capture_throttle_slot()
+    last_ms = :atomics.get(slot, 1)
+
+    if last_ms == 0 or now_ms - last_ms >= bounded_interval do
+      :atomics.compare_exchange(slot, 1, last_ms, now_ms) == :ok
+    else
+      false
+    end
+  end
+
+  defp capture_throttle_slot do
+    case :persistent_term.get(@throttle_key, nil) do
+      nil ->
+        slot = :atomics.new(1, signed: true)
+        :persistent_term.put(@throttle_key, slot)
+        slot
+
+      slot ->
+        slot
+    end
+  end
+
   defp maybe_prune(reference_time, opts) do
     if Keyword.get(opts, :prune, true) do
-      retention_hours =
-        positive_int(Keyword.get(opts, :retention_hours), @default_retention_hours)
+      default_retention =
+        Application.get_env(
+          :serviceradar_core,
+          :topology_replay_retention_hours,
+          @default_retention_hours
+        )
 
-      prune_limit = positive_int(Keyword.get(opts, :prune_limit), @default_prune_limit)
+      default_prune_limit =
+        Application.get_env(
+          :serviceradar_core,
+          :topology_replay_prune_limit,
+          @default_prune_limit
+        )
+
+      retention_hours =
+        positive_int(Keyword.get(opts, :retention_hours, default_retention), @default_retention_hours)
+
+      prune_limit =
+        positive_int(Keyword.get(opts, :prune_limit, default_prune_limit), @default_prune_limit)
+
       cutoff = DateTime.shift(reference_time, hour: -retention_hours)
 
       try do
@@ -272,6 +394,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
         %{
           "uid" => normalized_uid,
           "hostname" => normalize_string(get_value(raw, :hostname)),
+          "site_code" => normalize_string(get_value(raw, :site_code)),
           "site_name" => normalize_string(get_value(raw, :site_name)),
           "latitude" => latitude,
           "longitude" => longitude,
@@ -320,6 +443,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
         "target_uid" => target_uid,
         "source_if" => normalize_string(get_value(raw, :source_if)),
         "target_if" => normalize_string(get_value(raw, :target_if)),
+        "source_if_uid" => normalize_string(get_value(raw, :source_if_uid)),
+        "target_if_uid" => normalize_string(get_value(raw, :target_if_uid)),
         "capacity_bps" => capacity_bps,
         "rx_bps" => rx_bps,
         "tx_bps" => tx_bps,

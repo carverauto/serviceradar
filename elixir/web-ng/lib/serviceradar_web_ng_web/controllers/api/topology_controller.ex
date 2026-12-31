@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.TopologyController do
   alias ServiceRadar.NetworkDiscovery.TopologyReplay
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Topology.GodViewStream
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -25,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.TopologyController do
 
     with :ok <- require_authenticated_scope(scope),
          {:ok, payload} <- replay_service().list_frames(scope, params) do
-      json(conn, %{"data" => payload})
+      json(conn, %{"data" => attach_live_frame(payload)})
     else
       {:error, {:invalid_request, message}} ->
         conn
@@ -49,6 +50,21 @@ defmodule ServiceRadarWebNGWeb.Api.TopologyController do
 
   defp replay_service do
     Application.get_env(:serviceradar_web_ng, :topology_replay_service, TopologyReplay)
+  end
+
+  defp attach_live_frame(payload) when is_map(payload) do
+    if Map.has_key?(payload, :live) or Map.has_key?(payload, "live") do
+      payload
+    else
+      live_provider =
+        Application.get_env(
+          :serviceradar_web_ng,
+          :topology_replay_live_provider,
+          &GodViewStream.live_replay_frame/0
+        )
+
+      Map.put(payload, :live, live_provider.())
+    end
   end
 
   @doc """

@@ -513,14 +513,12 @@ defmodule ServiceRadar.Inventory.Device do
 
     update :clear_location do
       description """
-      Remove geographic coordinate keys (and optionally site_code/site_name) from
-      metadata atomically so the trigger clears platform.ocsf_devices.location.
+      Remove geographic coordinate keys from metadata atomically so the trigger
+      clears platform.ocsf_devices.location while preserving site metadata.
       """
 
       accept []
       require_atomic? true
-
-      argument :clear_site, :boolean, allow_nil?: false, default: false
 
       change DeviceLocation.ClearChange
       change set_attribute(:modified_time, &DateTime.utc_now/0)

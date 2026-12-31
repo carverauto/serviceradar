@@ -360,13 +360,14 @@ func TestPrimaryIPTakesIPv4OnlyWhenUsable(t *testing.T) {
 
 func TestInventorySyncHonorsPageSizeAndInsecure(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://netbox.example.com/api/dcim/devices/?limit=25": {
-			body: pageJSON(1, "", deviceJSON(1, "sw-1", "10.0.0.1/24")),
+		"https://netbox.example.net/api/dcim/devices/?limit=25": {
+			body: pageJSON(1, "", deviceJSON(1, "sw-1.example.net", "192.0.2.1/24")),
 		},
 	}}
 	swapHTTP(t, fake)
 
 	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
 	src.PageSize = 25
 	src.InsecureSkipVerify = true
 
@@ -378,7 +379,7 @@ func TestInventorySyncHonorsPageSizeAndInsecure(t *testing.T) {
 	if len(fake.requests) != 2 {
 		t.Fatalf("expected device + cached site request, got %d", len(fake.requests))
 	}
-	if fake.requests[1].URL != "https://netbox.example.com/api/dcim/sites/?limit=25" {
+	if fake.requests[1].URL != "https://netbox.example.net/api/dcim/sites/?limit=25" {
 		t.Fatalf("expected site lookup to honor page_size, got %q", fake.requests[1].URL)
 	}
 	for i, req := range fake.requests {
@@ -558,18 +559,18 @@ func TestSnapshotHashIsOrderStableBareHex(t *testing.T) {
 
 func TestInventorySyncBasePathPagination(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://tools.example.com/netbox/api/dcim/devices/?limit=100": {
-			body: pageJSON(2, "https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1",
-				deviceJSON(1, "sw-1", "10.0.0.1/24")),
+		"https://tools.example.net/netbox/api/dcim/devices/?limit=100": {
+			body: pageJSON(2, "https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1",
+				deviceJSON(1, "sw-1.example.net", "192.0.2.1/24")),
 		},
-		"https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1": {
-			body: pageJSON(2, "", deviceJSON(2, "sw-2", "10.0.0.2/24")),
+		"https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1": {
+			body: pageJSON(2, "", deviceJSON(2, "sw-2.example.net", "192.0.2.2/24")),
 		},
 	}}
 	swapHTTP(t, fake)
 
 	src := testSource()
-	src.BaseURL = "https://tools.example.com/netbox"
+	src.BaseURL = "https://tools.example.net/netbox"
 
 	result := runInventorySyncSource(src)
 
@@ -582,10 +583,10 @@ func TestInventorySyncBasePathPagination(t *testing.T) {
 	if len(fake.requests) != 3 {
 		t.Fatalf("expected 2 device requests + 1 site request, got %d", len(fake.requests))
 	}
-	if fake.requests[1].URL != "https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1" {
+	if fake.requests[1].URL != "https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1" {
 		t.Fatalf("page-2 URL must not double the base path, got %q", fake.requests[1].URL)
 	}
-	if fake.requests[2].URL != "https://tools.example.com/netbox/api/dcim/sites/?limit=100" {
+	if fake.requests[2].URL != "https://tools.example.net/netbox/api/dcim/sites/?limit=100" {
 		t.Fatalf("site lookup URL must preserve base path, got %q", fake.requests[2].URL)
 	}
 }
@@ -683,7 +684,7 @@ func deviceWithSiteJSON(id int, name, ip4, siteJSON string) string {
 
 func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://netbox.example.com/api/dcim/devices/?limit=100": {
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
 			body: pageJSON(6, "",
 				deviceWithSiteJSON(1, "leaf-lon1-01.example.net", "192.0.2.10/24", `{"id": 10, "name": "lon1"}`),
 				deviceWithSiteJSON(2, "leaf-lon1-02.example.net", "192.0.2.11/24", `{"id": 10, "name": "lon1"}`),
@@ -693,13 +694,13 @@ func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
 				deviceWithSiteJSON(6, "leaf-oob-01.example.net", "192.0.2.15/24", `{"id": 14, "name": "out-of-bounds"}`),
 			),
 		},
-		"https://netbox.example.com/api/dcim/sites/?limit=100": {
-			body: pageJSON(5, "https://netbox.example.com/api/dcim/sites/?limit=100&offset=2",
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(5, "https://netbox.example.net/api/dcim/sites/?limit=100&offset=2",
 				`{"id": 10, "name": "lon1", "slug": "lon-1", "latitude": 51.5117, "longitude": -0.0021}`,
 				`{"id": 11, "name": "eq1", "slug": "eq-1", "latitude": "0.000000", "longitude": "30.125000"}`,
 			),
 		},
-		"https://netbox.example.com/api/dcim/sites/?limit=100&offset=2": {
+		"https://netbox.example.net/api/dcim/sites/?limit=100&offset=2": {
 			body: pageJSON(5, "",
 				`{"id": 12, "name": "pm1", "slug": "pm-1", "latitude": 51.5, "longitude": 0}`,
 				`{"id": 13, "name": "null-island", "slug": "null-1", "latitude": 0, "longitude": 0}`,
@@ -709,7 +710,9 @@ func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
 	}}
 	swapHTTP(t, fake)
 
-	result := runInventorySyncSource(testSource())
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
 	if result.Status != sdk.StatusOK {
 		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
 	}
@@ -721,7 +724,7 @@ func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
 		}
 	}
 	if siteRequests != 2 {
-		t.Fatalf("expected 2 paginated site requests (cached per cycle), got %d", siteRequests)
+		t.Fatalf("expected one cached paginated /api/dcim/sites/ pass (2 pages across 6 devices), got %d requests", siteRequests)
 	}
 
 	devices := result.DeviceDiscovery[0].Devices
@@ -807,7 +810,7 @@ func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
 
 func TestInventorySyncInlineSiteCoordinatesSkipSitesFetch(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://netbox.example.com/api/dcim/devices/?limit=100": {
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
 			body: pageJSON(1, "",
 				deviceWithSiteJSON(1, "edge-inline-01.example.net", "198.51.100.20/24",
 					`{"id": 9, "name": "inline-site", "slug": "inline-1", "latitude": 48.8566, "longitude": 2.3522}`),
@@ -816,7 +819,9 @@ func TestInventorySyncInlineSiteCoordinatesSkipSitesFetch(t *testing.T) {
 	}}
 	swapHTTP(t, fake)
 
-	result := runInventorySyncSource(testSource())
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
 	if result.Status != sdk.StatusOK {
 		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
 	}
@@ -837,25 +842,27 @@ func TestInventorySyncInlineSiteCoordinatesSkipSitesFetch(t *testing.T) {
 
 func TestInventorySyncPartialSiteFetchFailureIsNonFatal(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://netbox.example.com/api/dcim/devices/?limit=100": {
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
 			body: pageJSON(2, "",
 				deviceWithSiteJSON(1, "leaf-p1.example.net", "203.0.113.10/24", `{"id": 1, "name": "site-1"}`),
 				deviceWithSiteJSON(2, "leaf-p2.example.net", "203.0.113.11/24", `{"id": 2, "name": "site-2"}`),
 			),
 		},
-		"https://netbox.example.com/api/dcim/sites/?limit=100": {
-			body: pageJSON(2, "https://netbox.example.com/api/dcim/sites/?limit=100&offset=1",
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(2, "https://netbox.example.net/api/dcim/sites/?limit=100&offset=1",
 				`{"id": 1, "name": "site-1", "slug": "s1", "latitude": 35.6762, "longitude": 139.6503}`,
 			),
 		},
-		"https://netbox.example.com/api/dcim/sites/?limit=100&offset=1": {
+		"https://netbox.example.net/api/dcim/sites/?limit=100&offset=1": {
 			status: 500,
 			body:   "upstream error",
 		},
 	}}
 	swapHTTP(t, fake)
 
-	result := runInventorySyncSource(testSource())
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
 	if result.Status != sdk.StatusOK {
 		t.Fatalf("site fetch failure must not fail device sync, got %v: %s", result.Status, result.Summary)
 	}

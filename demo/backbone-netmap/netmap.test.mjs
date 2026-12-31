@@ -1,54 +1,102 @@
 import assert from "node:assert/strict"
 import {readFileSync} from "node:fs"
+import {register} from "node:module"
 import test from "node:test"
 
 import {
-  SUPPORTED_SRQL_ENTITIES,
+  LENSES,
   aggregateSites,
   buildNetmapViewModel,
   createReplayState,
+  decodeTopologyReplayResponse,
   deviceDrilldownUrl,
   edgeStyle,
-  extractSrqlEntities,
   interfaceDrilldownUrl,
   isValidCoordinate,
   linkStrokeWidth,
+  returnToLiveMode,
   selectReplayFrame,
   stepReplayFrame,
   toggleReplayPlayback,
   utilizationBand,
 } from "./src/netmap.js"
 
+const SDK_CONFIG_STUB_LOADER = `
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === "@carverauto/serviceradar-dashboard-sdk/config") {
+    return {
+      shortCircuit: true,
+      url: "data:text/javascript,export function defineDashboardConfig(config){return config}",
+    }
+  }
+  return nextResolve(specifier, context)
+}
+`
+
+register(`data:text/javascript,${encodeURIComponent(SDK_CONFIG_STUB_LOADER)}`, import.meta.url)
+
 function loadFixture(name) {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"))
 }
 
-function readConfigText() {
-  return readFileSync(new URL("./dashboard.config.mjs", import.meta.url), "utf8")
-}
+const SRQL_SUPPORTED_ENTITIES = new Set([
+  "devices",
+  "interfaces",
+  "timeseries_metrics",
+  "snmp_metrics",
+  "gnmi_metrics",
+])
 
-test("manifest uses supported SRQL entities and never references interface_rates", () => {
-  const source = readConfigText()
-  assert.match(source, /id:\s*"dev\.serviceradar\.backbone-netmap"/)
-  assert.match(source, /version:\s*"0\.1\.0"/)
-  assert.match(source, /"srql\.execute"/)
-  assert.match(source, /"map\.render"/)
-  assert.match(source, /\/api\/v1\/topology\/replay/)
-  assert.doesNotMatch(source, /in:interface_rates/)
+const ALLOWED_MANIFEST_CAPABILITIES = new Set([
+  "srql.execute",
+  "saved_queries.read",
+  "dashboard.preferences.read",
+  "dashboard.preferences.write",
+  "navigation.open",
+  "popup.open",
+  "details.open",
+  "map.basemap.read",
+  "map.deck.render",
+  "camera.stream.view",
+  "actions.invoke",
+  "events.subscribe",
+  "api.proxy",
+])
 
-  const entityMatches = Array.from(source.matchAll(/\bin:([a-z0-9_]+)/gi)).map((m) => m[1])
-  assert.ok(entityMatches.length >= 3, "manifest must declare SRQL data frames")
-  for (const entity of entityMatches) {
+test("exported dashboard.config.mjs manifest satisfies SRQL and capability contracts", async () => {
+  const {default: config} = await import("./dashboard.config.mjs")
+  const manifest = config?.manifest
+
+  assert.equal(manifest.id, "dev.serviceradar.backbone-netmap")
+  assert.equal(manifest.version, "0.1.0")
+  assert.equal(manifest.metadata?.replay_endpoint, "/api/v1/topology/replay")
+  assert.ok(Array.isArray(manifest.capabilities) && manifest.capabilities.length > 0)
+
+  for (const cap of manifest.capabilities) {
+    assert.ok(ALLOWED_MANIFEST_CAPABILITIES.has(cap), `unsupported manifest capability: ${cap}`)
+  }
+  assert.ok(manifest.capabilities.includes("srql.execute"))
+  assert.ok(manifest.capabilities.includes("map.deck.render"))
+  assert.ok(manifest.capabilities.includes("navigation.open"))
+
+  assert.ok(Array.isArray(manifest.data_frames) && manifest.data_frames.length >= 3)
+  for (const frame of manifest.data_frames) {
+    assert.equal(typeof frame.query, "string")
+    const entityMatch = frame.query.match(/\bin:([a-z0-9_]+)/i)
+    assert.ok(entityMatch, `frame ${frame.id} missing in:<entity>`)
     assert.ok(
-      SUPPORTED_SRQL_ENTITIES.includes(entity),
-      `unsupported SRQL entity in manifest: ${entity}`,
+      SRQL_SUPPORTED_ENTITIES.has(entityMatch[1]),
+      `frame ${frame.id} references unsupported SRQL entity ${entityMatch[1]}`,
     )
+    assert.doesNotMatch(frame.query, /\blatest:/i, `frame ${frame.id} uses unsupported latest: filter`)
+    assert.doesNotMatch(frame.query, /\blatency_ms\b/i, `frame ${frame.id} requests unused latency_ms`)
   }
 
-  const fakeManifest = {
-    data_frames: entityMatches.map((entity, idx) => ({id: `f${idx}`, query: `in:${entity}`})),
-  }
-  assert.deepEqual(extractSrqlEntities(fakeManifest), entityMatches)
+  const interfacesFrame = manifest.data_frames.find((f) => f.id === "interfaces")
+  assert.ok(interfacesFrame, "interfaces frame must be declared")
+  assert.ok(interfacesFrame.fields.includes("uid"), "interfaces frame must project uid")
+  assert.ok(interfacesFrame.fields.includes("interface_uid"), "interfaces frame must project interface_uid")
+  assert.ok(!interfacesFrame.fields.includes("device_uid"), "interfaces frame must not request nonexistent device_uid")
 })
 
 test("utilization bands and speed-scaled stroke widths map accurately across tiers", () => {
@@ -71,14 +119,15 @@ test("utilization bands and speed-scaled stroke widths map accurately across tie
   assert.ok(w1g < w10g && w10g < w40g && w40g < w100g && w100g < w400g)
 })
 
-test("edge styling highlights packet errors and discards and switches lenses", () => {
+test("edge styling highlights packet errors and discards and switches supported lenses", () => {
+  assert.deepEqual(LENSES, ["utilization", "errors", "availability"])
+
   const cleanEdge = {
     capacity_bps: 100_000_000_000,
     rx_bps: 25_000_000_000,
     tx_bps: 10_000_000_000,
     errors_per_sec: 0,
     discards_per_sec: 0,
-    latency_ms: 18,
     status: "up",
   }
   const errorEdge = {
@@ -86,7 +135,6 @@ test("edge styling highlights packet errors and discards and switches lenses", (
     rx_bps: 85_000_000_000,
     errors_per_sec: 3.5,
     discards_per_sec: 8.0,
-    latency_ms: 95,
     status: "error",
   }
 
@@ -103,7 +151,7 @@ test("edge styling highlights packet errors and discards and switches lenses", (
 
   assert.equal(edgeStyle(errorEdge, "errors").hex, "#dc2626")
   assert.equal(edgeStyle(cleanEdge, "availability").hex, "#10b981")
-  assert.equal(edgeStyle(errorEdge, "latency").hex, "#ef4444")
+  assert.equal(edgeStyle(errorEdge, "availability").hex, "#f59e0b")
 })
 
 test("coordinate validation accepts equator and prime meridian while rejecting null island", () => {
@@ -114,7 +162,7 @@ test("coordinate validation accepts equator and prime meridian while rejecting n
   assert.equal(isValidCoordinate(35, 190), false)
 })
 
-test("site aggregation combines CPU, memory, uptime, availability, and alert counts", () => {
+test("site aggregation selects newest timestamped metric sample per device and exposes member drilldowns", () => {
   const sites = aggregateSites(
     [
       {
@@ -144,12 +192,13 @@ test("site aggregation combines CPU, memory, uptime, availability, and alert cou
       },
     ],
     [
-      {device_uid: "sr:dev-a", metric_name: "cpu_pct", value: 20},
-      {device_uid: "sr:dev-b", metric_name: "cpu_pct", value: 60},
-      {device_uid: "sr:dev-a", metric_name: "memory_pct", value: 40},
-      {device_uid: "sr:dev-b", metric_name: "memory_pct", value: 80},
-      {device_uid: "sr:dev-a", metric_name: "uptime_seconds", value: 90_000},
-      {device_uid: "sr:dev-b", metric_name: "uptime_seconds", value: 3_600},
+      {device_uid: "sr:dev-a", metric_name: "cpu_pct", value: 20, timestamp: "2026-12-31T12:00:00Z"},
+      {device_uid: "sr:dev-a", metric_name: "cpu_pct", value: 99, timestamp: "2026-12-31T11:30:00Z"},
+      {device_uid: "sr:dev-b", metric_name: "cpu_pct", value: 60, timestamp: "2026-12-31T12:00:00Z"},
+      {device_uid: "sr:dev-a", metric_name: "memory_pct", value: 40, timestamp: "2026-12-31T12:00:00Z"},
+      {device_uid: "sr:dev-b", metric_name: "memory_pct", value: 80, timestamp: "2026-12-31T12:00:00Z"},
+      {device_uid: "sr:dev-a", metric_name: "uptime_seconds", value: 90_000, timestamp: "2026-12-31T12:00:00Z"},
+      {device_uid: "sr:dev-b", metric_name: "uptime_seconds", value: 3_600, timestamp: "2026-12-31T12:00:00Z"},
     ],
   )
 
@@ -162,16 +211,106 @@ test("site aggregation combines CPU, memory, uptime, availability, and alert cou
   assert.equal(sites[0].is_available, false)
   assert.equal(sites[0].alert_count, 3)
   assert.equal(sites[0].drilldown_url, "/devices/sr%3Adev-a")
+  assert.deepEqual(
+    sites[0].devices.map((d) => d.drilldown_url),
+    ["/devices/sr%3Adev-a", "/devices/sr%3Adev-b"],
+  )
 })
 
-test("replay scrubber state transitions and view-model build from steady and degraded fixtures", () => {
+test("decodes /api/v1/topology/replay envelope and isolates historical frames from live state", () => {
   const steady = loadFixture("backbone-steady.json")
   const degraded = loadFixture("backbone-degraded.json")
 
-  let state = createReplayState(degraded.replay_frames, 0)
-  assert.equal(state.index, 0)
+  const apiEnvelope = {
+    data: {
+      live: {captured_at: "2026-12-31T12:00:00Z", edge_count: steady.live_edges.length, edges: steady.live_edges},
+      frames: degraded.replay_frames,
+      meta: {count: degraded.replay_frames.length, limit: 120},
+    },
+  }
+  const decoded = decodeTopologyReplayResponse(apiEnvelope)
+  assert.equal(decoded.frames.length, 2)
+  assert.equal(decoded.live.edges.length, 2)
+  assert.deepEqual(decodeTopologyReplayResponse({frames: degraded.replay_frames}), {
+    frames: [],
+    live: null,
+    meta: null,
+  })
+
+  // Live mode joins live edges with in:interfaces by real uid + interface_uid.
+  const liveModel = buildNetmapViewModel({
+    devices: steady.frames.find((f) => f.id === "devices").results,
+    interfaces: steady.frames.find((f) => f.id === "interfaces").results,
+    metrics: steady.frames.find((f) => f.id === "device_metrics").results,
+    edges: decoded.live.edges,
+    replayFrames: decoded.frames,
+    mode: "live",
+    lens: "utilization",
+  })
+  assert.equal(liveModel.mode, "live")
+  assert.equal(liveModel.summary.siteCount, 3)
+  assert.equal(liveModel.summary.linkCount, 2)
+  assert.equal(liveModel.summary.erroredLinks, 0)
+  assert.equal(
+    liveModel.links[0].source_drilldown_url,
+    "/devices/sr%3Abb-west-1/interfaces/ifindex%3A1",
+  )
+
+  // Selecting an empty historical frame renders 0 sites/0 links (never leaks live devices/edges/metrics).
+  const emptyHistoryFrame = {
+    id: "00000000-0000-0000-0000-000000000999",
+    captured_at: "2026-12-31T10:00:00Z",
+    nodes: [],
+    edges: [],
+  }
+  const missingMetricsFrame = {
+    id: "00000000-0000-0000-0000-000000000998",
+    captured_at: "2026-12-31T10:05:00Z",
+    nodes: [
+      {
+        uid: "sr:bb-west-1",
+        hostname: "bb-rtr-west-1.example.net",
+        site_name: "west-pop",
+        latitude: 37.7749,
+        longitude: -122.4194,
+        is_available: true,
+      },
+    ],
+    edges: [],
+  }
+
+  const emptyHistoryModel = buildNetmapViewModel({
+    devices: steady.frames.find((f) => f.id === "devices").results,
+    interfaces: steady.frames.find((f) => f.id === "interfaces").results,
+    metrics: steady.frames.find((f) => f.id === "device_metrics").results,
+    edges: decoded.live.edges,
+    replayFrames: [emptyHistoryFrame, missingMetricsFrame],
+    replayIndex: 0,
+    mode: "replay",
+  })
+  assert.equal(emptyHistoryModel.mode, "replay")
+  assert.equal(emptyHistoryModel.summary.siteCount, 0)
+  assert.equal(emptyHistoryModel.summary.linkCount, 0)
+
+  const missingMetricsModel = buildNetmapViewModel({
+    devices: steady.frames.find((f) => f.id === "devices").results,
+    metrics: steady.frames.find((f) => f.id === "device_metrics").results,
+    edges: decoded.live.edges,
+    replayFrames: [emptyHistoryFrame, missingMetricsFrame],
+    replayIndex: 1,
+    mode: "replay",
+  })
+  assert.equal(missingMetricsModel.sites.length, 1)
+  assert.equal(missingMetricsModel.sites[0].cpu_pct, null)
+  assert.equal(missingMetricsModel.sites[0].memory_pct, null)
+  assert.equal(missingMetricsModel.sites[0].uptime_seconds, null)
+
+  // Scrubber state transitions + explicit Live toggle.
+  let state = createReplayState(degraded.replay_frames, 0, "live")
+  assert.equal(state.mode, "live")
   assert.equal(state.playing, false)
   state = toggleReplayPlayback(state)
+  assert.equal(state.mode, "replay")
   assert.equal(state.playing, true)
   state = stepReplayFrame(state, 1)
   assert.equal(state.index, 1)
@@ -179,24 +318,23 @@ test("replay scrubber state transitions and view-model build from steady and deg
   assert.equal(state.index, 0)
   state = selectReplayFrame(state, 1)
   assert.equal(state.currentFrame.captured_at, "2026-12-31T12:15:00Z")
+  state = returnToLiveMode(state)
+  assert.equal(state.mode, "live")
+  assert.equal(state.playing, false)
+  assert.equal(state.currentFrame, null)
 
-  const steadyModel = buildNetmapViewModel({
-    devices: steady.frames.find((f) => f.id === "devices").results,
-    interfaces: steady.frames.find((f) => f.id === "interfaces").results,
-    replayFrames: steady.replay_frames,
-    lens: "utilization",
-  })
-  assert.equal(steadyModel.summary.siteCount, 3)
-  assert.equal(steadyModel.summary.erroredLinks, 0)
-
-  const degradedModel = buildNetmapViewModel({
-    devices: degraded.frames.find((f) => f.id === "devices").results,
-    interfaces: degraded.frames.find((f) => f.id === "interfaces").results,
+  const degradedReplayModel = buildNetmapViewModel({
     replayFrames: degraded.replay_frames,
+    replayIndex: 1,
+    mode: "replay",
     lens: "utilization",
   })
-  assert.equal(degradedModel.summary.erroredLinks, 2)
-  assert.equal(degradedModel.summary.totalAlerts, 9)
+  assert.equal(degradedReplayModel.summary.erroredLinks, 2)
+  assert.equal(degradedReplayModel.summary.totalAlerts, 9)
   assert.equal(deviceDrilldownUrl("sr:bb-east-1"), "/devices/sr%3Abb-east-1")
-  assert.equal(interfaceDrilldownUrl("sr:bb-east-1:et-0/0/1"), "/interfaces/sr%3Abb-east-1%3Aet-0%2F0%2F1")
+  assert.equal(
+    interfaceDrilldownUrl("sr:bb-east-1", "ifindex:1"),
+    "/devices/sr%3Abb-east-1/interfaces/ifindex%3A1",
+  )
+  assert.equal(interfaceDrilldownUrl("sr:bb-east-1", null), null)
 })

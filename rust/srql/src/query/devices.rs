@@ -411,7 +411,7 @@ mod geo_location_tests {
             type_id: 12,
             device_type: Some("Router".to_string()),
             name: Some("router-01".to_string()),
-            hostname: Some("router-01.example.test".to_string()),
+            hostname: Some("router-01.example.net".to_string()),
             ip: Some("192.0.2.10".to_string()),
             mac: Some("00:00:5e:00:53:20".to_string()),
             uid_alt: None,
@@ -517,7 +517,7 @@ mod geo_location_tests {
             "latitude": "0.0",
             "longitude": "30.0",
             "location_source": "netbox",
-            "location_pinned": "true"
+            "location_pinned": " true "
         }))))
         .into_json();
         assert_eq!(
@@ -529,6 +529,20 @@ mod geo_location_tests {
         assert_eq!(equator["location_source"], serde_json::json!("netbox"));
         assert_eq!(equator["location_pinned"], serde_json::json!(true));
         assert_eq!(equator["has_location"], serde_json::json!(true));
+
+        for non_true in ["yes", "1", "false", ""] {
+            let unpinned = sample_device(Some(DbJson(serde_json::json!({
+                "latitude": 51.5,
+                "longitude": 0.0,
+                "location_pinned": non_true
+            }))))
+            .into_json();
+            assert_eq!(
+                unpinned["location_pinned"],
+                serde_json::json!(false),
+                "expected location_pinned={non_true:?} to project false"
+            );
+        }
 
         let prime_meridian = sample_device(Some(DbJson(serde_json::json!({
             "latitude": 51.5,
@@ -578,7 +592,6 @@ mod geo_location_tests {
                 37.77,
                 3_218.688,
             ),
-            ("in:devices near:37.77,-122.42,3nm", -122.42, 37.77, 5_556.0),
             ("in:devices near:37.77,-122.42,25", -122.42, 37.77, 25_000.0),
         ];
 
@@ -613,7 +626,7 @@ mod geo_location_tests {
         assert!(combined_sql.contains("location IS NOT NULL"));
         assert!(
             combined_sql
-                .contains("LOWER(COALESCE(metadata->>'location_pinned', 'false')) = 'true'")
+                .contains("LOWER(BTRIM(COALESCE(metadata->>'location_pinned', 'false'))) = 'true'")
         );
         assert!(combined_sql.contains("metadata->>'location_source'"));
         assert!(combined_sql.contains("metadata->>'site_code'"));
@@ -626,7 +639,9 @@ mod geo_location_tests {
         .expect("false geo bool filters translate");
         assert!(false_sql.contains("location IS NULL"));
         assert!(
-            false_sql.contains("LOWER(COALESCE(metadata->>'location_pinned', 'false')) <> 'true'")
+            false_sql.contains(
+                "LOWER(BTRIM(COALESCE(metadata->>'location_pinned', 'false'))) <> 'true'"
+            )
         );
         assert_eq!(false_params.len(), 2);
     }
@@ -639,7 +654,7 @@ mod geo_location_tests {
             "ST_DWithin(location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)"
         ));
         assert!(sql.contains("location IS NOT NULL"));
-        assert!(sql.contains("LOWER(COALESCE(metadata->>'location_pinned', 'false')) = 'true'"));
+        assert!(sql.contains("LOWER(BTRIM(COALESCE(metadata->>'location_pinned', 'false'))) = 'true'"));
         assert!(sql.contains("metadata->>'location_source' = $4"));
         assert!(sql.contains("metadata->>'site_code' = $5"));
         assert!(sql.contains("metadata->>'site_name' = $6"));
@@ -659,6 +674,7 @@ mod geo_location_tests {
             "in:devices near:37.77,-122.42,abc",
             "in:devices near:37.77,-122.42",
             "in:devices near:37.77,-122.42,25000km",
+            "in:devices near:37.77,-122.42,3nm",
             "in:devices near:>=37.77,-122.42,10km",
         ];
 

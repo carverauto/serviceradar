@@ -69,6 +69,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
       |> assign(:device_row, device_row)
       |> assign(:rdp_desktop_target, rdp_desktop_target)
       |> assign(:can_edit, edit_access.can_edit)
+      |> assign(
+        :can_edit_location,
+        RBAC.can?(assigns.current_scope, "devices.update") and
+          is_map(device_row) and
+          Map.get(device_row, "uid") == assigns.device_uid
+      )
       |> assign(:edit_disabled_reason, if(edit_access.show_disabled, do: edit_access.reason))
       |> assign(:can_manage, can_manage_device?(assigns.current_scope))
       |> assign(:can_console, can_console_device?(assigns.current_scope))
@@ -179,6 +185,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             source_retirement={@source_retirement}
             editing={@editing}
             can_edit={@can_edit}
+            can_edit_location={@can_edit_location}
             snmp_polling_source={@snmp_polling_source}
             timezone={@current_scope.user.timezone || "Etc/UTC"}
           />

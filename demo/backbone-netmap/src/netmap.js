@@ -1,19 +1,10 @@
 // Pure view-model and styling logic for the Backbone NetMap reference package.
 // Framework-free so unit tests run directly with `node --test`.
 
-export const SUPPORTED_SRQL_ENTITIES = Object.freeze([
-  "devices",
-  "interfaces",
-  "timeseries_metrics",
-  "snmp_metrics",
-  "gnmi_metrics",
-])
-
 export const LENSES = Object.freeze([
   "utilization",
   "errors",
   "availability",
-  "latency",
 ])
 
 export const UTILIZATION_BANDS = Object.freeze([
@@ -37,7 +28,6 @@ export function isValidCoordinate(lat, lon) {
   if (typeof lat !== "number" || typeof lon !== "number") return false
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return false
-  // Reject only Null Island (0, 0); equator (0, lon) and prime meridian (lat, 0) are valid.
   if (lat === 0 && lon === 0) return false
   return true
 }
@@ -48,10 +38,31 @@ function toFiniteNumber(value) {
   return Number.isFinite(num) ? num : null
 }
 
+function parseTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Date.parse(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
 function clampPct(value) {
   const num = toFiniteNumber(value)
   if (num === null) return 0
   return Math.max(0, Math.min(100, Math.round(num * 100) / 100))
+}
+
+export function decodeTopologyReplayResponse(payload) {
+  const envelope = payload && typeof payload === "object" ? payload.data : null
+  if (!envelope || typeof envelope !== "object") {
+    return {frames: [], live: null, meta: null}
+  }
+
+  const frames = Array.isArray(envelope.frames) ? envelope.frames : []
+  const live = envelope.live && typeof envelope.live === "object" ? envelope.live : null
+  const meta = envelope.meta && typeof envelope.meta === "object" ? envelope.meta : null
+  return {frames, live, meta}
 }
 
 export function utilizationBand(utilizationPct) {
@@ -109,7 +120,6 @@ export function edgeStyle(edge, lens = "utilization") {
   const strokeWidth = linkStrokeWidth(edge?.capacity_bps)
   const errored = hasErrorAlert(edge)
   const status = String(edge?.status || "up").toLowerCase()
-  const latencyMs = toFiniteNumber(edge?.latency_ms)
 
   let color = band.rgba
   let hex = band.hex
@@ -139,24 +149,6 @@ export function edgeStyle(edge, lens = "utilization") {
       hex = "#10b981"
       label = "up"
     }
-  } else if (activeLens === "latency") {
-    if (latencyMs === null) {
-      color = [100, 116, 139, 140]
-      hex = "#64748b"
-      label = "n/a"
-    } else if (latencyMs >= 60) {
-      color = [239, 68, 68, 245]
-      hex = "#ef4444"
-      label = `${latencyMs.toFixed(1)} ms`
-    } else if (latencyMs >= 30) {
-      color = [245, 158, 11, 235]
-      hex = "#f59e0b"
-      label = `${latencyMs.toFixed(1)} ms`
-    } else {
-      color = [37, 99, 235, 225]
-      hex = "#2563eb"
-      label = `${latencyMs.toFixed(1)} ms`
-    }
   }
 
   return {
@@ -181,10 +173,11 @@ export function deviceDrilldownUrl(uid) {
   return `/devices/${encodeURIComponent(clean)}`
 }
 
-export function interfaceDrilldownUrl(uid) {
-  const clean = String(uid || "").trim()
-  if (!clean) return null
-  return `/interfaces/${encodeURIComponent(clean)}`
+export function interfaceDrilldownUrl(deviceUid, interfaceUid) {
+  const cleanDevice = String(deviceUid || "").trim()
+  const cleanInterface = String(interfaceUid || "").trim()
+  if (!cleanDevice || !cleanInterface) return null
+  return `/devices/${encodeURIComponent(cleanDevice)}/interfaces/${encodeURIComponent(cleanInterface)}`
 }
 
 export function formatUptime(uptimeSeconds) {
@@ -200,14 +193,95 @@ export function formatUptime(uptimeSeconds) {
 function indexMetricsByDevice(metricsRows = []) {
   const map = new Map()
   for (const row of metricsRows) {
-    const uid = String(row?.device_uid || row?.uid || row?.tags?.device_uid || "").trim()
+    const uid = String(row?.device_uid || row?.device_id || row?.uid || row?.tags?.device_uid || "").trim()
     const metricName = String(row?.metric_name || "").trim()
     const value = toFiniteNumber(row?.value)
     if (!uid || !metricName || value === null) continue
-    if (!map.has(uid)) map.set(uid, {})
-    map.get(uid)[metricName] = value
+
+    const ts = parseTimestampMs(row?.timestamp)
+    if (!map.has(uid)) map.set(uid, new Map())
+    const perDevice = map.get(uid)
+    const existing = perDevice.get(metricName)
+
+    if (!existing) {
+      perDevice.set(metricName, {value, ts})
+    } else if (ts !== null && (existing.ts === null || ts > existing.ts)) {
+      perDevice.set(metricName, {value, ts})
+    }
   }
-  return map
+
+  const result = new Map()
+  for (const [uid, perDevice] of map.entries()) {
+    const flat = {}
+    for (const [metricName, entry] of perDevice.entries()) {
+      flat[metricName] = entry.value
+    }
+    result.set(uid, flat)
+  }
+  return result
+}
+
+function indexInterfaces(interfaces = []) {
+  const byName = new Map()
+  const byIndex = new Map()
+
+  for (const iface of interfaces) {
+    const deviceUid = String(iface?.uid || iface?.device_id || "").trim()
+    if (!deviceUid) continue
+
+    const ifName = String(iface?.if_name || "").trim()
+    const ifIndex = toFiniteNumber(iface?.if_index)
+    if (ifName) byName.set(`${deviceUid}::${ifName}`, iface)
+    if (ifIndex !== null) byIndex.set(`${deviceUid}::${ifIndex}`, iface)
+  }
+
+  return {byName, byIndex}
+}
+
+function matchInterface(index, deviceUid, ifName, ifIndex) {
+  if (!deviceUid) return null
+  const cleanName = String(ifName || "").trim()
+  if (cleanName) {
+    const found = index.byName.get(`${deviceUid}::${cleanName}`)
+    if (found) return found
+  }
+  const parsedIdx = toFiniteNumber(ifIndex)
+  if (parsedIdx !== null) {
+    const found = index.byIndex.get(`${deviceUid}::${parsedIdx}`)
+    if (found) return found
+  }
+  return null
+}
+
+function enrichLiveEdgesWithInterfaces(edges = [], interfaces = []) {
+  if (!Array.isArray(edges) || edges.length === 0) return []
+  const ifaceIndex = indexInterfaces(interfaces)
+
+  return edges.map((edge) => {
+    const sourceUid = String(edge?.source_uid || "").trim()
+    const targetUid = String(edge?.target_uid || "").trim()
+    const sourceIface = matchInterface(ifaceIndex, sourceUid, edge?.source_if, edge?.source_if_index)
+    const targetIface = matchInterface(ifaceIndex, targetUid, edge?.target_if, edge?.target_if_index)
+
+    const existingCapacity = toFiniteNumber(edge?.capacity_bps)
+    const fallbackCapacity =
+      toFiniteNumber(sourceIface?.speed_bps) ??
+      toFiniteNumber(sourceIface?.if_speed) ??
+      toFiniteNumber(targetIface?.speed_bps) ??
+      toFiniteNumber(targetIface?.if_speed)
+
+    const existingErrors = toFiniteNumber(edge?.errors_per_sec)
+    const ifaceErrors =
+      (toFiniteNumber(sourceIface?.in_errors) ?? 0) + (toFiniteNumber(sourceIface?.out_errors) ?? 0)
+
+    return {
+      ...edge,
+      source_if_uid: edge?.source_if_uid || sourceIface?.interface_uid || null,
+      target_if_uid: edge?.target_if_uid || targetIface?.interface_uid || null,
+      capacity_bps: existingCapacity && existingCapacity > 0 ? existingCapacity : (fallbackCapacity ?? 0),
+      errors_per_sec: existingErrors !== null && existingErrors > 0 ? existingErrors : ifaceErrors,
+    }
+  })
 }
 
 export function aggregateSites(devices = [], metricsRows = []) {
@@ -328,8 +402,8 @@ export function buildDirectionalLinks(edges = [], sites = [], lens = "utilizatio
 
     const [start, end] = offsetSegment(sourceCoord, targetCoord)
     const style = edgeStyle(edge, lens)
-    const sourceIfUid = edge?.source_if_uid || (edge?.source_if ? `${sourceUid}:${edge.source_if}` : sourceUid)
-    const targetIfUid = edge?.target_if_uid || (edge?.target_if ? `${targetUid}:${edge.target_if}` : targetUid)
+    const sourceIfUid = String(edge?.source_if_uid || "").trim() || null
+    const targetIfUid = String(edge?.target_if_uid || "").trim() || null
 
     links.push({
       id: `${sourceUid}:${edge?.source_if || "0"}->${targetUid}:${edge?.target_if || "0"}`,
@@ -337,6 +411,8 @@ export function buildDirectionalLinks(edges = [], sites = [], lens = "utilizatio
       target_uid: targetUid,
       source_if: edge?.source_if || null,
       target_if: edge?.target_if || null,
+      source_if_uid: sourceIfUid,
+      target_if_uid: targetIfUid,
       source_position: start,
       target_position: end,
       capacity_bps: toFiniteNumber(edge?.capacity_bps) ?? 0,
@@ -344,11 +420,10 @@ export function buildDirectionalLinks(edges = [], sites = [], lens = "utilizatio
       tx_bps: toFiniteNumber(edge?.tx_bps) ?? 0,
       errors_per_sec: toFiniteNumber(edge?.errors_per_sec) ?? 0,
       discards_per_sec: toFiniteNumber(edge?.discards_per_sec) ?? 0,
-      latency_ms: toFiniteNumber(edge?.latency_ms),
       status: String(edge?.status || "up").toLowerCase(),
       style,
-      source_drilldown_url: interfaceDrilldownUrl(sourceIfUid),
-      target_drilldown_url: interfaceDrilldownUrl(targetIfUid),
+      source_drilldown_url: interfaceDrilldownUrl(sourceUid, sourceIfUid),
+      target_drilldown_url: interfaceDrilldownUrl(targetUid, targetIfUid),
       source_device_url: deviceDrilldownUrl(sourceUid),
       target_device_url: deviceDrilldownUrl(targetUid),
     })
@@ -357,31 +432,45 @@ export function buildDirectionalLinks(edges = [], sites = [], lens = "utilizatio
   return links
 }
 
-export function createReplayState(frames = [], initialIndex = null) {
+export function createReplayState(frames = [], initialIndex = null, mode = "live") {
   const safeFrames = Array.isArray(frames) ? frames : []
   const maxIndex = Math.max(0, safeFrames.length - 1)
   const index =
     initialIndex === null || initialIndex === undefined
       ? maxIndex
       : Math.max(0, Math.min(maxIndex, Math.floor(initialIndex)))
+  const resolvedMode = mode === "replay" && safeFrames.length > 0 ? "replay" : "live"
 
   return {
     frames: safeFrames,
     index,
+    mode: resolvedMode,
     playing: false,
-    currentFrame: safeFrames[index] || null,
+    currentFrame: resolvedMode === "replay" ? (safeFrames[index] || null) : null,
   }
 }
 
 export function selectReplayFrame(state, nextIndex) {
   if (!state || !Array.isArray(state.frames) || state.frames.length === 0) {
-    return createReplayState([], 0)
+    return createReplayState([], 0, "live")
   }
   const bounded = Math.max(0, Math.min(state.frames.length - 1, Math.floor(Number(nextIndex) || 0)))
   return {
     ...state,
+    mode: "replay",
     index: bounded,
     currentFrame: state.frames[bounded],
+  }
+}
+
+export function returnToLiveMode(state) {
+  const frames = Array.isArray(state?.frames) ? state.frames : []
+  return {
+    ...state,
+    frames,
+    mode: "live",
+    playing: false,
+    currentFrame: null,
   }
 }
 
@@ -399,7 +488,11 @@ export function stepReplayFrame(state, delta = 1) {
 
 export function toggleReplayPlayback(state) {
   if (!state || state.frames.length <= 1) return {...state, playing: false}
-  return {...state, playing: !state.playing}
+  const nextPlaying = !state.playing
+  if (nextPlaying) {
+    return {...selectReplayFrame(state, state.index), playing: true}
+  }
+  return {...state, playing: false}
 }
 
 export function buildNetmapViewModel({
@@ -409,14 +502,24 @@ export function buildNetmapViewModel({
   edges = [],
   replayFrames = [],
   replayIndex = null,
+  mode = "live",
   lens = "utilization",
 } = {}) {
-  const replay = createReplayState(replayFrames, replayIndex)
-  const activeNodes = replay.currentFrame?.nodes?.length ? replay.currentFrame.nodes : devices
-  const activeEdges = replay.currentFrame?.edges?.length ? replay.currentFrame.edges : edges
+  const replay = createReplayState(replayFrames, replayIndex, mode)
+  const inReplay = replay.mode === "replay" && replay.currentFrame !== null
   const activeLens = LENSES.includes(lens) ? lens : "utilization"
 
-  const sites = aggregateSites(activeNodes, metrics)
+  const activeNodes = inReplay
+    ? (Array.isArray(replay.currentFrame.nodes) ? replay.currentFrame.nodes : [])
+    : (Array.isArray(devices) ? devices : [])
+
+  const activeEdges = inReplay
+    ? (Array.isArray(replay.currentFrame.edges) ? replay.currentFrame.edges : [])
+    : enrichLiveEdgesWithInterfaces(edges, interfaces)
+
+  const activeMetrics = inReplay ? [] : (Array.isArray(metrics) ? metrics : [])
+
+  const sites = aggregateSites(activeNodes, activeMetrics)
   const links = buildDirectionalLinks(activeEdges, sites, activeLens)
 
   const erroredLinks = links.filter((link) => link.style.hasErrors).length
@@ -427,6 +530,7 @@ export function buildNetmapViewModel({
       : Math.round((links.reduce((sum, link) => sum + link.style.utilizationPct, 0) / links.length) * 10) / 10
 
   return {
+    mode: inReplay ? "replay" : "live",
     activeLens,
     lenses: LENSES,
     legend: UTILIZATION_BANDS,
@@ -444,18 +548,6 @@ export function buildNetmapViewModel({
   }
 }
 
-export function extractSrqlEntities(manifest) {
-  const frames = manifest?.data_frames || []
-  const entities = []
-  for (const frame of frames) {
-    const query = String(frame?.query || "")
-    const match = query.match(/\bin:([a-z0-9_]+)/i)
-    if (match) entities.push(match[1])
-  }
-  return entities
-}
-
-// Equirectangular projection for the token-free SVG fallback basemap.
 export function projectGeoPoint(lat, lon, bounds, width = 800, height = 420, padding = 48) {
   const spanLon = Math.max(1, bounds.maxLon - bounds.minLon)
   const spanLat = Math.max(1, bounds.maxLat - bounds.minLat)

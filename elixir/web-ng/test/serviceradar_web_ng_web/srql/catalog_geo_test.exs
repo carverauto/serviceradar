@@ -5,10 +5,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogGeoTest do
 
   @moduletag :db_free
 
-  @geo_fields ~w(
-    location
-    latitude
-    longitude
+  @executable_geo_filters ~w(
     site_code
     site_name
     location_source
@@ -17,17 +14,41 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogGeoTest do
     near
   )
 
-  test "devices catalog advertises geographic fields, pin status, and near filter" do
+  @projected_geo_fields ~w(
+    location
+    latitude
+    longitude
+    site_code
+    site_name
+    location_source
+    location_pinned
+    has_location
+  )
+
+  test "devices catalog exposes only executable geo filters while advertising all projected geo result fields" do
     devices = Catalog.entity("devices")
 
-    for field <- @geo_fields do
+    for field <- @executable_geo_filters do
       assert field in devices.filter_fields, "expected #{field} in devices.filter_fields"
+    end
+
+    for unsupported_filter <- ~w(location latitude longitude) do
+      refute unsupported_filter in devices.filter_fields,
+             "unexpected non-filterable field #{unsupported_filter} in devices.filter_fields"
+
+      refute unsupported_filter in Map.get(devices, :numeric_fields, []),
+             "unexpected numeric filter #{unsupported_filter} in devices.numeric_fields"
+    end
+
+    structured_devices = Catalog.structured()["entities"]["devices"]
+
+    for projected <- @projected_geo_fields do
+      assert projected in structured_devices["result_fields"],
+             "expected #{projected} in devices structured result_fields"
     end
 
     assert "location_pinned" in devices.boolean_fields
     assert "has_location" in devices.boolean_fields
-    assert "latitude" in devices.numeric_fields
-    assert "longitude" in devices.numeric_fields
     assert "near" in devices.exact_fields
 
     assert devices.known_values["location_source"] == [
@@ -44,7 +65,5 @@ defmodule ServiceRadarWebNGWeb.SRQL.CatalogGeoTest do
     assert Catalog.filter_ops(devices, "near") == ["equals", "not_equals"]
     assert Catalog.filter_ops(devices, "location_pinned") == ["equals", "not_equals"]
     assert Catalog.filter_ops(devices, "has_location") == ["equals", "not_equals"]
-    assert Catalog.filter_ops(devices, "latitude") == ["equals", "not_equals", "gt", "gte", "lt", "lte"]
-    assert Catalog.filter_ops(devices, "longitude") == ["equals", "not_equals", "gt", "gte", "lt", "lte"]
   end
 end

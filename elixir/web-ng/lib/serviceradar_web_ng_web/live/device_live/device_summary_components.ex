@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
   attr(:source_retirement, :map, default: nil)
   attr(:editing, :boolean, default: false)
   attr(:can_edit, :boolean, default: false)
+  attr(:can_edit_location, :boolean, default: false)
   attr(:snmp_polling_source, :map, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")
 
@@ -72,7 +73,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
             </div>
             <DeviceLocationComponents.device_location_summary_block
               device_row={@device_row}
-              can_edit={@can_edit}
+              can_edit={@can_edit_location}
               device_deleted={@device_deleted}
             />
           </div>

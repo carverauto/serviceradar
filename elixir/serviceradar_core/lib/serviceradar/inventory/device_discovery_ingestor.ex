@@ -1083,19 +1083,25 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   end
 
   defp incoming_coordinates(location, metadata) when is_map(location) do
-    if has_any_key?(location, ["latitude", "lat", "longitude", "lon", "lng"]) do
-      {value_for(location, ["latitude", "lat"]), value_for(location, ["longitude", "lon", "lng"])}
-    else
-      {Map.get(metadata, "latitude"), Map.get(metadata, "longitude")}
+    loc_lat = value_for(location, ["latitude", "lat"])
+    loc_lon = value_for(location, ["longitude", "lon", "lng"])
+    meta_lat = Map.get(metadata, "latitude")
+    meta_lon = Map.get(metadata, "longitude")
+
+    cond do
+      not is_nil(loc_lat) and not is_nil(loc_lon) ->
+        {loc_lat, loc_lon}
+
+      not is_nil(meta_lat) and not is_nil(meta_lon) ->
+        {meta_lat, meta_lon}
+
+      true ->
+        {loc_lat, loc_lon}
     end
   end
 
   defp incoming_coordinates(_location, metadata) do
     {Map.get(metadata, "latitude"), Map.get(metadata, "longitude")}
-  end
-
-  defp has_any_key?(map, keys) when is_map(map) do
-    Enum.any?(keys, fn key -> Map.has_key?(map, key) or Map.has_key?(map, to_string(key)) end)
   end
 
   defp value_for(map, keys) do

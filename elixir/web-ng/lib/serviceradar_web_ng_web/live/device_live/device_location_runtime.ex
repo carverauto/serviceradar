@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   def assign_defaults(socket) do
     socket
     |> assign(:location_modal_open, false)
+    |> assign(:location_target_uid, nil)
     |> assign(:location_form, to_form(default_form_params(), as: :location))
     |> assign(:location_error, nil)
     |> assign(:location_mapbox, %{})
@@ -25,22 +26,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "devices.update") do
-      device_row = current_device_row(socket)
-      loc = DeviceLocation.extract(device_row)
+      case resolve_verified_device(socket) do
+        {:ok, uid, device_row} ->
+          loc = DeviceLocation.extract(device_row)
 
-      params = %{
-        "latitude" => format_coord_input(loc.latitude),
-        "longitude" => format_coord_input(loc.longitude),
-        "site_name" => loc.site_name || "",
-        "site_code" => loc.site_code || "",
-        "location_pinned" => if(is_nil(loc.location), do: true, else: loc.location_pinned)
-      }
+          params = %{
+            "latitude" => format_coord_input(loc.latitude),
+            "longitude" => format_coord_input(loc.longitude),
+            "site_name" => loc.site_name || "",
+            "site_code" => loc.site_code || "",
+            "location_pinned" => if(is_nil(loc.location), do: true, else: loc.location_pinned)
+          }
 
-      socket
-      |> assign(:location_mapbox, load_mapbox_settings(scope))
-      |> assign(:location_form, to_form(params, as: :location))
-      |> assign(:location_error, nil)
-      |> assign(:location_modal_open, true)
+          socket
+          |> assign(:location_target_uid, uid)
+          |> assign(:location_mapbox, load_mapbox_settings(scope))
+          |> assign(:location_form, to_form(params, as: :location))
+          |> assign(:location_error, nil)
+          |> assign(:location_modal_open, true)
+
+        {:error, message} ->
+          put_flash(socket, :error, message)
+      end
     else
       put_flash(socket, :error, "You do not have permission to update device location")
     end
@@ -49,6 +56,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   def close_modal(socket) do
     socket
     |> assign(:location_modal_open, false)
+    |> assign(:location_target_uid, nil)
     |> assign(:location_error, nil)
   end
 
@@ -73,72 +81,88 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
 
   def save(socket, params) when is_map(params) do
     scope = socket.assigns.current_scope
-    uid = socket.assigns.device_uid
 
-    attrs = %{
-      "latitude" => Map.get(params, "latitude"),
-      "longitude" => Map.get(params, "longitude"),
-      "site_name" => Map.get(params, "site_name"),
-      "site_code" => Map.get(params, "site_code"),
-      "location_pinned" => parse_checkbox(Map.get(params, "location_pinned"))
-    }
+    with {:ok, uid} <- verified_mutation_uid(socket) do
+      attrs = %{
+        "latitude" => Map.get(params, "latitude"),
+        "longitude" => Map.get(params, "longitude"),
+        "site_name" => Map.get(params, "site_name"),
+        "site_code" => Map.get(params, "site_code"),
+        "location_pinned" => parse_checkbox(Map.get(params, "location_pinned"))
+      }
 
-    case service().update(scope, uid, attrs) do
-      {:ok, view} ->
-        socket
-        |> patch_device_row_location(view)
-        |> assign(:location_modal_open, false)
-        |> assign(:location_error, nil)
-        |> put_flash(:info, "Device location saved")
+      case service().update(scope, uid, attrs) do
+        {:ok, view} ->
+          socket
+          |> patch_device_row_location(uid, view)
+          |> assign(:location_modal_open, false)
+          |> assign(:location_target_uid, nil)
+          |> assign(:location_error, nil)
+          |> put_flash(:info, "Device location saved")
 
-      {:error, :forbidden} ->
-        assign(socket, :location_error, "You do not have permission to update device location")
+        {:error, :forbidden} ->
+          assign(socket, :location_error, "You do not have permission to update device location")
 
-      {:error, :not_found} ->
-        assign(socket, :location_error, "Device not found")
+        {:error, :not_found} ->
+          assign(socket, :location_error, "Device not found")
 
-      {:error, reason} when is_atom(reason) ->
-        assign(socket, :location_error, DeviceLocation.format_validation_error(reason))
+        {:error, reason} when is_atom(reason) ->
+          assign(socket, :location_error, DeviceLocation.format_validation_error(reason))
 
-      {:error, reason} ->
-        assign(socket, :location_error, "Failed to save location: #{inspect(reason)}")
+        {:error, reason} ->
+          assign(socket, :location_error, "Failed to save location: #{inspect(reason)}")
+      end
+    else
+      {:error, message} ->
+        assign(socket, :location_error, message)
     end
   end
 
   def clear(socket) do
     scope = socket.assigns.current_scope
-    uid = socket.assigns.device_uid
 
-    case service().clear(scope, uid) do
-      {:ok, view} ->
-        socket
-        |> patch_device_row_location(view)
-        |> assign(:location_modal_open, false)
-        |> assign(:location_error, nil)
-        |> put_flash(:info, "Device location cleared")
+    with {:ok, uid} <- verified_mutation_uid(socket) do
+      case service().clear(scope, uid) do
+        {:ok, view} ->
+          socket
+          |> patch_device_row_location(uid, view)
+          |> assign(:location_modal_open, false)
+          |> assign(:location_target_uid, nil)
+          |> assign(:location_error, nil)
+          |> put_flash(:info, "Device location cleared")
 
-      {:error, :forbidden} ->
-        assign(socket, :location_error, "You do not have permission to clear device location")
+        {:error, :forbidden} ->
+          assign(socket, :location_error, "You do not have permission to clear device location")
 
-      {:error, :not_found} ->
-        assign(socket, :location_error, "Device not found")
+        {:error, :not_found} ->
+          assign(socket, :location_error, "Device not found")
 
-      {:error, reason} ->
-        assign(socket, :location_error, "Failed to clear location: #{inspect(reason)}")
+        {:error, reason} ->
+          assign(socket, :location_error, "Failed to clear location: #{inspect(reason)}")
+      end
+    else
+      {:error, message} ->
+        assign(socket, :location_error, message)
     end
   end
 
-  defp patch_device_row_location(socket, view) do
+  defp patch_device_row_location(socket, target_uid, view) do
     updated_results =
       Enum.map(socket.assigns.results || [], fn
-        row when is_map(row) -> apply_view_to_row(row, view)
-        other -> other
+        row when is_map(row) ->
+          if row_uid(row) == target_uid, do: apply_view_to_row(row, view), else: row
+
+        other ->
+          other
       end)
 
     updated_device_row =
       case Map.get(socket.assigns, :device_row) do
-        row when is_map(row) -> apply_view_to_row(row, view)
-        other -> other
+        row when is_map(row) ->
+          if row_uid(row) == target_uid, do: apply_view_to_row(row, view), else: row
+
+        other ->
+          other
       end
 
     socket
@@ -176,10 +200,54 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   defp put_or_delete(map, key, nil), do: Map.delete(map, key)
   defp put_or_delete(map, key, value), do: Map.put(map, key, value)
 
-  defp current_device_row(socket) do
-    Map.get(socket.assigns, :device_row) ||
-      List.first(Enum.filter(socket.assigns.results || [], &is_map/1))
+  defp resolve_verified_device(socket) do
+    page_uid = normalize_uid(Map.get(socket.assigns, :device_uid))
+    row = displayed_device_row(socket)
+    displayed_uid = row_uid(row)
+
+    cond do
+      is_nil(row) or is_nil(displayed_uid) ->
+        {:error, "No device is currently loaded for location editing"}
+
+      not is_nil(page_uid) and displayed_uid != page_uid ->
+        {:error, "Displayed device does not match the current device page"}
+
+      true ->
+        {:ok, displayed_uid, row}
+    end
   end
+
+  defp verified_mutation_uid(socket) do
+    bound_uid = normalize_uid(Map.get(socket.assigns, :location_target_uid))
+
+    with {:ok, displayed_uid, _row} <- resolve_verified_device(socket) do
+      if is_nil(bound_uid) or bound_uid == displayed_uid do
+        {:ok, displayed_uid}
+      else
+        {:error, "Displayed device changed while the location editor was open"}
+      end
+    end
+  end
+
+  defp displayed_device_row(socket) do
+    List.first(Enum.filter(socket.assigns.results || [], &is_map/1)) ||
+      Map.get(socket.assigns, :device_row)
+  end
+
+  defp row_uid(%{} = row) do
+    normalize_uid(Map.get(row, "uid") || Map.get(row, :uid))
+  end
+
+  defp row_uid(_other), do: nil
+
+  defp normalize_uid(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_uid(_other), do: nil
 
   defp load_mapbox_settings(scope) do
     case MapboxSettings.get_settings(scope: scope, not_found_error?: false) do

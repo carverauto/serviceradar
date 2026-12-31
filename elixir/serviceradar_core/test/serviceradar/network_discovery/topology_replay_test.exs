@@ -14,7 +14,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayTest do
           site_name: "east-pop",
           latitude: 40.7128,
           longitude: -74.006,
-          cpu_pct: 42.345,
+          cpu_pct: 42.346,
           memory_pct: 61.2,
           uptime_seconds: 86_400,
           is_available: true,
@@ -53,6 +53,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayTest do
           target_uid: "sr:rtr-equator",
           source_if: "et-0/0/1",
           target_if: "et-0/0/2",
+          source_if_uid: "ifindex:1",
+          target_if_uid: "ifindex:2",
           capacity_bps: 100_000_000_000,
           rx_bps: 45_000_000_000,
           tx_bps: 82_500_000_000,
@@ -116,6 +118,8 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayTest do
       assert error_edge["utilization_pct"] == 82.5
       assert error_edge["errors_per_sec"] == 2.0
       assert error_edge["discards_per_sec"] == 2.25
+      assert error_edge["source_if_uid"] == "ifindex:1"
+      assert error_edge["target_if_uid"] == "ifindex:2"
       assert error_edge["status"] == "error"
 
       zero_cap_edge = Enum.find(payload.edges, &(&1["source_uid"] == "sr:rtr-equator"))
@@ -256,6 +260,25 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayTest do
       assert response.meta.end == "2026-12-31T12:00:00Z"
       assert hd(response.frames).captured_at == "2026-12-31T10:30:00.000000Z"
       assert hd(response.frames).nodes == [%{"uid" => "sr:a"}]
+    end
+  end
+
+  describe "maybe_record_snapshot_async/3" do
+    test "skips when disabled, empty, or task supervisor is not started" do
+      assert :disabled =
+               TopologyReplay.maybe_record_snapshot_async([%{uid: "sr:a"}], [], enabled: false)
+
+      assert :skipped =
+               TopologyReplay.maybe_record_snapshot_async([], [],
+                 enabled: true,
+                 task_supervisor: :nonexistent_topology_replay_supervisor
+               )
+
+      assert :skipped =
+               TopologyReplay.maybe_record_snapshot_async([%{uid: "sr:a"}], [],
+                 enabled: true,
+                 task_supervisor: :nonexistent_topology_replay_supervisor
+               )
     end
   end
 end
