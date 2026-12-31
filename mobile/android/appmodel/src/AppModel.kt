@@ -213,6 +213,8 @@ class AppModel(
     }
 
     private fun check(input: String, address: InstallationAddress) = begin(AppState.Checking(input, address)) {
+        // A different, valid address replaces the provisional one even if discovery fails.
+        discardProvisionalIf { it.newAddress != address }
         val endpoints = connections.discover(address)
         // An installation with this address may be on its way out.
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
@@ -231,13 +233,17 @@ class AppModel(
     private suspend fun activate(id: UUID) {
         // A provisional sign-in leaves the previous installation active in the registry.
         // Returning to it must still retire the provisional request across restarts.
+        discardProvisionalIf { it.installationId != id }
+        if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
+    }
+
+    private suspend fun discardProvisionalIf(mismatch: (PendingSignIn) -> Boolean) {
         val waiting = pending
-        if (waiting?.newAddress != null && waiting.installationId != id) {
+        if (waiting?.newAddress != null && mismatch(waiting)) {
             // Keep the request until deletion succeeds so a failed switch can be retried.
             stored { storage.pendingSignIn.delete() }
             pending = null
         }
-        if (saved(id) != null && saved.load().activeId != id) saved.update { it.select(id, clock.instant()) }
     }
 
     /** An exchange can finish while a different installation is on screen. */

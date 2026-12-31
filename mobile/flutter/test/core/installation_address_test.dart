@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/core/models/dashboard_link.dart';
 import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 
@@ -123,6 +124,38 @@ void main() {
       }
     },
   );
+
+  test('manual hosts with underscores round-trip and keep dashboard links', () {
+    const saved = 'https://host_01.example.com';
+    final installation = Uri.parse(saved);
+    expect(
+      ServiceRadarApi.normalizeServerAddress('Host_01.example.com'),
+      installation,
+    );
+    expect(
+      ServiceRadarApi.normalizeServerAddress(formatDisplayServerAddress(saved)),
+      installation,
+    );
+    expect(
+      ServiceRadarApi.normalizeServerAddress(saved, scanned: true),
+      isNull,
+    );
+    expect(
+      dashboardLink(
+        installation: installation,
+        kind: 'package',
+        id: 'energy',
+        path: '/dashboards/energy',
+      ),
+      Uri.parse('$saved/dashboards/energy'),
+    );
+    for (final label in ['-host_01', 'host_01-', 'host${'_' * 60}']) {
+      expect(
+        ServiceRadarApi.normalizeServerAddress('$label.example.com'),
+        isNull,
+      );
+    }
+  });
 
   test('manual prefixes survive saving and reject incomplete UTF-8', () {
     Uri? parse(String input) => ServiceRadarApi.normalizeServerAddress(input);

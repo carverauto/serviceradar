@@ -120,6 +120,44 @@ class BrowserSignInTest {
     }
 
     @Test
+    fun enteringADifferentAddressDiscardsTheOldAnswerEvenWhenDiscoveryFails() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val saved = checkNotNull(phone.app.registry.value?.activeId)
+        val answer = other.approve(phone.askToSignIn())
+        phone.app.browserClosed()
+        phone.app.cancelAdding()
+        phone.app.connect("host03.example.com")
+        val failure = (phone.settle() as AppState.Connect).problem as ConnectProblem.CheckFailed
+        assertEquals(Problem.OFFLINE, failure.failure.problem)
+
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("/oauth/token" !in other.paths)
+        assertNull(phone.storage.texts["pending"])
+    }
+
+    @Test
+    fun invalidInputAndRetryingTheSameAddressKeepTheBrowserAnswer() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val provisional = checkNotNull(phone.state.installation).id
+        val answer = other.approve(phone.askToSignIn())
+        phone.app.browserClosed()
+        phone.app.cancelAdding()
+        phone.app.connect("https://")
+        assertTrue((phone.settle() as AppState.Connect).problem is ConnectProblem.NotAnAddress)
+        phone.app.connect("https://HOST02.example.com/")
+        assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
+
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
+        assertEquals(1, other.sessions)
+    }
+
+    @Test
     fun retryingTheSwitchAlsoRetriesDeletingThePendingSignIn() = runTest {
         val phone = phoneAddingAnotherInstallation()
         val saved = checkNotNull(phone.app.registry.value?.activeId)
