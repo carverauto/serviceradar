@@ -152,28 +152,21 @@ func setupFixture(t *testing.T, mode string) (string, string, string) {
 	return dir, root, config
 }
 
-func useDeterministicClock(t *testing.T, dir string) {
-	t.Helper()
-	origNow, origDelay := now, restartDelay
-	t.Cleanup(func() {
-		now, restartDelay = origNow, origDelay
-	})
-	restartDelay = 5 * time.Millisecond
+func deterministicSupervisor(dir string) supervisor {
 	base := time.Now()
 	marker := filepath.Join(dir, "clock-advance")
-	now = func() time.Time {
+	now := func() time.Time {
 		if _, err := os.Stat(marker); err == nil {
 			return base.Add(61 * time.Second)
 		}
 		return base
 	}
+	return supervisor{restartDelay: 5 * time.Millisecond, now: now}
 }
 
 func TestPendingUptimeDoesNotResetFailedStartBudget(t *testing.T) {
 	dir, root, config := setupFixture(t, pendingUptimeCase)
-	useDeterministicClock(t, dir)
-
-	superviseUntilReady(t, root, config)
+	superviseUntilReady(t, deterministicSupervisor(dir), root, config)
 	launches, err := os.ReadFile(filepath.Join(dir, "starts"))
 	mustSucceed(t, err)
 	want := "seed-installed 2.0.1 2.0.1 2.0.1 seed-installed"
@@ -189,9 +182,7 @@ func TestPendingUptimeDoesNotResetFailedStartBudget(t *testing.T) {
 
 func TestConfirmedReleaseResetsUptimeBudgetAndStopsOnCrashLoop(t *testing.T) {
 	dir, root, config := setupFixture(t, confirmedUptimeCase)
-	useDeterministicClock(t, dir)
-
-	superviseUntilReady(t, root, config)
+	superviseUntilReady(t, deterministicSupervisor(dir), root, config)
 	launches, err := os.ReadFile(filepath.Join(dir, "starts"))
 	mustSucceed(t, err)
 	want := "seed-installed 2.0.1 2.0.1 2.0.1 2.0.1"
@@ -200,8 +191,7 @@ func TestConfirmedReleaseResetsUptimeBudgetAndStopsOnCrashLoop(t *testing.T) {
 	}
 
 	crashDir, crashRoot, crashCfg := setupFixture(t, confirmedCrashCase)
-	useDeterministicClock(t, crashDir)
-	err = supervise(t.Context(), crashRoot, crashCfg)
+	err = deterministicSupervisor(crashDir).run(t.Context(), crashRoot, crashCfg)
 	if !errors.Is(err, errRestartLimit) {
 		t.Fatalf("expected errRestartLimit, got %v", err)
 	}
@@ -242,7 +232,7 @@ func TestReleaseLifecycle(t *testing.T) {
 			mustSucceed(t, os.Mkdir(staged, 0o700))
 			mustSucceed(t, os.Link(filepath.Join(root, versions, seedVersion, agentBinary), filepath.Join(staged, agentBinary)))
 
-			superviseUntilReady(t, root, config)
+			superviseUntilReady(t, newSupervisor(), root, config)
 			stopped, err := os.ReadFile(filepath.Join(dir, "stopped"))
 			mustSucceed(t, err)
 			if string(stopped) != tc.final {
@@ -271,12 +261,12 @@ func TestReleaseLifecycle(t *testing.T) {
 	}
 }
 
-func superviseUntilReady(t *testing.T, root, config string) {
+func superviseUntilReady(t *testing.T, s supervisor, root, config string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- supervise(ctx, root, config) }()
+	go func() { done <- s.run(ctx, root, config) }()
 	ready := filepath.Join(filepath.Dir(config), "ready")
 	for {
 		select {

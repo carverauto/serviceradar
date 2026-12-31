@@ -20,15 +20,19 @@ import (
 )
 
 const (
-	maxStarts   = 3
-	stopTimeout = 15 * time.Second
+	maxStarts    = 3
+	stopTimeout  = 15 * time.Second
+	stableUptime = time.Minute
 )
 
-var (
-	restartDelay = time.Second
-	stableUptime = time.Minute
-	now          = time.Now
-)
+type supervisor struct {
+	restartDelay time.Duration
+	now          func() time.Time
+}
+
+func newSupervisor() supervisor {
+	return supervisor{restartDelay: time.Second, now: time.Now}
+}
 
 var errRestartLimit = errors.New("DSM agent repeatedly exited without an available rollback")
 
@@ -63,7 +67,7 @@ func selected(root string) (release, error) {
 	return r, nil
 }
 
-func (r release) recover(root string, attempts int) (bool, error) {
+func (r release) recover(root string, attempts int, now time.Time) (bool, error) {
 	if r.commandID == "" {
 		if attempts >= maxStarts {
 			return false, fmt.Errorf("%w: %s", errRestartLimit, r.version)
@@ -72,7 +76,7 @@ func (r release) recover(root string, attempts int) (bool, error) {
 	}
 
 	switch {
-	case !now().Before(r.deadline):
+	case !now.Before(r.deadline):
 		return agent.RollbackReleaseActivation(root, "agent failed to confirm activation before deadline")
 	case attempts >= maxStarts:
 		return agent.RollbackReleaseActivation(root, "agent repeatedly exited before gateway enrollment")
@@ -89,7 +93,7 @@ func (r release) confirmed(root string) bool {
 	return err == nil && pending == nil
 }
 
-func supervise(ctx context.Context, root, config string) error {
+func (s supervisor) run(ctx context.Context, root, config string) error {
 	var last string
 	var starts int
 	for ctx.Err() == nil {
@@ -102,7 +106,7 @@ func supervise(ctx context.Context, root, config string) error {
 			// never count against the new executable's startup budget.
 			last, starts = next.version, 0
 		}
-		recovered, err := next.recover(root, starts)
+		recovered, err := next.recover(root, starts, s.now())
 		if err != nil {
 			return err
 		}
@@ -115,19 +119,19 @@ func supervise(ctx context.Context, root, config string) error {
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(restartDelay):
+			case <-time.After(s.restartDelay):
 			}
 		}
 
-		started := now()
-		err = next.launch(ctx, root, config)
+		started := s.now()
+		err = next.launch(ctx, root, config, s.now)
 		if ctx.Err() != nil {
 			return nil
 		}
 		if err != nil {
 			log.Printf("agent %s exited: %v", next.version, err)
 		}
-		if now().Sub(started) >= stableUptime && next.confirmed(root) {
+		if s.now().Sub(started) >= stableUptime && next.confirmed(root) {
 			starts = 0
 		}
 		starts++
@@ -135,7 +139,7 @@ func supervise(ctx context.Context, root, config string) error {
 	return nil
 }
 
-func (r release) launch(ctx context.Context, root, config string) error {
+func (r release) launch(ctx context.Context, root, config string, now func() time.Time) error {
 	if err := checkRelease(root, r.version); err != nil {
 		return err
 	}

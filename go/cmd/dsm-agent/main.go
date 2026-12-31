@@ -86,7 +86,7 @@ func run(args []string) error {
 	if err := initialize(root, seed); err != nil {
 		return err
 	}
-	return supervise(ctx, root, config)
+	return newSupervisor().run(ctx, root, config)
 }
 
 func activate(dir string, args []string) error {
