@@ -1,6 +1,10 @@
 defmodule ServiceRadar.Repo.Migrations.UpdateDeviceLocationSyncAndBackfill do
   use Ecto.Migration
 
+  @backfill_worker "ServiceRadar.Inventory.DeviceLocationBackfillWorker"
+
+  # serviceradar:allow-startup-maintenance - up queues one job after replacing
+  # the trigger function. Only rollback deletes that worker's pending job.
   def up do
     # Accept any valid WGS84 coordinate pair except Null Island (0, 0), so
     # equator (0, lon) and prime-meridian (lat, 0) pins populate location.
@@ -36,42 +40,18 @@ defmodule ServiceRadar.Repo.Migrations.UpdateDeviceLocationSyncAndBackfill do
     $$ LANGUAGE plpgsql;
     """
 
-    # One-time backfill for pre-existing rows whose metadata already holds valid
-    # coordinates (including equator and prime-meridian pairs) with NULL location.
     execute """
-    WITH parsed AS MATERIALIZED (
-      SELECT
-        uid,
-        CASE
-          WHEN pg_input_is_valid(btrim(metadata->>'latitude'), 'double precision')
-            THEN CAST(btrim(metadata->>'latitude') AS double precision)
-          ELSE NULL
-        END AS lat,
-        CASE
-          WHEN pg_input_is_valid(btrim(metadata->>'longitude'), 'double precision')
-            THEN CAST(btrim(metadata->>'longitude') AS double precision)
-          ELSE NULL
-        END AS lon
-      FROM platform.ocsf_devices
-      WHERE location IS NULL
-        AND metadata IS NOT NULL
-        AND jsonb_typeof(metadata->'latitude') IN ('number', 'string')
-        AND jsonb_typeof(metadata->'longitude') IN ('number', 'string')
-    )
-    UPDATE platform.ocsf_devices AS d
-    SET location = CAST(ST_SetSRID(ST_MakePoint(p.lon, p.lat), 4326) AS geography)
-    FROM parsed AS p
-    WHERE d.uid = p.uid
-      AND d.location IS NULL
-      AND p.lat IS NOT NULL
-      AND p.lon IS NOT NULL
-      AND p.lat BETWEEN -90 AND 90
-      AND p.lon BETWEEN -180 AND 180
-      AND NOT (p.lat = 0 AND p.lon = 0);
+    INSERT INTO platform.oban_jobs (state, queue, worker, args)
+    VALUES ('available', 'maintenance', '#{@backfill_worker}', '{}')
     """
   end
 
   def down do
+    execute """
+    DELETE FROM platform.oban_jobs
+    WHERE worker = '#{@backfill_worker}' AND state IN ('available', 'scheduled', 'retryable')
+    """
+
     execute """
     CREATE OR REPLACE FUNCTION platform.sync_device_location()
     RETURNS trigger AS $$
