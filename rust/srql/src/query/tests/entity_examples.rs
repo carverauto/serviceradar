@@ -590,6 +590,77 @@ fn events_event_type_filter_matches_metadata_and_unmapped_contracts() {
 }
 
 #[test]
+fn events_device_identity_guards_observer_agent_fallback_on_absent_subject() {
+    let subject_guard = [
+        r#""ocsf_events"."device" ->> 'uid'"#,
+        r#""ocsf_events"."device" ->> 'id'"#,
+        r#""ocsf_events"."device" ->> 'name'"#,
+        r#""ocsf_events"."device" ->> 'hostname'"#,
+        r#""ocsf_events"."device" ->> 'ip'"#,
+        r#""ocsf_events"."metadata" #>> '{service_radar,device_uid}'"#,
+        r#""ocsf_events"."metadata" #>> '{service_radar,device_id}'"#,
+        r#""ocsf_events"."metadata" ->> 'device_uid'"#,
+        r#""ocsf_events"."metadata" ->> 'source_device_uid'"#,
+        r#""ocsf_events"."metadata" ->> 'device_id'"#,
+        r#""ocsf_events"."unmapped" ->> 'device_uid'"#,
+        r#""ocsf_events"."unmapped" ->> 'source_device_uid'"#,
+        r#""ocsf_events"."unmapped" ->> 'device_id'"#,
+    ]
+    .iter()
+    .map(|expr| format!("NULLIF(BTRIM({expr}), '') IS NULL"))
+    .collect::<Vec<_>>()
+    .join(" AND ");
+
+    for field in ["device_uid", "device_id", "uid", "source_device_uid"] {
+        let plan = plan_for(&format!(
+            r#"in:events {field}:"agent-edge-01" time:last_1h"#
+        ));
+        let (sql, _) = events::to_sql_and_params(&plan).expect("device identity SQL");
+        let literal_observer = format!(
+            "(({subject_guard}) AND COALESCE((LOWER(\"ocsf_events\".\"metadata\" #>> '{{service_radar,agent_id}}') = LOWER('agent-edge-01') OR LOWER(\"ocsf_events\".\"metadata\" ->> 'agent_id') = LOWER('agent-edge-01') OR LOWER(\"ocsf_events\".\"unmapped\" ->> 'agent_id') = LOWER('agent-edge-01')), FALSE))"
+        );
+        let device_agent_observer = format!(
+            "(({subject_guard}) AND COALESCE((LOWER(\"ocsf_events\".\"metadata\" #>> '{{service_radar,agent_id}}') = LOWER(d.agent_id) OR LOWER(\"ocsf_events\".\"metadata\" ->> 'agent_id') = LOWER(d.agent_id) OR LOWER(\"ocsf_events\".\"unmapped\" ->> 'agent_id') = LOWER(d.agent_id)), FALSE))"
+        );
+        assert!(sql.contains(&literal_observer), "{field}: {sql}");
+        assert!(sql.contains(&device_agent_observer), "{field}: {sql}");
+        assert!(
+            !sql.contains(
+                "VALUES (d.uid), (d.uid_alt), (d.hostname), (d.name), (d.ip), (d.agent_id)"
+            ),
+            "{field}: {sql}"
+        );
+        // Canonical subject equality stays outside the observer guard.
+        let guard_pos = sql.find(&device_agent_observer).expect("guard pos");
+        assert!(
+            sql[..guard_pos]
+                .contains("metadata #>> '{service_radar,device_uid}' = 'agent-edge-01'"),
+            "{field}: {sql}"
+        );
+    }
+
+    let (negated_sql, _) = events::to_sql_and_params(&plan_for(
+        r#"in:events !device_uid:"agent-edge-01" time:last_1h"#,
+    ))
+    .expect("negated device identity SQL");
+    assert!(
+        negated_sql.contains("NOT ((metadata #>> '{service_radar,device_uid}' = 'agent-edge-01'"),
+        "{negated_sql}"
+    );
+    assert!(negated_sql.contains(&subject_guard), "{negated_sql}");
+
+    let (agent_sql, _) = events::to_sql_and_params(&plan_for(
+        r#"in:events agent_id:"agent-edge-01" time:last_1h"#,
+    ))
+    .expect("agent_id SQL");
+    assert!(
+        agent_sql.contains("metadata #>> '{service_radar,agent_id}' = 'agent-edge-01'"),
+        "{agent_sql}"
+    );
+    assert!(!agent_sql.contains("NULLIF(BTRIM("), "{agent_sql}");
+}
+
+#[test]
 fn events_agent_and_host_filters_match_exact_identity_paths() {
     let agent_plan =
         plan_for(r#"in:events agent_id:"agent-sr-test-pve04" event_type:anomaly limit:25"#);
