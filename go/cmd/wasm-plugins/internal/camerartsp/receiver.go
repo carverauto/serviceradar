@@ -105,9 +105,18 @@ func (r *receiver) acceptPayload(payload []byte, marker, newTime bool) bool {
 	}
 	nal := payload
 	kind := payload[0] & 0x1f
-	if kind == 24 { // STAP-A
+	switch kind {
+	case 24: // STAP-A
 		nal = firstSTAPNAL(payload[1:])
 		if nal == nil {
+			return false
+		}
+	case 28: // FU-A
+		if len(payload) < 3 {
+			return false
+		}
+	default:
+		if !validSingleNAL(payload) {
 			return false
 		}
 	}
@@ -116,9 +125,6 @@ func (r *receiver) acceptPayload(payload []byte, marker, newTime bool) bool {
 	}
 	if kind != 28 { // Only FU-A can continue a fragment.
 		return !r.fragmented
-	}
-	if len(payload) < 3 {
-		return false
 	}
 	start, end := payload[1]&0x80 != 0, payload[1]&0x40 != 0
 	nalHeader := (payload[0] & 0xe0) | (payload[1] & 0x1f)
@@ -135,6 +141,17 @@ func (r *receiver) acceptPayload(payload []byte, marker, newTime bool) bool {
 	return true
 }
 
+func validSingleNAL(nal []byte) bool {
+	if len(nal) == 0 || nal[0]&0x80 != 0 {
+		return false
+	}
+	kind := nal[0] & 0x1f
+	if kind == 0 || kind > 23 {
+		return false
+	}
+	return len(nal) >= 2 || kind == 10 || kind == 11
+}
+
 // Return the first NAL for loss recovery only if every length-prefixed
 // unit is a single NAL and the aggregate ends on a unit boundary.
 func firstSTAPNAL(units []byte) []byte {
@@ -145,8 +162,7 @@ func firstSTAPNAL(units []byte) []byte {
 		}
 		size := int(binary.BigEndian.Uint16(units))
 		units = units[2:]
-		kind := units[0] & 0x1f
-		if size == 0 || size > len(units) || units[0]&0x80 != 0 || kind == 0 || kind > 23 {
+		if size > len(units) || !validSingleNAL(units[:size]) {
 			return nil
 		}
 		if first == nil {
@@ -161,7 +177,7 @@ func firstSTAPNAL(units []byte) []byte {
 // set, delimiter or SEI. A FU-A must begin with a start fragment.
 func startsPicture(nal []byte) bool {
 	if nal[0]&0x1f == 28 {
-		if len(nal) < 2 || nal[1]&0x80 == 0 {
+		if nal[1]&0x80 == 0 {
 			return false
 		}
 		nal = nal[1:]

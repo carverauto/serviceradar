@@ -125,6 +125,13 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		syntheticRTP(113, 30, true, []byte{0x41, 0x9A, 28}),
 		syntheticRTP(114, 31, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 3, 0x7C, 0x85, 0x88}),
 		syntheticRTP(115, 32, true, []byte{0x41, 0x9A, 29}),
+		syntheticRTP(116, 33, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 1, 0x65}),
+		syntheticRTP(117, 34, true, []byte{0x41, 0x9A, 30}),
+		syntheticRTP(118, 35, true, []byte{0x65}),
+		syntheticRTP(119, 36, true, []byte{0x41, 0x9A, 31}),
+		syntheticRTP(120, 37, false, []byte{0x67, 0x42}),
+		syntheticRTP(121, 37, true, []byte{0x65}),
+		syntheticRTP(122, 38, true, []byte{0x78, 0, 3, 0x65, 0x88, 32, 0, 1, 0x0A}),
 	}
 	want := []struct {
 		frame    int64
@@ -151,6 +158,9 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		{frame: 28, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 27}, gap: true},
 		{frame: 30, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 28}, gap: true},
 		{frame: 32, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 29}, gap: true},
+		{frame: 34, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 30}, gap: true},
+		{frame: 36, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 31}, gap: true},
+		{frame: 38, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 32, 0, 0, 0, 1, 0x0A}, keyframe: true, gap: true},
 	}
 	stream := slices.Concat(packets...)
 
