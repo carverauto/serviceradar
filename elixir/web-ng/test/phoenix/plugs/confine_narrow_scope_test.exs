@@ -42,6 +42,36 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert conn.status == 403
     end
 
+    test "ncm narrow scopes enforce read, operate, and restore boundaries" do
+      id = Ecto.UUID.generate()
+
+      for {method, path} <- [
+            {"GET", "/api/v1/ncm/profiles"},
+            {"GET", "/api/v1/ncm/revisions"},
+            {"GET", "/api/v1/ncm/revisions/#{id}"},
+            {"GET", "/api/v1/ncm/captures"},
+            {"GET", "/api/v1/ncm/stanzas"},
+            {"GET", "/api/v1/ncm/diff"},
+            {"POST", "/api/v1/ncm/search"},
+            {"GET", "/api/v1/ncm/compliance/results"}
+          ] do
+        refute run(method, path, "ncm.read").halted, "expected #{method} #{path} allowed for ncm.read"
+      end
+
+      assert run("POST", "/api/v1/ncm/capture", "ncm.read").status == 403
+      assert run("POST", "/api/v1/ncm/scripts", "ncm.read").status == 403
+      assert run("POST", "/api/v1/ncm/restore", "ncm.read").status == 403
+
+      refute run("POST", "/api/v1/ncm/capture", "ncm.operate").halted
+      refute run("POST", "/api/v1/ncm/executions", "ncm.operate").halted
+      assert run("POST", "/api/v1/ncm/executions/#{id}/approve", "ncm.operate").status == 403
+      assert run("POST", "/api/v1/ncm/restore", "ncm.operate").status == 403
+
+      refute run("POST", "/api/v1/ncm/executions/#{id}/approve", "ncm.restore").halted
+      refute run("POST", "/api/v1/ncm/restore", "ncm.restore").halted
+      assert run("GET", "/api/v1/ncm/revisions/#{id}", "ncm.restore").status == 403
+    end
+
     test "a plugins.manage token reaches assignment, credential, and controller routes" do
       id = Ecto.UUID.generate()
 

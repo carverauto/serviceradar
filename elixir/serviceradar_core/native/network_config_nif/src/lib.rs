@@ -3,15 +3,19 @@
 // Licensed under the Apache License, Version 2.0 (the "License").
 // SPDX-License-Identifier: Apache-2.0
 
-//! Thin Rustler ABI over `network-config-downparser`. Typed `NifMap` facts,
-//! DirtyCpu, `catch_unwind` per call.
+//! Thin Rustler ABI over `network-config-downparser` v1/v2. DirtyCpu,
+//! `catch_unwind` per call. Structured v2 payloads travel as JSON strings so
+//! cross-language shapes stay stable and simple.
 
 #[cfg(panic = "abort")]
 compile_error!("network_config_nif requires panic=unwind to contain native panics");
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use network_config_downparser::{parse, InterfaceFact};
+use network_config_downparser::{
+    detect_vendor, diff_configs, diff_stanzas, evaluate_compliance, normalize_for_hash, parse,
+    parse_v2, redact_secrets_for_trace, sha256_hex, ComplianceRule, ConfigStanza, InterfaceFact,
+};
 use rustler::{NifMap, NifTaggedEnum};
 
 #[derive(Clone, Debug, NifMap)]
@@ -28,6 +32,12 @@ pub struct NifInterfaceFact {
 #[derive(Clone, Debug, NifTaggedEnum)]
 pub enum ParseResult {
     Ok(Vec<NifInterfaceFact>),
+    Error(String),
+}
+
+#[derive(Clone, Debug, NifTaggedEnum)]
+pub enum JsonResult {
+    Ok(String),
     Error(String),
 }
 
@@ -48,6 +58,87 @@ impl From<InterfaceFact> for NifInterfaceFact {
 #[rustler::nif(schedule = "DirtyCpu")]
 fn parse_running_config(body: String) -> ParseResult {
     parse_running_config_impl(body)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn parse_config_v2_json(body: String, vendor_hint: Option<String>) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let out = parse_v2(&body, vendor_hint.as_deref());
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("network config downparser v2 panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn normalize_content_hash(body: String, vendor_hint: Option<String>) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let vendor = detect_vendor(&body, vendor_hint.as_deref());
+        let hash = sha256_hex(&normalize_for_hash(&body, vendor));
+        serde_json::to_string(&serde_json::json!({
+            "vendor_syntax": vendor.as_str(),
+            "content_hash": hash
+        }))
+        .map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("normalize_content_hash panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn diff_configs_json(from_body: String, to_body: String, context_lines: u32) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let diff = diff_configs(&from_body, &to_body, context_lines as usize);
+        serde_json::to_string(&diff).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("diff_configs panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn diff_stanzas_json(prev_json: String, next_json: String) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let prev: Vec<ConfigStanza> =
+            serde_json::from_str(&prev_json).map_err(|e| e.to_string())?;
+        let next: Vec<ConfigStanza> =
+            serde_json::from_str(&next_json).map_err(|e| e.to_string())?;
+        let drift = diff_stanzas(&prev, &next);
+        serde_json::to_string(&drift).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("diff_stanzas panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn evaluate_compliance_json(body: String, stanzas_json: String, rules_json: String) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let stanzas: Vec<ConfigStanza> =
+            serde_json::from_str(&stanzas_json).map_err(|e| e.to_string())?;
+        let rules: Vec<ComplianceRule> =
+            serde_json::from_str(&rules_json).map_err(|e| e.to_string())?;
+        let eval = evaluate_compliance(&body, &stanzas, &rules);
+        serde_json::to_string(&eval).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("evaluate_compliance panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn redact_trace(text: String) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| redact_secrets_for_trace(&text))) {
+        Ok(out) => JsonResult::Ok(out),
+        Err(_) => JsonResult::Error("redact_trace panicked".to_string()),
+    }
 }
 
 fn parse_running_config_impl(body: String) -> ParseResult {

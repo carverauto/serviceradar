@@ -131,6 +131,10 @@ pub enum Entity {
     PowerTopology,
     PowerBillingAccounts,
     PowerMetrics,
+    NetworkConfigRevisions,
+    NetworkConfigStanzas,
+    NetworkConfigCompliance,
+    NcmExecutions,
 }
 
 #[derive(Debug, Clone, Serialize)]

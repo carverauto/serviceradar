@@ -160,6 +160,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           can_run_ansible={@can_run_ansible}
           can_console={@can_console}
           can_remote_access={@can_remote_access}
+          can_view_ncm={ServiceRadarWebNG.RBAC.can?(@current_scope, "ncm.configs.view")}
           can_remote_access_app={@can_remote_access_app}
           can_manage_rdp_targets={@can_manage_rdp_targets}
           can_edit={@can_edit}

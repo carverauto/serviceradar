@@ -216,6 +216,10 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::IdentityEvidenceEdges => inventory::identity_evidence_edges(),
         Entity::IdentityDecisions => inventory::identity_decisions(),
         Entity::DeduplicationTasks => inventory::deduplication_tasks(),
+        Entity::NetworkConfigRevisions
+        | Entity::NetworkConfigStanzas
+        | Entity::NetworkConfigCompliance
+        | Entity::NcmExecutions => return None,
     })
 }
 

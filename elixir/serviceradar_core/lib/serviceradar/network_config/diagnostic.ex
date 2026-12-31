@@ -1,0 +1,97 @@
+defmodule ServiceRadar.NetworkConfig.Diagnostic do
+  @moduledoc """
+  Parameterized read-only CLI Diagnostic (`show ...` capture) compiled into a
+  vendor Chasm FSM.
+  """
+
+  use Ash.Resource,
+    domain: ServiceRadar.NetworkConfig,
+    data_layer: AshPostgres.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @view_check {ActorHasPermission, permission: "ncm.configs.view"}
+  @run_check {ActorHasPermission, permission: "ncm.diagnostics.run"}
+
+  postgres do
+    table "ncm_diagnostics"
+    repo ServiceRadar.Repo
+    schema "platform"
+    migrate? false
+  end
+
+  code_interface do
+    define :create, action: :create
+    define :update, action: :update
+    define :destroy, action: :destroy
+    define :get_by_id, action: :by_id, args: [:id]
+  end
+
+  actions do
+    defaults [:read, :destroy]
+
+    read :by_id do
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id))
+    end
+
+    create :create do
+      accept [
+        :name,
+        :description,
+        :cli_template,
+        :variables,
+        :vendor_syntaxes,
+        :timeout_seconds,
+        :created_by_actor_id,
+        :metadata
+      ]
+    end
+
+    update :update do
+      accept [
+        :description,
+        :cli_template,
+        :variables,
+        :vendor_syntaxes,
+        :timeout_seconds,
+        :metadata
+      ]
+    end
+  end
+
+  policies do
+    import ServiceRadar.Policies
+
+    system_bypass()
+    action_with_permission([:read, :by_id], @view_check)
+    action_with_permission([:create, :update, :destroy], @run_check)
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :name, :string, allow_nil?: false, public?: true
+    attribute :description, :string, allow_nil?: true, public?: true
+    attribute :cli_template, :string, allow_nil?: false, public?: true
+    attribute :variables, {:array, :map}, allow_nil?: false, default: [], public?: true
+
+    attribute :vendor_syntaxes, {:array, :string},
+      allow_nil?: false,
+      default: ["cisco_ios"],
+      public?: true
+
+    attribute :timeout_seconds, :integer, allow_nil?: false, default: 60, public?: true
+    attribute :created_by_actor_id, :uuid, allow_nil?: true, public?: true
+    attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
+
+    create_timestamp :inserted_at, type: :utc_datetime_usec
+    update_timestamp :updated_at, type: :utc_datetime_usec
+  end
+
+  identities do
+    identity :unique_name, [:name]
+  end
+end

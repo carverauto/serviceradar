@@ -363,4 +363,24 @@ ADDON_BUNDLES = [
         },
         "pushed_artifact_tarball": True,
     },
+    {
+        # Pure-Go NCM Chasm add-on (ncm). Runs serviceradar-ncm-chasm as an
+        # unprivileged agent-sidecar go-plugin binary embedding
+        # github.com/google/chasm/go with zero Python dependencies.
+        "name": "ncm_addon_bundle",
+        "addon_id": "ncm",
+        "repository_name": "serviceradar-addon-ncm",
+        "language": "go",
+        "binary": "//go/cmd/serviceradar-ncm-chasm:serviceradar-ncm-chasm",
+        "binary_name": "serviceradar-ncm-chasm",
+        "platforms": [
+            ("linux", "amd64"),
+            ("linux", "arm64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/ncm-chasm:addon.yaml"),
+            ("config.schema.json", "//addons/ncm-chasm:config.schema.json"),
+        ],
+        "pushed_artifact_tarball": True,
+    },
 ]

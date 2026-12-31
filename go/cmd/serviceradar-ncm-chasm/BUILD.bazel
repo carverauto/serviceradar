@@ -1,0 +1,38 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "serviceradar-ncm-chasm_lib",
+    srcs = [
+        "executor.go",
+        "main.go",
+        "spool.go",
+        "vendors.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/serviceradar-ncm-chasm",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//go/pkg/addon",
+        "//go/pkg/addon/sdk",
+        "@com_github_google_chasm_go//chasm",
+        "@com_github_google_chasm_go//proto/chasm/v1:chasm",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_x_crypto//ssh",
+    ],
+)
+
+go_binary(
+    name = "serviceradar-ncm-chasm",
+    embed = [":serviceradar-ncm-chasm_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "serviceradar-ncm-chasm_test",
+    srcs = ["executor_test.go"],
+    embed = [":serviceradar-ncm-chasm_lib"],
+    deps = [
+        "//go/pkg/addon",
+        "@com_github_google_chasm_go//chasm",
+        "@com_github_google_chasm_go//chasm/chasmtest",
+    ],
+)

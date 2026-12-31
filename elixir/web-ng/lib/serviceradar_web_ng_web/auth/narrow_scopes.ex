@@ -149,6 +149,39 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     "gnmi.probe" => [
       {"POST", ~r{\A/api/v1/gnmi/capabilities/probe\z}}
     ],
+    "ncm.read" => [
+      {"GET", ~r{\A/api/v1/ncm/profiles\z}},
+      {"GET", ~r{\A/api/v1/ncm/revisions\z}},
+      {"GET", ~r{\A/api/v1/ncm/revisions/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/v1/ncm/captures\z}},
+      {"GET", ~r{\A/api/v1/ncm/stanzas\z}},
+      {"GET", ~r{\A/api/v1/ncm/diff\z}},
+      {"GET", ~r{\A/api/v1/ncm/search\z}},
+      {"POST", ~r{\A/api/v1/ncm/search\z}},
+      {"GET", ~r{\A/api/v1/ncm/scripts\z}},
+      {"GET", ~r{\A/api/v1/ncm/diagnostics\z}},
+      {"GET", ~r{\A/api/v1/ncm/executions\z}},
+      {"GET", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}\z}},
+      {"GET", ~r{\A/api/v1/ncm/compliance/packs\z}},
+      {"GET", ~r{\A/api/v1/ncm/compliance/results\z}}
+    ],
+    "ncm.operate" => [
+      {"POST", ~r{\A/api/v1/ncm/capture\z}},
+      {"POST", ~r{\A/api/v1/ncm/profiles\z}},
+      {"PATCH", ~r{\A/api/v1/ncm/profiles/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/v1/ncm/scripts\z}},
+      {"POST", ~r{\A/api/v1/ncm/diagnostics\z}},
+      {"POST", ~r{\A/api/v1/ncm/executions\z}},
+      {"GET", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}\z}},
+      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/pause\z}},
+      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/resume\z}},
+      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/cancel\z}}
+    ],
+    "ncm.restore" => [
+      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/approve\z}},
+      {"POST", ~r{\A/api/v1/ncm/restore\z}},
+      {"POST", ~r{\A/api/v1/ncm/compliance/packs\z}}
+    ],
     "sysmon.manage" => [
       {"GET", ~r{\A/api/admin/sysmon-profiles\z}},
       {"POST", ~r{\A/api/admin/sysmon-profiles\z}},

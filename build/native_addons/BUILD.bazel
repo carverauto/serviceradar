@@ -136,6 +136,7 @@ sh_test(
         "$(rootpath //addons/trapd:addon.yaml)",
         "$(rootpath //addons/log-collector:addon.yaml)",
         "$(rootpath //addons/nats-leaf:addon.yaml)",
+        "$(rootpath //addons/ncm-chasm:addon.yaml)",
     ],
     data = [
         "runfile_path.sh",
@@ -146,6 +147,7 @@ sh_test(
         "//addons/gnmi-collector:addon.yaml",
         "//addons/log-collector:addon.yaml",
         "//addons/nats-leaf:addon.yaml",
+        "//addons/ncm-chasm:addon.yaml",
         "//addons/netprobe:addon.yaml",
         "//addons/otel-collector:addon.yaml",
         "//addons/powerdns:addon.yaml",

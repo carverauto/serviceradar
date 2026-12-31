@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
   attr(:can_run_ansible, :boolean, default: false)
   attr(:can_console, :boolean, default: false)
   attr(:can_remote_access, :boolean, default: false)
+  attr(:can_view_ncm, :boolean, default: false)
   attr(:can_remote_access_app, :boolean, default: false)
   attr(:can_manage_rdp_targets, :boolean, default: false)
   attr(:can_edit, :boolean, default: false)
@@ -122,6 +123,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents do
           size="sm"
         >
           <.icon name="hero-key" class="size-4" /> SSH
+        </.ui_button>
+        <.ui_button
+          :if={@can_view_ncm and not @device_deleted}
+          id="device-configs-link"
+          href={~p"/devices/#{@device_uid}/configs"}
+          variant="outline"
+          size="sm"
+        >
+          <.icon name="hero-document-text" class="size-4" /> Configs
         </.ui_button>
         <.ui_button
           :if={@can_remote_access_app and not @device_deleted}

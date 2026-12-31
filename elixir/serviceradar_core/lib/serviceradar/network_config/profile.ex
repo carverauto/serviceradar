@@ -1,0 +1,123 @@
+defmodule ServiceRadar.NetworkConfig.Profile do
+  @moduledoc """
+  SRQL-targeted NCM backup schedule profile managed centrally and dispatched
+  to the `serviceradar-ncm-chasm` native add-on.
+  """
+
+  use Ash.Resource,
+    domain: ServiceRadar.NetworkConfig,
+    data_layer: AshPostgres.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @view_check {ActorHasPermission, permission: "ncm.configs.view"}
+  @manage_check {ActorHasPermission, permission: "ncm.scripts.execute"}
+
+  postgres do
+    table "network_config_profiles"
+    repo ServiceRadar.Repo
+    schema "platform"
+    migrate? false
+  end
+
+  code_interface do
+    define :create, action: :create
+    define :update, action: :update
+    define :destroy, action: :destroy
+    define :get_by_id, action: :by_id, args: [:id]
+    define :list_enabled, action: :enabled
+  end
+
+  actions do
+    defaults [:read, :destroy]
+
+    read :by_id do
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id))
+    end
+
+    read :enabled do
+      filter expr(enabled == true)
+    end
+
+    create :create do
+      accept [
+        :name,
+        :description,
+        :enabled,
+        :target_query,
+        :vendor_syntax,
+        :config_kinds,
+        :schedule_cron,
+        :transport,
+        :port,
+        :addon_agent_id,
+        :addon_instance,
+        :timeout_seconds,
+        :credential_rule_id,
+        :metadata
+      ]
+    end
+
+    update :update do
+      accept [
+        :description,
+        :enabled,
+        :target_query,
+        :vendor_syntax,
+        :config_kinds,
+        :schedule_cron,
+        :transport,
+        :port,
+        :addon_agent_id,
+        :addon_instance,
+        :timeout_seconds,
+        :credential_rule_id,
+        :last_run_at,
+        :metadata
+      ]
+    end
+  end
+
+  policies do
+    import ServiceRadar.Policies
+
+    system_bypass()
+    action_with_permission([:read, :by_id, :enabled], @view_check)
+    action_with_permission([:create, :update, :destroy], @manage_check)
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :name, :string, allow_nil?: false, public?: true
+    attribute :description, :string, allow_nil?: true, public?: true
+    attribute :enabled, :boolean, allow_nil?: false, default: true, public?: true
+    attribute :target_query, :string, allow_nil?: false, public?: true
+    attribute :vendor_syntax, :string, allow_nil?: false, default: "cisco_ios", public?: true
+
+    attribute :config_kinds, {:array, :string},
+      allow_nil?: false,
+      default: ["running"],
+      public?: true
+
+    attribute :schedule_cron, :string, allow_nil?: false, default: "0 */6 * * *", public?: true
+    attribute :transport, :string, allow_nil?: false, default: "ssh", public?: true
+    attribute :port, :integer, allow_nil?: false, default: 22, public?: true
+    attribute :addon_agent_id, :string, allow_nil?: true, public?: true
+    attribute :addon_instance, :string, allow_nil?: true, public?: true
+    attribute :timeout_seconds, :integer, allow_nil?: false, default: 60, public?: true
+    attribute :credential_rule_id, :uuid, allow_nil?: true, public?: true
+    attribute :last_run_at, :utc_datetime_usec, allow_nil?: true, public?: true
+    attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
+
+    create_timestamp :inserted_at, type: :utc_datetime_usec
+    update_timestamp :updated_at, type: :utc_datetime_usec
+  end
+
+  identities do
+    identity :unique_name, [:name]
+  end
+end

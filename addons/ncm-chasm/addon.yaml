@@ -1,0 +1,33 @@
+id: ncm
+name: NCM Chasm Add-on
+version: 0.1.0
+description: >-
+  Pure-Go agent-sidecar native add-on embedding github.com/google/chasm/go for
+  SSH/Telnet network configuration backups, diagnostics, parameterized CLI
+  Command Scripts (C_SEQUENCE), and rollbacks with zero Python dependencies.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: go
+
+capabilities:
+  - ncm
+  - record-relay:v1
+  - record-return:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-ncm-chasm
+  install_path: /usr/local/lib/serviceradar/bin
+
+config_schema: config.schema.json

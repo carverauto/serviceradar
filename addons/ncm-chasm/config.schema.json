@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NCM Chasm Add-on Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "default_timeout_seconds": {
+      "type": "integer",
+      "title": "Default session timeout (seconds)",
+      "description": "Upper bound for interactive CLI sessions executed by Chasm.",
+      "minimum": 5,
+      "maximum": 600,
+      "default": 60
+    },
+    "max_concurrent_sessions": {
+      "type": "integer",
+      "title": "Max concurrent device sessions",
+      "description": "Maximum simultaneous SSH/Telnet Chasm sessions per add-on instance.",
+      "minimum": 1,
+      "maximum": 64,
+      "default": 4
+    },
+    "chunk_size_bytes": {
+      "type": "integer",
+      "title": "Relay chunk size (bytes)",
+      "description": "Raw output bytes per record-relay:v1 chunk before base64 encoding; capped so framed records remain <= 256 KiB.",
+      "minimum": 4096,
+      "maximum": 163840,
+      "default": 131072
+    },
+    "known_hosts": {
+      "type": "object",
+      "title": "Pinned SSH host keys",
+      "description": "Map of host (or host:port) to expected SHA256 host key fingerprint for known_hosts verification.",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {}
+    }
+  }
+}
