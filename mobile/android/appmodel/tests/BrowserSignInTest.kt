@@ -246,12 +246,37 @@ class BrowserSignInTest {
         phone.storage.isReadOnly = true
         phone.app.open(saved)
         assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
+        phone.app.browserAnswered(answer)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
 
         phone.storage.isReadOnly = false
         phone.app.retry()
         assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
         assertNull(phone.storage.texts["pending"])
 
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("/oauth/token" !in other.paths)
+    }
+
+    @Test
+    fun explicitlyOpeningRestoredSavedInstallationDiscardsPendingSignIn() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val saved = checkNotNull(phone.app.registry.value?.activeId)
+        val answer = other.approve(phone.askToSignIn())
+
+        phone.restart()
+        phone.app.start()
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+
+        phone.app.open(saved)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertNull(phone.storage.texts["pending"])
+
+        phone.app.browserAnswered(answer)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
         phone.restart()
         phone.app.start()
         phone.app.browserAnswered(answer)
