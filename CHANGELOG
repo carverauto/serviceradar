@@ -1,3 +1,46 @@
+# ServiceRadar v1.16.9
+
+This patch release adds the agent-managed `nats-leaf` native add-on (with
+dual-arch `nats-server v2.14.0` OCI bundles, structured config compilation,
+end-to-end `SidecarStatus.details` health forwarding, Edge Sites status
+projection, and migration runbook while retiring `serviceradar-nats` OS
+packages from `RELEASE_PACKAGES`), suppresses mDNS reflector router
+misclassification in passive visibility, formats SNMP `sysUpTime` /
+`hrSystemUptime` readings with duration and derived `Booted` timestamps,
+publishes Synology DSM packages on stable releases, hardens SNMP community
+redaction in grouped alerts, and improves release CI reliability.
+
+## Highlights since v1.16.8
+
+- **NATS Leaf native add-on (`serviceradar-addon-nats-leaf`):** Package
+  `nats-server v2.14.0` (`linux/amd64` and `linux/arm64`) with the Go sidecar
+  launcher (`go/cmd/nats-leaf-addon`) as a first-party native add-on (#8345,
+  #8346). Add structured `NatsLeafConfigGenerator.compile_addon_config/3`,
+  `ManagedComponentConfiguration` `"nats-leaf.json"` output,
+  `platform.addon_statuses.details` + `AddonStatusIngestor.sanitize_details/1`,
+  and `EdgeSiteController` / `EdgeSitesLive` status and JetStream storage
+  projection (#8347). Forward native add-on `HealthResponse.details` end to
+  end via additive `monitoring.SidecarStatus.details` (#8351). Add the
+  `serviceradar-nats.service` migration runbook and retire `"nats"` from
+  `RELEASE_PACKAGES` (OS packages are now `["agent", "cli"]`) (#8352).
+- **mDNS reflector suppression and SNMP `sysUpTime` formatting:** Suppress
+  bare `mdns-service-*` device-class guesses when a router/gateway acts as an
+  mDNS reflector and mark passive guesses `Overridden` when an authoritative
+  source (`mapper`/`snmp`) owns `type`. Resolve OID template `(scale, delta)`
+  provenance in `SNMPReadings` so `sysUpTime` and `hrSystemUptime` render as
+  human-readable durations with derived `Booted` timestamps via `<.user_time>`
+  (#8349).
+- **Synology DSM release publishing and companion docs:** Publish Synology DSM
+  packages on stable releases (#8354) and clarify Synology companion migration
+  and native agent rollouts (#8350).
+- **Grouped-alert SNMP community redaction:** Redact overlapping SNMP
+  community copies in grouped alerts (#8340).
+- **Release CI and Bazel build hardening:** Seed `js/cli` npm cache on
+  `staging` and retry `sfw npm ci` in `solution-packs.yml` (#8344), and fix
+  anonymous Harbor image pulls in Bazel (#8353).
+- **OpenSpec roadmap:** Add the 5-proposal Observium parity and Chasm NCM
+  roadmap (#8343).
+
 # ServiceRadar v1.16.8
 
 This patch release fixes Wasm plugin OCI publishing so parallel release pushes
