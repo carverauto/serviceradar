@@ -440,6 +440,21 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
         refute NarrowScopes.routes(scope) == [], "#{scope} allowlists nothing, so it grants nothing"
       end
     end
+
+    test "no narrow scope can reach runtime feature settings endpoints" do
+      for scope <- NarrowScopes.known(),
+          {method, path} <- [
+            {"GET", "/api/v1/settings/runtime-features"},
+            {"GET", "/api/v1/settings/runtime-features/mcp"},
+            {"PATCH", "/api/v1/settings/runtime-features/mcp"},
+            {"PATCH", "/api/v1/settings/runtime-features/remote_access"}
+          ] do
+        conn = run(method, path, scope)
+
+        assert conn.halted, "expected #{scope} to be denied #{method} #{path}"
+        assert conn.status == 403
+      end
+    end
   end
 
   defp run(method, path, scope) do

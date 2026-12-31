@@ -26,6 +26,7 @@ defmodule ServiceRadar.Security.AuditHistoryTest do
         defaults = AuditHistory.resources()
         assert is_list(defaults)
         assert AuthLockout in defaults
+        assert ServiceRadar.Security.RuntimeFeatureSettings in defaults
         assert ServiceRadar.Credentials.NetworkCredentialSecret in defaults
         assert ServiceRadar.Inventory.VisibilityProfile in defaults
         assert ServiceRadar.Camera.RecordingArchiveSettings in defaults

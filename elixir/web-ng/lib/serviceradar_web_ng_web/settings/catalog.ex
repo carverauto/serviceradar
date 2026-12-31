@@ -816,7 +816,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       permission: "settings.mcp.manage",
       order: 235,
       has_own_stats: false,
-      feature_flag: :mcp,
+      feature_flag: nil,
       capability: nil,
       match_prefixes: nil,
       keywords: [
@@ -927,7 +927,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       permission: "settings.remote_access_host_keys.manage",
       order: 260,
       has_own_stats: false,
-      feature_flag: :remote_access_ssh,
+      feature_flag: nil,
       capability: nil,
       match_prefixes: nil,
       keywords: [
@@ -958,7 +958,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       permission: "settings.edge.manage",
       order: 270,
       has_own_stats: false,
-      feature_flag: :remote_access_desktop_rdp,
+      feature_flag: nil,
       capability: nil,
       match_prefixes: nil,
       keywords: [

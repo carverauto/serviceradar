@@ -68,22 +68,18 @@ defmodule ServiceRadarWebNGWeb.RemoteAccessLive.SSH do
   end
 
   defp allow_remembered_keys? do
-    Application.get_env(:serviceradar_web_ng, :remote_access_browser_key_remember_enabled, false) == true
+    FeatureFlags.remote_access_browser_key_remember_enabled?()
   end
 
   defp allow_skip_verify_host_key_policy? do
-    Application.get_env(
-      :serviceradar_web_ng,
-      :remote_access_ssh_host_key_skip_verify_enabled,
-      false
-    ) == true
+    FeatureFlags.remote_access_ssh_host_key_skip_verify_enabled?()
   end
 
   defp allow_target_host_override? do
-    Application.get_env(:serviceradar_web_ng, :remote_access_target_host_override_enabled, false) == true
+    FeatureFlags.remote_access_target_host_override_enabled?()
   end
 
   defp allow_target_port_override? do
-    Application.get_env(:serviceradar_web_ng, :remote_access_target_port_override_enabled, false) == true
+    FeatureFlags.remote_access_target_port_override_enabled?()
   end
 end

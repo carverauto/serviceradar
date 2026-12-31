@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNG.OAuth.Client do
 
   @doc "The deployment's MCP switch."
   @spec mcp_enabled?() :: boolean()
-  def mcp_enabled?, do: Application.get_env(:serviceradar_web_ng, :mcp_enabled, false) == true
+  def mcp_enabled?, do: ServiceRadar.Security.RuntimeFeatureSettingsRuntime.enabled?(:mcp_enabled)
 
   @spec redirect_allowed?(t(), term()) :: boolean()
   def redirect_allowed?(%__MODULE__{redirect: :loopback}, uri), do: RedirectURI.allowed?(uri)

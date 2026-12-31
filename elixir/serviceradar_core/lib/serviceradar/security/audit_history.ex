@@ -77,6 +77,7 @@ defmodule ServiceRadar.Security.AuditHistory do
     ServiceRadar.Automation.Northbound.ActionEventHandler,
     ServiceRadar.Inventory.VisibilityProfile,
     ServiceRadar.Security.AuthLockout,
+    ServiceRadar.Security.RuntimeFeatureSettings,
     ServiceRadar.SweepJobs.SweepGroup,
     ServiceRadar.Dashboards.AuthoredDashboard,
     ServiceRadar.Dashboards.DashboardReportSchedule,

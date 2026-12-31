@@ -677,7 +677,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp require_target_host_override_enabled do
-    if Application.get_env(:serviceradar_web_ng, :remote_access_target_host_override_enabled, false) == true do
+    if FeatureFlags.remote_access_target_host_override_enabled?() do
       :ok
     else
       {:error, :invalid_request, "target_host override is not enabled"}
@@ -685,7 +685,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp require_target_port_override_enabled do
-    if Application.get_env(:serviceradar_web_ng, :remote_access_target_port_override_enabled, false) == true do
+    if FeatureFlags.remote_access_target_port_override_enabled?() do
       :ok
     else
       {:error, :invalid_request, "target_port override is not enabled"}
@@ -851,11 +851,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessSessionController do
   end
 
   defp allowed_ssh_host_key_policies do
-    if Application.get_env(
-         :serviceradar_web_ng,
-         :remote_access_ssh_host_key_skip_verify_enabled,
-         false
-       ) == true do
+    if FeatureFlags.remote_access_ssh_host_key_skip_verify_enabled?() do
       @base_ssh_host_key_policies ++ ["skip_verify"]
     else
       @base_ssh_host_key_policies

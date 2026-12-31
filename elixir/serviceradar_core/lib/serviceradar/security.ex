@@ -21,6 +21,7 @@ defmodule ServiceRadar.Security do
   resources do
     resource ServiceRadar.Security.SecurityEvent
     resource ServiceRadar.Security.AuthLockout
+    resource ServiceRadar.Security.RuntimeFeatureSettings
   end
 
   authorization do

@@ -7,9 +7,13 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
 
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Security.RuntimeFeatureSettings
+  alias ServiceRadar.Security.RuntimeFeatureSettings.Notifier, as: RuntimeFeatureNotifier
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadarWebNG.OAuth.Server
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @client_id "serviceradar-mcp"
@@ -19,11 +23,16 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope
 
-    if RBAC.can?(scope, @mcp_manage_permission) do
+    if RBAC.has_permission?(scope.user, @mcp_manage_permission, fresh?: true) do
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(ServiceRadar.PubSub, RuntimeFeatureNotifier.topic())
+      end
+
       socket =
         socket
         |> assign(:page_title, "MCP Sessions")
         |> assign(:current_path, "/settings/mcp-sessions")
+        |> load_runtime_toggles()
         |> load_grants()
 
       {:ok, socket}
@@ -36,6 +45,22 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, load_runtime_toggles(socket)}
+  end
+
+  @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    case parse_toggle_bool(enabled) do
+      {:ok, value} -> update_runtime_toggle(socket, key, value)
+      :error -> {:noreply, put_flash(socket, :error, "Invalid toggle value.")}
+    end
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    update_runtime_toggle(socket, key, nil)
+  end
+
   def handle_event("revoke", %{"id" => id}, socket) do
     user = socket.assigns.current_scope.user
 
@@ -87,9 +112,17 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
 
           <%= unless FeatureFlags.mcp_enabled?() do %>
             <div class={ui_alert_class("info")}>
-              <span>MCP is disabled on this deployment.</span>
+              <span>MCP is disabled on this deployment. Enable it below to serve
+              <code class="font-mono">/mcp</code> and OAuth metadata.</span>
             </div>
           <% end %>
+
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="mcp-runtime-toggles"
+            title="MCP Server Settings"
+            description="Changes apply live across all cluster nodes without restarting pods. Reset clears the database override to inherit the deployment bootstrap default."
+            toggles={@runtime_toggles}
+          />
 
           <%= if Enum.empty?(@grants) do %>
             <div class={ui_alert_class("info")}>
@@ -160,6 +193,53 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
     </Layouts.app>
     """
   end
+
+  defp load_runtime_toggles(socket) do
+    toggles = RuntimeFeatureSettingsRuntime.describe_group(:mcp)
+    assign(socket, :runtime_toggles, toggles)
+  end
+
+  defp update_runtime_toggle(socket, key, value) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.has_permission?(scope.user, @mcp_manage_permission, fresh?: true) do
+      actor = actor_for_scope(scope)
+
+      case RuntimeFeatureSettings.update_group(:mcp, %{key => value}, actor) do
+        {:ok, updated} ->
+          RuntimeFeatureSettingsRuntime.put_record(updated)
+
+          {:noreply,
+           socket
+           |> load_runtime_toggles()
+           |> put_flash(:info, "Runtime setting updated.")}
+
+        {:error, :forbidden} ->
+          {:noreply,
+           socket
+           |> put_flash(:error, "You don't have permission to manage MCP settings.")
+           |> push_navigate(to: ~p"/dashboard")}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Failed to update setting: #{inspect(reason)}")}
+      end
+    else
+      {:noreply,
+       socket
+       |> put_flash(:error, "You don't have permission to manage MCP settings.")
+       |> push_navigate(to: ~p"/dashboard")}
+    end
+  end
+
+  defp actor_for_scope(%{user: %{} = user, permissions: %MapSet{} = permissions}) do
+    Map.put(user, :permissions, permissions)
+  end
+
+  defp actor_for_scope(%{user: %{} = user}), do: user
+
+  defp parse_toggle_bool("true"), do: {:ok, true}
+  defp parse_toggle_bool("false"), do: {:ok, false}
+  defp parse_toggle_bool(_other), do: :error
 
   defp load_grants(socket) do
     user = socket.assigns.current_scope.user

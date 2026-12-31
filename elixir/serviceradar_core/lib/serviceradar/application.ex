@@ -108,6 +108,9 @@ defmodule ServiceRadar.Application do
         # RBAC permission cache (shared ETS, must start after PubSub)
         ServiceRadar.Identity.RBAC.Cache,
 
+        # Runtime feature toggle cache (shared ETS + PubSub + :nodeup refresh)
+        ServiceRadar.Security.RuntimeFeatureSettingsRuntime,
+
         # Applies stored warehouse retention; subscribes to setting changes, so
         # it starts after PubSub.
         Children.starrocks_retention_child(),
