@@ -220,6 +220,8 @@ class AppModel(
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
         val old = saved.load().find(address)
         val installation = old ?: connections.known(address)
+            ?: pending?.takeIf { it.newAddress == address }
+                ?.let { Installation(it.installationId, address, clock.instant()) }
             ?: Installation(UUID.randomUUID(), address, clock.instant())
         activate(installation.id)
         connections.keep(installation, endpoints)
