@@ -261,9 +261,12 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                 </h2>
                 <%= if @comparison do %>
                   <div class="flex flex-wrap items-center gap-3 text-xs text-sr-muted">
-                    <span>In Total: <strong class="text-sr-ink">{format_bytes(@comparison.total_in_bytes)}</strong></span>
-                    <span>Out Total: <strong class="text-sr-ink">{format_bytes(@comparison.total_out_bytes)}</strong></span>
-                    <span>Peak 95th: <strong class="text-sr-ink">{format_bps(@comparison.max_p95_billable_bps)}</strong></span>
+                    <span>In Total:
+                    <strong class="text-sr-ink">{format_bytes(@comparison.total_in_bytes)}</strong></span>
+                    <span>Out Total:
+                    <strong class="text-sr-ink">{format_bytes(@comparison.total_out_bytes)}</strong></span>
+                    <span>Peak 95th:
+                    <strong class="text-sr-ink">{format_bps(@comparison.max_p95_billable_bps)}</strong></span>
                   </div>
                 <% end %>
               </div>
@@ -273,8 +276,16 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   No billing periods recorded for this account yet.
                 </p>
               <% else %>
-                <div id="period-comparison-chart" class="mt-3 rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
-                  <svg viewBox="0 0 640 120" class="h-28 w-full" role="img" aria-label="12-period billable comparison">
+                <div
+                  id="period-comparison-chart"
+                  class="mt-3 rounded-md border border-sr-line bg-sr-surface-alt/40 p-3"
+                >
+                  <svg
+                    viewBox="0 0 640 120"
+                    class="h-28 w-full"
+                    role="img"
+                    aria-label="12-period billable comparison"
+                  >
                     <%= for {bar, idx} <- Enum.with_index(period_bars(@periods)) do %>
                       <rect
                         x={bar.x}
@@ -284,7 +295,13 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                         rx="2"
                         fill={if(bar.overage?, do: "#dc2626", else: "#2563eb")}
                       />
-                      <text x={bar.x + bar.w / 2} y="114" text-anchor="middle" font-size="8" fill="#64748b">
+                      <text
+                        x={bar.x + bar.w / 2}
+                        y="114"
+                        text-anchor="middle"
+                        font-size="8"
+                        fill="#64748b"
+                      >
                         {bar.label}
                       </text>
                       <title>Period {idx + 1}: {bar.label} - {format_bps(bar.bps)}</title>
@@ -409,7 +426,9 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   <div class="rounded-md border border-sr-line p-3">
                     <div class="text-xs uppercase text-sr-muted">Combined Now (In / Out)</div>
                     <div class="mt-1 text-base font-semibold text-sr-ink">
-                      {format_bps(@backbone_series.combined.now_in_bps)} / {format_bps(@backbone_series.combined.now_out_bps)}
+                      {format_bps(@backbone_series.combined.now_in_bps)} / {format_bps(
+                        @backbone_series.combined.now_out_bps
+                      )}
                     </div>
                   </div>
                   <div class="rounded-md border border-sr-line p-3">
@@ -424,15 +443,29 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                       {format_bps(@backbone_series.combined.max_in_bps)}
                     </div>
                   </div>
-                  <div id="backbone-arc-gauge" class="rounded-md border border-sr-line p-3 flex items-center justify-between">
+                  <div
+                    id="backbone-arc-gauge"
+                    class="rounded-md border border-sr-line p-3 flex items-center justify-between"
+                  >
                     <div>
                       <div class="text-xs uppercase text-sr-muted">95th / Peak Ratio</div>
                       <div class="mt-1 text-base font-semibold text-sr-ink">
                         {backbone_utilization_pct(@backbone_series)}%
                       </div>
                     </div>
-                    <svg viewBox="0 0 100 60" class="h-12 w-20" role="img" aria-label="Utilization arc gauge">
-                      <path d="M 10 50 A 40 40 0 0 1 90 50" fill="none" stroke="#cbd5e1" stroke-width="8" stroke-linecap="round" />
+                    <svg
+                      viewBox="0 0 100 60"
+                      class="h-12 w-20"
+                      role="img"
+                      aria-label="Utilization arc gauge"
+                    >
+                      <path
+                        d="M 10 50 A 40 40 0 0 1 90 50"
+                        fill="none"
+                        stroke="#cbd5e1"
+                        stroke-width="8"
+                        stroke-linecap="round"
+                      />
                       <path
                         d={arc_svg_path(backbone_utilization_pct(@backbone_series))}
                         fill="none"
@@ -444,12 +477,28 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   </div>
                 </div>
 
-                <div id="backbone-stacked-chart" class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
+                <div
+                  id="backbone-stacked-chart"
+                  class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3"
+                >
                   <div class="mb-2 text-xs font-medium text-sr-muted">
                     Aggregated Throughput Trend (Inbound &amp; Outbound bps)
                   </div>
-                  <svg viewBox="0 0 640 160" class="h-40 w-full" role="img" aria-label="Aggregated backbone throughput chart">
-                    <rect x="20" y="10" width="600" height="130" fill="none" stroke="#cbd5e1" stroke-width="0.75" />
+                  <svg
+                    viewBox="0 0 640 160"
+                    class="h-40 w-full"
+                    role="img"
+                    aria-label="Aggregated backbone throughput chart"
+                  >
+                    <rect
+                      x="20"
+                      y="10"
+                      width="600"
+                      height="130"
+                      fill="none"
+                      stroke="#cbd5e1"
+                      stroke-width="0.75"
+                    />
                     <%= if @backbone_series.series != [] do %>
                       <polyline
                         fill="none"
@@ -483,11 +532,19 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                       <%= for link <- @backbone_series.links do %>
                         <tr>
                           <td class="py-2 pr-3 font-mono text-sr-ink">{link.port_key}</td>
-                          <td class="py-2 pr-3">{format_bps(link.now_in_bps)} / {format_bps(link.now_out_bps)}</td>
-                          <td class="py-2 pr-3">{format_bps(link.avg_in_bps)} / {format_bps(link.avg_out_bps)}</td>
-                          <td class="py-2 pr-3">{format_bps(link.max_in_bps)} / {format_bps(link.max_out_bps)}</td>
+                          <td class="py-2 pr-3">
+                            {format_bps(link.now_in_bps)} / {format_bps(link.now_out_bps)}
+                          </td>
+                          <td class="py-2 pr-3">
+                            {format_bps(link.avg_in_bps)} / {format_bps(link.avg_out_bps)}
+                          </td>
+                          <td class="py-2 pr-3">
+                            {format_bps(link.max_in_bps)} / {format_bps(link.max_out_bps)}
+                          </td>
                           <td class="py-2 pr-3 font-medium">{format_bps(link.p95_billable_bps)}</td>
-                          <td class="py-2">{format_bytes(link.total_in_bytes + link.total_out_bytes)}</td>
+                          <td class="py-2">
+                            {format_bytes(link.total_in_bytes + link.total_out_bytes)}
+                          </td>
                         </tr>
                       <% end %>
                     </tbody>
@@ -526,13 +583,29 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
             </div>
 
             <%= if @dual_axis && @dual_axis.points != [] do %>
-              <div id="dual-axis-chart" class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
+              <div
+                id="dual-axis-chart"
+                class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3"
+              >
                 <div class="mb-2 flex items-center justify-between text-xs text-sr-muted">
                   <span>Left axis: Traffic (bps) &middot; Blue In / Green Out</span>
                   <span>Right axis: Errors &amp; Discards (pkt/s) &middot; Red</span>
                 </div>
-                <svg viewBox="0 0 640 150" class="h-36 w-full" role="img" aria-label="Dual-axis traffic and error rate chart">
-                  <rect x="20" y="10" width="600" height="120" fill="none" stroke="#cbd5e1" stroke-width="0.75" />
+                <svg
+                  viewBox="0 0 640 150"
+                  class="h-36 w-full"
+                  role="img"
+                  aria-label="Dual-axis traffic and error rate chart"
+                >
+                  <rect
+                    x="20"
+                    y="10"
+                    width="600"
+                    height="120"
+                    fill="none"
+                    stroke="#cbd5e1"
+                    stroke-width="0.75"
+                  />
                   <polyline
                     fill="none"
                     stroke="#2563eb"
@@ -679,7 +752,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   defp load_backbone_series(socket, actor) do
     group = socket.assigns.selected_group
     end_dt = DateTime.utc_now()
-    start_dt = DateTime.add(end_dt, -86_400, :second)
+    start_dt = DateTime.shift(end_dt, day: -1)
 
     case TrafficService.backbone_group_series(group.id, start_dt, end_dt, actor: actor) do
       {:ok, series} ->
@@ -710,7 +783,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
 
   defp load_dual_axis(socket, interface_uid) do
     end_dt = DateTime.utc_now()
-    start_dt = DateTime.add(end_dt, -86_400, :second)
+    start_dt = DateTime.shift(end_dt, day: -1)
 
     case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt) do
       {:ok, dual} ->
@@ -871,8 +944,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_073_741_824,
     do: "#{Float.round(bytes / 1_073_741_824, 2)} GiB"
 
-  defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_048_576,
-    do: "#{Float.round(bytes / 1_048_576, 2)} MiB"
+  defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_048_576, do: "#{Float.round(bytes / 1_048_576, 2)} MiB"
 
   defp format_bytes(bytes) when is_integer(bytes), do: "#{bytes} B"
   defp format_bytes(_), do: "0 B"

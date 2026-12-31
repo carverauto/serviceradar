@@ -34,7 +34,8 @@ defmodule ServiceRadar.Accounting.BackboneCapacityGroup.Validations.MembersPorts
   end
 
   defp validate_members(members) when not is_map(members) do
-    {:error, InvalidAttribute.exception(field: :members, message: "must be a map with a ports list")}
+    {:error,
+     InvalidAttribute.exception(field: :members, message: "must be a map with a ports list")}
   end
 
   defp validate_members(members) do
@@ -56,7 +57,8 @@ defmodule ServiceRadar.Accounting.BackboneCapacityGroup.Validations.MembersPorts
   end
 
   defp validate_ports(ports) do
-    Enum.reduce_while(ports, {:ok, MapSet.new()}, fn port, {:ok, seen} ->
+    ports
+    |> Enum.reduce_while({:ok, MapSet.new()}, fn port, {:ok, seen} ->
       case validate_port(port) do
         {:ok, identity} ->
           if MapSet.member?(seen, identity) do
@@ -64,7 +66,8 @@ defmodule ServiceRadar.Accounting.BackboneCapacityGroup.Validations.MembersPorts
              {:error,
               InvalidAttribute.exception(
                 field: :members,
-                message: "contains duplicate port identity #{elem(identity, 0)}:#{elem(identity, 1)}"
+                message:
+                  "contains duplicate port identity #{elem(identity, 0)}:#{elem(identity, 1)}"
               )}}
           else
             {:cont, {:ok, MapSet.put(seen, identity)}}

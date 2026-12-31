@@ -36,7 +36,13 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   """
   @spec enqueue_close(String.t(), String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_close(account_type, account_id, %DateTime{} = period_start, %DateTime{} = period_end, opts \\ [])
+  def enqueue_close(
+        account_type,
+        account_id,
+        %DateTime{} = period_start,
+        %DateTime{} = period_end,
+        opts \\ []
+      )
       when account_type in ["traffic", "power"] and is_binary(account_id) do
     args = %{
       "mode" => "close",
@@ -89,12 +95,23 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   @spec monthly_window_for_date(Date.t(), pos_integer()) :: {DateTime.t(), DateTime.t()}
   def monthly_window_for_date(%Date{} = today, billing_day)
       when is_integer(billing_day) and billing_day in 1..28 do
-    period_end = DateTime.new!(%Date{year: today.year, month: today.month, day: billing_day}, ~T[00:00:00], "Etc/UTC")
+    period_end =
+      DateTime.new!(
+        %Date{year: today.year, month: today.month, day: billing_day},
+        ~T[00:00:00],
+        "Etc/UTC"
+      )
 
     {prev_year, prev_month} =
       if today.month == 1, do: {today.year - 1, 12}, else: {today.year, today.month - 1}
 
-    period_start = DateTime.new!(%Date{year: prev_year, month: prev_month, day: billing_day}, ~T[00:00:00], "Etc/UTC")
+    period_start =
+      DateTime.new!(
+        %Date{year: prev_year, month: prev_month, day: billing_day},
+        ~T[00:00:00],
+        "Etc/UTC"
+      )
+
     {period_start, period_end}
   end
 
@@ -119,7 +136,13 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
     end
   end
 
-  def perform(%Oban.Job{args: %{"mode" => "dispatch_email", "account_type" => account_type, "period_id" => period_id}}) do
+  def perform(%Oban.Job{
+        args: %{
+          "mode" => "dispatch_email",
+          "account_type" => account_type,
+          "period_id" => period_id
+        }
+      }) do
     actor = SystemActor.system(:accounting_period_close)
     dispatch_for_period(account_type, period_id, actor, [])
   end
@@ -152,12 +175,19 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   end
 
   @doc false
-  def run_close(account_type, account_id, %DateTime{} = start_dt, %DateTime{} = end_dt, opts \\ [])
+  def run_close(
+        account_type,
+        account_id,
+        %DateTime{} = start_dt,
+        %DateTime{} = end_dt,
+        opts \\ []
+      )
       when account_type in ["traffic", "power"] do
     actor = Keyword.get(opts, :actor, SystemActor.system(:accounting_period_close))
     finalize_opts = opts |> Keyword.put(:actor, actor) |> Keyword.put(:enqueue_auto_email, false)
 
-    with {:ok, account, period} <- finalize_for_type(account_type, account_id, start_dt, end_dt, finalize_opts) do
+    with {:ok, account, period} <-
+           finalize_for_type(account_type, account_id, start_dt, end_dt, finalize_opts) do
       maybe_dispatch_email(account, period, Keyword.put(opts, :actor, actor))
     end
   end
@@ -200,7 +230,8 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
 
   defp fetch_period_and_account("power", period_id, actor) do
     with {:ok, period} <- PowerService.get_period(period_id, actor: actor),
-         {:ok, account} <- PowerService.get_billing_account(period.power_billing_account_id, actor: actor) do
+         {:ok, account} <-
+           PowerService.get_billing_account(period.power_billing_account_id, actor: actor) do
       {:ok, account, period}
     end
   end
@@ -208,9 +239,7 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   defp maybe_dispatch_email(account, period, opts) do
     if account.auto_email_on_close and account.recipient_emails != [] and
          is_nil(period.email_dispatched_at) do
-      dispatch_opts =
-        opts
-        |> Keyword.put_new(:notes, "Automated period-close statement delivery.")
+      dispatch_opts = Keyword.put_new(opts, :notes, "Automated period-close statement delivery.")
 
       case StatementDispatch.send_statement_email(period, account.recipient_emails, dispatch_opts) do
         {:ok, _audit} -> :ok

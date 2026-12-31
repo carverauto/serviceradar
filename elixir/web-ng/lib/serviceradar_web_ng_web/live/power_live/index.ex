@@ -297,8 +297,10 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
               </h2>
               <%= if @comparison do %>
                 <div class="flex flex-wrap items-center gap-3 text-xs text-sr-muted">
-                  <span>Cumulative Energy: <strong class="text-sr-ink">{Decimal.to_string(@comparison.total_kwh)} kWh</strong></span>
-                  <span>Peak Demand: <strong class="text-sr-ink">{Decimal.to_string(@comparison.max_peak_kw)} kW</strong></span>
+                  <span>Cumulative Energy:
+                  <strong class="text-sr-ink">{Decimal.to_string(@comparison.total_kwh)} kWh</strong></span>
+                  <span>Peak Demand:
+                  <strong class="text-sr-ink">{Decimal.to_string(@comparison.max_peak_kw)} kW</strong></span>
                 </div>
               <% end %>
             </div>
@@ -409,7 +411,11 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                     <% else %>
                       <%= for p <- @device_power.input_phases do %>
                         <div>
-                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(p, :current_a, "-")} A
+                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(
+                            p,
+                            :current_a,
+                            "-"
+                          )} A
                           <%= if Map.has_key?(p, :frequency_hz) do %>
                             / {p.frequency_hz} Hz
                           <% end %>
@@ -468,7 +474,11 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                     <% else %>
                       <%= for p <- @device_power.bypass_phases do %>
                         <div>
-                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(p, :current_a, "-")} A
+                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(
+                            p,
+                            :current_a,
+                            "-"
+                          )} A
                           <%= if Map.has_key?(p, :power_kw) do %>
                             / {p.power_kw} kW
                           <% end %>
@@ -486,7 +496,11 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                     <% else %>
                       <%= for p <- @device_power.output_phases do %>
                         <div>
-                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(p, :current_a, "-")} A
+                          Phase {p.phase}: {Map.get(p, :voltage_v, "-")} V / {Map.get(
+                            p,
+                            :current_a,
+                            "-"
+                          )} A
                           / {Map.get(p, :power_kw, "-")} kW
                           <%= if Map.has_key?(p, :load_pct) do %>
                             ({p.load_pct}% load)

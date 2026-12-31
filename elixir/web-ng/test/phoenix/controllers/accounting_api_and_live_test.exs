@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
   import Phoenix.ConnTest
   import Plug.Conn
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadar.Identity.RBAC.Catalog, as: RBACCatalog
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.AccountingLive
@@ -30,13 +31,15 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
   describe "controller RBAC boundaries (default viewer denied, unauthenticated 401)" do
     test "unauthenticated callers receive 401 on traffic and power accounting endpoints" do
       conn1 =
-        build_conn(:get, "/api/v1/billing/accounts")
+        :get
+        |> build_conn("/api/v1/billing/accounts")
         |> AccountingController.index_accounts(%{})
 
       assert conn1.status == 401
 
       conn2 =
-        build_conn(:get, "/api/v1/power/accounts")
+        :get
+        |> build_conn("/api/v1/power/accounts")
         |> PowerController.list_accounts(%{})
 
       assert conn2.status == 401
@@ -59,7 +62,8 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
             {PowerController, :send_statement, %{"id" => id, "recipients" => ["a@example.net"]}}
           ] do
         conn =
-          build_conn(:get, "/api/v1/billing/accounts")
+          :get
+          |> build_conn("/api/v1/billing/accounts")
           |> assign(:current_scope, scope)
           |> then(&apply(mod, action, [&1, params]))
 
@@ -73,7 +77,8 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
       id = Ecto.UUID.generate()
 
       conn =
-        build_conn(:post, "/api/v1/billing/accounts/#{id}/periods/finalize")
+        :post
+        |> build_conn("/api/v1/billing/accounts/#{id}/periods/finalize")
         |> assign(:current_scope, scope)
         |> AccountingController.finalize_period(%{
           "id" => id,
@@ -87,7 +92,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
 
   describe "LiveView RBAC mount and authorization boundaries" do
     test "AccountingLive.Index and PowerLive.Index deny viewer and grant operator" do
-      viewer_socket = %Phoenix.LiveView.Socket{
+      viewer_socket = %Socket{
         assigns: %{__changed__: %{}, current_scope: viewer_scope(), flash: %{}}
       }
 
@@ -100,7 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
       refute pwr_viewer.assigns.can_view?
       refute pwr_viewer.assigns.can_send?
 
-      operator_socket = %Phoenix.LiveView.Socket{
+      operator_socket = %Socket{
         assigns: %{__changed__: %{}, current_scope: operator_scope(), flash: %{}}
       }
 

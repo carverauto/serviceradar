@@ -83,15 +83,25 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     # 300s interval with 37_500_000 octet increment => 1_000_000 bps.
     # Followed by a counter reset (large drop without plausible wrap) which must be suppressed.
     samples = [
-      %{timestamp: @base_unix - 300, port_key: "rtr-1:et0", in_octets: 1_000_000_000, counter_width: 64},
-      %{timestamp: @base_unix, port_key: "rtr-1:et0", in_octets: 1_037_500_000, counter_width: 64},
+      %{
+        timestamp: @base_unix - 300,
+        port_key: "rtr-1:et0",
+        in_octets: 1_000_000_000,
+        counter_width: 64
+      },
+      %{
+        timestamp: @base_unix,
+        port_key: "rtr-1:et0",
+        in_octets: 1_037_500_000,
+        counter_width: 64
+      },
       %{timestamp: @base_unix + 300, port_key: "rtr-1:et0", in_octets: 100, counter_width: 64}
     ]
 
     assert {:ok, result} =
              PercentileCalculator.compute(samples,
                window_start: @base_dt,
-               window_end: DateTime.add(@base_dt, 600, :second)
+               window_end: DateTime.shift(@base_dt, minute: 10)
              )
 
     assert result.observed_bucket_count == 1
@@ -167,8 +177,12 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     end_dt = ~U[2026-11-01 01:00:00Z]
 
     assert :ok = TrafficService.validate_aligned_window(start_dt, end_dt)
-    assert {:error, :invalid_period_window} = TrafficService.validate_aligned_window(end_dt, start_dt)
-    assert {:error, :invalid_period_window} = TrafficService.validate_aligned_window(start_dt, start_dt)
+
+    assert {:error, :invalid_period_window} =
+             TrafficService.validate_aligned_window(end_dt, start_dt)
+
+    assert {:error, :invalid_period_window} =
+             TrafficService.validate_aligned_window(start_dt, start_dt)
 
     assert {:error, :unaligned_period_window} =
              TrafficService.validate_aligned_window(~U[2026-11-01 00:01:00Z], end_dt)
@@ -190,7 +204,9 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     assert {:error, {:invalid_timestamp, "bad-ts"}} =
              TrafficService.dual_axis_interface_series("eth0", start_dt, end_dt,
                backend: :starrocks,
-               starrocks_query_fn: fn _sql -> {:ok, %{rows: [["bad-ts", "ifHCInOctets::ifindex:1", 100.0]]}} end
+               starrocks_query_fn: fn _sql ->
+                 {:ok, %{rows: [["bad-ts", "ifHCInOctets::ifindex:1", 100.0]]}}
+               end
              )
 
     assert {:ok, result} =
@@ -246,12 +262,13 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
 
     for method <- PercentileCalculator.valid_methods() do
       cnpg_sql = PercentileCalculator.cnpg_percentile_sql(method)
+
       sr_sql =
         PercentileCalculator.starrocks_percentile_sql(method,
           member_ports: member_ports,
-          lookback_start: DateTime.add(@base_dt, -900, :second),
+          lookback_start: DateTime.shift(@base_dt, minute: -15),
           period_start: @base_dt,
-          period_end: DateTime.add(@base_dt, 3600, :second)
+          period_end: DateTime.shift(@base_dt, hour: 1)
         )
 
       assert cnpg_sql =~ "platform.timeseries_metrics"

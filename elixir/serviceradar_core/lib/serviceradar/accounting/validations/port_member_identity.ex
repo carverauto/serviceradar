@@ -39,10 +39,10 @@ defmodule ServiceRadar.Accounting.Validations.PortMemberIdentity do
         :ok
 
       {:ok, val} when is_binary(val) ->
-        if String.trim(val) != "" do
-          :ok
-        else
+        if String.trim(val) == "" do
           {:error, InvalidAttribute.exception(field: field, message: "must not be blank")}
+        else
+          :ok
         end
 
       {:ok, _} ->

@@ -288,10 +288,10 @@ defmodule ServiceRadar.Accounting.PowerService do
               end
 
             {meter_kwh, has_kwh?} =
-              if kwh_vals != [] do
-                {Enum.sum(kwh_vals), true}
-              else
+              if kwh_vals == [] do
                 {meter_kw * (@bucket_seconds / 3600.0), false}
+              else
+                {Enum.sum(kwh_vals), true}
               end
 
             {acc_kw + meter_kw, acc_kwh + meter_kwh, acc_has or has_kwh?}
@@ -581,9 +581,9 @@ defmodule ServiceRadar.Accounting.PowerService do
   end
 
   defp parse_power_billing_rows(rows) do
-    Enum.reduce_while(rows, {:ok, [], [], %{}}, fn row,
-                                                   {:ok, power_samples, energy_rows,
-                                                    latest_currents} ->
+    rows
+    |> Enum.reduce_while({:ok, [], [], %{}}, fn row,
+                                                {:ok, power_samples, energy_rows, latest_currents} ->
       [ts, device_id, metric_name, val, unit, meta_raw, tags_raw, scale] = row
 
       case parse_telemetry_datetime(ts) do
@@ -654,7 +654,7 @@ defmodule ServiceRadar.Accounting.PowerService do
           |> Enum.sort_by(fn {phase, _} -> phase end)
           |> Enum.map(fn {_phase, amps} -> Enum.sum(amps) end)
 
-        {:ok, Enum.reverse(power_samples) ++ energy_fallback_samples, phase_currents}
+        {:ok, Enum.reverse(power_samples, energy_fallback_samples), phase_currents}
 
       {:error, reason} ->
         {:error, reason}
@@ -736,7 +736,8 @@ defmodule ServiceRadar.Accounting.PowerService do
       end
 
     with {:ok, %{rows: rows}} <- res do
-      Enum.reduce_while(rows, {:ok, []}, fn [name, val, unit, meta, tags, ts], {:ok, acc} ->
+      rows
+      |> Enum.reduce_while({:ok, []}, fn [name, val, unit, meta, tags, ts], {:ok, acc} ->
         case parse_telemetry_datetime(ts) do
           {:ok, dt} ->
             reading = %{
@@ -774,7 +775,12 @@ defmodule ServiceRadar.Accounting.PowerService do
     |> Enum.map(fn {phase, items} ->
       Enum.reduce(items, %{phase: phase}, fn item, acc ->
         name = String.downcase(to_string(Map.get(item, :metric_name, "")))
-        unit = String.downcase(to_string(get_in(item, [:metadata, "power_unit"]) || Map.get(item, :unit) || ""))
+
+        unit =
+          String.downcase(
+            to_string(get_in(item, [:metadata, "power_unit"]) || Map.get(item, :unit) || "")
+          )
+
         val = to_float(Map.get(item, :value, 0))
 
         cond do
@@ -802,7 +808,9 @@ defmodule ServiceRadar.Accounting.PowerService do
             Map.put_new(acc, :frequency_hz, val)
 
           energy_metric?(name, unit) ->
-            kwh = if unit == "wh" and not String.contains?(name, "kwh"), do: val / 1000.0, else: val
+            kwh =
+              if unit == "wh" and not String.contains?(name, "kwh"), do: val / 1000.0, else: val
+
             Map.put_new(acc, :energy_kwh, Float.round(kwh, 3))
 
           active_power_metric?(name, unit) ->
@@ -889,7 +897,9 @@ defmodule ServiceRadar.Accounting.PowerService do
   end
 
   defp parse_telemetry_datetime(%DateTime{} = dt), do: {:ok, dt}
-  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+
+  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt),
+    do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
 
   defp parse_telemetry_datetime(bin) when is_binary(bin) do
     trimmed = String.trim(bin)
@@ -915,6 +925,7 @@ defmodule ServiceRadar.Accounting.PowerService do
   defp to_float(%Decimal{} = d), do: Decimal.to_float(d)
   defp to_float(n) when is_integer(n), do: n * 1.0
   defp to_float(n) when is_float(n), do: n
+
   defp to_float(bin) when is_binary(bin) do
     case Float.parse(bin) do
       {v, _} -> v

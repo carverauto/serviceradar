@@ -219,6 +219,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Query
+  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Edge.AgentCommand
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Monitoring.Alert
@@ -273,6 +276,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   name the same envelope rather than each asserting its own constant.
   """
   @spec edge_command_schema() :: String.t()
+  # --- route ----------------------------------------------------------------
   def edge_command_schema, do: @edge_command_schema
 
   # Backoff floor, ceiling, and jitter. Thirty seconds is long enough that a
@@ -320,8 +324,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           | {:retry, DateTime.t()}
           | {:error, term()}
 
-  # --- route ----------------------------------------------------------------
-
   @doc """
   Plans and persists the notification deliveries an alert is owed.
 
@@ -349,6 +351,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       `:load_active_silences` - read seams used to prove that decision-critical
       database failures abort before a suppression or delivery row is written.
   """
+
+  # --- deliver --------------------------------------------------------------
+
   @spec route(binary(), atom(), keyword()) :: {:ok, route_result()} | {:error, term()}
   def route(alert_id, lifecycle_reason, opts \\ [])
 
@@ -388,8 +393,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   def route(_alert_id, _lifecycle_reason, _opts), do: {:error, :invalid_routing_request}
 
-  # --- deliver --------------------------------------------------------------
-
   @doc """
   Performs one transport attempt for a delivery, and records what happened.
 
@@ -428,6 +431,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       seams for the suppression preflight. A read error aborts before rate-limit
       reservation, delivery mutation, or transport egress.
   """
+
+  # --- due ------------------------------------------------------------------
+
   @spec deliver(binary(), keyword()) :: deliver_result()
   def deliver(delivery_id, opts \\ [])
 
@@ -453,6 +459,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     end
   end
 
+  # --- reconcile ------------------------------------------------------------
+
   def deliver(_delivery_id, _opts), do: {:error, :invalid_delivery_id}
 
   defp deliver_attemptable(delivery, now, actor, opts) do
@@ -472,8 +480,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         {:error, reason}
     end
   end
-
-  # --- due ------------------------------------------------------------------
 
   @doc """
   The notification work owed at `now`.
@@ -510,8 +516,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       renotify: due_renotify(now, limit, actor)
     }
   end
-
-  # --- reconcile ------------------------------------------------------------
 
   @doc """
   Closes out agent-routed deliveries whose wake-up signal never arrived, and
@@ -644,6 +648,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         }
       )
     end
+
+    # --- backoff --------------------------------------------------------------
   end
 
   defp dispatch_stalled?(delivery, now, opts) do
@@ -715,8 +721,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp agent_online?(agent_uid) do
     AgentCommandBus.lookup_control_session_entries(agent_uid) != []
   end
-
-  # --- backoff --------------------------------------------------------------
 
   @doc """
   The delay before attempt `attempt` is retried, in milliseconds.
@@ -1223,6 +1227,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           opts
         )
 
+      # `due_at` is the instant the rung was OWED. Recording it rather than
+      # `now` is what lets the Delivery Log show a late page as late, and it is
+      # the value `Escalation.plan/1` reads back as `:dispatched`.
       {:error, reason} ->
         log_read_failure("the previous grouped delivery", reason)
         {:error, {:group_history_unreadable, reason}}
@@ -1255,9 +1262,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       agent_uid: field(channel, :agent_uid),
       payload_format: negotiated_format(nil, provider),
       provider_version: field(provider, :definition_version),
-      # `due_at` is the instant the rung was OWED. Recording it rather than
-      # `now` is what lets the Delivery Log show a late page as late, and it is
-      # the value `Escalation.plan/1` reads back as `:dispatched`.
       queued_at: due_at,
       next_attempt_at: next_attempt_at,
       lifecycle_reason: Map.get(placement, :lifecycle_reason)
@@ -1478,6 +1482,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp first_step_number(_steps), do: nil
 
   defp record_withheld(scope, placement, {step_number, channel_id, due_at}, actor) do
+    # --- delivery -------------------------------------------------------------
     context =
       suppression_context(scope, %{
         route: placement.route,
@@ -1538,8 +1543,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     |> Ash.Changeset.for_create(action, attrs, actor: actor)
     |> Ash.create(actor: actor, return_notifications?: true)
   end
-
-  # --- delivery -------------------------------------------------------------
 
   defp attempt(delivery, channel, provider, now, actor, opts) do
     with {:ok, scope} <- delivery_scope(delivery, channel, provider, now, actor, opts) do
@@ -2166,6 +2169,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         "agent_uid" => target.agent_uid,
         "command_id" => request.command_id,
         "external_correlation_id" => request.external_correlation_id,
+        # --- request construction -------------------------------------------------
         "action_links" => request.action_links,
         "dedupe_key" => request.dedupe_key,
         "is_test" => request.is_test
@@ -2228,8 +2232,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp plugin_intent(_request, _target), do: "send"
 
   defp transport_opts(opts), do: Keyword.get(opts, :transport_opts, [])
-
-  # --- request construction -------------------------------------------------
 
   defp build_request(delivery, channel, provider, scope, opts) do
     with {:ok, secrets} <- resolve_request_secrets(channel, provider),
@@ -2434,10 +2436,20 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       end
 
     chart_opts =
-      Keyword.get(opts, :metric_chart_opts, [])
-      |> Keyword.put_new(:title, metric_name || snapshot_field(snapshot, "title") || "Metric Trend")
-      |> maybe_put_opt(:unit, snapshot_field(snapshot, "unit") || get_in(snapshot, ["metadata", "unit"]))
-      |> maybe_put_opt(:threshold, parse_numeric_opt(snapshot["threshold"] || get_in(snapshot, ["metadata", "threshold"])))
+      opts
+      |> Keyword.get(:metric_chart_opts, [])
+      |> Keyword.put_new(
+        :title,
+        metric_name || snapshot_field(snapshot, "title") || "Metric Trend"
+      )
+      |> maybe_put_opt(
+        :unit,
+        snapshot_field(snapshot, "unit") || get_in(snapshot, ["metadata", "unit"])
+      )
+      |> maybe_put_opt(
+        :threshold,
+        parse_numeric_opt(snapshot["threshold"] || get_in(snapshot, ["metadata", "threshold"]))
+      )
 
     [
       metric_series: series,
@@ -2449,8 +2461,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp fetch_alert_metric_series(device_uid, metric_name, anchor_dt, opts)
        when is_binary(device_uid) and device_uid != "" and is_binary(metric_name) and
               metric_name != "" do
-    window_start = DateTime.add(anchor_dt, -3600, :second)
-    window_end = DateTime.add(anchor_dt, 60, :second)
+    window_start = DateTime.shift(anchor_dt, hour: -1)
+    window_end = DateTime.shift(anchor_dt, minute: 1)
 
     case Keyword.get(opts, :metric_series_fetcher) do
       fun when is_function(fun, 4) ->
@@ -2464,7 +2476,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp fetch_alert_metric_series(_device_uid, _metric_name, _anchor_dt, _opts), do: []
 
   defp query_alert_metric_series(device_uid, metric_name, window_start, window_end) do
-    case ServiceRadar.Analytics.StarRocks.Readers.backend(:metrics) do
+    case Readers.backend(:metrics) do
       :starrocks ->
         dev = String.replace(device_uid, "'", "''")
         met = String.replace(metric_name, "'", "''")
@@ -2473,7 +2485,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
         sql = """
         SELECT value
-        FROM #{ServiceRadar.Analytics.StarRocks.Env.table("timeseries_metrics")}
+        FROM #{Env.table("timeseries_metrics")}
         WHERE device_id = '#{dev}'
           AND split_part(metric_name, '::', 1) = '#{met}'
           AND `timestamp` >= '#{start_s}'
@@ -2482,7 +2494,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         LIMIT 60
         """
 
-        case ServiceRadar.Analytics.StarRocks.Query.execute(sql) do
+        case Query.execute(sql) do
           {:ok, %{rows: rows}} -> Enum.map(rows, fn [v] -> %{value: v} end)
           _ -> []
         end
@@ -2508,8 +2520,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   defp fetch_alert_syslog_context(device_uid, snapshot, anchor_dt, opts)
        when is_binary(device_uid) and device_uid != "" do
-    window_start = DateTime.add(anchor_dt, -300, :second)
-    window_end = DateTime.add(anchor_dt, 60, :second)
+    window_start = DateTime.shift(anchor_dt, minute: -5)
+    window_end = DateTime.shift(anchor_dt, minute: 1)
 
     case Keyword.get(opts, :syslog_context_fetcher) do
       fun when is_function(fun, 3) ->
@@ -2526,7 +2538,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     alert_title = String.downcase(to_string(snapshot_field(snapshot, "title") || ""))
 
     result =
-      case ServiceRadar.Analytics.StarRocks.Readers.backend(:logs) do
+      case Readers.backend(:logs) do
         :starrocks ->
           dev = String.replace(device_uid, "'", "''")
           start_s = Calendar.strftime(window_start, "%Y-%m-%d %H:%M:%S")
@@ -2534,7 +2546,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
           sql = """
           SELECT `timestamp`, COALESCE(body, '')
-          FROM #{ServiceRadar.Analytics.StarRocks.Env.table("logs")}
+          FROM #{Env.table("logs")}
           WHERE (
             get_json_string(attributes, '$.device_uid') = '#{dev}'
             OR get_json_string(resource_attributes, '$.device_uid') = '#{dev}'
@@ -2545,7 +2557,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           LIMIT 8
           """
 
-          ServiceRadar.Analytics.StarRocks.Query.execute(sql)
+          Query.execute(sql)
 
         _ ->
           sql = """
@@ -2577,8 +2589,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   end
 
   defp safe_repo_query(sql, params) do
-    if Process.whereis(ServiceRadar.Repo) do
-      ServiceRadar.Repo.query(sql, params)
+    if Process.whereis(Repo) do
+      Repo.query(sql, params)
     else
       {:error, :repo_unavailable}
     end
@@ -2587,21 +2599,25 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   end
 
   defp alert_anchor_time(snapshot, fallback_now) do
-    Enum.find_value(["triggered_at", "last_seen_at", "first_seen_at", "timestamp"], fallback_now, fn key ->
-      case snapshot_field(snapshot, key) do
-        %DateTime{} = dt ->
-          dt
+    Enum.find_value(
+      ["triggered_at", "last_seen_at", "first_seen_at", "timestamp"],
+      fallback_now,
+      fn key ->
+        case snapshot_field(snapshot, key) do
+          %DateTime{} = dt ->
+            dt
 
-        bin when is_binary(bin) ->
-          case DateTime.from_iso8601(bin) do
-            {:ok, dt, _} -> dt
-            _ -> nil
-          end
+          bin when is_binary(bin) ->
+            case DateTime.from_iso8601(bin) do
+              {:ok, dt, _} -> dt
+              _ -> nil
+            end
 
-        _ ->
-          nil
+          _ ->
+            nil
+        end
       end
-    end)
+    )
   end
 
   defp maybe_put_opt(opts, _key, nil), do: opts
@@ -2748,6 +2764,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   defp provider_namespace(nil), do: %{}
 
+  # --- due scans ------------------------------------------------------------
   defp provider_namespace(provider) do
     %{
       "key" => field(provider, :provider_key),
@@ -2796,8 +2813,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     Map.new(keys, fn key -> {Atom.to_string(key), jsonable(field(record, key))} end)
   end
 
-  # --- due scans ------------------------------------------------------------
-
   defp due_retry(now, limit, actor, _opts), do: retry_due_ids(now, limit, actor)
 
   defp retry_due_ids(now, limit, actor) do
@@ -2818,6 +2833,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       status in [:pending, :escalated, :acknowledged] and
         exists(notification_deliveries, is_test == false and not is_nil(queued_at))
     )
+
+    # --- loading --------------------------------------------------------------
+
     |> Ash.Query.sort(triggered_at: :asc)
     |> Ash.Query.limit(limit)
     |> Ash.read(actor: actor)
@@ -2871,8 +2889,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     Logger.error("notification dispatcher could not read #{what}", reason: inspect(reason))
     :ok
   end
-
-  # --- loading --------------------------------------------------------------
 
   defp load_alert(alert_id, actor), do: load_alert(alert_id, actor, [])
 
@@ -3127,6 +3143,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
             not is_nil(field(delivery, :channel_id))
         end)
 
+      # --- context assembly -----------------------------------------------------
+
       member_delivery_ids = MapSet.new(member_dispatches, & &1.delivery_id)
 
       dispatches =
@@ -3205,8 +3223,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       _missing -> {:ok, nil}
     end
   end
-
-  # --- context assembly -----------------------------------------------------
 
   defp delivery_scope(delivery, channel, provider, now, actor, opts) do
     with {:ok, route} <- load_route(delivery.route_id, actor, opts),
@@ -3557,6 +3573,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     Telemetry.routed(%{
       alert_id: alert_id,
       lifecycle_reason: lifecycle_reason,
+      # --- small helpers --------------------------------------------------------
       matched_routes: length(decision.matched),
       planned: length(Map.get(result, :planned, [])),
       suppressed: length(Map.get(result, :suppressed, []))
@@ -3623,8 +3640,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   defp parse_iso8601(_value), do: nil
 
-  # --- small helpers --------------------------------------------------------
-
   defp attemptable(%{state: :pending, next_attempt_at: %DateTime{} = at}, now) do
     if DateTime.after?(at, now), do: {:settled, {:retry, at}}, else: :continue
   end
@@ -3688,6 +3703,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   end
 
   defp put_rendered(attrs, nil), do: attrs
+
+  # --- logging --------------------------------------------------------------
 
   defp put_rendered(attrs, rendered) do
     attrs
@@ -3778,8 +3795,6 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   end
 
   defp jsonable(value), do: inspect(value)
-
-  # --- logging --------------------------------------------------------------
 
   defp log_route_errors(_alert_id, %{errors: []}), do: :ok
 

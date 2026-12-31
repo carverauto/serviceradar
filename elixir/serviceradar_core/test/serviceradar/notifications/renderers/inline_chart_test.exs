@@ -42,8 +42,16 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
       "threshold" => -22.0,
       "metric_series" => [%{value: -18.5}, %{value: -21.0}, %{value: -25.4}],
       "syslog_context" => [
-        %{"timestamp" => "2026-11-01T12:00:00Z", "message" => "DOM monitor poll", "matched" => false},
-        %{"timestamp" => "2026-11-01T12:00:05Z", "message" => "Optical RX threshold breach", "matched" => true}
+        %{
+          "timestamp" => "2026-11-01T12:00:00Z",
+          "message" => "DOM monitor poll",
+          "matched" => false
+        },
+        %{
+          "timestamp" => "2026-11-01T12:00:05Z",
+          "message" => "Optical RX threshold breach",
+          "matched" => true
+        }
       ]
     }
 

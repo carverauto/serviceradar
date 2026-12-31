@@ -136,7 +136,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       max_rate = Keyword.get(opts, :max_rate_per_second)
       scale = Keyword.get(opts, :scale) || 1.0
       rate = derive_unscaled_rate(current, previous, elapsed_seconds * 1.0, width, max_rate)
-      if is_number(rate), do: rate * scale, else: nil
+      if is_number(rate), do: rate * scale
     end
   end
 
@@ -144,21 +144,21 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
     cond do
       cur >= prev ->
         rate = (cur - prev) / elapsed
-        if is_nil(max_rate) or rate <= max_rate, do: rate, else: nil
+        if is_nil(max_rate) or rate <= max_rate, do: rate
 
       width == 64 and is_number(max_rate) ->
         wrapped = (@counter_modulus_64 - prev + cur) / elapsed
-        if wrapped <= max_rate, do: wrapped, else: nil
+        if wrapped <= max_rate, do: wrapped
 
       width == 32 ->
         wrapped = (@counter_modulus_32 - prev + cur) / elapsed
         ceiling = if is_number(max_rate), do: max_rate, else: @counter_modulus_32 * 1.0
-        if wrapped <= ceiling, do: wrapped, else: nil
+        if wrapped <= ceiling, do: wrapped
 
       is_nil(width) and prev < @counter_modulus_32 ->
         wrapped = (@counter_modulus_32 - prev + cur) / elapsed
         ceiling = if is_number(max_rate), do: max_rate, else: @counter_modulus_32 * 1.0
-        if wrapped <= ceiling, do: wrapped, else: nil
+        if wrapped <= ceiling, do: wrapped
 
       true ->
         nil
@@ -794,16 +794,15 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
 
       rated_counters = derive_in_memory_counter_rates(counter_samples)
 
-      all =
-        (direct_samples ++ rated_counters)
-        |> filter_window(window_start, window_end)
+      all = filter_window(direct_samples ++ rated_counters, window_start, window_end)
 
       {:ok, all}
     end
   end
 
   defp parse_sample_timestamps(samples) do
-    Enum.reduce_while(samples, {:ok, []}, fn sample, {:ok, acc} ->
+    samples
+    |> Enum.reduce_while({:ok, []}, fn sample, {:ok, acc} ->
       case to_unix_seconds(Map.get(sample, :timestamp)) do
         {:ok, unix} -> {:cont, {:ok, [Map.put(sample, :_unix, unix) | acc]}}
         {:error, reason} -> {:halt, {:error, reason}}
@@ -851,12 +850,11 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
 
           octets_per_sec ->
             [
-              %{
-                timestamp: cur.timestamp,
-                _unix: cur._unix,
-                port_key: cur.port_key
-              }
-              |> Map.put(rate_key, octets_per_sec * 8.0)
+              Map.put(
+                %{timestamp: cur.timestamp, _unix: cur._unix, port_key: cur.port_key},
+                rate_key,
+                octets_per_sec * 8.0
+              )
             ]
         end
       end)
@@ -866,8 +864,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp filter_window(samples, nil, nil), do: samples
 
   defp filter_window(samples, window_start, window_end) do
-    start_unix = if window_start, do: DateTime.to_unix(window_start, :second), else: nil
-    end_unix = if window_end, do: DateTime.to_unix(window_end, :second), else: nil
+    start_unix = if window_start, do: DateTime.to_unix(window_start, :second)
+    end_unix = if window_end, do: DateTime.to_unix(window_end, :second)
 
     Enum.filter(samples, fn s ->
       after_start? = is_nil(start_unix) or s._unix >= start_unix

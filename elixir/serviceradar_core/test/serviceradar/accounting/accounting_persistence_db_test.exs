@@ -59,12 +59,20 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
     # Bucket 10: partial (rtr-1 alone at 1 Gbps = 37_500_000_000 B/300s).
     # Bucket 19: spike (rtr-1 6 Gbps + rtr-2 4 Gbps = 10 Gbps).
     # Unrelated port rtr-9/eth99 at 50 Gbps must be excluded.
-    insert_counter_row(@base_dt |> DateTime.add(-300, :second), "rtr-1.example.net", 7, "eth1", "ifHCInOctets::ifindex:7", 1_000.0)
-    insert_counter_row(@base_dt |> DateTime.add(-300, :second), "rtr-2.example.net", nil, "eth2", "ifHCInOctets", 1_000.0)
-    insert_counter_row(@base_dt |> DateTime.add(-300, :second), "rtr-9.example.net", 99, "eth99", "ifHCInOctets::ifindex:99", 1_000.0)
+    @base_dt
+    |> DateTime.shift(minute: -5)
+    |> insert_counter_row("rtr-1.example.net", 7, "eth1", "ifHCInOctets::ifindex:7", 1_000.0)
+
+    @base_dt
+    |> DateTime.shift(minute: -5)
+    |> insert_counter_row("rtr-2.example.net", nil, "eth2", "ifHCInOctets", 1_000.0)
+
+    @base_dt
+    |> DateTime.shift(minute: -5)
+    |> insert_counter_row("rtr-9.example.net", 99, "eth99", "ifHCInOctets::ifindex:99", 1_000.0)
 
     Enum.reduce(0..19, {1_000.0, 1_000.0, 1_000.0}, fn b, {c1, c2, c9} ->
-      ts = DateTime.add(@base_dt, b * 300, :second)
+      ts = DateTime.shift(@base_dt, minute: b * 5)
 
       {d1, d2} =
         cond do
@@ -86,13 +94,21 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
         end
 
       c9_next = c9 + 1_875_000_000_000.0
-      insert_counter_row(ts, "rtr-9.example.net", 99, "eth99", "ifHCInOctets::ifindex:99", c9_next)
+
+      insert_counter_row(
+        ts,
+        "rtr-9.example.net",
+        99,
+        "eth99",
+        "ifHCInOctets::ifindex:99",
+        c9_next
+      )
 
       {c1_next, c2_next, c9_next}
     end)
 
     {:ok, loaded_account} = TrafficService.get_account(account.id, actor: actor)
-    period_end = DateTime.add(@base_dt, 21 * 300, :second)
+    period_end = DateTime.shift(@base_dt, minute: 105)
 
     assert {:ok, period} =
              TrafficService.finalize_period(loaded_account, @base_dt, period_end,
@@ -148,7 +164,7 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
              )
 
     {:ok, reloaded} = TrafficService.get_period(period.id, actor: actor)
-    assert reloaded.email_dispatched_at != nil
+    assert reloaded.email_dispatched_at
   end
 
   test "BackboneCapacityGroup validates members.ports shape and duplicate identities" do
@@ -156,7 +172,10 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
 
     assert {:error, _} =
              TrafficService.create_backbone_group(
-               %{name: "Bad-Ports-#{System.unique_integer([:positive])}", members: %{"ports" => ["eth0"]}},
+               %{
+                 name: "Bad-Ports-#{System.unique_integer([:positive])}",
+                 members: %{"ports" => ["eth0"]}
+               },
                actor: actor
              )
 
@@ -180,7 +199,11 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
                  name: "Valid-Ports-#{System.unique_integer([:positive])}",
                  members: %{
                    "ports" => [
-                     %{"device_uid" => "rtr-1.example.net", "interface_uid" => "eth0", "if_index" => 1}
+                     %{
+                       "device_uid" => "rtr-1.example.net",
+                       "interface_uid" => "eth0",
+                       "if_index" => 1
+                     }
                    ]
                  }
                },
@@ -208,7 +231,7 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
 
     # Insert 5 repeated polls of 12 kW inside one 5-minute bucket (must bill 1.0 kWh, not 5.0 kWh)
     for sec <- [0, 60, 120, 180, 240] do
-      ts = DateTime.add(@base_dt, sec, :second)
+      ts = DateTime.shift(@base_dt, second: sec)
 
       Repo.query!(
         """
@@ -219,13 +242,18 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
         [
           ts,
           "pdu-db-1.example.net",
-          %{"telemetry_class" => "power", "power_subsystem" => "output", "power_phase" => "total", "power_unit" => "W"},
+          %{
+            "telemetry_class" => "power",
+            "power_subsystem" => "output",
+            "power_phase" => "total",
+            "power_unit" => "W"
+          },
           "power-series-1"
         ]
       )
     end
 
-    period_end = DateTime.add(@base_dt, 300, :second)
+    period_end = DateTime.shift(@base_dt, minute: 5)
 
     assert {:ok, period} =
              PowerService.finalize_period(account, @base_dt, period_end,

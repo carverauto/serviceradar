@@ -111,7 +111,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         ]
       })
 
-    assert sha == (:sha256 |> :crypto.hash(pdf) |> Base.encode16(case: :lower))
+    assert sha == :sha256 |> :crypto.hash(pdf) |> Base.encode16(case: :lower)
     assert pdf =~ "ServiceRadar Power Usage Statement"
     assert pdf =~ "DC1-A1"
     assert pdf =~ "[4 3] 0 d"
@@ -187,7 +187,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     # 5 readings of 12 kW from ONE meter inside the same 5-minute bucket = 12 kW = 1.0 kWh (NOT 5.0 kWh).
     repeated_single_meter =
       for sec <- [0, 60, 120, 180, 240] do
-        %{timestamp: DateTime.add(@base_dt, sec, :second), meter_key: "pdu-1", kw: 12.0}
+        %{timestamp: DateTime.shift(@base_dt, second: sec), meter_key: "pdu-1", kw: 12.0}
       end
 
     calc_single = PowerService.compute_power_period(repeated_single_meter, 15.0, kwh_rate: 0.20)
@@ -306,13 +306,21 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     }
 
     assert {:error, :invalid_period_window} =
-             PowerService.finalize_period(account, ~U[2026-11-02 00:00:00Z], ~U[2026-11-01 00:00:00Z])
+             PowerService.finalize_period(
+               account,
+               ~U[2026-11-02 00:00:00Z],
+               ~U[2026-11-01 00:00:00Z]
+             )
 
     assert {:error, :invalid_period_window} =
              PowerService.finalize_period(account, @base_dt, @base_dt)
 
     assert {:error, :unaligned_period_window} =
-             PowerService.finalize_period(account, ~U[2026-11-01 00:01:00Z], ~U[2026-11-01 01:01:00Z])
+             PowerService.finalize_period(
+               account,
+               ~U[2026-11-01 00:01:00Z],
+               ~U[2026-11-01 01:01:00Z]
+             )
   end
 
   test "PeriodCloseWorker computes aligned monthly windows and is registered in CoreCrontab" do

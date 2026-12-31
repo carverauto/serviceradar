@@ -8,6 +8,7 @@ defmodule ServiceRadar.Accounting.BillingPortMember do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Accounting.Validations.PortMemberIdentity
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "accounting.view"}
@@ -38,12 +39,12 @@ defmodule ServiceRadar.Accounting.BillingPortMember do
         :active
       ]
 
-      validate {ServiceRadar.Accounting.Validations.PortMemberIdentity, []}
+      validate {PortMemberIdentity, []}
     end
 
     update :update do
       accept [:if_index, :label, :capacity_bps, :active]
-      validate {ServiceRadar.Accounting.Validations.PortMemberIdentity, []}
+      validate {PortMemberIdentity, []}
     end
   end
 

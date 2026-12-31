@@ -275,8 +275,16 @@ defmodule ServiceRadar.Accounting.TrafficService do
     expected_buckets = expected_bucket_count(period_start, period_end, opts)
 
     with {:ok, calc} <-
-           compute_period_stats(account, members, period_start, period_end, expected_buckets, opts),
-         {:ok, history} <- list_prior_periods(account.id, period_start, Keyword.put(opts, :limit, 12)) do
+           compute_period_stats(
+             account,
+             members,
+             period_start,
+             period_end,
+             expected_buckets,
+             opts
+           ),
+         {:ok, history} <-
+           list_prior_periods(account.id, period_start, Keyword.put(opts, :limit, 12)) do
       billable_mbps = Decimal.div(Decimal.new(calc.p95_billable_bps), Decimal.new(1_000_000))
       estimated = Decimal.round(Decimal.mult(billable_mbps, account.rate_per_mbps), 4)
 
@@ -361,11 +369,29 @@ defmodule ServiceRadar.Accounting.TrafficService do
         metadata: %{"backend" => Atom.to_string(active_backend(opts))}
       }
 
-      persist_closed_period(account, period_start, period_end, artifact_ref, pdf_bytes, period_label, attrs, opts)
+      persist_closed_period(
+        account,
+        period_start,
+        period_end,
+        artifact_ref,
+        pdf_bytes,
+        period_label,
+        attrs,
+        opts
+      )
     end
   end
 
-  defp persist_closed_period(account, period_start, period_end, artifact_ref, pdf_bytes, period_label, attrs, opts) do
+  defp persist_closed_period(
+         account,
+         period_start,
+         period_end,
+         artifact_ref,
+         pdf_bytes,
+         period_label,
+         attrs,
+         opts
+       ) do
     tx_result =
       Repo.transaction(fn ->
         with {:ok, _stored} <-
@@ -420,7 +446,14 @@ defmodule ServiceRadar.Accounting.TrafficService do
         )
 
       :error ->
-        compute_backend_period_stats(account, members, period_start, period_end, expected_buckets, opts)
+        compute_backend_period_stats(
+          account,
+          members,
+          period_start,
+          period_end,
+          expected_buckets,
+          opts
+        )
     end
   end
 
@@ -433,8 +466,16 @@ defmodule ServiceRadar.Accounting.TrafficService do
     )
   end
 
-  defp compute_backend_period_stats(account, members, period_start, period_end, expected_buckets, opts) do
-    lookback_start = DateTime.add(period_start, -@lookback_seconds, :second)
+  defp compute_backend_period_stats(
+         account,
+         members,
+         period_start,
+         period_end,
+         expected_buckets,
+         opts
+       ) do
+    lookback_start = DateTime.shift(period_start, second: -@lookback_seconds)
+
     member_maps =
       Enum.map(members, fn m ->
         %{device_uid: m.device_uid, interface_uid: m.interface_uid, if_index: m.if_index}
@@ -484,7 +525,14 @@ defmodule ServiceRadar.Accounting.TrafficService do
     end
   end
 
-  defp execute_backend_percentile_sql(account, member_maps, lookback_start, period_start, period_end, opts) do
+  defp execute_backend_percentile_sql(
+         account,
+         member_maps,
+         lookback_start,
+         period_start,
+         period_end,
+         opts
+       ) do
     case active_backend(opts) do
       :starrocks ->
         sql =
@@ -506,13 +554,20 @@ defmodule ServiceRadar.Accounting.TrafficService do
         query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
 
         with {:ok, %{rows: rows}} <-
-               query_fn.(sql, [lookback_start, period_start, period_end, Ecto.UUID.dump!(account.id)]) do
+               query_fn.(sql, [
+                 lookback_start,
+                 period_start,
+                 period_end,
+                 Ecto.UUID.dump!(account.id)
+               ]) do
           parse_percentile_summary_row(rows)
         end
     end
   end
 
-  defp parse_percentile_summary_row([[p95_in, p95_out, p95_billable, avg_in, avg_out, max_in, max_out, obs, inc, in_b, out_b]]) do
+  defp parse_percentile_summary_row([
+         [p95_in, p95_out, p95_billable, avg_in, avg_out, max_in, max_out, obs, inc, in_b, out_b]
+       ]) do
     {:ok,
      %{
        p95_in_bps: to_non_neg_int(p95_in),
@@ -551,7 +606,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
   defp fetch_port_bucket_samples([], _start_dt, _end_dt, _opts), do: {:ok, []}
 
   defp fetch_port_bucket_samples(ports, start_dt, end_dt, opts) do
-    lookback_start = DateTime.add(start_dt, -@lookback_seconds, :second)
+    lookback_start = DateTime.shift(start_dt, second: -@lookback_seconds)
 
     res =
       case active_backend(opts) do
@@ -579,7 +634,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   defp parse_port_bucket_rows(rows) do
-    Enum.reduce_while(rows, {:ok, []}, fn [ts, port_key, in_bps, out_bps], {:ok, acc} ->
+    rows
+    |> Enum.reduce_while({:ok, []}, fn [ts, port_key, in_bps, out_bps], {:ok, acc} ->
       case parse_telemetry_datetime(ts) do
         {:ok, dt} ->
           sample = %{
@@ -602,8 +658,10 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   defp fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts) do
-    lookback_start = DateTime.add(start_dt, -@lookback_seconds, :second)
-    metrics_sql = "'ifHCInOctets','ifHCOutOctets','ifInOctets','ifOutOctets','ifInErrors','ifOutErrors','ifInDiscards','ifOutDiscards'"
+    lookback_start = DateTime.shift(start_dt, second: -@lookback_seconds)
+
+    metrics_sql =
+      "'ifHCInOctets','ifHCOutOctets','ifInOctets','ifOutOctets','ifInErrors','ifOutErrors','ifInDiscards','ifOutDiscards'"
 
     res =
       case active_backend(opts) do
@@ -730,7 +788,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   defp build_dual_axis_points(rows) do
-    Enum.reduce_while(rows, {:ok, %{}}, fn [ts, name, val], {:ok, acc} ->
+    rows
+    |> Enum.reduce_while({:ok, %{}}, fn [ts, name, val], {:ok, acc} ->
       case parse_telemetry_datetime(ts) do
         {:ok, dt} ->
           iso = DateTime.to_iso8601(dt)
@@ -846,7 +905,9 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   defp parse_telemetry_datetime(%DateTime{} = dt), do: {:ok, dt}
-  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+
+  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt),
+    do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
 
   defp parse_telemetry_datetime(bin) when is_binary(bin) do
     trimmed = String.trim(bin)
@@ -871,6 +932,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
   defp to_number(n) when is_integer(n), do: n * 1.0
   defp to_number(n) when is_float(n), do: n
   defp to_number(%Decimal{} = d), do: Decimal.to_float(d)
+
   defp to_number(bin) when is_binary(bin) do
     case Float.parse(bin) do
       {v, _} -> v
