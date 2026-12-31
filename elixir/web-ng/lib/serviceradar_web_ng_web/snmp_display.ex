@@ -105,16 +105,18 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
   defp project_event_message(row, {oid, line_source, tail}, original, lookup) do
     normalized = normalize(oid)
 
-    with {:ok, %{name: name} = entry} when is_binary(name) and name != "" <- lookup.(normalized) do
-      case snmp_attributes(row) do
-        {:ok, attrs, snmp} ->
-          project_trap_event(attrs, snmp, {normalized, line_source, tail}, original, entry, lookup)
+    case lookup.(normalized) do
+      {:ok, %{name: name} = entry} when is_binary(name) and name != "" ->
+        case snmp_attributes(row) do
+          {:ok, attrs, snmp} ->
+            project_trap_event(attrs, snmp, {normalized, line_source, tail}, original, entry, lookup)
 
-        :none ->
-          {:ok, "#{with_instance(entry)} from #{line_source}#{tail}"}
-      end
-    else
-      _ -> :unchanged
+          :none ->
+            {:ok, "#{with_instance(entry)} from #{line_source}#{tail}"}
+        end
+
+      _ ->
+        :unchanged
     end
   end
 
