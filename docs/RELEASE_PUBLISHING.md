@@ -6,8 +6,7 @@ security workflows live under `.github/workflows/` and run on in-cluster ARC
 runners (`serviceradar-signing` for publish/sign, `arc-runner-set` for lint
 and checks). The supported workflow is tag gated: a `v*` tag starts the
 image/package release together with the native add-on, Wasm plugin and
-source-security workflows. Image security starts after publication produces
-the images and draft release, so a delayed publisher cannot exhaust its wait.
+source-security workflows.
 
 The primary workflow is `.github/workflows/release.yml`. It:
 
@@ -17,11 +16,11 @@ The primary workflow is `.github/workflows/release.yml`. It:
 3. Signs and verifies the build image set, promotes its complete OCI dependency
    graph into the protected project, verifies the protected signatures, then
    packages and publishes the Helm chart.
-4. Creates or updates a draft GitHub release and uploads the
-   [required package and archive assets](#required-release-outputs).
-5. Dispatches image security for the same release tag if its bundle is missing,
-   then waits for the native add-on and Wasm plugin catalog indexes plus both
-   security bundles.
+4. Creates or updates a draft GitHub release. Once `publish-images` succeeds,
+   the workflow starts solution pack publication and dispatches image security
+   if its bundle is missing. Neither job waits for package verification.
+5. Waits for the verified package upload and the catalog indexes and security
+   bundles listed under [Required Release Outputs](#required-release-outputs).
 6. Publishes the GitHub release only after every required asset exists and
    the [verified package inventory](#release-checksums) still matches the upload.
 7. Advances `demo/prod-release` after publication so `serviceradar-demo-prod`
@@ -30,7 +29,7 @@ The primary workflow is `.github/workflows/release.yml`. It:
 `.github/workflows/native-addons.yml`, `.github/workflows/wasm-plugins.yml`,
 `.github/workflows/source-security.yml`, and the dispatched
 `.github/workflows/image-security.yml` run for the same tag. A release must
-stay draft until both catalogs and both security bundles have arrived. This
+stay draft until all required uploads have arrived. This
 ordering matters when GitHub immutable releases are enabled because a late
 asset upload to an already-published release is rejected.
 
@@ -217,8 +216,6 @@ The tag starts four release workflows:
 - `Publish Wasm Plugins`
 - `Source Security Scan`
 
-Publication dispatches `Image Security Scan` for the same tag once the images and draft release exist.
-
 The main release must remain draft if a catalog or security workflow fails, or
 if one of its required assets does not arrive before the bounded finalization
 deadline. Resolve and rerun the failed workflow instead of publishing a
@@ -245,6 +242,7 @@ Before the GitHub release becomes public, verify that it contains:
   ships (`//docs:docs_bundle`)
 - `serviceradar-native-addon-index.json`
 - `serviceradar-wasm-plugin-index.json`
+- `serviceradar-pack-index.json`
 - `serviceradar-source-security.tar.gz`
 - `serviceradar-image-security-v<version>.tar.gz`
 - the signed macOS ARM64 `.pkg` and its provenance JSON when the macOS
@@ -569,8 +567,7 @@ change requires a new release.
 ## Recovery
 
 After a transient publish failure, rerun the failed release jobs. Never delete
-and recreate the tag. Image security dispatch depends on the image job and
-can proceed while package verification is pending. If the scan itself fails,
+and recreate the tag. If the image security scan fails,
 rerun **Image Security Scan** for that same tag first, then rerun the failed
 release jobs. A successful uploaded bundle is preserved on retry.
 
@@ -587,10 +584,9 @@ Wasm plugin recovery is GitHub Actions: rerun **Publish Wasm Plugins** at the
 release tag (`runs-on: serviceradar-signing`). `make push_all_release` and
 `make push_wasm_plugins` are retired: they exit without publishing anything.
 
-Keep the GitHub release draft until all package, image, native add-on, Wasm,
-and security verification succeeds. Never work around a failed parallel asset
-upload by publishing the draft first; immutable-release enforcement will
-prevent the missing asset from being attached afterward.
+Keep the release in draft until all [required outputs](#required-release-outputs)
+pass verification. Publishing early makes the release immutable and prevents
+later uploads of missing assets.
 
 ### One signature format: classic Cosign `.sig` tags
 
