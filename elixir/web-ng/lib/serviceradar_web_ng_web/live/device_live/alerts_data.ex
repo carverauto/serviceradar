@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AlertsData do
   @moduledoc false
 
   alias ServiceRadar.Monitoring.Alert
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   require Logger
 
@@ -16,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AlertsData do
 
     case Ash.read(query, scope: scope, domain: ServiceRadar.Monitoring) do
       {:ok, alerts} ->
-        {:ok, alerts}
+        {:ok, Enum.map(alerts, fn alert -> %{alert | title: SnmpDisplay.line(alert.title)} end)}
 
       {:error, reason} ->
         Logger.warning("Device alerts load failed for #{device_uid}: #{inspect(reason)}")

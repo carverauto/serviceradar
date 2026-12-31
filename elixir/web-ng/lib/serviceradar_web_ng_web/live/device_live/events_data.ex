@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EventsData do
 
   alias ServiceRadar.Repo
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   require Logger
 
@@ -19,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EventsData do
 
     case srql_module.query(query, query_opts) do
       {:ok, %{"results" => results}} when is_list(results) ->
-        {:ok, Enum.filter(results, &is_map/1)}
+        {:ok, for(row <- results, is_map(row), do: SnmpDisplay.event(row))}
 
       {:ok, %{"error" => error}} when is_binary(error) ->
         {:error, error}

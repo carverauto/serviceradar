@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.DashboardFrameChannel.Events do
   """
 
   alias ServiceRadar.Monitoring.OcsfEvent
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   require Ash.Query
 
@@ -75,7 +76,11 @@ defmodule ServiceRadarWebNGWeb.DashboardFrameChannel.Events do
       {id, summaries |> Enum.filter(&matches?(filter, &1)) |> Enum.take(@max_events_per_push)}
     end)
     |> Enum.reject(fn {_id, events} -> events == [] end)
+    |> Enum.map(fn {id, events} -> {id, Enum.map(events, &display_event/1)} end)
   end
+
+  defp display_event(%{"message" => message} = event), do: %{event | "message" => SnmpDisplay.line(message)}
+  defp display_event(event), do: event
 
   @doc false
   def matches?(filter, summary) do

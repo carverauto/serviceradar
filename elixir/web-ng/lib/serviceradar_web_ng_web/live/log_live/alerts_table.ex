@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.AlertsTable do
   alias Phoenix.LiveView.JS
   alias ServiceRadar.Observability.EventTitle
   alias ServiceRadarWebNGWeb.LogLive.Index, as: Panel
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   attr(:id, :string, required: true)
   attr(:alerts, :list, default: [])
@@ -114,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.AlertsTable do
                 title={alert_title(alert)}
                 phx-click={JS.navigate(~p"/alerts/#{alert_id(alert)}")}
               >
-                {alert_title(alert)}
+                {SnmpDisplay.line(alert_title(alert))}
               </td>
             </tr>
           <% end %>
