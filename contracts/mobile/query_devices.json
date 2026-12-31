@@ -29,6 +29,7 @@
       "first_seen_time": "2026-05-01T08:00:00.000000Z",
       "gateway_id": "gateway-site01",
       "groups": null,
+      "has_location": false,
       "hostname": "host01.example.com",
       "hw_info": {
         "serial_number": "EXAMPLE-0001"
@@ -41,6 +42,11 @@
       "is_trusted": null,
       "last_seen": "2026-06-12T11:58:30.123456Z",
       "last_seen_time": "2026-06-12T11:58:30.123456Z",
+      "latitude": null,
+      "location": null,
+      "location_pinned": false,
+      "location_source": null,
+      "longitude": null,
       "mac": "00:00:5E:00:53:01",
       "metadata": {
         "snmp_location": "SITE01 Hall A"
@@ -65,6 +71,8 @@
       "risk_level": null,
       "risk_level_id": null,
       "risk_score": null,
+      "site_code": null,
+      "site_name": null,
       "source_retired_at": null,
       "subnet_uid": null,
       "switch_port_attachment": null,
@@ -99,6 +107,7 @@
       "first_seen_time": null,
       "gateway_id": null,
       "groups": null,
+      "has_location": false,
       "hostname": null,
       "hw_info": null,
       "ip": "192.0.2.11",
@@ -109,6 +118,11 @@
       "is_trusted": null,
       "last_seen": null,
       "last_seen_time": null,
+      "latitude": null,
+      "location": null,
+      "location_pinned": false,
+      "location_source": null,
+      "longitude": null,
       "mac": null,
       "metadata": null,
       "model": null,
@@ -123,6 +137,8 @@
       "risk_level": null,
       "risk_level_id": null,
       "risk_score": null,
+      "site_code": null,
+      "site_name": null,
       "source_retired_at": null,
       "subnet_uid": null,
       "switch_port_attachment": null,
@@ -188,7 +204,15 @@
       "deleted_reason",
       "source_retired_at",
       "partition",
-      "switch_port_attachment"
+      "switch_port_attachment",
+      "location",
+      "latitude",
+      "longitude",
+      "site_code",
+      "site_name",
+      "location_source",
+      "location_pinned",
+      "has_location"
     ]
   },
   "viz": {
