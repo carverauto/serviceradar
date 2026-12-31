@@ -1,3 +1,75 @@
+# ServiceRadar v1.16.7
+
+This patch release ships the fleet-wide Passive Visibility & Protocol Inventory
+workbench (`/security/visibility`), moves runtime feature toggles from Helm/env
+vars into live CNPG-backed Settings UI & HTTP APIs across all 8 toggle groups,
+wires Linux cgroup v2 workload resource controls into Sysmon profiles, adds
+opt-in passkey sign-in for local accounts and Synology DSM managed-agent
+support, fixes the `serviceradar-anomaly-scorer` TLS `CryptoProvider` startup
+crash, eliminates major Settings LiveView and topology-lookup bottlenecks, fixes
+device ICMP sparkline bucket aliasing and `in:events device_uid:` observer
+bleed-through, redacts historical SNMP trap community copies, attributes
+passive gNMI candidates to destination servers, and accelerates release
+publishing by parallelizing native add-on/Wasm asset uploads and retiring
+standalone collector deb/rpm packages.
+
+## Highlights since v1.16.6
+
+- **Fleet-wide Passive Visibility & Protocol Inventory:** Add `DpiProtocolCatalog`,
+  versioned `ClassificationRulePack` decision chains (`metadata.classification_chain`),
+  `platform.device_passive_baselines` with additive `ocsf_devices` partial/GIN
+  indexes, `VisibilityProfile.capture_mode`, `ServiceRadar.Inventory.PassiveVisibility`,
+  and `/api/v1/visibility/*` + `/api/v1/devices/:uid/visibility` APIs (#8325,
+  #8333). Add `in:devices` SRQL predicates (`dpi_protocol:`, `ja4:`, `ja4s:`,
+  `hassh:`, `passive_os:`, `classification_source:`, `unclassified:`), stats
+  grouping dimensions, and catalog hints (#8329). Build the `/security/visibility`
+  workbench, `/devices` quick-filter chips, upgraded Device Details evidence
+  chain/multi-protocol DPI/OS ensemble/DHCP cards, `VisibilityProfilesLive`
+  bridge-aware interface picker, and operator docs (#8335). Add async
+  `PassiveChangeDetector` with silent seeding, 15m warmup, 6h cooldowns,
+  segment-aware unexpected protocol detection, and JetStream
+  `events.security.passive_visibility` OCSF publishing (#8336). Fix
+  `license_clean` passive OS/Recog parsing, dotted `gnmi.candidate` splitting,
+  deep multi-protocol DPI/fingerprint metadata merges (#8328), and `netprobe`
+  destination-server attribution for passive gNMI candidates (#8330).
+- **Runtime feature toggles in Settings UI & API:** Introduce CNPG-backed
+  `ServiceRadar.Security.RuntimeFeatureSettings`, ETS/PubSub live propagation
+  (`RuntimeFeatureSettingsRuntime`), and `/api/v1/settings/runtime-features/:group`
+  covering MCP, Remote Access, Prefix Tags, live GeoLite2 City reload, Artifact
+  Auto-Sync, Artifact Retention, Identity Policy, and Bumblebee Catalog Refresh,
+  plus Workload Identity `collect_docker_metrics` parity checks and Helm
+  bootstrap-default docs (#8320, #8322, #8331, #8337).
+- **Sysmon Linux cgroup v2 workload controls:** Wire `collect_cgroups`,
+  `cgroup_roots`, `cgroup_include`, `cgroup_exclude`, and `cgroup_limit`
+  end-to-end across `proto/monitoring.proto`, `SysmonProfile`, `SysmonCompiler`,
+  Go agent, REST API, Settings -> Sysmon Profiles UI, and docs (#8321).
+- **Anomaly scorer TLS startup fix & SRQL/sparkline fixes:** Install the
+  `rustls` ring `CryptoProvider` and require TLS with CA in
+  `rust/anomaly-scorer` (#8310), tolerate single empty 5-minute sweep buckets in
+  `/devices` ICMP sparklines (#8315), and guard `agent_id` fallback in
+  `in:events device_uid:` (StarRocks and Postgres) when an event already carries
+  a distinct subject device identity (#8334).
+- **Settings, topology-lookup, and `/dashboards` performance:** Load GitHub
+  agent releases asynchronously with a 120s TTL cache on
+  `/settings/agents/releases` (#8317), gate SSR loaders and parallelize
+  connected mount queries across 14 heavy Settings LiveViews (#8318), use
+  same-session LiveView `navigate` and a 30s ETS cache for Settings shell
+  metrics/approvals (#8319, #8338), replace `MapperResultsIngestor`'s full-table
+  `REGEXP_REPLACE` `ocsf_devices` scan with indexed IP/UID/MAC/name lookups plus
+  a concurrent partial GIN index, and show the `/dashboards` loading state
+  during SSR (#8332).
+- **Auth, security, Synology DSM & mobile improvements:** Add opt-in passkey
+  sign-in for local accounts and enforce passkey policy across sign-in/OAuth
+  transactions (#8308, #8311), redact historical SNMP trap communities and their
+  copies (#8304, #8326), show readable SNMP names across events/alerts/notifications
+  (#8302), add Synology DSM managed-agent supervision (#8324, #8327), improve
+  mobile QR setup, dashboard link copying, and Android/iOS sign-in resilience
+  (#8303, #8314, #8323), and stabilize docs search indexing at
+  `/search-index.json` (#8316).
+- **Faster release publishing & packaging cleanup:** Parallelize native add-on
+  and Wasm plugin push/sign/verify in release builds (#8309) and retire
+  standalone deb/rpm packaging for migrated edge collectors (#8313).
+
 # ServiceRadar v1.16.6
 
 This patch release completes the first-party edge-collector native add-on suite
