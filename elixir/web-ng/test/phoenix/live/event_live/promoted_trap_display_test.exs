@@ -97,18 +97,62 @@ defmodule ServiceRadarWebNGWeb.EventLive.PromotedTrapDisplayTest do
   end
 
   test "unrelated and unresolved titles survive the projection" do
-    for message <- ["Release 2.4.1.3.8 from #{@source}", "192.0.2.1 from #{@source}", "Device #{@trap} failed", nil] do
+    for message <- [
+          "Release 2.4.1.3.8 from #{@source}",
+          "192.0.2.1 from #{@source}",
+          "Device #{@trap} failed",
+          "#{@trap} from maintenance queue",
+          "#{@trap} from maintenance",
+          "#{@trap} from #{@source} during maintenance",
+          nil
+        ] do
       assert SnmpDisplay.line(message, fn _ -> flunk("unexpected catalog lookup") end) == message
     end
 
     assert SnmpDisplay.line(@message, fn _ -> {:error, :unavailable} end) == @message
     assert SnmpDisplay.line("1.3.6.1.4.1.32473.300 from #{@source}", &lookup/1) == "1.3.6.1.4.1.32473.300 from #{@source}"
     assert SnmpDisplay.line("SNMP trap .#{@trap} from #{@source}", &lookup/1) == "linkDown from #{@source}"
+    assert SnmpDisplay.line("#{@trap} from 2001:db8::19", &lookup/1) == "linkDown from 2001:db8::19"
+
+    assert SnmpDisplay.line("#{@trap} from 2001:db8::19: sample circuit", &lookup/1) ==
+             "linkDown from 2001:db8::19: sample circuit"
+
+    for custom <- [
+          "Switch state changed",
+          "#{@trap} from maintenance queue",
+          "#{@trap} from #{@source} during maintenance",
+          "#{@trap} from 198.51.100.7"
+        ] do
+      event = %{"message" => custom, "unmapped" => %{"log_attributes" => attributes()}}
+      assert SnmpDisplay.event(event, &lookup/1)["message"] == custom
+    end
+
+    mismatched_oid_attrs = put_in(attributes(), ["snmp", "trap", "oid"], "1.3.6.1.6.3.1.1.5.4")
 
     assert SnmpDisplay.event(
-             %{"message" => "Switch state changed", "unmapped" => %{"log_attributes" => attributes()}},
+             %{"message" => @message, "unmapped" => %{"log_attributes" => mismatched_oid_attrs}},
              &lookup/1
-           )["message"] == "Switch state changed"
+           )["message"] == @message
+  end
+
+  test "prefix-matched trap events preserve distinct unmatched OID suffixes" do
+    prefix_lookup = fn
+      "1.3.6.1.4.1.32473.9" -> {:ok, %{name: "sampleVendor", module: "SAMPLE-MIB", exact: false, instance: [9]}}
+      "1.3.6.1.4.1.32473.10" -> {:ok, %{name: "sampleVendor", module: "SAMPLE-MIB", exact: false, instance: [10]}}
+      oid -> lookup(oid)
+    end
+
+    for suffix <- [9, 10] do
+      oid = "1.3.6.1.4.1.32473.#{suffix}"
+      attrs = put_in(attributes(), ["snmp", "trap", "oid"], oid)
+      event = %{"message" => "#{oid} from #{@source}", "unmapped" => %{"log_attributes" => attrs}}
+
+      assert SnmpDisplay.event(event, prefix_lookup)["message"] ==
+               "sampleVendor.#{suffix} from #{@source}: ifOperStatus down (2)"
+
+      assert SnmpDisplay.line("#{oid} from #{@source}", prefix_lookup) ==
+               "sampleVendor.#{suffix} from #{@source}"
+    end
   end
 
   test "Object ID renders the catalog name before the exact device identifier and keeps metadata raw" do

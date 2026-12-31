@@ -227,7 +227,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
       nested: nested,
       value: display,
       oid_name: name,
-      search: String.downcase(Enum.join([key, label, display] ++ List.wrap(name), " ")),
+      search: String.downcase("#{key} #{label} #{display}"),
       search_path: build_search_path(key, nested, value)
     }
   end

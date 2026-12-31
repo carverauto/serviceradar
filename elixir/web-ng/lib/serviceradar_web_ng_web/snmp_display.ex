@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
   # An unresolved notification from trapd starts with the numeric OID and source.
   # Stored lines can also start with "SNMP trap ". Don't replace arbitrary numbers,
   # IP addresses, version strings or OIDs embedded in a rule's own text.
-  @trap_line ~r/\A(?:SNMP trap )?(\.?\d+(?:\.\d+){4,})( from \S+.*)\z/s
+  @trap_line ~r/\A(?:SNMP trap )?(\.?\d+(?:\.\d+){4,}) from (\S+?)((?:: .*)?)\z/s
   @messages ~w(message short_message finding_title)
 
   attr :value, :string, required: true
@@ -57,9 +57,9 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
   def line(text, lookup \\ &MibCatalogLoader.lookup_oid/1)
 
   def line(text, lookup) when is_binary(text) do
-    with [oid, rest] <- trap_line(text),
+    with {oid, source, tail} <- trap_line(text),
          {:ok, %{name: name} = entry} when is_binary(name) and name != "" <- lookup.(normalize(oid)) do
-      with_instance(entry) <> rest
+      "#{with_instance(entry)} from #{source}#{tail}"
     else
       _ -> text
     end
@@ -90,32 +90,72 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
   def event(%{} = row, lookup) do
     original = row["message"] || row["short_message"]
 
-    case trap_line(original) do
-      [oid, _rest] ->
-        shown = translated_body(row, oid, original, lookup) || line(original, lookup)
-
-        for field <- @messages, row[field] == original, reduce: row do
-          copy -> Map.put(copy, field, shown)
-        end
-
-      _ ->
-        row
+    with {oid, source, tail} <- trap_line(original),
+         {:ok, shown} <- project_event_message(row, {oid, source, tail}, original, lookup) do
+      for field <- @messages, row[field] == original, reduce: row do
+        copy -> Map.put(copy, field, shown)
+      end
+    else
+      _ -> row
     end
   end
 
   def event(other, _), do: other
 
-  defp translated_body(row, oid, original, lookup) do
-    with %{} = unmapped <- document(row["unmapped"]),
-         %{"snmp" => %{} = snmp} = attrs <- document(unmapped["log_attributes"]),
-         true <- valid_trap?(snmp),
-         source when is_binary(source) and source != "" <- attrs["source_ip"] || snmp["source_ip"],
-         log = %{"attributes" => attrs, "body" => original, "source_ip" => source},
-         %{resolved?: true, trap_oid: resolved, body: body} <- MibTranslator.trap_view_model(log, lookup: lookup),
-         true <- normalize(oid) == resolved do
-      body
+  defp project_event_message(row, {oid, line_source, tail}, original, lookup) do
+    normalized = normalize(oid)
+
+    with {:ok, %{name: name} = entry} when is_binary(name) and name != "" <- lookup.(normalized) do
+      case snmp_attributes(row) do
+        {:ok, attrs, snmp} ->
+          project_trap_event(attrs, snmp, {normalized, line_source, tail}, original, entry, lookup)
+
+        :none ->
+          {:ok, "#{with_instance(entry)} from #{line_source}#{tail}"}
+      end
     else
-      _ -> nil
+      _ -> :unchanged
+    end
+  end
+
+  defp project_trap_event(attrs, snmp, {normalized, line_source, tail}, original, entry, lookup) do
+    stored_source = non_empty(attrs["source_ip"]) || non_empty(snmp["source_ip"])
+
+    cond do
+      is_binary(stored_source) and stored_source != line_source ->
+        :unchanged
+
+      is_binary(stored_source) and valid_trap?(snmp) ->
+        reconstruct_trap_body(attrs, stored_source, normalized, original, entry, lookup)
+
+      true ->
+        {:ok, "#{with_instance(entry)} from #{line_source}#{tail}"}
+    end
+  end
+
+  defp reconstruct_trap_body(attrs, source, normalized, original, %{name: name} = entry, lookup) do
+    log = %{"attributes" => attrs, "body" => original, "source_ip" => source}
+
+    trap_lookup = fn
+      ^normalized -> {:ok, entry}
+      other -> lookup.(other)
+    end
+
+    case MibTranslator.trap_view_model(log, lookup: trap_lookup) do
+      %{resolved?: true, trap_oid: ^normalized, body: body} when is_binary(body) ->
+        {:ok, String.replace_prefix(body, "#{name} from #{source}", "#{with_instance(entry)} from #{source}")}
+
+      _ ->
+        :unchanged
+    end
+  end
+
+  defp snmp_attributes(row) do
+    with %{} = unmapped <- document(row["unmapped"]),
+         %{"snmp" => %{} = snmp} = attrs <- document(unmapped["log_attributes"]) do
+      {:ok, attrs, snmp}
+    else
+      _ -> :none
     end
   end
 
@@ -139,8 +179,24 @@ defmodule ServiceRadarWebNGWeb.SnmpDisplay do
 
   defp document(_), do: nil
 
-  defp trap_line(text) when is_binary(text), do: Regex.run(@trap_line, text, capture: :all_but_first)
+  defp trap_line(text) when is_binary(text) do
+    case Regex.run(@trap_line, text, capture: :all_but_first) do
+      [oid, source, tail] ->
+        if ip_address?(source), do: {oid, source, tail}
+
+      _ ->
+        nil
+    end
+  end
+
   defp trap_line(_), do: nil
+
+  defp ip_address?(source) when is_binary(source) do
+    match?({:ok, _}, :inet.parse_strict_address(String.to_charlist(source)))
+  end
+
+  defp non_empty(value) when is_binary(value) and value != "", do: value
+  defp non_empty(_), do: nil
 
   defp normalize(oid), do: String.trim_leading(oid, ".")
   defp with_instance(%{name: name} = entry), do: Enum.join([name | entry[:instance] || []], ".")
