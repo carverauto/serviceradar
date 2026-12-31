@@ -82,6 +82,7 @@ class AppModel(
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
     private var retryRestores = false
+    private var canResumeProvisional = false
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
@@ -93,6 +94,7 @@ class AppModel(
     fun start() = begin(AppState.Starting) {
         saved.load()
         pending = stored { storage.pendingSignIn.read() }?.let(PendingSignIn::decode)
+        canResumeProvisional = pending?.newAddress != null
         isStarted = true
         val answer = earlyAnswer
         earlyAnswer = null
@@ -205,7 +207,7 @@ class AppModel(
     private fun openActive(restoring: Boolean = false) {
         val active = registry.value?.active
         when {
-            active == null -> show(AppState.Connect())
+            active == null -> show(AppState.Connect(), restoring)
 
             // The end of its removal shows the next screen.
             active.id in removing.value -> show(AppState.SigningOut(active))
@@ -369,9 +371,10 @@ class AppModel(
         val attempt = request.attempt
         val id = request.installationId
         if (id in removing.value) return false
-        // Only resume a provisional installation if the callback started the process.
+        // The redirect can arrive before or after startup restores the previous screen.
         val installation = when {
-            shown.value != AppState.Starting -> shown.value.installation?.takeIf { it.id == id }
+            shown.value != AppState.Starting && !canResumeProvisional ->
+                shown.value.installation?.takeIf { it.id == id }
 
             request.newAddress != null && registry.value?.find(request.newAddress) == null ->
                 Installation(id, request.newAddress, clock.instant())
@@ -434,7 +437,7 @@ class AppModel(
     // The screen
 
     private fun begin(first: AppState, restoring: Boolean = false, block: suspend () -> Unit) {
-        show(first)
+        show(first, restoring)
         work = scope.launch {
             try {
                 lock.awaitOpen()
@@ -446,8 +449,9 @@ class AppModel(
         }
     }
 
-    private fun show(next: AppState) {
+    private fun show(next: AppState, restoring: Boolean = false) {
         work?.cancel()
+        if (!restoring) canResumeProvisional = false
         replace(next)
     }
 

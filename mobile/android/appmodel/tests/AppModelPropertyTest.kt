@@ -73,6 +73,7 @@ class AppModelPropertyTest {
         private val hosts = List(3) { FakeInstallation("host0$it.example.com") }
         private val phone = Phone(test, FakeInternet(*hosts.toTypedArray()))
         private var page: String? = null
+        private var pageAtRestart: String? = null
         private val list get() = phone.app.registry.value?.installations.orEmpty()
 
         suspend fun live(savedCount: Int, steps: List<Step>) {
@@ -117,6 +118,7 @@ class AppModelPropertyTest {
 
         private suspend fun take(step: Step) {
             val app = phone.app
+            val before = phone.state
             when (step) {
                 is Step.Wait -> test.advanceTimeBy(step.millis.toLong())
 
@@ -141,6 +143,9 @@ class AppModelPropertyTest {
 
                 is Step.Tap -> tap(step.button)
             }
+            val navigation = step is Step.Connect || step is Step.Open || step is Step.Remove ||
+                (step is Step.Tap && step.button in listOf(Button.ADD, Button.BACK, Button.SIGN_OUT))
+            if (navigation && before != phone.state) pageAtRestart = null
         }
 
         private suspend fun tap(button: Button) {
@@ -174,6 +179,7 @@ class AppModelPropertyTest {
                 Button.BACK -> app.cancelAdding()
 
                 Button.RESTART -> {
+                    pageAtRestart = page
                     phone.restart()
                     phone.app.start()
                 }
@@ -184,8 +190,14 @@ class AppModelPropertyTest {
             val host = hosts.find { page?.startsWith("https://${it.host}/") == true } ?: return
             val before = phone.state
             phone.app.browserAnswered(host.approve(checkNotNull(page)))
-            // An answer never moves the user to another installation.
-            assertEquals(before.installation?.id, phone.state.installation?.id)
+            // Only a provisional sign-in interrupted by a restart can replace the restored screen.
+            if (before.installation?.id != phone.state.installation?.id) {
+                assertEquals(pageAtRestart, page)
+                val resumed = (phone.state as AppState.SigningIn).installation
+                assertEquals(host.host, resumed.displayName)
+                assertTrue("installation_id=${resumed.id}" in page.substringAfter('?').split('&'))
+                assertTrue(list.none { it.address == resumed.address })
+            }
         }
 
         /** Holds at any moment. */

@@ -166,7 +166,10 @@ class BrowserSignInTest {
         phone.restart()
         phone.app.start()
         assertEquals(AppState.Connect(), phone.settle())
-
+        phone.app.connect("https://")
+        phone.app.browserAnswered(answer)
+        assertTrue((phone.settle() as AppState.Connect).problem is ConnectProblem.NotAnAddress)
+        assertTrue("/oauth/token" !in host.paths)
         phone.app.connect("https://HOST01.example.com/")
         assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
 
@@ -188,9 +191,13 @@ class BrowserSignInTest {
         assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
 
         phone.app.addInstallation()
+        val answer = other.approve(page)
+        phone.app.browserAnswered(answer)
+        assertEquals(AppState.Connect(), phone.settle())
+        assertTrue("/oauth/token" !in other.paths)
         phone.app.connect("https://HOST02.example.com/")
         assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
-        phone.app.browserAnswered(other.approve(page))
+        phone.app.browserAnswered(answer)
         assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
         assertEquals(1, other.sessions)
         assertNull(phone.storage.texts["pending"])
@@ -299,6 +306,42 @@ class BrowserSignInTest {
         phone.app.browserAnswered(answer)
         assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
         assertEquals(1, other.sessions)
+    }
+
+    @Test
+    fun aBrowserAnswerCanFollowStartupWithNoSavedInstallation() = runTest { phone().answerAfterRestore(host) }
+
+    @Test
+    fun aBrowserAnswerCanFollowStartupRestore() = runTest { phoneAddingAnotherInstallation().answerAfterRestore(other) }
+
+    @Test
+    fun aBrowserAnswerCanArriveAfterRetryingTheStartupRestore() = runTest {
+        phoneAddingAnotherInstallation().answerAfterRestore(other, offline = true)
+    }
+
+    private suspend fun Phone.answerAfterRestore(target: FakeInstallation, offline: Boolean = false) {
+        val saved = app.registry.value?.activeId
+        val provisional = checkNotNull(state.installation).id
+        val page = askToSignIn()
+        restart()
+        if (offline) host.isReachable = false
+        app.start()
+        if (offline) {
+            assertEquals(Problem.OFFLINE, (settle() as AppState.Failed).failure.problem)
+            host.isReachable = true
+            app.retry()
+        }
+        val restored = settle()
+        assertEquals(saved, (restored as? AppState.Ready)?.installation?.id)
+        if (saved == null) assertEquals(AppState.Connect(), restored)
+        app.browserAnswered(callback("code=ignored&state=unknown"))
+        assertEquals(restored, settle())
+        assertTrue("/oauth/token" !in target.paths)
+        app.browserAnswered(target.approve(page))
+        assertEquals(provisional, (settle() as? AppState.Ready)?.installation?.id)
+        assertEquals(provisional, app.registry.value?.activeId)
+        assertEquals(1, target.sessions)
+        assertNull(storage.texts["pending"])
     }
 
     @Test
