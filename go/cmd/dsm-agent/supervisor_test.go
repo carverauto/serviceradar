@@ -21,11 +21,14 @@ import (
 )
 
 const (
-	candidate   = "2.0.1"
-	commandID   = "c7e88c1c-6874-4d97-93c2-2b1912eed6f4"
-	healthyCase = "enroll"
-	crashCase   = "crash"
-	stuckCase   = "stuck"
+	candidate           = "2.0.1"
+	commandID           = "c7e88c1c-6874-4d97-93c2-2b1912eed6f4"
+	healthyCase         = "enroll"
+	crashCase           = "crash"
+	stuckCase           = "stuck"
+	pendingUptimeCase   = "pending-uptime"
+	confirmedUptimeCase = "confirmed-uptime"
+	confirmedCrashCase  = "confirmed-crash"
 )
 
 func activationArgs(deadline string) []string {
@@ -70,18 +73,52 @@ func runFixture(config string) error {
 	if err != nil {
 		return err
 	}
-	if version == seedVersion && report == nil {
-		deadline := "1m"
+	if version == seedVersion && report == nil && string(mode) != confirmedCrashCase {
+		deadline := "3m"
 		if string(mode) == stuckCase {
 			deadline = "3s"
 		}
 		return activate(dir, activationArgs(deadline))
 	}
 
+	if string(mode) == confirmedCrashCase {
+		os.Exit(2)
+	}
+
 	if version == candidate {
+		launches, err := os.ReadFile(filepath.Join(dir, "starts"))
+		if err != nil {
+			return err
+		}
+		attempt := 0
+		for _, field := range strings.Fields(string(launches)) {
+			if field == candidate {
+				attempt++
+			}
+		}
 		switch string(mode) {
 		case crashCase:
 			os.Exit(2)
+		case pendingUptimeCase:
+			if attempt == 2 {
+				if err := os.WriteFile(filepath.Join(dir, "clock-advance"), []byte("61s"), 0o600); err != nil {
+					return err
+				}
+			}
+			os.Exit(2)
+		case confirmedUptimeCase:
+			if attempt <= 2 {
+				os.Exit(2)
+			}
+			if attempt == 3 {
+				if _, err := agent.CompleteReleaseActivation(root, version); err != nil {
+					return err
+				}
+				if err := os.WriteFile(filepath.Join(dir, "clock-advance"), []byte("61s"), 0o600); err != nil {
+					return err
+				}
+				os.Exit(2)
+			}
 		case stuckCase:
 			time.Sleep(time.Minute)
 			return nil
@@ -98,6 +135,81 @@ func runFixture(config string) error {
 	}
 	<-stop.Done()
 	return os.WriteFile(filepath.Join(dir, "stopped"), []byte(version), 0o600)
+}
+
+func setupFixture(t *testing.T, mode string) (string, string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	config := filepath.Join(dir, "agent.json")
+	mustSucceed(t, os.WriteFile(config, []byte(mode), 0o600))
+	root := filepath.Join(dir, "agent")
+	exe, err := os.Executable()
+	mustSucceed(t, err)
+	mustSucceed(t, initialize(root, exe))
+	staged := filepath.Join(root, versions, candidate)
+	mustSucceed(t, os.Mkdir(staged, 0o700))
+	mustSucceed(t, os.Link(filepath.Join(root, versions, seedVersion, agentBinary), filepath.Join(staged, agentBinary)))
+	return dir, root, config
+}
+
+func useDeterministicClock(t *testing.T, dir string) {
+	t.Helper()
+	origNow, origDelay := now, restartDelay
+	t.Cleanup(func() {
+		now, restartDelay = origNow, origDelay
+	})
+	restartDelay = 5 * time.Millisecond
+	base := time.Now()
+	marker := filepath.Join(dir, "clock-advance")
+	now = func() time.Time {
+		if _, err := os.Stat(marker); err == nil {
+			return base.Add(61 * time.Second)
+		}
+		return base
+	}
+}
+
+func TestPendingUptimeDoesNotResetFailedStartBudget(t *testing.T) {
+	dir, root, config := setupFixture(t, pendingUptimeCase)
+	useDeterministicClock(t, dir)
+
+	superviseUntilReady(t, root, config)
+	launches, err := os.ReadFile(filepath.Join(dir, "starts"))
+	mustSucceed(t, err)
+	want := "seed-installed 2.0.1 2.0.1 2.0.1 seed-installed"
+	if got := strings.Join(strings.Fields(string(launches)), " "); got != want {
+		t.Fatalf("launch sequence = %q, want %q", got, want)
+	}
+	report, err := agent.LoadReleaseActivationReport(root)
+	mustSucceed(t, err)
+	if report == nil || report.Payload["status"] != "rolled_back" || report.Success {
+		t.Fatalf("unexpected rollback report: %+v", report)
+	}
+}
+
+func TestConfirmedReleaseResetsUptimeBudgetAndStopsOnCrashLoop(t *testing.T) {
+	dir, root, config := setupFixture(t, confirmedUptimeCase)
+	useDeterministicClock(t, dir)
+
+	superviseUntilReady(t, root, config)
+	launches, err := os.ReadFile(filepath.Join(dir, "starts"))
+	mustSucceed(t, err)
+	want := "seed-installed 2.0.1 2.0.1 2.0.1 2.0.1"
+	if got := strings.Join(strings.Fields(string(launches)), " "); got != want {
+		t.Fatalf("launch sequence = %q, want %q", got, want)
+	}
+
+	crashDir, crashRoot, crashCfg := setupFixture(t, confirmedCrashCase)
+	useDeterministicClock(t, crashDir)
+	err = supervise(t.Context(), crashRoot, crashCfg)
+	if !errors.Is(err, errRestartLimit) {
+		t.Fatalf("expected errRestartLimit, got %v", err)
+	}
+	launches, err = os.ReadFile(filepath.Join(crashDir, "starts"))
+	mustSucceed(t, err)
+	if got := strings.Join(strings.Fields(string(launches)), " "); got != "seed-installed seed-installed seed-installed" {
+		t.Fatalf("crash loop launches = %q", got)
+	}
 }
 
 func mustSucceed(t *testing.T, err error) {

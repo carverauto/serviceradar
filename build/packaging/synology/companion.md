@@ -184,11 +184,36 @@ unverified scenario.
    **Run after installation** cleared, and complete the verified helper
    and `/var/lib/serviceradar` mapping steps above (confirming neither
    path belongs to another installation first).
-4. Copy the preserved host enrollment configuration and credentials into
-   `/var/packages/ServiceRadarAgent/var/private`, owned by
-   `ServiceRadarAgent` with `0700` directories and `0600` private files,
-   pointing at the reachable local mTLS gateway and keeping read access
-   to any independent Workload Identity collector snapshots.
+4. Stage the preserved host enrollment under
+   `/var/packages/ServiceRadarAgent/var/private/config` (matching the
+   layout required by the companion startup guard and supervisor), owned
+   by `ServiceRadarAgent` with `0700` directories and `0600` private
+   files:
+   - Place the configuration at
+     `/var/packages/ServiceRadarAgent/var/private/config/agent.json`,
+     keeping the existing `agent_id`, `host_ip`, and mTLS gateway
+     identity (`gateway_security.mode: "mtls"`, `role: "agent"`,
+     `server_name: "agent-gateway.serviceradar"`), with `gateway_addr`
+     pointing at the reachable local mTLS gateway (typically
+     `127.0.0.1:50052`) and `logging` set to `{"level": "info", "output": "stdout"}`.
+   - Copy the existing mTLS PEM files into
+     `/var/packages/ServiceRadarAgent/var/private/config/certs/`
+     (`component.pem`, `component-key.pem`, `ca-chain.pem`) and update
+     `gateway_security.cert_dir` to
+     `/var/packages/ServiceRadarAgent/var/private/config/certs` with
+     `gateway_security.tls` referencing those filenames (`ca_file`,
+     `client_ca_file`, `cert_file`, `key_file`).
+   - Create `/var/packages/ServiceRadarAgent/var/private/config/checkers`
+     and `/var/packages/ServiceRadarAgent/var/private/config/edge-records`,
+     and set `checkers_dir` to
+     `/var/packages/ServiceRadarAgent/var/private/config/checkers` and
+     `edge_record_sender.spool_dir` to
+     `/var/packages/ServiceRadarAgent/var/private/config/edge-records`.
+   - If the host uses an independent Workload Identity collector, write
+     its absolute snapshot path to
+     `/var/packages/ServiceRadarAgent/var/private/config/checkers/workload-identity-snapshot.path`
+     (mode `0600`) and grant `ServiceRadarAgent` read access to the
+     published snapshots and traversal of their parent directories only.
 5. Stop the manually started native host agent and verify the process
    has exited before starting **ServiceRadar Agent** in Package Center.
    Never run the manual process and the supervised companion concurrently

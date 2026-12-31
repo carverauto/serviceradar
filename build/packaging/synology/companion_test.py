@@ -1,15 +1,11 @@
 """Exercise the DSM companion CLI, verifier, and unprivileged hooks."""
 
-import base64
 import configparser
-import gzip
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-import secrets
-import struct
 import subprocess
 import tarfile
 import tempfile
@@ -20,108 +16,35 @@ from python.runfiles import runfiles
 
 from build.packaging.synology import companion
 
-_ED25519_P = (1 << 255) - 19
-_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
-_ED25519_D = (-121665 * pow(121666, -1, _ED25519_P)) % _ED25519_P
-_ED25519_BY = (4 * pow(5, -1, _ED25519_P)) % _ED25519_P
-_ED25519_BX = 15112221349535400772501151409588531511454012693041857206046113283949847762202
-_ED25519_BASE = (_ED25519_BX, _ED25519_BY, 1, _ED25519_BX * _ED25519_BY % _ED25519_P)
-
-
-def _ed_add(p, q):
-    a = (p[1] - p[0]) * (q[1] - q[0]) % _ED25519_P
-    b = (p[1] + p[0]) * (q[1] + q[0]) % _ED25519_P
-    c = 2 * p[3] * q[3] * _ED25519_D % _ED25519_P
-    d = 2 * p[2] * q[2] % _ED25519_P
-    e, f, g, h = (b - a) % _ED25519_P, (d - c) % _ED25519_P, (d + c) % _ED25519_P, (b + a) % _ED25519_P
-    return (e * f % _ED25519_P, g * h % _ED25519_P, f * g % _ED25519_P, e * h % _ED25519_P)
-
-
-def _ed_mul(point, scalar):
-    acc = (0, 1, 1, 0)
-    cur = point
-    while scalar:
-        if scalar & 1:
-            acc = _ed_add(acc, cur)
-        cur = _ed_add(cur, cur)
-        scalar >>= 1
-    return acc
-
-
-def _ed_encode(point):
-    zinv = pow(point[2], -1, _ED25519_P)
-    x = point[0] * zinv % _ED25519_P
-    y = point[1] * zinv % _ED25519_P
-    return (y | ((x & 1) << 255)).to_bytes(32, "little")
-
-
-def _ed25519_sign(seed, message):
-    digest = hashlib.sha512(seed).digest()
-    scalar = int.from_bytes(digest[:32], "little")
-    scalar &= (1 << 254) - 8
-    scalar |= 1 << 254
-    public = _ed_encode(_ed_mul(_ED25519_BASE, scalar))
-    nonce = int.from_bytes(hashlib.sha512(digest[32:] + message).digest(), "little") % _ED25519_L
-    r_bytes = _ed_encode(_ed_mul(_ED25519_BASE, nonce))
-    challenge = int.from_bytes(hashlib.sha512(r_bytes + public + message).digest(), "little") % _ED25519_L
-    s_bytes = ((nonce + challenge * scalar) % _ED25519_L).to_bytes(32, "little")
-    return public, r_bytes + s_bytes
-
-
-def _synthetic_elf():
-    header = (
-        b"\x7fELF\x02\x01\x01" + b"\x00" * 9
-        + struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
-    )
-    return header + b"synthetic-linux-amd64-agent"
-
-
-def _signed_release_dir(directory, version="2.4.7"):
-    executable = _synthetic_elf()
-    tar_buf = io.BytesIO()
-    with gzip.GzipFile(fileobj=tar_buf, mode="wb", mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w") as tar:
-            info = tarfile.TarInfo("serviceradar-agent")
-            info.mode = 0o755
-            info.size = len(executable)
-            tar.addfile(info, io.BytesIO(executable))
-    archive_bytes = tar_buf.getvalue()
-    archive_digest = hashlib.sha256(archive_bytes).hexdigest()
-
-    archive_path = directory / f"serviceradar-agent_{version}_linux_amd64.tar.gz"
-    archive_path.write_bytes(archive_bytes)
-
-    manifest_obj = {
-        "version": version,
-        "artifacts": [
-            {"os": "linux", "arch": "arm64"},
-            {
-                "os": "linux",
-                "arch": "amd64",
-                "entrypoint": "serviceradar-agent",
-                "format": "tar.gz",
-                "sha256": archive_digest,
-                "checksums": {"sha256": archive_digest},
-            },
-        ],
-    }
-    canonical = json.dumps(manifest_obj, sort_keys=True, separators=(",", ":")).encode()
-    manifest_path = directory / "serviceradar-agent-release-manifest.json"
-    manifest_path.write_text(json.dumps(manifest_obj, indent=2) + "\n")
-
-    public, signature = _ed25519_sign(secrets.token_bytes(32), canonical)
-    sig_path = manifest_path.with_suffix(".sig")
-    sig_path.write_text(base64.b64encode(signature).decode() + "\n")
-    key_path = directory / "test-release-signing-key.txt"
-    key_path.write_text("# test-only Ed25519 key\n\n" + base64.b64encode(public).decode() + "\n")
-    return archive_path, manifest_path, sig_path, key_path, executable
-
 
 class CompanionTest(unittest.TestCase):
     def setUp(self):
         self.locator = runfiles.Create()
         self.cli = self.locator.Rlocation(os.environ["COMPANION_CLI"])
+        self.sign_fixture = self.locator.Rlocation(os.environ["SIGN_FIXTURE"])
         self.helper_bytes = Path(self.locator.Rlocation(os.environ["DSM_AGENT"])).read_bytes()
+
+    def _signed_release_dir(self, root, version="2.4.7"):
+        work = root / "release"
+        work.mkdir()
+        key_path = root / "test-release-signing-key.txt"
+        seed_path = root / "expected-seed"
+        subprocess.run(
+            [
+                self.sign_fixture,
+                "--dir", str(work),
+                "--version", version,
+                "--key-out", str(key_path),
+                "--seed-out", str(seed_path),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        archive = work / f"serviceradar-agent_{version}_linux_amd64.tar.gz"
+        manifest = work / "serviceradar-agent-release-manifest.json"
+        sig = manifest.with_suffix(".sig")
+        return work, archive, manifest, sig, key_path, seed_path.read_bytes()
 
     def _run_cli(self, archive, *extra_args, key_path=None):
         env = dict(os.environ)
@@ -137,8 +60,7 @@ class CompanionTest(unittest.TestCase):
 
     def test_cli_verifies_signed_release_and_publishes_spk_and_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp)
-            archive, _, _, key_path, executable = _signed_release_dir(work, version="2.4.7")
+            work, archive, _, _, key_path, executable = self._signed_release_dir(Path(tmp), version="2.4.7")
             result = self._run_cli(archive, "--revision", "3", key_path=key_path)
             self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -152,7 +74,6 @@ class CompanionTest(unittest.TestCase):
                     archive.name,
                     "serviceradar-agent-release-manifest.json",
                     "serviceradar-agent-release-manifest.sig",
-                    key_path.name,
                     output.name,
                     checksum.name,
                 ]),
@@ -204,8 +125,7 @@ class CompanionTest(unittest.TestCase):
         for failure in ("altered-archive", "altered-manifest", "untrusted-production-key",
                         "missing-signature", "invalid-revision"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
-                work = Path(tmp)
-                archive, manifest, sig, key_path, _ = _signed_release_dir(work, version="2.4.7")
+                work, archive, manifest, sig, key_path, _ = self._signed_release_dir(Path(tmp), version="2.4.7")
                 use_key = key_path
                 args = ("--revision", "1")
                 if failure == "altered-archive":

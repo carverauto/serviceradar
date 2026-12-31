@@ -20,10 +20,14 @@ import (
 )
 
 const (
-	maxStarts    = 3
+	maxStarts   = 3
+	stopTimeout = 15 * time.Second
+)
+
+var (
 	restartDelay = time.Second
 	stableUptime = time.Minute
-	stopTimeout  = 15 * time.Second
+	now          = time.Now
 )
 
 var errRestartLimit = errors.New("DSM agent repeatedly exited without an available rollback")
@@ -68,13 +72,21 @@ func (r release) recover(root string, attempts int) (bool, error) {
 	}
 
 	switch {
-	case !time.Now().Before(r.deadline):
+	case !now().Before(r.deadline):
 		return agent.RollbackReleaseActivation(root, "agent failed to confirm activation before deadline")
 	case attempts >= maxStarts:
 		return agent.RollbackReleaseActivation(root, "agent repeatedly exited before gateway enrollment")
 	default:
 		return false, nil
 	}
+}
+
+func (r release) confirmed(root string) bool {
+	if r.commandID == "" {
+		return true
+	}
+	pending, err := agent.LoadReleaseActivationState(root)
+	return err == nil && pending == nil
 }
 
 func supervise(ctx context.Context, root, config string) error {
@@ -107,7 +119,7 @@ func supervise(ctx context.Context, root, config string) error {
 			}
 		}
 
-		started := time.Now()
+		started := now()
 		err = next.launch(ctx, root, config)
 		if ctx.Err() != nil {
 			return nil
@@ -115,7 +127,7 @@ func supervise(ctx context.Context, root, config string) error {
 		if err != nil {
 			log.Printf("agent %s exited: %v", next.version, err)
 		}
-		if time.Since(started) >= stableUptime {
+		if now().Sub(started) >= stableUptime && next.confirmed(root) {
 			starts = 0
 		}
 		starts++
@@ -134,7 +146,7 @@ func (r release) launch(ctx context.Context, root, config string) error {
 		// The stock agent confirms enrollment or performs its own rollback.
 		// Allow it two poll intervals, then stop a stuck candidate before
 		// the supervision loop re-reads the state and performs any rollback.
-		guard := time.AfterFunc(time.Until(r.deadline)+2*time.Second, func() {
+		guard := time.AfterFunc(r.deadline.Sub(now())+2*time.Second, func() {
 			state, err := agent.LoadReleaseActivationState(root)
 			if err != nil || (state != nil && state.CommandID == r.commandID) {
 				stop()

@@ -1,3 +1,4 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary")
 load("@rules_python//python:py_binary.bzl", "py_binary")
 load("@rules_python//python:py_test.bzl", "py_test")
 
@@ -85,6 +86,35 @@ py_test(
     ],
 )
 
+py_test(
+    name = "mode_guard_test",
+    size = "small",
+    srcs = [
+        "ingest.py",
+        "mode_guard_test.py",
+        "spk.py",
+        "wizard.py",
+    ],
+    args = [
+        "$(rootpath //docker/compose:release_archive)",
+        "$(rootpath //:VERSION)",
+    ],
+    data = [
+        "MDEx-LICENSE.txt",
+        "PACKAGE_ICON.PNG",
+        "PACKAGE_ICON_256.PNG",
+        "//:VERSION",
+        "//docker/compose:release_archive",
+        "//go/pkg/agent:release_signing_key.txt",
+        "@mdex_native_nif_legacy_cpu//file",
+    ],
+    env = _PACKAGE_ENV,
+    deps = [
+        "@pyyaml//:yaml",
+        "@rules_python//python/runfiles",
+    ],
+)
+
 _COMPANION_SRCS = [
     "companion.py",
     "ingest.py",
@@ -118,18 +148,28 @@ py_binary(
     ],
 )
 
+go_binary(
+    name = "sign_fixture",
+    testonly = True,
+    srcs = ["sign_fixture.go"],
+    importpath = "github.com/carverauto/serviceradar/build/packaging/synology/sign_fixture",
+    visibility = ["//visibility:private"],
+)
+
 py_test(
     name = "companion_test",
     size = "small",
     srcs = _COMPANION_SRCS + ["companion_test.py"],
     data = _COMPANION_ICONS + [
         ":companion",
+        ":sign_fixture",
         "//go/cmd/dsm-agent:dsm_agent",
         "//go/cmd/dsm-seed:dsm_seed",
         "//go/pkg/agent:release_signing_key.txt",
     ],
     env = _COMPANION_ENV | {
         "COMPANION_CLI": "$(rlocationpath :companion)",
+        "SIGN_FIXTURE": "$(rlocationpath :sign_fixture)",
     },
     deps = [
         "@pyyaml//:yaml",

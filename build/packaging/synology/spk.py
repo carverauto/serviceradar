@@ -317,7 +317,12 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
     return files
 
 
-def agent_mode_check(native_agent, *, require_agent_dirs=True):
+def agent_mode_check(
+    native_agent,
+    *,
+    require_existing=False,
+    data_expr='"${SYNOPKG_PKGVAR:-/var/packages/ServiceRadar/var}/data"',
+):
     """Require an unambiguous, matching agent mode for existing package storage."""
     expected = b"native" if native_agent else b"bundled"
     if native_agent:
@@ -329,28 +334,25 @@ def agent_mode_check(native_agent, *, require_agent_dirs=True):
 """
     else:
         prerequisites = b"""    if [ -L "$data/onboarding-signing" ] ||
-       [ -L "$data/agent-data" ] || [ -L "$data/agent-checkers" ] ||
-       ([ -e "$data/agent-data" ] && [ ! -d "$data/agent-data" ]) ||
-       ([ -e "$data/agent-checkers" ] && [ ! -d "$data/agent-checkers" ]); then
-        mode_fail "Invalid ServiceRadar storage for bundled agent mode."
+       [ -L "$data/agent-data" ] || [ ! -d "$data/agent-data" ] ||
+       [ -L "$data/agent-checkers" ] || [ ! -d "$data/agent-checkers" ]; then
+        mode_fail "Incomplete or invalid ServiceRadar storage for bundled agent mode."
     fi
 """
-        if require_agent_dirs:
-            prerequisites += b"""    if [ ! -d "$data/agent-data" ] || [ ! -d "$data/agent-checkers" ]; then
-        mode_fail "Incomplete ServiceRadar storage for bundled agent mode."
-    fi
-"""
+    missing = b"""else
+    mode_fail "Earlier named-volume trials require a fresh install."
+""" if require_existing else b""
     return b"""#!/bin/sh
 set -eu
-data="${SYNOPKG_PKGVAR:-/var/packages/ServiceRadar/var}/data"
+mode_fail() {
+    printf '%s\\n' "$1" >&2
+    if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+        printf '%s\\n' "$1" > "$SYNOPKG_TEMP_LOGFILE"
+    fi
+    exit 1
+}
+data=""" + data_expr.encode() + b"""
 if [ -e "$data" ] || [ -L "$data" ]; then
-    mode_fail() {
-        printf '%s\\n' "$1" >&2
-        if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
-            printf '%s\\n' "$1" > "$SYNOPKG_TEMP_LOGFILE"
-        fi
-        exit 1
-    }
     if [ -L "$data" ] || [ ! -d "$data" ]; then
         mode_fail "Cannot verify ServiceRadar agent mode for existing storage."
     fi
@@ -389,7 +391,7 @@ if [ -e "$data" ] || [ -L "$data" ]; then
     if [ -L "$data/bootstrap" ] || [ ! -d "$data/bootstrap" ]; then
         mode_fail "Incomplete ServiceRadar storage for existing agent mode."
     fi
-""" + prerequisites + b"""fi
+""" + prerequisites + missing + b"""fi
 """
 
 
@@ -397,11 +399,9 @@ def package(source, version, revision, *, agent_host=None, lan_ip=None, listener
     project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip,
                             listeners=listeners, native_agent=native_agent)
     services = yaml.safe_load(project["serviceradar/compose.yaml"])["services"]
-    keys = set(wizard.data_keys(services))
-    guard = agent_mode_check(
-        native_agent,
-        require_agent_dirs="agent-data" in keys and "agent-checkers" in keys,
-    )
+    preupgrade_guard = agent_mode_check(native_agent, require_existing=True)
+    preinst_guard = agent_mode_check(native_agent)
+    postinst_guard = agent_mode_check(native_agent, data_expr='"${SYNOPKG_PKGVAR:?}/data"')
     mode = "native" if native_agent else "bundled"
     payload = gzip.compress(pack(project), mtime=0)
     resource = {"docker-project": {"projects": [{
@@ -426,9 +426,9 @@ startable="yes"
         "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
         "WIZARD_UIFILES/uninstall_uifile": wizard.uninstall_ui(),
         "scripts/preuninst": wizard.PREUNINST,
-        "scripts/preupgrade": guard,
-        "scripts/preinst": guard + wizard.VALIDATE,
-        "scripts/postinst": guard + wizard.postinst(services, mode=mode),
+        "scripts/preupgrade": preupgrade_guard,
+        "scripts/preinst": preinst_guard + wizard.VALIDATE,
+        "scripts/postinst": postinst_guard + wizard.postinst(services, mode=mode),
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),

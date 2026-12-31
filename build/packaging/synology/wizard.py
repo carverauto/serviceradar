@@ -39,15 +39,21 @@ def install_ui():
 
 # DSM exports install_uifile fields only to the install hooks. Validate before
 # modifying the project and again before writing. Never echo either input.
-VALIDATE = b"""#!/bin/sh
-set -eu
-case "${SYNOPKG_PKG_STATUS:?}" in
-    UPGRADE)
-        [ -d "${SYNOPKG_PKGVAR:?}/data" ] || {
+def _validate(*, require_upgrade_data):
+    upgrade = (
+        b"""        [ -d "${SYNOPKG_PKGVAR:?}/data" ] || {
             echo "Earlier named-volume trials require a fresh install." >&2
             exit 1
         }
-        exit 0 ;;
+"""
+        if require_upgrade_data
+        else b""
+    )
+    return b"""#!/bin/sh
+set -eu
+case "${SYNOPKG_PKG_STATUS:?}" in
+    UPGRADE)
+""" + upgrade + b"""        exit 0 ;;
     INSTALL) ;;
     *) exit 1 ;;
 esac
@@ -72,6 +78,9 @@ esac
 """
 
 
+VALIDATE = _validate(require_upgrade_data=False)
+
+
 def data_keys(services):
     prefix = DATA_ROOT + "/"
     keys = set()
@@ -94,7 +103,7 @@ def postinst(services, *, mode="bundled"):
     if mode not in ("bundled", "native"):
         raise ValueError(f"invalid agent mode: {mode}")
     ordered = data_keys(services)
-    return VALIDATE + b"""
+    return _validate(require_upgrade_data=True) + b"""
 umask 077
 root="${SYNOPKG_PKGVAR:?}/data"
 [ ! -L "$root" ] || exit 1
