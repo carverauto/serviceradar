@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.SNMP.MibCatalogLoader
   alias ServiceRadar.SNMPProfiles.MissingOIDs
   alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
@@ -15,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Provenance
   alias ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Targeting
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   require Ash.Query
 
@@ -68,16 +70,30 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
 
     missing = for {profile, oids} <- loaded, MissingOIDs.missing?(profile, oids), into: MapSet.new(), do: profile.id
 
-    conflicts =
-      for {profile, oids} <- loaded,
-          message = SNMPCompiler.template_oid_conflict(profile, oids),
-          into: %{},
-          do: {profile.id, message}
-
     socket
     |> assign(:profiles_missing_oids, missing)
-    |> assign(:profile_oid_conflicts, conflicts)
+    |> assign(:profile_oid_conflicts, profile_oid_conflicts(loaded, &MibCatalogLoader.lookup_oid/1))
   end
+
+  def profile_oid_conflicts(loaded, lookup) do
+    for {profile, oids} <- loaded,
+        message = SNMPCompiler.template_oid_conflict(profile, oids),
+        into: %{},
+        do: {profile.id, conflict_title(message, lookup)}
+  end
+
+  # Only resolve the compiler's leading OID. The rest of its diagnostic can
+  # include user-defined profile and counter names, which must stay verbatim.
+  defp conflict_title("OID " <> detail = message, lookup) do
+    [oid | _] = String.split(detail, " ", parts: 2)
+
+    case SnmpDisplay.object_name(oid, lookup) do
+      nil -> message
+      name -> name <> "\n" <> message
+    end
+  end
+
+  defp conflict_title(message, _lookup), do: message
 
   def load_profiles_with_counts(scope) do
     profiles = load_profiles(scope)

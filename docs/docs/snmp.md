@@ -75,6 +75,18 @@ Create log alert or promotion rules using the source `snmp` and fields such as
 available from your MIB catalog. Trap severity is determined during translation.
 The syslog Zen editor has no role in trap processing.
 
+The web UI uses the active MIB catalog to display trap names on promoted
+events and alerts, including device views and dashboard alerts. If only a
+prefix matches, the name keeps the remaining numeric suffix. Unresolved OIDs
+stay numeric. If a promotion rule replaces the original trap message,
+the event keeps the rule's wording. In notification previews and delivery
+history, hover over a translated title to read the stored title. The
+notification action page shows both titles when they differ.
+
+Use stored values for filters, rules and silences. Display names do not
+change API responses or notification routing. Device metadata and enrichment
+rules show known names above the numeric Object ID or prefix used for matching.
+
 ## Validate collection
 
 Open **Devices**, select the device and choose **SNMP**. The tab shows
@@ -198,7 +210,7 @@ unresolved OIDs, and users with `settings.snmp_mibs.manage` can choose
 |-------|-------------|
 | OID | The SNMP OID string (e.g., `.1.3.6.1.2.1.1.3.0`) |
 | Name | Human-readable name for the metric |
-| Type | Gauge, Counter, String or TimeTicks. The custom template editor also offers Integer. |
+| Type | Choose Gauge, Counter, String or TimeTicks for new OIDs. If a template OID already uses Integer, the editor keeps it selected until you choose another type. |
 | Mode | Use GET for a single instance or Walk for a table column |
 | Scale | Multiplier to apply to the value (custom templates only) |
 | Calculate delta | Calculate rate of change (for counters) |
@@ -462,7 +474,9 @@ would silently drop the other. Nothing is changed or deleted:
   the OID is left. The profile's other targets are polled as usual.
 - **In the templates attached to a profile.** The devices its target query
   selects are not polled through it. Its explicit targets are. The profile list
-  marks the profile **Conflicting OIDs**, with the OID and the counter names.
+  marks the profile **Conflicting OIDs**. Hover over the warning to see the
+  numeric OID and counter names. When the MIB catalog resolves the OID, the
+  object name appears above those details.
 - **On the interface page.** A metric selection on such a target is rejected
   with the same message. Turning collection off still works.
 

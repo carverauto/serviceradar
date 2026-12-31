@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
 
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
   alias ServiceRadarWebNGWeb.DeviceLive.MetadataData
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   # Ordered prefix -> {group title, icon}. A metadata key's first underscore
   # token is matched against this table; unmatched keys fall into "Other".
@@ -143,7 +144,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
                     class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-sr-control/40 p-2 font-mono text-[11px] leading-relaxed text-sr-ink/90"
                   >{entry.value}</pre>
                   <div :if={not entry.nested} class="flex min-w-0 items-start gap-2">
-                    <span class="block min-w-0 flex-1 whitespace-pre-wrap break-words text-sm text-sr-ink">
+                    <SnmpDisplay.oid
+                      :if={entry.key == "sys_object_id"}
+                      value={entry.value}
+                      name={entry.oid_name}
+                    />
+                    <span
+                      :if={entry.key != "sys_object_id"}
+                      class="block min-w-0 flex-1 whitespace-pre-wrap break-words text-sm text-sr-ink"
+                    >
                       {entry.value}
                     </span>
                     <.ui_button
@@ -209,6 +218,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
     nested = nested?(value)
     display = if nested, do: pretty_json(value), else: scalar_to_string(value)
     label = humanize(stripped)
+    name = if key == "sys_object_id" and not nested, do: SnmpDisplay.object_name(display)
 
     %{
       key: key,
@@ -216,6 +226,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AllMetadataComponents do
       group_title: title,
       nested: nested,
       value: display,
+      oid_name: name,
       search: String.downcase("#{key} #{label} #{display}"),
       search_path: build_search_path(key, nested, value)
     }

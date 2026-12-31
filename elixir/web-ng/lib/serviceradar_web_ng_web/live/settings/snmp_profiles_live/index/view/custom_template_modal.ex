@@ -23,7 +23,6 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
       {"gauge", "Gauge"},
       {"counter", "Counter"},
       {"string", "String"},
-      {"integer", "Integer"},
       {"timeticks", "TimeTicks"}
     ]
 

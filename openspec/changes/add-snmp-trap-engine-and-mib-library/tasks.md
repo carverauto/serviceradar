@@ -40,7 +40,7 @@ section 8 needs 3 and 5, and section 9 needs 4.
 - [ ] 4.1 Add the migration for catalogs, modules and objects. Core imports the shipped detail file at start-up. Every core and web-ng node loads the hot file with a supervised loader that reloads on PubSub.
 - [ ] 4.2 Translate the message, trap and varbinds of untranslated rows wherever they are read, including lists.
 - [ ] 4.3 Rebuild the trap detail page: name, description, decoded varbind table, device link, and OIDs on request.
-- [ ] 4.4 Show names first, each with a rendering test, on: the log list and stream, events and alerts promoted from traps, the device page Object ID, device enrichment rules, and the SNMP target and OID template editors.
+- [x] 4.4 Show names first, each with a rendering test, on: the log list and stream, events and alerts promoted from traps, the device page Object ID, device enrichment rules, and the SNMP target and OID template editors.
 
 ## 5. MIB browser and uploads
 

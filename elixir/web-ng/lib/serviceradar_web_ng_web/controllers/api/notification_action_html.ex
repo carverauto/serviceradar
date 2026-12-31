@@ -18,6 +18,8 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationActionHTML do
 
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.SnmpDisplay
+
   @doc """
   The confirmation page. A GET renders this and changes nothing; the form is
   what redeems.
@@ -118,14 +120,19 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationActionHTML do
   attr :alert, :map, default: nil
 
   defp alert_summary(assigns) do
+    assigns = assign(assigns, :title, assigns.alert && SnmpDisplay.line(assigns.alert.title))
+
     ~H"""
     <div :if={@alert} class="mb-6 rounded-sr-control border border-sr-line bg-sr-subtle/60 px-4 py-3">
       <div class="flex items-start justify-between gap-3">
-        <p class="min-w-0 text-sm font-semibold text-sr-ink">{@alert.title}</p>
+        <p class="min-w-0 text-sm font-semibold text-sr-ink">{@title}</p>
         <.ui_badge variant={badge_variant_for(@alert.severity)} size="xs">
           {severity_label(@alert.severity)}
         </.ui_badge>
       </div>
+      <p :if={@title != @alert.title} class="mt-1 break-all font-mono text-xs text-sr-muted">
+        {@alert.title}
+      </p>
       <p :if={@alert.triggered_at} class="mt-1 text-xs text-sr-muted">
         Triggered {format_timestamp(@alert.triggered_at)}
       </p>

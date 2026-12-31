@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.Common
+  alias ServiceRadarWebNGWeb.SnmpDisplay
 
   attr(:alert_feed, :list, default: [])
   attr(:alert_evaluation_mode, :atom, default: :active)
@@ -84,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
             {alert_severity_label(alert.severity)}
           </span>
           <span class="sr-ops-alert-main">
-            <strong>{alert.title}</strong>
+            <strong title={alert.title}>{SnmpDisplay.line(alert.title)}</strong>
             <small>{alert_subtitle(alert)}</small>
           </span>
           <span class="sr-ops-alert-meta">
