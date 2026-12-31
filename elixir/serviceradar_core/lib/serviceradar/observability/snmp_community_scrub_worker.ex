@@ -98,7 +98,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
     with {:ok, job} <- begin(job, now),
          {:ok, job} <- check_nodes(job, now, opts),
          :ok <- settled(job, now),
-         :ok <- warehouse_ready(opts),
+         :ok <- warehouse_ready(job, opts),
          {:ok, names} <- read(job, &Postgres.group_names/1, "the alert rules", opts),
          {:ok, templates} <- read(job, &Postgres.key_templates/1, "the notification routes", opts),
          {:ok, job} <- checkpoint(job, Map.delete(job.args, "settings_timeouts")) do
@@ -155,10 +155,19 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
     end
   end
 
-  defp warehouse_ready(opts) do
-    if opts[:warehouse?] and not Warehouse.ready?(opts) do
-      Logger.info("SNMP community scrub waits: the warehouse is not ready")
-      {:snooze, @retry_seconds}
+  defp warehouse_ready(job, opts) do
+    if opts[:warehouse?] do
+      case read(job, &Warehouse.ready/1, "the warehouse schema", opts) do
+        {:ok, true} ->
+          :ok
+
+        {:ok, false} ->
+          Logger.info("SNMP community scrub waits: the warehouse is not ready")
+          {:snooze, @retry_seconds}
+
+        other ->
+          other
+      end
     else
       :ok
     end

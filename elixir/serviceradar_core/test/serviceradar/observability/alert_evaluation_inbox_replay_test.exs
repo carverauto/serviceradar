@@ -198,6 +198,144 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
     end
   end
 
+  test "scrub before evaluation keeps queued trap groups distinct, preserves recovery, and masks outputs",
+       %{rule: rule, actor: actor} do
+    rule =
+      rule
+      |> Ash.Changeset.for_update(
+        :update,
+        %{
+          threshold: 2,
+          group_by: ["snmp.community", "site"],
+          match: %{
+            "subject_prefix" => "synthetic.check",
+            "attribute_equals" => %{"kind" => "trap"},
+            "recovery" => %{
+              "subject_prefix" => "synthetic.check",
+              "attribute_equals" => %{"kind" => "clear"}
+            }
+          }
+        },
+        actor: actor
+      )
+      |> Ash.update!()
+
+    assert {:ok, [_, _]} =
+             Inbox.admit(:event, [
+               trap_event("alpha-value", "trap"),
+               trap_event("beta-value", "trap")
+             ])
+
+    assert {:cancel, reason} = Scrub.run_to_end(Scrub.insert_job!())
+    assert reason =~ "2 rows could not be written"
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    snapshots =
+      StatefulAlertRuleState
+      |> Ash.Query.filter(rule_id == ^rule.id)
+      |> Ash.read!(actor: actor)
+      |> Enum.sort_by(& &1.group_key)
+
+    assert Enum.map(snapshots, & &1.group_key) == [
+             "snmp.community=alpha-value|site=lab",
+             "snmp.community=beta-value|site=lab"
+           ]
+
+    assert Enum.all?(
+             snapshots,
+             &(is_nil(&1.alert_id) and &1.bucket_counts == %{"1767225600" => 1})
+           )
+
+    assert {:ok, [_]} = Inbox.admit(:event, [trap_event("alpha-value", "trap")])
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    fired =
+      StatefulAlertRuleState
+      |> Ash.Query.filter(
+        rule_id == ^rule.id and group_key == "snmp.community=alpha-value|site=lab"
+      )
+      |> Ash.read_one!(actor: actor)
+
+    assert is_binary(fired.alert_id)
+
+    assert {:ok, [_]} = Inbox.admit(:event, [trap_event("alpha-value", "clear")])
+    assert {:cancel, _} = Scrub.run_to_end(Scrub.insert_job!())
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    recovered = Ash.get!(StatefulAlertRuleState, fired.id, actor: actor)
+    assert is_nil(recovered.alert_id)
+    assert Ash.get!(Alert, fired.alert_id, actor: actor).status == :resolved
+
+    assert %{rows: rows} =
+             Repo.query!(
+               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1 ORDER BY event_time, event_type",
+               [Ecto.UUID.dump!(fired.alert_id)]
+             )
+
+    assert Enum.any?(rows, &(&1 == ["recovered", "snmp.community=[REDACTED]|site=lab"]))
+    refute inspect(rows) =~ "alpha-value"
+  end
+
+  test "evaluating a queued trap masks alert outputs even when the rule does not group by community",
+       %{rule: rule, actor: actor} do
+    rule =
+      rule
+      |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["site"]}, actor: actor)
+      |> Ash.update!()
+
+    assert {:ok, [_]} = Inbox.admit(:event, [trap_event("unguarded-secret", "trap")])
+    assert {:cancel, _} = Scrub.run_to_end(Scrub.insert_job!())
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    assert [%{alert_id: alert_id}] =
+             StatefulAlertRuleState
+             |> Ash.Query.filter(rule_id == ^rule.id)
+             |> Ash.read!(actor: actor)
+
+    alert = Ash.get!(Alert, alert_id, actor: actor)
+    assert alert.description == "SNMP trap from 192.0.2.22: [REDACTED]"
+    refute inspect({alert.title, alert.description, alert.metadata}) =~ "unguarded-secret"
+  end
+
+  test "renotifying an open trap group writes a masked history key while keeping evaluator identity",
+       %{rule: rule, actor: actor} do
+    rule =
+      rule
+      |> Ash.Changeset.for_update(
+        :update,
+        %{
+          threshold: 1,
+          group_by: ["snmp.community", "site"],
+          window_seconds: 300,
+          cooldown_seconds: 3_600,
+          renotify_seconds: 60
+        },
+        actor: actor
+      )
+      |> Ash.update!()
+
+    first_time = DateTime.truncate(DateTime.utc_now(), :second)
+    second_time = DateTime.shift(first_time, second: 120)
+
+    snapshot = admit_trap(rule, actor, "renotify-secret", first_time)
+    assert is_binary(snapshot.alert_id)
+
+    updated = admit_trap(rule, actor, "renotify-secret", second_time)
+    assert updated.id == snapshot.id
+    assert updated.group_key == "snmp.community=renotify-secret|site=lab"
+    assert updated.last_notification_at == second_time
+
+    assert %{rows: rows} =
+             Repo.query!(
+               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
+               [Ecto.UUID.dump!(snapshot.alert_id)]
+             )
+
+    assert ["renotify", "snmp.community=[REDACTED]|site=lab"] in rows
+    refute inspect(rows) =~ "renotify-secret"
+  end
+
   defp group_traps(rule, actor) do
     rule
     |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["snmp.community", "site"]},
@@ -206,14 +344,23 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
     |> Ash.update!()
   end
 
-  defp admit_trap(rule, actor, value) do
-    attributes = %{"snmp" => %{"community" => value, "varbinds" => []}, "site" => "lab"}
+  defp trap_event(value, kind, time \\ @time) do
+    attributes = %{
+      "snmp" => %{"community" => value, "varbinds" => []},
+      "site" => "lab",
+      "kind" => kind
+    }
 
-    trap = %{
+    %{
       event()
-      | message: "SNMP trap from 192.0.2.22: #{value}",
+      | time: time,
+        message: "SNMP trap from 192.0.2.22: #{value}",
         unmapped: %{"log_attributes" => attributes}
     }
+  end
+
+  defp admit_trap(rule, actor, value, time \\ @time) do
+    trap = trap_event(value, "trap", time)
 
     assert {:ok, [_]} = Inbox.admit(:event, [trap])
     assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)

@@ -97,6 +97,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
       decoded
       |> redact_record_traps()
       |> SnmpGroupKey.redact(decoded)
+      |> redact_plain_text_fields()
       |> SecretRedaction.redact_snmp_body()
 
     reencode_document_fields(redacted, decoded, encoded_originals)
@@ -108,6 +109,21 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   def redact_record(record) when is_list(record), do: Enum.map(record, &redact_record/1)
   def redact_record(record), do: record
+
+  defp redact_plain_text_fields(value) when is_map(value) and not is_struct(value) do
+    Map.new(value, fn
+      {key, text} when key in @plain_text_keys and is_binary(text) ->
+        {key, SecretRedaction.redact_snmp_body(text)}
+
+      {key, nested} ->
+        {key, redact_plain_text_fields(nested)}
+    end)
+  end
+
+  defp redact_plain_text_fields(value) when is_list(value),
+    do: Enum.map(value, &redact_plain_text_fields/1)
+
+  defp redact_plain_text_fields(value), do: value
 
   defp decode_document_fields(record) do
     Enum.reduce(record, {%{}, %{}}, fn {key, value}, {decoded, originals} ->

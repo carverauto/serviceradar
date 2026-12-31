@@ -234,6 +234,53 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
              record.(%{snmp | "community" => "[REDACTED]", "detail" => text}, text)
   end
 
+  test "masks serialized SNMP trap JSON in plain-text fields while keeping string types and BGP values" do
+    trap_json = ~s({"event":"trap","snmp":{"community":"example-community"},"password":"keep"})
+    bgp_json = ~s({"community":"64500:100","peer":"192.0.2.1"})
+
+    record = %{
+      "body" => trap_json,
+      "message" => trap_json,
+      "title" => trap_json,
+      "description" => trap_json,
+      "metadata" => Jason.encode!(%{"event_summary" => %{"body" => trap_json}, "bgp" => bgp_json})
+    }
+
+    redacted = SecretRedaction.redact_snmp_trap(record)
+
+    for key <- ["body", "message", "title", "description"] do
+      assert is_binary(redacted[key])
+      refute redacted[key] =~ "example-community"
+
+      assert Jason.decode!(redacted[key]) == %{
+               "event" => "trap",
+               "snmp" => %{"community" => "[REDACTED]"},
+               "password" => "keep"
+             }
+    end
+
+    assert is_binary(redacted["metadata"])
+    decoded_meta = Jason.decode!(redacted["metadata"])
+    assert is_binary(decoded_meta["event_summary"]["body"])
+
+    assert Jason.decode!(decoded_meta["event_summary"]["body"]) == %{
+             "event" => "trap",
+             "snmp" => %{"community" => "[REDACTED]"},
+             "password" => "keep"
+           }
+
+    assert decoded_meta["bgp"] == bgp_json
+
+    bgp_record = %{
+      "body" => bgp_json,
+      "message" => bgp_json,
+      "title" => bgp_json,
+      "description" => bgp_json
+    }
+
+    assert SecretRedaction.redact_snmp_trap(bgp_record) == bgp_record
+  end
+
   test "hides a text that is too large for a pattern instead of raising" do
     # Longer than what a pattern can read of such names.
     names = "password " <> String.duplicate("a_", 1_000_000) <> "="

@@ -9,10 +9,15 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
   at its time limit.
   """
 
-  alias ServiceRadar.Logging.ExactJson
   alias ServiceRadar.Observability.SnmpCommunityScrub.Filter
   alias ServiceRadar.Observability.SnmpCommunityScrub.Page
   alias ServiceRadar.Repo
+
+  @evaluator_owned_tables [
+    "lifecycle_pending_admissions",
+    "alert_evaluation_work",
+    "stateful_alert_rule_states"
+  ]
 
   # The server ends a statement before the client gives up on it.
   @client_grace_ms 30_000
@@ -102,7 +107,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
     sql = """
     SELECT #{time_column(target)}, #{target.id}::text AS row_id, #{digest(target)},
       #{target.origin || "NULL"}, #{created_column(target)}, #{route_column(target)},
-      #{alert_id_column(target)}, #{revision_column(target)}, #{Enum.join(columns, ", ")}
+      #{alert_id_column(target)}, #{Enum.join(columns, ", ")}
     FROM platform.#{target.table}
     WHERE #{Enum.join([filter_sql | key_sql ++ until_sql], " AND ")}
     ORDER BY #{Enum.join(order(target), ", ")}
@@ -113,7 +118,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
       names = Enum.map(target.columns, &elem(&1, 0))
 
       {:ok,
-       Enum.map(rows, fn [time, id, digest, origin, created, route, alert_id, revision | values] ->
+       Enum.map(rows, fn [time, id, digest, origin, created, route, alert_id | values] ->
          %{
            time: naive(time),
            id: id,
@@ -122,7 +127,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
            created: naive(created),
            route: route,
            alert_id: alert_id,
-           rule_revision: revision,
            columns: names |> Enum.zip(values) |> Map.new()
          }
        end)}
@@ -137,9 +141,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
   `refused` rows are those that the database does not take. A timeout stops the page
   and reports how many rows were already committed.
   """
-  # The evaluator owns the group key and its linked incident. Report any
+  # The evaluator owns pending inputs and open incident state. Report any
   # would-be changes in either the direct pass or a copy sweep as unresolved.
-  def update(%{table: "stateful_alert_rule_states"}, changes, _opts) do
+  def update(%{table: table}, changes, _opts) when table in @evaluator_owned_tables do
     {:ok, %{written: 0, missed: [], refused: Enum.map(changes, &elem(&1, 0))}}
   end
 
@@ -177,9 +181,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
     values = Enum.map(changed, fn {name, _type} -> columns[name] end)
 
-    {sets, values, count} =
-      maybe_payload_bytes(target, row, columns, changed, sets, values, count)
-
     {key, key_params} =
       if target.time,
         do: {" AND \"#{target.time}\" = $#{count + 3}", [utc(row.time)]},
@@ -194,34 +195,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
       values ++ [row.id, row.digest] ++ key_params,
       opts
     )
-  end
-
-  defp maybe_payload_bytes(
-         %{table: "alert_evaluation_work"},
-         %{rule_revision: revision},
-         columns,
-         changed,
-         sets,
-         values,
-         count
-       )
-       when is_binary(revision) do
-    if Enum.any?(changed, &(elem(&1, 0) == "payload")) do
-      bytes = json_byte_size(columns["payload"]) + json_byte_size(revision)
-      {sets ++ ["\"payload_bytes\" = $#{count + 1}"], values ++ [bytes], count + 1}
-    else
-      {sets, values, count}
-    end
-  end
-
-  defp maybe_payload_bytes(_target, _row, _columns, _changed, sets, values, count),
-    do: {sets, values, count}
-
-  defp json_byte_size(text) when is_binary(text) do
-    case ExactJson.decode(text) do
-      {:ok, decoded} -> byte_size(ExactJson.encode!(decoded))
-      {:error, _reason} -> byte_size(text)
-    end
   end
 
   defp filter({:candidates, before}, target) do
@@ -308,9 +281,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
   defp alert_id_column(%{alert_id: nil}), do: "NULL"
   defp alert_id_column(target), do: target.alert_id <> "::text"
-
-  defp revision_column(%{table: "alert_evaluation_work"}), do: "\"rule_revision\"::text"
-  defp revision_column(_target), do: "NULL"
 
   defp created_column(%{created: nil}), do: "NULL"
   defp created_column(target), do: "\"#{target.created}\""

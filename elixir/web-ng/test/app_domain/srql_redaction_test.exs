@@ -222,6 +222,38 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
         assert arrow =~ "SNMP trap from 192.0.2.30: [REDACTED]"
         refute arrow =~ "example value"
       end
+
+      trap_json = ~s({"event":"trap","snmp":{"community":"example-community"},"password":"keep-when-off"})
+      bgp_json = ~s({"community":"64500:100","peer":"192.0.2.1"})
+
+      for {query, columns, rows} <- [
+            {"in:logs time:last_1h", ["uid", "body", "attributes"],
+             [["row-json", trap_json, %{}], ["row-bgp", bgp_json, %{}]]},
+            {"in:events time:last_1h", ["id", "message", "unmapped"],
+             [["ev-json", trap_json, %{}], ["ev-bgp", bgp_json, %{}]]},
+            {"in:alerts time:last_1h", ["id", "title", "description", "metadata"],
+             [["al-json", trap_json, trap_json, %{"event_summary" => %{"body" => trap_json}}]]}
+          ] do
+        result = %Postgrex.Result{columns: columns, rows: rows, num_rows: length(rows)}
+        translation = %{"_query" => query, "pagination" => %{"limit" => 2}}
+
+        assert {:ok, %{"results" => [masked_row | rest]}} = SRQL.build_response(translation, result)
+        refute inspect(masked_row) =~ "example-community"
+        assert inspect(masked_row) =~ "keep-when-off"
+
+        for field <- Enum.filter(columns, &(&1 in ["body", "message", "title", "description"])) do
+          assert is_binary(masked_row[field])
+          assert Jason.decode!(masked_row[field])["snmp"]["community"] == "[REDACTED]"
+        end
+
+        if rest != [] do
+          assert hd(rest)[Enum.at(columns, 1)] == bgp_json
+        end
+
+        assert {:ok, arrow} = Results.encode_result_arrow(result, query, & &1)
+        assert arrow =~ "[REDACTED]"
+        refute arrow =~ "example-community"
+      end
     end
 
     test "returns rows unchanged under a disabled policy", %{result: result, translation: translation} do

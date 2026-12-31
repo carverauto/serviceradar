@@ -316,9 +316,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   end
 
   defp create_snapshot_alert(rule, snapshot, record, now, _state) do
-    copy = incident_copy(snapshot)
-    record = if copy == snapshot, do: record, else: event_copy(record)
-    create_event_and_alert(rule, copy, record, now)
+    create_event_and_alert(rule, incident_copy(snapshot), event_copy(record), now)
   end
 
   # A matching input can reload an older incident after the alert and deliveries
@@ -335,31 +333,29 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   end
 
   defp incident_copy(snapshot) do
-    if String.contains?(snapshot.group_key, ["snmp.", "SNMP trap", "community"]) do
-      clean =
-        SecretRedaction.redact_snmp_trap(%{
-          "group_key" => snapshot.group_key,
-          "group_values" => snapshot.group_values,
-          "diagnostics" => snapshot.diagnostics
-        })
+    clean =
+      SecretRedaction.redact_snmp_trap(%{
+        "group_key" => snapshot.group_key,
+        "group_values" => snapshot.group_values,
+        "diagnostics" => snapshot.diagnostics
+      })
 
-      %{
-        snapshot
-        | group_key: clean["group_key"],
-          group_values: clean["group_values"],
-          diagnostics: clean["diagnostics"]
-      }
-    else
+    %{
       snapshot
-    end
+      | group_key: clean["group_key"],
+        group_values: clean["group_values"],
+        diagnostics: clean["diagnostics"]
+    }
   end
 
   # The accepted record has atom fields, while the shared redactor uses column names.
-  defp event_copy(record) do
+  defp event_copy(record) when is_map(record) and not is_struct(record) do
     columns = Map.new(record, fn {key, value} -> {to_string(key), value} end)
     clean = SecretRedaction.redact_snmp_trap(columns)
     Map.new(record, fn {key, _value} -> {key, Map.fetch!(clean, to_string(key))} end)
   end
+
+  defp event_copy(record), do: record
 
   # Resolve every open snapshot for `rule` whose last matching record predates
   # `cutoff` (the series went silent, so no `anomaly_clear` will arrive) — unless
@@ -422,9 +418,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
     if (renotify_seconds > 0 and last_notification) &&
          DateTime.diff(now, last_notification, :second) >= renotify_seconds do
-      case send_renotify(snapshot.alert_id, rule, snapshot, now) do
+      copy = incident_copy(snapshot)
+
+      case send_renotify(snapshot.alert_id, rule, copy, now) do
         :ok ->
-          record_history(rule, snapshot, :renotify, now, snapshot.alert_id, %{})
+          record_history(rule, copy, :renotify, now, snapshot.alert_id, %{})
 
           snapshot
           |> Map.put(:last_notification_at, now)

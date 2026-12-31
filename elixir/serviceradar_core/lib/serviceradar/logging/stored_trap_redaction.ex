@@ -201,42 +201,25 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   @spec checked?(row(), [String.t()], String.t() | nil, [String.t()]) :: boolean()
   def checked?(row, json, origin, group_names \\ []) do
     record = decode(row, json)
-    checked_record?(record, Map.keys(record), json, origin, group_names)
-  end
-
-  @doc """
-  Whether the listed `columns` of a redacted row show that they hold no community,
-  using the full `row` for verified-trap and group-name context.
-  """
-  @spec checked_columns?(row(), [String.t()], [String.t()], String.t() | nil, [String.t()]) ::
-          boolean()
-  def checked_columns?(row, columns, json, origin, group_names \\ []) do
-    record = decode(row, json)
-    checked_record?(record, columns, json, origin, group_names)
-  end
-
-  defp checked_record?(record, columns, json, origin, group_names) do
     trap? = is_binary(origin) and String.contains?(origin, "snmp")
-    selected = Map.take(record, columns)
-    selected_json = Enum.filter(json, &(&1 in columns))
     verified = verified_trap_texts(record)
     names = SnmpGroupKey.names(record) ++ group_names
 
     cond do
-      not readable?(selected, selected_json) ->
+      not readable?(record, json) ->
         false
 
-      trap? and Enum.any?(selected_json, &unreadable_community?(selected[&1])) ->
+      trap? and Enum.any?(json, &unreadable_community?(record[&1])) ->
         false
 
-      SnmpGroupKey.open?(selected, names) ->
+      SnmpGroupKey.open?(record, names) ->
         false
 
-      (trap? or trap_attributes?(record)) and not own_text_checked?(selected, verified) ->
+      (trap? or trap_attributes?(record)) and not own_text_checked?(record, verified) ->
         false
 
       true ->
-        not open_trap_text?(selected, verified)
+        not open_trap_text?(record, verified)
     end
   end
 
@@ -257,9 +240,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
         do: key
   end
 
-  defp own_text_checked?(selected, verified) do
+  defp own_text_checked?(record, verified) do
     Enum.all?(["body", "message"], fn key ->
-      case selected[key] do
+      case record[key] do
         text when is_binary(text) -> key in verified or closed_text?(text)
         _no_text -> true
       end

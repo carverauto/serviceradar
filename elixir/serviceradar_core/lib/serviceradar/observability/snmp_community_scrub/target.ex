@@ -10,10 +10,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   rows that an earlier release can have written from newer ones. `route` is the column with
   the notification route whose template made the deduplication key.
 
-  Each pass starts with pending alert inputs so the evaluator cannot create more
-  alerts from unmasked data. A trap's attributes identify the community in copied
-  text. The worker sweeps for copies before removing that evidence, including
-  when a warehouse event follows its source log in the scan order.
+  A trap's attributes identify the community in copied text. The worker sweeps
+  for copies before removing that evidence, including when a warehouse event
+  follows its source log in the scan order.
 
   The records of the actions that a trap started repeat its text. Some of their
   columns hold values that are still used: the inputs of an action, which an agent
@@ -27,9 +26,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   known as notified. The two tables follow each other to keep the time between
   the two changes short.
 
-  Rule state is checked but never rewritten. Its key identifies the incident.
-  The evaluator can keep an open incident indefinitely, so any remaining copy
-  prevents a clean result until the owner can safely retire the snapshot.
+  Pending alert inputs and rule state are checked but never rewritten. Their
+  values preserve real rule matching, grouping, cadence and recovery until the
+  evaluator drains or retires them, while persisted outputs are masked. Any
+  remaining copy prevents a clean result until it has been drained or retired.
 
   Not listed, because nothing is gained or the row must not change:
 

@@ -261,12 +261,27 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     assert result =~ "2 rows could not be checked"
   end
 
-  test "waits while the warehouse is away or has an older schema", %{job: job} do
+  test "waits while the warehouse is away or has an older schema, and cancels on ledger errors",
+       %{job: job} do
     insert_log!("log-1", @text, attributes(@community))
     assert {:snooze, 300} = run(job, @now)
 
     away = fn _sql -> {:error, :unavailable} end
     assert {:snooze, 300} = run(job, @later, away)
+
+    refused = fn _sql -> {:error, :refused} end
+    assert {:cancel, reason} = run(job, @later, refused)
+    assert reason =~ "the warehouse schema"
+    assert reason =~ "refused"
+
+    timed_out = fn _sql -> {:error, :too_long} end
+    assert {:snooze, 300} = run(job, @later, timed_out)
+    assert Repo.get!(Oban.Job, job.id).args["settings_timeouts"] == 1
+    assert {:snooze, 300} = run(job, @later, timed_out)
+    assert Repo.get!(Oban.Job, job.id).args["settings_timeouts"] == 2
+    assert {:cancel, reason} = run(job, @later, timed_out)
+    assert reason =~ "the warehouse schema"
+    assert reason =~ "too_long"
 
     query!(
       "DELETE FROM warehouse_versions WHERE version = (SELECT max(version) FROM warehouse_versions)"

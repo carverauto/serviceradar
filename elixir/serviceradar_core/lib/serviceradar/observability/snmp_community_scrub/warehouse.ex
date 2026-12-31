@@ -28,14 +28,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   Whether the warehouse answers and has the schema of this release. Until then a
   table can lack a column, or be replaced by a copy made of its old rows.
   """
-  def ready?(opts) do
-    case query("SELECT version FROM #{Env.table(SchemaMigrator.ledger_table())}", opts) do
-      {:ok, rows} ->
-        applied = List.flatten(rows)
-        Enum.all?(Schema.migrations(), &(&1.version in applied))
-
-      {:error, _reason} ->
-        false
+  @spec ready(keyword()) :: {:ok, boolean()} | {:error, atom()}
+  def ready(opts) do
+    with {:ok, rows} <-
+           query("SELECT version FROM #{Env.table(SchemaMigrator.ledger_table())}", opts) do
+      applied = List.flatten(rows)
+      {:ok, Enum.all?(Schema.migrations(), &(&1.version in applied))}
     end
   end
 

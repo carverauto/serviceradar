@@ -61,12 +61,14 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorkerDBTest do
     assert row("alerts", alert)["title"] == "Request refused, Community Name: [REDACTED]"
   end
 
-  test "redacts an accepted alert input that waits for evaluation" do
+  test "reports pending alert inputs as unresolved without rewriting queued payloads" do
     payload = %{
       "id" => "kept",
       "message" => @text,
       "unmapped" => %{"log_attributes" => Jason.decode!(attributes())}
     }
+
+    pending_id = Ecto.UUID.bingenerate()
 
     query!(
       """
@@ -74,77 +76,47 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorkerDBTest do
         (occurrence_id, lane, event_time, event_id, occurrence)
       VALUES ($1, 'event', $2, $1, $3)
       """,
-      [id = Ecto.UUID.bingenerate(), @now, payload]
+      [pending_id, @now, payload]
     )
 
-    assert :ok = run_to_end(insert_job!())
+    revision = %{"id" => Ecto.UUID.generate(), "signal" => "event", "name" => "example-rule"}
+    initial_bytes = byte_size(Jason.encode!(payload)) + byte_size(Jason.encode!(revision))
 
-    assert [[occurrence]] =
+    [[work_id]] =
+      query!(
+        """
+        INSERT INTO platform.alert_evaluation_work
+          (id, rule_id, source_key, position, signal, rule_revision, payload, payload_bytes, available_at)
+        VALUES ($1, $2, $3, 1, 'event', $4, $5, $6, $7)
+        RETURNING id
+        """,
+        [
+          Ecto.UUID.bingenerate(),
+          Ecto.UUID.dump!(revision["id"]),
+          "event:source-1",
+          revision,
+          payload,
+          initial_bytes,
+          @now
+        ]
+      )
+
+    job = insert_job!()
+    assert {:cancel, reason} = run_to_end(job)
+    assert reason =~ "2 rows could not be written"
+    refute inspect({reason, reload(job).args}) =~ @community
+
+    assert [[^payload]] =
              query!(
                "SELECT occurrence FROM platform.lifecycle_pending_admissions WHERE occurrence_id = $1",
-               [id]
+               [pending_id]
              )
 
-    assert occurrence == %{
-             "id" => "kept",
-             "message" => @redacted_text,
-             "unmapped" => %{"log_attributes" => redacted_attributes()}
-           }
-  end
-
-  test "recalculates alert_evaluation_work.payload_bytes when rewriting payload" do
-    revision = %{"id" => Ecto.UUID.generate(), "signal" => "event", "name" => "example-rule"}
-    revision_bytes = byte_size(Jason.encode!(revision))
-
-    rows =
-      for {community, position} <- [{"x", 1}, {"very-long-community-string-0123456789", 2}] do
-        attrs = attributes() |> String.replace(@community, community) |> Jason.decode!()
-
-        payload = %{
-          "id" => "ev-#{position}",
-          "message" => head() <> community,
-          "unmapped" => %{"log_attributes" => attrs}
-        }
-
-        initial_bytes = byte_size(Jason.encode!(payload)) + revision_bytes
-
-        [[id]] =
-          query!(
-            """
-            INSERT INTO platform.alert_evaluation_work
-              (id, rule_id, source_key, position, signal, rule_revision, payload, payload_bytes, available_at)
-            VALUES ($1, $2, $3, $4, 'event', $5, $6, $7, $8)
-            RETURNING id
-            """,
-            [
-              Ecto.UUID.bingenerate(),
-              Ecto.UUID.dump!(revision["id"]),
-              "event:source-#{position}",
-              position,
-              revision,
-              payload,
-              initial_bytes,
-              @now
-            ]
-          )
-
-        {id, initial_bytes}
-      end
-
-    assert :ok = run_to_end(insert_job!())
-
-    for {id, initial_bytes} <- rows do
-      assert [[payload, payload_bytes]] =
-               query!(
-                 "SELECT payload, payload_bytes FROM platform.alert_evaluation_work WHERE id = $1",
-                 [id]
-               )
-
-      assert payload["message"] == @redacted_text
-      expected_bytes = byte_size(Jason.encode!(payload)) + revision_bytes
-      assert payload_bytes == expected_bytes
-      assert payload_bytes != initial_bytes
-    end
+    assert [[^payload, ^initial_bytes]] =
+             query!(
+               "SELECT payload, payload_bytes FROM platform.alert_evaluation_work WHERE id = $1",
+               [work_id]
+             )
   end
 
   test "a run that stops continues where it stopped, and a second job changes nothing" do
