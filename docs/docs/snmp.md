@@ -86,13 +86,15 @@ logs, events, alerts, notifications and saved action records. It also masks
 grouping keys and regenerates affected delivery keys when possible. A changed
 historical document may have other credentials masked as on the log page.
 
-The job checks pending alert inputs and historical rule state without
-rewriting them. The evaluator uses the original grouping to match and
-recover incidents, but masks the groups it saves in alerts and history.
-If the job finds a community in an input or state it cannot rewrite, it
-reports incomplete coverage while the copy remains. Pending actions keep their
-operator-supplied values. Review saved queries and rules that matched
-`attributes.snmp.community`, as those filters are not rewritten.
+The job checks pending alert inputs and rule state without rewriting them,
+including snapshots created after the grace period from queued traps.
+The evaluator uses the original grouping to match and recover incidents
+and masks trap communities in the groups it saves in alerts and history.
+Remaining copies and trap data the job cannot verify prevent a clean result.
+
+Pending actions keep their operator-supplied values. Review saved queries
+and rules that matched `attributes.snmp.community`. The job leaves those
+filters unchanged.
 
 Watch the Core logs for the result.
 
