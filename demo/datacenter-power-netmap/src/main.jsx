@@ -1,6 +1,6 @@
 import React from "react"
 import { createRoot } from "react-dom/client"
-import { useDashboardFrames } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { buildPowerNetMap } from "../model.js"
 
 const STATE_STROKE = {
@@ -10,10 +10,10 @@ const STATE_STROKE = {
   unknown: "#64748b",
 }
 
-function PowerNetMap({ host }) {
-  const { frames } = useDashboardFrames(host)
-  const topology = frames?.power_topology?.rows || frames?.power_topology?.results || []
-  const metrics = frames?.power_metrics?.rows || frames?.power_metrics?.results || []
+function PowerNetMap() {
+  const frames = useDashboardHost().package.frames
+  const topology = frames.find((frame) => frame.id === "power_topology")?.results || []
+  const metrics = frames.find((frame) => frame.id === "power_metrics")?.results || []
   const graph = buildPowerNetMap(topology, metrics)
 
   const maxX = Math.max(640, ...graph.nodes.map((n) => n.x + 190))
@@ -111,8 +111,8 @@ function PowerNetMap({ host }) {
   )
 }
 
-export function mountDashboard(container, host) {
+export function mountDashboard(container, host, api) {
   const root = createRoot(container)
-  root.render(React.createElement(PowerNetMap, { host }))
+  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(PowerNetMap)))
   return () => root.unmount()
 }

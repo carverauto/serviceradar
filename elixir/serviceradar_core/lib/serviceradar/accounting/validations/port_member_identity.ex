@@ -26,7 +26,7 @@ defmodule ServiceRadar.Accounting.Validations.PortMemberIdentity do
         {:ok, value}
 
       :error ->
-        case Map.fetch(changeset.atomics || %{}, attr) do
+        case Keyword.fetch(changeset.atomics, attr) do
           {:ok, value} -> {:ok, value}
           :error -> :unchanged
         end

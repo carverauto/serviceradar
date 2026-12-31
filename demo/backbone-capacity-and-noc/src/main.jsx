@@ -1,6 +1,6 @@
 import React from "react"
 import { createRoot } from "react-dom/client"
-import { useDashboardFrames } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { buildWallboardViewModel, formatBps, formatBytes } from "../model.js"
 
 function ArcGauge({ label, subtitle, gauge, color }) {
@@ -85,11 +85,11 @@ function OverageBarChart({ bars }) {
   )
 }
 
-function Wallboard({ host }) {
-  const { frames } = useDashboardFrames(host)
-  const accounts = frames?.billing_accounts?.rows || frames?.billing_accounts?.results || []
-  const overages = frames?.billing_overages?.rows || frames?.billing_overages?.results || []
-  const interfaces = frames?.interfaces?.rows || frames?.interfaces?.results || []
+function Wallboard() {
+  const frames = useDashboardHost().package.frames
+  const accounts = frames.find((frame) => frame.id === "billing_accounts")?.results || []
+  const overages = frames.find((frame) => frame.id === "billing_overages")?.results || []
+  const interfaces = frames.find((frame) => frame.id === "interfaces")?.results || []
   const vm = buildWallboardViewModel(accounts, overages, interfaces)
 
   return React.createElement(
@@ -135,8 +135,8 @@ function Wallboard({ host }) {
   )
 }
 
-export function mountDashboard(container, host) {
+export function mountDashboard(container, host, api) {
   const root = createRoot(container)
-  root.render(React.createElement(Wallboard, { host }))
+  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(Wallboard)))
   return () => root.unmount()
 }

@@ -1,13 +1,13 @@
 import React, { useMemo } from "react"
 import { createRoot } from "react-dom/client"
-import { useDashboardFrames } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { scatter, useDeckLayers, useDeckMap } from "@carverauto/serviceradar-dashboard-sdk/map"
 import { buildOpticalDistrictFeatures, rxStatusColor } from "../model.js"
 
-function OpticalAccessMap({ host }) {
-  const { frames } = useDashboardFrames(host)
-  const devices = frames?.access_devices?.rows || frames?.access_devices?.results || []
-  const optical = frames?.optical_metrics?.rows || frames?.optical_metrics?.results || []
+function OpticalAccessMap() {
+  const frames = useDashboardHost().package.frames
+  const devices = frames.find((frame) => frame.id === "access_devices")?.results || []
+  const optical = frames.find((frame) => frame.id === "optical_metrics")?.results || []
 
   const features = useMemo(() => buildOpticalDistrictFeatures(devices, optical), [devices, optical])
   const map = useDeckMap({ initialViewState: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 } })
@@ -61,8 +61,8 @@ function OpticalAccessMap({ host }) {
   )
 }
 
-export function mountDashboard(container, host) {
+export function mountDashboard(container, host, api) {
   const root = createRoot(container)
-  root.render(React.createElement(OpticalAccessMap, { host }))
+  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(OpticalAccessMap)))
   return () => root.unmount()
 }
