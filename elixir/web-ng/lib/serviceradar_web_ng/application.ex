@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNG.Application do
       |> maybe_add_grpc_supervisor()
       |> maybe_add_first_party_plugin_sync_scheduler()
       |> maybe_add_native_addon_sync_scheduler()
-      |> Kernel.++(ServiceRadarWebNG.Jobs.CronScheduler.children())
+      |> maybe_add_cron_scheduler()
       |> maybe_add_first_party_dashboard_seeder()
       |> maybe_add_system_report_seeder()
       |> Kernel.++([
@@ -221,18 +221,21 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_first_party_plugin_sync_scheduler(children) do
-    # Started unconditionally so operators can toggle first_party_plugin_auto_sync
-    # live in Settings without restarting web-ng. The worker checks
-    # RuntimeFeatureSettingsRuntime.enabled?/1 before syncing or running the
-    # version-change task.
-    children ++
-      [
-        ServiceRadarWebNG.Plugins.FirstPartySyncScheduler,
-        version_sync_task(
-          :first_party_plugin_version_sync,
-          ServiceRadarWebNG.Plugins.FirstPartySyncWorker
-        )
-      ]
+    # Started whenever seeders_enabled is true (always true in prod/dev; false in
+    # config/test.exs so background ObanEnsureScheduled/version tasks do not run
+    # against the SQL Sandbox). Workers gate on RuntimeFeatureSettingsRuntime.enabled?/1.
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
+      children ++
+        [
+          ServiceRadarWebNG.Plugins.FirstPartySyncScheduler,
+          version_sync_task(
+            :first_party_plugin_version_sync,
+            ServiceRadarWebNG.Plugins.FirstPartySyncWorker
+          )
+        ]
+    else
+      children
+    end
   end
 
   # A one-shot task that asks a sync worker to run if the release version changed. The
@@ -247,15 +250,26 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_native_addon_sync_scheduler(children) do
-    # Started unconditionally so operators can toggle native_addon_auto_sync
-    # live in Settings without restarting web-ng. The worker checks
-    # RuntimeFeatureSettingsRuntime.enabled?/1 before syncing or running the
-    # version-change task.
-    children ++
-      [
-        ServiceRadarWebNG.Plugins.NativeAddonSyncScheduler,
-        version_sync_task(:native_addon_version_sync, ServiceRadarWebNG.Plugins.NativeAddonSyncWorker)
-      ]
+    # Started whenever seeders_enabled is true (always true in prod/dev; false in
+    # config/test.exs so background ObanEnsureScheduled/version tasks do not run
+    # against the SQL Sandbox). Workers gate on RuntimeFeatureSettingsRuntime.enabled?/1.
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
+      children ++
+        [
+          ServiceRadarWebNG.Plugins.NativeAddonSyncScheduler,
+          version_sync_task(:native_addon_version_sync, ServiceRadarWebNG.Plugins.NativeAddonSyncWorker)
+        ]
+    else
+      children
+    end
+  end
+
+  defp maybe_add_cron_scheduler(children) do
+    if Application.get_env(:serviceradar_core, :seeders_enabled, true) do
+      children ++ ServiceRadarWebNG.Jobs.CronScheduler.children()
+    else
+      children
+    end
   end
 
   defp maybe_add_first_party_dashboard_seeder(children) do

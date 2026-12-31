@@ -78,18 +78,19 @@ defmodule ServiceRadarWebNG.ObanQueueConfigTest do
     test "the settings enable each job and set its time" do
       assert schedules(%{}) == %{
                ReportScannerWorker => "* * * * *",
-               PackageRetentionWorker => nil,
+               PackageRetentionWorker => "0 4 * * *",
                BlobRetentionWorker => nil
              }
 
       assert schedules(%{
                "SERVICERADAR_DASHBOARD_REPORTS_ENABLED" => "false",
-               "DASHBOARD_PACKAGE_RETENTION_ENABLED" => "true",
+               "DASHBOARD_PACKAGE_RETENTION_ENABLED" => "false",
+               "DASHBOARD_PACKAGE_RETENTION_CRON" => "30 5 * * *",
                "OBJECT_STORE_RETENTION_ENABLED" => "true",
                "OBJECT_STORE_RETENTION_CRON" => "15 2 * * 0"
              }) == %{
                ReportScannerWorker => nil,
-               PackageRetentionWorker => "0 4 * * *",
+               PackageRetentionWorker => "30 5 * * *",
                BlobRetentionWorker => "15 2 * * 0"
              }
     end
