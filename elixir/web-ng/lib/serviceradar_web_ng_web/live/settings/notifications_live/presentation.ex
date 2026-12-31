@@ -15,6 +15,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation do
   not daisyUI class names.
   """
 
+  alias ServiceRadarWebNGWeb.SnmpDisplay
+
   @delivery_states [
     {:pending, "Pending", "warning"},
     {:dispatching, "Dispatching", "info"},
@@ -260,6 +262,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.Presentation do
   defp get_path(value, []), do: value
   defp get_path(%{} = map, [key | rest]), do: map |> Map.get(key) |> get_path(rest)
   defp get_path(_value, _path), do: nil
+
+  @doc """
+  Names a promoted trap for display after matching. When the label changes,
+  retain the entire stored title for inspection, even if the view truncates it.
+  """
+  @spec alert_title(term(), SnmpDisplay.lookup()) :: %{title: String.t(), stored_title: String.t() | nil}
+  def alert_title(%{title: title}, lookup) when is_binary(title), do: alert_title(title, lookup)
+
+  def alert_title(stored, lookup) when is_binary(stored) do
+    title = SnmpDisplay.line(stored, lookup)
+    %{title: title, stored_title: if(title != stored, do: stored)}
+  end
+
+  def alert_title(_alert, _lookup), do: %{title: "(untitled alert)", stored_title: nil}
 
   @doc "Truncates a display string, marking that it was cut."
   @spec truncate(term(), pos_integer()) :: String.t()

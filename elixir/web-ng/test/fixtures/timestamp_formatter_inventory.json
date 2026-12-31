@@ -1520,7 +1520,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/settings/notifications_live/index.ex",
+    "path": "lib/serviceradar_web_ng_web/live/settings/notifications_live/index/silences.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
     "fingerprint": "db813e4587feb8e1f7ee0e3023c9ad7da7d99c5b8742fc97ec11d409b0b5f764",
@@ -1528,7 +1528,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng_web/live/settings/notifications_live/index.ex",
+    "path": "lib/serviceradar_web_ng_web/live/settings/notifications_live/index/silences.ex",
     "matcher": "naive_datetime_iso8601",
     "occurrence": 1,
     "fingerprint": "33fa928c993e94dc20b8d7e3ee0cb9697cd9b37173259bd1931eaac93a5804d6",
