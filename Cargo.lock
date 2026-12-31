@@ -6897,6 +6897,7 @@ dependencies = [
  "jetstream-pull",
  "jetstream-push",
  "prost",
+ "rustls",
  "serde",
  "serde_json",
  "serviceradar-anomaly-core",

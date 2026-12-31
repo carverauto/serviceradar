@@ -41,6 +41,15 @@ struct ActiveBlock {
     state: ScorerBlockState,
 }
 
+/// Installs the process-level `rustls` `ring` `CryptoProvider` once.
+///
+/// Both `ring` and `aws-lc-rs` can be enabled in the workspace feature graph,
+/// so `rustls` cannot auto-select a default provider for `async-nats`.
+pub fn install_tls_crypto_provider() {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// Runs the full anomaly-scorer runtime until `shutdown` flips to `true`.
 pub async fn run(
     config: ScorerConfig,
@@ -491,6 +500,7 @@ async fn publish_signal(
 }
 
 async fn connect_async_nats(config: &ScorerConfig) -> Result<async_nats::Client> {
+    install_tls_crypto_provider();
     let mut opts = async_nats::ConnectOptions::new();
     if let Some(creds) = config.nats_creds_file.as_deref() {
         opts = opts
@@ -499,7 +509,9 @@ async fn connect_async_nats(config: &ScorerConfig) -> Result<async_nats::Client>
             .with_context(|| format!("load NATS credentials from {}", creds.display()))?;
     }
     if let Some(ca) = config.nats_ca_file.as_deref() {
-        opts = opts.add_root_certificates(ca.to_path_buf());
+        opts = opts
+            .add_root_certificates(ca.to_path_buf())
+            .require_tls(true);
     }
     if let (Some(cert), Some(key)) = (
         config.nats_cert_file.as_deref(),
@@ -513,6 +525,7 @@ async fn connect_async_nats(config: &ScorerConfig) -> Result<async_nats::Client>
 }
 
 async fn connect_push_publisher(config: &ScorerConfig) -> Result<Publisher> {
+    install_tls_crypto_provider();
     let (scheme, host_port) = config
         .nats_url
         .split_once("://")
@@ -578,4 +591,16 @@ fn extract_pem_block(contents: &str, label: &str) -> Option<String> {
     let tail = &contents[start..];
     let stop = tail.find(&end)?;
     Some(tail[..stop].trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::install_tls_crypto_provider;
+
+    #[test]
+    fn install_tls_crypto_provider_is_idempotent_and_sets_default() {
+        install_tls_crypto_provider();
+        install_tls_crypto_provider();
+        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+    }
 }
