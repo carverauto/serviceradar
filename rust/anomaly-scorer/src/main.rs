@@ -10,13 +10,14 @@ use clap::Parser as _;
 use serviceradar_anomaly_scorer::{
     config::ScorerConfig,
     health::{ScorerHealth, serve_health},
-    runtime::run,
+    runtime::{install_tls_crypto_provider, run},
 };
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    install_tls_crypto_provider();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
