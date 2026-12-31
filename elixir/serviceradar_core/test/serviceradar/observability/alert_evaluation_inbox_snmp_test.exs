@@ -321,7 +321,18 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
       rule
       |> Ash.Changeset.for_update(
         :update,
-        %{threshold: 1, group_by: ["note", "site"], window_seconds: 300, cooldown_seconds: 3_600},
+        %{
+          threshold: 1,
+          group_by: ["note", "site"],
+          window_seconds: 300,
+          cooldown_seconds: 3_600,
+          renotify_seconds: 60,
+          event: %{"message" => "Received {note}"},
+          match: %{
+            "attribute_equals" => %{"kind" => "trap"},
+            "recovery" => %{"attribute_equals" => %{"kind" => "clear"}}
+          }
+        },
         actor: actor
       )
       |> Ash.update!()
@@ -329,10 +340,11 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     value = "custom-note-secret"
     custom_text = "unit 7 sent #{value} today"
     masked_text = "unit 7 sent [REDACTED] today"
+    start = DateTime.truncate(DateTime.utc_now(), :second)
 
     trap = %{
       event()
-      | time: @time,
+      | time: start,
         message: custom_text,
         unmapped: %{
           "log_attributes" => %{
@@ -355,19 +367,81 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     assert snapshot.group_key == "note=#{custom_text}|site=lab"
     assert is_binary(snapshot.alert_id)
 
-    alert = Ash.get!(Alert, snapshot.alert_id, actor: actor)
+    masked_key = "note=#{masked_text}|site=lab"
 
-    assert alert.metadata["incident_group_key"] ==
-             "alert=#{alert.id}|note=#{masked_text}|site=lab"
+    assert_masked = fn id, count ->
+      alert = Ash.get!(Alert, id, actor: actor)
+      assert alert.description == "Received " <> masked_text
+      assert alert.metadata["incident_occurrence_count"] == count
+      assert alert.metadata["incident_group_key"] == "alert=#{alert.id}|" <> masked_key
+      assert alert.metadata["incident_group_values"] == %{"note" => masked_text, "site" => "lab"}
+      refute inspect({alert.title, alert.description, alert.metadata}) =~ value
+    end
 
-    assert alert.metadata["incident_group_values"] == %{"note" => masked_text, "site" => "lab"}
-    refute inspect({alert.title, alert.description, alert.metadata}) =~ value
+    assert_masked.(snapshot.alert_id, 1)
 
-    assert [["fired", "note=" <> ^masked_text <> "|site=lab"]] =
-             Scrub.query!(
-               "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
-               [Ecto.UUID.dump!(alert.id)]
+    # Only the first event carries the trap that explains the copied note.
+    follow_up = fn kind, seconds ->
+      input = %{
+        event()
+        | time: DateTime.shift(start, second: seconds),
+          message: "device check: #{kind}",
+          unmapped: %{
+            "log_attributes" => %{"kind" => kind, "site" => "lab"},
+            "note" => custom_text
+          }
+      }
+
+      assert {:ok, [_]} = Inbox.admit(:event, [input])
+      assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+      current = Ash.get!(StatefulAlertRuleState, snapshot.id, actor: actor)
+      assert current.group_key == snapshot.group_key
+      assert current.group_values == %{"note" => custom_text, "site" => "lab"}
+      current
+    end
+
+    matched = follow_up.("trap", 120)
+    assert matched.alert_id == snapshot.alert_id
+    assert_masked.(snapshot.alert_id, 2)
+
+    # On upgrade an existing alert can receive another match before the
+    # scrubber masks its metadata. The evaluator snapshot stays untouched.
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.stateful_alert_rule_states SET diagnostics = '{}' WHERE id = $1",
+               [Ecto.UUID.dump!(snapshot.id)]
              )
+
+    id = Ecto.UUID.dump!(snapshot.alert_id)
+    update = "UPDATE platform.alerts SET metadata = metadata || $2::jsonb WHERE id = $1"
+    fields = ["incident_group_key", "incident_group_values"]
+    alert = Ash.get!(Alert, snapshot.alert_id, actor: actor)
+    raw = Map.new(Enum.zip(fields, [snapshot.group_key, snapshot.group_values]))
+    assert %{num_rows: 1} = Repo.query!(update, [id, raw])
+    assert follow_up.("trap", 121).alert_id == snapshot.alert_id
+    assert %{num_rows: 1} = Repo.query!(update, [id, Map.take(alert.metadata, fields)])
+
+    rolled = follow_up.("trap", 4_000)
+    assert is_binary(rolled.alert_id) and rolled.alert_id != snapshot.alert_id
+    assert Ash.get!(Alert, snapshot.alert_id, actor: actor).status == :resolved
+    assert_masked.(rolled.alert_id, 1)
+
+    recovered = follow_up.("clear", 4_010)
+    assert is_nil(recovered.alert_id)
+    assert Ash.get!(Alert, rolled.alert_id, actor: actor).status == :resolved
+
+    history = fn id ->
+      Scrub.query!(
+        "SELECT event_type, group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1 ORDER BY event_time",
+        [Ecto.UUID.dump!(id)]
+      )
+    end
+
+    assert [["fired", ^masked_key], ["renotify", ^masked_key], ["recovered", ^masked_key]] =
+             history.(snapshot.alert_id)
+
+    assert [["fired", ^masked_key], ["recovered", ^masked_key]] = history.(rolled.alert_id)
   end
 
   defp group_traps(rule, actor) do

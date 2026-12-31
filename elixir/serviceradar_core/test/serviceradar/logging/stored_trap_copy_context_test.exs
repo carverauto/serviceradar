@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
@@ -8,6 +9,37 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
   @text "unit n next day"
   @masked "unit [REDACTED] next day"
   @attributes %{"snmp" => %{"community" => "n", "varbinds" => []}}
+
+  test "a trap's own attributes identify nested message text through arbitrary containers" do
+    for leaf <- ["body", "message"] do
+      wrap = fn text ->
+        %{"details" => [%{"inner" => [%{leaf => text}], "count" => 2}, nil], "label" => @text}
+      end
+
+      body = Jason.encode!(wrap.(@text))
+      masked = Jason.encode!(wrap.(@masked))
+      row = %{"attributes" => Jason.encode!(@attributes), "body" => body}
+
+      assert SecretRedaction.redact_snmp_trap(row)["body"] == masked
+
+      assert {%{"body" => ^masked}, [_ | _] = copies} =
+               StoredTrapRedaction.redact(row, ["attributes"])
+
+      assert {%{"body" => ^masked}, _} = StoredTrapRedaction.redact_traps(row, ["attributes"])
+      assert StoredTrapRedaction.redact_copies(%{"title" => body}, [], copies)["title"] == masked
+
+      # A notification can copy only the message into another document.
+      nested = fn text -> Jason.encode!(%{"fields" => [%{"description" => text, "id" => 9}]}) end
+      notification = %{"body" => nested.(@text)}
+
+      assert StoredTrapRedaction.redact_copies(notification, [], copies)["body"] ==
+               nested.(@masked)
+
+      # The same structure in operator input has no trap attributes.
+      inputs = %{"extra_vars" => wrap.(@text), "args" => body, "note" => @text}
+      assert_inputs(inputs, %{inputs | "note" => @masked}, copies)
+    end
+  end
 
   test "action copies respect the same field in decoded and serialized objects and arrays" do
     for body <- [@text, Jason.encode!([@text]), Jason.encode!(%{"message" => [@text]})] do

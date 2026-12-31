@@ -181,11 +181,22 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
           value,
           raw,
           kind,
+          purpose(value, form, kind, scope),
           &copy_ranges(&1, form, kind, scope, short?)
         )
       end
     end
   end
+
+  defp purpose(_value, _form, _kind, :all), do: :stored
+
+  # A complete body matched its own trap attributes. A phrase within an
+  # action still needs the stricter checks on each destination field.
+  defp purpose(value, form, :rendered_json, :traps) do
+    if String.trim(value) == text(form), do: :body, else: :copy
+  end
+
+  defp purpose(_value, _form, _kind, :traps), do: :copy
 
   defp form_kind({parts, _tail, _cut_words} = form) do
     {ranges, _pos} =

@@ -18,6 +18,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   require Logger
 
@@ -220,6 +221,11 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
       is_binary(snapshot.alert_id) ->
         handle_recovery(snapshot, rule, record, now)
 
+      IncidentGroup.trap_input?(record) ->
+        # The input that crosses the threshold may carry only the group.
+        {remembered, _, _} = delivery_copies(snapshot, rule, record)
+        remembered
+
       true ->
         snapshot
     end
@@ -227,7 +233,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
   defp handle_firing(snapshot, rule, record, now) do
     cooldown_until = snapshot.cooldown_until
-    {copy, event} = delivery_copies(snapshot, rule, record)
+    {snapshot, copy, event} = delivery_copies(snapshot, rule, record)
 
     cond do
       is_binary(snapshot.alert_id) and incident_rollover?(snapshot, rule, now) ->
@@ -280,7 +286,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
           |> Map.put(:last_notification_at, nil)
           |> Map.put(:cooldown_until, nil)
           |> Map.put(:first_seen_at, now)
-          |> Map.put(:diagnostics, update_diagnostics(empty_diagnostics(), record, now))
+          |> Map.put(:diagnostics, IncidentGroup.reset_samples(snapshot, record, now))
           |> Map.put(:flush_required, true)
 
         handle_firing(refreshed_snapshot, rule, record, now)
@@ -296,7 +302,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   end
 
   defp handle_recovery(snapshot, rule, record, now) do
-    {copy, _event} = delivery_copies(snapshot, rule, record)
+    {snapshot, copy, _event} = delivery_copies(snapshot, rule, record)
 
     case resolve_alert(snapshot.alert_id, rule, copy, now) do
       :ok ->
@@ -333,7 +339,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
   defp delivery_copies(snapshot, rule, record) do
     event = event_copy(record)
     copy = if event == record, do: snapshot, else: regroup(snapshot, rule, event)
-    {incident_copy(copy), event}
+    IncidentGroup.remember(snapshot, incident_copy(copy), rule, event)
   end
 
   defp regroup(snapshot, rule, event) do

@@ -12,8 +12,10 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @string_token ~r/"(?:[^"\\]++|\\.)*+"/s
   @cut_hex ~r/\A[0-9a-f]{16}\z/
   @container_keys ~w(alert alert_snapshot alerts event event_summary events items log logs)
+  @summary_keys ~w(title description group_summary)
   @metadata_rendered_keys ~w(dedupe_key last_dedupe_key)
 
+  @type purpose :: :body | :stored | :copy
   @type rendered_state :: :root | :rendered | :container | :metadata | :skip
 
   @type span ::
@@ -194,26 +196,26 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   defp utf8_size(cp) when cp <= 0x7FF, do: 2
   defp utf8_size(_cp), do: 3
 
-  # Translate the selected bytes of decoded message leaves back into their
-  # original JSON string tokens. A literal mask or repeated word is unambiguous.
-  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy) ::
+  # Map decoded byte ranges to the original tokens, even for repeated words or masks.
+  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), purpose()) ::
           [TextMask.range()]
   def message_ranges(slice, match, purpose), do: walk_rendered(slice, {:match, match}, purpose)
 
-  @spec rendered_ranges(String.t(), :body | :copy) :: [TextMask.range()]
+  @spec rendered_ranges(String.t(), purpose()) :: [TextMask.range()]
   def rendered_ranges(slice, purpose),
     do: slice |> walk_rendered(:tokens, purpose) |> Enum.reverse()
 
-  @spec child_state(rendered_state(), term(), :body | :copy) :: rendered_state()
+  @spec child_state(rendered_state(), term(), purpose()) :: rendered_state()
   def child_state(:skip, _key, _purpose), do: :skip
   def child_state(:metadata, key, :copy) when key in @metadata_rendered_keys, do: :rendered
   def child_state(:metadata, "event_summary", :copy), do: :container
   def child_state(:metadata, _key, _purpose), do: :skip
   def child_state(_state, key, _purpose) when key in ~w(body message), do: :rendered
 
-  def child_state(_state, key, :copy) when key in ~w(title description group_summary),
-    do: :rendered
+  def child_state(_, key, purpose) when purpose != :body and key in @summary_keys, do: :rendered
 
+  # Only active inputs (:copy) restrict the containers around rendered fields.
+  def child_state(_state, _key, purpose) when purpose in [:body, :stored], do: :container
   def child_state(_state, key, _purpose) when key in @container_keys, do: :container
   def child_state(_state, "metadata", :copy), do: :metadata
   def child_state(_state, _key, _purpose), do: :skip
