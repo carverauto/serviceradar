@@ -1,7 +1,7 @@
 // Copyright 2026 Carver Automation Corporation.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{Load, peer, process};
+use super::{Load, Window, peer, process};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -72,13 +72,15 @@ impl Setup {
         Ok(wall)
     }
 
-    pub async fn reference(&mut self, load: Load, bin: &Path) -> Result<SystemTime> {
+    pub async fn reference(&mut self, load: Load, bin: &Path) -> Result<Window> {
+        let started = SystemTime::now();
         let mut client =
             process::collector(bin, self.dir.path(), &self.peers, self.addr, load.workers)?;
         let initial = 2 * load.devices as u64;
         process::await_count(&mut self.stream, &mut self.broker, &mut client, initial)
             .await
             .context("gNMIc initial snapshots and synchronization")?;
+        let snapshot_done = SystemTime::now();
         let epoch = self.start()?;
         let total =
             initial + (load.devices * load.rounds * (load.ports / load.updates_per_notif)) as u64;
@@ -88,6 +90,12 @@ impl Setup {
             self.stream.info().await?.state.messages == total,
             "gNMIc message count changed"
         );
-        Ok(epoch)
+        let finished = SystemTime::now();
+        Ok(Window {
+            started,
+            snapshot_done,
+            epoch,
+            finished,
+        })
     }
 }

@@ -38,6 +38,14 @@ struct Load {
     points: usize,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    started: SystemTime,
+    snapshot_done: SystemTime,
+    epoch: SystemTime,
+    finished: SystemTime,
+}
+
 const WORKER_TIMEOUT: Duration = Duration::from_secs(75);
 
 const SCENARIOS: [Load; 3] = [
@@ -131,7 +139,8 @@ async fn collect(
     Ok(messages)
 }
 
-async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
+async fn native(setup: &mut Setup, load: Load) -> Result<Window> {
+    let started = SystemTime::now();
     let (ready, mut signals) = mpsc::channel(load.devices);
     let mut workers = JoinSet::new();
     for index in 0..load.workers {
@@ -177,6 +186,7 @@ async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
         setup.stream.info().await?.state.messages == load.devices as u64,
         "each target needs a confirmed snapshot"
     );
+    let snapshot_done = SystemTime::now();
     let epoch = setup.start()?;
     let mut confirmed = 0;
     while let Some(done) = workers.join_next().await {
@@ -186,7 +196,13 @@ async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
         setup.stream.info().await?.state.messages == confirmed,
         "stored count differs from publisher receipts"
     );
-    Ok(epoch)
+    let finished = SystemTime::now();
+    Ok(Window {
+        started,
+        snapshot_done,
+        epoch,
+        finished,
+    })
 }
 
 async fn timeout_worker(f: impl Future<Output = Result<u64>>) -> Result<u64> {
@@ -201,14 +217,14 @@ async fn compare() -> Result<()> {
         println!("{load:?}");
         {
             let mut setup = Setup::new(load, "metrics").await?;
-            let epoch = native(&mut setup, load).await?;
+            let window = native(&mut setup, load).await?;
             setup.broker.check()?;
-            verify::stored(&mut setup.stream, load, epoch, false).await?;
+            verify::stored(&mut setup.stream, load, window, false).await?;
         }
         if let Some(bin) = reference.as_ref() {
             let mut setup = Setup::new(load, "telemetry").await?;
-            let epoch = setup.reference(load, bin).await?;
-            verify::stored(&mut setup.stream, load, epoch, true).await?;
+            let window = setup.reference(load, bin).await?;
+            verify::stored(&mut setup.stream, load, window, true).await?;
         }
     }
     Ok(())

@@ -146,16 +146,18 @@ async fn no_forwarding(mut raw: Subscriber) -> Result<()> {
 
 async fn publish(js: &Publisher, route: &Route, n: u64) -> Result<Bytes> {
     let mut out = BytesMut::with_capacity(Route::MAX_BATCH_BYTES);
-    let t = 1_800_000_000_000_000_000 + n;
+    let observed = 1_800_000_000_000_000_000 + n * 1_000_000_000;
+    let received = observed + 25_000_000;
+    let emitted = observed + 75_000_000;
     let sample = Sample {
         interface: "port/1",
         leaf: Leaf::InOctets,
         value: 9_007_199_254_740_992 + n,
-        timestamp_ns: t,
+        timestamp_ns: observed,
     };
     let id = format!("synthetic-{n}");
     route
-        .encode(sample, &id, t, t, &mut out)
+        .encode(sample, &id, received, emitted, &mut out)
         .map_err(anyhow::Error::msg)?;
     let body = out.freeze();
     let ack = timeout(
@@ -204,7 +206,9 @@ async fn caught_up(stream: &mut Stream, n: u64) -> Result<()> {
 // Byte equality proves replay fidelity even if the publisher encoded bad data.
 // Independently check what the writer will receive for this source sequence.
 fn expected_batch(n: u64) -> MetricBatch {
-    let timestamp = 1_800_000_000_000_000_000 + n;
+    let observed = 1_800_000_000_000_000_000 + n * 1_000_000_000;
+    let received = observed + 25_000_000;
+    let emitted = observed + 75_000_000;
     let counter = (1_u64 << 53) + n;
     MetricBatch {
         schema_version: "serviceradar.metric.v1".into(),
@@ -222,8 +226,8 @@ fn expected_batch(n: u64) -> MetricBatch {
             ..Default::default()
         }),
         ingress_id: format!("synthetic-{n}"),
-        ingress_timestamp_unix_nano: timestamp,
-        emitted_at_unix_nano: timestamp,
+        ingress_timestamp_unix_nano: received,
+        emitted_at_unix_nano: emitted,
         metrics: vec![Metric {
             name: "gnmi.interface.in_octets".into(),
             metric_type: "gnmi".into(),
@@ -236,7 +240,7 @@ fn expected_batch(n: u64) -> MetricBatch {
                 value: counter as f64,
                 raw_value: counter.to_string(),
                 raw_value_type: MetricValueType::Uint64 as i32,
-                observed_at_unix_nano: timestamp,
+                observed_at_unix_nano: observed,
                 attributes: vec![StringMapEntry {
                     key: "interface".into(),
                     value: "port/1".into(),
