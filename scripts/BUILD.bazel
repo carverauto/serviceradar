@@ -138,7 +138,10 @@ sh_test(
     name = "push_all_wasm_plugins_test",
     timeout = "short",
     srcs = ["test-push-all-wasm-plugins.sh"],
-    data = ["push_all_wasm_plugins.sh"],
+    data = [
+        "push_all_wasm_plugins.sh",
+        "//build/wasm_plugins:publish_plugin.sh",
+    ],
 )
 
 sh_test(

@@ -66,31 +66,112 @@ cosign_init_sign_args
 "${BAZEL_BIN}" build "${BAZEL_BUILD_FLAGS[@]}" //build/native_addons:all_metadata >/dev/null
 
 shopt -s nullglob
-metadata_files=("${METADATA_DIR}"/*.metadata.json)
+raw_metadata_files=("${METADATA_DIR}"/*.metadata.json)
 shopt -u nullglob
 
-if [[ ${#metadata_files[@]} -eq 0 ]]; then
+if [[ ${#raw_metadata_files[@]} -eq 0 ]]; then
   echo "error: no native add-on metadata files found in ${METADATA_DIR}" >&2
   exit 1
 fi
 
-for tag in "${deduped_tags[@]}"; do
-  for metadata in "${metadata_files[@]}"; do
-    repository_name="$(python3 - <<'PY' "${metadata}"
+metadata_files=()
+while IFS= read -r metadata_file; do
+  metadata_files+=("${metadata_file}")
+done < <(printf '%s\n' "${raw_metadata_files[@]}" | LC_ALL=C sort)
+
+SIGN_CONCURRENCY="${SIGN_CONCURRENCY:-4}"
+if ! [[ "${SIGN_CONCURRENCY}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: SIGN_CONCURRENCY must be a positive integer, got: ${SIGN_CONCURRENCY}" >&2
+  exit 1
+fi
+
+SIGN_WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sign-native-addons.XXXXXX")"
+cleanup_sign_native_addons() {
+  rm -rf "${SIGN_WORK_DIR}"
+  cosign_cleanup_temp_files
+}
+trap cleanup_sign_native_addons EXIT
+
+SIGNING_LEDGER="${SERVICERADAR_SIGNING_LEDGER:-}"
+
+reap_sign_workers() {
+  local wait_mode="$1"
+  while ((${#active_pids[@]} > 0)); do
+    local next_pids=()
+    local reaped=false
+    local i pid
+    for ((i = 0; i < ${#active_pids[@]}; i++)); do
+      pid="${active_pids[i]}"
+      if [[ "${wait_mode}" == "all" ]] || ! kill -0 "${pid}" 2>/dev/null; then
+        if ! wait "${pid}"; then
+          batch_failed=1
+        fi
+        reaped=true
+      else
+        next_pids+=("${pid}")
+      fi
+    done
+    active_pids=("${next_pids[@]+"${next_pids[@]}"}")
+    if [[ "${wait_mode}" == "all" || "${reaped}" == true ]]; then
+      break
+    fi
+    sleep 0.05
+  done
+}
+
+# Process tags sequentially so a second tag sharing the same digest observes
+# the signature created for the first tag instead of racing Harbor immutability.
+for ((tag_idx = 0; tag_idx < ${#deduped_tags[@]}; tag_idx++)); do
+  tag="${deduped_tags[tag_idx]}"
+  batch_dir="${SIGN_WORK_DIR}/tag-${tag_idx}"
+  mkdir -p "${batch_dir}"
+  active_pids=()
+  batch_failed=0
+
+  for ((idx = 0; idx < ${#metadata_files[@]}; idx++)); do
+    if ((${#active_pids[@]} >= SIGN_CONCURRENCY)); then
+      reap_sign_workers slot
+    fi
+    metadata="${metadata_files[idx]}"
+    worker_ledger="${batch_dir}/${idx}.ledger"
+    (
+      COSIGN_TEMP_FILES=()
+      trap cosign_cleanup_temp_files EXIT
+      if [[ -n "${SIGNING_LEDGER}" ]]; then
+        : >"${worker_ledger}"
+        export SERVICERADAR_SIGNING_LEDGER="${worker_ledger}"
+      fi
+      repository_name="$(python3 - <<'PY' "${metadata}"
 import json
 import sys
 with open(sys.argv[1], "r", encoding="utf-8") as fh:
     print(json.load(fh)["repository_name"])
 PY
 )"
-    ref="${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}:${tag}"
-    digest="$("${ORAS_BIN}" manifest fetch --descriptor "${ref}" | jq -r '.digest')"
-    if [[ -z "${digest}" || "${digest}" == "null" ]]; then
-      echo "error: failed to resolve digest for ${ref}" >&2
-      exit 1
-    fi
-    echo "signing ${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}@${digest}"
-    ref="${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}@${digest}"
-    attach_legacy_signature "${ref}"
+      ref="${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}:${tag}"
+      digest="$("${ORAS_BIN}" manifest fetch --descriptor "${ref}" | jq -r '.digest')"
+      if [[ -z "${digest}" || "${digest}" == "null" ]]; then
+        echo "error: failed to resolve digest for ${ref}" >&2
+        exit 1
+      fi
+      echo "signing ${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}@${digest}"
+      ref="${REGISTRY_HOST}/${OCI_PROJECT}/${repository_name}@${digest}"
+      attach_legacy_signature "${ref}"
+    ) >"${batch_dir}/${idx}.out" 2>"${batch_dir}/${idx}.err" &
+    active_pids+=("$!")
   done
+
+  reap_sign_workers all
+
+  for ((idx = 0; idx < ${#metadata_files[@]}; idx++)); do
+    [[ -s "${batch_dir}/${idx}.out" ]] && cat "${batch_dir}/${idx}.out"
+    [[ -s "${batch_dir}/${idx}.err" ]] && cat "${batch_dir}/${idx}.err" >&2
+    if [[ -n "${SIGNING_LEDGER}" && -s "${batch_dir}/${idx}.ledger" ]]; then
+      cat "${batch_dir}/${idx}.ledger" >>"${SIGNING_LEDGER}"
+    fi
+  done
+
+  if [[ "${batch_failed}" -ne 0 ]]; then
+    exit 1
+  fi
 done
