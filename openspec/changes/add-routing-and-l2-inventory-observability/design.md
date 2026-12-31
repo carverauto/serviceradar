@@ -15,13 +15,13 @@ ServiceRadar already has strong building blocks in two places:
 ## Decisions
 - Decision: Unify BGP peer visibility by treating BMP (`source: "bmp"`), gNMI (`source: "gnmi"`), and SNMP (`source: "snmp"`) as precedence-ordered evidence sources (`bmp > gnmi > snmp`) projecting into canonical `platform.routing_bgp_peers` keyed by `(device_uid, vrf, peer_ip)`.
   - Rationale: Avoids duplicate peer rows when a router has both BMP and SNMP enabled, while giving SNMP-only routers full BGP peering parity out of the box.
-- Decision: Persist L2 tables (`device_vlans`, `device_stp_ports`, `device_arp_entries`, `device_fdb_entries`, `interface_lag_members`) as current-state tables with `observed_at` TTL pruning and bounded per-device row caps (e.g., configurable max FDB/ARP entries per poll with truncation telemetry).
-  - Rationale: Prevents giant core switches with 100k MACs from causing unbounded CNPG writes while keeping normal L2/MAC search fast.
+- Decision: Persist L2 tables (`device_vlans`, `device_stp_ports`, `device_arp_entries`, `device_fdb_entries`, `interface_lag_members`) as current-state tables with per-device completed-snapshot generation tracking (`last_seen_generation` and `observed_at`), bounded per-device row caps (configurable max FDB/ARP entries per poll with truncation telemetry), and TTL pruning scoped to absent entries.
+  - Rationale: Prevents giant core switches with 100k MACs from causing unbounded CNPG writes while ensuring stable live entries observed unchanged across polls advance their freshness (`observed_at` / `last_seen_generation`) and never expire prematurely.
 - Decision: Compute BFD flapping state (`flaps_1h`, `flaps_24h`, `is_flapping`) in `event_writer` from JetStream BFD session state transitions and emit OCSF routing state-change events on down/flap transitions.
   - Rationale: Enables immediate alerting and 7-day state timeline correlation without expensive query-time scans.
 
 ## Risks / Trade-offs
-- Large FDB/ARP tables on campus distribution switches -> Enforce bounded per-device batching, upsert-diff writes (only write changed/new rows + mark stale), and configurable TTL eviction.
+- Large FDB/ARP/L2 tables on campus distribution switches -> Enforce bounded per-device batching across all five L2 tables (`device_vlans`, `device_stp_ports`, `device_arp_entries`, `device_fdb_entries`, `interface_lag_members`), advance `observed_at` and `last_seen_generation` in bulk for unchanged re-observed rows on every completed poll (while only rewriting attribute payloads for changed/new rows), and restrict TTL eviction to rows absent from completed snapshots (never evicting entries skipped solely by a truncated or failed poll).
 - Vendor MIB differences for IS-IS, BFD, and L2VPN (Cisco, Juniper, Arista, Nokia) -> Implement RFC standard MIBs first (`BGP4-MIB`, `ISIS-MIB`, `OSPF-MIB`, `BFD-STD-MIB`, `MPLS-L3VPN-STD-MIB`, `L2VPN-MIB`) with clean vendor extension hooks and gNMI OpenConfig support.
 
 ## Migration Plan

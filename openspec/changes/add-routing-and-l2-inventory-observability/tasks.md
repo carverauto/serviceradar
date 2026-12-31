@@ -1,10 +1,10 @@
 ## 1. CNPG Schema & Ash Resources
 - [ ] 1.1 Create migrations and Ash resources for `platform.routing_bgp_peers`, `platform.routing_igp_adjacencies` (IS-IS/OSPF/OSPFv3), `platform.routing_bfd_sessions`, and `platform.routing_l2vpn_services` (VPLS/VPWS/SPBM/VRF).
-- [ ] 1.2 Create migrations and Ash resources for `platform.device_vlans`, `platform.device_stp_ports`, `platform.device_arp_entries`, `platform.device_fdb_entries`, and `platform.interface_lag_members` with bounded retention/TTL pruning.
+- [ ] 1.2 Create migrations and Ash resources for `platform.device_vlans`, `platform.device_stp_ports`, `platform.device_arp_entries`, `platform.device_fdb_entries`, and `platform.interface_lag_members` with completed-snapshot freshness tracking (`observed_at` / `last_seen_generation`) and safe TTL pruning for absent entries.
 - [ ] 1.3 Wire JetStream routing telemetry & state-transition processors in `event_writer` (BGP update/prefix counters, BFD session-state graphs & flap counters, IGP adjacency down OCSF events).
 
 ## 2. Collectors (SNMP Mapper + gNMI + BMP Unification)
-- [ ] 2.1 Persist the VLAN (`Q-BRIDGE-MIB`), STP (`BRIDGE-MIB`), ARP/NDP (`IP-MIB`), and FDB (`dot1dTpFdb`/`dot1qTpFdb`) snapshots `go/pkg/mapper` already walks, and add `IF-MIB::ifStackTable` / `IEEE8023-LAG-MIB` LAG membership walking.
+- [ ] 2.1 Persist the VLAN (`Q-BRIDGE-MIB`), STP (`BRIDGE-MIB`), ARP/NDP (`IP-MIB`), and FDB (`dot1dTpFdb`/`dot1qTpFdb`) snapshots `go/pkg/mapper` already walks, add `IF-MIB::ifStackTable` / `IEEE8023-LAG-MIB` LAG membership walking, and advance freshness (`observed_at` / `last_seen_generation`) for unchanged re-observed entries across all five L2 tables on every completed poll so stable entries never expire under TTL pruning.
 - [ ] 2.2 Implement SNMP walkers for `BGP4-MIB` (plus Cisco/Juniper/Arista BGP v2), `ISIS-MIB`, `OSPF-MIB`/`OSPFV3-MIB`, `BFD-STD-MIB`, and L2VPN/VRF MIBs.
 - [ ] 2.3 Extend `rust/gnmi-collector` with `openconfig-network-instance` BGP, IS-IS, OSPF, and BFD state/counter subscriptions, and unify BMP (`bmp_peer_sessions`), gNMI, and SNMP BGP peers with `bmp > gnmi > snmp` precedence.
 

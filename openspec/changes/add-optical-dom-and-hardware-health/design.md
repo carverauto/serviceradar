@@ -13,10 +13,10 @@ Observium's highest-signal day-to-day views for network engineers are its Device
 ## Decisions
 - Decision: Model multi-lane optics (QSFP28/QSFP-DD 4-lane and 8-lane) with one row per transceiver in `platform.device_transceivers` plus structured per-lane `lane_readings` JSONB for current-state summary (min/max TX/RX, worst-lane status) and lane-tagged time-series metrics (`transceiver.rx_power_dbm`, `transceiver.tx_power_dbm`, `transceiver.bias_ma`, `transceiver.temp_c`, `transceiver.voltage_v`) on JetStream.
   - Rationale: Keeps fleet triage queries fast (`O(transceivers)`) while preserving full per-lane 24h sparklines and multi-month attenuation trends in StarRocks/Timescale.
-- Decision: Evaluate optical margin health (`alert`, `warning`, `low_margin_3db`, `ok`, `no_readings`) from device-reported SFF-8472 / OpenConfig alarm & warning thresholds with configurable operator threshold overrides.
-  - Rationale: Eliminates manual threshold configuration per optic type (SR vs LR vs ZR) while surfacing links approaching failure (`<3 dB` margin) before they flap.
-- Decision: Derive the 365-day calendar Availability Heatmap from daily rollups of `platform.device_availability_transitions` (percentage uptime + downtime minutes per UTC day) with color bands (`<95%`, `95%+`, `99%+`, `99.9%+`, `100%`).
-  - Rationale: Zero new probe infrastructure; reuses canonical merged/per-agent availability transitions already collected.
+- Decision: Evaluate optical margin health (`alert`, `warning`, `low_margin_3db`, `ok`, `no_readings`) and directional margins (`rx_margin_db`, `tx_margin_db`) solely from device-reported SFF-8472 / OpenConfig alarm & warning thresholds.
+  - Rationale: Eliminates manual threshold configuration per optic type (SR vs LR vs ZR) while surfacing links approaching failure (`<3 dB` RX or TX margin) before they flap, even when overall status is not yet `warning` or `alert`.
+- Decision: Derive the 365-day calendar Availability Heatmap from daily rollups of `platform.device_availability_transitions` (percentage uptime + downtime minutes per UTC day) with color bands (`<95%`, `95%+`, `99%+`, `99.9%+`, `100%`) plus an explicit `unknown` (`no_data`) neutral band for days without observations; exclude `unknown` days from the aggregate uptime percentage denominator.
+  - Rationale: Zero new probe infrastructure; reuses canonical merged/per-agent availability transitions already collected without silently counting missing history as uptime or downtime.
 
 ## Risks / Trade-offs
 - SNMP optical sensor correlation across vendors (`entPhysicalContainedIn` parent/child chains linking `entSensorValue` to `ifIndex`) -> Encapsulate vendor mapping tables (`ENTITY-MIB` standard, Cisco Nexus/IOS-XE, Juniper `jnxDomCurrentTable`, Arista `ARISTA-ENTITY-SENSOR-MIB`) with deterministic synthetic MIB unit fixtures.

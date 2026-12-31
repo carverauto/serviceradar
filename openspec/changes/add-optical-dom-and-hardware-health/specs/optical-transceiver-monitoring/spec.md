@@ -11,7 +11,7 @@ Collectors MUST NOT write optical metrics directly to CNPG or StarRocks. Multi-l
 - **AND** `platform.device_transceivers` reflects the latest per-lane readings and worst-lane health status
 
 ### Requirement: Optical Margin Evaluation and Fleet Triage UI
-The system SHALL evaluate each transceiver's TX and RX optical power against device-reported (or operator-overridden) alarm and warning thresholds, classifying transceivers into `alert`, `warning`, `no_readings`, and `ok` plus `<3 dB` low-margin flags (`RX low`, `RX high`, `TX low`, `TX high`), and SHALL expose both an authenticated HTTP/JSON API and a Fleet Optical Health Triage UI with TX/RX power margin bars, 24-hour sparklines, and multi-month optical attenuation trends.
+The system SHALL evaluate each transceiver's TX and RX optical power against device-reported alarm and warning thresholds, computing directional margins (`rx_margin_db`, `tx_margin_db`) and classifying transceivers into `alert`, `warning`, `no_readings`, and `ok` plus `<3 dB` directional low-margin flags (`RX low`, `RX high`, `TX low`, `TX high`), and SHALL expose both an authenticated HTTP/JSON API and a Fleet Optical Health Triage UI with TX/RX power margin bars, 24-hour sparklines, and multi-month optical attenuation trends.
 
 #### Scenario: Low RX optical power surfaces in Alert triage group
 - **GIVEN** a transceiver on `edge-par1.example.net` port `Ethernet9` (`SFP-10G-27`) reporting RX power `-40.0 dBm` against a low-alarm threshold of `-21.0 dBm`

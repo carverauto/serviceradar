@@ -1,6 +1,6 @@
 ## 1. Traffic Accounting & 95th-Percentile Billing
-- [ ] 1.1 Create migrations and Ash resources for `platform.billing_accounts`, `platform.billing_port_members`, and `platform.billing_periods` (supporting `max_in_out_5m`, `combined_5m`, `in_only_5m`, `out_only_5m` calculation methods, commitment/CDR, and immutable period finalization).
-- [ ] 1.2 Implement 95th-percentile, total transfer, commitment overage, and 12-period historical comparison queries against both StarRocks (when enabled) and CNPG (when StarRocks disabled).
+- [ ] 1.1 Create migrations and Ash resources for `platform.billing_accounts`, `platform.billing_port_members`, and `platform.billing_periods` (supporting `max_in_out_5m`, `combined_5m`, `in_only_5m`, `out_only_5m` directional selection after summing member ports per 5-minute bucket, exact discrete nearest-rank `ceil(0.95 * N)` 95th percentile, commitment/CDR, and immutable period finalization).
+- [ ] 1.2 Implement identical deterministic 95th-percentile (`percentile_disc(0.95)` in CNPG and exact sorted-bucket rank `ceil(0.95 * N)` in StarRocks; forbidding `percentile_cont` and `percentile_approx`), total transfer, commitment overage, and 12-period historical comparison queries against both StarRocks (when enabled) and CNPG (when StarRocks disabled) with cross-backend parity tests.
 - [ ] 1.3 Add aggregated multi-port backbone capacity (`Now`, `Avg`, `Max`, `95th`, `Total`) and dual-axis interface traffic + packet errors/discards analytics APIs and LiveView charts.
 
 ## 2. Datacenter Power, 3-Phase UPS/PDU Telemetry & Power Billing
@@ -9,7 +9,7 @@
 - [ ] 2.3 Build Device Power Overview UI (3-phase UPS input, rectifier, DC bus, inverter, bypass, battery runtime, and 3-phase output readings) and Power Billing UI.
 
 ## 3. Branded PDF Statements & Rich HTML Alert Emails
-- [ ] 3.1 Implement deterministic vector-chart PDF statement renderer producing branded Traffic Usage Statements and Power Usage Statements (95th-percentile / peak kW, commitment headroom, embedded charts, 12-period history).
+- [ ] 3.1 Implement deterministic vector-chart PDF statement renderer producing branded Traffic Usage Statements and Power Usage Statements (95th-percentile / peak kW, commitment headroom, embedded vector charts with no raster-only PNG fallback, 12-period history).
 - [ ] 3.2 Add on-demand PDF download and Email PDF Statement API/modal (period selector, multiple recipients, custom notes) plus automated period-close scheduled email dispatch.
 - [ ] 3.3 Upgrade HTML alert email templates to embed inline metric sparkline/trend charts (e.g., optical power breach) and highlighted syslog match context (e.g., BGP reset log lines).
 
