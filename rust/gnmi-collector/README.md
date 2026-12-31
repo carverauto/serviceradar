@@ -90,3 +90,41 @@ bazel test --config=remote -c opt --nocache_test_results --test_output=all \
 cargo test --locked -p serviceradar-gnmi-collector
 cargo bench --locked -p serviceradar-gnmi-collector
 ```
+
+## Reproduce the loopback diagnostics
+
+Run the Linux x86_64 tests with the repository's pinned NATS server. Both use
+temporary file stores and listen only on loopback.
+
+```sh
+bazel test --config=remote --nocache_test_results --test_output=all \
+  --test_arg=--nocapture \
+  //rust/gnmi-collector:leaf_replay_test \
+  //rust/gnmi-collector:collector_comparison_test
+```
+
+The replay test connects two JetStream domains. A control message proves
+the leaf link works. Raw metric subjects stay local and the hub sources the
+edge stream. The test crashes the hub, confirms 50 more edge publications,
+restarts the hub on the same store and verifies all 52 batches, including
+the first and last live batches, by source sequence, subject and exact bytes.
+
+The comparison test runs real TLS subscriptions against synthetic targets.
+It checks snapshots, synchronization and every retained counter, including
+interface, device, timestamp, order and integer precision above 2^53. It
+exercises single-point batches, coalesced batches and multi-update
+notifications on the native collector. To repeat the same input with gNMIc,
+provide a trusted local executable (tested with v0.50.0) and a local
+`nats-server` on PATH. Run from the repository root.
+
+```sh
+GNMIC_BIN="$(command -v gnmic)" \
+  cargo test --locked -p serviceradar-gnmi-collector --test comparison -- --nocapture
+```
+
+Each comparison reports total points including snapshots, retained message
+and byte counts, and time from each scheduled burst to its last stored point in
+microseconds. Native MetricBatch and gNMIc SubscribeResponse messages have
+different envelopes. The latter also store sync responses. Timings include
+loopback scheduling and broker work. They do not measure warehouse ingestion,
+network capacity or recommended fleet size.

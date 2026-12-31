@@ -258,3 +258,39 @@ rust_benchmark(
     name = "ocsf_bench",
     binary = ":ocsf_bench_bin",
 )
+
+rust_test(
+    name = "leaf_replay_test",
+    size = "medium",
+    srcs = ["tests/leaf_replay.rs"],
+    crate_root = "tests/leaf_replay.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {"NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)"},
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = [":serviceradar_gnmi_collector"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
+
+rust_test(
+    name = "collector_comparison_test",
+    size = "medium",
+    srcs = ["tests/comparison.rs"] + glob(["tests/comparison/*.rs"]),
+    crate_root = "tests/comparison.rs",
+    data = ["//third_party/binaries:nats_server_linux_amd64"],
+    env = {"NATS_SERVER_BIN": "$(rootpath //third_party/binaries:nats_server_linux_amd64)"},
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    deps = [":serviceradar_gnmi_collector"] + _LOCAL_DEPS + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ),
+)
