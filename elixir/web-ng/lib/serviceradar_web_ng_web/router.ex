@@ -7,11 +7,15 @@ defmodule ServiceRadarWebNGWeb.Router do
   import ServiceRadarWebNGWeb.UserAuth
 
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Mcp
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
+  alias ServiceRadarWebNGWeb.Plugs.ApiSourceContext
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
   alias ServiceRadarWebNGWeb.Plugs.DocsSearchAuth
   alias ServiceRadarWebNGWeb.Plugs.GatewayAuth
   alias ServiceRadarWebNGWeb.Plugs.LargeJsonBody
+  alias ServiceRadarWebNGWeb.Plugs.LockoutCheck
   alias ServiceRadarWebNGWeb.Plugs.McpAshContext
   alias ServiceRadarWebNGWeb.Plugs.McpEnabled
   alias ServiceRadarWebNGWeb.Plugs.McpRequirePermission
@@ -19,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.McpSessionAudit
   alias ServiceRadarWebNGWeb.Plugs.McpWwwAuthenticate
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
+  alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicket
@@ -33,6 +38,8 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Router.ManagementRoutes
   alias ServiceRadarWebNGWeb.Router.ServiceRoutes
   alias ServiceRadarWebNGWeb.Router.SessionRoutes
+  alias ServiceRadarWebNGWeb.Settings.ShellHook
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   require AccessPipelines
   require AdministrationRoutes

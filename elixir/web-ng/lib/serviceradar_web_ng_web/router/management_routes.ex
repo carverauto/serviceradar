@@ -1,308 +1,308 @@
 defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
   @moduledoc false
 
-  defmacro routes do
-    quote location: :keep do
-      # CLI sessions management requires active user-bound credentials (rejects static API keys).
-      scope "/api/v1", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_key_auth, :configuration_api])
+  import ServiceRadarWebNGWeb.Router.RouteGroup
 
-        get("/cli-sessions", CliSessionController, :index)
-        delete("/cli-sessions/:jti", CliSessionController, :delete)
-      end
+  defroutes do
+    # CLI sessions management requires active user-bound credentials (rejects static API keys).
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :configuration_api])
 
-      # Interactive-user-only self-service, MCP session, and mobile device APIs (M3.3).
-      # Explicitly rejects `typ: "api"` OAuth tokens and static API keys.
-      scope "/api/v1", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
+      get("/cli-sessions", CliSessionController, :index)
+      delete("/cli-sessions/:jti", CliSessionController, :delete)
+    end
 
-        get("/mcp-sessions", McpSessionController, :index)
-        delete("/mcp-sessions/:id", McpSessionController, :delete)
+    # Interactive-user-only self-service, MCP session, and mobile device APIs (M3.3).
+    # Explicitly rejects `typ: "api"` OAuth tokens and static API keys.
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
 
-        get("/mobile-devices", MobileDeviceController, :index)
-        get("/mobile-devices/setup", MobileDeviceController, :setup)
-        delete("/mobile-devices/:id", MobileDeviceController, :delete)
+      get("/mcp-sessions", McpSessionController, :index)
+      delete("/mcp-sessions/:id", McpSessionController, :delete)
 
-        get("/user/preferences", UserPreferencesController, :show)
-        patch("/user/preferences", UserPreferencesController, :update)
-        put("/user/email", UserPreferencesController, :update_email)
-        put("/user/password", UserPreferencesController, :update_password)
+      get("/mobile-devices", MobileDeviceController, :index)
+      get("/mobile-devices/setup", MobileDeviceController, :setup)
+      delete("/mobile-devices/:id", MobileDeviceController, :delete)
 
-        get("/user/api-credentials", UserApiCredentialController, :index)
-        post("/user/api-credentials", UserApiCredentialController, :create)
-        post("/user/api-credentials/:id/revoke", UserApiCredentialController, :revoke)
-        delete("/user/api-credentials/:id", UserApiCredentialController, :delete)
+      get("/user/preferences", UserPreferencesController, :show)
+      patch("/user/preferences", UserPreferencesController, :update)
+      put("/user/email", UserPreferencesController, :update_email)
+      put("/user/password", UserPreferencesController, :update_password)
 
-        get("/user/docs-search-credentials", UserApiCredentialController, :index_docs_search)
-        post("/user/docs-search-credentials", UserApiCredentialController, :create_docs_search)
-        post("/user/docs-search-credentials/:id/rotate", UserApiCredentialController, :rotate_docs_search)
-        post("/user/docs-search-credentials/:id/revoke", UserApiCredentialController, :revoke_docs_search)
-        delete("/user/docs-search-credentials/:id", UserApiCredentialController, :delete_docs_search)
-      end
+      get("/user/api-credentials", UserApiCredentialController, :index)
+      post("/user/api-credentials", UserApiCredentialController, :create)
+      post("/user/api-credentials/:id/revoke", UserApiCredentialController, :revoke)
+      delete("/user/api-credentials/:id", UserApiCredentialController, :delete)
 
-      scope "/api/admin/notifications", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_key_auth, :configuration_api])
+      get("/user/docs-search-credentials", UserApiCredentialController, :index_docs_search)
+      post("/user/docs-search-credentials", UserApiCredentialController, :create_docs_search)
+      post("/user/docs-search-credentials/:id/rotate", UserApiCredentialController, :rotate_docs_search)
+      post("/user/docs-search-credentials/:id/revoke", UserApiCredentialController, :revoke_docs_search)
+      delete("/user/docs-search-credentials/:id", UserApiCredentialController, :delete_docs_search)
+    end
 
-        get("/channels", NotificationChannelController, :index)
-        post("/channels/test-send", NotificationChannelController, :test_send_unsaved)
-        get("/channels/:id", NotificationChannelController, :show)
-        post("/channels", NotificationChannelController, :create)
-        patch("/channels/:id", NotificationChannelController, :update)
-        post("/channels/:id/enable", NotificationChannelController, :enable)
-        post("/channels/:id/disable", NotificationChannelController, :disable)
-        post("/channels/:id/test-send", NotificationChannelController, :test_send)
-        delete("/channels/:id", NotificationChannelController, :delete)
+    scope "/api/admin/notifications", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :configuration_api])
 
-        get("/silences", NotificationSilenceController, :index)
-        get("/silences/:id", NotificationSilenceController, :show)
-        post("/silences", NotificationSilenceController, :create)
-        patch("/silences/:id", NotificationSilenceController, :update)
-        post("/silences/:id/cancel", NotificationSilenceController, :cancel)
-        delete("/silences/:id", NotificationSilenceController, :delete)
+      get("/channels", NotificationChannelController, :index)
+      post("/channels/test-send", NotificationChannelController, :test_send_unsaved)
+      get("/channels/:id", NotificationChannelController, :show)
+      post("/channels", NotificationChannelController, :create)
+      patch("/channels/:id", NotificationChannelController, :update)
+      post("/channels/:id/enable", NotificationChannelController, :enable)
+      post("/channels/:id/disable", NotificationChannelController, :disable)
+      post("/channels/:id/test-send", NotificationChannelController, :test_send)
+      delete("/channels/:id", NotificationChannelController, :delete)
 
-        get("/providers", NotificationProviderController, :index)
-        post("/providers/upload", NotificationProviderController, :upload)
-        get("/providers/:id", NotificationProviderController, :show)
-        post("/providers/:id/enable", NotificationProviderController, :enable)
-        post("/providers/:id/disable", NotificationProviderController, :disable)
-        get("/providers/:id/versions", NotificationProviderController, :versions)
-        post("/providers/:id/rollback", NotificationProviderController, :rollback)
+      get("/silences", NotificationSilenceController, :index)
+      get("/silences/:id", NotificationSilenceController, :show)
+      post("/silences", NotificationSilenceController, :create)
+      patch("/silences/:id", NotificationSilenceController, :update)
+      post("/silences/:id/cancel", NotificationSilenceController, :cancel)
+      delete("/silences/:id", NotificationSilenceController, :delete)
 
-        get("/routes", NotificationRouteController, :index)
-        post("/routes/reorder", NotificationRouteController, :reorder)
-        post("/routes/preview", NotificationRouteController, :preview)
-        get("/routes/:id", NotificationRouteController, :show)
-        post("/routes", NotificationRouteController, :create)
-        patch("/routes/:id", NotificationRouteController, :update)
-        post("/routes/:id/enable", NotificationRouteController, :enable)
-        post("/routes/:id/disable", NotificationRouteController, :disable)
-        delete("/routes/:id", NotificationRouteController, :delete)
+      get("/providers", NotificationProviderController, :index)
+      post("/providers/upload", NotificationProviderController, :upload)
+      get("/providers/:id", NotificationProviderController, :show)
+      post("/providers/:id/enable", NotificationProviderController, :enable)
+      post("/providers/:id/disable", NotificationProviderController, :disable)
+      get("/providers/:id/versions", NotificationProviderController, :versions)
+      post("/providers/:id/rollback", NotificationProviderController, :rollback)
 
-        get("/escalation-policies", NotificationEscalationController, :index_policies)
-        get("/escalation-policies/:id", NotificationEscalationController, :show_policy)
-        post("/escalation-policies", NotificationEscalationController, :create_policy)
-        patch("/escalation-policies/:id", NotificationEscalationController, :update_policy)
-        post("/escalation-policies/:id/enable", NotificationEscalationController, :enable_policy)
-        post("/escalation-policies/:id/disable", NotificationEscalationController, :disable_policy)
-        delete("/escalation-policies/:id", NotificationEscalationController, :delete_policy)
+      get("/routes", NotificationRouteController, :index)
+      post("/routes/reorder", NotificationRouteController, :reorder)
+      post("/routes/preview", NotificationRouteController, :preview)
+      get("/routes/:id", NotificationRouteController, :show)
+      post("/routes", NotificationRouteController, :create)
+      patch("/routes/:id", NotificationRouteController, :update)
+      post("/routes/:id/enable", NotificationRouteController, :enable)
+      post("/routes/:id/disable", NotificationRouteController, :disable)
+      delete("/routes/:id", NotificationRouteController, :delete)
 
-        post(
-          "/escalation-policies/:policy_id/steps/reorder",
-          NotificationEscalationController,
-          :reorder_steps
-        )
+      get("/escalation-policies", NotificationEscalationController, :index_policies)
+      get("/escalation-policies/:id", NotificationEscalationController, :show_policy)
+      post("/escalation-policies", NotificationEscalationController, :create_policy)
+      patch("/escalation-policies/:id", NotificationEscalationController, :update_policy)
+      post("/escalation-policies/:id/enable", NotificationEscalationController, :enable_policy)
+      post("/escalation-policies/:id/disable", NotificationEscalationController, :disable_policy)
+      delete("/escalation-policies/:id", NotificationEscalationController, :delete_policy)
 
-        post(
-          "/escalation-policies/:policy_id/steps",
-          NotificationEscalationController,
-          :create_step
-        )
+      post(
+        "/escalation-policies/:policy_id/steps/reorder",
+        NotificationEscalationController,
+        :reorder_steps
+      )
 
-        patch(
-          "/escalation-policies/:policy_id/steps/:id",
-          NotificationEscalationController,
-          :update_step
-        )
+      post(
+        "/escalation-policies/:policy_id/steps",
+        NotificationEscalationController,
+        :create_step
+      )
 
-        delete(
-          "/escalation-policies/:policy_id/steps/:id",
-          NotificationEscalationController,
-          :delete_step
-        )
+      patch(
+        "/escalation-policies/:policy_id/steps/:id",
+        NotificationEscalationController,
+        :update_step
+      )
 
-        get(
-          "/escalation-policies/:policy_id/steps/:step_id/channels",
-          NotificationEscalationController,
-          :index_step_channels
-        )
+      delete(
+        "/escalation-policies/:policy_id/steps/:id",
+        NotificationEscalationController,
+        :delete_step
+      )
 
-        post(
-          "/escalation-policies/:policy_id/steps/:step_id/channels",
-          NotificationEscalationController,
-          :attach_channel
-        )
+      get(
+        "/escalation-policies/:policy_id/steps/:step_id/channels",
+        NotificationEscalationController,
+        :index_step_channels
+      )
 
-        delete(
-          "/escalation-policies/:policy_id/steps/:step_id/channels/:channel_id",
-          NotificationEscalationController,
-          :detach_channel
-        )
+      post(
+        "/escalation-policies/:policy_id/steps/:step_id/channels",
+        NotificationEscalationController,
+        :attach_channel
+      )
 
-        get("/deliveries", NotificationDeliveryController, :index)
-        get("/deliveries/:id", NotificationDeliveryController, :show)
-      end
+      delete(
+        "/escalation-policies/:policy_id/steps/:step_id/channels/:channel_id",
+        NotificationEscalationController,
+        :detach_channel
+      )
 
-      scope "/api/admin", ServiceRadarWebNGWeb.Api do
-        pipe_through(:api_key_auth)
+      get("/deliveries", NotificationDeliveryController, :index)
+      get("/deliveries/:id", NotificationDeliveryController, :show)
+    end
 
-        get("/managed-components/bootstrap", ManagedComponentController, :bootstrap)
-        post("/managed-components", ManagedComponentController, :create)
-        post("/managed-components/adopt", ManagedComponentController, :adopt)
-        get("/managed-components/:id", ManagedComponentController, :show)
-        post("/managed-components/:id/rotate", ManagedComponentController, :rotate)
-        post("/managed-components/:id/revoke", ManagedComponentController, :revoke)
-        post("/managed-components/:id/reenroll", ManagedComponentController, :reenroll)
-        post("/managed-components/:id/certificates", ManagedComponentController, :record_successor)
-        post("/managed-components/:id/certificates/:fingerprint/revoke", ManagedComponentController, :revoke_certificate)
-        post("/nats/certificate-authorization/bootstrap", ManagedComponentController, :bootstrap_nats)
+    scope "/api/admin", ServiceRadarWebNGWeb.Api do
+      pipe_through(:api_key_auth)
 
-        # Collector package management & unified fleet API
-        get("/collectors", CollectorController, :index)
-        post("/collectors", CollectorController, :create)
-        get("/collectors/grants", CollectorController, :grants)
-        get("/collectors/:id", CollectorController, :show)
-        get("/collectors/:id/instances", CollectorController, :instances)
-        post("/collectors/:id/revoke", CollectorController, :revoke)
-        post("/collectors/:id/reenroll", CollectorController, :reenroll)
-        post("/collectors/:id/instances/:instance_id/revoke", CollectorController, :revoke_instance)
+      get("/managed-components/bootstrap", ManagedComponentController, :bootstrap)
+      post("/managed-components", ManagedComponentController, :create)
+      post("/managed-components/adopt", ManagedComponentController, :adopt)
+      get("/managed-components/:id", ManagedComponentController, :show)
+      post("/managed-components/:id/rotate", ManagedComponentController, :rotate)
+      post("/managed-components/:id/revoke", ManagedComponentController, :revoke)
+      post("/managed-components/:id/reenroll", ManagedComponentController, :reenroll)
+      post("/managed-components/:id/certificates", ManagedComponentController, :record_successor)
+      post("/managed-components/:id/certificates/:fingerprint/revoke", ManagedComponentController, :revoke_certificate)
+      post("/nats/certificate-authorization/bootstrap", ManagedComponentController, :bootstrap_nats)
 
-        # NATS account & credentials
-        get("/nats/account", CollectorController, :account_status)
-        get("/nats/credentials", CollectorController, :credentials)
+      # Collector package management & unified fleet API
+      get("/collectors", CollectorController, :index)
+      post("/collectors", CollectorController, :create)
+      get("/collectors/grants", CollectorController, :grants)
+      get("/collectors/:id", CollectorController, :show)
+      get("/collectors/:id/instances", CollectorController, :instances)
+      post("/collectors/:id/revoke", CollectorController, :revoke)
+      post("/collectors/:id/reenroll", CollectorController, :reenroll)
+      post("/collectors/:id/instances/:instance_id/revoke", CollectorController, :revoke_instance)
 
-        # Edge sites (NATS leaf servers)
-        get("/edge-sites", EdgeSiteController, :index)
-        post("/edge-sites", EdgeSiteController, :create)
-        get("/edge-sites/:id", EdgeSiteController, :show)
-        delete("/edge-sites/:id", EdgeSiteController, :delete)
-        post("/edge-sites/:id/bundle", EdgeSiteController, :bundle)
+      # NATS account & credentials
+      get("/nats/account", CollectorController, :account_status)
+      get("/nats/credentials", CollectorController, :credentials)
 
-        # Read-only edge views for the CLI
-        get("/agents", AdminAgentController, :index)
-        get("/agents/edge-pipeline-readiness", AdminAgentController, :edge_pipeline_readiness)
-        get("/version", ProductVersionController, :show)
+      # Edge sites (NATS leaf servers)
+      get("/edge-sites", EdgeSiteController, :index)
+      post("/edge-sites", EdgeSiteController, :create)
+      get("/edge-sites/:id", EdgeSiteController, :show)
+      delete("/edge-sites/:id", EdgeSiteController, :delete)
+      post("/edge-sites/:id/bundle", EdgeSiteController, :bundle)
 
-        # Operator job catalog and edge dead-letter inventory reads
-        get("/jobs", AdminJobController, :index)
-        get("/edge/dead-letters", DeadLetterController, :index)
-      end
+      # Read-only edge views for the CLI
+      get("/agents", AdminAgentController, :index)
+      get("/agents/edge-pipeline-readiness", AdminAgentController, :edge_pipeline_readiness)
+      get("/version", ProductVersionController, :show)
 
-      ## CLI plugin publish (stage + bundle upload token).
-      # A sibling of the /api/admin block above so the publish-scope pipeline gates
-      # only these two write calls. `GET /plugin-packages/:id` deliberately stays in
-      # the general block: it is read-only, a session viewer holds `plugins.view`
-      # rather than `plugins.stage`. Narrow-scoped CLI tokens still reach it only
-      # via `Auth.NarrowScopes`.
-      scope "/api/admin", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_key_auth, :require_plugin_publish_scope, :large_json_body])
+      # Operator job catalog and edge dead-letter inventory reads
+      get("/jobs", AdminJobController, :index)
+      get("/edge/dead-letters", DeadLetterController, :index)
+    end
 
-        post("/plugin-packages", PluginPackageController, :create)
-        post("/plugin-packages/:id/upload-url", PluginPackageController, :upload_url)
-      end
+    ## CLI plugin publish (stage + bundle upload token).
+    # A sibling of the /api/admin block above so the publish-scope pipeline gates
+    # only these two write calls. `GET /plugin-packages/:id` deliberately stays in
+    # the general block: it is read-only, a session viewer holds `plugins.view`
+    # rather than `plugins.stage`. Narrow-scoped CLI tokens still reach it only
+    # via `Auth.NarrowScopes`.
+    scope "/api/admin", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :require_plugin_publish_scope, :large_json_body])
 
-      # Edge package download - token-gated (no session auth required)
-      # This allows CLI tools to download packages using only the download token
-      scope "/api/admin", ServiceRadarWebNGWeb.Api do
-        pipe_through(:api_token_auth)
+      post("/plugin-packages", PluginPackageController, :create)
+      post("/plugin-packages/:id/upload-url", PluginPackageController, :upload_url)
+    end
 
-        post("/edge-packages/:id/download", EdgeController, :download)
-        post("/collectors/:id/download", CollectorController, :download)
-      end
+    # Edge package download - token-gated (no session auth required)
+    # This allows CLI tools to download packages using only the download token
+    scope "/api/admin", ServiceRadarWebNGWeb.Api do
+      pipe_through(:api_token_auth)
 
-      # Edge package bundle download - public endpoint with token in header/body
-      # Allows one-liner curl commands for zero-touch provisioning without URL token leakage
-      scope "/api", ServiceRadarWebNGWeb.Api do
-        pipe_through(:api)
+      post("/edge-packages/:id/download", EdgeController, :download)
+      post("/collectors/:id/download", CollectorController, :download)
+    end
 
-        post("/edge/gnmi/credentials/redeem", GnmiEdgeCredentialController, :redeem)
-        post("/edge-packages/:id/bundle", EdgeController, :bundle)
-        post("/collectors/enroll/attested", CollectorEnrollmentController, :enroll_attested)
-        post("/collectors/renew", CollectorEnrollmentController, :renew)
-        post("/collectors/:id/bundle", CollectorController, :bundle)
-        put("/plugin-packages/:id/blob", PluginPackageController, :upload_blob)
-        post("/plugin-packages/:id/blob/download", PluginPackageController, :download_blob)
-        post("/addon-packages/:id/blob/download", AddonPackageController, :download_blob)
-      end
+    # Edge package bundle download - public endpoint with token in header/body
+    # Allows one-liner curl commands for zero-touch provisioning without URL token leakage
+    scope "/api", ServiceRadarWebNGWeb.Api do
+      pipe_through(:api)
 
-      # OpenAPI spec — authenticated (session cookie OR bearer). Defined before the
-      # JSON:API data forward below so `/api/v2/open_api` resolves here.
-      scope "/api/v2", ServiceRadarWebNGWeb.Api do
-        pipe_through(:api_docs_spec)
+      post("/edge/gnmi/credentials/redeem", GnmiEdgeCredentialController, :redeem)
+      post("/edge-packages/:id/bundle", EdgeController, :bundle)
+      post("/collectors/enroll/attested", CollectorEnrollmentController, :enroll_attested)
+      post("/collectors/renew", CollectorEnrollmentController, :renew)
+      post("/collectors/:id/bundle", CollectorController, :bundle)
+      put("/plugin-packages/:id/blob", PluginPackageController, :upload_blob)
+      post("/plugin-packages/:id/blob/download", PluginPackageController, :download_blob)
+      post("/addon-packages/:id/blob/download", AddonPackageController, :download_blob)
+    end
 
-        get("/open_api", OpenApiV2Controller, :show)
-      end
+    # OpenAPI spec — authenticated (session cookie OR bearer). Defined before the
+    # JSON:API data forward below so `/api/v2/open_api` resolves here.
+    scope "/api/v2", ServiceRadarWebNGWeb.Api do
+      pipe_through(:api_docs_spec)
 
-      # Declarative service and posture checks REST/JSON API (`/api/v2/declarative-checks*`).
-      # Defined before the JSON:API data forward below so `/api/v2/declarative-checks`
-      # resolves here, authenticated via session cookie or bearer token with per-user API
-      # rate limiting and per-action RBAC (`declarative_checks.view|manage|evaluate`).
-      scope "/api/v2", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
+      get("/open_api", OpenApiV2Controller, :show)
+    end
 
-        get("/declarative-checks", DeclarativeCheckController, :index)
-        post("/declarative-checks", DeclarativeCheckController, :create)
-        post("/declarative-checks/import", DeclarativeCheckController, :import_check)
-        post("/declarative-checks/test-run", DeclarativeCheckController, :test_run_inline)
-        get("/declarative-checks/:slug", DeclarativeCheckController, :show)
-        put("/declarative-checks/:slug", DeclarativeCheckController, :update)
-        delete("/declarative-checks/:slug", DeclarativeCheckController, :delete)
-        get("/declarative-checks/:slug/export", DeclarativeCheckController, :export)
-        post("/declarative-checks/:slug/test-run", DeclarativeCheckController, :test_run)
+    # Declarative service and posture checks REST/JSON API (`/api/v2/declarative-checks*`).
+    # Defined before the JSON:API data forward below so `/api/v2/declarative-checks`
+    # resolves here, authenticated via session cookie or bearer token with per-user API
+    # rate limiting and per-action RBAC (`declarative_checks.view|manage|evaluate`).
+    scope "/api/v2", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
-        # Solution Packs Catalog, Signed Release Catalogs, and HTTPS GitOps REST API (`/api/v2/catalog/*`)
-        get("/catalog/packs", SolutionPackController, :index)
-        post("/catalog/packs/import", SolutionPackController, :import_pack)
-        get("/catalog/packs/:slug", SolutionPackController, :show)
-        post("/catalog/packs/:slug/install", SolutionPackController, :install)
-        get("/catalog/repositories", SolutionPackController, :list_repositories)
-        post("/catalog/repositories", SolutionPackController, :create_repository)
-        put("/catalog/repositories/:id", SolutionPackController, :update_repository)
-        delete("/catalog/repositories/:id", SolutionPackController, :delete_repository)
-        post("/catalog/repositories/:id/sync", SolutionPackController, :sync_repository)
-        post("/catalog/repositories/:id/gitops/push", SolutionPackController, :gitops_push)
-        post("/catalog/repositories/:id/gitops/pull", SolutionPackController, :gitops_pull)
-      end
+      get("/declarative-checks", DeclarativeCheckController, :index)
+      post("/declarative-checks", DeclarativeCheckController, :create)
+      post("/declarative-checks/import", DeclarativeCheckController, :import_check)
+      post("/declarative-checks/test-run", DeclarativeCheckController, :test_run_inline)
+      get("/declarative-checks/:slug", DeclarativeCheckController, :show)
+      put("/declarative-checks/:slug", DeclarativeCheckController, :update)
+      delete("/declarative-checks/:slug", DeclarativeCheckController, :delete)
+      get("/declarative-checks/:slug/export", DeclarativeCheckController, :export)
+      post("/declarative-checks/:slug/test-run", DeclarativeCheckController, :test_run)
 
-      # Solution Pack exports return `.srpack` (`application/octet-stream`) by default
-      # as well as JSON; `:api_auth`'s `accepts(["json"])` rejects
-      # `Accept: application/octet-stream` with 406.
-      scope "/api/v2", ServiceRadarWebNGWeb.Api do
-        pipe_through([:api_auth_any_format, :rate_limit_api_user, :large_json_body])
+      # Solution Packs Catalog, Signed Release Catalogs, and HTTPS GitOps REST API (`/api/v2/catalog/*`)
+      get("/catalog/packs", SolutionPackController, :index)
+      post("/catalog/packs/import", SolutionPackController, :import_pack)
+      get("/catalog/packs/:slug", SolutionPackController, :show)
+      post("/catalog/packs/:slug/install", SolutionPackController, :install)
+      get("/catalog/repositories", SolutionPackController, :list_repositories)
+      post("/catalog/repositories", SolutionPackController, :create_repository)
+      put("/catalog/repositories/:id", SolutionPackController, :update_repository)
+      delete("/catalog/repositories/:id", SolutionPackController, :delete_repository)
+      post("/catalog/repositories/:id/sync", SolutionPackController, :sync_repository)
+      post("/catalog/repositories/:id/gitops/push", SolutionPackController, :gitops_push)
+      post("/catalog/repositories/:id/gitops/pull", SolutionPackController, :gitops_pull)
+    end
 
-        post("/catalog/packs/export", SolutionPackController, :export_custom)
-        get("/catalog/packs/:slug/export", SolutionPackController, :export)
-      end
+    # Solution Pack exports return `.srpack` (`application/octet-stream`) by default
+    # as well as JSON; `:api_auth`'s `accepts(["json"])` rejects
+    # `Accept: application/octet-stream` with 406.
+    scope "/api/v2", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_auth_any_format, :rate_limit_api_user, :large_json_body])
 
-      # Interactive docs UIs — authenticated internal tools.
-      #
-      # SwaggerUI is an RBAC-backed API console: because the user is already logged
-      # in to web-ng, "Try it out" runs AS THE LOGGED-IN USER with zero token
-      # wrangling. `with_credentials: true` makes SwaggerUI send the request with
-      # same-origin credentials (the session cookie), and the plug's built-in
-      # request interceptor attaches the `x-csrf-token` header for same-origin
-      # requests. So calls to `/api/*` and `/api/v2/*` authenticate via the user's
-      # session and are authorized by each resource's Ash policies (RBAC). The spec
-      # served at `/api/v2/open_api` drops the global bearer-auth requirement, so the
-      # "Authorize / paste JWT" step is not required (it remains an optional fallback
-      # via `persist_authorization`).
-      scope "/api/v2" do
-        pipe_through(:api_docs_ui)
+      post("/catalog/packs/export", SolutionPackController, :export_custom)
+      get("/catalog/packs/:slug/export", SolutionPackController, :export)
+    end
 
-        forward("/swaggerui", OpenApiSpex.Plug.SwaggerUI,
-          path: "/api/v2/open_api",
-          default_model_expand_depth: 4,
-          with_credentials: true,
-          persist_authorization: true,
-          csp_nonce_assign_key: %{script: :csp_nonce}
-        )
+    # Interactive docs UIs — authenticated internal tools.
+    #
+    # SwaggerUI is an RBAC-backed API console: because the user is already logged
+    # in to web-ng, "Try it out" runs AS THE LOGGED-IN USER with zero token
+    # wrangling. `with_credentials: true` makes SwaggerUI send the request with
+    # same-origin credentials (the session cookie), and the plug's built-in
+    # request interceptor attaches the `x-csrf-token` header for same-origin
+    # requests. So calls to `/api/*` and `/api/v2/*` authenticate via the user's
+    # session and are authorized by each resource's Ash policies (RBAC). The spec
+    # served at `/api/v2/open_api` drops the global bearer-auth requirement, so the
+    # "Authorize / paste JWT" step is not required (it remains an optional fallback
+    # via `persist_authorization`).
+    scope "/api/v2" do
+      pipe_through(:api_docs_ui)
 
-        forward("/redoc", Redoc.Plug.RedocUI, spec_url: "/api/v2/open_api")
-      end
+      forward("/swaggerui", OpenApiSpex.Plug.SwaggerUI,
+        path: "/api/v2/open_api",
+        default_model_expand_depth: 4,
+        with_credentials: true,
+        persist_authorization: true,
+        csp_nonce_assign_key: %{script: :csp_nonce}
+      )
 
-      # Ash JSON:API v2 DATA endpoints (`/api/v2/<resource>`).
-      #
-      # The pipeline sets the Ash actor (from a session cookie or bearer token) but
-      # does NOT require authentication at the router layer: access is gated by each
-      # resource's Ash policies. Every JSON:API-exposed resource uses
-      # `authorizers: [Ash.Policy.Authorizer]` with read policies that require a
-      # viewer role or an explicit permission, and Ash forbids by default, so a nil
-      # (unauthenticated) actor reads nothing. The OpenAPI spec is NOT served here —
-      # it is gated separately above (`/api/v2/open_api`).
-      scope "/api/v2" do
-        pipe_through(:ash_json_api)
+      forward("/redoc", Redoc.Plug.RedocUI, spec_url: "/api/v2/open_api")
+    end
 
-        forward("/", ServiceRadarWebNGWeb.AshJsonApiRouter)
-      end
+    # Ash JSON:API v2 DATA endpoints (`/api/v2/<resource>`).
+    #
+    # The pipeline sets the Ash actor (from a session cookie or bearer token) but
+    # does NOT require authentication at the router layer: access is gated by each
+    # resource's Ash policies. Every JSON:API-exposed resource uses
+    # `authorizers: [Ash.Policy.Authorizer]` with read policies that require a
+    # viewer role or an explicit permission, and Ash forbids by default, so a nil
+    # (unauthenticated) actor reads nothing. The OpenAPI spec is NOT served here —
+    # it is gated separately above (`/api/v2/open_api`).
+    scope "/api/v2" do
+      pipe_through(:ash_json_api)
+
+      forward("/", ServiceRadarWebNGWeb.AshJsonApiRouter)
     end
   end
 end

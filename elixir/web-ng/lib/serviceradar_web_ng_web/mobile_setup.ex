@@ -96,11 +96,9 @@ defmodule ServiceRadarWebNGWeb.MobileSetup do
   defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, 0, 0}), do: true
   defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
 
-  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0xFFFF, high, low}),
-    do: embedded_ipv4_loopback_or_unspecified?(high, low)
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0xFFFF, high, low}), do: embedded_ipv4_loopback_or_unspecified?(high, low)
 
-  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, high, low}),
-    do: embedded_ipv4_loopback_or_unspecified?(high, low)
+  defp loopback_or_unspecified?({0, 0, 0, 0, 0, 0, high, low}), do: embedded_ipv4_loopback_or_unspecified?(high, low)
 
   defp loopback_or_unspecified?(_), do: false
 
