@@ -9,7 +9,7 @@ Excerpts MUST default to secret-scrubbed text.
 - **THEN** default excerpts omit secret values
 
 ### Requirement: SRQL Capture History and Stanza Drift
-`in:network_config_revisions` and `in:network_config_stanzas` SHALL project `captured_at`, `previous_revision_id` and `changed` from `platform.network_config_captures`. Stanza `change_type` MUST classify each `(stanza_kind, parent_stanza_key, stanza_key)` in the union of previous and current revisions as `added`, `modified`, `removed` or `unchanged`.
+`in:network_config_revisions` and `in:network_config_stanzas` SHALL project `captured_at` and `previous_revision_id` from `platform.network_config_captures`. Revision rows SHALL use the capture's `changed` flag. Stanza rows SHALL expose `change_type` from [Stanza Drift Across Captures](../network-config-management/spec.md#requirement-stanza-drift-across-captures) and set `changed` to true only for added, modified or removed stanzas.
 
 #### Scenario: Query all routers whose BGP stanza was added, modified, or removed in the last 7 days
 - **GIVEN** `sr:router-1` recorded a capture where its `router_bgp` stanza `body_hash` changed (`change_type: "modified"`, `changed: true`), `sr:router-3` recorded a capture removing its `router_bgp` stanza (`change_type: "removed"`, `changed: true`, `body_hash: null`), and `sr:router-2` recorded an ACL-only capture whose `router_bgp` stanza `(stanza_kind, parent_stanza_key, stanza_key)` and `body_hash` matched `capture.previous_revision_id` (`change_type: "unchanged"`, `changed: false`)

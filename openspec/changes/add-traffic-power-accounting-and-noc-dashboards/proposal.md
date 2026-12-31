@@ -18,4 +18,4 @@ Service providers, colocation operators, and enterprise NOCs migrating from Obse
   - `elixir/serviceradar_core/lib/serviceradar/notifications/` (HTML email templates with inline chart rendering & highlighted syslog context)
   - `rust/srql/src/query/` (`billing_accounts.rs`, `billing_periods.rs`, `power_telemetry.rs`, multi-port aggregate & 95th-percentile rollups)
   - `elixir/web-ng/lib/serviceradar_web_ng_web/controllers/api/` (traffic billing, power topology, power billing, and statement APIs + `NarrowScopes`) and `live/accounting_live/`, `live/power_live/`
-  - `~/src/serviceradar-sdk-dashboard` / catalog packages (`noc-operations-pack`, `datacenter-power-netmap`, `fibre-optical-access-map`)
+  - `~/src/serviceradar-sdk-dashboard` / [catalog packages listed in task 4.2](tasks.md#4-srql--observium-parity-dashboard-sdk-pack)
