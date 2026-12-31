@@ -241,16 +241,18 @@ class AppModel(
     }
 
     /** An exchange can finish while a different installation is on screen. */
-    private suspend fun remember(installation: Installation) {
-        if (saved.load().find(installation.id) != null) return
-        saved.update { list ->
+    private suspend fun remember(installation: Installation): Installation {
+        saved.load().find(installation.id)?.let { return it }
+        val updated = saved.update { list ->
             if (list.find(installation.address) != null) return@update list
+            val now = clock.instant()
             if (shown.value.installation?.id == installation.id || list.activeId == null) {
-                list.add(installation.address, installation.id, clock.instant())
+                list.add(installation.address, installation.id, now)
             } else {
-                Registry(list.installations + installation, list.activeId)
+                Registry(list.installations + installation.copy(lastUsed = now), list.activeId)
             }
         }
+        return updated.find(installation.address) ?: installation
     }
 
     private suspend fun load(installation: Installation) {
@@ -261,11 +263,11 @@ class AppModel(
             if (exchanges[installation.id] === exchange) exchanges.remove(installation.id)
         }
         if (!session.isSignedIn()) return showSignIn(installation, null)
-        remember(installation)
+        val published = remember(installation)
         try {
-            replace(ready(installation, session.bootstrap(), session))
+            replace(ready(published, session.bootstrap(), session))
         } catch (_: ApiException.SessionEnded) {
-            showSignIn(installation, SignInNotice.SESSION_ENDED)
+            showSignIn(published, SignInNotice.SESSION_ENDED)
         }
     }
 
@@ -389,6 +391,7 @@ class AppModel(
                 runCatching {
                     session.signIn(attempt, callback)
                     remember(installation)
+                    Unit
                 }
             }
             exchanges[installation.id] = exchange

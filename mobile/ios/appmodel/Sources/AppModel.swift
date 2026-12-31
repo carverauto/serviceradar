@@ -353,7 +353,7 @@ public final class AppModel {
         // The user may have discovered this address long before signing in.
         let activate = state.installation?.id == installation.id
         var published = installation
-        if activate { published.lastUsed = now() }
+        published.lastUsed = now()
         var changed = list
         changed.add(published, activate: activate)
         guard save(changed) else { throw AppFailure.storageUnavailable }

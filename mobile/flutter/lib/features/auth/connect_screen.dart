@@ -35,11 +35,13 @@ String formatDisplayServerAddress(String raw) {
   if (uri == null || !uri.hasScheme || uri.host.isEmpty) return trimmed;
   final isStandardHttps =
       uri.scheme == 'https' &&
+      uri.userInfo.isEmpty &&
       !uri.hasPort &&
       (uri.path.isEmpty || uri.path == '/') &&
       !uri.hasQuery &&
       !uri.hasFragment;
-  return isStandardHttps ? uri.host : trimmed;
+  final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+  return isStandardHttps ? host : trimmed;
 }
 
 /// Shift emerald-hero sign-in and server discovery screen:

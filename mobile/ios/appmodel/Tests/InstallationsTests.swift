@@ -60,6 +60,43 @@ import Testing
         #expect(try device.shown(otherHost).id == provisional.id)
     }
 
+    @Test func aBackgroundPublicationUpdatesLastUsedForReplacementOrder() async throws {
+        let first = try await device.signIn(to: host)
+        device.clock.advance(by: 10)
+        app.addInstallation()
+        app.addressInput = otherHost
+        app.connect()
+        try await device.settle()
+        let provisional = try #require(app.state.installation)
+        app.cancelAdding()
+
+        device.clock.advance(by: 10)
+        _ = try await device.signIn(to: "host03.example.com")
+
+        device.clock.advance(by: 10)
+        app.addInstallation()
+        app.addressInput = otherHost
+        app.connect()
+        try await device.settle()
+        device.network.isHolding = true
+        app.signIn()
+        try await device.wait { device.network.heldPaths == ["/oauth/token"] }
+
+        device.clock.advance(by: 10)
+        app.open(first)
+        device.clock.advance(by: 10)
+        device.network.isHolding = false
+        try await device.wait { app.list.installations.contains { $0.id == provisional.id } }
+        try await device.settle()
+        try device.shown(host)
+        let published = try #require(app.list.installations.first { $0.id == provisional.id })
+        #expect(published.lastUsed == device.clock.now)
+
+        app.remove(first)
+        try await device.settle()
+        #expect(try device.shown(otherHost).id == provisional.id)
+    }
+
     @Test func anAddressThatIsSavedIsOpenedInsteadOfAddedAgain() async throws {
         let installation = try await device.signIn(to: host)
         try await device.signIn(to: otherHost)

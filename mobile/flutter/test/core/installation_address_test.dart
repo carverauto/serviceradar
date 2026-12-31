@@ -1,8 +1,30 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
+import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
+import 'package:serviceradar_mobile/theme/shift_theme.dart';
+
+class _RecordingClient implements MobileHttpClient {
+  final requested = <Uri>[];
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) async {
+    requested.add(request.uri);
+    return MobileHttpResponse(
+      statusCode: 200,
+      headers: const {'content-type': 'application/json'},
+      bodyBytes: utf8.encode('{}'),
+    );
+  }
+
+  @override
+  void close() {}
+}
 
 void main() {
   test(
@@ -194,4 +216,99 @@ void main() {
       expect(response.statusCode, HttpStatus.temporaryRedirect);
     },
   );
+
+  test('saved addresses format and round-trip including bare IPv6 hosts', () {
+    for (final (raw, expectedDisplay, expectedCanonical) in [
+      ('https://[2001:db8::4]', '[2001:db8::4]', 'https://[2001:db8::4]'),
+      ('https://[2001:db8::4]/', '[2001:db8::4]', 'https://[2001:db8::4]'),
+      (
+        'https://[2001:db8::4]:8443',
+        'https://[2001:db8::4]:8443',
+        'https://[2001:db8::4]:8443',
+      ),
+      (
+        'https://[2001:db8::4]/ops',
+        'https://[2001:db8::4]/ops',
+        'https://[2001:db8::4]/ops',
+      ),
+      (
+        'https://desk.example.com',
+        'desk.example.com',
+        'https://desk.example.com',
+      ),
+      ('https://192.0.2.10', '192.0.2.10', 'https://192.0.2.10'),
+    ]) {
+      final displayed = formatDisplayServerAddress(raw);
+      expect(displayed, expectedDisplay, reason: raw);
+      expect(
+        ServiceRadarApi.normalizeServerAddress(displayed).toString(),
+        expectedCanonical,
+        reason: raw,
+      );
+    }
+    expect(
+      ServiceRadarApi.normalizeServerAddress(
+        formatDisplayServerAddress('https://user@desk.example.com'),
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('Connect submits a saved IPv6 installation', (tester) async {
+    final store = InstallationStore(InMemoryKeyValueStore());
+    await store.upsertInstallation(serverAddress: 'https://desk.example.com');
+    final ipv6 = await store.upsertInstallation(
+      serverAddress: 'https://[2001:db8::4]',
+    );
+    await store.recordLastUser(ipv6.id, email: 'operator@example.com');
+    await store.setActiveInstallationId(ipv6.id);
+
+    final client = _RecordingClient();
+    final container = ProviderContainer(
+      overrides: [
+        installationStoreProvider.overrideWithValue(store),
+        mobileHttpClientProvider.overrideWithValue(client),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: buildShiftTheme(Brightness.light, TargetPlatform.android),
+          home: const ConnectScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    TextField field() => tester.widget<TextField>(
+      find.byKey(const ValueKey<String>('connect_server_field')),
+    );
+    expect(field().controller?.text, '[2001:db8::4]');
+    expect(find.text('operator@example.com'), findsOneWidget);
+    expect(find.text('Sign in'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('desk.example.com'));
+    await tester.tap(find.text('desk.example.com'));
+    await tester.pumpAndSettle();
+    expect(field().controller?.text, 'desk.example.com');
+
+    await tester.tap(find.widgetWithText(ChoiceChip, '[2001:db8::4]'));
+    await tester.pumpAndSettle();
+    expect(field().controller?.text, '[2001:db8::4]');
+    expect(find.text('Sign in'), findsOneWidget);
+
+    final submit = find.byKey(const ValueKey<String>('connect_submit_button'));
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+
+    final expected = Uri.parse(
+      'https://[2001:db8::4]/.well-known/serviceradar/mobile',
+    );
+    expect(client.requested, [expected]);
+    expect(find.textContaining('Enter a valid server address'), findsNothing);
+  });
 }
