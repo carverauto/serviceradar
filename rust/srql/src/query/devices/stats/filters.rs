@@ -101,6 +101,20 @@ pub(super) fn build_grouped_stats_filter_clause(
         "deleted" => build_deleted_clause(filter)?,
         "awx_managed" => build_awx_managed_clause(filter)?,
         "discovery_sources" => build_discovery_sources_clause(filter, &mut binds)?,
+        "dpi_protocol"
+        | "ja4"
+        | "ja4s"
+        | "hassh"
+        | "passive_os"
+        | "classification_source"
+        | "unclassified" => match super::super::filters::build_passive_predicate(filter)? {
+            Some(predicate) => {
+                let (clause, mut predicate_binds) = predicate.into_grouped_clause();
+                binds.append(&mut predicate_binds);
+                clause
+            }
+            None => return Ok(None),
+        },
         "tags" => clauses::build_grouped_tags_clause(filter, &mut binds)?,
         "vlan_uid" => clauses::build_grouped_text_clause("vlan_uid", filter, &mut binds)?,
         "switch_port_attachment.switch_hostname" => clauses::build_grouped_jsonb_text_clause(

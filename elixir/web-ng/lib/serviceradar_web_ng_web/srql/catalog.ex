@@ -316,6 +316,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "classification_evidence",
         "discovery_sources",
         "awx_managed",
+        "dpi_protocol",
+        "ja4",
+        "ja4s",
+        "hassh",
+        "passive_os",
+        "classification_source",
+        "unclassified",
         "tags",
         "include_inactive",
         "include_deleted",
@@ -339,6 +346,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         # `awx`/`ansible` discovery source). More discoverable than
         # `discovery_sources:(awx)` and semantically "manageable by AWX".
         "awx_managed",
+        "unclassified",
         "include_inactive",
         "include_deleted",
         # A record marked source_retired (its source retired its ids) is hidden unless the
@@ -373,6 +381,38 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         # Derived boolean filter (see boolean_fields): editors offer the two
         # truth values after `awx_managed:` so the completion is self-documenting.
         "awx_managed" => ["true", "false"],
+        "unclassified" => ["true", "false"],
+        "dpi_protocol" => [
+          "http1",
+          "http2",
+          "tls",
+          "dns",
+          "ssh",
+          "ftp",
+          "quic",
+          "mqtt",
+          "bittorrent",
+          "dhcp",
+          "dhcpv6",
+          "gnmi.candidate",
+          "dhcpv4_asset",
+          "ssdp_upnp",
+          "rtsp_onvif",
+          "ipp_jetdirect",
+          "sip_sdp",
+          "modbus_tcp",
+          "bacnet_ip"
+        ],
+        "classification_source" => [
+          "passive",
+          "snmp",
+          "snmp_fallback",
+          "armis",
+          "proxmox",
+          "netbox",
+          "manual",
+          "rule"
+        ],
         "availability" => ["available", "unavailable", "unknown"],
         "availability_class" => [
           "operator_policy",
@@ -394,6 +434,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "is_available",
         "is_active",
         "gateway_id",
+        "classification_source",
+        "passive_os_family",
+        "ja4",
+        "hassh",
+        "confidence_tier",
         "tags.<key>",
         "metadata.<key>"
       ],

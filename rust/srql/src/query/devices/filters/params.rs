@@ -6,6 +6,7 @@ use super::{
     ip::collect_ip_params,
     jsonb::{is_valid_jsonb_key, parse_bool},
     merged_availability,
+    passive_visibility::build_passive_predicate,
     text::collect_text_params,
 };
 use crate::{
@@ -197,6 +198,18 @@ pub(in crate::query::devices) fn collect_filter_params(
                 return Ok(());
             }
             params.push(BindParam::TextArray(values));
+            Ok(())
+        }
+        "dpi_protocol"
+        | "ja4"
+        | "ja4s"
+        | "hassh"
+        | "passive_os"
+        | "classification_source"
+        | "unclassified" => {
+            if let Some(predicate) = build_passive_predicate(filter)? {
+                predicate.push_bind_params(params);
+            }
             Ok(())
         }
         // Fixed JSONB path fields. These share apply_jsonb_text_filter with the
