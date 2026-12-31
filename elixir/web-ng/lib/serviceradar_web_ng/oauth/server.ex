@@ -84,8 +84,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, _} <- require_binary(params["redirect_uri"]),
          {:ok, _} <- require_binary(params["code_verifier"]),
          {:ok, code} <- fetch_code(plaintext),
+         {:ok, grant} <- active_grant(code.grant_id),
          {:ok, client} <- current_limits(client) do
-      settings = SignInRule.settings()
+      settings = SignInRule.settings(grant)
 
       fn -> exchange_locked(client, settings, code.grant_id, plaintext, params) end
       |> Grants.transact()
@@ -102,7 +103,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, client} <- current_limits(client),
          :ok <- ensure_unexpired(client, grant, token),
          :ok <- ensure_idp_session(token, grant) do
-      settings = SignInRule.settings()
+      settings = SignInRule.settings(grant)
 
       fn -> refresh_locked(client, settings, grant.id, plaintext) end
       |> Grants.transact()

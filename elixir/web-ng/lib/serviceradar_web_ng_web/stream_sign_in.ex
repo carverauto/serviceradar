@@ -85,19 +85,19 @@ defmodule ServiceRadarWebNGWeb.StreamSignIn do
 
   defp permitted(user_id, %{grant_id: grant_id}) when is_binary(grant_id) do
     case McpOAuthGrant.get_by_id(grant_id, actor: @actor, not_found_error?: false) do
-      {:ok, %McpOAuthGrant{revoked_at: nil} = grant} -> decide(user_id, &SignInRule.grant(grant, &1, &2))
+      {:ok, %McpOAuthGrant{revoked_at: nil} = grant} -> decide(user_id, grant, &SignInRule.grant(grant, &1, &2))
       {:ok, _revoked_or_missing} -> {:error, :ended}
       {:error, _reason} -> {:error, :unavailable}
     end
   end
 
   defp permitted(user_id, %{auth_method: method} = sign_in) when method in [:password, :passkey],
-    do: decide(user_id, &SignInRule.session(sign_in, &1, &2))
+    do: decide(user_id, sign_in, &SignInRule.session(sign_in, &1, &2))
 
   defp permitted(_user_id, _sign_in), do: :ok
 
-  defp decide(user_id, rule) do
-    settings = SignInRule.settings()
+  defp decide(user_id, subject, rule) do
+    settings = SignInRule.settings(subject)
 
     case User.get_by_id(user_id, actor: @actor, not_found_error?: false) do
       {:ok, %User{status: :active} = user} -> if rule.(user, settings) == :deny, do: {:error, :ended}, else: :ok

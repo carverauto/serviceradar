@@ -16,14 +16,17 @@ defmodule ServiceRadarWebNG.Auth.Passkeys do
   @actor SystemActor.system(:passkeys)
   @app :serviceradar_web_ng
 
-  @doc "Read the shared settings, including under the emergency password switch."
+  @doc "Read persisted auth settings so passkey authorization never trusts a stale cache."
   def settings do
-    rule = Application.fetch_env!(@app, :oauth_local_login_rule)
-
-    case rule.settings() do
-      {:error, :not_read} -> rule.read_settings()
-      result -> result
+    case Ash.read_one(AuthSettings, actor: @actor) do
+      {:ok, nil} -> {:error, :not_configured}
+      {:ok, settings} -> {:ok, settings}
+      {:error, _reason} -> {:error, :unavailable}
     end
+  rescue
+    _ -> {:error, :unavailable}
+  catch
+    _kind, _reason -> {:error, :unavailable}
   end
 
   def availability do
@@ -59,25 +62,26 @@ defmodule ServiceRadarWebNG.Auth.Passkeys do
 
   @doc "Check persisted policy for the ceremony itself, independent of cache refresh timing."
   def authorize(user, origin) do
-    with {:ok, rp} <- authorize_origin(origin),
-         {:ok, settings} <- Ash.read_one(AuthSettings, actor: @actor),
-         :allow <- decide(user, {:ok, settings}),
+    with {:ok, %{origins: [^origin]} = rp} <- relying_party(),
+         :allow <- decide(user, settings()),
          :ok <- unlocked(user) do
       {:ok, rp}
     else
       :deny -> {:error, :denied}
-      {:error, :denied} = denied -> denied
+      :undecided -> {:error, :unavailable}
+      {:ok, _rp} -> {:error, :denied}
+      {:error, :invalid_origin} -> {:error, :denied}
       {:error, {:account_locked, _}} = locked -> locked
       {:error, _} -> {:error, :unavailable}
     end
   end
 
   def authorize_origin(origin) do
-    with {:ok, %{passkeys_enabled: true}} <- settings(),
-         {:ok, %{origins: [^origin]} = rp} <- relying_party() do
+    with {:ok, %{origins: [^origin]} = rp} <- relying_party(),
+         {:ok, %{passkeys_enabled: true}} <- settings() do
       {:ok, rp}
     else
-      {:error, reason} when reason not in [:not_configured, :invalid_origin] -> {:error, :unavailable}
+      {:error, :unavailable} -> {:error, :unavailable}
       _ -> {:error, :denied}
     end
   end

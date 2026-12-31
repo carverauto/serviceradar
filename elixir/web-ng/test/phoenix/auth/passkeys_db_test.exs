@@ -17,11 +17,13 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.Passkeys
+  alias ServiceRadarWebNG.Auth.Passkeys.Ceremonies
   alias ServiceRadarWebNG.Auth.Passkeys.Management
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.PasswordReset
   alias ServiceRadarWebNGWeb.MobileOAuthHelpers, as: Mobile
   alias ServiceRadarWebNGWeb.PasskeyAuthenticator, as: Authenticator
+  alias ServiceRadarWebNGWeb.StreamSignIn
   alias ServiceRadarWebNGWeb.UserAuth
 
   require Ash.Query
@@ -141,8 +143,18 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     refute get_session(signed_in, :user_return_to)
 
     assert ctx.admin |> browser() |> put(@policy, %{enabled: false}) |> json_response(200)
-    ConfigCache.refresh()
+    put_cached_passkey_policy(true)
+    claims = get_session(signed_in, "identity_claims")
     assert {:error, :local_login_denied} = Guardian.verify_token(token)
+    refute UserAuth.session_permitted?(claims, ctx.owner)
+
+    assert {:error, _} =
+             signed_in
+             |> assign(:current_scope, UserAuth.scope_for_user(ctx.owner))
+             |> UserAuth.keepalive_session()
+
+    stream_conn = StreamSignIn.put_session(signed_in, %{"iat" => System.system_time(:second)}, claims)
+    assert StreamSignIn.check(stream_conn, ctx.owner.id).() == {:error, :ended}
   end
 
   test "scheduled cleanup removes an abandoned enrollment and preserves the current one", ctx do
@@ -229,7 +241,7 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     {pending, options} = start_registration(other)
     assert ctx.admin |> browser() |> put(@policy, %{enabled: false}) |> json_response(200)
     # Even if discovery is stale, completion reads the current deployment policy.
-    put_passkey_policy(true)
+    put_cached_passkey_policy(true)
 
     assert pending
            |> finish(@registration, Authenticator.registration(Authenticator.new(), options))
@@ -275,6 +287,29 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     assert build_conn() |> request(@login <> "/options") |> json_response(401)
     assert ctx.owner |> browser() |> delete(@keys <> "/" <> id) |> response(204) == ""
     assert [] == keys(ctx.owner.id)
+  end
+
+  test "login timestamps are only recorded after passkey confirmation accepts the session", ctx do
+    enable(ctx)
+    {_id, handle} = register(ctx)
+    {started, options} = start_login()
+    credential = Authenticator.assertion(ctx.key, options, handle, counter: 2)
+    assert {:ok, verified} = Ceremonies.finish(get_session(started, :passkey_browser), @origin, credential)
+
+    assert [%{sign_count: 2}] = keys(ctx.owner.id)
+    reloaded = Ash.get!(User, ctx.owner.id, actor: system_actor())
+    assert {reloaded.last_login_at, reloaded.last_auth_method, reloaded.authenticated_at} == {nil, nil, nil}
+
+    lock(ctx.owner)
+    assert {:error, {:account_locked, _}} = Ceremonies.confirm(verified, @origin)
+    after_lock = Ash.get!(User, ctx.owner.id, actor: system_actor())
+    assert {after_lock.last_login_at, after_lock.last_auth_method, after_lock.authenticated_at} == {nil, nil, nil}
+
+    assert ctx.admin |> browser() |> put(@policy, %{enabled: false}) |> json_response(200)
+    other = viewer_user_fixture()
+    assert {:error, :denied} = Ceremonies.confirm(other, @origin)
+    disabled = Ash.get!(User, other.id, actor: system_actor())
+    assert {disabled.last_login_at, disabled.last_auth_method, disabled.authenticated_at} == {nil, nil, nil}
   end
 
   test "owner deletion and provider takeover both reject an outstanding assertion", ctx do

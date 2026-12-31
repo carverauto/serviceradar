@@ -103,6 +103,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     assert grant.auth_method == :passkey
 
     put_passkey_policy(false)
+    put_cached_passkey_policy(true)
     put_break_glass(true)
     assert Server.exchange_code(code_params(code(url), phone)) == {:error, :invalid_grant}
     assert reload(grant).revoked_at
@@ -115,13 +116,19 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     configure_passkey_origin()
     put_passkey_policy(true)
     {grant, tokens} = sign_in(user, installation(), %{auth_method: :passkey})
-    put_auth_mode({:error, :unavailable})
-    assert refresh(tokens.refresh_token) == {:error, :temporarily_unavailable}
+
+    assert {:error, {:error, :temporarily_unavailable}} =
+             ServiceRadar.Repo.transaction(fn ->
+               ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
+               result = refresh(tokens.refresh_token)
+               ServiceRadar.Repo.rollback(result)
+             end)
+
     refute reload(grant).revoked_at
 
-    put_passkey_policy(true)
     assert {:ok, rotated} = refresh(tokens.refresh_token)
     put_passkey_policy(false)
+    put_cached_passkey_policy(true)
     assert refresh(rotated.refresh_token) == {:error, :invalid_grant}
     assert reload(grant).revoked_at
   end
@@ -213,6 +220,25 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
       {:ok, _later} = mcp_sign_in(user, %{auth_method: :gateway})
 
       assert {:ok, _tokens} = Server.refresh(%{"refresh_token" => earlier.refresh_token})
+    end
+
+    test "an MCP passkey grant keeps its refresh token when persisted settings fail and stops once disabled" do
+      configure_passkey_origin()
+      put_passkey_policy(true)
+      user = record_password_sign_in(admin_user_fixture())
+      {:ok, tokens} = mcp_sign_in(user, %{auth_method: :passkey})
+
+      assert {:error, {:error, :temporarily_unavailable}} =
+               ServiceRadar.Repo.transaction(fn ->
+                 ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
+                 result = Server.refresh(%{"refresh_token" => tokens.refresh_token})
+                 ServiceRadar.Repo.rollback(result)
+               end)
+
+      assert {:ok, rotated} = Server.refresh(%{"refresh_token" => tokens.refresh_token})
+      put_passkey_policy(false)
+      put_cached_passkey_policy(true)
+      assert Server.refresh(%{"refresh_token" => rotated.refresh_token}) == {:error, :invalid_grant}
     end
   end
 

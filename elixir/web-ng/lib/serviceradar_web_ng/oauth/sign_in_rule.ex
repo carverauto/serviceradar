@@ -22,6 +22,11 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
   @spec settings() :: LocalLoginRule.settings()
   def settings, do: rule().settings()
 
+  @doc "The settings to decide with for a session or grant. Passkeys read persisted policy."
+  @spec settings(map() | McpOAuthGrant.t()) :: LocalLoginRule.settings()
+  def settings(%{auth_method: :passkey}), do: Passkeys.settings()
+  def settings(_subject), do: rule().settings()
+
   @doc "Decides for the browser session a user authorizes a client from."
   @spec session(map(), User.t(), LocalLoginRule.settings()) :: LocalLoginRule.decision()
   def session(%{auth_method: :passkey}, user, settings), do: Passkeys.decide(user, settings)

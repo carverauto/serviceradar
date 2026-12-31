@@ -306,10 +306,39 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
       assert_received %Broadcast{event: "disconnect"}
     end
 
+    test "are asked again when passkeys are disabled by broadcast or refresh" do
+      update_settings(%{mode: :password_only, is_enabled: false, passkeys_enabled: true})
+      refute_received %Broadcast{}
+
+      update_settings(%{mode: :password_only, is_enabled: false, passkeys_enabled: true})
+      refute_received %Broadcast{}
+
+      update_settings(%{mode: :password_only, is_enabled: false, passkeys_enabled: false})
+      assert_received %Broadcast{event: "disconnect"} = message
+      refute UserSockets.all_ended?(message)
+
+      update_settings(%{mode: :password_only, is_enabled: false, passkeys_enabled: true})
+      refute_received %Broadcast{}
+
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn ->
+        {:ok, %{mode: :password_only, is_enabled: false, passkeys_enabled: false}}
+      end)
+
+      assert {:ok, %{passkeys_enabled: false}} = ConfigCache.invalidate()
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
+    test "are asked again when passkeys are disabled and nothing was cached before" do
+      update_settings(%{mode: :password_only, is_enabled: false, passkeys_enabled: false})
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
     defp settings(mode), do: %{mode: mode, is_enabled: true}
 
-    defp update_settings(mode) do
-      send(ConfigCache, {:auth_settings_updated, settings(mode)})
+    defp update_settings(mode) when is_atom(mode), do: update_settings(settings(mode))
+
+    defp update_settings(map) when is_map(map) do
+      send(ConfigCache, {:auth_settings_updated, map})
       _ = :sys.get_state(ConfigCache)
     end
   end

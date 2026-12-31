@@ -97,16 +97,30 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
     end
   end
 
-  @doc "Recheck once the tokens exist so a later replacement also revokes these tokens."
+  @doc "Recheck once the tokens exist, then record the accepted sign-in."
   def confirm(%User{id: id, hashed_password: hash}, origin) do
-    with {:ok, %User{hashed_password: ^hash} = current} <- User.get_by_id(id, actor: @actor),
-         {:ok, _rp} <- Passkeys.authorize(current, origin) do
+    case Store.locked(id, &confirm_locked(&1, hash, origin)) do
+      {:ok, :ok} -> :ok
+      {:error, :missing} -> {:error, :denied}
+      {:error, {:account_locked, _}} = locked -> locked
+      {:error, :unavailable} -> {:error, :unavailable}
+      {:error, _} -> {:error, :denied}
+    end
+  end
+
+  defp confirm_locked(%User{hashed_password: hash} = current, hash, origin) do
+    with {:ok, _rp} <- Passkeys.authorize(current, origin),
+         {:ok, logged_in} <- Users.record_login(current, :passkey, actor: @actor),
+         {:ok, _authenticated} <- User.record_authentication(logged_in, actor: @actor) do
       :ok
     else
       {:error, {:account_locked, _}} = locked -> locked
-      _ -> {:error, :denied}
+      {:error, :denied} -> {:error, :denied}
+      {:error, _} -> {:error, :unavailable}
     end
   end
+
+  defp confirm_locked(_changed, _hash, _origin), do: {:error, :denied}
 
   # Lock and reload the exact credential after locking the account. It
   # may have been deleted or its signature counter advanced in the meantime.
@@ -115,18 +129,16 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
          {:ok, %Passkey{} = current} <- lock_credential(key),
          {:ok, attrs} <- WebAuthn.verify(rp, challenge, current, assertion),
          {:ok, _rp} <- Passkeys.authorize(user, origin) do
-      record(user, current, attrs)
+      record_verification(user, current, attrs)
     else
       {:ok, nil} -> {:refused, :denied}
       {:error, reason} -> {:refused, reason}
     end
   end
 
-  defp record(user, current, attrs) do
-    with {:ok, _} <- Ash.update(current, attrs, action: :verified, actor: @actor),
-         {:ok, logged_in} <- Users.record_login(user, :passkey, actor: @actor),
-         {:ok, authenticated} <- User.record_authentication(logged_in, actor: @actor) do
-      authenticated
+  defp record_verification(user, current, attrs) do
+    with {:ok, _} <- Ash.update(current, attrs, action: :verified, actor: @actor) do
+      user
     end
   end
 

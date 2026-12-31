@@ -96,7 +96,11 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   defp check_sign_in(grant_id, user) do
     case McpOAuthGrant.get_by_id(grant_id, actor: @actor, not_found_error?: false) do
       {:ok, %McpOAuthGrant{revoked_at: nil} = grant} ->
-        if SignInRule.grant(grant, user, SignInRule.settings()) == :deny, do: {:error, :local_login_denied}, else: :ok
+        if SignInRule.grant(grant, user, SignInRule.settings(grant)) == :deny do
+          {:error, :local_login_denied}
+        else
+          :ok
+        end
 
       {:ok, _revoked_or_missing} ->
         {:error, :grant_revoked}

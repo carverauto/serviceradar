@@ -247,7 +247,7 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   def handle_info({:auth_settings_updated, settings}, state) do
     Logger.info("Auth settings updated, refreshing cache")
     # What an administrator changed is unknown when nothing was cached.
-    previous = last_settings(%{mode: :password_only})
+    previous = last_settings(%{mode: :password_only, passkeys_enabled: true})
     cache_settings(settings, state.ttl_ms)
     recheck_sockets(previous, settings)
 
@@ -404,13 +404,17 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   end
 
   defp recheck_sockets(previous, settings) do
-    if password_only?(previous) and not password_only?(settings),
+    if (password_only?(previous) and not password_only?(settings)) or
+         (passkeys_enabled?(previous) and not passkeys_enabled?(settings)),
       do: UserSockets.recheck_node(),
       else: :ok
   end
 
   defp password_only?(:not_configured), do: true
   defp password_only?(settings), do: LoginPolicy.password_only?(settings)
+
+  defp passkeys_enabled?(%{passkeys_enabled: true}), do: true
+  defp passkeys_enabled?(_settings), do: false
 
   defp cached_auth_settings do
     case :ets.lookup(@table, :auth_settings) do
