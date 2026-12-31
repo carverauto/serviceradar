@@ -10,7 +10,7 @@ use prost::Message;
 use serviceradar_gnmi_collector::gnmi::{
     SubscribeResponse, subscribe_response::Response, typed_value::Value,
 };
-use serviceradar_metric_proto::{MetricBatch, MetricValueType};
+use serviceradar_metric_proto::{MetricBatch, MetricKind, MetricTemporality, MetricValueType};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
@@ -33,15 +33,13 @@ struct Counter {
 }
 
 impl Counter {
-    fn observe(&mut self, value: u64, time: u64, interface: &str) -> Result<usize> {
+    fn expected_value(&self) -> u64 {
+        self.first + self.seen as u64
+    }
+
+    fn observe(&mut self, time: u64, interface: &str) -> Result<usize> {
         let second = self.seen.div_ceil(self.ports);
         let port = 1 + self.seen.saturating_sub(1) % self.ports;
-        ensure!(
-            value == self.first + self.seen as u64,
-            "{}: wrong counter at sample {}: {value}",
-            self.device,
-            self.seen
-        );
         ensure!(
             interface == format!("port/{port}")
                 && time == 1_700_000_000_000_000_000 + second as u64 * 1_000_000_000,
@@ -61,42 +59,37 @@ impl Counter {
         let resource = batch.resource.context("missing resource")?;
         let identity = batch.ingest_identity.context("missing ingest identity")?;
         ensure!(
-            resource.device_id == self.device
+            batch.schema_version == "serviceradar.metric.v1"
+                && resource.device_id == self.device
                 && resource.partition == "test"
                 && identity.source == "gnmi"
-                && identity.producer_id == "reader",
+                && identity.payload_kind == "serviceradar.metric.v1"
+                && identity.producer_id == "reader"
+                && identity.producer_kind == "collector"
+                && identity.attested_by.is_empty(),
             "incorrect attribution"
         );
         let [metric] = batch.metrics.as_slice() else {
             bail!("expected one metric")
         };
         ensure!(
-            metric.name == "gnmi.interface.in_octets",
-            "unexpected metric name"
+            metric.name == "gnmi.interface.in_octets"
+                && metric.metric_type == "gnmi"
+                && metric.kind() == MetricKind::Sum
+                && metric.temporality() == MetricTemporality::Cumulative
+                && metric.is_monotonic
+                && metric.unit == "By"
+                && metric.counter_width == 64
+                && metric.scale == 0.0,
+            "unexpected in-octets metric profile"
         );
-        let count = metric.points.len();
-        if self.seen == 0 {
-            ensure!(
-                count == 1,
-                "{}: expected 1-point snapshot batch, got {count}",
-                self.device
-            );
-        } else {
-            ensure!(
-                (1..=load.points).contains(&count),
-                "{}: batch size {count} outside 1..={}",
-                self.device,
-                load.points
-            );
-            if load.updates_per_notif == load.points {
-                ensure!(
-                    count == load.points,
-                    "{}: expected {}-point batch, got {count}",
-                    self.device,
-                    load.points
-                );
-            }
-        }
+        let expected_points = if self.seen == 0 { 1 } else { load.points };
+        ensure!(
+            metric.points.len() == expected_points,
+            "{}: expected {expected_points}-point batch, got {}",
+            self.device,
+            metric.points.len()
+        );
         let mut second = 0;
         for point in &metric.points {
             let [attr] = point.attributes.as_slice() else {
@@ -106,11 +99,15 @@ impl Counter {
                 attr.key == "interface" && point.raw_value_type() == MetricValueType::Uint64,
                 "wrong dimension or type"
             );
-            second = self.observe(
-                point.raw_value.parse()?,
-                point.observed_at_unix_nano,
-                &attr.value,
-            )?;
+            let expected = self.expected_value();
+            ensure!(
+                point.raw_value == expected.to_string() && point.value == expected as f64,
+                "{}: expected counter {expected}, got raw {:?} and double {:?}",
+                self.device,
+                point.raw_value,
+                point.value
+            );
+            second = self.observe(point.observed_at_unix_nano, &attr.value)?;
         }
         Ok(second)
     }
@@ -156,7 +153,13 @@ impl Counter {
             let Some(Value::UintVal(value)) = update.val.and_then(|v| v.value) else {
                 bail!("expected unsigned counter")
             };
-            second = self.observe(value, notification.timestamp.try_into()?, interface)?;
+            ensure!(
+                value == self.expected_value(),
+                "{}: wrong counter at sample {}: {value}",
+                self.device,
+                self.seen
+            );
+            second = self.observe(notification.timestamp.try_into()?, interface)?;
         }
         Ok(second)
     }
@@ -181,21 +184,12 @@ pub async fn stored(
             "expected {expected_messages} reference messages, stored {}",
             before.messages
         );
-    } else if load.updates_per_notif == load.points {
+    } else {
         let expected_messages =
             (load.devices * (1 + load.rounds * (load.ports / load.points))) as u64;
         ensure!(
             before.messages == expected_messages,
             "expected {expected_messages} native messages, stored {}",
-            before.messages
-        );
-    } else {
-        let min_messages =
-            (load.devices * (1 + (load.rounds * load.ports).div_ceil(load.points))) as u64;
-        let max_messages = (load.devices * (1 + load.rounds * load.ports)) as u64;
-        ensure!(
-            (min_messages..=max_messages).contains(&before.messages),
-            "stored {} native messages outside {min_messages}..={max_messages}",
             before.messages
         );
     }

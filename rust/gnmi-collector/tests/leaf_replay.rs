@@ -12,9 +12,14 @@ use async_nats::{
 };
 use bytes::{Bytes, BytesMut};
 use jetstream_push::{Publisher, PublisherConfig};
+use prost::Message;
 use serviceradar_gnmi_collector::{
     batch::Route,
     projection::{Leaf, Sample},
+};
+use serviceradar_metric_proto::{
+    IngestIdentity, Metric, MetricBatch, MetricKind, MetricPoint, MetricResource,
+    MetricTemporality, MetricValueType, StringMapEntry,
 };
 use std::{
     fs,
@@ -196,6 +201,53 @@ async fn caught_up(stream: &mut Stream, n: u64) -> Result<()> {
     .with_context(|| format!("waiting for {n} stored messages"))?
 }
 
+// Byte equality proves replay fidelity even if the publisher encoded bad data.
+// Independently check what the writer will receive for this source sequence.
+fn expected_batch(n: u64) -> MetricBatch {
+    let timestamp = 1_800_000_000_000_000_000 + n;
+    let counter = (1_u64 << 53) + n;
+    MetricBatch {
+        schema_version: "serviceradar.metric.v1".into(),
+        resource: Some(MetricResource {
+            partition: "test".into(),
+            device_id: "device-0".into(),
+            ..Default::default()
+        }),
+        ingest_identity: Some(IngestIdentity {
+            source: "gnmi".into(),
+            payload_kind: "serviceradar.metric.v1".into(),
+            producer_id: "reader".into(),
+            producer_kind: "collector".into(),
+            attested_by: String::new(),
+            ..Default::default()
+        }),
+        ingress_id: format!("synthetic-{n}"),
+        ingress_timestamp_unix_nano: timestamp,
+        emitted_at_unix_nano: timestamp,
+        metrics: vec![Metric {
+            name: "gnmi.interface.in_octets".into(),
+            metric_type: "gnmi".into(),
+            kind: MetricKind::Sum as i32,
+            temporality: MetricTemporality::Cumulative as i32,
+            is_monotonic: true,
+            unit: "By".into(),
+            counter_width: 64,
+            points: vec![MetricPoint {
+                value: counter as f64,
+                raw_value: counter.to_string(),
+                raw_value_type: MetricValueType::Uint64 as i32,
+                observed_at_unix_nano: timestamp,
+                attributes: vec![StringMapEntry {
+                    key: "interface".into(),
+                    value: "port/1".into(),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+    }
+}
+
 async fn verify(stream: &mut Stream, subject: &str, expected: &[Bytes]) -> Result<()> {
     for (i, payload) in expected.iter().enumerate() {
         let n = i as u64 + 1;
@@ -203,6 +255,11 @@ async fn verify(stream: &mut Stream, subject: &str, expected: &[Bytes]) -> Resul
         ensure!(
             m.sequence == n && m.subject.as_str() == subject && m.payload == payload,
             "wrong hub subject, order or protobuf bytes at {n}"
+        );
+        assert_eq!(
+            MetricBatch::decode(m.payload)?,
+            expected_batch(n),
+            "wrong hub metric at sequence {n}"
         );
         let header = m
             .headers

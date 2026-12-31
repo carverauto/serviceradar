@@ -36,8 +36,9 @@ struct Load {
     rounds: usize,
     updates_per_notif: usize,
     points: usize,
-    flush_ms: usize,
 }
+
+const WORKER_TIMEOUT: Duration = Duration::from_secs(75);
 
 const SCENARIOS: [Load; 3] = [
     Load {
@@ -47,7 +48,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 1,
         points: 1,
-        flush_ms: 5,
     },
     Load {
         devices: 4,
@@ -56,7 +56,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 1,
         points: 8,
-        flush_ms: 5,
     },
     Load {
         devices: 4,
@@ -65,7 +64,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 8,
         points: 8,
-        flush_ms: 5,
     },
 ];
 
@@ -83,7 +81,9 @@ async fn collect(
         profile: Profile {
             batch: BatchConfig {
                 max_points: load.points,
-                max_age: Duration::from_millis(load.flush_ms as u64),
+                // Each burst fills whole batches. Age cannot fire before the
+                // worker deadline, so even single-update frames must coalesce.
+                max_age: WORKER_TIMEOUT,
                 ..Default::default()
             },
             ..Profile::in_octets_only()
@@ -118,20 +118,14 @@ async fn collect(
     let mut remaining = load.ports * load.rounds;
     while remaining > 0 {
         match sub.step(publisher, "metrics").await? {
-            Event::Stored { points, .. }
-                if (1..=remaining.min(load.points)).contains(&points) =>
-            {
-                if load.updates_per_notif == load.points {
-                    ensure!(
-                        points == load.points,
-                        "device-{id}: expected {}-point batch, got {points}",
-                        load.points
-                    );
-                }
+            Event::Stored { points, .. } if points == load.points && points <= remaining => {
                 remaining -= points;
                 messages += 1;
             }
-            event => bail!("device-{id}: unexpected event {event:?}"),
+            event => bail!(
+                "device-{id}: expected {}-point batch, got {event:?}",
+                load.points
+            ),
         }
     }
     Ok(messages)
@@ -196,7 +190,7 @@ async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
 }
 
 async fn timeout_worker(f: impl Future<Output = Result<u64>>) -> Result<u64> {
-    timeout(Duration::from_secs(75), f)
+    timeout(WORKER_TIMEOUT, f)
         .await
         .context("worker deadline")?
 }
