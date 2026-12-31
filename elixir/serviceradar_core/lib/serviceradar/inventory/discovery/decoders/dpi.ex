@@ -107,15 +107,9 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
     trim(event.destination_ip)
   end
 
-  # A DPI event has two endpoints and the device is a choice between them. The
-  # collector's own address wins when it is EITHER one -- and only netprobe can
-  # apply that rule, because only netprobe knows its own address. So it makes the
-  # choice and sends it in `subject_ips`, positionally aligned with `events`.
-  #
-  # The fallback is source-then-destination, which is what core can work out
-  # alone. It is reached when the producer is too old to send a subject, or sent
-  # an empty one -- and it is WRONG whenever the collector was the destination,
-  # which is precisely why the choice moved to the producer.
+  # For other protocols, only netprobe knows which endpoint is the collector.
+  # If a legacy batch omits the subject, the source-first fallback can miss
+  # a collector that received the packet.
   defp subject_ip(%DpiEvent{} = event, chosen_subject, _protocol) do
     case trim(chosen_subject) do
       "" ->

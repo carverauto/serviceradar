@@ -535,13 +535,6 @@ fn refused(message: impl Into<String>) -> CommandResult {
     }
 }
 
-/// Wraps one broadcast of snapshots as a stream of single-record telemetry
-/// batches.
-///
-/// A lagged receiver is NOT an error here. Each snapshot completely supersedes
-/// the last, so falling behind means the older views are worth skipping -- and
-/// the count of skipped ones is reported as `dropped_since_last` so a quiet
-/// segment and a saturated producer stay distinguishable.
 /// The device a DPI event describes.
 ///
 /// For `gnmi.candidate`, the dissector matches a TCP TLS ClientHello directed
@@ -619,6 +612,13 @@ where
         })
 }
 
+/// Wraps one broadcast of snapshots as a stream of single-record telemetry
+/// batches.
+///
+/// A lagged receiver is NOT an error here. Each snapshot completely supersedes
+/// the last, so falling behind means the older views are worth skipping -- and
+/// the count of skipped ones is reported as `dropped_since_last` so a quiet
+/// segment and a saturated producer stay distinguishable.
 fn snapshot_stream<T, F>(
     receiver: broadcast::Receiver<T>,
     schema: &'static str,
