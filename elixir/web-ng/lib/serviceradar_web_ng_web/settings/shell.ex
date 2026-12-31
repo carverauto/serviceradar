@@ -117,6 +117,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
           categories={@categories}
           active_category={@active_category}
           current_scope={@current_scope}
+          current_path={@current_path}
         />
       </div>
 
@@ -150,7 +151,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
             </label>
           </div>
 
-          <.view_tree groups={@groups} active_view={@active_view} />
+          <.view_tree groups={@groups} active_view={@active_view} current_path={@current_path} />
         </aside>
 
         <section class="min-w-0 flex flex-col">
@@ -168,11 +169,12 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
                 breadcrumbs={@breadcrumbs}
                 views={@sibling_views}
                 active_view={@active_view}
+                current_path={@current_path}
               />
             </div>
           </div>
 
-          <.status_strip stats={@stats} />
+          <.status_strip stats={@stats} current_path={@current_path} />
 
           <div class="p-4 md:p-6 space-y-6">
             {render_slot(@inner_block)}
@@ -180,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
         </section>
       </div>
 
-      <.command_palette palette={@palette} />
+      <.command_palette palette={@palette} current_path={@current_path} />
     </div>
     """
   end
@@ -193,6 +195,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
   attr(:categories, :list, default: [])
   attr(:active_category, :map, default: nil)
   attr(:current_scope, :map, default: nil)
+  attr(:current_path, :string, required: true)
 
   defp category_switcher(assigns) do
     ~H"""
@@ -201,10 +204,11 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
       class="flex items-center gap-1 overflow-x-auto md:overflow-hidden snap-x scroll-smooth"
       aria-label="Settings categories"
     >
-      <.link
+      <.settings_link
         :for={category <- @categories}
+        to={Catalog.category_landing_route(@current_scope, category)}
+        current_path={@current_path}
         role="tab"
-        href={Catalog.category_landing_route(@current_scope, category)}
         aria-selected={active_category?(@active_category, category)}
         title={category.title}
         class={[
@@ -221,7 +225,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
           class={["size-4 shrink-0", active_category?(@active_category, category) && "text-accent"]}
         />
         <span class="truncate">{category.title}</span>
-      </.link>
+      </.settings_link>
       <span :if={@categories == []} class="text-sm text-sr-muted">
         No settings categories available
       </span>
@@ -240,6 +244,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
   # blue highlighted box.
   attr(:groups, :list, default: [])
   attr(:active_view, :map, default: nil)
+  attr(:current_path, :string, required: true)
 
   defp view_tree(assigns) do
     ~H"""
@@ -292,8 +297,9 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
             <ul class="sr-ui-menu w-full gap-0.5 p-0">
               <%= for view <- section.views do %>
                 <li data-view-search={view_search(view)}>
-                  <.link
-                    href={view.route}
+                  <.settings_link
+                    to={view.route}
+                    current_path={@current_path}
                     aria-current={active_view?(@active_view, view) && "page"}
                     class={[
                       "gap-2 rounded-lg",
@@ -306,7 +312,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
                     <.ui_badge :if={view.badge} size="sm" variant="primary" class="ml-auto">
                       {view.badge}
                     </.ui_badge>
-                  </.link>
+                  </.settings_link>
                 </li>
                 <li
                   :for={tab <- view_tabs(view)}
@@ -314,13 +320,14 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
                   data-view-subentry
                   class="hidden"
                 >
-                  <.link
-                    href={tab.route}
+                  <.settings_link
+                    to={tab.route}
+                    current_path={@current_path}
                     data-view-tab-id={tab.tab}
                     class="gap-2 rounded-lg pl-7 text-xs text-sr-muted hover:text-sr-ink"
                   >
                     <span class="truncate">{view.title} › {tab.title}</span>
-                  </.link>
+                  </.settings_link>
                 </li>
               <% end %>
             </ul>
@@ -341,6 +348,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
   attr(:breadcrumbs, :list, default: [])
   attr(:views, :list, default: [])
   attr(:active_view, :map, default: nil)
+  attr(:current_path, :string, required: true)
 
   defp breadcrumbs_bar(assigns) do
     assigns = assign(assigns, :last_index, length(assigns.breadcrumbs) - 1)
@@ -367,8 +375,9 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
                   </span>
                 </:item>
                 <:item :for={view <- @views}>
-                  <.link
-                    href={view.route}
+                  <.settings_link
+                    to={view.route}
+                    current_path={@current_path}
                     class={active_view?(@active_view, view) && "font-semibold text-sr-brand"}
                   >
                     <.icon name={view.icon} class="size-4 shrink-0" />
@@ -378,11 +387,13 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
                       name="hero-check"
                       class="ml-auto size-4 text-sr-brand"
                     />
-                  </.link>
+                  </.settings_link>
                 </:item>
               </.ui_dropdown>
             <% crumb.route -> %>
-              <.link href={crumb.route}>{crumb.label}</.link>
+              <.settings_link to={crumb.route} current_path={@current_path}>
+                {crumb.label}
+              </.settings_link>
             <% true -> %>
               <span>{crumb.label}</span>
           <% end %>
@@ -405,6 +416,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
   # that manages the underlying resource (with a hover affordance); cards without
   # one render as a plain, non-interactive metric.
   attr(:stats, :any, default: [])
+  attr(:current_path, :string, required: true)
 
   defp status_strip(assigns) do
     ~H"""
@@ -414,9 +426,10 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
       data-settings-status-cards
     >
       <%= for card <- @stats do %>
-        <.link
+        <.settings_link
           :if={card_nav(card)}
-          href={card_nav(card)}
+          to={card_nav(card)}
+          current_path={@current_path}
           class="card group cursor-pointer border border-sr-line bg-sr-surface no-underline transition-colors hover:bg-sr-subtle"
         >
           <div class="card-body gap-1 p-4">
@@ -431,7 +444,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
               {stat_display(card.value)}
             </div>
           </div>
-        </.link>
+        </.settings_link>
         <div :if={!card_nav(card)} class="card border border-sr-line bg-sr-surface">
           <div class="card-body gap-1 p-4">
             <div class="text-xs font-medium text-sr-muted">{card.title}</div>
@@ -451,6 +464,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
 
   # --- Ctrl+K command palette (<dialog> + JS hook) ---------------------------
   attr(:palette, :list, default: [])
+  attr(:current_path, :string, required: true)
 
   defp command_palette(assigns) do
     ~H"""
@@ -492,8 +506,9 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
             data-command-palette-item
             data-search={palette_search(item)}
           >
-            <.link
-              href={item.route}
+            <.settings_link
+              to={item.route}
+              current_path={@current_path}
               class="flex items-start gap-3"
               data-command-palette-link
             >
@@ -519,7 +534,7 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
               >
                 Jump <kbd class="sr-ui-kbd sr-ui-kbd-xs">↵</kbd>
               </span>
-            </.link>
+            </.settings_link>
           </li>
           <li
             data-command-palette-empty
@@ -544,6 +559,65 @@ defmodule ServiceRadarWebNGWeb.Settings.Shell do
       </form>
     </dialog>
     """
+  end
+
+  # --- Live-session-aware link -----------------------------------------------
+  # Keep LiveView `navigate` inside the active `live_session`, and fall back to
+  # ordinary `href` navigation across the Permit `live_session` boundary to
+  # avoid cross-session redirect bounces and server log warnings.
+  @permit_live_session_prefixes [
+    "/settings/authentication",
+    "/settings/auth/users",
+    "/settings/auth/rbac",
+    "/settings/auth/device-groups",
+    "/settings/auth/authorization",
+    "/settings/ansible"
+  ]
+
+  attr(:to, :string, required: true)
+  attr(:current_path, :string, required: true)
+
+  attr(:rest, :global,
+    include: ~w(role aria-selected aria-current title class data-view-tab-id data-command-palette-link)
+  )
+
+  slot(:inner_block, required: true)
+
+  defp settings_link(assigns) do
+    assigns = assign(assigns, :live_nav?, same_live_session?(assigns.current_path, assigns.to))
+
+    ~H"""
+    <.link :if={@live_nav?} navigate={@to} {@rest}>
+      {render_slot(@inner_block)}
+    </.link>
+    <.link :if={!@live_nav?} href={@to} {@rest}>
+      {render_slot(@inner_block)}
+    </.link>
+    """
+  end
+
+  defp same_live_session?(current_path, target_route) do
+    live_session_for(current_path) == live_session_for(target_route)
+  end
+
+  defp live_session_for(path) when is_binary(path) do
+    pathname =
+      case URI.parse(path) do
+        %URI{path: parsed} when is_binary(parsed) -> parsed
+        _ -> path
+      end
+
+    if Enum.any?(@permit_live_session_prefixes, &path_prefix_match?(pathname, &1)) do
+      :permit
+    else
+      :default
+    end
+  end
+
+  defp live_session_for(_), do: :default
+
+  defp path_prefix_match?(path, prefix) do
+    path == prefix or String.starts_with?(path, prefix <> "/")
   end
 
   # --- Helpers ---------------------------------------------------------------

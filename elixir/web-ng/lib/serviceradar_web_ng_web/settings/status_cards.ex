@@ -27,11 +27,16 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
   alias ServiceRadar.Security.AuditHistory
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadar.SweepJobs.SweepGroup
+  alias ServiceRadarWebNG.SettingsShellCache, as: ShellCache
   alias ServiceRadarWebNG.TenantUsage
   alias ServiceRadarWebNGWeb.Settings.Catalog
   alias ServiceRadarWebNGWeb.Stats
 
   require Ash.Query
+
+  @card_resolve_timeout_ms 15_000
+  @version_count_concurrency 6
+  @version_count_timeout_ms 10_000
 
   # Counts are computed unscoped (`authorize?: false`): the status strip is an
   # operator-facing summary and each resolver is wrapped fail-soft below, so a
@@ -53,7 +58,7 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
   @spec for_view(map() | nil, term()) :: :suppressed | [card()]
   def for_view(view, scope \\ nil)
   def for_view(%{has_own_stats: true}, _scope), do: :suppressed
-  def for_view(%{} = view, scope), do: view |> context_for() |> cards() |> filter_cards(scope)
+  def for_view(%{} = view, scope), do: view |> context_for() |> cached_cards() |> filter_cards(scope)
   def for_view(_, _scope), do: []
 
   # Pages the navigation regroup moved to another parent-group keep the strip
@@ -82,54 +87,99 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
   defp context_for(%{category: :edge_ops}), do: :edge
   defp context_for(_), do: :cluster
 
-  defp cards(:cluster) do
+  defp cached_cards(context) do
+    ttl_ms = ShellCache.ttl_ms()
+    key = {:status_cards, context}
+
+    if ttl_ms > 0 do
+      now_ms = System.monotonic_time(:millisecond)
+
+      case ShellCache.get(key, now_ms) do
+        {:ok, cards} ->
+          cards
+
+        :miss ->
+          cards = resolve_cards(context)
+          if cacheable_cards?(cards), do: ShellCache.put(key, cards, now_ms + ttl_ms)
+          cards
+      end
+    else
+      resolve_cards(context)
+    end
+  end
+
+  # Avoid pinning an all-nil result (for example, a transient outage during boot)
+  # in the cache for the full TTL window.
+  defp cacheable_cards?(cards), do: Enum.any?(cards, &(&1.value != nil))
+
+  defp resolve_cards(context) do
+    specs = card_specs(context)
+
+    specs
+    |> Task.async_stream(fn {_title, resolver, _navigate} -> resolver.() end,
+      max_concurrency: max(length(specs), 1),
+      timeout: @card_resolve_timeout_ms,
+      on_timeout: :kill_task,
+      ordered: true
+    )
+    |> Enum.zip(specs)
+    |> Enum.map(fn
+      {{:ok, value}, spec} -> build_card(spec, value)
+      {_error, spec} -> build_card(spec, nil)
+    end)
+  end
+
+  defp build_card({title, _resolver, nil}, value), do: %{title: title, value: value}
+  defp build_card({title, _resolver, navigate}, value), do: %{title: title, value: value, navigate: navigate}
+
+  defp card_specs(:cluster) do
     [
-      %{title: "Cluster health", value: cluster_health()},
-      %{title: "Connected agents", value: connected_agents()},
-      %{title: "Pending jobs", value: pending_jobs()},
-      %{title: "Active alerts", value: active_alerts()}
+      {"Cluster health", &cluster_health/0, nil},
+      {"Connected agents", &connected_agents/0, nil},
+      {"Pending jobs", &pending_jobs/0, nil},
+      {"Active alerts", &active_alerts/0, nil}
     ]
   end
 
   # The users/access strip. Each count links to the page that manages that
   # resource: the user-population cards open Users management, the API-key card
   # opens API Credentials when the scope holds settings.api_credentials.manage.
-  defp cards(:users) do
+  defp card_specs(:users) do
     [
-      %{title: "Total users", value: total_users(), navigate: "/settings/auth/users"},
-      %{title: "Active (30d)", value: active_users_30d(), navigate: "/settings/auth/users"},
-      %{title: "Admins", value: admin_users(), navigate: "/settings/auth/users"},
-      %{title: "API keys", value: api_credentials_count(), navigate: "/settings/api-credentials"}
+      {"Total users", &total_users/0, "/settings/auth/users"},
+      {"Active (30d)", &active_users_30d/0, "/settings/auth/users"},
+      {"Admins", &admin_users/0, "/settings/auth/users"},
+      {"API keys", &api_credentials_count/0, "/settings/api-credentials"}
     ]
   end
 
-  defp cards(:audit) do
+  defp card_specs(:audit) do
     [
-      %{title: "Audit events (24h)", value: audit_events_24h()},
-      %{title: "Config changes", value: config_changes_24h()}
+      {"Audit events (24h)", &audit_events_24h/0, nil},
+      {"Config changes", &config_changes_24h/0, nil}
     ]
   end
 
-  defp cards(:alerts) do
+  defp card_specs(:alerts) do
     [
-      %{title: "Active alerts", value: active_alerts()},
-      %{title: "Pending jobs", value: pending_jobs()}
+      {"Active alerts", &active_alerts/0, nil},
+      {"Pending jobs", &pending_jobs/0, nil}
     ]
   end
 
-  defp cards(:network) do
+  defp card_specs(:network) do
     [
-      %{title: "Discovered devices", value: discovered_devices()},
-      %{title: "Active sweeps", value: active_sweeps()}
+      {"Discovered devices", &discovered_devices/0, nil},
+      {"Active sweeps", &active_sweeps/0, nil}
     ]
   end
 
-  defp cards(:edge) do
+  defp card_specs(:edge) do
     [
-      %{title: "Total agents", value: connected_agents()},
-      %{title: "Online", value: reporting_agents()},
-      %{title: "Add-ons", value: addon_packages_count()},
-      %{title: "Latest release", value: latest_release()}
+      {"Total agents", &connected_agents/0, nil},
+      {"Online", &reporting_agents/0, nil},
+      {"Add-ons", &addon_packages_count/0, nil},
+      {"Latest release", &latest_release/0, nil}
     ]
   end
 
@@ -147,10 +197,6 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
         true
     end)
   end
-
-  # ---------------------------------------------------------------------------
-  # Metric resolvers — each never raises; degrades to nil.
-  # ---------------------------------------------------------------------------
 
   defp cluster_health do
     status = ServiceRadar.Cluster.ClusterStatus.get_status()
@@ -334,8 +380,16 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
     cutoff = DateTime.shift(DateTime.utc_now(), day: -1)
 
     AuditHistory.resources()
-    |> Enum.map(&count_versions_since(&1, cutoff))
-    |> Enum.sum()
+    |> Task.async_stream(&count_versions_since(&1, cutoff),
+      max_concurrency: @version_count_concurrency,
+      timeout: @version_count_timeout_ms,
+      on_timeout: :kill_task,
+      ordered: false
+    )
+    |> Enum.reduce(0, fn
+      {:ok, count}, acc when is_integer(count) -> acc + count
+      _, acc -> acc
+    end)
   rescue
     _ -> nil
   catch

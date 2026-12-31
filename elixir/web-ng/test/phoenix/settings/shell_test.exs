@@ -105,11 +105,41 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellTest do
     refute html =~ "System Event Logs"
   end
 
-  test "catalog links use ordinary navigation across LiveView session boundaries" do
-    assigns = catalog_assigns("/admin/edge-packages")
+  test "internal catalog links use LiveView navigate within the same live_session and href across boundaries" do
+    scope = %Scope{
+      permissions:
+        MapSet.new([
+          "settings.view",
+          "settings.audit.view",
+          "settings.networks.manage",
+          "settings.auth.manage",
+          "settings.api_credentials.manage",
+          "settings.edge.manage",
+          "ansible.controllers.manage"
+        ])
+    }
 
-    html =
-      rendered_to_string(~H"""
+    render_for = fn path ->
+      view = Catalog.view_for_path(path)
+      category = Catalog.category_for_view(view)
+
+      assigns = %{
+        current_path: path,
+        current_scope: scope,
+        active_view: view,
+        active_category: category,
+        breadcrumbs: Catalog.breadcrumbs_for_path(path, scope),
+        nav_tree: %{
+          categories: Catalog.visible_categories(scope),
+          groups: Catalog.nav_tree(scope, category.id)
+        },
+        palette: Catalog.palette_index(scope),
+        stats: [
+          %{title: "API keys", value: 3, navigate: "/settings/api-credentials"}
+        ]
+      }
+
+      ~H"""
       <Shell.settings_chrome
         current_path={@current_path}
         current_scope={@current_scope}
@@ -120,17 +150,51 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellTest do
         palette={@palette}
         stats={@stats}
       >
-        <p>edge packages</p>
+        <p>body</p>
       </Shell.settings_chrome>
-      """)
-
-    history_link =
-      html
+      """
+      |> rendered_to_string()
       |> LazyHTML.from_fragment()
-      |> LazyHTML.query(~s(a[href="/settings/audit/history"]))
+    end
 
+    # Same-session surfaces on /settings/networks all emit data-phx-link="redirect".
+    networks_doc = render_for.("/settings/networks")
+
+    for {label, selector} <- [
+          {"category switcher", ~s([role="tablist"] a[role="tab"])},
+          {"sidebar views", "#settings-view-tree li:not([data-view-subentry]) a"},
+          {"sidebar sub-tabs", ~s(#settings-view-tree li[data-view-subentry] a)},
+          {"breadcrumbs", ~s(nav[aria-label="Breadcrumb"] a)},
+          {"status cards", ~s([data-settings-status-cards] a.card)}
+        ] do
+      links = LazyHTML.query(networks_doc, selector)
+      assert Enum.to_list(links) != [], "expected at least one link for #{label}"
+
+      assert Enum.all?(links, &(LazyHTML.attribute(&1, "data-phx-link") == ["redirect"])),
+             "expected every #{label} link on /settings/networks to use LiveView navigate"
+    end
+
+    # Same-session command palette link: /admin/edge-packages -> /settings/audit/history.
+    edge_doc = render_for.("/admin/edge-packages")
+    history_link = LazyHTML.query(edge_doc, ~s(a[data-command-palette-link][href="/settings/audit/history"]))
     assert LazyHTML.text(history_link) =~ "History"
-    assert LazyHTML.attribute(history_link, "data-phx-link") == []
+    assert LazyHTML.attribute(history_link, "data-phx-link") == ["redirect"]
+
+    # Same-session and cross-session links from /settings/cluster.
+    cluster_doc = render_for.("/settings/cluster")
+    releases_link = LazyHTML.query(cluster_doc, ~s(a[data-command-palette-link][href="/settings/agents/releases"]))
+    assert LazyHTML.attribute(releases_link, "data-phx-link") == ["redirect"]
+
+    users_link = LazyHTML.query(cluster_doc, ~s(a[data-command-palette-link][href="/settings/auth/users"]))
+    assert LazyHTML.attribute(users_link, "data-phx-link") == []
+
+    # Cross-session and same-session links from a Permit live_session route (/settings/ansible).
+    ansible_doc = render_for.("/settings/ansible")
+    ansible_to_cluster = LazyHTML.query(ansible_doc, ~s(a[data-command-palette-link][href="/settings/cluster"]))
+    assert LazyHTML.attribute(ansible_to_cluster, "data-phx-link") == []
+
+    ansible_to_users = LazyHTML.query(ansible_doc, ~s(a[data-command-palette-link][href="/settings/auth/users"]))
+    assert LazyHTML.attribute(ansible_to_users, "data-phx-link") == ["redirect"]
   end
 
   test "catalog shell renders the phase-3 surfaces (header, search, status, palette)" do

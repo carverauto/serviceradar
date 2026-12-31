@@ -85,23 +85,38 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellHook do
   # catalog just produced, rather than by making the catalog itself impure.
   #
   # Only decorates views that have a pending count, so every other view keeps
-  # the nil the catalog gave it.
+  # the nil the catalog gave it. Skips the query entirely when the active
+  # category's visible tree contains no badgeable views.
   defp decorate_badges(groups, scope) do
-    case PendingApprovals.counts(scope) do
-      empty when empty == %{} ->
-        groups
+    if has_badgeable_view?(groups) do
+      case PendingApprovals.counts(scope) do
+        empty when empty == %{} ->
+          groups
 
-      counts ->
-        Enum.map(groups, fn group ->
-          Map.update!(group, :sections, fn sections ->
-            Enum.map(sections, fn section ->
-              Map.update!(section, :views, fn views ->
-                Enum.map(views, &apply_badge(&1, counts))
+        counts ->
+          Enum.map(groups, fn group ->
+            Map.update!(group, :sections, fn sections ->
+              Enum.map(sections, fn section ->
+                Map.update!(section, :views, fn views ->
+                  Enum.map(views, &apply_badge(&1, counts))
+                end)
               end)
             end)
           end)
-        end)
+      end
+    else
+      groups
     end
+  end
+
+  defp has_badgeable_view?(groups) do
+    badgeable = PendingApprovals.view_ids()
+
+    Enum.any?(groups, fn group ->
+      Enum.any?(group.sections, fn section ->
+        Enum.any?(section.views, &(&1.id in badgeable))
+      end)
+    end)
   end
 
   defp apply_badge(view, counts) do
