@@ -1,8 +1,7 @@
 defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadar.Notifications.Renderers.Content
-  alias ServiceRadar.Notifications.Renderers.Html
+  alias ServiceRadar.Notifications.Renderer
   alias ServiceRadar.Notifications.Renderers.InlineChart
 
   test "render_svg embeds inline SVG trend line, threshold, and escapes XSS labels" do
@@ -33,19 +32,41 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
     refute html =~ "<img"
   end
 
-  test "Html renderer includes metric chart and syslog context when supplied" do
-    content = %Content{
-      payload_format: :html,
-      subject: "BGP Alert",
-      body: "<p>Optical threshold breached.</p>",
-      metric_series: [-18.0, -25.0],
-      metric_chart_opts: [title: "RX Power", unit: "dBm", threshold: -22.0],
-      syslog_context: [%{timestamp: "12:00:05Z", message: "BGP session reset", matched: true}]
+  test "production Renderer.render populates inline SVG metric trend and syslog context on HTML alerts" do
+    alert_snapshot = %{
+      "id" => "alert-01",
+      "title" => "Optical RX Low <script>bad()</script>",
+      "severity" => "critical",
+      "metric_name" => "opticalRxPower",
+      "unit" => "dBm",
+      "threshold" => -22.0,
+      "metric_series" => [%{value: -18.5}, %{value: -21.0}, %{value: -25.4}],
+      "syslog_context" => [
+        %{"timestamp" => "2026-11-01T12:00:00Z", "message" => "DOM monitor poll", "matched" => false},
+        %{"timestamp" => "2026-11-01T12:00:05Z", "message" => "Optical RX threshold breach", "matched" => true}
+      ]
     }
 
-    rendered = Html.render(content)
-    assert rendered["html"] =~ "serviceradar-metric-chart"
-    assert rendered["html"] =~ "serviceradar-syslog-context"
-    assert rendered["html"] =~ "BGP session reset"
+    template = %{
+      format: :html,
+      subject_template: "Alert: {{ alert.title }}",
+      body_template: "<p>{{ alert.title }}</p>"
+    }
+
+    assert {:ok, rendered} =
+             Renderer.render(alert_snapshot, template, :html,
+               supported_formats: [:html],
+               include_action_links?: false
+             )
+
+    html = rendered.payload["html"]
+    assert html =~ "serviceradar-metric-chart"
+    assert html =~ "<svg"
+    assert html =~ "<polyline"
+    assert html =~ "threshold -22.00 dBm"
+    assert html =~ "serviceradar-syslog-context"
+    assert html =~ "Optical RX threshold breach"
+    assert html =~ "&lt;script&gt;bad()&lt;/script&gt;"
+    refute html =~ "<script>bad()</script>"
   end
 end

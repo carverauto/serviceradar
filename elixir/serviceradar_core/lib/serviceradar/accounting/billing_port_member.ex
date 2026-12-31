@@ -37,10 +37,13 @@ defmodule ServiceRadar.Accounting.BillingPortMember do
         :capacity_bps,
         :active
       ]
+
+      validate {ServiceRadar.Accounting.Validations.PortMemberIdentity, []}
     end
 
     update :update do
       accept [:if_index, :label, :capacity_bps, :active]
+      validate {ServiceRadar.Accounting.Validations.PortMemberIdentity, []}
     end
   end
 

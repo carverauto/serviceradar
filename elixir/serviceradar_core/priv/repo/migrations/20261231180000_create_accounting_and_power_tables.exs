@@ -425,6 +425,26 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
     )
 
     execute("""
+    DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'power_billing_periods_status_check'
+      ) THEN
+        ALTER TABLE #{@prefix}.power_billing_periods
+          ADD CONSTRAINT power_billing_periods_status_check
+          CHECK (status IN ('open', 'closed'));
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'power_billing_periods_window_check'
+      ) THEN
+        ALTER TABLE #{@prefix}.power_billing_periods
+          ADD CONSTRAINT power_billing_periods_window_check
+          CHECK (period_end > period_start);
+      END IF;
+    END $$;
+    """)
+
+    execute("""
     CREATE OR REPLACE FUNCTION #{@prefix}.prevent_closed_power_billing_period_mutation()
     RETURNS trigger AS $$
     BEGIN

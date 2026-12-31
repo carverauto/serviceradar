@@ -87,7 +87,7 @@ defmodule ServiceRadar.Accounting.StatementStore do
 
       nil ->
         query =
-          from(a in {"statement_artifacts", %{}},
+          from(a in "statement_artifacts",
             prefix: "platform",
             where: a.artifact_ref == ^artifact_ref,
             select: a.bytes,

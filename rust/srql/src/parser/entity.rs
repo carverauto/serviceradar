@@ -218,13 +218,11 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "sweep_results" | "sweep_result" | "sweep_host_results" => Ok(Entity::SweepResults),
         "sweep_coverage" | "sweep_coverage_daily" => Ok(Entity::SweepCoverage),
         "device_sweep_overlap" | "sweep_overlap" => Ok(Entity::DeviceSweepOverlap),
-        "billing_accounts" | "billing_account" => Ok(Entity::BillingAccounts),
-        "billing_periods" | "billing_period" => Ok(Entity::BillingPeriods),
-        "power_topology" | "power_topology_edges" => Ok(Entity::PowerTopology),
-        "power_billing_accounts" | "power_billing_account" => Ok(Entity::PowerBillingAccounts),
-        "power_metrics" | "power_metric" | "ups_metrics" | "pdu_metrics" => {
-            Ok(Entity::PowerMetrics)
-        }
+        "billing_accounts" => Ok(Entity::BillingAccounts),
+        "billing_periods" => Ok(Entity::BillingPeriods),
+        "power_topology" => Ok(Entity::PowerTopology),
+        "power_billing_accounts" => Ok(Entity::PowerBillingAccounts),
+        "power_metrics" => Ok(Entity::PowerMetrics),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported entity '{other}'"
         ))),

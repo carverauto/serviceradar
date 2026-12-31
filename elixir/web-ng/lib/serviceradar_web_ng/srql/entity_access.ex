@@ -146,11 +146,11 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       device_sweep_overlap sweep_overlap
     ),
     "accounting.view" => ~w(
-      billing_accounts billing_account
-      billing_periods billing_period
-      power_topology power_topology_edges
-      power_billing_accounts power_billing_account
-      power_metrics power_metric ups_metrics pdu_metrics
+      billing_accounts
+      billing_periods
+      power_topology
+      power_billing_accounts
+      power_metrics
     )
   }
 

@@ -73,6 +73,24 @@ func TestClassifyPowerOID(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "Vertiv rectifier state",
+			oid:  ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.5.1",
+			want: PowerReadingMetadata{Vendor: "vertiv", Subsystem: "rectifier", Phase: "total", Unit: "enum", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "Vertiv output active power kW phase B",
+			oid:  ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.5.2",
+			want: PowerReadingMetadata{Vendor: "vertiv", Subsystem: "output", Phase: "B", Unit: "kW", Scale: 0.1},
+			ok:   true,
+		},
+		{
+			name: "Eaton rectifier frequency",
+			oid:  ".1.3.6.1.4.1.534.1.3.1.0",
+			want: PowerReadingMetadata{Vendor: "eaton", Subsystem: "rectifier", Phase: "total", Unit: "Hz", Scale: 0.1},
+			ok:   true,
+		},
+		{
 			name: "Raritan PDU2 active energy",
 			oid:  ".1.3.6.1.4.1.13742.6.5.2.3.1.6.1.1",
 			want: PowerReadingMetadata{Vendor: "raritan", Subsystem: "input", Phase: "A", Unit: "kWh", Scale: 0.001},

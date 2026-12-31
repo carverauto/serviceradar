@@ -42,7 +42,10 @@ defmodule ServiceRadar.Accounting.StatementPdf do
     history = Map.get(data, :history, [])
     ports = Map.get(data, :ports, [])
 
-    ops =
+    {first_page_ports, overflow_ports} = Enum.split(ports, 6)
+    total_ports = length(ports)
+
+    page1_ops =
       IO.iodata_to_binary([
         brand_header(
           "ServiceRadar Traffic Usage Statement",
@@ -100,13 +103,45 @@ defmodule ServiceRadar.Accounting.StatementPdf do
           {"Method", method, "Bucket Coverage",
            "#{observed}/#{expected} (incomplete: #{incomplete})"}
         ]),
-        ports_table(ports, 182),
+        ports_table(
+          first_page_ports,
+          182,
+          if(total_ports > 6,
+            do: "Member Ports (1-#{length(first_page_ports)} of #{total_ports})",
+            else: "Member Ports"
+          )
+        ),
         footer(
           "Generated deterministically by ServiceRadar Accounting Engine | Method: #{method} | Buckets: #{observed}/#{expected} (incomplete #{incomplete})"
         )
       ])
 
-    pdf = build_pdf(ops)
+    continuation_pages =
+      overflow_ports
+      |> Enum.chunk_every(32)
+      |> Enum.with_index()
+      |> Enum.map(fn {chunk, chunk_idx} ->
+        start_num = 6 + chunk_idx * 32 + 1
+        end_num = start_num + length(chunk) - 1
+
+        IO.iodata_to_binary([
+          brand_header(
+            "ServiceRadar Traffic Usage Statement",
+            "#{customer_name} - #{account_name}",
+            "#{period_label} | Page #{chunk_idx + 2}"
+          ),
+          ports_table(
+            chunk,
+            668,
+            "Member Ports Continued (#{start_num}-#{end_num} of #{total_ports})"
+          ),
+          footer(
+            "Generated deterministically by ServiceRadar Accounting Engine | Member Ports #{start_num}-#{end_num} of #{total_ports}"
+          )
+        ])
+      end)
+
+    pdf = build_pdf([page1_ops | continuation_pages])
     {pdf, sha256(pdf)}
   end
 
@@ -353,7 +388,7 @@ defmodule ServiceRadar.Accounting.StatementPdf do
     end)
   end
 
-  defp ports_table([], top_y) do
+  defp ports_table([], top_y, _heading) do
     text_line(
       @margin_x,
       top_y,
@@ -364,11 +399,11 @@ defmodule ServiceRadar.Accounting.StatementPdf do
     )
   end
 
-  defp ports_table(ports, top_y) do
+  defp ports_table(ports, top_y, heading) do
     w = @page_width - @margin_x * 2
 
     header = [
-      text_line(@margin_x, top_y + 14, "Helvetica-Bold", 10, "Member Ports", {0.1, 0.14, 0.2}),
+      text_line(@margin_x, top_y + 14, "Helvetica-Bold", 10, heading, {0.1, 0.14, 0.2}),
       rect_fill(@margin_x, top_y - 6, w, 18, {0.14, 0.2, 0.32}),
       text_line(@margin_x + 8, top_y, "Helvetica-Bold", 8, "Device UID", {1, 1, 1}),
       text_line(@margin_x + 185, top_y, "Helvetica-Bold", 8, "Interface", {1, 1, 1}),
@@ -378,7 +413,6 @@ defmodule ServiceRadar.Accounting.StatementPdf do
 
     rows =
       ports
-      |> Enum.take(6)
       |> Enum.with_index()
       |> Enum.map(fn {port, idx} ->
         ry = top_y - 24 - idx * 17
@@ -536,16 +570,38 @@ defmodule ServiceRadar.Accounting.StatementPdf do
   defp format_scale(val, :traffic), do: format_bps(val)
   defp format_scale(val, :power), do: "#{:erlang.float_to_binary(val, decimals: 2)} kW"
 
-  defp build_pdf(content_stream) do
-    objs = [
+  defp build_pdf(content_stream) when is_binary(content_stream), do: build_pdf([content_stream])
+
+  defp build_pdf(pages) when is_list(pages) and pages != [] do
+    page_count = length(pages)
+    # Object numbering:
+    # 1: Catalog, 2: Pages, 3: Font F1, 4: Font F2,
+    # then for each page i (0-based): page_obj = 5 + 2*i, stream_obj = 6 + 2*i
+    kid_refs =
+      Enum.map_join(0..(page_count - 1), " ", fn idx -> "#{5 + idx * 2} 0 R" end)
+
+    base_objs = [
       "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
-      "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
-      "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 #{@page_width} #{@page_height}] " <>
-        "/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>\nendobj\n",
-      "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
-      "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n",
-      "6 0 obj\n<< /Length #{byte_size(content_stream)} >>\nstream\n#{content_stream}endstream\nendobj\n"
+      "2 0 obj\n<< /Type /Pages /Kids [#{kid_refs}] /Count #{page_count} >>\nendobj\n",
+      "3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+      "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n"
     ]
+
+    page_objs =
+      pages
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {content_stream, idx} ->
+        page_num = 5 + idx * 2
+        stream_num = page_num + 1
+
+        [
+          "#{page_num} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 #{@page_width} #{@page_height}] " <>
+            "/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents #{stream_num} 0 R >>\nendobj\n",
+          "#{stream_num} 0 obj\n<< /Length #{byte_size(content_stream)} >>\nstream\n#{content_stream}endstream\nendobj\n"
+        ]
+      end)
+
+    objs = base_objs ++ page_objs
 
     header = "%PDF-1.4\n"
 

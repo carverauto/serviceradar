@@ -764,27 +764,35 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
     accounting_scope = %Scope{user: nil, permissions: MapSet.new(["accounting.view"])}
     devices_scope = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
 
-    expected = [
-      {"billing_accounts", "billing_accounts"},
-      {"billing_account", "billing_accounts"},
-      {"billing_periods", "billing_periods"},
-      {"billing_period", "billing_periods"},
-      {"power_topology", "power_topology"},
-      {"power_topology_edges", "power_topology"},
-      {"power_billing_accounts", "power_billing_accounts"},
-      {"power_billing_account", "power_billing_accounts"},
-      {"power_metrics", "power_metrics"},
-      {"power_metric", "power_metrics"},
-      {"ups_metrics", "power_metrics"},
-      {"pdu_metrics", "power_metrics"}
-    ]
+    canonical_entities = ~w(
+      billing_accounts
+      billing_periods
+      power_topology
+      power_billing_accounts
+      power_metrics
+    )
 
-    for {alias_name, canonical} <- expected do
-      assert {:ok, "accounting.view"} = EntityAccess.permission_for_entity(alias_name)
-      assert :ok = EntityAccess.authorize("in:#{alias_name} limit:1", accounting_scope)
-      assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", devices_scope)
-      assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", nil)
-      assert Catalog.entity(alias_name).id == canonical
+    for entity <- canonical_entities do
+      assert {:ok, "accounting.view"} = EntityAccess.permission_for_entity(entity)
+      assert :ok = EntityAccess.authorize("in:#{entity} limit:1", accounting_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", nil)
+      assert Catalog.entity(entity).id == entity
+      assert {:ok, _ast} = Native.parse_ast("in:#{entity} limit:1")
+    end
+
+    for removed_alias <- ~w(
+          billing_account
+          billing_period
+          power_topology_edges
+          power_billing_account
+          power_metric
+          ups_metrics
+          pdu_metrics
+        ) do
+      assert :unknown = EntityAccess.permission_for_entity(removed_alias)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{removed_alias} limit:1", accounting_scope)
+      assert {:error, _reason} = Native.parse_ast("in:#{removed_alias} limit:1")
     end
   end
 end

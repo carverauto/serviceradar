@@ -1,15 +1,19 @@
 {
   "access_devices": {
     "rows": [
-      { "uid": "olt-north.example.net", "ip": "198.51.100.10", "lat": 0.1, "lon": 0.1 },
-      { "uid": "olt-west.example.net", "ip": "198.51.100.11", "lat": 0.2, "lon": -0.2 }
+      { "uid": "olt-north.example.net", "hostname": "District North OLT", "ip": "198.51.100.10", "lat": 0.1, "lon": 0.1 },
+      { "uid": "olt-west.example.net", "hostname": "District West OLT", "ip": "198.51.100.11", "lat": 0.2, "lon": -0.2 },
+      { "uid": "olt-south.example.net", "hostname": "District South OLT", "ip": "198.51.100.12", "lat": -0.1, "lon": 0.0 },
+      { "uid": "olt-east.example.net", "hostname": "District East OLT", "ip": "198.51.100.13", "lat": 0.05, "lon": 0.25 }
     ]
   },
   "optical_metrics": {
     "rows": [
-      { "id": "dist-north", "name": "District North", "lat": 0.1, "lon": 0.1, "rx_dbm": -18.5 },
-      { "id": "dist-west", "name": "District West", "lat": 0.2, "lon": -0.2, "rx_dbm": -24.1 },
-      { "id": "dist-south", "name": "District South", "lat": -0.1, "lon": 0.0, "rx_dbm": -28.4 }
+      { "timestamp": "2026-11-01T12:00:00Z", "device_id": "olt-north.example.net", "metric_name": "opticalRxPower", "unit": "dBm", "value": -20.0 },
+      { "timestamp": "2026-11-01T12:05:00Z", "device_id": "olt-north.example.net", "metric_name": "opticalRxPower", "unit": "dBm", "value": -18.5 },
+      { "timestamp": "2026-11-01T12:05:00Z", "device_id": "olt-west.example.net", "metric_name": "opticalRxPower", "unit": "dBm", "value": -24.1 },
+      { "timestamp": "2026-11-01T12:05:00Z", "device_id": "olt-south.example.net", "metric_name": "opticalRxPower", "unit": "dBm", "value": -28.4 },
+      { "timestamp": "2026-11-01T12:05:00Z", "device_id": "olt-east.example.net", "metric_name": "ifHCInOctets", "unit": "octets", "value": 999999 }
     ]
   }
 }

@@ -2350,6 +2350,13 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       context = render_context(delivery, scope, opts)
       snapshot = render_snapshot(delivery, scope)
 
+      html_enrichment =
+        if format == :html do
+          html_alert_enrichment(snapshot, scope, opts)
+        else
+          []
+        end
+
       render_opts =
         [
           supported_formats: field(provider, :payload_formats),
@@ -2369,7 +2376,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           # `rendered.redacted_payload`, which is the form persisted and shown in
           # the Delivery Log - a live capability sitting in the audit trail.
           sensitive_values: ActionLinks.sensitive_values(links)
-        ] ++ ActionLinks.to_renderer_opts(links)
+        ] ++ html_enrichment ++ ActionLinks.to_renderer_opts(links)
 
       case Renderer.render(snapshot, template, format, render_opts) do
         {:ok, rendered} ->
@@ -2393,6 +2400,199 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       _existing_or_missing -> snapshot
     end
   end
+
+  defp html_alert_enrichment(snapshot, scope, opts) do
+    device_uid =
+      snapshot_field(snapshot, "device_uid") ||
+        snapshot_field(snapshot, "device_id") ||
+        field(scope.device, :uid)
+
+    metric_name =
+      snapshot_field(snapshot, "metric_name") ||
+        get_in(snapshot, ["metadata", "metric_name"])
+
+    anchor_dt = alert_anchor_time(snapshot, scope.now)
+
+    series =
+      case Keyword.get(opts, :metric_series) || snapshot["metric_series"] ||
+             get_in(snapshot, ["metadata", "metric_series"]) do
+        list when is_list(list) and list != [] ->
+          list
+
+        _ ->
+          fetch_alert_metric_series(device_uid, metric_name, anchor_dt, opts)
+      end
+
+    syslog_context =
+      case Keyword.get(opts, :syslog_context) || snapshot["syslog_context"] ||
+             get_in(snapshot, ["metadata", "syslog_context"]) do
+        list when is_list(list) and list != [] ->
+          list
+
+        _ ->
+          fetch_alert_syslog_context(device_uid, snapshot, anchor_dt, opts)
+      end
+
+    chart_opts =
+      Keyword.get(opts, :metric_chart_opts, [])
+      |> Keyword.put_new(:title, metric_name || snapshot_field(snapshot, "title") || "Metric Trend")
+      |> maybe_put_opt(:unit, snapshot_field(snapshot, "unit") || get_in(snapshot, ["metadata", "unit"]))
+      |> maybe_put_opt(:threshold, parse_numeric_opt(snapshot["threshold"] || get_in(snapshot, ["metadata", "threshold"])))
+
+    [
+      metric_series: series,
+      metric_chart_opts: chart_opts,
+      syslog_context: syslog_context
+    ]
+  end
+
+  defp fetch_alert_metric_series(device_uid, metric_name, anchor_dt, opts)
+       when is_binary(device_uid) and device_uid != "" and is_binary(metric_name) and
+              metric_name != "" do
+    window_start = DateTime.add(anchor_dt, -3600, :second)
+    window_end = DateTime.add(anchor_dt, 60, :second)
+
+    case Keyword.get(opts, :metric_series_fetcher) do
+      fun when is_function(fun, 4) ->
+        fun.(device_uid, metric_name, window_start, window_end)
+
+      nil ->
+        query_alert_metric_series(device_uid, metric_name, window_start, window_end)
+    end
+  end
+
+  defp fetch_alert_metric_series(_device_uid, _metric_name, _anchor_dt, _opts), do: []
+
+  defp query_alert_metric_series(device_uid, metric_name, window_start, window_end) do
+    case ServiceRadar.Analytics.StarRocks.Readers.backend(:metrics) do
+      :starrocks ->
+        dev = String.replace(device_uid, "'", "''")
+        met = String.replace(metric_name, "'", "''")
+        start_s = Calendar.strftime(window_start, "%Y-%m-%d %H:%M:%S")
+        end_s = Calendar.strftime(window_end, "%Y-%m-%d %H:%M:%S")
+
+        sql = """
+        SELECT value
+        FROM #{ServiceRadar.Analytics.StarRocks.Env.table("timeseries_metrics")}
+        WHERE device_id = '#{dev}'
+          AND split_part(metric_name, '::', 1) = '#{met}'
+          AND `timestamp` >= '#{start_s}'
+          AND `timestamp` <= '#{end_s}'
+        ORDER BY `timestamp` ASC
+        LIMIT 60
+        """
+
+        case ServiceRadar.Analytics.StarRocks.Query.execute(sql) do
+          {:ok, %{rows: rows}} -> Enum.map(rows, fn [v] -> %{value: v} end)
+          _ -> []
+        end
+
+      _ ->
+        sql = """
+        SELECT value
+        FROM platform.timeseries_metrics
+        WHERE device_id = $1
+          AND split_part(metric_name, '::', 1) = $2
+          AND timestamp >= $3
+          AND timestamp <= $4
+        ORDER BY timestamp ASC
+        LIMIT 60
+        """
+
+        case safe_repo_query(sql, [device_uid, metric_name, window_start, window_end]) do
+          {:ok, %{rows: rows}} -> Enum.map(rows, fn [v] -> %{value: v} end)
+          _ -> []
+        end
+    end
+  end
+
+  defp fetch_alert_syslog_context(device_uid, snapshot, anchor_dt, opts)
+       when is_binary(device_uid) and device_uid != "" do
+    window_start = DateTime.add(anchor_dt, -300, :second)
+    window_end = DateTime.add(anchor_dt, 60, :second)
+
+    case Keyword.get(opts, :syslog_context_fetcher) do
+      fun when is_function(fun, 3) ->
+        fun.(device_uid, window_start, window_end)
+
+      nil ->
+        query_alert_syslog_context(device_uid, snapshot, window_start, window_end)
+    end
+  end
+
+  defp fetch_alert_syslog_context(_device_uid, _snapshot, _anchor_dt, _opts), do: []
+
+  defp query_alert_syslog_context(device_uid, snapshot, window_start, window_end) do
+    alert_title = String.downcase(to_string(snapshot_field(snapshot, "title") || ""))
+
+    sql = """
+    SELECT timestamp, COALESCE(body, '')
+    FROM platform.logs
+    WHERE (attributes->>'device_uid' = $1 OR resource_attributes->>'device_uid' = $1)
+      AND timestamp >= $2
+      AND timestamp <= $3
+    ORDER BY timestamp DESC
+    LIMIT 8
+    """
+
+    case safe_repo_query(sql, [device_uid, window_start, window_end]) do
+      {:ok, %{rows: rows}} when rows != [] ->
+        rows
+        |> Enum.reverse()
+        |> Enum.map(fn [ts, body] ->
+          msg = to_string(body)
+          matched? = alert_title != "" and String.contains?(String.downcase(msg), alert_title)
+          %{timestamp: iso8601(ts) || "", message: msg, matched: matched?}
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp safe_repo_query(sql, params) do
+    if Process.whereis(ServiceRadar.Repo) do
+      ServiceRadar.Repo.query(sql, params)
+    else
+      {:error, :repo_unavailable}
+    end
+  rescue
+    _ -> {:error, :query_failed}
+  end
+
+  defp alert_anchor_time(snapshot, fallback_now) do
+    Enum.find_value(["triggered_at", "last_seen_at", "first_seen_at", "timestamp"], fallback_now, fn key ->
+      case snapshot_field(snapshot, key) do
+        %DateTime{} = dt ->
+          dt
+
+        bin when is_binary(bin) ->
+          case DateTime.from_iso8601(bin) do
+            {:ok, dt, _} -> dt
+            _ -> nil
+          end
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, _key, ""), do: opts
+  defp maybe_put_opt(opts, key, val), do: Keyword.put_new(opts, key, val)
+
+  defp parse_numeric_opt(n) when is_number(n), do: n * 1.0
+  defp parse_numeric_opt(%Decimal{} = d), do: Decimal.to_float(d)
+
+  defp parse_numeric_opt(bin) when is_binary(bin) do
+    case Float.parse(bin) do
+      {v, ""} -> v
+      _ -> nil
+    end
+  end
+
+  defp parse_numeric_opt(_), do: nil
 
   # The variable context the body was rendered against, for a transport that has
   # templates of its own. `links.links` is already the effective set - an exempt

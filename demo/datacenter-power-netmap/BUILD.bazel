@@ -13,10 +13,7 @@ sh_test(
         "model.test.mjs",
         "package.json",
     ],
-    local = True,
     tags = [
-        "manual",
         "no-remote",
-        "no-sandbox",
     ],
 )

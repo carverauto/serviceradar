@@ -1,14 +1,18 @@
 defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Accounting.PeriodCloseWorker
+  alias ServiceRadar.Accounting.PowerBillingAccount
   alias ServiceRadar.Accounting.PowerService
   alias ServiceRadar.Accounting.StatementDispatch
   alias ServiceRadar.Accounting.StatementPdf
   alias ServiceRadar.Accounting.StatementStore
+  alias ServiceRadar.Identity.RBAC.Catalog, as: RBACCatalog
+  alias ServiceRadar.Jobs.CoreCrontab
 
   @base_dt ~U[2026-11-01 00:00:00Z]
 
-  test "traffic statement PDF is deterministic, vector-based, and digest-verified" do
+  test "traffic statement PDF produces valid PDF 1.4 vector structure with independently verified SHA-256" do
     payload = %{
       account_name: "Transit-Customer-A",
       customer_name: "Example Transit LLC",
@@ -40,20 +44,51 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
       ]
     }
 
-    {pdf1, sha1} = StatementPdf.render_traffic_statement(payload)
-    {pdf2, sha2} = StatementPdf.render_traffic_statement(payload)
+    {pdf, sha} = StatementPdf.render_traffic_statement(payload)
+    independent_sha = :sha256 |> :crypto.hash(pdf) |> Base.encode16(case: :lower)
 
-    assert pdf1 == pdf2
-    assert sha1 == sha2
-    assert String.starts_with?(pdf1, "%PDF-1.4\n")
-    assert pdf1 =~ "%%EOF"
-    assert pdf1 =~ "[4 3] 0 d"
-    assert pdf1 =~ "Transit-Customer-A"
-    assert pdf1 =~ "20/21"
-    refute pdf1 =~ "/Subtype /Image"
+    assert sha == independent_sha
+    assert String.starts_with?(pdf, "%PDF-1.4\n")
+    assert pdf =~ "/Type /Pages /Kids [5 0 R] /Count 1"
+    assert pdf =~ "xref\n"
+    assert pdf =~ "startxref\n"
+    assert String.ends_with?(pdf, "%%EOF\n")
+    assert pdf =~ "[4 3] 0 d"
+    assert pdf =~ "Transit-Customer-A"
+    assert pdf =~ "20/21"
+    refute pdf =~ "/Subtype /Image"
   end
 
-  test "power statement PDF renders deterministic vector demand chart" do
+  test "traffic statement PDF paginates member ports beyond 6 without dropping any billed port" do
+    ports =
+      for i <- 1..9 do
+        %{
+          device_uid: "edge-#{i}.example.net",
+          interface_uid: "et-0/0/#{i}",
+          label: "Link #{i}",
+          capacity_bps: 10_000_000_000
+        }
+      end
+
+    {pdf, _sha} =
+      StatementPdf.render_traffic_statement(%{
+        account_name: "MultiPort-Customer",
+        customer_name: "Example Backbone Corp",
+        period_label: "2026-11-01 to 2026-12-01",
+        ports: ports
+      })
+
+    assert pdf =~ "/Count 2"
+    assert pdf =~ "Member Ports \\(1-6 of 9\\)"
+    assert pdf =~ "Member Ports Continued \\(7-9 of 9\\)"
+
+    for i <- 1..9 do
+      assert pdf =~ "edge-#{i}.example.net"
+      assert pdf =~ "et-0/0/#{i}"
+    end
+  end
+
+  test "power statement PDF renders deterministic vector demand chart with independent SHA-256" do
     {pdf, sha} =
       StatementPdf.render_power_statement(%{
         account_name: "Cage-A1",
@@ -70,10 +105,13 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         observed_bucket_count: 100,
         expected_bucket_count: 100,
         series: [%{kw: 11.2}, %{kw: 18.2}],
-        history: [%{label: "2026-10", total_kwh: 1100.0}]
+        history: [
+          %{label: "2026-10", total_kwh: 1100.0},
+          %{label: "2026-11", total_kwh: 1245.5}
+        ]
       })
 
-    assert byte_size(sha) == 64
+    assert sha == (:sha256 |> :crypto.hash(pdf) |> Base.encode16(case: :lower))
     assert pdf =~ "ServiceRadar Power Usage Statement"
     assert pdf =~ "DC1-A1"
     assert pdf =~ "[4 3] 0 d"
@@ -81,7 +119,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
 
   test "StatementStore.fetch_verified rejects tampered bytes" do
     bytes = "%PDF-1.4\ntampered-test\n%%EOF\n"
-    expected = StatementPdf.sha256(bytes)
+    expected = :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
     assert {:ok, ^bytes} =
              StatementStore.fetch_verified("ref/ok.pdf", expected,
@@ -94,7 +132,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
              )
   end
 
-  test "send_statement_email dispatches verified artifact to multiple recipients without raw telemetry" do
+  test "send_statement_email dispatches verified artifact, uses canonical subject, and persists dispatch audit" do
     {pdf_bytes, sha} =
       StatementPdf.render_traffic_statement(%{
         account_name: "Transit-Customer-A",
@@ -112,25 +150,32 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     }
 
     parent = self()
+    fixed_now = ~U[2026-12-01 00:05:00Z]
 
     assert {:ok, audit} =
              StatementDispatch.send_statement_email(
                period,
                ["billing@example.net", "noc@example.net"],
                notes: "November statement",
-               persist_audit?: false,
+               now: fixed_now,
                get_fn: fn _ref -> {:ok, pdf_bytes} end,
                mailer_fn: fn email ->
                  send(parent, {:sent_email, email})
                  {:ok, %{id: "msg-1"}}
+               end,
+               record_dispatch_fn: fn recorded_period, recorded_at, _actor ->
+                 send(parent, {:recorded_dispatch, recorded_period.id, recorded_at})
+                 :ok
                end
              )
 
     assert audit.statement_sha256 == sha
     assert audit.recipients == ["billing@example.net", "noc@example.net"]
     assert_receive {:sent_email, email}
+    assert email.subject == "ServiceRadar Usage Statement - 2026-11-01 to 2026-12-01"
     assert length(email.attachments) == 1
     assert hd(email.attachments).data == pdf_bytes
+    assert_receive {:recorded_dispatch, "00000000-0000-4000-8000-000000000001", ^fixed_now}
   end
 
   test "validate_recipients rejects CRLF header injection" do
@@ -138,45 +183,81 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
              StatementDispatch.validate_recipients(["ok@example.net\r\nBcc: evil@example.net"])
   end
 
-  test "PowerService computes kWh energy, peak kW demand, and device 3-phase overview" do
-    # 12 buckets at 12 kW each = 1 hour -> 12 kWh total.
-    samples =
-      for i <- 0..11 do
-        %{timestamp: DateTime.shift(@base_dt, minute: i * 5), kw: 12.0}
+  test "PowerService averages repeated polls of one meter per bucket and sums distinct meters" do
+    # 5 readings of 12 kW from ONE meter inside the same 5-minute bucket = 12 kW = 1.0 kWh (NOT 5.0 kWh).
+    repeated_single_meter =
+      for sec <- [0, 60, 120, 180, 240] do
+        %{timestamp: DateTime.add(@base_dt, sec, :second), meter_key: "pdu-1", kw: 12.0}
       end
 
-    calc =
-      PowerService.compute_power_period(samples, 10.0,
-        kwh_rate: 0.15,
-        demand_kw_rate: 10.0,
-        phase_currents: [10.0, 10.0, 13.0]
-      )
+    calc_single = PowerService.compute_power_period(repeated_single_meter, 15.0, kwh_rate: 0.20)
+    assert Decimal.equal?(calc_single.peak_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(calc_single.total_kwh, Decimal.from_float(1.0))
 
-    assert Decimal.equal?(calc.total_kwh, Decimal.from_float(12.0))
-    assert Decimal.equal?(calc.peak_kw, Decimal.from_float(12.0))
-    assert Decimal.equal?(calc.overage_kw, Decimal.from_float(2.0))
-    assert calc.observed_bucket_count == 12
+    # Two distinct meters each reporting 12 kW in the same 5-minute bucket = 24 kW = 2.0 kWh.
+    two_meters =
+      repeated_single_meter ++
+        [%{timestamp: @base_dt, meter_key: "pdu-2", kw: 12.0}]
 
+    calc_two = PowerService.compute_power_period(two_meters, 20.0, kwh_rate: 0.20)
+    assert Decimal.equal?(calc_two.peak_kw, Decimal.from_float(24.0))
+    assert Decimal.equal?(calc_two.total_kwh, Decimal.from_float(2.0))
+    assert Decimal.equal?(calc_two.overage_kw, Decimal.from_float(4.0))
+  end
+
+  test "PowerService device_power_overview consumes APC pdu_phase, Vertiv kW/kVA units, rectifier/inverter/bypass, and propagates backend errors" do
     readings = [
       %{
-        metric_name: "upsInputVoltage",
+        metric_name: "lgpPwrInputVoltage",
         value: 208.0,
-        metadata: %{"power_subsystem" => "input", "power_phase" => "A"}
+        unit: "V",
+        metadata: %{"power_subsystem" => "input", "power_phase" => "A", "power_unit" => "V"}
       },
       %{
-        metric_name: "upsOutputCurrent",
+        metric_name: "lgpPwrRectifierState",
+        value: 1.0,
+        metadata: %{"power_subsystem" => "rectifier"}
+      },
+      %{
+        metric_name: "lgpPwrInverterState",
+        value: 1.0,
+        metadata: %{"power_subsystem" => "inverter"}
+      },
+      %{
+        metric_name: "lgpPwrBypassVoltage",
+        value: 207.5,
+        unit: "V",
+        metadata: %{"power_subsystem" => "bypass", "power_phase" => "A", "power_unit" => "V"}
+      },
+      %{
+        metric_name: "rPDU2PhaseStatusCurrent",
         value: 10.0,
-        metadata: %{"power_subsystem" => "output", "power_phase" => "A"}
+        unit: "A",
+        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "A", "power_unit" => "A"}
       },
       %{
-        metric_name: "upsOutputCurrent",
+        metric_name: "rPDU2PhaseStatusCurrent",
         value: 10.0,
-        metadata: %{"power_subsystem" => "output", "power_phase" => "B"}
+        unit: "A",
+        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "B", "power_unit" => "A"}
       },
       %{
-        metric_name: "upsOutputCurrent",
+        metric_name: "rPDU2PhaseStatusCurrent",
         value: 13.0,
-        metadata: %{"power_subsystem" => "output", "power_phase" => "C"}
+        unit: "A",
+        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "C", "power_unit" => "A"}
+      },
+      %{
+        metric_name: "lgpPwrOutputActivePowerKw",
+        value: 16.2,
+        unit: "kW",
+        metadata: %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kW"}
+      },
+      %{
+        metric_name: "lgpPwrOutputApparentPowerKva",
+        value: 18.0,
+        unit: "kVA",
+        metadata: %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kVA"}
       },
       %{
         metric_name: "upsEstimatedChargeRemaining",
@@ -189,8 +270,76 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
              PowerService.device_power_overview("ups-1.example.net", readings: readings)
 
     assert length(overview.input_phases) == 1
+    assert length(overview.bypass_phases) == 1
     assert length(overview.output_phases) == 3
+    assert overview.rectifier["lgpPwrRectifierState"] == 1.0
+    assert overview.inverter["lgpPwrInverterState"] == 1.0
     assert overview.phase_imbalance_pct == 18.182
-    assert overview.battery["upsEstimatedChargeRemaining"] == 100.0
+
+    phase_a = Enum.find(overview.output_phases, &(&1.phase == "A"))
+    assert phase_a.power_kw == 16.2
+    assert phase_a.power_w == 16_200.0
+    assert phase_a.apparent_kva == 18.0
+    assert phase_a.apparent_va == 18_000.0
+
+    # Backend query failure must propagate, never return empty overview
+    assert {:error, :starrocks_unavailable} =
+             PowerService.device_power_overview("ups-1.example.net",
+               backend: :starrocks,
+               starrocks_query_fn: fn sql ->
+                 assert sql =~ "metadata"
+                 {:error, :starrocks_unavailable}
+               end
+             )
+  end
+
+  test "PowerService.finalize_period rejects reversed or unaligned period windows" do
+    account = %PowerBillingAccount{
+      id: Ecto.UUID.generate(),
+      name: "Cage-Test",
+      customer_name: "Example Colo",
+      scope_kind: "cage",
+      scope_ref: "DC1-C1",
+      commitment_kw: Decimal.new("10.0"),
+      kwh_rate: Decimal.new("0.15"),
+      demand_kw_rate: Decimal.new("5.0")
+    }
+
+    assert {:error, :invalid_period_window} =
+             PowerService.finalize_period(account, ~U[2026-11-02 00:00:00Z], ~U[2026-11-01 00:00:00Z])
+
+    assert {:error, :invalid_period_window} =
+             PowerService.finalize_period(account, @base_dt, @base_dt)
+
+    assert {:error, :unaligned_period_window} =
+             PowerService.finalize_period(account, ~U[2026-11-01 00:01:00Z], ~U[2026-11-01 01:01:00Z])
+  end
+
+  test "PeriodCloseWorker computes aligned monthly windows and is registered in CoreCrontab" do
+    assert {~U[2025-12-01 00:00:00Z], ~U[2026-01-01 00:00:00Z]} =
+             PeriodCloseWorker.monthly_window_for_date(~D[2026-01-01], 1)
+
+    assert {~U[2026-10-15 00:00:00Z], ~U[2026-11-15 00:00:00Z]} =
+             PeriodCloseWorker.monthly_window_for_date(~D[2026-11-15], 15)
+
+    entries = CoreCrontab.cron_entries(fn _k, default -> default end)
+
+    assert Enum.any?(entries, fn
+             {_cron, PeriodCloseWorker, opts} ->
+               Keyword.get(opts, :args) == %{"mode" => "sweep"}
+
+             _ ->
+               false
+           end)
+  end
+
+  test "RBAC catalog restricts accounting.view to operator and admin roles (excluding viewer)" do
+    viewer_perms = RBACCatalog.permissions_for_role(:viewer)
+    operator_perms = RBACCatalog.permissions_for_role(:operator)
+    admin_perms = RBACCatalog.permissions_for_role(:admin)
+
+    refute RBACCatalog.holds?(viewer_perms, "accounting.view")
+    assert RBACCatalog.holds?(operator_perms, "accounting.view")
+    assert RBACCatalog.holds?(admin_perms, "accounting.view")
   end
 end

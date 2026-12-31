@@ -8,6 +8,14 @@
         "calculation_method": "max_in_out_5m",
         "commitment_bps": 5000000000,
         "status": "active"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000102",
+        "name": "Transit-Customer-B",
+        "customer_name": "Synthetic Peering Inc",
+        "calculation_method": "max_in_out_5m",
+        "commitment_bps": 5000000000,
+        "status": "active"
       }
     ]
   },
@@ -17,15 +25,26 @@
         "account_name": "Transit-Customer-B",
         "p95_billable_bps": 6200000000,
         "commitment_bps": 5000000000,
-        "overage_bps": 1200000000
+        "overage_bps": 1200000000,
+        "total_in_bytes": 2400000000000,
+        "total_out_bytes": 1100000000000
       }
     ]
   },
-  "backbone_series": {
+  "interfaces": {
     "rows": [
-      { "in_bps": 1000000000, "out_bps": 600000000 },
-      { "in_bps": 2000000000, "out_bps": 900000000 },
-      { "in_bps": 10000000000, "out_bps": 4000000000 }
+      {
+        "device_uid": "core-1.example.net",
+        "interface_uid": "et-0/0/0",
+        "speed_bps": 10000000000,
+        "oper_status": "up"
+      },
+      {
+        "device_uid": "core-2.example.net",
+        "interface_uid": "et-0/0/1",
+        "speed_bps": 10000000000,
+        "oper_status": "up"
+      }
     ]
   }
 }

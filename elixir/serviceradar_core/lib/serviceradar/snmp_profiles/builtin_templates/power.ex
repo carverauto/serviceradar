@@ -269,6 +269,20 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             scale: 0.1,
             delta: false
           },
+          %{
+            oid: ".1.3.6.1.4.1.534.1.3.1.0",
+            name: "xupsInputFrequency",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.534.1.4.5.0",
+            name: "xupsOutputSource",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
           walk(%{
             oid: ".1.3.6.1.4.1.534.1.3.4.1.2",
             name: "xupsInputVoltage",
@@ -303,6 +317,13 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             data_type: "gauge",
             scale: 1.0,
             delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.534.1.5.3.1.2",
+            name: "xupsBypassVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
           })
         ]
       },
@@ -310,13 +331,20 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
         id: @vertiv_ups_id,
         name: "Vertiv / Liebert 3-Phase UPS",
         description:
-          "Vertiv / Liebert GP-POWER-MIB input, inverter, DC bus, and output power measurements.",
+          "Vertiv / Liebert GP-POWER-MIB input, rectifier, DC bus, inverter, bypass, and 3-phase output power measurements.",
         vendor: "Power",
         category: "Power",
         oids: [
           %{
             oid: ".1.3.6.1.4.1.476.1.42.3.5.1.1.0",
             name: "lgpPwrBatteryCapacity",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.5.1",
+            name: "lgpPwrRectifierState",
             data_type: "gauge",
             scale: 1.0,
             delta: false
@@ -329,19 +357,75 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             delta: false
           },
           %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.5.1",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.1.1.0",
+            name: "lgpPwrInverterState",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.2",
+            name: "lgpPwrInputVoltage",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.3",
+            name: "lgpPwrInputCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.2",
+            name: "lgpPwrOutputVoltage",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.3",
+            name: "lgpPwrOutputCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.5",
             name: "lgpPwrOutputActivePowerKw",
             data_type: "gauge",
             scale: 0.1,
             delta: false
-          },
-          %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.7.1",
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.7",
             name: "lgpPwrOutputApparentPowerKva",
             data_type: "gauge",
             scale: 0.1,
             delta: false
-          }
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.8",
+            name: "lgpPwrOutputPercentLoad",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.4.2.1.2",
+            name: "lgpPwrBypassVoltage",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.4.2.1.3",
+            name: "lgpPwrBypassCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          })
         ]
       },
       %{

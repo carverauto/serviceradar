@@ -1739,7 +1739,7 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           label: "View billing and power accounting",
           description:
             "View 95th-percentile traffic billing accounts, backbone capacity groups, power topology, and usage statements",
-          default_roles: @all_roles
+          default_roles: @operator_roles
         },
         %{
           key: "accounting.manage",

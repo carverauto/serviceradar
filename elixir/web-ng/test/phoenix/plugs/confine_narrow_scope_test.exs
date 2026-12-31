@@ -4,8 +4,11 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
   import Phoenix.ConnTest, only: [build_conn: 3]
   import Plug.Conn
 
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Auth.NarrowScopes
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
+  alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
+  alias ServiceRadarWebNGWeb.Router
 
   @moduletag :db_free
 
@@ -308,26 +311,29 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert "optical.read" in NarrowScopes.cli()
     end
 
-    test "accounting.read and accounting.manage enforce exact read/write boundaries" do
+    test "accounting.read and accounting.manage enforce exact read/write boundaries and PDF any-format pipeline" do
       id = Ecto.UUID.generate()
+      port_id = Ecto.UUID.generate()
       uid = "ups-1.example.net"
 
-      for path <- [
-            "/api/v1/billing/accounts",
-            "/api/v1/billing/accounts/#{id}",
-            "/api/v1/billing/accounts/#{id}/periods",
-            "/api/v1/billing/periods/#{id}/statement.pdf",
-            "/api/v1/accounting/backbone-groups",
-            "/api/v1/accounting/backbone-groups/#{id}/series",
-            "/api/v1/accounting/interfaces/eth0/dual-axis",
-            "/api/v1/devices/#{uid}/power",
-            "/api/v1/power/topology",
-            "/api/v1/power/topology/edges",
-            "/api/v1/power/accounts",
-            "/api/v1/power/billing-accounts",
-            "/api/v1/power/billing-accounts/#{id}/periods",
-            "/api/v1/power/billing-periods/#{id}/statement.pdf"
-          ] do
+      read_paths = [
+        "/api/v1/billing/accounts",
+        "/api/v1/billing/accounts/#{id}",
+        "/api/v1/billing/accounts/#{id}/periods",
+        "/api/v1/billing/periods/#{id}/statement.pdf",
+        "/api/v1/accounting/backbone-groups",
+        "/api/v1/accounting/backbone-groups/#{id}/series",
+        "/api/v1/accounting/interfaces/eth0/dual-axis",
+        "/api/v1/devices/#{uid}/power",
+        "/api/v1/power/topology",
+        "/api/v1/power/topology/edges",
+        "/api/v1/power/accounts",
+        "/api/v1/power/billing-accounts",
+        "/api/v1/power/billing-accounts/#{id}/periods",
+        "/api/v1/power/billing-periods/#{id}/statement.pdf"
+      ]
+
+      for path <- read_paths do
         refute run("GET", path, "accounting.read").halted,
                "expected GET #{path} to pass for accounting.read"
 
@@ -336,25 +342,86 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
 
         assert run("GET", path, "visibility.read").status == 403
         assert run("GET", path, "mobile").status == 403
+
+        assert %{route: route, pipe_through: pipe_through} =
+                 Phoenix.Router.route_info(Router, "GET", path, "host01.example.com")
+
+        refute route =~ "*"
+
+        if String.ends_with?(path, "/statement.pdf") do
+          assert pipe_through == [:api_auth_any_format, :rate_limit_api_user]
+        else
+          assert pipe_through == [:api_key_auth, :rate_limit_api_user]
+        end
       end
 
-      for {method, path} <- [
-            {"POST", "/api/v1/billing/accounts"},
-            {"PATCH", "/api/v1/billing/accounts/#{id}"},
-            {"DELETE", "/api/v1/billing/accounts/#{id}"},
-            {"POST", "/api/v1/billing/accounts/#{id}/periods/finalize"},
-            {"POST", "/api/v1/billing/periods/#{id}/send"},
-            {"POST", "/api/v1/accounting/billing-periods/#{id}/email-statement"},
-            {"POST", "/api/v1/power/topology/edges"},
-            {"DELETE", "/api/v1/power/topology/edges/#{id}"},
-            {"POST", "/api/v1/power/billing-accounts"},
-            {"POST", "/api/v1/power/billing-accounts/#{id}/periods/finalize"}
-          ] do
+      mutation_requests = [
+        {"POST", "/api/v1/billing/accounts"},
+        {"PATCH", "/api/v1/billing/accounts/#{id}"},
+        {"DELETE", "/api/v1/billing/accounts/#{id}"},
+        {"POST", "/api/v1/billing/accounts/#{id}/ports"},
+        {"DELETE", "/api/v1/billing/accounts/#{id}/ports/#{port_id}"},
+        {"POST", "/api/v1/billing/accounts/#{id}/periods/finalize"},
+        {"POST", "/api/v1/billing/periods/#{id}/send"},
+        {"POST", "/api/v1/accounting/backbone-groups"},
+        {"POST", "/api/v1/accounting/billing-periods/#{id}/email-statement"},
+        {"POST", "/api/v1/power/topology/edges"},
+        {"DELETE", "/api/v1/power/topology/edges/#{id}"},
+        {"POST", "/api/v1/power/accounts"},
+        {"POST", "/api/v1/power/billing-accounts"},
+        {"POST", "/api/v1/power/billing-accounts/#{id}/periods/finalize"},
+        {"POST", "/api/v1/power/billing-periods/#{id}/send"}
+      ]
+
+      for {method, path} <- mutation_requests do
         assert run(method, path, "accounting.read").status == 403,
                "expected accounting.read to be refused #{method} #{path}"
 
         refute run(method, path, "accounting.manage").halted,
                "expected accounting.manage to pass #{method} #{path}"
+
+        assert run(method, path, "visibility.read").status == 403
+        assert run(method, path, "mobile").status == 403
+      end
+
+      # Verify PDF statement routes through the actual :api_auth_any_format RequireConfigurationScope gate
+      active_scope = %Scope{user: %{id: Ecto.UUID.generate(), status: :active}}
+
+      for pdf_path <- [
+            "/api/v1/billing/periods/#{id}/statement.pdf",
+            "/api/v1/power/billing-periods/#{id}/statement.pdf"
+          ] do
+        for allowed_scope <- ["accounting.read", "accounting.manage", "read"] do
+          conn =
+            "GET"
+            |> build_conn(pdf_path, nil)
+            |> assign(:current_scope, active_scope)
+            |> assign(:oauth_token_scope, allowed_scope)
+            |> RequireConfigurationScope.call(path_prefixes: [["api"], ["topology"]])
+
+          refute conn.halted, "expected #{allowed_scope} to pass any-format gate for #{pdf_path}"
+        end
+
+        for denied_scope <- ["visibility.read", "mobile", "dashboard.publish"] do
+          conn =
+            "GET"
+            |> build_conn(pdf_path, nil)
+            |> assign(:current_scope, active_scope)
+            |> assign(:oauth_token_scope, denied_scope)
+            |> RequireConfigurationScope.call(path_prefixes: [["api"], ["topology"]])
+
+          assert conn.halted, "expected #{denied_scope} to be refused on any-format gate for #{pdf_path}"
+          assert conn.status == 403
+        end
+      end
+
+      # Ensure every allowlisted accounting.read and accounting.manage route was exercised above
+      all_requests = Enum.map(read_paths, &{"GET", &1}) ++ mutation_requests
+
+      for scope_name <- ["accounting.read", "accounting.manage"],
+          {method, matcher} <- NarrowScopes.routes(scope_name) do
+        assert Enum.any?(all_requests, fn {verb, path} -> verb == method and path =~ matcher end),
+               "missing test request for #{scope_name} #{method} #{inspect(matcher)}"
       end
 
       assert "accounting.read" in NarrowScopes.cli()

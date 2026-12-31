@@ -6,6 +6,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   use this module for the `Oban.Plugins.Cron` entries common to both entry points.
   """
 
+  alias ServiceRadar.Accounting.PeriodCloseWorker
   alias ServiceRadar.Camera.PtzAuditPruneWorker
   alias ServiceRadar.Camera.RelaySessionReaperWorker
   alias ServiceRadar.Camera.SnapshotPruneWorker
@@ -110,6 +111,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"* * * * *", MapperScheduleWorker, queue: :monitoring},
       {"*/5 * * * *", LeasePassWorker, queue: :maintenance},
       {"*/5 * * * *", WebPropertyDiscoveryWorker, queue: :maintenance},
+      {"5 0 * * *", PeriodCloseWorker, args: %{"mode" => "sweep"}, queue: :maintenance},
       {"* * * * *", SettingsBackupExportScheduler,
        queue: :maintenance,
        priority: 0,

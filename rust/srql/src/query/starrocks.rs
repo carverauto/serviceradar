@@ -201,6 +201,12 @@ fn dataset_for(entity: &Entity) -> Option<Dataset> {
             scope: Some(RPERF_METRIC_TYPE_SCOPE),
             hourly: Some(METRIC_HOURLY),
         }),
+        Entity::PowerMetrics => Some(Dataset {
+            raw_table: "timeseries_metrics",
+            time_column: "timestamp",
+            scope: Some(POWER_METRIC_SCOPE),
+            hourly: None,
+        }),
         Entity::Logs => Some(Dataset {
             raw_table: "logs",
             time_column: "timestamp",
@@ -242,6 +248,7 @@ const ATTRIBUTED_FLOW_SCOPE: &str = "event_type = 'attributed_flow'";
 const SNMP_METRIC_SCOPE: &str = "metric_type = 'snmp'";
 const GNMI_METRIC_SCOPE: &str = "metric_type = 'gnmi'";
 const RPERF_METRIC_TYPE_SCOPE: &str = "metric_type = 'rperf'";
+const POWER_METRIC_SCOPE: &str = "metric_type = 'snmp' AND (metric_name LIKE 'ups%' OR metric_name LIKE 'rPDU%' OR metric_name LIKE 'xups%' OR metric_name LIKE 'lgpPwr%' OR metric_name LIKE 'raritan%' OR get_json_string(metadata, '$.telemetry_class') = 'power')";
 
 // Mirrors the CNPG ocsf_events discriminators in query/events/query.rs.
 const SECURITY_FINDINGS_SCOPE: &str = "category_uid = 2";

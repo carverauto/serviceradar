@@ -3985,14 +3985,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "dire_decisions" => "identity_decisions",
     "deduplication_task" => "deduplication_tasks",
     "dedup_tasks" => "deduplication_tasks",
-    "identity_deduplication_tasks" => "deduplication_tasks",
-    "billing_account" => "billing_accounts",
-    "billing_period" => "billing_periods",
-    "power_topology_edges" => "power_topology",
-    "power_billing_account" => "power_billing_accounts",
-    "power_metric" => "power_metrics",
-    "ups_metrics" => "power_metrics",
-    "pdu_metrics" => "power_metrics"
+    "identity_deduplication_tasks" => "deduplication_tasks"
   }
 
   @aliases_by_entity @entity_aliases

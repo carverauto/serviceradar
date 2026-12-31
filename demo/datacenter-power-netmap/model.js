@@ -9,16 +9,91 @@ const LAYER_ORDER = [
   "device",
 ]
 
+function isEnergyCounter(name, unit) {
+  return (
+    unit === "kwh" ||
+    unit === "wh" ||
+    name.includes("kwh") ||
+    name.includes("energy") ||
+    name.endsWith("wh")
+  )
+}
+
+function isDemandMetric(name, unit) {
+  if (isEnergyCounter(name, unit)) return false
+  if (name.includes("powerfactor") || name.includes("apparent") || unit === "kva" || unit === "va") {
+    return false
+  }
+  return unit === "kw" || unit === "w" || name.includes("kw") || name.includes("watts") || name.includes("power")
+}
+
+function isFaultMetric(name) {
+  return (
+    name.includes("alarm") ||
+    name.includes("fault") ||
+    name === "upsbatterystatus" ||
+    name === "upsoutputsource"
+  )
+}
+
+function isFaultReading(name, value) {
+  if (name === "upsbatterystatus") return value > 2
+  if (name === "upsoutputsource") return value === 5 || value === 4
+  return value > 0
+}
+
+function normalizeKw(value, name, unit) {
+  if (unit === "kw" || (name.includes("kw") && !name.includes("kwh"))) {
+    return value
+  }
+  return value / 1000
+}
+
+function sampleTimeMs(row) {
+  const raw = row?.timestamp ?? row?.time ?? 0
+  if (typeof raw === "number") return raw
+  const parsed = Date.parse(String(raw))
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
 export function buildPowerNetMap(edges, metrics) {
   const safeEdges = Array.isArray(edges) ? edges : []
   const safeMetrics = Array.isArray(metrics) ? metrics : []
-  const loadByDevice = new Map()
 
+  // Keep only the latest reading per (device_id, metric_name, phase) so repeated polls never inflate demand.
+  const latestBySeries = new Map()
   for (const row of safeMetrics) {
-    if (!row?.device_id) continue
-    const prev = loadByDevice.get(row.device_id) || 0
-    if (String(row.metric_name || "").toLowerCase().includes("kw")) {
-      loadByDevice.set(row.device_id, prev + Number(row.value || 0))
+    if (!row?.device_id || !row?.metric_name) continue
+    const phase = row?.metadata?.power_phase || "total"
+    const seriesKey = `${row.device_id}|${row.metric_name}|${phase}`
+    const ts = sampleTimeMs(row)
+    const prev = latestBySeries.get(seriesKey)
+    if (!prev || ts >= prev.ts) {
+      latestBySeries.set(seriesKey, { ts, row })
+    }
+  }
+
+  const demandByDevice = new Map()
+  const faultByDevice = new Map()
+
+  for (const { row } of latestBySeries.values()) {
+    const dev = row.device_id
+    const name = String(row.metric_name || "").toLowerCase()
+    const unit = String(row.metadata?.power_unit || row.unit || "").toLowerCase()
+    const val = Number(row.value)
+    if (!Number.isFinite(val)) continue
+
+    if (isFaultMetric(name) && isFaultReading(name, val)) {
+      faultByDevice.set(dev, true)
+      continue
+    }
+
+    if (isDemandMetric(name, unit)) {
+      const kw = Math.max(0, normalizeKw(val, name, unit))
+      const cur = demandByDevice.get(dev) || { kw: 0, count: 0 }
+      cur.kw += kw
+      cur.count += 1
+      demandByDevice.set(dev, cur)
     }
   }
 
@@ -30,39 +105,81 @@ export function buildPowerNetMap(edges, metrics) {
     ]) {
       if (!nodeMap.has(uid)) {
         const layer = Math.max(0, LAYER_ORDER.indexOf(kind))
+        const demand = demandByDevice.get(uid)
+        const hasTelemetry = Boolean(demand && demand.count > 0)
+        const fault = Boolean(faultByDevice.get(uid))
         nodeMap.set(uid, {
           uid,
           kind,
           label,
           layer,
-          loadKw: Number((loadByDevice.get(uid) || 0).toFixed(2)),
+          hasTelemetry,
+          fault,
+          loadKw: hasTelemetry ? Number(demand.kw.toFixed(2)) : null,
+          state: fault ? "critical" : hasTelemetry ? "ok" : "unknown",
         })
       }
     }
   }
 
+  const sortedNodes = [...nodeMap.values()].sort(
+    (a, b) => a.layer - b.layer || a.uid.localeCompare(b.uid),
+  )
+
+  // Assign deterministic layered (x, y) layout coordinates for SVG rendering.
+  const layersPresent = [...new Set(sortedNodes.map((n) => n.layer))].sort((a, b) => a - b)
+  const layerColIndex = new Map(layersPresent.map((layer, idx) => [layer, idx]))
+  const rowCounter = new Map()
+  const positionedNodes = sortedNodes.map((node) => {
+    const col = layerColIndex.get(node.layer) || 0
+    const rowIdx = rowCounter.get(col) || 0
+    rowCounter.set(col, rowIdx + 1)
+    return {
+      ...node,
+      x: 40 + col * 210,
+      y: 44 + rowIdx * 96,
+    }
+  })
+
+  const posByUid = new Map(positionedNodes.map((n) => [n.uid, n]))
+
   const enrichedEdges = safeEdges.map((e) => {
-    const targetLoad = loadByDevice.get(e.target_uid) || 0
+    const targetNode = posByUid.get(e.target_uid)
+    const sourceNode = posByUid.get(e.source_uid)
+    const hasTelemetry = Boolean(targetNode?.hasTelemetry)
+    const targetLoad = hasTelemetry ? targetNode.loadKw : null
     const rated = Number(e.rated_kw || 0)
-    const utilizationPct = rated > 0 ? Math.min(100, (targetLoad / rated) * 100) : 0
+    const utilizationPct =
+      hasTelemetry && rated > 0 ? Number(Math.min(100, (targetLoad / rated) * 100).toFixed(1)) : null
+    const fault = Boolean(targetNode?.fault || sourceNode?.fault)
+
+    let state = "unknown"
+    if (fault) {
+      state = "critical"
+    } else if (hasTelemetry) {
+      state =
+        utilizationPct !== null && utilizationPct >= 90
+          ? "critical"
+          : utilizationPct !== null && utilizationPct >= 75
+            ? "warning"
+            : "ok"
+    }
+
     return {
       ...e,
-      utilizationPct: Number(utilizationPct.toFixed(1)),
-      state: utilizationPct >= 90 ? "critical" : utilizationPct >= 75 ? "warning" : "ok",
+      hasTelemetry,
+      loadKw: targetLoad,
+      utilizationPct,
+      state,
+      x1: (sourceNode?.x || 0) + 150,
+      y1: (sourceNode?.y || 0) + 28,
+      x2: targetNode?.x || 0,
+      y2: (targetNode?.y || 0) + 28,
     }
   })
 
   return {
-    nodes: [...nodeMap.values()].sort((a, b) => a.layer - b.layer || a.uid.localeCompare(b.uid)),
+    nodes: positionedNodes,
     edges: enrichedEdges,
   }
-}
-
-export function phaseImbalancePct(currents) {
-  const vals = (Array.isArray(currents) ? currents : []).map(Number).filter((v) => Number.isFinite(v) && v >= 0)
-  if (vals.length < 2) return 0
-  const mean = vals.reduce((a, b) => a + b, 0) / vals.length
-  if (mean <= 0) return 0
-  const maxDev = Math.max(...vals.map((v) => Math.abs(v - mean)))
-  return Number(((maxDev / mean) * 100).toFixed(2))
 }

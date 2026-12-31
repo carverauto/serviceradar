@@ -262,6 +262,7 @@ ASYNC_INTEGRATION_SRCS = [
 ]
 
 SERIAL_INTEGRATION_MODULE_COUNTS = {
+    "test/serviceradar/accounting/accounting_persistence_db_test.exs": 1,
     "test/serviceradar/camera/access_db_test.exs": 1,
     "test/serviceradar/camera/lifecycle_db_test.exs": 1,
     "test/serviceradar/camera/ptz_session_db_test.exs": 1,

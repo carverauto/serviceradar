@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   @moduledoc """
   Traffic Accounting & 95th-Percentile Billing LiveView.
 
-  Delegates all mutations, calculations, PDF retrieval, and email dispatch to
+  Delegates all reads, calculations, PDF retrieval, and email dispatch to
   the shared `ServiceRadar.Accounting` domain services under `accounting.view`,
   `accounting.manage`, and `accounting.statements.send` RBAC checks.
   """
@@ -30,8 +30,15 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
       |> assign(:can_send?, can_send?)
       |> assign(:accounts, [])
       |> assign(:selected_account, nil)
+      |> assign(:comparison, nil)
       |> assign(:periods, [])
       |> assign(:backbone_groups, [])
+      |> assign(:selected_group, nil)
+      |> assign(:backbone_series, nil)
+      |> assign(:selected_interface_uid, nil)
+      |> assign(:dual_axis, nil)
+      |> assign(:load_error, nil)
+      |> assign(:telemetry_error, nil)
       |> assign(:email_modal_period, nil)
       |> assign(:email_form, to_form(%{"recipients" => "", "notes" => ""}, as: :statement))
 
@@ -52,14 +59,46 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
 
       case TrafficService.get_account(id, actor: actor) do
         {:ok, account} ->
-          periods = load_periods(account.id, actor)
-          {:noreply, socket |> assign(:selected_account, account) |> assign(:periods, periods)}
+          socket =
+            socket
+            |> assign(:selected_account, account)
+            |> load_account_comparison(account.id, actor)
+            |> maybe_load_first_interface(account)
 
-        {:error, _} ->
+          {:noreply, socket}
+
+        {:error, :not_found} ->
           {:noreply, put_flash(socket, :error, "Billing account not found.")}
+
+        {:error, reason} ->
+          {:noreply, assign(socket, :load_error, "Unable to load billing account: #{inspect(reason)}")}
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized to view billing accounts.")}
+    end
+  end
+
+  @impl true
+  def handle_event("select_backbone_group", %{"id" => id}, socket) do
+    if socket.assigns.can_view? do
+      group = Enum.find(socket.assigns.backbone_groups, &(&1.id == id))
+
+      if group do
+        {:noreply, load_backbone_series(assign(socket, :selected_group, group), actor_from(socket))}
+      else
+        {:noreply, put_flash(socket, :error, "Backbone group not found.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Not authorized to view backbone analytics.")}
+    end
+  end
+
+  @impl true
+  def handle_event("select_interface", %{"uid" => uid}, socket) do
+    if socket.assigns.can_view? do
+      {:noreply, load_dual_axis(socket, uid)}
+    else
+      {:noreply, put_flash(socket, :error, "Not authorized to view interface analytics.")}
     end
   end
 
@@ -140,6 +179,24 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
           </div>
         </div>
 
+        <%= if @load_error do %>
+          <div
+            id="accounting-load-error"
+            class="rounded-lg border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-700"
+          >
+            {@load_error}
+          </div>
+        <% end %>
+
+        <%= if @telemetry_error do %>
+          <div
+            id="accounting-telemetry-error"
+            class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-800"
+          >
+            {@telemetry_error}
+          </div>
+        <% end %>
+
         <%= if not @can_view? do %>
           <div
             id="accounting-unauthorized"
@@ -178,7 +235,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                     >
                       <div class="flex items-center justify-between gap-2">
                         <span class="font-medium text-sr-ink">{account.name}</span>
-                        <span class="rounded px-1.5 py-0.5 text-xs font-mono text-sr-muted border border-sr-line">
+                        <span class="rounded border border-sr-line px-1.5 py-0.5 font-mono text-xs text-sr-muted">
                           {account.calculation_method}
                         </span>
                       </div>
@@ -195,13 +252,20 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
               id="billing-periods-panel"
               class="rounded-lg border border-sr-line bg-sr-surface p-4 lg:col-span-2"
             >
-              <div class="flex items-center justify-between">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-                  12-Period Statement History
+                  Current &amp; 12-Prior Period Comparison
                   <%= if @selected_account do %>
                     &middot; <span class="text-sr-ink">{@selected_account.name}</span>
                   <% end %>
                 </h2>
+                <%= if @comparison do %>
+                  <div class="flex flex-wrap items-center gap-3 text-xs text-sr-muted">
+                    <span>In Total: <strong class="text-sr-ink">{format_bytes(@comparison.total_in_bytes)}</strong></span>
+                    <span>Out Total: <strong class="text-sr-ink">{format_bytes(@comparison.total_out_bytes)}</strong></span>
+                    <span>Peak 95th: <strong class="text-sr-ink">{format_bps(@comparison.max_p95_billable_bps)}</strong></span>
+                  </div>
+                <% end %>
               </div>
 
               <%= if @periods == [] do %>
@@ -209,14 +273,34 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   No billing periods recorded for this account yet.
                 </p>
               <% else %>
+                <div id="period-comparison-chart" class="mt-3 rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
+                  <svg viewBox="0 0 640 120" class="h-28 w-full" role="img" aria-label="12-period billable comparison">
+                    <%= for {bar, idx} <- Enum.with_index(period_bars(@periods)) do %>
+                      <rect
+                        x={bar.x}
+                        y={bar.y}
+                        width={bar.w}
+                        height={bar.h}
+                        rx="2"
+                        fill={if(bar.overage?, do: "#dc2626", else: "#2563eb")}
+                      />
+                      <text x={bar.x + bar.w / 2} y="114" text-anchor="middle" font-size="8" fill="#64748b">
+                        {bar.label}
+                      </text>
+                      <title>Period {idx + 1}: {bar.label} - {format_bps(bar.bps)}</title>
+                    <% end %>
+                  </svg>
+                </div>
+
                 <div class="mt-3 overflow-x-auto">
                   <table class="w-full text-left text-sm">
                     <thead class="border-b border-sr-line text-xs uppercase text-sr-muted">
                       <tr>
                         <th class="py-2 pr-3">Period</th>
                         <th class="py-2 pr-3">95th Billable</th>
-                        <th class="py-2 pr-3">CDR</th>
-                        <th class="py-2 pr-3">Overage</th>
+                        <th class="py-2 pr-3">In Transfer</th>
+                        <th class="py-2 pr-3">Out Transfer</th>
+                        <th class="py-2 pr-3">CDR / Overage</th>
                         <th class="py-2 pr-3">Buckets</th>
                         <th class="py-2 text-right">Statement</th>
                       </tr>
@@ -230,8 +314,11 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                           <td class="py-2 pr-3 font-medium text-sr-ink">
                             {format_bps(period.p95_billable_bps)}
                           </td>
-                          <td class="py-2 pr-3 text-sr-muted">
-                            {format_bps(period.commitment_bps)}
+                          <td class="py-2 pr-3 font-mono text-xs text-sr-ink">
+                            {format_bytes(period.total_in_bytes)}
+                          </td>
+                          <td class="py-2 pr-3 font-mono text-xs text-sr-ink">
+                            {format_bytes(period.total_out_bytes)}
                           </td>
                           <td class="py-2 pr-3">
                             <%= if period.overage_bps > 0 do %>
@@ -240,7 +327,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                               </span>
                             <% else %>
                               <span class="rounded bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-600">
-                                Within CDR
+                                Within {format_bps(period.commitment_bps)}
                               </span>
                             <% end %>
                           </td>
@@ -285,26 +372,192 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
 
           <section
             id="backbone-groups-panel"
-            class="rounded-lg border border-sr-line bg-sr-surface p-4"
+            class="rounded-lg border border-sr-line bg-sr-surface p-4 space-y-4"
           >
-            <h2 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
-              Aggregated Backbone Capacity Groups
-            </h2>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
+                Aggregated Backbone Capacity &amp; Arc Gauges
+              </h2>
+              <div class="flex flex-wrap gap-2">
+                <%= for group <- @backbone_groups do %>
+                  <button
+                    id={"backbone-group-#{group.id}"}
+                    type="button"
+                    phx-click="select_backbone_group"
+                    phx-value-id={group.id}
+                    class={[
+                      "rounded-md border px-2.5 py-1 text-xs font-medium transition",
+                      if(@selected_group && @selected_group.id == group.id,
+                        do: "border-sr-brand bg-sr-brand/10 text-sr-ink",
+                        else: "border-sr-line text-sr-muted hover:border-sr-brand/50"
+                      )
+                    ]}
+                  >
+                    {group.name}
+                  </button>
+                <% end %>
+              </div>
+            </div>
+
             <%= if @backbone_groups == [] do %>
-              <p class="mt-2 text-sm text-sr-muted">
+              <p class="text-sm text-sr-muted">
                 No backbone groups configured. Create groups via <code class="font-mono">POST /api/v1/accounting/backbone-groups</code>.
               </p>
             <% else %>
-              <div class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-                <%= for group <- @backbone_groups do %>
+              <%= if @backbone_series do %>
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-4">
                   <div class="rounded-md border border-sr-line p-3">
-                    <div class="font-medium text-sr-ink">{group.name}</div>
-                    <p class="mt-1 text-xs text-sr-muted">
-                      {group.description || "Multi-port aggregate group"}
-                    </p>
+                    <div class="text-xs uppercase text-sr-muted">Combined Now (In / Out)</div>
+                    <div class="mt-1 text-base font-semibold text-sr-ink">
+                      {format_bps(@backbone_series.combined.now_in_bps)} / {format_bps(@backbone_series.combined.now_out_bps)}
+                    </div>
                   </div>
+                  <div class="rounded-md border border-sr-line p-3">
+                    <div class="text-xs uppercase text-sr-muted">Combined 95th Billable</div>
+                    <div class="mt-1 text-base font-semibold text-sr-ink">
+                      {format_bps(@backbone_series.combined.p95_billable_bps)}
+                    </div>
+                  </div>
+                  <div class="rounded-md border border-sr-line p-3">
+                    <div class="text-xs uppercase text-sr-muted">Combined Max (In)</div>
+                    <div class="mt-1 text-base font-semibold text-sr-ink">
+                      {format_bps(@backbone_series.combined.max_in_bps)}
+                    </div>
+                  </div>
+                  <div id="backbone-arc-gauge" class="rounded-md border border-sr-line p-3 flex items-center justify-between">
+                    <div>
+                      <div class="text-xs uppercase text-sr-muted">95th / Peak Ratio</div>
+                      <div class="mt-1 text-base font-semibold text-sr-ink">
+                        {backbone_utilization_pct(@backbone_series)}%
+                      </div>
+                    </div>
+                    <svg viewBox="0 0 100 60" class="h-12 w-20" role="img" aria-label="Utilization arc gauge">
+                      <path d="M 10 50 A 40 40 0 0 1 90 50" fill="none" stroke="#cbd5e1" stroke-width="8" stroke-linecap="round" />
+                      <path
+                        d={arc_svg_path(backbone_utilization_pct(@backbone_series))}
+                        fill="none"
+                        stroke="#2563eb"
+                        stroke-width="8"
+                        stroke-linecap="round"
+                      />
+                    </svg>
+                  </div>
+                </div>
+
+                <div id="backbone-stacked-chart" class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
+                  <div class="mb-2 text-xs font-medium text-sr-muted">
+                    Aggregated Throughput Trend (Inbound &amp; Outbound bps)
+                  </div>
+                  <svg viewBox="0 0 640 160" class="h-40 w-full" role="img" aria-label="Aggregated backbone throughput chart">
+                    <rect x="20" y="10" width="600" height="130" fill="none" stroke="#cbd5e1" stroke-width="0.75" />
+                    <%= if @backbone_series.series != [] do %>
+                      <polyline
+                        fill="none"
+                        stroke="#2563eb"
+                        stroke-width="2"
+                        points={series_polyline(@backbone_series.series, :in_bps, 600, 130, 20, 10)}
+                      />
+                      <polyline
+                        fill="none"
+                        stroke="#10b981"
+                        stroke-width="1.8"
+                        points={series_polyline(@backbone_series.series, :out_bps, 600, 130, 20, 10)}
+                      />
+                    <% end %>
+                  </svg>
+                </div>
+
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead class="border-b border-sr-line uppercase text-sr-muted">
+                      <tr>
+                        <th class="py-2 pr-3">Link</th>
+                        <th class="py-2 pr-3">Now (In / Out)</th>
+                        <th class="py-2 pr-3">Avg (In / Out)</th>
+                        <th class="py-2 pr-3">Max (In / Out)</th>
+                        <th class="py-2 pr-3">95th</th>
+                        <th class="py-2">Total Transfer</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-sr-line">
+                      <%= for link <- @backbone_series.links do %>
+                        <tr>
+                          <td class="py-2 pr-3 font-mono text-sr-ink">{link.port_key}</td>
+                          <td class="py-2 pr-3">{format_bps(link.now_in_bps)} / {format_bps(link.now_out_bps)}</td>
+                          <td class="py-2 pr-3">{format_bps(link.avg_in_bps)} / {format_bps(link.avg_out_bps)}</td>
+                          <td class="py-2 pr-3">{format_bps(link.max_in_bps)} / {format_bps(link.max_out_bps)}</td>
+                          <td class="py-2 pr-3 font-medium">{format_bps(link.p95_billable_bps)}</td>
+                          <td class="py-2">{format_bytes(link.total_in_bytes + link.total_out_bytes)}</td>
+                        </tr>
+                      <% end %>
+                    </tbody>
+                  </table>
+                </div>
+              <% end %>
+            <% end %>
+          </section>
+
+          <section
+            id="dual-axis-panel"
+            class="rounded-lg border border-sr-line bg-sr-surface p-4 space-y-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
+                Dual-Axis Interface Traffic &amp; Errors/Discards
+              </h2>
+              <div class="flex flex-wrap gap-2">
+                <%= for iface <- selectable_interfaces(@selected_account, @selected_group) do %>
+                  <button
+                    type="button"
+                    phx-click="select_interface"
+                    phx-value-uid={iface}
+                    class={[
+                      "rounded-md border px-2 py-0.5 font-mono text-xs",
+                      if(@selected_interface_uid == iface,
+                        do: "border-sr-brand bg-sr-brand/10 text-sr-ink",
+                        else: "border-sr-line text-sr-muted hover:border-sr-brand/50"
+                      )
+                    ]}
+                  >
+                    {iface}
+                  </button>
                 <% end %>
               </div>
+            </div>
+
+            <%= if @dual_axis && @dual_axis.points != [] do %>
+              <div id="dual-axis-chart" class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3">
+                <div class="mb-2 flex items-center justify-between text-xs text-sr-muted">
+                  <span>Left axis: Traffic (bps) &middot; Blue In / Green Out</span>
+                  <span>Right axis: Errors &amp; Discards (pkt/s) &middot; Red</span>
+                </div>
+                <svg viewBox="0 0 640 150" class="h-36 w-full" role="img" aria-label="Dual-axis traffic and error rate chart">
+                  <rect x="20" y="10" width="600" height="120" fill="none" stroke="#cbd5e1" stroke-width="0.75" />
+                  <polyline
+                    fill="none"
+                    stroke="#2563eb"
+                    stroke-width="2"
+                    points={series_polyline(@dual_axis.points, :in_bps, 600, 120, 20, 10)}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#10b981"
+                    stroke-width="1.6"
+                    points={series_polyline(@dual_axis.points, :out_bps, 600, 120, 20, 10)}
+                  />
+                  <polyline
+                    fill="none"
+                    stroke="#dc2626"
+                    stroke-width="1.5"
+                    stroke-dasharray="4 2"
+                    points={dual_axis_error_polyline(@dual_axis.points, 600, 120, 20, 10)}
+                  />
+                </svg>
+              </div>
+            <% else %>
+              <p class="text-sm text-sr-muted">
+                Select a member interface to view traffic throughput paired with error and discard rates.
+              </p>
             <% end %>
           </section>
 
@@ -315,7 +568,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
             >
               <div class="w-full max-w-lg rounded-lg border border-sr-line bg-sr-surface p-6 shadow-xl">
                 <h3 class="text-lg font-semibold text-sr-ink">Email PDF Usage Statement</h3>
-                <p class="mt-1 text-xs font-mono text-sr-muted">
+                <p class="mt-1 font-mono text-xs text-sr-muted">
                   Period: {Date.to_iso8601(DateTime.to_date(@email_modal_period.period_start))} &middot; SHA-256: {String.slice(
                     @email_modal_period.statement_sha256 || "",
                     0,
@@ -368,33 +621,207 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   defp load_data(socket) do
     actor = actor_from(socket)
 
-    accounts =
+    {accounts, accounts_err} =
       case TrafficService.list_accounts(actor: actor) do
-        {:ok, list} -> list
-        _ -> []
+        {:ok, list} -> {list, nil}
+        {:error, reason} -> {[], "Unable to load billing accounts: #{inspect(reason)}"}
       end
 
-    groups =
+    {groups, groups_err} =
       case TrafficService.list_backbone_groups(actor: actor) do
-        {:ok, list} -> list
-        _ -> []
+        {:ok, list} -> {list, nil}
+        {:error, reason} -> {[], "Unable to load backbone groups: #{inspect(reason)}"}
       end
 
     selected = socket.assigns[:selected_account] || List.first(accounts)
-    periods = if selected, do: load_periods(selected.id, actor), else: []
+    selected_group = socket.assigns[:selected_group] || List.first(groups)
 
-    socket
-    |> assign(:accounts, accounts)
-    |> assign(:selected_account, selected)
-    |> assign(:periods, periods)
-    |> assign(:backbone_groups, groups)
+    socket =
+      socket
+      |> assign(:accounts, accounts)
+      |> assign(:selected_account, selected)
+      |> assign(:backbone_groups, groups)
+      |> assign(:selected_group, selected_group)
+      |> assign(:load_error, accounts_err || groups_err)
+      |> assign(:telemetry_error, nil)
+
+    socket =
+      if selected do
+        socket
+        |> load_account_comparison(selected.id, actor)
+        |> maybe_load_first_interface(selected)
+      else
+        socket |> assign(:comparison, nil) |> assign(:periods, [])
+      end
+
+    if selected_group do
+      load_backbone_series(socket, actor)
+    else
+      assign(socket, :backbone_series, nil)
+    end
   end
 
-  defp load_periods(account_id, actor) do
-    case TrafficService.list_periods(account_id, actor: actor, limit: 12) do
-      {:ok, list} -> list
-      _ -> []
+  defp load_account_comparison(socket, account_id, actor) do
+    case TrafficService.twelve_period_comparison(account_id, actor: actor) do
+      {:ok, comparison} ->
+        socket
+        |> assign(:comparison, comparison)
+        |> assign(:periods, Enum.reverse(comparison.periods))
+
+      {:error, reason} ->
+        socket
+        |> assign(:comparison, nil)
+        |> assign(:periods, [])
+        |> assign(:load_error, "Unable to load billing periods: #{inspect(reason)}")
     end
+  end
+
+  defp load_backbone_series(socket, actor) do
+    group = socket.assigns.selected_group
+    end_dt = DateTime.utc_now()
+    start_dt = DateTime.add(end_dt, -86_400, :second)
+
+    case TrafficService.backbone_group_series(group.id, start_dt, end_dt, actor: actor) do
+      {:ok, series} ->
+        socket
+        |> assign(:backbone_series, series)
+        |> assign(:telemetry_error, nil)
+
+      {:error, reason} ->
+        socket
+        |> assign(:backbone_series, nil)
+        |> assign(:telemetry_error, "Backbone telemetry unavailable: #{inspect(reason)}")
+    end
+  end
+
+  defp maybe_load_first_interface(socket, account) do
+    first_iface =
+      case account.port_members do
+        [%{interface_uid: uid} | _] when is_binary(uid) -> uid
+        _ -> nil
+      end
+
+    if first_iface do
+      load_dual_axis(socket, first_iface)
+    else
+      socket |> assign(:selected_interface_uid, nil) |> assign(:dual_axis, nil)
+    end
+  end
+
+  defp load_dual_axis(socket, interface_uid) do
+    end_dt = DateTime.utc_now()
+    start_dt = DateTime.add(end_dt, -86_400, :second)
+
+    case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt) do
+      {:ok, dual} ->
+        socket
+        |> assign(:selected_interface_uid, interface_uid)
+        |> assign(:dual_axis, dual)
+        |> assign(:telemetry_error, nil)
+
+      {:error, reason} ->
+        socket
+        |> assign(:selected_interface_uid, interface_uid)
+        |> assign(:dual_axis, nil)
+        |> assign(:telemetry_error, "Interface telemetry unavailable: #{inspect(reason)}")
+    end
+  end
+
+  defp selectable_interfaces(account, group) do
+    account_ifaces =
+      case account do
+        %{port_members: list} when is_list(list) -> Enum.map(list, & &1.interface_uid)
+        _ -> []
+      end
+
+    group_ifaces =
+      case group do
+        %{members: %{"ports" => ports}} when is_list(ports) ->
+          Enum.map(ports, &Map.get(&1, "interface_uid", Map.get(&1, :interface_uid)))
+
+        _ ->
+          []
+      end
+
+    (account_ifaces ++ group_ifaces)
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  defp period_bars(periods) do
+    ordered = periods |> Enum.reverse() |> Enum.take(-13)
+    max_bps = ordered |> Enum.map(& &1.p95_billable_bps) |> Enum.max(fn -> 1 end) |> max(1)
+    slot_w = 600 / max(length(ordered), 1)
+    bar_w = max(12.0, slot_w * 0.62)
+
+    ordered
+    |> Enum.with_index()
+    |> Enum.map(fn {p, idx} ->
+      h = max(3.0, p.p95_billable_bps / max_bps * 92.0)
+
+      %{
+        x: Float.round(20 + idx * slot_w + (slot_w - bar_w) / 2, 1),
+        y: Float.round(102.0 - h, 1),
+        w: Float.round(bar_w, 1),
+        h: Float.round(h, 1),
+        bps: p.p95_billable_bps,
+        overage?: p.overage_bps > 0,
+        label: p.period_start |> DateTime.to_date() |> Date.to_iso8601() |> String.slice(0, 7)
+      }
+    end)
+  end
+
+  defp backbone_utilization_pct(%{combined: %{p95_billable_bps: p95, max_in_bps: max_in, max_out_bps: max_out}}) do
+    peak = max(max_in, max_out)
+
+    if peak > 0 do
+      Float.round(min(100.0, p95 / peak * 100.0), 1)
+    else
+      0.0
+    end
+  end
+
+  defp backbone_utilization_pct(_), do: 0.0
+
+  defp arc_svg_path(pct) do
+    clamped = max(0.0, min(100.0, pct * 1.0))
+    angle = :math.pi() * (1.0 - clamped / 100.0)
+    x = Float.round(50.0 + 40.0 * :math.cos(angle), 2)
+    y = Float.round(50.0 - 40.0 * :math.sin(angle), 2)
+    "M 10 50 A 40 40 0 0 1 #{x} #{y}"
+  end
+
+  defp series_polyline(series, key, width, height, pad_x, pad_y) do
+    vals = Enum.map(series, &Map.get(&1, key, 0))
+    max_v = vals |> Enum.max(fn -> 1 end) |> max(1)
+    count = max(length(vals) - 1, 1)
+
+    vals
+    |> Enum.with_index()
+    |> Enum.map_join(" ", fn {val, idx} ->
+      px = Float.round(pad_x + width * idx / count, 1)
+      py = Float.round(pad_y + height - val / max_v * height, 1)
+      "#{px},#{py}"
+    end)
+  end
+
+  defp dual_axis_error_polyline(points, width, height, pad_x, pad_y) do
+    vals =
+      Enum.map(points, fn p ->
+        Map.get(p, :in_errors_per_sec, 0.0) + Map.get(p, :out_errors_per_sec, 0.0) +
+          Map.get(p, :in_discards_per_sec, 0.0) + Map.get(p, :out_discards_per_sec, 0.0)
+      end)
+
+    max_v = vals |> Enum.max(fn -> 1.0 end) |> max(0.001)
+    count = max(length(vals) - 1, 1)
+
+    vals
+    |> Enum.with_index()
+    |> Enum.map_join(" ", fn {val, idx} ->
+      px = Float.round(pad_x + width * idx / count, 1)
+      py = Float.round(pad_y + height - val / max_v * height, 1)
+      "#{px},#{py}"
+    end)
   end
 
   defp parse_recipients(raw) do
@@ -437,4 +864,16 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
 
   defp format_bps(bps) when is_integer(bps), do: "#{bps} bps"
   defp format_bps(_), do: "0 bps"
+
+  defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_099_511_627_776,
+    do: "#{Float.round(bytes / 1_099_511_627_776, 2)} TiB"
+
+  defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_073_741_824,
+    do: "#{Float.round(bytes / 1_073_741_824, 2)} GiB"
+
+  defp format_bytes(bytes) when is_integer(bytes) and bytes >= 1_048_576,
+    do: "#{Float.round(bytes / 1_048_576, 2)} MiB"
+
+  defp format_bytes(bytes) when is_integer(bytes), do: "#{bytes} B"
+  defp format_bytes(_), do: "0 B"
 end

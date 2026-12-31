@@ -11,9 +11,11 @@ defmodule ServiceRadar.Accounting.TrafficService do
   alias ServiceRadar.Accounting.BillingPeriod
   alias ServiceRadar.Accounting.BillingPortMember
   alias ServiceRadar.Accounting.PercentileCalculator
+  alias ServiceRadar.Accounting.PeriodCloseWorker
   alias ServiceRadar.Accounting.StatementPdf
   alias ServiceRadar.Accounting.StatementStore
   alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
+  alias ServiceRadar.Analytics.StarRocks.MetricConsumers
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Repo
@@ -21,6 +23,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
   require Ash.Query
 
   @bucket_seconds PercentileCalculator.bucket_seconds()
+  @lookback_seconds PercentileCalculator.lookback_seconds()
 
   @doc "Lists all traffic billing accounts visible to `actor`."
   @spec list_accounts(keyword()) :: {:ok, [BillingAccount.t()]} | {:error, term()}
@@ -90,13 +93,26 @@ defmodule ServiceRadar.Accounting.TrafficService do
     end
   end
 
-  @doc "Lists up to 12 most recent periods for a billing account."
+  @doc "Lists up to `limit` most recent periods for a billing account."
   @spec list_periods(String.t(), keyword()) :: {:ok, [BillingPeriod.t()]} | {:error, term()}
   def list_periods(billing_account_id, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 13) |> min(120) |> max(1)
+
+    BillingPeriod
+    |> Ash.Query.for_read(:by_account, %{billing_account_id: billing_account_id})
+    |> Ash.Query.limit(limit)
+    |> Ash.read(ash_opts(opts))
+  end
+
+  @doc "Lists up to `limit` periods strictly preceding `before_start`."
+  @spec list_prior_periods(String.t(), DateTime.t(), keyword()) ::
+          {:ok, [BillingPeriod.t()]} | {:error, term()}
+  def list_prior_periods(billing_account_id, %DateTime{} = before_start, opts \\ []) do
     limit = opts |> Keyword.get(:limit, 12) |> min(120) |> max(1)
 
     BillingPeriod
     |> Ash.Query.for_read(:by_account, %{billing_account_id: billing_account_id})
+    |> Ash.Query.filter(period_start < ^before_start)
     |> Ash.Query.limit(limit)
     |> Ash.read(ash_opts(opts))
   end
@@ -115,9 +131,10 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   @doc """
-  Computes exact 95th-percentile billing stats, renders and persists the
-  immutable vector-chart PDF statement artifact, and inserts an immutable closed
-  `platform.billing_periods` row.
+  Computes exact 95th-percentile billing stats on the active telemetry backend
+  (CNPG `percentile_disc` or StarRocks `ROW_NUMBER + CEIL`), renders and
+  persists the immutable vector-chart PDF statement artifact and closed
+  `platform.billing_periods` row inside one database transaction.
 
   Idempotent for an already-closed `(billing_account_id, period_start, period_end)`
   window: returns the existing closed period unchanged.
@@ -130,7 +147,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
         %DateTime{} = period_end,
         opts \\ []
       ) do
-    with :ok <- validate_window(period_start, period_end) do
+    with :ok <- validate_aligned_window(period_start, period_end) do
       case existing_period(account.id, period_start, period_end, opts) do
         {:ok, %BillingPeriod{status: "closed"} = existing} ->
           {:ok, existing}
@@ -145,16 +162,20 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   @doc """
-  Lists 12-period comparison payload combining finalized snapshots.
+  Lists current + 12 prior periods comparison payload combining finalized snapshots.
   """
   @spec twelve_period_comparison(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def twelve_period_comparison(billing_account_id, opts \\ []) do
-    with {:ok, periods} <- list_periods(billing_account_id, Keyword.put(opts, :limit, 12)) do
+    with {:ok, periods} <- list_periods(billing_account_id, Keyword.put(opts, :limit, 13)) do
       ordered = Enum.reverse(periods)
+      current = List.last(ordered)
+      prior = if ordered == [], do: [], else: Enum.drop(ordered, -1)
 
       {:ok,
        %{
          billing_account_id: billing_account_id,
+         current_period: current,
+         prior_periods: prior,
          periods: ordered,
          total_in_bytes: Enum.reduce(ordered, 0, &(&1.total_in_bytes + &2)),
          total_out_bytes: Enum.reduce(ordered, 0, &(&1.total_out_bytes + &2)),
@@ -181,34 +202,40 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   @doc """
-  Computes aggregated backbone capacity series and `Now/Avg/Max/95th/Total`
-  summary table for a backbone group.
+  Computes aggregated backbone capacity series (per-link and combined) and
+  `Now/Avg/Max/95th/Total` summary table for a backbone group on the active backend.
   """
   @spec backbone_group_series(String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def backbone_group_series(group_id, %DateTime{} = start_dt, %DateTime{} = end_dt, opts \\ []) do
-    with {:ok, group} <- get_backbone_group(group_id, opts) do
+    with :ok <- validate_positive_window(start_dt, end_dt),
+         {:ok, group} <- get_backbone_group(group_id, opts) do
       ports = Map.get(group.members || %{}, "ports", [])
       member_keys = Enum.map(ports, &port_key_from_map/1)
 
-      samples =
-        Keyword.get(opts, :samples) || fetch_traffic_samples(ports, start_dt, end_dt, opts)
+      samples_res =
+        case Keyword.fetch(opts, :samples) do
+          {:ok, injected} -> {:ok, injected}
+          :error -> fetch_port_bucket_samples(ports, start_dt, end_dt, opts)
+        end
 
-      agg = PercentileCalculator.aggregate_backbone(samples, member_ports: member_keys)
+      with {:ok, samples} <- samples_res do
+        agg = PercentileCalculator.aggregate_backbone(samples, member_ports: member_keys)
 
-      {:ok,
-       Map.merge(agg, %{
-         group_id: group.id,
-         group_name: group.name,
-         window_start: DateTime.to_iso8601(start_dt),
-         window_end: DateTime.to_iso8601(end_dt)
-       })}
+        {:ok,
+         Map.merge(agg, %{
+           group_id: group.id,
+           group_name: group.name,
+           window_start: DateTime.to_iso8601(start_dt),
+           window_end: DateTime.to_iso8601(end_dt)
+         })}
+      end
     end
   end
 
   @doc """
   Returns dual-axis interface traffic (bps) paired with packet errors and
-  discards (err/s) for a single interface UID.
+  discards (err/s) derived from cumulative SNMP counters for a single interface UID.
   """
   @spec dual_axis_interface_series(String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -219,16 +246,23 @@ defmodule ServiceRadar.Accounting.TrafficService do
         opts \\ []
       )
       when is_binary(interface_uid) do
-    points =
-      Keyword.get(opts, :points) || fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts)
+    with :ok <- validate_positive_window(start_dt, end_dt) do
+      points_res =
+        case Keyword.fetch(opts, :points) do
+          {:ok, injected} -> {:ok, injected}
+          :error -> fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts)
+        end
 
-    {:ok,
-     %{
-       interface_uid: interface_uid,
-       window_start: DateTime.to_iso8601(start_dt),
-       window_end: DateTime.to_iso8601(end_dt),
-       points: points
-     }}
+      with {:ok, points} <- points_res do
+        {:ok,
+         %{
+           interface_uid: interface_uid,
+           window_start: DateTime.to_iso8601(start_dt),
+           window_end: DateTime.to_iso8601(end_dt),
+           points: points
+         }}
+      end
+    end
   end
 
   defp do_finalize_period(account, period_start, period_end, opts) do
@@ -238,30 +272,11 @@ defmodule ServiceRadar.Accounting.TrafficService do
         _ -> []
       end
 
-    member_keys = Enum.map(members, &"#{&1.device_uid}:#{&1.interface_uid}")
-
-    samples =
-      Keyword.get(opts, :samples) ||
-        fetch_traffic_samples(
-          Enum.map(
-            members,
-            &%{device_uid: &1.device_uid, interface_uid: &1.interface_uid, if_index: &1.if_index}
-          ),
-          period_start,
-          period_end,
-          opts
-        )
-
     expected_buckets = expected_bucket_count(period_start, period_end, opts)
 
     with {:ok, calc} <-
-           PercentileCalculator.compute(samples,
-             calculation_method: account.calculation_method,
-             commitment_bps: account.commitment_bps,
-             member_ports: member_keys,
-             expected_bucket_count: expected_buckets
-           ),
-         {:ok, history} <- list_periods(account.id, Keyword.put(opts, :limit, 11)) do
+           compute_period_stats(account, members, period_start, period_end, expected_buckets, opts),
+         {:ok, history} <- list_prior_periods(account.id, period_start, Keyword.put(opts, :limit, 12)) do
       billable_mbps = Decimal.div(Decimal.new(calc.p95_billable_bps), Decimal.new(1_000_000))
       estimated = Decimal.round(Decimal.mult(billable_mbps, account.rate_per_mbps), 4)
 
@@ -314,47 +329,443 @@ defmodule ServiceRadar.Accounting.TrafficService do
         })
 
       artifact_ref =
-        "accounting/traffic/#{account.id}/#{DateTime.to_unix(period_start)}-#{DateTime.to_unix(period_end)}.pdf"
+        "accounting/traffic/#{account.id}/#{DateTime.to_unix(period_start, :microsecond)}-#{DateTime.to_unix(period_end, :microsecond)}.pdf"
 
-      with {:ok, _stored} <-
-             StatementStore.put(artifact_ref, pdf_bytes,
-               put_fn: Keyword.get(opts, :put_fn),
-               metadata: %{"billing_account_id" => account.id, "period_label" => period_label}
-             ) do
-        now = Keyword.get(opts, :now, DateTime.utc_now())
+      now = Keyword.get(opts, :now, DateTime.utc_now())
 
-        attrs = %{
-          billing_account_id: account.id,
-          period_start: period_start,
-          period_end: period_end,
-          status: "closed",
-          calculation_method: calc.calculation_method,
-          commitment_bps: calc.commitment_bps,
-          p95_in_bps: calc.p95_in_bps,
-          p95_out_bps: calc.p95_out_bps,
-          p95_billable_bps: calc.p95_billable_bps,
-          avg_in_bps: calc.avg_in_bps,
-          avg_out_bps: calc.avg_out_bps,
-          max_in_bps: calc.max_in_bps,
-          max_out_bps: calc.max_out_bps,
-          total_in_bytes: calc.total_in_bytes,
-          total_out_bytes: calc.total_out_bytes,
-          overage_bps: calc.overage_bps,
-          headroom_bps: calc.headroom_bps,
-          estimated_amount: estimated,
-          observed_bucket_count: calc.observed_bucket_count,
-          expected_bucket_count: calc.expected_bucket_count,
-          incomplete_bucket_count: calc.incomplete_bucket_count,
-          statement_artifact_ref: artifact_ref,
-          statement_sha256: sha256,
-          closed_at: now,
-          metadata: %{"backend" => Atom.to_string(active_backend())}
-        }
+      attrs = %{
+        billing_account_id: account.id,
+        period_start: period_start,
+        period_end: period_end,
+        status: "closed",
+        calculation_method: calc.calculation_method,
+        commitment_bps: calc.commitment_bps,
+        p95_in_bps: calc.p95_in_bps,
+        p95_out_bps: calc.p95_out_bps,
+        p95_billable_bps: calc.p95_billable_bps,
+        avg_in_bps: calc.avg_in_bps,
+        avg_out_bps: calc.avg_out_bps,
+        max_in_bps: calc.max_in_bps,
+        max_out_bps: calc.max_out_bps,
+        total_in_bytes: calc.total_in_bytes,
+        total_out_bytes: calc.total_out_bytes,
+        overage_bps: calc.overage_bps,
+        headroom_bps: calc.headroom_bps,
+        estimated_amount: estimated,
+        observed_bucket_count: calc.observed_bucket_count,
+        expected_bucket_count: calc.expected_bucket_count,
+        incomplete_bucket_count: calc.incomplete_bucket_count,
+        statement_artifact_ref: artifact_ref,
+        statement_sha256: sha256,
+        closed_at: now,
+        metadata: %{"backend" => Atom.to_string(active_backend(opts))}
+      }
 
-        BillingPeriod
-        |> Ash.Changeset.for_create(:create, attrs)
-        |> Ash.create(ash_opts(opts))
+      persist_closed_period(account, period_start, period_end, artifact_ref, pdf_bytes, period_label, attrs, opts)
+    end
+  end
+
+  defp persist_closed_period(account, period_start, period_end, artifact_ref, pdf_bytes, period_label, attrs, opts) do
+    tx_result =
+      Repo.transaction(fn ->
+        with {:ok, _stored} <-
+               StatementStore.put(artifact_ref, pdf_bytes,
+                 put_fn: Keyword.get(opts, :put_fn),
+                 metadata: %{"billing_account_id" => account.id, "period_label" => period_label}
+               ),
+             {:ok, period} <-
+               BillingPeriod
+               |> Ash.Changeset.for_create(:create, attrs)
+               |> Ash.create(ash_opts(opts)) do
+          period
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    case tx_result do
+      {:ok, period} ->
+        maybe_enqueue_auto_email(account, period, opts)
+        {:ok, period}
+
+      {:error, reason} ->
+        case existing_period(account.id, period_start, period_end, opts) do
+          {:ok, %BillingPeriod{status: "closed"} = existing} -> {:ok, existing}
+          _ -> {:error, reason}
+        end
+    end
+  end
+
+  defp maybe_enqueue_auto_email(account, period, opts) do
+    if Keyword.get(opts, :enqueue_auto_email, true) and account.auto_email_on_close and
+         account.recipient_emails != [] and is_nil(period.email_dispatched_at) do
+      _ = PeriodCloseWorker.enqueue_email_dispatch("traffic", period.id)
+    end
+
+    :ok
+  end
+
+  defp compute_period_stats(account, members, period_start, period_end, expected_buckets, opts) do
+    member_keys = Enum.map(members, &"#{&1.device_uid}:#{&1.interface_uid}")
+
+    case Keyword.fetch(opts, :samples) do
+      {:ok, injected_samples} ->
+        PercentileCalculator.compute(injected_samples,
+          calculation_method: account.calculation_method,
+          commitment_bps: account.commitment_bps,
+          member_ports: member_keys,
+          expected_bucket_count: expected_buckets,
+          window_start: period_start,
+          window_end: period_end
+        )
+
+      :error ->
+        compute_backend_period_stats(account, members, period_start, period_end, expected_buckets, opts)
+    end
+  end
+
+  defp compute_backend_period_stats(account, [], _start_dt, _end_dt, expected_buckets, _opts) do
+    PercentileCalculator.compute([],
+      calculation_method: account.calculation_method,
+      commitment_bps: account.commitment_bps,
+      member_ports: [],
+      expected_bucket_count: expected_buckets
+    )
+  end
+
+  defp compute_backend_period_stats(account, members, period_start, period_end, expected_buckets, opts) do
+    lookback_start = DateTime.add(period_start, -@lookback_seconds, :second)
+    member_maps =
+      Enum.map(members, fn m ->
+        %{device_uid: m.device_uid, interface_uid: m.interface_uid, if_index: m.if_index}
+      end)
+
+    with {:ok, summary} <-
+           execute_backend_percentile_sql(
+             account,
+             member_maps,
+             lookback_start,
+             period_start,
+             period_end,
+             opts
+           ),
+         {:ok, bucket_samples} <-
+           fetch_port_bucket_samples(member_maps, period_start, period_end, opts),
+         {:ok, series_calc} <-
+           PercentileCalculator.compute(bucket_samples,
+             calculation_method: account.calculation_method,
+             commitment_bps: account.commitment_bps,
+             member_ports: Enum.map(member_maps, &port_key_from_map/1),
+             expected_bucket_count: expected_buckets
+           ) do
+      p95_billable = summary.p95_billable_bps
+      commitment = max(account.commitment_bps, 0)
+
+      {:ok,
+       %{
+         calculation_method: account.calculation_method,
+         commitment_bps: commitment,
+         p95_in_bps: summary.p95_in_bps,
+         p95_out_bps: summary.p95_out_bps,
+         p95_billable_bps: p95_billable,
+         avg_in_bps: summary.avg_in_bps,
+         avg_out_bps: summary.avg_out_bps,
+         max_in_bps: summary.max_in_bps,
+         max_out_bps: summary.max_out_bps,
+         total_in_bytes: summary.total_in_bytes,
+         total_out_bytes: summary.total_out_bytes,
+         overage_bps: max(0, p95_billable - commitment),
+         headroom_bps: max(0, commitment - p95_billable),
+         observed_bucket_count: summary.observed_bucket_count,
+         expected_bucket_count: max(expected_buckets, summary.observed_bucket_count),
+         incomplete_bucket_count: summary.incomplete_bucket_count,
+         series: series_calc.series
+       }}
+    end
+  end
+
+  defp execute_backend_percentile_sql(account, member_maps, lookback_start, period_start, period_end, opts) do
+    case active_backend(opts) do
+      :starrocks ->
+        sql =
+          PercentileCalculator.starrocks_percentile_sql(account.calculation_method,
+            member_ports: member_maps,
+            lookback_start: lookback_start,
+            period_start: period_start,
+            period_end: period_end
+          )
+
+        query_fn = Keyword.get(opts, :starrocks_query_fn, &StarRocksQuery.execute/1)
+
+        with {:ok, %{rows: rows}} <- query_fn.(sql) do
+          parse_percentile_summary_row(rows)
+        end
+
+      :cnpg ->
+        sql = PercentileCalculator.cnpg_percentile_sql(account.calculation_method)
+        query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
+
+        with {:ok, %{rows: rows}} <-
+               query_fn.(sql, [lookback_start, period_start, period_end, Ecto.UUID.dump!(account.id)]) do
+          parse_percentile_summary_row(rows)
+        end
+    end
+  end
+
+  defp parse_percentile_summary_row([[p95_in, p95_out, p95_billable, avg_in, avg_out, max_in, max_out, obs, inc, in_b, out_b]]) do
+    {:ok,
+     %{
+       p95_in_bps: to_non_neg_int(p95_in),
+       p95_out_bps: to_non_neg_int(p95_out),
+       p95_billable_bps: to_non_neg_int(p95_billable),
+       avg_in_bps: to_non_neg_int(avg_in),
+       avg_out_bps: to_non_neg_int(avg_out),
+       max_in_bps: to_non_neg_int(max_in),
+       max_out_bps: to_non_neg_int(max_out),
+       observed_bucket_count: to_non_neg_int(obs),
+       incomplete_bucket_count: to_non_neg_int(inc),
+       total_in_bytes: to_non_neg_int(in_b),
+       total_out_bytes: to_non_neg_int(out_b)
+     }}
+  end
+
+  defp parse_percentile_summary_row([]) do
+    {:ok,
+     %{
+       p95_in_bps: 0,
+       p95_out_bps: 0,
+       p95_billable_bps: 0,
+       avg_in_bps: 0,
+       avg_out_bps: 0,
+       max_in_bps: 0,
+       max_out_bps: 0,
+       observed_bucket_count: 0,
+       incomplete_bucket_count: 0,
+       total_in_bytes: 0,
+       total_out_bytes: 0
+     }}
+  end
+
+  defp parse_percentile_summary_row(other), do: {:error, {:unexpected_percentile_result, other}}
+
+  defp fetch_port_bucket_samples([], _start_dt, _end_dt, _opts), do: {:ok, []}
+
+  defp fetch_port_bucket_samples(ports, start_dt, end_dt, opts) do
+    lookback_start = DateTime.add(start_dt, -@lookback_seconds, :second)
+
+    res =
+      case active_backend(opts) do
+        :starrocks ->
+          sql =
+            PercentileCalculator.starrocks_port_bucket_series_sql(
+              member_ports: ports,
+              lookback_start: lookback_start,
+              period_start: start_dt,
+              period_end: end_dt
+            )
+
+          query_fn = Keyword.get(opts, :starrocks_query_fn, &StarRocksQuery.execute/1)
+          query_fn.(sql)
+
+        :cnpg ->
+          sql = PercentileCalculator.cnpg_port_bucket_series_sql(member_ports: ports)
+          query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
+          query_fn.(sql, [lookback_start, start_dt, end_dt])
       end
+
+    with {:ok, %{rows: rows}} <- res do
+      parse_port_bucket_rows(rows)
+    end
+  end
+
+  defp parse_port_bucket_rows(rows) do
+    Enum.reduce_while(rows, {:ok, []}, fn [ts, port_key, in_bps, out_bps], {:ok, acc} ->
+      case parse_telemetry_datetime(ts) do
+        {:ok, dt} ->
+          sample = %{
+            timestamp: dt,
+            port_key: to_string(port_key),
+            in_bps: to_number(in_bps),
+            out_bps: to_number(out_bps)
+          }
+
+          {:cont, {:ok, [sample | acc]}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, list} -> {:ok, Enum.reverse(list)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts) do
+    lookback_start = DateTime.add(start_dt, -@lookback_seconds, :second)
+    metrics_sql = "'ifHCInOctets','ifHCOutOctets','ifInOctets','ifOutOctets','ifInErrors','ifOutErrors','ifInDiscards','ifOutDiscards'"
+
+    res =
+      case active_backend(opts) do
+        :starrocks ->
+          elapsed = "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
+          rate_expr = MetricConsumers.counter_rate_sql(elapsed)
+
+          sql = """
+          WITH ordered AS (
+            SELECT
+              `timestamp`,
+              split_part(metric_name, '::', 1) AS base_metric,
+              value,
+              COALESCE(scale, 1.0) AS scale,
+              COALESCE(is_delta, false) AS is_delta,
+              counter_width,
+              CAST(get_json_string(metadata, '$.max_counter_rate_per_second') AS DOUBLE) AS max_rate_per_second,
+              LAG(value) OVER (
+                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+              ) AS previous_value,
+              LAG(`timestamp`) OVER (
+                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+              ) AS previous_timestamp
+            FROM #{StarRocksEnv.table("timeseries_metrics")}
+            WHERE metric_type = 'snmp'
+              AND split_part(metric_name, '::', 1) IN (#{metrics_sql})
+              AND get_json_string(tags, '$.interface_uid') = '#{escape_sql(interface_uid)}'
+              AND `timestamp` >= '#{iso_utc(lookback_start)}'
+              AND `timestamp` < '#{iso_utc(end_dt)}'
+          ),
+          rated AS (
+            SELECT
+              FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(`timestamp`) / 300) * 300) AS bucket_ts,
+              base_metric,
+              CASE
+                WHEN is_delta THEN
+                  CASE
+                    WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0)
+                    ELSE NULL
+                  END
+                WHEN previous_value IS NOT NULL AND `timestamp` > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
+                  (#{rate_expr}) * scale
+                ELSE NULL
+              END AS rate_per_sec
+            FROM ordered
+            WHERE `timestamp` >= '#{iso_utc(start_dt)}' AND `timestamp` < '#{iso_utc(end_dt)}'
+          )
+          SELECT bucket_ts, base_metric, AVG(rate_per_sec) AS avg_rate
+          FROM rated
+          WHERE rate_per_sec IS NOT NULL
+          GROUP BY bucket_ts, base_metric
+          ORDER BY bucket_ts ASC
+          """
+
+          query_fn = Keyword.get(opts, :starrocks_query_fn, &StarRocksQuery.execute/1)
+          query_fn.(sql)
+
+        :cnpg ->
+          elapsed = "EXTRACT(EPOCH FROM (timestamp - previous_timestamp))"
+          rate_expr = MetricConsumers.counter_rate_sql(elapsed)
+
+          sql = """
+          WITH ordered AS (
+            SELECT
+              timestamp,
+              split_part(metric_name, '::', 1) AS base_metric,
+              value,
+              COALESCE(scale, 1.0) AS scale,
+              COALESCE(is_delta, false) AS is_delta,
+              counter_width,
+              CASE
+                WHEN (metadata->>'max_counter_rate_per_second') ~ '^[0-9]+(\\.[0-9]+)?$'
+                  THEN (metadata->>'max_counter_rate_per_second')::double precision
+                ELSE NULL
+              END AS max_rate_per_second,
+              LAG(value) OVER (
+                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+              ) AS previous_value,
+              LAG(timestamp) OVER (
+                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+              ) AS previous_timestamp
+            FROM platform.timeseries_metrics
+            WHERE metric_type = 'snmp'
+              AND split_part(metric_name, '::', 1) IN (#{metrics_sql})
+              AND tags->>'interface_uid' = $1
+              AND timestamp >= $2
+              AND timestamp < $4
+          ),
+          rated AS (
+            SELECT
+              to_timestamp(floor(extract(epoch FROM timestamp) / 300) * 300) AT TIME ZONE 'UTC' AS bucket_ts,
+              base_metric,
+              CASE
+                WHEN is_delta THEN
+                  CASE
+                    WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0)
+                    ELSE NULL
+                  END
+                WHEN previous_value IS NOT NULL AND timestamp > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
+                  (#{rate_expr}) * scale
+                ELSE NULL
+              END AS rate_per_sec
+            FROM ordered
+            WHERE timestamp >= $3 AND timestamp < $4
+          )
+          SELECT bucket_ts, base_metric, AVG(rate_per_sec) AS avg_rate
+          FROM rated
+          WHERE rate_per_sec IS NOT NULL
+          GROUP BY bucket_ts, base_metric
+          ORDER BY bucket_ts ASC
+          """
+
+          query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
+          query_fn.(sql, [interface_uid, lookback_start, start_dt, end_dt])
+      end
+
+    with {:ok, %{rows: rows}} <- res do
+      build_dual_axis_points(rows)
+    end
+  end
+
+  defp build_dual_axis_points(rows) do
+    Enum.reduce_while(rows, {:ok, %{}}, fn [ts, name, val], {:ok, acc} ->
+      case parse_telemetry_datetime(ts) do
+        {:ok, dt} ->
+          iso = DateTime.to_iso8601(dt)
+          base = PercentileCalculator.normalize_metric_name(name)
+          entry = Map.put(Map.get(acc, iso, %{}), base, to_number(val))
+          {:cont, {:ok, Map.put(acc, iso, entry)}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, grouped} ->
+        points =
+          grouped
+          |> Enum.sort_by(fn {ts, _} -> ts end)
+          |> Enum.map(fn {ts, map} ->
+            in_octets_s = Map.get(map, "ifHCInOctets", Map.get(map, "ifInOctets", 0.0))
+            out_octets_s = Map.get(map, "ifHCOutOctets", Map.get(map, "ifOutOctets", 0.0))
+
+            %{
+              timestamp: ts,
+              in_bps: round(max(in_octets_s * 8.0, 0.0)),
+              out_bps: round(max(out_octets_s * 8.0, 0.0)),
+              in_errors_per_sec: Float.round(max(Map.get(map, "ifInErrors", 0.0), 0.0), 4),
+              out_errors_per_sec: Float.round(max(Map.get(map, "ifOutErrors", 0.0), 0.0), 4),
+              in_discards_per_sec: Float.round(max(Map.get(map, "ifInDiscards", 0.0), 0.0), 4),
+              out_discards_per_sec: Float.round(max(Map.get(map, "ifOutDiscards", 0.0), 0.0), 4)
+            }
+          end)
+
+        {:ok, points}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -378,7 +789,26 @@ defmodule ServiceRadar.Accounting.TrafficService do
     |> Ash.read_one(ash_opts(opts))
   end
 
-  defp validate_window(start_dt, end_dt) do
+  @doc "Validates that a billing period window is positive and aligned to 5-minute UTC boundaries."
+  @spec validate_aligned_window(DateTime.t(), DateTime.t()) ::
+          :ok | {:error, :invalid_period_window | :unaligned_period_window}
+  def validate_aligned_window(%DateTime{} = start_dt, %DateTime{} = end_dt) do
+    with :ok <- validate_positive_window(start_dt, end_dt) do
+      start_us = elem(start_dt.microsecond, 0)
+      end_us = elem(end_dt.microsecond, 0)
+      start_s = DateTime.to_unix(start_dt, :second)
+      end_s = DateTime.to_unix(end_dt, :second)
+
+      if start_us == 0 and end_us == 0 and rem(start_s, @bucket_seconds) == 0 and
+           rem(end_s, @bucket_seconds) == 0 do
+        :ok
+      else
+        {:error, :unaligned_period_window}
+      end
+    end
+  end
+
+  defp validate_positive_window(%DateTime{} = start_dt, %DateTime{} = end_dt) do
     if DateTime.after?(end_dt, start_dt) do
       :ok
     else
@@ -392,178 +822,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
         n
 
       _ ->
-        diff = DateTime.diff(end_dt, start_dt, :second)
-        max(1, div(diff, @bucket_seconds))
+        div(DateTime.diff(end_dt, start_dt, :second), @bucket_seconds)
     end
-  end
-
-  defp fetch_traffic_samples([], _start_dt, _end_dt, _opts), do: []
-
-  defp fetch_traffic_samples(ports, start_dt, end_dt, opts) do
-    case active_backend() do
-      :starrocks -> fetch_starrocks_traffic_samples(ports, start_dt, end_dt, opts)
-      :cnpg -> fetch_cnpg_traffic_samples(ports, start_dt, end_dt)
-    end
-  end
-
-  defp fetch_cnpg_traffic_samples(ports, start_dt, end_dt) do
-    device_ids =
-      ports
-      |> Enum.map(&Map.get(&1, :device_uid, Map.get(&1, "device_uid")))
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    if device_ids == [] do
-      []
-    else
-      sql = """
-      SELECT timestamp, device_id, COALESCE(if_index, 0) AS if_index, metric_name, value
-      FROM platform.timeseries_metrics
-      WHERE metric_type = 'snmp'
-        AND metric_name IN ('ifHCInOctets', 'ifHCOutOctets', 'ifInOctets', 'ifOutOctets')
-        AND device_id = ANY($1)
-        AND timestamp >= $2
-        AND timestamp < $3
-      ORDER BY timestamp ASC
-      """
-
-      case Repo.query(sql, [device_ids, start_dt, end_dt]) do
-        {:ok, %{rows: rows}} -> rows_to_samples(rows, ports)
-        {:error, _} -> []
-      end
-    end
-  end
-
-  defp fetch_starrocks_traffic_samples(ports, start_dt, end_dt, _opts) do
-    device_ids =
-      ports
-      |> Enum.map(&Map.get(&1, :device_uid, Map.get(&1, "device_uid")))
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
-
-    if device_ids == [] do
-      []
-    else
-      quoted = Enum.map_join(device_ids, ", ", &"'#{escape_sql(&1)}'")
-      table = StarRocksEnv.table("timeseries_metrics")
-
-      sql = """
-      SELECT `timestamp`, device_id, COALESCE(if_index, 0) AS if_index, metric_name, value
-      FROM #{table}
-      WHERE metric_type = 'snmp'
-        AND metric_name IN ('ifHCInOctets', 'ifHCOutOctets', 'ifInOctets', 'ifOutOctets')
-        AND device_id IN (#{quoted})
-        AND `timestamp` >= '#{iso_utc(start_dt)}'
-        AND `timestamp` < '#{iso_utc(end_dt)}'
-      ORDER BY `timestamp` ASC
-      """
-
-      case StarRocksQuery.execute(sql) do
-        {:ok, %{rows: rows}} -> rows_to_samples(rows, ports)
-        {:error, _} -> []
-      end
-    end
-  end
-
-  defp fetch_dual_axis_points(interface_uid, start_dt, end_dt, _opts) do
-    sql =
-      case active_backend() do
-        :starrocks ->
-          """
-          SELECT
-            FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(`timestamp`) / 300) * 300) AS bucket_ts,
-            metric_name,
-            AVG(value) AS avg_val
-          FROM #{StarRocksEnv.table("timeseries_metrics")}
-          WHERE metric_type = 'snmp'
-            AND metric_name IN ('ifHCInOctets','ifHCOutOctets','ifInErrors','ifOutErrors','ifInDiscards','ifOutDiscards')
-            AND tags LIKE '%#{escape_sql(interface_uid)}%'
-            AND `timestamp` >= '#{iso_utc(start_dt)}'
-            AND `timestamp` < '#{iso_utc(end_dt)}'
-          GROUP BY 1, 2
-          ORDER BY 1 ASC
-          """
-
-        :cnpg ->
-          """
-          SELECT
-            to_timestamp(floor(extract(epoch FROM timestamp) / 300) * 300) AS bucket_ts,
-            metric_name,
-            AVG(value) AS avg_val
-          FROM platform.timeseries_metrics
-          WHERE metric_type = 'snmp'
-            AND metric_name IN ('ifHCInOctets','ifHCOutOctets','ifInErrors','ifOutErrors','ifInDiscards','ifOutDiscards')
-            AND tags->>'interface_uid' = $1
-            AND timestamp >= $2
-            AND timestamp < $3
-          GROUP BY 1, 2
-          ORDER BY 1 ASC
-          """
-      end
-
-    result =
-      case active_backend() do
-        :starrocks -> StarRocksQuery.execute(sql)
-        :cnpg -> Repo.query(sql, [interface_uid, start_dt, end_dt])
-      end
-
-    case result do
-      {:ok, %{rows: rows}} ->
-        rows
-        |> Enum.group_by(fn [ts, _name, _val] -> to_iso(ts) end)
-        |> Enum.sort_by(fn {ts, _} -> ts end)
-        |> Enum.map(fn {ts, entries} ->
-          map = Map.new(entries, fn [_t, name, val] -> {name, to_number(val)} end)
-
-          %{
-            timestamp: ts,
-            in_bps: round(Map.get(map, "ifHCInOctets", 0) * 8 / @bucket_seconds),
-            out_bps: round(Map.get(map, "ifHCOutOctets", 0) * 8 / @bucket_seconds),
-            in_errors_per_sec: Float.round(Map.get(map, "ifInErrors", 0) / @bucket_seconds, 4),
-            out_errors_per_sec: Float.round(Map.get(map, "ifOutErrors", 0) / @bucket_seconds, 4),
-            in_discards_per_sec:
-              Float.round(Map.get(map, "ifInDiscards", 0) / @bucket_seconds, 4),
-            out_discards_per_sec:
-              Float.round(Map.get(map, "ifOutDiscards", 0) / @bucket_seconds, 4)
-          }
-        end)
-
-      {:error, _} ->
-        []
-    end
-  end
-
-  defp rows_to_samples(rows, ports) do
-    index_lookup =
-      Map.new(ports, fn p ->
-        dev = Map.get(p, :device_uid, Map.get(p, "device_uid"))
-        idx = Map.get(p, :if_index, Map.get(p, "if_index")) || 0
-        key = port_key_from_map(p)
-        {{dev, idx}, key}
-      end)
-
-    Enum.flat_map(rows, fn [ts, device_id, if_index, metric_name, val] ->
-      case Map.get(index_lookup, {device_id, if_index}) do
-        nil ->
-          []
-
-        port_key ->
-          num = to_number(val)
-
-          base = %{timestamp: to_datetime(ts), port_key: port_key}
-
-          case metric_name do
-            m when m in ["ifHCInOctets", "ifInOctets"] ->
-              [Map.put(base, :in_octets_delta, num)]
-
-            m when m in ["ifHCOutOctets", "ifOutOctets"] ->
-              [Map.put(base, :out_octets_delta, num)]
-
-            _ ->
-              []
-          end
-      end
-    end)
   end
 
   defp port_key_from_map(p) do
@@ -572,8 +832,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
     "#{dev}:#{iface}"
   end
 
-  defp active_backend do
-    case Readers.backend(:metrics) do
+  defp active_backend(opts) do
+    case Keyword.get(opts, :backend) || Readers.backend(:metrics) do
       :starrocks -> :starrocks
       _ -> :cnpg
     end
@@ -585,23 +845,25 @@ defmodule ServiceRadar.Accounting.TrafficService do
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 
-  defp to_datetime(%DateTime{} = dt), do: dt
-  defp to_datetime(%NaiveDateTime{} = ndt), do: DateTime.from_naive!(ndt, "Etc/UTC")
+  defp parse_telemetry_datetime(%DateTime{} = dt), do: {:ok, dt}
+  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
 
-  defp to_datetime(bin) when is_binary(bin) do
-    case DateTime.from_iso8601(bin) do
-      {:ok, dt, _} -> dt
-      _ -> DateTime.utc_now()
+  defp parse_telemetry_datetime(bin) when is_binary(bin) do
+    trimmed = String.trim(bin)
+
+    case DateTime.from_iso8601(trimmed) do
+      {:ok, dt, _} ->
+        {:ok, dt}
+
+      _ ->
+        case NaiveDateTime.from_iso8601(trimmed) do
+          {:ok, ndt} -> {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+          _ -> {:error, {:invalid_timestamp, bin}}
+        end
     end
   end
 
-  defp to_iso(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
-
-  defp to_iso(%NaiveDateTime{} = ndt),
-    do: ndt |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_iso8601()
-
-  defp to_iso(bin) when is_binary(bin), do: bin
-  defp to_iso(other), do: to_string(other)
+  defp parse_telemetry_datetime(other), do: {:error, {:invalid_timestamp, other}}
 
   defp iso_utc(%DateTime{} = dt), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S")
   defp escape_sql(str), do: String.replace(to_string(str), "'", "''")
@@ -609,5 +871,18 @@ defmodule ServiceRadar.Accounting.TrafficService do
   defp to_number(n) when is_integer(n), do: n * 1.0
   defp to_number(n) when is_float(n), do: n
   defp to_number(%Decimal{} = d), do: Decimal.to_float(d)
+  defp to_number(bin) when is_binary(bin) do
+    case Float.parse(bin) do
+      {v, _} -> v
+      :error -> 0.0
+    end
+  end
+
   defp to_number(_), do: 0.0
+
+  defp to_non_neg_int(n) when is_integer(n), do: max(0, n)
+  defp to_non_neg_int(n) when is_float(n), do: n |> max(0.0) |> round()
+  defp to_non_neg_int(%Decimal{} = d), do: d |> Decimal.to_float() |> max(0.0) |> round()
+  defp to_non_neg_int(bin) when is_binary(bin), do: bin |> to_number() |> max(0.0) |> round()
+  defp to_non_neg_int(_), do: 0
 end

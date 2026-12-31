@@ -20,6 +20,16 @@ defmodule ServiceRadar.Accounting.PowerBillingPeriod do
     table "power_billing_periods"
     repo ServiceRadar.Repo
     schema "platform"
+
+    check_constraints do
+      check_constraint :status,
+        name: "power_billing_periods_status_check",
+        message: "must be open or closed"
+
+      check_constraint :period_end,
+        name: "power_billing_periods_window_check",
+        message: "period_end must be after period_start"
+    end
   end
 
   actions do

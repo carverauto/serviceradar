@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
 
   alias ServiceRadar.Accounting.PowerService
   alias ServiceRadar.Accounting.StatementDispatch
+  alias ServiceRadar.Accounting.TrafficService
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
 
   @doc "GET /api/v1/devices/:uid/power"
@@ -98,9 +99,10 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
   @doc "POST /api/v1/power/billing-accounts/:id/periods/finalize"
   def finalize_period(conn, %{"id" => id} = params) do
     with {:ok, actor} <- authorize(conn, "accounting.manage"),
-         {:ok, account} <- PowerService.get_billing_account(id, actor: actor),
          {:ok, start_dt} <- parse_datetime(Map.get(params, "period_start")),
          {:ok, end_dt} <- parse_datetime(Map.get(params, "period_end")),
+         :ok <- TrafficService.validate_aligned_window(start_dt, end_dt),
+         {:ok, account} <- PowerService.get_billing_account(id, actor: actor),
          {:ok, period} <- PowerService.finalize_period(account, start_dt, end_dt, actor: actor) do
       conn
       |> put_status(:created)
@@ -245,6 +247,15 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
 
   defp render_error(conn, {:error, {:invalid, reason}}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => reason})
+
+  defp render_error(conn, {:error, :invalid_period_window}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "period_end must be after period_start"})
+
+  defp render_error(conn, {:error, :unaligned_period_window}),
+    do:
+      conn
+      |> put_status(:bad_request)
+      |> json(%{"error" => "period_start and period_end must align to 5-minute UTC boundaries"})
 
   defp render_error(conn, {:error, _reason}),
     do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "request failed"})

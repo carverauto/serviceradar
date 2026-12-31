@@ -109,9 +109,10 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
   @doc "POST /api/v1/billing/accounts/:id/periods/finalize"
   def finalize_period(conn, %{"id" => id} = params) do
     with {:ok, actor} <- authorize(conn, "accounting.manage"),
-         {:ok, account} <- TrafficService.get_account(id, actor: actor),
          {:ok, start_dt} <- parse_datetime(Map.get(params, "period_start")),
          {:ok, end_dt} <- parse_datetime(Map.get(params, "period_end")),
+         :ok <- TrafficService.validate_aligned_window(start_dt, end_dt),
+         {:ok, account} <- TrafficService.get_account(id, actor: actor),
          {:ok, period} <- TrafficService.finalize_period(account, start_dt, end_dt, actor: actor) do
       conn
       |> put_status(:created)
@@ -355,6 +356,12 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
 
   defp render_error(conn, {:error, :invalid_period_window}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => "period_end must be after period_start"})
+
+  defp render_error(conn, {:error, :unaligned_period_window}),
+    do:
+      conn
+      |> put_status(:bad_request)
+      |> json(%{"error" => "period_start and period_end must align to 5-minute UTC boundaries"})
 
   defp render_error(conn, {:error, _reason}),
     do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "request failed"})

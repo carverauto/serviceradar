@@ -7,15 +7,19 @@ defmodule ServiceRadar.Accounting.PowerService do
   """
 
   alias ServiceRadar.Accounting.PercentileCalculator
+  alias ServiceRadar.Accounting.PeriodCloseWorker
   alias ServiceRadar.Accounting.PowerBillingAccount
   alias ServiceRadar.Accounting.PowerBillingPeriod
   alias ServiceRadar.Accounting.PowerTopologyEdge
   alias ServiceRadar.Accounting.StatementPdf
   alias ServiceRadar.Accounting.StatementStore
+  alias ServiceRadar.Accounting.TrafficService
   alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Repo
+
+  require Ash.Query
 
   @bucket_seconds PercentileCalculator.bucket_seconds()
 
@@ -120,12 +124,55 @@ defmodule ServiceRadar.Accounting.PowerService do
   @doc "Lists power billing periods for an account."
   @spec list_periods(String.t(), keyword()) :: {:ok, [PowerBillingPeriod.t()]} | {:error, term()}
   def list_periods(account_id, opts \\ []) do
-    limit = opts |> Keyword.get(:limit, 12) |> min(120) |> max(1)
+    limit = opts |> Keyword.get(:limit, 13) |> min(120) |> max(1)
 
     PowerBillingPeriod
     |> Ash.Query.for_read(:by_account, %{power_billing_account_id: account_id})
     |> Ash.Query.limit(limit)
     |> Ash.read(ash_opts(opts))
+  end
+
+  @doc "Lists up to `limit` power periods strictly preceding `before_start`."
+  @spec list_prior_periods(String.t(), DateTime.t(), keyword()) ::
+          {:ok, [PowerBillingPeriod.t()]} | {:error, term()}
+  def list_prior_periods(account_id, %DateTime{} = before_start, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 12) |> min(120) |> max(1)
+
+    PowerBillingPeriod
+    |> Ash.Query.for_read(:by_account, %{power_billing_account_id: account_id})
+    |> Ash.Query.filter(period_start < ^before_start)
+    |> Ash.Query.limit(limit)
+    |> Ash.read(ash_opts(opts))
+  end
+
+  @doc "Lists current + 12 prior power billing periods comparison payload."
+  @spec twelve_period_comparison(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def twelve_period_comparison(account_id, opts \\ []) do
+    with {:ok, periods} <- list_periods(account_id, Keyword.put(opts, :limit, 13)) do
+      ordered = Enum.reverse(periods)
+      current = List.last(ordered)
+      prior = if ordered == [], do: [], else: Enum.drop(ordered, -1)
+
+      total_kwh =
+        Enum.reduce(ordered, Decimal.new("0"), fn p, acc -> Decimal.add(acc, p.total_kwh) end)
+
+      max_peak_kw =
+        ordered
+        |> Enum.map(& &1.peak_kw)
+        |> Enum.reduce(Decimal.new("0"), fn kw, acc ->
+          if Decimal.gt?(kw, acc), do: kw, else: acc
+        end)
+
+      {:ok,
+       %{
+         power_billing_account_id: account_id,
+         current_period: current,
+         prior_periods: prior,
+         periods: ordered,
+         total_kwh: total_kwh,
+         max_peak_kw: max_peak_kw
+       }}
+    end
   end
 
   @doc "Fetches a power billing period by ID."
@@ -147,41 +194,53 @@ defmodule ServiceRadar.Accounting.PowerService do
   """
   @spec device_power_overview(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def device_power_overview(device_uid, opts \\ []) when is_binary(device_uid) do
-    readings = Keyword.get(opts, :readings) || fetch_latest_power_readings(device_uid)
+    readings_res =
+      case Keyword.fetch(opts, :readings) do
+        {:ok, injected} -> {:ok, injected}
+        :error -> fetch_latest_power_readings(device_uid, opts)
+      end
 
-    input_phases = group_phase_metrics(readings, "input")
-    output_phases = group_phase_metrics(readings, "output")
-    bypass_phases = group_phase_metrics(readings, "bypass")
-    battery = summarize_subsystem(readings, "battery")
-    dc_bus = summarize_subsystem(readings, "dc_bus")
-    rectifier = summarize_subsystem(readings, "rectifier")
-    inverter = summarize_subsystem(readings, "inverter")
+    with {:ok, readings} <- readings_res do
+      input_phases = group_phase_metrics(readings, ["input"])
+      output_phases = group_phase_metrics(readings, ["output", "pdu_phase"])
+      bypass_phases = group_phase_metrics(readings, ["bypass"])
+      battery = summarize_subsystem(readings, "battery")
+      dc_bus = summarize_subsystem(readings, "dc_bus")
+      rectifier = summarize_subsystem(readings, "rectifier")
+      inverter = summarize_subsystem(readings, "inverter")
 
-    phase_currents =
-      output_phases
-      |> Enum.map(&Map.get(&1, :current_a))
-      |> Enum.filter(&is_number/1)
+      phase_currents =
+        output_phases
+        |> Enum.reject(&(&1.phase == "total"))
+        |> Enum.map(&Map.get(&1, :current_a))
+        |> Enum.filter(&is_number/1)
 
-    imbalance = PercentileCalculator.phase_imbalance_pct(phase_currents)
+      imbalance = PercentileCalculator.phase_imbalance_pct(phase_currents)
 
-    {:ok,
-     %{
-       device_uid: device_uid,
-       backend: Atom.to_string(active_backend()),
-       input_phases: input_phases,
-       rectifier: rectifier,
-       dc_bus: dc_bus,
-       inverter: inverter,
-       bypass_phases: bypass_phases,
-       battery: battery,
-       output_phases: output_phases,
-       phase_imbalance_pct: imbalance
-     }}
+      {:ok,
+       %{
+         device_uid: device_uid,
+         backend: Atom.to_string(active_backend(opts)),
+         input_phases: input_phases,
+         rectifier: rectifier,
+         dc_bus: dc_bus,
+         inverter: inverter,
+         bypass_phases: bypass_phases,
+         battery: battery,
+         output_phases: output_phases,
+         phase_imbalance_pct: imbalance
+       }}
+    end
   end
 
   @doc """
   Aggregates kWh energy, peak kW demand, and phase imbalance from 5-minute
   power samples.
+
+  Within each 5-minute bucket, multiple polls from the same meter (`meter_key`
+  or `device_id`) are averaged to prevent poll-rate inflation, then distinct
+  meters in the same bucket are summed. Explicit cumulative energy deltas
+  (`:kwh_delta`) are summed directly across buckets when supplied.
   """
   @spec compute_power_period([map()], Decimal.t() | number(), keyword()) :: map()
   def compute_power_period(samples, commitment_kw, opts \\ []) when is_list(samples) do
@@ -198,24 +257,60 @@ defmodule ServiceRadar.Accounting.PowerService do
       end)
       |> Enum.sort_by(fn {ts, _} -> ts end)
       |> Enum.map(fn {ts, rows} ->
-        kw =
-          rows
-          |> Enum.map(&to_float(Map.get(&1, :kw, 0)))
-          |> Enum.sum()
+        meter_groups =
+          Enum.group_by(rows, fn r ->
+            Map.get(r, :meter_key) || Map.get(r, :device_id) || "default"
+          end)
+
+        {kw_sum, explicit_kwh, has_explicit_kwh?} =
+          Enum.reduce(meter_groups, {0.0, 0.0, false}, fn {_meter, meter_rows},
+                                                          {acc_kw, acc_kwh, acc_has} ->
+            kw_vals =
+              meter_rows
+              |> Enum.filter(&is_number(Map.get(&1, :kw)))
+              |> Enum.map(&max(to_float(Map.get(&1, :kw)), 0.0))
+
+            kwh_vals =
+              meter_rows
+              |> Enum.filter(&is_number(Map.get(&1, :kwh_delta)))
+              |> Enum.map(&max(to_float(Map.get(&1, :kwh_delta)), 0.0))
+
+            meter_kw =
+              cond do
+                kw_vals != [] ->
+                  Enum.sum(kw_vals) / length(kw_vals)
+
+                kwh_vals != [] ->
+                  Enum.sum(kwh_vals) * (3600.0 / @bucket_seconds)
+
+                true ->
+                  0.0
+              end
+
+            {meter_kwh, has_kwh?} =
+              if kwh_vals != [] do
+                {Enum.sum(kwh_vals), true}
+              else
+                {meter_kw * (@bucket_seconds / 3600.0), false}
+              end
+
+            {acc_kw + meter_kw, acc_kwh + meter_kwh, acc_has or has_kwh?}
+          end)
 
         %{
           bucket_start: ts,
           timestamp: ts |> DateTime.from_unix!() |> DateTime.to_iso8601(),
-          kw: Float.round(kw, 3)
+          kw_f: kw_sum,
+          kwh_f:
+            if(has_explicit_kwh?, do: explicit_kwh, else: kw_sum * (@bucket_seconds / 3600.0)),
+          kw: Float.round(kw_sum, 3)
         }
       end)
 
-    kw_values = Enum.map(buckets, & &1.kw)
+    kw_values = Enum.map(buckets, & &1.kw_f)
     peak_kw = if kw_values == [], do: 0.0, else: Enum.max(kw_values)
     avg_kw = if kw_values == [], do: 0.0, else: Enum.sum(kw_values) / length(kw_values)
-    # kWh per 5-minute bucket = kW * (300 / 3600) = kW / 12
-    total_kwh =
-      Enum.reduce(kw_values, 0.0, fn kw, acc -> acc + kw * (@bucket_seconds / 3600.0) end)
+    total_kwh = Enum.reduce(buckets, 0.0, fn b, acc -> acc + b.kwh_f end)
 
     peak_dec = Decimal.from_float(Float.round(peak_kw, 3))
     avg_dec = Decimal.from_float(Float.round(avg_kw, 3))
@@ -245,13 +340,14 @@ defmodule ServiceRadar.Accounting.PowerService do
       estimated_amount: estimated,
       observed_bucket_count: observed,
       expected_bucket_count: expected,
-      series: buckets
+      series: Enum.map(buckets, &Map.drop(&1, [:kw_f, :kwh_f]))
     }
   end
 
   @doc """
   Finalizes a power billing period into an immutable `platform.power_billing_periods`
-  snapshot and persists its deterministic vector-chart PDF statement.
+  snapshot and persists its deterministic vector-chart PDF statement atomically
+  in one transaction. Idempotent for an already-closed window.
   """
   @spec finalize_period(PowerBillingAccount.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, PowerBillingPeriod.t()} | {:error, term()}
@@ -261,48 +357,79 @@ defmodule ServiceRadar.Accounting.PowerService do
         %DateTime{} = period_end,
         opts \\ []
       ) do
-    samples = Keyword.get(opts, :samples, [])
-    expected = max(1, div(DateTime.diff(period_end, period_start, :second), @bucket_seconds))
+    with :ok <- TrafficService.validate_aligned_window(period_start, period_end) do
+      case existing_period(account.id, period_start, period_end, opts) do
+        {:ok, %PowerBillingPeriod{status: "closed"} = existing} ->
+          {:ok, existing}
 
-    calc =
-      compute_power_period(samples, account.commitment_kw,
-        kwh_rate: account.kwh_rate,
-        demand_kw_rate: account.demand_kw_rate,
-        expected_bucket_count: Keyword.get(opts, :expected_bucket_count, expected),
-        phase_currents: Keyword.get(opts, :phase_currents, [])
-      )
+        {:ok, nil} ->
+          do_finalize_period(account, period_start, period_end, opts)
 
-    period_label = "#{DateTime.to_date(period_start)} to #{DateTime.to_date(period_end)}"
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
 
-    {pdf_bytes, sha256} =
-      StatementPdf.render_power_statement(%{
-        account_name: account.name,
-        customer_name: account.customer_name,
-        scope_kind: account.scope_kind,
-        scope_ref: account.scope_ref,
-        period_label: period_label,
-        total_kwh: calc.total_kwh,
-        peak_kw: calc.peak_kw,
-        avg_kw: calc.avg_kw,
-        commitment_kw: calc.commitment_kw,
-        overage_kw: calc.overage_kw,
-        phase_imbalance_pct: calc.phase_imbalance_pct,
-        observed_bucket_count: calc.observed_bucket_count,
-        expected_bucket_count: calc.expected_bucket_count,
-        series: calc.series,
-        history: [
-          %{label: Date.to_iso8601(DateTime.to_date(period_start)), total_kwh: calc.total_kwh}
-        ]
-      })
+  defp do_finalize_period(account, period_start, period_end, opts) do
+    expected =
+      case Keyword.get(opts, :expected_bucket_count) do
+        n when is_integer(n) and n > 0 -> n
+        _ -> div(DateTime.diff(period_end, period_start, :second), @bucket_seconds)
+      end
 
-    artifact_ref =
-      "accounting/power/#{account.id}/#{DateTime.to_unix(period_start)}-#{DateTime.to_unix(period_end)}.pdf"
+    with {:ok, samples, phase_currents} <-
+           resolve_power_billing_inputs(account, period_start, period_end, opts),
+         {:ok, prior_periods} <-
+           list_prior_periods(account.id, period_start, Keyword.put(opts, :limit, 12)) do
+      calc =
+        compute_power_period(samples, account.commitment_kw,
+          kwh_rate: account.kwh_rate,
+          demand_kw_rate: account.demand_kw_rate,
+          expected_bucket_count: expected,
+          phase_currents: phase_currents
+        )
 
-    with {:ok, _stored} <-
-           StatementStore.put(artifact_ref, pdf_bytes,
-             put_fn: Keyword.get(opts, :put_fn),
-             metadata: %{"power_billing_account_id" => account.id, "period_label" => period_label}
-           ) do
+      period_label = "#{DateTime.to_date(period_start)} to #{DateTime.to_date(period_end)}"
+
+      history_rows =
+        prior_periods
+        |> Enum.reverse()
+        |> Enum.map(fn p ->
+          %{
+            label: Date.to_iso8601(DateTime.to_date(p.period_start)),
+            total_kwh: p.total_kwh
+          }
+        end)
+        |> Kernel.++([
+          %{
+            label: Date.to_iso8601(DateTime.to_date(period_start)),
+            total_kwh: calc.total_kwh
+          }
+        ])
+
+      {pdf_bytes, sha256} =
+        StatementPdf.render_power_statement(%{
+          account_name: account.name,
+          customer_name: account.customer_name,
+          scope_kind: account.scope_kind,
+          scope_ref: account.scope_ref,
+          period_label: period_label,
+          total_kwh: calc.total_kwh,
+          peak_kw: calc.peak_kw,
+          avg_kw: calc.avg_kw,
+          commitment_kw: calc.commitment_kw,
+          overage_kw: calc.overage_kw,
+          phase_imbalance_pct: calc.phase_imbalance_pct,
+          observed_bucket_count: calc.observed_bucket_count,
+          expected_bucket_count: calc.expected_bucket_count,
+          series: calc.series,
+          history: history_rows
+        })
+
+      artifact_ref =
+        "accounting/power/#{account.id}/#{DateTime.to_unix(period_start, :microsecond)}-#{DateTime.to_unix(period_end, :microsecond)}.pdf"
+
       now = Keyword.get(opts, :now, DateTime.utc_now())
 
       attrs =
@@ -316,98 +443,327 @@ defmodule ServiceRadar.Accounting.PowerService do
           statement_artifact_ref: artifact_ref,
           statement_sha256: sha256,
           closed_at: now,
-          metadata: %{"backend" => Atom.to_string(active_backend())}
+          metadata: %{"backend" => Atom.to_string(active_backend(opts))}
         })
 
-      PowerBillingPeriod
-      |> Ash.Changeset.for_create(:create, attrs)
-      |> Ash.create(ash_opts(opts))
+      tx_result =
+        Repo.transaction(fn ->
+          with {:ok, _stored} <-
+                 StatementStore.put(artifact_ref, pdf_bytes,
+                   put_fn: Keyword.get(opts, :put_fn),
+                   metadata: %{
+                     "power_billing_account_id" => account.id,
+                     "period_label" => period_label
+                   }
+                 ),
+               {:ok, period} <-
+                 PowerBillingPeriod
+                 |> Ash.Changeset.for_create(:create, attrs)
+                 |> Ash.create(ash_opts(opts)) do
+            period
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
+
+      case tx_result do
+        {:ok, period} ->
+          maybe_enqueue_auto_email(account, period, opts)
+          {:ok, period}
+
+        {:error, reason} ->
+          case existing_period(account.id, period_start, period_end, opts) do
+            {:ok, %PowerBillingPeriod{status: "closed"} = existing} -> {:ok, existing}
+            _ -> {:error, reason}
+          end
+      end
     end
   end
 
-  defp fetch_latest_power_readings(device_uid) do
-    sql =
-      case active_backend() do
+  defp maybe_enqueue_auto_email(account, period, opts) do
+    if Keyword.get(opts, :enqueue_auto_email, true) and account.auto_email_on_close and
+         account.recipient_emails != [] and is_nil(period.email_dispatched_at) do
+      _ = PeriodCloseWorker.enqueue_email_dispatch("power", period.id)
+    end
+
+    :ok
+  end
+
+  defp resolve_power_billing_inputs(account, period_start, period_end, opts) do
+    case Keyword.fetch(opts, :samples) do
+      {:ok, injected} ->
+        {:ok, injected, Keyword.get(opts, :phase_currents, [])}
+
+      :error ->
+        with {:ok, device_uids} <- resolve_target_devices(account, opts),
+             {:ok, samples, phase_currents} <-
+               fetch_power_billing_telemetry(device_uids, period_start, period_end, opts) do
+          {:ok, samples, Keyword.get(opts, :phase_currents, phase_currents)}
+        end
+    end
+  end
+
+  defp resolve_target_devices(%PowerBillingAccount{target_device_uids: uids}, _opts)
+       when is_list(uids) and uids != [] do
+    {:ok, Enum.uniq(uids)}
+  end
+
+  defp resolve_target_devices(%PowerBillingAccount{scope_ref: scope_ref}, opts) do
+    with {:ok, edges} <- list_topology_edges(opts) do
+      uids =
+        edges
+        |> Enum.filter(fn e ->
+          e.source_uid == scope_ref or e.target_uid == scope_ref or e.feed == scope_ref or
+            e.source_label == scope_ref or e.target_label == scope_ref
+        end)
+        |> Enum.flat_map(fn e -> [e.source_uid, e.target_uid] end)
+        |> Enum.uniq()
+
+      {:ok, uids}
+    end
+  end
+
+  defp fetch_power_billing_telemetry([], _start_dt, _end_dt, _opts), do: {:ok, [], []}
+
+  defp fetch_power_billing_telemetry(device_uids, start_dt, end_dt, opts) do
+    res =
+      case active_backend(opts) do
         :starrocks ->
+          quoted = Enum.map_join(device_uids, ", ", &"'#{escape_sql(&1)}'")
+
+          sql = """
+          SELECT `timestamp`, device_id, metric_name, value, unit, metadata, tags, COALESCE(scale, 1.0) AS scale
+          FROM #{StarRocksEnv.table("timeseries_metrics")}
+          WHERE metric_type = 'snmp'
+            AND device_id IN (#{quoted})
+            AND (
+              metric_name LIKE 'ups%'
+              OR metric_name LIKE 'rPDU%'
+              OR metric_name LIKE 'xups%'
+              OR metric_name LIKE 'lgpPwr%'
+              OR metric_name LIKE 'raritan%'
+              OR get_json_string(metadata, '$.telemetry_class') = 'power'
+            )
+            AND `timestamp` >= '#{iso_utc(start_dt)}'
+            AND `timestamp` < '#{iso_utc(end_dt)}'
+          ORDER BY `timestamp` ASC
           """
-          SELECT metric_name, value, unit, tags, `timestamp`
+
+          query_fn = Keyword.get(opts, :starrocks_query_fn, &StarRocksQuery.execute/1)
+          query_fn.(sql)
+
+        :cnpg ->
+          sql = """
+          SELECT timestamp, device_id, metric_name, value, unit, metadata, tags, COALESCE(scale, 1.0) AS scale
+          FROM platform.timeseries_metrics
+          WHERE metric_type = 'snmp'
+            AND device_id = ANY($1)
+            AND (
+              metric_name LIKE 'ups%'
+              OR metric_name LIKE 'rPDU%'
+              OR metric_name LIKE 'xups%'
+              OR metric_name LIKE 'lgpPwr%'
+              OR metric_name LIKE 'raritan%'
+              OR metadata->>'telemetry_class' = 'power'
+            )
+            AND timestamp >= $2
+            AND timestamp < $3
+          ORDER BY timestamp ASC
+          """
+
+          query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
+          query_fn.(sql, [device_uids, start_dt, end_dt])
+      end
+
+    with {:ok, %{rows: rows}} <- res do
+      parse_power_billing_rows(rows)
+    end
+  end
+
+  defp parse_power_billing_rows(rows) do
+    Enum.reduce_while(rows, {:ok, [], %{}}, fn row, {:ok, samples, latest_currents} ->
+      [ts, device_id, metric_name, val, unit, meta_raw, tags_raw, scale] = row
+
+      case parse_telemetry_datetime(ts) do
+        {:ok, dt} ->
+          meta = merge_meta(meta_raw, tags_raw)
+          scaled_val = to_float(val) * to_float(scale)
+          norm_name = String.downcase(PercentileCalculator.normalize_metric_name(metric_name))
+          norm_unit = String.downcase(to_string(Map.get(meta, "power_unit") || unit || ""))
+          phase = Map.get(meta, "power_phase") || "total"
+          subsystem = Map.get(meta, "power_subsystem")
+
+          latest_currents =
+            if (String.contains?(norm_name, "current") or norm_unit == "a") and
+                 subsystem in ["output", "pdu_phase", nil] and phase in ["A", "B", "C"] do
+              Map.put(latest_currents, {device_id, phase}, scaled_val)
+            else
+              latest_currents
+            end
+
+          new_sample =
+            cond do
+              energy_metric?(norm_name, norm_unit) ->
+                nil
+
+              active_power_metric?(norm_name, norm_unit) ->
+                kw = to_kw(scaled_val, norm_name, norm_unit)
+
+                %{
+                  timestamp: dt,
+                  device_id: device_id,
+                  meter_key: "#{device_id}:#{norm_name}:#{phase}",
+                  kw: kw
+                }
+
+              true ->
+                nil
+            end
+
+          samples = if new_sample, do: [new_sample | samples], else: samples
+          {:cont, {:ok, samples, latest_currents}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, samples, latest_currents} ->
+        phase_currents =
+          latest_currents
+          |> Enum.group_by(fn {{_dev, phase}, _amps} -> phase end, fn {_, amps} -> amps end)
+          |> Enum.sort_by(fn {phase, _} -> phase end)
+          |> Enum.map(fn {_phase, amps} -> Enum.sum(amps) end)
+
+        {:ok, Enum.reverse(samples), phase_currents}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp fetch_latest_power_readings(device_uid, opts) do
+    res =
+      case active_backend(opts) do
+        :starrocks ->
+          sql = """
+          SELECT metric_name, value, unit, metadata, tags, `timestamp`
           FROM #{StarRocksEnv.table("timeseries_metrics")}
           WHERE metric_type = 'snmp'
             AND device_id = '#{escape_sql(device_uid)}'
-            AND (metric_name LIKE 'ups%' OR metric_name LIKE 'rPDU%' OR metric_name LIKE 'xups%' OR metric_name LIKE 'lgpPwr%' OR metric_name LIKE 'raritan%')
+            AND (
+              metric_name LIKE 'ups%'
+              OR metric_name LIKE 'rPDU%'
+              OR metric_name LIKE 'xups%'
+              OR metric_name LIKE 'lgpPwr%'
+              OR metric_name LIKE 'raritan%'
+              OR get_json_string(metadata, '$.telemetry_class') = 'power'
+            )
           ORDER BY `timestamp` DESC
-          LIMIT 200
+          LIMIT 250
           """
 
+          query_fn = Keyword.get(opts, :starrocks_query_fn, &StarRocksQuery.execute/1)
+          query_fn.(sql)
+
         :cnpg ->
-          """
-          SELECT metric_name, value, unit, metadata, timestamp
+          sql = """
+          SELECT metric_name, value, unit, metadata, tags, timestamp
           FROM platform.timeseries_metrics
           WHERE metric_type = 'snmp'
             AND device_id = $1
-            AND (metric_name LIKE 'ups%' OR metric_name LIKE 'rPDU%' OR metric_name LIKE 'xups%' OR metric_name LIKE 'lgpPwr%' OR metric_name LIKE 'raritan%')
+            AND (
+              metric_name LIKE 'ups%'
+              OR metric_name LIKE 'rPDU%'
+              OR metric_name LIKE 'xups%'
+              OR metric_name LIKE 'lgpPwr%'
+              OR metric_name LIKE 'raritan%'
+              OR metadata->>'telemetry_class' = 'power'
+            )
           ORDER BY timestamp DESC
-          LIMIT 200
+          LIMIT 250
           """
+
+          query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
+          query_fn.(sql, [device_uid])
       end
 
-    res =
-      case active_backend() do
-        :starrocks -> StarRocksQuery.execute(sql)
-        :cnpg -> Repo.query(sql, [device_uid])
+    with {:ok, %{rows: rows}} <- res do
+      Enum.reduce_while(rows, {:ok, []}, fn [name, val, unit, meta, tags, ts], {:ok, acc} ->
+        case parse_telemetry_datetime(ts) do
+          {:ok, dt} ->
+            reading = %{
+              metric_name: name,
+              value: to_float(val),
+              unit: unit,
+              metadata: merge_meta(meta, tags),
+              timestamp: dt
+            }
+
+            {:cont, {:ok, [reading | acc]}}
+
+          {:error, reason} ->
+            {:halt, {:error, reason}}
+        end
+      end)
+      |> case do
+        {:ok, list} -> {:ok, Enum.reverse(list)}
+        {:error, reason} -> {:error, reason}
       end
-
-    case res do
-      {:ok, %{rows: rows}} ->
-        Enum.map(rows, fn [name, val, unit, meta, ts] ->
-          %{
-            metric_name: name,
-            value: to_float(val),
-            unit: unit,
-            metadata: decode_meta(meta),
-            timestamp: ts
-          }
-        end)
-
-      {:error, _} ->
-        []
     end
   end
 
-  defp group_phase_metrics(readings, subsystem) do
+  defp group_phase_metrics(readings, subsystems) when is_list(subsystems) do
     readings
     |> Enum.filter(fn r ->
-      get_in(r, [:metadata, "power_subsystem"]) == subsystem or
-        String.contains?(String.downcase(to_string(Map.get(r, :metric_name, ""))), subsystem)
+      sub = get_in(r, [:metadata, "power_subsystem"])
+      name = String.downcase(to_string(Map.get(r, :metric_name, "")))
+
+      sub in subsystems or
+        (is_nil(sub) and Enum.any?(subsystems, &String.contains?(name, &1)))
     end)
     |> Enum.group_by(fn r -> get_in(r, [:metadata, "power_phase"]) || "total" end)
     |> Enum.sort_by(fn {phase, _} -> phase end)
     |> Enum.map(fn {phase, items} ->
       Enum.reduce(items, %{phase: phase}, fn item, acc ->
         name = String.downcase(to_string(Map.get(item, :metric_name, "")))
+        unit = String.downcase(to_string(get_in(item, [:metadata, "power_unit"]) || Map.get(item, :unit) || ""))
         val = to_float(Map.get(item, :value, 0))
 
         cond do
-          String.contains?(name, "voltage") ->
+          String.contains?(name, "voltage") or unit == "v" ->
             Map.put_new(acc, :voltage_v, val)
 
-          String.contains?(name, "current") ->
+          String.contains?(name, "current") or unit == "a" ->
             Map.put_new(acc, :current_a, val)
 
-          String.contains?(name, "powerfactor") ->
+          String.contains?(name, "powerfactor") or unit == "pf" ->
             Map.put_new(acc, :power_factor, val)
 
-          String.contains?(name, "apparent") ->
-            Map.put_new(acc, :apparent_va, val)
+          String.contains?(name, "apparent") or unit in ["va", "kva"] ->
+            va = if unit == "kva" or String.contains?(name, "kva"), do: val * 1000.0, else: val
 
-          String.contains?(name, "percentload") ->
+            acc
+            |> Map.put_new(:apparent_va, Float.round(va, 2))
+            |> Map.put_new(:apparent_kva, Float.round(va / 1000.0, 3))
+
+          String.contains?(name, "percentload") or String.contains?(name, "loadpct") or
+              (String.contains?(name, "load") and unit == "pct") ->
             Map.put_new(acc, :load_pct, val)
 
-          String.contains?(name, "frequency") ->
+          String.contains?(name, "frequency") or unit == "hz" ->
             Map.put_new(acc, :frequency_hz, val)
 
-          String.contains?(name, "power") or String.contains?(name, "watts") ->
-            Map.put_new(acc, :power_w, val)
+          energy_metric?(name, unit) ->
+            kwh = if unit == "wh" and not String.contains?(name, "kwh"), do: val / 1000.0, else: val
+            Map.put_new(acc, :energy_kwh, Float.round(kwh, 3))
+
+          active_power_metric?(name, unit) ->
+            kw = to_kw(val, name, unit)
+
+            acc
+            |> Map.put_new(:power_w, Float.round(kw * 1000.0, 2))
+            |> Map.put_new(:power_kw, Float.round(kw, 3))
 
           true ->
             acc
@@ -418,10 +774,47 @@ defmodule ServiceRadar.Accounting.PowerService do
 
   defp summarize_subsystem(readings, subsystem) do
     readings
-    |> Enum.filter(fn r -> get_in(r, [:metadata, "power_subsystem"]) == subsystem end)
+    |> Enum.filter(fn r ->
+      sub = get_in(r, [:metadata, "power_subsystem"])
+      name = String.downcase(to_string(Map.get(r, :metric_name, "")))
+      sub == subsystem or (is_nil(sub) and String.contains?(name, subsystem))
+    end)
     |> Enum.reduce(%{}, fn item, acc ->
       Map.put_new(acc, Map.get(item, :metric_name), to_float(Map.get(item, :value, 0)))
     end)
+  end
+
+  defp energy_metric?(name, unit) do
+    unit in ["kwh", "wh"] or String.contains?(name, "kwh") or String.contains?(name, "energy")
+  end
+
+  defp active_power_metric?(name, unit) do
+    not energy_metric?(name, unit) and
+      not String.contains?(name, "powerfactor") and
+      not String.contains?(name, "apparent") and
+      (unit in ["w", "kw"] or String.contains?(name, "power") or String.contains?(name, "watts") or
+         String.contains?(name, "kw"))
+  end
+
+  defp to_kw(val, name, unit) do
+    if unit == "kw" or (String.contains?(name, "kw") and not String.contains?(name, "kwh")) do
+      val
+    else
+      val / 1000.0
+    end
+  end
+
+  defp existing_period(account_id, period_start, period_end, opts) do
+    PowerBillingPeriod
+    |> Ash.Query.filter(
+      power_billing_account_id == ^account_id and period_start == ^period_start and
+        period_end == ^period_end
+    )
+    |> Ash.read_one(ash_opts(opts))
+  end
+
+  defp merge_meta(meta, tags) do
+    Map.merge(decode_meta(tags), decode_meta(meta))
   end
 
   defp decode_meta(map) when is_map(map), do: map
@@ -435,8 +828,8 @@ defmodule ServiceRadar.Accounting.PowerService do
 
   defp decode_meta(_), do: %{}
 
-  defp active_backend do
-    case Readers.backend(:metrics) do
+  defp active_backend(opts) do
+    case Keyword.get(opts, :backend) || Readers.backend(:metrics) do
       :starrocks -> :starrocks
       _ -> :cnpg
     end
@@ -448,6 +841,26 @@ defmodule ServiceRadar.Accounting.PowerService do
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
   end
 
+  defp parse_telemetry_datetime(%DateTime{} = dt), do: {:ok, dt}
+  defp parse_telemetry_datetime(%NaiveDateTime{} = ndt), do: {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+
+  defp parse_telemetry_datetime(bin) when is_binary(bin) do
+    trimmed = String.trim(bin)
+
+    case DateTime.from_iso8601(trimmed) do
+      {:ok, dt, _} ->
+        {:ok, dt}
+
+      _ ->
+        case NaiveDateTime.from_iso8601(trimmed) do
+          {:ok, ndt} -> {:ok, DateTime.from_naive!(ndt, "Etc/UTC")}
+          _ -> {:error, {:invalid_timestamp, bin}}
+        end
+    end
+  end
+
+  defp parse_telemetry_datetime(other), do: {:error, {:invalid_timestamp, other}}
+
   defp to_unix(%DateTime{} = dt), do: DateTime.to_unix(dt, :second)
   defp to_unix(unix) when is_integer(unix), do: unix
   defp to_unix(_), do: 0
@@ -455,6 +868,13 @@ defmodule ServiceRadar.Accounting.PowerService do
   defp to_float(%Decimal{} = d), do: Decimal.to_float(d)
   defp to_float(n) when is_integer(n), do: n * 1.0
   defp to_float(n) when is_float(n), do: n
+  defp to_float(bin) when is_binary(bin) do
+    case Float.parse(bin) do
+      {v, _} -> v
+      :error -> 0.0
+    end
+  end
+
   defp to_float(_), do: 0.0
 
   defp to_decimal(%Decimal{} = d), do: d
@@ -462,5 +882,6 @@ defmodule ServiceRadar.Accounting.PowerService do
   defp to_decimal(n) when is_float(n), do: Decimal.from_float(n)
   defp to_decimal(_), do: Decimal.new("0")
 
+  defp iso_utc(%DateTime{} = dt), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S")
   defp escape_sql(str), do: String.replace(to_string(str), "'", "''")
 end

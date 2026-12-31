@@ -5,10 +5,10 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   Enforces one canonical 4-step convention reproduced identically across CNPG
   and StarRocks:
 
-    1. Align samples to 5-minute UTC buckets (`floor(unix_s / 300) * 300`) and
-       compute each member port's mean `in_bps` and `out_bps` (`AVG(in_bps)`,
-       `AVG(out_bps)`, or counter octet delta `* 8 / 300s`). Raw rate samples
-       within a port-bucket are never summed.
+    1. Derive per-second rates from cumulative SNMP octet counters using
+       elapsed time, counter width (32-bit/64-bit), wrap detection, and reset
+       suppression, then align to 5-minute UTC buckets (`floor(unix_s / 300) * 300`)
+       and compute each member port's independent mean `in_bps` and `out_bps`.
     2. Sum per-port mean rates across member ports for each bucket. Exclude
        buckets where zero member ports reported from `N`, and treat missing
        members in partially observed buckets as `0 bps` while counting them in
@@ -20,8 +20,17 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
        (`percentile_approx`) percentiles are forbidden.
   """
 
+  alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
+  alias ServiceRadar.Analytics.StarRocks.MetricConsumers
+
   @bucket_seconds 300
+  @lookback_seconds 900
+  @counter_modulus_32 4_294_967_296
+  @counter_modulus_64 18_446_744_073_709_551_616
   @valid_methods ~w(max_in_out_5m combined_5m in_only_5m out_only_5m)
+  @in_octet_metrics ~w(ifHCInOctets ifInOctets)
+  @out_octet_metrics ~w(ifHCOutOctets ifOutOctets)
+  @all_octet_metrics @in_octet_metrics ++ @out_octet_metrics
 
   @type calculation_method :: String.t()
 
@@ -31,7 +40,13 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
           optional(:in_bps) => number() | nil,
           optional(:out_bps) => number() | nil,
           optional(:in_octets_delta) => number() | nil,
-          optional(:out_octets_delta) => number() | nil
+          optional(:out_octets_delta) => number() | nil,
+          optional(:in_octets) => number() | nil,
+          optional(:out_octets) => number() | nil,
+          optional(:counter_width) => pos_integer() | nil,
+          optional(:scale) => number() | nil,
+          optional(:max_rate_per_second) => number() | nil,
+          optional(:elapsed_seconds) => number() | nil
         }
 
   @type bucket_point :: %{
@@ -68,6 +83,10 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   @spec bucket_seconds() :: pos_integer()
   def bucket_seconds, do: @bucket_seconds
 
+  @doc "Lookback padding in seconds so the first in-window counter has a predecessor."
+  @spec lookback_seconds() :: pos_integer()
+  def lookback_seconds, do: @lookback_seconds
+
   @doc "Supported canonical 95th-percentile calculation methods."
   @spec valid_methods() :: [String.t()]
   def valid_methods, do: @valid_methods
@@ -75,6 +94,14 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   @doc "Returns true when `method` is a canonical calculation method."
   @spec valid_method?(term()) :: boolean()
   def valid_method?(method), do: method in @valid_methods
+
+  @doc "Normalizes an indexed SNMP metric name such as `ifHCInOctets::ifindex:7` to `ifHCInOctets`."
+  @spec normalize_metric_name(String.t() | term()) :: String.t()
+  def normalize_metric_name(name) when is_binary(name) do
+    name |> String.split("::", parts: 2) |> List.first()
+  end
+
+  def normalize_metric_name(other), do: to_string(other)
 
   @doc """
   Exact discrete nearest-rank 95th percentile at 1-based index `ceil(0.95 * N)`.
@@ -86,8 +113,6 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   def exact_p95(values) when is_list(values) do
     sorted = Enum.sort(values)
     n = length(sorted)
-    # Exact integer ceiling of 95/100 * N to avoid IEEE-754 float drift
-    # (e.g. 0.95 * 20 = 19.000000000000004 in some runtimes).
     rank = div(95 * n + 99, 100)
     index = max(0, min(n - 1, rank - 1))
 
@@ -97,17 +122,60 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   end
 
   @doc """
-  Computes exact 95th-percentile billing totals over raw port samples.
-
-  Options:
-    * `:calculation_method` - default `"max_in_out_5m"`
-    * `:commitment_bps` - default `0`
-    * `:member_ports` - list of expected member `port_key` strings (used for
-      `incomplete_bucket_count`)
-    * `:expected_bucket_count` - explicit expected bucket count (defaults to
-      observed bucket count if omitted)
+  Derives per-second rate from two consecutive cumulative counter observations
+  using elapsed time, counter width, wrap plausibility, and reset suppression.
+  Returns `nil` on counter reset or invalid elapsed duration.
   """
-  @spec compute([sample()], keyword()) :: {:ok, result()} | {:error, {:invalid_method, term()}}
+  @spec counter_rate(number(), number(), number(), keyword()) :: float() | nil
+  def counter_rate(current, previous, elapsed_seconds, opts \\ [])
+      when is_number(current) and is_number(previous) and is_number(elapsed_seconds) do
+    if elapsed_seconds <= 0 or current < 0 or previous < 0 do
+      nil
+    else
+      width = Keyword.get(opts, :counter_width)
+      max_rate = Keyword.get(opts, :max_rate_per_second)
+      scale = Keyword.get(opts, :scale) || 1.0
+      rate = derive_unscaled_rate(current, previous, elapsed_seconds * 1.0, width, max_rate)
+      if is_number(rate), do: rate * scale, else: nil
+    end
+  end
+
+  defp derive_unscaled_rate(cur, prev, elapsed, width, max_rate) do
+    cond do
+      cur >= prev ->
+        rate = (cur - prev) / elapsed
+        if is_nil(max_rate) or rate <= max_rate, do: rate, else: nil
+
+      width == 64 and is_number(max_rate) ->
+        wrapped = (@counter_modulus_64 - prev + cur) / elapsed
+        if wrapped <= max_rate, do: wrapped, else: nil
+
+      width == 32 ->
+        wrapped = (@counter_modulus_32 - prev + cur) / elapsed
+        ceiling = if is_number(max_rate), do: max_rate, else: @counter_modulus_32 * 1.0
+        if wrapped <= ceiling, do: wrapped, else: nil
+
+      is_nil(width) and prev < @counter_modulus_32 ->
+        wrapped = (@counter_modulus_32 - prev + cur) / elapsed
+        ceiling = if is_number(max_rate), do: max_rate, else: @counter_modulus_32 * 1.0
+        if wrapped <= ceiling, do: wrapped, else: nil
+
+      true ->
+        nil
+    end
+  end
+
+  @doc """
+  Computes exact 95th-percentile billing totals over port samples.
+
+  Supports pre-computed rates (`:in_bps`/`:out_bps`), delta octets
+  (`:in_octets_delta`/`:out_octets_delta`), and cumulative counters
+  (`:in_octets`/`:out_octets` with elapsed time and wrap/reset handling).
+  Inbound and outbound samples are averaged independently so opposite-direction
+  rows never inject artificial zeros.
+  """
+  @spec compute([sample()], keyword()) ::
+          {:ok, result()} | {:error, {:invalid_method, term()} | {:invalid_timestamp, term()}}
   def compute(samples, opts \\ []) when is_list(samples) do
     method = Keyword.get(opts, :calculation_method, "max_in_out_5m")
 
@@ -116,100 +184,116 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       member_ports = opts |> Keyword.get(:member_ports, []) |> MapSet.new()
       member_filter? = MapSet.size(member_ports) > 0
       expected_members = if member_filter?, do: MapSet.size(member_ports), else: 0
+      window_start = Keyword.get(opts, :window_start)
+      window_end = Keyword.get(opts, :window_end)
 
-      port_buckets = build_port_buckets(samples, member_ports, member_filter?)
+      with {:ok, normalized} <- normalize_and_rate_samples(samples, window_start, window_end) do
+        port_buckets = build_port_buckets(normalized, member_ports, member_filter?)
 
-      buckets =
-        port_buckets
-        |> Enum.group_by(fn {{bucket_ts, _port_key}, _rates} -> bucket_ts end)
-        |> Enum.sort_by(fn {bucket_ts, _entries} -> bucket_ts end)
-        |> Enum.map(fn {bucket_ts, entries} ->
-          in_bps =
-            entries
-            |> Enum.map(fn {_k, {port_in, _port_out}} -> port_in end)
-            |> Enum.sum()
+        float_buckets =
+          port_buckets
+          |> Enum.group_by(fn {{bucket_ts, _port_key}, _rates} -> bucket_ts end)
+          |> Enum.sort_by(fn {bucket_ts, _entries} -> bucket_ts end)
+          |> Enum.map(fn {bucket_ts, entries} ->
+            in_bps_f =
+              entries
+              |> Enum.map(fn {_k, {port_in, _port_out}} -> port_in end)
+              |> Enum.sum()
 
-          out_bps =
-            entries
-            |> Enum.map(fn {_k, {_port_in, port_out}} -> port_out end)
-            |> Enum.sum()
+            out_bps_f =
+              entries
+              |> Enum.map(fn {_k, {_port_in, port_out}} -> port_out end)
+              |> Enum.sum()
 
-          observed_members = length(entries)
-          incomplete? = expected_members > 0 and observed_members < expected_members
-          selected = select_direction(in_bps, out_bps, method)
+            observed_members = length(entries)
+            incomplete? = expected_members > 0 and observed_members < expected_members
+            selected_f = select_direction(in_bps_f, out_bps_f, method)
 
-          %{
-            bucket_start: bucket_ts,
-            timestamp: bucket_ts |> DateTime.from_unix!() |> DateTime.to_iso8601(),
-            in_bps: round_non_neg(in_bps),
-            out_bps: round_non_neg(out_bps),
-            selected_bps: round_non_neg(selected),
-            observed_members: observed_members,
-            incomplete?: incomplete?
-          }
-        end)
+            %{
+              bucket_start: bucket_ts,
+              timestamp: bucket_ts |> DateTime.from_unix!() |> DateTime.to_iso8601(),
+              in_bps_f: in_bps_f,
+              out_bps_f: out_bps_f,
+              selected_bps_f: selected_f,
+              in_bps: round_non_neg(in_bps_f),
+              out_bps: round_non_neg(out_bps_f),
+              selected_bps: round_non_neg(selected_f),
+              observed_members: observed_members,
+              incomplete?: incomplete?
+            }
+          end)
 
-      observed_count = length(buckets)
+        observed_count = length(float_buckets)
 
-      expected_count =
-        case Keyword.get(opts, :expected_bucket_count) do
-          n when is_integer(n) and n >= observed_count -> n
-          _ -> observed_count
-        end
+        expected_count =
+          case Keyword.get(opts, :expected_bucket_count) do
+            n when is_integer(n) and n >= observed_count -> n
+            _ -> observed_count
+          end
 
-      incomplete_count = Enum.count(buckets, & &1.incomplete?)
+        incomplete_count = Enum.count(float_buckets, & &1.incomplete?)
 
-      in_series = Enum.map(buckets, & &1.in_bps)
-      out_series = Enum.map(buckets, & &1.out_bps)
-      selected_series = Enum.map(buckets, & &1.selected_bps)
+        in_floats = Enum.map(float_buckets, & &1.in_bps_f)
+        out_floats = Enum.map(float_buckets, & &1.out_bps_f)
+        selected_floats = Enum.map(float_buckets, & &1.selected_bps_f)
 
-      p95_in = exact_p95(in_series)
-      p95_out = exact_p95(out_series)
-      p95_billable = exact_p95(selected_series)
+        p95_in = exact_p95(in_floats)
+        p95_out = exact_p95(out_floats)
+        p95_billable = exact_p95(selected_floats)
 
-      avg_in = average_non_neg(in_series)
-      avg_out = average_non_neg(out_series)
-      max_in = if in_series == [], do: 0, else: Enum.max(in_series)
-      max_out = if out_series == [], do: 0, else: Enum.max(out_series)
+        avg_in = average_non_neg(in_floats)
+        avg_out = average_non_neg(out_floats)
+        max_in = if in_floats == [], do: 0, else: round_non_neg(Enum.max(in_floats))
+        max_out = if out_floats == [], do: 0, else: round_non_neg(Enum.max(out_floats))
 
-      # Each 5-minute bucket carries mean bps * 300s / 8 bytes.
-      total_in_bytes =
-        Enum.reduce(in_series, 0, fn bps, acc -> acc + div(bps * @bucket_seconds, 8) end)
+        total_in_bytes =
+          in_floats
+          |> Enum.reduce(0.0, fn bps, acc -> acc + bps * @bucket_seconds / 8.0 end)
+          |> round_non_neg()
 
-      total_out_bytes =
-        Enum.reduce(out_series, 0, fn bps, acc -> acc + div(bps * @bucket_seconds, 8) end)
+        total_out_bytes =
+          out_floats
+          |> Enum.reduce(0.0, fn bps, acc -> acc + bps * @bucket_seconds / 8.0 end)
+          |> round_non_neg()
 
-      overage_bps = max(0, p95_billable - commitment_bps)
-      headroom_bps = max(0, commitment_bps - p95_billable)
+        overage_bps = max(0, p95_billable - commitment_bps)
+        headroom_bps = max(0, commitment_bps - p95_billable)
 
-      {:ok,
-       %{
-         calculation_method: method,
-         commitment_bps: commitment_bps,
-         p95_in_bps: p95_in,
-         p95_out_bps: p95_out,
-         p95_billable_bps: p95_billable,
-         avg_in_bps: avg_in,
-         avg_out_bps: avg_out,
-         max_in_bps: max_in,
-         max_out_bps: max_out,
-         total_in_bytes: total_in_bytes,
-         total_out_bytes: total_out_bytes,
-         overage_bps: overage_bps,
-         headroom_bps: headroom_bps,
-         observed_bucket_count: observed_count,
-         expected_bucket_count: expected_count,
-         incomplete_bucket_count: incomplete_count,
-         series: buckets
-       }}
+        series =
+          Enum.map(float_buckets, fn b ->
+            Map.drop(b, [:in_bps_f, :out_bps_f, :selected_bps_f])
+          end)
+
+        {:ok,
+         %{
+           calculation_method: method,
+           commitment_bps: commitment_bps,
+           p95_in_bps: p95_in,
+           p95_out_bps: p95_out,
+           p95_billable_bps: p95_billable,
+           avg_in_bps: avg_in,
+           avg_out_bps: avg_out,
+           max_in_bps: max_in,
+           max_out_bps: max_out,
+           total_in_bytes: total_in_bytes,
+           total_out_bytes: total_out_bytes,
+           overage_bps: overage_bps,
+           headroom_bps: headroom_bps,
+           observed_bucket_count: observed_count,
+           expected_bucket_count: expected_count,
+           incomplete_bucket_count: incomplete_count,
+           series: series
+         }}
+      end
     else
       {:error, {:invalid_method, method}}
     end
   end
 
   @doc """
-  Computes per-link and combined `Now`, `Avg`, `Max`, `95th`, and `Total`
-  summary metrics for a backbone capacity group.
+  Computes per-link (including per-link time series for stacked charts) and
+  combined `Now`, `Avg`, `Max`, `95th`, and `Total` summary metrics for a
+  backbone capacity group.
   """
   @spec aggregate_backbone([sample()], keyword()) :: map()
   def aggregate_backbone(samples, opts \\ []) when is_list(samples) do
@@ -238,7 +322,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
            p95_out_bps: stats.p95_out_bps,
            p95_billable_bps: stats.p95_billable_bps,
            total_in_bytes: stats.total_in_bytes,
-           total_out_bytes: stats.total_out_bytes
+           total_out_bytes: stats.total_out_bytes,
+           series: stats.series
          }}
       end)
 
@@ -301,96 +386,97 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
 
   @doc """
   Generates the canonical CNPG SQL statement computing exact discrete
-  nearest-rank 95th percentile (`percentile_disc(0.95)`) over per-port 5-minute
-  mean buckets summed across member ports.
+  nearest-rank 95th percentile (`percentile_disc(0.95)`) directly against
+  `platform.timeseries_metrics` joined with `platform.billing_port_members`.
+
+  Parameters:
+    * `$1` - lookback start (`period_start - 15 minutes`)
+    * `$2` - `period_start`
+    * `$3` - `period_end`
+    * `$4` - `billing_account_id` (UUID)
   """
-  @spec cnpg_percentile_sql(calculation_method()) :: String.t()
-  def cnpg_percentile_sql(method \\ "max_in_out_5m") when method in @valid_methods do
+  @spec cnpg_percentile_sql(calculation_method(), keyword()) :: String.t()
+  def cnpg_percentile_sql(method \\ "max_in_out_5m", opts \\ []) when method in @valid_methods do
     dir_expr = cnpg_direction_expr(method)
+    cte = cnpg_base_cte(opts)
 
     """
-    WITH port_buckets AS (
-      SELECT
-        to_timestamp(floor(extract(epoch FROM timestamp) / 300) * 300) AS bucket_ts,
-        device_uid,
-        interface_uid,
-        AVG(in_bps) AS port_in_bps,
-        AVG(out_bps) AS port_out_bps
-      FROM platform.timeseries_metrics
-      WHERE timestamp >= $1
-        AND timestamp < $2
-        AND (device_uid, interface_uid) IN (
-          SELECT device_uid, interface_uid
-          FROM platform.billing_port_members
-          WHERE billing_account_id = $3 AND active = true
-        )
-      GROUP BY 1, 2, 3
-    ),
-    summed AS (
-      SELECT
-        bucket_ts,
-        SUM(port_in_bps) AS bucket_in_bps,
-        SUM(port_out_bps) AS bucket_out_bps,
-        COUNT(*) AS observed_members
-      FROM port_buckets
-      GROUP BY bucket_ts
-    ),
+    #{cte},
     selected AS (
       SELECT
         bucket_ts,
         bucket_in_bps,
         bucket_out_bps,
         #{dir_expr} AS selected_bps,
-        observed_members
+        observed_members,
+        expected_members
       FROM summed
     )
     SELECT
-      COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY bucket_in_bps), 0)::bigint AS p95_in_bps,
-      COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY bucket_out_bps), 0)::bigint AS p95_out_bps,
-      COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY selected_bps), 0)::bigint AS p95_billable_bps,
+      ROUND(COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY bucket_in_bps), 0))::bigint AS p95_in_bps,
+      ROUND(COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY bucket_out_bps), 0))::bigint AS p95_out_bps,
+      ROUND(COALESCE(percentile_disc(0.95) WITHIN GROUP (ORDER BY selected_bps), 0))::bigint AS p95_billable_bps,
+      ROUND(COALESCE(AVG(bucket_in_bps), 0))::bigint AS avg_in_bps,
+      ROUND(COALESCE(AVG(bucket_out_bps), 0))::bigint AS avg_out_bps,
+      ROUND(COALESCE(MAX(bucket_in_bps), 0))::bigint AS max_in_bps,
+      ROUND(COALESCE(MAX(bucket_out_bps), 0))::bigint AS max_out_bps,
       COUNT(*)::int AS observed_bucket_count,
-      COALESCE(SUM(bucket_in_bps * 300 / 8), 0)::bigint AS total_in_bytes,
-      COALESCE(SUM(bucket_out_bps * 300 / 8), 0)::bigint AS total_out_bytes
+      COUNT(*) FILTER (WHERE expected_members > 0 AND observed_members < expected_members)::int AS incomplete_bucket_count,
+      ROUND(COALESCE(SUM(bucket_in_bps * 300.0 / 8.0), 0))::bigint AS total_in_bytes,
+      ROUND(COALESCE(SUM(bucket_out_bps * 300.0 / 8.0), 0))::bigint AS total_out_bytes
     FROM selected
     """
   end
 
   @doc """
-  Generates the canonical StarRocks SQL statement computing exact discrete
-  nearest-rank 95th percentile using `ROW_NUMBER()` at `CEIL(0.95 * COUNT(*))`.
+  Generates the companion CNPG SQL returning per-bucket per-port mean rates
+  using the exact same counter-rate CTE as `cnpg_percentile_sql/2`.
   """
-  @spec starrocks_percentile_sql(calculation_method()) :: String.t()
-  def starrocks_percentile_sql(method \\ "max_in_out_5m") when method in @valid_methods do
-    dir_expr = starrocks_direction_expr(method)
+  @spec cnpg_port_bucket_series_sql(keyword()) :: String.t()
+  def cnpg_port_bucket_series_sql(opts \\ []) do
+    cte = cnpg_base_cte(opts)
 
     """
-    WITH port_buckets AS (
-      SELECT
-        FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(`timestamp`) / 300) * 300) AS bucket_ts,
-        device_id,
-        if_index,
-        AVG(in_bps) AS port_in_bps,
-        AVG(out_bps) AS port_out_bps
-      FROM serviceradar.timeseries_metrics
-      WHERE `timestamp` >= ?
-        AND `timestamp` < ?
-      GROUP BY 1, 2, 3
-    ),
-    summed AS (
-      SELECT
-        bucket_ts,
-        SUM(port_in_bps) AS bucket_in_bps,
-        SUM(port_out_bps) AS bucket_out_bps,
-        COUNT(*) AS observed_members
-      FROM port_buckets
-      GROUP BY bucket_ts
-    ),
+    #{cte}
+    SELECT
+      bucket_ts,
+      port_key,
+      port_in_bps,
+      port_out_bps
+    FROM port_buckets
+    ORDER BY bucket_ts ASC, port_key ASC
+    """
+  end
+
+  @doc """
+  Generates the canonical StarRocks SQL statement computing exact discrete
+  nearest-rank 95th percentile using `ROW_NUMBER()` at `CEIL(0.95 * bucket_n)`
+  directly against `serviceradar.timeseries_metrics` restricted to `member_ports`.
+
+  `opts`:
+    * `:table` - StarRocks table name (default `StarRocksEnv.table("timeseries_metrics")`)
+    * `:member_ports` - list of `%{device_uid: _, interface_uid: _, if_index: _}` maps
+    * `:lookback_start` - ISO UTC string or `DateTime.t()`
+    * `:period_start` - ISO UTC string or `DateTime.t()`
+    * `:period_end` - ISO UTC string or `DateTime.t()`
+  """
+  @spec starrocks_percentile_sql(calculation_method(), keyword()) :: String.t()
+  def starrocks_percentile_sql(method \\ "max_in_out_5m", opts \\ [])
+      when method in @valid_methods do
+    dir_expr = starrocks_direction_expr(method)
+    member_ports = Keyword.get(opts, :member_ports, [])
+    expected_members = length(member_ports)
+    cte = starrocks_base_cte(opts)
+
+    """
+    #{cte},
     selected AS (
       SELECT
         bucket_ts,
         bucket_in_bps,
         bucket_out_bps,
         #{dir_expr} AS selected_bps,
+        observed_members,
         ROW_NUMBER() OVER (ORDER BY bucket_in_bps ASC) AS rn_in,
         ROW_NUMBER() OVER (ORDER BY bucket_out_bps ASC) AS rn_out,
         ROW_NUMBER() OVER (ORDER BY #{dir_expr} ASC) AS rn_sel,
@@ -398,15 +484,296 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       FROM summed
     )
     SELECT
-      COALESCE(MAX(CASE WHEN rn_in = CEIL(0.95 * bucket_n) THEN bucket_in_bps END), 0) AS p95_in_bps,
-      COALESCE(MAX(CASE WHEN rn_out = CEIL(0.95 * bucket_n) THEN bucket_out_bps END), 0) AS p95_out_bps,
-      COALESCE(MAX(CASE WHEN rn_sel = CEIL(0.95 * bucket_n) THEN selected_bps END), 0) AS p95_billable_bps,
+      ROUND(COALESCE(MAX(CASE WHEN rn_in = CAST(CEIL(0.95 * bucket_n) AS BIGINT) THEN bucket_in_bps END), 0)) AS p95_in_bps,
+      ROUND(COALESCE(MAX(CASE WHEN rn_out = CAST(CEIL(0.95 * bucket_n) AS BIGINT) THEN bucket_out_bps END), 0)) AS p95_out_bps,
+      ROUND(COALESCE(MAX(CASE WHEN rn_sel = CAST(CEIL(0.95 * bucket_n) AS BIGINT) THEN selected_bps END), 0)) AS p95_billable_bps,
+      ROUND(COALESCE(AVG(bucket_in_bps), 0)) AS avg_in_bps,
+      ROUND(COALESCE(AVG(bucket_out_bps), 0)) AS avg_out_bps,
+      ROUND(COALESCE(MAX(bucket_in_bps), 0)) AS max_in_bps,
+      ROUND(COALESCE(MAX(bucket_out_bps), 0)) AS max_out_bps,
       COALESCE(MAX(bucket_n), 0) AS observed_bucket_count,
-      COALESCE(SUM(bucket_in_bps * 300 / 8), 0) AS total_in_bytes,
-      COALESCE(SUM(bucket_out_bps * 300 / 8), 0) AS total_out_bytes
+      COALESCE(SUM(CASE WHEN #{expected_members} > 0 AND observed_members < #{expected_members} THEN 1 ELSE 0 END), 0) AS incomplete_bucket_count,
+      ROUND(COALESCE(SUM(bucket_in_bps * 300.0 / 8.0), 0)) AS total_in_bytes,
+      ROUND(COALESCE(SUM(bucket_out_bps * 300.0 / 8.0), 0)) AS total_out_bytes
     FROM selected
     """
   end
+
+  @doc """
+  Generates the companion StarRocks SQL returning per-bucket per-port mean rates
+  using the exact same counter-rate CTE as `starrocks_percentile_sql/2`.
+  """
+  @spec starrocks_port_bucket_series_sql(keyword()) :: String.t()
+  def starrocks_port_bucket_series_sql(opts \\ []) do
+    cte = starrocks_base_cte(opts)
+
+    """
+    #{cte}
+    SELECT
+      bucket_ts,
+      port_key,
+      port_in_bps,
+      port_out_bps
+    FROM port_buckets
+    ORDER BY bucket_ts ASC, port_key ASC
+    """
+  end
+
+  defp cnpg_base_cte(opts) do
+    member_source =
+      case Keyword.get(opts, :member_ports) do
+        ports when is_list(ports) and ports != [] ->
+          values =
+            Enum.map_join(ports, ", ", fn p ->
+              dev = escape_sql(Map.get(p, :device_uid, Map.get(p, "device_uid", "")))
+              iface = escape_sql(Map.get(p, :interface_uid, Map.get(p, "interface_uid", "")))
+              if_idx = Map.get(p, :if_index, Map.get(p, "if_index"))
+              idx_sql = if is_integer(if_idx), do: "#{if_idx}::int", else: "NULL::int"
+              "('#{dev}'::text, '#{iface}'::text, #{idx_sql})"
+            end)
+
+          """
+          active_members AS (
+            SELECT device_uid, interface_uid, if_index,
+              device_uid || ':' || interface_uid AS port_key
+            FROM (VALUES #{values}) AS m(device_uid, interface_uid, if_index)
+          )
+          """
+
+        _ ->
+          """
+          active_members AS (
+            SELECT device_uid, interface_uid, if_index,
+              device_uid || ':' || interface_uid AS port_key
+            FROM platform.billing_port_members
+            WHERE billing_account_id = $4 AND active = true
+          )
+          """
+      end
+
+    elapsed = "EXTRACT(EPOCH FROM (timestamp - previous_timestamp))"
+    rate_expr = MetricConsumers.counter_rate_sql(elapsed)
+    in_list = Enum.map_join(@in_octet_metrics, ", ", &"'#{&1}'")
+    out_list = Enum.map_join(@out_octet_metrics, ", ", &"'#{&1}'")
+    all_list = Enum.map_join(@all_octet_metrics, ", ", &"'#{&1}'")
+
+    """
+    WITH #{member_source},
+    member_count AS (
+      SELECT COUNT(*)::int AS expected_members FROM active_members
+    ),
+    matched_raw AS (
+      SELECT
+        tm.timestamp,
+        tm.gateway_id,
+        COALESCE(tm.agent_id, '') AS agent_id,
+        tm.series_key,
+        tm.device_id,
+        tm.metric_name,
+        split_part(tm.metric_name, '::', 1) AS base_metric,
+        tm.value,
+        COALESCE(tm.scale, 1.0) AS scale,
+        COALESCE(tm.is_delta, false) AS is_delta,
+        tm.counter_width,
+        CASE
+          WHEN (tm.metadata->>'max_counter_rate_per_second') ~ '^[0-9]+(\\.[0-9]+)?$'
+            THEN (tm.metadata->>'max_counter_rate_per_second')::double precision
+          ELSE NULL
+        END AS max_rate_per_second,
+        am.port_key
+      FROM platform.timeseries_metrics tm
+      JOIN active_members am
+        ON tm.device_id = am.device_uid
+        AND (
+          tm.tags->>'interface_uid' = am.interface_uid
+          OR (am.if_index IS NOT NULL AND tm.if_index = am.if_index)
+        )
+      WHERE tm.metric_type = 'snmp'
+        AND split_part(tm.metric_name, '::', 1) IN (#{all_list})
+        AND tm.timestamp >= $1
+        AND tm.timestamp < $3
+    ),
+    ordered AS (
+      SELECT
+        *,
+        LAG(value) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY timestamp ASC
+        ) AS previous_value,
+        LAG(timestamp) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY timestamp ASC
+        ) AS previous_timestamp
+      FROM matched_raw
+    ),
+    rated AS (
+      SELECT
+        to_timestamp(floor(extract(epoch FROM timestamp) / 300) * 300) AT TIME ZONE 'UTC' AS bucket_ts,
+        port_key,
+        base_metric,
+        CASE
+          WHEN is_delta THEN
+            CASE
+              WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0) * 8.0
+              ELSE NULL
+            END
+          WHEN previous_value IS NOT NULL AND timestamp > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
+            (#{rate_expr}) * scale * 8.0
+          ELSE NULL
+        END AS rate_bps
+      FROM ordered
+      WHERE timestamp >= $2 AND timestamp < $3
+    ),
+    port_buckets AS (
+      SELECT
+        bucket_ts,
+        port_key,
+        COALESCE(AVG(CASE WHEN base_metric IN (#{in_list}) THEN rate_bps END), 0.0) AS port_in_bps,
+        COALESCE(AVG(CASE WHEN base_metric IN (#{out_list}) THEN rate_bps END), 0.0) AS port_out_bps
+      FROM rated
+      WHERE rate_bps IS NOT NULL
+      GROUP BY bucket_ts, port_key
+    ),
+    summed AS (
+      SELECT
+        pb.bucket_ts,
+        SUM(pb.port_in_bps) AS bucket_in_bps,
+        SUM(pb.port_out_bps) AS bucket_out_bps,
+        COUNT(*)::int AS observed_members,
+        mc.expected_members
+      FROM port_buckets pb
+      CROSS JOIN member_count mc
+      GROUP BY pb.bucket_ts, mc.expected_members
+    )
+    """
+  end
+
+  defp starrocks_base_cte(opts) do
+    table = Keyword.get(opts, :table, StarRocksEnv.table("timeseries_metrics"))
+    member_ports = Keyword.get(opts, :member_ports, [])
+    lookback = format_sr_bound(Keyword.get(opts, :lookback_start), "?")
+    p_start = format_sr_bound(Keyword.get(opts, :period_start), "?")
+    p_end = format_sr_bound(Keyword.get(opts, :period_end), "?")
+
+    {member_where, port_key_case} = starrocks_member_clauses(member_ports)
+    elapsed = "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
+    rate_expr = MetricConsumers.counter_rate_sql(elapsed)
+    in_list = Enum.map_join(@in_octet_metrics, ", ", &"'#{&1}'")
+    out_list = Enum.map_join(@out_octet_metrics, ", ", &"'#{&1}'")
+    all_list = Enum.map_join(@all_octet_metrics, ", ", &"'#{&1}'")
+
+    """
+    WITH matched_raw AS (
+      SELECT
+        `timestamp`,
+        gateway_id,
+        COALESCE(agent_id, '') AS agent_id,
+        series_key,
+        device_id,
+        metric_name,
+        split_part(metric_name, '::', 1) AS base_metric,
+        value,
+        COALESCE(scale, 1.0) AS scale,
+        COALESCE(is_delta, false) AS is_delta,
+        counter_width,
+        CAST(get_json_string(metadata, '$.max_counter_rate_per_second') AS DOUBLE) AS max_rate_per_second,
+        #{port_key_case} AS port_key
+      FROM #{table}
+      WHERE metric_type = 'snmp'
+        AND split_part(metric_name, '::', 1) IN (#{all_list})
+        AND (#{member_where})
+        AND `timestamp` >= #{lookback}
+        AND `timestamp` < #{p_end}
+    ),
+    ordered AS (
+      SELECT
+        *,
+        LAG(value) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY `timestamp` ASC
+        ) AS previous_value,
+        LAG(`timestamp`) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY `timestamp` ASC
+        ) AS previous_timestamp
+      FROM matched_raw
+      WHERE port_key IS NOT NULL
+    ),
+    rated AS (
+      SELECT
+        FROM_UNIXTIME(FLOOR(UNIX_TIMESTAMP(`timestamp`) / 300) * 300) AS bucket_ts,
+        port_key,
+        base_metric,
+        CASE
+          WHEN is_delta THEN
+            CASE
+              WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0) * 8.0
+              ELSE NULL
+            END
+          WHEN previous_value IS NOT NULL AND `timestamp` > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
+            (#{rate_expr}) * scale * 8.0
+          ELSE NULL
+        END AS rate_bps
+      FROM ordered
+      WHERE `timestamp` >= #{p_start} AND `timestamp` < #{p_end}
+    ),
+    port_buckets AS (
+      SELECT
+        bucket_ts,
+        port_key,
+        COALESCE(AVG(CASE WHEN base_metric IN (#{in_list}) THEN rate_bps END), 0.0) AS port_in_bps,
+        COALESCE(AVG(CASE WHEN base_metric IN (#{out_list}) THEN rate_bps END), 0.0) AS port_out_bps
+      FROM rated
+      WHERE rate_bps IS NOT NULL
+      GROUP BY bucket_ts, port_key
+    ),
+    summed AS (
+      SELECT
+        bucket_ts,
+        SUM(port_in_bps) AS bucket_in_bps,
+        SUM(port_out_bps) AS bucket_out_bps,
+        COUNT(*) AS observed_members
+      FROM port_buckets
+      GROUP BY bucket_ts
+    )
+    """
+  end
+
+  defp starrocks_member_clauses([]), do: {"1 = 0", "CAST(NULL AS VARCHAR)"}
+
+  defp starrocks_member_clauses(ports) do
+    conditions =
+      Enum.map(ports, fn p ->
+        dev = escape_sql(Map.get(p, :device_uid, Map.get(p, "device_uid", "")))
+        iface = escape_sql(Map.get(p, :interface_uid, Map.get(p, "interface_uid", "")))
+        if_idx = Map.get(p, :if_index, Map.get(p, "if_index"))
+
+        iface_cond =
+          if is_integer(if_idx) do
+            "(get_json_string(tags, '$.interface_uid') = '#{iface}' OR if_index = #{if_idx})"
+          else
+            "get_json_string(tags, '$.interface_uid') = '#{iface}'"
+          end
+
+        cond_sql = "(device_id = '#{dev}' AND #{iface_cond})"
+        {cond_sql, "'#{dev}:#{iface}'"}
+      end)
+
+    where_sql = Enum.map_join(conditions, " OR ", fn {c, _k} -> c end)
+
+    case_sql =
+      "CASE " <>
+        Enum.map_join(conditions, " ", fn {c, k} -> "WHEN #{c} THEN #{k}" end) <>
+        " ELSE NULL END"
+
+    {where_sql, case_sql}
+  end
+
+  defp format_sr_bound(%DateTime{} = dt, _fallback),
+    do: "'#{Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S")}'"
+
+  defp format_sr_bound(bin, _fallback) when is_binary(bin), do: "'#{escape_sql(bin)}'"
+  defp format_sr_bound(nil, fallback), do: fallback
 
   defp cnpg_direction_expr("max_in_out_5m"), do: "GREATEST(bucket_in_bps, bucket_out_bps)"
   defp cnpg_direction_expr("combined_5m"), do: "(bucket_in_bps + bucket_out_bps)"
@@ -418,60 +785,165 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp starrocks_direction_expr("in_only_5m"), do: "bucket_in_bps"
   defp starrocks_direction_expr("out_only_5m"), do: "bucket_out_bps"
 
+  defp normalize_and_rate_samples(samples, window_start, window_end) do
+    with {:ok, parsed} <- parse_sample_timestamps(samples) do
+      {counter_samples, direct_samples} =
+        Enum.split_with(parsed, fn s ->
+          is_number(Map.get(s, :in_octets)) or is_number(Map.get(s, :out_octets))
+        end)
+
+      rated_counters = derive_in_memory_counter_rates(counter_samples)
+
+      all =
+        (direct_samples ++ rated_counters)
+        |> filter_window(window_start, window_end)
+
+      {:ok, all}
+    end
+  end
+
+  defp parse_sample_timestamps(samples) do
+    Enum.reduce_while(samples, {:ok, []}, fn sample, {:ok, acc} ->
+      case to_unix_seconds(Map.get(sample, :timestamp)) do
+        {:ok, unix} -> {:cont, {:ok, [Map.put(sample, :_unix, unix) | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, list} -> {:ok, Enum.reverse(list)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp derive_in_memory_counter_rates([]), do: []
+
+  defp derive_in_memory_counter_rates(samples) do
+    in_rows =
+      samples
+      |> Enum.filter(&is_number(Map.get(&1, :in_octets)))
+      |> derive_directional_counter_series(:in_octets, :in_bps)
+
+    out_rows =
+      samples
+      |> Enum.filter(&is_number(Map.get(&1, :out_octets)))
+      |> derive_directional_counter_series(:out_octets, :out_bps)
+
+    in_rows ++ out_rows
+  end
+
+  defp derive_directional_counter_series(rows, counter_key, rate_key) do
+    rows
+    |> Enum.group_by(& &1.port_key)
+    |> Enum.flat_map(fn {_port_key, port_rows} ->
+      port_rows
+      |> Enum.sort_by(& &1._unix)
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.flat_map(fn [prev, cur] ->
+        elapsed = cur._unix - prev._unix
+
+        case counter_rate(Map.get(cur, counter_key), Map.get(prev, counter_key), elapsed,
+               counter_width: Map.get(cur, :counter_width),
+               scale: Map.get(cur, :scale),
+               max_rate_per_second: Map.get(cur, :max_rate_per_second)
+             ) do
+          nil ->
+            []
+
+          octets_per_sec ->
+            [
+              %{
+                timestamp: cur.timestamp,
+                _unix: cur._unix,
+                port_key: cur.port_key
+              }
+              |> Map.put(rate_key, octets_per_sec * 8.0)
+            ]
+        end
+      end)
+    end)
+  end
+
+  defp filter_window(samples, nil, nil), do: samples
+
+  defp filter_window(samples, window_start, window_end) do
+    start_unix = if window_start, do: DateTime.to_unix(window_start, :second), else: nil
+    end_unix = if window_end, do: DateTime.to_unix(window_end, :second), else: nil
+
+    Enum.filter(samples, fn s ->
+      after_start? = is_nil(start_unix) or s._unix >= start_unix
+      before_end? = is_nil(end_unix) or s._unix < end_unix
+      after_start? and before_end?
+    end)
+  end
+
   defp build_port_buckets(samples, member_ports, member_filter?) do
     samples
     |> Enum.filter(fn sample ->
       not member_filter? or MapSet.member?(member_ports, sample.port_key)
     end)
     |> Enum.group_by(fn sample ->
-      bucket_ts = align_bucket(sample.timestamp)
+      bucket_ts = div(sample._unix, @bucket_seconds) * @bucket_seconds
       {bucket_ts, sample.port_key}
     end)
-    |> Map.new(fn {key, port_samples} ->
-      in_rates = Enum.map(port_samples, &sample_rate(&1, :in))
-      out_rates = Enum.map(port_samples, &sample_rate(&1, :out))
+    |> Enum.reduce(%{}, fn {key, port_samples}, acc ->
+      in_rates = Enum.flat_map(port_samples, &extract_rate(&1, :in))
+      out_rates = Enum.flat_map(port_samples, &extract_rate(&1, :out))
 
-      mean_in = Enum.sum(in_rates) / max(length(in_rates), 1)
-      mean_out = Enum.sum(out_rates) / max(length(out_rates), 1)
-
-      {key, {mean_in, mean_out}}
+      if in_rates == [] and out_rates == [] do
+        acc
+      else
+        mean_in = if in_rates == [], do: 0.0, else: Enum.sum(in_rates) / length(in_rates)
+        mean_out = if out_rates == [], do: 0.0, else: Enum.sum(out_rates) / length(out_rates)
+        Map.put(acc, key, {mean_in, mean_out})
+      end
     end)
   end
 
-  defp align_bucket(%DateTime{} = dt) do
-    unix = DateTime.to_unix(dt, :second)
-    div(unix, @bucket_seconds) * @bucket_seconds
-  end
+  defp extract_rate(sample, :in) do
+    elapsed = Map.get(sample, :elapsed_seconds) || @bucket_seconds
 
-  defp align_bucket(unix) when is_integer(unix) do
-    div(unix, @bucket_seconds) * @bucket_seconds
-  end
-
-  defp sample_rate(sample, :in) do
     cond do
       is_number(Map.get(sample, :in_bps)) ->
-        max(sample.in_bps * 1.0, 0.0)
+        [max(sample.in_bps * 1.0, 0.0)]
 
-      is_number(Map.get(sample, :in_octets_delta)) ->
-        max(sample.in_octets_delta * 8.0 / @bucket_seconds, 0.0)
+      is_number(Map.get(sample, :in_octets_delta)) and elapsed > 0 ->
+        [max(sample.in_octets_delta * 8.0 / elapsed, 0.0)]
 
       true ->
-        0.0
+        []
     end
   end
 
-  defp sample_rate(sample, :out) do
+  defp extract_rate(sample, :out) do
+    elapsed = Map.get(sample, :elapsed_seconds) || @bucket_seconds
+
     cond do
       is_number(Map.get(sample, :out_bps)) ->
-        max(sample.out_bps * 1.0, 0.0)
+        [max(sample.out_bps * 1.0, 0.0)]
 
-      is_number(Map.get(sample, :out_octets_delta)) ->
-        max(sample.out_octets_delta * 8.0 / @bucket_seconds, 0.0)
+      is_number(Map.get(sample, :out_octets_delta)) and elapsed > 0 ->
+        [max(sample.out_octets_delta * 8.0 / elapsed, 0.0)]
 
       true ->
-        0.0
+        []
     end
   end
+
+  defp to_unix_seconds(%DateTime{} = dt), do: {:ok, DateTime.to_unix(dt, :second)}
+
+  defp to_unix_seconds(%NaiveDateTime{} = ndt),
+    do: {:ok, ndt |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:second)}
+
+  defp to_unix_seconds(unix) when is_integer(unix), do: {:ok, unix}
+
+  defp to_unix_seconds(bin) when is_binary(bin) do
+    case DateTime.from_iso8601(bin) do
+      {:ok, dt, _} -> {:ok, DateTime.to_unix(dt, :second)}
+      _ -> {:error, {:invalid_timestamp, bin}}
+    end
+  end
+
+  defp to_unix_seconds(other), do: {:error, {:invalid_timestamp, other}}
 
   defp select_direction(in_bps, out_bps, "max_in_out_5m"), do: max(in_bps, out_bps)
   defp select_direction(in_bps, out_bps, "combined_5m"), do: in_bps + out_bps
@@ -486,6 +958,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp round_non_neg(value) when is_number(value), do: value |> max(0) |> round()
   defp round_non_neg(_), do: 0
 
+  defp escape_sql(str), do: String.replace(to_string(str), "'", "''")
+
   defp empty_link_summary(port_key) do
     %{
       port_key: port_key,
@@ -499,7 +973,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       p95_out_bps: 0,
       p95_billable_bps: 0,
       total_in_bytes: 0,
-      total_out_bytes: 0
+      total_out_bytes: 0,
+      series: []
     }
   end
 end

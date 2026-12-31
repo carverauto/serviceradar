@@ -22,12 +22,6 @@ export default defineDashboardConfig({
         encoding: "json_rows",
         required: true,
       },
-      {
-        id: "power_accounts",
-        query: "in:power_billing_accounts status:active",
-        encoding: "json_rows",
-        required: false,
-      },
     ],
     renderer: {
       kind: "browser_module",

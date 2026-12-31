@@ -14,7 +14,8 @@ pub(super) fn filter_clause(
         Entity::TimeseriesMetrics
         | Entity::SnmpMetrics
         | Entity::GnmiMetrics
-        | Entity::NetperfMetrics => timeseries_filter_clause(filter),
+        | Entity::NetperfMetrics
+        | Entity::PowerMetrics => timeseries_filter_clause(filter),
         _ => Err(ServiceError::InvalidRequest(
             "downsample is only supported for metric entities".into(),
         )),

@@ -47,16 +47,15 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
   def send_statement_email(period, recipients, opts \\ []) do
     actor = Keyword.get(opts, :actor)
     notes = opts |> Keyword.get(:notes, "") |> to_string() |> String.trim()
-    subject_override = Keyword.get(opts, :subject)
     mailer_fn = Keyword.get(opts, :mailer_fn, &default_send/1)
+    record_dispatch_fn = Keyword.get(opts, :record_dispatch_fn, &default_record_dispatch/3)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
     with {:ok, clean_recipients} <- validate_recipients(recipients),
          {:ok, pdf_bytes, filename} <- fetch_statement_pdf(period, opts),
-         email =
-           build_email(period, clean_recipients, filename, pdf_bytes, notes, subject_override),
+         email = build_email(period, clean_recipients, filename, pdf_bytes, notes),
          {:ok, _meta} <- mailer_fn.(email),
-         :ok <- maybe_record_dispatch(period, now, actor, opts) do
+         :ok <- record_dispatch_fn.(period, now, actor) do
       audit = %{
         period_id: period.id,
         artifact_ref: period.statement_artifact_ref,
@@ -114,9 +113,9 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
       not Regex.match?(~r/^[^@\s]+@[^@\s]+\.[^@\s]+$/, addr)
   end
 
-  defp build_email(period, recipients, filename, pdf_bytes, notes, subject_override) do
+  defp build_email(period, recipients, filename, pdf_bytes, notes) do
     subject =
-      (subject_override || "ServiceRadar Usage Statement - #{period_window(period)}")
+      "ServiceRadar Usage Statement - #{period_window(period)}"
       |> String.replace(~r/[\r\n]+/, " ")
       |> String.trim()
 
@@ -161,19 +160,17 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
     |> Swoosh.Email.attachment(attachment)
   end
 
-  defp maybe_record_dispatch(period, now, actor, opts) do
-    if Keyword.get(opts, :persist_audit?, true) and
-         match?(%{__struct__: m} when m in [BillingPeriod, PowerBillingPeriod], period) do
-      case period
-           |> Ash.Changeset.for_update(:record_email_dispatch, %{email_dispatched_at: now})
-           |> Ash.update(actor: actor) do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    else
-      :ok
+  defp default_record_dispatch(%{__struct__: m} = period, now, actor)
+       when m in [BillingPeriod, PowerBillingPeriod] do
+    case period
+         |> Ash.Changeset.for_update(:record_email_dispatch, %{email_dispatched_at: now})
+         |> Ash.update(actor: actor) do
+      {:ok, _} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
+
+  defp default_record_dispatch(_period, _now, _actor), do: {:error, :unsupported_period_record}
 
   defp default_send(email), do: OutboundMail.deliver(email)
 

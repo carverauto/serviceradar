@@ -7,7 +7,7 @@ export default defineDashboardConfig({
     version: "0.1.0",
     vendor: "ServiceRadar",
     description:
-      "Aggregated multi-port backbone capacity, dual-axis traffic/errors, 95th-percentile billing overages, and sensor arc gauges.",
+      "Aggregated multi-port backbone capacity, 95th-percentile billing overages, utilization arc gauges, and sensor tiles.",
     capabilities: ["srql.execute"],
     data_frames: [
       {

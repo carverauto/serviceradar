@@ -29,10 +29,12 @@ defmodule ServiceRadar.Accounting.BackboneCapacityGroup do
 
     create :create do
       accept [:name, :description, :members, :metadata]
+      validate {__MODULE__.Validations.MembersPorts, []}
     end
 
     update :update do
       accept [:name, :description, :members, :metadata]
+      validate {__MODULE__.Validations.MembersPorts, []}
     end
   end
 
