@@ -71,6 +71,8 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		{'$', 1, 0, 4, 0x80, 0xc8, 0, 0},
 		syntheticRTP(0, 2, false, []byte{0x5C, 0x81, 0x9A, 2}),
 		syntheticRTP(0, 2, false, []byte{0x5C, 0x81, 0x9A, 2}),
+		// A delayed duplicate from before wrap must not interrupt the FU-A.
+		syntheticRTP(65535, 1, true, []byte{0x65, 0x88, 1}),
 		syntheticRTP(1, 2, false, nil),
 		syntheticRTP(2, 2, false, nil),
 		syntheticRTP(3, 2, false, []byte{0x5C, 0x01, 3}),
@@ -102,6 +104,34 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		// Padding-only packet at timestamp 17 after loss must not drop the intact first slice at 17.
 		syntheticPaddedRTP(27, 17, false, nil, 3),
 		syntheticRTP(28, 17, true, []byte{0x65, 0x88, 20}),
+		// A real gap precedes 100. Replaying 100 after 101 must not create another.
+		syntheticRTP(100, 18, true, []byte{0x65, 0x88, 21}),
+		syntheticRTP(101, 19, true, []byte{0x41, 0x9A, 22}),
+		syntheticRTP(100, 18, true, []byte{0x65, 0x88, 21}),
+		syntheticRTP(102, 20, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 3, 0x65, 0x88, 23}),
+		// The forbidden bit corrupts a single NAL or even a matching pair of fragments.
+		syntheticRTP(103, 21, true, []byte{0xC1, 0x9A, 1}),
+		syntheticRTP(104, 22, true, []byte{0x41, 0x9A, 24}),
+		syntheticRTP(105, 23, false, []byte{0xDC, 0x81, 0x9A}),
+		syntheticRTP(106, 23, true, []byte{0xDC, 0x41, 1}),
+		syntheticRTP(107, 24, true, []byte{0x41, 0x9A, 25}),
+		// Reject a corrupt STAP-A indicator or a forbidden bit in a later NAL.
+		syntheticRTP(108, 25, true, []byte{0xF8, 0, 3, 0x65, 0x88, 1}),
+		syntheticRTP(109, 26, true, []byte{0x41, 0x9A, 26}),
+		syntheticRTP(110, 27, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 3, 0xE5, 0x88, 1}),
+		syntheticRTP(111, 28, true, []byte{0x41, 0x9A, 27}),
+		// A dangling length byte or nested FU-A invalidates the entire aggregate.
+		syntheticRTP(112, 29, true, []byte{0x78, 0, 3, 0x65, 0x88, 1, 0}),
+		syntheticRTP(113, 30, true, []byte{0x41, 0x9A, 28}),
+		syntheticRTP(114, 31, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 3, 0x7C, 0x85, 0x88}),
+		syntheticRTP(115, 32, true, []byte{0x41, 0x9A, 29}),
+		syntheticRTP(116, 33, true, []byte{0x78, 0, 2, 0x67, 0x42, 0, 1, 0x65}),
+		syntheticRTP(117, 34, true, []byte{0x41, 0x9A, 30}),
+		syntheticRTP(118, 35, true, []byte{0x65}),
+		syntheticRTP(119, 36, true, []byte{0x41, 0x9A, 31}),
+		syntheticRTP(120, 37, false, []byte{0x67, 0x42}),
+		syntheticRTP(121, 37, true, []byte{0x65}),
+		syntheticRTP(122, 38, true, []byte{0x78, 0, 3, 0x65, 0x88, 32, 0, 1, 0x0A}),
 	}
 	want := []struct {
 		frame    int64
@@ -119,6 +149,18 @@ func TestCameraPluginsSkipAChunkNumberWhereverVideoIsMissing(t *testing.T) {
 		{frame: 13, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 14}, keyframe: true, gap: true},
 		{frame: 15, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 17}, gap: true},
 		{frame: 17, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 20}, keyframe: true, gap: true},
+		{frame: 18, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 21}, keyframe: true, gap: true},
+		{frame: 19, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 22}},
+		{frame: 20, payload: []byte{0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65, 0x88, 23}, keyframe: true},
+		{frame: 22, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 24}, gap: true},
+		{frame: 24, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 25}, gap: true},
+		{frame: 26, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 26}, gap: true},
+		{frame: 28, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 27}, gap: true},
+		{frame: 30, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 28}, gap: true},
+		{frame: 32, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 29}, gap: true},
+		{frame: 34, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 30}, gap: true},
+		{frame: 36, payload: []byte{0, 0, 0, 1, 0x41, 0x9A, 31}, gap: true},
+		{frame: 38, payload: []byte{0, 0, 0, 1, 0x65, 0x88, 32, 0, 0, 0, 1, 0x0A}, keyframe: true, gap: true},
 	}
 	stream := slices.Concat(packets...)
 

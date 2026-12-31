@@ -26,11 +26,14 @@ operator-managed runtime settings:
 | **Control plane & catalog** | CNPG (`serviceradar_core`) | Stores block reservations (`RecordingBlock`), sealed and quarantined catalog entries (`RecordingCatalogEntry`), verified archive receipts (`NVRArchiveReceipt`), gaps (`RecordingGap`), holds (`RecordingHold`), append-only deletion/loss dispositions (`RecordingDisposition`), access audits (`RecordingAccessAudit`), and runtime settings. |
 | **Operator UI & playback API** | `web-ng` | Renders `/settings/recording` and `/cameras/:camera_source_id/recordings`, enforces RBAC and camera scope on every request, assembles multi-block HLS v7 VOD playlists, and enforces bounded in-flight read admission. |
 
-The AXIS, ONVIF, generic RTSP and UniFi Protect plugins discard incomplete
-H.264 pictures when they detect packet loss or broken fragments. Once a stream
-has delivered its first picture, the plugin skips one media sequence number
-when video resumes. This signals a gap to the recorder regardless of how many
-packets were lost.
+The AXIS, ONVIF, generic RTSP and UniFi Protect plugins ignore valid RTP
+duplicates even across sequence number wraparound. They discard
+the entire H.264 picture when they detect packet loss, broken fragments, a
+forbidden bit set in a NAL header, or a truncated STAP-A aggregate.
+
+After the first picture, the plugin skips one media sequence number when
+video resumes. This signals a gap to the recorder regardless of how many
+packets were lost or discarded.
 
 ### Deployment prerequisites
 
