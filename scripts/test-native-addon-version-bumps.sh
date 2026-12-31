@@ -34,6 +34,7 @@ mkdir -p \
   "${fixture}/addons/gnmi-collector" \
   "${fixture}/addons/bmp-collector" \
   "${fixture}/addons/flow-collector" \
+  "${fixture}/addons/trapd" \
   "${fixture}/addons/bumblebee-scan" \
   "${fixture}/go/pkg/bumblebee" \
   "${fixture}/rust/rdp-adapter" \
@@ -46,6 +47,8 @@ mkdir -p \
   "${fixture}/rust/bmp-collector/src" \
   "${fixture}/rust/flow-collector-addon" \
   "${fixture}/rust/flow-collector/src" \
+  "${fixture}/rust/trapd-addon" \
+  "${fixture}/rust/trapd/src" \
   "${fixture}/rust/addon-sdk/src/bin" \
   "${fixture}/scripts" \
   "${fixture}/third_party/crate_mirror"
@@ -80,6 +83,9 @@ printf 'pub fn bmp_collector() {}\n' >rust/bmp-collector/src/lib.rs
 printf 'version: 0.1.0\n' >addons/flow-collector/addon.yaml
 printf '[package]\nname = "serviceradar-flow-collector-addon"\nversion = "0.1.0"\n' >rust/flow-collector-addon/Cargo.toml
 printf 'pub fn flow_collector() {}\n' >rust/flow-collector/src/lib.rs
+printf 'version: 0.1.0\n' >addons/trapd/addon.yaml
+printf '[package]\nname = "serviceradar-trapd-addon"\nversion = "0.1.0"\n' >rust/trapd-addon/Cargo.toml
+printf 'pub fn trapd() {}\n' >rust/trapd/src/lib.rs
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
 printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
@@ -222,6 +228,18 @@ git add rust/flow-collector/src/lib.rs
 git commit -qm "restore shared flow collector payload"
 scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
 
+# The trapd add-on binary includes the local trapd library crate.
+printf 'pub fn trapd() { /* changed payload */ }\n' >rust/trapd/src/lib.rs
+git add rust/trapd/src/lib.rs
+git commit -qm "change shared trapd payload"
+expect_failure \
+  "trapd native add-on payload changed but addons/trapd/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD
+printf 'pub fn trapd() {}\n' >rust/trapd/src/lib.rs
+git add rust/trapd/src/lib.rs
+git commit -qm "restore shared trapd payload"
+scripts/check-native-addon-version-bumps.sh "${base_commit}" HEAD >/dev/null
+
 # The Bumblebee add-on binary depends on the shared scanner package, not just
 # its command wrapper. Changes there must be versioned as a new signed package.
 printf 'package bumblebee\n\nfunc ChangedPayload() {}\n' >go/pkg/bumblebee/runner.go
@@ -285,6 +303,7 @@ otel_manifest=addons/otel-collector/addon.yaml
 gnmi_manifest=addons/gnmi-collector/addon.yaml
 bmp_manifest=addons/bmp-collector/addon.yaml
 flow_manifest=addons/flow-collector/addon.yaml
+trapd_manifest=addons/trapd/addon.yaml
 patch=0
 for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats_stream.rs; do
   publisher_base="$(git rev-parse HEAD)"
@@ -323,6 +342,12 @@ for source in rust/jetstream-push/src/client/engine.rs rust/cert-policy/src/nats
   printf 'version: 0.1.%s\n' "${patch}" >"${otel_manifest}"
   git add "${otel_manifest}"
   git commit -qm "version the updated OTEL collector"
+  expect_failure \
+    "trapd native add-on payload changed but ${trapd_manifest} stayed at 0.1.$((patch - 1))" \
+    scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD
+  printf 'version: 0.1.%s\n' "${patch}" >"${trapd_manifest}"
+  git add "${trapd_manifest}"
+  git commit -qm "version the updated trapd"
   scripts/check-native-addon-version-bumps.sh "${publisher_base}" HEAD >/dev/null
 done
 

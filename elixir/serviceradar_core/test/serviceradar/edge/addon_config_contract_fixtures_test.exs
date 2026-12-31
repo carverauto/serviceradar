@@ -32,6 +32,7 @@ defmodule ServiceRadar.Edge.AddonConfigContractFixturesTest do
              "otel-collector",
              "rdp-adapter",
              "scalibr-endpoint-inventory",
+             "trapd",
              "workload-identity"
            ]
   end

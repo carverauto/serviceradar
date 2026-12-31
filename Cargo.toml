@@ -34,6 +34,7 @@ members = [
     "rust/bmp-collector-addon",
     "rust/flowgger",
     "rust/trapd",
+    "rust/trapd-addon",
     "rust/snmp-trap",
     "rust/otel",
     "rust/log-collector",

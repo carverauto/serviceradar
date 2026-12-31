@@ -1,0 +1,54 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The SNMP trap receiver packaged as a native agent add-on
+# (agent-sidecar, trapd:v1).
+rust_library(
+    name = "serviceradar_trapd_addon",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_trapd_addon",
+    crate_root = "src/lib.rs",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/trapd:serviceradar_trapd",
+    ],
+)
+
+rust_binary(
+    name = "serviceradar-trapd-addon",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_trapd_addon"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+    ],
+)
+
+rust_test(
+    name = "trapd_addon_test",
+    compile_data = [
+        "//addons/trapd:trapd_manifest",
+        "//go/pkg/agent:addonconfig_contract_fixtures",
+    ],
+    crate = ":serviceradar_trapd_addon",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/trapd:serviceradar_trapd",
+    ],
+)

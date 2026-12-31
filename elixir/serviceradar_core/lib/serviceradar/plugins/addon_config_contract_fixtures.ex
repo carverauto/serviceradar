@@ -21,9 +21,9 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
       `scalibrinventory.LoadConfig`, each merged over the staged base config
       with the agent's real merge).
     * Rust: in-crate tests in `rust/anomaly-addon`, `rust/bmp-collector-addon`,
-      `rust/flow-collector-addon`, `rust/gnmi-addon`, `rust/otel-addon` and
-      `rust/workload-identity` decode the fixtures with their real serde
-      config structs.
+      `rust/flow-collector-addon`, `rust/gnmi-addon`, `rust/otel-addon`,
+      `rust/trapd-addon` and `rust/workload-identity` decode the fixtures with
+      their real serde config structs.
     * rdp-adapter has NO config decoder (its schema declares zero properties
       and the binary speaks a stdio wire protocol, not a config file); its
       fixture asserts core emits exactly `{}` for it.
@@ -197,6 +197,25 @@ defmodule ServiceRadar.Plugins.AddonConfigContractFixtures do
           "allow_unauthenticated_templates" => false
         }
       ]
+    },
+    "trapd" => %{
+      "listen_addr" => "192.0.2.10:1162",
+      "partition" => "default",
+      "instance_id" => "trapd-edge-01",
+      # compat: string -> integer
+      "workers" => "1",
+      "publish_timeout_ms" => 5_000,
+      "metrics_interval_secs" => 30,
+      "nats" => %{
+        "url" => "tls://nats.example.test:4222",
+        "stream" => "SNMP_TRAPS",
+        "domain" => "edge",
+        "tls" => %{
+          "ca_file" => "/etc/serviceradar/edge/nats-ca.pem",
+          "cert_file" => "/etc/serviceradar/edge/nats-client.pem",
+          "key_file" => "/etc/serviceradar/edge/nats-client-key.pem"
+        }
+      }
     },
     "anomaly-addon" => %{
       "window_size" => 300,
