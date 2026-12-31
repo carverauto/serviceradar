@@ -303,8 +303,8 @@ The release process checks the upload plan and draft in four steps:
    and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
    sidecar for each installable. Stable releases require both the SPK and
    its sidecar. Prereleases omit both downloads, including numeric versions
-   marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
-   from an earlier attempt block publication.
+   marked as prereleases. Unexpected SPKs, SPK sidecars, or unselected macOS
+   installer assets left on a draft from an earlier attempt block publication.
 4. Finalization runs the same draft check as step 3. It compares a digest
    of the sorted package inventory (names, asset IDs, sizes and available
    digests), including installers, provenance, sidecars, archives, the agent

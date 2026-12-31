@@ -26,15 +26,31 @@ def validated:
 
 env.VERSION as $version
 | env.PRERELEASE as $pre
+| env.MACOS_RESULT as $macos_result
 | if ($version | length) == 0 or .tag_name != ("v" + $version) or .tag_name != env.RELEASE_TAG
      or .draft != true or ($pre != "false" and $pre != "true") or .prerelease != ($pre == "true")
   then error("Draft release or prerelease mode changed for \(env.RELEASE_TAG)") else . end
+| if ($macos_result != "success" and $macos_result != "failure"
+      and $macos_result != "cancelled" and $macos_result != "skipped")
+  then error("Invalid macOS job result for \(env.RELEASE_TAG): \($macos_result)") else . end
 | (if $pre == "false" and ($version | test("^[0-9]+[.][0-9]+[.][0-9]+$"))
    then "ServiceRadar-\($version)-0001.spk" else null end) as $spk
+| (if $macos_result == "success"
+   then "serviceradar-agent_\($version)_darwin_arm64.pkg" else null end) as $mac_pkg
+| (if $macos_result == "success"
+   then "serviceradar-agent_\($version)_darwin_arm64.provenance.json" else null end) as $mac_prov
 | [.assets[] | select(.name | package_file)] | group_by(.name) | map(validated)
 | map(.name) as $names
 | [$names[] | select(rtrimstr(".sha256") | endswith(".spk") and . != $spk)] as $extra
 | if ($extra | length) != 0 then error("Unexpected Synology release assets: \($extra)") else . end
+| [$names[] | select(
+    (rtrimstr(".sha256") | endswith(".pkg") and . != $mac_pkg)
+    or (endswith(".provenance.json")
+        and . != "serviceradar-agent_\($version)_windows_amd64.provenance.json"
+        and . != "serviceradar-agent_\($version)_windows_arm64.provenance.json"
+        and . != $mac_prov)
+  )] as $extra_mac
+| if ($extra_mac | length) != 0 then error("Unexpected macOS or provenance release assets: \($extra_mac)") else . end
 | ([
     "SHA256SUMS", "SHA256SUMS.sigstore.json",
     "serviceradar-agent-release-manifest.json", "serviceradar-agent-release-manifest.sig",
@@ -45,9 +61,7 @@ env.VERSION as $version
       "terraform-provider-serviceradar_\($version)_linux_\($arch).tar.gz",
       "serviceradar-agent_\($version)_windows_\($arch).msi",
       "serviceradar-agent_\($version)_windows_\($arch).provenance.json"),
-    (if env.MACOS_RESULT == "success" then
-      "serviceradar-agent_\($version)_darwin_arm64.pkg",
-      "serviceradar-agent_\($version)_darwin_arm64.provenance.json" else empty end),
+    (if $mac_pkg then $mac_pkg, $mac_prov else empty end),
     (if $spk then $spk, ($spk + ".sha256") else empty end)
   ] - $names) as $missing
 | if ($missing | length) != 0 then error("Missing or duplicate required release asset: \($missing)") else . end
@@ -57,3 +71,6 @@ env.VERSION as $version
 | ([$names[] | select(installer) | . + ".sha256"] - $names) as $unchecked
 | if ($unchecked | length) != 0
   then error("Release assets published without a .sha256 sidecar: \($unchecked)") else . end
+| ([$names[] | select(endswith(".sha256")) | rtrimstr(".sha256")] - $names) as $orphans
+| if ($orphans | length) != 0
+  then error("Orphaned .sha256 sidecars without release assets: \($orphans)") else . end

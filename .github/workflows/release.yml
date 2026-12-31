@@ -967,6 +967,7 @@ jobs:
       dry_run: ${{ steps.release.outputs.dry_run }}
       prerelease: ${{ steps.release.outputs.prerelease }}
       draft: ${{ steps.release.outputs.draft }}
+      macos_result: ${{ needs.macos.result }}
       release_id: ${{ steps.release_assets.outputs.release_id }}
       signed_plan_id: ${{ steps.release_assets.outputs.signed_plan_id }}
     environment: release
@@ -1494,6 +1495,7 @@ jobs:
           RELEASE_TAG: ${{ needs.publish.outputs.tag }}
           VERSION: ${{ needs.publish.outputs.version }}
           PRERELEASE: ${{ needs.publish.outputs.prerelease }}
+          MACOS_RESULT: ${{ needs.publish.outputs.macos_result }}
           RELEASE_COMMIT: ${{ needs.publish.outputs.commit }}
           RELEASE_ID: ${{ needs.publish.outputs.release_id }}
           SIGNED_PLAN_ID: ${{ needs.publish.outputs.signed_plan_id }}

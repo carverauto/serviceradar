@@ -180,6 +180,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         step = next(s for s in publish["steps"] if s.get("id") == "release_assets")
         self.assertEqual(step["env"]["MACOS_RESULT"], "${{ needs.macos.result }}")
         self.assertEqual(step["env"]["PRERELEASE"], "${{ steps.release.outputs.prerelease }}")
+        self.assertEqual(publish["outputs"]["macos_result"], "${{ needs.macos.result }}")
         self.assertEqual(publish["outputs"]["signed_plan_id"], "${{ steps.release_assets.outputs.signed_plan_id }}")
         for version, prerelease in (("9.8.7-rc.1", "false"), ("9.8.7", "true")):
             with self.subTest(version=version, prerelease=prerelease):
@@ -209,14 +210,27 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         provenance = self._asset("serviceradar-agent_9.8.7_darwin_arm64.provenance.json", 2003)
         missing = "Missing or duplicate required release asset"
         unchecked = "Release assets published without a .sha256 sidecar"
+        unexpected_mac = "Unexpected macOS or provenance release assets"
         without = lambda name: [a for a in common if a["name"] != name]
         cases = [
             (status, common, None) for status in ("failure", "cancelled", "skipped")
         ] + [
+            (status, common + [installer, installer_sum, provenance], unexpected_mac)
+            for status in ("failure", "cancelled", "skipped")
+        ] + [
+            ("failure", common + [installer, installer_sum], unexpected_mac),
+            ("failure", common + [installer], unexpected_mac),
+            ("failure", common + [installer_sum], unexpected_mac),
+            ("failure", common + [provenance], unexpected_mac),
+            ("", common, "Invalid macOS job result"),
             ("success", common + [installer, installer_sum, provenance], None),
+            ("success", common + [installer, installer_sum, provenance,
+                                  self._asset("serviceradar-agent_9.8.6_darwin_arm64.pkg", 2004)], unexpected_mac),
             ("success", common + [installer, provenance], unchecked),
             ("success", common + [installer, installer_sum], missing),
             ("success", common + [provenance], missing),
+            ("failure", common + [self._asset("serviceradar-cli_9.8.7_amd64.deb.sha256", 2005)],
+             "Orphaned .sha256 sidecars"),
             ("failure", common[1:], missing),
             ("failure", [dict(common[0], id=0)] + common[1:], "Invalid release asset metadata"),
             ("failure", common + [common[0]], missing),
@@ -255,12 +269,12 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                     self.assertEqual(output, "")
 
     def run_parallel_asset_wait(self, curl_responses, gh_runs_by_workflow=None, gh_exit=0,
-                                version="9.8.7", prerelease="false", signed_plan_id=None):
+                                version="9.8.7", prerelease="false", signed_plan_id=None, macos_result="failure"):
         step = next(s for s in self.release["jobs"]["finalize"]["steps"]
                     if s.get("id") == "parallel_assets")
         if signed_plan_id is None:
             res, out = self.run_asset_verification(
-                "failure", self._publish_assets(version, include_spk=prerelease != "true" and "-" not in version),
+                macos_result, self._publish_assets(version, include_spk=prerelease != "true" and "-" not in version),
                 version=version, prerelease=prerelease,
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -306,6 +320,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 RELEASE_TAG=f"v{version}",
                 VERSION=version,
                 PRERELEASE=prerelease,
+                MACOS_RESULT=macos_result,
                 RELEASE_COMMIT="a" * 40,
                 RELEASE_ID="123",
                 SIGNED_PLAN_ID=signed_plan_id,
@@ -398,9 +413,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertEqual(published.returncode, 0, published.stderr)
         plan = self._parse_outputs(outputs)["signed_plan_id"]
 
-        def finalize(items):
+        def finalize(items, macos_result="success", plan_id=plan):
             draft = self._finalize_draft(self.PARALLEL_ASSETS, base_assets=items)
-            return self.run_parallel_asset_wait([draft], signed_plan_id=plan)
+            return self.run_parallel_asset_wait([draft], signed_plan_id=plan_id, macos_result=macos_result)
 
         result, output = finalize(list(reversed(assets)))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -416,10 +431,31 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertIn("signed release plan changed", result.stderr)
         self.assertEqual(output, "")
 
+        retried = [
+            self._asset(a["name"], 7000 + i) if a["name"] in ("SHA256SUMS", "SHA256SUMS.sigstore.json") else a
+            for i, a in enumerate(assets, start=1)
+        ]
+        retry_verify, retry_out = self.run_asset_verification("failure", retried)
+        self.assertNotEqual(retry_verify.returncode, 0)
+        self.assertIn("Unexpected macOS or provenance release assets", retry_verify.stderr)
+        self.assertEqual(retry_out, "")
+        stale_finalize, stale_out = finalize(retried)
+        self.assertNotEqual(stale_finalize.returncode, 0)
+        self.assertIn("signed release plan changed", stale_finalize.stderr)
+        self.assertEqual(stale_out, "")
+        no_mac_res, no_mac_out = self.run_asset_verification("failure", self._publish_assets())
+        self.assertEqual(no_mac_res.returncode, 0, no_mac_res.stderr)
+        no_mac_plan = self._parse_outputs(no_mac_out)["signed_plan_id"]
+        added_mac, added_out = finalize(assets, macos_result="failure", plan_id=no_mac_plan)
+        self.assertNotEqual(added_mac.returncode, 0)
+        self.assertIn("Unexpected macOS or provenance release assets", added_mac.stderr)
+        self.assertEqual(added_out, "")
+
     def test_parallel_asset_wait_rejects_changed_draft_during_recovery(self):
         step = next(s for s in self.release["jobs"]["finalize"]["steps"] if s.get("id") == "parallel_assets")
         self.assertEqual(step["env"]["VERSION"], "${{ needs.publish.outputs.version }}")
         self.assertEqual(step["env"]["PRERELEASE"], "${{ needs.publish.outputs.prerelease }}")
+        self.assertEqual(step["env"]["MACOS_RESULT"], "${{ needs.publish.outputs.macos_result }}")
         self.assertEqual(step["env"]["SIGNED_PLAN_ID"], "${{ needs.publish.outputs.signed_plan_id }}")
         parallel = list(self.PARALLEL_ASSETS)
         spk = "ServiceRadar-9.8.7-0001.spk"
