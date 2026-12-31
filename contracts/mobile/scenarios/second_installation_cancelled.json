@@ -1,0 +1,79 @@
+{
+  "about": "Closing sign-in on a second installation leaves the first signed in after restart. The second still requires consent.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "do": "connect",
+      "address": "host02.example.com"
+    },
+    {
+      "do": "sign_in",
+      "browser": "close"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": null,
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "do": "restart"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "signed_in": true,
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          },
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    },
+    {
+      "do": "connect",
+      "address": "host02.example.com"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "refuse"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": null,
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": []
+      }
+    }
+  ]
+}

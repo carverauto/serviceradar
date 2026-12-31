@@ -11,9 +11,9 @@ the Back button nor the predictive Back gesture dismisses the screen underneath.
 
 ## Connect with a QR code
 
-1. In the web app, [display the setup code](../../docs/docs/auth-configuration.md#add-a-phone).
-   To connect without a camera or code, type the installation address in
-   **Connect** and skip to step 3.
+1. In the web app, open **Settings > Personal > Mobile Devices**. If
+   **Add a phone** is available, choose it to display the setup code.
+   Otherwise, type the installation address in **Connect** and skip to step 3.
 2. In the phone app, choose **Scan a code** and allow the camera. Scan one
    code at a time. Scanning fills in **Connect** without contacting the
    server. Check the full HTTPS address, including any port and path,
@@ -23,8 +23,8 @@ the Back button nor the predictive Back gesture dismisses the screen underneath.
    request in the browser. The app saves a new installation only after
    sign-in succeeds.
 
-The scanner reads the code on the phone and discards the images.
-Cancelling, locking the phone or leaving the app stops
+The code contains the address alone. The scanner reads it on the phone and
+discards the images. Cancelling, locking the phone or leaving the app stops
 capture. If the app rejects the code or you deny camera access, type the
 address in **Connect**.
 

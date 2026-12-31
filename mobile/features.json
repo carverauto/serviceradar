@@ -8,7 +8,8 @@
         "certificate_refused.json",
         "not_serviceradar.json",
         "app_too_old.json",
-        "offline.json"
+        "offline.json",
+        "second_installation_cancelled.json"
       ],
       "ios": {
         "state": "done",
@@ -32,6 +33,7 @@
         "sign_in_cancelled.json",
         "sign_in_unanswered.json",
         "saved_sign_in_cancelled.json",
+        "second_installation_cancelled.json",
         "certificate_refused.json",
         "app_lock.json"
       ],
@@ -52,7 +54,8 @@
         "sign_in.json",
         "sign_in_cancelled.json",
         "sign_in_unanswered.json",
-        "saved_sign_in_cancelled.json"
+        "saved_sign_in_cancelled.json",
+        "second_installation_cancelled.json"
       ],
       "ios": {
         "state": "done",

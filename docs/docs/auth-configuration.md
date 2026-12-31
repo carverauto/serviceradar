@@ -274,15 +274,18 @@ Proxy mode, because the gateway blocks its API requests.
 ### Add a Phone
 
 Sign in to the Web UI, open **Settings -> Personal -> Mobile Devices** and
-select **Add a phone**. The QR code contains only the configured HTTPS address
-shown below it. It carries no credentials, grants no access and leaves
-existing sessions unchanged. Web setup
-rejects `localhost` and loopback addresses because they point back to the phone.
+select **Add a phone**. The QR code contains only the installation's configured
+HTTPS address, including any nonstandard port and base path. It contains no
+credentials and does not sign you in or change existing sessions.
 
-If no address is shown, ask your administrator for the
-[installation address](#connect-a-phone). Follow the
-[mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
-for manual entry, scanning and browser approval.
+If your app offers **Scan a code**, scan the QR code. Otherwise, enter the
+address shown below it. Check the address before selecting **Connect** to
+sign in through the phone's browser.
+
+The phone and its browser must be able to reach the server and trust its
+certificate. If no address is shown, ask your administrator for a reachable
+HTTPS address. Setup rejects `localhost` and loopback addresses because they
+point back to the phone.
 
 ### Session Limits
 
@@ -332,7 +335,8 @@ Give users the public HTTPS address of the installation, including any
 nonstandard port and path prefix, such as `https://radar.example.com:8443/ops`.
 Use the final address. The Flutter app does not follow HTTP redirects for
 discovery or API requests. Browser sign-in can still redirect to your
-identity provider.
+identity provider. See the [mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
+for manual entry, scanning and browser approval.
 
 For private installations, make sure the phone can reach the address on
 the local network or VPN. The certificate must cover that exact host name

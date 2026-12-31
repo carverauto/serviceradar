@@ -177,6 +177,26 @@ class BrowserSignInTest {
     }
 
     @Test
+    fun restoringASavedInstallationKeepsThePendingSignInForAnotherAddress() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val saved = checkNotNull(phone.app.registry.value?.activeId)
+        val provisional = checkNotNull(phone.state.installation).id
+        val page = phone.askToSignIn()
+
+        phone.restart()
+        phone.app.start()
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+
+        phone.app.addInstallation()
+        phone.app.connect("https://HOST02.example.com/")
+        assertEquals(provisional, (phone.settle() as AppState.SignIn).installation.id)
+        phone.app.browserAnswered(other.approve(page))
+        assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
+        assertEquals(1, other.sessions)
+        assertNull(phone.storage.texts["pending"])
+    }
+
+    @Test
     fun retryingTheSwitchAlsoRetriesDeletingThePendingSignIn() = runTest {
         val phone = phoneAddingAnotherInstallation()
         val saved = checkNotNull(phone.app.registry.value?.activeId)

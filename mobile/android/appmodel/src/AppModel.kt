@@ -95,7 +95,7 @@ class AppModel(
         isStarted = true
         val answer = earlyAnswer
         earlyAnswer = null
-        if (answer == null || !finishSignIn(answer)) openActive()
+        if (answer == null || !finishSignIn(answer)) openActive(restoring = true)
     }
 
     /** Tries again what led to [AppState.Failed]. */
@@ -164,11 +164,12 @@ class AppModel(
         open(installation)
     }
 
-    private fun open(installation: Installation) {
+    private fun open(installation: Installation, restoring: Boolean = false) {
         if (!isStarted || installation.id in removing.value) return
         val target = saved(installation.id) ?: connections.known(installation.id) ?: installation
         begin(AppState.Loading(target)) {
-            activate(target.id)
+            // Restoring the last screen at startup leaves an unfinished browser sign-in alone.
+            if (!restoring) activate(target.id)
             load(target)
         }
     }
@@ -200,7 +201,7 @@ class AppModel(
         stillSaved.value = null
     }
 
-    private fun openActive() {
+    private fun openActive(restoring: Boolean = false) {
         val active = registry.value?.active
         when {
             active == null -> show(AppState.Connect())
@@ -208,7 +209,7 @@ class AppModel(
             // The end of its removal shows the next screen.
             active.id in removing.value -> show(AppState.SigningOut(active))
 
-            else -> open(active.id)
+            else -> open(active, restoring)
         }
     }
 
