@@ -103,11 +103,8 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   # a client to a gNMI server port, so the destination endpoint is always the
   # candidate network device -- even when an older netprobe binary populated
   # `subject_ips` with the originating collector/source address.
-  defp subject_ip(%DpiEvent{} = event, chosen_subject, @gnmi_candidate_protocol) do
-    case trim(event.destination_ip) do
-      "" -> subject_ip(event, chosen_subject, nil)
-      destination -> destination
-    end
+  defp subject_ip(%DpiEvent{} = event, _chosen_subject, @gnmi_candidate_protocol) do
+    trim(event.destination_ip)
   end
 
   # A DPI event has two endpoints and the device is a choice between them. The

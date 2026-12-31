@@ -628,6 +628,26 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
 
         assert Enum.any?(ocsf["observables"], &(&1["type_id"] == 8 and &1["name"] == "6030"))
       end
+
+      missing_dst_event = %{event | destination_ip: "   "}
+
+      for subject_ips <- [["192.0.2.50"], []] do
+        payload =
+          DpiEventBatch.encode(%DpiEventBatch{
+            events: [missing_dst_event],
+            subject_ips: subject_ips
+          })
+
+        publish = fn subject, json, _opts ->
+          send(test_pid, {:dpi_ocsf, subject, Jason.decode!(json)})
+          :ok
+        end
+
+        assert {:ok, [], %{events: 1, observations: 0, skipped_no_protocol: 0, skipped_no_ip: 1}} =
+                 Decoders.Dpi.decode(payload, publish: publish, suppress?: fn _ -> false end)
+
+        refute_received {:dpi_ocsf, _, _}
+      end
     end
   end
 
