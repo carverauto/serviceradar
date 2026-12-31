@@ -21,6 +21,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
   alias ServiceRadar.Inventory.Identity.BatchResolver
   alias ServiceRadar.Inventory.Identity.Fence
   alias ServiceRadar.Inventory.Identity.SourceReactivation
+  alias ServiceRadar.Inventory.PassiveChangeDetector
   alias ServiceRadar.Inventory.SourceFacts.Reconciler, as: SourceFactReconciler
   alias ServiceRadar.Inventory.Sync.Aliases
   alias ServiceRadar.Inventory.Sync.BatchExecutor
@@ -108,6 +109,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
 
       StateEvents.invalidate_identity_cache_for_device_records(effect.device_records)
       StateEvents.invalidate_identity_cache_for_identifier_records(effect.identifier_records)
+      PassiveChangeDetector.enqueue_batch(effect.device_records, effect.remap)
       invalidate_written_devices(effect.device_records, effect.remap)
     end)
 
@@ -410,6 +412,7 @@ defmodule ServiceRadar.Inventory.SyncIngestor do
     if !defer_state_events? do
       StateEvents.publish_device_state_transitions(device_records, previous_device_states, remap)
       StateEvents.invalidate_identity_cache_for_device_records(device_records)
+      PassiveChangeDetector.enqueue_batch(device_records, remap)
     end
 
     interface_records = apply_uid_remap_to_interface_records(interface_records, remap)
