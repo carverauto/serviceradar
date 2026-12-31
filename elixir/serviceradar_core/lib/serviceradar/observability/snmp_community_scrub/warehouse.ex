@@ -17,8 +17,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.StreamLoad
+  alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Filter
   alias ServiceRadar.Observability.SnmpCommunityScrub.Page
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Target
 
   @max_statement_bytes 1_048_576
   @conditions 50
@@ -107,9 +109,36 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   warehouse does not take.
   """
   def update(target, changes, opts) do
-    changes
-    |> Enum.chunk_while({[], 0}, &chunk/2, &{:cont, Enum.reverse(elem(&1, 0)), nil})
-    |> then(&update_chunks(target, &1, opts))
+    {safe, unsafe} =
+      Enum.split_with(changes, fn {row, columns} -> safe_write?(target, row, columns, opts) end)
+
+    refused = Enum.map(unsafe, &elem(&1, 0))
+
+    case safe do
+      [] ->
+        {:ok, %{written: 0, missed: [], refused: refused}}
+
+      safe ->
+        safe
+        |> Enum.chunk_while({[], 0}, &chunk/2, &{:cont, Enum.reverse(elem(&1, 0)), nil})
+        |> then(&update_chunks(target, &1, opts))
+        |> case do
+          {:ok, result} -> {:ok, %{result | refused: refused ++ result.refused}}
+          {:error, _reason} = error -> error
+        end
+    end
+  end
+
+  defp safe_write?(target, row, columns, opts) do
+    json = Target.json_columns(target)
+    group_names = Keyword.get(opts, :group_names, [])
+    changed = for {name, _type} <- target.columns, columns[name] != row.columns[name], do: name
+    emitted = Map.take(columns, changed)
+    {redacted, _trap_texts} = StoredTrapRedaction.redact(emitted, json)
+
+    redacted == emitted and
+      not StoredTrapRedaction.withheld?(emitted, redacted) and
+      StoredTrapRedaction.checked_columns?(columns, changed, json, row.origin, group_names)
   end
 
   defp chunk({_row, columns} = change, {chunk, bytes}) do
@@ -144,7 +173,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
       {:ok, _rows} ->
         {:ok, %{written: count, refused: []}}
 
-      {:error, :refused} when count == 1 ->
+      {:error, reason} when reason in [:refused, :too_long] and count == 1 ->
         {:ok, %{written: 0, refused: Enum.map(chunk, &elem(&1, 0))}}
 
       {:error, reason} when reason in [:refused, :too_long] and count > 1 ->
@@ -194,7 +223,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
       "(#{Filter.open_trap(columns)} OR #{Filter.trap_origin(columns, target.origin)})))"
   end
 
-  # Rows without a trap's varbinds that hold its text, or any that hold the words of a custom one.
+  # Rows that hold a trap's text, its group keys, or the words of a custom one.
   defp filter({:copies, words}, target) do
     columns = quoted(target)
 

@@ -92,6 +92,61 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorkerDBTest do
            }
   end
 
+  test "recalculates alert_evaluation_work.payload_bytes when rewriting payload" do
+    revision = %{"id" => Ecto.UUID.generate(), "signal" => "event", "name" => "example-rule"}
+    revision_bytes = byte_size(Jason.encode!(revision))
+
+    rows =
+      for {community, position} <- [{"x", 1}, {"very-long-community-string-0123456789", 2}] do
+        attrs = attributes() |> String.replace(@community, community) |> Jason.decode!()
+
+        payload = %{
+          "id" => "ev-#{position}",
+          "message" => head() <> community,
+          "unmapped" => %{"log_attributes" => attrs}
+        }
+
+        initial_bytes = byte_size(Jason.encode!(payload)) + revision_bytes
+
+        [[id]] =
+          query!(
+            """
+            INSERT INTO platform.alert_evaluation_work
+              (id, rule_id, source_key, position, signal, rule_revision, payload, payload_bytes, available_at)
+            VALUES ($1, $2, $3, $4, 'event', $5, $6, $7, $8)
+            RETURNING id
+            """,
+            [
+              Ecto.UUID.bingenerate(),
+              Ecto.UUID.dump!(revision["id"]),
+              "event:source-#{position}",
+              position,
+              revision,
+              payload,
+              initial_bytes,
+              @now
+            ]
+          )
+
+        {id, initial_bytes}
+      end
+
+    assert :ok = run_to_end(insert_job!())
+
+    for {id, initial_bytes} <- rows do
+      assert [[payload, payload_bytes]] =
+               query!(
+                 "SELECT payload, payload_bytes FROM platform.alert_evaluation_work WHERE id = $1",
+                 [id]
+               )
+
+      assert payload["message"] == @redacted_text
+      expected_bytes = byte_size(Jason.encode!(payload)) + revision_bytes
+      assert payload_bytes == expected_bytes
+      assert payload_bytes != initial_bytes
+    end
+  end
+
   test "a run that stops continues where it stopped, and a second job changes nothing" do
     # No trap, so that no page needs a sweep for its copies.
     logs = for _ <- 1..5, do: insert_log!("SNMP community: " <> @community, nil)

@@ -28,7 +28,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
   seconds. A page whose statement took too long has no rows and the same cursor.
   """
   @spec read(Target.t(), tuple(), cursor(), pos_integer(), pos_integer(), keyword()) ::
-          {:ok, [map()], cursor() | :done, pos_integer()} | {:error, atom()}
+          {:ok, [map()], cursor() | :done, pos_integer()}
+          | {:error, {:too_long, cursor() | :done} | atom()}
   def read(target, filter, cursor, window, part, opts) do
     size = max(div(if(target.time, do: window, else: @key_rows), part), 1)
     started = System.monotonic_time(:millisecond)
@@ -38,11 +39,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
         fast? = (System.monotonic_time(:millisecond) - started) * 4 < statement_ms(opts)
         {:ok, rows, next, if(fast?, do: max(div(part, 2), 1), else: part)}
 
-      {:error, :too_long} when size > 1 ->
+      {:error, {:too_long, _skip}} when size > 1 ->
         {:ok, [], cursor, part * 4}
 
-      {:error, :too_long} ->
-        {:error, :unavailable}
+      {:error, {:too_long, _skip}} = error ->
+        error
 
       {:error, _reason} = error ->
         error
@@ -58,9 +59,21 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
   def full?(rows, opts), do: length(rows) >= page_rows(opts)
 
   defp read_part(%{time: nil} = target, filter, {_time, id} = cursor, size, opts) do
-    with {:ok, until} <- target.store.last_id(target, id, size, opts),
-         {:ok, rows} <- page(target, filter, cursor, until, opts) do
-      {:ok, rows, next(rows, if(until, do: {nil, until}, else: :done), opts)}
+    case target.store.last_id(target, id, size, opts) do
+      {:ok, until} ->
+        skip = if(until, do: {nil, until}, else: :done)
+
+        case page(target, filter, cursor, until, opts) do
+          {:ok, rows} -> {:ok, rows, next(rows, skip, opts)}
+          {:error, :too_long} -> {:error, {:too_long, skip}}
+          {:error, _reason} = error -> error
+        end
+
+      {:error, :too_long} ->
+        {:error, {:too_long, :done}}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -68,6 +81,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
     case target.store.next_time(target, from, opts) do
       {:ok, nil} -> {:ok, [], :done}
       {:ok, time} -> read_window(target, filter, {time, nil}, size, opts)
+      {:error, :too_long} -> {:error, {:too_long, :done}}
       {:error, _reason} = error -> error
     end
   end
@@ -78,8 +92,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
   defp read_window(target, filter, {time, _id} = cursor, size, opts) do
     until = window_end(time, size)
 
-    with {:ok, rows} <- page(target, filter, cursor, until, opts) do
-      {:ok, rows, next(rows, {until, nil}, opts)}
+    case page(target, filter, cursor, until, opts) do
+      {:ok, rows} -> {:ok, rows, next(rows, {until, nil}, opts)}
+      {:error, :too_long} -> {:error, {:too_long, {until, nil}}}
+      {:error, _reason} = error -> error
     end
   end
 

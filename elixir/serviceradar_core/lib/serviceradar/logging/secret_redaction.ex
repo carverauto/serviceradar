@@ -174,7 +174,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   another attribute repeats it as a group key does. Any other record is returned
   unchanged. Call it before `redact_body/1`, which can remove a part of a community.
   """
-  @spec redact_snmp_trap(map()) :: map()
+  @spec redact_snmp_trap(term()) :: term()
   def redact_snmp_trap(record), do: SnmpTrapRedaction.redact_record(record)
 
   @doc """

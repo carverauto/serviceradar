@@ -40,6 +40,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   # Where a record holds the text of a trap.
   @text_keys ["body", "message"]
+  @plain_text_keys ["body", "message", "title", "description"]
 
   @doc false
   @spec community_oid() :: String.t()
@@ -72,54 +73,158 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
       String.starts_with?(String.trim_leading(text), ["{", "["])
   end
 
+  defp document_candidate?(text) when is_binary(text) do
+    if String.starts_with?(String.trim_leading(text), ["{", "["]) do
+      lower = String.downcase(text)
+
+      String.contains?(lower, "snmp") or
+        String.contains?(lower, "community") or
+        String.contains?(lower, community_oid()) or
+        String.contains?(lower, "group_")
+    else
+      false
+    end
+  end
+
   @doc false
   # Comes before the redaction of the text as such, which removes a community with a space or a
   # comma only in part, so that nothing knows the rest any more.
-  @spec redact_record(map()) :: map()
-  def redact_record(%{"attributes" => %{"snmp" => snmp} = attributes} = record)
-      when is_map(snmp) do
-    redacted = snmp |> redact_snmp_map() |> SecretRedaction.redact_value()
+  @spec redact_record(term()) :: term()
+  def redact_record(record) when is_map(record) and not is_struct(record) do
+    {decoded, encoded_originals} = decode_document_fields(record)
+
+    redacted =
+      decoded
+      |> redact_record_traps()
+      |> SnmpGroupKey.redact(decoded)
+      |> SecretRedaction.redact_snmp_body()
+
+    reencode_document_fields(redacted, decoded, encoded_originals)
+  end
+
+  def redact_record(record) when is_binary(record) do
+    record |> SnmpGroupKey.redact(record) |> SecretRedaction.redact_snmp_body()
+  end
+
+  def redact_record(record) when is_list(record), do: Enum.map(record, &redact_record/1)
+  def redact_record(record), do: record
+
+  defp decode_document_fields(record) do
+    Enum.reduce(record, {%{}, %{}}, fn {key, value}, {decoded, originals} ->
+      with false <- key in @plain_text_keys,
+           true <- is_binary(value) and document_candidate?(value),
+           {:ok, doc} when is_map(doc) or is_list(doc) <- ExactJson.decode(value) do
+        {Map.put(decoded, key, doc), Map.put(originals, key, value)}
+      else
+        _ -> {Map.put(decoded, key, value), originals}
+      end
+    end)
+  end
+
+  defp reencode_document_fields(redacted, decoded, originals) when map_size(originals) == 0 do
+    if redacted == decoded, do: decoded, else: redacted
+  end
+
+  defp reencode_document_fields(redacted, decoded, originals) do
+    Enum.reduce(originals, redacted, fn {key, original}, acc ->
+      expected = Map.get(decoded, key)
+
+      case Map.fetch(acc, key) do
+        {:ok, ^expected} -> Map.put(acc, key, original)
+        {:ok, value} -> Map.put(acc, key, ExactJson.encode!(value))
+        :error -> acc
+      end
+    end)
+  end
+
+  defp redact_record_traps(value) when is_map(value) and not is_struct(value) do
+    value =
+      value
+      |> redact_attribute_traps()
+      |> redact_event_unmapped_traps()
+
+    Map.new(value, fn
+      {"snmp", snmp} when is_map(snmp) -> {"snmp", snmp}
+      {key, nested} -> {key, redact_record_traps(nested)}
+    end)
+  end
+
+  defp redact_record_traps(value) when is_list(value),
+    do: Enum.map(value, &redact_record_traps/1)
+
+  defp redact_record_traps(value), do: value
+
+  defp redact_attribute_traps(%{"attributes" => %{"snmp" => snmp} = attributes} = record)
+       when is_map(snmp) do
+    redacted = snmp |> redact_snmp_map() |> SecretRedaction.redact_snmp_body()
     known = Enum.map(communities(snmp), &{:trap, &1, nil})
     attributes = attributes |> Map.delete("snmp") |> SnmpTrapCopies.redact_copies(known)
 
     redact_trap_texts(%{record | "attributes" => Map.put(attributes, "snmp", redacted)}, snmp)
   end
 
-  # The attributes of a trap can be one level deeper, beside others.
-  def redact_record(
-        %{"attributes" => %{"attributes" => %{"snmp" => snmp} = nested} = outer} = record
-      )
-      when is_map(snmp) do
+  defp redact_attribute_traps(
+         %{"attributes" => %{"attributes" => %{"snmp" => snmp} = nested} = outer} = record
+       )
+       when is_map(snmp) do
     known = Enum.map(communities(snmp), &{:trap, &1, nil})
     others = outer |> Map.delete("attributes") |> SnmpTrapCopies.redact_copies(known)
-    redacted = redact_record(%{record | "attributes" => nested})
+    redacted = redact_attribute_traps(%{record | "attributes" => nested})
     %{redacted | "attributes" => Map.put(others, "attributes", redacted["attributes"])}
   end
 
-  # Warehouse results can carry an encoded document. Preserve that wire type,
-  # including exact decimals. Generic redaction must run after this pass so it
-  # cannot erase the evidence needed to find a copy inside the text.
-  def redact_record(%{"attributes" => encoded} = record) when is_binary(encoded) do
-    with true <- String.contains?(encoded, ~s("snmp")),
-         {:ok, %{} = attrs} <- ExactJson.decode(encoded),
-         decoded = %{record | "attributes" => attrs},
-         masked when masked != decoded <- redact_record(decoded) do
-      %{masked | "attributes" => ExactJson.encode!(masked["attributes"])}
-    else
-      _ -> record
+  defp redact_attribute_traps(record), do: record
+
+  defp redact_event_unmapped_traps(
+         %{"unmapped" => %{"log_attributes" => %{} = log_attrs} = unmapped} = record
+       ) do
+    case extract_snmp(log_attrs) do
+      nil ->
+        record
+
+      snmp ->
+        known = Enum.map(communities(snmp), &{:trap, &1, nil})
+        redacted_attrs = redact_attribute_traps(%{"attributes" => log_attrs})["attributes"]
+
+        others =
+          unmapped
+          |> Map.delete("log_attributes")
+          |> SnmpTrapCopies.redact_copies(known)
+
+        record
+        |> Map.put("unmapped", Map.put(others, "log_attributes", redacted_attrs))
+        |> redact_trap_texts(snmp)
     end
   end
 
-  def redact_record(record), do: record
+  defp redact_event_unmapped_traps(record), do: record
+
+  defp extract_snmp(%{"snmp" => snmp}) when is_map(snmp), do: snmp
+  defp extract_snmp(%{"attributes" => %{"snmp" => snmp}}) when is_map(snmp), do: snmp
+  defp extract_snmp(_), do: nil
 
   @doc false
   # The text of a stored log row for a page that shows no more of the row. SRQL returns the
   # attributes as a map or as JSON text.
   @spec redact_log_text(map(), String.t()) :: String.t()
   def redact_log_text(log, text) do
-    record = %{"body" => text, "attributes" => trap_attributes(log["attributes"])}
+    attributes = trap_attributes(log["attributes"]) || event_trap_attributes(log["unmapped"])
+    record = %{"body" => text, "attributes" => attributes}
     record |> redact_record() |> Map.fetch!("body") |> SecretRedaction.redact_body()
   end
+
+  defp event_trap_attributes(%{"log_attributes" => attrs}), do: trap_attributes(attrs)
+
+  defp event_trap_attributes(unmapped) when is_binary(unmapped) do
+    with true <- String.contains?(unmapped, ~s("snmp")),
+         {:ok, decoded} when is_map(decoded) <- ExactJson.decode(unmapped) do
+      event_trap_attributes(decoded)
+    else
+      _no_trap -> nil
+    end
+  end
+
+  defp event_trap_attributes(_), do: nil
 
   defp trap_attributes(%{"attributes" => %{"snmp" => _} = nested}), do: nested
 

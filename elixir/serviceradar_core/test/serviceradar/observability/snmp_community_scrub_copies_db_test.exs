@@ -102,10 +102,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
         delivery =
           insert!(
             """
-            INSERT INTO platform.notification_deliveries (dedupe_key, alert_snapshot, route_id)
-            VALUES ($1, $2, $3::text::uuid) RETURNING id
+            INSERT INTO platform.notification_deliveries (alert_id, dedupe_key, alert_snapshot, route_id)
+            VALUES ($1, $2, $3, $4::text::uuid) RETURNING id
             """,
-            [group_key, %{"title" => @text, "metadata" => metadata}, route]
+            [alert, group_key, %{"id" => Ecto.UUID.load!(alert), "title" => @text, "metadata" => metadata}, route]
           )
 
         {delivery, template}
@@ -134,11 +134,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
 
         delivery =
           insert!(
-            "INSERT INTO platform.notification_deliveries (dedupe_key) VALUES ($1) RETURNING id",
-            [dedupe_key]
+            "INSERT INTO platform.notification_deliveries (alert_id, dedupe_key) VALUES ($1, $2) RETURNING id",
+            [alert, dedupe_key]
           )
 
-        {alert, delivery, String.replace(dedupe_key, @community, "[REDACTED]")}
+        alert_uuid = Ecto.UUID.load!(alert)
+        scoped_group = "alert=#{alert_uuid}|" <> String.replace(group_key, @community, "[REDACTED]")
+        {alert, delivery, "rule=#{rule}|group=#{scoped_group}"}
       end
 
     assert :ok = run_to_end(insert_job!())
@@ -147,6 +149,66 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
       assert row("notification_deliveries", delivery)["dedupe_key"] == redacted
       assert Dedupe.dedupe_key(row("alerts", alert)) == {:ok, redacted}
     end
+  end
+
+  test "two active alerts grouped by snmp.community alone keep distinct incident and delivery keys" do
+    rule = insert_rule!(["snmp.community"])
+
+    [first, second] =
+      for community <- ["alpha-community", "beta-community"] do
+        metadata = %{
+          "incident_rule_id" => rule,
+          "incident_group_key" => "snmp.community=#{community}",
+          "incident_group_values" => %{"snmp.community" => community}
+        }
+
+        alert = insert_alert!("notice", nil, metadata)
+        {:ok, dedupe_key} = Dedupe.dedupe_key(row("alerts", alert))
+
+        delivery =
+          insert!(
+            """
+            INSERT INTO platform.notification_deliveries (alert_id, dedupe_key, alert_snapshot)
+            VALUES ($1, $2, $3) RETURNING id
+            """,
+            [alert, dedupe_key, %{"id" => Ecto.UUID.load!(alert), "title" => "notice", "metadata" => metadata}]
+          )
+
+        {alert, delivery}
+      end
+
+    assert :ok = run_to_end(insert_job!())
+
+    {first_alert, first_delivery} = first
+    {second_alert, second_delivery} = second
+
+    first_key = row("notification_deliveries", first_delivery)["dedupe_key"]
+    second_key = row("notification_deliveries", second_delivery)["dedupe_key"]
+
+    assert first_key != second_key
+    assert Dedupe.dedupe_key(row("alerts", first_alert)) == {:ok, first_key}
+    assert Dedupe.dedupe_key(row("alerts", second_alert)) == {:ok, second_key}
+    refute first_key =~ "alpha-community"
+    refute second_key =~ "beta-community"
+  end
+
+  test "redacts a copy inside another trap's attributes when the traps are on separate pages" do
+    first = insert_log!(@head <> "blue", String.replace(attributes(), @community, "blue"))
+
+    second_attrs =
+      attributes()
+      |> String.replace(@community, "blue team")
+      |> Jason.decode!()
+      |> Map.put("note", @head <> "blue")
+      |> Jason.encode!()
+
+    second =
+      insert_log!(@head <> "blue team", second_attrs, time: ~U[2026-01-07 10:20:30Z])
+
+    assert :ok = run_to_end(insert_job!())
+    assert row("logs", first)["body"] == @head <> "[REDACTED]"
+    assert row("logs", second)["body"] == @head <> "[REDACTED]"
+    assert Jason.decode!(row("logs", second)["attributes"])["note"] == @head <> "[REDACTED]"
   end
 
   test "redacts what an action kept of a trap, also while it waits, and no other input" do

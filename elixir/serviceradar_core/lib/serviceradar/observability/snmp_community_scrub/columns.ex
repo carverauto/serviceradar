@@ -19,15 +19,15 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
   copies of its traps, and whether every column could be read. `key_templates` are the
   templates that can have made the deduplication key of the row.
   """
-  @spec redact(Target.t(), columns(), [String.t() | nil]) ::
+  @spec redact(Target.t(), columns(), [String.t() | nil], String.t() | nil) ::
           {columns(), [SnmpTrapCopies.trap_text()], boolean()}
-  def redact(target, columns, key_templates) do
+  def redact(target, columns, key_templates, alert_id \\ nil) do
     json = Target.json_columns(target)
 
     {redacted, trap_texts, readable?} =
       redact_groups(groups(target, columns), columns, json)
 
-    {DeliveryKey.redact(columns, redacted, key_templates), trap_texts, readable?}
+    {DeliveryKey.redact(columns, redacted, key_templates, alert_id), trap_texts, readable?}
   end
 
   defp redact_groups(groups, columns, json) do
@@ -48,9 +48,15 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
   Redacts the copies of `trap_texts` in a row. Returns also whether every column could be
   read. When one could not, only the copies are redacted in its group.
   """
-  @spec redact_copies(Target.t(), columns(), [SnmpTrapCopies.trap_text()], [String.t() | nil]) ::
+  @spec redact_copies(
+          Target.t(),
+          columns(),
+          [SnmpTrapCopies.trap_text()],
+          [String.t() | nil],
+          String.t() | nil
+        ) ::
           {columns(), boolean()}
-  def redact_copies(target, columns, trap_texts, key_templates) do
+  def redact_copies(target, columns, trap_texts, key_templates, alert_id \\ nil) do
     json = Target.json_columns(target)
 
     {redacted, readable?} =
@@ -63,7 +69,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
             else: {Map.merge(redacted, clean), readable?}
       end
 
-    {DeliveryKey.redact(columns, redacted, key_templates), readable?}
+    {DeliveryKey.redact(columns, redacted, key_templates, alert_id), readable?}
   end
 
   defp only_copies(group, json, trap_texts, scope) do

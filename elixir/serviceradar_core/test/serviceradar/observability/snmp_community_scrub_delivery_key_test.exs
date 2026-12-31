@@ -62,12 +62,22 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKeyTest do
     redacted
   end
 
+  defp scoped_alert(community, id) do
+    alert = alert(community, id)
+
+    put_in(
+      alert,
+      [:metadata, "incident_group_key"],
+      "alert=#{id}|" <> alert.metadata["incident_group_key"]
+    )
+  end
+
   test "a repeated notification gets the key of the redacted delivery" do
     for community <- ["blue", "blue team"], template <- [nil | @templates] do
       stored = alert(community, "1")
       redacted = redact(key(stored, template), snapshot(stored), community)
 
-      assert redacted["dedupe_key"] == key(alert("[REDACTED]", "1"), template)
+      assert redacted["dedupe_key"] == key(scoped_alert("[REDACTED]", "1"), template)
       refute redacted["alert_snapshot"] =~ "blue"
     end
   end
@@ -75,13 +85,16 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKeyTest do
   test "a key that was too long gets the digest of the redacted one" do
     long = &put_in(alert(&1, "1"), [:metadata, "incident_group_key"], long_group_key(&1))
 
+    long_scoped =
+      &put_in(alert(&1, "1"), [:metadata, "incident_group_key"], "alert=1|" <> long_group_key(&1))
+
     # A fraction has to look as it did in the key.
     for template <- [nil, "{{ alert.metadata.weight }}|{{ alert.group_key }}"] do
       stored = key(long.("blue"), template)
       assert stored =~ ~r/#[0-9a-f]{16}\z/
 
       assert redact(stored, snapshot(long.("blue")), "blue", [template])["dedupe_key"] ==
-               key(long.("[REDACTED]"), template)
+               key(long_scoped.("[REDACTED]"), template)
     end
   end
 
@@ -101,7 +114,64 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKeyTest do
       })
 
     assert redact(key(first, template), grouped, "blue")["dedupe_key"] ==
-             key(alert("[REDACTED]", "1"), template)
+             key(scoped_alert("[REDACTED]", "1"), template)
+  end
+
+  test "two active alerts grouped only by snmp.community keep distinct incident and delivery keys" do
+    alert_target = %Target{
+      name: "stand-in.alerts",
+      store: nil,
+      table: "alerts",
+      columns: [{"title", :text}, {"metadata", :jsonb}],
+      copies?: true
+    }
+
+    for template <- [nil, "{{ alert.group_key | lower }}"] do
+      first = %{
+        id: "alert-1",
+        title: "notice",
+        metadata: %{
+          "incident_rule_id" => "rule-1",
+          "incident_group_key" => "snmp.community=alpha"
+        }
+      }
+
+      second = %{
+        id: "alert-2",
+        title: "notice",
+        metadata: %{
+          "incident_rule_id" => "rule-1",
+          "incident_group_key" => "snmp.community=beta"
+        }
+      }
+
+      {first_alert, _, true} =
+        Columns.redact(
+          alert_target,
+          %{"title" => first.title, "metadata" => Jason.encode!(first.metadata)},
+          [template],
+          first.id
+        )
+
+      {second_alert, _, true} =
+        Columns.redact(
+          alert_target,
+          %{"title" => second.title, "metadata" => Jason.encode!(second.metadata)},
+          [template],
+          second.id
+        )
+
+      first_delivery = redact(key(first, template), snapshot(first), "alpha", [template])
+      second_delivery = redact(key(second, template), snapshot(second), "beta", [template])
+
+      assert first_delivery["dedupe_key"] != second_delivery["dedupe_key"]
+
+      assert first_delivery["dedupe_key"] ==
+               key(%{id: first.id, metadata: Jason.decode!(first_alert["metadata"])}, template)
+
+      assert second_delivery["dedupe_key"] ==
+               key(%{id: second.id, metadata: Jason.decode!(second_alert["metadata"])}, template)
+    end
   end
 
   test "a snapshot shows a serialized trap as little as the alert does" do

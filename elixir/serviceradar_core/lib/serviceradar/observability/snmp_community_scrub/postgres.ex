@@ -9,6 +9,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
   at its time limit.
   """
 
+  alias ServiceRadar.Logging.ExactJson
   alias ServiceRadar.Observability.SnmpCommunityScrub.Filter
   alias ServiceRadar.Observability.SnmpCommunityScrub.Page
   alias ServiceRadar.Repo
@@ -100,7 +101,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
     sql = """
     SELECT #{time_column(target)}, #{target.id}::text AS row_id, #{digest(target)},
-      #{target.origin || "NULL"}, #{created_column(target)}, #{route_column(target)}, #{Enum.join(columns, ", ")}
+      #{target.origin || "NULL"}, #{created_column(target)}, #{route_column(target)},
+      #{alert_id_column(target)}, #{revision_column(target)}, #{Enum.join(columns, ", ")}
     FROM platform.#{target.table}
     WHERE #{Enum.join([filter_sql | key_sql ++ until_sql], " AND ")}
     ORDER BY #{Enum.join(order(target), ", ")}
@@ -111,7 +113,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
       names = Enum.map(target.columns, &elem(&1, 0))
 
       {:ok,
-       Enum.map(rows, fn [time, id, digest, origin, created, route | values] ->
+       Enum.map(rows, fn [time, id, digest, origin, created, route, alert_id, revision | values] ->
          %{
            time: naive(time),
            id: id,
@@ -119,6 +121,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
            origin: origin,
            created: naive(created),
            route: route,
+           alert_id: alert_id,
+           rule_revision: revision,
            columns: names |> Enum.zip(values) |> Map.new()
          }
        end)}
@@ -143,7 +147,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
         {:ok, _written} ->
           {:cont, {:ok, %{result | written: result.written + 1}}}
 
-        {:error, reason} when reason in [:unavailable, :too_long] ->
+        {:error, :unavailable} ->
           {:halt, {:error, :unavailable}}
 
         {:error, _code} ->
@@ -161,6 +165,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
         {"\"#{name}\" = #{write(type, count + 1)}", count + 1}
       end)
 
+    values = Enum.map(changed, fn {name, _type} -> columns[name] end)
+    {sets, values, count} = maybe_payload_bytes(target, row, columns, changed, sets, values, count)
+
     {key, key_params} =
       if target.time,
         do: {" AND \"#{target.time}\" = $#{count + 3}", [utc(row.time)]},
@@ -172,10 +179,37 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
       WHERE #{target.id} = $#{count + 1}::text::uuid
         AND #{digest(target)} = $#{count + 2}#{key}
       """,
-      Enum.map(changed, fn {name, _type} -> columns[name] end) ++
-        [row.id, row.digest] ++ key_params,
+      values ++ [row.id, row.digest] ++ key_params,
       opts
     )
+  end
+
+  defp maybe_payload_bytes(
+         %{table: "alert_evaluation_work"},
+         %{rule_revision: revision},
+         columns,
+         changed,
+         sets,
+         values,
+         count
+       )
+       when is_binary(revision) do
+    if Enum.any?(changed, &(elem(&1, 0) == "payload")) do
+      bytes = json_byte_size(columns["payload"]) + json_byte_size(revision)
+      {sets ++ ["\"payload_bytes\" = $#{count + 1}"], values ++ [bytes], count + 1}
+    else
+      {sets, values, count}
+    end
+  end
+
+  defp maybe_payload_bytes(_target, _row, _columns, _changed, sets, values, count),
+    do: {sets, values, count}
+
+  defp json_byte_size(text) when is_binary(text) do
+    case ExactJson.decode(text) do
+      {:ok, decoded} -> byte_size(ExactJson.encode!(decoded))
+      {:error, _reason} -> byte_size(text)
+    end
   end
 
   defp filter({:candidates, before}, target) do
@@ -185,7 +219,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
      []}
   end
 
-  # Rows without a trap's varbinds that hold its text, or any that hold the words of a custom one.
+  # Rows that hold a trap's text, its group keys, or the words of a custom one.
   defp filter({:copies, words}, target) do
     columns = Enum.map(target.columns, &read/1)
     {custom, params} = custom_copies(words, target)
@@ -259,6 +293,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
   defp route_column(%{route: nil}), do: "NULL"
   defp route_column(target), do: target.route <> "::text"
+
+  defp alert_id_column(%{alert_id: nil}), do: "NULL"
+  defp alert_id_column(target), do: target.alert_id <> "::text"
+
+  defp revision_column(%{table: "alert_evaluation_work"}), do: "\"rule_revision\"::text"
+  defp revision_column(_target), do: "NULL"
 
   defp created_column(%{created: nil}), do: "NULL"
   defp created_column(target), do: "\"#{target.created}\""

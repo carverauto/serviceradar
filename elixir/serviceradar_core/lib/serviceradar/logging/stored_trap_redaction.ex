@@ -201,15 +201,42 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   @spec checked?(row(), [String.t()], String.t() | nil, [String.t()]) :: boolean()
   def checked?(row, json, origin, group_names \\ []) do
     record = decode(row, json)
+    checked_record?(record, Map.keys(record), json, origin, group_names)
+  end
+
+  @doc """
+  Whether the listed `columns` of a redacted row show that they hold no community,
+  using the full `row` for verified-trap and group-name context.
+  """
+  @spec checked_columns?(row(), [String.t()], [String.t()], String.t() | nil, [String.t()]) ::
+          boolean()
+  def checked_columns?(row, columns, json, origin, group_names \\ []) do
+    record = decode(row, json)
+    checked_record?(record, columns, json, origin, group_names)
+  end
+
+  defp checked_record?(record, columns, json, origin, group_names) do
     trap? = is_binary(origin) and String.contains?(origin, "snmp")
+    selected = Map.take(record, columns)
+    selected_json = Enum.filter(json, &(&1 in columns))
+    verified = verified_trap_texts(record)
+    names = SnmpGroupKey.names(record) ++ group_names
 
     cond do
-      not readable?(record, json) -> false
-      trap? and Enum.any?(json, &unreadable_community?(record[&1])) -> false
-      SnmpGroupKey.open?(record, SnmpGroupKey.names(record) ++ group_names) -> false
-      varbinds?(record) -> true
-      trap? or trap_attributes?(record) -> closed_text?(record["body"] || record["message"])
-      true -> not open_trap_text?(record)
+      not readable?(selected, selected_json) ->
+        false
+
+      trap? and Enum.any?(selected_json, &unreadable_community?(selected[&1])) ->
+        false
+
+      SnmpGroupKey.open?(selected, names) ->
+        false
+
+      (trap? or trap_attributes?(record)) and not own_text_checked?(selected, verified) ->
+        false
+
+      true ->
+        not open_trap_text?(selected, verified)
     end
   end
 
@@ -224,13 +251,20 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   defp unreadable_community?(text),
     do: is_binary(text) and text |> String.downcase() |> String.contains?("community")
 
-  defp varbinds?(%{"varbinds" => varbinds}) when is_list(varbinds), do: true
+  defp verified_trap_texts(value) do
+    for {key, %{"snmp" => snmp}} <- SnmpTrapCopies.trap_places(value),
+        SnmpTrapRedaction.trap?(snmp),
+        do: key
+  end
 
-  defp varbinds?(value) when is_map(value) and not is_struct(value),
-    do: Enum.any?(value, fn {_key, nested} -> varbinds?(nested) end)
-
-  defp varbinds?(value) when is_list(value), do: Enum.any?(value, &varbinds?/1)
-  defp varbinds?(_value), do: false
+  defp own_text_checked?(selected, verified) do
+    Enum.all?(["body", "message"], fn key ->
+      case selected[key] do
+        text when is_binary(text) -> key in verified or closed_text?(text)
+        _no_text -> true
+      end
+    end)
+  end
 
   # The historical record names the subject that a log arrived on.
   defp trap_attributes?(%{"attributes" => %{"serviceradar.ingest" => %{"subject" => subject}}})
@@ -239,23 +273,45 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp trap_attributes?(_record), do: false
 
-  defp closed_text?(text) when is_binary(text) do
+  defp closed_text?(text) do
     SnmpTrapCopies.bare_trap_text?(text) or SecretRedaction.community_marker?(text)
   end
 
-  defp closed_text?(_no_text), do: true
+  defp open_trap_text?(value, verified \\ nil)
 
-  defp open_trap_text?(value) when is_binary(value), do: SnmpTrapCopies.open_trap_text?(value)
+  defp open_trap_text?(value, _verified) when is_binary(value),
+    do: SnmpTrapCopies.open_trap_text?(value)
 
-  defp open_trap_text?(value) when is_map(value) and not is_struct(value) do
-    Enum.any?(value, fn
-      {"snmp.detail", detail} when is_binary(detail) -> open_trap_text?("snmp.detail=" <> detail)
-      {_key, nested} -> open_trap_text?(nested)
+  defp open_trap_text?(value, verified) when is_map(value) and not is_struct(value) do
+    verified = verified || verified_trap_texts(value)
+
+    Enum.any?(value, fn {key, nested} ->
+      cond do
+        key == "snmp" ->
+          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested)
+
+        key in verified ->
+          false
+
+        key == "snmp.detail" and is_binary(nested) ->
+          open_trap_text?("snmp.detail=" <> nested)
+
+        true ->
+          open_trap_text?(nested)
+      end
     end)
   end
 
-  defp open_trap_text?(value) when is_list(value), do: Enum.any?(value, &open_trap_text?/1)
-  defp open_trap_text?(_value), do: false
+  defp open_trap_text?(value, _verified) when is_list(value),
+    do: Enum.any?(value, &open_trap_text?/1)
+
+  defp open_trap_text?(_value, _verified), do: false
+
+  defp open_snmp_map?(%{"detail" => detail} = snmp) when is_binary(detail) do
+    open_trap_text?("snmp.detail=" <> detail) or open_trap_text?(Map.delete(snmp, "detail"))
+  end
+
+  defp open_snmp_map?(snmp), do: open_trap_text?(snmp)
 
   # What identifies the copies of each trap in a value, at any depth.
   defp trap_texts(value) when is_map(value) and not is_struct(value) do

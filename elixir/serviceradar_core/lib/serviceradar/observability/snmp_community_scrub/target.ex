@@ -52,6 +52,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
     :origin,
     :created,
     :route,
+    :alert_id,
     id: "id",
     copies?: false,
     used: []
@@ -68,6 +69,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
           origin: String.t() | nil,
           created: String.t() | nil,
           route: String.t() | nil,
+          alert_id: String.t() | nil,
           copies?: boolean(),
           used: [String.t()]
         }
@@ -100,15 +102,18 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
         "alerts",
         [{"title", :text}, {"description", :text}, {"metadata", :jsonb}],
         copies?: true,
+        alert_id: "id",
         created: "created_at"
       ),
       postgres("notification_deliveries", [{"alert_snapshot", :jsonb}, {"dedupe_key", :text}],
         copies?: true,
         route: "route_id",
+        alert_id: "alert_id",
         created: "inserted_at"
       ),
       postgres("notification_delivery_members", [{"alert_snapshot", :jsonb}],
         copies?: true,
+        alert_id: "alert_id",
         created: "inserted_at"
       ),
       postgres("stateful_alert_rule_histories", [{"group_key", :text}, {"details", :jsonb}],

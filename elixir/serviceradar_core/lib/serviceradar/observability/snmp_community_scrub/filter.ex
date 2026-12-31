@@ -26,8 +26,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
   end
 
   @doc """
-  Matches a row that holds the text of a trap or its `snmp.detail`, but not the
-  varbinds that tell what the text is.
+  Matches a row that holds the text of a trap or its `snmp.detail`.
   """
   @spec open_trap([String.t()]) :: String.t()
   def open_trap(columns) do
@@ -45,15 +44,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
   def copy(columns), do: "(#{trap_text(columns, columns)} OR #{any(columns, "%snmp.community%")})"
 
   defp trap_text(texts, columns) do
-    "((#{any(texts, "%SNMP trap %: %")} OR #{any(columns, "%snmp.detail%")}) AND " <>
-      "#{without_varbinds(columns)})"
+    "(#{any(texts, "%SNMP trap %: %")} OR #{any(columns, "%snmp.detail%")})"
   end
 
-  @doc "Matches a row that says it comes from a trap, but holds no varbinds."
+  @doc "Matches a row that says it comes from a trap."
   @spec trap_origin([String.t()], String.t()) :: String.t()
   def trap_origin(columns, origin) do
-    "((#{origin} LIKE '%snmp%' OR #{any(columns, ~s(%"logs.snmp%))}) AND " <>
-      "#{without_varbinds(columns)})"
+    "(#{origin} LIKE '%snmp%' OR #{any(columns, ~s(%"logs.snmp%))})"
   end
 
   @doc """
@@ -67,11 +64,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
   def stored_words(words, _json) do
     encoded = words |> Jason.encode!() |> String.slice(1..-2//1)
     Enum.uniq([encoded, Regex.replace(~r/\\(?:u[0-9A-F]{4}|.)/s, encoded, &String.downcase/1)])
-  end
-
-  defp without_varbinds(columns) do
-    "(" <>
-      Enum.map_join(columns, " AND ", &~s[coalesce(#{&1}, '') NOT LIKE '%"varbinds"%']) <> ")"
   end
 
   defp any(columns, pattern),

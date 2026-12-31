@@ -177,14 +177,36 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   defp read(%{target: target} = pass, %{until: until} = page) do
     filter = {:candidates, pass.before}
 
-    with {:ok, rows, next, part} <-
-           Page.read(target, filter, page.next, @window_seconds, pass.part, pass.opts) do
-      over? = until != nil and not before?(next, until)
-      rows = if over?, do: Enum.reject(rows, &before?(until, {&1.time, &1.id})), else: rows
-      rows = page.rows ++ Enum.map(rows, &redact(pass, target, &1))
-      trap_texts = rows |> Enum.flat_map(& &1.trap_texts) |> Enum.uniq()
-      next = if over?, do: until, else: next
-      {:ok, %{pass | part: part, page: %{page | rows: rows, next: next, trap_texts: trap_texts}}}
+    case Page.read(target, filter, page.next, @window_seconds, pass.part, pass.opts) do
+      {:ok, rows, next, part} ->
+        over? = until != nil and not before?(next, until)
+        rows = if over?, do: Enum.reject(rows, &before?(until, {&1.time, &1.id})), else: rows
+        rows = page.rows ++ Enum.map(rows, &redact(pass, target, &1))
+        trap_texts = rows |> Enum.flat_map(& &1.trap_texts) |> Enum.uniq()
+        next = if over?, do: until, else: next
+        {:ok, %{pass | part: part, page: %{page | rows: rows, next: next, trap_texts: trap_texts}}}
+
+      {:error, {:too_long, skip_next}} ->
+        skip_read(pass, page, skip_next)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp skip_read(pass, %{rows: [_ | _], until: nil} = page, _skip_next) do
+    {:ok, %{pass | page: %{page | until: page.next}}}
+  end
+
+  defp skip_read(%{target: target} = pass, %{until: until} = page, skip_next) do
+    over? = until != nil and not before?(skip_next, until)
+    next = if over?, do: until, else: skip_next
+    pass = count_failed_read(pass, target, next)
+
+    if page.rows == [] and is_nil(until) do
+      {:ok, advance(%{pass | page: nil, sweep: nil, tries: 0}, next)}
+    else
+      {:ok, %{pass | page: %{page | next: next}}}
     end
   end
 
@@ -218,7 +240,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
 
   defp redact(pass, target, row) do
     {columns, trap_texts, readable?} =
-      Columns.redact(target, row.columns, key_templates(pass, row))
+      Columns.redact(target, row.columns, key_templates(pass, row), row[:alert_id])
 
     Map.merge(row, %{redacted: columns, trap_texts: trap_texts, readable?: readable?})
   end
@@ -259,37 +281,62 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     filter = {:copies, SnmpTrapCopies.copy_words(trap_texts)}
     own = own_keys(pass)
 
-    with {:ok, rows, next, part} <-
-           Page.read(target, filter, sweep.cursor, @copies_window_seconds, sweep.part, pass.opts),
-         rows = Enum.reject(rows, &MapSet.member?(own, {target.name, &1.id, &1.time})),
-         copies = Enum.map(rows, &redact_copies(pass, target, &1, &1.columns, trap_texts)),
-         {:ok, result} <- update(target, Enum.map(copies, &{&1, &1.redacted}), pass.opts) do
-      pass = count(pass, "changed", result.written)
+    case Page.read(target, filter, sweep.cursor, @copies_window_seconds, sweep.part, pass.opts) do
+      {:ok, rows, next, part} ->
+        rows = Enum.reject(rows, &MapSet.member?(own, {target.name, &1.id, &1.time}))
+        copies = Enum.map(rows, &sweep_row_copies(pass, target, &1, trap_texts))
 
-      if result.missed != [] and pass.tries < @tries do
-        {:ok, %{pass | sweep: sweep, tries: pass.tries + 1}}
-      else
-        left = result.missed ++ result.refused
-        unread = Enum.reject(copies, & &1.readable?)
-        sweep = %{sweep | left: sweep.left + length(left) + length(unread), part: part}
-        sweep = advance_sweep(sweep, next, pass.targets)
-        without_trap = Enum.filter(left, &(redact(pass, target, &1).trap_texts == []))
+        with {:ok, result} <- update(target, Enum.map(copies, &{&1, &1.redacted}), pass.opts) do
+          pass = count(pass, "changed", result.written)
 
-        pass =
-          pass
-          |> count_failed(target, without_trap, "unresolved")
-          |> count_failed(target, unread, "unchecked")
+          if result.missed != [] and pass.tries < @tries do
+            {:ok, %{pass | sweep: sweep, tries: pass.tries + 1}}
+          else
+            left = result.missed ++ result.refused
+            unread = Enum.reject(copies, & &1.readable?)
+            sweep = %{sweep | left: sweep.left + length(left) + length(unread), part: part}
+            sweep = advance_sweep(sweep, next, pass.targets)
+            without_trap = Enum.filter(left, &(redact(pass, target, &1).trap_texts == []))
 
+            pass =
+              pass
+              |> count_failed(target, without_trap, "unresolved")
+              |> count_failed(target, unread, "unchecked")
+
+            {:ok, %{pass | sweep: sweep, tries: 0}}
+          end
+        end
+
+      {:error, {:too_long, skip_next}} ->
+        sweep = %{sweep | left: sweep.left + 1} |> advance_sweep(skip_next, pass.targets)
+        pass = count_failed_read(pass, target, skip_next)
         {:ok, %{pass | sweep: sweep, tries: 0}}
-      end
+
+      {:error, _reason} = error ->
+        error
     end
+  end
+
+  defp sweep_row_copies(pass, target, row, trap_texts) do
+    redacted = redact_copies(pass, target, row, row.columns, trap_texts)
+    unresolved = unresolved_trap_texts(pass)
+
+    if redacted.redacted != row.columns and unresolved != [] do
+      redact_copies(pass, target, row, row.columns, Enum.uniq(trap_texts ++ unresolved))
+    else
+      redacted
+    end
+  end
+
+  defp unresolved_trap_texts(pass) do
+    for {trap_text, false} <- pass.swept, do: trap_text
   end
 
   defp own_keys(%{target: target, page: page}),
     do: MapSet.new(page.rows, &{target.name, &1.id, &1.time})
 
   defp advance_sweep(sweep, :done, targets),
-    do: %{sweep | target: next_copies(targets, sweep.target), cursor: {nil, nil}}
+    do: %{sweep | target: next_copies(targets, sweep.target), cursor: {nil, nil}, part: 1}
 
   defp advance_sweep(sweep, next, _targets), do: %{sweep | cursor: next}
 
@@ -361,8 +408,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   defp earlier_release?(pass, %{created: created}),
     do: NaiveDateTime.before?(created, pass.before)
 
-  defp own_copies(%{target: %{copies?: true} = target} = pass, row, [_ | _] = trap_texts),
-    do: redact_copies(pass, target, row, row.redacted, trap_texts)
+  defp own_copies(%{target: %{copies?: true} = target} = pass, row, trap_texts) do
+    case Enum.uniq(trap_texts ++ unresolved_trap_texts(pass)) do
+      [] -> row
+      all -> redact_copies(pass, target, row, row.redacted, all)
+    end
+  end
 
   defp own_copies(_pass, row, _trap_texts), do: row
 
@@ -370,7 +421,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   # the copies in it that were found are there as well.
   defp redact_copies(pass, target, row, columns, trap_texts) do
     {redacted, copies?} =
-      Columns.redact_copies(target, columns, trap_texts, key_templates(pass, row))
+      Columns.redact_copies(target, columns, trap_texts, key_templates(pass, row), row[:alert_id])
 
     Map.merge(row, %{
       redacted: if(copies? or last?(pass), do: redacted, else: columns),
@@ -386,7 +437,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     do: pass.opts |> Keyword.get(:key_templates, %{}) |> Map.get(row[:route], [nil])
 
   defp advance(pass, :done),
-    do: %{pass | target: next_target(pass.targets, pass.target), cursor: {nil, nil}}
+    do: %{pass | target: next_target(pass.targets, pass.target), cursor: {nil, nil}, part: 1}
 
   defp advance(pass, next), do: %{pass | cursor: next}
 
@@ -409,6 +460,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     failed = MapSet.union(pass.failed, MapSet.new(rows, &row_hash(target, &1, name)))
     more = MapSet.size(failed) - MapSet.size(pass.failed)
     count(%{pass | failed: failed}, name, more)
+  end
+
+  defp count_failed_read(pass, target, scope) do
+    hash = :erlang.phash2({"unchecked", target.name, scope}, 4_294_967_296)
+    failed = MapSet.put(pass.failed, hash)
+    more = MapSet.size(failed) - MapSet.size(pass.failed)
+    count(%{pass | failed: failed}, "unchecked", more)
   end
 
   defp row_hash(target, row, name),

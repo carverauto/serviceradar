@@ -15,6 +15,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
   (`ServiceRadar.Logging.RenderedCopies`).
   """
 
+  alias ServiceRadar.Logging.ExactJson
   alias ServiceRadar.Logging.SnmpGroupKey
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Notifications.Dedupe
@@ -22,24 +23,166 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
   @type columns :: %{String.t() => String.t() | nil}
 
   @doc """
-  The columns in `redacted`, with the key that belongs to their alert. `nil` among the
-  templates stands for the form of a key without a template.
+  The columns in `redacted`, with per-alert incident group scoping when an
+  incident's group key changed and the deduplication key that belongs to their
+  alert. `nil` among the templates stands for the form of a key without a template.
   """
-  @spec redact(columns(), columns(), [String.t() | nil]) :: columns()
-  def redact(
-        %{"dedupe_key" => key, "alert_snapshot" => snapshot},
-        %{"dedupe_key" => clean_key, "alert_snapshot" => clean} = redacted,
-        templates
-      )
-      when is_binary(key) and is_binary(snapshot) and is_binary(clean) do
-    marked? = clean_key != key and clean_key == SnmpGroupKey.without_words_behind(key)
-
-    if clean != snapshot or marked?,
-      do: %{redacted | "dedupe_key" => new_key(key, snapshot, clean, templates) || clean_key},
-      else: redacted
+  @spec redact(columns(), columns(), [String.t() | nil], String.t() | nil) :: columns()
+  def redact(columns, redacted, templates, alert_id \\ nil) do
+    redacted
+    |> scope_alert_metadata(columns, alert_id)
+    |> scope_alert_snapshot(columns, alert_id)
+    |> redact_dedupe_key(columns, templates, alert_id)
   end
 
-  def redact(_columns, redacted, _templates), do: redacted
+  defp scope_alert_metadata(
+         %{"metadata" => clean} = redacted,
+         %{"metadata" => old},
+         alert_id
+       )
+       when is_binary(alert_id) and is_binary(old) and is_binary(clean) and clean != old do
+    with {:ok, %{} = old_meta} <- ExactJson.decode(old),
+         {:ok, %{} = clean_meta} <- ExactJson.decode(clean),
+         scoped when scoped != clean_meta <- scope_metadata_group_key(old_meta, clean_meta, alert_id) do
+      %{redacted | "metadata" => ExactJson.encode!(scoped)}
+    else
+      _unchanged -> redacted
+    end
+  end
+
+  defp scope_alert_metadata(redacted, _columns, _alert_id), do: redacted
+
+  defp scope_alert_snapshot(
+         %{"alert_snapshot" => clean} = redacted,
+         %{"alert_snapshot" => old},
+         alert_id
+       )
+       when is_binary(old) and is_binary(clean) and clean != old do
+    with {:ok, %{} = old_snap} <- ExactJson.decode(old),
+         {:ok, %{} = clean_snap} <- ExactJson.decode(clean),
+         scoped when scoped != clean_snap <- scope_snapshot_map(old_snap, clean_snap, alert_id) do
+      %{redacted | "alert_snapshot" => ExactJson.encode!(scoped)}
+    else
+      _unchanged -> redacted
+    end
+  end
+
+  defp scope_alert_snapshot(redacted, _columns, _alert_id), do: redacted
+
+  defp scope_snapshot_map(old, clean, fallback_alert_id)
+       when is_map(old) and is_map(clean) do
+    alert_id = snapshot_alert_id(old, fallback_alert_id)
+
+    clean =
+      case {old["metadata"], clean["metadata"]} do
+        {%{} = old_meta, %{} = clean_meta} when is_binary(alert_id) ->
+          scoped_meta = scope_metadata_group_key(old_meta, clean_meta, alert_id)
+
+          if scoped_meta != clean_meta do
+            clean
+            |> Map.put("metadata", scoped_meta)
+            |> maybe_sync_top_group_key(old, old_meta, scoped_meta["incident_group_key"])
+          else
+            clean
+          end
+
+        _other ->
+          clean
+      end
+
+    case {old["grouped_alerts"], clean["grouped_alerts"]} do
+      {old_grouped, clean_grouped}
+      when is_list(old_grouped) and is_list(clean_grouped) and
+             length(old_grouped) == length(clean_grouped) ->
+        scoped_grouped =
+          Enum.zip_with(old_grouped, clean_grouped, &scope_snapshot_map(&1, &2, fallback_alert_id))
+
+        Map.put(clean, "grouped_alerts", scoped_grouped)
+
+      _other ->
+        clean
+    end
+  end
+
+  defp scope_snapshot_map(_old, clean, _fallback_alert_id), do: clean
+
+  defp maybe_sync_top_group_key(clean, old, old_meta, scoped_key) do
+    if is_binary(old["group_key"]) and old["group_key"] == old_meta["incident_group_key"] and
+         is_binary(clean["group_key"]) do
+      Map.put(clean, "group_key", scoped_key)
+    else
+      clean
+    end
+  end
+
+  defp scope_metadata_group_key(old_meta, clean_meta, alert_id) do
+    case {old_meta["incident_group_key"], clean_meta["incident_group_key"]} do
+      {old_key, clean_key} when is_binary(old_key) and is_binary(clean_key) and clean_key != old_key ->
+        Map.put(clean_meta, "incident_group_key", scope_group_key(clean_key, alert_id))
+
+      _unchanged ->
+        clean_meta
+    end
+  end
+
+  defp scope_group_key(group_key, alert_id) do
+    prefix = "alert=#{alert_id}|"
+    if String.starts_with?(group_key, prefix), do: group_key, else: prefix <> group_key
+  end
+
+  defp snapshot_alert_id(%{"id" => id}, _fallback) when is_binary(id) and id != "", do: id
+  defp snapshot_alert_id(_snapshot, fallback) when is_binary(fallback) and fallback != "", do: fallback
+  defp snapshot_alert_id(_snapshot, _fallback), do: nil
+
+  defp redact_dedupe_key(
+         %{"dedupe_key" => clean_key, "alert_snapshot" => clean} = redacted,
+         %{"dedupe_key" => key, "alert_snapshot" => snapshot},
+         templates,
+         alert_id
+       )
+       when is_binary(key) and is_binary(snapshot) and is_binary(clean) do
+    marked? = clean_key != key and clean_key == SnmpGroupKey.without_words_behind(key)
+
+    if clean != snapshot or marked? do
+      computed = new_key(key, snapshot, clean, templates)
+      final_key = computed || scope_default_dedupe_key(key, clean_key, alert_id)
+      %{redacted | "dedupe_key" => final_key}
+    else
+      redacted
+    end
+  end
+
+  defp redact_dedupe_key(
+         %{"dedupe_key" => clean_key} = redacted,
+         %{"dedupe_key" => key},
+         _templates,
+         alert_id
+       )
+       when is_binary(key) and is_binary(clean_key) and clean_key != key do
+    %{redacted | "dedupe_key" => scope_default_dedupe_key(key, clean_key, alert_id)}
+  end
+
+  defp redact_dedupe_key(redacted, _columns, _templates, _alert_id), do: redacted
+
+  defp scope_default_dedupe_key(key, clean_key, alert_id)
+       when is_binary(alert_id) and alert_id != "" and clean_key != key do
+    case Regex.run(~r/\Arule=([^|]+)\|group=(.+)\z/s, clean_key) do
+      [_, rule_id, group_key] ->
+        scoped = scope_group_key(group_key, alert_id)
+
+        case Dedupe.dedupe_key(%{
+               "metadata" => %{"incident_rule_id" => rule_id, "incident_group_key" => scoped}
+             }) do
+          {:ok, dedupe_key} -> dedupe_key
+          {:error, _reason} -> clean_key
+        end
+
+      _other ->
+        clean_key
+    end
+  end
+
+  defp scope_default_dedupe_key(_key, clean_key, _alert_id), do: clean_key
 
   defp new_key(key, snapshot, clean, templates) do
     alerts = Enum.zip(alerts(snapshot), alerts(clean))

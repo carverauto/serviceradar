@@ -24,16 +24,20 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
        |> Enum.find(&(from == nil or NaiveDateTime.compare(&1, from) != :lt))}
     end
 
-    def page(_target, _filter, {time, id}, until, limit, opts) do
+    def page(_target, filter, {time, id}, until, limit, opts) do
       found =
         Enum.filter(
           rows(opts),
           &(key(&1.time, &1.id) > key(time, id || "") and NaiveDateTime.before?(&1.time, until))
         )
 
-      if length(found) > Keyword.get(opts, :most, 1_000),
-        do: {:error, :too_long},
-        else: {:ok, Enum.take(found, limit)}
+      timeout? = Keyword.get(opts, :page_timeout, fn _filter, _time, _until -> false end)
+
+      cond do
+        timeout?.(filter, time, until) -> {:error, :too_long}
+        length(found) > Keyword.get(opts, :most, 1_000) -> {:error, :too_long}
+        true -> {:ok, Enum.take(found, limit)}
+      end
     end
 
     def update(_target, changes, opts) do
@@ -259,6 +263,58 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
                List.duplicate(text.("[REDACTED]"), 2) ++
                  List.duplicate("Fired: " <> text.("[REDACTED]"), 2)
     end
+  end
+
+  test "redacts a copy stored inside another trap's attributes when traps are on separate pages" do
+    first = row(1, @text <> "blue", trap("blue"))
+
+    second_attrs =
+      Jason.encode!(%{
+        "snmp" => %{"community" => "blue team", "varbinds" => []},
+        "note" => @text <> "blue"
+      })
+
+    second = row(86_401, @text <> "blue team", second_attrs)
+    opts = [rows: store!([first, second]), page_rows: 1]
+
+    assert {:ended, %{"unresolved" => 0, "unchecked" => 0}} = run(opts)
+    assert bodies(opts) == [@text <> "[REDACTED]", @text <> "[REDACTED]"]
+    assert [_, cleaned_second] = Store.rows(opts)
+    assert Jason.decode!(cleaned_second.columns["attributes"])["note"] == @text <> "[REDACTED]"
+  end
+
+  test "advances past a persistent minimum-size read timeout and reports incomplete coverage" do
+    blocked_time = NaiveDateTime.add(@day, 10)
+    rows = [row(10, @text <> @community, trap()), row(20, "SNMP community: later-value", nil)]
+
+    timeout? = fn _filter, time, _until ->
+      NaiveDateTime.compare(time, blocked_time) == :eq
+    end
+
+    opts = [rows: store!(rows), page_timeout: timeout?]
+    assert {:ended, counts} = run(opts)
+    assert counts["unchecked"] == 1
+    assert counts["changed"] == 1
+    assert bodies(opts) == [@text <> @community, "SNMP community: [REDACTED]"]
+  end
+
+  test "retains the source trap when a sweep read hits a persistent minimum-size timeout" do
+    copy_time = NaiveDateTime.add(@day, 10)
+    custom = "unit 7 sent #{@community} today"
+    rows = [row(10, custom, nil), row(20, custom, trap())]
+
+    timeout? = fn filter, time, _until ->
+      match?({:copies, _}, filter) and NaiveDateTime.compare(time, copy_time) == :eq
+    end
+
+    opts = [rows: store!(rows), page_rows: 1, page_timeout: timeout?]
+    assert {:ended, %{"changed" => 0, "unresolved" => 1, "unchecked" => 1}} = run(opts)
+    assert bodies(opts) == [custom, custom]
+
+    assert {:ended, %{"changed" => 1, "unresolved" => 0, "unchecked" => 1}} =
+             run([last?: true] ++ opts)
+
+    assert bodies(opts) == [custom, "unit 7 sent [REDACTED] today"]
   end
 
   # What is only read is lost with the run.

@@ -139,6 +139,35 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     for word <- ["example-", "secret", "words"], do: refute(Enum.any?(statements, &(&1 =~ word)))
   end
 
+  test "never emits a partially scrubbed warehouse document across multi-day traps", %{job: job} do
+    day_two = ~N[2026-01-06 10:20:30.123456]
+    insert_log!("log-1", @head <> "alpha-secret", attributes("alpha-secret"), @time)
+    insert_log!("log-2", @head <> "beta-secret", attributes("beta-secret"), day_two)
+
+    insert_event!("event-1", "Rule fired", %{
+      "first" => @head <> "alpha-secret",
+      "second" => @head <> "beta-secret"
+    })
+
+    flush()
+
+    assert {:snooze, 300} = run(job, @now)
+    assert {:snooze, 86_400} = run(job, @later)
+    assert {:snooze, 3600} = run(job, @later)
+    assert :ok = run(job, @later)
+
+    assert [event] = rows("warehouse_events", "true")
+
+    assert Jason.decode!(event["unmapped"]) == %{
+             "first" => @redacted_text,
+             "second" => @redacted_text
+           }
+
+    statements = flush()
+    assert Enum.any?(statements, &String.starts_with?(&1, "UPDATE"))
+    for word <- ["alpha-secret", "beta-secret"], do: refute(Enum.any?(statements, &(&1 =~ word)))
+  end
+
   test "finds a community in any case of letters", %{job: job} do
     insert_log!("log-1", "SNMP_COMMUNITY=example-value", nil, @time, "syslog")
     assert {:snooze, 300} = run(job, @now)
@@ -186,7 +215,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     insert_log!("log-1", @text, nil)
     insert_log!("log-2", @redacted_text, nil)
     insert_event!("event-1", "Rule fired: " <> @text, nil)
-    insert_event!("event-2", "Rule fired: " <> @text, %{"varbinds" => []})
+    insert_event!("event-2", @head <> "synthetic notice", %{"log_attributes" => %{"snmp" => %{"varbinds" => []}}})
 
     assert {:snooze, 300} = run(job, @now)
     assert {:cancel, result} = run(job, @later)
@@ -262,6 +291,29 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     assert {:cancel, result} = run(job, @later, refuse)
     assert result =~ "but 1 rows could not be written"
     assert [%{"body" => @redacted_text}] = rows("warehouse_logs", "id = 'log-1'")
+  end
+
+  test "ends with incomplete coverage when a single warehouse row persistently times out on update", %{
+    job: job
+  } do
+    insert_log!("log-1", @text, attributes(@community))
+    insert_log!("log-2", "SNMP community: " <> @community, nil)
+    assert {:snooze, 300} = run(job, @now)
+
+    timeout_one = fn sql ->
+      if sql =~ "UPDATE serviceradar.logs" and sql =~ "log-1",
+        do: {:error, :too_long},
+        else: warehouse(sql)
+    end
+
+    assert {:snooze, 86_400} = run(job, @later, timeout_one)
+    assert [%{"body" => "SNMP community: [REDACTED]"}] = rows("warehouse_logs", "id = 'log-2'")
+    assert [%{"body" => @text}] = rows("warehouse_logs", "id = 'log-1'")
+
+    assert {:snooze, 86_400} = run(job, @later, timeout_one)
+    assert {:snooze, 60} = run(job, @later, timeout_one)
+    assert {:cancel, result} = run(job, @later, timeout_one)
+    assert result =~ "but 1 rows could not be written"
   end
 
   test "reads less of the table after a statement that took too long" do

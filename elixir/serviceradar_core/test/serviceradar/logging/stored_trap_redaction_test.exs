@@ -428,4 +428,46 @@ defmodule ServiceRadar.Logging.StoredTrapRedactionTest do
     assert redacted =~ ~s("count":12345678901234567890)
     assert redacted =~ ~s("scale":1.50)
   end
+
+  test "varbinds on one trap do not vouch for an unredacted copy in another field or row" do
+    mixed_log = %{
+      "body" => @head <> "synthetic notice",
+      "attributes" =>
+        Jason.encode!(%{
+          "snmp" => snmp("[REDACTED]"),
+          "note" => @head <> "blue"
+        })
+    }
+
+    refute StoredTrapRedaction.checked?(mixed_log, @log_json, "snmp")
+
+    mixed_event = %{
+      "message" => @head <> "synthetic notice",
+      "unmapped" =>
+        Jason.encode!(%{
+          "log_attributes" => %{"snmp" => snmp("[REDACTED]")},
+          "note" => @head <> "blue"
+        })
+    }
+
+    refute StoredTrapRedaction.checked?(mixed_event, ["unmapped"], "logs.snmp")
+
+    stray_varbinds = %{
+      "message" => "Rule fired: " <> @head <> "blue",
+      "unmapped" => Jason.encode!(%{"varbinds" => []})
+    }
+
+    refute StoredTrapRedaction.checked?(stray_varbinds, ["unmapped"], nil)
+
+    clean_event = %{
+      "message" => @head <> "synthetic notice",
+      "unmapped" =>
+        Jason.encode!(%{
+          "log_attributes" => %{"snmp" => snmp("[REDACTED]")},
+          "note" => @head <> "[REDACTED]"
+        })
+    }
+
+    assert StoredTrapRedaction.checked?(clean_event, ["unmapped"], "logs.snmp")
+  end
 end

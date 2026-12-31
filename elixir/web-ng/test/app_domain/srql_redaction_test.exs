@@ -115,6 +115,96 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
       end
     end
 
+    test "masks promoted event traps, refused communities, and alert grouping fields when optional masking is disabled" do
+      Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, %{"enabled" => false})
+
+      event_unmapped = %{
+        "log_attributes" => %{"snmp" => %{"community" => "example, value", "varbinds" => []}},
+        "kept" => "yes"
+      }
+
+      for original <- [event_unmapped, Jason.encode!(event_unmapped)] do
+        result = %Postgrex.Result{
+          columns: ["id", "message", "unmapped"],
+          rows: [["ev-1", "SNMP trap from 192.0.2.30: example, value", original]],
+          num_rows: 1
+        }
+
+        translation = %{"_query" => "in:events time:last_1h", "pagination" => %{"limit" => 1}}
+        assert {:ok, %{"results" => [row]}} = SRQL.build_response(translation, result)
+        assert row["message"] == "SNMP trap from 192.0.2.30: [REDACTED]"
+        assert is_binary(row["unmapped"]) == is_binary(original)
+        refute inspect(row) =~ "example, value"
+
+        assert {:ok, arrow_rows} =
+                 ServiceRadarWebNG.SRQL.Results.redact(
+                   [%{"id" => "ev-1", "message" => "SNMP trap from 192.0.2.30: example, value", "unmapped" => original}],
+                   %{"_query" => "in:events time:last_1h"}
+                 )
+
+        assert [arrow_row] = arrow_rows
+        assert arrow_row["message"] == "SNMP trap from 192.0.2.30: [REDACTED]"
+        assert is_binary(arrow_row["unmapped"]) == is_binary(original)
+        refute inspect(arrow_row) =~ "example, value"
+      end
+
+      refused_result = %Postgrex.Result{
+        columns: ["id", "message", "unmapped"],
+        rows: [
+          [
+            "ev-2",
+            "Request refused, community name: example-refused password=keep-when-off",
+            %{"note" => "community string: 'example refused'"}
+          ]
+        ],
+        num_rows: 1
+      }
+
+      assert {:ok, %{"results" => [refused_row]}} =
+               SRQL.build_response(%{"_query" => "in:events time:last_1h", "pagination" => %{"limit" => 1}}, refused_result)
+
+      assert refused_row["message"] ==
+               "Request refused, community name: [REDACTED] password=keep-when-off"
+
+      assert refused_row["unmapped"] == %{"note" => "community string: '[REDACTED]'"}
+
+      alert_meta = %{
+        "incident_rule_id" => "rule-1",
+        "incident_group_key" => "snmp.community=example value|site=SITE01",
+        "incident_group_values" => %{"snmp.community" => "example value", "site" => "SITE01"},
+        "token" => "keep-when-off"
+      }
+
+      for original <- [alert_meta, Jason.encode!(alert_meta)] do
+        alert_result = %Postgrex.Result{
+          columns: ["id", "title", "metadata"],
+          rows: [
+            [
+              "al-1",
+              "Stateful rule Trap triggered for snmp.community=example value|site=SITE01 (1/3 in 300s)",
+              original
+            ]
+          ],
+          num_rows: 1
+        }
+
+        assert {:ok, %{"results" => [alert_row]}} =
+                 SRQL.build_response(
+                   %{"_query" => "in:alerts time:last_1h", "pagination" => %{"limit" => 1}},
+                   alert_result
+                 )
+
+        assert alert_row["title"] ==
+                 "Stateful rule Trap triggered for snmp.community=[REDACTED]|site=SITE01 (1/3 in 300s)"
+
+        assert is_binary(alert_row["metadata"]) == is_binary(original)
+        decoded_meta = if is_binary(alert_row["metadata"]), do: Jason.decode!(alert_row["metadata"]), else: alert_row["metadata"]
+        assert decoded_meta["incident_group_key"] == "snmp.community=[REDACTED]|site=SITE01"
+        assert decoded_meta["incident_group_values"] == %{"snmp.community" => "[REDACTED]", "site" => "SITE01"}
+        assert decoded_meta["token"] == "keep-when-off"
+      end
+    end
+
     test "returns rows unchanged under a disabled policy", %{result: result, translation: translation} do
       Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy(%{}))
 
