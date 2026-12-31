@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -32,6 +33,8 @@ const (
 	runtimeDirMode          = 0o700
 	runtimeFileMode         = 0o600
 	storeDirMode            = 0o750
+	localAuthFileName       = "local-auth.conf"
+	maxLocalAuthFileBytes   = 1 << 20
 )
 
 var (
@@ -206,11 +209,22 @@ type materializedFile struct {
 
 // buildRuntimePlan computes the file paths referenced by nats-leaf.conf and the
 // inline secret/config files to write atomically inside targetDir.
-func buildRuntimePlan(targetDir string, cfg *Config) (*runtimePaths, []materializedFile) {
+func buildRuntimePlan(targetDir string, cfg *Config) (*runtimePaths, []materializedFile, error) {
 	rt := &runtimePaths{
 		ConfigPath: filepath.Join(targetDir, "nats-leaf.conf"),
 	}
 	var files []materializedFile
+
+	if cfg.LocalAuthFile != "" {
+		// Stage local-auth.conf beside nats-leaf.conf because nats-server
+		// unconditionally joins include directives onto filepath.Dir(confPath).
+		data, err := readLocalAuthFile(cfg.LocalAuthFile)
+		if err != nil {
+			return nil, nil, err
+		}
+		rt.LocalAuthFile = localAuthFileName
+		files = append(files, materializedFile{name: localAuthFileName, data: data})
+	}
 
 	if cfg.CredsContent != "" {
 		rt.CredsPath = filepath.Join(targetDir, "account.creds")
@@ -224,7 +238,7 @@ func buildRuntimePlan(targetDir string, cfg *Config) (*runtimePaths, []materiali
 
 	conf := renderConfig(cfg, rt)
 	files = append(files, materializedFile{name: "nats-leaf.conf", data: []byte(conf)})
-	return rt, files
+	return rt, files, nil
 }
 
 func planTLSFiles(targetDir, prefix string, t *TLSConfig, files *[]materializedFile) (string, string, string) {
@@ -273,6 +287,37 @@ func materializeFiles(dir string, files []materializedFile) error {
 		}
 	}
 	return nil
+}
+
+func readLocalAuthFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidLocalAuthFile, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q must be a regular file", errInvalidLocalAuthFile, path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidLocalAuthFile, err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxLocalAuthFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errInvalidLocalAuthFile, err)
+	}
+	if len(data) > maxLocalAuthFileBytes {
+		return nil, fmt.Errorf("%w: %q exceeds %d bytes", errInvalidLocalAuthFile, path, maxLocalAuthFileBytes)
+	}
+	return data, nil
+}
+
+func validateLocalAuthFileRuntime(path string) error {
+	if path == "" {
+		return nil
+	}
+	_, err := readLocalAuthFile(path)
+	return err
 }
 
 func checkPortAvailable(ctx context.Context, label, addr string) error {

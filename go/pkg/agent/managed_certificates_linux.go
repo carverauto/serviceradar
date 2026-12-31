@@ -42,15 +42,33 @@ func configureManagedCertificateUpdaterCancel(cmd *exec.Cmd) {
 
 type managedCertificateAdapter struct {
 	unit, operation, owner string
+	keyMode                os.FileMode
+	optionalUnit           bool
 	roles                  []string
 }
 
 func managedAdapter(service string) (managedCertificateAdapter, error) {
 	switch service {
 	case managedServiceNATSLeaf:
-		return managedCertificateAdapter{"serviceradar-nats.service", "reload-or-restart", "nats", []string{"upstream_client", managedRoleLocalServer}}, nil
+		// Group-readable (0440) with group serviceradar so both the legacy nats
+		// user and the serviceradar native add-on process can read the leaf key.
+		// optionalUnit skips reload when serviceradar-nats.service is not active.
+		return managedCertificateAdapter{
+			unit:         "serviceradar-nats.service",
+			operation:    "reload-or-restart",
+			owner:        "nats",
+			keyMode:      0440,
+			optionalUnit: true,
+			roles:        []string{"upstream_client", managedRoleLocalServer},
+		}, nil
 	case "log-collector", "flow-collector", "bmp-collector", "gnmi-collector", "trapd":
-		return managedCertificateAdapter{"serviceradar-" + service + ".service", "restart", "serviceradar", []string{"client"}}, nil
+		return managedCertificateAdapter{
+			unit:      "serviceradar-" + service + ".service",
+			operation: "restart",
+			owner:     "serviceradar",
+			keyMode:   0400,
+			roles:     []string{"client"},
+		}, nil
 	default:
 		return managedCertificateAdapter{}, fmt.Errorf("%w: unsupported service %q", errManagedCertificates, service)
 	}
@@ -98,11 +116,7 @@ func RunManagedCertificateUpdater(ctx context.Context, action string, input io.R
 		root: managedCertificateRoot, agentID: binding.AgentID, partition: binding.Partition, roots: roots,
 		now: time.Now, owner: managedCertificateOwner,
 		activate: func(ctx context.Context, adapter managedCertificateAdapter) error {
-			host := trustedSystemHost()
-			if err := host.runSystemctl(ctx, adapter.operation, "--", adapter.unit); err != nil {
-				return err
-			}
-			return host.runSystemctl(ctx, "is-active", "--quiet", "--", adapter.unit)
+			return activateManagedCertificateService(ctx, trustedSystemHost().runSystemctl, adapter)
 		},
 	}
 	if err := os.MkdirAll(store.root, 0755); err != nil {
@@ -180,12 +194,39 @@ func readManagedTrustedFile(path string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func managedCertificateOwner(name string) (int, int, error) {
-	u, err := user.Lookup(name)
-	if err != nil {
-		return 0, 0, err
+func activateManagedCertificateService(ctx context.Context, runSystemctl func(context.Context, ...string) error, adapter managedCertificateAdapter) error {
+	if adapter.optionalUnit {
+		if err := runSystemctl(ctx, "is-active", "--quiet", "--", adapter.unit); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return nil
+		}
 	}
-	g, err := user.LookupGroup("serviceradar")
+	if err := runSystemctl(ctx, adapter.operation, "--", adapter.unit); err != nil {
+		return err
+	}
+	return runSystemctl(ctx, "is-active", "--quiet", "--", adapter.unit)
+}
+
+func managedCertificateOwner(name string) (int, int, error) {
+	return lookupManagedCertificateOwner(name, user.Lookup, user.LookupGroup)
+}
+
+func lookupManagedCertificateOwner(name string, lookupUser func(string) (*user.User, error), lookupGroup func(string) (*user.Group, error)) (int, int, error) {
+	u, err := lookupUser(name)
+	if err != nil {
+		var unknownUser user.UnknownUserError
+		if name == "nats" && errors.As(err, &unknownUser) {
+			// Hosts running only the nats-leaf native add-on do not install the
+			// retired serviceradar-nats package or its nats OS user.
+			u, err = lookupUser("serviceradar")
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+	}
+	g, err := lookupGroup("serviceradar")
 	if err != nil {
 		return 0, 0, err
 	}
@@ -581,7 +622,10 @@ func (s managedCertificateStore) stage(pending *managedPendingCertificate, req M
 			}
 			mode := os.FileMode(0444)
 			if name == "component-key.pem" || name == "component-bundle.pem" {
-				mode = 0400
+				mode = adapter.keyMode
+				if mode == 0 {
+					mode = 0400
+				}
 			}
 			if err := os.Chmod(path, mode); err != nil {
 				return err

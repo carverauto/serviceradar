@@ -222,7 +222,13 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
              Keyword.get(opts, :mqtt) || map_value(leaf_server, :mqtt),
              local_tls_dir
            ),
-         {:ok, creds_fields} <- compile_creds_fields(opts) do
+         {:ok, creds_fields} <- compile_creds_fields(opts),
+         direct_leaf_identities =
+           opts
+           |> Keyword.get(:direct_leaf_identities, [])
+           |> normalize_direct_leaf_identities(),
+         {:ok, local_auth_file} <-
+           compile_local_auth_file(opts, managed_root, direct_leaf_identities) do
       local_listen =
         if managed_root do
           Keyword.get(opts, :local_listen, "0.0.0.0:4222")
@@ -242,13 +248,12 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
         )
 
       allow_non_loopback_monitor = Keyword.get(opts, :allow_non_loopback_monitor, false) == true
-      verify_and_map = Keyword.get(opts, :verify_and_map, is_nil(managed_root)) == true
-      account = Keyword.get(opts, :account, if(managed_root, do: "EDGE"))
 
-      direct_leaf_identities =
-        opts
-        |> Keyword.get(:direct_leaf_identities, [])
-        |> normalize_direct_leaf_identities()
+      verify_and_map =
+        Keyword.get(opts, :verify_and_map, is_nil(managed_root) and is_nil(local_auth_file)) ==
+          true
+
+      account = Keyword.get(opts, :account, if(managed_root, do: "EDGE"))
 
       base =
         %{
@@ -272,6 +277,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
         |> Map.merge(creds_fields)
         |> maybe_put_true("allow_non_loopback_monitor", allow_non_loopback_monitor)
         |> maybe_put_present("account", account)
+        |> maybe_put_present("local_auth_file", local_auth_file)
         |> maybe_put_non_empty_list("direct_leaf_identities", direct_leaf_identities)
         |> maybe_put_present("mqtt", mqtt)
 
@@ -575,6 +581,60 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   end
 
   defp compile_mqtt_block(_mqtt, _local_tls), do: {:ok, nil}
+
+  defp compile_local_auth_file(opts, managed_root, direct_leaf_identities) do
+    raw =
+      case Keyword.fetch(opts, :local_auth_file) do
+        {:ok, value} ->
+          value
+
+        :error when is_binary(managed_root) and managed_root != "" ->
+          "/etc/serviceradar/managed-components/#{managed_root}/local-auth.conf"
+
+        :error ->
+          nil
+      end
+
+    cond do
+      is_nil(raw) ->
+        {:ok, nil}
+
+      not is_binary(raw) ->
+        {:error, {:invalid_local_auth_file, "local_auth_file must be an absolute file path"}}
+
+      true ->
+        validate_local_auth_file(raw, direct_leaf_identities)
+    end
+  end
+
+  defp validate_local_auth_file(path, direct_leaf_identities) do
+    cond do
+      path == "" or String.trim(path) != path ->
+        {:error,
+         {:invalid_local_auth_file,
+          "local_auth_file must be an absolute path without surrounding whitespace"}}
+
+      String.contains?(path, ["\"", "'", "\n", "\r", "\0"]) or
+          Regex.match?(~r/[\x00-\x1f\x7f]/, path) ->
+        {:error,
+         {:invalid_local_auth_file,
+          "local_auth_file must not contain quotes or control characters"}}
+
+      not String.starts_with?(path, "/") ->
+        {:error, {:invalid_local_auth_file, "local_auth_file must be an absolute path"}}
+
+      ".." in String.split(path, "/") ->
+        {:error, {:invalid_local_auth_file, "local_auth_file must not contain '..'"}}
+
+      direct_leaf_identities != [] ->
+        {:error,
+         {:invalid_local_auth_file,
+          "local_auth_file and direct_leaf_identities cannot both be set"}}
+
+      true ->
+        {:ok, path}
+    end
+  end
 
   defp normalize_direct_leaf_identities(identities) when is_list(identities) do
     identities

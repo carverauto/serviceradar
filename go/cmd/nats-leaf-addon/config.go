@@ -51,15 +51,16 @@ var (
 	byteSizePattern   = regexp.MustCompile(`^([1-9][0-9]*)([KMGTPkmgtp]i?[Bb]?|[Bb])?$`)
 	pemBlockPattern   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 
-	errInvalidSize        = errors.New("invalid size")
-	errInvalidConfig      = errors.New("invalid config")
-	errInvalidAddress     = errors.New("invalid address")
-	errInvalidUpstreamURL = errors.New("invalid upstream_url")
-	errInvalidDuration    = errors.New("invalid duration")
-	errInvalidCreds       = errors.New("invalid credentials")
-	errInvalidTLS         = errors.New("invalid tls config")
-	errInvalidIdentity    = errors.New("invalid direct_leaf_identities entry")
-	errInvalidMQTT        = errors.New("invalid mqtt config")
+	errInvalidSize          = errors.New("invalid size")
+	errInvalidConfig        = errors.New("invalid config")
+	errInvalidAddress       = errors.New("invalid address")
+	errInvalidUpstreamURL   = errors.New("invalid upstream_url")
+	errInvalidDuration      = errors.New("invalid duration")
+	errInvalidCreds         = errors.New("invalid credentials")
+	errInvalidTLS           = errors.New("invalid tls config")
+	errInvalidIdentity      = errors.New("invalid direct_leaf_identities entry")
+	errInvalidLocalAuthFile = errors.New("invalid local_auth_file")
+	errInvalidMQTT          = errors.New("invalid mqtt config")
 )
 
 // ByteSize represents a finite positive JetStream storage bound parsed from
@@ -222,6 +223,7 @@ type Config struct {
 	CredsFile               string               `json:"creds_file,omitempty"`
 	LocalTLS                *TLSConfig           `json:"local_tls,omitempty"`
 	UpstreamTLS             *TLSConfig           `json:"upstream_tls,omitempty"`
+	LocalAuthFile           string               `json:"local_auth_file,omitempty"`
 	DirectLeafIdentities    []DirectLeafIdentity `json:"direct_leaf_identities"`
 	MQTT                    *MQTTConfig          `json:"mqtt,omitempty"`
 
@@ -327,6 +329,9 @@ func validateConfig(cfg *Config) error {
 	if err := validateDirectLeafIdentities(cfg.DirectLeafIdentities); err != nil {
 		return err
 	}
+	if err := validateLocalAuthFile(cfg); err != nil {
+		return err
+	}
 	return validateMQTTConfig(cfg.MQTT)
 }
 
@@ -397,6 +402,30 @@ func validateCredentials(cfg *Config) error {
 	}
 	if cfg.CredsFile != "" && (strings.TrimSpace(cfg.CredsFile) == "" || hasControlChars(cfg.CredsFile)) {
 		return fmt.Errorf("%w: creds_file must be a non-empty path without control characters", errInvalidCreds)
+	}
+	return nil
+}
+
+func validateLocalAuthFile(cfg *Config) error {
+	if cfg.LocalAuthFile == "" {
+		return nil
+	}
+	if strings.TrimSpace(cfg.LocalAuthFile) != cfg.LocalAuthFile ||
+		hasControlChars(cfg.LocalAuthFile) ||
+		strings.ContainsAny(cfg.LocalAuthFile, `"'`) {
+		return fmt.Errorf("%w: must be an absolute path without control characters, quotes, or surrounding whitespace", errInvalidLocalAuthFile)
+	}
+	if !filepath.IsAbs(cfg.LocalAuthFile) {
+		return fmt.Errorf("%w: must be an absolute path", errInvalidLocalAuthFile)
+	}
+	for _, seg := range strings.Split(cfg.LocalAuthFile, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: must not contain '..' path segments", errInvalidLocalAuthFile)
+		}
+	}
+	cfg.LocalAuthFile = filepath.Clean(cfg.LocalAuthFile)
+	if len(cfg.DirectLeafIdentities) > 0 {
+		return fmt.Errorf("%w: local_auth_file and direct_leaf_identities cannot both be set", errInvalidLocalAuthFile)
 	}
 	return nil
 }
@@ -601,7 +630,8 @@ func needsRestart(prev, next *Config) bool {
 		prev.StoreDir != next.StoreDir ||
 		prev.JetStreamDomain != next.JetStreamDomain ||
 		prev.JetStreamMaxMemory.Bytes != next.JetStreamMaxMemory.Bytes ||
-		prev.JetStreamMaxFile.Bytes != next.JetStreamMaxFile.Bytes {
+		prev.JetStreamMaxFile.Bytes != next.JetStreamMaxFile.Bytes ||
+		prev.LocalAuthFile != next.LocalAuthFile {
 		return true
 	}
 	if (prev.LocalTLS == nil) != (next.LocalTLS == nil) {

@@ -291,25 +291,13 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       local_listen: "0.0.0.0:4222"
     }
 
-    test "compiles structured native add-on config with managed TLS paths and One-Path denies" do
+    test "compiles structured native add-on config with managed TLS paths, local_auth_file, and One-Path denies" do
       assert {:ok, config} =
                NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
                  managed_component_id: "leaf-edge-site-alpha",
                  jetstream_max_memory: "512M",
                  jetstream_max_file: "4G",
-                 mqtt: %{enabled: true},
-                 direct_leaf_identities: [
-                   %{
-                     component_id: "addon-synthetic-01",
-                     partition_id: "partition-a",
-                     certificate_pem: "-----BEGIN CERTIFICATE-----synthetic",
-                     private_key_pem: "-----BEGIN PRIVATE KEY-----synthetic",
-                     scope: %{
-                       "publish" => ["events.otlp.metrics.>"],
-                       "subscribe" => ["_INBOX.>"]
-                     }
-                   }
-                 ]
+                 mqtt: %{enabled: true}
                )
 
       assert config["server_name"] == "nats-edge-site-alpha"
@@ -321,6 +309,10 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       assert config["jetstream_max_memory"] == "512M"
       assert config["jetstream_max_file"] == "4G"
       assert config["account"] == "EDGE"
+
+      assert config["local_auth_file"] ==
+               "/etc/serviceradar/managed-components/leaf-edge-site-alpha/local-auth.conf"
+
       assert config["lame_duck_duration"] == "30s"
       assert config["lame_duck_grace_period"] == "5s"
       assert config["debug"] == false
@@ -330,6 +322,7 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
       assert "metrics.>" in config["deny_exports"]
       refute Map.has_key?(config, "creds_content")
       refute Map.has_key?(config, "creds_file")
+      refute Map.has_key?(config, "direct_leaf_identities")
 
       assert config["local_tls"] == %{
                "cert_file" =>
@@ -345,12 +338,57 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
 
       assert config["mqtt"]["port"] == 8883
       assert config["mqtt"]["tls"] == true
+    end
 
-      assert [identity] = config["direct_leaf_identities"]
+    test "supports direct_leaf_identities without local_auth_file and honours explicit local_auth_file override" do
+      assert {:ok, direct_cfg} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 direct_leaf_identities: [
+                   %{
+                     component_id: "addon-synthetic-01",
+                     partition_id: "partition-a",
+                     certificate_pem: "-----BEGIN CERTIFICATE-----synthetic",
+                     private_key_pem: "-----BEGIN PRIVATE KEY-----synthetic",
+                     scope: %{
+                       "publish" => ["events.otlp.metrics.>"],
+                       "subscribe" => ["_INBOX.>"]
+                     }
+                   }
+                 ]
+               )
+
+      refute Map.has_key?(direct_cfg, "local_auth_file")
+      assert direct_cfg["verify_and_map"] == true
+      assert [identity] = direct_cfg["direct_leaf_identities"]
       assert identity["component_id"] == "addon-synthetic-01"
       assert identity["partition_id"] == "partition-a"
       refute Map.has_key?(identity, "certificate_pem")
       refute Map.has_key?(identity, "private_key_pem")
+
+      assert {:ok, override_cfg} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 managed_component_id: "leaf-edge-site-alpha",
+                 local_auth_file: "/etc/serviceradar/custom/local-auth.conf"
+               )
+
+      assert override_cfg["local_auth_file"] == "/etc/serviceradar/custom/local-auth.conf"
+      assert override_cfg["verify_and_map"] == false
+
+      assert {:ok, disabled_cfg} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 managed_component_id: "leaf-edge-site-alpha",
+                 local_auth_file: nil,
+                 direct_leaf_identities: [
+                   %{
+                     component_id: "addon-synthetic-01",
+                     partition_id: "partition-a",
+                     scope: %{"publish" => ["events.>"], "subscribe" => ["_INBOX.>"]}
+                   }
+                 ]
+               )
+
+      refute Map.has_key?(disabled_cfg, "local_auth_file")
+      assert disabled_cfg["verify_and_map"] == false
     end
 
     test "supports inline PEMs and creds_content and redacts secrets cleanly" do
@@ -443,6 +481,43 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
                  lame_duck_duration: "30s",
                  lame_duck_grace_period: "30s"
                )
+
+      assert {:error, {:invalid_local_auth_file, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 managed_component_id: "leaf-edge-site-alpha",
+                 direct_leaf_identities: [
+                   %{
+                     component_id: "addon-synthetic-01",
+                     partition_id: "partition-a",
+                     scope: %{"publish" => ["events.>"], "subscribe" => ["_INBOX.>"]}
+                   }
+                 ]
+               )
+
+      assert {:error, {:invalid_local_auth_file, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 local_auth_file: "/etc/serviceradar/local-auth.conf",
+                 direct_leaf_identities: [
+                   %{
+                     component_id: "addon-synthetic-01",
+                     partition_id: "partition-a",
+                     scope: %{"publish" => ["events.>"], "subscribe" => ["_INBOX.>"]}
+                   }
+                 ]
+               )
+
+      for bad_path <- [
+            "relative/local-auth.conf",
+            "/etc/serviceradar/../nats/local-auth.conf",
+            "/etc/serviceradar/\"local-auth.conf",
+            "/etc/serviceradar/local-auth.conf\n",
+            ""
+          ] do
+        assert {:error, {:invalid_local_auth_file, _}} =
+                 NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                   local_auth_file: bad_path
+                 )
+      end
     end
   end
 
