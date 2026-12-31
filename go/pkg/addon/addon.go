@@ -26,6 +26,8 @@ package addon
 
 import (
 	"context"
+	"maps"
+	"sort"
 
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 	goplugin "github.com/hashicorp/go-plugin"
@@ -299,11 +301,38 @@ func (s HealthStatus) String() string {
 	}
 }
 
+// MaxHealthDetailEntries bounds the number of structured detail entries
+// forwarded from an add-on Health probe.
+const MaxHealthDetailEntries = 32
+
 // Health is the result of a Health probe.
 type Health struct {
 	Status            HealthStatus
 	Version           string
 	DegradationReason string
+	Details           map[string]string
+}
+
+// CloneHealthDetails returns a bounded copy of src so callers cannot mutate
+// shared state across gRPC, supervision, or status-snapshot boundaries.
+// When truncation is required, keys are copied in sorted order.
+func CloneHealthDetails(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+	if len(src) <= MaxHealthDetailEntries {
+		return maps.Clone(src)
+	}
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	dst := make(map[string]string, MaxHealthDetailEntries)
+	for _, k := range keys[:MaxHealthDetailEntries] {
+		dst[k] = src[k]
+	}
+	return dst
 }
 
 func healthStatusToProto(s HealthStatus) addonpb.HealthResponse_Status {

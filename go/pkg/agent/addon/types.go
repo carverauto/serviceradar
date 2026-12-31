@@ -135,26 +135,27 @@ func (r Resources) IsZero() bool {
 
 // Status is a snapshot of one supervised add-on.
 type Status struct {
-	ID                string    `json:"id"`
-	State             State     `json:"state"`
-	Version           string    `json:"version,omitempty"`
-	Arch              string    `json:"arch,omitempty"`
-	Capabilities      []string  `json:"capabilities,omitempty"`
-	DegradationReason string    `json:"degradation_reason,omitempty"`
-	ConfigHash        string    `json:"config_hash,omitempty"`
-	ResourceCgroup    string    `json:"resource_cgroup,omitempty"`
-	ResourceLimitErr  string    `json:"resource_limit_error,omitempty"`
-	RecordRelayErr    string    `json:"record_relay_error,omitempty"`
-	PID               int       `json:"pid,omitempty"`
-	RestartCount      int       `json:"restart_count"`
-	LastError         string    `json:"last_error,omitempty"`
-	LastHealthAt      time.Time `json:"last_health_at,omitempty"`
-	LastStartedAt     time.Time `json:"last_started_at,omitempty"`
-	LastExitedAt      time.Time `json:"last_exited_at,omitempty"`
-	DesiredVersion    string    `json:"desired_version,omitempty"`
-	ApplyError        string    `json:"apply_error,omitempty"`
-	ApplyDisposition  string    `json:"apply_disposition,omitempty"`
-	ApplyObservedAt   time.Time `json:"apply_observed_at,omitempty"`
+	ID                string            `json:"id"`
+	State             State             `json:"state"`
+	Version           string            `json:"version,omitempty"`
+	Arch              string            `json:"arch,omitempty"`
+	Capabilities      []string          `json:"capabilities,omitempty"`
+	DegradationReason string            `json:"degradation_reason,omitempty"`
+	ConfigHash        string            `json:"config_hash,omitempty"`
+	ResourceCgroup    string            `json:"resource_cgroup,omitempty"`
+	ResourceLimitErr  string            `json:"resource_limit_error,omitempty"`
+	RecordRelayErr    string            `json:"record_relay_error,omitempty"`
+	PID               int               `json:"pid,omitempty"`
+	RestartCount      int               `json:"restart_count"`
+	LastError         string            `json:"last_error,omitempty"`
+	LastHealthAt      time.Time         `json:"last_health_at,omitempty"`
+	LastStartedAt     time.Time         `json:"last_started_at,omitempty"`
+	LastExitedAt      time.Time         `json:"last_exited_at,omitempty"`
+	DesiredVersion    string            `json:"desired_version,omitempty"`
+	ApplyError        string            `json:"apply_error,omitempty"`
+	ApplyDisposition  string            `json:"apply_disposition,omitempty"`
+	ApplyObservedAt   time.Time         `json:"apply_observed_at,omitempty"`
+	Details           map[string]string `json:"details,omitempty"`
 }
 
 // CommandInvocation identifies one native add-on action invocation delivered

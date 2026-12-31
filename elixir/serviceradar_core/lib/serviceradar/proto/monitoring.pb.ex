@@ -229,6 +229,19 @@ defmodule Monitoring.StatusResponse do
   field :sidecars, 8, repeated: true, type: Monitoring.SidecarStatus
 end
 
+defmodule Monitoring.SidecarStatus.DetailsEntry do
+  @moduledoc false
+
+  use Protobuf,
+    full_name: "monitoring.SidecarStatus.DetailsEntry",
+    map: true,
+    protoc_gen_elixir_version: "0.16.0",
+    syntax: :proto3
+
+  field :key, 1, type: :string
+  field :value, 2, type: :string
+end
+
 defmodule Monitoring.SidecarStatus do
   @moduledoc false
 
@@ -249,6 +262,7 @@ defmodule Monitoring.SidecarStatus do
   field :apply_error, 10, type: :string, json_name: "applyError"
   field :apply_disposition, 11, type: :string, json_name: "applyDisposition"
   field :apply_observed_at, 12, type: :int64, json_name: "applyObservedAt"
+  field :details, 13, repeated: true, type: Monitoring.SidecarStatus.DetailsEntry, map: true
 end
 
 defmodule Monitoring.ResultsResponse do

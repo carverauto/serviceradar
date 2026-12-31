@@ -487,3 +487,83 @@ func TestRelayOtlpUnimplementedWithoutCapability(t *testing.T) {
 		t.Fatalf("expected UNIMPLEMENTED, got %v", err)
 	}
 }
+
+type healthDetailsAddon struct {
+	baseAddon
+	details map[string]string
+}
+
+func (a *healthDetailsAddon) Health(context.Context) (Health, error) {
+	return Health{
+		Status:  HealthHealthy,
+		Version: "0.1.0",
+		Details: a.details,
+	}, nil
+}
+
+func TestHealthDetailsRoundTripAndBounding(t *testing.T) {
+	details := map[string]string{
+		"jetstream_ready":    "true",
+		"upstream_connected": "false",
+		"store_dir":          "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+		"file_store_bytes":   "4096",
+		"memory_store_bytes": "2048",
+	}
+	impl := &healthDetailsAddon{details: details}
+	client := dialRelayClient(t, impl)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Check raw gRPC HealthResponse.Details directly on the server wire payload.
+	resp, err := client.client.Health(ctx, &addonpb.HealthRequest{})
+	if err != nil {
+		t.Fatalf("raw Health: %v", err)
+	}
+	if resp.GetDetails()["jetstream_ready"] != "true" || resp.GetDetails()["file_store_bytes"] != "4096" {
+		t.Fatalf("unexpected HealthResponse.Details: %v", resp.GetDetails())
+	}
+
+	// Check grpcClient.Health returns a defensive copy.
+	got, err := client.Health(ctx)
+	if err != nil {
+		t.Fatalf("client Health: %v", err)
+	}
+	if len(got.Details) != len(details) {
+		t.Fatalf("len(got.Details) = %d, want %d", len(got.Details), len(details))
+	}
+	for k, v := range details {
+		if got.Details[k] != v {
+			t.Fatalf("got.Details[%q] = %q, want %q", k, got.Details[k], v)
+		}
+	}
+	got.Details["jetstream_ready"] = "mutated"
+	if impl.details["jetstream_ready"] != "true" {
+		t.Fatalf("mutating client details affected server map: %v", impl.details)
+	}
+
+	// Check bounding over MaxHealthDetailEntries is deterministic (sorted keys).
+	oversized := make(map[string]string, MaxHealthDetailEntries+5)
+	for i := range MaxHealthDetailEntries + 5 {
+		oversized["k"+string(rune('a'+(i/26)))+string(rune('a'+(i%26)))] = "v"
+	}
+	impl.details = oversized
+	bounded, err := client.Health(ctx)
+	if err != nil {
+		t.Fatalf("bounded client Health: %v", err)
+	}
+	if len(bounded.Details) != MaxHealthDetailEntries {
+		t.Fatalf("len(bounded.Details) = %d, want %d", len(bounded.Details), MaxHealthDetailEntries)
+	}
+	if _, ok := bounded.Details["kaa"]; !ok {
+		t.Fatalf("expected smallest sorted key kaa retained in bounded details: %v", bounded.Details)
+	}
+	if _, ok := bounded.Details["kbk"]; ok {
+		t.Fatalf("expected largest key kbk dropped in bounded details: %v", bounded.Details)
+	}
+
+	// Empty non-nil map normalizes to nil.
+	if CloneHealthDetails(map[string]string{}) != nil {
+		t.Fatal("expected nil for empty details map")
+	}
+}

@@ -519,6 +519,27 @@ func TestFakeLauncherLifecycleAndHealthMapping(t *testing.T) {
 		t.Fatalf("expected varz store metrics, got %v", details)
 	}
 
+	// Health(ctx) must forward the same structured details through the Addon contract.
+	addonHealth, err := launcher.Health(ctx)
+	if err != nil {
+		t.Fatalf("launcher.Health: %v", err)
+	}
+	if addonHealth.Status != addon.HealthHealthy {
+		t.Fatalf("launcher.Health status = %v, want Healthy", addonHealth.Status)
+	}
+	for k, want := range map[string]string{
+		"state":              "running",
+		"jetstream_ready":    boolTrue,
+		"upstream_connected": boolFalse,
+		"store_dir":          storeDir,
+		"file_store_bytes":   "4096",
+		"memory_store_bytes": "2048",
+	} {
+		if addonHealth.Details[k] != want {
+			t.Fatalf("launcher.Health details[%q] = %q, want %q", k, addonHealth.Details[k], want)
+		}
+	}
+
 	// Connected upstream reflects upstream_connected=true.
 	leafBody = `{"leafnodes":1,"leafs":[{"name":"hub-alpha","ip":"127.0.0.1","port":7422}]}`
 	details = assertHealthState(t, launcher, ctx, addon.HealthHealthy, "running", boolTrue, boolTrue)

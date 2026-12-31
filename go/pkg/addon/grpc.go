@@ -99,6 +99,7 @@ func (s *grpcServer) Health(ctx context.Context, _ *addonpb.HealthRequest) (*add
 		Status:            healthStatusToProto(h.Status),
 		Version:           h.Version,
 		DegradationReason: h.DegradationReason,
+		Details:           CloneHealthDetails(h.Details),
 	}, nil
 }
 
@@ -386,6 +387,7 @@ func (c *grpcClient) Health(ctx context.Context) (Health, error) {
 		Status:            healthStatusFromProto(resp.GetStatus()),
 		Version:           resp.GetVersion(),
 		DegradationReason: resp.GetDegradationReason(),
+		Details:           CloneHealthDetails(resp.GetDetails()),
 	}, nil
 }
 
