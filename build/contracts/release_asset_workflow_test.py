@@ -70,6 +70,14 @@ def _macos_tolerance_violations(condition, direct_needs):
 
 
 class ReleaseAssetWorkflowTest(unittest.TestCase):
+    PARALLEL_ASSETS = (
+        "serviceradar-native-addon-index.json",
+        "serviceradar-wasm-plugin-index.json",
+        "serviceradar-pack-index.json",
+        "serviceradar-source-security.tar.gz",
+        "serviceradar-image-security-v9.8.7.tar.gz",
+    )
+
     @classmethod
     def setUpClass(cls):
         # BaseLoader preserves GitHub's `on` key rather than treating it as a
@@ -159,7 +167,41 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 if not options.get("fail_post"):
                     self.assertEqual(len(requests), 1)
 
-    def run_asset_verification(self, macos_result, assets, version="9.8.7", prerelease="false"):
+    def _asset(self, name, asset_id, *, size=100, digest=None):
+        return {
+            "id": asset_id,
+            "name": name,
+            "size": size,
+            "digest": f"sha256:{asset_id:064x}" if digest is None else digest,
+        }
+
+    def _parse_outputs(self, text):
+        return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+    def _publish_assets(self, version="9.8.7", include_spk=True):
+        installables = (
+            f"serviceradar-agent_{version}_amd64.deb", f"serviceradar-agent_{version}_arm64.deb",
+            f"serviceradar-compose-{version}.tar.gz",
+            f"serviceradar-agent_{version}_linux_amd64.tar.gz",
+            f"serviceradar-agent_{version}_linux_arm64.tar.gz",
+            f"terraform-provider-serviceradar_{version}_linux_amd64.tar.gz",
+            f"terraform-provider-serviceradar_{version}_linux_arm64.tar.gz",
+            f"serviceradar-agent-{version}-1.x86_64.rpm", f"serviceradar-agent-{version}-1.aarch64.rpm",
+        )
+        names = [
+            *installables,
+            "serviceradar-agent-release-manifest.json", "serviceradar-agent-release-manifest.sig",
+            "SHA256SUMS", "SHA256SUMS.sigstore.json",
+            f"docs-bundle-{version}.tar",
+            *(f"{name}.sha256" for name in installables),
+        ]
+        if include_spk:
+            spk = f"ServiceRadar-{version}-0001.spk"
+            names.extend((spk, f"{spk}.sha256"))
+        return [self._asset(name, 1000 + index) for index, name in enumerate(names, start=1)]
+
+    def run_asset_verification(self, macos_result, assets, version="9.8.7", prerelease="false",
+                               draft_prerelease=None, draft=True):
         step = next(s for s in self.release["jobs"]["publish"]["steps"]
                     if s.get("id") == "release_assets")
         with tempfile.TemporaryDirectory() as directory:
@@ -169,57 +211,49 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             curl.write_text("#!/usr/bin/env python3\nimport os\nprint(os.environ['RELEASE_RESPONSE'])\n")
             curl.chmod(0o755)
             output = root / "output"
+            is_pre = (prerelease == "true") if draft_prerelease is None else draft_prerelease
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", MACOS_RESULT=macos_result,
                        RELEASE_TAG=f"v{version}", VERSION=version, PRERELEASE=prerelease, GITHUB_OUTPUT=str(output),
                        GITHUB_REPOSITORY="example/release-fixture", GITHUB_TOKEN="invented-test-token",
-                       RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": f"v{version}", "draft": True,
-                                                   "assets": assets}))
+                       RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": f"v{version}", "draft": draft,
+                                                   "prerelease": is_pre, "assets": assets}))
             result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
     def test_asset_verification_requires_the_artifacts_selected_for_publication(self):
-        step = next(s for s in self.release["jobs"]["publish"]["steps"]
-                    if s.get("id") == "release_assets")
+        publish = self.release["jobs"]["publish"]
+        step = next(s for s in publish["steps"] if s.get("id") == "release_assets")
         self.assertEqual(step["env"]["MACOS_RESULT"], "${{ needs.macos.result }}")
         self.assertEqual(step["env"]["PRERELEASE"], "${{ steps.release.outputs.prerelease }}")
-        installables = (
-            "serviceradar-agent_9.8.7_amd64.deb", "serviceradar-agent_9.8.7_arm64.deb",
-            "serviceradar-compose-9.8.7.tar.gz",
-            "serviceradar-agent_9.8.7_linux_amd64.tar.gz",
-            "serviceradar-agent_9.8.7_linux_arm64.tar.gz",
-            "terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz",
-            "terraform-provider-serviceradar_9.8.7_linux_arm64.tar.gz",
-            "serviceradar-agent-9.8.7-1.x86_64.rpm", "serviceradar-agent-9.8.7-1.aarch64.rpm",
-        )
-        common = [
-            {"name": name, "size": 100} for name in (
-                *installables,
-                "serviceradar-agent-release-manifest.json", "serviceradar-agent-release-manifest.sig",
-                "SHA256SUMS", "SHA256SUMS.sigstore.json",
-                "docs-bundle-9.8.7.tar",
-                *(f"{name}.sha256" for name in installables),
-            )
-        ]
+        self.assertEqual(publish["outputs"]["signed_plan_id"], "${{ steps.release_assets.outputs.signed_plan_id }}")
         for version, prerelease in (("9.8.7-rc.1", "false"), ("9.8.7", "true")):
             with self.subTest(version=version, prerelease=prerelease):
-                preview = [dict(a, name=a["name"].replace("9.8.7", version)) for a in common]
+                preview = self._publish_assets(version, include_spk=False)
                 result, output = self.run_asset_verification("failure", preview, version, prerelease)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(output, "release_id=123\n")
+                parsed = self._parse_outputs(output)
+                self.assertEqual(parsed["release_id"], "123")
+                self.assertIn("SHA256SUMS=", parsed["signed_plan_id"])
+                self.assertNotIn(".spk=", parsed["signed_plan_id"])
 
         spk = "ServiceRadar-9.8.7-0001.spk"
         stable = (spk, f"{spk}.sha256")
-        common.extend({"name": name, "size": 100} for name in stable)
+        common = self._publish_assets("9.8.7", include_spk=True)
         # Retrying a draft as a prerelease can leave the former stable files
         # attached even though the new signed manifest omits the package.
         result, output = self.run_asset_verification("failure", common, prerelease="true")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(spk, result.stderr)
         self.assertEqual(output, "")
-        installer = {"name": "serviceradar-agent_9.8.7_darwin_arm64.pkg", "size": 100}
-        installer_sum = {"name": "serviceradar-agent_9.8.7_darwin_arm64.pkg.sha256", "size": 100}
-        provenance = {"name": "serviceradar-agent_9.8.7_darwin_arm64.provenance.json", "size": 100}
+        for opts in ({"draft_prerelease": True}, {"draft": False}):
+            with self.subTest(draft_state=opts):
+                result, output = self.run_asset_verification("failure", common, **opts)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
+        installer = self._asset("serviceradar-agent_9.8.7_darwin_arm64.pkg", 2001)
+        installer_sum = self._asset("serviceradar-agent_9.8.7_darwin_arm64.pkg.sha256", 2002)
+        provenance = self._asset("serviceradar-agent_9.8.7_darwin_arm64.provenance.json", 2003)
         missing = "Missing or duplicate required release asset"
         unchecked = "Release assets published without a .sha256 sidecar"
         without = lambda name: [a for a in common if a["name"] != name]
@@ -242,29 +276,39 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("failure", without("terraform-provider-serviceradar_9.8.7_linux_amd64.tar.gz.sha256"), unchecked),
         ]
         for name in stable:
-            empty = {"name": name, "size": 0}
+            empty = self._asset(name, 3001, size=0)
             stale = name.replace("-0001", "-0002")
             cases.extend([
-                ("failure", common + [{"name": stale, "size": 100}], stale),
+                ("failure", common + [self._asset(stale, 3002)], stale),
                 ("failure", without(name), name),
                 ("failure", without(name) + [empty], name),
                 ("failure", common + [empty], name),
-                ("failure", common + [{"name": name, "size": 100}], name),
+                ("failure", common + [self._asset(name, 3003)], name),
             ])
         for status, assets, rejection in cases:
             with self.subTest(status=status, assets=[a["name"] for a in assets]):
                 result, output = self.run_asset_verification(status, assets)
                 if rejection is None:
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual(output, "release_id=123\n")
+                    parsed = self._parse_outputs(output)
+                    self.assertEqual(parsed["release_id"], "123")
+                    self.assertIn(f"{spk}=", parsed["signed_plan_id"])
                 else:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(rejection, result.stderr)
                     self.assertEqual(output, "")
 
-    def run_parallel_asset_wait(self, curl_responses, gh_runs_by_workflow=None, gh_exit=0):
+    def run_parallel_asset_wait(self, curl_responses, gh_runs_by_workflow=None, gh_exit=0,
+                                version="9.8.7", prerelease="false", signed_plan_id=None):
         step = next(s for s in self.release["jobs"]["finalize"]["steps"]
                     if s.get("id") == "parallel_assets")
+        if signed_plan_id is None:
+            res, out = self.run_asset_verification(
+                "failure", self._publish_assets(version, include_spk=prerelease != "true" and "-" not in version),
+                version=version, prerelease=prerelease,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            signed_plan_id = self._parse_outputs(out)["signed_plan_id"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "jq").symlink_to(_pinned_jq_binary())
@@ -303,9 +347,12 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             env = dict(
                 os.environ,
                 PATH=f"{root}:{os.environ['PATH']}",
-                RELEASE_TAG="v9.8.7",
+                RELEASE_TAG=f"v{version}",
+                VERSION=version,
+                PRERELEASE=prerelease,
                 RELEASE_COMMIT="a" * 40,
                 RELEASE_ID="123",
+                SIGNED_PLAN_ID=signed_plan_id,
                 PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS="2",
                 PARALLEL_ASSET_POLL_SECONDS="1",
                 PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS="1",
@@ -317,14 +364,15 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
+    def _finalize_draft(self, parallel_names, *, version="9.8.7", prerelease=False,
+                        include_spk=None, base_assets=None):
+        if include_spk is None:
+            include_spk = (not prerelease) and ("-" not in version)
+        assets = list(self._publish_assets(version, include_spk=include_spk) if base_assets is None else base_assets)
+        assets.extend(self._asset(name, 5000 + i) for i, name in enumerate(parallel_names, start=1))
+        return {"id": 123, "tag_name": f"v{version}", "draft": True, "prerelease": prerelease, "assets": assets}
+
     def test_parallel_asset_wait_fails_fast_when_sibling_workflow_failed(self):
-        all_assets = [
-            "serviceradar-native-addon-index.json",
-            "serviceradar-wasm-plugin-index.json",
-            "serviceradar-pack-index.json",
-            "serviceradar-source-security.tar.gz",
-            "serviceradar-image-security-v9.8.7.tar.gz",
-        ]
         mappings = (
             ("serviceradar-native-addon-index.json", "native-addons.yml", "Publish Native Add-ons"),
             ("serviceradar-wasm-plugin-index.json", "wasm-plugins.yml", "Publish Wasm Plugins"),
@@ -332,25 +380,17 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("serviceradar-image-security-v9.8.7.tar.gz", "image-security.yml", "Image Security Scan"),
         )
         for asset, workflow_file, workflow_name in mappings:
-            release = {
-                "id": 123,
-                "tag_name": "v9.8.7",
-                "draft": True,
-                "assets": [{"name": name, "size": 100} for name in all_assets if name != asset],
-            }
+            release = self._finalize_draft([name for name in self.PARALLEL_ASSETS if name != asset])
             for conclusion in ("failure", "cancelled", "timed_out"):
-                run_url = f"https://github.com/example/release-fixture/actions/runs/9001"
+                run_url = "https://github.com/example/release-fixture/actions/runs/9001"
                 with self.subTest(workflow=workflow_file, conclusion=conclusion):
                     result, output = self.run_parallel_asset_wait(
                         [release],
                         gh_runs_by_workflow={
                             workflow_file: {
                                 "workflow_runs": [{
-                                    "id": 9001,
-                                    "head_branch": "v9.8.7",
-                                    "status": "completed",
-                                    "conclusion": conclusion,
-                                    "created_at": "2026-01-01T00:00:00Z",
+                                    "id": 9001, "head_branch": "v9.8.7", "status": "completed",
+                                    "conclusion": conclusion, "created_at": "2026-01-01T00:00:00Z",
                                     "html_url": run_url,
                                 }],
                             },
@@ -364,56 +404,28 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                     self.assertEqual(output, "")
 
     def test_parallel_asset_wait_keeps_waiting_when_failure_is_superseded_or_api_unavailable(self):
-        all_assets = [
-            "serviceradar-native-addon-index.json",
-            "serviceradar-wasm-plugin-index.json",
-            "serviceradar-pack-index.json",
-            "serviceradar-source-security.tar.gz",
-            "serviceradar-image-security-v9.8.7.tar.gz",
-        ]
-        missing = {
-            "id": 123,
-            "tag_name": "v9.8.7",
-            "draft": True,
-            "assets": [{"name": name, "size": 100} for name in all_assets if name != "serviceradar-wasm-plugin-index.json"],
-        }
-        complete = {
-            "id": 123,
-            "tag_name": "v9.8.7",
-            "draft": True,
-            "assets": [{"name": name, "size": 100} for name in all_assets],
+        missing = self._finalize_draft([n for n in self.PARALLEL_ASSETS if n != "serviceradar-wasm-plugin-index.json"])
+        complete = self._finalize_draft(self.PARALLEL_ASSETS)
+        run = lambda rid, branch, status, conc, ts: {
+            "id": rid, "head_branch": branch, "status": status, "conclusion": conc,
+            "created_at": f"2026-01-01T00:{ts}:00Z",
+            "html_url": f"https://github.com/example/release-fixture/actions/runs/{rid}",
         }
         cases = (
             ("gh_api_error", {}, 22),
             ("no_runs_yet", {"wasm-plugins.yml": {"workflow_runs": []}}, 0),
-            ("wrong_branch", {"wasm-plugins.yml": {"workflow_runs": [{
-                "id": 1, "head_branch": "staging", "status": "completed",
-                "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
-                "html_url": "https://github.com/example/release-fixture/actions/runs/1",
-            }]}}, 0),
+            ("wrong_branch", {"wasm-plugins.yml": {"workflow_runs": [run(1, "staging", "completed", "failure", "00")]}}, 0),
             ("newer_in_progress", {"wasm-plugins.yml": {"workflow_runs": [
-                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
-                 "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
-                {"id": 2, "head_branch": "v9.8.7", "status": "in_progress",
-                 "conclusion": None, "created_at": "2026-01-01T00:05:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+                run(1, "v9.8.7", "completed", "failure", "00"),
+                run(2, "v9.8.7", "in_progress", None, "05"),
             ]}}, 0),
             ("newer_queued", {"wasm-plugins.yml": {"workflow_runs": [
-                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
-                 "conclusion": "cancelled", "created_at": "2026-01-01T00:00:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
-                {"id": 2, "head_branch": "v9.8.7", "status": "queued",
-                 "conclusion": None, "created_at": "2026-01-01T00:05:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+                run(1, "v9.8.7", "completed", "cancelled", "00"),
+                run(2, "v9.8.7", "queued", None, "05"),
             ]}}, 0),
             ("newer_success", {"wasm-plugins.yml": {"workflow_runs": [
-                {"id": 1, "head_branch": "v9.8.7", "status": "completed",
-                 "conclusion": "failure", "created_at": "2026-01-01T00:00:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/1"},
-                {"id": 2, "head_branch": "v9.8.7", "status": "completed",
-                 "conclusion": "success", "created_at": "2026-01-01T00:05:00Z",
-                 "html_url": "https://github.com/example/release-fixture/actions/runs/2"},
+                run(1, "v9.8.7", "completed", "failure", "00"),
+                run(2, "v9.8.7", "completed", "success", "05"),
             ]}}, 0),
         )
         for label, runs, gh_exit in cases:
@@ -421,6 +433,67 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 result, output = self.run_parallel_asset_wait([missing, complete], runs, gh_exit)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output, "release_id=123\n")
+
+    def test_parallel_asset_wait_rejects_changed_draft_during_recovery(self):
+        step = next(s for s in self.release["jobs"]["finalize"]["steps"] if s.get("id") == "parallel_assets")
+        self.assertEqual(step["env"]["VERSION"], "${{ needs.publish.outputs.version }}")
+        self.assertEqual(step["env"]["PRERELEASE"], "${{ needs.publish.outputs.prerelease }}")
+        self.assertEqual(step["env"]["SIGNED_PLAN_ID"], "${{ needs.publish.outputs.signed_plan_id }}")
+        parallel = list(self.PARALLEL_ASSETS)
+        spk = "ServiceRadar-9.8.7-0001.spk"
+        stable_base = self._publish_assets("9.8.7", include_spk=True)
+        prerelease_base = self._publish_assets("9.8.7", include_spk=False)
+        replace = lambda assets, name, **kw: [self._asset(name, **kw) if a["name"] == name else a for a in assets]
+        without = lambda assets, name: [a for a in assets if a["name"] != name]
+
+        res, out = self.run_parallel_asset_wait([self._finalize_draft(parallel, prerelease=True)], prerelease="true")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertEqual(out, "release_id=123\n")
+
+        replaced_manifest = replace(
+            replace(stable_base, "SHA256SUMS", asset_id=9101),
+            "SHA256SUMS.sigstore.json", asset_id=9102,
+        )
+        sums_id = next(a["id"] for a in stable_base if a["name"] == "SHA256SUMS")
+        cases = (
+            ("numeric_prerelease_overwrite_with_leftover_spk", "false",
+             [self._finalize_draft(parallel, prerelease=True, base_assets=replaced_manifest)], "prerelease mode changed"),
+            ("replaced_signed_manifest_same_mode", "false",
+             [self._finalize_draft(parallel, base_assets=replaced_manifest)], "signed release plan changed"),
+            ("changed_manifest_digest_same_id", "false",
+             [self._finalize_draft(parallel, base_assets=replace(stable_base, "SHA256SUMS", asset_id=sums_id, digest="sha256:" + "f" * 64))],
+             "signed release plan changed"),
+            ("replaced_spk_asset", "false",
+             [self._finalize_draft(parallel, base_assets=replace(stable_base, spk, asset_id=9103))], "signed release plan changed"),
+            ("missing_spk_sidecar", "false",
+             [self._finalize_draft(parallel, base_assets=without(stable_base, f"{spk}.sha256"))], "invalid signed-plan assets"),
+            ("extra_spk_on_stable_draft", "false",
+             [self._finalize_draft(parallel, base_assets=stable_base + [self._asset("ServiceRadar-9.8.7-0002.spk", 9104)])],
+             "Unexpected Synology release assets"),
+            ("changed_mid_wait", "false",
+             [self._finalize_draft(parallel[:-1], base_assets=stable_base),
+              self._finalize_draft(parallel, base_assets=replaced_manifest)], "signed release plan changed"),
+            ("prerelease_flipped_to_stable", "true",
+             [self._finalize_draft(parallel, prerelease=False, base_assets=prerelease_base)], "prerelease mode changed"),
+            ("leftover_spk_on_prerelease_recovery", "true",
+             [self._finalize_draft(parallel, prerelease=True, base_assets=prerelease_base + [self._asset(spk, 9105)])],
+             "Unexpected Synology release assets"),
+            ("replaced_manifest_on_prerelease_recovery", "true",
+             [self._finalize_draft(parallel, prerelease=True, base_assets=replace(prerelease_base, "SHA256SUMS", asset_id=9106))],
+             "signed release plan changed"),
+        )
+        for label, prerelease, responses, expected in cases:
+            with self.subTest(case=label):
+                result, output = self.run_parallel_asset_wait(responses, prerelease=prerelease)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("Timed out waiting", result.stderr)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual(output, "")
+
+        result, output = self.run_parallel_asset_wait([self._finalize_draft(parallel)], signed_plan_id="")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signed release plan identity is missing", result.stderr)
+        self.assertEqual(output, "")
 
 
 

@@ -968,6 +968,7 @@ jobs:
       prerelease: ${{ steps.release.outputs.prerelease }}
       draft: ${{ steps.release.outputs.draft }}
       release_id: ${{ steps.release_assets.outputs.release_id }}
+      signed_plan_id: ${{ steps.release_assets.outputs.signed_plan_id }}
     environment: release
     env:
       BUILDBUDDY_ORG_API_KEY: ${{ secrets.BUILDBUDDY_ORG_API_KEY || secrets.BUILDBUDDY_API_KEY }}
@@ -1383,6 +1384,16 @@ jobs:
             echo "Unable to resolve draft release id for ${RELEASE_TAG}" >&2
             exit 1
           fi
+          if [[ "${PRERELEASE:-}" != "true" && "${PRERELEASE:-}" != "false" ]]; then
+            echo "Invalid prerelease mode for ${RELEASE_TAG}: ${PRERELEASE:-}" >&2
+            exit 1
+          fi
+          if ! jq -e --arg tag "${RELEASE_TAG}" --argjson pre "${PRERELEASE}" '
+            .tag_name == $tag and .draft == true and .prerelease == $pre
+          ' <<<"${response}" >/dev/null; then
+            echo "Draft release state or prerelease mode does not match ${RELEASE_TAG} (expected prerelease=${PRERELEASE})" >&2
+            exit 1
+          fi
           printf 'Release asset summary for %s:\n' "$RELEASE_TAG"
           echo "$response" | jq '.assets[]? | {name, size, download_count}'
           required_assets=(
@@ -1453,8 +1464,29 @@ jobs:
             echo "${unchecked}" >&2
             exit 1
           fi
+          signed_plan_id="$(jq -r --arg spk "${spk}" '
+            . as $release
+            | (["SHA256SUMS", "SHA256SUMS.sigstore.json"] + (if $spk != "" then [$spk, ($spk + ".sha256")] else [] end))
+            | map(. as $name
+              | [$release.assets[]? | select(.name == $name)]
+              | if length == 1
+                   and ((.[0].size | type) == "number") and (.[0].size > 0)
+                   and ((.[0].id | type) == "number") and (.[0].id > 0) and (.[0].id == (.[0].id | floor))
+                   and (((.[0].digest // "") | type) == "string")
+                   and (((.[0].digest // "") | test("^(|[a-z0-9]+:[0-9a-fA-F]+)$"))) then
+                  "\($name)=\(.[0].id):\(.[0].size):\(.[0].digest // "")"
+                else
+                  error("invalid signed-plan asset: \($name)")
+                end
+            ) | join(",")
+          ' <<<"${response}")"
+          if [[ -z "${signed_plan_id}" ]]; then
+            echo "Unable to resolve signed release plan identity for ${RELEASE_TAG}" >&2
+            exit 1
+          fi
           echo "Verified required platform packages, runtimes, checksums, and signed agent manifest."
           printf 'release_id=%s\n' "${release_id}" >> "${GITHUB_OUTPUT}"
+          printf 'signed_plan_id=%s\n' "${signed_plan_id}" >> "${GITHUB_OUTPUT}"
 
       - name: Retain signing ledger
         if: ${{ always() && env.SERVICERADAR_SIGNING_LEDGER != '' }}
@@ -1557,8 +1589,11 @@ jobs:
         id: parallel_assets
         env:
           RELEASE_TAG: ${{ needs.publish.outputs.tag }}
+          VERSION: ${{ needs.publish.outputs.version }}
+          PRERELEASE: ${{ needs.publish.outputs.prerelease }}
           RELEASE_COMMIT: ${{ needs.publish.outputs.commit }}
           RELEASE_ID: ${{ needs.publish.outputs.release_id }}
+          SIGNED_PLAN_ID: ${{ needs.publish.outputs.signed_plan_id }}
           PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS: "5400"
           PARALLEL_ASSET_POLL_SECONDS: "10"
           PARALLEL_ASSET_WORKFLOW_CHECK_SECONDS: "60"
@@ -1568,6 +1603,22 @@ jobs:
           if [[ ! "${RELEASE_ID}" =~ ^[0-9]+$ ]]; then
             echo "Verified release id is invalid for ${RELEASE_TAG}: ${RELEASE_ID}" >&2
             exit 1
+          fi
+          if [[ -z "${VERSION:-}" || "v${VERSION}" != "${RELEASE_TAG}" ]]; then
+            echo "Verified release version is invalid for ${RELEASE_TAG}: ${VERSION:-}" >&2
+            exit 1
+          fi
+          if [[ "${PRERELEASE:-}" != "true" && "${PRERELEASE:-}" != "false" ]]; then
+            echo "Verified prerelease mode is invalid for ${RELEASE_TAG}: ${PRERELEASE:-}" >&2
+            exit 1
+          fi
+          if [[ -z "${SIGNED_PLAN_ID:-}" ]]; then
+            echo "Verified signed release plan identity is missing for ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          spk=""
+          if [[ "${PRERELEASE}" != "true" && "${VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            spk="ServiceRadar-${VERSION}-0001.spk"
           fi
           if [[ -n "${RELEASE_COMMIT:-}" && ! "${RELEASE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Verified release commit is invalid for ${RELEASE_TAG}: ${RELEASE_COMMIT}" >&2
@@ -1677,6 +1728,42 @@ jobs:
               fi
               if [[ "${response_draft}" != "true" ]]; then
                 echo "Release ${RELEASE_TAG} is no longer a draft; refusing parallel asset verification" >&2
+                exit 1
+              fi
+              response_prerelease="$(jq -r 'if (.prerelease | type) == "boolean" then (.prerelease | tostring) else empty end' <<<"${response}")"
+              if [[ "${response_prerelease}" != "${PRERELEASE}" ]]; then
+                echo "Release ${RELEASE_TAG} prerelease mode changed on draft (expected ${PRERELEASE}, got ${response_prerelease:-missing}); refusing finalization." >&2
+                exit 1
+              fi
+              unexpected_spk="$(jq -r --arg spk "${spk}" '
+                .assets[]?.name | select(endswith(".spk") or endswith(".spk.sha256"))
+                | select(. != $spk and . != ($spk + ".sha256"))
+              ' <<<"${response}")"
+              if [[ -n "${unexpected_spk}" ]]; then
+                echo "Unexpected Synology release assets on draft ${RELEASE_TAG}: ${unexpected_spk}" >&2
+                exit 1
+              fi
+              if ! current_plan_id="$(jq -r --arg spk "${spk}" '
+                . as $release
+                | (["SHA256SUMS", "SHA256SUMS.sigstore.json"] + (if $spk != "" then [$spk, ($spk + ".sha256")] else [] end))
+                | map(. as $name
+                  | [$release.assets[]? | select(.name == $name)]
+                  | if length == 1
+                       and ((.[0].size | type) == "number") and (.[0].size > 0)
+                       and ((.[0].id | type) == "number") and (.[0].id > 0) and (.[0].id == (.[0].id | floor))
+                       and (((.[0].digest // "") | type) == "string")
+                       and (((.[0].digest // "") | test("^(|[a-z0-9]+:[0-9a-fA-F]+)$"))) then
+                      "\($name)=\(.[0].id):\(.[0].size):\(.[0].digest // "")"
+                    else
+                      error("invalid signed-plan asset: \($name)")
+                    end
+                ) | join(",")
+              ' <<<"${response}")"; then
+                echo "Draft ${RELEASE_TAG} is missing or has invalid signed-plan assets; refusing finalization." >&2
+                exit 1
+              fi
+              if [[ "${current_plan_id}" != "${SIGNED_PLAN_ID}" ]]; then
+                echo "Draft ${RELEASE_TAG} signed release plan changed since publish; refusing finalization." >&2
                 exit 1
               fi
 

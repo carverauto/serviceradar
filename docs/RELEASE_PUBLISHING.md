@@ -304,7 +304,9 @@ The publisher refuses to continue in three places:
    sidecar for each installable. Stable releases require both the SPK and
    its sidecar. Prereleases omit both downloads, including numeric versions
    marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
-   from an earlier attempt block publication.
+   from an earlier attempt block publication. Finalization rechecks the draft
+   release mode, expected SPK and sidecar set, and signed checksum plan
+   identity before making the release public.
 
 A failure in any of them leaves the release as a draft.
 
