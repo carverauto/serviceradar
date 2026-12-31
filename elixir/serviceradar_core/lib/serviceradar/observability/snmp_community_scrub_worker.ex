@@ -34,7 +34,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
   text or group key they repeat is no longer stored, or a text is too large to read.
   If verification leaves unchecked or unwritten rows, the job reports their
   counts and ends as cancelled. A permanent read failure or repeated timeouts
-  reading the alert rules or routes also cancel the job with incomplete coverage.
+  reading the warehouse schema, alert rules or notification routes also cancel
+  the job with incomplete coverage.
   Reapplying the migration enqueues a new job.
 
   ## Load and restarts
