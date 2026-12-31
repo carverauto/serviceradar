@@ -89,7 +89,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
                    pack_name: pack.name,
                    device_uid: revision.device_uid,
                    revision_id: revision.id,
-                   status: if(eval["status"] == "compliant", do: :compliant, else: :non_compliant),
+                   status:
+                     if(eval["status"] == "compliant", do: :compliant, else: :non_compliant),
                    passed_count: eval["passed_count"] || 0,
                    failed_count: eval["failed_count"] || 0,
                    findings: eval["findings"] || [],
@@ -170,6 +171,45 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
               "^\\s*logging\\s+(?:host\\s+(?:vrf\\s+\\S+\\s+)?\\S+|(?:\\d{1,3}\\.){3}\\d{1,3}\\b|[0-9a-fA-F:]+:[0-9a-fA-F:]+)"
             ],
             "remediation" => "Configure remote syslog forwarding."
+          },
+          %{
+            "id" => "mgmt-aaa-new-model",
+            "title" => "Require AAA new-model authentication",
+            "severity" => "high",
+            "scope" => "full",
+            "stanza_kind" => nil,
+            "requirement" => "required",
+            "mode" => "all",
+            "match_kind" => "whole_line",
+            "patterns" => ["aaa new-model"],
+            "remediation" =>
+              "Enable 'aaa new-model' for centralized authentication and authorization."
+          },
+          %{
+            "id" => "mgmt-password-encryption",
+            "title" => "Require service password-encryption",
+            "severity" => "medium",
+            "scope" => "full",
+            "stanza_kind" => nil,
+            "requirement" => "required",
+            "mode" => "all",
+            "match_kind" => "whole_line",
+            "patterns" => ["service password-encryption"],
+            "remediation" =>
+              "Enable 'service password-encryption' so local secrets are not stored in cleartext."
+          },
+          %{
+            "id" => "mgmt-forbid-default-snmp-community",
+            "title" => "Forbid default SNMP community strings",
+            "severity" => "high",
+            "scope" => "full",
+            "stanza_kind" => nil,
+            "requirement" => "forbidden",
+            "mode" => "any",
+            "match_kind" => "regex",
+            "patterns" => ["^\\s*snmp-server\\s+community\\s+(?:public|private)\\b"],
+            "remediation" =>
+              "Remove default 'public'/'private' SNMP communities and migrate to SNMPv3."
           }
         ]
       },
@@ -188,8 +228,13 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "stanza_kind" => nil,
             "requirement" => "forbidden",
             "mode" => "any",
-            "match_kind" => "whole_line",
-            "patterns" => ["set system services telnet", "set service telnet"],
+            "match_kind" => "regex",
+            "patterns" => [
+              "^\\s*set\\s+system\\s+services\\s+telnet(?:\\s|$)",
+              "^\\s*set\\s+service\\s+telnet(?:\\s|$)",
+              "^\\s*telnet\\s*(?:;|\\{)",
+              "\\bservices\\s*\\{[^}]*\\btelnet\\s*(?:;|\\{)"
+            ],
             "remediation" => "Disable telnet and enforce SSH."
           },
           %{
@@ -203,9 +248,26 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "match_kind" => "regex",
             "patterns" => [
               "^\\s*set\\s+system\\s+ntp\\s+server\\s+\\S+",
-              "^\\s*ntp\\s*\\{"
+              "^\\s*ntp\\s*\\{[^}]*\\bserver\\s+[^;\\s}]+",
+              "^\\s*server\\s+[^;\\s]+\\s*;"
             ],
-            "remediation" => "Configure NTP servers."
+            "remediation" => "Configure at least one NTP server."
+          },
+          %{
+            "id" => "junos-forbid-default-snmp-community",
+            "title" => "Forbid default SNMP community strings",
+            "severity" => "high",
+            "scope" => "full",
+            "stanza_kind" => nil,
+            "requirement" => "forbidden",
+            "mode" => "any",
+            "match_kind" => "regex",
+            "patterns" => [
+              "^\\s*set\\s+snmp\\s+community\\s+(?:public|private)(?:\\s|$)",
+              "^\\s*community\\s+(?:public|private)\\s*\\{"
+            ],
+            "remediation" =>
+              "Remove default 'public'/'private' SNMP communities and migrate to SNMPv3."
           }
         ]
       },
@@ -227,6 +289,19 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "match_kind" => "literal",
             "patterns" => ["set telnet disabled=no", "set www disabled=no"],
             "remediation" => "Disable telnet and plain HTTP management services."
+          },
+          %{
+            "id" => "routeros-forbid-default-snmp-community",
+            "title" => "Forbid default SNMP community strings",
+            "severity" => "high",
+            "scope" => "full",
+            "stanza_kind" => nil,
+            "requirement" => "forbidden",
+            "mode" => "any",
+            "match_kind" => "regex",
+            "patterns" => ["snmp\\s+community.*\\bname=\"?(?:public|private)\"?\\b"],
+            "remediation" =>
+              "Remove default 'public'/'private' SNMP communities and enforce SNMPv3."
           }
         ]
       }
@@ -234,32 +309,36 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
   end
 
   defp load_enabled_packs(actor) do
-    with {:ok, packs} <- CompliancePack.list_enabled(actor: actor) do
-      if Enum.any?(packs, & &1.builtin) do
-        {:ok, packs}
-      else
-        with {:ok, _seeded} <- seed_builtin_packs(actor: actor) do
-          CompliancePack.list_enabled(actor: actor)
-        end
-      end
-    end
+    CompliancePack.list_enabled(actor: actor)
   end
 
   defp validate_rule(rule) when is_map(rule) do
     id = get_field(rule, "id", "")
+    title = get_field(rule, "title", "")
+    severity = get_field(rule, "severity", "medium")
     scope = get_field(rule, "scope", "")
     stanza_kind = get_field(rule, "stanza_kind", nil)
     requirement = get_field(rule, "requirement", "")
     mode = get_field(rule, "mode", "")
     match_kind = get_field(rule, "match_kind", "")
     patterns = get_field(rule, "patterns", nil)
+    remediation = get_field(rule, "remediation", nil)
 
     cond do
       not is_binary(id) or String.trim(id) == "" ->
         {:error, "compliance rule is missing id"}
 
+      not is_binary(title) or String.trim(title) == "" ->
+        {:error, "compliance rule '#{id}' title must be a non-empty string"}
+
+      not is_binary(severity) or String.trim(severity) == "" ->
+        {:error, "compliance rule '#{id}' severity must be a non-empty string"}
+
       scope not in @valid_scopes ->
         {:error, "compliance rule '#{id}' has invalid scope '#{inspect(scope)}'"}
+
+      not is_nil(stanza_kind) and (not is_binary(stanza_kind) or String.trim(stanza_kind) == "") ->
+        {:error, "compliance rule '#{id}' stanza_kind must be a non-empty string or nil"}
 
       scope == "stanza" and (not is_binary(stanza_kind) or String.trim(stanza_kind) == "") ->
         {:error, "compliance rule '#{id}' with scope 'stanza' requires stanza_kind"}
@@ -273,32 +352,33 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
       match_kind not in @valid_match_kinds ->
         {:error, "compliance rule '#{id}' has invalid match_kind '#{inspect(match_kind)}'"}
 
+      not is_nil(remediation) and not is_binary(remediation) ->
+        {:error, "compliance rule '#{id}' remediation must be a string or nil"}
+
       not is_list(patterns) or patterns == [] ->
         {:error, "compliance rule '#{id}' must declare at least one pattern"}
 
       true ->
-        validate_patterns(id, match_kind, patterns)
+        validate_patterns_with_native(rule, id, match_kind, patterns)
     end
   end
 
   defp validate_rule(_), do: {:error, "compliance rule must be a map"}
 
-  defp validate_patterns(id, match_kind, patterns) do
-    Enum.reduce_while(patterns, :ok, fn pattern, :ok ->
-      cond do
-        not is_binary(pattern) or String.trim(pattern) == "" ->
-          {:halt, {:error, "compliance rule '#{id}' contains an empty pattern"}}
+  defp validate_patterns_with_native(rule, id, match_kind, patterns) do
+    cond do
+      Enum.any?(patterns, &(not is_binary(&1) or String.trim(&1) == "")) ->
+        {:error, "compliance rule '#{id}' contains an empty or non-string pattern"}
 
-        match_kind == "regex" ->
-          case Regex.compile(pattern) do
-            {:ok, _} -> {:cont, :ok}
-            {:error, {msg, _}} -> {:halt, {:error, "compliance rule '#{id}' invalid regex: #{msg}"}}
-          end
+      match_kind == "regex" ->
+        case Native.evaluate_compliance_json("", "[]", Jason.encode!([rule_wire(rule)])) do
+          {:ok, _} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
 
-        true ->
-          {:cont, :ok}
-      end
-    end)
+      true ->
+        :ok
+    end
   end
 
   defp stanza_wire(stanza) do

@@ -62,13 +62,15 @@ defmodule ServiceRadar.NetworkConfig.CompliancePack do
     rules = Ash.Changeset.get_attribute(changeset, :rules) || []
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
 
-    with :ok <- Compliance.validate_rules(rules) do
-      case Enum.find(syntaxes, &(not ChasmCompiler.supported_vendor?(&1))) do
-        nil -> :ok
-        bad -> {:error, field: :vendor_syntaxes, message: "unsupported vendor_syntax '#{bad}'"}
-      end
-    else
-      {:error, msg} -> {:error, field: :rules, message: msg}
+    case Compliance.validate_rules(rules) do
+      :ok ->
+        case Enum.find(syntaxes, &(not ChasmCompiler.supported_vendor?(&1))) do
+          nil -> :ok
+          bad -> {:error, field: :vendor_syntaxes, message: "unsupported vendor_syntax '#{bad}'"}
+        end
+
+      {:error, msg} ->
+        {:error, field: :rules, message: msg}
     end
   end
 

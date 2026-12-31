@@ -81,43 +81,46 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
   def run_profile(%Profile{} = profile, %DateTime{} = now, actor, opts \\ []) do
     launcher = Keyword.get(opts, :launcher, &Orchestrator.launch_execution/3)
 
-    with {:ok, targets} when targets != [] <-
-           TargetResolver.resolve_target_query(profile.target_query, profile.vendor_syntax, opts) do
-      launched =
-        Enum.reduce_while(profile.config_kinds || ["running"], {:ok, 0}, fn kind, {:ok, acc} ->
-          metadata = %{
-            "profile_id" => profile.id,
-            "profile_name" => profile.name,
-            "config_kind" => kind,
-            "port" => profile.port,
-            "timeout_seconds" => profile.timeout_seconds,
-            "agent_id" => profile.addon_agent_id,
-            "addon_instance" => profile.addon_instance,
-            "credential_rule_id" => profile.credential_rule_id
-          }
+    case TargetResolver.resolve_target_query(profile.target_query, profile.vendor_syntax, opts) do
+      {:ok, targets} when targets != [] ->
+        launched =
+          Enum.reduce_while(profile.config_kinds || ["running"], {:ok, 0}, fn kind, {:ok, acc} ->
+            metadata = %{
+              "profile_id" => profile.id,
+              "profile_name" => profile.name,
+              "config_kind" => kind,
+              "port" => profile.port,
+              "timeout_seconds" => profile.timeout_seconds,
+              "agent_id" => profile.addon_agent_id,
+              "addon_instance" => profile.addon_instance,
+              "credential_rule_id" => profile.credential_rule_id
+            }
 
-          attrs = %{
-            kind: :backup,
-            target_query: profile.target_query,
-            vendor_syntax: profile.vendor_syntax,
-            canary_count: 0,
-            max_concurrency: 4,
-            metadata: metadata
-          }
+            attrs = %{
+              kind: :backup,
+              target_query: profile.target_query,
+              vendor_syntax: profile.vendor_syntax,
+              canary_count: 0,
+              max_concurrency: 4,
+              metadata: metadata
+            }
 
-          case launcher.(attrs, targets, actor: actor) do
-            {:ok, _exec, _targets} -> {:cont, {:ok, acc + 1}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
-        end)
+            case launcher.(attrs, targets, actor: actor) do
+              {:ok, _exec, _targets} -> {:cont, {:ok, acc + 1}}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+          end)
 
-      with {:ok, count} <- launched,
-           {:ok, _updated} <- Profile.update(profile, %{last_run_at: now}, actor: actor) do
-        {:ok, count}
-      end
-    else
-      {:ok, []} -> {:ok, 0}
-      {:error, reason} -> {:error, reason}
+        with {:ok, count} <- launched,
+             {:ok, _updated} <- Profile.update(profile, %{last_run_at: now}, actor: actor) do
+          {:ok, count}
+        end
+
+      {:ok, []} ->
+        {:ok, 0}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

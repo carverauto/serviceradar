@@ -33,7 +33,10 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
     assert compiled.secret_variables == %{"bgp_key" => "synth-secret-key"}
 
     decoded = Jason.decode!(compiled.fsm_json)
-    assert [%{"mode" => "C_SEQUENCE", "case" => cases}, %{"name" => "Verify", "mode" => "C_ANY"}] = decoded["state"]
+
+    assert [%{"mode" => "C_SEQUENCE", "case" => cases}, %{"name" => "Verify", "mode" => "C_ANY"}] =
+             decoded["state"]
+
     assert Enum.any?(cases, &String.contains?(&1["send"] || "", "{{{V.iface.Value}}}"))
     assert Enum.any?(cases, &String.contains?(&1["send"] || "", "{{{V.bgp_key.Value}}}"))
 
@@ -61,7 +64,10 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
              })
 
     assert {:error, [_ | _]} =
-             ChasmCompiler.validate_and_split_variables([%{"name" => 123, "type" => "string"}], %{})
+             ChasmCompiler.validate_and_split_variables(
+               [%{"name" => 123, "type" => "string"}],
+               %{}
+             )
 
     assert {:error, [_ | _]} =
              ChasmCompiler.validate_variable_definitions([
@@ -111,9 +117,71 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
              )
 
     assert {:error, _} =
-             ChasmCompiler.compile_diagnostic("show running-config | redirect flash:x", [], "cisco_ios", %{})
+             ChasmCompiler.compile_diagnostic(
+               "show running-config | redirect flash:x",
+               [],
+               "cisco_ios",
+               %{}
+             )
 
     assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "nokia_srl", %{})
     assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "unknown_vendor", %{})
+  end
+
+  test "rejects duplicate variable names, non-boolean flags, and undeclared template refs" do
+    assert {:error, errs} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "iface", "type" => "string"},
+               %{"name" => "iface", "type" => "string"}
+             ])
+
+    assert Enum.any?(errs, &String.contains?(&1, "duplicate"))
+
+    assert {:error, flag_errs} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "iface_req", "type" => "string", "required" => "yes"},
+               %{"name" => "iface_sec", "type" => "string", "secret" => 1}
+             ])
+
+    assert Enum.any?(flag_errs, &String.contains?(&1, "required"))
+    assert Enum.any?(flag_errs, &String.contains?(&1, "secret"))
+
+    assert {:error, ref_errs} =
+             ChasmCompiler.compile_script("interface $missing_iface", [], "cisco_ios", %{})
+
+    assert Enum.any?(ref_errs, &String.contains?(&1, "$missing_iface"))
+  end
+
+  test "restricts startup config_kind to vendors with true startup semantics" do
+    for vendor <- ["cisco_ios", "cisco_nxos", "arista_eos"] do
+      assert :ok = ChasmCompiler.validate_config_kind(vendor, "running")
+      assert :ok = ChasmCompiler.validate_config_kind(vendor, "startup")
+    end
+
+    for vendor <- ["cisco_iosxr", "juniper_junos", "vyos", "mikrotik_routeros"] do
+      assert :ok = ChasmCompiler.validate_config_kind(vendor, "running")
+
+      assert {:error, {:unsupported_config_kind_for_vendor, ^vendor, "startup"}} =
+               ChasmCompiler.validate_config_kind(vendor, "startup")
+    end
+  end
+
+  test "validates inline restore semantics matching Go add-on contract" do
+    assert :ok =
+             ChasmCompiler.validate_restore("juniper_junos", "system {\n  host-name edge01;\n}\n")
+
+    assert {:error, {:unsupported_restore_format, "juniper_junos", "set"}} =
+             ChasmCompiler.validate_restore("juniper_junos", "set system host-name edge01\n")
+
+    for vendor <- ["cisco_ios", "cisco_nxos", "cisco_iosxr", "arista_eos", "vyos"] do
+      assert {:error, {:restore_requires_staged_replace, ^vendor}} =
+               ChasmCompiler.validate_restore(vendor, "hostname edge01\nend\n")
+    end
+
+    assert {:error, {:unsupported_restore_vendor, "mikrotik_routeros"}} =
+             ChasmCompiler.validate_restore(
+               "mikrotik_routeros",
+               "/system identity set name=edge01\n"
+             )
   end
 end

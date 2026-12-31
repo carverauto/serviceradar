@@ -370,35 +370,7 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
   end
 
   def down do
-    schema = prefix() || "platform"
-
-    execute("DROP TABLE IF EXISTS #{schema}.network_config_compliance_results")
-    execute("DROP TABLE IF EXISTS #{schema}.network_config_compliance_packs")
-    execute("DROP TABLE IF EXISTS #{schema}.ncm_execution_targets")
-    execute("DROP TABLE IF EXISTS #{schema}.ncm_execution_versions")
-    execute("DROP TABLE IF EXISTS #{schema}.ncm_executions")
-    execute("DROP TABLE IF EXISTS #{schema}.ncm_diagnostics")
-    execute("DROP TABLE IF EXISTS #{schema}.ncm_scripts")
-    execute("DROP TABLE IF EXISTS #{schema}.network_config_profiles")
-    execute("DROP TABLE IF EXISTS #{schema}.network_config_stanzas")
-    execute("DROP TABLE IF EXISTS #{schema}.network_config_captures")
-
-    execute("DROP INDEX IF EXISTS #{schema}.network_config_revisions_body_bm25")
-    execute("DROP INDEX IF EXISTS #{schema}.network_config_revisions_body_trgm_idx")
-    execute("DROP INDEX IF EXISTS #{schema}.network_config_revisions_body_tsv_idx")
-    execute("DROP INDEX IF EXISTS #{schema}.network_config_revisions_device_kind_hash_uidx")
-
-    execute("""
-    ALTER TABLE #{schema}.network_config_revisions
-      DROP COLUMN IF EXISTS body_tsv,
-      DROP COLUMN IF EXISTS vendor_syntax,
-      DROP COLUMN IF EXISTS stanza_count,
-      DROP COLUMN IF EXISTS last_verified_at
-    """)
-
-    execute("""
-    CREATE UNIQUE INDEX IF NOT EXISTS network_config_revisions_device_hash_uidx
-      ON #{schema}.network_config_revisions (device_uid, content_hash)
-    """)
+    raise Ecto.MigrationError,
+          "ExpandNetworkConfigNcm is irreversible: per-config_kind revisions cannot be safely collapsed back to (device_uid, content_hash). Restore from backup to roll back."
   end
 end

@@ -26,7 +26,9 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
   @subject "addons.records.ncm.v1"
   @schema "serviceradar.ncm_record.v1"
   @ack_wait_ns 60_000_000_000
-  @max_ack_pending 256
+  @max_ack_pending 2048
+  @max_total_chunks 2048
+  @max_total_bytes 64 * 1024 * 1024
   @sha256_regex ~r/\A[0-9a-f]{64}\z/
 
   def subject, do: @subject
@@ -82,7 +84,17 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
       existing = Map.get(buffer, key)
 
-      case merge_entry(existing, chunk, origin, total, total_bytes, total_sha, index, raw_bytes, ack_handle) do
+      case merge_entry(
+             existing,
+             chunk,
+             origin,
+             total,
+             total_bytes,
+             total_sha,
+             index,
+             raw_bytes,
+             ack_handle
+           ) do
         {:error, reason, dropped_handles} ->
           {:error, reason, Map.delete(buffer, key), dropped_handles}
 
@@ -110,10 +122,12 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
   @spec verify_origin(list() | map() | nil, keyword()) ::
           {:ok, %{agent_id: String.t(), addon_instance: String.t()}} | {:error, term()}
   def verify_origin(headers, opts \\ []) do
-    verifier = Keyword.get(opts, :assignment_verifier, &TargetResolver.verify_attested_assignment/2)
+    verifier =
+      Keyword.get(opts, :assignment_verifier, &TargetResolver.verify_attested_assignment/2)
 
     with agent_id when is_binary(agent_id) and agent_id != "" <- header(headers, "sr-agent-id"),
-         instance when is_binary(instance) and instance != "" <- header(headers, "sr-addon-instance"),
+         instance when is_binary(instance) and instance != "" <-
+           header(headers, "sr-addon-instance"),
          :ok <- verifier.(agent_id, instance) do
       {:ok, %{agent_id: agent_id, addon_instance: instance}}
     else
@@ -216,7 +230,10 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
         end
       else
         {:error, %Ash.Error.Unknown{} = reason} ->
-          Logger.warning("NCM relay origin check transiently unavailable", reason: inspect(reason))
+          Logger.warning("NCM relay origin check transiently unavailable",
+            reason: inspect(reason)
+          )
+
           ack_all(state.conn, [reply_to], "-NAK")
           state
 
@@ -259,10 +276,13 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     return_id = Map.get(chunk, "return_id")
 
     cond do
-      not is_integer(index) or not is_integer(total) or total < 1 or index < 0 or index >= total ->
+      not is_integer(total) or total < 1 or total > @max_total_chunks ->
+        {:error, :invalid_total_chunks}
+
+      not is_integer(index) or index < 0 or index >= total ->
         {:error, :invalid_chunk_index}
 
-      not is_integer(total_bytes) or total_bytes < 0 ->
+      not is_integer(total_bytes) or total_bytes < 0 or total_bytes > @max_total_bytes ->
         {:error, :invalid_total_bytes}
 
       not is_binary(total_sha) or not Regex.match?(@sha256_regex, String.downcase(total_sha)) ->
@@ -307,8 +327,19 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     end
   end
 
-  defp merge_entry(nil, chunk, origin, total, total_bytes, total_sha, index, raw_bytes, ack_handle) do
-    handles = if is_nil(ack_handle), do: [], else: [ack_handle]
+  defp merge_entry(
+         nil,
+         chunk,
+         origin,
+         total,
+         total_bytes,
+         total_sha,
+         index,
+         raw_bytes,
+         ack_handle
+       ) do
+    handles =
+      if is_nil(ack_handle), do: %{}, else: %{index => ack_handle}
 
     {:ok,
      %{
@@ -318,12 +349,37 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
        total_bytes: total_bytes,
        total_sha: total_sha,
        chunks: %{index => raw_bytes},
-       handles: handles
+       handles: handles,
+       duplicate_handles: []
      }}
   end
 
-  defp merge_entry(entry, chunk, origin, total, total_bytes, total_sha, index, raw_bytes, ack_handle) do
-    handles = if is_nil(ack_handle), do: entry.handles, else: [ack_handle | entry.handles]
+  defp merge_entry(
+         entry,
+         chunk,
+         origin,
+         total,
+         total_bytes,
+         total_sha,
+         index,
+         raw_bytes,
+         ack_handle
+       ) do
+    {handles, dup_handles} =
+      cond do
+        is_nil(ack_handle) ->
+          {entry.handles, entry.duplicate_handles}
+
+        Map.get(entry.handles, index) == ack_handle ->
+          {entry.handles, entry.duplicate_handles}
+
+        Map.has_key?(entry.handles, index) ->
+          old_handle = Map.fetch!(entry.handles, index)
+          {Map.put(entry.handles, index, ack_handle), [old_handle | entry.duplicate_handles]}
+
+        true ->
+          {Map.put(entry.handles, index, ack_handle), entry.duplicate_handles}
+      end
 
     consistent? =
       entry.total == total and
@@ -336,17 +392,25 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
         entry.meta["vendor_syntax"] == chunk["vendor_syntax"] and
         entry.meta["status"] == chunk["status"]
 
-    if not consistent? do
-      {:error, :inconsistent_chunk_metadata, Enum.reverse(handles)}
-    else
+    if consistent? do
       meta = if index == 0, do: chunk, else: entry.meta
-      {:ok, %{entry | meta: meta, chunks: Map.put(entry.chunks, index, raw_bytes), handles: handles}}
+
+      {:ok,
+       %{
+         entry
+         | meta: meta,
+           chunks: Map.put(entry.chunks, index, raw_bytes),
+           handles: handles,
+           duplicate_handles: dup_handles
+       }}
+    else
+      {:error, :inconsistent_chunk_metadata, ordered_handles(handles, dup_handles)}
     end
   end
 
   defp finalize_reassembly(buffer, key, entry) do
     next_buffer = Map.delete(buffer, key)
-    handles = Enum.reverse(entry.handles)
+    handles = ordered_handles(entry.handles, entry.duplicate_handles)
 
     reassembled =
       0..(entry.total - 1)
@@ -384,6 +448,15 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     end
   end
 
+  defp ordered_handles(handles_map, dup_handles) do
+    primary =
+      handles_map
+      |> Enum.sort_by(fn {idx, _handle} -> idx end)
+      |> Enum.map(fn {_idx, handle} -> handle end)
+
+    primary ++ Enum.reverse(dup_handles)
+  end
+
   defp chunk_key(chunk, origin) do
     {
       origin && origin.agent_id,
@@ -398,7 +471,7 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     Enum.find_value(headers, fn {k, v} ->
       if is_binary(k) and String.downcase(k, :ascii) == name do
         val = List.first(List.wrap(v))
-        if is_binary(val), do: String.trim(val), else: nil
+        if is_binary(val), do: String.trim(val)
       end
     end)
   end

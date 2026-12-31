@@ -13,6 +13,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   records `previous_revision_id: B`, `changed: true`, and exact diff line counts.
   """
 
+  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.Capture
   alias ServiceRadar.NetworkConfig.Compliance
@@ -22,6 +23,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   alias ServiceRadar.NetworkConfig.Projector
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Stanza
+  alias ServiceRadar.Repo
 
   @type submit_result ::
           {:ok, :unchanged, Revision.t()}
@@ -56,45 +58,54 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     return_id = Map.get(attrs, :return_id) || Map.get(attrs, "return_id")
     now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at") || DateTime.utc_now()
 
-    case existing_capture_for_return(return_id, actor) do
-      {:ok, %Revision{} = existing} ->
-        {:ok, :unchanged, existing}
+    with {:ok, parsed} <- parse_payload(body, vendor_hint, parser) do
+      case existing_capture_for_return(return_id, actor) do
+        {:ok, %Revision{} = existing} ->
+          reconcile_replayed_capture(
+            existing,
+            device_uid,
+            parsed,
+            now,
+            evaluate_compliance?,
+            projector,
+            actor
+          )
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
 
-      :none ->
-        with {:ok, parsed} <- parse_payload(body, vendor_hint, parser),
-             {:ok, latest} <- latest_revision(device_uid, kind, actor) do
-          if unchanged?(latest && latest.content_hash, parsed.content_hash) do
-            handle_unchanged(
-              latest,
-              attrs,
-              device_uid,
-              kind,
-              now,
-              parsed,
-              record_capture?,
-              evaluate_compliance?,
-              projector,
-              actor
-            )
-          else
-            handle_changed(
-              latest,
-              attrs,
-              device_uid,
-              kind,
-              body,
-              now,
-              parsed,
-              record_capture?,
-              evaluate_compliance?,
-              projector,
-              actor
-            )
+        :none ->
+          with {:ok, latest} <- latest_revision(device_uid, kind, actor) do
+            if unchanged?(latest && latest.content_hash, parsed.content_hash) do
+              handle_unchanged(
+                latest,
+                attrs,
+                device_uid,
+                kind,
+                now,
+                parsed,
+                record_capture?,
+                evaluate_compliance?,
+                projector,
+                actor
+              )
+            else
+              handle_changed(
+                latest,
+                attrs,
+                device_uid,
+                kind,
+                body,
+                now,
+                parsed,
+                record_capture?,
+                evaluate_compliance?,
+                projector,
+                actor
+              )
+            end
           end
-        end
+      end
     end
   end
 
@@ -113,10 +124,10 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
       {:ok, %Capture{revision_id: rev_id}} ->
         Revision.get_by_id(rev_id, actor: actor)
 
-      {:error, %Ash.Error.Query.NotFound{}} ->
+      {:error, %NotFound{}} ->
         :none
 
-      {:error, %Ash.Error.Invalid{errors: [%Ash.Error.Query.NotFound{}]}} ->
+      {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
         :none
 
       {:error, reason} ->
@@ -125,6 +136,49 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   end
 
   defp existing_capture_for_return(_, _actor), do: :none
+
+  defp reconcile_replayed_capture(
+         existing,
+         device_uid,
+         parsed,
+         now,
+         evaluate_compliance?,
+         projector,
+         actor
+       ) do
+    tx_result =
+      Repo.transaction(fn ->
+        with {:ok, reconciled} <- reconcile_stanzas(existing, parsed, now, actor),
+             :ok <-
+               maybe_evaluate_compliance(
+                 evaluate_compliance?,
+                 reconciled,
+                 parsed.stanzas,
+                 now,
+                 actor
+               ),
+             {:ok, stored_facts} <- InterfaceFact.by_revision(reconciled.id, actor: actor),
+             {:ok, final_rev} <-
+               persist_missing_facts(reconciled, stored_facts, parsed.facts, actor) do
+          {final_rev, resume_action(stored_facts, parsed.facts)}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    case tx_result do
+      {:ok, {reconciled, :reproject}} ->
+        with :ok <- projector.(device_uid, reconciled, parsed.facts) do
+          {:ok, :reprojected, reconciled, parsed.facts}
+        end
+
+      {:ok, {reconciled, :unchanged}} ->
+        {:ok, :unchanged, reconciled}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   defp handle_unchanged(
          latest,
@@ -138,24 +192,53 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          projector,
          actor
        ) do
-    with {:ok, verified} <- Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
-         {:ok, reconciled} <- reconcile_stanzas(verified, parsed, now, actor),
-         :ok <-
-           maybe_record_capture(
-             record_capture?,
-             attrs,
-             device_uid,
-             kind,
-             reconciled.id,
-             reconciled.id,
-             now,
-             false,
-             0,
-             0,
-             actor
-           ),
-         :ok <- maybe_evaluate_compliance(evaluate_compliance?, reconciled, parsed.stanzas, now, actor) do
-      resume(reconciled, device_uid, parsed.facts, projector, actor)
+    tx_result =
+      Repo.transaction(fn ->
+        with {:ok, verified} <-
+               Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
+             {:ok, reconciled} <- reconcile_stanzas(verified, parsed, now, actor),
+             :ok <-
+               maybe_evaluate_compliance(
+                 evaluate_compliance?,
+                 reconciled,
+                 parsed.stanzas,
+                 now,
+                 actor
+               ),
+             {:ok, stored_facts} <- InterfaceFact.by_revision(reconciled.id, actor: actor),
+             {:ok, final_rev} <-
+               persist_missing_facts(reconciled, stored_facts, parsed.facts, actor),
+             :ok <-
+               maybe_record_capture(
+                 record_capture?,
+                 attrs,
+                 device_uid,
+                 kind,
+                 final_rev.id,
+                 final_rev.id,
+                 now,
+                 false,
+                 0,
+                 0,
+                 actor
+               ) do
+          {final_rev, resume_action(stored_facts, parsed.facts)}
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+
+    case tx_result do
+      {:ok, {reconciled, :reproject}} ->
+        with :ok <- projector.(device_uid, reconciled, parsed.facts) do
+          {:ok, :reprojected, reconciled, parsed.facts}
+        end
+
+      {:ok, {reconciled, :unchanged}} ->
+        {:ok, :unchanged, reconciled}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -186,24 +269,42 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         stanza_count: length(parsed.stanzas)
       }
 
-      with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
-           :ok <- persist_facts(revision, parsed.facts, actor),
-           :ok <- persist_missing_stanzas(revision, parsed.stanzas, actor),
-           :ok <-
-             maybe_record_capture(
-               record_capture?,
-               attrs,
-               device_uid,
-               kind,
-               revision.id,
-               latest && latest.id,
-               now,
-               true,
-               lines_added,
-               lines_removed,
-               actor
-             ),
-           :ok <- maybe_evaluate_compliance(evaluate_compliance?, revision, parsed.stanzas, now, actor),
+      tx_result =
+        Repo.transaction(fn ->
+          with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+               {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),
+               {:ok, revision} <-
+                 persist_missing_facts(revision, stored_facts, parsed.facts, actor),
+               {:ok, revision} <- reconcile_stanzas(revision, parsed, now, actor),
+               :ok <-
+                 maybe_evaluate_compliance(
+                   evaluate_compliance?,
+                   revision,
+                   parsed.stanzas,
+                   now,
+                   actor
+                 ),
+               :ok <-
+                 maybe_record_capture(
+                   record_capture?,
+                   attrs,
+                   device_uid,
+                   kind,
+                   revision.id,
+                   latest && latest.id,
+                   now,
+                   true,
+                   lines_added,
+                   lines_removed,
+                   actor
+                 ) do
+            revision
+          else
+            {:error, reason} -> Repo.rollback(reason)
+          end
+        end)
+
+      with {:ok, revision} <- tx_result,
            :ok <- projector.(device_uid, revision, parsed.facts) do
         {:ok, :created, revision, parsed.facts}
       end
@@ -247,24 +348,34 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp reconcile_stanzas(%Revision{} = revision, %{stanzas: []}, _now, _actor), do: {:ok, revision}
+  defp reconcile_stanzas(%Revision{} = revision, %{stanzas: []}, _now, _actor),
+    do: {:ok, revision}
 
   defp reconcile_stanzas(%Revision{} = revision, parsed, now, actor) do
     with {:ok, stored_stanzas} <- Stanza.list_by_revision(revision.id, actor: actor) do
-      if stored_stanzas == [] do
-        with :ok <- persist_stanzas(revision, parsed.stanzas, actor),
-             {:ok, updated} <-
-               Revision.reconcile_v2(
-                 revision,
-                 %{
-                   last_verified_at: now,
-                   stanza_count: length(parsed.stanzas),
-                   vendor_syntax: parsed.vendor_syntax,
-                   parser_version: parsed.parser_version
-                 },
-                 actor: actor
-               ) do
-          {:ok, updated}
+      existing_keys =
+        MapSet.new(stored_stanzas, fn s ->
+          {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
+        end)
+
+      missing =
+        Enum.reject(parsed.stanzas, fn s ->
+          key = {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
+          MapSet.member?(existing_keys, key)
+        end)
+
+      if missing != [] or revision.stanza_count != length(parsed.stanzas) do
+        with :ok <- persist_stanzas(revision, missing, actor) do
+          Revision.reconcile_v2(
+            revision,
+            %{
+              last_verified_at: now,
+              stanza_count: length(parsed.stanzas),
+              vendor_syntax: parsed.vendor_syntax,
+              parser_version: parsed.parser_version
+            },
+            actor: actor
+          )
         end
       else
         {:ok, revision}
@@ -272,30 +383,13 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp persist_missing_stanzas(_revision, [], _actor), do: :ok
+  defp persist_missing_facts(revision, stored_facts, parsed_facts, actor) do
+    case resume_action(stored_facts, parsed_facts) do
+      :reproject ->
+        with :ok <- persist_facts(revision, parsed_facts, actor), do: {:ok, revision}
 
-  defp persist_missing_stanzas(revision, stanzas, actor) do
-    with {:ok, stored} <- Stanza.list_by_revision(revision.id, actor: actor) do
-      if stored == [] do
-        persist_stanzas(revision, stanzas, actor)
-      else
-        :ok
-      end
-    end
-  end
-
-  defp resume(%Revision{} = revision, device_uid, parsed_facts, projector, actor) do
-    with {:ok, stored} <- InterfaceFact.by_revision(revision.id, actor: actor) do
-      case resume_action(stored, parsed_facts) do
-        :unchanged ->
-          {:ok, :unchanged, revision}
-
-        :reproject ->
-          with :ok <- persist_facts(revision, parsed_facts, actor),
-               :ok <- projector.(device_uid, revision, parsed_facts) do
-            {:ok, :reprojected, revision, parsed_facts}
-          end
-      end
+      :unchanged ->
+        {:ok, revision}
     end
   end
 

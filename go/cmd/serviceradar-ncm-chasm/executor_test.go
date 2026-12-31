@@ -27,6 +27,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -357,60 +361,76 @@ func TestCommandScriptCSequenceAndTraceBodyRedaction(t *testing.T) {
 	_ = chasm.RedactionString
 }
 
-func TestLiteralRestorePreservesDollarHashesAndJunosBraceConfig(t *testing.T) {
+func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) {
 	cfg, key := testConfigWithKey(t)
 
-	// 1. IOS literal restore preserves $9$... without variable interpolation.
-	iosBody := "hostname edge01.example.net\nenable secret 9 $9$syntheticSecretValue\n"
-	var iosSent []string
-	iosExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
-		return newFakeDevice(t, "", func(cmd string, out io.Writer) {
-			trimmed := strings.TrimSpace(cmd)
-			if trimmed != "" {
-				iosSent = append(iosSent, trimmed)
-			}
-			switch trimmed {
-			case "", "terminal length 0", "end":
-				_, _ = io.WriteString(out, "edge01#\n")
-			default:
-				_, _ = io.WriteString(out, "edge01(config)#\n")
-			}
-		}), nil
+	encodeBody := func(body string) (string, string) {
+		var gz bytes.Buffer
+		zw := gzip.NewWriter(&gz)
+		_, _ = zw.Write([]byte(body))
+		_ = zw.Close()
+		sum := sha256.Sum256([]byte(body))
+		return base64.StdEncoding.EncodeToString(gz.Bytes()), hex.EncodeToString(sum[:])
+	}
+
+	// 1. Vendors without safe inline full replacement must fail before dialing.
+	var dialed atomic.Int32
+	rejectExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		dialed.Add(1)
+		return sessionConn{}, errors.New("should_not_dial")
 	})
-
-	var gz bytes.Buffer
-	zw := gzip.NewWriter(&gz)
-	_, _ = zw.Write([]byte(iosBody))
-	_ = zw.Close()
-	sum := sha256.Sum256([]byte(iosBody))
-
-	req := commandRequest{
-		ReturnID:           "ret-restore-ios",
-		Operation:          "rollback",
-		DeviceUID:          "sr:edge-1",
-		Host:               "192.0.2.20",
-		VendorSyntax:       "cisco_ios",
-		RestoreBodyGzipB64: base64.StdEncoding.EncodeToString(gz.Bytes()),
-		RestoreBodySHA256:  hex.EncodeToString(sum[:]),
-		SealedSecrets:      mustSeal(t, key, "ret-restore-ios", secretBundle{Username: "u", Password: "p"}),
-	}
-	payload, _ := json.Marshal(req)
-	res := iosExec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "succeeded" {
-		t.Fatalf("ios literal restore failed: %s", res.Error)
-	}
-	foundSecret := false
-	for _, line := range iosSent {
-		if line == "enable secret 9 $9$syntheticSecretValue" {
-			foundSecret = true
+	iosB64, iosSHA := encodeBody("hostname edge01.example.net\nenable secret 9 $9$syntheticSecretValue\nend\n")
+	for _, tc := range []struct {
+		vendor string
+		want   string
+	}{
+		{"cisco_ios", "restore_requires_staged_replace: cisco_ios"},
+		{"cisco_nxos", "restore_requires_staged_replace: cisco_nxos"},
+		{"cisco_iosxr", "restore_requires_staged_replace: cisco_iosxr"},
+		{"arista_eos", "restore_requires_staged_replace: arista_eos"},
+		{"vyos", "restore_requires_staged_replace: vyos"},
+		{"mikrotik_routeros", "unsupported_restore_vendor: mikrotik_routeros"},
+	} {
+		req := commandRequest{
+			ReturnID:           "ret-restore-" + tc.vendor,
+			Operation:          "rollback",
+			DeviceUID:          "sr:edge-1",
+			Host:               "192.0.2.20",
+			VendorSyntax:       tc.vendor,
+			RestoreBodyGzipB64: iosB64,
+			RestoreBodySHA256:  iosSHA,
+			SealedSecrets:      mustSeal(t, key, "ret-restore-"+tc.vendor, secretBundle{Username: "synth-user", Password: "synth-pass"}),
+		}
+		payload, _ := json.Marshal(req)
+		res := rejectExec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+		if res.Status != "failed" || res.Error != tc.want {
+			t.Fatalf("%s: expected failed %q, got status=%s err=%q", tc.vendor, tc.want, res.Status, res.Error)
 		}
 	}
-	if !foundSecret {
-		t.Fatalf("expected literal $9$ secret line, sent: %v", iosSent)
+
+	// 2. Junos set-format restore merges instead of overriding, so reject before dialing.
+	setB64, setSHA := encodeBody("set system host-name cr01.example.net\n")
+	jSetReq := commandRequest{
+		ReturnID:           "ret-restore-junos-set",
+		Operation:          "rollback",
+		DeviceUID:          "sr:cr-1",
+		Host:               "192.0.2.21",
+		VendorSyntax:       "juniper_junos",
+		RestoreBodyGzipB64: setB64,
+		RestoreBodySHA256:  setSHA,
+		SealedSecrets:      mustSeal(t, key, "ret-restore-junos-set", secretBundle{Username: "synth-user", Password: "synth-pass"}),
+	}
+	jSetPayload, _ := json.Marshal(jSetReq)
+	jSetRes := rejectExec.runReturn(context.Background(), jSetReq.ReturnID, jSetPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if jSetRes.Status != "failed" || jSetRes.Error != "unsupported_restore_format: juniper_junos:set" {
+		t.Fatalf("junos set restore: expected failed unsupported_restore_format, got status=%s err=%q", jSetRes.Status, jSetRes.Error)
+	}
+	if dialed.Load() != 0 {
+		t.Fatalf("expected rejected restores never to dial device, dialed=%d", dialed.Load())
 	}
 
-	// 2. Junos brace restore uses `load override terminal` + EOF + `commit and-quit`.
-	junosBody := "system {\n    host-name cr01.example.net;\n}\n"
+	// 3. Junos brace restore uses `load override terminal` + verbatim body + EOF + `commit and-quit`.
+	junosBody := "system {\r\n    host-name cr01.example.net;\n}\r\n"
 	var junosRaw bytes.Buffer
 	junosExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 		devInR, addonOutW := io.Pipe()
@@ -440,20 +460,15 @@ func TestLiteralRestorePreservesDollarHashesAndJunosBraceConfig(t *testing.T) {
 		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
 	})
 
-	gz.Reset()
-	zw = gzip.NewWriter(&gz)
-	_, _ = zw.Write([]byte(junosBody))
-	_ = zw.Close()
-	sum = sha256.Sum256([]byte(junosBody))
-
+	jB64, jSHA := encodeBody(junosBody)
 	jReq := commandRequest{
 		ReturnID:           "ret-restore-junos",
 		Operation:          "rollback",
 		DeviceUID:          "sr:cr-1",
 		Host:               "192.0.2.21",
 		VendorSyntax:       "juniper_junos",
-		RestoreBodyGzipB64: base64.StdEncoding.EncodeToString(gz.Bytes()),
-		RestoreBodySHA256:  hex.EncodeToString(sum[:]),
+		RestoreBodyGzipB64: jB64,
+		RestoreBodySHA256:  jSHA,
 		SealedSecrets:      mustSeal(t, key, "ret-restore-junos", secretBundle{Username: "u", Password: "p"}),
 	}
 	jPayload, _ := json.Marshal(jReq)
@@ -462,8 +477,11 @@ func TestLiteralRestorePreservesDollarHashesAndJunosBraceConfig(t *testing.T) {
 		t.Fatalf("junos brace restore failed: %s", jRes.Error)
 	}
 	sentText := junosRaw.String()
-	if !strings.Contains(sentText, "load override terminal\n") || !strings.Contains(sentText, junosBody) || !strings.Contains(sentText, "commit and-quit\n") {
-		t.Fatalf("expected Junos load override terminal + verbatim brace body, got: %q", sentText)
+	if !strings.Contains(sentText, "load override terminal\n") ||
+		!strings.Contains(sentText, junosBody) ||
+		!strings.Contains(sentText, "\x04") ||
+		!strings.Contains(sentText, "commit and-quit\n") {
+		t.Fatalf("expected Junos load override terminal + verbatim brace body + EOF + commit and-quit, got: %q", sentText)
 	}
 }
 
@@ -555,7 +573,7 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 	large := strings.Repeat("interface Ethernet1/1\n description synthetic-port\n!\n", 4500)
 	var relayedID string
 	s := newSpool(1, func(rid string) { relayedID = rid })
-	ok := s.enqueueChunked(executionResult{
+	err := s.enqueueChunked(executionResult{
 		ReturnID:     "ret-large-1",
 		Operation:    "backup",
 		DeviceUID:    "sr:core-1",
@@ -564,8 +582,8 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 		Status:       "succeeded",
 		Body:         large,
 	}, 64*1024)
-	if !ok {
-		t.Fatalf("enqueueChunked returned false")
+	if err != nil {
+		t.Fatalf("enqueueChunked failed: %v", err)
 	}
 
 	frames, _ := s.after(0)
@@ -630,6 +648,467 @@ func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
 		}
 		if _, err := buildMachine(req, resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0))); err != nil {
 			t.Fatalf("built-in FSM for %s failed to compile: %v", vendor, err)
+		}
+	}
+}
+
+func TestBackupPreservesMixedLineEndingsVerbatim(t *testing.T) {
+	const mixedConfig = "hostname leaf01.example.net\r\n" +
+		"interface Ethernet1/1\n" +
+		" description synthetic-crlf\r\n" +
+		"\r\n" +
+		" ip address 192.0.2.1 255.255.255.252\n" +
+		"end\r\n"
+
+	cfg, key := testConfigWithKey(t)
+	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		return newFakeDevice(t, "Banner\r\n", func(cmd string, out io.Writer) {
+			switch strings.TrimSpace(cmd) {
+			case "":
+				_, _ = io.WriteString(out, "leaf01#\r\n")
+			case "terminal length 0":
+				_, _ = io.WriteString(out, "terminal length 0\r\nleaf01#\r\n")
+			case "show running-config":
+				_, _ = io.WriteString(out, "show running-config\r\n"+mixedConfig+"leaf01#\r\n")
+			}
+		}), nil
+	})
+
+	req := commandRequest{
+		ReturnID:      "ret-mixed-eol",
+		Operation:     "backup",
+		DeviceUID:     "sr:leaf-eol",
+		Host:          "192.0.2.12",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		SealedSecrets: mustSeal(t, key, "ret-mixed-eol", secretBundle{Username: "u", Password: "p"}),
+	}
+	payload, _ := json.Marshal(req)
+	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+	if res.Status != "succeeded" {
+		t.Fatalf("expected succeeded, got %s (%s)", res.Status, res.Error)
+	}
+	if res.Body != mixedConfig {
+		t.Fatalf("mixed line endings altered:\ngot:  %q\nwant: %q", res.Body, mixedConfig)
+	}
+}
+
+func TestJournalFailsClosedAndBlocksAckOnPersistFailure(t *testing.T) {
+	// 1. Corrupt, truncated, and missing-entries journals must fail closed.
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"malformed_json", "{not-json"},
+		{"empty_file", ""},
+		{"missing_entries", `{"other":1}`},
+		{"null_entry", `{"entries":{"r1":null}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "returns-journal.json"), []byte(tc.content), 0o600); err != nil {
+				t.Fatalf("write corrupt journal: %v", err)
+			}
+			var runs atomic.Int32
+			exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+				runs.Add(1)
+				return sessionConn{}, errors.New("should_not_run")
+			})
+			a := newNCMAddonWithStateDir(exec, dir)
+			h, err := a.Health(context.Background())
+			if err != nil || h.Status != addon.HealthUnhealthy {
+				t.Fatalf("expected unhealthy on %s, got %+v err=%v", tc.name, h, err)
+			}
+			cfgBytes, _ := json.Marshal(map[string]any{"state_dir": dir})
+			cr, err := a.Configure(context.Background(), cfgBytes)
+			if err != nil || cr.Accepted {
+				t.Fatalf("expected Configure rejected on %s, got %+v err=%v", tc.name, cr, err)
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			frames := make(chan *addon.RecordReturnFrame, 1)
+			acks, err := a.StreamRecordReturns(ctx, frames)
+			if err != nil {
+				t.Fatalf("StreamRecordReturns: %v", err)
+			}
+			frames <- &addon.RecordReturnFrame{ReturnId: "ret-corrupt", Payload: []byte(`{"operation":"backup"}`)}
+			select {
+			case ack := <-acks:
+				t.Fatalf("expected no ack when journal corrupt, got %q", ack)
+			case <-time.After(100 * time.Millisecond):
+			}
+			if runs.Load() != 0 {
+				t.Fatalf("expected no execution when journal corrupt")
+			}
+		})
+	}
+
+	// 2. Admission persistence failure must block both execution and ack.
+	t.Run("admit_persist_failure", func(t *testing.T) {
+		dir := t.TempDir()
+		var runs atomic.Int32
+		exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+			runs.Add(1)
+			return sessionConn{}, errors.New("should_not_run")
+		})
+		a := newNCMAddonWithStateDir(exec, dir)
+		h, _ := a.Health(context.Background())
+		if h.Status != addon.HealthHealthy {
+			t.Fatalf("expected healthy initial journal, got %+v", h)
+		}
+		// Place a directory at returns-journal.json.tmp so atomic write fails even as root.
+		if err := os.Mkdir(filepath.Join(dir, "returns-journal.json.tmp"), 0o700); err != nil {
+			t.Fatalf("mkdir blocker: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		frames := make(chan *addon.RecordReturnFrame, 1)
+		acks, err := a.StreamRecordReturns(ctx, frames)
+		if err != nil {
+			t.Fatalf("StreamRecordReturns: %v", err)
+		}
+		frames <- &addon.RecordReturnFrame{ReturnId: "ret-unpersisted", Payload: []byte(`{"operation":"backup"}`)}
+		select {
+		case ack := <-acks:
+			t.Fatalf("expected no ack when admission persist fails, got %q", ack)
+		case <-time.After(100 * time.Millisecond):
+		}
+		if runs.Load() != 0 {
+			t.Fatalf("expected no execution when admission persist fails")
+		}
+	})
+
+	// 3. Unreadable state_dir (file instead of dir) rejects Configure without crashing.
+	t.Run("unreadable_state_dir", func(t *testing.T) {
+		blocker := filepath.Join(t.TempDir(), "not-a-dir")
+		if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write blocker: %v", err)
+		}
+		a := newNCMAddonWithStateDir(nil, blocker)
+		h, _ := a.Health(context.Background())
+		if h.Status != addon.HealthUnhealthy {
+			t.Fatalf("expected unhealthy for non-dir state_dir, got %+v", h)
+		}
+	})
+}
+
+func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T) {
+	// 1. Heavily JSON-escaped metadata shrinks chunk 0 raw bytes instead of failing.
+	body := strings.Repeat("A", 200*1024)
+	escapedErr := strings.Repeat("\x00", 20*1024) // expands to ~120 KiB in JSON
+	s := newSpool(1, nil)
+	err := s.enqueueChunked(executionResult{
+		ReturnID:     "ret-escaped-1",
+		Operation:    "backup",
+		DeviceUID:    "sr:esc-1",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+		Status:       "succeeded",
+		Error:        escapedErr,
+		Body:         body,
+	}, maxRawChunkBytes)
+	if err != nil {
+		t.Fatalf("expected escaped metadata chunking to succeed, got %v", err)
+	}
+	frames, _ := s.after(0)
+	if len(frames) < 2 {
+		t.Fatalf("expected >= 2 chunks after shrinking chunk 0, got %d", len(frames))
+	}
+	var reassembled []byte
+	for idx, frame := range frames {
+		if len(frame.GetPayload()) > addon.MaxAddonRecordPayloadBytes {
+			t.Fatalf("chunk %d exceeded 256 KiB: %d", idx, len(frame.GetPayload()))
+		}
+		var chunk relayChunk
+		if err := json.Unmarshal(frame.GetPayload(), &chunk); err != nil {
+			t.Fatalf("unmarshal chunk %d: %v", idx, err)
+		}
+		part, err := base64.StdEncoding.DecodeString(chunk.DataB64)
+		if err != nil {
+			t.Fatalf("decode b64 chunk %d: %v", idx, err)
+		}
+		reassembled = append(reassembled, part...)
+	}
+	if string(reassembled) != body {
+		t.Fatalf("reassembled body mismatch after shrink: got %d bytes want %d", len(reassembled), len(body))
+	}
+
+	// 2. Heavily JSON-escaped trace is bounded cleanly to maxTraceJSONBytes.
+	hugeTrace := strings.Repeat("\x00", 40*1024) // ~240 KiB escaped
+	sTrace := newSpool(1, nil)
+	if err := sTrace.enqueueChunked(executionResult{
+		ReturnID:      "ret-trace-esc",
+		Operation:     "backup",
+		DeviceUID:     "sr:esc-2",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		Status:        "succeeded",
+		Body:          "hostname r1\n",
+		TraceRedacted: hugeTrace,
+	}, defaultRawChunkBytes); err != nil {
+		t.Fatalf("expected escaped trace to be trimmed safely, got %v", err)
+	}
+	tFrames, _ := sTrace.after(0)
+	if len(tFrames) != 1 || len(tFrames[0].GetPayload()) > addon.MaxAddonRecordPayloadBytes {
+		t.Fatalf("unexpected trace frame count/size: %d", len(tFrames))
+	}
+
+	// 3. Result requiring > spoolLimit (2048) chunks fails immediately with errResultTooLarge.
+	sTooMany := newSpool(1, nil)
+	tooManyErr := sTooMany.enqueueChunked(executionResult{
+		ReturnID:     "ret-too-many",
+		Operation:    "backup",
+		DeviceUID:    "sr:big-1",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+		Status:       "succeeded",
+		Body:         strings.Repeat("B", (spoolLimit+10)*100),
+	}, 100)
+	if !errors.Is(tooManyErr, errResultTooLarge) {
+		t.Fatalf("expected errResultTooLarge for >2048 chunks, got %v", tooManyErr)
+	}
+
+	// 4. enqueueResultBlocking emits a bounded terminal failure record instead of looping forever.
+	dir := t.TempDir()
+	a := newNCMAddonWithStateDir(nil, dir)
+	done := make(chan struct{})
+	go func() {
+		a.enqueueResultBlocking(executionResult{
+			ReturnID:     "ret-oversized-meta",
+			Operation:    "backup",
+			DeviceUID:    "sr:big-2",
+			ConfigKind:   "running",
+			VendorSyntax: "cisco_ios",
+			Status:       "succeeded",
+			Error:        strings.Repeat("E", 300*1024),
+			Body:         "hostname r1\n",
+		}, defaultRawChunkBytes)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("enqueueResultBlocking did not terminate promptly on oversized result")
+	}
+	failFrames, _ := a.records.after(0)
+	if len(failFrames) != 1 {
+		t.Fatalf("expected 1 terminal failure frame, got %d", len(failFrames))
+	}
+	var failChunk relayChunk
+	if err := json.Unmarshal(failFrames[0].GetPayload(), &failChunk); err != nil {
+		t.Fatalf("unmarshal terminal failure frame: %v", err)
+	}
+	if failChunk.Status != "failed" || failChunk.Error != "result_too_large" || failChunk.DataB64 != "" {
+		t.Fatalf("unexpected terminal failure chunk: %+v", failChunk)
+	}
+}
+
+func TestSSHHandshakeCancellationClosesStalledConn(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	acceptedClosed := make(chan struct{}, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 64)
+				for {
+					if _, err := conn.Read(buf); err != nil {
+						acceptedClosed <- struct{}{}
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	req := commandRequest{Host: "127.0.0.1", Port: port, SSHHostKeyPolicy: hostKeyPolicySkipVerify}
+	creds := resolvedSecrets{Username: "u", Password: "p"}
+	noopVerify := func(_, _, _, _ string) error { return nil }
+
+	// 1. Timeout deadline closes stalled SSH handshake promptly.
+	ctxTimeout, cancelTimeout := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelTimeout()
+	start := time.Now()
+	_, err = defaultDial(ctxTimeout, req, creds, noopVerify)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("timeout took too long: %v", elapsed)
+	}
+	select {
+	case <-acceptedClosed:
+	case <-time.After(time.Second):
+		t.Fatal("stalled server conn was not closed after deadline")
+	}
+
+	// 2. Explicit context cancellation aborts stalled SSH handshake promptly.
+	ctxCancel, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	start = time.Now()
+	_, err = defaultDial(ctxCancel, req, creds, noopVerify)
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected Canceled, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("cancel took too long: %v", elapsed)
+	}
+	select {
+	case <-acceptedClosed:
+	case <-time.After(time.Second):
+		t.Fatal("stalled server conn was not closed after cancel")
+	}
+}
+
+func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
+	dir := t.TempDir()
+	key, keyB64 := testEnvelopeKey()
+
+	started := make(chan string, 3)
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	release3 := make(chan struct{})
+	releases := map[string]chan struct{}{
+		"ret-c1": release1,
+		"ret-c2": release2,
+		"ret-c3": release3,
+	}
+
+	exec := newExecutor(func(_ context.Context, req commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		started <- req.ReturnID
+		<-releases[req.ReturnID]
+		return sessionConn{}, errors.New("done")
+	})
+
+	a := newNCMAddonWithStateDir(exec, dir)
+	cfg2, _ := json.Marshal(map[string]any{
+		"envelope_key_b64":        keyB64,
+		"state_dir":               dir,
+		"max_concurrent_sessions": 2,
+	})
+	if res, err := a.Configure(context.Background(), cfg2); err != nil || !res.Accepted {
+		t.Fatalf("Configure(2) failed: %+v err=%v", res, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	frames := make(chan *addon.RecordReturnFrame, 3)
+	acks, err := a.StreamRecordReturns(ctx, frames)
+	if err != nil {
+		t.Fatalf("StreamRecordReturns: %v", err)
+	}
+
+	send := func(rid string) {
+		req := commandRequest{
+			ReturnID:      rid,
+			Operation:     "backup",
+			DeviceUID:     "sr:dev-" + rid,
+			Host:          "192.0.2.40",
+			ConfigKind:    "running",
+			VendorSyntax:  "cisco_ios",
+			SealedSecrets: mustSeal(t, key, rid, secretBundle{Username: "u", Password: "p"}),
+		}
+		payload, _ := json.Marshal(req)
+		frames <- &addon.RecordReturnFrame{ReturnId: rid, Payload: payload}
+		if ack := <-acks; ack != rid {
+			t.Fatalf("unexpected ack %q want %q", ack, rid)
+		}
+	}
+
+	send("ret-c1")
+	send("ret-c2")
+	<-started
+	<-started
+
+	// Lower concurrency limit to 1 while 2 sessions are already active.
+	cfg1, _ := json.Marshal(map[string]any{
+		"envelope_key_b64":        keyB64,
+		"state_dir":               dir,
+		"max_concurrent_sessions": 1,
+	})
+	if res, err := a.Configure(context.Background(), cfg1); err != nil || !res.Accepted {
+		t.Fatalf("Configure(1) failed: %+v err=%v", res, err)
+	}
+
+	send("ret-c3")
+	select {
+	case id := <-started:
+		t.Fatalf("ret-c3 started while 2 sessions were active (limit=1): %s", id)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Releasing 1 session leaves 1 active (still >= limit 1), so ret-c3 must still wait.
+	close(release1)
+	select {
+	case id := <-started:
+		t.Fatalf("ret-c3 started while 1 session was still active (limit=1): %s", id)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// Releasing the 2nd session drops active to 0 (< limit 1), so ret-c3 proceeds.
+	close(release2)
+	select {
+	case id := <-started:
+		if id != "ret-c3" {
+			t.Fatalf("expected ret-c3 to start, got %s", id)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("ret-c3 did not start after active sessions drained below limit")
+	}
+	close(release3)
+	a.wg.Wait()
+}
+
+func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
+	cfg, key := testConfigWithKey(t)
+	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		return sessionConn{}, errors.New("should_not_dial_on_unsupported_kind")
+	})
+
+	for _, vendor := range []string{"cisco_ios", "cisco_nxos", "arista_eos"} {
+		fsm, err := builtinVendorFSM(vendor, "startup")
+		if err != nil {
+			t.Fatalf("expected %s startup to succeed, got %v", vendor, err)
+		}
+		if !strings.Contains(fsm, "show startup-config") {
+			t.Fatalf("expected %s startup FSM to run show startup-config", vendor)
+		}
+	}
+
+	for _, vendor := range []string{"cisco_iosxr", "juniper_junos", "vyos", "mikrotik_routeros"} {
+		want := "unsupported_config_kind_for_vendor: " + vendor + ":startup"
+		if _, err := builtinVendorFSM(vendor, "startup"); err == nil || err.Error() != want {
+			t.Fatalf("builtinVendorFSM(%s, startup): expected %q, got %v", vendor, want, err)
+		}
+		req := commandRequest{
+			ReturnID:      "ret-startup-" + vendor,
+			Operation:     "backup",
+			DeviceUID:     "sr:1",
+			Host:          "192.0.2.50",
+			ConfigKind:    "startup",
+			VendorSyntax:  vendor,
+			SealedSecrets: mustSeal(t, key, "ret-startup-"+vendor, secretBundle{Username: "u", Password: "p"}),
+		}
+		payload, _ := json.Marshal(req)
+		res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+		if res.Status != "failed" || res.Error != want {
+			t.Fatalf("runReturn(%s, startup): expected failed %q, got status=%s err=%q", vendor, want, res.Status, res.Error)
 		}
 	}
 }

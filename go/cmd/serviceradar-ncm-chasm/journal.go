@@ -18,6 +18,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -58,24 +60,38 @@ type executionJournal struct {
 }
 
 func openExecutionJournal(stateDir string) (*executionJournal, []executionResult, error) {
+	if stateDir == "" {
+		return nil, nil, errors.New("journal_state_dir_required")
+	}
 	j := &executionJournal{
 		entries: map[string]*journalEntry{},
 	}
-	if stateDir != "" {
-		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	j.path = filepath.Join(stateDir, "returns-journal.json")
+	raw, err := os.ReadFile(j.path)
+	if err != nil {
+		if !os.IsNotExist(err) {
 			return nil, nil, err
 		}
-		j.path = filepath.Join(stateDir, "returns-journal.json")
-		raw, err := os.ReadFile(j.path)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, nil, err
+	} else {
+		if len(raw) == 0 {
+			return nil, nil, errors.New("journal_corrupt: empty file")
 		}
-		if len(raw) > 0 {
-			var jf journalFile
-			if err := json.Unmarshal(raw, &jf); err == nil && jf.Entries != nil {
-				j.entries = jf.Entries
+		var jf journalFile
+		if err := json.Unmarshal(raw, &jf); err != nil {
+			return nil, nil, fmt.Errorf("journal_corrupt: %w", err)
+		}
+		if jf.Entries == nil {
+			return nil, nil, errors.New("journal_corrupt: missing entries map")
+		}
+		for id, entry := range jf.Entries {
+			if entry == nil {
+				return nil, nil, fmt.Errorf("journal_corrupt: nil entry for %q", id)
 			}
 		}
+		j.entries = jf.Entries
 	}
 
 	var toRelay []executionResult
@@ -139,13 +155,17 @@ func (j *executionJournal) admit(req commandRequest) (duplicate bool, err error)
 	return false, nil
 }
 
-func (j *executionJournal) unadmit(returnID string) {
+func (j *executionJournal) unadmit(returnID string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if entry, ok := j.entries[returnID]; ok && entry.State == journalStateAdmitted {
 		delete(j.entries, returnID)
-		_ = j.persistLocked()
+		if err := j.persistLocked(); err != nil {
+			j.entries[returnID] = entry
+			return err
+		}
 	}
+	return nil
 }
 
 func (j *executionJournal) markCompleted(res executionResult) error {
@@ -168,23 +188,23 @@ func (j *executionJournal) markCompleted(res executionResult) error {
 	return j.persistLocked()
 }
 
-func (j *executionJournal) markRelayed(returnID string) {
+func (j *executionJournal) markRelayed(returnID string) error {
 	if returnID == "" {
-		return
+		return nil
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 
 	entry, ok := j.entries[returnID]
 	if !ok {
-		return
+		return nil
 	}
 	entry.State = journalStateRelayed
 	entry.UpdatedAt = time.Now().Unix()
 	entry.Result = nil
 
 	j.pruneRelayedLocked()
-	_ = j.persistLocked()
+	return j.persistLocked()
 }
 
 func (j *executionJournal) pruneRelayedLocked() {
@@ -210,7 +230,7 @@ func (j *executionJournal) pruneRelayedLocked() {
 
 func (j *executionJournal) persistLocked() error {
 	if j.path == "" {
-		return nil
+		return errors.New("journal_path_not_configured")
 	}
 	encoded, err := json.Marshal(journalFile{Entries: j.entries})
 	if err != nil {

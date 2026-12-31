@@ -16,22 +16,19 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
 
   @addon_id "ncm"
 
-  @doc "Resolve a single device by canonical UID from inventory."
-  @spec resolve_device(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def resolve_device(device_uid, overrides \\ %{}, opts \\ [])
-      when is_binary(device_uid) and is_map(overrides) do
+  @doc "Resolve a single device strictly from canonical inventory fields."
+  @spec resolve_device(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def resolve_device(device_uid, opts \\ []) when is_binary(device_uid) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_target_resolver))
     device_loader = Keyword.get(opts, :device_loader, &load_device/2)
 
     with {:ok, device} <- device_loader.(device_uid, actor) do
       host =
-        non_blank(Map.get(overrides, :host) || Map.get(overrides, "host")) ||
-          non_blank(device_field(device, :ip)) ||
+        non_blank(device_field(device, :ip)) ||
           non_blank(device_field(device, :hostname))
 
       vendor_syntax =
-        non_blank(Map.get(overrides, :vendor_syntax) || Map.get(overrides, "vendor_syntax")) ||
-          non_blank(get_in(device_field(device, :metadata) || %{}, ["ncm_vendor_syntax"])) ||
+        non_blank(get_in(device_field(device, :metadata) || %{}, ["ncm_vendor_syntax"])) ||
           non_blank(get_in(device_field(device, :metadata) || %{}, ["vendor_syntax"]))
 
       cond do
@@ -47,9 +44,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
              device_uid: device_uid,
              host: host,
              vendor_syntax: String.downcase(String.trim(vendor_syntax)),
-             agent_id:
-               non_blank(Map.get(overrides, :agent_id) || Map.get(overrides, "agent_id")) ||
-                 non_blank(device_field(device, :agent_id)),
+             agent_id: non_blank(device_field(device, :agent_id)),
              gateway_id: non_blank(device_field(device, :gateway_id)),
              partition: non_blank(device_field(device, :partition))
            }}
@@ -67,8 +62,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
     with {:ok, [%{rows: rows}]} <-
            resolver.resolve([%{name: "targets", entity: "devices", query: target_query}], opts) do
       targets =
-        rows
-        |> Enum.reduce_while({:ok, []}, fn row, {:ok, acc} ->
+        Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, acc} ->
           uid = non_blank(row["uid"] || row["device_uid"] || row[:uid] || row[:device_uid])
           host = non_blank(row["ip"] || row["hostname"] || row[:ip] || row[:hostname])
 
@@ -198,8 +192,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
   defp approved_ncm?(%AddonAssignment{
          enabled: true,
          addon_package: %{addon_id: @addon_id, status: :approved}
-       }),
-       do: true
+       }), do: true
 
   defp approved_ncm?(_), do: false
 

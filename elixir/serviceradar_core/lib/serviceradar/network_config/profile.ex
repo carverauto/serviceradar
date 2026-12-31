@@ -92,10 +92,14 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     transport = Ash.Changeset.get_attribute(changeset, :transport)
     vendor = Ash.Changeset.get_attribute(changeset, :vendor_syntax)
     kinds = Ash.Changeset.get_attribute(changeset, :config_kinds) || []
+    port = Ash.Changeset.get_attribute(changeset, :port)
 
     cond do
       transport != "ssh" ->
         {:error, field: :transport, message: "only ssh transport is supported"}
+
+      not is_integer(port) or port < 1 or port > 65_535 ->
+        {:error, field: :port, message: "port must be between 1 and 65535"}
 
       not ChasmCompiler.supported_vendor?(vendor) ->
         {:error, field: :vendor_syntax, message: "unsupported vendor_syntax '#{vendor}'"}
@@ -103,6 +107,11 @@ defmodule ServiceRadar.NetworkConfig.Profile do
       kinds == [] or Enum.any?(kinds, &(&1 not in ["running", "startup"])) ->
         {:error,
          field: :config_kinds, message: "config_kinds must contain only 'running' or 'startup'"}
+
+      "startup" in kinds and not ChasmCompiler.supports_startup_config?(vendor) ->
+        {:error,
+         field: :config_kinds,
+         message: "startup config_kind is not supported for vendor_syntax '#{vendor}'"}
 
       true ->
         :ok

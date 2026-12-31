@@ -70,7 +70,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
     assert unknown_conn.status == 422
   end
 
-  test "AdminSpec OpenAPI document publishes /api/v1/ncm operations" do
+  test "AdminSpec OpenAPI document publishes /api/v1/ncm operations and required query params" do
     doc = AdminSpec.document()
     paths = doc["paths"]
 
@@ -80,5 +80,29 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
     assert get_in(paths, ["/api/v1/ncm/executions", "post"])
     assert get_in(paths, ["/api/v1/ncm/restore", "post"])
     assert get_in(doc, ["components", "schemas", "NcmExecutionRequest"])
+
+    stanza_params = get_in(paths, ["/api/v1/ncm/stanzas", "get", "parameters"])
+    assert Enum.any?(stanza_params, &(&1["name"] == "revision_id" and &1["required"] == true))
+
+    diff_params = get_in(paths, ["/api/v1/ncm/diff", "get", "parameters"])
+    assert Enum.any?(diff_params, &(&1["name"] == "from" and &1["required"] == true))
+    assert Enum.any?(diff_params, &(&1["name"] == "to" and &1["required"] == true))
+    assert Enum.any?(diff_params, &(&1["name"] == "stanza_kind" and &1["required"] == false))
+  end
+
+  test "launch_execution requires explicit target_query when devices list is empty" do
+    admin_scope = %Scope{
+      user: %{id: Ecto.UUID.generate(), role: :admin, email: "admin@example.net"},
+      permissions:
+        MapSet.new([
+          "ncm.configs.view",
+          "ncm.diagnostics.run",
+          "ncm.scripts.execute",
+          "ncm.configs.restore"
+        ])
+    }
+
+    assert {:error, :target_query_required} =
+             Ncm.launch_execution(admin_scope, %{kind: :backup}, [])
   end
 end

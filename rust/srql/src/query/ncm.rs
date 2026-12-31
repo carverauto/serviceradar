@@ -166,7 +166,7 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         ) AS payload \
         FROM drift d\
         {where_sql} \
-        ORDER BY d.captured_at DESC, d.device_uid ASC, d.stanza_kind ASC, d.stanza_key ASC \
+        ORDER BY d.captured_at DESC, d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC \
         LIMIT ? OFFSET ?"
     );
     Ok(BuiltSql { sql, binds })
@@ -343,8 +343,24 @@ mod tests {
                 !sql.contains("row_json"),
                 "query {query} must not use legacy row_json alias: {sql}"
             );
-            assert!(sql.contains(expected_table), "missing {expected_table} in {sql}");
+            assert!(
+                sql.contains(expected_table),
+                "missing {expected_table} in {sql}"
+            );
         }
+    }
+
+    #[test]
+    fn stanzas_sql_orders_deterministically_with_parent_key_and_capture_id() {
+        let (sql, _binds) = to_sql_and_params(&plan_for_query(
+            "in:network_config_stanzas stanza_kind:interface",
+        ))
+        .expect("sql");
+        let expected_order_by = "ORDER BY d.captured_at DESC, d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC";
+        assert!(
+            sql.contains(expected_order_by),
+            "expected deterministic ORDER BY `{expected_order_by}` in: {sql}"
+        );
     }
 
     #[test]

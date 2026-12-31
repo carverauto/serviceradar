@@ -19,7 +19,7 @@
 
 use crate::stanzas::ConfigStanza;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Inline token diff span for paired modified lines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ pub struct StanzaDrift {
     pub previous_body_hash: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SourceLine<'a> {
     text: &'a str,
     has_newline: bool,
@@ -216,40 +216,152 @@ fn split_lines(text: &str) -> Vec<SourceLine<'_>> {
     lines
 }
 
-/// Myers O((N+M)D) line diff with prefix/suffix trimming and bounded edit depth.
+/// Myers O((N+M)D) line diff with prefix/suffix trimming and patience-style
+/// unique-line anchor splitting when a slice exceeds the Myers edit bound.
 fn compute_line_ops<'a>(old: &[SourceLine<'a>], new: &[SourceLine<'a>]) -> Vec<EditOp<'a>> {
-    let mut prefix = 0usize;
-    while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
-        prefix += 1;
-    }
-    let mut old_end = old.len();
-    let mut new_end = new.len();
-    while old_end > prefix && new_end > prefix && old[old_end - 1] == new[new_end - 1] {
-        old_end -= 1;
-        new_end -= 1;
+    const MAX_D: usize = 4096;
+
+    enum Work {
+        Range(usize, usize, usize, usize),
+        EqualRange(usize, usize, usize),
     }
 
     let mut ops = Vec::with_capacity(old.len().max(new.len()));
-    for (i, line) in old[..prefix].iter().enumerate() {
-        ops.push(EditOp::Equal(i + 1, i + 1, *line));
-    }
+    let mut stack = vec![Work::Range(0, old.len(), 0, new.len())];
 
-    let old_mid = &old[prefix..old_end];
-    let new_mid = &new[prefix..new_end];
+    while let Some(item) = stack.pop() {
+        match item {
+            Work::EqualRange(o0, n0, len) => {
+                for k in 0..len {
+                    ops.push(EditOp::Equal(o0 + k + 1, n0 + k + 1, old[o0 + k]));
+                }
+            }
+            Work::Range(mut o0, o1, mut n0, n1) => {
+                while o0 < o1 && n0 < n1 && old[o0] == new[n0] {
+                    ops.push(EditOp::Equal(o0 + 1, n0 + 1, old[o0]));
+                    o0 += 1;
+                    n0 += 1;
+                }
+                let mut om1 = o1;
+                let mut nm1 = n1;
+                while om1 > o0 && nm1 > n0 && old[om1 - 1] == new[nm1 - 1] {
+                    om1 -= 1;
+                    nm1 -= 1;
+                }
+                let suffix_len = o1 - om1;
+                if suffix_len > 0 {
+                    stack.push(Work::EqualRange(om1, nm1, suffix_len));
+                }
 
-    if !old_mid.is_empty() || !new_mid.is_empty() {
-        myers_diff(old_mid, new_mid, prefix, prefix, &mut ops);
-    }
+                let old_mid = &old[o0..om1];
+                let new_mid = &new[n0..nm1];
+                if old_mid.is_empty() {
+                    for (j, line) in new_mid.iter().enumerate() {
+                        ops.push(EditOp::Insert(n0 + j + 1, *line));
+                    }
+                    continue;
+                }
+                if new_mid.is_empty() {
+                    for (i, line) in old_mid.iter().enumerate() {
+                        ops.push(EditOp::Delete(o0 + i + 1, *line));
+                    }
+                    continue;
+                }
 
-    for k in 0..(old.len() - old_end) {
-        ops.push(EditOp::Equal(
-            old_end + k + 1,
-            new_end + k + 1,
-            old[old_end + k],
-        ));
+                if old_mid.len() + new_mid.len() <= MAX_D {
+                    myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D);
+                    continue;
+                }
+
+                let anchors = patience_anchors(old_mid, new_mid);
+                if anchors.is_empty() {
+                    myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D);
+                    continue;
+                }
+
+                // Coalesce consecutive anchors and push gaps/anchors in reverse order.
+                let mut segs: Vec<Work> = Vec::with_capacity(anchors.len() * 2 + 1);
+                let mut cur_o = 0usize;
+                let mut cur_n = 0usize;
+                let mut idx = 0usize;
+                while idx < anchors.len() {
+                    let (a_o, a_n) = anchors[idx];
+                    if cur_o < a_o || cur_n < a_n {
+                        segs.push(Work::Range(o0 + cur_o, o0 + a_o, n0 + cur_n, n0 + a_n));
+                    }
+                    let mut run_len = 1usize;
+                    while idx + run_len < anchors.len()
+                        && anchors[idx + run_len] == (a_o + run_len, a_n + run_len)
+                    {
+                        run_len += 1;
+                    }
+                    segs.push(Work::EqualRange(o0 + a_o, n0 + a_n, run_len));
+                    cur_o = a_o + run_len;
+                    cur_n = a_n + run_len;
+                    idx += run_len;
+                }
+                if cur_o < old_mid.len() || cur_n < new_mid.len() {
+                    segs.push(Work::Range(o0 + cur_o, om1, n0 + cur_n, nm1));
+                }
+                for seg in segs.into_iter().rev() {
+                    stack.push(seg);
+                }
+            }
+        }
     }
 
     ops
+}
+
+fn patience_anchors<'a>(old: &[SourceLine<'a>], new: &[SourceLine<'a>]) -> Vec<(usize, usize)> {
+    let mut old_counts: HashMap<SourceLine<'a>, usize> = HashMap::with_capacity(old.len());
+    for line in old {
+        *old_counts.entry(*line).or_insert(0) += 1;
+    }
+
+    let mut new_counts: HashMap<SourceLine<'a>, usize> = HashMap::with_capacity(new.len());
+    let mut new_pos: HashMap<SourceLine<'a>, usize> = HashMap::with_capacity(new.len());
+    for (j, line) in new.iter().enumerate() {
+        *new_counts.entry(*line).or_insert(0) += 1;
+        new_pos.insert(*line, j);
+    }
+
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, line) in old.iter().enumerate() {
+        if old_counts.get(line) == Some(&1)
+            && new_counts.get(line) == Some(&1)
+            && let Some(&j) = new_pos.get(line)
+        {
+            pairs.push((i, j));
+        }
+    }
+    if pairs.is_empty() {
+        return pairs;
+    }
+
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev: Vec<Option<usize>> = vec![None; pairs.len()];
+    for idx in 0..pairs.len() {
+        let target = pairs[idx].1;
+        let pos = tails.partition_point(|&ti| pairs[ti].1 < target);
+        if pos > 0 {
+            prev[idx] = Some(tails[pos - 1]);
+        }
+        if pos == tails.len() {
+            tails.push(idx);
+        } else {
+            tails[pos] = idx;
+        }
+    }
+
+    let mut anchors = Vec::with_capacity(tails.len());
+    let mut cur = tails.last().copied();
+    while let Some(idx) = cur {
+        anchors.push(pairs[idx]);
+        cur = prev[idx];
+    }
+    anchors.reverse();
+    anchors
 }
 
 fn myers_diff<'a>(
@@ -258,6 +370,7 @@ fn myers_diff<'a>(
     old_offset: usize,
     new_offset: usize,
     out: &mut Vec<EditOp<'a>>,
+    max_bound: usize,
 ) {
     let n = old.len();
     let m = new.len();
@@ -274,8 +387,7 @@ fn myers_diff<'a>(
         return;
     }
 
-    const MAX_D: usize = 4096;
-    let max_d = (n + m).min(MAX_D);
+    let max_d = (n + m).min(max_bound);
     let v_offset = max_d as isize;
     let mut v = vec![0usize; 2 * max_d + 1];
     let mut trace: Vec<Vec<usize>> = Vec::new();
@@ -343,7 +455,11 @@ fn myers_diff<'a>(
         while x > prev_x && y > prev_y {
             x -= 1;
             y -= 1;
-            rev_ops.push(EditOp::Equal(old_offset + x + 1, new_offset + y + 1, old[x]));
+            rev_ops.push(EditOp::Equal(
+                old_offset + x + 1,
+                new_offset + y + 1,
+                old[x],
+            ));
         }
 
         if x == prev_x {
@@ -358,7 +474,11 @@ fn myers_diff<'a>(
     while x > 0 && y > 0 {
         x -= 1;
         y -= 1;
-        rev_ops.push(EditOp::Equal(old_offset + x + 1, new_offset + y + 1, old[x]));
+        rev_ops.push(EditOp::Equal(
+            old_offset + x + 1,
+            new_offset + y + 1,
+            old[x],
+        ));
     }
 
     rev_ops.reverse();

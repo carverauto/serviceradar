@@ -78,10 +78,12 @@ defmodule ServiceRadar.NetworkConfig.Script do
   end
 
   defp validate_script(changeset) do
+    cli_template = Ash.Changeset.get_attribute(changeset, :cli_template) || ""
     vars = Ash.Changeset.get_attribute(changeset, :variables) || []
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
 
-    with :ok <- ChasmCompiler.validate_variable_definitions(vars) do
+    with :ok <- ChasmCompiler.validate_variable_definitions(vars),
+         :ok <- ChasmCompiler.validate_template_references(cli_template, vars) do
       cond do
         syntaxes == [] ->
           {:error, field: :vendor_syntaxes, message: "at least one vendor_syntax is required"}

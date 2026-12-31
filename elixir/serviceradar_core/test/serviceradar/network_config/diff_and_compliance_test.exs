@@ -2,6 +2,7 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CredentialResolver
@@ -26,7 +27,7 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert diff["unified_patch"] =~ "-no ip http server"
     assert diff["unified_patch"] =~ "+ip http server"
     assert [%{"lines" => lines} | _] = diff["hunks"]
-    assert Enum.any?(lines, &(length(&1["word_spans"]) > 0))
+    assert Enum.any?(lines, &(&1["word_spans"] != []))
   end
 
   if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
@@ -73,18 +74,40 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     @tag skip: "network_config_nif compilation is disabled"
   end
 
-  test "compliance pack rejects negated ntp/syslog and invalid rules via NIF" do
+  test "compliance pack rejects negated directives, checks AAA/secrets/SNMP, and validates wire types via NIF" do
     pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "cisco-eos-mgmt-hardening"))
 
-    ok_cfg = "no ip http server\nntp server 192.0.2.123\nlogging host 198.51.100.10\n"
-    negated_cfg = "no ip http server\nno ntp server 192.0.2.123\nno logging console\n"
+    ok_cfg =
+      Enum.join(
+        [
+          "no ip http server",
+          "aaa new-model",
+          "service password-encryption",
+          "ntp server 192.0.2.123",
+          "logging host 198.51.100.10"
+        ],
+        "\n"
+      ) <> "\n"
+
+    negated_cfg =
+      Enum.join(
+        [
+          "no ip http server",
+          "aaa new-model",
+          "service password-encryption",
+          "no ntp server 192.0.2.123",
+          "no logging console",
+          "snmp-server community public RO"
+        ],
+        "\n"
+      ) <> "\n"
 
     assert {:ok, ok_eval} = Compliance.evaluate(ok_cfg, [], pack.rules)
     assert ok_eval["status"] == "compliant"
 
     assert {:ok, neg_eval} = Compliance.evaluate(negated_cfg, [], pack.rules)
     assert neg_eval["status"] == "non_compliant"
-    assert neg_eval["failed_count"] == 2
+    assert neg_eval["failed_count"] == 3
 
     invalid_rule = [
       %{
@@ -100,6 +123,64 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     ]
 
     assert {:error, _} = Compliance.evaluate(ok_cfg, [], invalid_rule)
+
+    bad_title = [%{hd(pack.rules) | "title" => 42}]
+    assert {:error, _} = Compliance.validate_rules(bad_title)
+  end
+
+  if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
+    @tag skip: "network_config_nif compilation is disabled"
+  end
+
+  test "junos compliance pack evaluates brace and set syntax accurately" do
+    pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "junos-vyos-mgmt-hardening"))
+
+    junos_brace_ok = """
+    system {
+      services {
+        ssh;
+      }
+      ntp {
+        server 192.0.2.123;
+      }
+    }
+    """
+
+    junos_brace_bad = """
+    system {
+      services {
+        telnet;
+      }
+      ntp {
+      }
+    }
+    snmp {
+      community public {
+        authorization read-only;
+      }
+    }
+    """
+
+    junos_set_ok = """
+    set system services ssh
+    set system ntp server 192.0.2.123
+    """
+
+    junos_set_bad = """
+    set system services telnet
+    set system ntp server 192.0.2.123
+    set snmp community private authorization read-only
+    """
+
+    assert {:ok, %{"status" => "compliant"}} = Compliance.evaluate(junos_brace_ok, [], pack.rules)
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 3}} =
+             Compliance.evaluate(junos_brace_bad, [], pack.rules)
+
+    assert {:ok, %{"status" => "compliant"}} = Compliance.evaluate(junos_set_ok, [], pack.rules)
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 2}} =
+             Compliance.evaluate(junos_set_bad, [], pack.rules)
   end
 
   test "orchestrator deterministic return_id, canary gating, and canary failure halt" do
@@ -138,13 +219,15 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert [] = Orchestrator.eligible_targets(failed_canary, exec)
   end
 
-  test "CredentialResolver selects scoped rule per device group and fails closed when unmatched" do
+  test "CredentialResolver enforces string auth_method, broker JSON payload, and explicit-rule eligibility" do
     rule_a = %NetworkCredentialRule{
       id: Ecto.UUID.generate(),
       enabled: true,
       priority: 10,
       provider: "ncm",
-      auth_method: :username_password,
+      auth_method: "username_password",
+      purpose: "ncm_config",
+      allowed_ports: [22],
       scope_type: :agent,
       scope_value: "agent-west",
       secret_id: "sec-west",
@@ -155,8 +238,10 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
       id: Ecto.UUID.generate(),
       enabled: true,
       priority: 10,
-      provider: "ncm",
-      auth_method: :username_password,
+      provider: "ssh",
+      auth_method: "ssh_private_key",
+      purpose: "ssh",
+      allowed_ports: [22],
       scope_type: :agent,
       scope_value: "agent-east",
       secret_id: "sec-east",
@@ -166,19 +251,79 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     opts = [
       rules_loader: fn _actor -> {:ok, [rule_a, rule_b]} end,
       target_matcher: fn _rule, _ctx -> true end,
-      secret_resolver: fn sid, _opts ->
-        {:ok, %{secret: %{username: "user-" <> sid}, value: "pw-" <> sid}}
+      secret_resolver: fn
+        "sec-east", _opts ->
+          {:ok,
+           %{
+             secret: %NetworkCredentialSecret{username: "netops-east"},
+             value:
+               Jason.encode!(%{
+                 "private_key" =>
+                   "-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----"
+               })
+           }}
+
+        sid, _opts ->
+          {:ok,
+           %{
+             secret: %NetworkCredentialSecret{username: "user-" <> sid},
+             value: Jason.encode!(%{"password" => "pw-" <> sid})
+           }}
       end
     ]
 
-    assert {:ok, %{rule_id: id_b, username: "user-sec-east", password: returned}} =
+    assert {:ok,
+            %{
+              rule_id: id_b,
+              username: "netops-east",
+              password: "",
+              private_key_pem: pem
+            }} =
              CredentialResolver.resolve_for_target(
-               %{device_uid: "sr:east-1", agent_id: "agent-east"},
+               %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22},
                opts
              )
 
     assert id_b == rule_b.id
-    assert returned == "pw-" <> rule_b.secret_id
+    assert pem =~ "BEGIN OPENSSH PRIVATE KEY"
+
+    # Explicit rule still enforces provider, target_query, purpose, and allowed_ports.
+    assert {:error, {:credential_rule_port_not_allowed, 2222}} =
+             CredentialResolver.resolve_for_target(
+               %{
+                 device_uid: "sr:east-1",
+                 agent_id: "agent-east",
+                 port: 2222,
+                 credential_rule_id: rule_b.id
+               },
+               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, rule_b} end)
+             )
+
+    assert {:error, :credential_rule_target_mismatch} =
+             CredentialResolver.resolve_for_target(
+               %{
+                 device_uid: "sr:east-1",
+                 agent_id: "agent-east",
+                 port: 22,
+                 credential_rule_id: rule_b.id
+               },
+               opts
+               |> Keyword.put(:rule_loader, fn _id, _opts -> {:ok, rule_b} end)
+               |> Keyword.put(:target_matcher, fn _r, _c -> false end)
+             )
+
+    wrong_provider = %{rule_b | provider: "snmp"}
+
+    assert {:error, {:unsupported_credential_provider, "snmp"}} =
+             CredentialResolver.resolve_for_target(
+               %{
+                 device_uid: "sr:east-1",
+                 agent_id: "agent-east",
+                 port: 22,
+                 credential_rule_id: wrong_provider.id
+               },
+               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, wrong_provider} end)
+             )
 
     assert {:error, :no_matching_credential_rule} =
              CredentialResolver.resolve_for_target(
@@ -190,7 +335,10 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
   test "ProfileScheduler.due?/2 honors enabled flag and cron window" do
     now = ~U[2026-12-31 12:05:00Z]
 
-    assert ProfileScheduler.due?(%{enabled: true, schedule_cron: "0 * * * *", last_run_at: nil}, now)
+    assert ProfileScheduler.due?(
+             %{enabled: true, schedule_cron: "0 * * * *", last_run_at: nil},
+             now
+           )
 
     assert ProfileScheduler.due?(
              %{enabled: true, schedule_cron: "0 * * * *", last_run_at: ~U[2026-12-31 11:30:00Z]},
@@ -202,7 +350,10 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
              now
            )
 
-    refute ProfileScheduler.due?(%{enabled: false, schedule_cron: "* * * * *", last_run_at: nil}, now)
+    refute ProfileScheduler.due?(
+             %{enabled: false, schedule_cron: "* * * * *", last_run_at: nil},
+             now
+           )
   end
 
   test "RBAC catalog defines explicit NCM keys and denies viewers verbatim config reads" do

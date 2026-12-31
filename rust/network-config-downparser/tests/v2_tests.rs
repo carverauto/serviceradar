@@ -195,11 +195,7 @@ fn diff_handles_large_files_zero_context_anchors_and_trailing_newlines() {
     big_b[0] = "line-1-new".to_string();
     big_a[2000] = "line-2001-old".to_string();
     big_b[2000] = "line-2001-new".to_string();
-    let big_diff = diff_configs(
-        &(big_a.join("\n") + "\n"),
-        &(big_b.join("\n") + "\n"),
-        0,
-    );
+    let big_diff = diff_configs(&(big_a.join("\n") + "\n"), &(big_b.join("\n") + "\n"), 0);
     assert_eq!(big_diff.lines_added, 2);
     assert_eq!(big_diff.lines_removed, 2);
 
@@ -215,7 +211,11 @@ fn diff_handles_large_files_zero_context_anchors_and_trailing_newlines() {
     let nl_diff = diff_configs("hostname sw01\n", "hostname sw01", 0);
     assert_eq!(nl_diff.lines_added, 1);
     assert_eq!(nl_diff.lines_removed, 1);
-    assert!(nl_diff.unified_patch.contains("\\ No newline at end of file"));
+    assert!(
+        nl_diff
+            .unified_patch
+            .contains("\\ No newline at end of file")
+    );
 
     let s1 = parse_v2(rev1, Some("cisco_ios")).stanzas;
     let s2 = parse_v2(
@@ -311,4 +311,191 @@ fn compliance_validates_rules_and_distinguishes_negated_directives() {
         remediation: None,
     };
     assert!(evaluate_compliance(compliant_cfg, &[], &[bad_match_kind]).is_err());
+}
+
+#[test]
+fn interleaved_set_stanzas_remain_contiguous_and_verbatim() {
+    let cfg = concat!(
+        "set interfaces ge-0/0/1 unit 0 description \"Uplink\"\r\n",
+        "set protocols bgp group CORE peer-as 64498\r\n",
+        "set interfaces ge-0/0/1 unit 0 family inet address 192.0.2.10/30\r\n",
+        "\r\n",
+        "set interfaces ge-0/0/1 unit 0 family inet6 address 2001:db8:1::1/64\r\n",
+        "set protocols bgp group CORE neighbor 198.51.100.2\r\n",
+    );
+    let raw_lines: Vec<&str> = cfg.trim_end_matches('\n').split('\n').collect();
+    let parsed = parse_v2(cfg, Some("juniper_junos"));
+
+    assert_eq!(parsed.stanzas.len(), 5);
+    let mut identities = HashSet::new();
+    for stanza in &parsed.stanzas {
+        let id = (
+            stanza.stanza_kind.clone(),
+            stanza.parent_stanza_key.clone(),
+            stanza.stanza_key.clone(),
+        );
+        assert!(
+            identities.insert(id.clone()),
+            "duplicate stanza identity emitted: {id:?}"
+        );
+        let start = (stanza.line_start - 1) as usize;
+        let end = stanza.line_end as usize;
+        let expected_body = raw_lines[start..end].join("\n");
+        assert_eq!(
+            stanza.body, expected_body,
+            "stanza {:?} body must exactly match lines {}..={}",
+            stanza.stanza_key, stanza.line_start, stanza.line_end
+        );
+    }
+
+    assert_eq!(parsed.interface_facts.len(), 1);
+    let fact = &parsed.interface_facts[0];
+    assert_eq!(fact.if_name, "ge-0/0/1");
+    assert_eq!(fact.description.as_deref(), Some("Uplink"));
+    assert_eq!(fact.ipv4_prefix.as_deref(), Some("192.0.2.8/30"));
+    assert_eq!(fact.ipv6_prefix.as_deref(), Some("2001:db8:1::/64"));
+}
+
+#[test]
+fn junos_brace_interfaces_emit_child_stanzas_and_facts() {
+    let cfg = concat!(
+        "interfaces {\n",
+        "    ge-0/0/1 {\n",
+        "        description \"Transit uplink\";\n",
+        "        unit 0 {\n",
+        "            vlan-id 100;\n",
+        "            family inet {\n",
+        "                address 192.0.2.10/30 {\n",
+        "                    primary;\n",
+        "                }\n",
+        "            }\n",
+        "            family inet6 {\n",
+        "                address 2001:db8:1::1/64;\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "    lo0 {\n",
+        "        description \"Router loopback\";\n",
+        "        unit 0 {\n",
+        "            family inet {\n",
+        "                address 203.0.113.1/32;\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "    ge-0/0/2 {\n",
+        "        disable;\n",
+        "    }\n",
+        "}\n",
+    );
+
+    let parsed = parse_v2(cfg, None);
+    assert_eq!(parsed.vendor_syntax, "juniper_junos");
+
+    let ge1_stanza = parsed
+        .stanzas
+        .iter()
+        .find(|s| {
+            s.stanza_kind == "interface"
+                && s.parent_stanza_key.as_deref() == Some("interface:interfaces")
+                && s.stanza_key == "ge-0/0/1"
+        })
+        .expect("ge-0/0/1 child interface stanza");
+    let ge1_facts: serde_json::Value =
+        serde_json::from_str(&ge1_stanza.facts_json).expect("valid facts JSON");
+    assert_eq!(ge1_facts["description"], "Transit uplink");
+    assert_eq!(ge1_facts["ipv4_prefix"], "192.0.2.8/30");
+    assert_eq!(ge1_facts["ipv6_prefix"], "2001:db8:1::/64");
+    assert_eq!(ge1_facts["vlan"], 100);
+    assert_eq!(ge1_facts["shutdown"], false);
+
+    let container = parsed
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "interface" && s.stanza_key == "interfaces")
+        .expect("interfaces container stanza");
+    let container_facts: serde_json::Value =
+        serde_json::from_str(&container.facts_json).expect("valid facts JSON");
+    assert!(container_facts.get("ipv4_prefix").is_none());
+
+    assert_eq!(parsed.interface_facts.len(), 3);
+    let ge1 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/1")
+        .expect("ge-0/0/1 fact");
+    assert_eq!(ge1.description.as_deref(), Some("Transit uplink"));
+    assert_eq!(ge1.ipv4_prefix.as_deref(), Some("192.0.2.8/30"));
+    assert_eq!(ge1.ipv6_prefix.as_deref(), Some("2001:db8:1::/64"));
+    assert_eq!(ge1.vlan, Some(100));
+    assert!(!ge1.shutdown);
+
+    let lo0 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "lo0")
+        .expect("lo0 fact");
+    assert_eq!(lo0.description.as_deref(), Some("Router loopback"));
+    assert_eq!(lo0.ipv4_prefix.as_deref(), Some("203.0.113.1/32"));
+
+    let ge2 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/2")
+        .expect("ge-0/0/2 fact");
+    assert!(ge2.shutdown);
+}
+
+#[test]
+fn diff_preserves_interior_anchors_above_myers_bound() {
+    let mut old_lines: Vec<String> = Vec::with_capacity(4250);
+    let mut new_lines: Vec<String> = Vec::with_capacity(4250);
+
+    for i in 0..2100 {
+        old_lines.push(format!(
+            "set firewall filter OLD-PRE term t{i} then discard"
+        ));
+        new_lines.push(format!("set firewall filter NEW-PRE term t{i} then accept"));
+    }
+    for i in 0..50 {
+        let anchor = format!("set interfaces ge-0/0/{i} unit 0 description \"anchor-{i}\"");
+        old_lines.push(anchor.clone());
+        new_lines.push(anchor);
+    }
+    for i in 0..2100 {
+        old_lines.push(format!(
+            "set firewall filter OLD-POST term t{i} then discard"
+        ));
+        new_lines.push(format!(
+            "set firewall filter NEW-POST term t{i} then accept"
+        ));
+    }
+
+    let diff = diff_configs(
+        &(old_lines.join("\n") + "\n"),
+        &(new_lines.join("\n") + "\n"),
+        1,
+    );
+    assert_eq!(diff.lines_removed, 4200);
+    assert_eq!(diff.lines_added, 4200);
+    for hunk in &diff.hunks {
+        for line in &hunk.lines {
+            if line.text.contains("anchor-") {
+                assert_eq!(
+                    line.kind, "context",
+                    "interior anchor line must not be marked added/removed: {line:?}"
+                );
+            }
+        }
+    }
+
+    // Large file (5,000 lines) with only first and last lines changed reports +2 / -2.
+    let mut big_a: Vec<String> = (1..=5000).map(|i| format!("rule-{i}")).collect();
+    let mut big_b = big_a.clone();
+    big_a[0] = "rule-1-old".to_string();
+    big_b[0] = "rule-1-new".to_string();
+    big_a[4999] = "rule-5000-old".to_string();
+    big_b[4999] = "rule-5000-new".to_string();
+    let big_diff = diff_configs(&(big_a.join("\n") + "\n"), &(big_b.join("\n") + "\n"), 0);
+    assert_eq!(big_diff.lines_added, 2);
+    assert_eq!(big_diff.lines_removed, 2);
 }

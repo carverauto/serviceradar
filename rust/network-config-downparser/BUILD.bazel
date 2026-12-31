@@ -34,5 +34,8 @@ rust_test(
     srcs = ["tests/v2_tests.rs"],
     crate_root = "tests/v2_tests.rs",
     edition = "2024",
-    deps = [":network_config_downparser"],
+    deps = [":network_config_downparser"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
 )

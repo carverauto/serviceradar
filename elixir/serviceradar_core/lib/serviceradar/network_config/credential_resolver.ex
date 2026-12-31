@@ -7,11 +7,13 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   Resolution order:
   1. Explicit `credential_rule_id` (from profile or execution metadata) if bound.
   2. Enabled `NetworkCredentialRule` rows for SSH (`provider in ["ncm", "ssh"]`,
-     `auth_method in [:ssh_private_key, :username_password]`), ordered by
-     `(priority ASC, inserted_at ASC)`, matching the target's edge scope AND
-     `target_query`.
+     `auth_method in ["ssh_private_key", "username_password"]`), ordered by
+     `(priority ASC, inserted_at ASC)`.
 
-  Fails closed when no matching rule exists or secret resolution fails.
+  Every rule selection (explicit or automatic) enforces canonical eligibility:
+  enabled flag, provider, persisted string `auth_method`, `purpose`, edge scope,
+  `allowed_ports`, and SRQL `target_query` membership. Fails closed when no
+  matching rule exists or secret resolution fails.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -22,7 +24,8 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   require Ash.Query
 
   @allowed_providers ["ncm", "ssh"]
-  @allowed_auth_methods [:ssh_private_key, :username_password]
+  @allowed_auth_methods ["ssh_private_key", "username_password"]
+  @allowed_purposes ["ncm", "ncm_config", "ncm_backup", "ssh", "config_management"]
 
   @type resolved_ssh :: %{
           rule_id: String.t(),
@@ -43,7 +46,7 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
            find_matching_rule(explicit_rule_id, target_ctx, actor, opts),
          {:ok, resolved} <-
            resolve_secret(rule, actor, opts) do
-      {:ok, build_ssh_credentials(rule, resolved, target_ctx)}
+      build_ssh_credentials(rule, resolved, target_ctx)
     end
   end
 
@@ -52,11 +55,9 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
     rule_loader = Keyword.get(opts, :rule_loader, &NetworkCredentialRule.get_by_id/2)
 
     with {:ok, %NetworkCredentialRule{} = rule} <- rule_loader.(rule_id, actor: actor),
-         :ok <- validate_rule_eligible(rule),
-         true <- rule_matches_scope?(rule, target_ctx) do
+         :ok <- validate_rule_for_target(rule, target_ctx, opts) do
       {:ok, rule}
     else
-      false -> {:error, :credential_rule_scope_mismatch}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :credential_rule_not_found}
     end
@@ -67,10 +68,9 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
     with {:ok, rules} <- rules_loader.(actor) do
       rules
-      |> Enum.filter(&(&1.enabled == true and &1.auth_method in @allowed_auth_methods))
       |> Enum.sort_by(&{&1.priority || 100, &1.inserted_at})
       |> Enum.find(fn rule ->
-        rule_matches_scope?(rule, target_ctx) and rule_matches_target_query?(rule, target_ctx, opts)
+        validate_rule_for_target(rule, target_ctx, opts) == :ok
       end)
       |> case do
         %NetworkCredentialRule{} = matched -> {:ok, matched}
@@ -83,20 +83,49 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
     NetworkCredentialRule
     |> Ash.Query.filter(
       enabled == true and provider in ^@allowed_providers and
-        auth_method in ^@allowed_auth_methods
+        auth_method in ^@allowed_auth_methods and purpose in ^@allowed_purposes
     )
     |> Ash.Query.sort(priority: :asc, inserted_at: :asc)
     |> Ash.read(actor: actor)
   end
 
-  defp validate_rule_eligible(%NetworkCredentialRule{enabled: false}),
-    do: {:error, :credential_rule_disabled}
+  defp validate_rule_for_target(%NetworkCredentialRule{} = rule, target_ctx, opts) do
+    cond do
+      rule.enabled != true ->
+        {:error, :credential_rule_disabled}
 
-  defp validate_rule_eligible(%NetworkCredentialRule{auth_method: method})
-       when method not in @allowed_auth_methods,
-       do: {:error, {:unsupported_auth_method, method}}
+      rule.provider not in @allowed_providers ->
+        {:error, {:unsupported_credential_provider, rule.provider}}
 
-  defp validate_rule_eligible(%NetworkCredentialRule{}), do: :ok
+      rule.auth_method not in @allowed_auth_methods ->
+        {:error, {:unsupported_auth_method, rule.auth_method}}
+
+      not rule_matches_purpose?(rule, target_ctx) ->
+        {:error, {:credential_rule_purpose_mismatch, rule.purpose}}
+
+      not rule_matches_scope?(rule, target_ctx) ->
+        {:error, :credential_rule_scope_mismatch}
+
+      not rule_matches_port?(rule, target_ctx) ->
+        {:error, {:credential_rule_port_not_allowed, effective_port(rule, target_ctx)}}
+
+      not rule_matches_target_query?(rule, target_ctx, opts) ->
+        {:error, :credential_rule_target_mismatch}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp rule_matches_purpose?(%NetworkCredentialRule{purpose: purpose}, target_ctx) do
+    case Map.get(target_ctx, :purpose) do
+      expected when is_binary(expected) and expected != "" ->
+        purpose == expected
+
+      _ ->
+        purpose in @allowed_purposes
+    end
+  end
 
   @doc false
   def rule_matches_scope?(%NetworkCredentialRule{} = rule, target_ctx) do
@@ -104,26 +133,47 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
     case rule.scope_type do
       :device ->
-        Map.get(target_ctx, :device_uid) == scope_value
+        is_binary(scope_value) and scope_value != "" and
+          Map.get(target_ctx, :device_uid) == scope_value
 
       :agent ->
-        Map.get(target_ctx, :agent_id) == scope_value
+        is_binary(scope_value) and scope_value != "" and
+          Map.get(target_ctx, :agent_id) == scope_value
 
       :gateway ->
-        Map.get(target_ctx, :gateway_id) == scope_value
+        is_binary(scope_value) and scope_value != "" and
+          Map.get(target_ctx, :gateway_id) == scope_value
 
       :partition ->
-        Map.get(target_ctx, :partition) == scope_value
+        is_binary(scope_value) and scope_value != "" and
+          Map.get(target_ctx, :partition) == scope_value
 
       :pool ->
-        Map.get(target_ctx, :pool_id) == scope_value
-
-      nil ->
-        true
+        is_binary(scope_value) and scope_value != "" and
+          Map.get(target_ctx, :pool_id) == scope_value
 
       _ ->
         false
     end
+  end
+
+  defp rule_matches_port?(%NetworkCredentialRule{allowed_ports: ports}, target_ctx)
+       when is_list(ports) and ports != [] do
+    effective = Map.get(target_ctx, :port) || hd(ports)
+    is_integer(effective) and effective in ports
+  end
+
+  defp rule_matches_port?(%NetworkCredentialRule{}, target_ctx) do
+    port = Map.get(target_ctx, :port)
+    is_nil(port) or (is_integer(port) and port >= 1 and port <= 65_535)
+  end
+
+  defp effective_port(%NetworkCredentialRule{allowed_ports: [p | _]}, target_ctx) do
+    Map.get(target_ctx, :port) || p
+  end
+
+  defp effective_port(%NetworkCredentialRule{}, target_ctx) do
+    Map.get(target_ctx, :port) || 22
   end
 
   defp rule_matches_target_query?(%NetworkCredentialRule{} = rule, target_ctx, opts) do
@@ -152,25 +202,68 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   end
 
   defp build_ssh_credentials(rule, resolved, target_ctx) do
-    username =
-      get_in(resolved, [:secret, :username]) ||
-        (is_struct(resolved[:secret]) and Map.get(resolved.secret, :username)) || ""
+    payload = parse_broker_payload(Map.get(resolved, :value))
+    secret_struct = Map.get(resolved, :secret)
 
-    default_port =
-      case rule.allowed_ports do
-        [p | _] when is_integer(p) and p > 0 -> p
-        _ -> 22
+    username =
+      non_blank(Map.get(payload, "username")) ||
+        non_blank(is_map(secret_struct) && Map.get(secret_struct, :username)) ||
+        ""
+
+    password =
+      if rule.auth_method == "username_password" do
+        Map.get(payload, "password") || Map.get(payload, :scalar) || ""
+      else
+        ""
       end
 
-    %{
-      rule_id: rule.id,
-      username: username,
-      password: if(rule.auth_method == :username_password, do: resolved.value || "", else: ""),
-      private_key_pem:
-        if(rule.auth_method == :ssh_private_key, do: resolved.value || "", else: ""),
-      ssh_host_key_policy: to_string(rule.ssh_host_key_policy || :known_hosts),
-      expected_host_key: get_in(rule.metadata || %{}, ["expected_host_key"]) || "",
-      port: Map.get(target_ctx, :port) || default_port
-    }
+    private_key_pem =
+      if rule.auth_method == "ssh_private_key" do
+        Map.get(payload, "private_key") ||
+          Map.get(payload, "private_key_pem") ||
+          Map.get(payload, :scalar) ||
+          ""
+      else
+        ""
+      end
+
+    cond do
+      username == "" ->
+        {:error, :missing_credential_username}
+
+      rule.auth_method == "username_password" and password == "" ->
+        {:error, :missing_credential_password}
+
+      rule.auth_method == "ssh_private_key" and private_key_pem == "" ->
+        {:error, :missing_credential_private_key}
+
+      true ->
+        {:ok,
+         %{
+           rule_id: rule.id,
+           username: username,
+           password: password,
+           private_key_pem: private_key_pem,
+           ssh_host_key_policy: to_string(rule.ssh_host_key_policy || :known_hosts),
+           expected_host_key: get_in(rule.metadata || %{}, ["expected_host_key"]) || "",
+           port: effective_port(rule, target_ctx)
+         }}
+    end
   end
+
+  defp parse_broker_payload(value) when is_binary(value) and value != "" do
+    case Jason.decode(value) do
+      {:ok, map} when is_map(map) -> map
+      _ -> %{scalar: value}
+    end
+  end
+
+  defp parse_broker_payload(_), do: %{}
+
+  defp non_blank(val) when is_binary(val) do
+    trimmed = String.trim(val)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_blank(_), do: nil
 end

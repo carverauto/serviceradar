@@ -209,6 +209,18 @@ func (e *executor) runReturn(
 		}
 	}
 
+	if _, err := showCommandFor(req.VendorSyntax, profile, req.ConfigKind); err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        err.Error(),
+		}
+	}
+
 	bundle, err := unsealSecrets(cfg.EnvelopeKeyB64, req.ReturnID, req.SealedSecrets)
 	if err != nil {
 		return executionResult{
@@ -264,7 +276,13 @@ func (e *executor) runReturn(
 			Error:        redactAllSecrets(err.Error(), creds),
 		}
 	}
-	defer conn.Close()
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer func() {
+		stopClose()
+		_ = conn.Close()
+	}()
 
 	capture := newSessionCapture(conn)
 	buf := &chasm.Buffer{
@@ -352,8 +370,7 @@ func (e *executor) runLiteralRestore(
 	creds resolvedSecrets,
 	verify hostKeyVerifier,
 ) executionResult {
-	body, err := decodeRestoreBody(req.RestoreBodyGzipB64, req.RestoreBodySHA256)
-	if err != nil {
+	if err := validateRestoreSupport(req.VendorSyntax, profile); err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -361,23 +378,39 @@ func (e *executor) runLiteralRestore(
 			ConfigKind:   req.ConfigKind,
 			VendorSyntax: req.VendorSyntax,
 			Status:       "failed",
-			Error:        redactAllSecrets(err.Error(), creds),
+			Error:        err.Error(),
+		}
+	}
+
+	body, err := decodeRestoreBody(req.RestoreBodyGzipB64, req.RestoreBodySHA256)
+	if err != nil {
+		return failedRestoreResult(req, "", err, "", creds)
+	}
+
+	vendorKey := strings.ToLower(strings.TrimSpace(req.VendorSyntax))
+	if vendorKey == "juniper_junos" && isSetFormat(body) {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        "unsupported_restore_format: juniper_junos:set",
 		}
 	}
 
 	conn, err := e.dial(ctx, req, creds, verify)
 	if err != nil {
-		return executionResult{
-			ReturnID:     req.ReturnID,
-			Operation:    req.Operation,
-			DeviceUID:    req.DeviceUID,
-			ConfigKind:   req.ConfigKind,
-			VendorSyntax: req.VendorSyntax,
-			Status:       "failed",
-			Error:        redactAllSecrets(err.Error(), creds),
-		}
+		return failedRestoreResult(req, "", err, "", creds)
 	}
-	defer conn.Close()
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer func() {
+		stopClose()
+		_ = conn.Close()
+	}()
 
 	promptRE, err := regexp.Compile(profile.PromptRegex)
 	if err != nil {
@@ -431,16 +464,12 @@ func (e *executor) runLiteralRestore(
 		}
 	}
 
-	switch strings.ToLower(strings.TrimSpace(req.VendorSyntax)) {
+	switch vendorKey {
 	case "juniper_junos":
 		if err := sendAndWait(profile.EnterConfig+"\n", cfgPromptRE); err != nil {
 			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
 		}
-		loadCmd := "load override terminal\n"
-		if isSetFormat(body) {
-			loadCmd = "load set terminal\n"
-		}
-		if _, err := io.WriteString(conn, loadCmd); err != nil {
+		if _, err := io.WriteString(conn, "load override terminal\n"); err != nil {
 			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
 		}
 		if _, err := io.WriteString(conn, body); err != nil {
@@ -460,28 +489,7 @@ func (e *executor) runLiteralRestore(
 			}
 		}
 	default:
-		if profile.EnterConfig != "" {
-			if err := sendAndWait(profile.EnterConfig+"\n", cfgPromptRE); err != nil {
-				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
-			}
-		}
-		for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			if err := sendAndWait(line+"\n", cfgPromptRE); err != nil {
-				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
-			}
-		}
-		for i, exitCmd := range profile.ExitConfig {
-			waitRE := cfgPromptRE
-			if i == len(profile.ExitConfig)-1 {
-				waitRE = promptRE
-			}
-			if err := sendAndWait(exitCmd+"\n", waitRE); err != nil {
-				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
-			}
-		}
+		return failedRestoreResult(req, conn.hostKeySHA256, fmt.Errorf("unsupported_restore_vendor: %s", vendorKey), traceBuf.String(), creds)
 	}
 
 	return executionResult{
@@ -716,7 +724,10 @@ func extractOperationBody(req commandRequest, p vendorProfile, capture *sessionC
 	cfgPromptRE, _ := regexp.Compile(p.ConfigPromptRegex)
 
 	if req.Operation == "backup" {
-		showCmd, _ := showCommandFor(p, req.ConfigKind)
+		showCmd, err := showCommandFor(req.VendorSyntax, p, req.ConfigKind)
+		if err != nil {
+			return "", err.Error()
+		}
 		for i := len(segs) - 1; i >= 0; i-- {
 			sentTrim := strings.TrimSpace(segs[i].sent)
 			if sentTrim == showCmd {
@@ -749,9 +760,10 @@ func extractOperationBody(req commandRequest, p vendorProfile, capture *sessionC
 }
 
 func cleanCommandOutput(raw string, sentCmd string, promptRE *regexp.Regexp) string {
-	out := strings.ReplaceAll(raw, "\r\n", "\n")
+	out := raw
 
-	// Strip echoed command line if the remote PTY echoed it at the start.
+	// Surgically strip the echoed command line at the start without normalizing
+	// line endings inside the captured configuration body.
 	if sentCmd != "" {
 		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
 			if strings.TrimSpace(out[:idx]) == sentCmd {
@@ -767,7 +779,7 @@ func stripTrailingPromptLine(out string, promptRE *regexp.Regexp) string {
 	if promptRE == nil || out == "" {
 		return out
 	}
-	trimmedRight := strings.TrimRight(out, "\n")
+	trimmedRight := strings.TrimRight(out, "\r\n")
 	lastNL := strings.LastIndexByte(trimmedRight, '\n')
 	if lastNL < 0 {
 		if promptRE.MatchString(trimmedRight) {
@@ -814,65 +826,147 @@ func defaultDial(ctx context.Context, req commandRequest, creds resolvedSecrets,
 	if err != nil {
 		return sessionConn{}, fmt.Errorf("ssh_dial_failed: %w", err)
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
+	sc, err := sshHandshakeConn(ctx, rawConn, addr, sshCfg)
 	if err != nil {
+		return sessionConn{}, err
+	}
+	sc.hostKeySHA256 = presentedFingerprint
+	return sc, nil
+}
+
+func sshHandshakeConn(ctx context.Context, rawConn net.Conn, addr string, sshCfg *ssh.ClientConfig) (sessionConn, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := rawConn.SetDeadline(deadline); err != nil {
+			_ = rawConn.Close()
+			return sessionConn{}, fmt.Errorf("ssh_set_deadline_failed: %w", err)
+		}
+	}
+
+	var stateMu sync.Mutex
+	var closed bool
+	var client *ssh.Client
+	var sess *ssh.Session
+	var stdin io.WriteCloser
+	var closeErr error
+
+	closeNow := func() error {
+		stateMu.Lock()
+		if closed {
+			err := closeErr
+			stateMu.Unlock()
+			return err
+		}
+		closed = true
+		c, s, in := client, sess, stdin
+		stateMu.Unlock()
+
+		if in != nil {
+			_ = in.Close()
+		}
+		if s != nil {
+			_ = s.Close()
+		}
+		var err error
+		if c != nil {
+			err = c.Close()
+		}
 		_ = rawConn.Close()
+
+		stateMu.Lock()
+		closeErr = err
+		stateMu.Unlock()
+		return err
+	}
+
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = closeNow()
+	})
+
+	abort := func(baseCode, cancelCode string, err error) (sessionConn, error) {
+		stopCancel()
+		_ = closeNow()
 		if errors.Is(err, errHostKeyMismatch) {
 			return sessionConn{}, errHostKeyMismatch
 		}
-		return sessionConn{}, fmt.Errorf("ssh_handshake_failed: %w", err)
+		if ctx.Err() != nil {
+			return sessionConn{}, fmt.Errorf("%s: %w", cancelCode, ctx.Err())
+		}
+		return sessionConn{}, fmt.Errorf("%s: %w", baseCode, err)
 	}
-	client := ssh.NewClient(c, chans, reqs)
-	sess, err := client.NewSession()
+
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
-		_ = client.Close()
-		return sessionConn{}, fmt.Errorf("ssh_session_failed: %w", err)
+		return abort("ssh_handshake_failed", "ssh_handshake_cancelled", err)
 	}
-	if err := sess.RequestPty("vt100", 40, 200, ssh.TerminalModes{ssh.ECHO: 0}); err != nil {
-		_ = sess.Close()
-		_ = client.Close()
-		return sessionConn{}, fmt.Errorf("ssh_pty_failed: %w", err)
+	cl := ssh.NewClient(c, chans, reqs)
+	stateMu.Lock()
+	alreadyClosed := closed
+	client = cl
+	stateMu.Unlock()
+	if alreadyClosed {
+		return abort("ssh_handshake_failed", "ssh_handshake_cancelled", context.Canceled)
 	}
-	stdin, err := sess.StdinPipe()
+
+	s, err := cl.NewSession()
 	if err != nil {
-		_ = sess.Close()
-		_ = client.Close()
-		return sessionConn{}, fmt.Errorf("ssh_stdin_failed: %w", err)
+		return abort("ssh_session_failed", "ssh_session_cancelled", err)
 	}
-	stdout, err := sess.StdoutPipe()
+	stateMu.Lock()
+	alreadyClosed = closed
+	sess = s
+	stateMu.Unlock()
+	if alreadyClosed {
+		return abort("ssh_session_failed", "ssh_session_cancelled", context.Canceled)
+	}
+
+	if err := s.RequestPty("vt100", 40, 200, ssh.TerminalModes{ssh.ECHO: 0}); err != nil {
+		return abort("ssh_pty_failed", "ssh_pty_cancelled", err)
+	}
+	in, err := s.StdinPipe()
 	if err != nil {
-		_ = sess.Close()
-		_ = client.Close()
-		return sessionConn{}, fmt.Errorf("ssh_stdout_failed: %w", err)
+		return abort("ssh_stdin_failed", "ssh_stdin_cancelled", err)
 	}
-	if err := sess.Shell(); err != nil {
-		_ = sess.Close()
-		_ = client.Close()
-		return sessionConn{}, fmt.Errorf("ssh_shell_failed: %w", err)
+	stateMu.Lock()
+	alreadyClosed = closed
+	stdin = in
+	stateMu.Unlock()
+	if alreadyClosed {
+		return abort("ssh_stdin_failed", "ssh_stdin_cancelled", context.Canceled)
+	}
+
+	stdout, err := s.StdoutPipe()
+	if err != nil {
+		return abort("ssh_stdout_failed", "ssh_stdout_cancelled", err)
+	}
+	if err := s.Shell(); err != nil {
+		return abort("ssh_shell_failed", "ssh_shell_cancelled", err)
 	}
 
 	return sessionConn{
 		ReadWriteCloser: &sshShellRW{
-			client: client,
-			sess:   sess,
-			stdin:  stdin,
-			stdout: stdout,
+			stdin:      in,
+			stdout:     stdout,
+			stopCancel: stopCancel,
+			closeFn:    closeNow,
 		},
-		hostKeySHA256: presentedFingerprint,
 	}, nil
 }
 
 type sshShellRW struct {
-	client *ssh.Client
-	sess   *ssh.Session
-	stdin  io.WriteCloser
-	stdout io.Reader
+	stdin      io.WriteCloser
+	stdout     io.Reader
+	stopCancel func() bool
+	closeFn    func() error
 }
 
 func (s *sshShellRW) Read(p []byte) (int, error)  { return s.stdout.Read(p) }
 func (s *sshShellRW) Write(p []byte) (int, error) { return s.stdin.Write(p) }
 func (s *sshShellRW) Close() error {
-	_ = s.stdin.Close()
-	_ = s.sess.Close()
-	return s.client.Close()
+	if s.stopCancel != nil {
+		s.stopCancel()
+	}
+	if s.closeFn != nil {
+		return s.closeFn()
+	}
+	return nil
 }

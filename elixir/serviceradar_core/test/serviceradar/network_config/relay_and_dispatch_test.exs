@@ -66,6 +66,62 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
     assert {:error, :invalid_field_type, %{}, ["r3"]} =
              RelayConsumer.ingest_chunk(%{}, Map.put(base, "error", 123), ack_handle: "r3")
+
+    assert {:error, :invalid_total_chunks, %{}, ["r4"]} =
+             RelayConsumer.ingest_chunk(%{}, Map.put(base, "total_chunks", 2049),
+               ack_handle: "r4"
+             )
+  end
+
+  test "relay consumer window supports >256 chunks and deduplicates ack handles on redelivery" do
+    assert Keyword.fetch!(RelayConsumer.durable_options(), :max_ack_pending) >= 2048
+
+    origin = %{agent_id: "agent-01", addon_instance: Ecto.UUID.generate()}
+    total = 260
+    chunk_bytes = "0123456789abcdef"
+    full_body = String.duplicate(chunk_bytes, total)
+    hash = :sha256 |> :crypto.hash(full_body) |> Base.encode16(case: :lower)
+
+    base = %{
+      "schema" => "serviceradar.ncm_record.v1",
+      "return_id" => "ncm-ret-many",
+      "operation" => "backup",
+      "device_uid" => "sr:edge01",
+      "config_kind" => "running",
+      "vendor_syntax" => "cisco_ios",
+      "status" => "succeeded",
+      "total_chunks" => total,
+      "total_bytes" => byte_size(full_body),
+      "total_sha256" => hash,
+      "data_b64" => Base.encode64(chunk_bytes)
+    }
+
+    # Feed chunks 0..total-2 with a duplicate redelivery of chunk 0 using the same reply_to handle.
+    buf =
+      Enum.reduce(0..(total - 2), %{}, fn idx, acc ->
+        {:pending, next} =
+          RelayConsumer.ingest_chunk(acc, Map.put(base, "chunk_index", idx),
+            origin: origin,
+            ack_handle: "reply-#{idx}"
+          )
+
+        next
+      end)
+
+    assert {:pending, buf} =
+             RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", 0),
+               origin: origin,
+               ack_handle: "reply-0"
+             )
+
+    assert {:ok, result, %{}, handles} =
+             RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", total - 1),
+               origin: origin,
+               ack_handle: "reply-#{total - 1}"
+             )
+
+    assert result["body"] == full_body
+    assert length(handles) == total
   end
 
   test "return dispatcher sets Nats-Msg-Id compatible with AddonReturn.decode, awaits PubAck, and forbids plaintext secrets" do

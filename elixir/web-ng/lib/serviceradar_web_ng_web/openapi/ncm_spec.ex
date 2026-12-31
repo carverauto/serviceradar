@@ -19,34 +19,74 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           )
       },
       "/api/v1/ncm/revisions" => %{
-        "get" => op("List verbatim config revisions", "ncm.configs.view")
+        "get" =>
+          op("List verbatim config revisions", "ncm.configs.view",
+            params: [
+              query_param("device_uid", "Filter by canonical device UID"),
+              query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
+            ]
+          )
       },
       "/api/v1/ncm/revisions/{id}" => %{
         "get" => op("Get verbatim config revision with body", "ncm.configs.view", params: [id_param()])
       },
       "/api/v1/ncm/captures" => %{
-        "get" => op("List chronological config captures", "ncm.configs.view")
+        "get" =>
+          op("List chronological config captures", "ncm.configs.view",
+            params: [
+              query_param("device_uid", "Filter by canonical device UID"),
+              query_param("changed", "Set true to return only changed captures", "boolean"),
+              query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
+            ]
+          )
       },
       "/api/v1/ncm/stanzas" => %{
-        "get" => op("List decomposed stanzas for a revision", "ncm.configs.view")
+        "get" =>
+          op("List decomposed stanzas for a revision", "ncm.configs.view",
+            params: [
+              query_param("revision_id", "Config revision UUID", "string", required: true, format: "uuid")
+            ]
+          )
       },
       "/api/v1/ncm/diff" => %{
-        "get" => op("Compute line-anchored config or stanza diff", "ncm.configs.view")
+        "get" =>
+          op("Compute line-anchored config or stanza diff", "ncm.configs.view",
+            params: [
+              query_param("from", "Source revision UUID", "string", required: true, format: "uuid"),
+              query_param("to", "Target revision UUID", "string", required: true, format: "uuid"),
+              query_param("context", "Context lines around changes (default 3)", "integer"),
+              query_param("stanza_kind", "Optional stanza kind filter"),
+              query_param("parent_stanza_key", "Optional parent stanza key filter"),
+              query_param("stanza_key", "Optional stanza key filter")
+            ]
+          )
       },
       "/api/v1/ncm/search" => %{
-        "get" => op("Search verbatim configs via BM25/tsvector", "ncm.configs.view"),
+        "get" =>
+          op("Search verbatim configs via BM25/tsvector", "ncm.configs.view",
+            params: [
+              query_param("q", "Search query string"),
+              query_param("target", "Search target (stanzas or revisions)"),
+              query_param("stanza_kind", "Optional stanza kind filter"),
+              query_param("device_uid", "Optional canonical device UID filter"),
+              query_param("limit", "Maximum hits to return (default 50, max 500)", "integer")
+            ]
+          ),
         "post" => op("Search verbatim configs via BM25/tsvector", "ncm.configs.view", body: "NcmSearchRequest")
       },
       "/api/v1/ncm/capture" => %{
-        "post" => op("Trigger on-demand SSH config capture", "ncm.diagnostics.run", body: "NcmCaptureRequest", status: "202")
+        "post" =>
+          op("Trigger on-demand SSH config capture", "ncm.diagnostics.run", body: "NcmCaptureRequest", status: "202")
       },
       "/api/v1/ncm/scripts" => %{
         "get" => op("List parameterized NCM command scripts", "ncm.configs.view"),
-        "post" => op("Create parameterized NCM command script", "ncm.scripts.execute", body: "NcmScriptRequest", status: "201")
+        "post" =>
+          op("Create parameterized NCM command script", "ncm.scripts.execute", body: "NcmScriptRequest", status: "201")
       },
       "/api/v1/ncm/diagnostics" => %{
         "get" => op("List read-only NCM diagnostics", "ncm.configs.view"),
-        "post" => op("Create read-only NCM diagnostic", "ncm.diagnostics.run", body: "NcmDiagnosticRequest", status: "201")
+        "post" =>
+          op("Create read-only NCM diagnostic", "ncm.diagnostics.run", body: "NcmDiagnosticRequest", status: "201")
       },
       "/api/v1/ncm/executions" => %{
         "get" => op("List durable NCM executions", "ncm.configs.view"),
@@ -72,14 +112,19 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "post" => op("Cancel NCM execution", "ncm.scripts.execute", params: [id_param()])
       },
       "/api/v1/ncm/restore" => %{
-        "post" => op("Launch literal verbatim revision restore", "ncm.configs.restore", body: "NcmRestoreRequest", status: "202")
+        "post" =>
+          op("Launch literal verbatim revision restore", "ncm.configs.restore", body: "NcmRestoreRequest", status: "202")
       },
       "/api/v1/ncm/compliance/packs" => %{
         "get" => op("List compliance policy packs", "ncm.configs.view"),
-        "post" => op("Create compliance policy pack", "ncm.configs.restore", body: "NcmCompliancePackRequest", status: "201")
+        "post" =>
+          op("Create compliance policy pack", "ncm.configs.restore", body: "NcmCompliancePackRequest", status: "201")
       },
       "/api/v1/ncm/compliance/results" => %{
-        "get" => op("List compliance evaluation verdicts", "ncm.configs.view")
+        "get" =>
+          op("List compliance evaluation verdicts", "ncm.configs.view",
+            params: [query_param("device_uid", "Optional canonical device UID filter")]
+          )
       }
     }
   end
@@ -114,8 +159,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "required" => ["device_uid"],
         "properties" => %{
           "device_uid" => %{"type" => "string"},
-          "config_kind" => %{"type" => "string", "enum" => ["running", "startup"]},
-          "vendor_syntax" => %{"type" => "string"}
+          "config_kind" => %{"type" => "string", "enum" => ["running", "startup"]}
         }
       },
       "NcmScriptRequest" => %{
@@ -178,6 +222,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
     %{"$ref" => "#/components/parameters/IdPathParam"}
   end
 
+  defp query_param(name, description, type \\ "string", opts \\ []) do
+    schema = %{"type" => type}
+
+    schema =
+      case Keyword.get(opts, :format) do
+        nil -> schema
+        fmt -> Map.put(schema, "format", fmt)
+      end
+
+    %{
+      "name" => name,
+      "in" => "query",
+      "required" => Keyword.get(opts, :required, false),
+      "description" => description,
+      "schema" => schema
+    }
+  end
+
   defp op(summary, permission, opts \\ []) do
     status = Keyword.get(opts, :status, "200")
     params = Keyword.get(opts, :params, [])
@@ -196,7 +258,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       }
     }
 
-    base = if params != [], do: Map.put(base, "parameters", params), else: base
+    base = if params == [], do: base, else: Map.put(base, "parameters", params)
 
     if body do
       Map.put(base, "requestBody", %{

@@ -23,11 +23,19 @@ import (
 	"strings"
 )
 
+const (
+	restoreModeInlineOverride    = "inline_override"
+	restoreModeStagedFileReplace = "staged_file_replace"
+	restoreModeUnsupported       = "unsupported"
+)
+
 type vendorProfile struct {
 	Name              string
 	DisablePage       string
 	ShowRunning       string
 	ShowStartup       string
+	SupportsStartup   bool
+	RestoreMode       string
 	EnterConfig       string
 	ExitConfig        []string
 	PromptRegex       string
@@ -37,12 +45,27 @@ type vendorProfile struct {
 
 const commonCLIErrorRegex = `(?im)^\s*(?:%\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error|Bad)|syntax error|unknown command|bad command name|expected end of command|configuration failed|commit failed|error:\s+)`
 
+// vendorProfiles defines the canonical per-vendor capability contract.
+// Keep startup-config and inline-restore semantics synchronized with
+// Elixir's ServiceRadar.NetworkConfig.ChasmCompiler and Orchestrator:
+//   - SupportsStartup=true ONLY for vendors with distinct startup-config
+//     files (cisco_ios, cisco_nxos, arista_eos).
+//   - RestoreMode=inline_override ONLY where the device accepts an atomic
+//     full-config replacement directly on the SSH shell (juniper_junos via
+//     `load override terminal` + EOF + `commit and-quit` for hierarchical
+//     brace syntax; `set` format is rejected to avoid merging).
+//   - RestoreMode=staged_file_replace rejects inline rollback with
+//     `restore_requires_staged_replace: <vendor>` rather than merging lines.
+//   - RestoreMode=unsupported rejects inline rollback with
+//     `unsupported_restore_vendor: <vendor>`.
 var vendorProfiles = map[string]vendorProfile{
 	"cisco_ios": {
 		Name:              "cisco-ios-backup",
 		DisablePage:       "terminal length 0",
 		ShowRunning:       "show running-config",
 		ShowStartup:       "show startup-config",
+		SupportsStartup:   true,
+		RestoreMode:       restoreModeStagedFileReplace,
 		EnterConfig:       "configure terminal",
 		ExitConfig:        []string{"end"},
 		PromptRegex:       `[>#]\s*$`,
@@ -54,6 +77,8 @@ var vendorProfiles = map[string]vendorProfile{
 		DisablePage:       "terminal length 0",
 		ShowRunning:       "show running-config",
 		ShowStartup:       "show startup-config",
+		SupportsStartup:   true,
+		RestoreMode:       restoreModeStagedFileReplace,
 		EnterConfig:       "configure terminal",
 		ExitConfig:        []string{"end"},
 		PromptRegex:       `[>#]\s*$`,
@@ -64,7 +89,9 @@ var vendorProfiles = map[string]vendorProfile{
 		Name:              "cisco-iosxr-backup",
 		DisablePage:       "terminal length 0",
 		ShowRunning:       "show running-config",
-		ShowStartup:       "show running-config",
+		ShowStartup:       "",
+		SupportsStartup:   false,
+		RestoreMode:       restoreModeStagedFileReplace,
 		EnterConfig:       "configure terminal",
 		ExitConfig:        []string{"commit", "end"},
 		PromptRegex:       `[>#]\s*$`,
@@ -76,6 +103,8 @@ var vendorProfiles = map[string]vendorProfile{
 		DisablePage:       "terminal length 0",
 		ShowRunning:       "show running-config",
 		ShowStartup:       "show startup-config",
+		SupportsStartup:   true,
+		RestoreMode:       restoreModeStagedFileReplace,
 		EnterConfig:       "configure terminal",
 		ExitConfig:        []string{"end"},
 		PromptRegex:       `[>#]\s*$`,
@@ -86,7 +115,9 @@ var vendorProfiles = map[string]vendorProfile{
 		Name:              "juniper-junos-backup",
 		DisablePage:       "set cli screen-length 0",
 		ShowRunning:       "show configuration | no-more",
-		ShowStartup:       "show configuration | no-more",
+		ShowStartup:       "",
+		SupportsStartup:   false,
+		RestoreMode:       restoreModeInlineOverride,
 		EnterConfig:       "configure",
 		ExitConfig:        []string{"commit and-quit"},
 		PromptRegex:       `[>#%]\s*$`,
@@ -97,7 +128,9 @@ var vendorProfiles = map[string]vendorProfile{
 		Name:              "vyos-backup",
 		DisablePage:       "terminal length 0",
 		ShowRunning:       "show configuration commands | no-more",
-		ShowStartup:       "show configuration commands | no-more",
+		ShowStartup:       "",
+		SupportsStartup:   false,
+		RestoreMode:       restoreModeStagedFileReplace,
 		EnterConfig:       "configure",
 		ExitConfig:        []string{"commit", "save", "exit"},
 		PromptRegex:       `[$#]\s*$`,
@@ -108,7 +141,9 @@ var vendorProfiles = map[string]vendorProfile{
 		Name:              "mikrotik-routeros-backup",
 		DisablePage:       "",
 		ShowRunning:       "/export show-sensitive",
-		ShowStartup:       "/export show-sensitive",
+		ShowStartup:       "",
+		SupportsStartup:   false,
+		RestoreMode:       restoreModeUnsupported,
 		EnterConfig:       "",
 		ExitConfig:        nil,
 		PromptRegex:       `\]\s*>\s*$`,
@@ -126,14 +161,30 @@ func lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
 	return p, nil
 }
 
-func showCommandFor(p vendorProfile, configKind string) (string, error) {
+func showCommandFor(vendorSyntax string, p vendorProfile, configKind string) (string, error) {
+	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
 	switch strings.ToLower(strings.TrimSpace(configKind)) {
 	case "running":
 		return p.ShowRunning, nil
 	case "startup":
+		if !p.SupportsStartup || p.ShowStartup == "" {
+			return "", fmt.Errorf("unsupported_config_kind_for_vendor: %s:startup", key)
+		}
 		return p.ShowStartup, nil
 	default:
 		return "", fmt.Errorf("unsupported_config_kind: %s", configKind)
+	}
+}
+
+func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
+	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
+	switch p.RestoreMode {
+	case restoreModeInlineOverride:
+		return nil
+	case restoreModeStagedFileReplace:
+		return fmt.Errorf("restore_requires_staged_replace: %s", key)
+	default:
+		return fmt.Errorf("unsupported_restore_vendor: %s", key)
 	}
 }
 
@@ -142,7 +193,7 @@ func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	showCmd, err := showCommandFor(p, configKind)
+	showCmd, err := showCommandFor(vendorSyntax, p, configKind)
 	if err != nil {
 		return "", err
 	}

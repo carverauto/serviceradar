@@ -63,6 +63,9 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   }
 
   @supported_vendors Map.keys(@vendor_profiles)
+  @startup_config_vendors ~w(cisco_ios cisco_nxos arista_eos)
+  @inline_restore_vendors ~w(juniper_junos)
+  @staged_replace_vendors ~w(cisco_ios cisco_nxos cisco_iosxr arista_eos vyos)
 
   @spec supported_vendors() :: [String.t()]
   def supported_vendors, do: @supported_vendors
@@ -74,26 +77,118 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
 
   def supported_vendor?(_), do: false
 
+  @spec startup_config_vendors() :: [String.t()]
+  def startup_config_vendors, do: @startup_config_vendors
+
+  @spec supports_startup_config?(term()) :: boolean()
+  def supports_startup_config?(vendor) when is_binary(vendor) do
+    String.downcase(String.trim(vendor)) in @startup_config_vendors
+  end
+
+  def supports_startup_config?(_), do: false
+
+  @spec validate_restore(term(), term()) :: :ok | {:error, term()}
+  def validate_restore(vendor, body) when is_binary(vendor) and is_binary(body) do
+    norm = vendor |> String.trim() |> String.downcase()
+
+    cond do
+      not Map.has_key?(@vendor_profiles, norm) ->
+        {:error, {:unsupported_vendor_syntax, vendor}}
+
+      norm in @staged_replace_vendors ->
+        {:error, {:restore_requires_staged_replace, norm}}
+
+      norm not in @inline_restore_vendors ->
+        {:error, {:unsupported_restore_vendor, norm}}
+
+      junos_set_format?(body) ->
+        {:error, {:unsupported_restore_format, norm, "set"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_restore(vendor, _body), do: {:error, {:unsupported_restore_vendor, vendor}}
+
+  defp junos_set_format?(body) do
+    body
+    |> String.split(~r/\r?\n/)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == "" or String.starts_with?(&1, "#")))
+    |> case do
+      [] ->
+        false
+
+      lines ->
+        Enum.all?(
+          lines,
+          &String.starts_with?(&1, ["set ", "delete ", "deactivate ", "activate "])
+        )
+    end
+  end
+
+  @spec validate_config_kind(term(), term()) :: :ok | {:error, term()}
+  def validate_config_kind(vendor, kind) when kind in [:running, "running"] do
+    if supported_vendor?(vendor), do: :ok, else: {:error, {:unsupported_vendor_syntax, vendor}}
+  end
+
+  def validate_config_kind(vendor, kind) when kind in [:startup, "startup"] do
+    cond do
+      not supported_vendor?(vendor) ->
+        {:error, {:unsupported_vendor_syntax, vendor}}
+
+      not supports_startup_config?(vendor) ->
+        {:error, {:unsupported_config_kind_for_vendor, vendor, "startup"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_config_kind(_vendor, kind), do: {:error, {:invalid_config_kind, kind}}
+
   @doc "Validate typed variable definitions before saving a Script or Diagnostic."
   @spec validate_variable_definitions(term()) :: :ok | {:error, [String.t()]}
   def validate_variable_definitions(defs) when is_list(defs) do
-    errors =
-      defs
-      |> Enum.reduce([], fn raw_def, acc ->
-        case validate_single_def(raw_def) do
-          :ok -> acc
-          {:error, msg} -> [msg | acc]
+    {errors, _seen} =
+      Enum.reduce(defs, {[], MapSet.new()}, fn raw_def, {acc, seen} ->
+        case validate_single_def(raw_def, seen) do
+          {:ok, name} -> {acc, MapSet.put(seen, name)}
+          {:error, msg} -> {[msg | acc], seen}
         end
       end)
-      |> Enum.reverse()
 
-    case errors do
+    case Enum.reverse(errors) do
       [] -> :ok
       errs -> {:error, errs}
     end
   end
 
   def validate_variable_definitions(_), do: {:error, ["variables must be a list"]}
+
+  @doc "Return undeclared `$var` references found in `cli_template`."
+  @spec validate_template_references(String.t(), [map()]) :: :ok | {:error, [String.t()]}
+  def validate_template_references(cli_template, var_defs)
+      when is_binary(cli_template) and is_list(var_defs) do
+    declared =
+      var_defs
+      |> Enum.map(&fetch_field(&1, "name", nil))
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> MapSet.new()
+
+    missing =
+      @var_pattern
+      |> Regex.scan(cli_template, capture: :all_but_first)
+      |> List.flatten()
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(declared, &1))
+
+    case missing do
+      [] -> :ok
+      names -> {:error, Enum.map(names, &"template references undeclared variable '$#{&1}'")}
+    end
+  end
 
   @doc "Validate typed variable definitions and split runtime values into plain vs secret maps."
   @spec validate_and_split_variables([map()], map()) ::
@@ -151,7 +246,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
           :ok | {:error, [String.t()]}
   def validate_diagnostic_template(cli_template, var_defs, vendor_syntaxes)
       when is_binary(cli_template) and is_list(var_defs) and is_list(vendor_syntaxes) do
-    with :ok <- validate_variable_definitions(var_defs) do
+    with :ok <- validate_variable_definitions(var_defs),
+         :ok <- validate_template_references(cli_template, var_defs) do
       placeholder_values =
         Map.new(var_defs, fn raw_def ->
           name = fetch_field(raw_def, "name", "")
@@ -193,6 +289,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
     timeout_ms = Keyword.get(opts, :timeout_seconds, 90) * 1000
 
     with {:ok, profile} <- fetch_vendor_profile(vendor_syntax),
+         :ok <- validate_variable_definitions(var_defs),
+         :ok <- validate_template_references(cli_template, var_defs),
          {:ok, split} <- validate_and_split_variables(var_defs, supplied_values) do
       lines = parse_template_lines(cli_template)
 
@@ -281,6 +379,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
     timeout_ms = Keyword.get(opts, :timeout_seconds, 60) * 1000
 
     with {:ok, profile} <- fetch_vendor_profile(vendor_syntax),
+         :ok <- validate_variable_definitions(var_defs),
+         :ok <- validate_template_references(cli_template, var_defs),
          {:ok, split} <- validate_and_split_variables(var_defs, supplied_values) do
       lines = parse_template_lines(cli_template)
       merged = Map.merge(split.variables, split.secret_variables)
@@ -371,7 +471,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
     vendor = vendor_syntax |> to_string() |> String.trim() |> String.downcase()
 
     errors =
-      Enum.reduce(lines, [], fn line, acc ->
+      lines
+      |> Enum.reduce([], fn line, acc ->
         expanded =
           Regex.replace(@var_pattern, line, fn _, var_name ->
             Map.get(values, var_name, "")
@@ -406,17 +507,20 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
       vendor == "mikrotik_routeros" ->
         String.starts_with?(trimmed, "/") and
           not Regex.match?(~r/\b(?:set|add|remove|reset|reboot|import)\b|\bfile=/i, lower) and
-          (Regex.match?(~r/\bprint(?:\s|$)/i, lower) or Regex.match?(~r/\A\/export(?:\s|$)/i, lower))
+          (Regex.match?(~r/\bprint(?:\s|$)/i, lower) or
+             Regex.match?(~r/\A\/export(?:\s|$)/i, lower))
 
       true ->
         Regex.match?(~r/\Ashow\s+\S+/i, trimmed)
     end
   end
 
-  defp validate_single_def(raw_def) when is_map(raw_def) do
+  defp validate_single_def(raw_def, seen) when is_map(raw_def) do
     name = fetch_field(raw_def, "name", nil)
     type = fetch_field(raw_def, "type", "string")
-    secret? = fetch_field(raw_def, "secret", false) == true or type == "secret"
+    required_val = fetch_field(raw_def, "required", :missing)
+    secret_val = fetch_field(raw_def, "secret", :missing)
+    secret? = secret_val == true or type == "secret"
     default = fetch_field(raw_def, "default", :missing)
 
     cond do
@@ -425,6 +529,15 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
 
       not Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name) ->
         {:error, "variable '#{name}' has invalid identifier name"}
+
+      MapSet.member?(seen, name) ->
+        {:error, "duplicate variable definition '#{name}'"}
+
+      required_val != :missing and not is_boolean(required_val) ->
+        {:error, "variable '#{name}' required flag must be a boolean"}
+
+      secret_val != :missing and not is_boolean(secret_val) ->
+        {:error, "variable '#{name}' secret flag must be a boolean"}
 
       type not in @supported_types ->
         {:error, "variable '#{name}' has unsupported type '#{inspect(type)}'"}
@@ -439,11 +552,11 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
         {:error, "variable '#{name}' default must not contain line breaks"}
 
       true ->
-        :ok
+        {:ok, name}
     end
   end
 
-  defp validate_single_def(_), do: {:error, "variable definition must be an object"}
+  defp validate_single_def(_, _seen), do: {:error, "variable definition must be an object"}
 
   defp parse_template_lines(cli_template) do
     cli_template

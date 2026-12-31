@@ -193,7 +193,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :mark_rolled_back do
       require_atomic? false
-      accept [:redacted_trace, :metadata]
+      accept [:post_revision_id, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:rolled_back)

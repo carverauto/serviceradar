@@ -25,6 +25,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -69,18 +71,66 @@ type queuedWork struct {
 	cfg      ncmConfig
 }
 
+// sessionLimiter provides a single shared concurrency accounting mechanism
+// across dynamic Configure updates so already-active sessions count toward
+// a lowered MaxConcurrentSessions limit.
+type sessionLimiter struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	active int
+	limit  int
+}
+
+func newSessionLimiter(limit int) *sessionLimiter {
+	if limit <= 0 {
+		limit = 1
+	}
+	l := &sessionLimiter{limit: limit}
+	l.cond = sync.NewCond(&l.mu)
+	return l
+}
+
+func (l *sessionLimiter) setLimit(limit int) {
+	if limit <= 0 {
+		limit = 1
+	}
+	l.mu.Lock()
+	l.limit = limit
+	l.cond.Broadcast()
+	l.mu.Unlock()
+}
+
+func (l *sessionLimiter) acquire() {
+	l.mu.Lock()
+	for l.active >= l.limit {
+		l.cond.Wait()
+	}
+	l.active++
+	l.mu.Unlock()
+}
+
+func (l *sessionLimiter) release() {
+	l.mu.Lock()
+	if l.active > 0 {
+		l.active--
+	}
+	l.cond.Broadcast()
+	l.mu.Unlock()
+}
+
 type ncmAddon struct {
 	records  *spool
 	executor *executor
+	limiter  *sessionLimiter
 
-	mu        sync.Mutex
-	cfg       ncmConfig
-	journal   *executionJournal
-	seenMutex sync.Mutex
-	seenHosts map[string]string
-	sem       chan struct{}
-	workQueue chan queuedWork
-	wg        sync.WaitGroup
+	mu         sync.Mutex
+	cfg        ncmConfig
+	journal    *executionJournal
+	journalErr error
+	seenMutex  sync.Mutex
+	seenHosts  map[string]string
+	workQueue  chan queuedWork
+	wg         sync.WaitGroup
 }
 
 func newNCMAddon(exec *executor) *ncmAddon {
@@ -97,9 +147,9 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 	}
 	a := &ncmAddon{
 		executor:  exec,
+		limiter:   newSessionLimiter(cfg.MaxConcurrentSessions),
 		cfg:       cfg,
 		seenHosts: map[string]string{},
-		sem:       make(chan struct{}, cfg.MaxConcurrentSessions),
 		workQueue: make(chan queuedWork, workQueueSize),
 	}
 	a.records = newSpool(uint64(time.Now().UnixMicro()), func(returnID string) {
@@ -107,48 +157,134 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 		j := a.journal
 		a.mu.Unlock()
 		if j != nil {
-			j.markRelayed(returnID)
+			if err := j.markRelayed(returnID); err != nil {
+				log.Printf("ncm-chasm: failed to persist relayed state for %s: %v", returnID, err)
+			}
 		}
 	})
-	a.initJournalLocked(cfg.StateDir, cfg.ChunkSizeBytes)
+	j, pendingResults, err := openExecutionJournal(cfg.StateDir)
+	if err != nil {
+		a.journalErr = err
+		log.Printf("ncm-chasm: durable journal unavailable at %q: %v", cfg.StateDir, err)
+	} else {
+		a.journal = j
+		a.enqueueRecovered(pendingResults, cfg.ChunkSizeBytes)
+	}
 	go a.runWorkerDispatcher()
 	return a
 }
 
-func (a *ncmAddon) initJournalLocked(stateDir string, chunkSize int) {
-	j, pendingResults, err := openExecutionJournal(stateDir)
-	if err != nil {
-		j, _, _ = openExecutionJournal("")
+func (a *ncmAddon) enqueueRecovered(pendingResults []executionResult, chunkSize int) {
+	if len(pendingResults) == 0 {
+		return
 	}
-	a.journal = j
+	var deferred []executionResult
 	for _, res := range pendingResults {
-		_ = a.records.enqueueChunked(res, chunkSize)
+		if a.tryEnqueueOrTerminal(res, chunkSize) {
+			deferred = append(deferred, res)
+		}
+	}
+	if len(deferred) > 0 {
+		go func() {
+			for _, res := range deferred {
+				a.enqueueResultBlocking(res, chunkSize)
+			}
+		}()
+	}
+}
+
+// tryEnqueueOrTerminal attempts a single enqueue of res (falling back to a
+// bounded terminal failure record on permanent encoding/size errors). Returns
+// true only when transient spool capacity pressure requires a later retry.
+func (a *ncmAddon) tryEnqueueOrTerminal(res executionResult, chunkSize int) bool {
+	err := a.records.enqueueChunked(res, chunkSize)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errSpoolFull) {
+		return true
+	}
+	code := terminalErrorCode(err)
+	log.Printf("ncm-chasm: permanent relay error for %s (%v); emitting terminal failure %s", res.ReturnID, err, code)
+	failRes := terminalFailureResult(res, code)
+	a.persistCompletion(failRes)
+
+	err = a.records.enqueueChunked(failRes, chunkSize)
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errSpoolFull) {
+		return true
+	}
+	minRes := executionResult{ReturnID: res.ReturnID, Status: "failed", Error: code}
+	err = a.records.enqueueChunked(minRes, chunkSize)
+	if errors.Is(err, errSpoolFull) {
+		return true
+	}
+	if err != nil {
+		log.Printf("ncm-chasm: unable to enqueue minimal terminal failure for %s: %v", res.ReturnID, err)
+	}
+	return false
+}
+
+func (a *ncmAddon) enqueueResultBlocking(res executionResult, chunkSize int) {
+	target := res
+	for {
+		err := a.records.enqueueChunked(target, chunkSize)
+		if err == nil {
+			return
+		}
+		if errors.Is(err, errSpoolFull) {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		code := terminalErrorCode(err)
+		log.Printf("ncm-chasm: permanent relay error for %s (%v); emitting terminal failure %s", target.ReturnID, err, code)
+
+		if target.Body != "" || target.TraceRedacted != "" || target.Status != "failed" {
+			target = terminalFailureResult(target, code)
+			a.persistCompletion(target)
+			continue
+		}
+		if target.DeviceUID != "" || target.Operation != "" || target.HostKeySHA256 != "" {
+			target = executionResult{ReturnID: target.ReturnID, Status: "failed", Error: code}
+			continue
+		}
+		log.Printf("ncm-chasm: unable to enqueue minimal terminal failure for %s: %v", target.ReturnID, err)
+		return
+	}
+}
+
+func terminalErrorCode(err error) string {
+	if errors.Is(err, errResultTooLarge) {
+		return "result_too_large"
+	}
+	return "encoding_failed"
+}
+
+func (a *ncmAddon) persistCompletion(res executionResult) {
+	a.mu.Lock()
+	j := a.journal
+	a.mu.Unlock()
+	if j != nil {
+		if err := j.markCompleted(res); err != nil {
+			log.Printf("ncm-chasm: failed to persist completion for %s: %v", res.ReturnID, err)
+		}
 	}
 }
 
 func (a *ncmAddon) runWorkerDispatcher() {
 	for job := range a.workQueue {
-		_, sem := a.snapshotConfig()
-		sem <- struct{}{}
-		go func(w queuedWork, s chan struct{}) {
+		a.limiter.acquire()
+		go func(w queuedWork) {
 			defer a.wg.Done()
-			defer func() { <-s }()
 
 			res := a.executor.runReturn(context.Background(), w.returnID, w.payload, w.cfg, a.verifyOrPinHostKey)
+			a.limiter.release()
 
-			a.mu.Lock()
-			j := a.journal
-			a.mu.Unlock()
-			if j != nil {
-				_ = j.markCompleted(res)
-			}
-
-			// Retry enqueueing into the spool if momentarily full so completed
-			// results are never silently dropped after admission ack.
-			for !a.records.enqueueChunked(res, w.cfg.ChunkSizeBytes) {
-				time.Sleep(50 * time.Millisecond)
-			}
-		}(job, sem)
+			a.persistCompletion(res)
+			a.enqueueResultBlocking(res, w.cfg.ChunkSizeBytes)
+		}(job)
 	}
 }
 
@@ -193,26 +329,58 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 		cfg.StateDir = defaultConfig().StateDir
 	}
 
+	var recovered []executionResult
 	a.mu.Lock()
 	prevDir := a.cfg.StateDir
-	a.cfg = cfg
-	a.sem = make(chan struct{}, cfg.MaxConcurrentSessions)
-	if cfg.StateDir != prevDir || a.journal == nil {
-		a.initJournalLocked(cfg.StateDir, cfg.ChunkSizeBytes)
+	needJournal := cfg.StateDir != prevDir || a.journal == nil || a.journalErr != nil
+	if needJournal {
+		j, pendingResults, err := openExecutionJournal(cfg.StateDir)
+		if err != nil {
+			if a.journal == nil {
+				a.journalErr = err
+			}
+			a.mu.Unlock()
+			log.Printf("ncm-chasm: configure rejected; durable journal error at %q: %v", cfg.StateDir, err)
+			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
+		}
+		a.journal = j
+		a.journalErr = nil
+		recovered = pendingResults
 	}
+	a.cfg = cfg
 	a.mu.Unlock()
+
+	a.limiter.setLimit(cfg.MaxConcurrentSessions)
+	if len(recovered) > 0 {
+		a.enqueueRecovered(recovered, cfg.ChunkSizeBytes)
+	}
 
 	return addon.ConfigureResult{ConfigHash: hash, Accepted: true}, nil
 }
 
 func (a *ncmAddon) Health(context.Context) (addon.Health, error) {
+	a.mu.Lock()
+	j := a.journal
+	jErr := a.journalErr
+	a.mu.Unlock()
+	if j == nil || jErr != nil {
+		reason := "durable_journal_unavailable"
+		if jErr != nil {
+			reason = jErr.Error()
+		}
+		return addon.Health{
+			Status:            addon.HealthUnhealthy,
+			Version:           addonVersion,
+			DegradationReason: reason,
+		}, nil
+	}
 	return addon.Health{
 		Status:  addon.HealthHealthy,
 		Version: addonVersion,
 	}, nil
 }
 
-func (a *ncmAddon) snapshotConfig() (ncmConfig, chan struct{}) {
+func (a *ncmAddon) snapshotConfig() ncmConfig {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	copiedHosts := make(map[string]string, len(a.cfg.KnownHosts))
@@ -221,7 +389,7 @@ func (a *ncmAddon) snapshotConfig() (ncmConfig, chan struct{}) {
 	}
 	c := a.cfg
 	c.KnownHosts = copiedHosts
-	return c, a.sem
+	return c
 }
 
 func (a *ncmAddon) verifyOrPinHostKey(policy, addr, expected, presented string) error {
@@ -234,7 +402,7 @@ func (a *ncmAddon) verifyOrPinHostKey(policy, addr, expected, presented string) 
 	case hostKeyPolicyKnownHosts:
 		pin := expected
 		if pin == "" {
-			cfg, _ := a.snapshotConfig()
+			cfg := a.snapshotConfig()
 			pin = cfg.KnownHosts[addr]
 		}
 		if pin == "" || pin != presented {
@@ -329,30 +497,36 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 				continue
 			}
 
-			var meta commandRequest
-			_ = json.Unmarshal(frame.GetPayload(), &meta)
-			meta.ReturnID = returnID
-
 			a.mu.Lock()
 			j := a.journal
+			jErr := a.journalErr
 			a.mu.Unlock()
-
-			if j != nil {
-				dup, err := j.admit(meta)
-				if err != nil {
-					continue
-				}
-				if dup {
-					select {
-					case acks <- returnID:
-					case <-ctx.Done():
-						return
-					}
-					continue
-				}
+			if j == nil || jErr != nil {
+				log.Printf("ncm-chasm: rejecting return %s; durable journal unavailable", returnID)
+				continue
 			}
 
-			cfg, _ := a.snapshotConfig()
+			var meta commandRequest
+			if err := json.Unmarshal(frame.GetPayload(), &meta); err != nil {
+				log.Printf("ncm-chasm: malformed return payload metadata for %s: %v", returnID, err)
+			}
+			meta.ReturnID = returnID
+
+			dup, err := j.admit(meta)
+			if err != nil {
+				log.Printf("ncm-chasm: failed to persist admission for %s: %v", returnID, err)
+				continue
+			}
+			if dup {
+				select {
+				case acks <- returnID:
+				case <-ctx.Done():
+					return
+				}
+				continue
+			}
+
+			cfg := a.snapshotConfig()
 			payloadCopy := make([]byte, len(frame.GetPayload()))
 			copy(payloadCopy, frame.GetPayload())
 
@@ -361,8 +535,8 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 			case a.workQueue <- queuedWork{returnID: returnID, payload: payloadCopy, cfg: cfg}:
 			default:
 				a.wg.Done()
-				if j != nil {
-					j.unadmit(returnID)
+				if err := j.unadmit(returnID); err != nil {
+					log.Printf("ncm-chasm: failed to roll back admission for %s: %v", returnID, err)
 				}
 				continue
 			}

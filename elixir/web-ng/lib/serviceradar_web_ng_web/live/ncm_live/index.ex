@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> assign(:stanzas, [])
      |> assign(:selected_revision, nil)
      |> assign(:diff_result, nil)
+     |> assign(:diff_mode, "unified")
      |> assign(:search_results, [])
      |> assign(:scripts, [])
      |> assign(:diagnostics, [])
@@ -79,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
        to_form(
          %{
            "script_id" => "",
-           "target_query" => "in:devices",
+           "target_query" => "",
            "vendor_syntax" => "cisco_ios",
            "variables_json" => "{}",
            "canary_count" => "1",
@@ -100,7 +101,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
        to_form(
          %{
            "diagnostic_id" => "",
-           "target_query" => "in:devices",
+           "target_query" => "",
            "vendor_syntax" => "cisco_ios",
            "variables_json" => "{}"
          },
@@ -117,6 +118,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
       device_uid = params["uid"] || params["device_uid"]
       tab = normalize_tab(params["tab"] || "backups")
 
+      default_target_query =
+        if is_binary(device_uid) and device_uid != "", do: "in:devices uid:#{device_uid}", else: ""
+
       socket =
         socket
         |> assign(:device_uid, device_uid)
@@ -125,6 +129,24 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
         |> assign(:can_exec_script, RBAC.can?(scope, "ncm.scripts.execute"))
         |> assign(:can_restore, RBAC.can?(scope, "ncm.configs.restore"))
         |> assign(:error, nil)
+        |> assign(
+          :launch_script_form,
+          to_form(
+            Map.put(socket.assigns.launch_script_form.params, "target_query", default_target_query),
+            as: :launch_script
+          )
+        )
+        |> assign(
+          :launch_diagnostic_form,
+          to_form(
+            Map.put(
+              socket.assigns.launch_diagnostic_form.params,
+              "target_query",
+              default_target_query
+            ),
+            as: :launch_diagnostic
+          )
+        )
 
       if connected?(socket) do
         {:noreply, load_tab_async(socket, tab)}
@@ -189,6 +211,10 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     end
   end
 
+  def handle_event("set_diff_mode", %{"mode" => mode}, socket) when mode in ["unified", "side_by_side"] do
+    {:noreply, assign(socket, :diff_mode, mode)}
+  end
+
   def handle_event("backup_now", %{"device_uid" => device_uid}, socket) do
     scope = socket.assigns.current_scope
 
@@ -233,8 +259,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
     if RBAC.can?(scope, "ncm.scripts.execute") do
       with {:ok, vars} <- decode_variables_list(params["variables_json"]),
-           syntaxes <- parse_syntaxes(params["vendor_syntaxes"]),
-           attrs <- %{
+           syntaxes = parse_syntaxes(params["vendor_syntaxes"]),
+           attrs = %{
              name: params["name"],
              cli_template: params["cli_template"],
              vendor_syntaxes: syntaxes,
@@ -258,14 +284,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.scripts.execute") do
-      with {:ok, vars} <- decode_variables_map(params["variables_json"]),
+      with {:ok, target_query} <- require_target_query(params["target_query"], socket.assigns.device_uid),
+           {:ok, vars} <- decode_variables_map(params["variables_json"]),
            {:ok, exec, _targets} <-
              Ncm.launch_execution(
                scope,
                %{
                  kind: :script,
                  script_id: params["script_id"],
-                 target_query: target_query_for(params["target_query"], socket.assigns.device_uid),
+                 target_query: target_query,
                  vendor_syntax: params["vendor_syntax"],
                  variables: vars,
                  canary_count: parse_int(params["canary_count"], 1),
@@ -292,8 +319,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
     if RBAC.can?(scope, "ncm.diagnostics.run") do
       with {:ok, vars} <- decode_variables_list(params["variables_json"]),
-           syntaxes <- parse_syntaxes(params["vendor_syntaxes"]),
-           attrs <- %{
+           syntaxes = parse_syntaxes(params["vendor_syntaxes"]),
+           attrs = %{
              name: params["name"],
              cli_template: params["cli_template"],
              vendor_syntaxes: syntaxes,
@@ -317,14 +344,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.diagnostics.run") do
-      with {:ok, vars} <- decode_variables_map(params["variables_json"]),
+      with {:ok, target_query} <- require_target_query(params["target_query"], socket.assigns.device_uid),
+           {:ok, vars} <- decode_variables_map(params["variables_json"]),
            {:ok, exec, _targets} <-
              Ncm.launch_execution(
                scope,
                %{
                  kind: :diagnostic,
                  diagnostic_id: params["diagnostic_id"],
-                 target_query: target_query_for(params["target_query"], socket.assigns.device_uid),
+                 target_query: target_query,
                  vendor_syntax: params["vendor_syntax"],
                  variables: vars,
                  canary_count: 0,
@@ -659,9 +687,24 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                   label="To Revision"
                   options={revision_picker_options(@revisions)}
                 />
-                <.input field={@diff_form[:stanza_kind]} type="text" label="Stanza Kind (optional)" placeholder="e.g. address_family" />
-                <.input field={@diff_form[:parent_stanza_key]} type="text" label="Parent Stanza Key (optional)" placeholder="e.g. router_bgp:64496" />
-                <.input field={@diff_form[:stanza_key]} type="text" label="Stanza Key (optional)" placeholder="e.g. ipv4 unicast" />
+                <.input
+                  field={@diff_form[:stanza_kind]}
+                  type="text"
+                  label="Stanza Kind (optional)"
+                  placeholder="e.g. address_family"
+                />
+                <.input
+                  field={@diff_form[:parent_stanza_key]}
+                  type="text"
+                  label="Parent Stanza Key (optional)"
+                  placeholder="e.g. router_bgp:64496"
+                />
+                <.input
+                  field={@diff_form[:stanza_key]}
+                  type="text"
+                  label="Stanza Key (optional)"
+                  placeholder="e.g. ipv4 unicast"
+                />
                 <div class="flex items-end">
                   <button
                     type="submit"
@@ -671,43 +714,164 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               </.form>
               <%= if @diff_result do %>
                 <div class="space-y-4 rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-                  <div class="text-xs font-medium text-sr-muted">
-                    +{@diff_result["lines_added"]} / -{@diff_result["lines_removed"]}
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div class="text-xs font-medium text-sr-muted">
+                      +{@diff_result["lines_added"]} / -{@diff_result["lines_removed"]}
+                    </div>
+                    <div class="flex items-center gap-2">
+                      <button
+                        id="ncm-diff-unified"
+                        type="button"
+                        phx-click="set_diff_mode"
+                        phx-value-mode="unified"
+                        class={[
+                          "rounded-sr-control px-2.5 py-1 text-xs font-medium",
+                          if(@diff_mode == "unified",
+                            do: "bg-sr-brand text-white",
+                            else: "border border-sr-line bg-sr-canvas text-sr-ink"
+                          )
+                        ]}
+                      >
+                        Unified
+                      </button>
+                      <button
+                        id="ncm-diff-side-by-side"
+                        type="button"
+                        phx-click="set_diff_mode"
+                        phx-value-mode="side_by_side"
+                        class={[
+                          "rounded-sr-control px-2.5 py-1 text-xs font-medium",
+                          if(@diff_mode == "side_by_side",
+                            do: "bg-sr-brand text-white",
+                            else: "border border-sr-line bg-sr-canvas text-sr-ink"
+                          )
+                        ]}
+                      >
+                        Side by Side
+                      </button>
+                      <button
+                        id="ncm-copy-patch"
+                        type="button"
+                        phx-hook=".NcmCopyPatch"
+                        data-patch={@diff_result["unified_patch"] || ""}
+                        class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line bg-sr-canvas px-2.5 py-1 text-xs font-medium text-sr-ink hover:bg-sr-surface"
+                      >
+                        <.icon name="hero-clipboard-document" class="h-3.5 w-3.5" />
+                        <span data-copy-label>Copy Patch</span>
+                      </button>
+                    </div>
                   </div>
-                  <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
-                    <%= for hunk <- @diff_result["hunks"] || [] do %>
-                      <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
-                        @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk["new_count"]} @@
-                      </div>
-                      <%= for line <- hunk["lines"] || [] do %>
-                        <div class={[
-                          "flex gap-3 px-3 py-0.5 whitespace-pre",
-                          line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
-                          line["kind"] == "removed" && "bg-red-500/10 text-red-800"
-                        ]}>
-                          <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] || ""}</span>
-                          <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] || ""}</span>
-                          <span class="flex-1">
-                            <%= if (line["word_spans"] || []) != [] do %>
-                              <%= for span <- line["word_spans"] do %>
-                                <span class={[
-                                  span["kind"] == "added" && "rounded bg-emerald-500/25 font-semibold",
-                                  span["kind"] == "removed" && "rounded bg-red-500/25 font-semibold"
-                                ]}>{span["text"]}</span>
-                              <% end %>
-                            <% else %>
-                              {line["text"]}
+                  <%= if @diff_mode == "side_by_side" do %>
+                    <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
+                      <%= for hunk <- @diff_result["hunks"] || [] do %>
+                        <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
+                          @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
+                            "new_count"
+                          ]} @@
+                        </div>
+                        <div class="grid grid-cols-2 divide-x divide-sr-line">
+                          <div>
+                            <%= for line <- hunk["lines"] || [] do %>
+                              <div class={[
+                                "flex gap-2 px-2 py-0.5 whitespace-pre",
+                                line["kind"] == "removed" && "bg-red-500/10 text-red-800",
+                                line["kind"] == "added" && "text-sr-muted/40"
+                              ]}>
+                                <span class="w-8 select-none text-right text-sr-muted">{line[
+                                  "old_line"
+                                ] || ""}</span>
+                                <span class="flex-1">{if(line["kind"] == "added",
+                                  do: "",
+                                  else: line["text"]
+                                )}</span>
+                              </div>
                             <% end %>
-                          </span>
+                          </div>
+                          <div>
+                            <%= for line <- hunk["lines"] || [] do %>
+                              <div class={[
+                                "flex gap-2 px-2 py-0.5 whitespace-pre",
+                                line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                                line["kind"] == "removed" && "text-sr-muted/40"
+                              ]}>
+                                <span class="w-8 select-none text-right text-sr-muted">{line[
+                                  "new_line"
+                                ] || ""}</span>
+                                <span class="flex-1">{if(line["kind"] == "removed",
+                                  do: "",
+                                  else: line["text"]
+                                )}</span>
+                              </div>
+                            <% end %>
+                          </div>
                         </div>
                       <% end %>
-                    <% end %>
-                  </div>
+                    </div>
+                  <% else %>
+                    <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
+                      <%= for hunk <- @diff_result["hunks"] || [] do %>
+                        <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
+                          @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
+                            "new_count"
+                          ]} @@
+                        </div>
+                        <%= for line <- hunk["lines"] || [] do %>
+                          <div class={[
+                            "flex gap-3 px-3 py-0.5 whitespace-pre",
+                            line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                            line["kind"] == "removed" && "bg-red-500/10 text-red-800"
+                          ]}>
+                            <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] ||
+                              ""}</span>
+                            <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] ||
+                              ""}</span>
+                            <span class="flex-1">
+                              <%= if (line["word_spans"] || []) != [] do %>
+                                <%= for span <- line["word_spans"] do %>
+                                  <span class={[
+                                    span["kind"] == "added" &&
+                                      "rounded bg-emerald-500/25 font-semibold",
+                                    span["kind"] == "removed" && "rounded bg-red-500/25 font-semibold"
+                                  ]}>{span["text"]}</span>
+                                <% end %>
+                              <% else %>
+                                {line["text"]}
+                              <% end %>
+                            </span>
+                          </div>
+                        <% end %>
+                      <% end %>
+                    </div>
+                  <% end %>
                   <details class="text-xs">
                     <summary class="cursor-pointer font-medium text-sr-ink">Unified Patch</summary>
                     <pre class="mt-2 overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas p-3 font-mono text-xs">{@diff_result["unified_patch"]}</pre>
                   </details>
                 </div>
+                <script :type={Phoenix.LiveView.ColocatedHook} name=".NcmCopyPatch">
+                  export default {
+                    mounted() {
+                      this.onClick = async () => {
+                        const patch = this.el.dataset.patch || ""
+                        const label = this.el.querySelector("[data-copy-label]")
+                        try {
+                          await navigator.clipboard.writeText(patch)
+                          if (label) {
+                            const prev = label.textContent
+                            label.textContent = "Copied"
+                            setTimeout(() => { label.textContent = prev }, 1500)
+                          }
+                        } catch (_) {
+                          if (label) label.textContent = "Copy failed"
+                        }
+                      }
+                      this.el.addEventListener("click", this.onClick)
+                    },
+                    destroyed() {
+                      if (this.onClick) this.el.removeEventListener("click", this.onClick)
+                    }
+                  }
+                </script>
               <% end %>
             </div>
           <% @active_tab == "scripts" -> %>
@@ -738,17 +902,33 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                       label="Script"
                       options={Enum.map(@scripts, &{&1.name, &1.id})}
                     />
-                    <.input field={@launch_script_form[:target_query]} type="text" label="Target SRQL Query" />
+                    <.input
+                      field={@launch_script_form[:target_query]}
+                      type="text"
+                      label="Target SRQL Query"
+                    />
                     <.input
                       field={@launch_script_form[:vendor_syntax]}
                       type="select"
                       label="Vendor Syntax"
                       options={@vendor_options}
                     />
-                    <.input field={@launch_script_form[:variables_json]} type="textarea" label="Runtime Variables JSON" />
+                    <.input
+                      field={@launch_script_form[:variables_json]}
+                      type="textarea"
+                      label="Runtime Variables JSON"
+                    />
                     <div class="grid grid-cols-2 gap-3">
-                      <.input field={@launch_script_form[:canary_count]} type="number" label="Canary Count" />
-                      <.input field={@launch_script_form[:max_concurrency]} type="number" label="Max Concurrency" />
+                      <.input
+                        field={@launch_script_form[:canary_count]}
+                        type="number"
+                        label="Canary Count"
+                      />
+                      <.input
+                        field={@launch_script_form[:max_concurrency]}
+                        type="number"
+                        label="Max Concurrency"
+                      />
                     </div>
                     <button
                       type="submit"
@@ -816,14 +996,22 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                       label="Diagnostic"
                       options={Enum.map(@diagnostics, &{&1.name, &1.id})}
                     />
-                    <.input field={@launch_diagnostic_form[:target_query]} type="text" label="Target SRQL Query" />
+                    <.input
+                      field={@launch_diagnostic_form[:target_query]}
+                      type="text"
+                      label="Target SRQL Query"
+                    />
                     <.input
                       field={@launch_diagnostic_form[:vendor_syntax]}
                       type="select"
                       label="Vendor Syntax"
                       options={@vendor_options}
                     />
-                    <.input field={@launch_diagnostic_form[:variables_json]} type="textarea" label="Runtime Variables JSON" />
+                    <.input
+                      field={@launch_diagnostic_form[:variables_json]}
+                      type="textarea"
+                      label="Runtime Variables JSON"
+                    />
                     <button
                       type="submit"
                       class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
@@ -840,9 +1028,21 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                 >
                   <h2 class="text-sm font-semibold text-sr-ink">New Read-Only Diagnostic</h2>
                   <.input field={@diagnostic_form[:name]} type="text" label="Name" />
-                  <.input field={@diagnostic_form[:vendor_syntaxes]} type="text" label="Vendors (comma-separated)" />
-                  <.input field={@diagnostic_form[:cli_template]} type="textarea" label="Show Command Template" />
-                  <.input field={@diagnostic_form[:variables_json]} type="textarea" label="Variables JSON" />
+                  <.input
+                    field={@diagnostic_form[:vendor_syntaxes]}
+                    type="text"
+                    label="Vendors (comma-separated)"
+                  />
+                  <.input
+                    field={@diagnostic_form[:cli_template]}
+                    type="textarea"
+                    label="Show Command Template"
+                  />
+                  <.input
+                    field={@diagnostic_form[:variables_json]}
+                    type="textarea"
+                    label="Variables JSON"
+                  />
                   <button
                     type="submit"
                     class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
@@ -1046,9 +1246,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   defp apply_loaded(socket, _tab, _), do: socket
 
   defp revision_picker_options(revisions) do
-    [{"Select a revision...", ""} | Enum.map(revisions, fn r ->
-      {"#{r.device_uid} (#{r.config_kind} / #{String.slice(r.content_hash, 0, 8)})", r.id}
-    end)]
+    [
+      {"Select a revision...", ""}
+      | Enum.map(revisions, fn r ->
+          {"#{r.device_uid} (#{r.config_kind} / #{String.slice(r.content_hash, 0, 8)})", r.id}
+        end)
+    ]
   end
 
   defp decode_variables_list(raw) when is_binary(raw) do
@@ -1100,13 +1303,13 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
   defp parse_syntaxes(_), do: []
 
-  defp target_query_for(query, device_uid) do
+  defp require_target_query(query, device_uid) do
     trimmed = String.trim(query || "")
 
     cond do
-      trimmed != "" -> trimmed
-      is_binary(device_uid) and device_uid != "" -> "in:devices uid:#{device_uid}"
-      true -> "in:devices"
+      trimmed != "" -> {:ok, trimmed}
+      is_binary(device_uid) and device_uid != "" -> {:ok, "in:devices uid:#{device_uid}"}
+      true -> {:error, "explicit target_query is required for fleet operations"}
     end
   end
 

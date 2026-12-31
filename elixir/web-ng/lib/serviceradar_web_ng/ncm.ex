@@ -13,7 +13,6 @@ defmodule ServiceRadarWebNG.Ncm do
   alias ServiceRadar.NetworkConfig.Capture
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
-  alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.ComplianceResult
   alias ServiceRadar.NetworkConfig.Diagnostic
@@ -138,12 +137,6 @@ defmodule ServiceRadarWebNG.Ncm do
     end
   end
 
-  def preview_script_fsm(scope, cli_template, var_defs, vendor_syntax, values) do
-    with :ok <- authorize(scope, @perm_script) do
-      ChasmCompiler.compile_script(cli_template, var_defs, vendor_syntax, values)
-    end
-  end
-
   def list_diagnostics(scope) do
     with :ok <- authorize(scope, @perm_view) do
       Diagnostic |> Ash.Query.sort(name: :asc) |> Ash.read(scope: scope)
@@ -175,8 +168,8 @@ defmodule ServiceRadarWebNG.Ncm do
     config_kind = Map.get(attrs, "config_kind") || Map.get(attrs, :config_kind) || "running"
 
     with :ok <- authorize(scope, @perm_diag),
-         :ok <- validate_config_kind(config_kind),
-         {:ok, target} <- TargetResolver.resolve_device(device_uid, attrs, actor: scope_actor(scope)) do
+         {:ok, target} <- TargetResolver.resolve_device(device_uid, actor: scope_actor(scope)),
+         :ok <- ChasmCompiler.validate_config_kind(target.vendor_syntax, config_kind) do
       Orchestrator.launch_execution(
         %{
           kind: :backup,
@@ -247,12 +240,8 @@ defmodule ServiceRadarWebNG.Ncm do
   def restore_revision(scope, revision_id, device_uid) do
     with :ok <- authorize(scope, @perm_restore),
          {:ok, %Revision{} = rev} <- Revision.get_by_id(revision_id, scope: scope),
-         {:ok, target} <-
-           TargetResolver.resolve_device(
-             device_uid,
-             %{vendor_syntax: rev.vendor_syntax},
-             actor: scope_actor(scope)
-           ) do
+         {:ok, target} <- TargetResolver.resolve_device(device_uid, actor: scope_actor(scope)),
+         :ok <- ensure_revision_vendor_matches(rev, target) do
       Orchestrator.launch_execution(
         %{
           kind: :restore,
@@ -272,15 +261,8 @@ defmodule ServiceRadarWebNG.Ncm do
   end
 
   def list_compliance_packs(scope) do
-    with :ok <- authorize(scope, @perm_view),
-         {:ok, packs} <- Ash.read(CompliancePack, scope: scope) do
-      if Enum.any?(packs, & &1.builtin) do
-        {:ok, packs}
-      else
-        with {:ok, _seeded} <- Compliance.seed_builtin_packs() do
-          Ash.read(CompliancePack, scope: scope)
-        end
-      end
+    with :ok <- authorize(scope, @perm_view) do
+      Ash.read(CompliancePack, scope: scope)
     end
   end
 
@@ -365,35 +347,22 @@ defmodule ServiceRadarWebNG.Ncm do
     if is_binary(query) and String.trim(query) != "" do
       TargetResolver.resolve_target_query(query, vendor)
     else
-      {:error, :no_targets}
+      {:error, :target_query_required}
     end
   end
 
-  defp resolve_execution_devices(devices, attrs, scope) when is_list(devices) do
-    default_vendor = Map.get(attrs, :vendor_syntax) || Map.get(attrs, "vendor_syntax")
-
+  defp resolve_execution_devices(devices, _attrs, scope) when is_list(devices) do
     devices
     |> Enum.reduce_while({:ok, []}, fn dev, {:ok, acc} ->
       uid = Map.get(dev, :device_uid) || Map.get(dev, "device_uid")
-      host = non_blank(Map.get(dev, :host) || Map.get(dev, "host"))
-      vendor = non_blank(Map.get(dev, :vendor_syntax) || Map.get(dev, "vendor_syntax") || default_vendor)
 
-      cond do
-        not is_binary(uid) or String.trim(uid) == "" ->
-          {:halt, {:error, :invalid_target}}
-
-        not is_nil(host) and not is_nil(vendor) ->
-          {:cont, {:ok, [Map.put(dev, :vendor_syntax, vendor) | acc]}}
-
-        true ->
-          case TargetResolver.resolve_device(
-                 uid,
-                 %{host: host, vendor_syntax: vendor},
-                 actor: scope_actor(scope)
-               ) do
-            {:ok, resolved} -> {:cont, {:ok, [resolved | acc]}}
-            {:error, reason} -> {:halt, {:error, reason}}
-          end
+      if not is_binary(uid) or String.trim(uid) == "" do
+        {:halt, {:error, :invalid_target}}
+      else
+        case TargetResolver.resolve_device(String.trim(uid), actor: scope_actor(scope)) do
+          {:ok, resolved} -> {:cont, {:ok, [resolved | acc]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
       end
     end)
     |> case do
@@ -402,14 +371,17 @@ defmodule ServiceRadarWebNG.Ncm do
     end
   end
 
+  defp ensure_revision_vendor_matches(%Revision{vendor_syntax: rev_vendor}, %{vendor_syntax: target_vendor})
+       when rev_vendor == target_vendor, do: :ok
+
+  defp ensure_revision_vendor_matches(%Revision{vendor_syntax: rev_vendor}, %{vendor_syntax: target_vendor}),
+    do: {:error, {:revision_vendor_mismatch, rev_vendor, target_vendor}}
+
   defp normalize_kind(k) when k in [:script, "script"], do: {:ok, :script}
   defp normalize_kind(k) when k in [:diagnostic, "diagnostic"], do: {:ok, :diagnostic}
   defp normalize_kind(k) when k in [:backup, "backup"], do: {:ok, :backup}
   defp normalize_kind(k) when k in [:restore, "restore"], do: {:ok, :restore}
   defp normalize_kind(other), do: {:error, {:invalid_execution_kind, other}}
-
-  defp validate_config_kind(kind) when kind in ["running", "startup"], do: :ok
-  defp validate_config_kind(other), do: {:error, {:invalid_config_kind, other}}
 
   defp non_blank(val) when is_binary(val) do
     trimmed = String.trim(val)
