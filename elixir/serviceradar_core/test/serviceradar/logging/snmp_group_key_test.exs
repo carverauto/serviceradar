@@ -261,6 +261,42 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
     end
   end
 
+  test "a shorter group cannot hide a second community from a longer phrase" do
+    body = "unit blue red today"
+    masked = "unit [REDACTED] [REDACTED] today"
+    values = %{"body" => body, "snmp.detail" => "unit blue"}
+    fields = %{"body" => masked, "snmp.detail" => "unit [REDACTED]"}
+
+    snapshot = %{
+      group_key: "body=#{body}|snmp.detail=unit blue",
+      group_values: values,
+      diagnostics: %{"masked_group_fields" => fields}
+    }
+
+    text = "Received: #{body}. Keep red."
+    expected = "Received: #{masked}. Keep red."
+    summary = Jason.encode!(%{"detail" => text})
+    event = %{message: text, attributes: %{"summary" => summary}}
+    rule = %{group_by: ["body", "snmp.detail"]}
+    {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+    assert output.message == expected
+    assert Record.render_template("{summary}", output) == Jason.encode!(%{"detail" => expected})
+  end
+
+  test "only the alert matcher consumes an existing marker adjacent to a new one" do
+    raw = "unit requested [REDACTED]blue status today"
+    clean = "unit requested [REDACTED][REDACTED] status today"
+    pairs = [{raw, clean}]
+    input = Jason.encode!(%{"message" => "Received: #{raw}"})
+
+    assert SnmpCopyForms.redact_text(input, [], pairs, :alert) ==
+             String.replace(input, raw, clean)
+
+    for scope <- [:all, :traps] do
+      assert SnmpCopyForms.redact_text(input, [], pairs, scope) == input
+    end
+  end
+
   defp note_snapshot(raw, masked) do
     %{
       group_key: "note=#{raw}",

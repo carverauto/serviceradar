@@ -121,6 +121,14 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   @doc "Masks copies in stored text, an alert projection or an active rendered input."
   @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :alert | :traps) ::
           String.t()
+  def redact_text(value, forms, pairs, :alert) do
+    # Match every group against the original display value. Replacing a
+    # shorter phrase first could hide the rest of an overlapping copy.
+    known = Enum.flat_map(forms, &copy_ranges(value, &1, form_kind(&1), :alert, false))
+    exact = Enum.flat_map(pairs, &alert_matches(value, &1))
+    TextMask.mask(value, known ++ exact, SecretRedaction.redacted())
+  end
+
   def redact_text(value, forms, pairs, scope) do
     value = Enum.reduce(forms, value, &redact(&2, &1, scope))
 
@@ -138,14 +146,12 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
 
-  defp redact_pair(value, "", _redacted, _scope), do: value
-  defp redact_pair(value, form, form, _scope), do: value
+  defp alert_matches(_value, {form, redacted}) when form in ["", redacted], do: []
 
-  defp redact_pair(value, form, redacted, :alert) do
+  defp alert_matches(value, {form, redacted}) do
     ranges = alert_pair_ranges(form, redacted)
     kind = SnmpSerializedTrap.form_kind(form, ranges)
-    found = copy_ranges(value, {:exact, form, ranges}, kind, :alert, false)
-    TextMask.mask(value, found, SecretRedaction.redacted())
+    copy_ranges(value, {:exact, form, ranges}, kind, :alert, false)
   end
 
   defp redact_pair(value, form, redacted, scope) do
@@ -168,8 +174,23 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
     marker = SecretRedaction.redacted()
 
     exact_ranges(form, redacted, marker) ||
+      after_marker(form, redacted, marker) ||
       exact_ranges(form, collapse_markers(redacted, marker), marker) ||
       [{0, byte_size(form)}]
+  end
+
+  # A previously masked prefix can end immediately before the new mask.
+  # Only the alert projection has evidence of that whole original phrase.
+  defp after_marker(form, redacted, marker) do
+    prefix = :binary.longest_common_prefix([form, redacted])
+
+    with true <- prefix >= byte_size(marker),
+         true <- String.ends_with?(binary_part(form, 0, prefix), marker),
+         [_ | _] = ranges <- exact_ranges(from(form, prefix), from(redacted, prefix), marker) do
+      for {at, size} <- ranges, do: {prefix + at, size}
+    else
+      _ -> nil
+    end
   end
 
   defp exact_ranges(form, redacted, marker) do
