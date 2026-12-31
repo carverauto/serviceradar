@@ -60,6 +60,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
   alias ServiceRadar.Inventory.Availability.SyncEvidence
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceClaimPolicy
+  alias ServiceRadar.Inventory.DeviceLocation
   alias ServiceRadar.Inventory.DeviceSourceObservationIngestor
   alias ServiceRadar.Inventory.HypervisorEnrichmentIngestor
   alias ServiceRadar.Inventory.Identity.Address
@@ -854,10 +855,7 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
     |> maybe_put("device_type", string_value(device, ["type", "device_type", "deviceType"]))
     |> maybe_put("device_role", string_value(device, ["role", "device_role", "deviceRole"]))
     |> maybe_put("status", string_value(device, ["status"]))
-    |> maybe_put("site_code", string_value(location, ["site_code", "siteCode", "iata"]))
-    |> maybe_put("site_name", string_value(location, ["site_name", "siteName", "name"]))
-    |> maybe_put("latitude", number_value(location, ["latitude", "lat"]))
-    |> maybe_put("longitude", number_value(location, ["longitude", "lon", "lng"]))
+    |> put_discovery_location(location, source)
     |> maybe_put("plugin_result_summary", string_value(payload, ["summary"]))
     |> maybe_put("os_name", string_value(device, ["os_name", "osName"]) || os_field(base, "name"))
     |> maybe_put(
@@ -1063,26 +1061,42 @@ defmodule ServiceRadar.Inventory.DeviceDiscoveryIngestor do
 
   defp bool_value(_map, _keys), do: nil
 
-  defp number_value(map, keys) when is_map(map) do
-    case value_for(map, keys) do
-      value when is_integer(value) ->
-        value / 1
+  defp put_discovery_location(metadata, location, source) do
+    {raw_lat, raw_lon} = incoming_coordinates(location, metadata)
 
-      value when is_float(value) ->
-        value
+    metadata =
+      metadata
+      |> Map.drop(["latitude", "longitude", "location_source", "location_pinned"])
+      |> maybe_put("site_code", string_value(location, ["site_code", "siteCode", "iata"]))
+      |> maybe_put("site_name", string_value(location, ["site_name", "siteName", "name"]))
 
-      value when is_binary(value) ->
-        case Float.parse(String.trim(value)) do
-          {parsed, _rest} -> parsed
-          :error -> nil
-        end
+    case DeviceLocation.validate_coordinates(raw_lat, raw_lon) do
+      {:ok, {lat, lon}} ->
+        metadata
+        |> Map.put("latitude", lat)
+        |> Map.put("longitude", lon)
+        |> maybe_put("location_source", DeviceLocation.normalize_sync_source(source))
 
-      _ ->
-        nil
+      {:error, _reason} ->
+        metadata
     end
   end
 
-  defp number_value(_map, _keys), do: nil
+  defp incoming_coordinates(location, metadata) when is_map(location) do
+    if has_any_key?(location, ["latitude", "lat", "longitude", "lon", "lng"]) do
+      {value_for(location, ["latitude", "lat"]), value_for(location, ["longitude", "lon", "lng"])}
+    else
+      {Map.get(metadata, "latitude"), Map.get(metadata, "longitude")}
+    end
+  end
+
+  defp incoming_coordinates(_location, metadata) do
+    {Map.get(metadata, "latitude"), Map.get(metadata, "longitude")}
+  end
+
+  defp has_any_key?(map, keys) when is_map(map) do
+    Enum.any?(keys, fn key -> Map.has_key?(map, key) or Map.has_key?(map, to_string(key)) end)
+  end
 
   defp value_for(map, keys) do
     Enum.find_value(keys, fn key ->

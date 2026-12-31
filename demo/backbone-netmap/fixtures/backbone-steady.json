@@ -1,0 +1,146 @@
+{
+  "frames": [
+    {
+      "id": "devices",
+      "query": "in:devices has_location:true limit:500",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2026-12-31T12:00:00Z",
+      "results": [
+        {
+          "uid": "sr:bb-west-1",
+          "hostname": "bb-rtr-west-1.example.net",
+          "ip": "192.0.2.10",
+          "is_available": true,
+          "site_code": "WEST",
+          "site_name": "west-pop",
+          "latitude": 37.7749,
+          "longitude": -122.4194,
+          "location_source": "manual",
+          "location_pinned": true,
+          "cpu_pct": 24.5,
+          "memory_pct": 41.2,
+          "uptime_seconds": 1209600,
+          "alert_count": 0
+        },
+        {
+          "uid": "sr:bb-central-1",
+          "hostname": "bb-rtr-central-1.example.net",
+          "ip": "198.51.100.10",
+          "is_available": true,
+          "site_code": "CENT",
+          "site_name": "central-pop",
+          "latitude": 39.7392,
+          "longitude": -104.9903,
+          "location_source": "netbox",
+          "location_pinned": false,
+          "cpu_pct": 31.0,
+          "memory_pct": 48.8,
+          "uptime_seconds": 950400,
+          "alert_count": 0
+        },
+        {
+          "uid": "sr:bb-east-1",
+          "hostname": "bb-rtr-east-1.example.net",
+          "ip": "203.0.113.10",
+          "is_available": true,
+          "site_code": "EAST",
+          "site_name": "east-pop",
+          "latitude": 40.7128,
+          "longitude": -74.006,
+          "location_source": "manual",
+          "location_pinned": true,
+          "cpu_pct": 28.4,
+          "memory_pct": 46.1,
+          "uptime_seconds": 2592000,
+          "alert_count": 0
+        }
+      ]
+    },
+    {
+      "id": "interfaces",
+      "query": "in:interfaces limit:2000",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2026-12-31T12:00:00Z",
+      "results": [
+        {
+          "device_uid": "sr:bb-west-1",
+          "if_index": 1,
+          "if_name": "et-0/0/1",
+          "if_descr": "west-to-central 100G",
+          "if_speed": 100000000000,
+          "if_oper_status": "up",
+          "if_admin_status": "up"
+        },
+        {
+          "device_uid": "sr:bb-central-1",
+          "if_index": 2,
+          "if_name": "et-0/0/2",
+          "if_descr": "central-to-east 400G",
+          "if_speed": 400000000000,
+          "if_oper_status": "up",
+          "if_admin_status": "up"
+        }
+      ]
+    },
+    {
+      "id": "device_metrics",
+      "query": "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds,latency_ms) latest:true limit:2000",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2026-12-31T12:00:00Z",
+      "results": [
+        {"device_uid": "sr:bb-west-1", "metric_name": "cpu_pct", "value": 24.5, "timestamp": "2026-12-31T12:00:00Z"},
+        {"device_uid": "sr:bb-west-1", "metric_name": "memory_pct", "value": 41.2, "timestamp": "2026-12-31T12:00:00Z"},
+        {"device_uid": "sr:bb-west-1", "metric_name": "uptime_seconds", "value": 1209600, "timestamp": "2026-12-31T12:00:00Z"}
+      ]
+    },
+    {
+      "id": "snmp_metrics",
+      "query": "in:snmp_metrics latest:true limit:2000",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2026-12-31T12:00:00Z",
+      "results": []
+    },
+    {
+      "id": "gnmi_metrics",
+      "query": "in:gnmi_metrics latest:true limit:2000",
+      "encoding": "json_rows",
+      "status": "ok",
+      "refreshed_at": "2026-12-31T12:00:00Z",
+      "results": []
+    }
+  ],
+  "replay_frames": [
+    {
+      "id": "00000000-0000-0000-0000-000000000101",
+      "captured_at": "2026-12-31T11:45:00Z",
+      "snapshot_version": 1,
+      "nodes": [
+        {"uid": "sr:bb-west-1", "hostname": "bb-rtr-west-1.example.net", "site_name": "west-pop", "latitude": 37.7749, "longitude": -122.4194, "cpu_pct": 21.0, "memory_pct": 39.5, "uptime_seconds": 1208700, "is_available": true, "alert_count": 0},
+        {"uid": "sr:bb-central-1", "hostname": "bb-rtr-central-1.example.net", "site_name": "central-pop", "latitude": 39.7392, "longitude": -104.9903, "cpu_pct": 28.0, "memory_pct": 47.0, "uptime_seconds": 949500, "is_available": true, "alert_count": 0},
+        {"uid": "sr:bb-east-1", "hostname": "bb-rtr-east-1.example.net", "site_name": "east-pop", "latitude": 40.7128, "longitude": -74.006, "cpu_pct": 25.4, "memory_pct": 44.2, "uptime_seconds": 2591100, "is_available": true, "alert_count": 0}
+      ],
+      "edges": [
+        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "capacity_bps": 100000000000, "rx_bps": 18000000000, "tx_bps": 15000000000, "utilization_pct": 18.0, "errors_per_sec": 0, "discards_per_sec": 0, "latency_ms": 22.4, "status": "up"},
+        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "capacity_bps": 400000000000, "rx_bps": 120000000000, "tx_bps": 112000000000, "utilization_pct": 30.0, "errors_per_sec": 0, "discards_per_sec": 0, "latency_ms": 28.1, "status": "up"}
+      ]
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000102",
+      "captured_at": "2026-12-31T12:00:00Z",
+      "snapshot_version": 1,
+      "nodes": [
+        {"uid": "sr:bb-west-1", "hostname": "bb-rtr-west-1.example.net", "site_name": "west-pop", "latitude": 37.7749, "longitude": -122.4194, "cpu_pct": 24.5, "memory_pct": 41.2, "uptime_seconds": 1209600, "is_available": true, "alert_count": 0},
+        {"uid": "sr:bb-central-1", "hostname": "bb-rtr-central-1.example.net", "site_name": "central-pop", "latitude": 39.7392, "longitude": -104.9903, "cpu_pct": 31.0, "memory_pct": 48.8, "uptime_seconds": 950400, "is_available": true, "alert_count": 0},
+        {"uid": "sr:bb-east-1", "hostname": "bb-rtr-east-1.example.net", "site_name": "east-pop", "latitude": 40.7128, "longitude": -74.006, "cpu_pct": 28.4, "memory_pct": 46.1, "uptime_seconds": 2592000, "is_available": true, "alert_count": 0}
+      ],
+      "edges": [
+        {"source_uid": "sr:bb-west-1", "target_uid": "sr:bb-central-1", "source_if": "et-0/0/1", "target_if": "et-0/0/1", "capacity_bps": 100000000000, "rx_bps": 26000000000, "tx_bps": 22000000000, "utilization_pct": 26.0, "errors_per_sec": 0, "discards_per_sec": 0, "latency_ms": 23.0, "status": "up"},
+        {"source_uid": "sr:bb-central-1", "target_uid": "sr:bb-east-1", "source_if": "et-0/0/2", "target_if": "et-0/0/1", "capacity_bps": 400000000000, "rx_bps": 168000000000, "tx_bps": 152000000000, "utilization_pct": 42.0, "errors_per_sec": 0, "discards_per_sec": 0, "latency_ms": 29.3, "status": "up"}
+      ]
+    }
+  ]
+}

@@ -65,6 +65,14 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     "snmp.read" => [
       {"GET", ~r{\A/api/devices/[A-Za-z0-9](?:[A-Za-z0-9:._-]|%3[Aa])*/snmp\z}}
     ],
+    "devices.location" => [
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/location\z}},
+      {"PATCH", ~r{\A/api/v1/devices/#{@device_uid_segment}/location\z}},
+      {"DELETE", ~r{\A/api/v1/devices/#{@device_uid_segment}/location\z}}
+    ],
+    "topology.read" => [
+      {"GET", ~r{\A/api/v1/topology/replay\z}}
+    ],
     "visibility.read" => [
       {"GET", ~r{\A/api/v1/visibility/summary\z}},
       {"GET", ~r{\A/api/v1/visibility/protocols\z}},

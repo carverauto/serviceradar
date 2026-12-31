@@ -39,6 +39,7 @@ defmodule ServiceRadar.Inventory.Device do
   alias ServiceRadar.Inventory.Changes.ForgetIpProvenance
   alias ServiceRadar.Inventory.Changes.ReleaseContestedAddress
   alias ServiceRadar.Inventory.DeviceGroupMembership
+  alias ServiceRadar.Inventory.DeviceLocation
   alias ServiceRadar.Inventory.DevicePubSub
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadar.Inventory.SourceFacts.Reports, as: SourceFactReports
@@ -487,6 +488,41 @@ defmodule ServiceRadar.Inventory.Device do
       argument :metadata_patch, :map, allow_nil?: false
 
       change ServiceRadar.Inventory.Changes.MergeDeviceMetadata
+      change set_attribute(:modified_time, &DateTime.utc_now/0)
+    end
+
+    update :update_location do
+      description """
+      Persist operator-managed geographic coordinates in metadata (trigger-synced
+      to platform.ocsf_devices.location) atomically without clobbering unrelated
+      metadata keys.
+      """
+
+      accept []
+      require_atomic? true
+
+      argument :latitude, :term, allow_nil?: false
+      argument :longitude, :term, allow_nil?: false
+      argument :site_code, :string, allow_nil?: true
+      argument :site_name, :string, allow_nil?: true
+      argument :location_pinned, :boolean, allow_nil?: false, default: true
+
+      change DeviceLocation.UpdateChange
+      change set_attribute(:modified_time, &DateTime.utc_now/0)
+    end
+
+    update :clear_location do
+      description """
+      Remove geographic coordinate keys (and optionally site_code/site_name) from
+      metadata atomically so the trigger clears platform.ocsf_devices.location.
+      """
+
+      accept []
+      require_atomic? true
+
+      argument :clear_site, :boolean, allow_nil?: false, default: false
+
+      change DeviceLocation.ClearChange
       change set_attribute(:modified_time, &DateTime.utc_now/0)
     end
 
@@ -1297,6 +1333,18 @@ defmodule ServiceRadar.Inventory.Device do
                   true -> "red"
                 end
               )
+
+    calculate :location, :map, {DeviceLocation.Calculation, field: :location}, public?: true
+    calculate :latitude, :float, {DeviceLocation.Calculation, field: :latitude}, public?: true
+    calculate :longitude, :float, {DeviceLocation.Calculation, field: :longitude}, public?: true
+    calculate :site_code, :string, {DeviceLocation.Calculation, field: :site_code}, public?: true
+    calculate :site_name, :string, {DeviceLocation.Calculation, field: :site_name}, public?: true
+
+    calculate :location_source, :string, {DeviceLocation.Calculation, field: :location_source},
+      public?: true
+
+    calculate :location_pinned, :boolean, {DeviceLocation.Calculation, field: :location_pinned},
+      public?: true
   end
 
   @doc """

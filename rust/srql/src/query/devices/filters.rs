@@ -2,6 +2,7 @@ mod availability;
 mod composite;
 mod declarative;
 mod defaults;
+mod geo;
 mod identity;
 mod ip;
 mod jsonb;
@@ -16,6 +17,9 @@ pub(super) use self::{
         apply_default_active_filter, apply_default_retired_filter, has_deleted_filter,
         parse_include_retired, retired_filter_matches_marked, should_apply_default_active_filter,
         should_apply_default_retired_filter,
+    },
+    geo::{
+        NEAR_SQL_PREDICATE, has_location_predicate, location_pinned_predicate, parse_near_filter,
     },
     ip::{parse_cidr, parse_ip_range, safe_device_ip_inet_sql},
     jsonb::{is_valid_jsonb_key, parse_bool},
@@ -33,6 +37,7 @@ use self::{
     composite::{apply_composite_verdict_filter, parse_composite_field},
     declarative::{apply_declarative_verdict_filter, parse_declarative_field},
     defaults::{apply_active_filter, apply_retired_filter},
+    geo::apply_near_filter,
     identity::{apply_device_type_filter, apply_mac_filter},
     ip::apply_ip_filter,
     jsonb::{
@@ -302,6 +307,26 @@ pub(super) fn apply_filter<'a>(
         // Same text-vs-equality bug as vendor_name: `model:%2920%` is a pattern.
         "model" => {
             query = apply_text_filter!(query, filter, col_model)?;
+        }
+        // Geographic location and PostGIS proximity filters (filters/geo.rs,
+        // shared with the bind collector and grouped stats).
+        "near" => {
+            query = apply_near_filter(query, filter)?;
+        }
+        "has_location" => {
+            query = query.filter(sql::<Bool>(has_location_predicate(filter)?));
+        }
+        "location_pinned" => {
+            query = query.filter(sql::<Bool>(location_pinned_predicate(filter)?));
+        }
+        "location_source" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "location_source")?;
+        }
+        "site_code" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "site_code")?;
+        }
+        "site_name" => {
+            query = apply_jsonb_text_filter(query, filter, "metadata", "site_name")?;
         }
         // Passive asset classification fields stored in metadata JSONB.
         "device_class" => {

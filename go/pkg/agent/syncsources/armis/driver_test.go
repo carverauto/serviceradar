@@ -1111,3 +1111,140 @@ func TestSyncFailsPromptlyAtPerSyncDeadlineWhenEndpointStallsMidRun(t *testing.T
 		t.Fatalf("count = %d, want 2", count)
 	}
 }
+
+func TestSyncExtractsAndValidatesSiteCoordinates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case accessTokenPath:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":{"access_token":"token-123"},"success":true}`))
+		case searchPath:
+			results := []map[string]interface{}{
+				{
+					"id": 301, "ipAddress": "192.0.2.10", "name": "core-hq.example.net",
+					"site": map[string]interface{}{
+						"name": "hq-dc", "code": "HQ1", "latitude": 37.7749, "longitude": -122.4194,
+					},
+				},
+				{
+					"id": 302, "ipAddress": "192.0.2.11", "name": "edge-eq.example.net",
+					"site": map[string]interface{}{
+						"siteName": "equator-pop", "siteCode": "EQ1",
+						"location": map[string]interface{}{"lat": "0", "lng": "30.5"},
+					},
+				},
+				{
+					"id": 303, "ipAddress": "192.0.2.12", "name": "edge-pm.example.net",
+					"site": map[string]interface{}{
+						"name": "meridian-pop", "site_code": "PM1", "lat": 51.5, "lon": 0,
+					},
+				},
+				{
+					"id": 304, "ipAddress": "198.51.100.10", "name": "null-island.example.net",
+					"site": map[string]interface{}{
+						"name": "bad-zero", "code": "Z0", "latitude": 0, "longitude": 0,
+					},
+				},
+				{
+					"id": 305, "ipAddress": "198.51.100.11", "name": "oob-lat.example.net",
+					"site": map[string]interface{}{
+						"name": "bad-lat", "code": "BL", "latitude": 91.0, "longitude": 10.0,
+					},
+				},
+				{
+					"id": 306, "ipAddress": "198.51.100.12", "name": "oob-lon.example.net",
+					"site": map[string]interface{}{
+						"name": "bad-lon", "code": "BO", "latitude": 10.0, "longitude": -181.0,
+					},
+				},
+				{
+					"id": 307, "ipAddress": "203.0.113.10", "name": "non-numeric.example.net",
+					"site": map[string]interface{}{
+						"name": "bad-str", "latitude": "invalid", "longitude": 10.0,
+					},
+				},
+				{
+					"id": 308, "ipAddress": "203.0.113.11", "name": "partial-lat.example.net",
+					"site": map[string]interface{}{
+						"name": "lat-only", "latitude": 40.7128,
+					},
+				},
+				{
+					"id": 309, "ipAddress": "203.0.113.12", "name": "no-site.example.net",
+				},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": map[string]interface{}{
+					"count": len(results), "next": 0, "results": results, "total": len(results),
+				},
+				"success": true,
+			})
+		default:
+			t.Fatalf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	recorder := &emitRecorder{}
+	run := testRunContext(models.SourceConfig{
+		Type:        SourceType,
+		Endpoint:    server.URL,
+		Credentials: map[string]string{"secret_key": "secret"},
+		Queries:     []models.QueryConfig{{Label: "geo", Query: testDeviceQuery}},
+	}, recorder.emit)
+
+	count, err := NewDriver().Sync(context.Background(), run)
+	if err != nil {
+		t.Fatalf("Sync returned error: %v", err)
+	}
+	if count != 9 {
+		t.Fatalf("count = %d, want 9", count)
+	}
+
+	byID := make(map[string]map[string]string, count)
+	for _, u := range recorder.updates() {
+		md, _ := u["metadata"].(map[string]string)
+		byID[md["armis_device_id"]] = md
+	}
+
+	for _, tc := range []struct {
+		id        string
+		siteCode  string
+		siteName  string
+		hasCoords bool
+		lat       string
+		lon       string
+	}{
+		{"301", "HQ1", "hq-dc", true, "37.7749", "-122.4194"},
+		{"302", "EQ1", "equator-pop", true, "0", "30.5"},
+		{"303", "PM1", "meridian-pop", true, "51.5", "0"},
+		{"304", "Z0", "bad-zero", false, "", ""},
+		{"305", "BL", "bad-lat", false, "", ""},
+		{"306", "BO", "bad-lon", false, "", ""},
+		{"307", "", "bad-str", false, "", ""},
+		{"308", "", "lat-only", false, "", ""},
+		{"309", "", "", false, "", ""},
+	} {
+		md := byID[tc.id]
+		if md["site_code"] != tc.siteCode || md["site_name"] != tc.siteName {
+			t.Fatalf("device %s: site = (%q, %q), want (%q, %q)",
+				tc.id, md["site_code"], md["site_name"], tc.siteCode, tc.siteName)
+		}
+		if tc.hasCoords {
+			if md["latitude"] != tc.lat || md["longitude"] != tc.lon {
+				t.Fatalf("device %s: coords = (%q, %q), want (%q, %q)",
+					tc.id, md["latitude"], md["longitude"], tc.lat, tc.lon)
+			}
+			if md["location_source"] != SourceType {
+				t.Fatalf("device %s: location_source = %q, want %q", tc.id, md["location_source"], SourceType)
+			}
+		} else {
+			for _, key := range []string{"latitude", "longitude", "location_source"} {
+				if val, ok := md[key]; ok {
+					t.Fatalf("device %s: expected metadata[%q] omitted, got %q", tc.id, key, val)
+				}
+			}
+		}
+	}
+}

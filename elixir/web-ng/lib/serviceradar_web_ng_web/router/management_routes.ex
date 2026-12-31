@@ -17,8 +17,17 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
     end
 
     scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :configuration_api, :rate_limit_api_user])
+
+      get("/devices/:uid/location", DeviceLocationController, :show)
+      patch("/devices/:uid/location", DeviceLocationController, :update)
+      delete("/devices/:uid/location", DeviceLocationController, :delete)
+    end
+
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
       pipe_through([:api_key_auth, :rate_limit_api_user])
 
+      get("/topology/replay", TopologyController, :replay)
       get("/visibility/summary", PassiveVisibilityController, :summary)
       get("/visibility/protocols", PassiveVisibilityController, :protocols)
       get("/visibility/classification", PassiveVisibilityController, :classification)

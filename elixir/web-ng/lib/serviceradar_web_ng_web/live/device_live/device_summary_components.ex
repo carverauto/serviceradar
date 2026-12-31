@@ -5,12 +5,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
 
   alias ServiceRadarWebNGWeb.Components.PrefixTagChips
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceFormData
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
 
   attr(:device_row, :map, default: nil)
   attr(:device_deleted, :boolean, default: false)
   attr(:source_retirement, :map, default: nil)
   attr(:editing, :boolean, default: false)
+  attr(:can_edit, :boolean, default: false)
   attr(:snmp_polling_source, :map, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")
 
@@ -68,6 +70,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents do
                 mono
               />
             </div>
+            <DeviceLocationComponents.device_location_summary_block
+              device_row={@device_row}
+              can_edit={@can_edit}
+              device_deleted={@device_deleted}
+            />
           </div>
         </div>
 

@@ -2,6 +2,7 @@ use super::{
     availability::freshness_threshold,
     composite::{filter_values as composite_filter_values, parse_composite_field},
     declarative::{filter_values as declarative_filter_values, parse_declarative_field},
+    geo::{collect_near_params, parse_geo_bool_filter},
     identity::collect_mac_params,
     ip::collect_ip_params,
     jsonb::{is_valid_jsonb_key, parse_bool},
@@ -36,6 +37,18 @@ pub(in crate::query::devices) fn collect_filter_params(
             }
         }
         "model" => collect_text_params(params, filter, true),
+        "near" => collect_near_params(params, filter),
+        "has_location" => {
+            let _ = parse_geo_bool_filter(filter, "has_location")?;
+            Ok(())
+        }
+        "location_pinned" => {
+            let _ = parse_geo_bool_filter(filter, "location_pinned")?;
+            Ok(())
+        }
+        "location_source" | "site_code" | "site_name" => {
+            collect_jsonb_subkey_params(params, filter, "metadata", filter.field.as_str())
+        }
         "device_class"
         | "firmware_version"
         | "classification_pack_version"

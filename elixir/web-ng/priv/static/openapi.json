@@ -947,76 +947,6 @@
         },
         "type": "object"
       },
-      "interface_setting-filter-metric_source": {
-        "additionalProperties": false,
-        "description": "Collection source owning this settings row when explicitly set",
-        "properties": {
-          "eq": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          },
-          "greater_than": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          },
-          "greater_than_or_equal": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          },
-          "in": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "is_distinct_from": {
-            "type": "string"
-          },
-          "is_nil": {
-            "type": "boolean"
-          },
-          "is_not_distinct_from": {
-            "type": "string"
-          },
-          "less_than": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          },
-          "less_than_or_equal": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          },
-          "not_eq": {
-            "enum": [
-              "snmp",
-              "sysmon",
-              "gnmi"
-            ],
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "interface_setting-filter-internet_egress": {
         "additionalProperties": false,
         "description": "Whether this interface is manually designated as an Internet egress",
@@ -6137,6 +6067,17 @@
                 ],
                 "description": "Geographic region. Field included by default."
               },
+              "location": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "ip": {
                 "anyOf": [
                   {
@@ -6148,6 +6089,18 @@
                   }
                 ],
                 "description": "Primary IP address. Field included by default."
+              },
+              "latitude": {
+                "anyOf": [
+                  {
+                    "format": "float",
+                    "nullable": true,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "switch_port_attachment": {
                 "anyOf": [
@@ -6164,6 +6117,17 @@
               "is_active": {
                 "description": "Whether device is currently in service. Field included by default.",
                 "type": "boolean"
+              },
+              "location_source": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "modified_time": {
                 "anyOf": [
@@ -6273,6 +6237,17 @@
                   }
                 ],
                 "description": "OCSF device type ID. Field included by default."
+              },
+              "location_pinned": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "zone": {
                 "anyOf": [
@@ -6454,6 +6429,18 @@
                   }
                 ],
                 "description": "Whether device is managed. Field included by default."
+              },
+              "longitude": {
+                "anyOf": [
+                  {
+                    "format": "float",
+                    "nullable": true,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "uid_alt": {
                 "anyOf": [
@@ -6660,6 +6647,17 @@
                 ],
                 "description": "Availability source profile that assigned the canonical source; nil means manual override or legacy fallback. Field included by default."
               },
+              "site_name": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "os": {
                 "anyOf": [
                   {
@@ -6683,6 +6681,17 @@
                   }
                 ],
                 "description": "Network domain. Field included by default."
+              },
+              "site_code": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "availability_source_agent_id": {
                 "anyOf": [
@@ -13318,6 +13327,76 @@
           },
           "not_eq": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "interface_setting-filter-metric_source": {
+        "additionalProperties": false,
+        "description": "Collection source owning this settings row when explicitly set",
+        "properties": {
+          "eq": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "greater_than": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "greater_than_or_equal": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "in": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "string"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "string"
+          },
+          "less_than": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "less_than_or_equal": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
+          },
+          "not_eq": {
+            "enum": [
+              "snmp",
+              "sysmon",
+              "gnmi"
+            ],
+            "type": "string"
           }
         },
         "type": "object"

@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.CompositeVerdictComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceEditComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceHeaderComponents
+  import ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents
   import ServiceRadarWebNGWeb.DeviceLive.DevicePropertiesComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceSummaryComponents
   import ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents
@@ -177,8 +178,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_deleted={@device_deleted}
             source_retirement={@source_retirement}
             editing={@editing}
+            can_edit={@can_edit}
             snmp_polling_source={@snmp_polling_source}
             timezone={@current_scope.user.timezone || "Etc/UTC"}
+          />
+
+          <.device_location_modal
+            open={@location_modal_open}
+            form={@location_form}
+            error={@location_error}
+            mapbox={@location_mapbox}
+            device_display_name={@device_display_name}
+            has_location={
+              not is_nil(ServiceRadar.Inventory.DeviceLocation.extract(@device_row).location)
+            }
           />
 
           <.device_edit_section

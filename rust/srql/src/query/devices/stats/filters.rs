@@ -46,6 +46,31 @@ pub(super) fn build_grouped_stats_filter_clause(
             }
         }
         "model" => clauses::build_grouped_text_clause("model", filter, &mut binds)?,
+        "near" => {
+            let (point, negated) = super::super::filters::parse_near_filter(filter)?;
+            binds.push(DeviceSqlBindValue::Float(point.lng));
+            binds.push(DeviceSqlBindValue::Float(point.lat));
+            binds.push(DeviceSqlBindValue::Float(point.radius_m));
+            if negated {
+                format!("NOT ({})", super::super::filters::NEAR_SQL_PREDICATE)
+            } else {
+                super::super::filters::NEAR_SQL_PREDICATE.to_string()
+            }
+        }
+        "has_location" => super::super::filters::has_location_predicate(filter)?.to_string(),
+        "location_pinned" => super::super::filters::location_pinned_predicate(filter)?.to_string(),
+        "location_source" => clauses::build_grouped_jsonb_text_clause(
+            "metadata",
+            "location_source",
+            filter,
+            &mut binds,
+        )?,
+        "site_code" => {
+            clauses::build_grouped_jsonb_text_clause("metadata", "site_code", filter, &mut binds)?
+        }
+        "site_name" => {
+            clauses::build_grouped_jsonb_text_clause("metadata", "site_name", filter, &mut binds)?
+        }
         "risk_level" => clauses::build_grouped_text_clause("risk_level", filter, &mut binds)?,
         "cve" | "cve_id" => build_match_cve_clause(filter, &mut binds)?,
         "kev" => build_match_kev_clause(filter, &mut binds)?,

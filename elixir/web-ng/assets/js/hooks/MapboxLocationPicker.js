@@ -3,22 +3,81 @@ import mapboxgl from "mapbox-gl"
 import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
 
 function parseCoord(value) {
+  if (value == null || String(value).trim() === "") return null
   const n = Number.parseFloat(value)
   return Number.isFinite(n) ? n : null
+}
+
+function isValidCoords(lat, lng) {
+  if (lat == null || lng == null) return false
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return false
+  if (lat === 0 && lng === 0) return false
+  return true
+}
+
+function isDarkTheme() {
+  const htmlTheme = document.documentElement.getAttribute("data-theme") || ""
+  if (htmlTheme.includes("dark")) return true
+  if (document.documentElement.classList.contains("dark")) return true
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches || false
+}
+
+function isValidHttpsTileUrl(url) {
+  if (typeof url !== "string" || !url.startsWith("https://")) return false
+  try {
+    const parsed = new URL(url.replaceAll("{", "%7B").replaceAll("}", "%7D"))
+    return (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      /^(?:[A-Za-z0-9._-]+|\[[A-Fa-f0-9:.]+\])$/.test(parsed.hostname)
+    )
+  } catch (_e) {
+    return false
+  }
+}
+
+function buildRasterFallbackStyle(tileUrl, attribution) {
+  return {
+    version: 8,
+    sources: {
+      "sr-fallback-tiles": {
+        type: "raster",
+        tiles: [tileUrl],
+        tileSize: 256,
+        attribution: attribution || "",
+      },
+    },
+    layers: [
+      {
+        id: "sr-fallback-tiles-layer",
+        type: "raster",
+        source: "sr-fallback-tiles",
+      },
+    ],
+  }
 }
 
 export default {
   mounted() {
     this._removeWheelZoomGate = installWheelZoomGate(this.el, MAPBOX_WHEEL_SURFACE)
+    this._boundInputSync = () => this._syncFromLinkedInputs()
+    this._attachLinkedInputs()
     this._init()
   },
 
   updated() {
+    this._attachLinkedInputs()
     if (this._map) {
-      this._syncMarkerFromDataset()
+      this._syncMarkerFromDataset(true)
       try {
         this._map.resize()
       } catch (_e) {}
+      return
+    }
+
+    if (this._fallbackCanvas) {
+      this._syncFallbackFromDataset()
       return
     }
 
@@ -26,7 +85,139 @@ export default {
   },
 
   destroyed() {
+    this._detachLinkedInputs()
     this._removeWheelZoomGate()
+    this._destroyMap()
+    this._destroyFallback()
+  },
+
+  _pickEventName() {
+    return this.el.dataset.pickEvent || "map_pick"
+  },
+
+  _attachLinkedInputs() {
+    const latId = this.el.dataset.latInput || ""
+    const lngId = this.el.dataset.lngInput || ""
+    if (this._latInputId === latId && this._lngInputId === lngId) return
+
+    this._detachLinkedInputs()
+    this._latInputId = latId
+    this._lngInputId = lngId
+    this._latInputEl = latId ? document.getElementById(latId) : null
+    this._lngInputEl = lngId ? document.getElementById(lngId) : null
+
+    this._latInputEl?.addEventListener("input", this._boundInputSync)
+    this._lngInputEl?.addEventListener("input", this._boundInputSync)
+  },
+
+  _detachLinkedInputs() {
+    this._latInputEl?.removeEventListener("input", this._boundInputSync)
+    this._lngInputEl?.removeEventListener("input", this._boundInputSync)
+    this._latInputEl = null
+    this._lngInputEl = null
+    this._latInputId = ""
+    this._lngInputId = ""
+  },
+
+  _syncFromLinkedInputs() {
+    if (!this._latInputEl || !this._lngInputEl) return
+    const lat = parseCoord(this._latInputEl.value)
+    const lng = parseCoord(this._lngInputEl.value)
+    if (!isValidCoords(lat, lng)) {
+      if (lat == null && lng == null) {
+        this._clearMarker()
+      }
+      return
+    }
+
+    if (this._map) {
+      this._setMarker(lng, lat)
+      this._map.easeTo({center: [lng, lat], duration: 250})
+    } else if (this._fallbackCanvas) {
+      this._fallbackPoint = {lat, lng}
+      this._renderFallback()
+    }
+  },
+
+  _writeLinkedInputs(lat, lng) {
+    if (this._latInputEl) this._latInputEl.value = lat.toFixed(6)
+    if (this._lngInputEl) this._lngInputEl.value = lng.toFixed(6)
+  },
+
+  _emitPick(lat, lng) {
+    this._writeLinkedInputs(lat, lng)
+    this.pushEvent(this._pickEventName(), {
+      latitude: lat.toFixed(6),
+      longitude: lng.toFixed(6),
+    })
+  },
+
+  _resolveMapStyle() {
+    const dark = isDarkTheme()
+    const token = (this.el.dataset.accessToken || "").trim()
+    const enabled = (this.el.dataset.enabled || "false") === "true"
+
+    if (enabled && token) {
+      const style =
+        (dark && this.el.dataset.styleDark) ||
+        this.el.dataset.styleLight ||
+        this.el.dataset.style ||
+        (dark ? "mapbox://styles/mapbox/dark-v11" : "mapbox://styles/mapbox/light-v11")
+      return {mode: "mapbox", token, style}
+    }
+
+    const tileLight = (this.el.dataset.tileUrlLight || "").trim()
+    const tileDark = (this.el.dataset.tileUrlDark || "").trim()
+    const tileUrl = dark && isValidHttpsTileUrl(tileDark) ? tileDark : tileLight
+    if (isValidHttpsTileUrl(tileUrl)) {
+      return {
+        mode: "raster",
+        style: buildRasterFallbackStyle(tileUrl, this.el.dataset.tileAttribution || ""),
+      }
+    }
+
+    return {mode: "fallback"}
+  },
+
+  _init() {
+    const resolved = this._resolveMapStyle()
+    if (resolved.mode === "fallback") {
+      this._destroyMap()
+      this._initFallbackBasemap()
+      return
+    }
+
+    this._destroyFallback()
+    const lat = parseCoord(this.el.dataset.lat)
+    const lng = parseCoord(this.el.dataset.lng)
+    const hasPoint = isValidCoords(lat, lng)
+
+    mapboxgl.accessToken = resolved.token || "pk.sr-fallback-no-token"
+    this._map = new mapboxgl.Map({
+      container: this.el,
+      style: resolved.style,
+      center: hasPoint ? [lng, lat] : [-93.6258, 44.7633],
+      zoom: hasPoint ? 10 : 2.2,
+      attributionControl: false,
+    })
+
+    this._map.addControl(new mapboxgl.NavigationControl({showCompass: false}), "top-right")
+    this._map.on("load", () => {
+      try {
+        this._map.resize()
+      } catch (_e) {}
+      this._syncMarkerFromDataset(false)
+    })
+    this._map.on("click", (event) => {
+      const nextLng = event.lngLat.lng
+      const nextLat = event.lngLat.lat
+      if (!isValidCoords(nextLat, nextLng)) return
+      this._setMarker(nextLng, nextLat)
+      this._emitPick(nextLat, nextLng)
+    })
+  },
+
+  _destroyMap() {
     try {
       this._marker?.remove()
     } catch (_e) {}
@@ -37,66 +228,189 @@ export default {
     this._map = null
   },
 
-  _init() {
-    const token = this.el.dataset.accessToken || ""
-    const enabled = (this.el.dataset.enabled || "false") === "true"
-
-    if (!enabled || !token) {
-      return
+  _clearMarker() {
+    try {
+      this._marker?.remove()
+    } catch (_e) {}
+    this._marker = null
+    if (this._fallbackCanvas) {
+      this._fallbackPoint = null
+      this._renderFallback()
     }
-
-    const lat = parseCoord(this.el.dataset.lat)
-    const lng = parseCoord(this.el.dataset.lng)
-    const hasPoint = lat != null && lng != null
-    const style = this.el.dataset.style || "mapbox://styles/mapbox/light-v11"
-
-    mapboxgl.accessToken = token
-    this._map = new mapboxgl.Map({
-      container: this.el,
-      style,
-      center: hasPoint ? [lng, lat] : [-93.6258, 44.7633],
-      zoom: hasPoint ? 10 : 3,
-      attributionControl: false,
-    })
-
-    this._map.addControl(new mapboxgl.NavigationControl({showCompass: false}), "top-right")
-    this._map.on("load", () => {
-      try {
-        this._map.resize()
-      } catch (_e) {}
-      this._syncMarkerFromDataset()
-    })
-    this._map.on("click", (event) => {
-      const nextLng = event.lngLat.lng
-      const nextLat = event.lngLat.lat
-      this._setMarker(nextLng, nextLat)
-      this.pushEvent("map_pick", {
-        latitude: nextLat.toFixed(6),
-        longitude: nextLng.toFixed(6),
-      })
-    })
   },
 
-  _syncMarkerFromDataset() {
+  _syncMarkerFromDataset(pan) {
     const lat = parseCoord(this.el.dataset.lat)
     const lng = parseCoord(this.el.dataset.lng)
-    if (lat == null || lng == null) {
+    if (!isValidCoords(lat, lng)) {
+      if (lat == null && lng == null) this._clearMarker()
       return
     }
 
+    const prev = this._marker?.getLngLat?.()
+    const changed = !prev || Math.abs(prev.lat - lat) > 1e-6 || Math.abs(prev.lng - lng) > 1e-6
     this._setMarker(lng, lat)
+    if (pan && changed && this._map) {
+      this._map.easeTo({center: [lng, lat], zoom: Math.max(this._map.getZoom(), 6), duration: 250})
+    }
   },
 
   _setMarker(lng, lat) {
-    if (!this._map) {
-      return
-    }
+    if (!this._map) return
 
     if (!this._marker) {
-      this._marker = new mapboxgl.Marker({color: "#2563eb"}).setLngLat([lng, lat]).addTo(this._map)
+      this._marker = new mapboxgl.Marker({color: "#2563eb", draggable: true})
+        .setLngLat([lng, lat])
+        .addTo(this._map)
+      this._marker.on("dragend", () => {
+        const pos = this._marker?.getLngLat?.()
+        if (!pos || !isValidCoords(pos.lat, pos.lng)) return
+        this._emitPick(pos.lat, pos.lng)
+      })
       return
     }
 
     this._marker.setLngLat([lng, lat])
+  },
+
+  // Token-free interactive equirectangular fallback basemap so operators can
+  // pick or drag a pin even when Mapbox is disabled or unconfigured.
+  _initFallbackBasemap() {
+    this.el.innerHTML = ""
+    const wrapper = document.createElement("div")
+    wrapper.className = "relative h-full w-full select-none"
+    wrapper.dataset.fallbackBasemap = "true"
+
+    const canvas = document.createElement("canvas")
+    canvas.className = "h-full w-full cursor-crosshair block"
+    wrapper.appendChild(canvas)
+
+    const badge = document.createElement("div")
+    badge.className =
+      "pointer-events-none absolute bottom-2 left-2 rounded bg-black/60 px-2 py-0.5 text-[11px] text-white"
+    badge.textContent = "Fallback basemap (click or drag to place pin)"
+    wrapper.appendChild(badge)
+
+    this.el.appendChild(wrapper)
+    this._fallbackCanvas = canvas
+    this._fallbackDragging = false
+
+    const pickFromPointer = (ev, emit) => {
+      const rect = canvas.getBoundingClientRect()
+      if (!rect.width || !rect.height) return
+      const x = Math.max(0, Math.min(rect.width, ev.clientX - rect.left))
+      const y = Math.max(0, Math.min(rect.height, ev.clientY - rect.top))
+      const lng = (x / rect.width) * 360 - 180
+      const lat = 90 - (y / rect.height) * 180
+      if (!isValidCoords(lat, lng)) return
+      this._fallbackPoint = {lat, lng}
+      this._renderFallback()
+      this._writeLinkedInputs(lat, lng)
+      if (emit) this._emitPick(lat, lng)
+    }
+
+    this._onFallbackDown = (ev) => {
+      this._fallbackDragging = true
+      pickFromPointer(ev, false)
+    }
+    this._onFallbackMove = (ev) => {
+      if (!this._fallbackDragging) return
+      pickFromPointer(ev, false)
+    }
+    this._onFallbackUp = (ev) => {
+      if (!this._fallbackDragging) return
+      this._fallbackDragging = false
+      pickFromPointer(ev, true)
+    }
+
+    canvas.addEventListener("pointerdown", this._onFallbackDown)
+    window.addEventListener("pointermove", this._onFallbackMove)
+    window.addEventListener("pointerup", this._onFallbackUp)
+
+    this._syncFallbackFromDataset()
+  },
+
+  _destroyFallback() {
+    if (this._fallbackCanvas && this._onFallbackDown) {
+      this._fallbackCanvas.removeEventListener("pointerdown", this._onFallbackDown)
+    }
+    if (this._onFallbackMove) window.removeEventListener("pointermove", this._onFallbackMove)
+    if (this._onFallbackUp) window.removeEventListener("pointerup", this._onFallbackUp)
+    this._fallbackCanvas = null
+    this._fallbackPoint = null
+    this._fallbackDragging = false
+  },
+
+  _syncFallbackFromDataset() {
+    const lat = parseCoord(this.el.dataset.lat)
+    const lng = parseCoord(this.el.dataset.lng)
+    this._fallbackPoint = isValidCoords(lat, lng) ? {lat, lng} : null
+    this._renderFallback()
+  },
+
+  _renderFallback() {
+    const canvas = this._fallbackCanvas
+    if (!canvas) return
+    const rect = canvas.getBoundingClientRect()
+    const width = Math.max(300, Math.round(rect.width || 600))
+    const height = Math.max(150, Math.round(rect.height || 240))
+    if (canvas.width !== width) canvas.width = width
+    if (canvas.height !== height) canvas.height = height
+
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return
+
+    const dark = isDarkTheme()
+    ctx.fillStyle = dark ? "#0f172a" : "#e2e8f0"
+    ctx.fillRect(0, 0, width, height)
+
+    // Lat/lon graticule every 30 degrees
+    ctx.strokeStyle = dark ? "rgba(148, 163, 184, 0.2)" : "rgba(71, 85, 105, 0.2)"
+    ctx.lineWidth = 1
+    for (let lon = -150; lon <= 150; lon += 30) {
+      const x = ((lon + 180) / 360) * width
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, height)
+      ctx.stroke()
+    }
+    for (let lat = -60; lat <= 60; lat += 30) {
+      const y = ((90 - lat) / 180) * height
+      ctx.beginPath()
+      ctx.moveTo(0, y)
+      ctx.lineTo(width, y)
+      ctx.stroke()
+    }
+
+    // Equator & Prime Meridian highlights
+    ctx.strokeStyle = dark ? "rgba(96, 165, 250, 0.35)" : "rgba(37, 99, 235, 0.35)"
+    ctx.beginPath()
+    ctx.moveTo(0, height / 2)
+    ctx.lineTo(width, height / 2)
+    ctx.moveTo(width / 2, 0)
+    ctx.lineTo(width / 2, height)
+    ctx.stroke()
+
+    if (this._fallbackPoint) {
+      const {lat, lng} = this._fallbackPoint
+      const px = ((lng + 180) / 360) * width
+      const py = ((90 - lat) / 180) * height
+
+      ctx.strokeStyle = "#2563eb"
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.arc(px, py, 10, 0, Math.PI * 2)
+      ctx.stroke()
+
+      ctx.fillStyle = "#2563eb"
+      ctx.beginPath()
+      ctx.arc(px, py, 5, 0, Math.PI * 2)
+      ctx.fill()
+
+      ctx.fillStyle = "#ffffff"
+      ctx.beginPath()
+      ctx.arc(px, py, 2, 0, Math.PI * 2)
+      ctx.fill()
+    }
   },
 }
