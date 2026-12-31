@@ -212,15 +212,27 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
     {"(#{Enum.join([Filter.copy(columns) | custom], " OR ")})", params}
   end
 
-  defp uncheckable(%{created: nil}, _columns, _before), do: []
+  defp uncheckable(%{created: nil} = target, columns, _before) do
+    ["(#{uncheckable_conditions(target, columns)})"]
+  end
 
   defp uncheckable(target, columns, before) do
-    origin = if target.origin, do: [Filter.trap_origin(columns, target.origin)], else: []
-
     [
       "(\"#{target.created}\" < '#{NaiveDateTime.to_iso8601(before)}Z' AND " <>
-        "(#{Enum.join([Filter.open_trap(columns) | origin], " OR ")}))"
+        "(#{uncheckable_conditions(target, columns)}))"
     ]
+  end
+
+  defp uncheckable_conditions(target, columns) do
+    origin = if target.origin, do: [Filter.trap_origin(columns, target.origin)], else: []
+
+    masked =
+      case List.keyfind(target.columns, "diagnostics", 0) do
+        nil -> []
+        column -> [Filter.masked_group([read(column)])]
+      end
+
+    Enum.join([Filter.open_trap(columns) | origin ++ masked], " OR ")
   end
 
   defp custom_copies([], _target), do: {[], []}

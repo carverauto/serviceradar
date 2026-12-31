@@ -86,6 +86,59 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
     assert row("logs", log)["body"] == @redacted_text
   end
 
+  test "finds a quoted copy inside a serialized action note and keeps the operator argument" do
+    text = ~s(link "down")
+    masked = ~s([REDACTED] "down")
+    log = insert_log!(text, String.replace(attributes(), @community, "link"))
+
+    # The quotes are escaped once in the note and again in the JSONB input column.
+    note = Jason.encode!(%{"message" => [text], "args" => [text]})
+
+    action =
+      insert!(
+        """
+        INSERT INTO platform.northbound_action_invocations (action_id, input_values, state)
+        VALUES ('example.ticket', $1, 'pending') RETURNING id
+        """,
+        [%{"note" => note}]
+      )
+
+    extra_vars = %{
+      "message" => text,
+      "body" => text,
+      "title" => text,
+      "description" => [text],
+      "group_summary" => [[text]],
+      "nested" => %{"message" => text},
+      "payload" => Jason.encode!(%{"message" => text})
+    }
+
+    ansible =
+      insert!(
+        """
+        INSERT INTO platform.northbound_action_invocations (action_id, input_values, state)
+        VALUES ('ansible.playbook.example', $1, 'pending') RETURNING id
+        """,
+        [%{"extra_vars" => extra_vars}]
+      )
+
+    for _pass <- 1..2 do
+      job = insert_job!()
+      assert :ok = run_to_end(job)
+      refute inspect(reload(job).args) =~ "link"
+
+      assert %{"body" => ^masked, "attributes" => attrs} = row("logs", log)
+      assert Jason.decode!(attrs) == redacted_attributes()
+
+      stored = row("northbound_action_invocations", action)["input_values"]["note"]
+      assert Jason.decode!(stored) == %{"message" => [masked], "args" => [text]}
+
+      assert row("northbound_action_invocations", ansible)["input_values"] == %{
+               "extra_vars" => extra_vars
+             }
+    end
+  end
+
   test "redacts the last deduplication key of an event handler, and its history" do
     insert_log!(@text, attributes())
 
@@ -171,12 +224,18 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
     alerts = for n <- 1..3, do: insert_alert!(@text, "notice #{n}", %{})
     job = insert_job_at!("cnpg.logs")
 
-    # With no time to run, every run ends after one page of the sweep.
-    for count <- 1..3 do
+    # The sweep can checkpoint on other tables before it reaches the first alert.
+    step = fn ->
       assert {:snooze, 60} = run(job, @later, page_rows: 1, run_ms: 0)
       refute inspect(reload(job).args) =~ @community
-      assert Enum.count(alerts, &(row("alerts", &1)["title"] == @redacted_text)) == count
       assert row("logs", log)["body"] == @text
+      Enum.count(alerts, &(row("alerts", &1)["title"] == @redacted_text))
+    end
+
+    assert Enum.any?(1..10, fn _run -> step.() == 1 end)
+
+    for count <- 2..3 do
+      assert step.() == count
     end
 
     assert {:snooze, 3600} = run(job, @later, page_rows: 1)

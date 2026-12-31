@@ -22,6 +22,30 @@ defmodule ServiceRadar.Logging.StoredTrapRedactionTest do
     }
   end
 
+  test "a verified outer trap cannot vouch for a serialized trap in a pending array" do
+    attrs = %{"snmp" => %{"community" => "[REDACTED]", "varbinds" => []}}
+    event = %{"unmapped" => %{"log_attributes" => attrs}}
+    bad = ~s({"event":"trap","snmp":{"community":"example-pending"},})
+    masked = ~s({"event":"trap","snmp":{"community":"[REDACTED]"}})
+
+    for {key, outer} <- [{"body", %{"attributes" => attrs}}, {"message", event}],
+        wrap <- [& &1, &Jason.encode!(%{"body" => &1}), &%{"title" => &1}, &%{"body" => &1}],
+        shape <- [&["ordinary", [nil, wrap.(&1)]], &[%{"nested" => [wrap.(&1)]}], wrap] do
+      row = fn text -> %{"payload" => Jason.encode!(Map.put(outer, key, shape.(text)))} end
+      refute StoredTrapRedaction.checked?(row.(bad), ["payload"], nil)
+      assert StoredTrapRedaction.checked?(row.(masked), ["payload"], nil)
+    end
+
+    vb_row = fn text ->
+      vb = [%{"oid" => "1.3.6.1.4.1.99999.1.1", "value" => text}]
+      snmp = %{attrs["snmp"] | "varbinds" => vb}
+      %{"payload" => Jason.encode!(%{"attributes" => %{"snmp" => snmp}})}
+    end
+
+    refute StoredTrapRedaction.checked?(vb_row.(bad), ["payload"], nil)
+    assert StoredTrapRedaction.checked?(vb_row.(masked), ["payload"], nil)
+  end
+
   test "redacts a trap's log row and names the text that copies repeat" do
     row = %{
       "body" => @head <> "example-community",

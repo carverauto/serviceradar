@@ -1,8 +1,39 @@
 defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Filter
   alias ServiceRadar.Observability.SnmpCommunityScrub.Warehouse
   alias ServiceRadar.Observability.SnmpCommunityScrub.WarehouseMask
+
+  test "copy searches use the longest unchanged fragment across serialized text and JSON columns" do
+    for {words, fragment} <- [
+          {~s("down"), "down"},
+          {"via\\router/3", "router"},
+          {"up\e[1m\ncafé", "café"},
+          {"50%_[a]", "50%_[a]"}
+        ],
+        type <- [:text, :jsonb, :json_text, :jsonb_array] do
+      assert Filter.stored_words(words, type) == [fragment]
+    end
+  end
+
+  test "escaped punctuation and controls alone still select the copy without matching empty text" do
+    for words <- ["\"", "\\", "/", "\e", "\v\"\\", "\n/\t"] do
+      assert Enum.any?(Filter.stored_words(words, :text), &String.contains?(words, &1))
+
+      Enum.reduce(1..4, words, fn _, text ->
+        document = Jason.encode!(%{"message" => [text]})
+
+        for type <- [:text, :jsonb, :json_text, :jsonb_array] do
+          fragments = Filter.stored_words(words, type)
+          refute "" in fragments
+          assert Enum.any?(fragments, &String.contains?(document, &1))
+        end
+
+        document
+      end)
+    end
+  end
 
   test "an error of the warehouse itself is not taken for a refused row" do
     for message <- [

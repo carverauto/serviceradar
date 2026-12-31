@@ -8,9 +8,11 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   `redact_value/1` for documents, and `redact_snmp_trap/1` for a trap's text
   together with the attributes that carry its community. These are a log's `body`
   with its `attributes`, and an event's `message` with the `log_attributes` it
-  kept of the log it was made from. An accepted alert input holds either kind as
-  one document, and is redacted as such a row. Any other text of the row that
-  repeats the trap is redacted as a copy of it.
+  kept of the log it was made from.
+
+  For an accepted alert input, the scrub job compares a copy in memory to
+  check for remaining communities. See `ServiceRadar.Observability.SnmpCommunityScrub.Target`
+  for the rules governing evaluator-owned rows and active action inputs (`used`).
 
   A column that needs no redaction keeps its exact text.
   """
@@ -19,8 +21,10 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   alias ServiceRadar.Logging.RenderedCopies
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.SnmpTrapRedaction
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   @type row :: %{String.t() => String.t() | nil}
 
@@ -34,9 +38,8 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   def redact(row, json), do: redact(row, json, :all)
 
   @doc """
-  Does the same for a row with values that are still used, such as the inputs of
-  an action: only the traps and the alert groups in it are redacted, and no other
-  credential.
+  Like `redact/2` for active values such as action inputs. See the `used` policy
+  in `ServiceRadar.Observability.SnmpCommunityScrub.Target`.
   """
   @spec redact_traps(row(), [String.t()]) :: {row(), [SnmpTrapCopies.trap_text()]}
   def redact_traps(row, json), do: redact(row, json, :traps)
@@ -46,7 +49,10 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
     if readable?(record, json) do
       evidence = evidence(record, scope)
-      trap_texts = evidence |> trap_texts() |> Enum.uniq()
+
+      trap_texts =
+        Enum.uniq(trap_texts(evidence) ++ SnmpSerializedTrap.trap_texts(evidence, scope))
+
       known = for {:trap, community, _name} <- trap_texts, do: community
 
       repeated =
@@ -65,13 +71,20 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   # First what a trap explains: a redaction that does not know the trap can remove a part of a
   # community.
-  defp redact_by_traps(record, evidence, trap_texts, scope) do
-    known =
-      record |> redact_own_texts(evidence) |> SnmpTrapCopies.redact_copies(trap_texts, scope)
+  defp redact_by_traps(record, evidence, trap_texts, :traps) do
+    record
+    |> redact_own_texts(evidence, :traps)
+    |> SnmpSerializedTrap.redact_all(&SnmpTrapRedaction.redact_snmp_maps(&1, :serialized))
+    |> SnmpTrapCopies.redact_copies(trap_texts, :traps)
+    |> SnmpTrapRedaction.redact_traps()
+  end
 
-    if scope == :traps,
-      do: SnmpTrapRedaction.redact_traps(known),
-      else: redact_all(known, record)
+  defp redact_by_traps(record, evidence, trap_texts, :all) do
+    record
+    |> redact_own_texts(evidence)
+    |> SnmpSerializedTrap.redact_all(&SecretRedaction.redact_snmp_body/1)
+    |> SnmpTrapCopies.redact_copies(trap_texts, :all)
+    |> redact_all(record)
   end
 
   # A template made the deduplication key from the alert in the same row.
@@ -104,24 +117,36 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   end
 
   # The text of a trap is redacted by what its own attributes show, at any depth.
-  defp redact_own_texts(value, evidence)
+  defp redact_own_texts(value, evidence, scope \\ :all)
+
+  defp redact_own_texts(value, evidence, scope)
        when is_map(value) and not is_struct(value) and is_map(evidence) do
     nested =
-      Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key])} end)
+      Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key], scope)} end)
 
     for {key, attributes} <- SnmpTrapCopies.trap_places(evidence),
-        is_binary(nested[key]),
+        nested[key] != nil,
         into: nested,
-        do: {key, redact_own_text(nested[key], attributes)}
+        do:
+          {key,
+           SnmpSerializedTrap.map_rendered_texts(
+             nested[key],
+             &redact_own_text(&1, attributes, scope)
+           )}
   end
 
-  defp redact_own_texts([_ | _] = value, [_ | _] = evidence),
-    do: Enum.zip_with(value, evidence, &redact_own_texts/2)
+  defp redact_own_texts([_ | _] = value, [_ | _] = evidence, scope),
+    do: Enum.zip_with(value, evidence, &redact_own_texts(&1, &2, scope))
 
-  defp redact_own_texts(value, _evidence), do: value
+  defp redact_own_texts(value, _evidence, _scope), do: value
+
+  # Active inputs get their own scoped cleanup after matching cuts. The display
+  # redactor would also mask operator settings embedded beside the trap.
+  defp redact_own_text(text, attributes, :traps),
+    do: SnmpTrapCopies.redact_copies(text, SnmpTrapCopies.trap_texts(text, attributes), :traps)
 
   # The text can be cut, or name a refused community.
-  defp redact_own_text(text, attributes) do
+  defp redact_own_text(text, attributes, :all) do
     text = SnmpTrapCopies.redact_copies(text, SnmpTrapCopies.trap_texts(text, attributes))
 
     %{"body" => text, "attributes" => attributes}
@@ -144,9 +169,13 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
     redact_record(row, json, fn record ->
       redacted = SnmpTrapCopies.redact_copies(record, trap_texts, scope)
 
-      if scope == :traps or redacted == record or not explained?(trap_texts(record), trap_texts),
-        do: redacted,
-        else: redacted |> redact_own_texts(record) |> redact_all(record)
+      if scope == :traps or redacted == record or
+           not explained?(
+             trap_texts(record) ++ SnmpSerializedTrap.trap_texts(record, scope),
+             trap_texts
+           ),
+         do: redacted,
+         else: redacted |> redact_own_texts(record) |> redact_all(record)
     end)
   end
 
@@ -196,10 +225,11 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   holds the text of a trap but neither the varbinds that tell what the text is
   nor a redacted community. `origin` is what the row itself says about where it comes from.
   `group_names` are the names by which the alert rules group: in a group key, only one
-  of them, or of those in the row's own group values, ends a community.
+  of them, or of those in the row's own group values, ends a community. Use the same
+  scope as the cleanup so active action inputs keep operator-provided credentials.
   """
-  @spec checked?(row(), [String.t()], String.t() | nil, [String.t()]) :: boolean()
-  def checked?(row, json, origin, group_names \\ []) do
+  @spec checked?(row(), [String.t()], String.t() | nil, [String.t()], :all | :traps) :: boolean()
+  def checked?(row, json, origin, group_names \\ [], scope \\ :all) do
     record = decode(row, json)
     trap? = is_binary(origin) and String.contains?(origin, "snmp")
     verified = verified_trap_texts(record)
@@ -215,11 +245,14 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
       SnmpGroupKey.open?(record, names) ->
         false
 
+      open_masked_group?(record) ->
+        false
+
       (trap? or trap_attributes?(record)) and not own_text_checked?(record, verified) ->
         false
 
       true ->
-        not open_trap_text?(record, verified)
+        not open_trap_text?(record, scope, verified)
     end
   end
 
@@ -234,6 +267,47 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   defp unreadable_community?(text),
     do: is_binary(text) and text |> String.downcase() |> String.contains?("community")
 
+  defp open_masked_group?(%{"diagnostics" => diagnostics}) when is_binary(diagnostics),
+    do: String.contains?(diagnostics, IncidentGroup.fields_key())
+
+  defp open_masked_group?(%{"diagnostics" => %{} = diagnostics} = record) do
+    case Map.fetch(diagnostics, IncidentGroup.fields_key()) do
+      :error -> false
+      {:ok, fields} when is_map(fields) -> masked_group_mismatch?(record, fields)
+      {:ok, _invalid} -> true
+    end
+  end
+
+  defp open_masked_group?(_record), do: false
+
+  defp masked_group_mismatch?(_record, fields) when map_size(fields) == 0, do: false
+
+  defp masked_group_mismatch?(%{"group_values" => values} = record, fields) when is_map(values) do
+    group_key = Map.get(record, "group_key")
+    has_key? = is_map_key(record, "group_key")
+
+    Enum.any?(fields, fn {field, masked} ->
+      not is_binary(field) or not is_binary(masked) or
+        Map.get(values, field) != masked or
+        (has_key? and not group_key_masked?(group_key, field, masked))
+    end)
+  end
+
+  defp masked_group_mismatch?(_record, _fields), do: true
+
+  defp group_key_masked?(group_key, field, masked) when is_binary(group_key) do
+    pair = field <> "=" <> masked
+    size = byte_size(pair)
+    total = byte_size(group_key)
+
+    Enum.any?(:binary.matches(group_key, pair), fn {at, ^size} ->
+      (at == 0 or :binary.at(group_key, at - 1) == ?|) and
+        (at + size == total or :binary.at(group_key, at + size) == ?|)
+    end)
+  end
+
+  defp group_key_masked?(_group_key, _field, _masked), do: false
+
   defp verified_trap_texts(value) do
     for {key, %{"snmp" => snmp}} <- SnmpTrapCopies.trap_places(value),
         SnmpTrapRedaction.trap?(snmp),
@@ -242,9 +316,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp own_text_checked?(record, verified) do
     Enum.all?(["body", "message"], fn key ->
-      case record[key] do
-        text when is_binary(text) -> key in verified or closed_text?(text)
-        _no_text -> true
+      case SnmpSerializedTrap.rendered_texts(record[key]) do
+        [] -> true
+        texts -> key in verified or Enum.all?(texts, &closed_text?/1)
       end
     end)
   end
@@ -260,41 +334,72 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
     SnmpTrapCopies.bare_trap_text?(text) or SecretRedaction.community_marker?(text)
   end
 
-  defp open_trap_text?(value, verified \\ nil)
+  defp open_trap_text?(value, scope, verified \\ nil)
 
-  defp open_trap_text?(value, _verified) when is_binary(value),
-    do: SnmpTrapCopies.open_trap_text?(value)
+  defp open_trap_text?(value, scope, _verified) when is_binary(value),
+    do: SnmpTrapCopies.open_trap_text?(value) or SnmpSerializedTrap.open?(value, scope)
 
-  defp open_trap_text?(value, verified) when is_map(value) and not is_struct(value) do
+  defp open_trap_text?(value, scope, verified) when is_map(value) and not is_struct(value) do
     verified = verified || verified_trap_texts(value)
+    Enum.any?(value, fn {key, nested} -> open_trap_entry?(key, nested, scope, verified) end)
+  end
 
-    Enum.any?(value, fn {key, nested} ->
-      cond do
-        key == "snmp" ->
-          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested)
+  defp open_trap_text?(value, scope, _verified) when is_list(value),
+    do: Enum.any?(value, &open_trap_text?(&1, scope))
 
-        key in verified ->
-          false
+  defp open_trap_text?(_value, _scope, _verified), do: false
 
-        key == "snmp.detail" and is_binary(nested) ->
-          open_trap_text?("snmp.detail=" <> nested)
+  defp open_trap_entry?("snmp", nested, scope, _verified) do
+    if SnmpTrapRedaction.trap?(nested),
+      do: open_serialized?(nested, scope),
+      else: open_snmp_map?(nested, scope)
+  end
 
-        true ->
-          open_trap_text?(nested)
-      end
+  defp open_trap_entry?(key, nested, scope, verified) do
+    cond do
+      key in verified ->
+        open_verified_text?(nested, scope)
+
+      key == "snmp.detail" and is_binary(nested) ->
+        open_trap_text?("snmp.detail=" <> nested, scope)
+
+      true ->
+        open_trap_text?(nested, scope)
+    end
+  end
+
+  defp open_verified_text?(value, scope) when is_binary(value),
+    do: SnmpSerializedTrap.open?(value, scope)
+
+  defp open_verified_text?(value, scope) when is_list(value),
+    do: Enum.any?(value, &open_verified_text?(&1, scope))
+
+  defp open_verified_text?(value, scope) when is_map(value) and not is_struct(value) do
+    Enum.any?(value, fn
+      {key, nested} when key in ["body", "message"] -> open_verified_text?(nested, scope)
+      {key, nested} -> open_trap_entry?(key, nested, scope, [])
     end)
   end
 
-  defp open_trap_text?(value, _verified) when is_list(value),
-    do: Enum.any?(value, &open_trap_text?/1)
+  defp open_verified_text?(_value, _scope), do: false
 
-  defp open_trap_text?(_value, _verified), do: false
+  defp open_serialized?(value, scope) when is_binary(value),
+    do: SnmpSerializedTrap.open?(value, scope)
 
-  defp open_snmp_map?(%{"detail" => detail} = snmp) when is_binary(detail) do
-    open_trap_text?("snmp.detail=" <> detail) or open_trap_text?(Map.delete(snmp, "detail"))
+  defp open_serialized?(value, scope) when is_list(value),
+    do: Enum.any?(value, &open_serialized?(&1, scope))
+
+  defp open_serialized?(value, scope) when is_map(value) and not is_struct(value),
+    do: Enum.any?(value, fn {_key, nested} -> open_serialized?(nested, scope) end)
+
+  defp open_serialized?(_value, _scope), do: false
+
+  defp open_snmp_map?(%{"detail" => detail} = snmp, scope) when is_binary(detail) do
+    open_trap_text?("snmp.detail=" <> detail, scope) or
+      open_trap_text?(Map.delete(snmp, "detail"), scope)
   end
 
-  defp open_snmp_map?(snmp), do: open_trap_text?(snmp)
+  defp open_snmp_map?(snmp, scope), do: open_trap_text?(snmp, scope)
 
   # What identifies the copies of each trap in a value, at any depth.
   defp trap_texts(value) when is_map(value) and not is_struct(value) do
@@ -325,6 +430,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp redact_field([%{"title" => _, "metadata" => _} | _] = records, clean),
     do: Enum.map(records, &redact_field(&1, clean))
+
+  defp redact_field(value, clean) when is_map(value) or is_list(value),
+    do: value |> SnmpSerializedTrap.redact_all(clean) |> clean.()
 
   defp redact_field(value, clean), do: clean.(value)
 

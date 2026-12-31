@@ -15,6 +15,8 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   """
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpSerializedJson
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Notifications.Grouping
 
@@ -116,19 +118,105 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   def count_words(redacted),
     do: redacted |> String.replace(SecretRedaction.redacted(), " ") |> String.split() |> length()
 
-  @doc "Redacts the communities of each copy of the text in `value`."
-  @spec redact(String.t(), t()) :: String.t()
-  def redact(value, {[{words, community} | _] = parts, tail, cut_words}) do
+  @doc "Masks copies in a stored text or an active rendered input."
+  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps) :: String.t()
+  def redact_text(value, forms, pairs, scope) do
+    value = Enum.reduce(forms, value, &redact(&2, &1, scope))
+
+    Enum.reduce(pairs, value, fn {form, redacted}, value ->
+      redact_pair(value, form, redacted, scope)
+    end)
+  end
+
+  # A text of one or two words can be a part of what an operator entered.
+  defp unrestricted?(form), do: words(form) > 2 or SnmpSerializedTrap.serialized_form?(text(form))
+
+  defp redact(value, form, scope) do
+    short? = scope != :all and not unrestricted?(form)
+    ranges = copy_ranges(value, form, form_kind(form), scope, short?)
+    TextMask.mask(value, ranges, SecretRedaction.redacted())
+  end
+
+  defp redact_pair(value, form, redacted, scope) do
+    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
+
+    cond do
+      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
+        redact(value, new(form, ranges, false), scope)
+
+      scope == :all or count_words(redacted) > 2 or
+        SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
+        redact_raw_pair(value, form, redacted)
+
+      true ->
+        value
+    end
+  end
+
+  defp redact_raw_pair(value, form, redacted) do
+    raw = TextMask.whole_words(value, [form], &TextMask.apart?/2)
+
+    ranges =
+      if :binary.match(value, ["[", "{"]) == :nomatch,
+        do: raw,
+        else: SnmpSerializedTrap.outside_docs(value, raw)
+
+    TextMask.mask(value, ranges, redacted)
+  end
+
+  defp copy_ranges(value, form, kind, scope, short?) do
+    allow_raw? = not short? or String.trim(value) == text(form)
+
+    if :binary.match(value, ["[", "{"]) == :nomatch do
+      if allow_raw?, do: matches(value, form), else: []
+    else
+      found = matches(value, form)
+
+      if found == [] and not String.contains?(value, "\\") do
+        []
+      else
+        raw = if allow_raw?, do: found, else: []
+
+        SnmpSerializedTrap.scoped_copy_ranges(
+          value,
+          raw,
+          kind,
+          purpose(value, form, kind, scope),
+          &copy_ranges(&1, form, kind, scope, short?)
+        )
+      end
+    end
+  end
+
+  defp purpose(_value, _form, _kind, :all), do: :stored
+
+  # A complete body matched its own trap attributes. A phrase within an
+  # action still needs the stricter checks on each destination field.
+  defp purpose(value, form, :rendered_json, :traps) do
+    if String.trim(value) == text(form), do: :body, else: :copy
+  end
+
+  defp purpose(_value, _form, _kind, :traps), do: :copy
+
+  defp form_kind({parts, _tail, _cut_words} = form) do
+    {ranges, _pos} =
+      Enum.map_reduce(parts, 0, fn {words, community}, pos ->
+        at = pos + byte_size(words)
+        size = byte_size(community)
+        {{at, size}, at + size}
+      end)
+
+    SnmpSerializedTrap.form_kind(text(form), ranges)
+  end
+
+  defp matches(value, {[{words, community} | _] = parts, tail, cut_words}) do
     # How much of the text's words have to stand in front of a cut.
     left = if cut_words, do: elem(cut_words, 1)
 
-    ranges =
-      for at <- starts(value, words, community),
-          TextMask.starts_apart?(value, at),
-          range <- match(value, at, at, parts, tail, left) || [],
-          do: range
-
-    TextMask.mask(value, ranges, SecretRedaction.redacted())
+    for at <- starts(value, words, community),
+        TextMask.starts_apart?(value, at),
+        range <- match(value, at, at, parts, tail, left) || [],
+        do: range
   end
 
   defp starts(value, "", community) do

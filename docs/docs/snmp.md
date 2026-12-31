@@ -75,20 +75,31 @@ in CNPG and, when enabled, StarRocks. It waits until all connected Core nodes
 support the repair and the one-hour grace period has passed. New traps keep
 using the binary pipeline described above.
 
-While cleanup runs, SRQL masks trap communities in logs, promoted events,
-refused-community messages and alert grouping fields even when optional
-redaction is off. The cleanup leaves configured device credentials intact.
+SRQL masks trap communities in logs, promoted events, refused-community
+messages and alert grouping fields even when optional redaction is off.
+This includes serialized traps embedded in text and identifiable copies
+within the same result row. The cleanup leaves configured device credentials
+intact.
 
 The job replaces communities and identifiable copies with `[REDACTED]` in
 logs, events, alerts, notifications and saved action records. It also masks
 grouping keys and regenerates affected delivery keys when possible. A changed
 historical document may have other credentials masked as on the log page.
 
-The job checks pending alert inputs and rule state without rewriting them
-so the evaluator can still match and recover open incidents. A community
-remaining in either prevents a clean result. Pending actions keep their
-operator-supplied values. Review saved queries and rules that matched
-`attributes.snmp.community`, as those filters are not rewritten.
+The job checks pending alert inputs and rule state without rewriting them,
+including snapshots created after the grace period from queued traps.
+The evaluator keeps the original group key and values to match and recover
+incidents. It saves masked fields separately so later alerts and history
+can reuse them. The job counts a snapshot as unchecked if its group key or
+values still contain the original text for a masked field.
+Remaining copies and trap data the job cannot verify prevent a clean result.
+
+Pending actions can receive masked trap text in event and alert fields
+and in template inputs such as `note` and `reason`. A matching phrase alone
+does not change unrelated command arguments or BGP communities.
+
+Review saved queries and rules that matched `attributes.snmp.community`.
+The job leaves those filters unchanged.
 
 Watch the Core logs for the result.
 

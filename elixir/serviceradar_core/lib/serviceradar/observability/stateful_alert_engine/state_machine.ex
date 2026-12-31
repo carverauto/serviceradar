@@ -18,6 +18,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   require Logger
 
@@ -108,7 +109,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
         snapshot = lookup_snapshot(state.table, key, rule, group_key, group_values, record)
 
         snapshot
-        |> update_snapshot(rule, record, state)
+        |> update_snapshot(rule, record)
         |> store_snapshot(rule, state, key)
 
       :error ->
@@ -134,7 +135,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
               |> Map.put(:last_seen_at, now)
               |> Map.put(:cooldown_until, nil)
               |> Map.put(:diagnostics, update_diagnostics(snapshot.diagnostics, record, now))
-              |> handle_recovery(rule, record, now, state)
+              |> handle_recovery(rule, record, now)
 
             store_snapshot(snapshot, rule, state, key)
 
@@ -172,7 +173,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
     end
   end
 
-  defp update_snapshot(snapshot, rule, record, state) do
+  defp update_snapshot(snapshot, rule, record) do
     now = record_timestamp(record)
     bucket_start = record_bucket_start(record, rule.bucket_seconds)
     previous_last_seen_at = snapshot.last_seen_at
@@ -206,52 +207,58 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
       |> Map.put(:diagnostics, update_diagnostics(snapshot.diagnostics, record, now))
       |> Map.put_new(:flush_required, false)
 
-    handle_threshold(snapshot, rule, record, now, state)
+    handle_threshold(snapshot, rule, record, now)
   end
 
-  defp handle_threshold(snapshot, rule, record, now, state) do
+  defp handle_threshold(snapshot, rule, record, now) do
     threshold = rule.threshold
     window_count = snapshot.window_count || 0
 
     cond do
       window_count >= threshold ->
-        handle_firing(snapshot, rule, record, now, state)
+        handle_firing(snapshot, rule, record, now)
 
       is_binary(snapshot.alert_id) ->
-        handle_recovery(snapshot, rule, record, now, state)
+        handle_recovery(snapshot, rule, record, now)
+
+      rule.signal in [:log, :event] and snapshot.group_values != %{} ->
+        # The input that crosses the threshold may carry only the group.
+        {remembered, _, _} = delivery_copies(snapshot, rule, record)
+        remembered
 
       true ->
         snapshot
     end
   end
 
-  defp handle_firing(snapshot, rule, record, now, state) do
+  defp handle_firing(snapshot, rule, record, now) do
     cooldown_until = snapshot.cooldown_until
+    {snapshot, copy, event} = delivery_copies(snapshot, rule, record)
 
     cond do
       is_binary(snapshot.alert_id) and incident_rollover?(snapshot, rule, now) ->
-        rollover_incident(snapshot, rule, record, now, state)
+        rollover_incident(snapshot, copy, rule, record, now)
 
       is_binary(snapshot.alert_id) ->
-        sync_incident(snapshot, rule, now)
-        maybe_renotify(snapshot, rule, now)
+        sync_incident(snapshot, copy, rule, now)
+        maybe_renotify(snapshot, copy, rule, now)
 
       cooldown_until && DateTime.before?(now, cooldown_until) ->
-        record_history(rule, incident_copy(snapshot), :cooldown, now, nil, %{
+        record_history(rule, copy, :cooldown, now, nil, %{
           "window_count" => snapshot.window_count
         })
 
         snapshot
 
       true ->
-        case create_snapshot_alert(rule, snapshot, record, now, state) do
+        case create_event_and_alert(rule, copy, event, now) do
           {:ok, alert_id} ->
             snapshot
             |> Map.put(:alert_id, alert_id)
             |> Map.put(:last_fired_at, now)
             |> Map.put(:last_notification_at, now)
             |> Map.put(:cooldown_until, add_seconds(now, rule.cooldown_seconds))
-            |> tap(&sync_incident(&1, rule, now, reset?: true))
+            |> tap(&sync_incident(&1, copy, rule, now, reset?: true))
             |> Map.put(:flush_required, true)
 
           {:error, reason} ->
@@ -270,8 +277,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
       DateTime.diff(now, previous_last_seen_at, :second) > gap_seconds
   end
 
-  defp rollover_incident(snapshot, rule, record, now, state) do
-    case resolve_snapshot_alert(snapshot, rule, now, state) do
+  defp rollover_incident(snapshot, copy, rule, record, now) do
+    case resolve_alert(snapshot.alert_id, rule, copy, now) do
       :ok ->
         refreshed_snapshot =
           snapshot
@@ -279,10 +286,10 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
           |> Map.put(:last_notification_at, nil)
           |> Map.put(:cooldown_until, nil)
           |> Map.put(:first_seen_at, now)
-          |> Map.put(:diagnostics, update_diagnostics(empty_diagnostics(), record, now))
+          |> Map.put(:diagnostics, IncidentGroup.reset_samples(snapshot, record, now))
           |> Map.put(:flush_required, true)
 
-        handle_firing(refreshed_snapshot, rule, record, now, state)
+        handle_firing(refreshed_snapshot, rule, record, now)
 
       {:error, reason} ->
         Logger.warning(
@@ -294,8 +301,10 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
     end
   end
 
-  defp handle_recovery(snapshot, rule, _record, now, state) do
-    case resolve_snapshot_alert(snapshot, rule, now, state) do
+  defp handle_recovery(snapshot, rule, record, now) do
+    {snapshot, copy, _event} = delivery_copies(snapshot, rule, record)
+
+    case resolve_alert(snapshot.alert_id, rule, copy, now) do
       :ok ->
         snapshot
         |> Map.put(:alert_id, nil)
@@ -311,24 +320,32 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
     end
   end
 
-  defp resolve_snapshot_alert(snapshot, rule, now, _state) do
-    resolve_alert(snapshot.alert_id, rule, incident_copy(snapshot), now)
-  end
-
-  defp create_snapshot_alert(rule, snapshot, record, now, _state) do
-    create_event_and_alert(rule, incident_copy(snapshot), event_copy(record), now)
-  end
-
   # A matching input can reload an older incident after the alert and deliveries
   # were scrubbed. Only the evaluator retains its original lookup key.
-  defp sync_incident(snapshot, rule, now, opts \\ []) do
-    copy = incident_copy(snapshot)
+  defp sync_incident(snapshot, copy, rule, now, opts \\ []) do
+    copy = %{copy | alert_id: snapshot.alert_id}
 
     if copy.group_key == snapshot.group_key do
       sync_active_incident(copy, rule, now, opts)
     else
       key = DeliveryKey.scope_group_key(copy.group_key, snapshot.alert_id)
       sync_active_incident(%{copy | group_key: key}, rule, now, opts)
+    end
+  end
+
+  # A rule can group by the trap detail or body. Their values no longer identify
+  # the community once separated from the accepted input, so derive the public
+  # group from that input after masking it. Never change the evaluator's key.
+  defp delivery_copies(snapshot, rule, record) do
+    event = event_copy(record)
+    copy = if event == record, do: snapshot, else: regroup(snapshot, rule, event)
+    IncidentGroup.remember(snapshot, incident_copy(copy), rule, event)
+  end
+
+  defp regroup(snapshot, rule, event) do
+    case build_group(rule.group_by, event) do
+      {:ok, key, values} -> %{snapshot | group_key: key, group_values: values}
+      :error -> %{snapshot | group_key: SecretRedaction.redacted(), group_values: %{}}
     end
   end
 
@@ -388,7 +405,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
         {:cont, acc}
       else
-        case handle_recovery(snapshot, rule, nil, now, state) do
+        case handle_recovery(snapshot, rule, nil, now) do
           {:error, reason} ->
             {:halt, {:error, reason}}
 
@@ -412,14 +429,12 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.StateMachine do
 
   defp stale_snapshot?(_last_seen_at, _cutoff), do: false
 
-  defp maybe_renotify(snapshot, rule, now) do
+  defp maybe_renotify(snapshot, copy, rule, now) do
     renotify_seconds = rule.renotify_seconds || 0
     last_notification = snapshot.last_notification_at || snapshot.last_fired_at
 
     if (renotify_seconds > 0 and last_notification) &&
          DateTime.diff(now, last_notification, :second) >= renotify_seconds do
-      copy = incident_copy(snapshot)
-
       case send_renotify(snapshot.alert_id, rule, copy, now) do
         :ok ->
           record_history(rule, copy, :renotify, now, snapshot.alert_id, %{})

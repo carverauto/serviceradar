@@ -2,9 +2,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
   @moduledoc """
   Redacts the columns of a stored row.
 
-  The columns whose values are still used (`used` of a target) are redacted apart from the
-  others: only the community of a trap goes from them. A group of columns that is too large
-  for a pattern stays as it is.
+  Redaction and verification handle active columns separately under the `used`
+  policy in `ServiceRadar.Observability.SnmpCommunityScrub.Target`. A group of
+  columns that is too large for a pattern stays as it is.
   """
 
   alias ServiceRadar.Logging.SnmpTrapCopies
@@ -92,8 +92,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
   def checked?(target, columns, origin, group_names) do
     json = Target.json_columns(target)
 
-    Enum.all?(groups(target, columns), fn {_scope, group} ->
-      StoredTrapRedaction.checked?(group, json, origin, group_names)
+    Enum.all?(groups(target, columns), fn {scope, group} ->
+      StoredTrapRedaction.checked?(group, json, origin, group_names, scope)
     end)
   end
 

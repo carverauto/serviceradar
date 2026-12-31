@@ -3,6 +3,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpTrapCopies
+  alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Notifications.Dedupe
   alias ServiceRadar.Notifications.Grouping
   alias ServiceRadar.Observability.EventTitle
@@ -11,6 +12,139 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
   @name "SNMP trap 1.3.6.1.4.1.99999.0.1"
   @head @name <> " from 192.0.2.10: "
   @community "example value of host01"
+
+  test "enclosing attributes identify escaped JSON text and the plain messages copied from it" do
+    for value <- [~s(example"secret), ~S(example\secret), "example-plain"],
+        key <- ["message", "body"] do
+      message = "unit 7 sent #{value} today"
+      masked = "unit 7 sent [REDACTED] today"
+      attrs = %{"snmp" => %{"community" => value, "varbinds" => []}}
+
+      others =
+        if key == "message", do: %{}, else: %{"note" => value, "bgp" => %{"community" => value}}
+
+      body = Jason.encode!(Map.put(others, key, message))
+      expected = Jason.encode!(Map.put(others, key, masked))
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == expected
+      assert StoredTrapRedaction.checked?(clean, ["attributes"], "snmp")
+      assert SecretRedaction.redact_log_text(log, body) == expected
+
+      event = %{"message" => body, "unmapped" => %{"log_attributes" => attrs}}
+      row = %{"input_values" => Jason.encode!(%{"event" => event, "note" => message})}
+
+      assert {action, [_ | _]} = StoredTrapRedaction.redact_traps(row, ["input_values"])
+
+      assert %{"event" => %{"message" => ^expected}, "note" => ^masked} =
+               Jason.decode!(action["input_values"])
+
+      copies = %{"title" => "Fired: #{message}", "group_key" => "body=#{body}|site=SITE01"}
+
+      assert StoredTrapRedaction.redact_copies(copies, [], forms) == %{
+               "title" => "Fired: #{masked}",
+               "group_key" => "body=#{expected}|site=SITE01"
+             }
+
+      words = SnmpTrapCopies.copy_words(forms)
+      assert Enum.any?(words, &String.contains?(body, &1))
+      assert Enum.any?(words, &String.contains?(message, &1))
+      refute Enum.any?(words, &String.contains?(&1, "example"))
+    end
+
+    for {community, raw_value} <- [
+          {"example/value", ~S(example\/value)},
+          {"example-value", ~S(\u0065xample-value)}
+        ] do
+      attrs = %{"snmp" => %{"community" => community, "varbinds" => []}}
+      body = ~s({"bgp":{"community":"#{raw_value}"},"message":"unit 7 sent #{raw_value} today"})
+      expected = ~s({"bgp":{"community":"#{raw_value}"},"message":"unit 7 sent [REDACTED] today"})
+      plain = "unit 7 sent #{community} today"
+      masked_plain = "unit 7 sent [REDACTED] today"
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == expected
+      assert StoredTrapRedaction.checked?(clean, ["attributes"], "snmp")
+      assert SecretRedaction.redact_log_text(log, body) == expected
+
+      assert SecretRedaction.redact_snmp_trap(%{
+               "body" => body,
+               "attributes" => attrs
+             })["body"] == expected
+
+      copies = %{"title" => "Fired: #{plain}", "group_key" => "body=#{body}|site=SITE01"}
+
+      assert StoredTrapRedaction.redact_copies(copies, [], forms) == %{
+               "title" => "Fired: #{masked_plain}",
+               "group_key" => "body=#{expected}|site=SITE01"
+             }
+    end
+  end
+
+  test "community matches in serialized messages never consume JSON escape syntax" do
+    forwarded = %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: pair n"}
+    attrs = %{"snmp" => %{"community" => "n", "varbinds" => [forwarded]}}
+
+    for {input, expected} <- [
+          {~S(unit n\n next), ~S(unit [REDACTED]\n next)},
+          {~S(unit\n next), ~S(unit\n next)},
+          {~S(unit pair n\n next), ~S(unit [REDACTED]\n next)},
+          {~S(unit n then n again), ~S(unit [REDACTED] then [REDACTED] again)},
+          {~S(unit n n), ~S(unit [REDACTED] [REDACTED])},
+          {~S(unit n\u0020n), ~S(unit [REDACTED]\u0020[REDACTED])},
+          {~S(unit [REDACTED] n\nn), ~S(unit [REDACTED] [REDACTED]\n[REDACTED])}
+        ] do
+      body = ~s({"message":"#{input}"})
+      clean = ~s({"message":"#{expected}"})
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {stored, _} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert stored["body"] == clean
+      assert SecretRedaction.redact_log_text(log, body) == clean
+    end
+
+    body = ~S({"body":"unit n\n next","bgp":{"community":"n"},"note":"n"})
+    clean = ~S({"body":"unit [REDACTED]\n next","bgp":{"community":"n"},"note":"n"})
+    log = %{"body" => "n #{body} n", "attributes" => Jason.encode!(attrs)}
+    expected = "[REDACTED] #{clean} [REDACTED]"
+    assert {stored, forms} = StoredTrapRedaction.redact(log, ["attributes"])
+    assert stored["body"] == expected
+
+    assert StoredTrapRedaction.redact_copies(%{"title" => "Fired: " <> log["body"]}, [], forms) ==
+             %{"title" => "Fired: " <> expected}
+  end
+
+  test "communities spanning or equaling JSON-looking substrings are masked without corrupting JSON" do
+    for community <- ["example[123]", ~s(example{"a":1}), "[123]", ~s({"a":1})] do
+      attrs = %{"snmp" => %{"community" => community, "varbinds" => []}}
+      plain = "unit 7 sent #{community} today"
+      masked = "unit 7 sent [REDACTED] today"
+      log = %{"body" => plain, "attributes" => Jason.encode!(attrs)}
+
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == masked
+      assert StoredTrapRedaction.checked?(clean, ["attributes"], "snmp")
+      assert SecretRedaction.redact_log_text(log, plain) == masked
+
+      assert StoredTrapRedaction.redact_copies(%{"title" => "Fired: " <> plain}, [], forms) ==
+               %{"title" => "Fired: " <> masked}
+
+      wrapped = Jason.encode!(%{"bgp" => %{"community" => community}, "message" => plain})
+      expected = Jason.encode!(%{"bgp" => %{"community" => community}, "message" => masked})
+      assert SecretRedaction.redact_log_text(log, wrapped) == expected
+      assert StoredTrapRedaction.redact_copies(%{"t" => wrapped}, [], forms)["t"] == expected
+    end
+
+    for brace <- ["{", "}"] do
+      attrs = %{"snmp" => %{"community" => brace, "varbinds" => []}}
+      body = ~s({"bgp":{"community":"keep"},"message":"unit 7 ok"})
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+      assert {clean, _} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert clean["body"] == body
+    end
+  end
 
   describe "a trap's text that was cut" do
     test "in a deduplication key" do

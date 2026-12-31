@@ -9,6 +9,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
 
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpTrapRedaction
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
 
   @doc """
   Matches a row that can hold an SNMP community under its name, in any case of
@@ -53,18 +54,43 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Filter do
     "(#{origin} LIKE '%snmp%' OR #{any(columns, ~s(%"logs.snmp%))})"
   end
 
-  @doc """
-  Words of a trap's text in each form in which a column of `type` can hold them. In a
-  JSON document a control character has upper-case digits when Elixir wrote it, and
-  lower-case ones when PostgreSQL did.
-  """
-  @spec stored_words(String.t(), :text | atom()) :: [String.t()]
-  def stored_words(words, :text), do: [words]
+  @doc "Matches a rule-state snapshot that retains masked group fields."
+  @spec masked_group([String.t()]) :: String.t()
+  def masked_group(columns), do: any(columns, ~s(%"#{IncidentGroup.fields_key()}"%))
 
-  def stored_words(words, _json) do
-    encoded = words |> Jason.encode!() |> String.slice(1..-2//1)
-    Enum.uniq([encoded, Regex.replace(~r/\\(?:u[0-9A-F]{4}|.)/s, encoded, &String.downcase/1)])
+  @doc """
+  Search already-redacted words for a fragment that survives JSON escaping.
+  Even a text column can hold a serialized document inside another document.
+  The longest unchanged part narrows the scan. Only a full match in memory
+  authorizes changing the value.
+  """
+  @spec stored_words(String.t(), atom()) :: [String.t()]
+  def stored_words(words, type) do
+    fragment =
+      words
+      |> String.split(~r|[\x00-\x1F"\\/]+|, trim: true)
+      |> Enum.map(&String.trim/1)
+      |> Enum.max_by(&byte_size/1, fn -> "" end)
+
+    if fragment == "", do: escaped_words(words, type), else: [fragment]
   end
+
+  # A slash survives even optional escaping. For a quote or control character,
+  # look for the escape in documents and also the original in plain text.
+  defp escaped_words(words, type) do
+    cond do
+      String.contains?(words, "/") -> ["/"]
+      String.contains?(words, "\\") -> ["\\"]
+      String.contains?(words, "\"") -> with_plain_text(words, type, "\\\"")
+      true -> with_plain_text(words, type, "\\")
+    end
+  end
+
+  defp with_plain_text(words, :text, escaped) do
+    if words == "" or String.contains?(words, "\0"), do: [escaped], else: [words, escaped]
+  end
+
+  defp with_plain_text(_words, _type, escaped), do: [escaped]
 
   defp any(columns, pattern),
     do: "(" <> Enum.map_join(columns, " OR ", &"#{&1} LIKE '#{pattern}'") <> ")"

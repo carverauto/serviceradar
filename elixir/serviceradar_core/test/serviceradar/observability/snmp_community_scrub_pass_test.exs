@@ -370,6 +370,72 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
     assert bodies(opts) == [custom, "unit 7 sent [REDACTED] today"]
   end
 
+  test "verifies pending-input targets without a created timestamp and reports remaining copies" do
+    pending_target = %Target{
+      name: "stand-in.alert_evaluation_work",
+      store: Store,
+      table: "alert_evaluation_work",
+      time: "time",
+      columns: [{"payload", :jsonb}],
+      created: nil,
+      copies?: true
+    }
+
+    truncated =
+      Jason.encode!(%{
+        "body" => ~s({"event":"trap","snmp":{"community":"example-community"},"password":"p")
+      })
+
+    malformed =
+      Jason.encode!(%{
+        "body" => ~s({"event":"trap","snmp":{"community":"example-pending"},})
+      })
+
+    serialized = fn body -> Jason.encode!(%{"body" => body}) end
+    masked = ~s("community":"[REDACTED]","varbinds":[])
+    trap = ~s("event":"trap","snmp":{#{masked}})
+    custom = "unit 7 sent example-pending today"
+
+    copy_only = Jason.encode!(%{"message" => @text <> @community, "unmapped" => %{}})
+
+    clean =
+      Jason.encode!(%{
+        "message" => @text <> "[REDACTED]",
+        "unmapped" => %{}
+      })
+
+    for {payload, expected_unchecked} <- [
+          {truncated, 1},
+          {malformed, 1},
+          {serialized.(~s({#{trap},"message":"#{custom}",})), 1},
+          {serialized.(~s({#{trap},"body":"#{custom}",})), 1},
+          {serialized.(~s({"event":"trap","snmp":{#{masked},"detail":"#{custom}"},})), 1},
+          {serialized.(~s({#{trap},"message":"interface down"})), 0},
+          {serialized.(~s({#{trap},"message":"unit 7 sent [REDACTED] today"})), 0},
+          {serialized.(~s({"bgp":{"community":"example-route"},"message":"route update",})), 0},
+          {copy_only, 1},
+          {clean, 0}
+        ] do
+      pending_row = %{
+        id: id(1),
+        time: NaiveDateTime.add(@day, 1),
+        created: nil,
+        origin: nil,
+        columns: %{"payload" => payload}
+      }
+
+      opts = [rows: store!([pending_row])]
+
+      assert {:ended, counts} =
+               Pass.new_position()
+               |> Pass.resume([pending_target], @before, opts)
+               |> run_steps()
+
+      assert counts == %{"changed" => 0, "unresolved" => 0, "unchecked" => expected_unchecked}
+      assert [%{columns: %{"payload" => ^payload}}] = Store.rows(opts)
+    end
+  end
+
   # What is only read is lost with the run.
   defp step_until_saved(pass) do
     next = step(pass)

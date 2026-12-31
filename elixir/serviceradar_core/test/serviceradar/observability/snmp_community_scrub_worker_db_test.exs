@@ -119,6 +119,65 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorkerDBTest do
              )
   end
 
+  test "reports unreadable and copy-only pending alert inputs as unchecked without modifying them" do
+    truncated = %{
+      "body" => ~s({"event":"trap","snmp":{"community":"example-pending"},"password":"p")
+    }
+
+    copy_only = %{"message" => @text, "unmapped" => %{}}
+
+    pending_id = Ecto.UUID.bingenerate()
+
+    query!(
+      """
+      INSERT INTO platform.lifecycle_pending_admissions
+        (occurrence_id, lane, event_time, event_id, occurrence)
+      VALUES ($1, 'event', $2, $1, $3)
+      """,
+      [pending_id, @now, copy_only]
+    )
+
+    revision = %{"id" => Ecto.UUID.generate(), "signal" => "event", "name" => "example-rule"}
+    initial_bytes = byte_size(Jason.encode!(truncated)) + byte_size(Jason.encode!(revision))
+
+    [[work_id]] =
+      query!(
+        """
+        INSERT INTO platform.alert_evaluation_work
+          (id, rule_id, source_key, position, signal, rule_revision, payload, payload_bytes, available_at)
+        VALUES ($1, $2, $3, 1, 'event', $4, $5, $6, $7)
+        RETURNING id
+        """,
+        [
+          Ecto.UUID.bingenerate(),
+          Ecto.UUID.dump!(revision["id"]),
+          "event:source-unchecked",
+          revision,
+          truncated,
+          initial_bytes,
+          @now
+        ]
+      )
+
+    job = insert_job!()
+    assert {:cancel, reason} = run_to_end(job)
+    assert reason =~ "2 rows could not be checked"
+    refute inspect({reason, reload(job).args}) =~ @community
+    refute inspect({reason, reload(job).args}) =~ "example-pending"
+
+    assert [[^copy_only]] =
+             query!(
+               "SELECT occurrence FROM platform.lifecycle_pending_admissions WHERE occurrence_id = $1",
+               [pending_id]
+             )
+
+    assert [[^truncated, ^initial_bytes]] =
+             query!(
+               "SELECT payload, payload_bytes FROM platform.alert_evaluation_work WHERE id = $1",
+               [work_id]
+             )
+  end
+
   test "a run that stops continues where it stopped, and a second job changes nothing" do
     # No trap, so that no page needs a sweep for its copies.
     logs = for _ <- 1..5, do: insert_log!("SNMP community: " <> @community, nil)

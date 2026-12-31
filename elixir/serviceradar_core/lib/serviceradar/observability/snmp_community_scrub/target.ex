@@ -16,10 +16,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
 
   The records of the actions that a trap started repeat its text. Some of their
   columns hold values that are still used: the inputs of an action, which an agent
-  receives, and the metadata of an event handler. Only traps, copies of their text
-  and the group keys of alert rules are redacted in these columns (`used`), and
-  neither another credential nor a community that an operator entered. An action that
-  still runs then gets the text without the community, as it does for a new trap.
+  receives, and the metadata of an event handler. In these columns (`used`), the
+  worker masks traps and alert group keys but preserves unrelated credentials.
+  A matching custom message identifies a copy only in a rendered field. An
+  operator argument stays an argument even if it contains a nested `message`
+  field with the same text.
 
   The group key of an incident is redacted in the alert and in the deduplication
   key of its deliveries. Both change in the same way, so the incident is still
@@ -96,8 +97,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
 
   defp targets do
     [
-      postgres("lifecycle_pending_admissions", [{"occurrence", :jsonb}], id: "occurrence_id"),
-      postgres("alert_evaluation_work", [{"payload", :jsonb}]),
+      postgres(
+        "lifecycle_pending_admissions",
+        [{"occurrence", :jsonb}],
+        id: "occurrence_id",
+        copies?: true
+      ),
+      postgres("alert_evaluation_work", [{"payload", :jsonb}], copies?: true),
       postgres(
         "alerts",
         [{"title", :text}, {"description", :text}, {"metadata", :jsonb}],
@@ -116,11 +122,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
         alert_id: "alert_id",
         created: "inserted_at"
       ),
+      # Evaluating an older queued trap can create a new snapshot after the grace period.
       postgres(
         "stateful_alert_rule_states",
         [{"group_key", :text}, {"group_values", :jsonb}, {"diagnostics", :jsonb}],
-        copies?: true,
-        created: "inserted_at"
+        copies?: true
       ),
       postgres("stateful_alert_rule_histories", [{"group_key", :text}, {"details", :jsonb}],
         time: "event_time",
@@ -180,7 +186,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   end
 
   defp postgres(table, columns, opts), do: new("cnpg", Postgres, table, columns, opts)
-  defp postgres(table, columns), do: postgres(table, columns, [])
   defp warehouse(table, columns, opts), do: new("starrocks", Warehouse, table, columns, opts)
 
   defp new(prefix, store, table, columns, opts) do

@@ -82,10 +82,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   end
 
   @doc """
-  Continues the pass at `position`. Rows written `before` can come from an earlier
-  release; only among those is a row without evidence counted as unchecked. A
-  position in a table that is not listed any more, as when the warehouse was
-  disabled, says nothing about the others: the pass begins again.
+  Continues the pass at `position`. Rows without evidence count as unchecked
+  when they predate `before` or their target has no creation cutoff. If the table
+  is no longer listed, as when the warehouse was disabled, the pass begins again.
   """
   @spec resume(map(), [Target.t()], NaiveDateTime.t(), keyword()) :: t()
   def resume(position, targets, before, opts) do
@@ -405,8 +404,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   # A copy of its text is left, and nothing else tells what that copy is.
   defp held?(pass, row), do: not last?(pass) and Enum.any?(row.trap_texts, &(not pass.swept[&1]))
 
-  # An accepted alert input has no such time and is gone once it is evaluated.
-  defp earlier_release?(_pass, %{created: nil}), do: false
+  defp earlier_release?(_pass, %{created: nil}), do: true
 
   defp earlier_release?(pass, %{created: created}),
     do: NaiveDateTime.before?(created, pass.before)

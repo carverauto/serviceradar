@@ -9,14 +9,15 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   is matched in the form that rule extracted (the text after the value's type,
   with its trailing whitespace) and in the trimmed form the trap daemon used. A
   custom rule can place the community anywhere in the text, so it is also masked
-  where it is a whole word. Two places are left as they are: the words `SNMP trap
-  <oid> from <address>: ` that begin the text, and a longer text that another
-  varbind of the trap shows, because a common word such as `public` is no secret there.
+  where it is a whole word. Matching skips the `SNMP trap <oid> from <address>: `
+  prefix and longer values from other varbinds, where a common word such as
+  `public` need not identify a community. Inside embedded JSON objects, this
+  rule applies to decoded strings in `body` and `message`, including strings
+  in arrays under those fields.
 
-  A log body may also hold a trap as serialized JSON. `redact_serialized/2`
-  decodes such a body, applies the decoded-value redaction once and re-encodes
-  it only when that changed something. A string inside the decoded structure is
-  redacted as text and is not decoded again.
+  `SnmpSerializedTrap` also recognizes JSON embedded in strings within nested
+  records, including group keys and notification summaries. Collect the original
+  trap text before masking so copies in other fields can still be identified.
 
   `ServiceRadar.Logging.SecretRedaction` is the public entry point; this module
   holds the parts that exist only for SNMP traps.
@@ -28,15 +29,12 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   alias ServiceRadar.Logging.ExactJson
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.SnmpGroupKey
+  alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.TextMask
 
   # snmpTrapCommunity.0, in both spellings of a numeric OID.
   @snmp_trap_community_oids ["1.3.6.1.6.3.18.1.4.0", ".1.3.6.1.6.3.18.1.4.0"]
-
-  # A serialized body is decoded only when it holds one of these; the second also finds the
-  # dotted OID spelling.
-  @serialized_markers ["community", "1.3.6.1.6.3.18.1.4.0"]
 
   # Where a record holds the text of a trap.
   @text_keys ["body", "message"]
@@ -48,15 +46,8 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   @doc false
   @spec redact_serialized(String.t(), (term() -> term())) :: String.t()
-  def redact_serialized(text, redact) when is_binary(text) do
-    with true <- serialized_candidate?(text),
-         {:ok, decoded} when is_map(decoded) or is_list(decoded) <- ExactJson.decode(text),
-         redacted when redacted != decoded <- redact.(decoded) do
-      ExactJson.encode!(redacted)
-    else
-      _unchanged -> text
-    end
-  end
+  def redact_serialized(text, redact) when is_binary(text),
+    do: SnmpSerializedTrap.redact_string(text, redact)
 
   @doc false
   # Whether a text that cannot be decoded may hold an SNMP community.
@@ -66,11 +57,6 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
     String.contains?(text, community_oid()) or
       (String.contains?(text, "community") and String.contains?(text, "snmp"))
-  end
-
-  defp serialized_candidate?(text) do
-    :binary.match(text, @serialized_markers) != :nomatch and
-      String.starts_with?(String.trim_leading(text), ["{", "["])
   end
 
   defp document_candidate?(text) when is_binary(text) do
@@ -92,12 +78,14 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   @spec redact_record(term()) :: term()
   def redact_record(record) when is_map(record) and not is_struct(record) do
     {decoded, encoded_originals} = decode_document_fields(record)
+    trap_texts = record_trap_texts(decoded)
 
     redacted =
       decoded
       |> redact_record_traps()
       |> SnmpGroupKey.redact(decoded)
-      |> redact_plain_text_fields()
+      |> SnmpSerializedTrap.redact_all(&SecretRedaction.redact_snmp_body/1)
+      |> SnmpTrapCopies.redact_copies(trap_texts)
       |> SecretRedaction.redact_snmp_body()
 
     reencode_document_fields(redacted, decoded, encoded_originals)
@@ -110,20 +98,62 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   def redact_record(record) when is_list(record), do: Enum.map(record, &redact_record/1)
   def redact_record(record), do: record
 
-  defp redact_plain_text_fields(value) when is_map(value) and not is_struct(value) do
-    Map.new(value, fn
-      {key, text} when key in @plain_text_keys and is_binary(text) ->
-        {key, SecretRedaction.redact_snmp_body(text)}
+  defp record_trap_texts(decoded) do
+    structured = structured_trap_texts(decoded)
+    known = for {:trap, community, _name} <- structured, do: community
 
-      {key, nested} ->
-        {key, redact_plain_text_fields(nested)}
-    end)
+    extra_traps =
+      for community <- trap_communities(decoded) -- known,
+          do: {:trap, community, nil}
+
+    Enum.uniq(structured ++ extra_traps ++ SnmpSerializedTrap.trap_texts(decoded, :all))
   end
 
-  defp redact_plain_text_fields(value) when is_list(value),
-    do: Enum.map(value, &redact_plain_text_fields/1)
+  defp structured_trap_texts(value) when is_map(value) and not is_struct(value) do
+    direct = if trap?(value["snmp"]), do: [value["snmp"]], else: []
 
-  defp redact_plain_text_fields(value), do: value
+    own =
+      for snmp <- direct ++ own_traps(value),
+          text <- own_texts(value),
+          item <- SnmpTrapCopies.trap_texts(text, %{"snmp" => snmp}),
+          do: item
+
+    own ++ Enum.flat_map(value, fn {_key, nested} -> structured_trap_texts(nested) end)
+  end
+
+  defp structured_trap_texts(value) when is_list(value),
+    do: Enum.flat_map(value, &structured_trap_texts/1)
+
+  defp structured_trap_texts(_value), do: []
+
+  @doc false
+  @spec map_snmps(term()) :: [map()]
+  def map_snmps(record) when is_map(record) and not is_struct(record) do
+    direct = if is_map(record["snmp"]), do: [record["snmp"]], else: []
+    direct ++ own_traps(record)
+  end
+
+  def map_snmps(_record), do: []
+
+  @doc false
+  @spec redact_map_trap_texts(term()) :: term()
+  def redact_map_trap_texts(value) when is_map(value) and not is_struct(value) do
+    Enum.reduce(map_snmps(value), value, &redact_trap_texts(&2, &1))
+  end
+
+  def redact_map_trap_texts(value), do: value
+
+  defp own_traps(record) do
+    unmapped = is_map(record["unmapped"]) && record["unmapped"]["log_attributes"]
+    for attrs <- [record["attributes"], unmapped], snmp = extract_snmp(attrs), do: snmp
+  end
+
+  defp own_texts(record) do
+    case Enum.flat_map(@text_keys, &SnmpSerializedTrap.rendered_texts(record[&1])) do
+      [] -> [nil]
+      texts -> texts
+    end
+  end
 
   defp decode_document_fields(record) do
     Enum.reduce(record, {%{}, %{}}, fn {key, value}, {decoded, originals} ->
@@ -172,9 +202,6 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   defp redact_attribute_traps(%{"attributes" => %{"snmp" => snmp} = attributes} = record)
        when is_map(snmp) do
     redacted = snmp |> redact_snmp_map() |> SecretRedaction.redact_snmp_body()
-    known = Enum.map(communities(snmp), &{:trap, &1, nil})
-    attributes = attributes |> Map.delete("snmp") |> SnmpTrapCopies.redact_copies(known)
-
     redact_trap_texts(%{record | "attributes" => Map.put(attributes, "snmp", redacted)}, snmp)
   end
 
@@ -182,10 +209,8 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
          %{"attributes" => %{"attributes" => %{"snmp" => snmp} = nested} = outer} = record
        )
        when is_map(snmp) do
-    known = Enum.map(communities(snmp), &{:trap, &1, nil})
-    others = outer |> Map.delete("attributes") |> SnmpTrapCopies.redact_copies(known)
     redacted = redact_attribute_traps(%{record | "attributes" => nested})
-    %{redacted | "attributes" => Map.put(others, "attributes", redacted["attributes"])}
+    %{redacted | "attributes" => Map.put(outer, "attributes", redacted["attributes"])}
   end
 
   defp redact_attribute_traps(record), do: record
@@ -198,16 +223,10 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
         record
 
       snmp ->
-        known = Enum.map(communities(snmp), &{:trap, &1, nil})
         redacted_attrs = redact_attribute_traps(%{"attributes" => log_attrs})["attributes"]
 
-        others =
-          unmapped
-          |> Map.delete("log_attributes")
-          |> SnmpTrapCopies.redact_copies(known)
-
         record
-        |> Map.put("unmapped", Map.put(others, "log_attributes", redacted_attrs))
+        |> Map.put("unmapped", Map.put(unmapped, "log_attributes", redacted_attrs))
         |> redact_trap_texts(snmp)
     end
   end
@@ -274,27 +293,56 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     do: Map.new(value, fn {key, nested} -> {key, redact_named(nested)} end)
 
   defp redact_named(value) when is_list(value), do: Enum.map(value, &redact_named/1)
-  defp redact_named(value) when is_binary(value), do: SnmpTrapCopies.redact_named(value)
+
+  defp redact_named(value) when is_binary(value) do
+    value
+    |> redact_serialized(&redact_snmp_maps(&1, :serialized))
+    |> SnmpTrapCopies.redact_named()
+  end
+
   defp redact_named(value), do: value
 
   @doc false
   # Redacts the traps in a value, at any depth.
-  @spec redact_snmp_maps(term()) :: term()
-  def redact_snmp_maps(value) when is_map(value) and not is_struct(value) do
+  @spec redact_snmp_maps(term(), :document | :serialized) :: term()
+  def redact_snmp_maps(value, form \\ :document)
+
+  def redact_snmp_maps(value, form) when is_map(value) and not is_struct(value) do
+    # A serialized trap can identify the event explicitly even when it has no varbinds.
+    explicit? = form == :serialized and value["event"] == "trap"
+    value = redact_explicit_trap_texts(value, explicit?)
+
     Map.new(value, fn {key, nested} ->
-      if key == "snmp" and trap?(nested) do
+      if key == "snmp" and is_map(nested) and (explicit? or trap?(nested)) do
         {key, nested |> redact_snmp_map() |> SecretRedaction.redact_snmp_body()}
       else
-        {key, redact_snmp_maps(nested)}
+        {key, redact_snmp_maps(nested, form)}
       end
     end)
   end
 
-  def redact_snmp_maps(value) when is_list(value), do: Enum.map(value, &redact_snmp_maps/1)
-  def redact_snmp_maps(value), do: value
+  def redact_snmp_maps(value, form) when is_list(value),
+    do: Enum.map(value, &redact_snmp_maps(&1, form))
+
+  def redact_snmp_maps(text, :serialized) when is_binary(text),
+    do: redact_serialized(text, &redact_snmp_maps(&1, :serialized))
+
+  def redact_snmp_maps(value, _form), do: value
+
+  defp redact_explicit_trap_texts(value, explicit?) do
+    direct =
+      case value["snmp"] do
+        snmp when is_map(snmp) -> if(explicit? or trap?(snmp), do: [snmp], else: [])
+        _ -> []
+      end
+
+    nested = Enum.filter(own_traps(value), &trap?/1)
+    Enum.reduce(direct ++ nested, value, &redact_trap_texts(&2, &1))
+  end
 
   @doc false
-  # Every trap has a list of varbinds. Without one, an operator can have entered the map.
+  # An SNMP map alone could be operator configuration. Require a varbind list
+  # when the map itself must identify the trap.
   @spec trap?(term()) :: boolean()
   def trap?(snmp), do: is_map(snmp) and is_list(snmp["varbinds"])
 
@@ -359,46 +407,54 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp redact_trap_text(map, key, snmp) do
     case map do
-      %{^key => text} when is_binary(text) ->
-        %{map | key => SecretRedaction.withhold_at_limit(fn -> mask(text, snmp) end)}
+      %{^key => value}
+      when is_binary(value) or (key in @text_keys and (is_list(value) or is_map(value))) ->
+        %{map | key => SnmpSerializedTrap.map_rendered_texts(value, &mask_text(&1, snmp))}
 
       _other ->
         map
     end
   end
 
-  defp mask(text, snmp), do: TextMask.mask(text, ranges(text, snmp), SecretRedaction.redacted())
+  defp mask_text(text, snmp),
+    do:
+      SecretRedaction.withhold_at_limit(fn ->
+        TextMask.mask(text, ranges(text, snmp), SecretRedaction.redacted())
+      end)
 
   @doc false
   # Where a trap's text holds its community. A word inside of a longer text that another varbind
   # shows is left out, because it says nothing about the community.
   @spec ranges(String.t(), map()) :: [TextMask.range()]
-  def ranges(text, snmp),
-    do: text |> end_ranges(snmp) |> Enum.concat(found_words(text, snmp)) |> outside(text, snmp)
-
-  # The bundled rule placed the community as the whole text or after the final ": ".
-  defp end_ranges(text, snmp) do
-    for community <- communities(snmp),
-        text == community or String.ends_with?(text, ": " <> community),
-        do: {byte_size(text) - byte_size(community), byte_size(community)}
-  end
+  def ranges(text, snmp), do: ranges(text, snmp, byte_size(text))
 
   @doc false
   # A custom rule can place it anywhere, but not in the words that name the trap.
   @spec word_ranges(String.t(), map()) :: [TextMask.range()]
-  def word_ranges(text, snmp), do: text |> found_words(snmp) |> outside(text, snmp)
+  def word_ranges(text, snmp), do: ranges(text, snmp, nil)
 
-  defp found_words(text, snmp) do
+  defp ranges(text, snmp, finish) do
+    values = communities(snmp)
     {words, _rest} = SnmpTrapCopies.split_trap_words(text)
-    found = TextMask.whole_words(text, communities(snmp))
-    Enum.filter(found, &(elem(&1, 0) >= byte_size(words)))
+
+    plain = fn full ->
+      found = TextMask.whole_words(full, values)
+      ending = if finish == byte_size(full), do: end_ranges(full, values), else: []
+      ending ++ Enum.filter(found, &(elem(&1, 0) >= byte_size(words)))
+    end
+
+    with [_ | _] <- values,
+         [_ | _] = ranges <- SnmpSerializedTrap.text_ranges(text, snmp, plain) do
+      shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
+      ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(TextMask.merge(shown))
+    end
   end
 
-  defp outside([], _text, _snmp), do: []
-
-  defp outside(ranges, text, snmp) do
-    shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
-    ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(TextMask.merge(shown))
+  # The bundled rule placed the community as the whole text or after the final ": ".
+  defp end_ranges(text, values) do
+    for community <- values,
+        text == community or String.ends_with?(text, ": " <> community),
+        do: {byte_size(text) - byte_size(community), byte_size(community)}
   end
 
   # Both lists are in the order of the text, so a sender cannot make this slow.
