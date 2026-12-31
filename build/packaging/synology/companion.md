@@ -128,10 +128,14 @@ its UID and assign [both monitoring workloads](README.md#optional-native-agent-o
 
 ## Update and verify
 
-1. Under **Settings > Agents > Releases**, publish a different signed
-   release with a Linux amd64 artifact. Select only the enrolled NAS
-   agent for rollout. Check the selected UID and target count before
-   starting. Confirm a command was dispatched.
+1. Open the native agent's details and choose **Roll Out This Agent**.
+   Under **Settings > Agents > Releases**, import a newer signed release
+   with a Linux amd64 artifact and wait for it to appear as mirrored.
+   Select **Use for Rollout** on that release. Check the selected version,
+   the native UID under **Custom Agent IDs**, and the preview showing one
+   selected and one compatible agent. Leave the bundled agent out. Start
+   once and follow **Recent Rollouts > Details**. Confirm a command was
+   dispatched. Selecting the already active version can skip dispatch.
 2. Wait for gateway confirmation and verify that the same UID reports
    the target version. On the NAS, check
    `readlink /var/lib/serviceradar/agent/current` and compare
@@ -206,8 +210,10 @@ unverified scenario.
      keeping the existing `agent_id`, `host_ip`, and mTLS gateway
      identity (`gateway_security.mode: "mtls"`, `role: "agent"`,
      `server_name: "agent-gateway.serviceradar"`), with `gateway_addr`
-     pointing at the reachable local mTLS gateway (typically
-     `127.0.0.1:50052`) and `logging` set to `{"level": "info", "output": "stdout"}`.
+     pointing at the existing gateway's reachable control endpoint and
+     `logging` set to `{"level": "info", "output": "stdout"}`.
+     Check [gateway reachability](#gateway-reachability-on-a-bundled-stack)
+     before switching agents.
    - Copy the existing mTLS PEM files into
      `/var/packages/ServiceRadarAgent/var/private/config/certs/`
      (`component.pem`, `component-key.pem`, `ca-chain.pem`) and update
@@ -221,6 +227,16 @@ unverified scenario.
      `/var/packages/ServiceRadarAgent/var/private/config/checkers` and
      `edge_record_sender.spool_dir` to
      `/var/packages/ServiceRadarAgent/var/private/config/edge-records`.
+   - In the staged copy of `agent.json`, check `bumblebee` and
+     `endpoint_inventory` for paths owned by the old service account.
+     Remove obsolete `profile_path`, `tmp_dir` and `spool_path` overrides,
+     plus stale `bumblebee.catalog_path`, `endpoint_inventory.cache_dir`
+     and `endpoint_inventory.config_path`. If a section contains only
+     stale paths, remove that section. Preserve intentional settings.
+     If a separate inventory config is required, copy it into private
+     storage and update its paths and `config_path`. The default runtime
+     profiles use the package's `/var/lib/serviceradar` mapping. Leave
+     the original enrollment and its permissions intact.
    - If the host uses an independent Workload Identity collector, write
      its absolute snapshot path to
      `/var/packages/ServiceRadarAgent/var/private/config/checkers/workload-identity-snapshot.path`
@@ -232,7 +248,11 @@ unverified scenario.
    against the same enrollment.
 6. Confirm the supervised companion reconnects under the existing host
    agent UID with its existing monitoring assignments intact, while the
-   bundled container agent and independent collector keep running.
+   bundled container agent and independent collector keep running. On
+   Agent Details, wait for a new acknowledgment under **Config Apply**.
+   Check that both `bumblebee` and `endpoint_inventory` show **ok**.
+   A connected agent can still fail to write either runtime profile,
+   even when collection is disabled.
 7. Run the signed release publish, rollout, running executable SHA-256
    check, and Package Center stop/start checks above targeting only the
    existing native host agent UID.
@@ -241,3 +261,22 @@ unverified scenario.
    supervised agent process remains running, and restore and restart the
    previous manual native host agent from the preserved enrollment before
    investigating.
+
+### Gateway reachability on a bundled stack
+
+Only a fresh [native-mode stack](README.md#optional-native-agent-on-dsm)
+publishes both gateway ports on loopback by default. The bundled stack's
+web listener does not provide agent connectivity. The native agent needs
+the gateway's control port (TCP 50052) and release download port (TCP
+50053) on the same host. Publishing only the control port can leave a
+connected agent unable to download a release.
+
+If the trial uses the gateway's Docker bridge address, check it in
+Container Manager after any project recreation. The address can change.
+Verify the current `agent-gateway` service belongs to the intended project
+and both ports are reachable from DSM with the enrolled TLS identity.
+If the address changed, stop only **ServiceRadar Agent**, update only
+`gateway_addr` in its private `config/agent.json`, and start it again.
+Keep the certificate files and `gateway_security.server_name` unchanged.
+Verify a fresh heartbeat, configuration acknowledgment and local job result
+under the same UID before attempting a rollout.
