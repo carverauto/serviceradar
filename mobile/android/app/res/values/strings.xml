@@ -21,6 +21,7 @@
 
     <string name="installations">Installations</string>
     <string name="add_installation">Add installation</string>
+    <string name="change_address">Change address</string>
     <string name="switch_installation">Switch installation</string>
     <string name="active">Current</string>
     <string name="open_installation">Open</string>

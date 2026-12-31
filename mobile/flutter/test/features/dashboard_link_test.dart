@@ -10,14 +10,15 @@ import 'package:serviceradar_mobile/features/dashboards/dashboards.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 
 const _origin = 'https://ops.example.org:8443/ops';
+const _plusOrigin = 'https://ops.example.org:8443/ops+west';
 const _folder = '00000000-0000-4000-8000-00000000000f';
 const _dashboard = '00000000-0000-4000-8000-00000000000d';
 const _path = '/dashboard/power?folder=$_folder';
-const _auth = StaticApiAuth('synthetic-private-token');
 
 class _DashboardServer implements MobileHttpClient {
   String path = _path;
   String id = _dashboard;
+  String packageSlug = 'energy';
   String kind = 'value';
   final requests = <MobileHttpRequest>[];
 
@@ -42,7 +43,7 @@ class _DashboardServer implements MobileHttpClient {
         'dashboards': [
           {
             'type': 'package',
-            'id': 'energy',
+            'id': packageSlug,
             'title': 'Web only',
             'native': false,
             'web_path': path,
@@ -108,26 +109,79 @@ void main() {
     messenger.setMockMethodCallHandler(launcher, null);
   });
 
+  Future<({ProviderContainer container, InstallationStore store, InstallationRecord installation, InstallationApiAuth auth})>
+      startSession(String origin) async {
+    final store = InstallationStore(InMemoryKeyValueStore());
+    final installation = await store.upsertInstallation(serverAddress: origin);
+    await store.saveTokens(
+      installation.id,
+      const StoredTokens(accessToken: 'synthetic-session'),
+    );
+    final container = ProviderContainer(
+      overrides: [
+        installationStoreProvider.overrideWithValue(store),
+        mobileHttpClientProvider.overrideWithValue(server),
+      ],
+    );
+    addTearDown(container.dispose);
+    await container.read(installationsProvider.future);
+    final auth = InstallationApiAuth(
+      container.read(authTokenResolverProvider),
+      installation: installation,
+      baseUri: Uri.parse(origin),
+    );
+    return (
+      container: container,
+      store: store,
+      installation: installation,
+      auth: auth,
+    );
+  }
+
   Widget dashboard(
     TargetPlatform platform, {
+    required ProviderContainer container,
+    required ApiAuth auth,
     String origin = _origin,
     bool package = false,
+    String packageSlug = 'energy',
     bool catalog = false,
-    ApiAuth auth = _auth,
+    bool inline = false,
   }) {
     final base = Uri.parse(origin);
-    return MaterialApp(
-      theme: buildShiftTheme(Brightness.light, platform),
-      home: catalog
-          ? DashboardsScreen(api: api, baseUri: base, auth: auth)
-          : DashboardDetailScreen(
+    final Widget home;
+    if (catalog) {
+      home = DashboardsScreen(api: api, baseUri: base, auth: auth);
+    } else if (inline) {
+      home = Scaffold(
+        body: ListView(
+          children: [
+            DashboardPanelsInline(
               api: api,
               baseUri: base,
               auth: auth,
-              dashboardId: package ? 'energy' : _dashboard,
+              dashboardId: package ? packageSlug : _dashboard,
               dashboardType: package ? 'package' : 'authored',
-              folder: package ? null : _folder,
             ),
+          ],
+        ),
+      );
+    } else {
+      home = DashboardDetailScreen(
+        api: api,
+        baseUri: base,
+        auth: auth,
+        dashboardId: package ? packageSlug : _dashboard,
+        dashboardType: package ? 'package' : 'authored',
+        folder: package ? null : _folder,
+      );
+    }
+    return UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: buildShiftTheme(Brightness.light, platform),
+        home: home,
+      ),
     );
   }
 
@@ -135,7 +189,10 @@ void main() {
     testWidgets(
       '$platform copies an authorized template link without sharing panel state or opening the browser',
       (tester) async {
-        await tester.pumpWidget(dashboard(platform));
+        final session = await startSession(_origin);
+        await tester.pumpWidget(
+          dashboard(platform, container: session.container, auth: session.auth),
+        );
         await tester.pumpAndSettle();
         expect(find.text('73 percent'), findsOneWidget);
         expect(
@@ -157,7 +214,15 @@ void main() {
       '$platform copies a web-only package without requesting mobile panels',
       (tester) async {
         server.path = '/dashboards/energy';
-        await tester.pumpWidget(dashboard(platform, catalog: true));
+        final session = await startSession(_origin);
+        await tester.pumpWidget(
+          dashboard(
+            platform,
+            container: session.container,
+            auth: session.auth,
+            catalog: true,
+          ),
+        );
         await tester.pumpAndSettle();
         expect(find.text('Web only'), findsOneWidget);
         await tester.tap(find.text('Copy link'));
@@ -168,6 +233,39 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'accepts published package slugs with consecutive or trailing hyphens and saved RFC 3986 prefixes',
+    (tester) async {
+      final session = await startSession(_plusOrigin);
+      for (final slug in ['energy--west', 'energy-']) {
+        server
+          ..packageSlug = slug
+          ..id = slug
+          ..path = '/dashboards/$slug';
+        await tester.pumpWidget(
+          dashboard(
+            TargetPlatform.android,
+            container: session.container,
+            auth: session.auth,
+            origin: _plusOrigin,
+            package: true,
+            packageSlug: slug,
+            inline: true,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Copy link'));
+        await tester.pumpAndSettle();
+      }
+      expect(copied, [
+        '$_plusOrigin/dashboards/energy--west',
+        '$_plusOrigin/dashboards/energy-',
+      ]);
+      expect(opened, isEmpty);
+    },
+  );
+
   testWidgets(
     'unsupported package panel keeps web actions, invalidated on installation change',
     (tester) async {
@@ -175,15 +273,26 @@ void main() {
         ..path = '/dashboards/energy'
         ..id = 'energy'
         ..kind = 'unsupported';
-      await tester.pumpWidget(dashboard(TargetPlatform.android, package: true));
+      final first = await startSession(_origin);
+      await tester.pumpWidget(
+        dashboard(
+          TargetPlatform.android,
+          container: first.container,
+          auth: first.auth,
+          package: true,
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.textContaining('not supported'), findsOneWidget);
       await tester.tap(find.text('Copy link'));
       await tester.pumpAndSettle();
       server.path = '/dashboards/other';
+      final second = await startSession('https://other.example.org');
       await tester.pumpWidget(
         dashboard(
           TargetPlatform.android,
+          container: second.container,
+          auth: second.auth,
           origin: 'https://other.example.org',
           package: true,
         ),
@@ -200,13 +309,24 @@ void main() {
     'a new installation cannot reuse a web-only destination from the catalog',
     (tester) async {
       server.path = '/dashboards/energy';
-      await tester.pumpWidget(dashboard(TargetPlatform.android, catalog: true));
-      await tester.pumpAndSettle();
-      expect(find.text('Copy link'), findsOneWidget);
-      server.path = '/dashboards/energy?token=invalid';
+      final first = await startSession(_origin);
       await tester.pumpWidget(
         dashboard(
           TargetPlatform.android,
+          container: first.container,
+          auth: first.auth,
+          catalog: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsOneWidget);
+      server.path = '/dashboards/energy?token=invalid';
+      final second = await startSession('https://other.example.org');
+      await tester.pumpWidget(
+        dashboard(
+          TargetPlatform.android,
+          container: second.container,
+          auth: second.auth,
           origin: 'https://other.example.org',
           catalog: true,
         ),
@@ -218,50 +338,77 @@ void main() {
     },
   );
 
-  testWidgets('switching the active server withdraws a still-mounted link', (
-    tester,
-  ) async {
-    final store = InstallationStore(InMemoryKeyValueStore());
-    final other = await store.upsertInstallation(
-      serverAddress: 'https://other.example.org',
-    );
-    final selected = await store.upsertInstallation(serverAddress: _origin);
-    await store.saveTokens(
-      selected.id,
-      const StoredTokens(accessToken: 'synthetic-session'),
-    );
-    final container = ProviderContainer(
-      overrides: [
-        installationStoreProvider.overrideWithValue(store),
-        mobileHttpClientProvider.overrideWithValue(server),
-      ],
-    );
-    addTearDown(container.dispose);
-    await container.read(installationsProvider.future);
-    final session = InstallationApiAuth(
-      container.read(authTokenResolverProvider),
-      installation: selected,
-      baseUri: Uri.parse(_origin),
-    );
-    await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: dashboard(TargetPlatform.iOS, auth: session),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Copy link'), findsOneWidget);
-    expect(
-      server.requests.first.headers['authorization'],
-      'Bearer synthetic-session',
-    );
-    await container.read(installationsProvider.notifier).select(other.id);
-    await tester.pumpAndSettle();
-    expect(find.text('Copy link'), findsNothing);
-    expect(find.text('Open in browser'), findsNothing);
-    expect(copied, isEmpty);
-    expect(opened, isEmpty);
-  });
+  testWidgets(
+    'switching active server, locking app, or non-session auth withdraws web actions',
+    (tester) async {
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final other = await store.upsertInstallation(
+        serverAddress: 'https://other.example.org',
+      );
+      final selected = await store.upsertInstallation(serverAddress: _origin);
+      await store.saveTokens(
+        selected.id,
+        const StoredTokens(accessToken: 'synthetic-session'),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(server),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+      final auth = InstallationApiAuth(
+        container.read(authTokenResolverProvider),
+        installation: selected,
+        baseUri: Uri.parse(_origin),
+      );
+      await tester.pumpWidget(
+        dashboard(TargetPlatform.iOS, container: container, auth: auth),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsOneWidget);
+      expect(
+        server.requests.first.headers['authorization'],
+        'Bearer synthetic-session',
+      );
+
+      await container.read(installationsProvider.notifier).select(other.id);
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsNothing);
+      expect(find.text('Open in browser'), findsNothing);
+
+      final locked = await startSession(_origin);
+      await tester.pumpWidget(
+        dashboard(
+          TargetPlatform.iOS,
+          container: locked.container,
+          auth: locked.auth,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsOneWidget);
+      locked.container.read(appLockStateProvider.notifier).lock();
+      await tester.pumpAndSettle();
+      expect(find.text('Copy link'), findsNothing);
+      expect(find.text('Open in browser'), findsNothing);
+
+      final unlocked = await startSession(_origin);
+      await tester.pumpWidget(
+        dashboard(
+          TargetPlatform.iOS,
+          container: unlocked.container,
+          auth: const StaticApiAuth('synthetic-private-token'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Power'), findsOneWidget);
+      expect(find.text('Copy link'), findsNothing);
+      expect(find.text('Open in browser'), findsNothing);
+      expect(copied, isEmpty);
+      expect(opened, isEmpty);
+    },
+  );
 
   testWidgets(
     'invalid routes and unrelated folders have no browser or clipboard actions',
@@ -279,12 +426,21 @@ void main() {
         '$_path&other=x',
         '/dashboard/$_folder',
         '/dashboards/power',
+        '/dashboards/-energy',
+        '/dashboards/e',
         '/oauth/token',
       ]) {
         server.path = path;
         n++;
+        final origin = '$_origin/$n';
+        final session = await startSession(origin);
         await tester.pumpWidget(
-          dashboard(TargetPlatform.iOS, origin: '$_origin/$n'),
+          dashboard(
+            TargetPlatform.iOS,
+            container: session.container,
+            auth: session.auth,
+            origin: origin,
+          ),
         );
         await tester.pumpAndSettle();
         expect(find.text('Power'), findsOneWidget);

@@ -14,6 +14,7 @@ import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppModel
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Feature
+import com.serviceradar.mobile.appmodel.Registry
 import com.serviceradar.mobile.appmodel.displayName
 
 /** Shows the screen that [model] is on, or the list of installations over it. */
@@ -42,15 +43,18 @@ fun AppScreen(model: AppModel) {
     val listed = saved.takeIf { over == Feature.MANAGE_INSTALLATIONS }
     // The screen below stays, so that the user comes back to the same tab.
     Box {
-        CurrentScreen(model, isFirst = saved == null, isCovered = listed != null, ::open)
+        CurrentScreen(model, saved, isCovered = listed != null, ::open)
         listed?.let { InstallationsScreen(it, model, onClose = { over = null }) }
     }
 }
 
 @Composable
-private fun CurrentScreen(model: AppModel, isFirst: Boolean, isCovered: Boolean, onOpen: (Feature) -> Unit) {
+private fun CurrentScreen(model: AppModel, saved: Registry?, isCovered: Boolean, onOpen: (Feature) -> Unit) {
     val state by model.state.collectAsState()
-    val openInstallations = { onOpen(Feature.MANAGE_INSTALLATIONS) }
+    val isFirst = saved == null
+    val isProvisional = state.installation != null && saved?.find(state.installation?.id) == null
+    val openInstallations = { onOpen(Feature.MANAGE_INSTALLATIONS) }.takeIf { !isFirst }
+    val changeAddress = model::cancelAdding.takeIf { isProvisional }
     when (val now = state) {
         AppState.Starting -> WaitingScreen(stringResource(R.string.loading))
 
@@ -67,15 +71,15 @@ private fun CurrentScreen(model: AppModel, isFirst: Boolean, isCovered: Boolean,
             ConnectScreen(now.input, problem = null, isChecking = true, isFirst, model::connect, model::cancelAdding)
 
         is AppState.SignIn ->
-            SignInScreen(now.installation, now.notice, isBusy = false, model::signIn, openInstallations)
+            SignInScreen(now.installation, now.notice, isBusy = false, model::signIn, openInstallations, changeAddress)
 
         is AppState.SigningIn ->
-            SignInScreen(now.installation, notice = null, isBusy = true, model::signIn, openInstallations)
+            SignInScreen(now.installation, notice = null, isBusy = true, model::signIn, openInstallations, changeAddress)
 
         is AppState.Loading -> WaitingScreen(
             stringResource(R.string.opening, now.installation.displayName),
-            R.string.installations,
-            openInstallations,
+            if (isFirst) R.string.change_address else R.string.installations,
+            openInstallations ?: model::cancelAdding,
         )
 
         // Another installation starts with fresh tabs.
@@ -85,10 +89,10 @@ private fun CurrentScreen(model: AppModel, isFirst: Boolean, isCovered: Boolean,
 
         is AppState.SigningOut -> WaitingScreen(
             stringResource(R.string.signing_out, now.installation.displayName),
-            R.string.installations,
-            openInstallations,
+            R.string.installations.takeIf { !isFirst },
+            openInstallations ?: {},
         )
 
-        is AppState.Failed -> FailedScreen(now, model, openInstallations)
+        is AppState.Failed -> FailedScreen(now, model, openInstallations, changeAddress)
     }
 }

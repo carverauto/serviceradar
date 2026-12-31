@@ -102,7 +102,7 @@ class AppModel(
     fun retry() {
         when (val step = (shown.value as? AppState.Failed)?.during) {
             AppState.Step.Start -> start()
-            is AppState.Step.Open -> open(step.installation.id)
+            is AppState.Step.Open -> open(step.installation)
             is AppState.Step.SignOut -> signOut(step.installation)
             null -> Unit
         }
@@ -133,7 +133,12 @@ class AppModel(
         when (val current = shown.value) {
             is AppState.Checking -> show(AppState.Connect(current.input))
             is AppState.Connect -> openActive()
-            else -> Unit
+            else -> {
+                val installation = current.installation
+                if (installation != null && registry.value?.find(installation.id) == null) {
+                    show(AppState.Connect(installation.displayName))
+                }
+            }
         }
     }
 
@@ -154,9 +159,15 @@ class AppModel(
     fun open(id: UUID) {
         if (!isStarted || id in removing.value) return
         val installation = saved(id) ?: connections.known(id) ?: return
-        begin(AppState.Loading(installation)) {
-            activate(id)
-            load(installation)
+        open(installation)
+    }
+
+    private fun open(installation: Installation) {
+        if (!isStarted || installation.id in removing.value) return
+        val target = saved(installation.id) ?: connections.known(installation.id) ?: installation
+        begin(AppState.Loading(target)) {
+            activate(target.id)
+            load(target)
         }
     }
 

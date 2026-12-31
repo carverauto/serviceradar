@@ -30,6 +30,8 @@ class DashboardWebActions extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final session = auth;
+    if (session is! InstallationApiAuth) return const SizedBox.shrink();
     final link = dashboardLink(
       installation: baseUri,
       kind: kind,
@@ -38,23 +40,20 @@ class DashboardWebActions extends StatelessWidget {
       folder: folder,
     );
     if (link == null) return const SizedBox.shrink();
-    if (auth case final InstallationApiAuth session) {
-      return Consumer(
-        builder: (context, ref, _) {
-          final active = ref.watch(activeInstallationProvider);
-          if (ref.watch(appLockStateProvider).isLocked ||
-              active == null ||
-              active.id != session.installation.id ||
-              session.baseUri != baseUri ||
-              ServiceRadarApi.normalizeServerAddress(active.serverAddress) !=
-                  baseUri) {
-            return const SizedBox.shrink();
-          }
-          return _buttons(context, link);
-        },
-      );
-    }
-    return _buttons(context, link);
+    return Consumer(
+      builder: (context, ref, _) {
+        final active = ref.watch(activeInstallationProvider);
+        if (ref.watch(appLockStateProvider).isLocked ||
+            active == null ||
+            active.id != session.installation.id ||
+            session.baseUri != baseUri ||
+            ServiceRadarApi.normalizeServerAddress(active.serverAddress) !=
+                baseUri) {
+          return const SizedBox.shrink();
+        }
+        return _buttons(context, link);
+      },
+    );
   }
 
   Widget _buttons(BuildContext context, Uri link) {

@@ -13,6 +13,11 @@ struct RootView: View {
         Binding(get: { opened == .manageInstallations }, set: { if !$0 { opened = nil } })
     }
 
+    private var isProvisional: Bool {
+        guard let shown = model.state.installation else { return false }
+        return !model.list.installations.contains { $0.id == shown.id }
+    }
+
     var body: some View {
         ZStack {
             Palette.canvas.ignoresSafeArea()
@@ -52,7 +57,12 @@ struct RootView: View {
             NavigationStack {
                 StatusView(model: model)
                     .toolbar {
-                        if model.state.installation != nil {
+                        if isProvisional {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Change address") { model.cancelAdding() }
+                            }
+                        }
+                        if model.state.installation != nil, !model.list.installations.isEmpty {
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("Installations", systemImage: "building.2") { opened = .manageInstallations }
                             }

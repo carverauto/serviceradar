@@ -92,6 +92,45 @@ class BrowserSignInTest {
     }
 
     @Test
+    fun retryRediscoversAProvisionalInstallationAfterProcessRestart() = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        val answer = host.approve(phone.askToSignIn())
+        phone.restart()
+        host.isReachable = false
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(Problem.OFFLINE, (phone.settle() as AppState.Failed).failure.problem)
+
+        host.isReachable = true
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        assertTrue(phone.settle() is AppState.Ready)
+    }
+
+    @Test
+    fun retryRediscoversAProvisionalInstallationAfterColdStartRefusal() = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        val state = stateOf(phone.askToSignIn())
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(callback("error=access_denied&state=$state"))
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+
+        host.isReachable = false
+        phone.app.signIn()
+        assertEquals(Problem.OFFLINE, (phone.settle() as AppState.Failed).failure.problem)
+
+        host.isReachable = true
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        assertTrue(phone.settle() is AppState.Ready)
+    }
+
+    @Test
     fun anAnswerWorksOnlyOnce() = runTest {
         val phone = phone()
         val answer = host.approve(phone.askToSignIn())

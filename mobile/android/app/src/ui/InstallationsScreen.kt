@@ -34,8 +34,10 @@ import java.util.UUID
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit) {
+    val state by model.state.collectAsState()
     val removing by model.removing.collectAsState()
     var toRemove by rememberSaveable { mutableStateOf<UUID?>(null) }
+    val shownId = state.installation?.id
 
     BackHandler(onBack = onClose)
     Scaffold(
@@ -55,7 +57,7 @@ fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit
                     isActive = installation.id == registry.activeId,
                     isBeingRemoved = installation.id in removing,
                     onOpen = {
-                        if (installation.id != registry.activeId) model.open(installation.id)
+                        if (installation.id != shownId) model.open(installation.id)
                         onClose()
                     },
                     onRemove = { toRemove = installation.id },

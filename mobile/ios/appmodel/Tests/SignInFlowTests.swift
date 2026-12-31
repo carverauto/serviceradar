@@ -93,6 +93,37 @@ import Testing
         try device.shown("host01.example.com")
     }
 
+    @Test func aProvisionalInstallationReturnsToEditableConnect() async throws {
+        app.start()
+        app.addressInput = "host01.example.com"
+        app.connect()
+        try await device.settle()
+        device.browser.answer = .close
+        app.signIn()
+        try await device.settle()
+        #expect(app.state == .signIn(try #require(app.state.installation), nil))
+
+        app.addressInput = ""
+        app.cancelAdding()
+        #expect(app.state == .connect && app.addressInput == "host01.example.com")
+        #expect(app.list.installations.isEmpty)
+
+        app.connect()
+        try await device.settle()
+        device.browser.answer = .approve
+        device.storage.lock(.tokens)
+        app.signIn()
+        try await device.settle()
+        guard case .failed(.storageUnavailable, during: .open) = app.state else {
+            return #expect(Bool(false), "\(app.state)")
+        }
+
+        app.addressInput = ""
+        app.cancelAdding()
+        #expect(app.state == .connect && app.addressInput == "host01.example.com")
+        #expect(app.list.installations.isEmpty)
+    }
+
     @Test func aCodeTheServerRefusesIsNotAnEndedSession() async throws {
         app.start()
         app.addressInput = "host01.example.com"

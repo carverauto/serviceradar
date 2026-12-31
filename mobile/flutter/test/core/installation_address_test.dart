@@ -27,6 +27,42 @@ void main() {
         ServiceRadarApi.normalizeServerAddress('desk.example.com')?.host,
         'desk.example.com',
       );
+      for (final (input, expected) in [
+        (
+          'https://desk.example.com:8443/ops+west/',
+          'https://desk.example.com:8443/ops+west',
+        ),
+        ('desk.example.com/ops+west', 'https://desk.example.com/ops+west'),
+        (
+          'https://desk.example.com/ops%20west',
+          'https://desk.example.com/ops%20west',
+        ),
+      ]) {
+        expect(
+          ServiceRadarApi.normalizeServerAddress(input).toString(),
+          expected,
+        );
+        expect(scan(input), isNull, reason: input);
+      }
+      for (final invalidManual in [
+        'http://desk.example.com/ops+west',
+        'https://user@desk.example.com/ops+west',
+        'https://desk.example.com/ops/../west',
+        'https://desk.example.com/ops//west',
+        'https://desk.example.com/ops%2Fwest',
+        'https://desk.example.com/ops%5Cwest',
+        'https://desk.example.com/%2e%2e/west',
+        'https://desk.example.com/ops%+a',
+        'https://desk.example.com/ops%00',
+        'https://desk.example.com/ops+west?next=1',
+        'https://desk.example.com/ops+west#top',
+      ]) {
+        expect(
+          ServiceRadarApi.normalizeServerAddress(invalidManual),
+          isNull,
+          reason: invalidManual,
+        );
+      }
       const root = 'https://desk.example.com';
       for (final invalid in [
         'http://desk.example.com',

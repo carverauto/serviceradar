@@ -127,6 +127,12 @@ public final class AppModel {
     /// connect screen for the active installation.
     public func cancelAdding() {
         if case .checking = state { return show(.connect) }
+        if let installation = state.installation,
+            !list.installations.contains(where: { $0.id == installation.id })
+        {
+            addressInput = installation.name
+            return show(.connect)
+        }
         if list.active != nil { openActive() }
     }
 

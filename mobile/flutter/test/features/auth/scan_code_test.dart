@@ -11,8 +11,8 @@ import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/features/auth/connect_screen.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
-import 'package:zxing_lib/qrcode.dart' show QRCodeWriter;
-import 'package:zxing_lib/zxing.dart' show BarcodeFormat;
+
+import 'qr_fixtures.dart';
 
 const _base = 'https://camera.example.com:9443/install';
 const _other = 'https://other.example.com';
@@ -94,19 +94,28 @@ class _Camera extends CameraPlatform {
     closes++;
   }
 
-  // A synthetic camera image with row padding. The actual scanner must read it.
   void show(String payload, {String? alongside}) {
     const side = 260;
     final codes = [
-      for (final text in [payload, ?alongside])
-        QRCodeWriter().encode(text, BarcodeFormat.qrCode, side, side),
+      for (final text in [payload, ?alongside]) qrFixtures[text]!,
     ];
     final width = codes.length * side;
     final stride = width + 8;
-    final bytes = Uint8List(stride * side);
-    for (int y = 0; y < side; y++) {
-      for (int x = 0; x < width; x++) {
-        bytes[y * stride + x] = codes[x ~/ side].get(x % side, y) ? 0 : 255;
+    final bytes = Uint8List(stride * side)..fillRange(0, stride * side, 255);
+    for (int index = 0; index < codes.length; index++) {
+      final matrix = codes[index];
+      final n = matrix.length;
+      final scale = side ~/ (n + 8);
+      final pad = (side - n * scale) ~/ 2;
+      final left = index * side + pad;
+      for (int my = 0; my < n; my++) {
+        for (int mx = 0; mx < n; mx++) {
+          if (matrix[my].codeUnitAt(mx) != 0x23) continue;
+          for (int dy = 0; dy < scale; dy++) {
+            final rowOffset = (pad + my * scale + dy) * stride + left + mx * scale;
+            bytes.fillRange(rowOffset, rowOffset + scale, 0);
+          }
+        }
       }
     }
     frames.add(
