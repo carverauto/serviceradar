@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
+	"github.com/carverauto/serviceradar/contrib/plugins/go/internal/camerartsp"
 )
 
 var errProtectRTSPStreamIdle = errors.New("rtsp stream idle")
@@ -16,6 +17,7 @@ type protectRTSPReader interface {
 
 type protectRTSPSession struct {
 	reader   protectRTSPReader
+	initial  []byte
 	teardown func() error
 }
 
@@ -53,77 +55,17 @@ func streamProtectRTSP(cfg StreamConfig, timeout time.Duration, sourceURL string
 	}
 	defer func() { _ = closeProtectMediaF(stream, closeReason) }()
 
-	depacketizer := &sdk.RTSPH264Depacketizer{}
-	buf := make([]byte, 64*1024)
-	idleReads := 0
-	lastHeartbeat := protectNow()
-	var sequence uint64
-
-	for {
-		n, err := session.reader.Read(buf, 1500*time.Millisecond)
-		if err != nil {
-			idleReads++
-			if idleReads >= 5 {
-				closeReason = "rtsp stream idle"
-				return errProtectRTSPStreamIdle
-			}
-			if protectNow().Sub(lastHeartbeat) >= time.Second {
-				if err := heartbeatProtectMediaF(stream, protectMediaHeartbeat{
-					Sequence:      sequence,
-					TimestampUnix: protectNow().Unix(),
-				}); err != nil {
-					closeReason = "rtsp heartbeat failed"
-					return err
-				}
-				lastHeartbeat = protectNow()
-			}
-			continue
-		}
-		idleReads = 0
-
-		frame, err := sdk.ParseInterleavedFrame(buf[:n])
-		if err != nil {
-			continue
-		}
-		if frame.Channel != 0 {
-			continue
-		}
-
-		packet, marker, timestamp, err := sdk.ParseRTPPacket(frame.Payload)
-		if err != nil {
-			continue
-		}
-
-		accessUnit, keyframe, complete, err := depacketizer.Push(packet, marker, timestamp)
-		if err != nil || !complete || len(accessUnit) == 0 {
-			continue
-		}
-
-		sequence++
-		if err := writeProtectMediaF(stream, protectMediaChunkMetadata{
-			TrackID:       "video",
-			Sequence:      sequence,
-			PTS:           int64(timestamp),
-			DTS:           int64(timestamp),
-			Keyframe:      keyframe,
-			Codec:         "h264",
-			PayloadFormat: "annexb",
-		}, accessUnit); err != nil {
-			closeReason = "rtsp media write failed"
-			return err
-		}
-
-		if protectNow().Sub(lastHeartbeat) >= time.Second {
-			if err := heartbeatProtectMediaF(stream, protectMediaHeartbeat{
-				Sequence:      sequence,
-				TimestampUnix: protectNow().Unix(),
-			}); err != nil {
-				closeReason = "rtsp heartbeat failed"
-				return err
-			}
-			lastHeartbeat = protectNow()
-		}
+	bridge := camerartsp.Bridge{
+		Now: protectNow, IdleError: errProtectRTSPStreamIdle,
+		Write: func(meta sdk.CameraMediaChunkMetadata, data []byte) error {
+			return writeProtectMediaF(stream, meta, data)
+		},
+		Heartbeat: func(meta sdk.CameraMediaHeartbeat) error {
+			return heartbeatProtectMediaF(stream, meta)
+		},
 	}
+	closeReason, err = bridge.Relay(session.reader, session.initial)
+	return err
 }
 
 func openProtectRTSPSession(cfg StreamConfig, timeout time.Duration, sourceURL string) (*protectRTSPSession, error) {
@@ -137,50 +79,10 @@ func openProtectRTSPSession(cfg StreamConfig, timeout time.Duration, sourceURL s
 		return nil, err
 	}
 
-	client := sdk.NewRTSPClient(conn, timeout, endpoint)
-	if _, err := client.DoRequest("OPTIONS", endpoint.RequestURI, nil); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-
-	describe, err := client.DoRequest("DESCRIBE", endpoint.RequestURI, map[string]string{
-		"Accept": "application/sdp",
-	})
+	initial, teardown, err := camerartsp.Play(conn, timeout, endpoint, endpoint.RequestURI)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
-
-	track, err := sdk.ParseH264TrackFromSDP(endpoint, describe.Body)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-
-	setup, err := client.DoRequest("SETUP", track.ControlURL, map[string]string{
-		"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
-	})
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-
-	session := sdk.ParseSessionHeader(setup.Headers["session"])
-	if session == "" {
-		_ = conn.Close()
-		return nil, sdk.ErrRTSPNoSession
-	}
-	client.Session = session
-
-	if _, err := client.DoRequest("PLAY", endpoint.RequestURI, nil); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-
-	return &protectRTSPSession{
-		reader: conn,
-		teardown: func() error {
-			return client.Teardown()
-		},
-	}, nil
+	return &protectRTSPSession{reader: conn, initial: initial, teardown: teardown}, nil
 }

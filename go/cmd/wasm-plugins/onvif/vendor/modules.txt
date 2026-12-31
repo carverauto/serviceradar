@@ -1,3 +1,4 @@
+## workspace
 # github.com/carverauto/serviceradar-sdk-go/v2 v2.3.1
 ## explicit; go 1.25
 github.com/carverauto/serviceradar-sdk-go/v2/sdk

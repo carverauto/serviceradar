@@ -8,7 +8,7 @@ its isolated Bazel verification instructions. Do not publish the preview.
 
 ## Prerequisites
 
-- **Go 1.21+** — required for running tests and the standard-build stub
+- **Go** at the version required by the plugin's `go.mod` and, when present, `go.work` for tests and the standard-build stub
 - **TinyGo** — required to compile `plugin.wasm`; install from <https://tinygo.org/getting-started/install/>
 - **serviceradar-cli** — the CLI tool used to publish plugins to an instance
 
@@ -26,6 +26,13 @@ Run the tests (uses the standard Go toolchain, not TinyGo):
 ```sh
 go test ./...
 ```
+
+The AXIS, ONVIF, generic RTSP and UniFi Protect plugins share the H.264 receiver
+in `internal/camerartsp`. Run Go commands inside the plugin directory with
+workspace discovery enabled. Each plugin's `go.work` includes the receiver and
+uses that plugin's vendored SDK. Use `go work vendor` when updating dependencies.
+The `//build/wasm_plugins:plugin_runtime_test` target exercises the four compiled
+plugins with packet loss and fragmented RTSP input.
 
 ## Publish
 

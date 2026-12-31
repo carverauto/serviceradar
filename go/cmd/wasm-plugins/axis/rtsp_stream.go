@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
+	"github.com/carverauto/serviceradar/contrib/plugins/go/internal/camerartsp"
 )
 
 var errRTSPStreamIdle = errors.New("rtsp stream idle")
@@ -22,50 +23,13 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	}
 	defer func() { _ = conn.Close() }()
 
-	client := sdk.NewRTSPClient(conn, timeout, endpoint)
-	// Keep the path-only endpoint for SDP control resolution, but use absolute
-	// RTSP request targets on the wire, including the client's deferred teardown.
-	client.Endpoint.RequestURI = endpoint.BaseURL + endpoint.RequestURI
-	closeReason := "rtsp stream closed"
-	defer func() {
-		_ = client.Teardown()
-	}()
-
-	if _, err := client.DoRequest("OPTIONS", client.Endpoint.RequestURI, nil); err != nil {
-		return err
-	}
-
-	describe, err := client.DoRequest("DESCRIBE", client.Endpoint.RequestURI, map[string]string{
-		"Accept": "application/sdp",
-	})
+	initial, teardown, err := camerartsp.Play(conn, timeout, endpoint, endpoint.BaseURL+endpoint.RequestURI)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = teardown() }()
 
-	track, err := sdk.ParseH264TrackFromSDP(endpoint, describe.Body)
-	if err != nil {
-		return err
-	}
-
-	setup, err := client.DoRequest("SETUP", track.ControlURL, map[string]string{
-		"Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
-	})
-	if err != nil {
-		return err
-	}
-
-	session := sdk.ParseSessionHeader(setup.Headers["session"])
-	if session == "" {
-		return sdk.ErrRTSPNoSession
-	}
-	client.Session = session
-
-	play, err := client.DoRequest("PLAY", client.Endpoint.RequestURI, nil)
-	if err != nil {
-		return err
-	}
-
-	stream, err := openAxisMediaSession(axisMediaOpenRequest{
+	stream, err := sdk.OpenCameraMediaStream(sdk.CameraMediaOpenRequest{
 		TrackID:       "video",
 		Codec:         "h264",
 		PayloadFormat: "annexb",
@@ -73,91 +37,12 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = closeAxisMedia(stream, closeReason) }()
 
-	depacketizer := &sdk.RTSPH264Depacketizer{}
-	// TCP can split a frame or deliver several together. Keep the unread
-	// suffix and allow for a four-byte header plus a full uint16 payload.
-	buf := make([]byte, 4+65535)
-	pending := buf[:0]
-	// For a bodyless PLAY the SDK returns any interleaved bytes read
-	// alongside the response headers in Body.
-	if play.ContentLength == 0 {
-		pending = append(pending, play.Body...)
+	bridge := camerartsp.Bridge{
+		Now: time.Now, IdleError: errRTSPStreamIdle,
+		Write: stream.Write, Heartbeat: stream.Heartbeat,
 	}
-	idleReads := 0
-	lastHeartbeat := time.Now()
-	var sequence uint64
-
-	for {
-		frame, err := sdk.ParseInterleavedFrame(pending)
-		if err != nil {
-			if len(pending) > 0 && pending[0] != '$' {
-				return err
-			}
-			copy(buf, pending)
-			pending = buf[:len(pending)]
-			n, readErr := conn.Read(buf[len(pending):], 1500*time.Millisecond)
-			if readErr == nil && n > 0 {
-				pending = buf[:len(pending)+n]
-				idleReads = 0
-				continue
-			}
-			idleReads++
-			if idleReads >= 5 {
-				closeReason = "rtsp stream idle"
-				return errRTSPStreamIdle
-			}
-			if time.Since(lastHeartbeat) >= time.Second {
-				if err := heartbeatAxisMedia(stream, axisMediaHeartbeat{
-					Sequence:      sequence,
-					TimestampUnix: time.Now().Unix(),
-				}); err != nil {
-					closeReason = "rtsp heartbeat failed"
-					return err
-				}
-				lastHeartbeat = time.Now()
-			}
-			continue
-		}
-		pending = pending[4+len(frame.Payload):]
-		if frame.Channel != 0 {
-			continue
-		}
-
-		packet, marker, timestamp, err := sdk.ParseRTPPacket(frame.Payload)
-		if err != nil {
-			continue
-		}
-
-		accessUnit, keyframe, complete, err := depacketizer.Push(packet, marker, timestamp)
-		if err != nil || !complete || len(accessUnit) == 0 {
-			continue
-		}
-
-		sequence++
-		if err := writeAxisMedia(stream, axisMediaChunkMetadata{
-			TrackID:       "video",
-			Sequence:      sequence,
-			PTS:           int64(timestamp),
-			DTS:           int64(timestamp),
-			Keyframe:      keyframe,
-			Codec:         "h264",
-			PayloadFormat: "annexb",
-		}, accessUnit); err != nil {
-			closeReason = "rtsp media write failed"
-			return err
-		}
-
-		if time.Since(lastHeartbeat) >= time.Second {
-			if err := heartbeatAxisMedia(stream, axisMediaHeartbeat{
-				Sequence:      sequence,
-				TimestampUnix: time.Now().Unix(),
-			}); err != nil {
-				closeReason = "rtsp heartbeat failed"
-				return err
-			}
-			lastHeartbeat = time.Now()
-		}
-	}
+	closeReason, err := bridge.Relay(conn, initial)
+	_ = stream.Close(closeReason)
+	return err
 }
