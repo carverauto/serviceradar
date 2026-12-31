@@ -386,6 +386,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
         "body" => ~s({"event":"trap","snmp":{"community":"example-community"},"password":"p")
       })
 
+    malformed =
+      Jason.encode!(%{
+        "body" => ~s({"event":"trap","snmp":{"community":"example-pending"},})
+      })
+
     copy_only = Jason.encode!(%{"message" => @text <> @community, "unmapped" => %{}})
 
     clean =
@@ -394,7 +399,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
         "unmapped" => %{}
       })
 
-    for {payload, expected_unchecked} <- [{truncated, 1}, {copy_only, 1}, {clean, 0}] do
+    for {payload, expected_unchecked} <- [
+          {truncated, 1},
+          {malformed, 1},
+          {copy_only, 1},
+          {clean, 0}
+        ] do
       pending_row = %{
         id: id(1),
         time: NaiveDateTime.add(@day, 1),

@@ -3,6 +3,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
   alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.StoredTrapRedaction
+  alias ServiceRadar.Observability.EventTitle
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
 
@@ -119,6 +120,105 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
              ~s(Fired: [REDACTED] body={"bgp":#{bgp}, "snmp":{"community":"[REDACTED]"}})
 
     refute Enum.any?(SnmpTrapCopies.copy_words(texts), &String.contains?(&1, "example-route"))
+  end
+
+  test "serialized copy forms without explicit trap evidence never mask operational inputs" do
+    invocations = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
+    handlers = Enum.find(Target.all(false), &(&1.table == "northbound_action_event_handlers"))
+
+    versions =
+      Enum.find(Target.all(false), &(&1.table == "northbound_action_event_handler_versions"))
+
+    config = %{"snmp" => %{"community" => "example-operator"}}
+    config_json = Jason.encode!(config)
+    mixed = %{
+      "configuration" => config,
+      "event" => "trap",
+      "snmp" => %{"community" => "example-operator"}
+    }
+    mixed_json = Jason.encode!(mixed)
+
+    row = %{
+      "result_summary" => Jason.encode!(%{"config" => config_json, "mixed" => mixed_json}),
+      "input_values" => Jason.encode!(%{"config" => config_json, "mixed" => mixed_json})
+    }
+
+    assert {clean, trap_texts, true} = Columns.redact(invocations, row, [])
+    assert {swept, true} = Columns.redact_copies(invocations, clean, trap_texts, [])
+
+    summary = Jason.decode!(swept["result_summary"])
+    assert Jason.decode!(summary["config"]) == %{"snmp" => %{"community" => "[REDACTED]"}}
+
+    assert Jason.decode!(summary["mixed"]) == %{
+             "configuration" => %{"snmp" => %{"community" => "[REDACTED]"}},
+             "event" => "trap",
+             "snmp" => %{"community" => "[REDACTED]"}
+           }
+
+    inputs = Jason.decode!(swept["input_values"])
+    assert inputs["config"] == config_json
+
+    assert Jason.decode!(inputs["mixed"]) == %{
+             "configuration" => config,
+             "event" => "trap",
+             "snmp" => %{"community" => "[REDACTED]"}
+           }
+
+    assert Columns.checked?(invocations, swept, nil, [])
+
+    handler_row = %{"metadata" => Jason.encode!(%{"config" => config_json})}
+    assert {^handler_row, true} = Columns.redact_copies(handlers, handler_row, trap_texts, [])
+
+    version_row = %{
+      "changes" => Jason.encode!(%{"config" => config_json}),
+      "version_action_inputs" => Jason.encode!(%{"config" => config_json})
+    }
+
+    assert {^version_row, true} = Columns.redact_copies(versions, version_row, trap_texts, [])
+
+    alert_copy = %{"title" => "Fired: " <> config_json}
+
+    assert StoredTrapRedaction.redact_copies(alert_copy, [], trap_texts, :all) == %{
+             "title" => ~s(Fired: {"snmp":{"community":"[REDACTED]"}})
+           }
+  end
+
+  test "copy search words preserve non-JSON cut and extracted titles beside trailing JSON" do
+    padding = String.duplicate("status ok ", 20)
+    json =
+      ~s({"configuration":{"snmp":{"community":"example-operator"}},"event":"trap","snmp":{"community":"example-value"}})
+    body = "unit 7 sent example-value today " <> padding <> json
+    attrs = %{"snmp" => %{"community" => "example-value", "varbinds" => []}}
+
+    assert {_clean, trap_texts} =
+             StoredTrapRedaction.redact(%{"body" => body, "attributes" => Jason.encode!(attrs)}, [
+               "attributes"
+             ])
+
+    words = SnmpTrapCopies.copy_words(trap_texts)
+    title = EventTitle.event_title(%{"message" => body})
+    refute String.contains?(title, "{")
+    assert Enum.any?(words, &String.contains?(title, &1))
+    refute Enum.any?(words, &String.contains?(&1, "example-"))
+
+    alert = %{"title" => title, "description" => "overridden alert description"}
+    redacted_alert = StoredTrapRedaction.redact_copies(alert, [], trap_texts)
+    assert redacted_alert["title"] == String.replace(title, "example-value", "[REDACTED]")
+    assert redacted_alert["description"] == "overridden alert description"
+
+    extracted_body = ~s(#{json} msg=unit 7 sent example-value today)
+
+    assert {_clean, extracted_texts} =
+             StoredTrapRedaction.redact(
+               %{"body" => extracted_body, "attributes" => Jason.encode!(attrs)},
+               ["attributes"]
+             )
+
+    extracted_words = SnmpTrapCopies.copy_words(extracted_texts)
+    extracted_title = EventTitle.event_title(%{"message" => extracted_body})
+    assert extracted_title == "unit 7 sent example-value today"
+    assert Enum.any?(extracted_words, &String.contains?(extracted_title, &1))
+    refute Enum.any?(extracted_words, &String.contains?(&1, "example-"))
   end
 
   test "serialized copy filters find cut messages without carrying operator values into SQL" do

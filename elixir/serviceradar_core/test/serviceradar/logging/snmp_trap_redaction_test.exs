@@ -317,6 +317,31 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
     refute inspect(redacted) =~ "example-community"
   end
 
+  test "masks rendered message and body leaves in JSON trap bodies while protecting unrelated leaves" do
+    body =
+      ~s({"bgp":{"community":"example-value"},"snmp":{"community":"example-value"},"message":"unit 7 sent example-value today"})
+
+    log = %{
+      "body" => body,
+      "title" => "Fired: unit 7 sent example-value today",
+      "attributes" => %{"snmp" => %{"community" => "example-value", "varbinds" => []}}
+    }
+
+    redacted = SecretRedaction.redact_snmp_trap(log)
+
+    assert Jason.decode!(redacted["body"]) == %{
+             "bgp" => %{"community" => "example-value"},
+             "snmp" => %{"community" => "[REDACTED]"},
+             "message" => "unit 7 sent [REDACTED] today"
+           }
+
+    assert redacted["title"] == "Fired: unit 7 sent [REDACTED] today"
+    assert redacted["attributes"]["snmp"]["community"] == "[REDACTED]"
+
+    assert SecretRedaction.redact_log_text(log, body) ==
+             ~s({"bgp":{"community":"example-value"},"snmp":{"community":"[REDACTED]"},"message":"unit 7 sent [REDACTED] today"})
+  end
+
   test "masks custom trap copies in sibling attributes and event unmapped fields" do
     custom = "unit 7 sent example-value today"
     masked = "unit 7 sent [REDACTED] today"

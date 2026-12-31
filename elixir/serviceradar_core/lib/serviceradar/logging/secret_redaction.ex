@@ -117,6 +117,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     redacted =
       value
       |> SnmpTrapRedaction.redact_varbind()
+      |> SnmpTrapRedaction.redact_map_trap_texts()
       |> Map.new(fn {key, nested} ->
         if sensitive_entry?(key, nested, scope),
           do: {key, @redacted},

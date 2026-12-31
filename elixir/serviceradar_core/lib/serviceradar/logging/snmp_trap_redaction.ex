@@ -122,6 +122,23 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp structured_trap_texts(_value), do: []
 
+  @doc false
+  @spec map_snmps(term()) :: [map()]
+  def map_snmps(record) when is_map(record) and not is_struct(record) do
+    direct = if is_map(record["snmp"]), do: [record["snmp"]], else: []
+    direct ++ own_traps(record)
+  end
+
+  def map_snmps(_record), do: []
+
+  @doc false
+  @spec redact_map_trap_texts(term()) :: term()
+  def redact_map_trap_texts(value) when is_map(value) and not is_struct(value) do
+    Enum.reduce(map_snmps(value), value, &redact_trap_texts(&2, &1))
+  end
+
+  def redact_map_trap_texts(value), do: value
+
   defp own_traps(record) do
     attrs_snmp =
       case record do
@@ -300,6 +317,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   def redact_snmp_maps(value, form) when is_map(value) and not is_struct(value) do
     # A serialized trap can identify the event explicitly even when it has no varbinds.
     explicit? = form == :serialized and value["event"] == "trap"
+    value = redact_explicit_trap_texts(value, explicit?)
 
     Map.new(value, fn {key, nested} ->
       if key == "snmp" and is_map(nested) and (explicit? or trap?(nested)) do
@@ -314,6 +332,17 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     do: Enum.map(value, &redact_snmp_maps(&1, form))
 
   def redact_snmp_maps(value, _form), do: value
+
+  defp redact_explicit_trap_texts(value, explicit?) do
+    direct =
+      case value["snmp"] do
+        snmp when is_map(snmp) -> if(explicit? or trap?(snmp), do: [snmp], else: [])
+        _ -> []
+      end
+
+    nested = Enum.filter(own_traps(value), &trap?/1)
+    Enum.reduce(direct ++ nested, value, &redact_trap_texts(&2, &1))
+  end
 
   @doc false
   # Every trap has a list of varbinds. Without one, an operator can have entered the map.
@@ -420,9 +449,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp outside(ranges, text, snmp) do
     shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
-    # A JSON document identifies its own sensitive leaves. A whole-word
-    # match here could otherwise overwrite an equal BGP or operator value.
-    protected = TextMask.merge(shown ++ SnmpSerializedTrap.document_ranges(text))
+    protected = TextMask.merge(shown ++ SnmpSerializedTrap.protected_ranges(text))
     ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(protected)
   end
 

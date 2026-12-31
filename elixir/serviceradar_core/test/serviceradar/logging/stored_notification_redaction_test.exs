@@ -58,6 +58,76 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     end
   end
 
+  test "masks, copies, and verifies rendered message leaves inside serialized JSON trap bodies" do
+    body =
+      ~s({"bgp":{"community":"example-value"},"snmp":{"community":"example-value"},"message":"unit 7 sent example-value today"})
+
+    log = %{
+      "body" => body,
+      "attributes" =>
+        Jason.encode!(%{"snmp" => %{"community" => "example-value", "varbinds" => []}})
+    }
+
+    assert {clean, trap_texts} = StoredTrapRedaction.redact(log, @log_json)
+
+    assert clean["body"] ==
+             ~s({"bgp":{"community":"example-value"},"snmp":{"community":"[REDACTED]"},"message":"unit 7 sent [REDACTED] today"})
+
+    assert StoredTrapRedaction.checked?(clean, @log_json, "snmp")
+
+    partial = %{
+      "body" =>
+        ~s({"bgp":{"community":"example-value"},"snmp":{"community":"[REDACTED]"},"message":"unit 7 sent example-value today"}),
+      "attributes" => Jason.encode!(%{"snmp" => %{"community" => "[REDACTED]", "varbinds" => []}})
+    }
+
+    refute StoredTrapRedaction.checked?(partial, @log_json, "snmp")
+
+    for alert_title <- [
+          body,
+          partial["body"],
+          "unit 7 sent example-value today"
+        ] do
+      redacted_alert =
+        StoredTrapRedaction.redact_copies(%{"title" => alert_title}, [], trap_texts)
+
+      refute redacted_alert["title"] =~ "unit 7 sent example-value today"
+      assert redacted_alert["title"] =~ "unit 7 sent [REDACTED] today"
+
+      if String.contains?(alert_title, "bgp"),
+        do: assert(redacted_alert["title"] =~ ~s("bgp":{"community":"example-value"}))
+    end
+  end
+
+  test "verification rejects balanced but undecodable serialized trap documents" do
+    for malformed <- [
+          ~s({"event":"trap","snmp":{"community":"example-pending"},}),
+          ~s([{"event":"trap","snmp":{"community":"example-pending"},}]),
+          ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"message":"unit 7 sent example-pending today",})
+        ] do
+      row = %{"payload" => Jason.encode!(%{"body" => malformed})}
+      assert StoredTrapRedaction.redact(row, ["payload"]) == {row, []}
+      refute StoredTrapRedaction.checked?(row, ["payload"], nil)
+    end
+
+    wrapped = %{
+      "payload" =>
+        Jason.encode!(%{"body" => ~s([{"event":"trap","snmp":{"community":"example-pending"}},])})
+    }
+
+    refute StoredTrapRedaction.checked?(wrapped, ["payload"], nil)
+    assert {clean_wrapped, [_ | _]} = StoredTrapRedaction.redact(wrapped, ["payload"])
+    refute clean_wrapped["payload"] =~ "example-pending"
+    assert StoredTrapRedaction.checked?(clean_wrapped, ["payload"], nil)
+
+    masked_malformed = %{
+      "payload" =>
+        Jason.encode!(%{"body" => ~s({"event":"trap","snmp":{"community":"[REDACTED]"},})})
+    }
+
+    assert StoredTrapRedaction.checked?(masked_malformed, ["payload"], nil)
+  end
+
   test "verification rejects unmasked and unreadable serialized trap text at any depth" do
     for key <- ["body", "message", "title", "description"],
         text <- [@trap_json, String.trim_trailing(@trap_json, "}")] do

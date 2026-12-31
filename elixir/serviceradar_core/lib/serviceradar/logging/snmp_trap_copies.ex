@@ -45,7 +45,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   """
   @type trap_text ::
           {:trap, String.t(), String.t() | nil}
-          | {:text, [SnmpCopyForms.t()], [{String.t(), String.t()}]}
+          | {:text | :all_text, [SnmpCopyForms.t()], [{String.t(), String.t()}]}
 
   # The text of a trap in a log and in an event, and where each keeps the trap's attributes.
   @trap_places [{"body", ["attributes"]}, {"message", ["unmapped", "log_attributes"]}]
@@ -130,8 +130,15 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
 
   # A text with no words of its own beside the community is nothing to know a copy by.
   defp custom_text(text, snmp) do
-    # A copy may have been through text redaction already.
-    known = Enum.flat_map(Enum.uniq([text, SecretRedaction.redact_text(text)]), &forms(&1, snmp))
+    # A copy may have been through text or serialized redaction already.
+    variants =
+      Enum.uniq([
+        text,
+        SecretRedaction.redact_text(text),
+        SnmpSerializedTrap.redact_string(text, &SecretRedaction.redact_snmp_body/1)
+      ])
+
+    known = Enum.flat_map(variants, &forms(&1, snmp))
 
     forms =
       for {form, ranges, cut?} <- known, own_words?(form, ranges), uniq: true do
@@ -194,8 +201,10 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   @doc "The words by which a statement finds the copies of custom texts. They hold no credential."
   @spec copy_words([trap_text()]) :: [String.t()]
   def copy_words(trap_texts) do
-    for {:text, forms, pairs} <- trap_texts,
+    for {kind, forms, pairs} <- trap_texts,
+        kind in [:text, :all_text],
         word <- copy_words(forms, pairs),
+        word not in [nil, ""],
         uniq: true,
         do: word
   end
@@ -205,26 +214,51 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   # Keep exact form and pair comparisons in memory.
   @json_markers [~s("community"), ~s("snmp"), ~s("detail"), ~s("value"), ~s("raw"), "{", "["]
   defp copy_words(forms, pairs) do
-    markers = Enum.flat_map(forms, &document_markers/1)
+    Enum.flat_map(forms, &form_copy_words/1) ++ Enum.flat_map(pairs, &pair_copy_words/1)
+  end
 
-    if markers == [] do
-      whole = Enum.map(forms, &SnmpCopyForms.redacted/1) ++ Enum.map(pairs, &elem(&1, 1))
-      cut = for {_, _, {words, _}} <- forms, do: words
-      Enum.map(whole ++ cut, &(&1 |> SecretRedaction.redact_text() |> longest_words()))
+  defp form_copy_words({[{prefix, _} | _], _, cut} = form) do
+    text = SnmpCopyForms.text(form)
+
+    if SnmpSerializedTrap.has_json?(text) do
+      cut_words =
+        case cut do
+          {words, _} -> safe_non_json_words(words)
+          nil -> []
+        end
+
+      cut_words ++ document_markers(prefix, text)
     else
-      markers
+      cut_words =
+        case cut do
+          {words, _} -> [safe_words(words)]
+          nil -> []
+        end
+
+      [form |> SnmpCopyForms.redacted() |> safe_words() | cut_words]
     end
   end
 
-  defp document_markers({[{prefix, _} | _], _, _} = form) do
-    text = SnmpCopyForms.text(form)
-
-    if SnmpSerializedTrap.serialized_form?(text) or SnmpSerializedTrap.document_ranges(text) != [] do
-      marker = Enum.find(@json_markers, &String.contains?(prefix, &1))
-      [marker || Enum.find(@json_markers, &String.contains?(text, &1))]
+  defp pair_copy_words({left, redacted}) do
+    if SnmpSerializedTrap.has_json?(left) or SnmpSerializedTrap.has_json?(redacted) do
+      document_markers(redacted, redacted)
     else
-      []
+      [safe_words(redacted)]
     end
+  end
+
+  defp safe_non_json_words(words) do
+    if SnmpSerializedTrap.has_json?(words), do: [], else: [safe_words(words)]
+  end
+
+  defp safe_words(text), do: text |> SecretRedaction.redact_text() |> longest_words()
+
+  defp document_markers(prefix, text) do
+    marker =
+      Enum.find(@json_markers, &String.contains?(prefix, &1)) ||
+        Enum.find(@json_markers, &String.contains?(text, &1))
+
+    List.wrap(marker)
   end
 
   defp longest_words(redacted) do
@@ -293,11 +327,17 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     # A whole text first, and a community before another one that it begins with.
     trap_texts
     |> Enum.sort_by(fn
-      {:text, _forms, _pairs} -> 0
-      {:trap, community, _name} -> {1, -byte_size(community)}
+      {:all_text, _forms, _pairs} -> 0
+      {:text, _forms, _pairs} -> 1
+      {:trap, community, _name} -> {2, -byte_size(community)}
     end)
     |> Enum.reduce(value, &redact_copy(&2, &1, scope))
   end
+
+  defp redact_copy(value, {:all_text, _forms, _pairs}, :traps), do: value
+
+  defp redact_copy(value, {:all_text, forms, pairs}, scope),
+    do: redact_copy(value, {:text, forms, pairs}, scope)
 
   defp redact_copy(value, trap_text, scope) when is_map(value) and not is_struct(value) do
     texts = for {key, _attributes} <- trap_places(value), is_binary(value[key]), do: key
