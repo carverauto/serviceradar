@@ -112,7 +112,8 @@ class _Camera extends CameraPlatform {
         for (int mx = 0; mx < n; mx++) {
           if (matrix[my].codeUnitAt(mx) != 0x23) continue;
           for (int dy = 0; dy < scale; dy++) {
-            final rowOffset = (pad + my * scale + dy) * stride + left + mx * scale;
+            final rowOffset =
+                (pad + my * scale + dy) * stride + left + mx * scale;
             bytes.fillRange(rowOffset, rowOffset + scale, 0);
           }
         }

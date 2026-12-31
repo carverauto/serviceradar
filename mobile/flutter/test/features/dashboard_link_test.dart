@@ -109,8 +109,15 @@ void main() {
     messenger.setMockMethodCallHandler(launcher, null);
   });
 
-  Future<({ProviderContainer container, InstallationStore store, InstallationRecord installation, InstallationApiAuth auth})>
-      startSession(String origin) async {
+  Future<
+    ({
+      ProviderContainer container,
+      InstallationStore store,
+      InstallationRecord installation,
+      InstallationApiAuth auth,
+    })
+  >
+  startSession(String origin) async {
     final store = InstallationStore(InMemoryKeyValueStore());
     final installation = await store.upsertInstallation(serverAddress: origin);
     await store.saveTokens(
