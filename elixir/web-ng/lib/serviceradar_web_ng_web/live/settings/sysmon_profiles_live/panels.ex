@@ -99,6 +99,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Panels do
                     <.ui_badge :if={profile.collect_processes} variant="ghost" size="xs">
                       {process_limit_label(profile.process_limit)}
                     </.ui_badge>
+                    <.ui_badge :if={profile.collect_cgroups} variant="ghost" size="xs">
+                      Workloads
+                    </.ui_badge>
                   </div>
                 </td>
                 <td>

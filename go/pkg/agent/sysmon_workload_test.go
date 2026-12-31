@@ -460,3 +460,129 @@ func TestReconfigureDisablingCgroupsEstablishesDockerCutoff(t *testing.T) {
 	collector.queued = syntheticSysmonSamples(1)
 	require.Empty(t, svc.DrainMetrics()[0].Cgroups)
 }
+
+func TestRemoteCgroupConfigEnablesCachesRestoresAndDisables(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache.json")
+	svc := isolatedSysmonService(t, dir)
+	collector := &stubSysmonCollector{}
+	svc.collector = collector
+
+	remote := protoToSysmonConfig(&proto.SysmonConfig{
+		Enabled:        true,
+		SampleInterval: "15s",
+		CollectMemory:  true,
+		CollectCgroups: true,
+		CgroupRoots:    []string{"/sys/fs/cgroup/system.slice"},
+		CgroupInclude:  []string{"/system.slice/*.service"},
+		CgroupExclude:  []string{"/system.slice/skip.service"},
+		CgroupLimit:    16,
+	})
+	require.NoError(t, svc.ApplyRemoteConfig(remote))
+	require.Len(t, collector.reconfigured, 1)
+	got := collector.reconfigured[0]
+	require.True(t, got.CollectCgroups)
+	require.Equal(t, []string{"/sys/fs/cgroup/system.slice"}, got.CgroupRoots)
+	require.Equal(t, []string{"/system.slice/*.service"}, got.CgroupInclude)
+	require.Equal(t, []string{"/system.slice/skip.service"}, got.CgroupExclude)
+	require.Equal(t, 16, got.CgroupLimit)
+
+	// Remote cgroup settings are persisted in the cache so restarts keep collecting.
+	stored, err := sysmon.LoadConfigFromFile(cache)
+	require.NoError(t, err)
+	assert.True(t, stored.CollectCgroups)
+	assert.Equal(t, []string{"/sys/fs/cgroup/system.slice"}, stored.CgroupRoots)
+	assert.Equal(t, []string{"/system.slice/*.service"}, stored.CgroupInclude)
+	assert.Equal(t, []string{"/system.slice/skip.service"}, stored.CgroupExclude)
+	assert.Equal(t, 16, stored.CgroupLimit)
+
+	// A fresh service loading from cache restores the remote cgroup settings.
+	restarted := isolatedSysmonService(t, dir)
+	reloaded, source := restarted.loadConfig()
+	require.Equal(t, "cache:"+cache, source)
+	require.True(t, reloaded.CollectCgroups)
+	require.Equal(t, 16, reloaded.CgroupLimit)
+	require.Equal(t, []string{"/sys/fs/cgroup/system.slice"}, reloaded.CgroupRoots)
+
+	// Refreshing without a local file preserves the remote cgroup config.
+	svc.started = true
+	svc.checkConfigUpdate()
+	require.True(t, svc.config.CollectCgroups)
+	require.Len(t, collector.reconfigured, 1)
+
+	// Turning collect_cgroups off remotely disables collection and updates cache.
+	disabledRemote := protoToSysmonConfig(&proto.SysmonConfig{
+		Enabled:        true,
+		SampleInterval: "15s",
+		CollectMemory:  true,
+		CollectCgroups: false,
+	})
+	require.NoError(t, svc.ApplyRemoteConfig(disabledRemote))
+	require.Len(t, collector.reconfigured, 2)
+	require.False(t, collector.reconfigured[1].CollectCgroups)
+	stored, err = sysmon.LoadConfigFromFile(cache)
+	require.NoError(t, err)
+	assert.False(t, stored.CollectCgroups)
+	assert.Empty(t, stored.CgroupRoots)
+}
+
+func TestInvalidRemoteCgroupConfigFailsSafeWithoutBreakingHostMetrics(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache.json")
+	svc := isolatedSysmonService(t, dir)
+	collector := &stubSysmonCollector{}
+	svc.collector = collector
+
+	invalid := protoToSysmonConfig(&proto.SysmonConfig{
+		Enabled:        true,
+		SampleInterval: "10s",
+		CollectMemory:  true,
+		CollectCgroups: true,
+		CgroupRoots:    []string{"/etc/passwd"},
+		CgroupLimit:    16,
+	})
+	require.NoError(t, svc.ApplyRemoteConfig(invalid))
+	require.Len(t, collector.reconfigured, 1)
+	require.True(t, collector.reconfigured[0].CollectMemory)
+	require.False(t, collector.reconfigured[0].CollectCgroups)
+
+	stored, err := sysmon.LoadConfigFromFile(cache)
+	require.NoError(t, err)
+	assert.False(t, stored.CollectCgroups)
+	assert.Empty(t, stored.CgroupRoots)
+}
+
+func TestRemoteCgroupPromotionUpdatesCacheWhenEffectiveConfigMatchesLocal(t *testing.T) {
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache.json")
+	local := filepath.Join(dir, "sysmon.json")
+	require.NoError(t, os.WriteFile(local, []byte(`{"enabled":false,"collect_cgroups":true,"cgroup_roots":["/sys/fs/cgroup/system.slice"],"cgroup_limit":8}`), 0600))
+	svc := isolatedSysmonService(t, dir)
+	collector := &stubSysmonCollector{}
+	svc.collector = collector
+
+	base := sysmon.Config{Enabled: true, CollectMemory: true, SampleInterval: "10s"}
+	require.NoError(t, svc.ApplyRemoteConfig(base))
+	require.Len(t, collector.reconfigured, 1)
+	require.True(t, collector.reconfigured[0].CollectCgroups)
+	require.Equal(t, 8, collector.reconfigured[0].CgroupLimit)
+
+	stored, err := sysmon.LoadConfigFromFile(cache)
+	require.NoError(t, err)
+	assert.False(t, stored.CollectCgroups)
+
+	// Promoting the same cgroup scope to the remote profile caches it without
+	// requiring a redundant collector reconfigure.
+	promoted := base
+	promoted.CollectCgroups = true
+	promoted.CgroupRoots = []string{"/sys/fs/cgroup/system.slice"}
+	promoted.CgroupLimit = 8
+	require.NoError(t, svc.ApplyRemoteConfig(promoted))
+	require.Len(t, collector.reconfigured, 1)
+
+	stored, err = sysmon.LoadConfigFromFile(cache)
+	require.NoError(t, err)
+	assert.True(t, stored.CollectCgroups)
+	assert.Equal(t, 8, stored.CgroupLimit)
+	assert.Equal(t, []string{"/sys/fs/cgroup/system.slice"}, stored.CgroupRoots)
+}

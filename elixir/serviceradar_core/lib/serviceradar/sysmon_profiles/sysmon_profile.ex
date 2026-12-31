@@ -17,6 +17,11 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
   - `collect_network`: Enable network interface metrics collection
   - `collect_processes`: Enable process metrics collection (can be resource-intensive)
   - `process_limit`: Maximum process metrics per sample; defaults to top 25, 0 collects every process
+  - `collect_cgroups`: Enable Linux cgroup v2 workload metrics collection
+  - `cgroup_roots`: Cgroup v2 root directories under `/sys/fs/cgroup` (empty samples root only)
+  - `cgroup_include`: Glob patterns matching cgroup hierarchy paths to include
+  - `cgroup_exclude`: Glob patterns matching cgroup hierarchy paths to exclude
+  - `cgroup_limit`: Maximum cgroups sampled per collection cycle (1-128, default 32)
   - `disk_paths`: Specific paths to monitor (empty means all mounted filesystems)
   - `disk_exclude_paths`: Paths to omit from disk metrics collection
   - `thresholds`: Alert thresholds as key-value pairs
@@ -66,6 +71,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.SysmonProfiles.Changes.ValidateTargeting
+  alias ServiceRadar.SysmonProfiles.Validations.ValidateCgroups
   alias ServiceRadar.SysmonProfiles.Validations.ValidateSampleInterval
   alias ServiceRadar.SysmonProfiles.Validations.ValidateThresholds
 
@@ -89,6 +95,11 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
         :collect_network,
         :collect_processes,
         :process_limit,
+        :collect_cgroups,
+        :cgroup_roots,
+        :cgroup_include,
+        :cgroup_exclude,
+        :cgroup_limit,
         :disk_paths,
         :disk_exclude_paths,
         :thresholds,
@@ -99,6 +110,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
 
       validate ValidateSampleInterval
       validate ValidateThresholds
+      validate ValidateCgroups
       change ValidateTargeting
     end
 
@@ -113,6 +125,11 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
         :collect_network,
         :collect_processes,
         :process_limit,
+        :collect_cgroups,
+        :cgroup_roots,
+        :cgroup_include,
+        :cgroup_exclude,
+        :cgroup_limit,
         :disk_paths,
         :disk_exclude_paths,
         :thresholds,
@@ -124,6 +141,7 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       require_atomic? false
       validate ValidateSampleInterval
       validate ValidateThresholds
+      validate ValidateCgroups
       change ValidateTargeting
     end
 
@@ -224,6 +242,45 @@ defmodule ServiceRadar.SysmonProfiles.SysmonProfile do
       constraints min: 0, max: 2_147_483_647
 
       description "Maximum process metrics retained per sample. Defaults to top 25; 0 means unlimited."
+    end
+
+    attribute :collect_cgroups, :boolean do
+      allow_nil? false
+      public? true
+      default false
+
+      description "Enable Linux cgroup v2 workload metrics collection (CPU, memory, disk I/O, tasks)"
+    end
+
+    attribute :cgroup_roots, {:array, :string} do
+      allow_nil? false
+      public? true
+      default []
+
+      description "Absolute cgroup v2 directories under /sys/fs/cgroup to traverse (empty samples root only)"
+    end
+
+    attribute :cgroup_include, {:array, :string} do
+      allow_nil? false
+      public? true
+      default []
+      description "Glob patterns matching cgroup hierarchy paths to include"
+    end
+
+    attribute :cgroup_exclude, {:array, :string} do
+      allow_nil? false
+      public? true
+      default []
+      description "Glob patterns matching cgroup hierarchy paths to exclude (prunes subtrees)"
+    end
+
+    attribute :cgroup_limit, :integer do
+      allow_nil? false
+      public? true
+      default 32
+      constraints min: 1, max: 128
+
+      description "Maximum cgroups sampled per collection cycle (1-128, default 32)."
     end
 
     attribute :disk_paths, {:array, :string} do

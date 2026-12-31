@@ -1250,6 +1250,7 @@ func (p *PushLoop) applySysmonConfig(protoConfig *proto.SysmonConfig) {
 		Bool("disk", cfg.CollectDisk).
 		Bool("network", cfg.CollectNetwork).
 		Bool("processes", cfg.CollectProcesses).
+		Bool("cgroups", cfg.CollectCgroups).
 		Msg("Applied sysmon config from gateway")
 }
 
@@ -1268,6 +1269,11 @@ func protoToSysmonConfig(proto *proto.SysmonConfig) sysmon.Config {
 		CollectNetwork:   proto.CollectNetwork,
 		CollectProcesses: proto.CollectProcesses,
 		ProcessLimit:     int(proto.ProcessLimit),
+		CollectCgroups:   proto.CollectCgroups,
+		CgroupRoots:      proto.CgroupRoots,
+		CgroupInclude:    proto.CgroupInclude,
+		CgroupExclude:    proto.CgroupExclude,
+		CgroupLimit:      int(proto.CgroupLimit),
 		DiskPaths:        proto.DiskPaths,
 		DiskExcludePaths: proto.DiskExcludePaths,
 		Thresholds:       proto.Thresholds,

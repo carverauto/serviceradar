@@ -1270,6 +1270,11 @@ defmodule ServiceRadar.Edge.AgentConfigGeneratorTest do
       assert config.sysmon_config.collect_network == false
       assert config.sysmon_config.collect_processes == false
       assert config.sysmon_config.process_limit == 0
+      assert config.sysmon_config.collect_cgroups == false
+      assert config.sysmon_config.cgroup_roots == []
+      assert config.sysmon_config.cgroup_include == []
+      assert config.sysmon_config.cgroup_exclude == []
+      assert config.sysmon_config.cgroup_limit == 32
       assert config.sysmon_config.disk_paths == []
       assert config.sysmon_config.disk_exclude_paths == []
       assert config.sysmon_config.config_source == "unassigned"
@@ -1303,6 +1308,11 @@ defmodule ServiceRadar.Edge.AgentConfigGeneratorTest do
       assert Map.has_key?(config.sysmon_config, :collect_network)
       assert Map.has_key?(config.sysmon_config, :collect_processes)
       assert Map.has_key?(config.sysmon_config, :process_limit)
+      assert Map.has_key?(config.sysmon_config, :collect_cgroups)
+      assert Map.has_key?(config.sysmon_config, :cgroup_roots)
+      assert Map.has_key?(config.sysmon_config, :cgroup_include)
+      assert Map.has_key?(config.sysmon_config, :cgroup_exclude)
+      assert Map.has_key?(config.sysmon_config, :cgroup_limit)
       assert Map.has_key?(config.sysmon_config, :disk_paths)
       assert Map.has_key?(config.sysmon_config, :disk_exclude_paths)
       assert Map.has_key?(config.sysmon_config, :thresholds)

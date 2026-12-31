@@ -9329,9 +9329,15 @@ type SysmonConfig struct {
 	ProfileName  string `protobuf:"bytes,12,opt,name=profile_name,json=profileName,proto3" json:"profile_name,omitempty"`    // Name of the profile for logging
 	ConfigSource string `protobuf:"bytes,13,opt,name=config_source,json=configSource,proto3" json:"config_source,omitempty"` // Source: "profile", "tag", "device", "default"
 	// Maximum process metrics retained per sample. 0 means unlimited.
-	ProcessLimit  int32 `protobuf:"varint,15,opt,name=process_limit,json=processLimit,proto3" json:"process_limit,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ProcessLimit int32 `protobuf:"varint,15,opt,name=process_limit,json=processLimit,proto3" json:"process_limit,omitempty"`
+	// Linux cgroup v2 workload metrics collection
+	CollectCgroups bool     `protobuf:"varint,16,opt,name=collect_cgroups,json=collectCgroups,proto3" json:"collect_cgroups,omitempty"`
+	CgroupRoots    []string `protobuf:"bytes,17,rep,name=cgroup_roots,json=cgroupRoots,proto3" json:"cgroup_roots,omitempty"`
+	CgroupInclude  []string `protobuf:"bytes,18,rep,name=cgroup_include,json=cgroupInclude,proto3" json:"cgroup_include,omitempty"`
+	CgroupExclude  []string `protobuf:"bytes,19,rep,name=cgroup_exclude,json=cgroupExclude,proto3" json:"cgroup_exclude,omitempty"`
+	CgroupLimit    int32    `protobuf:"varint,20,opt,name=cgroup_limit,json=cgroupLimit,proto3" json:"cgroup_limit,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *SysmonConfig) Reset() {
@@ -9458,6 +9464,41 @@ func (x *SysmonConfig) GetConfigSource() string {
 func (x *SysmonConfig) GetProcessLimit() int32 {
 	if x != nil {
 		return x.ProcessLimit
+	}
+	return 0
+}
+
+func (x *SysmonConfig) GetCollectCgroups() bool {
+	if x != nil {
+		return x.CollectCgroups
+	}
+	return false
+}
+
+func (x *SysmonConfig) GetCgroupRoots() []string {
+	if x != nil {
+		return x.CgroupRoots
+	}
+	return nil
+}
+
+func (x *SysmonConfig) GetCgroupInclude() []string {
+	if x != nil {
+		return x.CgroupInclude
+	}
+	return nil
+}
+
+func (x *SysmonConfig) GetCgroupExclude() []string {
+	if x != nil {
+		return x.CgroupExclude
+	}
+	return nil
+}
+
+func (x *SysmonConfig) GetCgroupLimit() int32 {
+	if x != nil {
+		return x.CgroupLimit
 	}
 	return 0
 }
@@ -12094,7 +12135,7 @@ const file_monitoring_proto_rawDesc = "" +
 	"\x11evaluated_at_unix\x18\x11 \x01(\x03R\x0fevaluatedAtUnix\x12\x1c\n" +
 	"\ttruncated\x18\x12 \x01(\bR\ttruncated\x129\n" +
 	"\x18unsupported_capabilities\x18\x13 \x03(\tR\x17unsupportedCapabilities\x12T\n" +
-	"\x0fcohort_coverage\x18\x14 \x01(\v2+.monitoring.EndpointInventoryCohortCoverageR\x0ecohortCoverage\"\xfa\x04\n" +
+	"\x0fcohort_coverage\x18\x14 \x01(\v2+.monitoring.EndpointInventoryCohortCoverageR\x0ecohortCoverage\"\xb7\x06\n" +
 	"\fSysmonConfig\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\x12'\n" +
 	"\x0fsample_interval\x18\x02 \x01(\tR\x0esampleInterval\x12\x1f\n" +
@@ -12115,7 +12156,12 @@ const file_monitoring_proto_rawDesc = "" +
 	"profile_id\x18\v \x01(\tR\tprofileId\x12!\n" +
 	"\fprofile_name\x18\f \x01(\tR\vprofileName\x12#\n" +
 	"\rconfig_source\x18\r \x01(\tR\fconfigSource\x12#\n" +
-	"\rprocess_limit\x18\x0f \x01(\x05R\fprocessLimit\x1a=\n" +
+	"\rprocess_limit\x18\x0f \x01(\x05R\fprocessLimit\x12'\n" +
+	"\x0fcollect_cgroups\x18\x10 \x01(\bR\x0ecollectCgroups\x12!\n" +
+	"\fcgroup_roots\x18\x11 \x03(\tR\vcgroupRoots\x12%\n" +
+	"\x0ecgroup_include\x18\x12 \x03(\tR\rcgroupInclude\x12%\n" +
+	"\x0ecgroup_exclude\x18\x13 \x03(\tR\rcgroupExclude\x12!\n" +
+	"\fcgroup_limit\x18\x14 \x01(\x05R\vcgroupLimit\x1a=\n" +
 	"\x0fThresholdsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\t\x10\n" +

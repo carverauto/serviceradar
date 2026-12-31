@@ -27,6 +27,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompiler do
         "collect_disk" => true,
         "collect_network" => false,
         "collect_processes" => false,
+        "collect_cgroups" => false,
+        "cgroup_roots" => [],
+        "cgroup_include" => [],
+        "cgroup_exclude" => [],
+        "cgroup_limit" => 32,
         "disk_paths" => [],
         "disk_exclude_paths" => [],
         "thresholds" => %{
@@ -49,6 +54,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompiler do
   require Logger
 
   @default_process_limit 25
+  @default_cgroup_limit 32
 
   @impl true
   def config_type, do: :sysmon
@@ -138,6 +144,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompiler do
       "collect_network" => profile.collect_network,
       "collect_processes" => profile.collect_processes,
       "process_limit" => profile.process_limit || @default_process_limit,
+      "collect_cgroups" => profile.collect_cgroups || false,
+      "cgroup_roots" => profile.cgroup_roots || [],
+      "cgroup_include" => profile.cgroup_include || [],
+      "cgroup_exclude" => profile.cgroup_exclude || [],
+      "cgroup_limit" => profile.cgroup_limit || @default_cgroup_limit,
       "disk_paths" => profile.disk_paths,
       "disk_exclude_paths" => profile.disk_exclude_paths,
       "thresholds" => profile.thresholds || %{},
@@ -161,6 +172,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompiler do
       "collect_network" => false,
       "collect_processes" => false,
       "process_limit" => 0,
+      "collect_cgroups" => false,
+      "cgroup_roots" => [],
+      "cgroup_include" => [],
+      "cgroup_exclude" => [],
+      "cgroup_limit" => @default_cgroup_limit,
       "disk_paths" => [],
       "disk_exclude_paths" => [],
       "thresholds" => %{},

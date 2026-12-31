@@ -2048,6 +2048,11 @@ defmodule Monitoring.SysmonConfig do
   field :profile_name, 12, type: :string, json_name: "profileName"
   field :config_source, 13, type: :string, json_name: "configSource"
   field :process_limit, 15, type: :int32, json_name: "processLimit"
+  field :collect_cgroups, 16, type: :bool, json_name: "collectCgroups"
+  field :cgroup_roots, 17, repeated: true, type: :string, json_name: "cgroupRoots"
+  field :cgroup_include, 18, repeated: true, type: :string, json_name: "cgroupInclude"
+  field :cgroup_exclude, 19, repeated: true, type: :string, json_name: "cgroupExclude"
+  field :cgroup_limit, 20, type: :int32, json_name: "cgroupLimit"
 end
 
 defmodule Monitoring.AgentCheckConfig.SettingsEntry do

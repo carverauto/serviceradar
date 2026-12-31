@@ -26,13 +26,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/sysmon"
 )
 
-// A cached host profile can restore sampling, but only a local file can
-// opt this node into cgroup collection.
+// loadConfig prefers a local file over cached settings or defaults.
+// Local-only cgroup selectors are never persisted into the cache, whereas
+// remote cgroup settings written by ApplyRemoteConfig are cached so restarts
+// continue collecting until the next gateway sync.
 func (s *SysmonService) loadConfig() (sysmon.Config, string) {
 	if cfg, source := s.localConfig(); source != "" {
 		return cfg, source
@@ -45,7 +48,7 @@ func (s *SysmonService) localConfig() (sysmon.Config, string) {
 	localPath := s.platformConfigPath()
 	if cfg, err := sysmon.LoadConfigFromFile(localPath); err == nil {
 		s.logger.Info().Str("path", localPath).Msg("Loaded sysmon config from local file")
-		return s.validateLocalCgroups(*cfg), "local:" + localPath
+		return s.validateCgroups(*cfg, "local"), "local:" + localPath
 	}
 
 	// Try config directory if specified
@@ -53,7 +56,7 @@ func (s *SysmonService) localConfig() (sysmon.Config, string) {
 		configPath := filepath.Join(s.configDir, "sysmon.json")
 		if cfg, err := sysmon.LoadConfigFromFile(configPath); err == nil {
 			s.logger.Info().Str("path", configPath).Msg("Loaded sysmon config from config directory")
-			return s.validateLocalCgroups(*cfg), "local:" + configPath
+			return s.validateCgroups(*cfg, "local"), "local:" + configPath
 		}
 	}
 
@@ -66,7 +69,7 @@ func (s *SysmonService) cachedOrDefaultConfig() (sysmon.Config, string) {
 	if cachePath != "" {
 		if cfg, err := sysmon.LoadConfigFromFile(cachePath); err == nil {
 			s.logger.Info().Str("path", cachePath).Msg("Loaded sysmon config from cache")
-			return withLocalCgroups(*cfg, sysmon.Config{}), "cache:" + cachePath
+			return s.validateCgroups(*cfg, "cached"), "cache:" + cachePath
 		}
 	}
 
@@ -75,7 +78,17 @@ func (s *SysmonService) cachedOrDefaultConfig() (sysmon.Config, string) {
 	return sysmon.DefaultConfig(), configSourceDefault
 }
 
-// cacheConfig writes the current config to the cache file for resilience.
+// cacheableConfig strips local-only cgroup selectors before caching so they
+// cannot outlive the local sysmon.json file. Remote and cached configs keep
+// their validated cgroup settings.
+func cacheableConfig(cfg sysmon.Config, source string) sysmon.Config {
+	if strings.HasPrefix(source, "local:") {
+		return withCgroups(cfg, sysmon.Config{})
+	}
+	return cfg
+}
+
+// cacheConfig writes the cacheable config to disk for restart resilience.
 func (s *SysmonService) cacheConfig(cfg sysmon.Config) error {
 	cachePath := s.getCachePath()
 	if cachePath == "" {
@@ -88,9 +101,7 @@ func (s *SysmonService) cacheConfig(cfg sysmon.Config) error {
 		return fmt.Errorf("failed to create cache directory: %w", err)
 	}
 
-	// Only the local file can enable cgroup collection. Do not copy its
-	// selectors into a fallback profile that may outlive the file.
-	data, err := json.MarshalIndent(withLocalCgroups(cfg, sysmon.Config{}), "", "  ")
+	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
@@ -161,16 +172,18 @@ func (s *SysmonService) checkConfigUpdate() {
 		return
 	}
 
-	var config sysmon.Config
+	var effective, cacheable sysmon.Config
 	var source string
 	if s.configSource == configSourceRemote {
 		local, _ := s.localConfig()
-		config = withLocalCgroups(s.rawConfig, local)
+		effective = resolveRemoteCgroups(s.remoteConfig, local)
+		cacheable = s.remoteConfig
 		source = configSourceRemote
 	} else {
-		config, source = s.loadConfig()
+		effective, source = s.loadConfig()
+		cacheable = cacheableConfig(effective, source)
 	}
-	if err := s.applyConfigLocked(config, source); err != nil {
+	if err := s.applyConfigLocked(effective, cacheable, source); err != nil {
 		s.logger.Error().Err(err).Msg("Failed to refresh sysmon config")
 	}
 }
@@ -228,12 +241,21 @@ func (s *SysmonService) Reconfigure(config *sysmon.ParsedConfig) error {
 }
 
 // ApplyRemoteConfig updates the collector from gateway config and records remote ownership.
+// Validated remote cgroup settings take precedence and are cached for restarts.
+// When the remote profile leaves collect_cgroups false, an explicit local
+// sysmon.json opt-in remains active in memory without being written to cache.
 func (s *SysmonService) ApplyRemoteConfig(config sysmon.Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	remote := s.validateCgroups(config, "remote")
 	local, _ := s.localConfig()
-	return s.applyConfigLocked(withLocalCgroups(config, local), configSourceRemote)
+	effective := resolveRemoteCgroups(remote, local)
+	if err := s.applyConfigLocked(effective, remote, configSourceRemote); err != nil {
+		return err
+	}
+	s.remoteConfig = remote
+	return nil
 }
 
 func parseServiceConfig(config sysmon.Config) (*sysmon.ParsedConfig, error) {
@@ -243,13 +265,20 @@ func parseServiceConfig(config sysmon.Config) (*sysmon.ParsedConfig, error) {
 	return config.Parse()
 }
 
-func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) error {
+func (s *SysmonService) applyConfigLocked(config, cacheable sysmon.Config, source string) error {
 	if s.runCtx != nil && s.runCtx.Err() != nil {
 		return s.runCtx.Err()
 	}
 
 	newHash := computeConfigHash(config)
+	cacheHash := computeConfigHash(cacheable)
 	if s.configSource == source && s.configHash == newHash {
+		if s.cacheHash != cacheHash {
+			s.cacheHash = cacheHash
+			if err := s.cacheConfig(cacheable); err != nil {
+				s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
+			}
+		}
 		return nil
 	}
 
@@ -288,8 +317,9 @@ func (s *SysmonService) applyConfigLocked(config sysmon.Config, source string) e
 	s.recordCgroupCutoffLocked(prev, parsed)
 	s.rawConfig = config
 	s.configHash = newHash
+	s.cacheHash = cacheHash
 	s.configSource = source
-	if err := s.cacheConfig(config); err != nil {
+	if err := s.cacheConfig(cacheable); err != nil {
 		s.logger.Warn().Err(err).Msg("Failed to cache sysmon config")
 	}
 	s.logger.Info().Str("source", source).Bool("enabled", parsed.Enabled).Msg("Sysmon service reconfigured")

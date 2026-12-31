@@ -159,30 +159,44 @@ func (s *SysmonService) appendDockerResources(samples []*sysmon.MetricSample) {
 	samples[index] = &sample
 }
 
-// The gateway profile owns host settings and the sysmon master switch.
-// Linux hierarchy selectors are local to the node. A cached copy must not
-// silently opt a node back in after its local file has been removed.
-func withLocalCgroups(config, local sysmon.Config) sysmon.Config {
-	config.CollectCgroups = local.CollectCgroups
-	config.CgroupRoots = local.CgroupRoots
-	config.CgroupInclude = local.CgroupInclude
-	config.CgroupExclude = local.CgroupExclude
-	config.CgroupLimit = local.CgroupLimit
+// withCgroups returns a copy of config with its five cgroup fields replaced by
+// those from src.
+func withCgroups(config, src sysmon.Config) sysmon.Config {
+	config.CollectCgroups = src.CollectCgroups
+	config.CgroupRoots = src.CgroupRoots
+	config.CgroupInclude = src.CgroupInclude
+	config.CgroupExclude = src.CgroupExclude
+	config.CgroupLimit = src.CgroupLimit
 	return config
 }
 
-// Invalid local workload selectors must never suppress host sampling or
-// prevent the gateway from disabling sysmon. Validate this optional portion
-// independently from host settings, which may be supplied by another source.
-func (s *SysmonService) validateLocalCgroups(cfg sysmon.Config) sysmon.Config {
+// resolveRemoteCgroups applies the remote profile's cgroup configuration when
+// enabled remotely, or falls back to an explicit local sysmon.json opt-in when
+// the remote profile leaves collect_cgroups false. Both inputs should already
+// have passed validateCgroups.
+func resolveRemoteCgroups(remote, local sysmon.Config) sysmon.Config {
+	if remote.CollectCgroups {
+		return remote
+	}
+	if local.CollectCgroups {
+		return withCgroups(remote, local)
+	}
+	return remote
+}
+
+// Invalid workload selectors must never suppress host sampling or prevent the
+// gateway from disabling sysmon. Validate this optional portion independently
+// from host settings so malformed remote, local, or cached selectors simply
+// disable cgroup collection with a warning.
+func (s *SysmonService) validateCgroups(cfg sysmon.Config, source string) sysmon.Config {
 	err := cfg.CgroupDecodeError()
 	if err == nil && cfg.CollectCgroups {
-		scope := withLocalCgroups(sysmon.Config{}, cfg)
+		scope := withCgroups(sysmon.Config{}, cfg)
 		_, err = scope.Parse()
 	}
 	if err != nil {
-		s.logger.Warn().Err(err).Msg("Ignoring invalid local cgroup settings")
-		return withLocalCgroups(cfg, sysmon.Config{})
+		s.logger.Warn().Err(err).Str("source", source).Msg("Ignoring invalid cgroup settings")
+		return withCgroups(cfg, sysmon.Config{})
 	}
 	return cfg
 }

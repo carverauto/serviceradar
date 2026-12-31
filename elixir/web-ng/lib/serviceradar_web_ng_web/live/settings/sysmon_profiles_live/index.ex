@@ -424,7 +424,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.Index do
     params
     |> transform_csv_to_array("disk_paths", original && original.disk_paths)
     |> transform_csv_to_array("disk_exclude_paths", original && original.disk_exclude_paths)
+    |> transform_csv_to_array("cgroup_roots", original && original.cgroup_roots)
+    |> transform_csv_to_array("cgroup_include", original && original.cgroup_include)
+    |> transform_csv_to_array("cgroup_exclude", original && original.cgroup_exclude)
     |> normalize_process_limit()
+    |> normalize_cgroup_limit()
+  end
+
+  defp normalize_cgroup_limit(params) do
+    case Map.get(params, "cgroup_limit") do
+      "" -> Map.put(params, "cgroup_limit", "32")
+      _ -> params
+    end
   end
 
   defp normalize_process_limit(params) do
