@@ -273,7 +273,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
                [Ecto.UUID.dump!(fired.alert_id)]
              )
 
-    assert Enum.any?(rows, &(&1 == ["recovered", "snmp.community=[REDACTED]|site=lab"]))
+    assert ["recovered", "snmp.community=[REDACTED]|site=lab"] in rows
     refute inspect(rows) =~ "alpha-value"
   end
 
@@ -316,7 +316,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
       |> Ash.update!()
 
     first_time = DateTime.truncate(DateTime.utc_now(), :second)
-    second_time = DateTime.shift(first_time, second: 120)
+    second_time = DateTime.shift(first_time, minute: 2)
 
     snapshot = admit_trap(rule, actor, "renotify-secret", first_time)
     assert is_binary(snapshot.alert_id)
