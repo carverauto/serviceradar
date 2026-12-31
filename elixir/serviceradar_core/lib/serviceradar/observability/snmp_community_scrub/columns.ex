@@ -92,8 +92,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Columns do
   def checked?(target, columns, origin, group_names) do
     json = Target.json_columns(target)
 
-    Enum.all?(groups(target, columns), fn {_scope, group} ->
-      StoredTrapRedaction.checked?(group, json, origin, group_names)
+    Enum.all?(groups(target, columns), fn {scope, group} ->
+      StoredTrapRedaction.checked?(group, json, origin, group_names, scope)
     end)
   end
 

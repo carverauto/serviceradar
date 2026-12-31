@@ -310,22 +310,14 @@ defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.TestSupport.WebTestEnv
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm
 
   @moduletag :web_ng_shared_fixture_db
 
   test "SNMP incident preview matches raw data but hides copies in the sample" do
-    previous = Application.fetch_env(:serviceradar_web_ng, :srql_redaction_policy)
-
-    on_exit(fn ->
-      case previous do
-        {:ok, policy} -> Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy)
-        :error -> Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
-      end
-    end)
-
-    Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, %{"enabled" => false})
+    WebTestEnv.put_env!(:srql_redaction_policy, %{"enabled" => false})
 
     id = Ecto.UUID.generate()
     text = "SNMP trap from 192.0.2.41: preview-value"

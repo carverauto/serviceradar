@@ -97,7 +97,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
       decoded
       |> redact_record_traps()
       |> SnmpGroupKey.redact(decoded)
-      |> redact_plain_text_fields()
+      |> redact_plain_text_fields(&SecretRedaction.redact_snmp_body/1)
       |> SecretRedaction.redact_snmp_body()
 
     reencode_document_fields(redacted, decoded, encoded_originals)
@@ -110,20 +110,36 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   def redact_record(record) when is_list(record), do: Enum.map(record, &redact_record/1)
   def redact_record(record), do: record
 
-  defp redact_plain_text_fields(value) when is_map(value) and not is_struct(value) do
+  @doc false
+  # Document fields can carry the same serialized log text as a top-level column.
+  @spec redact_plain_text_fields(term(), (term() -> term())) :: term()
+  def redact_plain_text_fields(value, clean) when is_map(value) and not is_struct(value) do
     Map.new(value, fn
       {key, text} when key in @plain_text_keys and is_binary(text) ->
-        {key, SecretRedaction.redact_snmp_body(text)}
+        {key, redact_serialized(text, clean)}
 
       {key, nested} ->
-        {key, redact_plain_text_fields(nested)}
+        {key, redact_plain_text_fields(nested, clean)}
     end)
   end
 
-  defp redact_plain_text_fields(value) when is_list(value),
-    do: Enum.map(value, &redact_plain_text_fields/1)
+  def redact_plain_text_fields(value, clean) when is_list(value),
+    do: Enum.map(value, &redact_plain_text_fields(&1, clean))
 
-  defp redact_plain_text_fields(value), do: value
+  def redact_plain_text_fields(value, _clean), do: value
+
+  @doc false
+  @spec open_serialized_trap?(term(), term(), :all | :traps) :: boolean()
+  def open_serialized_trap?(key, text, scope) when key in @plain_text_keys and is_binary(text) do
+    serialized_candidate?(text) and
+      case ExactJson.decode(text) do
+        {:ok, doc} when scope == :traps -> redact_snmp_maps(doc, :serialized) != doc
+        {:ok, doc} -> SecretRedaction.redact_snmp_body(doc) != doc
+        {:error, _} -> names_snmp_community?(text)
+      end
+  end
+
+  def open_serialized_trap?(_key, _value, _scope), do: false
 
   defp decode_document_fields(record) do
     Enum.reduce(record, {%{}, %{}}, fn {key, value}, {decoded, originals} ->
@@ -270,8 +286,15 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     value |> SnmpGroupKey.redact_alert_groups() |> redact_snmp_maps() |> redact_named()
   end
 
-  defp redact_named(value) when is_map(value) and not is_struct(value),
-    do: Map.new(value, fn {key, nested} -> {key, redact_named(nested)} end)
+  defp redact_named(value) when is_map(value) and not is_struct(value) do
+    Map.new(value, fn
+      {key, text} when key in @plain_text_keys and is_binary(text) ->
+        {key, text |> redact_serialized(&redact_snmp_maps(&1, :serialized)) |> redact_named()}
+
+      {key, nested} ->
+        {key, redact_named(nested)}
+    end)
+  end
 
   defp redact_named(value) when is_list(value), do: Enum.map(value, &redact_named/1)
   defp redact_named(value) when is_binary(value), do: SnmpTrapCopies.redact_named(value)
@@ -280,18 +303,25 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   @doc false
   # Redacts the traps in a value, at any depth.
   @spec redact_snmp_maps(term()) :: term()
-  def redact_snmp_maps(value) when is_map(value) and not is_struct(value) do
+  def redact_snmp_maps(value), do: redact_snmp_maps(value, :document)
+
+  defp redact_snmp_maps(value, form) when is_map(value) and not is_struct(value) do
+    # A serialized trap can identify the event explicitly even when it has no varbinds.
+    explicit? = form == :serialized and value["event"] == "trap"
+
     Map.new(value, fn {key, nested} ->
-      if key == "snmp" and trap?(nested) do
+      if key == "snmp" and is_map(nested) and (explicit? or trap?(nested)) do
         {key, nested |> redact_snmp_map() |> SecretRedaction.redact_snmp_body()}
       else
-        {key, redact_snmp_maps(nested)}
+        {key, redact_snmp_maps(nested, form)}
       end
     end)
   end
 
-  def redact_snmp_maps(value) when is_list(value), do: Enum.map(value, &redact_snmp_maps/1)
-  def redact_snmp_maps(value), do: value
+  defp redact_snmp_maps(value, form) when is_list(value),
+    do: Enum.map(value, &redact_snmp_maps(&1, form))
+
+  defp redact_snmp_maps(value, _form), do: value
 
   @doc false
   # Every trap has a list of varbinds. Without one, an operator can have entered the map.

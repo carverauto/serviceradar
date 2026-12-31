@@ -25,6 +25,71 @@ defmodule ServiceRadar.Logging.StoredNotificationRedactionTest do
     }
   end
 
+  @trap_json ~s({"event":"trap","snmp":{"community":"example-community"},"password":"example-pass"})
+  @bgp_json ~s({ "community": "64500:100", "peer": "192.0.2.1" })
+
+  test "masks serialized trap text in stored alerts, notifications, occurrences and actions" do
+    for {column, key} <- [
+          {"metadata", "body"},
+          {"occurrence", "message"},
+          {"alert_snapshot", "title"},
+          {"result_summary", "description"}
+        ] do
+      summary = %{key => @trap_json, "route" => %{"body" => @bgp_json}}
+      doc = %{"event_summary" => summary}
+      value = if column == "metadata", do: doc, else: %{"items" => [doc]}
+      row = %{column => Jason.encode!(value)}
+
+      assert {clean, []} = StoredTrapRedaction.redact(row, [column])
+      decoded = Jason.decode!(clean[column])
+      result = if column == "metadata", do: decoded, else: hd(decoded["items"])
+      text = result["event_summary"][key]
+      assert is_binary(text)
+
+      assert Jason.decode!(text) == %{
+               "event" => "trap",
+               "snmp" => %{"community" => "[REDACTED]"},
+               "password" => "[REDACTED]"
+             }
+
+      assert result["event_summary"]["route"]["body"] == @bgp_json
+      assert StoredTrapRedaction.checked?(clean, [column], nil)
+      assert StoredTrapRedaction.redact(clean, [column]) == {clean, []}
+    end
+  end
+
+  test "verification rejects unmasked and unreadable serialized trap text at any depth" do
+    for key <- ["body", "message", "title", "description"],
+        text <- [@trap_json, String.trim_trailing(@trap_json, "}")] do
+      row = %{"metadata" => Jason.encode!(%{"event_summary" => %{key => text}})}
+      refute StoredTrapRedaction.checked?(row, ["metadata"], nil)
+    end
+
+    row = %{"body" => @trap_json, "attributes" => Jason.encode!(%{"snmp" => %{"varbinds" => []}})}
+    refute StoredTrapRedaction.checked?(row, @log_json, "snmp")
+  end
+
+  test "a serialized list with only a forwarded community loses both the value and its raw copy" do
+    oid = "1.3.6.1.6.3.18.1.4.0"
+    varbind = %{"oid" => oid, "value" => "example-forwarded", "raw" => "example-raw"}
+    message = Jason.encode!([%{"snmp" => %{"varbinds" => [varbind]}}])
+    row = %{"target_snapshots" => Jason.encode!([%{"message" => message}])}
+    refute StoredTrapRedaction.checked?(row, ["target_snapshots"], nil)
+
+    assert {clean, []} = StoredTrapRedaction.redact(row, ["target_snapshots"])
+    assert [%{"message" => text}] = Jason.decode!(clean["target_snapshots"])
+    expected = %{"oid" => oid, "value" => "[REDACTED]"}
+    assert Jason.decode!(text) == [%{"snmp" => %{"varbinds" => [expected]}}]
+    assert StoredTrapRedaction.checked?(clean, ["target_snapshots"], nil)
+  end
+
+  test "a serialized BGP community leaves the whole record untouched" do
+    doc = %{"event_summary" => %{"body" => @bgp_json}, "token" => "example-token"}
+    row = %{"metadata" => Jason.encode!(doc)}
+    assert StoredTrapRedaction.redact(row, ["metadata"]) == {row, []}
+    assert StoredTrapRedaction.checked?(row, ["metadata"], nil)
+  end
+
   test "redacts copies of a trap's text in the forms an alert or a notification gives them" do
     trap_texts = [{:trap, "example  community", @name}]
     other_head = "SNMP trap from 2001:db8::1: "

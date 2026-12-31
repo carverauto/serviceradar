@@ -2,6 +2,8 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Logging.StoredTrapRedaction
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Target
 
   # Every value below is invented.
 
@@ -18,6 +20,49 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
         %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: " <> community}
       ]
     }
+  end
+
+  test "masks a serialized trap in active action inputs without changing unrelated credentials" do
+    for trap <- [
+          %{"event" => "trap", "snmp" => %{"community" => "example-community"}},
+          %{"snmp" => snmp("example-community")}
+        ] do
+      text = Jason.encode!(Map.put(trap, "token", "example-keep"))
+
+      inputs = %{
+        "event_summary" => %{"message" => text},
+        "extra_vars" => %{"snmp" => %{"community" => "example-operator"}},
+        "password" => "example-input"
+      }
+
+      row = %{"input_values" => Jason.encode!(inputs)}
+      assert {clean, []} = StoredTrapRedaction.redact_traps(row, ["input_values"])
+      decoded = Jason.decode!(clean["input_values"])
+      cleaned = decoded["event_summary"]["message"]
+      assert is_binary(cleaned)
+      refute cleaned =~ "example-community"
+      assert Jason.decode!(cleaned)["snmp"]["community"] == "[REDACTED]"
+      assert Jason.decode!(cleaned)["token"] == "example-keep"
+      assert Map.delete(decoded, "event_summary") == Map.delete(inputs, "event_summary")
+      assert StoredTrapRedaction.checked?(clean, ["input_values"], nil)
+      assert StoredTrapRedaction.redact_traps(clean, ["input_values"]) == {clean, []}
+    end
+  end
+
+  test "only explicit trap evidence permits changing a serialized action input" do
+    target = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
+    config = %{"snmp" => %{"community" => "example-operator"}}
+    trap = %{"event" => "trap", "snmp" => %{"community" => "example-community"}}
+    text = Jason.encode!(%{"events" => [trap], "configuration" => config})
+    row = %{"input_values" => Jason.encode!(%{"body" => text, "title" => Jason.encode!(config)})}
+    refute Columns.checked?(target, row, nil, [])
+    assert {clean, [], true} = Columns.redact(target, row, [])
+    inputs = Jason.decode!(clean["input_values"])
+    assert inputs["title"] == Jason.encode!(config)
+    assert %{"events" => [event], "configuration" => ^config} = Jason.decode!(inputs["body"])
+    assert event["snmp"]["community"] == "[REDACTED]"
+    assert Columns.checked?(target, clean, nil, [])
+    refute Columns.checked?(target, %{"result_summary" => clean["input_values"]}, nil, [])
   end
 
   test "redacts the traps in values that are still used, and no other credential" do

@@ -2,9 +2,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   @moduledoc false
 
   # Synthetic data only. Use a disposable StarRocks warehouse, never a deployment.
-  # Requires CREATE DATABASE, CREATE USER and reachable compute nodes for Stream Load.
-  # Set SERVICERADAR_TEST_STARROCKS_{HOST,PORT,HTTP,USER,PASSWORD}, then run
-  # mix test --include external test/external/snmp_community_scrub_live_test.exs
+  # Run //elixir/serviceradar_core:snmp_scrub_starrocks_test on a remote executor.
 
   use ExUnit.Case, async: false
 
@@ -24,8 +22,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
 
   @before ~N[2026-01-10 00:00:00]
   @head "SNMP trap 1.3.6.1.4.1.99999.0.1 from 192.0.2.10: "
-  # Without the word "community", so that no row is found only because of its value. Every
-  # character that SQL, JSON, a pattern or a character set can treat in its own way.
+  # Exercise SQL and JSON escaping without including the search term in the value.
   @community "example-'va\"lue\\n\\ 50%_[a]*(b)$ \0 \u00e4\u6f22 \u{1F389}!"
   # The words of a custom trap rule, with the same characters.
   @words "it's a \"notice\" \\ \\n 100%_of \0 \u00fc\u6f22\u{1F389}; -- /* x */ for "
@@ -185,7 +182,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   end
 
   test "is ready once every migration is in the ledger", ctx do
-    assert Warehouse.ready?([])
+    assert {:ok, true} = Warehouse.ready([])
     last = Schema.migrations() |> Enum.map(& &1.version) |> Enum.max()
 
     query!(
@@ -193,7 +190,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       "DELETE FROM #{ctx.name}.#{SchemaMigrator.ledger_table()} WHERE version = #{last}"
     )
 
-    refute Warehouse.ready?([])
+    assert {:ok, false} = Warehouse.ready([])
   end
 
   describe "the errors of the warehouse" do
@@ -283,6 +280,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     route = %{"bgp" => %{"community" => "64500:100"}}
     midnight = ~U[2026-01-06 00:00:00.000000Z]
     custom = trap(@community)
+    serialized = ~s({"event":"trap","snmp":{"community":"example-nested"}})
 
     store!(:logs, [
       log("trap", @noon, @head <> @community, trap(@community)),
@@ -313,6 +311,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       }),
       # Found by the words as the document spells them.
       event("custom-note", midnight, nil, %{"note" => @words <> @community <> " received"}),
+      event("nested", @noon, nil, %{"event_summary" => %{"body" => serialized}}),
       event("plain-event", @noon, "an event", nil),
       event("bgp-event", @noon, "community 64500:100", route)
     ])
@@ -333,6 +332,9 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     message = Map.new(events, &{&1["id"], &1["message"]})
     unmapped = Map.new(events, &{&1["id"], &1["unmapped"] && Jason.decode!(&1["unmapped"])})
     custom = @words <> "[REDACTED] received"
+
+    assert Jason.decode!(unmapped["nested"]["event_summary"]["body"])["snmp"]["community"] ==
+             "[REDACTED]"
 
     assert message["promoted"] == @head <> "[REDACTED]"
     assert unmapped["promoted"] == %{"log_attributes" => redacted_trap()}
@@ -482,7 +484,6 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     end
   end
 
-  # The connections of the test are closed when it exits.
   defp admin_query!(sql) do
     {:ok, admin} =
       Env.config() |> MySQL.connection_opts() |> Keyword.drop([:name, :database]) |> connect()

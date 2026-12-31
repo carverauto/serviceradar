@@ -196,10 +196,11 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   holds the text of a trap but neither the varbinds that tell what the text is
   nor a redacted community. `origin` is what the row itself says about where it comes from.
   `group_names` are the names by which the alert rules group: in a group key, only one
-  of them, or of those in the row's own group values, ends a community.
+  of them, or of those in the row's own group values, ends a community. Use the same
+  scope as the cleanup so active action inputs keep operator-provided credentials.
   """
-  @spec checked?(row(), [String.t()], String.t() | nil, [String.t()]) :: boolean()
-  def checked?(row, json, origin, group_names \\ []) do
+  @spec checked?(row(), [String.t()], String.t() | nil, [String.t()], :all | :traps) :: boolean()
+  def checked?(row, json, origin, group_names \\ [], scope \\ :all) do
     record = decode(row, json)
     trap? = is_binary(origin) and String.contains?(origin, "snmp")
     verified = verified_trap_texts(record)
@@ -219,7 +220,7 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
         false
 
       true ->
-        not open_trap_text?(record, verified)
+        not open_trap_text?(record, scope, verified)
     end
   end
 
@@ -260,41 +261,45 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
     SnmpTrapCopies.bare_trap_text?(text) or SecretRedaction.community_marker?(text)
   end
 
-  defp open_trap_text?(value, verified \\ nil)
+  defp open_trap_text?(value, scope, verified \\ nil)
 
-  defp open_trap_text?(value, _verified) when is_binary(value),
+  defp open_trap_text?(value, _scope, _verified) when is_binary(value),
     do: SnmpTrapCopies.open_trap_text?(value)
 
-  defp open_trap_text?(value, verified) when is_map(value) and not is_struct(value) do
+  defp open_trap_text?(value, scope, verified) when is_map(value) and not is_struct(value) do
     verified = verified || verified_trap_texts(value)
 
     Enum.any?(value, fn {key, nested} ->
       cond do
         key == "snmp" ->
-          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested)
+          not SnmpTrapRedaction.trap?(nested) and open_snmp_map?(nested, scope)
+
+        SnmpTrapRedaction.open_serialized_trap?(key, nested, scope) ->
+          true
 
         key in verified ->
           false
 
         key == "snmp.detail" and is_binary(nested) ->
-          open_trap_text?("snmp.detail=" <> nested)
+          open_trap_text?("snmp.detail=" <> nested, scope)
 
         true ->
-          open_trap_text?(nested)
+          open_trap_text?(nested, scope)
       end
     end)
   end
 
-  defp open_trap_text?(value, _verified) when is_list(value),
-    do: Enum.any?(value, &open_trap_text?/1)
+  defp open_trap_text?(value, scope, _verified) when is_list(value),
+    do: Enum.any?(value, &open_trap_text?(&1, scope))
 
-  defp open_trap_text?(_value, _verified), do: false
+  defp open_trap_text?(_value, _scope, _verified), do: false
 
-  defp open_snmp_map?(%{"detail" => detail} = snmp) when is_binary(detail) do
-    open_trap_text?("snmp.detail=" <> detail) or open_trap_text?(Map.delete(snmp, "detail"))
+  defp open_snmp_map?(%{"detail" => detail} = snmp, scope) when is_binary(detail) do
+    open_trap_text?("snmp.detail=" <> detail, scope) or
+      open_trap_text?(Map.delete(snmp, "detail"), scope)
   end
 
-  defp open_snmp_map?(snmp), do: open_trap_text?(snmp)
+  defp open_snmp_map?(snmp, scope), do: open_trap_text?(snmp, scope)
 
   # What identifies the copies of each trap in a value, at any depth.
   defp trap_texts(value) when is_map(value) and not is_struct(value) do
@@ -325,6 +330,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp redact_field([%{"title" => _, "metadata" => _} | _] = records, clean),
     do: Enum.map(records, &redact_field(&1, clean))
+
+  defp redact_field(value, clean) when is_map(value) or is_list(value),
+    do: value |> SnmpTrapRedaction.redact_plain_text_fields(clean) |> clean.()
 
   defp redact_field(value, clean), do: clean.(value)
 

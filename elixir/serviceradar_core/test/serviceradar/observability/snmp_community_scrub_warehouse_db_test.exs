@@ -8,12 +8,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
   # The first row of a day creates a chunk, which locks the table until the test ends.
   use ServiceRadar.DataCase, async: false
 
-  import ServiceRadar.TestSupport.SnmpCommunityScrubFixtures, only: [insert_job_at!: 1]
+  import ServiceRadar.TestSupport.SnmpCommunityScrubFixtures, only: [query!: 1, query!: 2]
 
   alias ServiceRadar.Analytics.StarRocks.Schema
-  alias ServiceRadar.Observability.SnmpCommunityScrubWorker, as: Worker
-  alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.SnmpCommunityScrubFixtures, as: Scrub
 
   @moduletag :integration
 
@@ -51,8 +50,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     )
     """)
 
-    job = %{} |> Worker.new() |> Repo.insert!()
-    {:ok, job: Repo.get!(Oban.Job, job.id)}
+    {:ok, job: Scrub.insert_job!()}
   end
 
   test "redacts the logs and events of the warehouse and nothing else in them", %{job: job} do
@@ -168,7 +166,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
                "second" => second <> "beta-secret"
              }
 
-      refute inspect(Repo.get!(Oban.Job, job.id).args) =~ "alpha-secret"
+      refute inspect(Scrub.reload(job).args) =~ "alpha-secret"
 
       assert {:snooze, 3600} = run(job, @later)
       assert :ok = run(job, @later)
@@ -191,9 +189,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
 
   defp until_first_edit(job, remaining) do
     assert {:snooze, 60} =
-             Worker.run(Repo.get!(Oban.Job, job.id),
-               now: @later,
-               core_nodes: [],
+             Scrub.run(job, @later,
                warehouse?: true,
                warehouse_query: &warehouse/1,
                page_rows: 1,
@@ -276,9 +272,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
 
     timed_out = fn _sql -> {:error, :too_long} end
     assert {:snooze, 300} = run(job, @later, timed_out)
-    assert Repo.get!(Oban.Job, job.id).args["settings_timeouts"] == 1
+    assert Scrub.reload(job).args["settings_timeouts"] == 1
     assert {:snooze, 300} = run(job, @later, timed_out)
-    assert Repo.get!(Oban.Job, job.id).args["settings_timeouts"] == 2
+    assert Scrub.reload(job).args["settings_timeouts"] == 2
     assert {:cancel, reason} = run(job, @later, timed_out)
     assert reason =~ "the warehouse schema"
     assert reason =~ "too_long"
@@ -301,7 +297,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     end
 
     assert {:snooze, 300} = run(job, @later, refuse_updates)
-    assert Repo.get!(Oban.Job, job.id).args["target"] == "starrocks.logs"
+    assert Scrub.reload(job).args["target"] == "starrocks.logs"
 
     assert {:snooze, 3600} = run(job, @later)
     assert [%{"body" => @redacted_text}] = rows("warehouse_logs", "true")
@@ -333,16 +329,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     insert_event!("event-1", "Rule fired: " <> @text, %{})
     assert {:snooze, 300} = run(job, @now)
 
-    refuse = fn sql ->
-      if sql =~ "UPDATE serviceradar.events", do: {:error, :refused}, else: warehouse(sql)
-    end
-
     # The first pass redacts the other log. Only the two after it change nothing.
-    for _pass <- 1..2, do: assert({:snooze, 86_400} = run(job, @later, refuse))
-    assert {:snooze, 60} = run(job, @later, refuse)
+    for _pass <- 1..2, do: assert({:snooze, 86_400} = run(job, @later, &refuse_event_updates/1))
+    assert {:snooze, 60} = run(job, @later, &refuse_event_updates/1)
     assert [%{"body" => @text}] = rows("warehouse_logs", "id = 'log-1'")
 
-    assert {:cancel, result} = run(job, @later, refuse)
+    assert {:cancel, result} = run(job, @later, &refuse_event_updates/1)
     assert result =~ "but 1 rows could not be written"
     assert [%{"body" => @redacted_text}] = rows("warehouse_logs", "id = 'log-1'")
   end
@@ -372,7 +364,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
   end
 
   test "reads less of the table after a statement that took too long" do
-    job = insert_job_at!("starrocks.logs")
+    job = Scrub.insert_job_at!("starrocks.logs")
 
     for minute <- [0, 20, 40] do
       time = NaiveDateTime.new!(~D[2026-01-05], Time.new!(10, minute, 30))
@@ -391,7 +383,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     # The next run begins with the smaller part.
     away = fn _sql -> {:error, :unavailable} end
     assert {:snooze, 300} = run(job, @later, &slow.(&1, away))
-    assert %{"target" => "starrocks.logs", "part" => 4} = Repo.get!(Oban.Job, job.id).args
+    assert %{"target" => "starrocks.logs", "part" => 4} = Scrub.reload(job).args
 
     assert {:snooze, 3600} = run(job, @later, &slow.(&1, fn sql -> warehouse(sql) end))
     logs = rows("warehouse_logs", "true")
@@ -406,11 +398,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     insert_event!("event-1", "Rule fired: " <> @text, %{})
     assert {:snooze, 300} = run(job, @now)
 
-    refuse = fn sql ->
-      if sql =~ "UPDATE serviceradar.events", do: {:error, :refused}, else: warehouse(sql)
-    end
-
-    assert {:snooze, 86_400} = run(job, @later, refuse)
+    assert {:snooze, 86_400} = run(job, @later, &refuse_event_updates/1)
 
     assert [%{"body" => @text}, %{"body" => "another notice"} = other] =
              rows("warehouse_logs", "true")
@@ -425,12 +413,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
   end
 
   defp run(job, now, warehouse \\ &warehouse/1) do
-    Worker.run(Repo.get!(Oban.Job, job.id),
-      now: now,
-      core_nodes: [],
-      warehouse?: true,
-      warehouse_query: warehouse
-    )
+    Scrub.run(job, now, warehouse?: true, warehouse_query: warehouse)
+  end
+
+  defp refuse_event_updates(sql) do
+    if sql =~ "UPDATE serviceradar.events", do: {:error, :refused}, else: warehouse(sql)
   end
 
   defp warehouse(sql) do
@@ -444,7 +431,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
       |> String.replace("`", ~s("))
       |> then(&Regex.replace(~r/'(?:[^'\\]|\\.)*'/s, &1, "E\\0"))
 
-    {:ok, Repo.query!(translated).rows}
+    {:ok, query!(translated)}
   end
 
   defp flush(statements \\ []) do
@@ -508,6 +495,4 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     |> List.flatten()
     |> Enum.sort_by(& &1["id"])
   end
-
-  defp query!(sql, params \\ []), do: Repo.query!(sql, params).rows
 end
