@@ -141,23 +141,12 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   def redact_map_trap_texts(value), do: value
 
   defp own_traps(record) do
-    attrs_snmp =
-      case record do
-        %{"attributes" => %{} = attrs} -> extract_snmp(attrs)
-        _ -> nil
-      end
-
-    unmapped_snmp =
-      case record do
-        %{"unmapped" => %{"log_attributes" => %{} = attrs}} -> extract_snmp(attrs)
-        _ -> nil
-      end
-
-    Enum.reject([attrs_snmp, unmapped_snmp], &is_nil/1)
+    unmapped = is_map(record["unmapped"]) && record["unmapped"]["log_attributes"]
+    for attrs <- [record["attributes"], unmapped], snmp = extract_snmp(attrs), do: snmp
   end
 
   defp own_texts(record) do
-    case for(key <- @text_keys, is_binary(record[key]), do: record[key]) do
+    case Enum.flat_map(@text_keys, &SnmpSerializedTrap.rendered_texts(record[&1])) do
       [] -> [nil]
       texts -> texts
     end
@@ -414,15 +403,20 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp redact_trap_text(map, key, snmp) do
     case map do
-      %{^key => text} when is_binary(text) ->
-        %{map | key => SecretRedaction.withhold_at_limit(fn -> mask(text, snmp) end)}
+      %{^key => value}
+      when is_binary(value) or (key in @text_keys and (is_list(value) or is_map(value))) ->
+        %{map | key => SnmpSerializedTrap.map_rendered_texts(value, &mask_text(&1, snmp))}
 
       _other ->
         map
     end
   end
 
-  defp mask(text, snmp), do: TextMask.mask(text, ranges(text, snmp), SecretRedaction.redacted())
+  defp mask_text(text, snmp),
+    do:
+      SecretRedaction.withhold_at_limit(fn ->
+        TextMask.mask(text, ranges(text, snmp), SecretRedaction.redacted())
+      end)
 
   @doc false
   # Where a trap's text holds its community. A word inside of a longer text that another varbind

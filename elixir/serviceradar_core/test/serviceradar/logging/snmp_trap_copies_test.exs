@@ -134,6 +134,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
       wrapped = Jason.encode!(%{"bgp" => %{"community" => community}, "message" => plain})
       expected = Jason.encode!(%{"bgp" => %{"community" => community}, "message" => masked})
       assert SecretRedaction.redact_log_text(log, wrapped) == expected
+      assert StoredTrapRedaction.redact_copies(%{"t" => wrapped}, [], forms)["t"] == expected
     end
 
     for brace <- ["{", "}"] do

@@ -387,31 +387,74 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
 
   test "copied array messages leave identical BGP and operator fields intact" do
     attrs = Jason.encode!(%{"snmp" => %{"community" => "n", "varbinds" => []}})
-    duplicate = ~s(["unit n next day"])
-    keep = ~s("bgp":{"community":"unit n next day"},"args":#{duplicate})
+    dup = ~s(["unit n next day"])
+    bgp = ~s("bgp":{"community":"unit n next day"})
+    keep = ~s(#{bgp},"args":#{dup})
 
     for prefix <- ["", "Received: "] do
-      source = ~s(#{prefix}[{#{keep},"message":#{duplicate}}])
+      source = ~s(#{prefix}[{#{keep},"message":#{dup}}])
       expected = ~s(#{prefix}[{#{keep},"message":["unit [REDACTED] next day"]}])
       row = %{"body" => source, "attributes" => attrs}
       assert {stored, forms} = StoredTrapRedaction.redact(row, ["attributes"])
-      assert stored["body"] == expected
       assert {active, _} = StoredTrapRedaction.redact_traps(row, ["attributes"])
-      assert active["body"] == expected
+      assert stored["body"] == expected and active["body"] == expected
       copy = %{"title" => "Fired: #{source} - unit n next day"}
-
-      assert StoredTrapRedaction.redact_copies(copy, [], forms)["title"] ==
-               "Fired: #{expected} - unit [REDACTED] next day"
+      out = StoredTrapRedaction.redact_copies(copy, [], forms)["title"]
+      assert out == "Fired: #{expected} - unit [REDACTED] next day"
     end
 
-    for body <- ["unit n next day", ~s({"message":#{duplicate}})],
+    pw = ~s(["unit n password=[REDACTED] next day"])
+    pw_clean = ~s(["unit [REDACTED] password=[REDACTED] next day"])
+    obj = ~s(["unit n next day",{"a":1}])
+    obj_clean = ~s(["unit [REDACTED] next day",{"a":1}])
+
+    for {body, src, dst} <- [
+          {"unit n next day", ~s("unit n next day"), ~s("unit [REDACTED] next day")},
+          {dup, dup, ~s(["unit [REDACTED] next day"])},
+          {~s({"message":#{dup}}), ~s("unit n next day"), ~s("unit [REDACTED] next day")},
+          {obj, obj, obj_clean},
+          {~s(["n"]), ~s(["n"]), ~s(["[REDACTED]"])},
+          {~s(["unit n password=example-pass next day"]), pw, pw_clean}
+        ],
         key <- ["title", "description", "message"] do
       row = %{"body" => body, "attributes" => attrs}
       assert {_, forms} = StoredTrapRedaction.redact(row, ["attributes"])
-      copy = %{"title" => ~s({#{keep},"#{key}":"unit n next day"})}
+      action = %{"v" => ~s({#{bgp},"args":#{src},"#{key}":#{src}})}
+      clean = ~s({#{bgp},"args":#{src},"#{key}":#{dst}})
+      assert StoredTrapRedaction.redact_copies(action, [], forms, :traps)["v"] == clean
+    end
+  end
 
-      assert StoredTrapRedaction.redact_copies(copy, [], forms)["title"] ==
-               ~s({#{keep},"#{key}":"unit [REDACTED] next day"})
+  test "self-evidencing serialized traps redact, copy, and verify rendered arrays" do
+    for key <- ["message", "body"],
+        {comm, leaf, masked} <- [
+          {"example-value", "unit 7 sent example-value today", "unit 7 sent [REDACTED] today"},
+          {"n", ~S(unit n\n next day), ~S(unit [REDACTED]\n next day)},
+          {"example/value", ~S(unit 7 sent example\/value today), "unit 7 sent [REDACTED] today"}
+        ] do
+      wrap = fn c, v ->
+        ~s({"event":"trap","snmp":{"community":"#{c}","varbinds":[]},) <>
+          ~s("args":["#{leaf}"],"#{key}":["#{v}"]})
+      end
+
+      {doc, expected} = {wrap.(comm, leaf), wrap.("[REDACTED]", masked)}
+      row = %{"body" => doc, "attributes" => "{}"}
+      refute StoredTrapRedaction.checked?(row, ["attributes"], nil)
+      assert {clean, [_ | _] = forms} = StoredTrapRedaction.redact(row, ["attributes"])
+
+      assert clean["body"] == expected and
+               StoredTrapRedaction.checked?(clean, ["attributes"], nil)
+
+      assert SecretRedaction.redact_snmp_trap(row)["body"] == expected
+      assert SecretRedaction.redact_log_text(row, doc) == expected
+      action = %{"input_values" => Jason.encode!(%{"note" => doc})}
+      assert {active, [_ | _]} = StoredTrapRedaction.redact_traps(action, ["input_values"])
+      assert Jason.decode!(active["input_values"])["note"] == expected
+      copy = %{"v" => ~s({"args":["#{leaf}"],"#{key}":["#{leaf}"]})}
+      clean_copy = ~s({"args":["#{leaf}"],"#{key}":["#{masked}"]})
+      assert StoredTrapRedaction.redact_copies(copy, [], forms, :traps)["v"] == clean_copy
+      open = ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"#{key}":["#{leaf}"]})
+      refute StoredTrapRedaction.checked?(%{"body" => open}, [], nil)
     end
   end
 
@@ -425,39 +468,26 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
   end
 
   test "masks custom trap copies in sibling attributes and event unmapped fields" do
-    custom = "unit 7 sent example-value today"
-    masked = "unit 7 sent [REDACTED] today"
+    {custom, masked} = {"unit 7 sent example-value today", "unit 7 sent [REDACTED] today"}
     snmp = %{"community" => "example-value", "varbinds" => []}
+    inner = %{"snmp" => snmp, "inner_note" => custom}
+    clean = %{"snmp" => %{snmp | "community" => "[REDACTED]"}, "inner_note" => masked}
 
-    event = %{
-      "message" => custom,
-      "title" => "Fired: " <> custom,
-      "unmapped" => %{
-        "log_attributes" => %{"snmp" => snmp, "inner_note" => custom},
-        "note" => custom
-      }
-    }
-
-    redacted_event = SecretRedaction.redact_snmp_trap(event)
-    assert redacted_event["message"] == masked
-    assert redacted_event["title"] == "Fired: " <> masked
-    assert redacted_event["unmapped"]["note"] == masked
-    assert redacted_event["unmapped"]["log_attributes"]["inner_note"] == masked
-    assert redacted_event["unmapped"]["log_attributes"]["snmp"]["community"] == "[REDACTED]"
-
-    wrapped = %{
-      "body" => custom,
-      "attributes" => %{
-        "attributes" => %{"snmp" => snmp, "inner_note" => custom},
-        "outer_note" => custom
-      }
-    }
-
-    redacted_wrapped = SecretRedaction.redact_snmp_trap(wrapped)
-    assert redacted_wrapped["body"] == masked
-    assert redacted_wrapped["attributes"]["outer_note"] == masked
-    assert redacted_wrapped["attributes"]["attributes"]["inner_note"] == masked
-    assert redacted_wrapped["attributes"]["attributes"]["snmp"]["community"] == "[REDACTED]"
+    for {rec, want} <- [
+          {%{
+             "message" => custom,
+             "title" => "Fired: " <> custom,
+             "unmapped" => %{"log_attributes" => inner, "note" => custom}
+           },
+           %{
+             "message" => masked,
+             "title" => "Fired: " <> masked,
+             "unmapped" => %{"log_attributes" => clean, "note" => masked}
+           }},
+          {%{"body" => custom, "attributes" => %{"attributes" => inner, "outer_note" => custom}},
+           %{"body" => masked, "attributes" => %{"attributes" => clean, "outer_note" => masked}}}
+        ],
+        do: assert(SecretRedaction.redact_snmp_trap(rec) == want)
   end
 
   test "hides a text that is too large for a pattern instead of raising" do

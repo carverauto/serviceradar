@@ -126,9 +126,14 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
       Map.new(value, fn {key, nested} -> {key, redact_own_texts(nested, evidence[key], scope)} end)
 
     for {key, attributes} <- SnmpTrapCopies.trap_places(evidence),
-        is_binary(nested[key]),
+        nested[key] != nil,
         into: nested,
-        do: {key, redact_own_text(nested[key], attributes, scope)}
+        do:
+          {key,
+           SnmpSerializedTrap.map_rendered_texts(
+             nested[key],
+             &redact_own_text(&1, attributes, scope)
+           )}
   end
 
   defp redact_own_texts([_ | _] = value, [_ | _] = evidence, scope),
@@ -268,9 +273,9 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
 
   defp own_text_checked?(record, verified) do
     Enum.all?(["body", "message"], fn key ->
-      case record[key] do
-        text when is_binary(text) -> key in verified or closed_text?(text)
-        _no_text -> true
+      case SnmpSerializedTrap.rendered_texts(record[key]) do
+        [] -> true
+        texts -> key in verified or Enum.all?(texts, &closed_text?/1)
       end
     end)
   end

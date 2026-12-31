@@ -102,6 +102,14 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   community in it, and of a community that text redaction does not remove whole.
   """
   @spec trap_texts(term(), term()) :: [trap_text()]
+  def trap_texts(text, %{"snmp" => snmp} = attrs)
+      when (is_list(text) or (is_map(text) and not is_struct(text))) and is_map(snmp) do
+    case SnmpSerializedTrap.rendered_texts(text) do
+      [] -> trap_texts(nil, attrs)
+      texts -> texts |> Enum.flat_map(&trap_texts(&1, attrs)) |> Enum.uniq()
+    end
+  end
+
   def trap_texts(text, %{"snmp" => snmp}) when is_map(snmp) do
     text = if is_binary(text), do: text, else: ""
     communities = SnmpTrapRedaction.communities(snmp)
@@ -340,7 +348,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     do: redact_copy(value, {:text, forms, pairs}, scope)
 
   defp redact_copy(value, trap_text, scope) when is_map(value) and not is_struct(value) do
-    texts = for {key, _attributes} <- trap_places(value), is_binary(value[key]), do: key
+    texts = for {k, _} <- trap_places(value), is_binary(value[k]) or is_list(value[k]), do: k
 
     Map.new(value, fn {key, nested} ->
       cond do
@@ -398,7 +406,7 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
     value = Enum.reduce(forms, value, &SnmpCopyForms.redact(&2, &1))
 
     Enum.reduce(pairs, value, fn {form, redacted}, value ->
-      TextMask.mask(value, TextMask.whole_words(value, [form], &TextMask.apart?/2), redacted)
+      SnmpCopyForms.redact_pair(value, form, redacted)
     end)
   end
 

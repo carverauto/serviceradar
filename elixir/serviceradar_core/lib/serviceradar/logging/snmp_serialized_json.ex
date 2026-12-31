@@ -91,7 +91,8 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp relative_mask_ranges(orig, clean) do
+  @spec relative_mask_ranges(String.t(), String.t()) :: [TextMask.range()]
+  def relative_mask_ranges(orig, clean) do
     case String.split(clean, SecretRedaction.redacted()) do
       [_unchanged] ->
         []
@@ -194,11 +195,17 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy) :: [
           TextMask.range()
         ]
-  def message_ranges(slice, match, purpose) do
+  def message_ranges(slice, match, purpose), do: walk_rendered(slice, {:match, match}, purpose)
+
+  @spec rendered_ranges(String.t(), :body | :copy) :: [TextMask.range()]
+  def rendered_ranges(slice, purpose),
+    do: slice |> walk_rendered(:tokens, purpose) |> Enum.reverse()
+
+  defp walk_rendered(slice, mode, purpose) do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], ranges} = text_leaf(slice, true, ordered, {match, purpose}, {tokens, []})
+        {[], ranges} = text_leaf(slice, true, ordered, {mode, purpose}, {tokens, []})
         ranges
 
       {:error, _} ->
@@ -206,33 +213,41 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp text_leaf(slice, _, %Jason.OrderedObject{} = object, {_, purpose} = match, acc) do
+  defp text_leaf(slice, _, %Jason.OrderedObject{} = object, {_, purpose} = ctx, acc) do
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
       rendered? =
         key in ["body", "message"] or
           (purpose == :copy and key in ["title", "description", "group_summary"])
 
-      text_leaf(slice, rendered?, value, match, {tokens, ranges})
+      text_leaf(slice, rendered?, value, ctx, {tokens, ranges})
     end)
   end
 
   # An array inherits the rendering context of its parent, including a root body.
-  defp text_leaf(slice, rendered?, list, match, acc) when is_list(list),
-    do: Enum.reduce(list, acc, &text_leaf(slice, rendered?, &1, match, &2))
+  defp text_leaf(slice, rendered?, list, ctx, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &text_leaf(slice, rendered?, &1, ctx, &2))
 
-  defp text_leaf(slice, rendered?, value, {match, _}, {[[{at, size}] | tokens], ranges})
+  defp text_leaf(slice, rendered?, value, {mode, _}, {[[{at, size}] | tokens], ranges})
        when is_binary(value) do
     if rendered? and size > 2 do
-      raw = binary_part(slice, at + 1, size - 2)
-      matches = TextMask.merge(match.(value))
-      found = for {pos, len} <- map_decoded_ranges(raw, matches), do: {at + 1 + pos, len}
+      found =
+        case mode do
+          :tokens ->
+            [{at + 1, size - 2}]
+
+          {:match, match} ->
+            raw = binary_part(slice, at + 1, size - 2)
+            matches = TextMask.merge(match.(value))
+            for {pos, len} <- map_decoded_ranges(raw, matches), do: {at + 1 + pos, len}
+        end
+
       {tokens, found ++ ranges}
     else
       {tokens, ranges}
     end
   end
 
-  defp text_leaf(_slice, _rendered?, _value, _match, acc), do: acc
+  defp text_leaf(_slice, _rendered?, _value, _ctx, acc), do: acc
 
   defp has_json_object?(_text, pos, size) when pos >= size, do: false
 

@@ -15,6 +15,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   """
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpSerializedJson
   alias ServiceRadar.Logging.SnmpSerializedTrap
   alias ServiceRadar.Logging.TextMask
   alias ServiceRadar.Notifications.Grouping
@@ -120,23 +121,59 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   @doc "Redacts the communities of each copy of the text in `value`."
   @spec redact(String.t(), t()) :: String.t()
   def redact(value, form) do
-    ranges = copy_ranges(value, form)
+    ranges = copy_ranges(value, form, form_kind(form))
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
 
-  # A complete serialized form already selects specific bytes. Its shorter
-  # message can also occur in an unrelated argument or BGP community. Match
-  # these copies only in the rendered parts of a complete document.
-  defp copy_ranges(value, form) do
+  @doc "Redacts each copy of a pre-redacted `form` in `value`."
+  @spec redact_pair(String.t(), String.t(), String.t()) :: String.t()
+  def redact_pair(value, form, redacted) do
+    case SnmpSerializedJson.relative_mask_ranges(form, redacted) do
+      [_ | _] = ranges ->
+        if TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted,
+          do: redact(value, new(form, ranges, false)),
+          else: redact_raw_pair(value, form, redacted)
+
+      [] ->
+        redact_raw_pair(value, form, redacted)
+    end
+  end
+
+  defp redact_raw_pair(value, form, redacted) do
+    raw = TextMask.whole_words(value, [form], &TextMask.apart?/2)
+
+    ranges =
+      if :binary.match(value, ["[", "{"]) == :nomatch,
+        do: raw,
+        else: SnmpSerializedTrap.outside_docs(value, raw)
+
+    TextMask.mask(value, ranges, redacted)
+  end
+
+  defp copy_ranges(value, form, kind) do
     found = matches(value, form)
 
     cond do
-      :binary.match(value, ["[", "{"]) == :nomatch -> found
-      found == [] and not String.contains?(value, "\\") -> []
-      SnmpSerializedTrap.has_json?(text(form)) -> found
-      SnmpSerializedTrap.messages(text(form)) != [] -> found
-      true -> SnmpSerializedTrap.scoped_ranges(value, found, &copy_ranges(&1, form), :copy)
+      :binary.match(value, ["[", "{"]) == :nomatch ->
+        found
+
+      found == [] and not String.contains?(value, "\\") ->
+        []
+
+      true ->
+        SnmpSerializedTrap.scoped_copy_ranges(value, found, kind, &copy_ranges(&1, form, kind))
     end
+  end
+
+  defp form_kind({parts, _tail, _cut_words} = form) do
+    {ranges, _pos} =
+      Enum.map_reduce(parts, 0, fn {words, community}, pos ->
+        at = pos + byte_size(words)
+        size = byte_size(community)
+        {{at, size}, at + size}
+      end)
+
+    SnmpSerializedTrap.form_kind(text(form), ranges)
   end
 
   defp matches(value, {[{words, community} | _] = parts, tail, cut_words}) do

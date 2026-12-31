@@ -52,19 +52,36 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   @spec messages(String.t()) :: [String.t()]
   def messages(text) do
     for {:complete, _, _, doc} <- SnmpSerializedJson.scan_spans(text, false),
-        message <- messages_in(doc, true),
+        leaf <- rendered_texts(doc),
+        message <- [leaf | messages(leaf)],
         do: message
   end
 
-  defp messages_in(doc, _) when is_map(doc) and not is_struct(doc) do
-    Enum.flat_map(doc, fn {key, value} -> messages_in(value, key in ["body", "message"]) end)
-  end
+  @spec rendered_texts(term()) :: [String.t()]
+  def rendered_texts(value), do: rendered_texts_in(value, true)
 
-  defp messages_in(list, rendered?) when is_list(list),
-    do: Enum.flat_map(list, &messages_in(&1, rendered?))
+  defp rendered_texts_in(text, true) when is_binary(text), do: [text]
 
-  defp messages_in(text, true) when is_binary(text), do: [text | messages(text)]
-  defp messages_in(_, _), do: []
+  defp rendered_texts_in(list, rendered?) when is_list(list),
+    do: Enum.flat_map(list, &rendered_texts_in(&1, rendered?))
+
+  defp rendered_texts_in(map, _) when is_map(map) and not is_struct(map),
+    do: Enum.flat_map(map, fn {k, v} -> rendered_texts_in(v, k in ["body", "message"]) end)
+
+  defp rendered_texts_in(_value, _rendered?), do: []
+
+  @spec map_rendered_texts(term(), (String.t() -> String.t())) :: term()
+  def map_rendered_texts(value, fun), do: map_rendered_in(value, true, fun)
+
+  defp map_rendered_in(text, true, fun) when is_binary(text), do: fun.(text)
+
+  defp map_rendered_in(list, rendered?, fun) when is_list(list),
+    do: Enum.map(list, &map_rendered_in(&1, rendered?, fun))
+
+  defp map_rendered_in(map, _, fun) when is_map(map) and not is_struct(map),
+    do: Map.new(map, fn {k, v} -> {k, map_rendered_in(v, k in ["body", "message"], fun)} end)
+
+  defp map_rendered_in(value, _rendered?, _fun), do: value
 
   # Inside JSON, only decoded message bytes are eligible. A raw community
   # such as example[123] can still span one or more entire documents.
@@ -72,33 +89,102 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   def text_ranges(text, snmp, plain),
     do: scoped_ranges(text, plain.(text), &SnmpTrapRedaction.ranges(&1, snmp), :body)
 
-  @spec scoped_ranges(
+  @spec form_kind(String.t(), [TextMask.range()]) :: :plain | :rendered_json | :serialized_trap
+  def form_kind(text, ranges) do
+    if :binary.match(text, ["[", "{"]) == :nomatch do
+      :plain
+    else
+      docs = complete_docs(text)
+      outside = reject_inside_docs(ranges, docs)
+
+      if length(outside) == length(ranges) do
+        :plain
+      else
+        inside = ranges -- outside
+        rendered = rendered_doc_ranges(text, docs, :body)
+
+        if length(keep_inside(inside, rendered)) == length(inside),
+          do: :rendered_json,
+          else: :serialized_trap
+      end
+    end
+  end
+
+  @spec outside_docs(String.t(), [TextMask.range()]) :: [TextMask.range()]
+  def outside_docs(text, ranges), do: reject_inside_docs(ranges, complete_docs(text))
+
+  @spec scoped_copy_ranges(
           String.t(),
           [TextMask.range()],
-          (String.t() -> [TextMask.range()]),
-          :copy | :body
-        ) ::
-          [TextMask.range()]
-  def scoped_ranges(text, raw, decoded, purpose) do
-    docs =
-      for {:complete, start, size, _} <- SnmpSerializedJson.scan_spans(text, false),
-          do: {start, size}
+          :plain | :rendered_json | :serialized_trap,
+          (String.t() -> [TextMask.range()])
+        ) :: [TextMask.range()]
+  def scoped_copy_ranges(text, raw, :plain, decoded), do: scoped_ranges(text, raw, decoded, :copy)
 
-    raw =
-      raw
-      |> reject_inside(docs, &elem(&1, 0))
-      |> reject_inside(docs, fn {at, size} -> at + size end)
+  def scoped_copy_ranges(text, raw, :serialized_trap, decoded) do
+    if String.contains?(text, "\\"),
+      do: raw ++ decoded_doc_ranges(text, complete_docs(text), decoded, :copy),
+      else: raw
+  end
 
-    inside =
-      Enum.flat_map(docs, fn {start, size} ->
-        slice = binary_part(text, start, size)
+  def scoped_copy_ranges(text, raw, :rendered_json, decoded) do
+    docs = complete_docs(text)
+    rendered = rendered_doc_ranges(text, docs, :copy)
 
-        slice
-        |> SnmpSerializedJson.message_ranges(decoded, purpose)
-        |> shift(start)
+    reject_inside_docs(raw, docs) ++
+      keep_inside(raw, rendered) ++ decoded_doc_ranges(text, docs, decoded, :copy)
+  end
+
+  defp scoped_ranges(text, raw, decoded, purpose) do
+    docs = complete_docs(text)
+    reject_inside_docs(raw, docs) ++ decoded_doc_ranges(text, docs, decoded, purpose)
+  end
+
+  defp complete_docs(text),
+    do:
+      for(
+        {:complete, start, size, _} <- SnmpSerializedJson.scan_spans(text, false),
+        do: {start, size}
+      )
+
+  defp reject_inside_docs(ranges, docs),
+    do: ranges |> reject_inside(docs, &elem(&1, 0)) |> reject_inside(docs, fn {a, s} -> a + s end)
+
+  defp decoded_doc_ranges(text, docs, decoded, purpose) do
+    Enum.flat_map(docs, fn {start, size} ->
+      text
+      |> binary_part(start, size)
+      |> SnmpSerializedJson.message_ranges(decoded, purpose)
+      |> shift(start)
+    end)
+  end
+
+  defp rendered_doc_ranges(text, docs, purpose) do
+    Enum.flat_map(docs, fn {start, size} ->
+      text
+      |> binary_part(start, size)
+      |> SnmpSerializedJson.rendered_ranges(purpose)
+      |> shift(start)
+    end)
+  end
+
+  defp keep_inside(_ranges, []), do: []
+
+  defp keep_inside(ranges, containers) do
+    {kept, _} =
+      ranges
+      |> Enum.sort()
+      |> Enum.flat_map_reduce(containers, fn {at, size} = range, containers ->
+        case Enum.drop_while(containers, fn {start, len} -> start + len <= at end) do
+          [{start, len} | _] = rest when at >= start and at + size <= start + len ->
+            {[range], rest}
+
+          rest ->
+            {[], rest}
+        end
       end)
 
-    raw ++ inside
+    kept
   end
 
   # Sweep ordered documents once per boundary. A match that starts or ends
@@ -243,8 +329,8 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
     own =
       for snmp <- SnmpTrapRedaction.map_snmps(value),
           key <- ["body", "message"],
-          is_binary(value[key]),
-          item <- SnmpTrapCopies.trap_texts(value[key], %{"snmp" => snmp}),
+          text <- rendered_texts(value[key]),
+          item <- SnmpTrapCopies.trap_texts(text, %{"snmp" => snmp}),
           do: item
 
     own ++ Enum.flat_map(value, fn {_key, nested} -> serialized_texts(nested) end)
@@ -333,7 +419,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
       unverified != [] and
         (Enum.any?(
            ["body", "message"],
-           &(is_binary(value[&1]) and not closed_text?(value[&1]))
+           fn key -> Enum.any?(rendered_texts(value[key]), &(not closed_text?(&1))) end
          ) or
            Enum.any?(
              unverified,
