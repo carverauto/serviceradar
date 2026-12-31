@@ -39,9 +39,10 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   What identifies the copies of a trap's text:
 
     * `{:trap, community, name}` - the community, and `SNMP trap <oid>` when the
-      trap's own text showed the community behind it;
-    * `{:text, forms, pairs}` - the text of a custom rule, as a row or a title repeats it,
-      and each form that text redaction leaves of it, with its redacted form.
+      trap's own text showed the community behind it.
+    * `{:text, forms, pairs}` - custom or serialized trap text and its redacted variants.
+    * `{:all_text, forms, pairs}` - variants that may also mask operator settings.
+      Only the `:all` scope uses them.
   """
   @type trap_text ::
           {:trap, String.t(), String.t() | nil}
