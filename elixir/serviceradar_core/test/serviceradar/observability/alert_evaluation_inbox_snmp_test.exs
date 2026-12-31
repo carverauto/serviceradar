@@ -406,7 +406,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
 
     assert [["fired", ^masked_key], ["recovered", ^masked_key]] = history.(rolled.alert_id)
 
-    rule = update_rule(rule, %{threshold: 2}, actor)
+    rule = update_rule(rule, %{threshold: 2, event: %{"message" => "Notice"}}, actor)
     s_val = "serialized-note-secret"
     s_text = "unit 7 sent #{s_val} today"
     s_masked = "unit 7 sent [REDACTED] today"
@@ -418,14 +418,16 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
       "message" => s_text
     }
 
-    for {msg, sec} <- [{Jason.encode!(s_doc), 4_100}, {"device check: trap", 4_110}] do
+    # A fixed template appends the source message. Only the first input
+    # explains why the complete note inside the next message is sensitive.
+    for {msg, sec} <- [{Jason.encode!(s_doc), 4_100}, {"Received: #{s_text}.", 4_110}] do
       admit_and_advance(rule, [note_event(start, sec, msg, s_text)])
     end
 
     s_snap = rule_snapshot(rule, "note=#{s_text}|site=lab", actor)
     assert is_binary(s_snap.alert_id)
     s_alert = Ash.get!(Alert, s_snap.alert_id, actor: actor)
-    assert s_alert.description == "Received " <> s_masked
+    assert s_alert.description == "Notice: Received: #{s_masked}."
     assert s_alert.metadata["incident_group_values"] == %{"note" => s_masked, "site" => "lab"}
     assert [["fired", ^s_key]] = history.(s_snap.alert_id)
     refute inspect({s_alert.title, s_alert.description, s_alert.metadata}) =~ s_val

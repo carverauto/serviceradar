@@ -6,6 +6,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   """
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpCopyForms
+  alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Observability.StatefulAlertEngine.Diagnostics
   alias ServiceRadar.Observability.StatefulAlertEngine.Inbox
@@ -83,6 +85,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   defp render(nil, _, _), do: nil
 
   defp render(event, fields, original) do
+    event = mask_copies(event, fields, original)
     event = Map.put(event, :attributes, Map.merge(event[:attributes] || %{}, fields))
 
     Enum.reduce([:body, :message], event, fn key, out ->
@@ -95,5 +98,22 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
           out
       end
     end)
+  end
+
+  # Only a complete phrase with its own context identifies a copy inside a
+  # later message or template argument. A bare community can be a common word.
+  defp mask_copies(event, fields, original) do
+    pairs =
+      for {key, masked} <- fields,
+          raw = original[key],
+          is_binary(raw) and raw != "",
+          String.contains?(masked, SecretRedaction.redacted()),
+          SnmpCopyForms.count_words(masked) > 0,
+          do: {raw, masked}
+
+    case pairs do
+      [] -> event
+      _ -> SnmpTrapCopies.redact_copies(event, [{:text, [], pairs}])
+    end
   end
 end

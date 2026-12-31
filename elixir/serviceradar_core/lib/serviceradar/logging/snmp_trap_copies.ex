@@ -302,19 +302,21 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   @spec bare_trap_text?(String.t()) :: boolean()
   def bare_trap_text?(text), do: open?(text, ~r/\A\s*(?:#{@trap_words})?:?\s*\z/)
 
-  @doc """
-  The keys of `map` that hold the text of a trap, each with the attributes that carry its
-  varbinds or its community. An event keeps the attributes of the log it was made from. A
-  document can hold the attributes one level deeper, as readers accept them. The text can be
-  missing: the attributes still tell what a copy in another row is.
-  """
+  @doc "Each trap text field and its attributes, including a decoded summary's own trap."
   @spec trap_places(map()) :: [{String.t(), map()}]
   def trap_places(map) do
-    for {key, path} <- @trap_places,
-        %{"snmp" => snmp} = attributes <- [unwrap(nested(map, path))],
-        is_map(snmp),
-        SnmpTrapRedaction.trap?(snmp) or SnmpTrapRedaction.communities(snmp) != [],
-        do: {key, attributes}
+    wrapped =
+      for {key, path} <- @trap_places,
+          %{"snmp" => snmp} = attributes <- [unwrap(nested(map, path))],
+          is_map(snmp),
+          SnmpTrapRedaction.trap?(snmp) or SnmpTrapRedaction.communities(snmp) != [],
+          do: {key, attributes}
+
+    if SnmpTrapRedaction.trap?(map["snmp"]) do
+      wrapped ++ for {key, _} <- @trap_places, is_map_key(map, key), do: {key, map}
+    else
+      wrapped
+    end
   end
 
   defp nested(value, path) do

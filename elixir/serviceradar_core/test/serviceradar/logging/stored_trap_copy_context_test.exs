@@ -5,11 +5,37 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
   alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
   alias ServiceRadar.Observability.StatefulAlertEngine.StateMachine
 
   @text "unit n next day"
   @masked "unit [REDACTED] next day"
   @attributes %{"snmp" => %{"community" => "n", "varbinds" => []}}
+
+  test "a decoded trap summary identifies its copied alert title before the community is erased" do
+    text = "unit 7 sent example-value today"
+    masked = "unit 7 sent [REDACTED] today"
+
+    for field <- ["message", "body"] do
+      summary = %{field => text, "snmp" => %{"community" => "example-value", "varbinds" => []}}
+      clean = %{field => masked, "snmp" => %{"community" => "[REDACTED]", "varbinds" => []}}
+      alert = %{"title" => text, "metadata" => %{"event_summary" => summary}}
+      expected = %{"title" => masked, "metadata" => %{"event_summary" => clean}}
+      row = %{alert | "metadata" => Jason.encode!(alert["metadata"])}
+
+      assert {stored, copies} = StoredTrapRedaction.redact(row, ["metadata"])
+      refute stored == row
+      assert %{stored | "metadata" => Jason.decode!(stored["metadata"])} == expected
+      assert StoredTrapRedaction.checked?(stored, ["metadata"], nil)
+      assert SecretRedaction.redact_snmp_trap(alert) == expected
+
+      assert_inputs(
+        %{"title" => text, "args" => [text]},
+        %{"title" => masked, "args" => [text]},
+        copies
+      )
+    end
+  end
 
   test "a trap's own attributes identify nested message text through arbitrary containers" do
     for leaf <- ["body", "message"] do
@@ -353,6 +379,29 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
              nil,
              []
            )
+  end
+
+  test "a later log masks complete copies in the body and template fields, never a word alone" do
+    original = %{"note" => @text, "snmp.community" => "n"}
+    masked = %{"note" => @masked, "snmp.community" => "[REDACTED]"}
+
+    snapshot = %{
+      group_key: "note=#{@text}|snmp.community=n",
+      group_values: original,
+      diagnostics: %{"masked_group_fields" => masked}
+    }
+
+    rule = %{group_by: ["note", "snmp.community"]}
+
+    log = %{
+      body: "#{@text} / #{@text}.",
+      attributes: %{"summary" => "n: #{@text}, unit n next days"}
+    }
+
+    assert {^snapshot, copy, output} = IncidentGroup.remember(snapshot, snapshot, rule, log)
+    assert copy.group_values == masked
+    assert output.body == "#{@masked} / #{@masked}."
+    assert output.attributes["summary"] == "n: #{@masked}, unit n next days"
   end
 
   test "below-threshold serialized trap retains masked group fields on the rule snapshot" do

@@ -110,8 +110,11 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   end
 
   defp structured_trap_texts(value) when is_map(value) and not is_struct(value) do
+    # Only a varbind list distinguishes a summary's own trap from SNMP configuration.
+    direct = if trap?(value["snmp"]), do: [value["snmp"]], else: []
+
     own =
-      for snmp <- own_traps(value),
+      for snmp <- direct ++ own_traps(value),
           text <- own_texts(value),
           item <- SnmpTrapCopies.trap_texts(text, %{"snmp" => snmp}),
           do: item
