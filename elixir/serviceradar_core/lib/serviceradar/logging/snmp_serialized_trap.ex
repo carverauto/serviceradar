@@ -47,9 +47,6 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   @spec has_json?(String.t()) :: boolean()
   defdelegate has_json?(text), to: SnmpSerializedJson
 
-  @spec protected_ranges(String.t()) :: [TextMask.range()]
-  defdelegate protected_ranges(text), to: SnmpSerializedJson
-
   # A log's attributes can supply the only evidence for the text in a JSON
   # body. Keep its rendered leaves for copies, even without a community key.
   @spec messages(String.t()) :: [String.t()]
@@ -67,37 +64,30 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   defp messages_in(list) when is_list(list), do: Enum.flat_map(list, &messages_in/1)
   defp messages_in(_), do: []
 
-  @spec escaped_ranges(String.t(), map()) :: [TextMask.range()]
-  def escaped_ranges(text, snmp) do
-    if String.contains?(text, "\\") do
-      for {:complete, start, size, doc} <- own_documents(text),
-          clean = mask_messages(doc, snmp),
-          clean != doc,
-          slice = binary_part(text, start, size),
-          {offset, length} <- SnmpSerializedJson.changed_ranges(slice, clean),
-          do: {start + offset, length}
-    else
-      []
-    end
+  # Raw matches are valid only outside complete JSON documents. Inside them
+  # match decoded messages so an escape like \n is never mistaken for the word n.
+  @spec text_ranges(String.t(), map(), (String.t(), non_neg_integer() -> [TextMask.range()])) ::
+          [TextMask.range()]
+  def text_ranges(text, snmp, plain) do
+    {pos, ranges} =
+      for {:complete, start, size, _} <- SnmpSerializedJson.scan_spans(text, false),
+          reduce: {0, []} do
+        {pos, acc} ->
+          prefix = plain.(binary_part(text, pos, start - pos), pos)
+          slice = binary_part(text, start, size)
+          inside = SnmpSerializedJson.message_ranges(slice, &SnmpTrapRedaction.ranges(&1, snmp))
+          {start + size, shift(inside, start) ++ shift(prefix, pos) ++ acc}
+      end
+
+    shift(plain.(binary_part(text, pos, byte_size(text) - pos), pos), pos) ++ ranges
   end
+
+  defp shift(ranges, 0), do: ranges
+  defp shift(ranges, offset), do: for({at, size} <- ranges, do: {at + offset, size})
 
   defp own_documents(text) do
     if has_json?(text), do: SnmpSerializedJson.scan_spans(text, false), else: []
   end
-
-  defp mask_messages(doc, snmp) when is_map(doc) and not is_struct(doc) do
-    Map.new(doc, fn
-      {key, text} when key in ["body", "message"] and is_binary(text) ->
-        ranges = SnmpTrapRedaction.ranges(text, snmp)
-        {key, TextMask.mask(text, ranges, SecretRedaction.redacted())}
-
-      {key, nested} ->
-        {key, mask_messages(nested, snmp)}
-    end)
-  end
-
-  defp mask_messages(list, snmp) when is_list(list), do: Enum.map(list, &mask_messages(&1, snmp))
-  defp mask_messages(value, _snmp), do: value
 
   @spec trap_texts(term(), :all | :traps) :: [tuple()]
   def trap_texts(value, scope \\ :all), do: value |> collect_trap_texts(scope) |> Enum.uniq()
@@ -262,17 +252,15 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
 
   defp only_serialized_traps(value), do: value
 
-  defp clean_for_scope(doc, :traps),
-    do: redact_doc(doc, &SnmpTrapRedaction.redact_snmp_maps(&1, :serialized))
+  defp clean_for_scope(doc, :traps), do: SnmpTrapRedaction.redact_snmp_maps(doc, :serialized)
+  defp clean_for_scope(doc, :all), do: SecretRedaction.redact_snmp_body(doc)
 
-  defp clean_for_scope(doc, :all), do: redact_doc(doc, &SecretRedaction.redact_snmp_body/1)
-
-  defp redact_doc(doc, clean), do: doc |> clean.() |> redact_all(clean)
-
+  # Each cleaner visits nested serialized values. Walking its result again doubles
+  # the work at every level of an encoded summary.
   defp apply_edits(spans, text, clean) do
     edits =
       for {:complete, start, len, doc} <- spans,
-          redacted = redact_doc(doc, clean),
+          redacted = clean.(doc),
           redacted != doc do
         {start, len, encode_replacement(binary_part(text, start, len), redacted)}
       end

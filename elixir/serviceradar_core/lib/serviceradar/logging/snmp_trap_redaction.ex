@@ -331,6 +331,9 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   def redact_snmp_maps(value, form) when is_list(value),
     do: Enum.map(value, &redact_snmp_maps(&1, form))
 
+  def redact_snmp_maps(text, :serialized) when is_binary(text),
+    do: redact_serialized(text, &redact_snmp_maps(&1, :serialized))
+
   def redact_snmp_maps(value, _form), do: value
 
   defp redact_explicit_trap_texts(value, explicit?) do
@@ -424,37 +427,35 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   # Where a trap's text holds its community. A word inside of a longer text that another varbind
   # shows is left out, because it says nothing about the community.
   @spec ranges(String.t(), map()) :: [TextMask.range()]
-  def ranges(text, snmp),
-    do: text |> end_ranges(snmp) |> Enum.concat(found_words(text, snmp)) |> outside(text, snmp)
-
-  # The bundled rule placed the community as the whole text or after the final ": ".
-  defp end_ranges(text, snmp) do
-    for community <- communities(snmp),
-        text == community or String.ends_with?(text, ": " <> community),
-        do: {byte_size(text) - byte_size(community), byte_size(community)}
-  end
+  def ranges(text, snmp), do: ranges(text, snmp, byte_size(text))
 
   @doc false
   # A custom rule can place it anywhere, but not in the words that name the trap.
   @spec word_ranges(String.t(), map()) :: [TextMask.range()]
-  def word_ranges(text, snmp), do: text |> found_words(snmp) |> outside(text, snmp)
+  def word_ranges(text, snmp), do: ranges(text, snmp, nil)
 
-  defp found_words(text, snmp) do
+  defp ranges(text, snmp, finish) do
+    values = communities(snmp)
     {words, _rest} = SnmpTrapCopies.split_trap_words(text)
 
-    found =
-      TextMask.whole_words(text, communities(snmp)) ++
-        SnmpSerializedTrap.escaped_ranges(text, snmp)
+    plain = fn part, offset ->
+      found = TextMask.whole_words(part, values)
+      ending = if offset + byte_size(part) == finish, do: end_ranges(part, values), else: []
+      ending ++ Enum.filter(found, &(elem(&1, 0) + offset >= byte_size(words)))
+    end
 
-    Enum.filter(found, &(elem(&1, 0) >= byte_size(words)))
+    with [_ | _] <- values,
+         [_ | _] = ranges <- SnmpSerializedTrap.text_ranges(text, snmp, plain) do
+      shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
+      ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(TextMask.merge(shown))
+    end
   end
 
-  defp outside([], _text, _snmp), do: []
-
-  defp outside(ranges, text, snmp) do
-    shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
-    protected = TextMask.merge(shown ++ SnmpSerializedTrap.protected_ranges(text))
-    ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(protected)
+  # The bundled rule placed the community as the whole text or after the final ": ".
+  defp end_ranges(text, values) do
+    for community <- values,
+        text == community or String.ends_with?(text, ": " <> community),
+        do: {byte_size(text) - byte_size(community), byte_size(community)}
   end
 
   # Both lists are in the order of the text, so a sender cannot make this slow.

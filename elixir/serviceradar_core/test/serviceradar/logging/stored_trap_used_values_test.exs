@@ -12,6 +12,8 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   @name "SNMP trap 1.3.6.1.4.1.99999.0.1"
   @head @name <> " from 192.0.2.10: "
 
+  defp target(table), do: Enum.find(Target.all(false), &(&1.table == table))
+  defp summary(body), do: Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(body)}})
   defp input_row(inputs), do: %{"input_values" => Jason.encode!(inputs)}
 
   defp snmp(community) do
@@ -82,7 +84,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   end
 
   test "only explicit trap evidence permits changing a serialized action input" do
-    target = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
+    target = target("northbound_action_invocations")
     config = %{"snmp" => %{"community" => "example-community"}}
     trap = %{"event" => "trap", "snmp" => %{"community" => "example-community"}}
     text = Jason.encode!(%{"events" => [trap], "configuration" => config})
@@ -112,17 +114,25 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     assert decoded["operator"] == embedded["operator"]
     assert Columns.checked?(target, clean_embedded, nil, [])
 
-    nested_trap = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(trap)}})
-    nested_config = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(config)}})
+    message = "unit 7 sent example-community today"
 
-    nested_row = input_row(%{"note" => nested_trap, "cfg" => nested_config})
+    nested = %{
+      "note" => summary(Map.put(trap, "message", message)),
+      "cfg" => summary(config),
+      "route" => summary(%{"community" => "64500:100"})
+    }
 
+    nested_row = input_row(nested)
     refute Columns.checked?(target, nested_row, nil, [])
-    assert {clean_nested, [_ | _], true} = Columns.redact(target, nested_row, [])
-    decoded_nested = Jason.decode!(clean_nested["input_values"])
-    assert decoded_nested["cfg"] == nested_config
-    refute decoded_nested["note"] =~ "example-community"
+    assert {clean_nested, [_ | _] = texts, true} = Columns.redact(target, nested_row, [])
+    expected = String.replace(nested["note"], "example-community", "[REDACTED]")
+    assert Jason.decode!(clean_nested["input_values"]) == %{nested | "note" => expected}
     assert Columns.checked?(target, clean_nested, nil, [])
+
+    copy = input_row(%{"note" => message})
+    assert {clean_copy, true} = Columns.redact_copies(target, copy, texts, [])
+
+    assert clean_copy == input_row(%{"note" => "unit 7 sent [REDACTED] today"})
   end
 
   test "a serialized copy keeps an identical BGP community and the source formatting" do
@@ -165,20 +175,14 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   end
 
   test "serialized copy forms without explicit trap evidence never mask operational inputs" do
-    invocations = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
-    handlers = Enum.find(Target.all(false), &(&1.table == "northbound_action_event_handlers"))
-
-    versions =
-      Enum.find(Target.all(false), &(&1.table == "northbound_action_event_handler_versions"))
+    invocations = target("northbound_action_invocations")
+    handlers = target("northbound_action_event_handlers")
+    versions = target("northbound_action_event_handler_versions")
 
     config = %{"snmp" => %{"community" => "example-operator"}}
     config_json = Jason.encode!(config)
 
-    mixed = %{
-      "configuration" => config,
-      "event" => "trap",
-      "snmp" => %{"community" => "example-operator"}
-    }
+    mixed = %{"configuration" => config, "event" => "trap", "snmp" => config["snmp"]}
 
     mixed_json = Jason.encode!(mixed)
 

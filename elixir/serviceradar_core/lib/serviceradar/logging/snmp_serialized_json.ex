@@ -4,6 +4,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   alias ServiceRadar.Logging.ExactJson
   alias ServiceRadar.Logging.SecretRedaction
   alias ServiceRadar.Logging.TextMask
+  alias ServiceRadar.Notifications.Grouping
 
   @serialized_markers ["community", "1.3.6.1.6.3.18.1.4.0"]
   @json_open ["{", "["]
@@ -34,19 +35,6 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @spec scan_spans(String.t(), boolean()) :: [span()]
   def scan_spans(text, markers_only? \\ true),
     do: scan_spans(text, 0, byte_size(text), markers_only?, 0, [])
-
-  @spec protected_ranges(String.t()) :: [TextMask.range()]
-  def protected_ranges(text) when is_binary(text) do
-    if :binary.match(text, @json_open) == :nomatch do
-      []
-    else
-      for {:complete, start, len, _doc} <- scan_spans(text, false),
-          range <- protected_span_ranges(text, start, len),
-          do: range
-    end
-  end
-
-  def protected_ranges(_value), do: []
 
   # Walk the decoded object in source order. Each key and string leaf consumes
   # one quoted token, including leaves that stay unchanged. Equal values in
@@ -201,75 +189,45 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   defp utf8_size(cp) when cp <= 0x7FF, do: 2
   defp utf8_size(_cp), do: 3
 
-  defp protected_span_ranges(text, start, len) do
-    slice = binary_part(text, start, len)
-
+  # Translate the selected bytes of decoded message leaves back into their
+  # original JSON string tokens. A literal mask or repeated word is unambiguous.
+  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()])) :: [TextMask.range()]
+  def message_ranges(slice, match) do
     case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
       {:ok, ordered} ->
         tokens = Regex.scan(@string_token, slice, return: :index)
-        {[], open} = open_text_leaves(slice, ordered, start, {tokens, []})
-        subtract_ranges({start, len}, open)
+        {[], ranges} = text_leaves(slice, ordered, match, {tokens, []})
+        ranges
 
       {:error, _} ->
-        [{start, len}]
+        []
     end
   end
 
-  defp open_text_leaves(slice, %Jason.OrderedObject{} = object, offset, acc) do
-    Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], open} ->
-      open_text_leaf(slice, key, value, offset, {tokens, open})
+  defp text_leaves(slice, %Jason.OrderedObject{} = object, match, acc) do
+    Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
+      text_leaf(slice, key, value, match, {tokens, ranges})
     end)
   end
 
-  defp open_text_leaves(slice, [value | tail], offset, acc),
-    do: open_text_leaves(slice, tail, offset, open_text_leaf(slice, nil, value, offset, acc))
+  defp text_leaves(slice, [value | tail], match, acc),
+    do: text_leaves(slice, tail, match, text_leaf(slice, nil, value, match, acc))
 
-  defp open_text_leaves(_slice, _value, _offset, acc), do: acc
+  defp text_leaves(_slice, _value, _match, acc), do: acc
 
-  defp open_text_leaf(slice, key, value, offset, {[[{at, size}] | tokens], open})
+  defp text_leaf(slice, key, value, match, {[[{at, size}] | tokens], ranges})
        when is_binary(value) do
-    if key in ["body", "message"] and size > 2,
-      do: {tokens, open_leaf_ranges(slice, value, offset, at + 1, size - 2) ++ open},
-      else: {tokens, open}
-  end
-
-  defp open_text_leaf(slice, _key, value, offset, acc)
-       when is_struct(value, Jason.OrderedObject) or is_list(value),
-       do: open_text_leaves(slice, value, offset, acc)
-
-  defp open_text_leaf(_slice, _key, _value, _offset, acc), do: acc
-
-  defp open_leaf_ranges(slice, value, offset, start, size) do
-    leaf = {offset + start, size}
-
-    case protected_ranges(value) do
-      [] ->
-        [leaf]
-
-      nested ->
-        raw = binary_part(slice, start, size)
-
-        shifted =
-          for {from, len} <- map_decoded_ranges(raw, nested), do: {offset + start + from, len}
-
-        subtract_ranges(leaf, shifted)
+    if key in ["body", "message"] and size > 2 do
+      raw = binary_part(slice, at + 1, size - 2)
+      matches = TextMask.merge(match.(value))
+      found = for {pos, len} <- map_decoded_ranges(raw, matches), do: {at + 1 + pos, len}
+      {tokens, found ++ ranges}
+    else
+      {tokens, ranges}
     end
   end
 
-  defp subtract_ranges({span_start, span_len}, open_ranges) do
-    span_end = span_start + span_len
-
-    {pos, acc} =
-      open_ranges
-      |> Enum.sort()
-      |> Enum.reduce({span_start, []}, fn {open_at, open_len}, {pos, acc} ->
-        acc = if open_at > pos, do: [{pos, open_at - pos} | acc], else: acc
-        {max(pos, open_at + open_len), acc}
-      end)
-
-    acc = if span_end > pos, do: [{pos, span_end - pos} | acc], else: acc
-    Enum.reverse(acc)
-  end
+  defp text_leaf(slice, _key, value, match, acc), do: text_leaves(slice, value, match, acc)
 
   defp has_json_object?(_text, pos, size) when pos >= size, do: false
 
@@ -311,22 +269,17 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
         decode_span(text, start, stop, size, markers_only?, covered, acc)
 
       {:unclosed, stop, stack, in_string?} ->
-        {covered, acc} =
-          if markers_only? do
-            extent = unclosed_extent(text, start, stop, size, stack, in_string?, covered)
-            {max(covered, extent), [{:unclosed, start, extent} | acc]}
-          else
-            {covered, acc}
-          end
+        detail = grouped_detail(text, start, stop)
+        resume = detail || stop
 
-        scan_spans(text, max(stop, start + 1), size, markers_only?, covered, acc)
+        extent =
+          if markers_only? and start >= covered and is_nil(detail),
+            do: malformed_extent(text, stop, size, stack, in_string?),
+            else: resume
+
+        acc = if markers_only?, do: [{:unclosed, start, extent} | acc], else: acc
+        scan_spans(text, resume, size, markers_only?, max(covered, extent), acc)
     end
-  end
-
-  defp unclosed_extent(text, start, stop, size, stack, in_string?, covered) do
-    if start < covered or truncated_span?(text, start, stop),
-      do: stop,
-      else: malformed_extent(text, stop, size, stack, in_string?)
   end
 
   defp decode_span(text, start, stop, size, markers_only?, covered, acc) do
@@ -369,7 +322,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
       ?\\ when pos + 1 < size -> recover_balance(text, pos + 2, size, stack, true)
       ?\\ -> size
       ?" -> recover_balance(text, pos + 1, size, stack, false)
-      byte when byte in [?\n, ?\r] -> recover_newline(text, pos, size, stack)
+      byte when byte in [?\n, ?\r] -> malformed_extent(text, pos, size, stack, true)
       _ -> recover_balance(text, pos + 1, size, stack, true)
     end
   end
@@ -389,14 +342,17 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp recover_newline(text, pos, size, stack) do
-    if truncated_before?(text, pos) or grouped_line_at?(text, pos, size),
-      do: pos,
-      else: recover_balance(text, pos + 1, size, stack, true)
-  end
+  # An unfinished title can consume the opening brace and quote of its detail.
+  defp grouped_detail(text, start, stop) do
+    text
+    |> :binary.matches(" - ", scope: {start, stop - start})
+    |> Enum.find_value(fn {at, len} ->
+      detail = skip_ws(text, at + len, stop)
 
-  defp truncated_span?(text, start, stop) do
-    stop > start and :binary.match(text, "... - ", scope: {start, stop - start}) != :nomatch
+      if not is_nil(detail) and json_start?(text, detail, stop) and
+           (truncated_before?(text, at) or Grouping.cut_member_text?(binary_part(text, 0, at))),
+         do: detail
+    end)
   end
 
   defp cut_mark?(text, pos, size) do

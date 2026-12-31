@@ -83,6 +83,39 @@ defmodule ServiceRadar.Logging.SnmpTrapCopiesTest do
     end
   end
 
+  test "community matches in serialized messages never consume JSON escape syntax" do
+    forwarded = %{"oid" => "1.3.6.1.6.3.18.1.4.0", "value" => "OCTET STRING: pair n"}
+    attrs = %{"snmp" => %{"community" => "n", "varbinds" => [forwarded]}}
+
+    for {input, expected} <- [
+          {~S(unit n\n next), ~S(unit [REDACTED]\n next)},
+          {~S(unit\n next), ~S(unit\n next)},
+          {~S(unit pair n\n next), ~S(unit [REDACTED]\n next)},
+          {~S(unit n then n again), ~S(unit [REDACTED] then [REDACTED] again)},
+          {~S(unit n n), ~S(unit [REDACTED] [REDACTED])},
+          {~S(unit n\u0020n), ~S(unit [REDACTED]\u0020[REDACTED])},
+          {~S(unit [REDACTED] n\nn), ~S(unit [REDACTED] [REDACTED]\n[REDACTED])}
+        ] do
+      body = ~s({"message":"#{input}"})
+      clean = ~s({"message":"#{expected}"})
+      log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+      assert {stored, _} = StoredTrapRedaction.redact(log, ["attributes"])
+      assert stored["body"] == clean
+      assert SecretRedaction.redact_log_text(log, body) == clean
+    end
+
+    body = ~S({"body":"unit n\n next","bgp":{"community":"n"},"note":"n"})
+    clean = ~S({"body":"unit [REDACTED]\n next","bgp":{"community":"n"},"note":"n"})
+    log = %{"body" => "n #{body} n", "attributes" => Jason.encode!(attrs)}
+    expected = "[REDACTED] #{clean} [REDACTED]"
+    assert {stored, forms} = StoredTrapRedaction.redact(log, ["attributes"])
+    assert stored["body"] == expected
+
+    assert StoredTrapRedaction.redact_copies(%{"title" => "Fired: " <> log["body"]}, [], forms) ==
+             %{"title" => "Fired: " <> expected}
+  end
+
   describe "a trap's text that was cut" do
     test "in a deduplication key" do
       for field <- ["body=" <> @head, "snmp.detail=", "snmp.community="], shown <- [1, 11, 23] do
