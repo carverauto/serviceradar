@@ -183,15 +183,25 @@ Existing manual targets continue to work. Their fields are listed below.
 
 #### OID Configuration
 
-Configure which OIDs to poll for each target. You can use the built-in OID templates or define custom OIDs:
+In the custom template and target editors, choose **Add OID** to enter an OID
+manually. In the target editor, **Use Template** opens the
+[template browser](#oid-templates). Choose **Add** to bring in the template's
+OIDs, skipping those already in the target form.
+
+When the MIB catalog finds a match, the editor shows the object name and
+instance above the numeric OID. This label leaves your metric **Name** unchanged.
+If only a prefix matches, the editor still shows that label. You can edit
+unresolved OIDs, and users with `settings.snmp_mibs.manage` can choose
+**Upload a MIB to resolve this OID** to open the upload page in a new tab.
 
 | Field | Description |
 |-------|-------------|
 | OID | The SNMP OID string (e.g., `.1.3.6.1.2.1.1.3.0`) |
 | Name | Human-readable name for the metric |
-| Data Type | gauge, counter, string, integer, or timeticks |
-| Scale | Multiplier to apply to the value |
-| Delta | Calculate rate of change (for counters) |
+| Type | Gauge, Counter, String or TimeTicks. The custom template editor also offers Integer. |
+| Mode | Use GET for a single instance or Walk for a table column |
+| Scale | Multiplier to apply to the value (custom templates only) |
+| Calculate delta | Calculate rate of change (for counters) |
 
 ### OID Templates
 
@@ -199,11 +209,14 @@ A profile polls the devices its target query selects with the OIDs of the
 templates it lists. A profile with a target query and no OIDs polls only its
 explicit targets; see [Profiles With No OIDs](#profiles-with-no-oids).
 
-ServiceRadar includes built-in OID templates for common device types.
+On the **SNMP Profiles** list, choose **OID Templates** to browse templates.
+Search filters names and descriptions within the selected tab and ignores case.
+Built-in templates are read-only. If you can manage templates, choose
+**Create editable copy** to open the **Custom** tab with your copy, or choose
+**New Template** on that tab to start from scratch.
 
 **Standard (MIB-II / IF-MIB):** built in to every install, under the same ids
-everywhere, and selectable in a profile's **OID Templates** list. Built-in
-templates are read-only; copy one to a custom template to change it. Interface
+everywhere, and selectable in a profile's **OID Templates** list. Interface
 OIDs are table columns, so they are walked: each interface becomes its own
 series.
 - System Uptime: sysUpTime (seconds). Polled by the default profile.
@@ -262,8 +275,7 @@ in-flight request and its retries can extend the walk. The limit is 128 rows
 per column, 512 for NFS and iSCSI, and 1024 for SMART. Check for truncation
 before assuming a row is absent.
 
-The remaining vendor templates are a catalog for the OID Template browser, which
-copies their OIDs into an explicit target or a custom template.
+The remaining vendor templates are available in the template browser.
 
 **Cisco:**
 - CPU/Memory: cpmCPUTotal5sec, cpmCPUTotal1min, ciscoMemoryPoolUsed
@@ -276,8 +288,6 @@ copies their OIDs into an explicit target or a custom template.
 
 **Arista:**
 - Environment: aristaEnvMonTempValue, aristaEnvMonFanState
-
-Create custom templates from the **Custom** tab in the OID Template browser.
 
 ### Control Plane Delivery Compatibility
 

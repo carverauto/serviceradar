@@ -171,6 +171,15 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
     end
   end
 
+  def reload_templates(socket) do
+    scope = socket.assigns.current_scope
+
+    socket
+    |> assign_custom_templates(scope)
+    |> assign(:available_templates, load_all_templates(scope))
+    |> assign_profile_oid_problems(socket.assigns.profiles)
+  end
+
   def assign_custom_templates(socket, scope) do
     templates = load_custom_templates(scope)
 

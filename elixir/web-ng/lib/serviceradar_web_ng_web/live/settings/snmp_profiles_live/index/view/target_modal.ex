@@ -3,10 +3,12 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TargetModal 
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.FormHelpers, only: [get_form_value: 3]
+  import ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.OidRows
 
   alias ServiceRadar.SNMPProfiles.ProtocolFormatter
 
   attr :form, :any, required: true
+  attr :can_upload_mibs, :boolean, default: false
   attr :editing_target, :any, default: nil
   attr :show_password, :boolean, default: false
   attr :target_oids, :list, default: []
@@ -26,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TargetModal 
 
       <.form
         for={@form}
+        id="snmp-target-form"
         phx-submit="save_target"
         phx-change="validate_target"
         class="space-y-6"
@@ -276,93 +279,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TargetModal 
           </div>
 
           <div :if={@target_oids != []} class="space-y-3">
-            <%= for {oid, idx} <- Enum.with_index(@target_oids) do %>
-              <div class="flex items-start gap-2 p-3 bg-sr-subtle/30 rounded-lg">
-                <div class="flex-1 grid grid-cols-1 md:grid-cols-6 gap-2">
-                  <div class="md:col-span-2">
-                    <input
-                      type="text"
-                      value={oid["oid"]}
-                      placeholder=".1.3.6.1.2.1.1.1.0"
-                      class={ui_field_class(size: "sm", mono: true, class: "w-full text-xs")}
-                      phx-blur="update_oid"
-                      phx-value-index={idx}
-                      phx-value-field="oid"
-                      name={"oid_#{idx}_oid"}
-                    />
-                    <span class="text-[10px] text-sr-muted">OID</span>
-                  </div>
-                  <div class="md:col-span-2">
-                    <input
-                      type="text"
-                      value={oid["name"]}
-                      placeholder="sysDescr"
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-blur="update_oid"
-                      phx-value-index={idx}
-                      phx-value-field="name"
-                      name={"oid_#{idx}_name"}
-                    />
-                    <span class="text-[10px] text-sr-muted">Name</span>
-                  </div>
-                  <div>
-                    <select
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-change="update_oid"
-                      phx-value-index={idx}
-                      phx-value-field="data_type"
-                      name={"oid_#{idx}_data_type"}
-                    >
-                      <option value="gauge" selected={oid["data_type"] == "gauge"}>Gauge</option>
-                      <option value="counter" selected={oid["data_type"] == "counter"}>
-                        Counter
-                      </option>
-                      <option value="string" selected={oid["data_type"] == "string"}>String</option>
-                      <option value="timeticks" selected={oid["data_type"] == "timeticks"}>
-                        Timeticks
-                      </option>
-                    </select>
-                    <span class="text-[10px] text-sr-muted">Type</span>
-                  </div>
-                  <div>
-                    <select
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-change="update_oid"
-                      phx-value-index={idx}
-                      phx-value-field="mode"
-                      name={"oid_#{idx}_mode"}
-                    >
-                      <option value="get" selected={oid["mode"] in [nil, "get", ""]}>GET</option>
-                      <option value="walk" selected={oid["mode"] == "walk"}>Walk</option>
-                    </select>
-                    <span class="text-[10px] text-sr-muted">Mode</span>
-                  </div>
-                  <div class="flex items-center gap-2">
-                    <label class="flex items-center gap-1 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        class={ui_checkbox_class()}
-                        checked={oid["delta"] == true or oid["delta"] == "true"}
-                        phx-click="update_oid"
-                        phx-value-index={idx}
-                        phx-value-field="delta"
-                        phx-value-delta={to_string(!(oid["delta"] == true or oid["delta"] == "true"))}
-                      />
-                      <span class="text-xs">Delta</span>
-                    </label>
-                  </div>
-                </div>
-                <.ui_icon_button
-                  type="button"
-                  size="sm"
-                  phx-click="remove_oid"
-                  phx-value-index={idx}
-                  title="Remove OID"
-                >
-                  <.icon name="hero-x-mark" class="size-4" />
-                </.ui_icon_button>
-              </div>
-            <% end %>
+            <.oid_rows
+              can_upload_mibs={@can_upload_mibs}
+              rows={@target_oids}
+              data_types={[
+                {"gauge", "Gauge"},
+                {"counter", "Counter"},
+                {"string", "String"},
+                {"timeticks", "TimeTicks"}
+              ]}
+              show_scale={false}
+              on_remove="remove_oid"
+            />
           </div>
 
           <p class="text-xs text-sr-muted">

@@ -29,11 +29,22 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.ProfilesPane
               {length(@profiles)} profile(s) configured
             </p>
           </div>
-          <.link navigate={~p"/settings/snmp/new"}>
-            <.ui_button variant="primary" size="sm">
-              <.icon name="hero-plus" class="size-4" /> New Profile
+          <div class="flex items-center gap-2">
+            <.ui_button
+              id="snmp-oid-templates"
+              type="button"
+              variant="ghost"
+              size="sm"
+              phx-click="open_template_browser"
+            >
+              <.icon name="hero-document-text" class="size-4" /> OID Templates
             </.ui_button>
-          </.link>
+            <.link navigate={~p"/settings/snmp/new"}>
+              <.ui_button variant="primary" size="sm">
+                <.icon name="hero-plus" class="size-4" /> New Profile
+              </.ui_button>
+            </.link>
+          </div>
         </div>
       </:header>
 

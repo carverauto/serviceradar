@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
   attr :selected_vendor, :string, default: "standard"
   attr :custom_templates, :list, default: []
   attr :package_names, :map, default: %{}
+  attr :can_edit, :boolean, default: false
+  attr :add_to_target, :boolean, default: false
 
   def template_browser_modal(assigns) do
     builtin_templates = BuiltinTemplates.all_templates()
@@ -70,9 +72,15 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
       |> assign(:templates, filtered_templates)
       |> assign(:vendors, vendors_with_custom)
       |> assign(:is_custom_tab, is_custom_tab)
+      |> assign(:no_custom_templates, is_custom_tab and assigns.custom_templates == [])
 
     ~H"""
-    <dialog id="template_browser_modal" class="sr-ui-modal sr-ui-modal-open" phx-hook="DialogTopLayer">
+    <dialog
+      id="template_browser_modal"
+      class="sr-ui-modal sr-ui-modal-open"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_template_browser"
+    >
       <div class="sr-ui-modal-box sr-ui-modal-box-lg max-h-[80vh]">
         <form method="dialog">
           <.ui_icon_button
@@ -88,23 +96,32 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
 
         <h3 class="font-bold text-lg mb-4">OID Templates</h3>
         <p class="text-sm text-sr-muted mb-4">
-          Select a template to add pre-configured OIDs for common device types.
+          Browse templates by vendor or search by name and description.
+          <span :if={@can_edit}>Copy a built-in template to customize it.</span>
         </p>
 
         <!-- Search and Vendor Filter -->
         <div class="flex flex-col md:flex-row gap-4 mb-4">
-          <div class="flex-1">
-            <input
+          <form
+            id="template-search-form"
+            class="flex-1"
+            phx-change="search_templates"
+            phx-submit="search_templates"
+          >
+            <.input
               type="text"
+              wrapper_class="w-full"
+              id="template-search"
               value={@search}
               placeholder="Search templates..."
+              aria-label="Search templates"
               class={ui_field_class(class: "w-full")}
-              phx-keyup="search_templates"
-              phx-value-search=""
+              phx-debounce="200"
+              autocomplete="off"
               name="search"
             />
-          </div>
-          <div :if={@is_custom_tab}>
+          </form>
+          <div :if={@is_custom_tab and @can_edit}>
             <.ui_button
               type="button"
               variant="primary"
@@ -132,15 +149,17 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
 
         <!-- Templates List -->
         <div class="overflow-y-auto max-h-[40vh] space-y-2">
-          <div :if={@templates == [] && !@is_custom_tab} class="text-center py-8 text-sr-muted">
+          <div :if={@templates == [] && !@no_custom_templates} class="text-center py-8 text-sr-muted">
             <.icon name="hero-document-magnifying-glass" class="size-10 mx-auto mb-2 opacity-50" />
             <p>No templates found</p>
           </div>
 
-          <div :if={@templates == [] && @is_custom_tab} class="text-center py-8 text-sr-muted">
+          <div :if={@no_custom_templates} class="text-center py-8 text-sr-muted">
             <.icon name="hero-document-plus" class="size-10 mx-auto mb-2 opacity-50" />
             <p>No custom templates yet</p>
-            <p class="text-xs mt-1">Create your own template or copy from a built-in template</p>
+            <p :if={@can_edit} class="text-xs mt-1">
+              Create your own template or copy from a built-in template
+            </p>
           </div>
 
           <%= for template <- @templates do %>
@@ -169,8 +188,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
               </div>
               <div class="flex items-center gap-2">
                 <%= if template.is_custom do %>
-                  <!-- Custom template actions: Edit, Delete, Add -->
+                  <!-- Custom template actions: Edit, Delete -->
                   <.ui_button
+                    :if={@can_edit}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -181,28 +201,21 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
                     <.icon name="hero-pencil" class="size-4" />
                   </.ui_button>
                   <.ui_button
+                    :if={@can_edit}
                     type="button"
                     variant="ghost"
                     size="sm"
                     phx-click="delete_custom_template"
                     phx-value-id={template.id}
                     title="Delete template"
-                    data-confirm="Are you sure you want to delete this template?"
+                    data-confirm="Are you sure you want to delete this template? Profiles that use it stop polling its OIDs."
                   >
                     <.icon name="hero-trash" class="size-4 text-error" />
                   </.ui_button>
-                  <.ui_button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    phx-click="add_custom_template_oids"
-                    phx-value-id={template.id}
-                  >
-                    <.icon name="hero-plus" class="size-4" /> Add
-                  </.ui_button>
                 <% else %>
-                  <!-- Built-in template actions: Copy, Add -->
+                  <!-- Built-in template actions: Copy -->
                   <.ui_button
+                    :if={@can_edit}
                     type="button"
                     variant="ghost"
                     size="sm"
@@ -212,16 +225,20 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrow
                   >
                     <.icon name="hero-document-duplicate" class="size-4" />
                   </.ui_button>
-                  <.ui_button
-                    type="button"
-                    variant="primary"
-                    size="sm"
-                    phx-click="add_template_oids"
-                    phx-value-template_id={template.id}
-                  >
-                    <.icon name="hero-plus" class="size-4" /> Add
-                  </.ui_button>
                 <% end %>
+                <.ui_button
+                  :if={@add_to_target}
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  phx-click={
+                    if template.is_custom, do: "add_custom_template_oids", else: "add_template_oids"
+                  }
+                  phx-value-id={template.is_custom && template.id}
+                  phx-value-template_id={!template.is_custom && template.id}
+                >
+                  <.icon name="hero-plus" class="size-4" /> Add
+                </.ui_button>
               </div>
             </div>
           <% end %>

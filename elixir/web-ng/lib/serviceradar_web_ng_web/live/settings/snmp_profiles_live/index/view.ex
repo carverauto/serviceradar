@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View do
   import ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TargetModal
   import ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.TemplateBrowserModal
 
+  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   def render(assigns) do
@@ -59,6 +60,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View do
         <!-- Target Modal -->
         <.target_modal
           :if={@show_target_modal}
+          can_upload_mibs={RBAC.can?(@current_scope, "settings.snmp_mibs.manage")}
           form={@target_form}
           editing_target={@editing_target}
           show_password={@show_password}
@@ -74,11 +76,14 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View do
           selected_vendor={@selected_vendor}
           custom_templates={@custom_templates}
           package_names={@template_package_names}
+          can_edit={@can_edit_templates}
+          add_to_target={@show_target_modal}
         />
 
         <!-- Custom Template Modal -->
         <.custom_template_modal
           :if={@show_custom_template_modal}
+          can_upload_mibs={RBAC.can?(@current_scope, "settings.snmp_mibs.manage")}
           form={@custom_template_form}
           oids={@custom_template_oids}
           editing={@editing_custom_template}

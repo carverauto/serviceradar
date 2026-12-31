@@ -2,7 +2,10 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.OidRows
+
   attr :form, :any, required: true
+  attr :can_upload_mibs, :boolean, default: false
   attr :oids, :list, default: []
   attr :editing, :any, default: nil
 
@@ -26,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
 
     assigns =
       assigns
-      |> assign(:categories, categories)
+      |> assign(:categories, category_options(categories, assigns.form[:category].value, assigns.editing))
       |> assign(:data_types, data_types)
 
     ~H"""
@@ -42,6 +45,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
 
       <.form
         for={@form}
+        id="snmp-template-form"
         phx-change="validate_custom_template"
         phx-submit="save_custom_template"
         class="space-y-4"
@@ -79,7 +83,9 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
             <span class="text-sm font-medium text-sr-ink">Category</span>
           </label>
           <select name={@form[:category].name} class={ui_field_class(class: "w-full")}>
-            <option value="">Select a category...</option>
+            <option value="" selected={@form[:category].value in [nil, ""]}>
+              Select a category...
+            </option>
             <%= for {value, label} <- @categories do %>
               <option value={value} selected={@form[:category].value == value}>{label}</option>
             <% end %>
@@ -112,125 +118,12 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
           </div>
 
           <div :if={@oids != []} class="space-y-3 max-h-[30vh] overflow-y-auto">
-            <%= for {oid, idx} <- Enum.with_index(@oids) do %>
-              <div class="flex items-start gap-2 p-3 bg-sr-subtle/30 rounded-lg">
-                <div class="flex-1 grid grid-cols-2 gap-2">
-                  <!-- OID -->
-                  <div>
-                    <label class="flex items-center justify-between gap-2 py-0">
-                      <span class="text-xs font-medium text-sr-ink">OID</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={oid["oid"]}
-                      placeholder=".1.3.6.1.2.1..."
-                      class={ui_field_class(size: "sm", mono: true, class: "w-full text-xs")}
-                      phx-blur="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="oid"
-                      name="oid"
-                    />
-                  </div>
-
-                  <!-- Name -->
-                  <div>
-                    <label class="flex items-center justify-between gap-2 py-0">
-                      <span class="text-xs font-medium text-sr-ink">Name</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={oid["name"]}
-                      placeholder="e.g., ifInOctets"
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-blur="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="name"
-                      name="name"
-                    />
-                  </div>
-
-                  <!-- Data Type -->
-                  <div>
-                    <label class="flex items-center justify-between gap-2 py-0">
-                      <span class="text-xs font-medium text-sr-ink">Data Type</span>
-                    </label>
-                    <select
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-change="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="data_type"
-                      name="data_type"
-                    >
-                      <%= for {value, label} <- @data_types do %>
-                        <option value={value} selected={oid["data_type"] == value}>{label}</option>
-                      <% end %>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label class="flex items-center justify-between gap-2 py-0">
-                      <span class="text-xs font-medium text-sr-ink">Mode</span>
-                    </label>
-                    <select
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-change="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="mode"
-                      name="mode"
-                    >
-                      <option value="get" selected={oid["mode"] in [nil, "get", ""]}>GET</option>
-                      <option value="walk" selected={oid["mode"] == "walk"}>Walk</option>
-                    </select>
-                  </div>
-
-                  <!-- Scale -->
-                  <div>
-                    <label class="flex items-center justify-between gap-2 py-0">
-                      <span class="text-xs font-medium text-sr-ink">Scale</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={oid["scale"]}
-                      placeholder="1.0"
-                      class={ui_field_class(size: "sm", class: "w-full text-xs")}
-                      phx-blur="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="scale"
-                      name="scale"
-                    />
-                  </div>
-
-                  <!-- Delta checkbox -->
-                  <div class="col-span-2 flex items-center gap-2 mt-1">
-                    <input
-                      type="checkbox"
-                      checked={oid["delta"]}
-                      class={ui_checkbox_class()}
-                      phx-click="update_template_oid"
-                      phx-value-index={idx}
-                      phx-value-field="delta"
-                      phx-value-delta={if oid["delta"], do: "false", else: "true"}
-                      name="delta"
-                    />
-                    <span class="text-xs text-sr-muted">
-                      Calculate delta (rate of change)
-                    </span>
-                  </div>
-                </div>
-
-                <!-- Remove button -->
-                <.ui_icon_button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  phx-click="remove_template_oid"
-                  phx-value-index={idx}
-                  title="Remove OID"
-                >
-                  <.icon name="hero-x-mark" class="size-4" />
-                </.ui_icon_button>
-              </div>
-            <% end %>
+            <.oid_rows
+              can_upload_mibs={@can_upload_mibs}
+              rows={@oids}
+              data_types={@data_types}
+              on_remove="remove_template_oid"
+            />
           </div>
         </div>
 
@@ -246,5 +139,18 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.CustomTempla
       </.form>
     </.ui_modal>
     """
+  end
+
+  defp category_options(categories, current, editing) do
+    original = if editing, do: Map.get(editing, :category)
+
+    extra =
+      [current, original]
+      |> Enum.filter(&(is_binary(&1) and &1 != ""))
+      |> Enum.uniq()
+      |> Enum.reject(&List.keymember?(categories, &1, 0))
+      |> Enum.map(&{&1, &1})
+
+    extra ++ categories
   end
 end
