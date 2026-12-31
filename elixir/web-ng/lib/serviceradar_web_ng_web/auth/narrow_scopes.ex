@@ -65,6 +65,15 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     "snmp.read" => [
       {"GET", ~r{\A/api/devices/[A-Za-z0-9](?:[A-Za-z0-9:._-]|%3[Aa])*/snmp\z}}
     ],
+    "visibility.read" => [
+      {"GET", ~r{\A/api/v1/visibility/summary\z}},
+      {"GET", ~r{\A/api/v1/visibility/protocols\z}},
+      {"GET", ~r{\A/api/v1/visibility/classification\z}},
+      {"GET", ~r{\A/api/v1/visibility/fingerprints\z}},
+      {"GET", ~r{\A/api/v1/visibility/sensors\z}},
+      {"GET", ~r{\A/api/v1/visibility/changes\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/visibility\z}}
+    ],
     "snmp.walk" => [
       {"POST", ~r{\A/api/v1/snmp/walk\z}},
       {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}

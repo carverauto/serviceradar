@@ -250,10 +250,16 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
   defp rule_pack_context(update, ctx) do
     metadata = Map.get(update, :metadata) || %{}
     passive = Map.get(metadata, "passive_classification") || %{}
+    pf = Map.get(metadata, "passive_fingerprint") || %{}
+    pf_ssh = Map.get(pf, "ssh") || %{}
+    pf_dhcp = Map.get(pf, "dhcp") || %{}
+    dpi_keys = metadata |> Map.get("dpi") |> then(&if(is_map(&1), do: Map.keys(&1), else: []))
 
     protocols =
       AssetClassification.normalize_protocols(
-        List.wrap(metadata["observed_protocols"]) ++ List.wrap(passive["observed_protocols"])
+        List.wrap(metadata["observed_protocols"]) ++
+          List.wrap(passive["observed_protocols"]) ++
+          dpi_keys
       )
 
     mdns_services =
@@ -263,11 +269,18 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
         _ -> []
       end
 
+    prl =
+      passive["dhcp_prl_csv"] ||
+        metadata["dhcp_prl_csv"] ||
+        format_prl(pf_dhcp["parameter_request_list"])
+
     %{
       "sys_descr" => Map.get(ctx, "sys_descr_raw"),
       "sys_object_id" => Map.get(ctx, "sys_object_id"),
-      "dhcp_vendor_class" => passive["captured_vendor_class"] || metadata["dhcp_vendor_class"],
-      "dhcp_prl_csv" => passive["dhcp_prl_csv"] || metadata["dhcp_prl_csv"],
+      "dhcp_vendor_class" =>
+        passive["captured_vendor_class"] || metadata["dhcp_vendor_class"] ||
+          pf_dhcp["vendor_class"],
+      "dhcp_prl_csv" => prl,
       "ssdp_target_type" => passive["ssdp_target_type"] || metadata["ssdp_target_type"],
       "ssdp_server" => passive["ssdp_server"] || metadata["ssdp_server"],
       "nbns_roles" => List.wrap(passive["nbns_roles"]),
@@ -277,12 +290,21 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
       "mdns_services" => mdns_services,
       "p0f_os_family" => Map.get(ctx, "passive_fingerprint.tcp.os_family"),
       "ja4" => Map.get(ctx, "passive_fingerprint.tls.ja4"),
-      "hassh" => passive["hassh"],
+      "hassh" => passive["hassh"] || pf_ssh["hassh"],
       "recog_product" => passive["recog_product"],
       "observed_protocols" => protocols,
-      "mac_vendor" => metadata["mac_vendor"]
+      "mac_vendor" => metadata["mac_vendor"],
+      "mac" => Map.get(update, :mac) || metadata["mac"],
+      "mac_randomized" => metadata["mac_randomized"] == true || pf_dhcp["mac_randomized"] == true,
+      "source_agent_id" => Map.get(update, :agent_id) || metadata["agent_id"],
+      "interface" => metadata["passive_fingerprint.interface"] || pf_dhcp["interface"],
+      "observed_at" => metadata["passive_fingerprint.observed_at"] || pf_dhcp["observed_at"]
     }
   end
+
+  defp format_prl(list) when is_list(list), do: Enum.join(list, ",")
+  defp format_prl(value) when is_binary(value), do: value
+  defp format_prl(_value), do: nil
 
   defp fuse_classifications(yaml_result, nil, _ctx), do: yaml_result
 
@@ -302,6 +324,7 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
       source: pack_result.source,
       pack_version: pack_result.pack_version,
       evidence: pack_result.evidence,
+      classification_chain: pack_result.classification_chain,
       disagreement: pack_result.disagreement
     }
   end
@@ -325,13 +348,14 @@ defmodule ServiceRadar.Inventory.DeviceEnrichmentRules do
     # Built-in and operator YAML rules keep precedence over the shared JSON
     # rule pack for single-valued type/vendor/model outputs; the rule pack
     # contributes semantic device_class, purdue_level, firmware, pack version,
-    # and fused evidence additively.
+    # classification_chain, and fused evidence additively.
     yaml_result
     |> Map.put(:device_class, pack_result.device_class)
     |> Map.put(:purdue_level, pack_result.purdue_level)
     |> Map.put(:firmware_version, pack_result.firmware_version)
     |> Map.put(:pack_version, pack_result.pack_version)
     |> Map.put(:evidence, merged_evidence)
+    |> Map.put(:classification_chain, pack_result.classification_chain)
     |> Map.put(:disagreement, pack_result.disagreement)
   end
 

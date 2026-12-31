@@ -16,6 +16,18 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       patch("/settings/runtime-features/:group", RuntimeFeatureSettingsController, :update)
     end
 
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :rate_limit_api_user])
+
+      get("/visibility/summary", PassiveVisibilityController, :summary)
+      get("/visibility/protocols", PassiveVisibilityController, :protocols)
+      get("/visibility/classification", PassiveVisibilityController, :classification)
+      get("/visibility/fingerprints", PassiveVisibilityController, :fingerprints)
+      get("/visibility/sensors", PassiveVisibilityController, :sensors)
+      get("/visibility/changes", PassiveVisibilityController, :changes)
+      get("/devices/:uid/visibility", PassiveVisibilityController, :device_visibility)
+    end
+
     scope "/api/v1", ServiceRadarWebNGWeb do
       pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
 

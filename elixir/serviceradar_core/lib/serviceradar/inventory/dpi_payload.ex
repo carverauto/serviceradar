@@ -1,16 +1,39 @@
 defmodule ServiceRadar.Inventory.DpiPayload do
-  @moduledoc false
+  @moduledoc """
+  Normalizes flat and nested `metadata.dpi` observations into validated
+  protocol-keyed maps under `metadata["dpi"][<protocol>]`.
+
+  Matches known trailing field suffixes from the right so dotted protocol
+  identifiers such as `gnmi.candidate` remain intact without hardcoded atom
+  lists.
+  """
+
+  alias ServiceRadar.Inventory.DpiProtocolCatalog
 
   @base "dpi"
-  @field_suffixes [".count", ".confidence", ".last_observed_at"]
+  @max_protocols 128
+  @field_suffixes [
+    ".count",
+    ".confidence",
+    ".last_observed_at",
+    ".first_observed_at",
+    ".source",
+    ".interface",
+    ".profile_id",
+    ".category"
+  ]
 
   @spec enrich_metadata(map()) :: map()
   def enrich_metadata(metadata) when is_map(metadata) do
-    nested = get_map(metadata, [@base, :dpi])
+    nested =
+      metadata
+      |> get_map([@base, :dpi])
+      |> normalize_nested_map()
 
     enriched =
       metadata
       |> observed_protocols(nested)
+      |> Enum.take(@max_protocols)
       |> Enum.reduce(nested, fn protocol, acc ->
         payload = protocol_payload(metadata, nested, protocol)
 
@@ -29,6 +52,17 @@ defmodule ServiceRadar.Inventory.DpiPayload do
   end
 
   def enrich_metadata(_metadata), do: %{}
+
+  defp normalize_nested_map(nested) do
+    Enum.reduce(nested, %{}, fn {key, value}, acc ->
+      with {:ok, normalized_key} <- DpiProtocolCatalog.normalize_key(key),
+           true <- is_map(value) do
+        Map.put(acc, normalized_key, value)
+      else
+        _ -> acc
+      end
+    end)
+  end
 
   defp observed_protocols(metadata, nested) do
     nested_protocols =
@@ -70,7 +104,7 @@ defmodule ServiceRadar.Inventory.DpiPayload do
   defp flat_protocol_from_key(_key), do: []
 
   defp protocol_payload(metadata, nested, protocol) do
-    nested_protocol = get_protocol_map(nested, protocol)
+    nested_protocol = get_map(nested, [protocol])
 
     nested_protocol
     |> maybe_put("count", dpi_integer(metadata, nested_protocol, protocol, "count"))
@@ -80,6 +114,31 @@ defmodule ServiceRadar.Inventory.DpiPayload do
       get_string(metadata, ["#{@base}.#{protocol}.last_observed_at"]) ||
         get_string(nested_protocol, ["last_observed_at"]) ||
         get_string(metadata, ["#{@base}.observed_at"])
+    )
+    |> maybe_put(
+      "first_observed_at",
+      get_string(metadata, ["#{@base}.#{protocol}.first_observed_at"]) ||
+        get_string(nested_protocol, ["first_observed_at"])
+    )
+    |> maybe_put(
+      "source",
+      get_string(metadata, ["#{@base}.#{protocol}.source"]) ||
+        get_string(nested_protocol, ["source"])
+    )
+    |> maybe_put(
+      "interface",
+      get_string(metadata, ["#{@base}.#{protocol}.interface"]) ||
+        get_string(nested_protocol, ["interface"])
+    )
+    |> maybe_put(
+      "profile_id",
+      get_string(metadata, ["#{@base}.#{protocol}.profile_id"]) ||
+        get_string(nested_protocol, ["profile_id"])
+    )
+    |> maybe_put(
+      "category",
+      get_string(metadata, ["#{@base}.#{protocol}.category"]) ||
+        get_string(nested_protocol, ["category"])
     )
   end
 
@@ -113,17 +172,12 @@ defmodule ServiceRadar.Inventory.DpiPayload do
     end
   end
 
-  defp protocol_name(value) when is_binary(value) do
-    value =
-      value
-      |> String.trim()
-      |> String.downcase()
-
-    if value == "", do: [], else: [value]
+  defp protocol_name(value) do
+    case DpiProtocolCatalog.normalize_key(value) do
+      {:ok, key} -> [key]
+      :error -> []
+    end
   end
-
-  defp protocol_name(value) when is_atom(value), do: protocol_name(Atom.to_string(value))
-  defp protocol_name(_value), do: []
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, _key, ""), do: map
@@ -135,21 +189,6 @@ defmodule ServiceRadar.Inventory.DpiPayload do
       _ -> %{}
     end
   end
-
-  defp get_protocol_map(map, protocol) when is_map(map) do
-    get_map(map, [protocol, protocol_atom(protocol)])
-  end
-
-  defp protocol_atom("http1"), do: :http1
-  defp protocol_atom("http2"), do: :http2
-  defp protocol_atom("tls"), do: :tls
-  defp protocol_atom("dns"), do: :dns
-  defp protocol_atom("ssh"), do: :ssh
-  defp protocol_atom("ftp"), do: :ftp
-  defp protocol_atom("quic"), do: :quic
-  defp protocol_atom("mqtt"), do: :mqtt
-  defp protocol_atom("bittorrent"), do: :bittorrent
-  defp protocol_atom(_protocol), do: nil
 
   defp get_string(map, keys) do
     case get_value(map, keys) do

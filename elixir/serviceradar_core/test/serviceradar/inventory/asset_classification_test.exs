@@ -51,6 +51,72 @@ defmodule ServiceRadar.Inventory.AssetClassificationTest do
       assert info.sha256 == @synthetic_sha256
       assert info.rule_count >= 10
     end
+
+    test "emits bounded classification_chain and suppresses OUI authority for randomized MACs" do
+      {:ok, pack} = ClassificationRulePack.load_bundled()
+
+      ctx = %{
+        "observed_protocols" => ["modbus_tcp"],
+        "ot_role" => "server",
+        "onvif_types" => ["NetworkVideoTransmitter"],
+        "source_agent_id" => "agent-pve-01",
+        "interface" => "vmbr0",
+        "observed_at" => "2026-12-30T12:00:00Z"
+      }
+
+      result = ClassificationRulePack.evaluate(pack, ctx)
+      chain = result.classification_chain
+
+      assert chain["rule_pack_id"] == "serviceradar-passive-default"
+      assert chain["rule_pack_version"] == "2026.12.1"
+      assert chain["winning_family"] == "ot_identity"
+      assert chain["confidence_tier"] == ClassificationRulePack.confidence_tier(result.confidence)
+      assert length(chain["signals"]) <= ClassificationRulePack.max_chain_signals()
+
+      assert [winner | _rest] = chain["signals"]
+      assert winner["family"] == "ot_identity"
+      assert winner["selected"] == true
+      assert winner["source_agent_id"] == "agent-pve-01"
+      assert winner["interface"] == "vmbr0"
+
+      oui_pack = %{
+        schema_version: 1,
+        pack_version: "test.1",
+        sha256: String.duplicate("a", 64),
+        rules: [
+          %{
+            id: "oui-synthetic",
+            enabled: true,
+            family: "oui",
+            priority: 100,
+            confidence: 50,
+            match: %{"protocols_contains" => ["dhcp"]},
+            set: %{"asset_class" => "printer"},
+            signal_hint: "protocols_contains"
+          }
+        ]
+      }
+
+      assert ClassificationRulePack.evaluate(oui_pack, %{
+               "observed_protocols" => ["dhcp"],
+               "mac" => "00:00:5e:00:53:10"
+             })
+
+      assert is_nil(
+               ClassificationRulePack.evaluate(oui_pack, %{
+                 "observed_protocols" => ["dhcp"],
+                 "mac" => "02:00:5e:00:53:44",
+                 "mac_randomized" => true
+               })
+             )
+
+      assert is_nil(
+               ClassificationRulePack.evaluate(oui_pack, %{
+                 "observed_protocols" => ["dhcp"],
+                 "mac" => "02:00:5e:00:53:44"
+               })
+             )
+    end
   end
 
   describe "Decoders.AssetClassification" do

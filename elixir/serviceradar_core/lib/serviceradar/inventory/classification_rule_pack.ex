@@ -9,30 +9,73 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
   """
 
   alias ServiceRadar.Inventory.AssetClassification
+  alias ServiceRadar.Inventory.Identity.Mac
 
+  @default_rule_pack_id "serviceradar-passive-default"
+  @max_chain_signals 20
   @max_pack_bytes 2_097_152
   @max_rules 4096
   @max_nesting_depth 12
   @supported_schema_version 1
+  @disagreement_authority_threshold 65
 
   @family_authority %{
-    "ot_identity" => 5,
-    "snmp" => 4,
-    "rtsp_onvif" => 3,
-    "ipp_jetdirect" => 3,
-    "sip_sdp" => 3,
-    "dhcp" => 3,
-    "mdns" => 3,
-    "ssdp" => 2,
-    "nbns" => 2,
-    "llmnr" => 2,
-    "l7_banner" => 2,
-    "tls_ja4" => 1,
-    "ssh_hassh" => 1,
-    "tcp_p0f" => 1,
-    "oui" => 1,
-    "l7_protocol" => 1
+    "ot_identity" => 95,
+    "snmp" => 90,
+    "rtsp_onvif" => 85,
+    "dhcp" => 80,
+    "ipp_jetdirect" => 78,
+    "sip_sdp" => 76,
+    "mdns" => 75,
+    "ssdp" => 70,
+    "nbns" => 65,
+    "llmnr" => 63,
+    "l7_banner" => 60,
+    "tls_ja4" => 55,
+    "ssh_hassh" => 50,
+    "tcp_p0f" => 45,
+    "oui" => 20,
+    "l7_protocol" => 15
   }
+
+  @evidence_families ~w(
+    ot_identity
+    rtsp_onvif
+    dhcp
+    mdns
+    ssdp
+    tls_ja4
+    ssh_hassh
+    tcp_p0f
+    oui
+  )
+
+  @doc "Default identifier emitted in `metadata.classification_chain.rule_pack_id`."
+  @spec default_rule_pack_id() :: String.t()
+  def default_rule_pack_id, do: @default_rule_pack_id
+
+  @doc "Maximum number of signal entries stored in `metadata.classification_chain.signals`."
+  @spec max_chain_signals() :: pos_integer()
+  def max_chain_signals, do: @max_chain_signals
+
+  @doc "Canonical passive evidence family authority ordering map (higher wins)."
+  @spec family_authority() :: %{optional(String.t()) => pos_integer()}
+  def family_authority, do: @family_authority
+
+  @doc "Ordered list of primary passive evidence families."
+  @spec evidence_families() :: [String.t()]
+  def evidence_families, do: @evidence_families
+
+  @doc "Maps a 0..100 integer confidence (or 0.0..1.0 float) to its tier string."
+  @spec confidence_tier(number() | nil) :: String.t()
+  def confidence_tier(nil), do: "none"
+  def confidence_tier(conf) when is_float(conf) and conf >= 0.85, do: "high"
+  def confidence_tier(conf) when is_float(conf) and conf >= 0.60, do: "medium"
+  def confidence_tier(conf) when is_float(conf) and conf > 0.0, do: "low"
+  def confidence_tier(conf) when is_integer(conf) and conf >= 85, do: "high"
+  def confidence_tier(conf) when is_integer(conf) and conf >= 60, do: "medium"
+  def confidence_tier(conf) when is_integer(conf) and conf >= 1, do: "low"
+  def confidence_tier(_conf), do: "none"
 
   @type t :: %{
           schema_version: pos_integer(),
@@ -99,9 +142,13 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
   """
   @spec evaluate(t(), map()) :: map() | nil
   def evaluate(%{rules: rules, pack_version: pack_version}, ctx) when is_map(ctx) do
+    randomized_mac? = randomized_mac_context?(ctx)
+
     matches =
       rules
-      |> Enum.filter(&rule_matches?(&1, ctx))
+      |> Enum.filter(fn rule ->
+        not (randomized_mac? and rule.family == "oui") and rule_matches?(rule, ctx)
+      end)
       |> Enum.uniq_by(& &1.family)
 
     case matches do
@@ -111,7 +158,7 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
       _ ->
         sorted =
           Enum.sort_by(matches, fn rule ->
-            {-Map.get(@family_authority, rule.family, 1), -rule.priority, -rule.confidence,
+            {-Map.get(@family_authority, rule.family, 15), -rule.priority, -rule.confidence,
              rule.id}
           end)
 
@@ -139,9 +186,7 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
           sorted
           |> Enum.map(fn rule ->
             entry_disagrees? =
-              (is_binary(rule.set["asset_class"]) and rule.set["asset_class"] != winning_class) or
-                (is_binary(rule.set["vendor_name"]) and is_binary(winning_vendor) and
-                   String.downcase(rule.set["vendor_name"]) != String.downcase(winning_vendor))
+              entry_disagrees?(rule, winning_class, winning_vendor)
 
             %{
               "family" => rule.family,
@@ -155,6 +200,17 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
             }
           end)
           |> AssetClassification.normalize_evidence()
+
+        classification_chain =
+          build_chain(
+            sorted,
+            winner,
+            pack_version,
+            confidence,
+            winning_class,
+            winning_vendor,
+            ctx
+          )
 
         {ocsf_type, ocsf_type_id} = AssetClassification.ocsf_type_for_class(winning_class)
 
@@ -174,16 +230,108 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
           source: "rule_pack",
           pack_version: pack_version,
           disagreement: disagreement?,
-          evidence: evidence
+          evidence: evidence,
+          classification_chain: classification_chain
         }
     end
   end
 
   def evaluate(_pack, _ctx), do: nil
 
+  defp randomized_mac_context?(ctx) do
+    ctx["mac_randomized"] == true or
+      (is_binary(ctx["mac"]) and Mac.locally_administered_mac?(ctx["mac"]))
+  end
+
+  defp entry_disagrees?(rule, winning_class, winning_vendor) do
+    (is_binary(rule.set["asset_class"]) and rule.set["asset_class"] != winning_class) or
+      (is_binary(rule.set["vendor_name"]) and is_binary(winning_vendor) and
+         String.downcase(rule.set["vendor_name"]) != String.downcase(winning_vendor))
+  end
+
+  defp build_chain(sorted, winner, pack_version, confidence, winning_class, winning_vendor, ctx) do
+    decided_at = ctx["observed_at"] || DateTime.to_iso8601(DateTime.utc_now())
+
+    signals =
+      sorted
+      |> Enum.map(fn rule ->
+        authority_weight = Map.get(@family_authority, rule.family, 15)
+
+        %{
+          "family" => rule.family,
+          "signal" => rule.signal_hint || rule.family,
+          "value" => signal_value(rule, ctx),
+          "rule_id" => rule.id,
+          "authority_weight" => Float.round(authority_weight / 100.0, 2),
+          "confidence" => Float.round(rule.confidence / 100.0, 2),
+          "selected" => rule.id == winner.id,
+          "disagreement" => entry_disagrees?(rule, winning_class, winning_vendor),
+          "source_agent_id" => ctx["source_agent_id"],
+          "interface" => ctx["interface"],
+          "observed_at" => ctx["observed_at"]
+        }
+        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+        |> Map.new()
+      end)
+      |> Enum.sort_by(fn entry ->
+        {-(entry["authority_weight"] || 0.0), -observed_sort_key(entry["observed_at"]),
+         entry["family"] || "", entry["rule_id"] || ""}
+      end)
+      |> Enum.take(@max_chain_signals)
+
+    %{
+      "rule_pack_id" => @default_rule_pack_id,
+      "rule_pack_version" => pack_version,
+      "confidence_tier" => confidence_tier(confidence),
+      "winning_family" => winner.family,
+      "winning_rule_id" => winner.id,
+      "decided_at" => decided_at,
+      "signals" => signals
+    }
+  end
+
+  defp signal_value(%{signal_hint: hint}, ctx) do
+    case hint do
+      "protocols_contains" -> format_signal_value(ctx["observed_protocols"])
+      "dhcp_vendor_class_contains" -> format_signal_value(ctx["dhcp_vendor_class"])
+      "dhcp_prl_exact" -> format_signal_value(ctx["dhcp_prl_csv"])
+      "ssdp_target_contains" -> format_signal_value(ctx["ssdp_target_type"])
+      "ssdp_server_contains" -> format_signal_value(ctx["ssdp_server"])
+      "nbns_roles_contains" -> format_signal_value(ctx["nbns_roles"])
+      "onvif_types_contains" -> format_signal_value(ctx["onvif_types"])
+      "rtsp_server_contains" -> format_signal_value(ctx["rtsp_server"])
+      "sip_banner_contains" -> format_signal_value(ctx["sip_banner"])
+      "mdns_services_contains" -> format_signal_value(ctx["mdns_services"])
+      "p0f_os_family_contains" -> format_signal_value(ctx["p0f_os_family"])
+      "ja4_exact" -> format_signal_value(ctx["ja4"])
+      "hassh_exact" -> format_signal_value(ctx["hassh"])
+      "recog_product_contains" -> format_signal_value(ctx["recog_product"])
+      "sys_object_id_prefixes" -> format_signal_value(ctx["sys_object_id"])
+      "sys_descr_contains" -> format_signal_value(ctx["sys_descr"])
+      _ -> "present"
+    end
+  end
+
+  defp format_signal_value(nil), do: "present"
+  defp format_signal_value(""), do: "present"
+  defp format_signal_value([]), do: "present"
+  defp format_signal_value(list) when is_list(list), do: list |> Enum.take(5) |> Enum.join(",")
+  defp format_signal_value(value) when is_binary(value), do: String.slice(value, 0, 128)
+  defp format_signal_value(value), do: value |> to_string() |> String.slice(0, 128)
+
+  defp observed_sort_key(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _} -> DateTime.to_unix(dt, :nanosecond)
+      _ -> 0
+    end
+  end
+
+  defp observed_sort_key(_iso), do: 0
+
   defp has_disagreement?(others, winning_class, winning_vendor) do
     Enum.any?(others, fn rule ->
-      high_authority? = Map.get(@family_authority, rule.family, 1) >= 2
+      high_authority? =
+        Map.get(@family_authority, rule.family, 15) >= @disagreement_authority_threshold
 
       class_conflict? =
         is_binary(rule.set["asset_class"]) and rule.set["asset_class"] != winning_class

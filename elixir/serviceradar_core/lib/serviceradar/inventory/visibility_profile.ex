@@ -27,6 +27,7 @@ defmodule ServiceRadar.Inventory.VisibilityProfile do
     :target_query,
     :priority,
     :capture_interfaces,
+    :capture_mode,
     :fingerprint,
     :dpi,
     :flow_attribution,
@@ -162,6 +163,13 @@ defmodule ServiceRadar.Inventory.VisibilityProfile do
       public? true
       default []
       description "Host network interfaces explicitly allowlisted for passive capture"
+    end
+
+    attribute :capture_mode, :atom do
+      allow_nil? true
+      public? true
+      constraints one_of: [:hypervisor_bridge, :span_mirror, :host_local]
+      description "Optional operator guidance hint describing passive capture vantage mode"
     end
 
     attribute :dpi, :map do
