@@ -124,6 +124,10 @@ func (s supervisor) run(ctx context.Context, root, config string) error {
 		}
 
 		started := s.now()
+		if next.commandID != "" && !started.Before(next.deadline) {
+			// The retry delay crossed the deadline. Recover before launching again.
+			continue
+		}
 		err = next.launch(ctx, root, config, s.now)
 		if ctx.Err() != nil {
 			return nil

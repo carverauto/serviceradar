@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/agent"
@@ -177,6 +178,24 @@ func TestPendingUptimeDoesNotResetFailedStartBudget(t *testing.T) {
 	mustSucceed(t, err)
 	if report == nil || report.Payload["status"] != "rolled_back" || report.Success {
 		t.Fatalf("unexpected rollback report: %+v", report)
+	}
+}
+
+func TestRollbackDeadlineDuringRetryDelay(t *testing.T) {
+	dir, root, config := setupFixture(t, confirmedCrashCase)
+	synctest.Test(t, func(t *testing.T) {
+		// Both executables exit immediately. Only the retry delay advances
+		// the virtual clock, reaching the deadline before the second start.
+		mustSucceed(t, activate(dir, activationArgs("1s")))
+		if err := newSupervisor().run(t.Context(), root, config); !errors.Is(err, errRestartLimit) {
+			t.Fatalf("expected previous release to exhaust its restart budget, got %v", err)
+		}
+	})
+	launches, err := os.ReadFile(filepath.Join(dir, "starts"))
+	mustSucceed(t, err)
+	starts := strings.Fields(string(launches))
+	if len(starts) < 2 || starts[0] != candidate || starts[1] != seedVersion {
+		t.Fatalf("expected immediate rollback after one candidate start, got %v", starts)
 	}
 }
 
