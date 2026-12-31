@@ -75,18 +75,22 @@ in CNPG and, when enabled, StarRocks. It waits until all connected Core nodes
 support the repair and the one-hour grace period has passed. New traps keep
 using the binary pipeline described above.
 
-While cleanup runs, SRQL masks trap communities in logs, promoted events,
-refused-community messages and alert grouping fields even when optional
-redaction is off. The cleanup leaves configured device credentials intact.
+SRQL masks trap communities in logs, promoted events, refused-community
+messages and alert grouping fields even when optional redaction is off.
+This includes serialized traps embedded in text and identifiable copies
+within the same result row. The cleanup leaves configured device credentials
+intact.
 
 The job replaces communities and identifiable copies with `[REDACTED]` in
 logs, events, alerts, notifications and saved action records. It also masks
 grouping keys and regenerates affected delivery keys when possible. A changed
 historical document may have other credentials masked as on the log page.
 
-The job checks pending alert inputs and rule state without rewriting them
-so the evaluator can still match and recover open incidents. A community
-remaining in either prevents a clean result. Pending actions keep their
+The job checks pending alert inputs and historical rule state without
+rewriting them. The evaluator uses the original grouping to match and
+recover incidents, but masks the groups it saves in alerts and history.
+If the job finds a community in an input or state it cannot rewrite, it
+reports incomplete coverage while the copy remains. Pending actions keep their
 operator-supplied values. Review saved queries and rules that matched
 `attributes.snmp.community`, as those filters are not rewritten.
 

@@ -171,12 +171,18 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
     alerts = for n <- 1..3, do: insert_alert!(@text, "notice #{n}", %{})
     job = insert_job_at!("cnpg.logs")
 
-    # With no time to run, every run ends after one page of the sweep.
-    for count <- 1..3 do
+    # The sweep can checkpoint on other tables before it reaches the first alert.
+    step = fn ->
       assert {:snooze, 60} = run(job, @later, page_rows: 1, run_ms: 0)
       refute inspect(reload(job).args) =~ @community
-      assert Enum.count(alerts, &(row("alerts", &1)["title"] == @redacted_text)) == count
       assert row("logs", log)["body"] == @text
+      Enum.count(alerts, &(row("alerts", &1)["title"] == @redacted_text))
+    end
+
+    assert Enum.any?(1..10, fn _run -> step.() == 1 end)
+
+    for count <- 2..3 do
+      assert step.() == count
     end
 
     assert {:snooze, 3600} = run(job, @later, page_rows: 1)

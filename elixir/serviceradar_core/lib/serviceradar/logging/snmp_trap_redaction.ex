@@ -13,10 +13,9 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   <oid> from <address>: ` that begin the text, and a longer text that another
   varbind of the trap shows, because a common word such as `public` is no secret there.
 
-  A log body may also hold a trap as serialized JSON. `redact_serialized/2`
-  decodes such a body, applies the decoded-value redaction once and re-encodes
-  it only when that changed something. A string inside the decoded structure is
-  redacted as text and is not decoded again.
+  `SnmpSerializedTrap` also recognizes JSON embedded in strings within nested
+  records, including group keys and notification summaries. Collect the original
+  trap text before masking so copies in other fields can still be identified.
 
   `ServiceRadar.Logging.SecretRedaction` is the public entry point; this module
   holds the parts that exist only for SNMP traps.
