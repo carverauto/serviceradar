@@ -280,6 +280,172 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGeneratorTest do
     end
   end
 
+  describe "compile_addon_config/3" do
+    @addon_site %{
+      id: "00000000-0000-4000-8000-000000000301",
+      name: "Edge Site Alpha",
+      slug: "edge-site-alpha"
+    }
+    @addon_leaf %{
+      upstream_url: "tls://nats-hub.example.test:7422",
+      local_listen: "0.0.0.0:4222"
+    }
+
+    test "compiles structured native add-on config with managed TLS paths and One-Path denies" do
+      assert {:ok, config} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 managed_component_id: "leaf-edge-site-alpha",
+                 jetstream_max_memory: "512M",
+                 jetstream_max_file: "4G",
+                 mqtt: %{enabled: true},
+                 direct_leaf_identities: [
+                   %{
+                     component_id: "addon-synthetic-01",
+                     partition_id: "partition-a",
+                     certificate_pem: "-----BEGIN CERTIFICATE-----synthetic",
+                     private_key_pem: "-----BEGIN PRIVATE KEY-----synthetic",
+                     scope: %{
+                       "publish" => ["events.otlp.metrics.>"],
+                       "subscribe" => ["_INBOX.>"]
+                     }
+                   }
+                 ]
+               )
+
+      assert config["server_name"] == "nats-edge-site-alpha"
+      assert config["jetstream_domain"] == "edge_00000000000040008000000000000301"
+      assert config["store_dir"] == "/var/lib/serviceradar/addons/nats-leaf/jetstream"
+      assert config["local_listen"] == "0.0.0.0:4222"
+      assert config["monitor_listen"] == "127.0.0.1:8222"
+      assert config["upstream_url"] == "tls://nats-hub.example.test:7422"
+      assert config["jetstream_max_memory"] == "512M"
+      assert config["jetstream_max_file"] == "4G"
+      assert config["account"] == "EDGE"
+      assert config["lame_duck_duration"] == "30s"
+      assert config["lame_duck_grace_period"] == "5s"
+      assert config["debug"] == false
+      assert config["verify_and_map"] == false
+      assert config["require_hybrid_kex"] == true
+      assert "logs.>" in config["deny_exports"]
+      assert "metrics.>" in config["deny_exports"]
+      refute Map.has_key?(config, "creds_content")
+      refute Map.has_key?(config, "creds_file")
+
+      assert config["local_tls"] == %{
+               "cert_file" =>
+                 "/etc/serviceradar/managed-components/leaf-edge-site-alpha/current/local_server/component.pem",
+               "key_file" =>
+                 "/etc/serviceradar/managed-components/leaf-edge-site-alpha/current/local_server/component-key.pem",
+               "ca_file" =>
+                 "/etc/serviceradar/managed-components/leaf-edge-site-alpha/current/local_server/root.pem"
+             }
+
+      assert config["upstream_tls"]["cert_file"] ==
+               "/etc/serviceradar/managed-components/leaf-edge-site-alpha/current/upstream_client/component.pem"
+
+      assert config["mqtt"]["port"] == 8883
+      assert config["mqtt"]["tls"] == true
+
+      assert [identity] = config["direct_leaf_identities"]
+      assert identity["component_id"] == "addon-synthetic-01"
+      assert identity["partition_id"] == "partition-a"
+      refute Map.has_key?(identity, "certificate_pem")
+      refute Map.has_key?(identity, "private_key_pem")
+    end
+
+    test "supports inline PEMs and creds_content and redacts secrets cleanly" do
+      fake_ca = "SYNTH-CA-PEM"
+      fake_cert = "SYNTH-CERT-PEM"
+      fake_key = "SYNTH-KEY-PEM"
+      fake_creds = "SYNTH-NKEY-CREDS"
+
+      assert {:ok, config} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 creds_content: fake_creds,
+                 local_tls: %{ca_pem: fake_ca, cert_pem: fake_cert, key_pem: fake_key},
+                 upstream_tls: %{ca_pem: fake_ca, cert_pem: fake_cert, key_pem: fake_key}
+               )
+
+      assert config["creds_content"] == fake_creds
+      assert config["local_tls"]["key_pem"] == fake_key
+
+      redacted = NatsLeafConfigGenerator.redact_addon_config(config)
+      assert redacted["creds_content"] == "[REDACTED]"
+
+      for tls_key <- ["local_tls", "upstream_tls"], field <- ["ca_pem", "cert_pem", "key_pem"] do
+        assert redacted[tls_key][field] == "[REDACTED]"
+      end
+
+      assert redacted["server_name"] == "nats-edge-site-alpha"
+    end
+
+    test "rejects mixed/partial TLS without echoing secret material, invalid limits, and non-loopback monitor" do
+      secret_marker = "SYNTHETIC-SECRET-DO-NOT-ECHO"
+
+      assert {:error, {:invalid_local_tls, msg}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 local_tls: %{
+                   cert_file: "/etc/nats/certs/nats-server.pem",
+                   key_pem: secret_marker
+                 }
+               )
+
+      assert msg =~ "mix"
+      refute msg =~ secret_marker
+
+      assert {:error, {:invalid_upstream_tls, partial_msg}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 upstream_tls: %{ca_pem: secret_marker, cert_pem: secret_marker}
+               )
+
+      assert partial_msg =~ "key_pem"
+      refute partial_msg =~ secret_marker
+
+      assert {:error, {:invalid_jetstream_max_file, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 jetstream_max_file: "0"
+               )
+
+      assert {:error, {:invalid_jetstream_max_memory, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 jetstream_max_memory: "unlimited"
+               )
+
+      assert {:error, {:invalid_monitor_listen, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 monitor_listen: "0.0.0.0:8222"
+               )
+
+      assert {:error, {:missing_site_id, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(
+                 %{name: "No ID", slug: "no-id"},
+                 @addon_leaf
+               )
+
+      assert {:error, {:invalid_mqtt, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 mqtt: %{enabled: true, tls: false}
+               )
+
+      assert {:error, {:invalid_credentials, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 creds_content: secret_marker,
+                 creds_file: "/etc/nats/creds/account.creds"
+               )
+
+      assert {:error, {:invalid_lame_duck_duration, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 lame_duck_duration: "15s"
+               )
+
+      assert {:error, {:invalid_lame_duck_grace_period, _}} =
+               NatsLeafConfigGenerator.compile_addon_config(@addon_site, @addon_leaf,
+                 lame_duck_duration: "30s",
+                 lame_duck_grace_period: "30s"
+               )
+    end
+  end
+
   # Reads the top-level `mqtt { ... }` block of a generated NATS config into a
   # nested map of `key => value` strings, so assertions bind to that listener.
   defp mqtt_block(config) do

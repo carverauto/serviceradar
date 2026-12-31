@@ -31,6 +31,7 @@ defmodule ServiceRadar.Plugins.AddonStatus do
     :apply_error,
     :apply_disposition,
     :apply_observed_at,
+    :details,
     :reported_at
   ]
 
@@ -141,6 +142,13 @@ defmodule ServiceRadar.Plugins.AddonStatus do
     attribute :apply_observed_at, :utc_datetime_usec do
       public? true
       description "When the agent observed the apply/install failure."
+    end
+
+    attribute :details, :map do
+      allow_nil? false
+      default %{}
+      public? true
+      description "Bounded, secret-redacted health details reported by the add-on."
     end
 
     attribute :reported_at, :utc_datetime_usec do

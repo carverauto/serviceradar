@@ -134,4 +134,101 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLiveRenderTest do
       end
     end
   end
+
+  test "renders nats-leaf add-on health and storage states without raw JSON dumps" do
+    site = %EdgeSite{
+      id: "00000000-0000-4000-8000-000000000023",
+      name: "Edge Site Alpha",
+      slug: "edge-site-alpha",
+      status: :active,
+      deployment_status: "installed",
+      managed_component: %ManagedComponent{},
+      inserted_at: ~U[2026-01-01 00:00:00Z],
+      nats_leaf_server: %NatsLeafServer{
+        status: :connected,
+        upstream_url: "tls://nats-hub.example.test:7422",
+        provisioned_at: ~U[2026-01-02 03:04:05Z],
+        connected_at: ~U[2026-01-02 03:05:06Z]
+      }
+    }
+
+    wan_outage_addon = %{
+      agent_uid: "agent-edge-alpha",
+      status: "running",
+      active: true,
+      jetstream_ready: true,
+      upstream_connected: false,
+      store_dir: "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+      file_store_bytes: 5_242_880,
+      memory_store_bytes: 262_144,
+      store_dir_bytes: 5_242_880,
+      leaf_remotes: 1,
+      version: "0.1.0",
+      arch: "amd64",
+      restart_count: 0,
+      degradation_reason: nil,
+      last_health_at: ~U[2026-01-02 03:06:00Z],
+      reported_at: ~U[2026-01-02 03:06:00Z]
+    }
+
+    index_html =
+      render_component(&Index.render/1,
+        flash: %{},
+        current_scope: %{
+          user: %{email: "operator@example.com", role: :admin, timezone: "Etc/UTC"}
+        },
+        settings_active_view: nil,
+        settings_active_category: nil,
+        settings_breadcrumbs: [],
+        settings_nav_tree: %{categories: [], groups: []},
+        settings_palette: [],
+        settings_stats: [],
+        sites: [site],
+        nats_leaf_addon_statuses: %{site.id => wan_outage_addon},
+        filter_status: nil,
+        show_create_modal: false
+      )
+
+    assert index_html =~ "Running (Upstream Disconnected)"
+    assert index_html =~ "JS: ready"
+    assert index_html =~ "5.0 MiB"
+    refute index_html =~ "\"jetstream_ready\""
+
+    stopped_addon = %{
+      wan_outage_addon
+      | status: "stopped",
+        active: false,
+        jetstream_ready: false,
+        upstream_connected: false,
+        degradation_reason: "port 4222 already in use by legacy serviceradar-nats"
+    }
+
+    show_html =
+      render_component(&Show.render/1,
+        flash: %{},
+        current_scope: %{
+          user: %{email: "operator@example.com", role: :admin, timezone: "Etc/UTC"}
+        },
+        settings_active_view: nil,
+        settings_active_category: nil,
+        settings_breadcrumbs: [],
+        settings_nav_tree: %{categories: [], groups: []},
+        settings_palette: [],
+        settings_stats: [],
+        site: site,
+        leaf_server: site.nats_leaf_server,
+        nats_leaf_addon: stopped_addon,
+        collectors: [],
+        collectors_enabled: true
+      )
+
+    doc = LazyHTML.from_fragment(show_html)
+    assert LazyHTML.query(doc, "#nats-leaf-addon-status-card") != []
+    assert show_html =~ "Stopped"
+    assert show_html =~ "Not ready"
+    assert show_html =~ "Disconnected"
+    assert show_html =~ "/var/lib/serviceradar/addons/nats-leaf/jetstream"
+    assert show_html =~ "port 4222 already in use by legacy serviceradar-nats"
+    refute show_html =~ "\"file_store_bytes\""
+  end
 end

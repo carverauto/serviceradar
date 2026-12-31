@@ -24,6 +24,16 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Gnmi.DesiredStateBucket
 
+  @default_addon_store_dir "/var/lib/serviceradar/addons/nats-leaf/jetstream"
+  @default_monitor_listen "127.0.0.1:8222"
+  @default_lame_duck_duration "30s"
+  @default_lame_duck_grace_period "5s"
+  @default_creds_file "/etc/nats/creds/account.creds"
+  @positive_size_regex ~r/\A([1-9][0-9]*)(?:[KMGTPkmgtp]i?[Bb]?|[Bb])?\z/
+  @duration_regex ~r/\A([0-9]+)(ms|s|m|h)\z/
+  @min_lame_duck_ms 30_000
+  @loopback_hosts ["127.0.0.1", "::1", "localhost"]
+
   @doc """
   Generates the NATS leaf configuration for an edge site.
 
@@ -145,6 +155,453 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
     }
     """
   end
+
+  @doc """
+  Compiles a structured JSON-serializable configuration map for the `nats-leaf`
+  native add-on (`config.schema.json`).
+
+  Infrastructure credentials (`creds_content`, `local_tls.key_pem`,
+  `upstream_tls.key_pem`) are intended strictly for delivery over the agent's
+  mTLS `ControlStream` and must never be stored in CNPG user-credential tables.
+
+  Returns `{:ok, config}` or `{:error, {code, message}}` with secret material
+  never echoed in error text.
+  """
+  @spec compile_addon_config(map(), map(), keyword()) ::
+          {:ok, map()} | {:error, {atom(), String.t()}}
+  def compile_addon_config(edge_site, leaf_server, opts \\ [])
+
+  def compile_addon_config(edge_site, leaf_server, opts)
+      when is_map(edge_site) and is_map(leaf_server) and is_list(opts) do
+    with {:ok, domain} <- fetch_jetstream_domain(edge_site),
+         {:ok, server_name} <- fetch_server_name(edge_site),
+         {:ok, upstream_url} <- fetch_upstream_url(leaf_server),
+         {:ok, max_memory} <-
+           validate_positive_size(
+             Keyword.get(opts, :jetstream_max_memory, "1G"),
+             :jetstream_max_memory
+           ),
+         {:ok, max_file} <-
+           validate_positive_size(
+             Keyword.get(opts, :jetstream_max_file, "10G"),
+             :jetstream_max_file
+           ),
+         {:ok, monitor_listen} <-
+           validate_monitor_listen(
+             Keyword.get(opts, :monitor_listen, @default_monitor_listen),
+             Keyword.get(opts, :allow_non_loopback_monitor, false)
+           ),
+         {:ok, lame_duck_duration, lame_duck_ms} <-
+           validate_lame_duck_duration(
+             Keyword.get(opts, :lame_duck_duration, @default_lame_duck_duration)
+           ),
+         {:ok, lame_duck_grace_period} <-
+           validate_lame_duck_grace_period(
+             Keyword.get(opts, :lame_duck_grace_period, @default_lame_duck_grace_period),
+             lame_duck_ms
+           ),
+         {:ok, store_dir} <-
+           validate_store_dir(Keyword.get(opts, :store_dir, @default_addon_store_dir)),
+         managed_root = Keyword.get(opts, :managed_component_id),
+         local_tls_dir = managed_tls_dir(managed_root, "local_server"),
+         upstream_tls_dir = managed_tls_dir(managed_root, "upstream_client"),
+         {:ok, local_tls} <-
+           compile_tls_block(
+             Keyword.get(opts, :local_tls),
+             default_local_tls_paths(local_tls_dir),
+             :local_tls
+           ),
+         {:ok, upstream_tls} <-
+           compile_tls_block(
+             Keyword.get(opts, :upstream_tls),
+             default_upstream_tls_paths(upstream_tls_dir),
+             :upstream_tls
+           ),
+         {:ok, mqtt} <-
+           compile_mqtt_block(
+             Keyword.get(opts, :mqtt) || map_value(leaf_server, :mqtt),
+             local_tls_dir
+           ),
+         {:ok, creds_fields} <- compile_creds_fields(opts) do
+      local_listen =
+        if managed_root do
+          Keyword.get(opts, :local_listen, "0.0.0.0:4222")
+        else
+          Keyword.get(
+            opts,
+            :local_listen,
+            map_value(leaf_server, :local_listen) || "0.0.0.0:4222"
+          )
+        end
+
+      require_hybrid_kex =
+        Keyword.get(
+          opts,
+          :require_hybrid_kex,
+          Application.get_env(:serviceradar, :nats_leaf_require_hybrid_kex, true)
+        )
+
+      allow_non_loopback_monitor = Keyword.get(opts, :allow_non_loopback_monitor, false) == true
+      verify_and_map = Keyword.get(opts, :verify_and_map, is_nil(managed_root)) == true
+      account = Keyword.get(opts, :account, if(managed_root, do: "EDGE"))
+
+      direct_leaf_identities =
+        opts
+        |> Keyword.get(:direct_leaf_identities, [])
+        |> normalize_direct_leaf_identities()
+
+      base =
+        %{
+          "server_name" => server_name,
+          "jetstream_domain" => domain,
+          "store_dir" => store_dir,
+          "local_listen" => local_listen,
+          "monitor_listen" => monitor_listen,
+          "upstream_url" => upstream_url,
+          "jetstream_max_memory" => max_memory,
+          "jetstream_max_file" => max_file,
+          "deny_exports" => ManagedComponentNatsPermissions.raw_telemetry_subjects(),
+          "lame_duck_duration" => lame_duck_duration,
+          "lame_duck_grace_period" => lame_duck_grace_period,
+          "debug" => Keyword.get(opts, :debug, false) == true,
+          "verify_and_map" => verify_and_map,
+          "require_hybrid_kex" => require_hybrid_kex != false,
+          "local_tls" => local_tls,
+          "upstream_tls" => upstream_tls
+        }
+        |> Map.merge(creds_fields)
+        |> maybe_put_true("allow_non_loopback_monitor", allow_non_loopback_monitor)
+        |> maybe_put_present("account", account)
+        |> maybe_put_non_empty_list("direct_leaf_identities", direct_leaf_identities)
+        |> maybe_put_present("mqtt", mqtt)
+
+      {:ok, base}
+    end
+  end
+
+  def compile_addon_config(_edge_site, _leaf_server, _opts) do
+    {:error, {:invalid_input, "edge_site and leaf_server must be maps"}}
+  end
+
+  @doc """
+  Redacts inline infrastructure credential fields (`creds_content`, `*_pem`) from
+  a compiled `nats-leaf` add-on config map for safe logging, inspection, or API
+  metadata projection.
+  """
+  @spec redact_addon_config(map()) :: map()
+  def redact_addon_config(config) when is_map(config) do
+    config
+    |> redact_top_level_key("creds_content")
+    |> redact_nested_tls("local_tls")
+    |> redact_nested_tls("upstream_tls")
+  end
+
+  defp redact_top_level_key(map, key) do
+    case Map.get(map, key) do
+      value when is_binary(value) and value != "" -> Map.put(map, key, "[REDACTED]")
+      _ -> map
+    end
+  end
+
+  defp redact_nested_tls(map, tls_key) do
+    case Map.get(map, tls_key) do
+      tls when is_map(tls) ->
+        redacted =
+          Enum.reduce(["ca_pem", "cert_pem", "key_pem"], tls, fn field, acc ->
+            redact_top_level_key(acc, field)
+          end)
+
+        Map.put(map, tls_key, redacted)
+
+      _ ->
+        map
+    end
+  end
+
+  defp managed_tls_dir(nil, _role), do: nil
+
+  defp managed_tls_dir(managed_root, role) when is_binary(managed_root) and managed_root != "",
+    do: "/etc/serviceradar/managed-components/#{managed_root}/current/#{role}"
+
+  defp managed_tls_dir(_managed_root, _role), do: nil
+
+  defp default_local_tls_paths(nil) do
+    %{
+      "cert_file" => "/etc/nats/certs/nats-server.pem",
+      "key_file" => "/etc/nats/certs/nats-server-key.pem",
+      "ca_file" => "/etc/nats/certs/ca-chain.pem"
+    }
+  end
+
+  defp default_local_tls_paths(dir) do
+    %{
+      "cert_file" => dir <> "/component.pem",
+      "key_file" => dir <> "/component-key.pem",
+      "ca_file" => dir <> "/root.pem"
+    }
+  end
+
+  defp default_upstream_tls_paths(nil) do
+    %{
+      "cert_file" => "/etc/nats/certs/nats-leaf.pem",
+      "key_file" => "/etc/nats/certs/nats-leaf-key.pem",
+      "ca_file" => "/etc/nats/certs/ca-chain.pem"
+    }
+  end
+
+  defp default_upstream_tls_paths(dir), do: default_local_tls_paths(dir)
+
+  defp fetch_jetstream_domain(edge_site) do
+    case map_value(edge_site, :id) do
+      id when is_binary(id) and id != "" ->
+        {:ok, ManagedComponentNatsPermissions.jetstream_domain(id)}
+
+      _ ->
+        {:error,
+         {:missing_site_id,
+          "edge_site must include a non-empty :id to derive a unique JetStream domain"}}
+    end
+  end
+
+  defp fetch_server_name(edge_site) do
+    case map_value(edge_site, :slug) do
+      slug when is_binary(slug) and slug != "" -> {:ok, "nats-#{slug}"}
+      _ -> {:error, {:missing_site_slug, "edge_site must include a non-empty :slug"}}
+    end
+  end
+
+  defp fetch_upstream_url(leaf_server) do
+    case map_value(leaf_server, :upstream_url) do
+      url when is_binary(url) and url != "" ->
+        case URI.parse(url) do
+          %URI{scheme: scheme, host: host, userinfo: nil}
+          when scheme in ["tls", "nats"] and is_binary(host) and host != "" ->
+            {:ok, url}
+
+          _ ->
+            {:error,
+             {:invalid_upstream_url,
+              "upstream_url must be a tls:// or nats:// URL without userinfo"}}
+        end
+
+      _ ->
+        {:error, {:missing_upstream_url, "leaf_server must include a non-empty :upstream_url"}}
+    end
+  end
+
+  defp validate_positive_size(value, _field) when is_integer(value) and value > 0,
+    do: {:ok, value}
+
+  defp validate_positive_size(value, field) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if Regex.match?(@positive_size_regex, trimmed) do
+      {:ok, trimmed}
+    else
+      {:error, {:"invalid_#{field}", "#{field} must be a finite positive NATS size"}}
+    end
+  end
+
+  defp validate_positive_size(_value, field) do
+    {:error, {:"invalid_#{field}", "#{field} must be a finite positive NATS size"}}
+  end
+
+  defp validate_lame_duck_duration(value) do
+    case parse_duration_ms(value) do
+      {:ok, trimmed, ms} when ms >= @min_lame_duck_ms ->
+        {:ok, trimmed, ms}
+
+      _ ->
+        {:error,
+         {:invalid_lame_duck_duration,
+          "lame_duck_duration must be at least 30s (nats-server minimum)"}}
+    end
+  end
+
+  defp validate_lame_duck_grace_period(value, lame_duck_ms) do
+    case parse_duration_ms(value) do
+      {:ok, trimmed, ms} when ms >= 0 and ms < lame_duck_ms ->
+        {:ok, trimmed}
+
+      {:ok, _trimmed, _ms} ->
+        {:error,
+         {:invalid_lame_duck_grace_period,
+          "lame_duck_grace_period must be less than lame_duck_duration"}}
+
+      :error ->
+        {:error,
+         {:invalid_lame_duck_grace_period,
+          "lame_duck_grace_period must be a non-negative duration string"}}
+    end
+  end
+
+  defp parse_duration_ms(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case Regex.run(@duration_regex, trimmed) do
+      [_, num_str, unit] ->
+        num = String.to_integer(num_str)
+        {:ok, trimmed, num * unit_to_ms(unit)}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_duration_ms(_value), do: :error
+
+  defp unit_to_ms("ms"), do: 1
+  defp unit_to_ms("s"), do: 1_000
+  defp unit_to_ms("m"), do: 60_000
+  defp unit_to_ms("h"), do: 3_600_000
+
+  defp validate_store_dir(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if String.starts_with?(trimmed, "/") and not String.contains?(trimmed, "..") do
+      {:ok, trimmed}
+    else
+      {:error, {:invalid_store_dir, "store_dir must be an absolute path without '..'"}}
+    end
+  end
+
+  defp validate_store_dir(_value) do
+    {:error, {:invalid_store_dir, "store_dir must be an absolute path without '..'"}}
+  end
+
+  defp validate_monitor_listen(value, allow_non_loopback) when is_binary(value) do
+    trimmed = String.trim(value)
+    {host, port_str} = split_listen(trimmed)
+
+    with true <- trimmed != "",
+         {port, ""} when port in 1..65_535 <- Integer.parse(port_str),
+         true <- allow_non_loopback == true or host in @loopback_hosts do
+      {:ok, trimmed}
+    else
+      _ ->
+        {:error,
+         {:invalid_monitor_listen,
+          "monitor_listen must bind to a loopback host:port (e.g. 127.0.0.1:8222)"}}
+    end
+  end
+
+  defp validate_monitor_listen(_value, _allow_non_loopback) do
+    {:error,
+     {:invalid_monitor_listen,
+      "monitor_listen must bind to a loopback host:port (e.g. 127.0.0.1:8222)"}}
+  end
+
+  defp compile_tls_block(nil, defaults, _field), do: {:ok, defaults}
+
+  defp compile_tls_block(tls, _defaults, field) when is_map(tls) do
+    pem_fields = [
+      {"ca_pem", present_string(map_value(tls, :ca_pem))},
+      {"cert_pem", present_string(map_value(tls, :cert_pem))},
+      {"key_pem", present_string(map_value(tls, :key_pem))}
+    ]
+
+    file_fields = [
+      {"ca_file", present_string(map_value(tls, :ca_file))},
+      {"cert_file", present_string(map_value(tls, :cert_file))},
+      {"key_file", present_string(map_value(tls, :key_file))}
+    ]
+
+    has_pem? = Enum.any?(pem_fields, fn {_k, v} -> not is_nil(v) end)
+    has_file? = Enum.any?(file_fields, fn {_k, v} -> not is_nil(v) end)
+
+    cond do
+      has_pem? and has_file? ->
+        {:error,
+         {:"invalid_#{field}", "#{field} must not mix inline *_pem fields with *_file paths"}}
+
+      has_pem? ->
+        complete_tls_fields(pem_fields, field, "inline PEM")
+
+      has_file? ->
+        complete_tls_fields(file_fields, field, "file path")
+
+      true ->
+        {:error, {:"invalid_#{field}", "#{field} must supply complete ca/cert/key fields"}}
+    end
+  end
+
+  defp compile_tls_block(_tls, _defaults, field) do
+    {:error, {:"invalid_#{field}", "#{field} must be a map"}}
+  end
+
+  defp complete_tls_fields(pairs, field, kind) do
+    missing = for {key, nil} <- pairs, do: key
+
+    if missing == [] do
+      {:ok, Map.new(pairs)}
+    else
+      {:error,
+       {:"invalid_#{field}",
+        "#{field} #{kind} configuration missing required fields: #{Enum.join(missing, ", ")}"}}
+    end
+  end
+
+  defp compile_creds_fields(opts) do
+    creds_content = present_string(Keyword.get(opts, :creds_content))
+    creds_file = present_string(Keyword.get(opts, :creds_file))
+    with_credentials = Keyword.get(opts, :with_credentials, false) == true
+
+    cond do
+      creds_content && creds_file ->
+        {:error, {:invalid_credentials, "specify either creds_content or creds_file, not both"}}
+
+      creds_content ->
+        {:ok, %{"creds_content" => creds_content}}
+
+      creds_file ->
+        {:ok, %{"creds_file" => creds_file}}
+
+      with_credentials ->
+        {:ok, %{"creds_file" => @default_creds_file}}
+
+      true ->
+        {:ok, %{}}
+    end
+  end
+
+  defp compile_mqtt_block(nil, _local_tls), do: {:ok, nil}
+
+  defp compile_mqtt_block(mqtt, local_tls) when is_map(mqtt) do
+    case normalize_mqtt_config(mqtt, local_tls) do
+      {:ok, nil} -> {:ok, nil}
+      {:ok, normalized} -> {:ok, normalized}
+      {:error, msg} -> {:error, {:invalid_mqtt, msg}}
+    end
+  end
+
+  defp compile_mqtt_block(_mqtt, _local_tls), do: {:ok, nil}
+
+  defp normalize_direct_leaf_identities(identities) when is_list(identities) do
+    identities
+    |> Enum.map(&normalize_direct_leaf_identity/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp normalize_direct_leaf_identities(_identities), do: []
+
+  defp present_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp present_string(_value), do: nil
+
+  defp maybe_put_true(map, key, true), do: Map.put(map, key, true)
+  defp maybe_put_true(map, _key, _value), do: map
+
+  defp maybe_put_present(map, _key, nil), do: map
+  defp maybe_put_present(map, _key, ""), do: map
+  defp maybe_put_present(map, key, value), do: Map.put(map, key, value)
+
+  defp maybe_put_non_empty_list(map, _key, []), do: map
+  defp maybe_put_non_empty_list(map, key, list), do: Map.put(map, key, list)
 
   @doc """
   JetStream mirror configuration for `KV_serviceradar-gnmi-desired` on an edge
@@ -295,71 +752,98 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
   defp render_mqtt_listener(nil, _local_tls), do: ""
 
   defp render_mqtt_listener(mqtt, local_tls) when is_map(mqtt) do
-    enabled = map_bool(mqtt, :enabled, false)
+    case normalize_mqtt_config(mqtt, local_tls) do
+      {:ok, nil} ->
+        ""
 
-    if enabled do
-      port = map_value(mqtt, :port) || 8883
-      tls_enabled = map_bool(mqtt, :tls, true)
-      allow_insecure = map_bool(mqtt, :allow_insecure_plaintext, false)
+      {:ok, %{"tls" => true} = normalized} ->
+        tls_block = """
+            tls {
+                cert_file: #{nats_string(normalized["cert_file"])}
+                key_file: #{nats_string(normalized["key_file"])}
+                ca_file: #{nats_string(normalized["ca_file"])}
+                verify: true
+                verify_and_map: true
+            }
+        """
 
-      validate_mqtt_options!(port, tls_enabled, allow_insecure)
+        """
 
-      cert_file =
-        map_value(mqtt, :cert_file) ||
-          if(local_tls,
-            do: local_tls <> "/component.pem",
-            else: "/etc/nats/certs/nats-server.pem"
-          )
+        # Native MQTT 3.1.1 listener for site-local camera event push
+        mqtt {
+            port: #{normalized["port"]}
+        #{tls_block}}
+        """
 
-      key_file =
-        map_value(mqtt, :key_file) ||
-          if(local_tls,
-            do: local_tls <> "/component-key.pem",
-            else: "/etc/nats/certs/nats-server-key.pem"
-          )
+      {:ok, normalized} ->
+        """
 
-      ca_file =
-        map_value(mqtt, :ca_file) ||
-          if(local_tls, do: local_tls <> "/root.pem", else: "/etc/nats/certs/ca-chain.pem")
+        # Native MQTT 3.1.1 listener for site-local camera event push
+        mqtt {
+            port: #{normalized["port"]}
+        }
+        """
 
-      tls_block =
-        if tls_enabled do
-          """
-              tls {
-                  cert_file: #{nats_string(cert_file)}
-                  key_file: #{nats_string(key_file)}
-                  ca_file: #{nats_string(ca_file)}
-                  verify: true
-                  verify_and_map: true
-              }
-          """
-        else
-          ""
-        end
-
-      """
-
-      # Native MQTT 3.1.1 listener for site-local camera event push
-      mqtt {
-          port: #{port}
-      #{tls_block}}
-      """
-    else
-      ""
+      {:error, message} ->
+        raise ArgumentError, message
     end
   end
 
   defp render_mqtt_listener(_mqtt, _local_tls), do: ""
 
-  defp validate_mqtt_options!(port, tls_enabled, allow_insecure) do
-    if not (is_integer(port) and port >= 1 and port <= 65_535) do
-      raise ArgumentError,
-            "mqtt port must be an integer between 1 and 65535, got: #{inspect(port)}"
-    end
+  defp normalize_mqtt_config(mqtt, local_tls) when is_map(mqtt) do
+    if map_bool(mqtt, :enabled, false) do
+      port = map_value(mqtt, :port) || 8883
+      tls_enabled = map_bool(mqtt, :tls, true)
+      allow_insecure = map_bool(mqtt, :allow_insecure_plaintext, false)
 
-    if not tls_enabled and not allow_insecure do
-      raise ArgumentError,
-            "mqtt tls: false requires explicit allow_insecure_plaintext: true (lab-only)"
+      cond do
+        not (is_integer(port) and port >= 1 and port <= 65_535) ->
+          {:error, "mqtt port must be an integer between 1 and 65535, got: #{inspect(port)}"}
+
+        not tls_enabled and not allow_insecure ->
+          {:error, "mqtt tls: false requires explicit allow_insecure_plaintext: true (lab-only)"}
+
+        tls_enabled ->
+          cert_file =
+            map_value(mqtt, :cert_file) ||
+              if(local_tls,
+                do: local_tls <> "/component.pem",
+                else: "/etc/nats/certs/nats-server.pem"
+              )
+
+          key_file =
+            map_value(mqtt, :key_file) ||
+              if(local_tls,
+                do: local_tls <> "/component-key.pem",
+                else: "/etc/nats/certs/nats-server-key.pem"
+              )
+
+          ca_file =
+            map_value(mqtt, :ca_file) ||
+              if(local_tls, do: local_tls <> "/root.pem", else: "/etc/nats/certs/ca-chain.pem")
+
+          {:ok,
+           %{
+             "enabled" => true,
+             "port" => port,
+             "tls" => true,
+             "cert_file" => cert_file,
+             "key_file" => key_file,
+             "ca_file" => ca_file
+           }}
+
+        true ->
+          {:ok,
+           %{
+             "enabled" => true,
+             "port" => port,
+             "tls" => false,
+             "allow_insecure_plaintext" => true
+           }}
+      end
+    else
+      {:ok, nil}
     end
   end
 
@@ -420,39 +904,56 @@ defmodule ServiceRadar.Edge.NatsLeafConfigGenerator do
 
   def render_direct_leaf_authorization(_identities), do: ""
 
-  defp render_direct_leaf_user(identity) when is_map(identity) do
-    component_id = map_value(identity, :component_id)
-    partition_id = map_value(identity, :partition_id)
-    scope = map_value(identity, :scope)
+  defp render_direct_leaf_user(identity) do
+    case normalize_direct_leaf_identity(identity) do
+      %{
+        "component_id" => component_id,
+        "partition_id" => partition_id,
+        "scope" => %{"publish" => publish, "subscribe" => subscribe}
+      } ->
+        cn = "CN=#{component_id}.#{partition_id}.serviceradar"
 
-    with component_id when is_binary(component_id) <- component_id,
-         partition_id when is_binary(partition_id) <- partition_id,
-         scope when is_map(scope) <- scope,
+        String.trim("""
+            {
+                user: #{nats_string(cn)}
+                permissions: {
+                    publish: {
+                        allow: #{nats_strings(publish)}
+                        deny: ["$SYS.>", "_INBOX.>"]
+                    }
+                    subscribe: {
+                        allow: #{nats_strings(subscribe)}
+                        deny: ["$SYS.>"]
+                    }
+                }
+            }
+        """)
+
+      nil ->
+        nil
+    end
+  end
+
+  defp normalize_direct_leaf_identity(identity) when is_map(identity) do
+    with component_id when is_binary(component_id) <- map_value(identity, :component_id),
+         partition_id when is_binary(partition_id) <- map_value(identity, :partition_id),
+         scope when is_map(scope) <- map_value(identity, :scope),
          publish when is_list(publish) <- map_value(scope, :publish),
          subscribe when is_list(subscribe) <- map_value(scope, :subscribe) do
-      cn = "CN=#{component_id}.#{partition_id}.serviceradar"
-
-      String.trim("""
-          {
-              user: #{nats_string(cn)}
-              permissions: {
-                  publish: {
-                      allow: #{nats_strings(publish)}
-                      deny: ["$SYS.>", "_INBOX.>"]
-                  }
-                  subscribe: {
-                      allow: #{nats_strings(subscribe)}
-                      deny: ["$SYS.>"]
-                  }
-              }
-          }
-      """)
+      %{
+        "component_id" => component_id,
+        "partition_id" => partition_id,
+        "scope" => %{
+          "publish" => Enum.map(publish, &to_string/1),
+          "subscribe" => Enum.map(subscribe, &to_string/1)
+        }
+      }
     else
       _ -> nil
     end
   end
 
-  defp render_direct_leaf_user(_identity), do: nil
+  defp normalize_direct_leaf_identity(_identity), do: nil
 
   defp nats_strings(values), do: values |> Enum.map_join(", ", &nats_string/1) |> then(&"[#{&1}]")
   defp nats_string(value), do: Jason.encode!(to_string(value))

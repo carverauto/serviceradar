@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Edge.EdgeSiteBundles
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.ManagedDeploymentComponents
 
@@ -34,7 +35,8 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
         |> Ash.Query.sort(inserted_at: :desc)
 
       with {:ok, sites} <- Ash.read(query, actor: actor(conn)) do
-        json(conn, %{data: Enum.map(sites, &site_to_json/1)})
+        addon_statuses = NatsLeafAddonStatus.load_by_site(sites, actor: actor(conn))
+        json(conn, %{data: Enum.map(sites, &site_to_json(&1, Map.get(addon_statuses, &1.id)))})
       end
     end
   end
@@ -67,7 +69,8 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
   def show(conn, %{"id" => id}) do
     with :ok <- authorize(conn),
          {:ok, site} <- load_site(id, conn) do
-      json(conn, %{data: site_to_json(site)})
+      addon_statuses = NatsLeafAddonStatus.load_by_site([site], actor: actor(conn))
+      json(conn, %{data: site_to_json(site, Map.get(addon_statuses, site.id))})
     end
   end
 
@@ -121,7 +124,7 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
   end
 
   @doc false
-  def site_to_json(site) do
+  def site_to_json(site, addon_status \\ nil) do
     %{
       id: site.id,
       name: site.name,
@@ -132,6 +135,7 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
       managed: ManagedDeploymentComponents.managed?(site),
       nats_leaf_url: site.nats_leaf_url,
       leaf_server: leaf_server_to_json(site.nats_leaf_server),
+      nats_leaf_addon: NatsLeafAddonStatus.project(addon_status),
       inserted_at: site.inserted_at
     }
   end
