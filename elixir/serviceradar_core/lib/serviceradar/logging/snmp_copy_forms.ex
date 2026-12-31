@@ -118,8 +118,17 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   def count_words(redacted),
     do: redacted |> String.replace(SecretRedaction.redacted(), " ") |> String.split() |> length()
 
-  @doc "Masks copies in a stored text or an active rendered input."
-  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps) :: String.t()
+  @doc "Masks copies in stored text, an alert projection or an active rendered input."
+  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :alert | :traps) ::
+          String.t()
+  def redact_text(value, forms, pairs, :alert) do
+    # Match every group against the original display value. Replacing a
+    # shorter phrase first could hide the rest of an overlapping copy.
+    known = Enum.flat_map(forms, &copy_ranges(value, &1, form_kind(&1), :alert, false))
+    exact = Enum.flat_map(pairs, &alert_matches(value, &1))
+    TextMask.mask(value, known ++ exact, SecretRedaction.redacted())
+  end
+
   def redact_text(value, forms, pairs, scope) do
     value = Enum.reduce(forms, value, &redact(&2, &1, scope))
 
@@ -132,9 +141,17 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   defp unrestricted?(form), do: words(form) > 2 or SnmpSerializedTrap.serialized_form?(text(form))
 
   defp redact(value, form, scope) do
-    short? = scope != :all and not unrestricted?(form)
+    short? = scope == :traps and not unrestricted?(form)
     ranges = copy_ranges(value, form, form_kind(form), scope, short?)
     TextMask.mask(value, ranges, SecretRedaction.redacted())
+  end
+
+  defp alert_matches(_value, {form, redacted}) when form in ["", redacted], do: []
+
+  defp alert_matches(value, {form, redacted}) do
+    ranges = alert_pair_ranges(form, redacted)
+    kind = SnmpSerializedTrap.form_kind(form, ranges)
+    copy_ranges(value, {:exact, form, ranges}, kind, :alert, false)
   end
 
   defp redact_pair(value, form, redacted, scope) do
@@ -151,6 +168,44 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       true ->
         value
     end
+  end
+
+  defp alert_pair_ranges(form, redacted) do
+    marker = SecretRedaction.redacted()
+
+    exact_ranges(form, redacted, marker) ||
+      after_marker(form, redacted, marker) ||
+      exact_ranges(form, collapse_markers(redacted, marker), marker) ||
+      [{0, byte_size(form)}]
+  end
+
+  # A previously masked prefix can end immediately before the new mask.
+  # Only the alert projection has evidence of that whole original phrase.
+  defp after_marker(form, redacted, marker) do
+    prefix = :binary.longest_common_prefix([form, redacted])
+
+    with true <- prefix >= byte_size(marker),
+         true <- String.ends_with?(binary_part(form, 0, prefix), marker),
+         [_ | _] = ranges <- exact_ranges(from(form, prefix), from(redacted, prefix), marker) do
+      for {at, size} <- ranges, do: {prefix + at, size}
+    else
+      _ -> nil
+    end
+  end
+
+  defp exact_ranges(form, redacted, marker) do
+    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
+
+    if ranges != [] and TextMask.mask(form, ranges, marker) == redacted,
+      do: ranges
+  end
+
+  defp collapse_markers(text, marker) do
+    double = marker <> marker
+
+    if String.contains?(text, double),
+      do: text |> String.replace(double, marker) |> collapse_markers(marker),
+      else: text
   end
 
   defp redact_raw_pair(value, form, redacted) do
@@ -189,6 +244,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   defp purpose(_value, _form, _kind, :all), do: :stored
+  defp purpose(_value, _form, _kind, :alert), do: :alert
 
   # A complete body matched its own trap attributes. A phrase within an
   # action still needs the stricter checks on each destination field.
@@ -207,6 +263,12 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       end)
 
     SnmpSerializedTrap.form_kind(text(form), ranges)
+  end
+
+  defp matches(value, {:exact, text, ranges}) do
+    for {offset, _} <- TextMask.whole_words(value, [text], &TextMask.apart?/2),
+        {at, size} <- ranges,
+        do: {offset + at, size}
   end
 
   defp matches(value, {[{words, community} | _] = parts, tail, cut_words}) do
