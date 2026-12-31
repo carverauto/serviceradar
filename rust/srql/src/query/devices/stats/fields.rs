@@ -4,7 +4,7 @@ use super::super::filters::is_valid_jsonb_key;
 /// These mirror the sub-key filters in `filters/jsonb.rs`.
 const JSONB_GROUP_COLUMNS: [&str; 2] = ["tags", "metadata"];
 
-pub(in crate::query::devices) const SUPPORTED_GROUP_FIELDS: &str = "type, vendor_name, risk_level, availability, is_available, is_active, gateway_id, network, availability_changed_at, tags.<key>, metadata.<key>";
+pub(in crate::query::devices) const SUPPORTED_GROUP_FIELDS: &str = "type, vendor_name, risk_level, availability, is_available, is_active, gateway_id, network, availability_changed_at, classification_source, passive_os_family, ja4, hassh, confidence_tier, tags.<key>, metadata.<key>";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::query::devices) enum DeviceGroupField {
@@ -20,6 +20,11 @@ pub(in crate::query::devices) enum DeviceGroupField {
     Network,
     /// 5-minute UTC bucket derived from naive UTC `availability_changed_at`.
     AvailabilityChangedAt,
+    ClassificationSource,
+    PassiveOsFamily,
+    Ja4,
+    Hassh,
+    ConfidenceTier,
     /// A sub-key of a JSONB column, e.g. `tags.gate`. `key` is always validated
     /// by `is_valid_jsonb_key` before construction because it is interpolated
     /// into SQL rather than bound as a parameter.
@@ -43,6 +48,11 @@ impl DeviceGroupField {
             "availability_changed_at" | "availability_changed_at_5m" => {
                 return Some(Self::AvailabilityChangedAt);
             }
+            "classification_source" => return Some(Self::ClassificationSource),
+            "passive_os_family" => return Some(Self::PassiveOsFamily),
+            "ja4" => return Some(Self::Ja4),
+            "hassh" => return Some(Self::Hassh),
+            "confidence_tier" => return Some(Self::ConfidenceTier),
             _ => {}
         }
 
@@ -91,6 +101,21 @@ impl DeviceGroupField {
             Self::AvailabilityChangedAt => {
                 "date_bin('5 minutes'::interval, availability_changed_at AT TIME ZONE 'UTC', '1970-01-01 00:00:00+00'::timestamptz)".to_string()
             }
+            Self::ClassificationSource => {
+                "COALESCE(NULLIF(trim(metadata->>'classification_source'), ''), NULLIF(trim(metadata->'passive_classification'->>'source'), ''), 'Unknown')".to_string()
+            }
+            Self::PassiveOsFamily => {
+                "COALESCE(NULLIF(trim(os->'passive_fingerprint'->>'family'), ''), NULLIF(trim(metadata->'passive_fingerprint'->'os'->>'family'), ''), NULLIF(trim(metadata->'passive_fingerprint'->'tcp'->>'os_family'), ''), NULLIF(trim(metadata->>'passive_fingerprint.os.family'), ''), NULLIF(trim(metadata->>'passive_fingerprint.tcp.os_family'), ''), 'Unknown')".to_string()
+            }
+            Self::Ja4 => {
+                "COALESCE(NULLIF(trim(metadata->'passive_fingerprint'->'tls'->>'ja4'), ''), NULLIF(trim(metadata->>'passive_fingerprint.tls.ja4'), ''), 'Unknown')".to_string()
+            }
+            Self::Hassh => {
+                "COALESCE(NULLIF(trim(metadata->'passive_fingerprint'->'ssh'->>'hassh'), ''), NULLIF(trim(metadata->'passive_fingerprint'->'ssh'->>'hassh_server'), ''), NULLIF(trim(metadata->>'passive_fingerprint.ssh.hassh'), ''), 'Unknown')".to_string()
+            }
+            Self::ConfidenceTier => {
+                "COALESCE(NULLIF(trim(metadata->'classification_chain'->>'confidence_tier'), ''), 'Unknown')".to_string()
+            }
             // Devices missing the key group together under 'Unknown' rather
             // than being dropped, matching how `type` and `vendor_name` behave.
             Self::Jsonb { column, key } => {
@@ -110,6 +135,11 @@ impl DeviceGroupField {
             Self::GatewayId => "gateway_id".to_string(),
             Self::Network => "network".to_string(),
             Self::AvailabilityChangedAt => "availability_changed_at".to_string(),
+            Self::ClassificationSource => "classification_source".to_string(),
+            Self::PassiveOsFamily => "passive_os_family".to_string(),
+            Self::Ja4 => "ja4".to_string(),
+            Self::Hassh => "hassh".to_string(),
+            Self::ConfidenceTier => "confidence_tier".to_string(),
             Self::Jsonb { column, key } => format!("{column}.{key}"),
         }
     }
@@ -138,6 +168,26 @@ mod tests {
         assert_eq!(
             DeviceGroupField::from_str("VENDOR"),
             Some(DeviceGroupField::VendorName)
+        );
+        assert_eq!(
+            DeviceGroupField::from_str("classification_source"),
+            Some(DeviceGroupField::ClassificationSource)
+        );
+        assert_eq!(
+            DeviceGroupField::from_str("passive_os_family"),
+            Some(DeviceGroupField::PassiveOsFamily)
+        );
+        assert_eq!(
+            DeviceGroupField::from_str("JA4"),
+            Some(DeviceGroupField::Ja4)
+        );
+        assert_eq!(
+            DeviceGroupField::from_str("hassh"),
+            Some(DeviceGroupField::Hassh)
+        );
+        assert_eq!(
+            DeviceGroupField::from_str("confidence_tier"),
+            Some(DeviceGroupField::ConfidenceTier)
         );
     }
 

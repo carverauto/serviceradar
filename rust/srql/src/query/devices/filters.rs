@@ -7,6 +7,7 @@ mod ip;
 mod jsonb;
 mod merged_availability;
 mod params;
+mod passive_visibility;
 mod seen;
 mod text;
 
@@ -23,6 +24,7 @@ pub(super) use self::{
         summary_predicate as merged_availability_summary_predicate,
     },
     params::collect_filter_params,
+    passive_visibility::build_passive_predicate,
     seen::{build_grouped_timestamp_clause, first_seen_range},
 };
 
@@ -384,6 +386,19 @@ pub(super) fn apply_filter<'a>(
             } else {
                 query.filter(expr)
             };
+        }
+        // First-class passive visibility predicates (filters/passive_visibility.rs,
+        // shared with the bind collector and grouped stats).
+        "dpi_protocol"
+        | "ja4"
+        | "ja4s"
+        | "hassh"
+        | "passive_os"
+        | "classification_source"
+        | "unclassified" => {
+            if let Some(predicate) = build_passive_predicate(filter)? {
+                query = predicate.apply_to_query(query);
+            }
         }
         // Derived boolean: is this device part of an AWX inventory / ansible-capable?
         // Not backed by a single column; translated to the AWX_MANAGED_PREDICATE.

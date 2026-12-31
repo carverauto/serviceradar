@@ -1959,3 +1959,288 @@ fn devices_boolean_attribute_filters_reject_invalid_ops_and_values() {
         }
     }
 }
+
+#[test]
+fn devices_dpi_protocol_filter_handles_scalar_dotted_list_and_negation() {
+    let single = plan_for("in:devices dpi_protocol:TLS");
+    let (sql, params) = devices::to_sql_and_params(&single).expect("dpi_protocol scalar SQL");
+    assert!(
+        sql.contains("jsonb_exists_any(CASE WHEN jsonb_typeof(metadata -> 'dpi') = 'object'"),
+        "expected nested metadata.dpi existence check, got: {sql}"
+    );
+    assert!(
+        sql.contains("dpi.' || p.proto || '.last_observed_at")
+            && sql.contains("dpi.' || p.proto || '.count"),
+        "expected flat dpi key fallback, got: {sql}"
+    );
+    assert!(
+        matches!(
+            params.as_slice(),
+            [
+                BindParam::TextArray(a),
+                BindParam::TextArray(b),
+                ..
+            ] if a == &vec!["tls".to_string()] && b == &vec!["tls".to_string()]
+        ),
+        "expected normalized lowercase text arrays, got: {params:?}"
+    );
+
+    let list = plan_for("in:devices dpi_protocol:(modbus_tcp,GNMI.Candidate)");
+    let (list_sql, list_params) = devices::to_sql_and_params(&list).expect("dpi_protocol list SQL");
+    assert!(!list_sql.starts_with("NOT "));
+    assert!(
+        matches!(
+            list_params.as_slice(),
+            [BindParam::TextArray(a), BindParam::TextArray(b), ..]
+                if a == &vec!["modbus_tcp".to_string(), "gnmi.candidate".to_string()]
+                    && b == a
+        ),
+        "expected dotted protocol preserved and lowercased, got: {list_params:?}"
+    );
+
+    let negated = plan_for("in:devices !dpi_protocol:tls");
+    let (neg_sql, _neg_params) =
+        devices::to_sql_and_params(&negated).expect("negated dpi_protocol SQL");
+    assert!(
+        neg_sql.contains("NOT (jsonb_exists_any("),
+        "expected NULL-safe NOT wrapper, got: {neg_sql}"
+    );
+
+    let negated_list = plan_for("in:devices !dpi_protocol:(modbus_tcp,gnmi.candidate)");
+    let (neg_list_sql, _neg_list_params) =
+        devices::to_sql_and_params(&negated_list).expect("negated list dpi_protocol SQL");
+    assert!(
+        neg_list_sql.contains("NOT (jsonb_exists_any("),
+        "expected NULL-safe NOT wrapper for NOT IN, got: {neg_list_sql}"
+    );
+
+    let grouped = plan_for(
+        r#"in:devices dpi_protocol:(tls,gnmi.candidate) stats:"count() as count by classification_source""#,
+    );
+    let (grouped_sql, grouped_params) =
+        devices::to_sql_and_params(&grouped).expect("grouped stats dpi_protocol SQL");
+    assert!(
+        grouped_sql.contains("jsonb_exists_any(")
+            && !grouped_sql.contains(" ? ")
+            && !grouped_sql.contains(" ?| "),
+        "grouped stats must avoid bare ? operators, got: {grouped_sql}"
+    );
+    assert!(
+        grouped_sql.contains("$1") && grouped_sql.contains("$2"),
+        "expected rewritten placeholders $1/$2, got: {grouped_sql}"
+    );
+    assert_eq!(grouped_params.len(), 2, "got: {grouped_params:?}");
+
+    for invalid in [
+        "in:devices dpi_protocol:%tls%",
+        "in:devices dpi_protocol:>tls",
+        r#"in:devices dpi_protocol:"""#,
+    ] {
+        let plan = plan_for(invalid);
+        assert!(
+            devices::to_sql_and_params(&plan).is_err(),
+            "expected error for invalid query '{invalid}'"
+        );
+    }
+}
+
+#[test]
+fn devices_ja4_ja4s_and_classification_source_filters_support_exact_like_list_and_negation() {
+    let ja4_val = "t13d0000h2_000000000001_000000000002";
+    let ja4s_val = "t130200_0001_000000000003";
+
+    let plan = plan_for(&format!(
+        "in:devices ja4:{ja4_val} !ja4s:{ja4s_val} classification_source:(passive,snmp)"
+    ));
+    let (sql, params) = devices::to_sql_and_params(&plan).expect("passive scalar filters SQL");
+    assert!(
+        sql.contains("metadata -> 'passive_fingerprint' -> 'tls' ->> 'ja4'")
+            && sql.contains("metadata ->> 'passive_fingerprint.tls.ja4'"),
+        "expected nested + flat ja4 lookup, got: {sql}"
+    );
+    assert!(
+        sql.contains("metadata -> 'passive_fingerprint' -> 'tls' ->> 'ja4s'")
+            && sql.contains("IS NULL OR lower("),
+        "expected NULL-safe negated ja4s lookup, got: {sql}"
+    );
+    assert!(
+        sql.contains("metadata ->> 'classification_source'")
+            && sql.contains("metadata -> 'passive_classification' ->> 'source'"),
+        "expected classification_source lookup with fallback, got: {sql}"
+    );
+    assert!(
+        matches!(
+            params.as_slice(),
+            [
+                BindParam::Text(j4),
+                BindParam::Text(j4s),
+                BindParam::TextArray(sources),
+                ..
+            ] if j4 == ja4_val
+                && j4s == ja4s_val
+                && sources == &vec!["passive".to_string(), "snmp".to_string()]
+        ),
+        "unexpected params: {params:?}"
+    );
+
+    let wildcard = plan_for("in:devices ja4:% ja4s:% classification_source:snmp%");
+    let (wild_sql, wild_params) = devices::to_sql_and_params(&wildcard).expect("wildcard SQL");
+    assert!(
+        wild_sql.contains("ILIKE $1")
+            && wild_sql.contains("ILIKE $2")
+            && wild_sql.contains("ILIKE $3"),
+        "expected implicit LIKE promotion for ja4/ja4s/classification_source, got: {wild_sql}"
+    );
+    assert!(
+        matches!(
+            wild_params.as_slice(),
+            [
+                BindParam::Text(a),
+                BindParam::Text(b),
+                BindParam::Text(c),
+                ..
+            ] if a == "%" && b == "%" && c == "snmp%"
+        ),
+        "unexpected wildcard params: {wild_params:?}"
+    );
+}
+
+#[test]
+fn devices_hassh_and_passive_os_filters_check_all_candidate_paths() {
+    let hassh_val = "0123456789abcdef0123456789abcdef";
+    let plan = plan_for(&format!(
+        "in:devices hassh:{hassh_val} passive_os:%Embedded%"
+    ));
+    let (sql, params) = devices::to_sql_and_params(&plan).expect("hassh + passive_os SQL");
+    for needle in [
+        "metadata -> 'passive_fingerprint' -> 'ssh' ->> 'hassh'",
+        "metadata -> 'passive_fingerprint' -> 'ssh' ->> 'hassh_server'",
+        "metadata ->> 'passive_fingerprint.ssh.hassh'",
+        "os -> 'passive_fingerprint' ->> 'family'",
+        "os -> 'passive_fingerprint' ->> 'name'",
+        "metadata -> 'passive_fingerprint' -> 'os' ->> 'family'",
+        "metadata -> 'passive_fingerprint' -> 'os' ->> 'name'",
+        "metadata -> 'passive_fingerprint' -> 'tcp' ->> 'os_family'",
+        "metadata -> 'passive_fingerprint' -> 'tcp' ->> 'os_name'",
+        "metadata ->> 'passive_fingerprint.os.family'",
+        "metadata ->> 'passive_fingerprint.tcp.os_family'",
+    ] {
+        assert!(
+            sql.contains(needle),
+            "missing candidate path {needle}: {sql}"
+        );
+    }
+    assert!(
+        matches!(
+            params.as_slice(),
+            [BindParam::Text(h), BindParam::Text(os), ..]
+                if h == hassh_val && os == "%Embedded%"
+        ),
+        "unexpected params: {params:?}"
+    );
+
+    let negated = plan_for(&format!(
+        "in:devices !hassh:({hassh_val}) !passive_os:Linux"
+    ));
+    let (neg_sql, neg_params) =
+        devices::to_sql_and_params(&negated).expect("negated hassh/passive_os SQL");
+    assert_eq!(
+        neg_sql.matches("NOT EXISTS (SELECT 1 FROM unnest(").count(),
+        2,
+        "expected NULL-safe NOT EXISTS for both hassh and passive_os, got: {neg_sql}"
+    );
+    assert!(
+        matches!(
+            neg_params.as_slice(),
+            [BindParam::TextArray(hs), BindParam::Text(os), ..]
+                if hs == &vec![hassh_val.to_string()] && os == "Linux"
+        ),
+        "unexpected negated params: {neg_params:?}"
+    );
+}
+
+#[test]
+fn devices_unclassified_filter_is_null_safe_and_binds_nothing() {
+    let want_true = plan_for("in:devices unclassified:true");
+    let (true_sql, _) = devices::to_sql_and_params(&want_true).expect("unclassified:true SQL");
+    assert!(
+        true_sql.contains("COALESCE(type_id, 0) = 0")
+            && true_sql.contains("type IS NULL")
+            && true_sql.contains("trim(type) = ''")
+            && true_sql.contains("lower(trim(type)) = 'unknown'"),
+        "expected unclassified predicate, got: {true_sql}"
+    );
+    assert!(
+        !true_sql.contains("NOT (COALESCE(type_id, 0) = 0"),
+        "unclassified:true must not negate, got: {true_sql}"
+    );
+
+    let want_false = plan_for("in:devices unclassified:false");
+    let (false_sql, _) = devices::to_sql_and_params(&want_false).expect("unclassified:false SQL");
+    let bang_true = plan_for("in:devices !unclassified:true");
+    let (bang_sql, _) = devices::to_sql_and_params(&bang_true).expect("!unclassified:true SQL");
+    assert!(
+        false_sql.contains("NOT (COALESCE(type_id, 0) = 0"),
+        "expected negated predicate for unclassified:false, got: {false_sql}"
+    );
+    assert!(
+        bang_sql.contains("NOT (COALESCE(type_id, 0) = 0"),
+        "expected negated predicate for !unclassified:true, got: {bang_sql}"
+    );
+
+    let grouped =
+        plan_for(r#"in:devices unclassified:true stats:"count() as count by confidence_tier""#);
+    let (grouped_sql, grouped_params) =
+        devices::to_sql_and_params(&grouped).expect("grouped stats unclassified SQL");
+    assert!(
+        grouped_sql.contains("COALESCE(type_id, 0) = 0"),
+        "expected unclassified predicate in grouped stats, got: {grouped_sql}"
+    );
+    assert!(
+        grouped_params.is_empty(),
+        "unclassified must bind zero params, got: {grouped_params:?}"
+    );
+
+    for invalid in [
+        "in:devices unclassified:maybe",
+        "in:devices unclassified:(true,false)",
+        "in:devices unclassified:>true",
+    ] {
+        assert!(
+            devices::to_sql_and_params(&plan_for(invalid)).is_err(),
+            "expected error for '{invalid}'"
+        );
+    }
+}
+
+#[test]
+fn devices_stats_group_by_passive_visibility_dimensions_bucket_unknown() {
+    for (field, expected_fragment) in [
+        (
+            "classification_source",
+            "metadata->>'classification_source'",
+        ),
+        ("passive_os_family", "os->'passive_fingerprint'->>'family'"),
+        ("ja4", "metadata->'passive_fingerprint'->'tls'->>'ja4'"),
+        ("hassh", "metadata->'passive_fingerprint'->'ssh'->>'hassh'"),
+        (
+            "confidence_tier",
+            "metadata->'classification_chain'->>'confidence_tier'",
+        ),
+    ] {
+        let query = format!(r#"in:devices stats:"count() as count by {field}" limit:10"#);
+        let plan = plan_for(&query);
+        let (sql, params) =
+            devices::to_sql_and_params(&plan).unwrap_or_else(|err| panic!("{query}: {err}"));
+        assert!(
+            sql.contains(expected_fragment)
+                && sql.contains("'Unknown'")
+                && sql.contains(&format!("'{field}'")),
+            "expected Unknown-bucketed grouping for {field}, got: {sql}"
+        );
+        assert!(
+            params.is_empty(),
+            "unexpected params for {query}: {params:?}"
+        );
+    }
+}
