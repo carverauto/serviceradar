@@ -305,10 +305,12 @@ The release process checks the upload plan and draft in four steps:
    its sidecar. Prereleases omit both downloads, including numeric versions
    marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
    from an earlier attempt block publication.
-4. Before publication, finalization rechecks the draft's prerelease flag and
-   expected SPK and sidecar set. It compares the asset IDs, sizes and available
-   digests of the checksum manifest, signature bundle and any expected SPK pair
-   with the values recorded in step 3.
+4. Finalization runs the same draft check as step 3. It compares a digest
+   of the sorted package inventory (names, asset IDs, sizes and available
+   digests), including installers, provenance, sidecars, archives, the agent
+   manifest and both signed checksum files. This catches files removed or
+   replaced during a retry. Catalogs, security bundles and signing ledgers
+   arrive separately and do not change that digest.
 
 A failed check blocks publication.
 

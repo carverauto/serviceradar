@@ -1384,106 +1384,9 @@ jobs:
             echo "Unable to resolve draft release id for ${RELEASE_TAG}" >&2
             exit 1
           fi
-          if [[ "${PRERELEASE:-}" != "true" && "${PRERELEASE:-}" != "false" ]]; then
-            echo "Invalid prerelease mode for ${RELEASE_TAG}: ${PRERELEASE:-}" >&2
-            exit 1
-          fi
-          if ! jq -e --arg tag "${RELEASE_TAG}" --argjson pre "${PRERELEASE}" '
-            .tag_name == $tag and .draft == true and .prerelease == $pre
-          ' <<<"${response}" >/dev/null; then
-            echo "Draft release state or prerelease mode does not match ${RELEASE_TAG} (expected prerelease=${PRERELEASE})" >&2
-            exit 1
-          fi
-          printf 'Release asset summary for %s:\n' "$RELEASE_TAG"
-          echo "$response" | jq '.assets[]? | {name, size, download_count}'
-          required_assets=(
-            "serviceradar-agent_${VERSION}_amd64.deb"
-            "serviceradar-agent_${VERSION}_arm64.deb"
-            "serviceradar-agent_${VERSION}_linux_amd64.tar.gz"
-            "serviceradar-agent_${VERSION}_linux_arm64.tar.gz"
-            "terraform-provider-serviceradar_${VERSION}_linux_amd64.tar.gz"
-            "terraform-provider-serviceradar_${VERSION}_linux_arm64.tar.gz"
-            "serviceradar-agent-release-manifest.json"
-            "serviceradar-agent-release-manifest.sig"
-            "SHA256SUMS"
-            "SHA256SUMS.sigstore.json"
-            "docs-bundle-${VERSION}.tar"
-            "serviceradar-compose-${VERSION}.tar.gz"
-          )
-          spk=""
-          if [[ "${PRERELEASE}" != "true" && "${VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            spk="ServiceRadar-${VERSION}-0001.spk"
-            required_assets+=("${spk}" "${spk}.sha256")
-          fi
-          # A retried draft can still have SPKs outside the signed release plan.
-          unexpected=$(jq -r --arg spk "$spk" '
-            .assets[]?.name | select(endswith(".spk") or endswith(".spk.sha256"))
-            | select(. != $spk and . != ($spk + ".sha256"))
-          ' <<<"${response}")
-          if [[ -n "$unexpected" ]]; then
-            echo "Unexpected Synology release assets: $unexpected" >&2
-            exit 1
-          fi
-          if [[ "${MACOS_RESULT}" == "success" ]]; then
-            required_assets+=(
-              "serviceradar-agent_${VERSION}_darwin_arm64.pkg"
-              "serviceradar-agent_${VERSION}_darwin_arm64.provenance.json"
-            )
-          fi
-          for asset in "${required_assets[@]}"; do
-            if ! jq -e --arg name "${asset}" '
-              [.assets[]? | select(.name == $name)] | length == 1 and .[0].size > 0
-            ' <<<"${response}" >/dev/null; then
-              echo "Missing or duplicate required release asset, or empty file: ${asset}" >&2
-              exit 1
-            fi
-          done
-          for arch in x86_64 aarch64; do
-            count=$(jq --arg suffix ".${arch}.rpm" \
-              '[.assets[]? | select((.name | startswith("serviceradar-agent-")) and (.name | endswith($suffix)) and .size > 0)] | length' \
-              <<<"${response}")
-            if [[ "${count}" != 1 ]]; then
-              echo "Missing or duplicate agent RPM for ${arch}" >&2
-              exit 1
-            fi
-          done
-          # The publisher refuses to upload an installable without its checksum and
-          # compares the stored digests itself. This reads the draft once more, so a
-          # sidecar deleted or never stored still stops the release before finalize.
-          # Security bundles are attached by other workflows and are not matched here.
-          unchecked=$(jq -r '
-            [.assets[]? | select(.size > 0) | .name] as $names
-            | $names[]
-            | select(test("^serviceradar-.*\\.(deb|rpm|pkg|msi)$")
-                     or test("^(serviceradar-agent|terraform-provider-serviceradar)_.*_linux_[a-z0-9]+\\.tar\\.gz$")
-                     or test("^serviceradar-compose-.*\\.tar\\.gz$"))
-            | select(. as $name | ($names | index($name + ".sha256")) == null)
-          ' <<<"${response}")
-          if [[ -n "${unchecked}" ]]; then
-            echo "Release assets published without a .sha256 sidecar:" >&2
-            echo "${unchecked}" >&2
-            exit 1
-          fi
-          signed_plan_id="$(jq -r --arg spk "${spk}" '
-            . as $release
-            | (["SHA256SUMS", "SHA256SUMS.sigstore.json"] + (if $spk != "" then [$spk, ($spk + ".sha256")] else [] end))
-            | map(. as $name
-              | [$release.assets[]? | select(.name == $name)]
-              | if length == 1
-                   and ((.[0].size | type) == "number") and (.[0].size > 0)
-                   and ((.[0].id | type) == "number") and (.[0].id > 0) and (.[0].id == (.[0].id | floor))
-                   and (((.[0].digest // "") | type) == "string")
-                   and (((.[0].digest // "") | test("^(|[a-z0-9]+:[0-9a-fA-F]+)$"))) then
-                  "\($name)=\(.[0].id):\(.[0].size):\(.[0].digest // "")"
-                else
-                  error("invalid signed-plan asset: \($name)")
-                end
-            ) | join(",")
-          ' <<<"${response}")"
-          if [[ -z "${signed_plan_id}" ]]; then
-            echo "Unable to resolve signed release plan identity for ${RELEASE_TAG}" >&2
-            exit 1
-          fi
+          # Bind the verified files to this run. Parallel catalogs, security
+          # bundles and signing ledgers may still arrive before finalization.
+          signed_plan_id="$(jq -ceS -f build/release/draft_assets.jq <<<"$response" | sha256sum | cut -d' ' -f1)"
           echo "Verified required platform packages, runtimes, checksums, and signed agent manifest."
           printf 'release_id=%s\n' "${release_id}" >> "${GITHUB_OUTPUT}"
           printf 'signed_plan_id=%s\n' "${signed_plan_id}" >> "${GITHUB_OUTPUT}"
@@ -1604,21 +1507,9 @@ jobs:
             echo "Verified release id is invalid for ${RELEASE_TAG}: ${RELEASE_ID}" >&2
             exit 1
           fi
-          if [[ -z "${VERSION:-}" || "v${VERSION}" != "${RELEASE_TAG}" ]]; then
-            echo "Verified release version is invalid for ${RELEASE_TAG}: ${VERSION:-}" >&2
-            exit 1
-          fi
-          if [[ "${PRERELEASE:-}" != "true" && "${PRERELEASE:-}" != "false" ]]; then
-            echo "Verified prerelease mode is invalid for ${RELEASE_TAG}: ${PRERELEASE:-}" >&2
-            exit 1
-          fi
           if [[ -z "${SIGNED_PLAN_ID:-}" ]]; then
             echo "Verified signed release plan identity is missing for ${RELEASE_TAG}" >&2
             exit 1
-          fi
-          spk=""
-          if [[ "${PRERELEASE}" != "true" && "${VERSION}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            spk="ServiceRadar-${VERSION}-0001.spk"
           fi
           if [[ -n "${RELEASE_COMMIT:-}" && ! "${RELEASE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
             echo "Verified release commit is invalid for ${RELEASE_TAG}: ${RELEASE_COMMIT}" >&2
@@ -1730,38 +1621,7 @@ jobs:
                 echo "Release ${RELEASE_TAG} is no longer a draft; refusing parallel asset verification" >&2
                 exit 1
               fi
-              response_prerelease="$(jq -r 'if (.prerelease | type) == "boolean" then (.prerelease | tostring) else empty end' <<<"${response}")"
-              if [[ "${response_prerelease}" != "${PRERELEASE}" ]]; then
-                echo "Release ${RELEASE_TAG} prerelease mode changed on draft (expected ${PRERELEASE}, got ${response_prerelease:-missing}); refusing finalization." >&2
-                exit 1
-              fi
-              unexpected_spk="$(jq -r --arg spk "${spk}" '
-                .assets[]?.name | select(endswith(".spk") or endswith(".spk.sha256"))
-                | select(. != $spk and . != ($spk + ".sha256"))
-              ' <<<"${response}")"
-              if [[ -n "${unexpected_spk}" ]]; then
-                echo "Unexpected Synology release assets on draft ${RELEASE_TAG}: ${unexpected_spk}" >&2
-                exit 1
-              fi
-              if ! current_plan_id="$(jq -r --arg spk "${spk}" '
-                . as $release
-                | (["SHA256SUMS", "SHA256SUMS.sigstore.json"] + (if $spk != "" then [$spk, ($spk + ".sha256")] else [] end))
-                | map(. as $name
-                  | [$release.assets[]? | select(.name == $name)]
-                  | if length == 1
-                       and ((.[0].size | type) == "number") and (.[0].size > 0)
-                       and ((.[0].id | type) == "number") and (.[0].id > 0) and (.[0].id == (.[0].id | floor))
-                       and (((.[0].digest // "") | type) == "string")
-                       and (((.[0].digest // "") | test("^(|[a-z0-9]+:[0-9a-fA-F]+)$"))) then
-                      "\($name)=\(.[0].id):\(.[0].size):\(.[0].digest // "")"
-                    else
-                      error("invalid signed-plan asset: \($name)")
-                    end
-                ) | join(",")
-              ' <<<"${response}")"; then
-                echo "Draft ${RELEASE_TAG} is missing or has invalid signed-plan assets; refusing finalization." >&2
-                exit 1
-              fi
+              current_plan_id="$(jq -ceS -f build/release/draft_assets.jq <<<"$response" | sha256sum | cut -d' ' -f1)"
               if [[ "${current_plan_id}" != "${SIGNED_PLAN_ID}" ]]; then
                 echo "Draft ${RELEASE_TAG} signed release plan changed since publish; refusing finalization." >&2
                 exit 1

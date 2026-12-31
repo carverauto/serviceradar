@@ -1,11 +1,14 @@
 """Execute the release package step against synthetic Git trees; never publish."""
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
 import unittest
+
+import yaml
 
 
 ROOT = (
@@ -142,6 +145,55 @@ class ReleasePackageWorkflowTest(unittest.TestCase):
         result = self.run_step()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(self.record.exists())
+
+
+def _macos_tolerance_violations(condition, direct_needs):
+    """Return why a job `if` would let a failed macOS job skip it, or [] if none.
+
+    The expression must be a pure `&&` conjunction: `!cancelled()` replaces the
+    implicit success(), no term may reintroduce success() or always(), macOS must
+    not be required, and every other direct need must be required to succeed.
+    """
+    expression = condition.strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    if "||" in expression:
+        return ["condition is not a pure && conjunction"]
+    terms = {" ".join(term.split()) for term in expression.split("&&")}
+    violations = []
+    if "!cancelled()" not in terms:
+        violations.append("missing !cancelled()")
+    violations += [f"status function term {t!r}" for t in sorted(terms)
+                   if re.search(r"\b(success|always)\s*\(", t)]
+    if "needs.macos.result == 'success'" in terms:
+        violations.append("requires macos to succeed")
+    violations += [f"does not require {need} to succeed" for need in direct_needs
+                   if need != "macos" and f"needs.{need}.result == 'success'" not in terms]
+    return violations
+
+
+class ReleaseJobDependencyTest(unittest.TestCase):
+    def test_failed_macos_installer_cannot_skip_jobs_downstream_of_it(self):
+        # GitHub prefixes an `if` without a status function with `success() &&`, and
+        # success() is false when any upstream job failed, transitively. Each job after
+        # the optional macOS job must therefore opt out with !cancelled() and require
+        # its other direct needs itself, or a macOS failure leaves the release a draft.
+        jobs = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]
+
+        def needs(name):
+            value = jobs[name].get("needs", [])
+            return [value] if isinstance(value, str) else list(value)
+
+        def downstream_of_macos(name):
+            return any(n == "macos" or downstream_of_macos(n) for n in needs(name))
+
+        downstream = [name for name in jobs if downstream_of_macos(name)]
+        self.assertIn("finalize", downstream)
+        for name in downstream:
+            with self.subTest(job=name):
+                self.assertEqual(
+                    _macos_tolerance_violations(jobs[name].get("if", ""), needs(name)), []
+                )
 
 
 if __name__ == "__main__":

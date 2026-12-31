@@ -3,7 +3,6 @@
 import os
 import json
 import platform
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -44,31 +43,6 @@ def _pinned_jq_binary():
     raise FileNotFoundError("declared jq runfile is unavailable")
 
 
-def _macos_tolerance_violations(condition, direct_needs):
-    """Return why a job `if` would let a failed macOS job skip it, or [] if none.
-
-    The expression must be a pure `&&` conjunction: `!cancelled()` replaces the
-    implicit success(), no term may reintroduce success() or always(), macOS must
-    not be required, and every other direct need must be required to succeed.
-    """
-    expression = condition.strip()
-    if expression.startswith("${{") and expression.endswith("}}"):
-        expression = expression[3:-2]
-    if "||" in expression:
-        return ["condition is not a pure && conjunction"]
-    terms = {" ".join(term.split()) for term in expression.split("&&")}
-    violations = []
-    if "!cancelled()" not in terms:
-        violations.append("missing !cancelled()")
-    violations += [f"status function term {t!r}" for t in sorted(terms)
-                   if re.search(r"\b(success|always)\s*\(", t)]
-    if "needs.macos.result == 'success'" in terms:
-        violations.append("requires macos to succeed")
-    violations += [f"does not require {need} to succeed" for need in direct_needs
-                   if need != "macos" and f"needs.{need}.result == 'success'" not in terms]
-    return violations
-
-
 class ReleaseAssetWorkflowTest(unittest.TestCase):
     PARALLEL_ASSETS = (
         "serviceradar-native-addon-index.json",
@@ -96,28 +70,6 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(jobs["finalize"]["permissions"], {"contents": "write", "actions": "read"})
         self.assertEqual(dispatcher["permissions"], {"contents": "write", "actions": "write"})
-
-    def test_failed_macos_installer_cannot_skip_jobs_downstream_of_it(self):
-        # GitHub prefixes an `if` without a status function with `success() &&`, and
-        # success() is false when any upstream job failed, transitively. Each job after
-        # the optional macOS job must therefore opt out with !cancelled() and require
-        # its other direct needs itself, or a macOS failure leaves the release a draft.
-        jobs = self.release["jobs"]
-
-        def needs(name):
-            value = jobs[name].get("needs", [])
-            return [value] if isinstance(value, str) else list(value)
-
-        def downstream_of_macos(name):
-            return any(n == "macos" or downstream_of_macos(n) for n in needs(name))
-
-        downstream = [name for name in jobs if downstream_of_macos(name)]
-        self.assertIn("finalize", downstream)
-        for name in downstream:
-            with self.subTest(job=name):
-                self.assertEqual(
-                    _macos_tolerance_violations(jobs[name].get("if", ""), needs(name)), []
-                )
 
     def run_dispatch(self, *, assets=(), release_tag="v9.8.7", draft=True, fail_post=False):
         step = next(s for s in self.release["jobs"]["image-security-dispatch"]["steps"] if "run" in s)
@@ -182,6 +134,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         installables = (
             f"serviceradar-agent_{version}_amd64.deb", f"serviceradar-agent_{version}_arm64.deb",
             f"serviceradar-compose-{version}.tar.gz",
+            f"serviceradar-agent_{version}_windows_amd64.msi", f"serviceradar-agent_{version}_windows_arm64.msi",
             f"serviceradar-agent_{version}_linux_amd64.tar.gz",
             f"serviceradar-agent_{version}_linux_arm64.tar.gz",
             f"terraform-provider-serviceradar_{version}_linux_amd64.tar.gz",
@@ -190,6 +143,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         )
         names = [
             *installables,
+            *(f"serviceradar-agent_{version}_windows_{arch}.provenance.json" for arch in ("amd64", "arm64")),
             "serviceradar-agent-release-manifest.json", "serviceradar-agent-release-manifest.sig",
             "SHA256SUMS", "SHA256SUMS.sigstore.json",
             f"docs-bundle-{version}.tar",
@@ -217,7 +171,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                        GITHUB_REPOSITORY="example/release-fixture", GITHUB_TOKEN="invented-test-token",
                        RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": f"v{version}", "draft": draft,
                                                    "prerelease": is_pre, "assets": assets}))
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=ROOT, capture_output=True,
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
@@ -234,8 +188,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 parsed = self._parse_outputs(output)
                 self.assertEqual(parsed["release_id"], "123")
-                self.assertIn("SHA256SUMS=", parsed["signed_plan_id"])
-                self.assertNotIn(".spk=", parsed["signed_plan_id"])
+                self.assertRegex(parsed["signed_plan_id"], r"^[0-9a-f]{64}$")
 
         spk = "ServiceRadar-9.8.7-0001.spk"
         stable = (spk, f"{spk}.sha256")
@@ -265,10 +218,13 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("success", common + [installer, installer_sum], missing),
             ("success", common + [provenance], missing),
             ("failure", common[1:], missing),
+            ("failure", [dict(common[0], id=0)] + common[1:], "Invalid release asset metadata"),
             ("failure", common + [common[0]], missing),
             ("failure", without("SHA256SUMS"), missing),
             ("failure", without("SHA256SUMS.sigstore.json"), missing),
             ("failure", without("docs-bundle-9.8.7.tar"), missing),
+            ("failure", without("serviceradar-agent_9.8.7_windows_arm64.msi"), missing),
+            ("failure", without("serviceradar-agent_9.8.7_windows_amd64.provenance.json"), missing),
             ("failure", without("serviceradar-compose-9.8.7.tar.gz"), missing),
             ("failure", without("serviceradar-compose-9.8.7.tar.gz.sha256"), unchecked),
             ("failure", without("serviceradar-agent_9.8.7_amd64.deb.sha256"), unchecked),
@@ -292,7 +248,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     parsed = self._parse_outputs(output)
                     self.assertEqual(parsed["release_id"], "123")
-                    self.assertIn(f"{spk}=", parsed["signed_plan_id"])
+                    self.assertRegex(parsed["signed_plan_id"], r"^[0-9a-f]{64}$")
                 else:
                     self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn(rejection, result.stderr)
@@ -360,7 +316,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 GITHUB_REPOSITORY="example/release-fixture",
                 GITHUB_TOKEN="invented-test-token",
             )
-            result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
+            result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=ROOT, capture_output=True,
                                     text=True, timeout=20)
             return result, output.read_text() if output.exists() else ""
 
@@ -434,6 +390,32 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(output, "release_id=123\n")
 
+    def test_finalizer_preserves_packages_when_parallel_assets_arrive(self):
+        mac = [self._asset("serviceradar-agent_9.8.7_darwin_arm64." + suffix, 6000 + index)
+               for index, suffix in enumerate(("pkg", "pkg.sha256", "provenance.json"))]
+        assets = self._publish_assets() + mac
+        published, outputs = self.run_asset_verification("success", assets)
+        self.assertEqual(published.returncode, 0, published.stderr)
+        plan = self._parse_outputs(outputs)["signed_plan_id"]
+
+        def finalize(items):
+            draft = self._finalize_draft(self.PARALLEL_ASSETS, base_assets=items)
+            return self.run_parallel_asset_wait([draft], signed_plan_id=plan)
+
+        result, output = finalize(list(reversed(assets)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, "release_id=123\n")
+        for name in ("serviceradar-compose-9.8.7.tar.gz", "serviceradar-agent_9.8.7_amd64.deb",
+                     "serviceradar-agent_9.8.7_windows_arm64.provenance.json", mac[0]["name"]):
+            with self.subTest(removed=name):
+                result, output = finalize([a for a in assets if a["name"] != name])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, "")
+        result, output = finalize([dict(assets[0], id=9999)] + assets[1:])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signed release plan changed", result.stderr)
+        self.assertEqual(output, "")
+
     def test_parallel_asset_wait_rejects_changed_draft_during_recovery(self):
         step = next(s for s in self.release["jobs"]["finalize"]["steps"] if s.get("id") == "parallel_assets")
         self.assertEqual(step["env"]["VERSION"], "${{ needs.publish.outputs.version }}")
@@ -466,7 +448,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             ("replaced_spk_asset", "false",
              [self._finalize_draft(parallel, base_assets=replace(stable_base, spk, asset_id=9103))], "signed release plan changed"),
             ("missing_spk_sidecar", "false",
-             [self._finalize_draft(parallel, base_assets=without(stable_base, f"{spk}.sha256"))], "invalid signed-plan assets"),
+             [self._finalize_draft(parallel, base_assets=without(stable_base, f"{spk}.sha256"))], "Missing or duplicate required release asset"),
             ("extra_spk_on_stable_draft", "false",
              [self._finalize_draft(parallel, base_assets=stable_base + [self._asset("ServiceRadar-9.8.7-0002.spk", 9104)])],
              "Unexpected Synology release assets"),

@@ -17,6 +17,12 @@ load("//build/packaging:release_targets.bzl", "declare_release_artifacts")
 #     even with the names fixed.
 package(default_visibility = ["//visibility:public"])
 
+# Run by jq against live GitHub API responses in both workflow jobs.
+exports_files(
+    ["draft_assets.jq"],
+    visibility = ["//build/contracts:__pkg__"],
+)
+
 declare_release_artifacts()
 
 # DSM revisions require a numeric version. Do not build an SPK for a
