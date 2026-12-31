@@ -272,6 +272,7 @@ py_test(
     size = "small",
     srcs = ["release_package_workflow_test.py"],
     data = ["//:.github/workflows/release.yml"],
+    deps = ["@pyyaml//:yaml"],
 )
 
 py_test(
@@ -281,6 +282,7 @@ py_test(
     data = [
         "//:.github/workflows/image-security.yml",
         "//:.github/workflows/release.yml",
+        "//build/release:draft_assets.jq",
         "@jq_linux_amd64//file",
         "@jq_linux_arm64//file",
     ],

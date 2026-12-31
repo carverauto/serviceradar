@@ -22,7 +22,8 @@ The primary workflow is `.github/workflows/release.yml`. It:
 5. Dispatches image security for the same release tag if its bundle is missing,
    then waits for the native add-on and Wasm plugin catalog indexes plus both
    security bundles.
-6. Publishes the GitHub release only after every required asset exists.
+6. Publishes the GitHub release only after every required asset exists and
+   the [verified package inventory](#release-checksums) still matches the upload.
 7. Advances `demo/prod-release` after publication so `serviceradar-demo-prod`
    can sync the verified release commit.
 
@@ -229,14 +230,14 @@ Before the GitHub release becomes public, verify that it contains:
 
 - all expected `.deb` and `.rpm` packages
 - Linux agent and Terraform provider archives for both amd64 and arm64
+- Windows agent `.msi` installers for amd64 and arm64 and a provenance JSON
+  file for each installer
 - `serviceradar-compose-<version>.tar.gz`, the standalone Compose project
   built by `//docker/compose:release_archive` with its
   [installation guide](../docker/compose/self-hosted.md)
-- for stable releases, `ServiceRadar-<version>-0001.spk` built from the same
-  archive by `//build/packaging/synology:release_spk`. The [Synology evaluation
-  package](../build/packaging/synology/README.md) includes the bundled agent
-  and publishes only the loopback web port. The release signature covers the
-  checksum manifest. The SPK itself is unsigned by DSM.
+- for stable releases, the [Synology evaluation package](../build/packaging/synology/README.md#verify-a-download)
+  `ServiceRadar-<version>-0001.spk` built from the same Compose archive by
+  `//build/packaging/synology:release_spk`
 - the signed checksum manifest and all [required sidecars](#release-checksums)
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
@@ -248,8 +249,8 @@ Before the GitHub release becomes public, verify that it contains:
 - `serviceradar-image-security-v<version>.tar.gz`
 - the signed macOS ARM64 `.pkg` and its provenance JSON when the macOS
   job succeeds. If that job fails, is cancelled, or is skipped, publication
-  proceeds without the macOS installer; the other required assets still gate
-  finalization.
+  can proceed without the installer. The draft must still pass the
+  [shared draft check](#release-checksums).
 
 ### Check the public Compose images
 
@@ -298,17 +299,22 @@ The release process checks the upload plan and draft in four steps:
 2. After the uploads, it reads the release back and requires each planned file
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
-3. The `Verify uploaded release assets via GitHub API` step checks that the
-   draft contains exactly one non-empty copy of the Compose archive, docs bundle, `SHA256SUMS`
-   and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
+3. The `Verify uploaded release assets via GitHub API` step runs the
+   [shared draft check](../build/release/draft_assets.jq). It checks the tag,
+   draft status and prerelease flag against the run. It requires exactly
+   one non-empty copy of each required package file and a non-empty checksum
    sidecar for each installable. Stable releases require both the SPK and
    its sidecar. Prereleases omit both downloads, including numeric versions
-   marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
-   from an earlier attempt block publication.
-4. Before publication, finalization rechecks the draft's prerelease flag and
-   expected SPK and sidecar set. It compares the asset IDs, sizes and available
-   digests of the checksum manifest, signature bundle and any expected SPK pair
-   with the values recorded in step 3.
+   marked as prereleases. Unexpected SPKs, orphaned installer sidecars and
+   macOS packages or provenance left over from an unselected build block
+   publication.
+4. Finalization runs the same draft check as step 3. It compares a digest
+   of the sorted package inventory (names, asset IDs, sizes and available
+   digests), including installers, provenance, sidecars, archives, the agent
+   manifest and its signature, `SHA256SUMS` and its Sigstore bundle.
+   This catches files removed or replaced during a retry.
+   Catalogs, security bundles and signing ledgers
+   arrive separately and do not change that digest.
 
 A failed check blocks publication.
 
@@ -562,13 +568,20 @@ change requires a new release.
 
 ## Recovery
 
-After a transient publish failure, rerun the failed release jobs; never delete
-and recreate the tag. Once publication succeeds, the image-security dispatch
-job starts the scan if its bundle is still missing. If the scan itself fails,
+After a transient publish failure, rerun the failed release jobs. Never delete
+and recreate the tag. Image security dispatch depends on the image job and
+can proceed while package verification is pending. If the scan itself fails,
 rerun **Image Security Scan** for that same tag first, then rerun the failed
-release jobs. A successful uploaded bundle is preserved on retry. The macOS
-build remains an optional publish dependency: its failure must not prevent
-the successful Linux/image and Windows artifacts from being published.
+release jobs. A successful uploaded bundle is preserved on retry.
+
+For a manual retry, `publish` and `finalize` load the draft check from the workflow
+revision. The packages and the demo deployment still use the tagged
+release commit, even when that commit predates the check.
+
+If a retry changes the [verified package inventory](#release-checksums),
+finalize from the run that verified the new upload. If verification fails
+because an earlier attempt left macOS assets on the draft, rerun the macOS
+job and its dependent jobs to include the installer in the signed release.
 
 Wasm plugin recovery is GitHub Actions: rerun **Publish Wasm Plugins** at the
 release tag (`runs-on: serviceradar-signing`). `make push_all_release` and

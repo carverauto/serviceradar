@@ -1,11 +1,14 @@
 """Execute the release package step against synthetic Git trees; never publish."""
 
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
 import textwrap
 import unittest
+
+import yaml
 
 
 ROOT = (
@@ -111,6 +114,31 @@ class ReleasePackageWorkflowTest(unittest.TestCase):
         ])
         self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.commit)
 
+    def test_retry_uses_workflow_verifier_without_changing_the_tagged_checkout(self):
+        jobs = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]
+        verifier = self.repo / "build/release/draft_assets.jq"
+        verifier.parent.mkdir(parents=True)
+        verifier.write_text(".assets | length\n")
+        self.git("add", "build")
+        self.git("commit", "-qm", "synthetic workflow verifier")
+        self.env["GITHUB_WORKFLOW_SHA"] = self.git("rev-parse", "HEAD").strip()
+        self.git("checkout", "-q", "--detach", "v9.8.7")
+
+        for job, after in (("publish", "Publish release packages and agent manifest assets"),
+                           ("finalize", "Wait for parallel release assets")):
+            with self.subTest(job=job):
+                steps = jobs[job]["steps"]
+                load = next(s for s in steps if s.get("id") == "draft_verifier")
+                names = [step.get("name") for step in steps]
+                self.assertLess(names.index("Checkout release commit"), steps.index(load))
+                self.assertLess(steps.index(load), names.index(after))
+                subprocess.run(["bash", "-c", load["run"]], cwd=self.repo, env=self.env, check=True)
+                staged = self.root / "draft_assets.jq"
+                self.assertEqual(staged.read_text(), ".assets | length\n")
+                staged.unlink()
+                self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.commit)
+                self.assertFalse(verifier.exists())
+
     def test_rejects_empty_release_tag(self):
         self.env["RELEASE_TAG"] = ""
         self.assert_rejected("Release tag is empty")
@@ -142,6 +170,66 @@ class ReleasePackageWorkflowTest(unittest.TestCase):
         result = self.run_step()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(self.record.exists())
+
+
+def _job_runs(condition, results):
+    """Evaluate the supported conjunctions for a non-draft, non-dry-run release."""
+    expression = condition.strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    # A status function must opt out of Actions' implicit success() guard.
+    # Otherwise even a transitive macOS failure skips the job.
+    matches = True
+    has_status_guard = False
+    values = {f"needs.{job}.result": result for job, result in results.items()}
+    if "publish" in results:
+        values["needs.publish.outputs.dry_run"] = "false"
+        values["needs.publish.outputs.draft"] = "false"
+    for term in expression.split("&&"):
+        term = term.strip()
+        if re.fullmatch(r"!\s*cancelled\s*\(\s*\)", term):
+            has_status_guard = True
+            continue
+        match = re.fullmatch(r"([\w.-]+)\s*(==|!=)\s*'([^']*)'", term)
+        if not match or match[1] not in values:
+            raise ValueError(f"Unsupported release job predicate: {term!r}")
+        field, op, expected = match.groups()
+        equal = values[field].casefold() == expected.casefold()
+        if (op == "==" and not equal) or (op == "!=" and equal):
+            matches = False
+    return has_status_guard and matches
+
+
+class ReleaseJobDependencyTest(unittest.TestCase):
+    def test_failed_macos_installer_cannot_skip_jobs_downstream_of_it(self):
+        # GitHub prefixes an `if` without a status function with `success() &&`, and
+        # success() is false when any upstream job failed, transitively. Each job after
+        # the optional macOS job must therefore opt out with !cancelled() and require
+        # its other direct needs itself, or a macOS failure leaves the release a draft.
+        jobs = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]
+
+        def needs(name):
+            value = jobs[name].get("needs", [])
+            return [value] if isinstance(value, str) else list(value)
+
+        def downstream_of_macos(name):
+            return any(n == "macos" or downstream_of_macos(n) for n in needs(name))
+
+        downstream = [name for name in jobs if downstream_of_macos(name)]
+        self.assertIn("finalize", downstream)
+        for name in downstream:
+            condition = jobs[name].get("if", "")
+            results = dict.fromkeys(needs(name), "success")
+            if "macos" in results:
+                with self.subTest(job=name, macos="success"):
+                    self.assertTrue(_job_runs(condition, results), condition)
+                results["macos"] = "failure"
+            with self.subTest(job=name, macos="failure"):
+                self.assertTrue(_job_runs(condition, results), condition)
+            for required in sorted(set(results) - {"macos"}):
+                for state in ("failure", "skipped", "cancelled"):
+                    with self.subTest(job=name, required=required, state=state):
+                        self.assertFalse(_job_runs(condition, {**results, required: state}), condition)
 
 
 if __name__ == "__main__":
