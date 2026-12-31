@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "grants.go",
         "sender.go",
+        "transfer.go",
     ],
     importpath = "github.com/carverauto/serviceradar/go/pkg/edge/sender",
     visibility = ["//visibility:public"],
