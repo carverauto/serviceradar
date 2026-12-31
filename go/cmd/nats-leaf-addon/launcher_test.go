@@ -37,7 +37,7 @@ import (
 
 func freeTCPAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen ephemeral: %v", err)
 	}
@@ -360,67 +360,9 @@ func TestNeedsRestartClassification(t *testing.T) {
 	}
 }
 
-func TestFakeLauncherLifecycleAndHealthMapping(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell stub test requires POSIX signals")
-	}
-
-	tmp := t.TempDir()
-	allowedRoot := filepath.Join(tmp, "state")
-	storeDir := filepath.Join(allowedRoot, "jetstream")
-	runtimeDir := filepath.Join(tmp, "runtime")
-	eventsFile := filepath.Join(tmp, "events.log")
-	sentinelPath := filepath.Join(storeDir, "sentinel.txt")
-
-	if err := os.MkdirAll(storeDir, 0o750); err != nil {
-		t.Fatalf("mkdir storeDir: %v", err)
-	}
-	if err := os.WriteFile(sentinelPath, []byte("keep-me"), 0o600); err != nil {
-		t.Fatalf("write sentinel: %v", err)
-	}
-
-	// Start a mock loopback monitoring HTTP server.
-	var (
-		healthStatus = http.StatusOK
-		healthBody   = `{"status":"ok"}`
-		leafBody     = `{"leafnodes":0,"leafs":[]}`
-		varzBody     = `{"mem":1024,"jetstream":{"stats":{"memory":2048,"storage":4096}}}`
-	)
-	monSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/healthz":
-			w.WriteHeader(healthStatus)
-			_, _ = w.Write([]byte(healthBody))
-		case "/leafz":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(leafBody))
-		case "/varz":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(varzBody))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer monSrv.Close()
-
-	monURL, _ := url.Parse(monSrv.URL)
-	localAddr := freeTCPAddr(t)
-	monitorAddr := freeTCPAddr(t)
-
-	// Route probes for monitorAddr to monSrv so pre-flight TCP port checks
-	// run against a genuinely free loopback port.
-	probeClient := &http.Client{
-		Timeout: 2 * time.Second,
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			clone := req.Clone(req.Context())
-			clone.URL.Scheme = monURL.Scheme
-			clone.URL.Host = monURL.Host
-			return monSrv.Client().Transport.RoundTrip(clone)
-		}),
-	}
-
-	// Fake nats-server stub that supports -t, SIGHUP reload, and --signal ldm=<pid>.
-	stubPath := filepath.Join(tmp, "nats-server")
+func writeFakeNATSStub(t *testing.T, dir, eventsFile string) string {
+	t.Helper()
+	stubPath := filepath.Join(dir, "nats-server")
 	stubScript := fmt.Sprintf(`#!/bin/sh
 set -eu
 events=%q
@@ -450,43 +392,11 @@ exit 2
 	if err := os.WriteFile(stubPath, []byte(stubScript), 0o755); err != nil {
 		t.Fatalf("write stub: %v", err)
 	}
+	return stubPath
+}
 
-	launcher := NewLauncher(Options{
-		NatsBinary:        stubPath,
-		RuntimeDir:        runtimeDir,
-		AllowedStoreRoots: []string{allowedRoot},
-		StartupTimeout:    5 * time.Second,
-		ValidateTimeout:   5 * time.Second,
-		HTTPClient:        probeClient,
-	})
-
-	ctx := context.Background()
-
-	// 1. Before Configure -> unconfigured (Degraded).
-	h, details, err := launcher.HealthDetails(ctx)
-	if err != nil {
-		t.Fatalf("HealthDetails unconfigured: %v", err)
-	}
-	if h.Status != addon.HealthDegraded || details["state"] != "unconfigured" {
-		t.Fatalf("expected degraded/unconfigured, got %v %v", h.Status, details)
-	}
-
-	// 2. Configure with inline secret material -> check 0700/0600 modes.
-	cfgMap := baseValidConfigMap(storeDir, localAddr, monitorAddr)
-	cfgMap["creds_content"] = "SYNTHETIC-CREDS-MATERIAL-1234567890"
-	cfgMap["local_tls"] = map[string]any{
-		"cert_pem": "SYNTHETIC-CERT",
-		"key_pem":  "SYNTHETIC-KEY",
-	}
-	res, err := launcher.Configure(ctx, mustJSON(t, cfgMap))
-	if err != nil || !res.Accepted {
-		t.Fatalf("Configure failed: res=%+v err=%v", res, err)
-	}
-	firstPID := launcher.activePID()
-	if firstPID == 0 {
-		t.Fatal("expected active PID > 0")
-	}
-
+func assertRuntimeModes(t *testing.T, runtimeDir string) {
+	t.Helper()
 	rtInfo, err := os.Stat(runtimeDir)
 	if err != nil || rtInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("expected runtimeDir mode 0700, got %v err=%v", rtInfo.Mode().Perm(), err)
@@ -500,67 +410,151 @@ exit 2
 			t.Fatalf("expected active/%s mode 0600, got %o", name, info.Mode().Perm())
 		}
 	}
+}
 
-	// 3. WAN disconnected (leafnodes=0) while /healthz OK -> MUST stay Healthy!
-	h, details, err = launcher.HealthDetails(ctx)
-	if err != nil {
-		t.Fatalf("HealthDetails wan-down: %v", err)
+func mustConfigureAccepted(t *testing.T, ctx context.Context, launcher *Launcher, cfgMap map[string]any) addon.ConfigureResult {
+	t.Helper()
+	res, err := launcher.Configure(ctx, mustJSON(t, cfgMap))
+	if err != nil || !res.Accepted {
+		t.Fatalf("Configure failed: res=%+v err=%v", res, err)
 	}
-	if h.Status != addon.HealthHealthy || details["state"] != "running" || details["upstream_connected"] != "false" || details["jetstream_ready"] != "true" {
-		t.Fatalf("unexpected WAN-down health: %+v details=%v", h, details)
+	return res
+}
+
+func assertHealthState(t *testing.T, launcher *Launcher, ctx context.Context, wantStatus addon.HealthStatus, wantState, wantReady, wantUpstream string) map[string]string {
+	t.Helper()
+	h, details := launcher.HealthDetails(ctx)
+	if h.Status != wantStatus || details["state"] != wantState {
+		t.Fatalf("got status=%v state=%q details=%v, want status=%v state=%q", h.Status, details["state"], details, wantStatus, wantState)
 	}
+	if wantReady != "" && details["jetstream_ready"] != wantReady {
+		t.Fatalf("got jetstream_ready=%q, want %q", details["jetstream_ready"], wantReady)
+	}
+	if wantUpstream != "" && details["upstream_connected"] != wantUpstream {
+		t.Fatalf("got upstream_connected=%q, want %q", details["upstream_connected"], wantUpstream)
+	}
+	return details
+}
+
+func TestFakeLauncherLifecycleAndHealthMapping(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub test requires POSIX signals")
+	}
+
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "state")
+	storeDir := filepath.Join(allowedRoot, "jetstream")
+	runtimeDir := filepath.Join(tmp, "runtime")
+	eventsFile := filepath.Join(tmp, "events.log")
+	sentinelPath := filepath.Join(storeDir, "sentinel.txt")
+
+	if err := os.MkdirAll(storeDir, 0o750); err != nil {
+		t.Fatalf("mkdir storeDir: %v", err)
+	}
+	if err := os.WriteFile(sentinelPath, []byte("keep-me"), 0o600); err != nil {
+		t.Fatalf("write sentinel: %v", err)
+	}
+
+	var (
+		healthStatus = http.StatusOK
+		healthBody   = `{"status":"ok"}`
+		leafBody     = `{"leafnodes":0,"leafs":[]}`
+		varzBody     = `{"mem":1024,"jetstream":{"stats":{"memory":2048,"storage":4096}}}`
+	)
+	monSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(healthStatus)
+			_, _ = w.Write([]byte(healthBody))
+		case "/leafz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(leafBody))
+		case "/varz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(varzBody))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer monSrv.Close()
+
+	monURL, _ := url.Parse(monSrv.URL)
+	localAddr := freeTCPAddr(t)
+	monitorAddr := freeTCPAddr(t)
+	probeClient := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			clone := req.Clone(req.Context())
+			clone.URL.Scheme = monURL.Scheme
+			clone.URL.Host = monURL.Host
+			return monSrv.Client().Transport.RoundTrip(clone)
+		}),
+	}
+
+	launcher := NewLauncher(Options{
+		NatsBinary:        writeFakeNATSStub(t, tmp, eventsFile),
+		RuntimeDir:        runtimeDir,
+		AllowedStoreRoots: []string{allowedRoot},
+		StartupTimeout:    5 * time.Second,
+		ValidateTimeout:   5 * time.Second,
+		HTTPClient:        probeClient,
+	})
+
+	ctx := t.Context()
+	assertHealthState(t, launcher, ctx, addon.HealthDegraded, "unconfigured", "", "")
+
+	cfgMap := baseValidConfigMap(storeDir, localAddr, monitorAddr)
+	cfgMap["creds_content"] = "SYNTHETIC-CREDS-MATERIAL-1234567890"
+	cfgMap["local_tls"] = map[string]any{"cert_pem": "SYNTHETIC-CERT", "key_pem": "SYNTHETIC-KEY"}
+	res := mustConfigureAccepted(t, ctx, launcher, cfgMap)
+	firstPID := launcher.activePID()
+	if firstPID == 0 {
+		t.Fatal("expected active PID > 0")
+	}
+	assertRuntimeModes(t, runtimeDir)
+
+	// WAN disconnected while /healthz OK must remain Healthy.
+	details := assertHealthState(t, launcher, ctx, addon.HealthHealthy, "running", boolTrue, boolFalse)
 	if details["file_store_bytes"] != "4096" || details["memory_store_bytes"] != "2048" {
 		t.Fatalf("expected varz store metrics, got %v", details)
 	}
 
-	// 4. Connected upstream reflects upstream_connected=true.
+	// Connected upstream reflects upstream_connected=true.
 	leafBody = `{"leafnodes":1,"leafs":[{"name":"hub-alpha","ip":"127.0.0.1","port":7422}]}`
-	h, details, _ = launcher.HealthDetails(ctx)
-	if h.Status != addon.HealthHealthy || details["upstream_connected"] != "true" || details["leaf_remotes"] != "1" {
-		t.Fatalf("unexpected connected health: %+v details=%v", h, details)
+	details = assertHealthState(t, launcher, ctx, addon.HealthHealthy, "running", boolTrue, boolTrue)
+	if details["leaf_remotes"] != "1" {
+		t.Fatalf("expected leaf_remotes=1, got %v", details)
 	}
 
-	// 5. Not-ready /healthz -> Degraded.
+	// Not-ready /healthz reports Degraded.
 	healthStatus = http.StatusServiceUnavailable
 	healthBody = `{"status":"error","error":"jetstream unavailable"}`
-	h, details, _ = launcher.HealthDetails(ctx)
-	if h.Status != addon.HealthDegraded || details["state"] != "degraded" || details["jetstream_ready"] != "false" {
-		t.Fatalf("unexpected degraded health: %+v details=%v", h, details)
-	}
+	assertHealthState(t, launcher, ctx, addon.HealthDegraded, "degraded", boolFalse, boolTrue)
 	healthStatus = http.StatusOK
 	healthBody = `{"status":"ok"}`
 
-	// 6. Identical config digest -> no-op (no reload signal, same PID).
-	res2, err := launcher.Configure(ctx, mustJSON(t, cfgMap))
-	if err != nil || !res2.Accepted || res2.ConfigHash != res.ConfigHash {
-		t.Fatalf("no-op Configure mismatch: %+v vs %+v err=%v", res2, res, err)
-	}
-	if launcher.activePID() != firstPID {
-		t.Fatalf("expected same PID on no-op, got %d != %d", launcher.activePID(), firstPID)
+	// Identical config digest is a no-op.
+	res2 := mustConfigureAccepted(t, ctx, launcher, cfgMap)
+	if res2.ConfigHash != res.ConfigHash || launcher.activePID() != firstPID {
+		t.Fatalf("no-op Configure mismatch: %+v vs %+v pid=%d", res2, res, launcher.activePID())
 	}
 
-	// 7. Invalid config (-t failure) rejected without swapping config or stopping process.
+	// Invalid config (-t failure) preserves active config and PID.
 	badMap := baseValidConfigMap(storeDir, localAddr, monitorAddr)
 	badMap["deny_exports"] = []string{"REJECT_CONFIG"}
 	badRes, err := launcher.Configure(ctx, mustJSON(t, badMap))
-	if err != nil || badRes.Accepted {
-		t.Fatalf("expected bad config rejected, got %+v err=%v", badRes, err)
-	}
-	if launcher.activePID() != firstPID {
-		t.Fatalf("expected running PID preserved after failed validation")
+	if err != nil || badRes.Accepted || launcher.activePID() != firstPID {
+		t.Fatalf("expected bad config rejected without stopping PID %d: res=%+v pid=%d err=%v", firstPID, badRes, launcher.activePID(), err)
 	}
 
-	// 8. Reloadable change (rotated cert/creds) triggers SIGHUP without PID change.
+	// Reloadable change triggers SIGHUP without PID change.
 	cfgMap["creds_content"] = "SYNTHETIC-CREDS-ROTATED-9999999999"
-	reloadRes, err := launcher.Configure(ctx, mustJSON(t, cfgMap))
-	if err != nil || !reloadRes.Accepted || reloadRes.ConfigHash == res.ConfigHash {
-		t.Fatalf("reload Configure failed: %+v err=%v", reloadRes, err)
-	}
-	if launcher.activePID() != firstPID {
-		t.Fatalf("expected live reload to keep PID %d, got %d", firstPID, launcher.activePID())
+	reloadRes := mustConfigureAccepted(t, ctx, launcher, cfgMap)
+	if reloadRes.ConfigHash == res.ConfigHash || launcher.activePID() != firstPID {
+		t.Fatalf("reload failed: res=%+v pid=%d (want %d)", reloadRes, launcher.activePID(), firstPID)
 	}
 
-	// 9. Shutdown triggers lame-duck signal, removes runtime secrets, preserves store_dir.
+	// Shutdown triggers lame-duck drain, removes runtime secrets, preserves store_dir.
 	if err := launcher.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
@@ -570,30 +564,26 @@ exit 2
 	if data, err := os.ReadFile(sentinelPath); err != nil || string(data) != "keep-me" {
 		t.Fatalf("expected store_dir sentinel preserved, got %q err=%v", string(data), err)
 	}
-
 	eventsBytes, err := os.ReadFile(eventsFile)
 	if err != nil {
 		t.Fatalf("read events: %v", err)
 	}
 	events := string(eventsBytes)
-	if !strings.Contains(events, fmt.Sprintf("reload:%d", firstPID)) {
-		t.Fatalf("expected SIGHUP reload recorded in events: %s", events)
-	}
-	if !strings.Contains(events, fmt.Sprintf("signal:ldm=%d", firstPID)) {
-		t.Fatalf("expected ldm signal recorded in events: %s", events)
+	if !strings.Contains(events, fmt.Sprintf("reload:%d", firstPID)) || !strings.Contains(events, fmt.Sprintf("signal:ldm=%d", firstPID)) {
+		t.Fatalf("expected reload and ldm signals in events: %s", events)
 	}
 }
 
 func TestPortConflictFailsClosed(t *testing.T) {
-	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	occupied, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen occupied: %v", err)
 	}
-	defer occupied.Close()
+	defer func() { _ = occupied.Close() }()
 
 	_, portStr, _ := net.SplitHostPort(occupied.Addr().String())
 	port, _ := strconv.Atoi(portStr)
-	if err := checkPortAvailable("client", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+	if err := checkPortAvailable(t.Context(), "client", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
 		t.Fatal("expected port conflict error on occupied port")
 	} else if !strings.Contains(err.Error(), portStr) {
 		t.Fatalf("expected conflict error to name port %s, got %q", portStr, err.Error())

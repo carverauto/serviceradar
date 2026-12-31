@@ -50,6 +50,16 @@ var (
 	domainPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	byteSizePattern   = regexp.MustCompile(`^([1-9][0-9]*)([KMGTPkmgtp]i?[Bb]?|[Bb])?$`)
 	pemBlockPattern   = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+
+	errInvalidSize        = errors.New("invalid size")
+	errInvalidConfig      = errors.New("invalid config")
+	errInvalidAddress     = errors.New("invalid address")
+	errInvalidUpstreamURL = errors.New("invalid upstream_url")
+	errInvalidDuration    = errors.New("invalid duration")
+	errInvalidCreds       = errors.New("invalid credentials")
+	errInvalidTLS         = errors.New("invalid tls config")
+	errInvalidIdentity    = errors.New("invalid direct_leaf_identities entry")
+	errInvalidMQTT        = errors.New("invalid mqtt config")
 )
 
 // ByteSize represents a finite positive JetStream storage bound parsed from
@@ -62,12 +72,12 @@ type ByteSize struct {
 func (b *ByteSize) UnmarshalJSON(data []byte) error {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return errors.New("size must be a finite positive integer or size string")
+		return fmt.Errorf("%w: must be a finite positive integer or size string", errInvalidSize)
 	}
 	if trimmed[0] == '"' {
 		var s string
 		if err := json.Unmarshal(trimmed, &s); err != nil {
-			return fmt.Errorf("invalid size string: %w", err)
+			return fmt.Errorf("%w: %w", errInvalidSize, err)
 		}
 		parsed, err := parseByteSizeString(s)
 		if err != nil {
@@ -77,14 +87,14 @@ func (b *ByteSize) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	if bytes.ContainsAny(trimmed, ".eE") {
-		return errors.New("size must be an integer byte count, not a floating-point number")
+		return fmt.Errorf("%w: must be an integer byte count, not a floating-point number", errInvalidSize)
 	}
 	var n int64
 	if err := json.Unmarshal(trimmed, &n); err != nil {
-		return fmt.Errorf("invalid integer size: %w", err)
+		return fmt.Errorf("%w: %w", errInvalidSize, err)
 	}
 	if n <= 0 {
-		return errors.New("size must be greater than zero")
+		return fmt.Errorf("%w: must be greater than zero", errInvalidSize)
 	}
 	*b = ByteSize{
 		Raw:   strconv.FormatInt(n, 10),
@@ -99,25 +109,25 @@ func (b ByteSize) MarshalJSON() ([]byte, error) {
 
 func parseByteSizeString(s string) (ByteSize, error) {
 	if s == "" || s != strings.TrimSpace(s) {
-		return ByteSize{}, fmt.Errorf("invalid size %q: must be a finite positive size", s)
+		return ByteSize{}, fmt.Errorf("%w %q: must be a finite positive size", errInvalidSize, s)
 	}
 	if strings.EqualFold(s, "unlimited") {
-		return ByteSize{}, errors.New("size cannot be unlimited")
+		return ByteSize{}, fmt.Errorf("%w: size cannot be unlimited", errInvalidSize)
 	}
 	m := byteSizePattern.FindStringSubmatch(s)
 	if m == nil {
-		return ByteSize{}, fmt.Errorf("invalid size %q: must be a finite positive integer or NATS size string", s)
+		return ByteSize{}, fmt.Errorf("%w %q: must be a finite positive integer or NATS size string", errInvalidSize, s)
 	}
 	val, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil || val <= 0 {
-		return ByteSize{}, fmt.Errorf("invalid size %q: must be a positive finite integer", s)
+		return ByteSize{}, fmt.Errorf("%w %q: must be a positive finite integer", errInvalidSize, s)
 	}
 	mult, err := sizeMultiplier(m[2])
 	if err != nil {
-		return ByteSize{}, fmt.Errorf("invalid size %q: %w", s, err)
+		return ByteSize{}, fmt.Errorf("%w %q: %w", errInvalidSize, s, err)
 	}
 	if val > math.MaxInt64/mult {
-		return ByteSize{}, fmt.Errorf("size %q overflows int64", s)
+		return ByteSize{}, fmt.Errorf("%w %q: overflows int64", errInvalidSize, s)
 	}
 	return ByteSize{
 		Raw:   s,
@@ -150,7 +160,7 @@ func sizeMultiplier(unit string) (int64, error) {
 	case "PI", "PIB":
 		return 1024 * 1024 * 1024 * 1024 * 1024, nil
 	default:
-		return 0, fmt.Errorf("unsupported size unit %q", unit)
+		return 0, fmt.Errorf("%w: unsupported size unit %q", errInvalidSize, unit)
 	}
 }
 
@@ -235,7 +245,7 @@ func (c *Config) hybridKexEnabled() bool {
 
 func parseAndValidateConfig(raw []byte) (*Config, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil, errors.New("configuration JSON is empty")
+		return nil, fmt.Errorf("%w: configuration JSON is empty", errInvalidConfig)
 	}
 
 	var cfg Config
@@ -246,7 +256,7 @@ func parseAndValidateConfig(raw []byte) (*Config, error) {
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
-		return nil, errors.New("configuration JSON must contain a single object")
+		return nil, fmt.Errorf("%w: configuration JSON must contain a single object", errInvalidConfig)
 	}
 
 	applyDefaults(&cfg)
@@ -299,17 +309,39 @@ func applyDefaults(cfg *Config) {
 }
 
 func validateConfig(cfg *Config) error {
+	if err := validateCoreFields(cfg); err != nil {
+		return err
+	}
+	if err := validateDurations(cfg); err != nil {
+		return err
+	}
+	if err := validateCredentials(cfg); err != nil {
+		return err
+	}
+	if err := validateTLSConfig("local_tls", cfg.LocalTLS); err != nil {
+		return err
+	}
+	if err := validateTLSConfig("upstream_tls", cfg.UpstreamTLS); err != nil {
+		return err
+	}
+	if err := validateDirectLeafIdentities(cfg.DirectLeafIdentities); err != nil {
+		return err
+	}
+	return validateMQTTConfig(cfg.MQTT)
+}
+
+func validateCoreFields(cfg *Config) error {
 	if cfg.ServerName == "" || len(cfg.ServerName) > 128 || !serverNamePattern.MatchString(cfg.ServerName) {
-		return errors.New("server_name must match ^[A-Za-z0-9_.-]+$ (max 128 chars)")
+		return fmt.Errorf("%w: server_name must match ^[A-Za-z0-9_.-]+$ (max 128 chars)", errInvalidConfig)
 	}
 	if cfg.JetStreamDomain == "" || len(cfg.JetStreamDomain) > 128 || !domainPattern.MatchString(cfg.JetStreamDomain) {
-		return errors.New("jetstream_domain must match ^[A-Za-z0-9_-]+$ (max 128 chars)")
+		return fmt.Errorf("%w: jetstream_domain must match ^[A-Za-z0-9_-]+$ (max 128 chars)", errInvalidConfig)
 	}
 	if cfg.JetStreamMaxMemory == nil || cfg.JetStreamMaxMemory.Bytes <= 0 {
-		return errors.New("jetstream_max_memory must be a finite positive size")
+		return fmt.Errorf("%w: jetstream_max_memory must be a finite positive size", errInvalidConfig)
 	}
 	if cfg.JetStreamMaxFile == nil || cfg.JetStreamMaxFile.Bytes <= 0 {
-		return errors.New("jetstream_max_file must be a finite positive size")
+		return fmt.Errorf("%w: jetstream_max_file must be a finite positive size", errInvalidConfig)
 	}
 	if err := validateHostPort(cfg.LocalListen, "local_listen"); err != nil {
 		return err
@@ -318,10 +350,10 @@ func validateConfig(cfg *Config) error {
 		return err
 	}
 	if !cfg.AllowNonLoopbackMonitor && !isLoopbackAddr(cfg.MonitorListen) {
-		return fmt.Errorf("monitor_listen %q must bind a loopback address unless allow_non_loopback_monitor is true", cfg.MonitorListen)
+		return fmt.Errorf("%w: monitor_listen %q must bind a loopback address unless allow_non_loopback_monitor is true", errInvalidAddress, cfg.MonitorListen)
 	}
 	if !filepath.IsAbs(cfg.StoreDir) || hasControlChars(cfg.StoreDir) {
-		return errors.New("store_dir must be an absolute path without control characters")
+		return fmt.Errorf("%w: store_dir must be an absolute path without control characters", errInvalidConfig)
 	}
 	cfg.StoreDir = filepath.Clean(cfg.StoreDir)
 
@@ -329,85 +361,94 @@ func validateConfig(cfg *Config) error {
 		return err
 	}
 	if cfg.Account != "" && hasControlChars(cfg.Account) {
-		return errors.New("account must not contain control characters")
+		return fmt.Errorf("%w: account must not contain control characters", errInvalidConfig)
 	}
+	for _, subj := range cfg.DenyExports {
+		if strings.TrimSpace(subj) == "" || hasControlChars(subj) {
+			return fmt.Errorf("%w: deny_exports entries must be non-empty strings without control characters", errInvalidConfig)
+		}
+	}
+	return nil
+}
 
+func validateDurations(cfg *Config) error {
 	ldm, err := time.ParseDuration(cfg.LameDuckDuration)
 	if err != nil || ldm < 30*time.Second {
-		return fmt.Errorf("lame_duck_duration %q must be at least 30s (nats-server minimum)", cfg.LameDuckDuration)
+		return fmt.Errorf("%w: lame_duck_duration %q must be at least 30s (nats-server minimum)", errInvalidDuration, cfg.LameDuckDuration)
 	}
 	grace, err := time.ParseDuration(cfg.LameDuckGracePeriod)
 	if err != nil || grace < 0 {
-		return fmt.Errorf("lame_duck_grace_period %q must be a non-negative duration", cfg.LameDuckGracePeriod)
+		return fmt.Errorf("%w: lame_duck_grace_period %q must be a non-negative duration", errInvalidDuration, cfg.LameDuckGracePeriod)
 	}
 	if grace >= ldm {
-		return fmt.Errorf("lame_duck_grace_period %q must be less than lame_duck_duration %q", cfg.LameDuckGracePeriod, cfg.LameDuckDuration)
+		return fmt.Errorf("%w: lame_duck_grace_period %q must be less than lame_duck_duration %q", errInvalidDuration, cfg.LameDuckGracePeriod, cfg.LameDuckDuration)
 	}
 	cfg.lameDuckDur = ldm
 	cfg.lameDuckGrace = grace
+	return nil
+}
 
-	for _, subj := range cfg.DenyExports {
-		if strings.TrimSpace(subj) == "" || hasControlChars(subj) {
-			return errors.New("deny_exports entries must be non-empty strings without control characters")
-		}
-	}
-
+func validateCredentials(cfg *Config) error {
 	if cfg.CredsContent != "" && cfg.CredsFile != "" {
-		return errors.New("creds_content and creds_file cannot both be set")
+		return fmt.Errorf("%w: creds_content and creds_file cannot both be set", errInvalidCreds)
 	}
 	if cfg.CredsContent != "" && strings.TrimSpace(cfg.CredsContent) == "" {
-		return errors.New("creds_content must not be whitespace-only")
+		return fmt.Errorf("%w: creds_content must not be whitespace-only", errInvalidCreds)
 	}
 	if cfg.CredsFile != "" && (strings.TrimSpace(cfg.CredsFile) == "" || hasControlChars(cfg.CredsFile)) {
-		return errors.New("creds_file must be a non-empty path without control characters")
+		return fmt.Errorf("%w: creds_file must be a non-empty path without control characters", errInvalidCreds)
 	}
+	return nil
+}
 
-	if err := validateTLSConfig("local_tls", cfg.LocalTLS); err != nil {
-		return err
-	}
-	if err := validateTLSConfig("upstream_tls", cfg.UpstreamTLS); err != nil {
-		return err
-	}
-
-	for i, id := range cfg.DirectLeafIdentities {
+func validateDirectLeafIdentities(identities []DirectLeafIdentity) error {
+	for i, id := range identities {
 		if strings.TrimSpace(id.ComponentID) == "" || hasControlChars(id.ComponentID) {
-			return fmt.Errorf("direct_leaf_identities[%d].component_id is invalid", i)
+			return fmt.Errorf("%w: direct_leaf_identities[%d].component_id is invalid", errInvalidIdentity, i)
 		}
 		if strings.TrimSpace(id.PartitionID) == "" || hasControlChars(id.PartitionID) {
-			return fmt.Errorf("direct_leaf_identities[%d].partition_id is invalid", i)
+			return fmt.Errorf("%w: direct_leaf_identities[%d].partition_id is invalid", errInvalidIdentity, i)
 		}
 		if id.Scope.Publish == nil || id.Scope.Subscribe == nil {
-			return fmt.Errorf("direct_leaf_identities[%d].scope must include publish and subscribe arrays", i)
+			return fmt.Errorf("%w: direct_leaf_identities[%d].scope must include publish and subscribe arrays", errInvalidIdentity, i)
 		}
-		for _, s := range id.Scope.Publish {
-			if strings.TrimSpace(s) == "" || hasControlChars(s) {
-				return fmt.Errorf("direct_leaf_identities[%d].scope.publish contains an invalid subject", i)
-			}
+		if err := validateSubjectList(id.Scope.Publish, i, "publish"); err != nil {
+			return err
 		}
-		for _, s := range id.Scope.Subscribe {
-			if strings.TrimSpace(s) == "" || hasControlChars(s) {
-				return fmt.Errorf("direct_leaf_identities[%d].scope.subscribe contains an invalid subject", i)
-			}
+		if err := validateSubjectList(id.Scope.Subscribe, i, "subscribe"); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	if cfg.MQTT != nil && cfg.MQTT.Enabled {
-		if cfg.MQTT.Port < 1 || cfg.MQTT.Port > 65535 {
-			return fmt.Errorf("mqtt.port must be between 1 and 65535, got %d", cfg.MQTT.Port)
-		}
-		if !cfg.MQTT.tlsEnabled() && !cfg.MQTT.AllowInsecurePlaintext {
-			return errors.New("mqtt.tls=false requires explicit allow_insecure_plaintext=true")
-		}
-		if (cfg.MQTT.CertFile == "") != (cfg.MQTT.KeyFile == "") {
-			return errors.New("mqtt cert_file and key_file must both be specified or both omitted")
-		}
-		for _, p := range []string{cfg.MQTT.CAFile, cfg.MQTT.CertFile, cfg.MQTT.KeyFile} {
-			if p != "" && hasControlChars(p) {
-				return errors.New("mqtt TLS file paths must not contain control characters")
-			}
+func validateSubjectList(subjects []string, idx int, direction string) error {
+	for _, s := range subjects {
+		if strings.TrimSpace(s) == "" || hasControlChars(s) {
+			return fmt.Errorf("%w: direct_leaf_identities[%d].scope.%s contains an invalid subject", errInvalidIdentity, idx, direction)
 		}
 	}
+	return nil
+}
 
+func validateMQTTConfig(mqtt *MQTTConfig) error {
+	if mqtt == nil || !mqtt.Enabled {
+		return nil
+	}
+	if mqtt.Port < 1 || mqtt.Port > 65535 {
+		return fmt.Errorf("%w: mqtt.port must be between 1 and 65535, got %d", errInvalidMQTT, mqtt.Port)
+	}
+	if !mqtt.tlsEnabled() && !mqtt.AllowInsecurePlaintext {
+		return fmt.Errorf("%w: mqtt.tls=false requires explicit allow_insecure_plaintext=true", errInvalidMQTT)
+	}
+	if (mqtt.CertFile == "") != (mqtt.KeyFile == "") {
+		return fmt.Errorf("%w: mqtt cert_file and key_file must both be specified or both omitted", errInvalidMQTT)
+	}
+	for _, p := range []string{mqtt.CAFile, mqtt.CertFile, mqtt.KeyFile} {
+		if p != "" && hasControlChars(p) {
+			return fmt.Errorf("%w: mqtt TLS file paths must not contain control characters", errInvalidMQTT)
+		}
+	}
 	return nil
 }
 
@@ -416,34 +457,34 @@ func validateTLSConfig(field string, t *TLSConfig) error {
 		return nil
 	}
 	if t.CAFile != "" && t.CAPEM != "" {
-		return fmt.Errorf("%s cannot specify both ca_file and ca_pem", field)
+		return fmt.Errorf("%w: %s cannot specify both ca_file and ca_pem", errInvalidTLS, field)
 	}
 	if t.CertFile != "" && t.CertPEM != "" {
-		return fmt.Errorf("%s cannot specify both cert_file and cert_pem", field)
+		return fmt.Errorf("%w: %s cannot specify both cert_file and cert_pem", errInvalidTLS, field)
 	}
 	if t.KeyFile != "" && t.KeyPEM != "" {
-		return fmt.Errorf("%s cannot specify both key_file and key_pem", field)
+		return fmt.Errorf("%w: %s cannot specify both key_file and key_pem", errInvalidTLS, field)
 	}
 	if t.CertFile != "" && t.KeyPEM != "" {
-		return fmt.Errorf("%s cannot mix cert_file with key_pem", field)
+		return fmt.Errorf("%w: %s cannot mix cert_file with key_pem", errInvalidTLS, field)
 	}
 	if t.KeyFile != "" && t.CertPEM != "" {
-		return fmt.Errorf("%s cannot mix key_file with cert_pem", field)
+		return fmt.Errorf("%w: %s cannot mix key_file with cert_pem", errInvalidTLS, field)
 	}
 	if (t.CertFile == "") != (t.KeyFile == "") {
-		return fmt.Errorf("%s must specify both cert_file and key_file together", field)
+		return fmt.Errorf("%w: %s must specify both cert_file and key_file together", errInvalidTLS, field)
 	}
 	if (t.CertPEM == "") != (t.KeyPEM == "") {
-		return fmt.Errorf("%s must specify both cert_pem and key_pem together", field)
+		return fmt.Errorf("%w: %s must specify both cert_pem and key_pem together", errInvalidTLS, field)
 	}
 	for _, p := range []string{t.CAFile, t.CertFile, t.KeyFile} {
 		if p != "" && (strings.TrimSpace(p) == "" || hasControlChars(p)) {
-			return fmt.Errorf("%s contains an invalid file path", field)
+			return fmt.Errorf("%w: %s contains an invalid file path", errInvalidTLS, field)
 		}
 	}
 	for _, pem := range []string{t.CAPEM, t.CertPEM, t.KeyPEM} {
 		if pem != "" && strings.TrimSpace(pem) == "" {
-			return fmt.Errorf("%s inline PEM must not be whitespace-only", field)
+			return fmt.Errorf("%w: %s inline PEM must not be whitespace-only", errInvalidTLS, field)
 		}
 	}
 	return nil
@@ -451,18 +492,18 @@ func validateTLSConfig(field string, t *TLSConfig) error {
 
 func validateHostPort(addr, field string) error {
 	if hasControlChars(addr) {
-		return fmt.Errorf("%s must not contain control characters", field)
+		return fmt.Errorf("%w: %s must not contain control characters", errInvalidAddress, field)
 	}
 	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("%s %q must be a valid host:port", field, addr)
+		return fmt.Errorf("%w: %s %q must be a valid host:port", errInvalidAddress, field, addr)
 	}
 	if host == "" {
-		return fmt.Errorf("%s %q must include a host", field, addr)
+		return fmt.Errorf("%w: %s %q must include a host", errInvalidAddress, field, addr)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 {
-		return fmt.Errorf("%s port %q must be between 1 and 65535", field, portStr)
+		return fmt.Errorf("%w: %s port %q must be between 1 and 65535", errInvalidAddress, field, portStr)
 	}
 	return nil
 }
@@ -481,20 +522,20 @@ func isLoopbackAddr(addr string) bool {
 
 func validateUpstreamURL(raw string) error {
 	if raw == "" || hasControlChars(raw) {
-		return errors.New("upstream_url is required")
+		return fmt.Errorf("%w: upstream_url is required", errInvalidUpstreamURL)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("upstream_url is invalid: %w", err)
+		return fmt.Errorf("%w: %w", errInvalidUpstreamURL, err)
 	}
 	if u.Scheme != "nats" && u.Scheme != "tls" {
-		return fmt.Errorf("upstream_url scheme must be nats or tls, got %q", u.Scheme)
+		return fmt.Errorf("%w: scheme must be nats or tls, got %q", errInvalidUpstreamURL, u.Scheme)
 	}
 	if u.User != nil {
-		return errors.New("upstream_url must not contain embedded userinfo")
+		return fmt.Errorf("%w: must not contain embedded userinfo", errInvalidUpstreamURL)
 	}
 	if u.Hostname() == "" {
-		return errors.New("upstream_url must include a host")
+		return fmt.Errorf("%w: must include a host", errInvalidUpstreamURL)
 	}
 	return nil
 }

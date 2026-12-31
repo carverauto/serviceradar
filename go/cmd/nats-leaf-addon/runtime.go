@@ -17,6 +17,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -32,9 +34,14 @@ const (
 	storeDirMode            = 0o750
 )
 
+var (
+	errInvalidStoreDir   = errors.New("invalid store_dir")
+	errInvalidRuntimeDir = errors.New("invalid runtime directory")
+)
+
 func ensureStoreDir(storeDir string, allowedRoots []string) error {
 	if !filepath.IsAbs(storeDir) {
-		return fmt.Errorf("store_dir %q must be absolute", storeDir)
+		return fmt.Errorf("%w: %q must be absolute", errInvalidStoreDir, storeDir)
 	}
 	cleanDir := filepath.Clean(storeDir)
 	if len(allowedRoots) == 0 {
@@ -50,7 +57,7 @@ func ensureStoreDir(storeDir string, allowedRoots []string) error {
 		}
 	}
 	if matchedRoot == "" {
-		return fmt.Errorf("store_dir %q is outside allowed state root", cleanDir)
+		return fmt.Errorf("%w: %q is outside allowed state root", errInvalidStoreDir, cleanDir)
 	}
 
 	// Refuse symlinks at the allowed root boundary or any descendant component
@@ -68,14 +75,14 @@ func ensureStoreDir(storeDir string, allowedRoots []string) error {
 		return fmt.Errorf("failed to stat store_dir %q: %w", cleanDir, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("store_dir %q must not be a symlink", cleanDir)
+		return fmt.Errorf("%w: %q must not be a symlink", errInvalidStoreDir, cleanDir)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("store_dir %q is not a directory", cleanDir)
+		return fmt.Errorf("%w: %q is not a directory", errInvalidStoreDir, cleanDir)
 	}
 	// Reject group-writable or world-accessible store directories.
 	if info.Mode().Perm()&0o027 != 0 {
-		return fmt.Errorf("store_dir %q permissions %o are too permissive (require 0750 or stricter)", cleanDir, info.Mode().Perm())
+		return fmt.Errorf("%w: %q permissions %o are too permissive (require 0750 or stricter)", errInvalidStoreDir, cleanDir, info.Mode().Perm())
 	}
 
 	resolvedRoot, err := filepath.EvalSymlinks(matchedRoot)
@@ -85,7 +92,7 @@ func ensureStoreDir(storeDir string, allowedRoots []string) error {
 			return fmt.Errorf("failed to resolve store_dir %q: %w", cleanDir, err)
 		}
 		if !isWithinRoot(resolvedDir, resolvedRoot) {
-			return fmt.Errorf("store_dir %q resolves outside allowed state root", cleanDir)
+			return fmt.Errorf("%w: %q resolves outside allowed state root", errInvalidStoreDir, cleanDir)
 		}
 	}
 	return nil
@@ -94,16 +101,16 @@ func ensureStoreDir(storeDir string, allowedRoots []string) error {
 func rejectSymlinksBetween(root, target string) error {
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
-		return fmt.Errorf("store_dir %q is outside allowed state root", target)
+		return fmt.Errorf("%w: %q is outside allowed state root", errInvalidStoreDir, target)
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("store_dir %q is outside allowed state root", target)
+		return fmt.Errorf("%w: %q is outside allowed state root", errInvalidStoreDir, target)
 	}
 
 	cur := root
 	if info, err := os.Lstat(cur); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("store_dir root %q must not be a symlink", cur)
+			return fmt.Errorf("%w: root %q must not be a symlink", errInvalidStoreDir, cur)
 		}
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("failed to inspect store_dir root %q: %w", cur, err)
@@ -122,7 +129,7 @@ func rejectSymlinksBetween(root, target string) error {
 			return fmt.Errorf("failed to inspect store_dir path %q: %w", cur, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("store_dir path %q must not contain symlinks", cur)
+			return fmt.Errorf("%w: path %q must not contain symlinks", errInvalidStoreDir, cur)
 		}
 	}
 	return nil
@@ -151,7 +158,7 @@ func ensurePrivateDir(dir string) error {
 		return err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("runtime directory %q must be a real directory", dir)
+		return fmt.Errorf("%w: %q must be a real directory", errInvalidRuntimeDir, dir)
 	}
 	return nil
 }
@@ -212,57 +219,33 @@ func buildRuntimePlan(targetDir string, cfg *Config) (*runtimePaths, []materiali
 		rt.CredsPath = cfg.CredsFile
 	}
 
-	if cfg.LocalTLS != nil {
-		switch {
-		case cfg.LocalTLS.CAPEM != "":
-			rt.LocalCAFile = filepath.Join(targetDir, "local-ca.pem")
-			files = append(files, materializedFile{name: "local-ca.pem", data: []byte(cfg.LocalTLS.CAPEM)})
-		case cfg.LocalTLS.CAFile != "":
-			rt.LocalCAFile = cfg.LocalTLS.CAFile
-		}
-		switch {
-		case cfg.LocalTLS.CertPEM != "":
-			rt.LocalCertFile = filepath.Join(targetDir, "local-cert.pem")
-			files = append(files, materializedFile{name: "local-cert.pem", data: []byte(cfg.LocalTLS.CertPEM)})
-		case cfg.LocalTLS.CertFile != "":
-			rt.LocalCertFile = cfg.LocalTLS.CertFile
-		}
-		switch {
-		case cfg.LocalTLS.KeyPEM != "":
-			rt.LocalKeyFile = filepath.Join(targetDir, "local-key.pem")
-			files = append(files, materializedFile{name: "local-key.pem", data: []byte(cfg.LocalTLS.KeyPEM)})
-		case cfg.LocalTLS.KeyFile != "":
-			rt.LocalKeyFile = cfg.LocalTLS.KeyFile
-		}
-	}
-
-	if cfg.UpstreamTLS != nil {
-		switch {
-		case cfg.UpstreamTLS.CAPEM != "":
-			rt.UpstreamCAFile = filepath.Join(targetDir, "upstream-ca.pem")
-			files = append(files, materializedFile{name: "upstream-ca.pem", data: []byte(cfg.UpstreamTLS.CAPEM)})
-		case cfg.UpstreamTLS.CAFile != "":
-			rt.UpstreamCAFile = cfg.UpstreamTLS.CAFile
-		}
-		switch {
-		case cfg.UpstreamTLS.CertPEM != "":
-			rt.UpstreamCertFile = filepath.Join(targetDir, "upstream-cert.pem")
-			files = append(files, materializedFile{name: "upstream-cert.pem", data: []byte(cfg.UpstreamTLS.CertPEM)})
-		case cfg.UpstreamTLS.CertFile != "":
-			rt.UpstreamCertFile = cfg.UpstreamTLS.CertFile
-		}
-		switch {
-		case cfg.UpstreamTLS.KeyPEM != "":
-			rt.UpstreamKeyFile = filepath.Join(targetDir, "upstream-key.pem")
-			files = append(files, materializedFile{name: "upstream-key.pem", data: []byte(cfg.UpstreamTLS.KeyPEM)})
-		case cfg.UpstreamTLS.KeyFile != "":
-			rt.UpstreamKeyFile = cfg.UpstreamTLS.KeyFile
-		}
-	}
+	rt.LocalCAFile, rt.LocalCertFile, rt.LocalKeyFile = planTLSFiles(targetDir, "local", cfg.LocalTLS, &files)
+	rt.UpstreamCAFile, rt.UpstreamCertFile, rt.UpstreamKeyFile = planTLSFiles(targetDir, "upstream", cfg.UpstreamTLS, &files)
 
 	conf := renderConfig(cfg, rt)
 	files = append(files, materializedFile{name: "nats-leaf.conf", data: []byte(conf)})
 	return rt, files
+}
+
+func planTLSFiles(targetDir, prefix string, t *TLSConfig, files *[]materializedFile) (string, string, string) {
+	if t == nil {
+		return "", "", ""
+	}
+	resolve := func(filename, pem, filePath string) string {
+		switch {
+		case pem != "":
+			*files = append(*files, materializedFile{name: filename, data: []byte(pem)})
+			return filepath.Join(targetDir, filename)
+		case filePath != "":
+			return filePath
+		default:
+			return ""
+		}
+	}
+	ca := resolve(prefix+"-ca.pem", t.CAPEM, t.CAFile)
+	cert := resolve(prefix+"-cert.pem", t.CertPEM, t.CertFile)
+	key := resolve(prefix+"-key.pem", t.KeyPEM, t.KeyFile)
+	return ca, cert, key
 }
 
 func materializeFiles(dir string, files []materializedFile) error {
@@ -292,8 +275,8 @@ func materializeFiles(dir string, files []materializedFile) error {
 	return nil
 }
 
-func checkPortAvailable(label, addr string) error {
-	ln, err := net.Listen("tcp", addr)
+func checkPortAvailable(ctx context.Context, label, addr string) error {
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("port conflict on %s listener %s: %w (stop legacy serviceradar-nats.service or choose another port)", label, addr, err)
 	}

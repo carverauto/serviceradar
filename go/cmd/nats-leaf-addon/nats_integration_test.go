@@ -37,6 +37,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/addon"
 )
 
+//nolint:gochecknoglobals // Required for Bazel x_defs injection.
 var testNATSBinaryRlocation string
 
 func resolveTestNATSBinary(t *testing.T) string {
@@ -112,6 +113,56 @@ func generateSyntheticCerts(t *testing.T, cn string) syntheticCertPair {
 	}
 }
 
+func allocateFreeAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral port: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func mustConfigureJSON(t *testing.T, ctx context.Context, launcher *Launcher, cfg map[string]any) addon.ConfigureResult {
+	t.Helper()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	res, err := launcher.Configure(ctx, raw)
+	if err != nil || !res.Accepted {
+		t.Fatalf("Configure failed: res=%+v err=%v", res, err)
+	}
+	return res
+}
+
+func assertPortConflictFails(t *testing.T, ctx context.Context, natsBin, allowedRoot string, cfg map[string]any) {
+	t.Helper()
+	blocker, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer func() { _ = blocker.Close() }()
+
+	cfg["local_listen"] = blocker.Addr().String()
+	launcher2 := NewLauncher(Options{
+		NatsBinary:        natsBin,
+		RuntimeDir:        filepath.Join(t.TempDir(), "runtime2"),
+		AllowedStoreRoots: []string{allowedRoot},
+		StartupTimeout:    5 * time.Second,
+		ValidateTimeout:   5 * time.Second,
+	})
+	rawConflict, _ := json.Marshal(cfg)
+	conflictRes, err := launcher2.Configure(ctx, rawConflict)
+	if err != nil || conflictRes.Accepted {
+		t.Fatalf("expected port conflict failure, got res=%+v err=%v", conflictRes, err)
+	}
+	if !strings.Contains(conflictRes.Error, "port conflict") {
+		t.Fatalf("expected descriptive port conflict error, got %q", conflictRes.Error)
+	}
+}
+
 func TestRealNATSLeafLifecycle(t *testing.T) {
 	natsBin := resolveTestNATSBinary(t)
 
@@ -120,26 +171,9 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 	storeDir := filepath.Join(allowedRoot, "jetstream")
 	runtimeDir := filepath.Join(tmp, "runtime")
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen client port: %v", err)
-	}
-	localAddr := ln.Addr().String()
-	_ = ln.Close()
-
-	mln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen monitor port: %v", err)
-	}
-	monitorAddr := mln.Addr().String()
-	_ = mln.Close()
-
-	uln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen unused upstream port: %v", err)
-	}
-	unusedUpstream := "tls://" + uln.Addr().String()
-	_ = uln.Close()
+	localAddr := allocateFreeAddr(t)
+	monitorAddr := allocateFreeAddr(t)
+	unusedUpstream := "tls://" + allocateFreeAddr(t)
 
 	certs1 := generateSyntheticCerts(t, "leaf-alpha.example.test")
 	certs2 := generateSyntheticCerts(t, "leaf-alpha-rotated.example.test")
@@ -152,7 +186,7 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 		ValidateTimeout:   10 * time.Second,
 	})
 
-	ctx := context.Background()
+	ctx := t.Context()
 	cfg := map[string]any{
 		"server_name":            "nats-edge-site-alpha",
 		"jetstream_domain":       "edge_site_alpha",
@@ -178,11 +212,7 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 		},
 	}
 
-	raw, _ := json.Marshal(cfg)
-	res, err := launcher.Configure(ctx, raw)
-	if err != nil || !res.Accepted {
-		t.Fatalf("initial Configure failed: res=%+v err=%v", res, err)
-	}
+	res := mustConfigureJSON(t, ctx, launcher, cfg)
 	defer func() { _ = launcher.Shutdown(ctx) }()
 
 	pid1 := launcher.activePID()
@@ -191,34 +221,26 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 	}
 
 	// WAN disconnected must still report HealthHealthy with jetstream_ready=true.
-	h, details, err := launcher.HealthDetails(ctx)
-	if err != nil {
-		t.Fatalf("HealthDetails: %v", err)
-	}
-	if h.Status != addon.HealthHealthy || details["jetstream_ready"] != "true" || details["upstream_connected"] != "false" {
+	h, details := launcher.HealthDetails(ctx)
+	if h.Status != addon.HealthHealthy || details["jetstream_ready"] != boolTrue || details["upstream_connected"] != boolFalse {
 		t.Fatalf("unexpected health while upstream unreachable: %+v details=%v", h, details)
 	}
 
 	// No-op digest leaves PID unchanged.
-	noopRes, err := launcher.Configure(ctx, raw)
-	if err != nil || !noopRes.Accepted || noopRes.ConfigHash != res.ConfigHash || launcher.activePID() != pid1 {
-		t.Fatalf("no-op failed: res=%+v pid=%d err=%v", noopRes, launcher.activePID(), err)
+	noopRes := mustConfigureJSON(t, ctx, launcher, cfg)
+	if noopRes.ConfigHash != res.ConfigHash || launcher.activePID() != pid1 {
+		t.Fatalf("no-op failed: res=%+v pid=%d", noopRes, launcher.activePID())
 	}
 
 	// Live cert rotation reloads via SIGHUP without changing PID.
-	cfg["local_tls"] = map[string]any{
-		"ca_pem":   certs2.caPEM,
-		"cert_pem": certs2.certPEM,
-		"key_pem":  certs2.keyPEM,
-	}
-	raw2, _ := json.Marshal(cfg)
-	reloadRes, err := launcher.Configure(ctx, raw2)
-	if err != nil || !reloadRes.Accepted || launcher.activePID() != pid1 {
-		t.Fatalf("live reload failed: res=%+v pid=%d (want %d) err=%v", reloadRes, launcher.activePID(), pid1, err)
+	cfg["local_tls"] = map[string]any{"ca_pem": certs2.caPEM, "cert_pem": certs2.certPEM, "key_pem": certs2.keyPEM}
+	mustConfigureJSON(t, ctx, launcher, cfg)
+	if launcher.activePID() != pid1 {
+		t.Fatalf("live reload changed PID: got %d want %d", launcher.activePID(), pid1)
 	}
 
 	// Invalid config rejected by real nats-server -t without leaking key PEM or killing process.
-	cfgBad := map[string]any{}
+	cfgBad := make(map[string]any, len(cfg))
 	for k, v := range cfg {
 		cfgBad[k] = v
 	}
@@ -229,14 +251,8 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 	}
 	rawBad, _ := json.Marshal(cfgBad)
 	badRes, err := launcher.Configure(ctx, rawBad)
-	if err != nil || badRes.Accepted {
-		t.Fatalf("expected invalid TLS key rejected by nats-server -t: res=%+v err=%v", badRes, err)
-	}
-	if strings.Contains(badRes.Error, "NOT-A-REAL-KEY-VALUE-SYNTHETIC") {
-		t.Fatalf("secret leaked in validation error: %q", badRes.Error)
-	}
-	if launcher.activePID() != pid1 {
-		t.Fatalf("expected active PID %d preserved after failed -t validation, got %d", pid1, launcher.activePID())
+	if err != nil || badRes.Accepted || strings.Contains(badRes.Error, "NOT-A-REAL-KEY-VALUE-SYNTHETIC") || launcher.activePID() != pid1 {
+		t.Fatalf("invalid config handling failed: res=%+v pid=%d err=%v", badRes, launcher.activePID(), err)
 	}
 
 	// Persist a sentinel in store_dir and trigger structural restart.
@@ -245,11 +261,7 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 		t.Fatalf("write sentinel: %v", err)
 	}
 	cfg["jetstream_domain"] = "edge_site_alpha_v2"
-	rawRestart, _ := json.Marshal(cfg)
-	restartRes, err := launcher.Configure(ctx, rawRestart)
-	if err != nil || !restartRes.Accepted {
-		t.Fatalf("restart Configure failed: res=%+v err=%v", restartRes, err)
-	}
+	mustConfigureJSON(t, ctx, launcher, cfg)
 	if launcher.activePID() == pid1 {
 		t.Fatalf("expected new PID after non-reloadable jetstream_domain change")
 	}
@@ -265,27 +277,5 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 		t.Fatalf("expected store_dir sentinel preserved, got %q err=%v", string(data), err)
 	}
 
-	// Port conflict fails closed when a second launcher tries to bind an occupied port.
-	blocker, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen blocker: %v", err)
-	}
-	defer blocker.Close()
-
-	cfg["local_listen"] = blocker.Addr().String()
-	launcher2 := NewLauncher(Options{
-		NatsBinary:        natsBin,
-		RuntimeDir:        filepath.Join(tmp, "runtime2"),
-		AllowedStoreRoots: []string{allowedRoot},
-		StartupTimeout:    5 * time.Second,
-		ValidateTimeout:   5 * time.Second,
-	})
-	rawConflict, _ := json.Marshal(cfg)
-	conflictRes, err := launcher2.Configure(ctx, rawConflict)
-	if err != nil || conflictRes.Accepted {
-		t.Fatalf("expected port conflict failure, got res=%+v err=%v", conflictRes, err)
-	}
-	if !strings.Contains(conflictRes.Error, "port conflict") {
-		t.Fatalf("expected descriptive port conflict error, got %q", conflictRes.Error)
-	}
+	assertPortConflictFails(t, ctx, natsBin, allowedRoot, cfg)
 }

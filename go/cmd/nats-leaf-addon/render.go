@@ -198,9 +198,10 @@ func monitorProbeBaseURL(monitorListen string) string {
 	if err != nil {
 		return "http://" + monitorListen
 	}
-	if host == "0.0.0.0" {
+	switch host {
+	case "0.0.0.0":
 		host = "127.0.0.1"
-	} else if host == "::" {
+	case "::":
 		host = "::1"
 	}
 	return "http://" + net.JoinHostPort(host, port)

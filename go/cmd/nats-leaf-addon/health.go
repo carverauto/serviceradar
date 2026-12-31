@@ -82,15 +82,16 @@ func probeMonitor(ctx context.Context, client *http.Client, baseURL, upstreamURL
 	snap := monitorSnapshot{}
 
 	hz, statusCode, err := getMonitorJSON[healthzResponse](ctx, client, baseURL+"/healthz?js-enabled-only=true")
-	if err != nil {
+	switch {
+	case err != nil:
 		snap.HealthzError = err.Error()
-	} else if statusCode != http.StatusOK || !strings.EqualFold(hz.Status, "ok") {
+	case statusCode != http.StatusOK || !strings.EqualFold(hz.Status, "ok"):
 		if hz.Error != "" {
 			snap.HealthzError = hz.Error
 		} else {
 			snap.HealthzError = fmt.Sprintf("healthz returned HTTP %d status %q", statusCode, hz.Status)
 		}
-	} else {
+	default:
 		snap.JetStreamReady = true
 	}
 
@@ -141,7 +142,7 @@ func getMonitorJSON[T any](ctx context.Context, client *http.Client, endpoint st
 	if err != nil {
 		return zero, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxMonitorBodySize))
 	if err != nil {

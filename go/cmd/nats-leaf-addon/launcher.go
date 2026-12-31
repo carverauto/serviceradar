@@ -35,6 +35,11 @@ import (
 )
 
 const (
+	boolTrue  = "true"
+	boolFalse = "false"
+)
+
+const (
 	addonID      = "nats-leaf"
 	addonVersion = "0.1.0"
 	capability   = "nats-leaf:v1"
@@ -43,6 +48,12 @@ const (
 	defaultStartupTimeout  = 10 * time.Second
 	startupPollInterval    = 100 * time.Millisecond
 	maxStderrCapture       = 4096
+)
+
+var (
+	errValidationFailed = errors.New("nats-server config validation failed")
+	errStartupExited    = errors.New("nats-server exited during startup")
+	errStartupTimeout   = errors.New("nats-server failed healthz startup probe")
 )
 
 type Options struct {
@@ -228,17 +239,17 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 		l.activeProc = nil
 	}
 
-	if err := checkPortAvailable("client", cfg.LocalListen); err != nil {
+	if err := checkPortAvailable(ctx, "client", cfg.LocalListen); err != nil {
 		l.lastFailure = redactSecrets(err.Error(), secrets...)
 		return addon.ConfigureResult{Accepted: false, Error: l.lastFailure}, nil
 	}
-	if err := checkPortAvailable("monitor", cfg.MonitorListen); err != nil {
+	if err := checkPortAvailable(ctx, "monitor", cfg.MonitorListen); err != nil {
 		l.lastFailure = redactSecrets(err.Error(), secrets...)
 		return addon.ConfigureResult{Accepted: false, Error: l.lastFailure}, nil
 	}
 	if cfg.MQTT != nil && cfg.MQTT.Enabled {
 		mqttAddr := fmt.Sprintf("127.0.0.1:%d", cfg.MQTT.Port)
-		if err := checkPortAvailable("mqtt", mqttAddr); err != nil {
+		if err := checkPortAvailable(ctx, "mqtt", mqttAddr); err != nil {
 			l.lastFailure = redactSecrets(err.Error(), secrets...)
 			return addon.ConfigureResult{Accepted: false, Error: l.lastFailure}, nil
 		}
@@ -249,7 +260,7 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
 	}
 
-	proc, err := startNatsProcess(natsBin, activeRT.ConfigPath)
+	proc, err := startNatsProcess(ctx, natsBin, activeRT.ConfigPath)
 	if err != nil {
 		l.lastFailure = redactSecrets(err.Error(), secrets...)
 		return addon.ConfigureResult{Accepted: false, Error: l.lastFailure}, nil
@@ -280,15 +291,17 @@ func (l *Launcher) validateWithNats(ctx context.Context, natsBin, confPath strin
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(out.String())
 		if detail != "" {
-			return fmt.Errorf("nats-server config validation failed: %s", detail)
+			return fmt.Errorf("%w: %s", errValidationFailed, detail)
 		}
-		return fmt.Errorf("nats-server config validation failed: %w", err)
+		return fmt.Errorf("%w: %w", errValidationFailed, err)
 	}
 	return nil
 }
 
-func startNatsProcess(natsBin, confPath string) (*managedProcess, error) {
-	cmd := exec.Command(natsBin, "-c", confPath)
+func startNatsProcess(_ context.Context, natsBin, confPath string) (*managedProcess, error) {
+	// Detach from the Configure RPC context so the managed nats-server outlives
+	// the RPC call; stopProcessLocked handles graceful lame-duck shutdown.
+	cmd := exec.CommandContext(context.Background(), natsBin, "-c", confPath)
 	stderr := &boundedBuffer{}
 	cmd.Stdout = stderr
 	cmd.Stderr = stderr
@@ -327,11 +340,11 @@ func (l *Launcher) waitForStartup(ctx context.Context, proc *managedProcess, cfg
 			proc.mu.Unlock()
 			stderr := proc.stderr.String()
 			if stderr != "" {
-				return fmt.Errorf("nats-server exited during startup: %s", stderr)
+				return fmt.Errorf("%w: %s", errStartupExited, stderr)
 			}
-			return fmt.Errorf("nats-server exited during startup: %v", exitErr)
+			return fmt.Errorf("%w: %w", errStartupExited, exitErr)
 		case <-waitCtx.Done():
-			return fmt.Errorf("nats-server failed healthz startup probe within %s", l.opts.StartupTimeout)
+			return fmt.Errorf("%w within %s", errStartupTimeout, l.opts.StartupTimeout)
 		case <-ticker.C:
 			snap := probeMonitor(waitCtx, l.httpClient, baseURL, cfg.UpstreamURL)
 			if snap.JetStreamReady {
@@ -394,15 +407,15 @@ func (l *Launcher) isProcessAliveLocked() bool {
 }
 
 func (l *Launcher) Health(ctx context.Context) (addon.Health, error) {
-	h, _, err := l.HealthDetails(ctx)
-	return h, err
+	h, _ := l.HealthDetails(ctx)
+	return h, nil
 }
 
 // HealthDetails returns the add-on Health status together with structured,
 // redacted telemetry details (config_hash, store_dir, jetstream_ready,
 // upstream_connected, leaf_remotes, file_store_bytes, memory_store_bytes,
 // store_dir_bytes, state).
-func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]string, error) {
+func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]string) {
 	l.mu.Lock()
 	cfg := l.activeCfg
 	digest := l.activeDigest
@@ -417,13 +430,13 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 				Status:            addon.HealthUnhealthy,
 				Version:           addonVersion,
 				DegradationReason: lastFailure,
-			}, map[string]string{"state": "failed"}, nil
+			}, map[string]string{"state": "failed"}
 		}
 		return addon.Health{
 			Status:            addon.HealthDegraded,
 			Version:           addonVersion,
 			DegradationReason: "unconfigured: awaiting configuration",
-		}, details, nil
+		}, details
 	}
 
 	details := map[string]string{
@@ -433,8 +446,8 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 
 	if proc == nil {
 		details["state"] = "failed"
-		details["jetstream_ready"] = "false"
-		details["upstream_connected"] = "false"
+		details["jetstream_ready"] = boolFalse
+		details["upstream_connected"] = boolFalse
 		reason := lastFailure
 		if reason == "" {
 			reason = "failed: nats-server process not running"
@@ -443,7 +456,7 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 			Status:            addon.HealthUnhealthy,
 			Version:           addonVersion,
 			DegradationReason: redactSecrets(reason, cfg.secrets()...),
-		}, details, nil
+		}, details
 	}
 
 	select {
@@ -452,8 +465,8 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 		exitErr := proc.err
 		proc.mu.Unlock()
 		details["state"] = "failed"
-		details["jetstream_ready"] = "false"
-		details["upstream_connected"] = "false"
+		details["jetstream_ready"] = boolFalse
+		details["upstream_connected"] = boolFalse
 		stderr := proc.stderr.String()
 		reason := fmt.Sprintf("failed: nats-server exited (%v)", exitErr)
 		if stderr != "" {
@@ -463,7 +476,7 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 			Status:            addon.HealthUnhealthy,
 			Version:           addonVersion,
 			DegradationReason: redactSecrets(reason, cfg.secrets()...),
-		}, details, nil
+		}, details
 	default:
 	}
 
@@ -485,7 +498,7 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 		return addon.Health{
 			Status:  addon.HealthHealthy,
 			Version: addonVersion,
-		}, details, nil
+		}, details
 	}
 
 	details["state"] = "degraded"
@@ -497,7 +510,7 @@ func (l *Launcher) HealthDetails(ctx context.Context) (addon.Health, map[string]
 		Status:            addon.HealthDegraded,
 		Version:           addonVersion,
 		DegradationReason: reason,
-	}, details, nil
+	}, details
 }
 
 // Shutdown drains the child nats-server via lame-duck mode (SIGTERM fallback),
