@@ -271,6 +271,7 @@ ex_unit_tests(
         # an ex_unit_test's runfiles.
         "//addons/anomaly-addon:anomaly_manifest",
         "//addons/powerdns:powerdns_manifest",
+        "//addons/workload-identity:workload_identity_manifest",
         # assets/ is its own package; glob() here cannot see css/app.css.
         # DashboardLayoutTest reads it at runtime, and the stacking tokens
         # it checks now live in the imported serviceradar_ui stylesheet.

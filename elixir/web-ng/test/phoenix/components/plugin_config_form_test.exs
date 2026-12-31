@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginConfigFormTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadarWebNGWeb.PluginConfigForm
 
   @moduletag :unit
@@ -145,7 +146,8 @@ defmodule ServiceRadarWebNGWeb.Components.PluginConfigFormTest do
   end
 
   test "renders OpenText NOM schema docs and wrapper help text" do
-    schema = opentext_nom_schema_path() |> File.read!() |> Jason.decode!()
+    schema =
+      "go/cmd/wasm-plugins/opentext-nom/config.schema.json" |> staged_schema_path() |> File.read!() |> Jason.decode!()
 
     html =
       render_component(&PluginConfigForm.plugin_config_fields/1, %{
@@ -286,9 +288,58 @@ defmodule ServiceRadarWebNGWeb.Components.PluginConfigFormTest do
     assert html =~ ~s(pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
   end
 
-  defp opentext_nom_schema_path do
-    relative = "go/cmd/wasm-plugins/opentext-nom/config.schema.json"
+  test "workload-identity schema exposes collect_docker_metrics as a primary toggle and validates round-trip" do
+    schema =
+      "addons/workload-identity/config.schema.json"
+      |> staged_schema_path()
+      |> File.read!()
+      |> Jason.decode!()
 
+    default_html =
+      render_component(&PluginConfigForm.plugin_config_fields/1, %{
+        schema: schema,
+        params: ConfigSchema.normalize_params(schema, %{}),
+        base_name: "profile[params]"
+      })
+
+    assert default_html =~ "Collect Docker resource metrics"
+    assert default_html =~ ~s(name="profile[params][collect_docker_metrics]")
+    refute default_html =~ ~r/<input[^>]*name="profile\[params\]\[collect_docker_metrics\]"[^>]*checked/
+
+    [primary_section | _] = String.split(default_html, "Advanced settings (optional)")
+    assert primary_section =~ ~s(name="profile[params][collect_docker_metrics]")
+
+    enabled_params =
+      ConfigSchema.normalize_params(schema, %{
+        "enabled" => "true",
+        "runtime" => %{"type" => "docker-status"},
+        "collect_docker_metrics" => "true"
+      })
+
+    assert enabled_params["collect_docker_metrics"] === true
+    assert ConfigSchema.validate_params(schema, enabled_params) == :ok
+
+    enabled_html =
+      render_component(&PluginConfigForm.plugin_config_fields/1, %{
+        schema: schema,
+        params: enabled_params,
+        base_name: "profile[params]"
+      })
+
+    assert enabled_html =~ ~r/<input[^>]*name="profile\[params\]\[collect_docker_metrics\]"[^>]*checked/
+
+    disabled_params =
+      ConfigSchema.normalize_params(schema, %{
+        "enabled" => "true",
+        "runtime" => %{"type" => "docker-status"},
+        "collect_docker_metrics" => "false"
+      })
+
+    assert disabled_params["collect_docker_metrics"] === false
+    assert ConfigSchema.validate_params(schema, disabled_params) == :ok
+  end
+
+  defp staged_schema_path(relative) do
     Enum.find(
       [
         Path.expand("../../../../../" <> relative, __DIR__),
@@ -302,8 +353,7 @@ defmodule ServiceRadarWebNGWeb.Components.PluginConfigFormTest do
       &File.exists?/1
     ) ||
       raise """
-      OpenText NOM config.schema.json was not staged. Declare \
-      //go/cmd/wasm-plugins/opentext-nom:config.schema.json as test data.
+      #{relative} was not staged. Declare its owning Bazel target as test data.
       """
   end
 end

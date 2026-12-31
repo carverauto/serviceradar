@@ -171,6 +171,13 @@ The switch defaults to off and works only in `docker-status` mode. Keep the
 privileged Docker socket on the native collector. Only the local spool is
 needed to verify collection.
 
+`collect_docker_metrics` is defined in `addons/workload-identity/config.schema.json`
+and configured per Workload Identity add-on profile or assignment rather than as
+a global toggle under `/api/v1/settings/runtime-features`. For Linux cgroup v2
+workload resource metrics (`collect_cgroups`), use **Settings -> Host Health**
+(`/settings/sysmon`) as described in
+[Workload metrics on Linux](./sysmon-profiles.md#workload-metrics-on-linux).
+
 After publishing inventory, the collector samples up to the first 128 running
 containers with valid start times. After each usable stats reply, it inspects
 that container again to confirm the full ID, running state and start time.
