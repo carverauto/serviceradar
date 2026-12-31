@@ -2,6 +2,7 @@ import React, {useCallback, useEffect, useMemo, useState} from "react"
 import {
   mountReactDashboard,
   useDashboardApi,
+  useDashboardMapbox,
   useDashboardNavigation,
   useDashboardTheme,
   useFrameRows,
@@ -139,6 +140,81 @@ function FallbackSvgMap({sites, links, dark, onSelectSite, onSelectLink}) {
   )
 }
 
+function DeckMap({model, handleSiteClick, handleLinkClick, children}) {
+  const erroredLinks = useMemo(
+    () => model.links.filter((link) => link.style.hasErrors),
+    [model.links],
+  )
+
+  const handle = useDeckMap({
+    initialViewState: {center: [-96.5, 38.5], zoom: 3.6, bearing: 0, pitch: 0},
+    viewportThrottleMs: 120,
+  })
+
+  useDeckLayers(handle, {
+    linkOutlines: line("backbone-link-outlines", {
+      data: erroredLinks,
+      accessors: {
+        getSourcePosition: (link) => link.source_position,
+        getTargetPosition: (link) => link.target_position,
+        getColor: (link) => link.style.outlineColor,
+        getWidth: (link) => link.style.outlineWidth,
+      },
+      visualProps: {
+        pickable: false,
+        widthUnits: "pixels",
+      },
+    }),
+    links: line("backbone-links", {
+      data: model.links,
+      accessors: {
+        getSourcePosition: (link) => link.source_position,
+        getTargetPosition: (link) => link.target_position,
+        getColor: (link) => link.style.color,
+        getWidth: (link) => link.style.strokeWidth,
+      },
+      visualProps: {
+        pickable: true,
+        widthUnits: "pixels",
+      },
+      events: {
+        onClick: (info) => {
+          if (info?.object) handleLinkClick(info.object)
+        },
+      },
+    }),
+    sites: scatter("backbone-sites", {
+      data: model.sites,
+      accessors: {
+        getPosition: (site) => [site.longitude, site.latitude],
+        getRadius: (site) => (site.alert_count > 0 ? 12 : 9),
+      },
+      visualProps: {
+        pickable: true,
+        radiusUnits: "pixels",
+        stroked: true,
+        filled: true,
+        getFillColor: (site) => (site.is_available ? [15, 23, 42, 235] : [220, 38, 38, 240]),
+        getLineColor: (site) => (site.alert_count > 0 ? [250, 204, 21, 255] : [56, 189, 248, 255]),
+        lineWidthUnits: "pixels",
+        getLineWidth: 2.5,
+      },
+      events: {
+        onClick: (info) => {
+          if (info?.object) handleSiteClick(info.object)
+        },
+      },
+    }),
+  })
+
+  return (
+    <>
+      <div ref={handle.containerRef} style={{position: "absolute", inset: 0, width: "100%", height: "100%"}} />
+      {!handle.ready && children}
+    </>
+  )
+}
+
 export function BackboneNetmapDashboard({
   replayFrames: initialReplayFrames = EMPTY_REPLAY_FRAMES,
   liveEdges: initialLiveEdges = EMPTY_LIVE_EDGES,
@@ -248,74 +324,18 @@ export function BackboneNetmapDashboard({
     [devices, interfaces, metrics, liveEdges, replayState.frames, replayState.index, replayState.mode, lens],
   )
 
-  const erroredLinks = useMemo(
-    () => model.links.filter((link) => link.style.hasErrors),
-    [model.links],
+  const mapbox = useDashboardMapbox()
+  const hasMapboxToken = Boolean((mapbox.access_token || mapbox.accessToken || "").trim())
+  const fallbackMap = (
+    <FallbackSvgMap
+      sites={model.sites}
+      links={model.links}
+      dark={dark}
+      onSelectSite={handleSiteClick}
+      onSelectLink={handleLinkClick}
+    />
   )
-
-  const handle = useDeckMap({
-    initialViewState: {center: [-96.5, 38.5], zoom: 3.6, bearing: 0, pitch: 0},
-    viewportThrottleMs: 120,
-  })
-
-  useDeckLayers(handle, {
-    linkOutlines: line("backbone-link-outlines", {
-      data: erroredLinks,
-      accessors: {
-        getSourcePosition: (link) => link.source_position,
-        getTargetPosition: (link) => link.target_position,
-        getColor: (link) => link.style.outlineColor,
-        getWidth: (link) => link.style.outlineWidth,
-      },
-      visualProps: {
-        pickable: false,
-        widthUnits: "pixels",
-      },
-    }),
-    links: line("backbone-links", {
-      data: model.links,
-      accessors: {
-        getSourcePosition: (link) => link.source_position,
-        getTargetPosition: (link) => link.target_position,
-        getColor: (link) => link.style.color,
-        getWidth: (link) => link.style.strokeWidth,
-      },
-      visualProps: {
-        pickable: true,
-        widthUnits: "pixels",
-      },
-      events: {
-        onClick: (info) => {
-          if (info?.object) handleLinkClick(info.object)
-        },
-      },
-    }),
-    sites: scatter("backbone-sites", {
-      data: model.sites,
-      accessors: {
-        getPosition: (site) => [site.longitude, site.latitude],
-        getRadius: (site) => (site.alert_count > 0 ? 12 : 9),
-      },
-      visualProps: {
-        pickable: true,
-        radiusUnits: "pixels",
-        stroked: true,
-        filled: true,
-        getFillColor: (site) => (site.is_available ? [15, 23, 42, 235] : [220, 38, 38, 240]),
-        getLineColor: (site) => (site.alert_count > 0 ? [250, 204, 21, 255] : [56, 189, 248, 255]),
-        lineWidthUnits: "pixels",
-        getLineWidth: 2.5,
-      },
-      events: {
-        onClick: (info) => {
-          if (info?.object) handleSiteClick(info.object)
-        },
-      },
-    }),
-  })
-
   const currentFrame = model.replay.currentFrame
-  const showFallbackSvg = !handle?.ready
 
   return (
     <div className={dark ? "sr-netmap" : "sr-netmap sr-netmap-light"}>
@@ -342,19 +362,11 @@ export function BackboneNetmapDashboard({
 
       <div className="sr-netmap-body">
         <section className="sr-netmap-stage">
-          <div
-            ref={handle.containerRef}
-            style={{position: "absolute", inset: 0, width: "100%", height: "100%"}}
-          />
-          {showFallbackSvg ? (
-            <FallbackSvgMap
-              sites={model.sites}
-              links={model.links}
-              dark={dark}
-              onSelectSite={handleSiteClick}
-              onSelectLink={handleLinkClick}
-            />
-          ) : null}
+          {hasMapboxToken ? (
+            <DeckMap model={model} handleSiteClick={handleSiteClick} handleLinkClick={handleLinkClick}>
+              {fallbackMap}
+            </DeckMap>
+          ) : fallbackMap}
         </section>
 
         <aside className="sr-netmap-sidebar">
@@ -450,5 +462,5 @@ export function BackboneNetmapDashboard({
   )
 }
 
-export const mountDashboard = mountReactDashboard(BackboneNetmapDashboard, {waitForReady: true})
+export const mountDashboard = mountReactDashboard(BackboneNetmapDashboard)
 export default mountDashboard

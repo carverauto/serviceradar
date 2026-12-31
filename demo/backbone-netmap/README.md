@@ -6,27 +6,25 @@ supported SRQL frames, and the bounded historical topology replay endpoint.
 
 ## Data Contracts
 
-- Manifest ID: `dev.serviceradar.backbone-netmap`
-- Capabilities: `srql.execute`, `map.deck.render`, `map.basemap.read`, `navigation.open`
-- SRQL frames:
-  - `devices`: `in:devices has_location:true limit:500`
-  - `interfaces`: `in:interfaces limit:2000`
-  - `device_metrics`: `in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds) time:last_1h sort:timestamp:desc limit:2000`
-  - `snmp_metrics`: `in:snmp_metrics time:last_1h sort:timestamp:desc limit:2000`
-  - `gnmi_metrics`: `in:gnmi_metrics time:last_1h sort:timestamp:desc limit:2000`
-- Live & historical replay API: `GET /api/v1/topology/replay`
+The [dashboard manifest](./dashboard.config.mjs) defines the package ID,
+capabilities, and required and optional SRQL frames. See the
+[topology replay API](../../docs/docs/api-reference.md#device-location-and-topology-replay)
+for permissions, time windows, and frame limits.
 
 ## Features
 
-- Aggregates georeferenced backbone devices by site with CPU %, memory %,
-  uptime, availability, active alert counts, and per-member drilldown links.
+- Groups georeferenced devices by site code. Devices without a code are
+  grouped by site name or shown individually if both labels are missing.
+  Each card shows CPU %, memory %, uptime, availability, active alert counts,
+  and per-member drilldown links.
 - Renders speed-scaled directional links (`1G`, `10G`, `40G`, `100G`, `400G`)
   colored by utilization band (`idle`, `<20%`, `20-39%`, `40-59%`, `60-79%`,
   `>=80%`) in both deck.gl and SVG fallback modes.
 - Highlights packet error and discard events with a high-contrast outline halo.
 - Switchable map lenses: `utilization`, `errors`, `availability`.
-- Historical replay scrubber with explicit Live mode toggle that strictly
-  isolates historical frames from live telemetry.
+- Choose **Replay** to view the selected snapshot, even when only one is
+  available. With multiple snapshots, drag the slider or choose **Play**.
+  Replay uses only recorded data. Choose **Live** to return to current data.
 - Canonical RBAC-protected drilldown links (`/devices/:uid`,
   `/devices/:device_uid/interfaces/:interface_uid`).
 - Token-free SVG fallback basemap when no Mapbox token is configured.

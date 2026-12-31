@@ -498,11 +498,16 @@ changes also require fleet-wide `devices.update`.
 - `DELETE` performs the same operation as
   [Clear Coordinates](./device-configuration.md#geo-location).
 
-`GET /api/v1/topology/replay` returns available historical snapshots in
-`data.frames` and the current topology in `data.live`. The narrow scope is
-`topology.read`. Supply ISO 8601 `start` and `end` timestamps for a window of
-up to 30 days. By default, `end` is now and `start` is 24 hours earlier.
-The positive `limit` defaults to 120 frames and is capped at 240.
+`GET /api/v1/topology/replay` requires an authenticated user with
+`devices.view` or `settings.networks.manage`. The narrow scope is `topology.read`.
+Historical snapshots in `data.frames` include nodes and directional edges.
+`data.live.edges` contains current links only, independent of the requested window.
+
+Supply ISO 8601 `start` and `end` timestamps for an inclusive window of up to
+30 days. By default, `end` is now and `start` is 24 hours earlier. The API returns
+the oldest matching frames first. The positive `limit` defaults to 120 frames
+and is capped at 240. Narrow the window to retrieve more recent frames if
+the response reaches the limit.
 
 ## Other endpoints
 
