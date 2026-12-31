@@ -161,7 +161,10 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
       }
 
       assert {:ok, %{"results" => [refused_row]}} =
-               SRQL.build_response(%{"_query" => "in:events time:last_1h", "pagination" => %{"limit" => 1}}, refused_result)
+               SRQL.build_response(
+                 %{"_query" => "in:events time:last_1h", "pagination" => %{"limit" => 1}},
+                 refused_result
+               )
 
       assert refused_row["message"] ==
                "Request refused, community name: [REDACTED] password=keep-when-off"
@@ -198,7 +201,10 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
                  "Stateful rule Trap triggered for snmp.community=[REDACTED]|site=SITE01 (1/3 in 300s)"
 
         assert is_binary(alert_row["metadata"]) == is_binary(original)
-        decoded_meta = if is_binary(alert_row["metadata"]), do: Jason.decode!(alert_row["metadata"]), else: alert_row["metadata"]
+
+        decoded_meta =
+          if is_binary(alert_row["metadata"]), do: Jason.decode!(alert_row["metadata"]), else: alert_row["metadata"]
+
         assert decoded_meta["incident_group_key"] == "snmp.community=[REDACTED]|site=SITE01"
         assert decoded_meta["incident_group_values"] == %{"snmp.community" => "[REDACTED]", "site" => "SITE01"}
         assert decoded_meta["token"] == "keep-when-off"

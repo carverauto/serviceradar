@@ -35,15 +35,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
     |> redact_dedupe_key(columns, templates, alert_id)
   end
 
-  defp scope_alert_metadata(
-         %{"metadata" => clean} = redacted,
-         %{"metadata" => old},
-         alert_id
-       )
+  defp scope_alert_metadata(%{"metadata" => clean} = redacted, %{"metadata" => old}, alert_id)
        when is_binary(alert_id) and is_binary(old) and is_binary(clean) and clean != old do
     with {:ok, %{} = old_meta} <- ExactJson.decode(old),
          {:ok, %{} = clean_meta} <- ExactJson.decode(clean),
-         scoped when scoped != clean_meta <- scope_metadata_group_key(old_meta, clean_meta, alert_id) do
+         scoped when scoped != clean_meta <-
+           scope_metadata_group_key(old_meta, clean_meta, alert_id) do
       %{redacted | "metadata" => ExactJson.encode!(scoped)}
     else
       _unchanged -> redacted
@@ -69,8 +66,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
 
   defp scope_alert_snapshot(redacted, _columns, _alert_id), do: redacted
 
-  defp scope_snapshot_map(old, clean, fallback_alert_id)
-       when is_map(old) and is_map(clean) do
+  defp scope_snapshot_map(old, clean, fallback_alert_id) when is_map(old) and is_map(clean) do
     alert_id = snapshot_alert_id(old, fallback_alert_id)
 
     clean =
@@ -78,12 +74,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
         {%{} = old_meta, %{} = clean_meta} when is_binary(alert_id) ->
           scoped_meta = scope_metadata_group_key(old_meta, clean_meta, alert_id)
 
-          if scoped_meta != clean_meta do
+          if scoped_meta == clean_meta do
+            clean
+          else
             clean
             |> Map.put("metadata", scoped_meta)
             |> maybe_sync_top_group_key(old, old_meta, scoped_meta["incident_group_key"])
-          else
-            clean
           end
 
         _other ->
@@ -95,7 +91,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
       when is_list(old_grouped) and is_list(clean_grouped) and
              length(old_grouped) == length(clean_grouped) ->
         scoped_grouped =
-          Enum.zip_with(old_grouped, clean_grouped, &scope_snapshot_map(&1, &2, fallback_alert_id))
+          Enum.zip_with(
+            old_grouped,
+            clean_grouped,
+            &scope_snapshot_map(&1, &2, fallback_alert_id)
+          )
 
         Map.put(clean, "grouped_alerts", scoped_grouped)
 
@@ -117,7 +117,8 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
 
   defp scope_metadata_group_key(old_meta, clean_meta, alert_id) do
     case {old_meta["incident_group_key"], clean_meta["incident_group_key"]} do
-      {old_key, clean_key} when is_binary(old_key) and is_binary(clean_key) and clean_key != old_key ->
+      {old_key, clean_key}
+      when is_binary(old_key) and is_binary(clean_key) and clean_key != old_key ->
         Map.put(clean_meta, "incident_group_key", scope_group_key(clean_key, alert_id))
 
       _unchanged ->
@@ -131,7 +132,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
   end
 
   defp snapshot_alert_id(%{"id" => id}, _fallback) when is_binary(id) and id != "", do: id
-  defp snapshot_alert_id(_snapshot, fallback) when is_binary(fallback) and fallback != "", do: fallback
+
+  defp snapshot_alert_id(_snapshot, fallback) when is_binary(fallback) and fallback != "",
+    do: fallback
+
   defp snapshot_alert_id(_snapshot, _fallback), do: nil
 
   defp redact_dedupe_key(

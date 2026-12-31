@@ -105,7 +105,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
             INSERT INTO platform.notification_deliveries (alert_id, dedupe_key, alert_snapshot, route_id)
             VALUES ($1, $2, $3, $4::text::uuid) RETURNING id
             """,
-            [alert, group_key, %{"id" => Ecto.UUID.load!(alert), "title" => @text, "metadata" => metadata}, route]
+            [
+              alert,
+              group_key,
+              %{"id" => Ecto.UUID.load!(alert), "title" => @text, "metadata" => metadata},
+              route
+            ]
           )
 
         {delivery, template}
@@ -139,7 +144,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
           )
 
         alert_uuid = Ecto.UUID.load!(alert)
-        scoped_group = "alert=#{alert_uuid}|" <> String.replace(group_key, @community, "[REDACTED]")
+
+        scoped_group =
+          "alert=#{alert_uuid}|" <> String.replace(group_key, @community, "[REDACTED]")
+
         {alert, delivery, "rule=#{rule}|group=#{scoped_group}"}
       end
 
@@ -171,7 +179,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
             INSERT INTO platform.notification_deliveries (alert_id, dedupe_key, alert_snapshot)
             VALUES ($1, $2, $3) RETURNING id
             """,
-            [alert, dedupe_key, %{"id" => Ecto.UUID.load!(alert), "title" => "notice", "metadata" => metadata}]
+            [
+              alert,
+              dedupe_key,
+              %{"id" => Ecto.UUID.load!(alert), "title" => "notice", "metadata" => metadata}
+            ]
           )
 
         {alert, delivery}

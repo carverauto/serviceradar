@@ -166,7 +166,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
       end)
 
     values = Enum.map(changed, fn {name, _type} -> columns[name] end)
-    {sets, values, count} = maybe_payload_bytes(target, row, columns, changed, sets, values, count)
+
+    {sets, values, count} =
+      maybe_payload_bytes(target, row, columns, changed, sets, values, count)
 
     {key, key_params} =
       if target.time,

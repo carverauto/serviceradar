@@ -214,7 +214,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     insert_log!("log-1", @text, nil)
     insert_log!("log-2", @redacted_text, nil)
     insert_event!("event-1", "Rule fired: " <> @text, nil)
-    insert_event!("event-2", @head <> "synthetic notice", %{"log_attributes" => %{"snmp" => %{"varbinds" => []}}})
+
+    insert_event!("event-2", @head <> "synthetic notice", %{
+      "log_attributes" => %{"snmp" => %{"varbinds" => []}}
+    })
 
     assert {:snooze, 300} = run(job, @now)
     assert {:cancel, result} = run(job, @later)
@@ -292,9 +295,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     assert [%{"body" => @redacted_text}] = rows("warehouse_logs", "id = 'log-1'")
   end
 
-  test "ends with incomplete coverage when a single warehouse row persistently times out on update", %{
-    job: job
-  } do
+  test "ends with incomplete coverage when a single warehouse row persistently times out on update",
+       %{
+         job: job
+       } do
     insert_log!("log-1", @text, attributes(@community))
     insert_log!("log-2", "SNMP community: " <> @community, nil)
     assert {:snooze, 300} = run(job, @now)

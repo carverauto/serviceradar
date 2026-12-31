@@ -39,6 +39,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubLimitsDBTest do
       read = &Page.read(&1, {:copies, []}, cursor, 3_600, &2, &3)
 
       assert {:ok, [], ^cursor, 4} = read.(%{target | origin: @endless}, 1, statement_ms: 200)
+
       assert {:error, {:too_long, _skip}} =
                read.(%{target | origin: @endless}, 20_000, statement_ms: 200)
 

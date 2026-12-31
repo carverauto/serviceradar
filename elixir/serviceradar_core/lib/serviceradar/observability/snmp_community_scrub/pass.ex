@@ -184,7 +184,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
         rows = page.rows ++ Enum.map(rows, &redact(pass, target, &1))
         trap_texts = rows |> Enum.flat_map(& &1.trap_texts) |> Enum.uniq()
         next = if over?, do: until, else: next
-        {:ok, %{pass | part: part, page: %{page | rows: rows, next: next, trap_texts: trap_texts}}}
+
+        {:ok,
+         %{pass | part: part, page: %{page | rows: rows, next: next, trap_texts: trap_texts}}}
 
       {:error, {:too_long, skip_next}} ->
         skip_read(pass, page, skip_next)
@@ -308,7 +310,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
         end
 
       {:error, {:too_long, skip_next}} ->
-        sweep = %{sweep | left: sweep.left + 1} |> advance_sweep(skip_next, pass.targets)
+        sweep = advance_sweep(%{sweep | left: sweep.left + 1}, skip_next, pass.targets)
         pass = count_failed_read(pass, target, skip_next)
         {:ok, %{pass | sweep: sweep, tries: 0}}
 

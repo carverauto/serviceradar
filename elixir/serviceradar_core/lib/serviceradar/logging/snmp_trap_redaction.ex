@@ -149,8 +149,7 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
     end)
   end
 
-  defp redact_record_traps(value) when is_list(value),
-    do: Enum.map(value, &redact_record_traps/1)
+  defp redact_record_traps(value) when is_list(value), do: Enum.map(value, &redact_record_traps/1)
 
   defp redact_record_traps(value), do: value
 
