@@ -117,12 +117,8 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     put_passkey_policy(true)
     {grant, tokens} = sign_in(user, installation(), %{auth_method: :passkey})
 
-    assert {:error, {:error, :temporarily_unavailable}} =
-             ServiceRadar.Repo.transaction(fn ->
-               ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
-               result = refresh(tokens.refresh_token)
-               ServiceRadar.Repo.rollback(result)
-             end)
+    assert {:error, :temporarily_unavailable} =
+             with_unreadable_settings(fn -> refresh(tokens.refresh_token) end)
 
     refute reload(grant).revoked_at
 
@@ -228,18 +224,24 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
       user = record_password_sign_in(admin_user_fixture())
       {:ok, tokens} = mcp_sign_in(user, %{auth_method: :passkey})
 
-      assert {:error, {:error, :temporarily_unavailable}} =
-               ServiceRadar.Repo.transaction(fn ->
-                 ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
-                 result = Server.refresh(%{"refresh_token" => tokens.refresh_token})
-                 ServiceRadar.Repo.rollback(result)
-               end)
+      assert {:error, :temporarily_unavailable} =
+               with_unreadable_settings(fn -> Server.refresh(%{"refresh_token" => tokens.refresh_token}) end)
 
       assert {:ok, rotated} = Server.refresh(%{"refresh_token" => tokens.refresh_token})
       put_passkey_policy(false)
       put_cached_passkey_policy(true)
       assert Server.refresh(%{"refresh_token" => rotated.refresh_token}) == {:error, :invalid_grant}
     end
+  end
+
+  # Keep the sandbox's per-query savepoints so a failed settings read does
+  # not abort subsequent grant queries or intercept the grant's own rollback.
+  defp with_unreadable_settings(fun) do
+    ServiceRadar.Repo.query!("SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
+    ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
+    fun.()
+  after
+    ServiceRadar.Repo.query!("ROLLBACK TO SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
   end
 
   # An account that a gateway provisioned: it has no password.

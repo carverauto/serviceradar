@@ -114,7 +114,7 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
          {:ok, _authenticated} <- User.record_authentication(logged_in, actor: @actor) do
       :ok
     else
-      {:error, {:account_locked, _}} = locked -> locked
+      {:error, {:account_locked, _} = reason} -> {:refused, reason}
       {:error, :denied} -> {:error, :denied}
       {:error, _} -> {:error, :unavailable}
     end

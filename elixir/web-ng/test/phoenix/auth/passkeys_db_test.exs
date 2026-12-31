@@ -149,7 +149,8 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     refute UserAuth.session_permitted?(claims, ctx.owner)
 
     assert {:error, _} =
-             signed_in
+             build_conn()
+             |> init_test_session(get_session(signed_in))
              |> assign(:current_scope, UserAuth.scope_for_user(ctx.owner))
              |> UserAuth.keepalive_session()
 
