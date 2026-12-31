@@ -18,8 +18,13 @@ defmodule ServiceRadarWebNGWeb.Settings.ShellCacheTest do
 
   @moduletag :db_free
 
-  setup do
+  # The DB-free lane skips application startup. Keep the ETS owner alive
+  # across tests so an exiting test cannot delete the next test's entries.
+  setup_all do
     ShellCache.init()
+  end
+
+  setup do
     ShellCache.clear()
 
     prev_ttl = Application.get_env(:serviceradar_web_ng, :settings_shell_cache_ttl_ms)
