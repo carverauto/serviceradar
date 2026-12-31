@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNG.Application do
   def start(_type, _args) do
     ServiceRadarWebNG.SRQLCatalogCache.init()
     ServiceRadarWebNG.ReleaseSourceCache.init()
+    ServiceRadarWebNG.SettingsShellCache.init()
 
     # Auto-start distributed Erlang if not already running and cluster is enabled
     maybe_start_distribution()

@@ -22,6 +22,7 @@ export default {
     this._onDocClick = (e) => this._maybeOpenFromTrigger(e)
     this._onInput = () => this._filter()
     this._onDialogKeydown = (e) => this._onKeydown(e)
+    this._onDialogClick = (e) => this._maybeCloseOnLinkClick(e)
     this._onClose = () => this._restoreFocus()
     this._onCloseClick = () => this.el.close()
 
@@ -29,6 +30,7 @@ export default {
     document.addEventListener("click", this._onDocClick)
     if (this.input) this.input.addEventListener("input", this._onInput)
     this.el.addEventListener("keydown", this._onDialogKeydown)
+    this.el.addEventListener("click", this._onDialogClick)
     this.el.addEventListener("close", this._onClose)
     if (this.closeBtn) this.closeBtn.addEventListener("click", this._onCloseClick)
   },
@@ -38,6 +40,7 @@ export default {
     document.removeEventListener("click", this._onDocClick)
     if (this.input) this.input.removeEventListener("input", this._onInput)
     this.el.removeEventListener("keydown", this._onDialogKeydown)
+    this.el.removeEventListener("click", this._onDialogClick)
     this.el.removeEventListener("close", this._onClose)
     if (this.closeBtn) this.closeBtn.removeEventListener("click", this._onCloseClick)
   },
@@ -58,6 +61,13 @@ export default {
     if (trigger) {
       e.preventDefault()
       if (!this.el.open) this._open()
+    }
+  },
+
+  _maybeCloseOnLinkClick(e) {
+    const link = e.target.closest && e.target.closest("[data-command-palette-link]")
+    if (link && this.el.open) {
+      this.el.close()
     }
   },
 

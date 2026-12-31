@@ -21,8 +21,21 @@ defmodule ServiceRadarWebNGWeb.Settings.PendingApprovals do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadarWebNG.SettingsShellCache, as: ShellCache
 
   require Ash.Query
+
+  @sources [
+    {:addons, AddonPackage},
+    {:plugins, PluginPackage}
+  ]
+  @view_ids Enum.map(@sources, &elem(&1, 0))
+  @cache_key {:pending_approvals, :packages}
+  @count_timeout_ms 10_000
+
+  @doc "Catalog view IDs that can receive a pending-approval nav badge."
+  @spec view_ids() :: [atom()]
+  def view_ids, do: @view_ids
 
   @doc """
   Pending-approval counts, keyed by the settings view they belong to.
@@ -31,32 +44,76 @@ defmodule ServiceRadarWebNGWeb.Settings.PendingApprovals do
   rather than checking for zeros.
   """
   @spec counts(term()) :: %{atom() => pos_integer()}
-  def counts(scope) do
-    %{
-      addons: staged_count(AddonPackage, scope),
-      plugins: staged_count(PluginPackage, scope)
-    }
-    |> Enum.reject(fn {_view, count} -> count == 0 end)
-    |> Map.new()
-  end
+  def counts(nil), do: %{}
 
-  defp staged_count(_resource, nil), do: 0
-
-  defp staged_count(resource, scope) when is_map(scope) do
+  def counts(scope) when is_map(scope) do
     if can_view_packages?(scope) do
-      resource
-      |> Ash.Query.filter(status == :staged)
-      |> Ash.count(scope: scope)
-      |> case do
-        {:ok, count} when is_integer(count) -> count
-        _ -> 0
-      end
+      cached_counts(scope)
     else
-      0
+      %{}
     end
   end
 
-  defp staged_count(_resource, _scope), do: 0
+  def counts(_scope), do: %{}
+
+  defp cached_counts(scope) do
+    ttl_ms = ShellCache.ttl_ms()
+
+    if ttl_ms > 0 do
+      now_ms = System.monotonic_time(:millisecond)
+
+      case ShellCache.get(@cache_key, now_ms) do
+        {:ok, counts} ->
+          counts
+
+        :miss ->
+          {counts, cacheable?} = fetch_counts(scope)
+          if cacheable?, do: ShellCache.put(@cache_key, counts, now_ms + ttl_ms)
+          counts
+      end
+    else
+      {counts, _cacheable?} = fetch_counts(scope)
+      counts
+    end
+  end
+
+  defp fetch_counts(scope) do
+    {counts, all_ok?} =
+      @sources
+      |> Task.async_stream(
+        fn {view_id, resource} -> {view_id, staged_count(resource, scope)} end,
+        max_concurrency: length(@sources),
+        timeout: @count_timeout_ms,
+        on_timeout: :kill_task,
+        ordered: false
+      )
+      |> Enum.reduce({%{}, true}, fn
+        {:ok, {view_id, {:ok, count}}}, {acc, ok?} when count > 0 ->
+          {Map.put(acc, view_id, count), ok?}
+
+        {:ok, {_view_id, {:ok, 0}}}, {acc, ok?} ->
+          {acc, ok?}
+
+        _, {acc, _ok?} ->
+          {acc, false}
+      end)
+
+    {counts, all_ok?}
+  end
+
+  defp staged_count(resource, scope) do
+    resource
+    |> Ash.Query.filter(status == :staged)
+    |> Ash.count(scope: scope)
+    |> case do
+      {:ok, count} when is_integer(count) and count >= 0 -> {:ok, count}
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    _, _ -> :error
+  end
 
   defp can_view_packages?(%{permissions: %MapSet{} = perms}),
     do: MapSet.member?(perms, "plugins.view") or MapSet.member?(perms, "settings.plugins.manage")
