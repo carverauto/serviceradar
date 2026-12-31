@@ -12,6 +12,8 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   @name "SNMP trap 1.3.6.1.4.1.99999.0.1"
   @head @name <> " from 192.0.2.10: "
 
+  defp input_row(inputs), do: %{"input_values" => Jason.encode!(inputs)}
+
   defp snmp(community) do
     %{
       "version" => "V2C",
@@ -37,7 +39,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
         "password" => "example-input"
       }
 
-      row = %{"input_values" => Jason.encode!(inputs)}
+      row = input_row(inputs)
       assert {clean, [_ | _]} = StoredTrapRedaction.redact_traps(row, ["input_values"])
       decoded = Jason.decode!(clean["input_values"])
       cleaned = decoded["event_summary"]["message"]
@@ -84,7 +86,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     config = %{"snmp" => %{"community" => "example-community"}}
     trap = %{"event" => "trap", "snmp" => %{"community" => "example-community"}}
     text = Jason.encode!(%{"events" => [trap], "configuration" => config})
-    row = %{"input_values" => Jason.encode!(%{"body" => text, "title" => Jason.encode!(config)})}
+    row = input_row(%{"body" => text, "title" => Jason.encode!(config)})
     refute Columns.checked?(target, row, nil, [])
     assert {clean, [_ | _], true} = Columns.redact(target, row, [])
     inputs = Jason.decode!(clean["input_values"])
@@ -99,7 +101,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
       "operator" => "body=#{Jason.encode!(config)}|site=SITE01"
     }
 
-    embedded_row = %{"input_values" => Jason.encode!(embedded)}
+    embedded_row = input_row(embedded)
     refute Columns.checked?(target, embedded_row, nil, [])
     assert {clean_embedded, [_ | _], true} = Columns.redact(target, embedded_row, [])
     decoded = Jason.decode!(clean_embedded["input_values"])
@@ -113,9 +115,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     nested_trap = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(trap)}})
     nested_config = Jason.encode!(%{"event_summary" => %{"body" => Jason.encode!(config)}})
 
-    nested_row = %{
-      "input_values" => Jason.encode!(%{"note" => nested_trap, "cfg" => nested_config})
-    }
+    nested_row = input_row(%{"note" => nested_trap, "cfg" => nested_config})
 
     refute Columns.checked?(target, nested_row, nil, [])
     assert {clean_nested, [_ | _], true} = Columns.redact(target, nested_row, [])
@@ -182,10 +182,8 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
     mixed_json = Jason.encode!(mixed)
 
-    row = %{
-      "result_summary" => Jason.encode!(%{"config" => config_json, "mixed" => mixed_json}),
-      "input_values" => Jason.encode!(%{"config" => config_json, "mixed" => mixed_json})
-    }
+    payload = Jason.encode!(%{"config" => config_json, "mixed" => mixed_json})
+    row = %{"result_summary" => payload, "input_values" => payload}
 
     assert {clean, trap_texts, true} = Columns.redact(invocations, row, [])
     assert {swept, true} = Columns.redact_copies(invocations, clean, trap_texts, [])
@@ -236,10 +234,8 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     body = "unit 7 sent example-value today " <> padding <> json
     attrs = %{"snmp" => %{"community" => "example-value", "varbinds" => []}}
 
-    assert {_clean, trap_texts} =
-             StoredTrapRedaction.redact(%{"body" => body, "attributes" => Jason.encode!(attrs)}, [
-               "attributes"
-             ])
+    log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+    assert {_clean, trap_texts} = StoredTrapRedaction.redact(log, ["attributes"])
 
     words = SnmpTrapCopies.copy_words(trap_texts)
     title = EventTitle.event_title(%{"message" => body})
@@ -255,10 +251,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     extracted_body = ~s(#{json} msg=unit 7 sent example-value today)
 
     assert {_clean, extracted_texts} =
-             StoredTrapRedaction.redact(
-               %{"body" => extracted_body, "attributes" => Jason.encode!(attrs)},
-               ["attributes"]
-             )
+             StoredTrapRedaction.redact(%{log | "body" => extracted_body}, ["attributes"])
 
     extracted_words = SnmpTrapCopies.copy_words(extracted_texts)
     extracted_title = EventTitle.event_title(%{"message" => extracted_body})
@@ -315,9 +308,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
       }
 
       assert {%{"input_values" => redacted}, [_ | _]} =
-               StoredTrapRedaction.redact_traps(%{"input_values" => Jason.encode!(inputs)}, [
-                 "input_values"
-               ])
+               StoredTrapRedaction.redact_traps(input_row(inputs), ["input_values"])
 
       refute redacted =~ "example-community"
       redacted = Jason.decode!(redacted)
@@ -364,7 +355,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
       "correlation" => "stateful_rule:rule-1:snmp.community=blue poll snmp.community=blue"
     }
 
-    row = %{"input_values" => Jason.encode!(Map.put(inputs, "alert", alert))}
+    row = input_row(Map.put(inputs, "alert", alert))
     redacted = StoredTrapRedaction.redact_copies(row, ["input_values"], trap_texts, :traps)
 
     assert Jason.decode!(redacted["input_values"]) ==
@@ -381,7 +372,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
     # Without a trap, only the group key tells what a community is.
     note = alert["note"]
-    row = %{"input_values" => Jason.encode!(%{"note" => note})}
+    row = input_row(%{"note" => note})
     assert {redacted, []} = StoredTrapRedaction.redact_traps(row, ["input_values"])
 
     assert Jason.decode!(redacted["input_values"])["note"] ==
@@ -396,7 +387,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     ]
 
     redact = fn inputs ->
-      row = %{"input_values" => Jason.encode!(inputs)}
+      row = input_row(inputs)
       trap = {:trap, "blue", @name}
       redacted = StoredTrapRedaction.redact_copies(row, ["input_values"], [trap], :traps)
       Jason.decode!(redacted["input_values"])
@@ -415,7 +406,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     # What the text itself tells needs no trap.
     group_key = "stateful_rule:rule-1:snmp.community=example, old|site=SITE01"
     inputs = ["prefix_" <> @head <> "community name: example-refused", "note-" <> group_key]
-    row = %{"input_values" => Jason.encode!(["x" <> group_key | inputs])}
+    row = input_row(["x" <> group_key | inputs])
 
     assert {%{"input_values" => redacted}, []} =
              StoredTrapRedaction.redact_traps(row, ["input_values"])
@@ -429,7 +420,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
   test "withholds a text that is too large for the pattern of a rule's text" do
     text = "snmp.detail=blue Stateful rule " <> String.duplicate("a", 6_000_000)
-    row = %{"input_values" => Jason.encode!(%{"note" => text})}
+    row = input_row(%{"note" => text})
     trap = {:trap, "blue", @name}
 
     redacted = StoredTrapRedaction.redact_copies(row, ["input_values"], [trap], :traps)
@@ -460,9 +451,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     }
 
     {%{"input_values" => redacted}, _trap_texts} =
-      StoredTrapRedaction.redact_traps(%{"input_values" => Jason.encode!(inputs)}, [
-        "input_values"
-      ])
+      StoredTrapRedaction.redact_traps(input_row(inputs), ["input_values"])
 
     assert %{"event" => event, "note" => ^refused} = Jason.decode!(redacted)
     assert event["message"] == @head <> "community name: [REDACTED]"
@@ -476,9 +465,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
     inputs = %{"note" => "Trap: " <> @head <> refused, "text" => refused, "entered" => entered}
 
     {%{"input_values" => redacted}, []} =
-      StoredTrapRedaction.redact_traps(%{"input_values" => Jason.encode!(inputs)}, [
-        "input_values"
-      ])
+      StoredTrapRedaction.redact_traps(input_row(inputs), ["input_values"])
 
     assert Jason.decode!(redacted) == %{
              "note" => "Trap: " <> @head <> "community name: [REDACTED], on port 7",
@@ -486,9 +473,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
              "entered" => entered
            }
 
-    row = %{
-      "input_values" => Jason.encode!(["SNMP trap configuration: public", @head <> "public"])
-    }
+    row = input_row(["SNMP trap configuration: public", @head <> "public"])
 
     trap = {:trap, "public", nil}
     redacted = StoredTrapRedaction.redact_copies(row, ["input_values"], [trap], :traps)
@@ -497,7 +482,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
              ["SNMP trap configuration: public", @head <> "[REDACTED]"]
 
     for head <- ["SNMP trap from 192.0.2.10: ", "SNMP trap .1.3.6.1 from 2001:db8::1: "] do
-      row = %{"input_values" => Jason.encode!([head <> refused])}
+      row = input_row([head <> refused])
 
       {%{"input_values" => redacted}, []} =
         StoredTrapRedaction.redact_traps(row, ["input_values"])
