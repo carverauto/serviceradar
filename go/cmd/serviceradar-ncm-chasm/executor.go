@@ -64,6 +64,7 @@ type commandRequest struct {
 	RestoreBodyGzipB64 string                 `json:"restore_body_gzip_b64"`
 	RestoreBodySHA256  string                 `json:"restore_body_sha256"`
 	TimeoutSeconds     int                    `json:"timeout_seconds"`
+	ExpiresAtUnix      int64                  `json:"expires_at_unix,omitempty"`
 	SealedSecrets      *sealedSecretsEnvelope `json:"sealed_secrets"`
 
 	// Plaintext credential fields are rejected on wire payloads so secrets
@@ -163,6 +164,30 @@ func (e *executor) runReturn(
 		}
 	}
 
+	if req.ExpiresAtUnix > 0 && time.Now().Unix() > req.ExpiresAtUnix {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        "command_expired",
+		}
+	}
+
+	if err := validateNoReservedVariableNames(req.Variables); err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        err.Error(),
+		}
+	}
+
 	if !validateOperation(req.Operation) {
 		return executionResult{
 			ReturnID:     req.ReturnID,
@@ -221,8 +246,19 @@ func (e *executor) runReturn(
 		}
 	}
 
-	bundle, err := unsealSecrets(cfg.EnvelopeKeyB64, req.ReturnID, req.SealedSecrets)
+	bundle, err := unsealSecretsWithKeys(cfg.candidateEnvelopeKeys(), req.ReturnID, req.SealedSecrets)
 	if err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        err.Error(),
+		}
+	}
+	if err := validateNoReservedVariableNames(bundle.SecretVariables); err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -251,8 +287,8 @@ func (e *executor) runReturn(
 		return e.runLiteralRestore(ctx, req, profile, creds, verify)
 	}
 
-	machine, err := buildMachine(req, creds, e.clock)
-	if err != nil {
+	// Pre-validate FSM before dialing so invalid definitions fail without opening SSH.
+	if _, err := buildMachine(req, creds, e.clock); err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -283,6 +319,34 @@ func (e *executor) runReturn(
 		stopClose()
 		_ = conn.Close()
 	}()
+
+	sp, err := probeSessionPrompt(ctx, conn, req.VendorSyntax, profile)
+	if err != nil {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         redactAllSecrets(err.Error(), creds),
+			HostKeySHA256: conn.hostKeySHA256,
+		}
+	}
+
+	machine, err := buildMachineWithPrompts(req, profile, sp, creds, e.clock)
+	if err != nil {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         redactAllSecrets(err.Error(), creds),
+			HostKeySHA256: conn.hostKeySHA256,
+		}
+	}
 
 	capture := newSessionCapture(conn)
 	buf := &chasm.Buffer{
@@ -329,7 +393,7 @@ func (e *executor) runReturn(
 		}
 	}
 
-	body, cliErr := extractOperationBody(req, profile, capture)
+	body, cliErr := extractOperationBody(req, profile, sp, capture)
 	if cliErr != "" {
 		return executionResult{
 			ReturnID:      req.ReturnID,
@@ -412,7 +476,12 @@ func (e *executor) runLiteralRestore(
 		_ = conn.Close()
 	}()
 
-	promptRE, err := regexp.Compile(profile.PromptRegex)
+	sp, err := probeSessionPrompt(ctx, conn, req.VendorSyntax, profile)
+	if err != nil {
+		return failedRestoreResult(req, conn.hostKeySHA256, err, "", creds)
+	}
+
+	promptRE, err := regexp.Compile(sp.opRegex)
 	if err != nil {
 		return executionResult{
 			ReturnID:      req.ReturnID,
@@ -425,7 +494,7 @@ func (e *executor) runLiteralRestore(
 			HostKeySHA256: conn.hostKeySHA256,
 		}
 	}
-	cfgPromptRE, err := regexp.Compile(profile.ConfigPromptRegex)
+	cfgPromptRE, err := regexp.Compile(sp.cfgRegex)
 	if err != nil {
 		return executionResult{
 			ReturnID:      req.ReturnID,
@@ -455,9 +524,6 @@ func (e *executor) runLiteralRestore(
 		return nil
 	}
 
-	if err := sendAndWait("\n", promptRE); err != nil {
-		return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
-	}
 	if profile.DisablePage != "" {
 		if err := sendAndWait(profile.DisablePage+"\n", promptRE); err != nil {
 			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
@@ -598,14 +664,104 @@ func readUntilRegex(ctx context.Context, r io.Reader, re *regexp.Regexp) (string
 	}
 }
 
+func validateNoReservedVariableNames(vars map[string]string) error {
+	for k := range vars {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "username", "password", "privatekey":
+			return fmt.Errorf("reserved_variable_name: %s", k)
+		}
+	}
+	return nil
+}
+
+func probeSessionPrompt(ctx context.Context, rw io.ReadWriter, vendorSyntax string, profile vendorProfile) (sessionPrompts, error) {
+	lineRE, err := promptLineRegexForVendor(vendorSyntax, profile)
+	if err != nil {
+		return sessionPrompts{}, err
+	}
+	writeErrCh := make(chan error, 1)
+	go func() {
+		_, werr := io.WriteString(rw, "\n")
+		writeErrCh <- werr
+	}()
+
+	var buf bytes.Buffer
+	type readRes struct {
+		data []byte
+		err  error
+	}
+	readOnce := func() <-chan readRes {
+		ch := make(chan readRes, 1)
+		go func() {
+			tmp := make([]byte, 4096)
+			n, rerr := rw.Read(tmp)
+			if n > 0 {
+				ch <- readRes{data: tmp[:n], err: rerr}
+			} else {
+				ch <- readRes{err: rerr}
+			}
+		}()
+		return ch
+	}
+
+	ch := readOnce()
+	for {
+		select {
+		case <-ctx.Done():
+			return sessionPrompts{}, ctx.Err()
+		case werr := <-writeErrCh:
+			writeErrCh = nil
+			if werr != nil {
+				return sessionPrompts{}, werr
+			}
+		case res := <-ch:
+			if len(res.data) > 0 {
+				buf.Write(res.data)
+				if observed, ok := extractLastPromptLine(buf.String(), lineRE); ok {
+					return deriveSessionPrompts(vendorSyntax, profile, observed), nil
+				}
+			}
+			if res.err != nil {
+				return sessionPrompts{}, res.err
+			}
+			ch = readOnce()
+		}
+	}
+}
+
+func extractLastPromptLine(text string, lineRE *regexp.Regexp) (string, bool) {
+	trimmedRight := strings.TrimRight(text, "\r\n")
+	if trimmedRight == "" {
+		return "", false
+	}
+	lastNL := strings.LastIndexByte(trimmedRight, '\n')
+	tail := trimmedRight
+	if lastNL >= 0 {
+		tail = trimmedRight[lastNL+1:]
+	}
+	tail = strings.TrimSpace(tail)
+	if lineRE.MatchString(tail) {
+		return tail, true
+	}
+	return "", false
+}
+
 func buildMachine(req commandRequest, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
+	p, err := lookupVendorProfile(req.VendorSyntax)
+	if err != nil {
+		return nil, err
+	}
+	return buildMachineWithPrompts(req, p, sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}, creds, clock)
+}
+
+func buildMachineWithPrompts(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
 	fsmText := req.FSMJSON
 	if strings.TrimSpace(fsmText) == "" {
 		if req.Operation != "backup" {
 			return nil, errors.New("missing_fsm_json")
 		}
 		var err error
-		fsmText, err = builtinVendorFSM(req.VendorSyntax, req.ConfigKind)
+		fsmText, err = builtinVendorFSMWithPrompt(req.VendorSyntax, req.ConfigKind, sp.opRegex)
 		if err != nil {
 			return nil, err
 		}
@@ -614,6 +770,15 @@ func buildMachine(req commandRequest, creds resolvedSecrets, clock chasm.Clock) 
 	pm := &pb.Machine{}
 	if err := protojson.Unmarshal([]byte(fsmText), pm); err != nil {
 		return nil, fmt.Errorf("invalid_chasm_fsm: %w", err)
+	}
+	for _, st := range pm.GetState() {
+		for _, c := range st.GetCase() {
+			if sp.opRegex != "" && c.GetRegexp() == p.PromptRegex {
+				c.SetRegexp(sp.opRegex)
+			} else if sp.cfgRegex != "" && c.GetRegexp() == p.ConfigPromptRegex {
+				c.SetRegexp(sp.cfgRegex)
+			}
+		}
 	}
 
 	m := chasm.FromProto(pm)
@@ -718,10 +883,18 @@ func (sc *sessionCapture) snapshot() []struct {
 	return out
 }
 
-func extractOperationBody(req commandRequest, p vendorProfile, capture *sessionCapture) (string, string) {
+func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts, capture *sessionCapture) (string, string) {
 	segs := capture.snapshot()
-	promptRE, _ := regexp.Compile(p.PromptRegex)
-	cfgPromptRE, _ := regexp.Compile(p.ConfigPromptRegex)
+	opPattern := sp.opRegex
+	if opPattern == "" {
+		opPattern = p.PromptRegex
+	}
+	cfgPattern := sp.cfgRegex
+	if cfgPattern == "" {
+		cfgPattern = p.ConfigPromptRegex
+	}
+	promptRE, _ := regexp.Compile(opPattern)
+	cfgPromptRE, _ := regexp.Compile(cfgPattern)
 
 	if req.Operation == "backup" {
 		showCmd, err := showCommandFor(req.VendorSyntax, p, req.ConfigKind)

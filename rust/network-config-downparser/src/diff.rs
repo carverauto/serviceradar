@@ -268,49 +268,129 @@ fn compute_line_ops<'a>(old: &[SourceLine<'a>], new: &[SourceLine<'a>]) -> Vec<E
                     continue;
                 }
 
-                if old_mid.len() + new_mid.len() <= MAX_D {
-                    myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D);
+                if old_mid.len() + new_mid.len() <= MAX_D
+                    && myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D)
+                {
                     continue;
                 }
 
                 let anchors = patience_anchors(old_mid, new_mid);
-                if anchors.is_empty() {
-                    myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D);
+                if !anchors.is_empty() {
+                    // Coalesce consecutive anchors and push gaps/anchors in reverse order.
+                    let mut segs: Vec<Work> = Vec::with_capacity(anchors.len() * 2 + 1);
+                    let mut cur_o = 0usize;
+                    let mut cur_n = 0usize;
+                    let mut idx = 0usize;
+                    while idx < anchors.len() {
+                        let (a_o, a_n) = anchors[idx];
+                        if cur_o < a_o || cur_n < a_n {
+                            segs.push(Work::Range(o0 + cur_o, o0 + a_o, n0 + cur_n, n0 + a_n));
+                        }
+                        let mut run_len = 1usize;
+                        while idx + run_len < anchors.len()
+                            && anchors[idx + run_len] == (a_o + run_len, a_n + run_len)
+                        {
+                            run_len += 1;
+                        }
+                        segs.push(Work::EqualRange(o0 + a_o, n0 + a_n, run_len));
+                        cur_o = a_o + run_len;
+                        cur_n = a_n + run_len;
+                        idx += run_len;
+                    }
+                    if cur_o < old_mid.len() || cur_n < new_mid.len() {
+                        segs.push(Work::Range(o0 + cur_o, om1, n0 + cur_n, nm1));
+                    }
+                    for seg in segs.into_iter().rev() {
+                        stack.push(seg);
+                    }
                     continue;
                 }
 
-                // Coalesce consecutive anchors and push gaps/anchors in reverse order.
-                let mut segs: Vec<Work> = Vec::with_capacity(anchors.len() * 2 + 1);
-                let mut cur_o = 0usize;
-                let mut cur_n = 0usize;
-                let mut idx = 0usize;
-                while idx < anchors.len() {
-                    let (a_o, a_n) = anchors[idx];
-                    if cur_o < a_o || cur_n < a_n {
-                        segs.push(Work::Range(o0 + cur_o, o0 + a_o, n0 + cur_n, n0 + a_n));
-                    }
-                    let mut run_len = 1usize;
-                    while idx + run_len < anchors.len()
-                        && anchors[idx + run_len] == (a_o + run_len, a_n + run_len)
-                    {
-                        run_len += 1;
-                    }
-                    segs.push(Work::EqualRange(o0 + a_o, n0 + a_n, run_len));
-                    cur_o = a_o + run_len;
-                    cur_n = a_n + run_len;
-                    idx += run_len;
+                if myers_diff(old_mid, new_mid, o0, n0, &mut ops, MAX_D) {
+                    continue;
                 }
-                if cur_o < old_mid.len() || cur_n < new_mid.len() {
-                    segs.push(Work::Range(o0 + cur_o, om1, n0 + cur_n, nm1));
+
+                if let Some((best_o, best_n, best_len)) = find_longest_common_block(old_mid, new_mid)
+                {
+                    let mut segs: Vec<Work> = Vec::with_capacity(3);
+                    if best_o > 0 || best_n > 0 {
+                        segs.push(Work::Range(o0, o0 + best_o, n0, n0 + best_n));
+                    }
+                    segs.push(Work::EqualRange(o0 + best_o, n0 + best_n, best_len));
+                    if best_o + best_len < old_mid.len() || best_n + best_len < new_mid.len() {
+                        segs.push(Work::Range(
+                            o0 + best_o + best_len,
+                            om1,
+                            n0 + best_n + best_len,
+                            nm1,
+                        ));
+                    }
+                    for seg in segs.into_iter().rev() {
+                        stack.push(seg);
+                    }
+                    continue;
                 }
-                for seg in segs.into_iter().rev() {
-                    stack.push(seg);
+
+                for (i, line) in old_mid.iter().enumerate() {
+                    ops.push(EditOp::Delete(o0 + i + 1, *line));
+                }
+                for (j, line) in new_mid.iter().enumerate() {
+                    ops.push(EditOp::Insert(n0 + j + 1, *line));
                 }
             }
         }
     }
 
     ops
+}
+
+fn find_longest_common_block<'a>(
+    old: &[SourceLine<'a>],
+    new: &[SourceLine<'a>],
+) -> Option<(usize, usize, usize)> {
+    const MAX_OCCURRENCES_PER_LINE: usize = 64;
+
+    let mut new_positions: HashMap<SourceLine<'a>, Vec<usize>> = HashMap::with_capacity(new.len());
+    for (j, line) in new.iter().enumerate() {
+        let entry = new_positions.entry(*line).or_default();
+        if entry.len() < MAX_OCCURRENCES_PER_LINE {
+            entry.push(j);
+        }
+    }
+
+    let mut best: Option<(usize, usize, usize)> = None;
+    let mut best_freq = usize::MAX;
+    let mut i = 0usize;
+
+    while i < old.len() {
+        let Some(positions) = new_positions.get(&old[i]) else {
+            i += 1;
+            continue;
+        };
+
+        let mut max_advance = 1usize;
+        for &j in positions {
+            let mut k = 0usize;
+            while i + k < old.len() && j + k < new.len() && old[i + k] == new[j + k] {
+                k += 1;
+            }
+            if k > max_advance {
+                max_advance = k;
+            }
+            let freq = positions.len();
+            let better = match best {
+                None => k > 0,
+                Some((_, _, best_len)) => k > best_len || (k == best_len && freq < best_freq),
+            };
+            if better {
+                best = Some((i, j, k));
+                best_freq = freq;
+            }
+        }
+        i += max_advance;
+    }
+
+    best
 }
 
 fn patience_anchors<'a>(old: &[SourceLine<'a>], new: &[SourceLine<'a>]) -> Vec<(usize, usize)> {
@@ -371,20 +451,20 @@ fn myers_diff<'a>(
     new_offset: usize,
     out: &mut Vec<EditOp<'a>>,
     max_bound: usize,
-) {
+) -> bool {
     let n = old.len();
     let m = new.len();
     if n == 0 {
         for (j, line) in new.iter().enumerate() {
             out.push(EditOp::Insert(new_offset + j + 1, *line));
         }
-        return;
+        return true;
     }
     if m == 0 {
         for (i, line) in old.iter().enumerate() {
             out.push(EditOp::Delete(old_offset + i + 1, *line));
         }
-        return;
+        return true;
     }
 
     let max_d = (n + m).min(max_bound);
@@ -422,13 +502,7 @@ fn myers_diff<'a>(
     }
 
     let Some(final_d) = found_d else {
-        for (i, line) in old.iter().enumerate() {
-            out.push(EditOp::Delete(old_offset + i + 1, *line));
-        }
-        for (j, line) in new.iter().enumerate() {
-            out.push(EditOp::Insert(new_offset + j + 1, *line));
-        }
-        return;
+        return false;
     };
 
     let mut rev_ops: Vec<EditOp<'a>> = Vec::new();
@@ -483,6 +557,7 @@ fn myers_diff<'a>(
 
     rev_ops.reverse();
     out.extend(rev_ops);
+    true
 }
 
 fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> (Vec<DiffHunk>, Vec<Vec<bool>>) {

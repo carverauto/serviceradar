@@ -54,6 +54,49 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     "ncm-#{digest}"
   end
 
+  @doc "Check whether a queued NCM `return_id` is still deliverable for an active execution target."
+  @spec return_deliverable?(String.t(), keyword()) :: :ok | :reject | :retry
+  def return_deliverable?(return_id, opts \\ []) when is_binary(return_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+
+    case NcmExecutionTarget.get_by_return_id(return_id, actor: actor) do
+      {:ok, %NcmExecutionTarget{state: state}} when state in @terminal_target_states ->
+        :reject
+
+      {:ok, %NcmExecutionTarget{} = target} ->
+        case NcmExecution.get_by_id(target.execution_id, actor: actor) do
+          {:ok, %NcmExecution{state: :running}} when target.state in @in_flight_states ->
+            :ok
+
+          {:ok, %NcmExecution{state: exec_state}}
+          when exec_state in [:cancelled, :failed, :completed] ->
+            :reject
+
+          {:ok, %NcmExecution{state: exec_state}}
+          when exec_state in [:paused, :awaiting_approval, :pending] ->
+            :retry
+
+          {:error, %NotFound{}} ->
+            :reject
+
+          {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
+            :reject
+
+          _ ->
+            :retry
+        end
+
+      {:error, %NotFound{}} ->
+        :reject
+
+      {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
+        :reject
+
+      _ ->
+        :retry
+    end
+  end
+
   @doc "Called by AshOban `resume_checkpoint` trigger on `NcmExecutionTarget`."
   @spec resume_target_changeset(Ash.Changeset.t()) :: Ash.Changeset.t()
   def resume_target_changeset(changeset) do
@@ -84,6 +127,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
          {:ok, normalized_devices} <- validate_devices(devices, attrs),
          {:ok, validated} <-
            validate_kind_and_variables(kind, attrs, normalized_devices, system_actor),
+         :ok <- authorize_rollback(caller_actor, validated.rollback_on_failure?),
          {:ok, canary_count, max_concurrency} <- validate_rollout_bounds(attrs) do
       approval_required? = validated.approval_required?
       rollback_on_failure? = validated.rollback_on_failure?
@@ -129,13 +173,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
 
     with {:ok, execution} <- NcmExecution.get_by_id(target.execution_id, actor: actor),
-         {:ok, targets} <- NcmExecutionTarget.list_for_execution(execution.id, actor: actor) do
+         {:ok, targets} <- NcmExecutionTarget.list_summary_for_execution(execution.id, actor: actor) do
       cond do
         execution.state in [:awaiting_approval, :paused] ->
-          {:ok, target}
+          unschedule_target(target, actor)
 
         execution.state in [:cancelled, :failed, :completed] ->
-          cancel_pending_target(target, execution.state, actor)
+          settle_interrupted_target(target, execution.state, actor)
 
         execution.state == :running and canary_failed?(targets) and target.state == :pending ->
           halt_on_canary_failure(execution, targets, target, actor)
@@ -200,18 +244,36 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end
   end
 
-  @doc "Wake pending targets immediately after an execution is approved or resumed."
+  @doc "Wake non-terminal targets immediately after an execution is approved or resumed."
   @spec wake_pending_targets(String.t(), keyword()) :: :ok
   def wake_pending_targets(execution_id, opts \\ []) when is_binary(execution_id) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
     now = DateTime.utc_now()
 
-    case NcmExecutionTarget.list_for_execution(execution_id, actor: actor) do
+    case NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
       {:ok, targets} ->
         targets
-        |> Enum.filter(&(&1.state == :pending))
+        |> Enum.reject(&(&1.state in @terminal_target_states))
         |> Enum.each(fn target ->
           _ = NcmExecutionTarget.record_dispatch(target, %{next_run_at: now}, actor: actor)
+        end)
+
+      _ ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @doc "Settle all non-terminal targets when a parent execution is cancelled."
+  @spec cancel_execution_targets(String.t(), keyword()) :: :ok
+  def cancel_execution_targets(execution_id, opts \\ []) when is_binary(execution_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+
+    case NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
+      {:ok, targets} ->
+        Enum.each(targets, fn target ->
+          _ = settle_interrupted_target(target, :cancelled, actor)
         end)
 
       _ ->
@@ -230,10 +292,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     op = expected_operation_for(execution.kind, first_phase)
 
     meta =
-      Map.merge(target.metadata || %{}, %{
+      target.metadata
+      |> Kernel.||(%{})
+      |> Map.delete("dispatched_return_id")
+      |> Map.merge(%{
         "expected_operation" => op,
         "config_kind" => config_kind_for(execution, target),
-        "phase_attempt" => 1
+        "phase_attempt" => 0
       })
 
     transition_res =
@@ -256,9 +321,6 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     with {:ok, checkpointed} <- transition_res do
       maybe_dispatch_current_phase(execution, checkpointed, opts)
     end
-
-    # Always re-read parent execution state at the dispatch boundary so paused/cancelled
-    # executions never launch new mutations during relay-driven phase transitions.
   end
 
   defp maybe_dispatch_current_phase(
@@ -269,13 +331,16 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
     dispatcher = Keyword.get(opts, :dispatcher, &ReturnDispatcher.dispatch/4)
     return_id = target.return_id
-    phase_attempt = get_in(target.metadata || %{}, ["phase_attempt"]) || 1
+    phase_attempt = get_in(target.metadata || %{}, ["phase_attempt"]) || 0
     already_dispatched? = get_in(target.metadata || %{}, ["dispatched_return_id"]) == return_id
 
     with {:ok, fresh_execution} <- NcmExecution.get_by_id(execution.id, actor: actor) do
       cond do
+        fresh_execution.state in [:cancelled, :failed, :completed] ->
+          settle_interrupted_target(target, fresh_execution.state, actor)
+
         fresh_execution.state != :running ->
-          {:ok, target}
+          unschedule_target(target, actor)
 
         is_nil(return_id) or return_id == "" ->
           terminate_target_failure(
@@ -287,18 +352,16 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             opts
           )
 
-        already_dispatched? and phase_attempt >= @max_dispatch_attempts ->
-          terminate_target_failure(
-            fresh_execution,
-            target,
-            "dispatch_timeout_exceeded",
-            nil,
-            actor,
-            opts
-          )
+        phase_attempt >= @max_dispatch_attempts ->
+          reason =
+            if already_dispatched?,
+              do: "dispatch_timeout_exceeded",
+              else: "dispatch_attempts_exceeded"
+
+          terminate_target_failure(fresh_execution, target, reason, nil, actor, opts)
 
         true ->
-          next_phase_attempt = if already_dispatched?, do: phase_attempt + 1, else: phase_attempt
+          next_phase_attempt = phase_attempt + 1
 
           with {:ok, assignment} <- resolve_assignment(fresh_execution, target, opts),
                {:ok, command} <- build_command(fresh_execution, target, assignment, opts),
@@ -390,14 +453,29 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   defp permanent_dispatch_error?(reason) do
     case reason do
       :no_ncm_addon_assignment -> true
+      :missing_target_agent -> true
       :no_matching_credential_rule -> true
       :credential_rule_disabled -> true
       :credential_rule_scope_mismatch -> true
       :credential_rule_target_mismatch -> true
       :credential_rule_not_found -> true
+      :missing_credential_username -> true
+      :missing_credential_password -> true
+      :missing_credential_private_key -> true
+      :invalid_envelope_key -> true
+      :payload_too_large -> true
+      :plaintext_secrets_forbidden -> true
+      :missing_address -> true
+      :missing_return_id -> true
+      :missing_template_snapshot -> true
+      :invalid_secret_variables_json -> true
       :missing_restore_revision_id -> true
       :missing_script_id -> true
       :missing_diagnostic_id -> true
+      {:secret_variables_decrypt_failed, _} -> true
+      {:revision_device_mismatch, _, _} -> true
+      {:revision_vendor_mismatch, _, _} -> true
+      {:unexpected_stream, _} -> true
       {:unsupported_vendor_syntax, _} -> true
       {:unsupported_config_kind_for_vendor, _, _} -> true
       {:unsupported_restore_vendor, _} -> true
@@ -408,6 +486,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       {:credential_rule_purpose_mismatch, _} -> true
       {:credential_rule_port_not_allowed, _} -> true
       {:invalid_config_kind, _} -> true
+      errs when is_list(errs) -> true
       _ -> false
     end
   end
@@ -438,7 +517,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   defp verify_result_matches_target(execution, target, result) do
     expected_op =
       get_in(target.metadata || %{}, ["expected_operation"]) ||
-        expected_operation_for(execution.kind, target.state)
+        expected_operation_for(execution.kind, target.state, target.metadata)
 
     expected_kind =
       get_in(target.metadata || %{}, ["config_kind"]) || config_kind_for(execution, target)
@@ -504,52 +583,41 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
         advance_after_mutation(execution, target, body, trace, actor, opts)
 
       target.state == :rolling_back and operation == "rollback" ->
-        verify_return =
-          deterministic_return_id(target.execution_id, target.device_uid, :rollback_verify, 1)
-
-        meta =
-          target.metadata
-          |> Kernel.||(%{})
-          |> Map.put("expected_operation", "backup")
-          |> Map.put("verify_rollback", true)
-          |> Map.put("phase_attempt", 1)
-
-        with {:ok, updated} <-
-               NcmExecutionTarget.record_dispatch(
-                 target,
-                 %{metadata: meta, next_run_at: DateTime.utc_now()},
-                 actor: actor
-               ),
-             {:ok, updated} <- reset_return_id_for_rollback_verify(updated, verify_return) do
-          case maybe_dispatch_current_phase(execution, updated, opts) do
-            {:ok, _} -> :ok
-            {:error, reason} -> {:error, reason}
+        if execution.state in [:cancelled, :failed, :completed] do
+          with {:ok, _} <-
+                 NcmExecutionTarget.mark_rollback_failed(
+                   target,
+                   %{last_error: "execution #{execution.state}", redacted_trace: trace},
+                   actor: actor
+                 ) do
+            :ok
           end
-        end
+        else
+          verify_return =
+            deterministic_return_id(target.execution_id, target.device_uid, :rollback_verify, 1)
 
-      target.state == :rolling_back and operation == "backup" and
-          get_in(target.metadata || %{}, ["verify_rollback"]) == true ->
-        with {:ok, rev_id} <- ingest_backup_result(target, result, actor, opts) do
-          if rev_id == target.pre_revision_id do
-            with {:ok, _} <-
-                   NcmExecutionTarget.mark_rolled_back(
-                     target,
-                     %{post_revision_id: rev_id, redacted_trace: trace},
-                     actor: actor
-                   ) do
-              maybe_finalize_execution(execution.id, actor, opts)
-            end
-          else
-            with {:ok, _} <-
-                   NcmExecutionTarget.mark_rollback_failed(
-                     target,
-                     %{
-                       last_error: "post_restore_verification_mismatch",
-                       redacted_trace: trace
-                     },
-                     actor: actor
-                   ) do
-              maybe_finalize_execution(execution.id, actor, opts)
+          meta =
+            target.metadata
+            |> Kernel.||(%{})
+            |> Map.delete("dispatched_return_id")
+            |> Map.put("expected_operation", "backup")
+            |> Map.put("verify_rollback", true)
+            |> Map.put("phase_attempt", 0)
+
+          with {:ok, updated} <-
+                 NcmExecutionTarget.begin_rollback_verify(
+                   target,
+                   %{
+                     return_id: verify_return,
+                     attempt_count: target.attempt_count + 1,
+                     next_run_at: DateTime.utc_now(),
+                     metadata: meta
+                   },
+                   actor: actor
+                 ) do
+            case maybe_dispatch_current_phase(execution, updated, opts) do
+              {:ok, _} -> :ok
+              {:error, reason} -> {:error, reason}
             end
           end
         end
@@ -591,35 +659,47 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   defp advance_after_backup(execution, target, rev_id, _body, trace, actor, opts) do
     case target.state do
       :pre_backup ->
-        next_return =
-          deterministic_return_id(
-            target.execution_id,
-            target.device_uid,
-            :executing,
-            1
-          )
+        if execution.state in [:cancelled, :failed, :completed] do
+          with {:ok, _} <-
+                 NcmExecutionTarget.fail(
+                   target,
+                   %{last_error: "execution #{execution.state}", redacted_trace: trace},
+                   actor: actor
+                 ) do
+            :ok
+          end
+        else
+          next_return =
+            deterministic_return_id(
+              target.execution_id,
+              target.device_uid,
+              :executing,
+              1
+            )
 
-        meta =
-          target.metadata
-          |> Kernel.||(%{})
-          |> Map.put("expected_operation", expected_operation_for(execution.kind, :executing))
-          |> Map.put("phase_attempt", 1)
+          meta =
+            target.metadata
+            |> Kernel.||(%{})
+            |> Map.delete("dispatched_return_id")
+            |> Map.put("expected_operation", expected_operation_for(execution.kind, :executing))
+            |> Map.put("phase_attempt", 0)
 
-        with {:ok, updated} <-
-               NcmExecutionTarget.begin_executing(
-                 target,
-                 %{
-                   pre_revision_id: rev_id,
-                   return_id: next_return,
-                   attempt_count: target.attempt_count + 1,
-                   next_run_at: DateTime.utc_now(),
-                   metadata: meta
-                 },
-                 actor: actor
-               ) do
-          case maybe_dispatch_current_phase(execution, updated, opts) do
-            {:ok, _} -> :ok
-            {:error, reason} -> {:error, reason}
+          with {:ok, updated} <-
+                 NcmExecutionTarget.begin_executing(
+                   target,
+                   %{
+                     pre_revision_id: rev_id,
+                     return_id: next_return,
+                     attempt_count: target.attempt_count + 1,
+                     next_run_at: DateTime.utc_now(),
+                     metadata: meta
+                   },
+                   actor: actor
+                 ) do
+            case maybe_dispatch_current_phase(execution, updated, opts) do
+              {:ok, _} -> :ok
+              {:error, reason} -> {:error, reason}
+            end
           end
         end
 
@@ -645,24 +725,28 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
         end
 
       :rolling_back ->
-        if rev_id == target.pre_revision_id do
-          with {:ok, _} <-
-                 NcmExecutionTarget.mark_rolled_back(
-                   target,
-                   %{post_revision_id: rev_id, redacted_trace: trace},
-                   actor: actor
-                 ) do
-            maybe_finalize_execution(execution.id, actor, opts)
+        if get_in(target.metadata || %{}, ["verify_rollback"]) == true do
+          if rev_id == target.pre_revision_id do
+            with {:ok, _} <-
+                   NcmExecutionTarget.mark_rolled_back(
+                     target,
+                     %{post_revision_id: rev_id, redacted_trace: trace},
+                     actor: actor
+                   ) do
+              maybe_finalize_execution(execution.id, actor, opts)
+            end
+          else
+            with {:ok, _} <-
+                   NcmExecutionTarget.mark_rollback_failed(
+                     target,
+                     %{last_error: "post_restore_verification_mismatch", redacted_trace: trace},
+                     actor: actor
+                   ) do
+              maybe_finalize_execution(execution.id, actor, opts)
+            end
           end
         else
-          with {:ok, _} <-
-                 NcmExecutionTarget.mark_rollback_failed(
-                   target,
-                   %{last_error: "post_restore_verification_mismatch", redacted_trace: trace},
-                   actor: actor
-                 ) do
-            maybe_finalize_execution(execution.id, actor, opts)
-          end
+          {:error, :rejected}
         end
     end
   end
@@ -671,48 +755,65 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     post_backup? =
       execution.kind == :restore or get_in(execution.metadata || %{}, ["post_backup"]) != false
 
-    if post_backup? do
-      next_return =
-        deterministic_return_id(
-          target.execution_id,
-          target.device_uid,
-          :post_backup,
-          1
-        )
-
-      meta =
-        target.metadata
-        |> Kernel.||(%{})
-        |> Map.put("expected_operation", "backup")
-        |> Map.put("phase_attempt", 1)
-
-      with {:ok, updated} <-
-             NcmExecutionTarget.begin_post_backup(
-               target,
-               %{
-                 output_body: body,
-                 redacted_trace: trace,
-                 return_id: next_return,
-                 attempt_count: target.attempt_count + 1,
-                 next_run_at: DateTime.utc_now(),
-                 metadata: meta
-               },
-               actor: actor
-             ) do
-        case maybe_dispatch_current_phase(execution, updated, opts) do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
+    cond do
+      execution.state in [:cancelled, :failed, :completed] ->
+        with {:ok, _} <-
+               NcmExecutionTarget.fail(
+                 target,
+                 %{
+                   last_error: "execution #{execution.state}",
+                   output_body: body,
+                   redacted_trace: trace
+                 },
+                 actor: actor
+               ) do
+          :ok
         end
-      end
-    else
-      with {:ok, _} <-
-             NcmExecutionTarget.complete(
-               target,
-               %{output_body: body, redacted_trace: trace},
-               actor: actor
-             ) do
-        maybe_finalize_execution(execution.id, actor, opts)
-      end
+
+      post_backup? ->
+        next_return =
+          deterministic_return_id(
+            target.execution_id,
+            target.device_uid,
+            :post_backup,
+            1
+          )
+
+        meta =
+          target.metadata
+          |> Kernel.||(%{})
+          |> Map.delete("dispatched_return_id")
+          |> Map.put("expected_operation", "backup")
+          |> Map.put("phase_attempt", 0)
+
+        with {:ok, updated} <-
+               NcmExecutionTarget.begin_post_backup(
+                 target,
+                 %{
+                   output_body: body,
+                   redacted_trace: trace,
+                   return_id: next_return,
+                   attempt_count: target.attempt_count + 1,
+                   next_run_at: DateTime.utc_now(),
+                   metadata: meta
+                 },
+                 actor: actor
+               ) do
+          case maybe_dispatch_current_phase(execution, updated, opts) do
+            {:ok, _} -> :ok
+            {:error, reason} -> {:error, reason}
+          end
+        end
+
+      true ->
+        with {:ok, _} <-
+               NcmExecutionTarget.complete(
+                 target,
+                 %{output_body: body, redacted_trace: trace},
+                 actor: actor
+               ) do
+          maybe_finalize_execution(execution.id, actor, opts)
+        end
     end
   end
 
@@ -730,7 +831,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
           maybe_finalize_execution(execution.id, actor, opts)
         end
 
-      execution.rollback_on_failure and is_binary(target.pre_revision_id) and
+      execution.state == :running and execution.rollback_on_failure and
+        is_binary(target.pre_revision_id) and
           target.state in [:executing, :post_backup, :verifying] ->
         initiate_rollback(execution, target, error_msg, actor, opts)
 
@@ -770,7 +872,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
         {:ok, completed}
       end
     else
-      if execution.rollback_on_failure and is_binary(target.pre_revision_id) do
+      if execution.state == :running and execution.rollback_on_failure and
+           is_binary(target.pre_revision_id) do
         with :ok <-
                initiate_rollback(
                  execution,
@@ -807,8 +910,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     meta =
       target.metadata
       |> Kernel.||(%{})
+      |> Map.delete("dispatched_return_id")
+      |> Map.delete("verify_rollback")
       |> Map.put("expected_operation", "rollback")
-      |> Map.put("phase_attempt", 1)
+      |> Map.put("phase_attempt", 0)
 
     with {:ok, rolling} <-
            NcmExecutionTarget.begin_rollback(
@@ -826,16 +931,6 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
         {:ok, _} -> :ok
         {:error, err} -> {:error, err}
       end
-    end
-  end
-
-  defp reset_return_id_for_rollback_verify(%NcmExecutionTarget{} = target, verify_return) do
-    case Repo.query(
-           "UPDATE platform.ncm_execution_targets SET return_id = $1 WHERE id = $2",
-           [verify_return, Ecto.UUID.dump!(target.id)]
-         ) do
-      {:ok, _} -> {:ok, %{target | return_id: verify_return}}
-      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -857,21 +952,39 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end)
   end
 
-  defp cancel_pending_target(%NcmExecutionTarget{state: :pending} = target, exec_state, actor) do
-    NcmExecutionTarget.fail(target, %{last_error: "execution #{exec_state}"}, actor: actor)
+  defp unschedule_target(%NcmExecutionTarget{next_run_at: nil} = target, _actor), do: {:ok, target}
+
+  defp unschedule_target(%NcmExecutionTarget{} = target, actor) do
+    NcmExecutionTarget.record_dispatch(target, %{next_run_at: nil}, actor: actor)
   end
 
-  defp cancel_pending_target(target, _exec_state, _actor), do: {:ok, target}
+  defp settle_interrupted_target(%NcmExecutionTarget{state: state} = target, _exec_state, actor)
+       when state in @terminal_target_states do
+    unschedule_target(target, actor)
+  end
+
+  defp settle_interrupted_target(%NcmExecutionTarget{state: :rolling_back} = target, exec_state, actor) do
+    NcmExecutionTarget.mark_rollback_failed(
+      target,
+      %{last_error: "execution #{exec_state}"},
+      actor: actor
+    )
+  end
+
+  defp settle_interrupted_target(%NcmExecutionTarget{} = target, exec_state, actor) do
+    NcmExecutionTarget.fail(target, %{last_error: "execution #{exec_state}"}, actor: actor)
+  end
 
   defp maybe_finalize_execution(execution_id, actor, _opts) do
     with {:ok, execution} <- NcmExecution.get_by_id(execution_id, actor: actor) do
       if execution.state in [:running, :paused] do
-        with {:ok, targets} <- NcmExecutionTarget.list_for_execution(execution_id, actor: actor),
+        with {:ok, targets} <-
+               NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor),
              :ok <-
                if(canary_failed?(targets), do: fail_pending_targets(targets, actor), else: :ok),
              {:ok, targets} <-
                if(canary_failed?(targets),
-                 do: NcmExecutionTarget.list_for_execution(execution_id, actor: actor),
+                 do: NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor),
                  else: {:ok, targets}
                ) do
           cond do
@@ -919,13 +1032,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     if get_in(meta || %{}, ["pre_backup"]) == false, do: :executing, else: :pre_backup
   end
 
-  defp expected_operation_for(_kind, :pre_backup), do: "backup"
-  defp expected_operation_for(_kind, :post_backup), do: "backup"
-  defp expected_operation_for(_kind, :rolling_back), do: "rollback"
-  defp expected_operation_for(:backup, :executing), do: "backup"
-  defp expected_operation_for(:diagnostic, :executing), do: "diagnostic"
-  defp expected_operation_for(:script, :executing), do: "script"
-  defp expected_operation_for(:restore, :executing), do: "rollback"
+  defp expected_operation_for(kind, state, metadata \\ %{})
+  defp expected_operation_for(_kind, :pre_backup, _meta), do: "backup"
+  defp expected_operation_for(_kind, :post_backup, _meta), do: "backup"
+  defp expected_operation_for(_kind, :rolling_back, %{"verify_rollback" => true}), do: "backup"
+  defp expected_operation_for(_kind, :rolling_back, _meta), do: "rollback"
+  defp expected_operation_for(:backup, :executing, _meta), do: "backup"
+  defp expected_operation_for(:diagnostic, :executing, _meta), do: "diagnostic"
+  defp expected_operation_for(:script, :executing, _meta), do: "script"
+  defp expected_operation_for(:restore, :executing, _meta), do: "rollback"
 
   defp config_kind_for(execution, target) do
     get_in(target.metadata || %{}, ["config_kind"]) ||
@@ -936,11 +1051,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     ctx = %{
       device_uid: target.device_uid,
       agent_id:
-        Keyword.get(opts, :agent_id) || get_in(target.metadata || %{}, ["agent_id"]) ||
-          get_in(execution.metadata || %{}, ["agent_id"]),
+        Keyword.get(opts, :agent_id) || get_in(execution.metadata || %{}, ["agent_id"]) ||
+          get_in(target.metadata || %{}, ["agent_id"]),
       addon_instance:
-        Keyword.get(opts, :addon_instance) || get_in(target.metadata || %{}, ["addon_instance"]) ||
-          get_in(execution.metadata || %{}, ["addon_instance"])
+        Keyword.get(opts, :addon_instance) ||
+          get_in(execution.metadata || %{}, ["addon_instance"]) ||
+          get_in(target.metadata || %{}, ["addon_instance"])
     }
 
     TargetResolver.resolve_addon_assignment(ctx, opts)
@@ -950,7 +1066,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
     return_id = target.return_id
     phase = target.state
-    op = expected_operation_for(execution.kind, phase)
+    op = expected_operation_for(execution.kind, phase, target.metadata || %{})
     cfg_kind = config_kind_for(execution, target)
 
     cred_ctx = %{
@@ -958,18 +1074,21 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       agent_id: assignment.agent_id,
       gateway_id: get_in(target.metadata || %{}, ["gateway_id"]),
       partition: get_in(target.metadata || %{}, ["partition"]),
+      pool_id: get_in(target.metadata || %{}, ["pool_id"]),
       port: get_in(execution.metadata || %{}, ["port"]) || 22,
       purpose: get_in(execution.metadata || %{}, ["credential_purpose"]),
       credential_rule_id: get_in(execution.metadata || %{}, ["credential_rule_id"])
     }
 
     with {:ok, creds} <- CredentialResolver.resolve_for_target(cred_ctx, opts),
-         secret_vars = decrypt_secret_variables(execution, actor),
+         {:ok, secret_vars} <- decrypt_secret_variables(execution, actor),
          {:ok, op_payload, runtime_vars, runtime_secrets} <-
            build_operation_payload(execution, target, op, secret_vars, actor),
          {:ok, sealed} <-
            seal_command_secrets(assignment, return_id, creds, runtime_secrets, opts) do
       timeout_seconds = get_in(execution.metadata || %{}, ["timeout_seconds"])
+      ttl_seconds = max((timeout_seconds || 60) + 180, 600)
+      expires_at_unix = DateTime.to_unix(DateTime.utc_now()) + ttl_seconds
 
       cmd =
         %{
@@ -983,6 +1102,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
           vendor_syntax: target.vendor_syntax,
           ssh_host_key_policy: creds.ssh_host_key_policy,
           expected_host_key: creds.expected_host_key,
+          expires_at_unix: expires_at_unix,
           variables: runtime_vars,
           sealed_secrets: sealed
         }
@@ -1001,8 +1121,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end
   end
 
-  defp build_operation_payload(execution, target, "diagnostic", secret_vars, actor) do
-    with {:ok, diag} <- load_diagnostic_snapshot(execution, actor),
+  defp build_operation_payload(execution, target, "diagnostic", secret_vars, _actor) do
+    with {:ok, diag} <- load_diagnostic_snapshot(execution),
          {:ok, compiled} <-
            ChasmCompiler.compile_diagnostic(
              diag.cli_template,
@@ -1017,8 +1137,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end
   end
 
-  defp build_operation_payload(execution, target, "script", secret_vars, actor) do
-    with {:ok, script} <- load_script_snapshot(execution, actor),
+  defp build_operation_payload(execution, target, "script", secret_vars, _actor) do
+    with {:ok, script} <- load_script_snapshot(execution),
          {:ok, compiled} <-
            ChasmCompiler.compile_script(
              script.cli_template,
@@ -1042,7 +1162,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       end
 
     with true <- is_binary(rev_id) and rev_id != "",
-         {:ok, %Revision{body: body}} <- Revision.get_by_id(rev_id, actor: actor),
+         {:ok, %Revision{body: body, device_uid: rev_device_uid}} <-
+           Revision.get_by_id(rev_id, actor: actor),
+         :ok <- ensure_revision_device_matches(rev_device_uid, target.device_uid),
          :ok <- ChasmCompiler.validate_restore(target.vendor_syntax, body) do
       sha = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
       compressed = :zlib.gzip(body)
@@ -1058,7 +1180,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end
   end
 
-  defp load_script_snapshot(execution, actor) do
+  defp load_script_snapshot(execution) do
     case get_in(execution.metadata || %{}, ["template_snapshot"]) do
       %{"cli_template" => tpl} = snap when is_binary(tpl) ->
         {:ok,
@@ -1070,11 +1192,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
          }}
 
       _ ->
-        Script.get_by_id(execution.script_id, actor: actor)
+        {:error, :missing_template_snapshot}
     end
   end
 
-  defp load_diagnostic_snapshot(execution, actor) do
+  defp load_diagnostic_snapshot(execution) do
     case get_in(execution.metadata || %{}, ["template_snapshot"]) do
       %{"cli_template" => tpl} = snap when is_binary(tpl) ->
         {:ok,
@@ -1086,7 +1208,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
          }}
 
       _ ->
-        Diagnostic.get_by_id(execution.diagnostic_id, actor: actor)
+        {:error, :missing_template_snapshot}
     end
   end
 
@@ -1120,6 +1242,20 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
   defp authorize_launch(_, _), do: {:error, :forbidden}
 
+  defp authorize_rollback(_actor, false), do: :ok
+  defp authorize_rollback(%{role: :system}, true), do: :ok
+
+  defp authorize_rollback(actor, true) when is_map(actor) do
+    if RBAC.has_permission?(actor, "ncm.configs.restore"), do: :ok, else: {:error, :forbidden}
+  end
+
+  defp ensure_revision_device_matches(rev_device_uid, target_device_uid)
+       when rev_device_uid == target_device_uid,
+       do: :ok
+
+  defp ensure_revision_device_matches(rev_device_uid, target_device_uid),
+    do: {:error, {:revision_device_mismatch, rev_device_uid, target_device_uid}}
+
   defp validate_devices([], _attrs), do: {:error, :no_targets}
 
   defp validate_devices(devices, attrs) do
@@ -1151,7 +1287,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             vendor_syntax: String.downcase(String.trim(vendor)),
             agent_id: Map.get(dev, :agent_id) || Map.get(dev, "agent_id"),
             gateway_id: Map.get(dev, :gateway_id) || Map.get(dev, "gateway_id"),
-            partition: Map.get(dev, :partition) || Map.get(dev, "partition")
+            partition: Map.get(dev, :partition) || Map.get(dev, "partition"),
+            pool_id: Map.get(dev, :pool_id) || Map.get(dev, "pool_id")
           }
 
           {:cont, {:ok, [entry | acc], MapSet.put(seen, uid)}}
@@ -1184,7 +1321,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
     with true <- is_binary(rev_id) and rev_id != "",
          :ok <- validate_targets_config_kind(devices, cfg_kind),
-         {:ok, %Revision{body: body}} <- Revision.get_by_id(rev_id, actor: actor),
+         {:ok, %Revision{body: body, device_uid: rev_device_uid, vendor_syntax: rev_vendor}} <-
+           Revision.get_by_id(rev_id, actor: actor),
+         :ok <- validate_targets_restore_owner(devices, rev_device_uid, rev_vendor),
          :ok <- validate_targets_restore(devices, body) do
       {:ok,
        %{
@@ -1275,6 +1414,21 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end
   end
 
+  defp validate_targets_restore_owner(devices, rev_device_uid, rev_vendor) do
+    Enum.reduce_while(devices, :ok, fn dev, :ok ->
+      cond do
+        dev.device_uid != rev_device_uid ->
+          {:halt, {:error, {:revision_device_mismatch, rev_device_uid, dev.device_uid}}}
+
+        dev.vendor_syntax != rev_vendor ->
+          {:halt, {:error, {:revision_vendor_mismatch, rev_vendor, dev.vendor_syntax}}}
+
+        true ->
+          {:cont, :ok}
+      end
+    end)
+  end
+
   defp validate_targets_restore(devices, body) do
     Enum.reduce_while(devices, :ok, fn dev, :ok ->
       case ChasmCompiler.validate_restore(dev.vendor_syntax, body) do
@@ -1348,6 +1502,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
         |> maybe_put("agent_id", dev.agent_id)
         |> maybe_put("gateway_id", dev.gateway_id)
         |> maybe_put("partition", dev.partition)
+        |> maybe_put("pool_id", Map.get(dev, :pool_id))
 
       attrs = %{
         execution_id: execution.id,
@@ -1371,17 +1526,32 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   end
 
   defp decrypt_secret_variables(execution, actor) do
-    with {:ok, loaded} <-
-           NcmExecution
-           |> Ash.Query.filter(id == ^execution.id)
-           |> Ash.Query.load(:secret_variables)
-           |> Ash.read_one(actor: actor),
-         raw when is_binary(raw) and raw != "" <- loaded && loaded.secret_variables,
-         {:ok, decoded} when is_map(decoded) <- Jason.decode(raw) do
-      decoded
-    else
-      _ -> %{}
+    query =
+      NcmExecution
+      |> Ash.Query.filter(id == ^execution.id)
+      |> Ash.Query.load(:secret_variables)
+
+    case Ash.read_one(query, actor: actor) do
+      {:ok, nil} ->
+        {:error, {:secret_variables_decrypt_failed, :execution_not_found}}
+
+      {:ok, %NcmExecution{secret_variables: nil}} ->
+        {:ok, %{}}
+
+      {:ok, %NcmExecution{secret_variables: raw}} when is_binary(raw) ->
+        case Jason.decode(raw) do
+          {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
+          _ -> {:error, :invalid_secret_variables_json}
+        end
+
+      {:ok, %NcmExecution{}} ->
+        {:error, :invalid_secret_variables_json}
+
+      {:error, reason} ->
+        {:error, {:secret_variables_decrypt_failed, reason}}
     end
+  rescue
+    error -> {:error, {:secret_variables_decrypt_failed, Exception.message(error)}}
   end
 
   defp maybe_put(map, _key, nil), do: map

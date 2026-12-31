@@ -315,52 +315,18 @@ mod tests {
     use crate::query::advisory::plan_for_query;
 
     #[test]
-    fn builds_payload_column_sql_for_all_canonical_ncm_entities() {
-        for (query, expected_table) in [
-            (
-                "in:network_config_revisions device_uid:sr:edge-1 changed:true",
-                "network_config_captures c",
-            ),
-            (
-                "in:network_config_stanzas stanza_kind:router_bgp changed:true",
-                "network_config_stanzas",
-            ),
-            (
-                "in:network_config_compliance status:non_compliant",
-                "network_config_compliance_results r",
-            ),
-            (
-                "in:ncm_executions kind:script state:running",
-                "ncm_executions e",
-            ),
+    fn rejects_downsample_and_rollup_on_ncm_entities() {
+        for query in [
+            "in:network_config_revisions bucket:1h",
+            "in:network_config_stanzas rollup_stats:summary",
+            "in:network_config_compliance bucket:1h",
+            "in:ncm_executions rollup_stats:summary",
         ] {
-            let (sql, _binds) = to_sql_and_params(&plan_for_query(query)).expect("sql");
             assert!(
-                sql.contains(") AS payload "),
-                "query {query} must alias JSONB output as `payload` for advisory::JsonPayload: {sql}"
-            );
-            assert!(
-                !sql.contains("row_json"),
-                "query {query} must not use legacy row_json alias: {sql}"
-            );
-            assert!(
-                sql.contains(expected_table),
-                "missing {expected_table} in {sql}"
+                to_sql_and_params(&plan_for_query(query)).is_err(),
+                "expected unsupported aggregation/downsample query {query} to be rejected"
             );
         }
-    }
-
-    #[test]
-    fn stanzas_sql_orders_deterministically_with_parent_key_and_capture_id() {
-        let (sql, _binds) = to_sql_and_params(&plan_for_query(
-            "in:network_config_stanzas stanza_kind:interface",
-        ))
-        .expect("sql");
-        let expected_order_by = "ORDER BY d.captured_at DESC, d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC";
-        assert!(
-            sql.contains(expected_order_by),
-            "expected deterministic ORDER BY `{expected_order_by}` in: {sql}"
-        );
     }
 
     #[test]

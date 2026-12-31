@@ -20,6 +20,24 @@ defmodule ServiceRadar.NetworkConfig.Revision do
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
   @write_check {ActorHasPermission, permission: "ncm.diagnostics.run"}
 
+  @summary_fields [
+    :id,
+    :device_uid,
+    :source,
+    :config_kind,
+    :retrieved_at,
+    :last_verified_at,
+    :content_hash,
+    :parser_version,
+    :vendor_syntax,
+    :stanza_count,
+    :inserted_at,
+    :updated_at
+  ]
+
+  @spec summary_fields() :: [atom()]
+  def summary_fields, do: @summary_fields
+
   postgres do
     table "network_config_revisions"
     repo ServiceRadar.Repo
@@ -117,7 +135,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     read :for_device do
       argument :device_uid, :string, allow_nil?: false
       filter expr(device_uid == ^arg(:device_uid))
-      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 100)
+      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 100, select: @summary_fields)
     end
   end
 

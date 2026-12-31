@@ -19,7 +19,7 @@
 //! Every stanza retains its verbatim source lines and a unique
 //! `(stanza_kind, parent_stanza_key, stanza_key)` identity within its revision.
 
-use crate::normalize::{VendorSyntax, normalize_for_hash, sha256_hex};
+use crate::normalize::{VendorSyntax, hash_stanza_body};
 use crate::{InterfaceFact, parse_ipv4_prefix, parse_ipv6_prefix, parse_vlan, strip_ignore_case};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -117,8 +117,7 @@ fn push_stanza(
     raw_lines: &[&str],
 ) {
     let body = raw_lines.join("\n");
-    let norm = normalize_for_hash(&body, vendor);
-    let body_hash = sha256_hex(if norm.is_empty() { &body } else { &norm });
+    let body_hash = hash_stanza_body(&body);
     let facts = extract_stanza_facts(&stanza_kind, &stanza_key, &body, vendor);
     let ordinal = out.len() as i32;
     out.push(ConfigStanza {
@@ -168,7 +167,9 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
                 continue;
             }
             if child_trimmed == "!" {
-                if vendor == VendorSyntax::CiscoIosxr && kind == "policy" {
+                if indent_width(child_raw) > base_indent
+                    || (vendor == VendorSyntax::CiscoIosxr && kind == "policy")
+                {
                     cursor += 1;
                     continue;
                 }
@@ -259,6 +260,12 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
                 let t = line.trim();
                 if t.is_empty() {
                     continue;
+                }
+                if t == "!" {
+                    if indent_width(line) > *sub_indent {
+                        continue;
+                    }
+                    break;
                 }
                 if indent_width(line) > *sub_indent {
                     sub_end = c;

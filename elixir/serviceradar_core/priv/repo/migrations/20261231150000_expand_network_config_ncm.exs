@@ -34,7 +34,7 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
           AND column_name = 'body_tsv'
       ) THEN
         ALTER TABLE #{schema}.network_config_revisions
-          ADD COLUMN body_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED;
+          ADD COLUMN body_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(body, 262144))) STORED;
       END IF;
     END
     $$;
@@ -97,7 +97,7 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
       line_end           integer NOT NULL,
       body_hash          text NOT NULL,
       body               text NOT NULL,
-      body_tsv           tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED,
+      body_tsv           tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(body, 262144))) STORED,
       facts              jsonb NOT NULL DEFAULT '{}'::jsonb,
       inserted_at        timestamptz NOT NULL DEFAULT now(),
       updated_at         timestamptz NOT NULL DEFAULT now()

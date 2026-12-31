@@ -6,66 +6,54 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   for the pure-Go `serviceradar-ncm-chasm` native add-on.
   """
 
-  @supported_types ~w(string integer boolean ipv4 cidr secret)
+  @vendors_json_path Path.expand("../../../../../go/cmd/serviceradar-ncm-chasm/vendors.json", __DIR__)
+  @external_resource @vendors_json_path
+
+  @vendor_catalog @vendors_json_path |> File.read!() |> Jason.decode!()
+  @cli_error_regex Map.fetch!(@vendor_catalog, "cli_error_regex")
+
+  @vendor_profiles (for {vendor, spec} <- Map.fetch!(@vendor_catalog, "vendors"), into: %{} do
+                      exit_cmds = Map.get(spec, "exit_config", [])
+
+                      {vendor,
+                       %{
+                         disable_page:
+                           case Map.get(spec, "disable_page") do
+                             "" -> nil
+                             v -> v
+                           end,
+                         enter_config:
+                           case Map.get(spec, "enter_config") do
+                             "" -> nil
+                             v -> v
+                           end,
+                         exit_config:
+                           case exit_cmds do
+                             [] -> nil
+                             list -> Enum.join(list, "\n")
+                           end,
+                         prompt_regex: Map.fetch!(spec, "prompt_regex"),
+                         config_prompt_regex: Map.fetch!(spec, "config_prompt_regex"),
+                         supports_startup: Map.get(spec, "supports_startup", false) == true,
+                         restore_mode: Map.get(spec, "restore_mode", "unsupported")
+                       }}
+                    end)
+
+  @supported_types ~w(string integer boolean ipv4 cidr)
+  @reserved_variable_names MapSet.new(~w(username password privatekey))
   @var_pattern ~r/\$([A-Za-z_][A-Za-z0-9_]*)/
-  @cli_error_regex "(?im)^\\s*(?:%\\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error|Bad)|syntax error|unknown command|bad command name|expected end of command|configuration failed|commit failed|error:\\s+)"
 
-  @vendor_profiles %{
-    "cisco_ios" => %{
-      disable_page: "terminal length 0",
-      enter_config: "configure terminal",
-      exit_config: "end",
-      prompt_regex: "[>#]\\s*$",
-      config_prompt_regex: "\\(config[^)]*\\)#\\s*$"
-    },
-    "cisco_nxos" => %{
-      disable_page: "terminal length 0",
-      enter_config: "configure terminal",
-      exit_config: "end",
-      prompt_regex: "[>#]\\s*$",
-      config_prompt_regex: "\\(config[^)]*\\)#\\s*$"
-    },
-    "cisco_iosxr" => %{
-      disable_page: "terminal length 0",
-      enter_config: "configure terminal",
-      exit_config: "commit\nend",
-      prompt_regex: "[>#]\\s*$",
-      config_prompt_regex: "\\(config[^)]*\\)#\\s*$"
-    },
-    "arista_eos" => %{
-      disable_page: "terminal length 0",
-      enter_config: "configure terminal",
-      exit_config: "end",
-      prompt_regex: "[>#]\\s*$",
-      config_prompt_regex: "\\(config[^)]*\\)#\\s*$"
-    },
-    "juniper_junos" => %{
-      disable_page: "set cli screen-length 0",
-      enter_config: "configure",
-      exit_config: "commit and-quit",
-      prompt_regex: "[>#%]\\s*$",
-      config_prompt_regex: "#\\s*$"
-    },
-    "vyos" => %{
-      disable_page: "terminal length 0",
-      enter_config: "configure",
-      exit_config: "commit\nsave\nexit",
-      prompt_regex: "[$#]\\s*$",
-      config_prompt_regex: "#\\s*$"
-    },
-    "mikrotik_routeros" => %{
-      disable_page: nil,
-      enter_config: nil,
-      exit_config: nil,
-      prompt_regex: "\\]\\s*>\\s*$",
-      config_prompt_regex: "\\]\\s*>\\s*$"
-    }
-  }
-
-  @supported_vendors Map.keys(@vendor_profiles)
-  @startup_config_vendors ~w(cisco_ios cisco_nxos arista_eos)
-  @inline_restore_vendors ~w(juniper_junos)
-  @staged_replace_vendors ~w(cisco_ios cisco_nxos cisco_iosxr arista_eos vyos)
+  @supported_vendors @vendor_profiles |> Map.keys() |> Enum.sort()
+  @startup_config_vendors (for {v, p} <- @vendor_profiles, p.supports_startup, do: v)
+                          |> Enum.sort()
+  @inline_restore_vendors (for {v, p} <- @vendor_profiles,
+                               p.restore_mode == "inline_override",
+                               do: v)
+                          |> Enum.sort()
+  @staged_replace_vendors (for {v, p} <- @vendor_profiles,
+                               p.restore_mode == "staged_file_replace",
+                               do: v)
+                          |> Enum.sort()
 
   @spec supported_vendors() :: [String.t()]
   def supported_vendors, do: @supported_vendors
@@ -201,7 +189,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
           name = fetch_field(raw_def, "name", nil)
           type = fetch_field(raw_def, "type", "string")
           required? = fetch_field(raw_def, "required", false) == true
-          secret? = fetch_field(raw_def, "secret", false) == true or type == "secret"
+          secret? = fetch_field(raw_def, "secret", false) == true
           default = fetch_field(raw_def, "default", :missing)
 
           value =
@@ -520,7 +508,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
     type = fetch_field(raw_def, "type", "string")
     required_val = fetch_field(raw_def, "required", :missing)
     secret_val = fetch_field(raw_def, "secret", :missing)
-    secret? = secret_val == true or type == "secret"
+    secret? = secret_val == true
     default = fetch_field(raw_def, "default", :missing)
 
     cond do
@@ -529,6 +517,9 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
 
       not Regex.match?(~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, name) ->
         {:error, "variable '#{name}' has invalid identifier name"}
+
+      MapSet.member?(@reserved_variable_names, String.downcase(name)) ->
+        {:error, "variable '#{name}' uses a reserved collector credential name"}
 
       MapSet.member?(seen, name) ->
         {:error, "duplicate variable definition '#{name}'"}
@@ -598,7 +589,6 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   end
 
   defp valid_value?("string", v), do: is_binary(v) or is_number(v)
-  defp valid_value?("secret", v), do: is_binary(v)
   defp valid_value?("boolean", v), do: is_boolean(v) or v in ["true", "false"]
   defp valid_value?("integer", v) when is_integer(v), do: true
 

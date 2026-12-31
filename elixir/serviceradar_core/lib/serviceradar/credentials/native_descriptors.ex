@@ -39,6 +39,8 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
   @s3_compatible_provider "s3_compatible"
   @snmp_provider "snmp"
   @gnmi_provider "gnmi"
+  @ncm_provider "ncm"
+  @ssh_provider "ssh"
   @vulnerability_service_provider "vulnerability-service"
 
   @doc "Every native descriptor, keyed by provider."
@@ -48,6 +50,8 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
       @s3_compatible_provider => s3_compatible(),
       @snmp_provider => snmp(),
       @gnmi_provider => gnmi(),
+      @ncm_provider => ncm(),
+      @ssh_provider => ssh(),
       "github-webhook" => github_webhook(),
       "unifi" => unifi(),
       @vulnerability_service_provider => vulnerability_service(),
@@ -385,6 +389,113 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
       ],
       "provisioning" => %{"mode" => "credential_only"}
     }
+  end
+
+  @doc """
+  The Network Configuration Management (NCM) SSH credential descriptor.
+  """
+  @spec ncm() :: map()
+  def ncm do
+    %{
+      "provider" => @ncm_provider,
+      "label" => "Network Config Management (NCM / SSH)",
+      "description" =>
+        "Scoped SSH username/password or private-key credentials for Chasm NCM backups, diagnostics, command scripts, and restores.",
+      "plugin_id" => "ncm",
+      "plugin_version" => "native",
+      "supports_rules" => true,
+      "purposes" => ["ncm", "ncm_config", "ncm_backup", "config_management"],
+      "scope_types" => ["agent", "gateway", "partition", "device", "pool"],
+      "rule_controls" => %{"target_query" => true, "allowed_ports" => true},
+      "rule_defaults" => %{
+        "target_query" => "in:devices",
+        "allowed_ports" => [22],
+        "ssh_host_key_policy" => "known_hosts"
+      },
+      "auth_methods" => ssh_auth_methods(),
+      "provisioning" => %{"mode" => "credential_only"}
+    }
+  end
+
+  @doc """
+  The generic SSH device credential descriptor accepted by NCM and SSH device workflows.
+  """
+  @spec ssh() :: map()
+  def ssh do
+    %{
+      "provider" => @ssh_provider,
+      "label" => "SSH Device Access",
+      "description" =>
+        "Reusable SSH username/password or private-key credentials for managed network devices.",
+      "plugin_id" => "ssh",
+      "plugin_version" => "native",
+      "supports_rules" => true,
+      "purposes" => ["ssh", "ncm", "ncm_config", "ncm_backup", "config_management"],
+      "scope_types" => ["agent", "gateway", "partition", "device", "pool"],
+      "rule_controls" => %{"target_query" => true, "allowed_ports" => true},
+      "rule_defaults" => %{
+        "target_query" => "in:devices",
+        "allowed_ports" => [22],
+        "ssh_host_key_policy" => "known_hosts"
+      },
+      "auth_methods" => ssh_auth_methods(),
+      "provisioning" => %{"mode" => "credential_only"}
+    }
+  end
+
+  defp ssh_auth_methods do
+    [
+      %{
+        "id" => "username_password",
+        "label" => "Username & password",
+        "credential_kind" => "username_password",
+        "ssh_host_key_policies" => ["known_hosts", "trust_on_first_use", "skip_verify"],
+        "fields" => [
+          %{
+            "id" => "username",
+            "label" => "Username",
+            "control" => "text",
+            "required" => true,
+            "secret" => false,
+            "public" => true
+          },
+          %{
+            "id" => "password",
+            "label" => "Password",
+            "control" => "password",
+            "required" => true,
+            "secret" => true,
+            "public" => false
+          }
+        ],
+        "payload" => %{"format" => "json", "username_field" => "username"}
+      },
+      %{
+        "id" => "ssh_private_key",
+        "label" => "SSH private key",
+        "credential_kind" => "ssh_private_key",
+        "ssh_host_key_policies" => ["known_hosts", "trust_on_first_use", "skip_verify"],
+        "fields" => [
+          %{
+            "id" => "username",
+            "label" => "Username",
+            "control" => "text",
+            "required" => true,
+            "secret" => false,
+            "public" => true
+          },
+          %{
+            "id" => "private_key",
+            "label" => "Private key (PEM)",
+            "control" => "textarea",
+            "required" => true,
+            "secret" => true,
+            "public" => false
+          }
+        ],
+        "payload" => %{"format" => "json", "username_field" => "username"}
+      }
+    ]
   end
 
   @doc """

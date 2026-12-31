@@ -1112,3 +1112,166 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 		}
 	}
 }
+
+func TestBannerEndingWithPromptCharDoesNotTruncateBackup(t *testing.T) {
+	const cfgWithBanner = "hostname leaf01.example.net\n" +
+		"banner motd ^C\n" +
+		"Authorized access only #\n" +
+		"^C\n" +
+		"interface Ethernet1/1\n" +
+		" description PostBannerLine\n"
+
+	cfg, key := testConfigWithKey(t)
+	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		return newFakeDevice(t, "", func(cmd string, out io.Writer) {
+			switch strings.TrimSpace(cmd) {
+			case "":
+				_, _ = io.WriteString(out, "leaf01#\n")
+			case "terminal length 0":
+				_, _ = io.WriteString(out, "terminal length 0\nleaf01#\n")
+			case "show running-config":
+				// Emit banner line ending in '#' as its own write boundary before the rest of the config.
+				_, _ = io.WriteString(out, "show running-config\nhostname leaf01.example.net\nbanner motd ^C\nAuthorized access only #\n")
+				time.Sleep(30 * time.Millisecond)
+				_, _ = io.WriteString(out, "^C\ninterface Ethernet1/1\n description PostBannerLine\nleaf01#\n")
+			}
+		}), nil
+	})
+
+	req := commandRequest{
+		ReturnID:      "ret-banner-hash",
+		Operation:     "backup",
+		DeviceUID:     "sr:leaf-banner",
+		Host:          "192.0.2.15",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		SealedSecrets: mustSeal(t, key, "ret-banner-hash", secretBundle{Username: "u", Password: "p"}),
+	}
+	payload, _ := json.Marshal(req)
+	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+	if res.Status != "succeeded" {
+		t.Fatalf("expected succeeded, got %s (%s)", res.Status, res.Error)
+	}
+	if res.Body != cfgWithBanner {
+		t.Fatalf("banner backup truncated or altered:\ngot:  %q\nwant: %q", res.Body, cfgWithBanner)
+	}
+}
+
+func TestDurableTofuPinsSurviveRestartAndKnownHostsMatchesHostOnly(t *testing.T) {
+	dir := t.TempDir()
+	a1 := newNCMAddonWithStateDir(nil, dir)
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"state_dir": dir,
+		"known_hosts": map[string]string{
+			"192.0.2.40": "SHA256:hostOnlyPin",
+		},
+	})
+	if res, err := a1.Configure(context.Background(), cfgBytes); err != nil || !res.Accepted {
+		t.Fatalf("Configure failed: %+v err=%v", res, err)
+	}
+
+	if err := a1.verifyOrPinHostKey(hostKeyPolicyKnownHosts, "192.0.2.40:22", "", "SHA256:hostOnlyPin"); err != nil {
+		t.Fatalf("expected host-only known_hosts pin to match host:port, got %v", err)
+	}
+	if err := a1.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:initialPin"); err != nil {
+		t.Fatalf("expected initial TOFU pin to succeed, got %v", err)
+	}
+
+	// Simulate process restart with a fresh addon reading the same durable state_dir.
+	a2 := newNCMAddonWithStateDir(nil, dir)
+	if err := a2.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:initialPin"); err != nil {
+		t.Fatalf("expected persisted TOFU pin to match after restart, got %v", err)
+	}
+	if err := a2.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:differentPin"); err != errHostKeyMismatch {
+		t.Fatalf("expected persisted TOFU pin to reject changed key after restart, got %v", err)
+	}
+}
+
+func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
+	oldKey := bytes.Repeat([]byte{0x11}, 32)
+	newKey := bytes.Repeat([]byte{0x22}, 32)
+	cfg := defaultConfig()
+	cfg.StateDir = t.TempDir()
+	cfg.EnvelopeKeyB64 = base64.StdEncoding.EncodeToString(newKey)
+	cfg.PreviousEnvelopeKeyB64 = base64.StdEncoding.EncodeToString(oldKey)
+
+	// 1. In-flight command sealed with previous epoch key unseals during rotation.
+	env, err := sealSecrets(oldKey, "ret-rotated", secretBundle{Username: "u", Password: "p"})
+	if err != nil {
+		t.Fatalf("sealSecrets: %v", err)
+	}
+	bundle, err := unsealSecretsWithKeys(cfg.candidateEnvelopeKeys(), "ret-rotated", env)
+	if err != nil || bundle.Username != "u" || bundle.Password != "p" {
+		t.Fatalf("expected previous envelope key to unseal rotated command, got %+v err=%v", bundle, err)
+	}
+
+	// 2. Expired command fails without dialing.
+	var dialed atomic.Int32
+	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		dialed.Add(1)
+		return sessionConn{}, errors.New("should_not_dial")
+	})
+	expiredReq := commandRequest{
+		ReturnID:      "ret-expired",
+		Operation:     "backup",
+		DeviceUID:     "sr:1",
+		Host:          "192.0.2.60",
+		VendorSyntax:  "cisco_ios",
+		ExpiresAtUnix: time.Now().Unix() - 10,
+		SealedSecrets: mustSeal(t, newKey, "ret-expired", secretBundle{Username: "u", Password: "p"}),
+	}
+	payload, _ := json.Marshal(expiredReq)
+	res := exec.runReturn(context.Background(), expiredReq.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+	if res.Status != "failed" || res.Error != "command_expired" || dialed.Load() != 0 {
+		t.Fatalf("expected expired command rejected without dial, got %+v dialed=%d", res, dialed.Load())
+	}
+
+	// 3. Reserved collector variable names are rejected without dialing.
+	reservedReq := commandRequest{
+		ReturnID:      "ret-reserved-var",
+		Operation:     "backup",
+		DeviceUID:     "sr:1",
+		Host:          "192.0.2.60",
+		VendorSyntax:  "cisco_ios",
+		Variables:     map[string]string{"Username": "spoof"},
+		SealedSecrets: mustSeal(t, newKey, "ret-reserved-var", secretBundle{Username: "u", Password: "p"}),
+	}
+	rPayload, _ := json.Marshal(reservedReq)
+	rRes := exec.runReturn(context.Background(), reservedReq.ReturnID, rPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if rRes.Status != "failed" || !strings.Contains(rRes.Error, "reserved_variable_name") || dialed.Load() != 0 {
+		t.Fatalf("expected reserved variable rejected without dial, got %+v dialed=%d", rRes, dialed.Load())
+	}
+}
+
+func TestJournalRejectsLiveStateDirSwapAndRetainsRecentRelayedEntries(t *testing.T) {
+	dir1 := t.TempDir()
+	dir2 := t.TempDir()
+	a := newNCMAddonWithStateDir(nil, dir1)
+
+	swapCfg, _ := json.Marshal(map[string]any{"state_dir": dir2})
+	cr, err := a.Configure(context.Background(), swapCfg)
+	if err != nil || cr.Accepted {
+		t.Fatalf("expected live state_dir swap rejected, got %+v err=%v", cr, err)
+	}
+
+	// Journal must retain relayed entries inside the 25h replay window even above maxRelayedRetained.
+	j := a.journal
+	now := time.Now().Unix()
+	j.mu.Lock()
+	for i := 0; i < maxRelayedRetained+10; i++ {
+		id := "ret-recent-" + strconv.Itoa(i)
+		j.entries[id] = &journalEntry{ReturnID: id, State: journalStateRelayed, UpdatedAt: now - 60}
+	}
+	j.entries["ret-old"] = &journalEntry{ReturnID: "ret-old", State: journalStateRelayed, UpdatedAt: now - int64(30*time.Hour/time.Second)}
+	j.pruneRelayedLocked(now)
+	_, hasRecent := j.entries["ret-recent-0"]
+	_, hasOld := j.entries["ret-old"]
+	j.mu.Unlock()
+
+	if !hasRecent {
+		t.Fatalf("expected recent relayed entry inside 25h replay window to be retained")
+	}
+	if hasOld {
+		t.Fatalf("expected expired relayed entry (>25h) to be pruned")
+	}
+}

@@ -1,5 +1,7 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
 
+exports_files(["vendors.json"])
+
 go_library(
     name = "serviceradar-ncm-chasm_lib",
     srcs = [
@@ -10,6 +12,7 @@ go_library(
         "spool.go",
         "vendors.go",
     ],
+    embedsrcs = ["vendors.json"],
     importpath = "github.com/carverauto/serviceradar/go/cmd/serviceradar-ncm-chasm",
     visibility = ["//visibility:private"],
     deps = [

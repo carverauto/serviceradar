@@ -2382,3 +2382,40 @@ VALUES
     (1, 'step-example', 'sample-counter', 'drift', 'open', '2024-02-05 11:55', '{"score":3.25,"internal":true}'),
     (2, 'step-example', 'sample-counter', 'drift', 'update', '2024-02-05 11:55', '{"score":4.5}'),
     (3, 'pulse-example', 'sample-counter', 'spike', 'open', '2024-02-05 11:55', '{}');
+
+TRUNCATE public.network_config_stanzas, public.network_config_captures, public.network_config_compliance_results, public.network_config_revisions, public.ncm_executions CASCADE;
+
+-- Synthetic NCM capture history with tied timestamps and identical stanza keys
+-- ("ipv4 unicast") under distinct parent stanzas (router_bgp:64496 vs router_bgp:64497).
+INSERT INTO public.network_config_revisions
+    (id, device_uid, source, config_kind, retrieved_at, last_verified_at, content_hash, body, parser_version, vendor_syntax, stanza_count)
+VALUES
+    ('10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r1-v1', 'router bgp 64496', 'network_config_v2', 'cisco_iosxr', 2),
+    ('10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r1-v2', 'router bgp 64496 modified', 'network_config_v2', 'cisco_iosxr', 2),
+    ('10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r2-v1', 'router bgp 64497', 'network_config_v2', 'cisco_iosxr', 1),
+    ('10000000-0000-4000-8000-000000000004', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r2-v2', 'hostname r2', 'network_config_v2', 'cisco_iosxr', 0);
+
+INSERT INTO public.network_config_captures
+    (id, device_uid, config_kind, source, revision_id, previous_revision_id, captured_at, changed, lines_added, lines_removed)
+VALUES
+    ('20000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'running', 'ncm-chasm', '10000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', '2026-06-01T12:00:00Z', TRUE, 2, 1),
+    ('20000000-0000-4000-8000-000000000002', 'sr:ncm-r2', 'running', 'ncm-chasm', '10000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000003', '2026-06-01T12:00:00Z', TRUE, 1, 3);
+
+INSERT INTO public.network_config_stanzas
+    (id, revision_id, device_uid, stanza_kind, stanza_key, parent_stanza_key, ordinal, line_start, line_end, body_hash, body, facts)
+VALUES
+    ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 4, 'af-64496-old', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 6, 8, 'af-64497-same', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 5, 'af-64496-new', 'address-family ipv4 unicast updated', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 7, 9, 'af-64497-same', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 0, 2, 4, 'af-r2-old', 'address-family ipv4 unicast', '{}'::jsonb);
+
+INSERT INTO public.network_config_compliance_results
+    (id, pack_id, pack_name, device_uid, revision_id, status, passed_count, failed_count, findings, evaluated_at)
+VALUES
+    ('40000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000001', 'cisco-eos-mgmt-hardening', 'sr:ncm-r1', '10000000-0000-4000-8000-000000000002', 'non_compliant', 6, 1, '[]'::jsonb, NOW() - INTERVAL '30 minutes');
+
+INSERT INTO public.ncm_executions
+    (id, kind, state, target_query, vendor_syntax, canary_count, max_concurrency, rollback_on_failure, started_at, completed_at, error_summary, inserted_at)
+VALUES
+    ('60000000-0000-4000-8000-000000000001', 'script', 'running', 'in:devices uid:sr:ncm-r1', 'cisco_iosxr', 1, 4, FALSE, NOW() - INTERVAL '10 minutes', NULL, NULL, NOW() - INTERVAL '10 minutes');

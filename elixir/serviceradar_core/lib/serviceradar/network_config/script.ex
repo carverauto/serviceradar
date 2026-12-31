@@ -10,6 +10,7 @@ defmodule ServiceRadar.NetworkConfig.Script do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -104,7 +105,11 @@ defmodule ServiceRadar.NetworkConfig.Script do
 
     system_bypass()
     action_with_permission([:read, :by_id], @view_check)
-    action_with_permission([:create, :update, :destroy], @execute_check)
+    action_with_permission([:destroy], @execute_check)
+
+    policy action([:create, :update]) do
+      authorize_if ExecutionKindPermission
+    end
   end
 
   attributes do

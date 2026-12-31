@@ -499,3 +499,124 @@ fn diff_preserves_interior_anchors_above_myers_bound() {
     assert_eq!(big_diff.lines_added, 2);
     assert_eq!(big_diff.lines_removed, 2);
 }
+
+#[test]
+fn volatile_normalization_only_strips_leading_header_and_preserves_banner_content() {
+    let base = concat!(
+        "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n",
+        "hostname edge01.example.net\n",
+        "banner motd ^C\n",
+        " ! Time: 2026-01-01 scheduled maintenance\n",
+        " Authorized Access Only\n",
+        "^C\n",
+    );
+    let banner_changed = base.replace(
+        " ! Time: 2026-01-01 scheduled maintenance",
+        " ! Time: 2026-02-01 scheduled maintenance",
+    );
+    let header_only_changed = base.replace(
+        "12:00:00 UTC Mon Jan 1 2026",
+        "18:45:00 UTC Tue Jan 2 2026",
+    );
+
+    let p_base = parse_v2(base, Some("cisco_ios"));
+    let p_header = parse_v2(&header_only_changed, Some("cisco_ios"));
+    let p_banner = parse_v2(&banner_changed, Some("cisco_ios"));
+
+    assert_eq!(p_base.content_hash, p_header.content_hash);
+    assert_ne!(
+        p_base.content_hash, p_banner.content_hash,
+        "banner line starting with '! Time: ' must affect revision content_hash"
+    );
+
+    let base_banner = p_base
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "banner")
+        .expect("base banner stanza");
+    let changed_banner = p_banner
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "banner")
+        .expect("changed banner stanza");
+    assert_ne!(
+        base_banner.body_hash, changed_banner.body_hash,
+        "banner stanza body_hash must change when '! Time: ' inside banner changes"
+    );
+}
+
+#[test]
+fn iosxr_indented_separators_preserve_routing_parent_hierarchy() {
+    let xr_cfg = concat!(
+        "router bgp 64496\n",
+        " address-family ipv4 unicast\n",
+        "  network 192.0.2.0/24\n",
+        " !\n",
+        " vrf TENANT-A\n",
+        "  address-family ipv4 unicast\n",
+        "   redistribute connected\n",
+        "  !\n",
+        " !\n",
+        "!\n",
+    );
+
+    let parsed = parse_v2(xr_cfg, Some("cisco_iosxr"));
+
+    let vrf = parsed
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "vrf" && s.stanza_key == "TENANT-A")
+        .expect("vrf TENANT-A stanza");
+    assert_eq!(vrf.parent_stanza_key.as_deref(), Some("router_bgp:64496"));
+
+    let vrf_af = parsed
+        .stanzas
+        .iter()
+        .find(|s| {
+            s.stanza_kind == "address_family"
+                && s.parent_stanza_key.as_deref() == Some("router_bgp:64496/vrf:TENANT-A")
+        })
+        .expect("nested vrf address_family stanza under router_bgp:64496/vrf:TENANT-A");
+    assert_eq!(vrf_af.stanza_key, "ipv4 unicast");
+
+    let root_af = parsed
+        .stanzas
+        .iter()
+        .find(|s| {
+            s.stanza_kind == "address_family"
+                && s.parent_stanza_key.as_deref() == Some("router_bgp:64496")
+        })
+        .expect("root address_family stanza");
+    assert!(!root_af.body.contains("vrf TENANT-A"));
+}
+
+#[test]
+fn diff_preserves_repeated_interior_common_runs_above_myers_bound() {
+    // Construct a diff with >4,096 edit distance and ZERO unique common lines:
+    // every common line appears multiple times, defeating patience_anchors.
+    let mut old_lines: Vec<String> = Vec::with_capacity(4300);
+    let mut new_lines: Vec<String> = Vec::with_capacity(4300);
+
+    for i in 0..2100 {
+        old_lines.push(format!("access-list 101 deny ip host 192.0.2.1 host 198.51.100.{i}"));
+        new_lines.push(format!("access-list 101 permit ip host 192.0.2.2 host 198.51.100.{i}"));
+    }
+    for _ in 0..25 {
+        for line in ["!", "permit tcp any any eq 443", "permit tcp any any eq 22", "!"] {
+            old_lines.push(line.to_string());
+            new_lines.push(line.to_string());
+        }
+    }
+    for i in 0..2100 {
+        old_lines.push(format!("access-list 102 deny ip host 203.0.113.1 host 198.51.100.{i}"));
+        new_lines.push(format!("access-list 102 permit ip host 203.0.113.2 host 198.51.100.{i}"));
+    }
+
+    let diff = diff_configs(
+        &(old_lines.join("\n") + "\n"),
+        &(new_lines.join("\n") + "\n"),
+        0,
+    );
+    assert_eq!(diff.lines_removed, 4200);
+    assert_eq!(diff.lines_added, 4200);
+}

@@ -73,8 +73,8 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
              )
   end
 
-  test "relay consumer window supports >256 chunks and deduplicates ack handles on redelivery" do
-    assert Keyword.fetch!(RelayConsumer.durable_options(), :max_ack_pending) >= 2048
+  test "relay consumer window supports concurrent large results and releases superseded duplicate ack handles" do
+    assert Keyword.fetch!(RelayConsumer.durable_options(), :max_ack_pending) >= 16_384
 
     origin = %{agent_id: "agent-01", addon_instance: Ecto.UUID.generate()}
     total = 260
@@ -96,7 +96,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
       "data_b64" => Base.encode64(chunk_bytes)
     }
 
-    # Feed chunks 0..total-2 with a duplicate redelivery of chunk 0 using the same reply_to handle.
+    # Feed chunks 0..total-2 with a duplicate redelivery of chunk 0 using a new reply_to handle.
     buf =
       Enum.reduce(0..(total - 2), %{}, fn idx, acc ->
         {:pending, next} =
@@ -111,8 +111,12 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
     assert {:pending, buf} =
              RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", 0),
                origin: origin,
-               ack_handle: "reply-0"
+               ack_handle: "reply-0-redelivered"
              )
+
+    [{_k, entry}] = Map.to_list(buf)
+    assert entry.handles[0] == "reply-0-redelivered"
+    assert entry.released_handles == ["reply-0"]
 
     assert {:ok, result, %{}, handles} =
              RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", total - 1),
@@ -121,7 +125,8 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
              )
 
     assert result["body"] == full_body
-    assert length(handles) == total
+    assert "reply-0-redelivered" in handles
+    assert "reply-0" in handles
   end
 
   test "return dispatcher sets Nats-Msg-Id compatible with AddonReturn.decode, awaits PubAck, and forbids plaintext secrets" do

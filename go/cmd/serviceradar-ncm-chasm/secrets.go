@@ -76,6 +76,41 @@ func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecre
 	}, nil
 }
 
+func unsealSecretsWithKeys(keysB64 []string, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
+	if env == nil {
+		return secretBundle{}, errors.New("missing_sealed_secrets")
+	}
+	if env.Alg != "A256GCM" {
+		return secretBundle{}, fmt.Errorf("unsupported_envelope_alg: %s", env.Alg)
+	}
+
+	var candidates []string
+	seen := map[string]struct{}{}
+	for _, k := range keysB64 {
+		if k == "" {
+			continue
+		}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		candidates = append(candidates, k)
+	}
+	if len(candidates) == 0 {
+		return secretBundle{}, errors.New("missing_envelope_key")
+	}
+
+	var lastErr error
+	for _, keyB64 := range candidates {
+		bundle, err := unsealSecrets(keyB64, returnID, env)
+		if err == nil {
+			return bundle, nil
+		}
+		lastErr = err
+	}
+	return secretBundle{}, lastErr
+}
+
 func unsealSecrets(keyB64 string, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
 	if env == nil {
 		return secretBundle{}, errors.New("missing_sealed_secrets")

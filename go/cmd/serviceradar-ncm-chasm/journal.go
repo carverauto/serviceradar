@@ -32,6 +32,7 @@ const (
 	journalStateCompleted = "completed"
 	journalStateRelayed   = "relayed"
 	maxRelayedRetained    = 4096
+	minRelayedRetention   = 25 * time.Hour
 )
 
 type journalEntry struct {
@@ -203,40 +204,118 @@ func (j *executionJournal) markRelayed(returnID string) error {
 	entry.UpdatedAt = time.Now().Unix()
 	entry.Result = nil
 
-	j.pruneRelayedLocked()
+	j.pruneRelayedLocked(time.Now().Unix())
 	return j.persistLocked()
 }
 
-func (j *executionJournal) pruneRelayedLocked() {
+func (j *executionJournal) pruneRelayedLocked(nowUnix int64) {
 	type pair struct {
 		id string
 		ts int64
 	}
-	var relayed []pair
+	cutoff := nowUnix - int64(minRelayedRetention/time.Second)
+	var totalRelayed int
+	var expired []pair
 	for id, entry := range j.entries {
 		if entry.State == journalStateRelayed {
-			relayed = append(relayed, pair{id: id, ts: entry.UpdatedAt})
+			totalRelayed++
+			if entry.UpdatedAt <= cutoff {
+				expired = append(expired, pair{id: id, ts: entry.UpdatedAt})
+			}
 		}
 	}
-	if len(relayed) <= maxRelayedRetained {
+	if totalRelayed <= maxRelayedRetained || len(expired) == 0 {
 		return
 	}
-	sort.Slice(relayed, func(i, k int) bool { return relayed[i].ts < relayed[k].ts })
-	drop := len(relayed) - maxRelayedRetained
+	sort.Slice(expired, func(i, k int) bool { return expired[i].ts < expired[k].ts })
+	drop := totalRelayed - maxRelayedRetained
+	if drop > len(expired) {
+		drop = len(expired)
+	}
 	for i := 0; i < drop; i++ {
-		delete(j.entries, relayed[i].id)
+		delete(j.entries, expired[i].id)
 	}
 }
 
 func (j *executionJournal) persistLocked() error {
-	if j.path == "" {
-		return errors.New("journal_path_not_configured")
+	return atomicWriteJSON(j.path, journalFile{Entries: j.entries})
+}
+
+type tofuHostsFile struct {
+	Hosts map[string]string `json:"hosts"`
+}
+
+type tofuHostStore struct {
+	mu    sync.Mutex
+	path  string
+	hosts map[string]string
+}
+
+func openTofuHostStore(stateDir string) (*tofuHostStore, error) {
+	if stateDir == "" {
+		return nil, errors.New("tofu_state_dir_required")
 	}
-	encoded, err := json.Marshal(journalFile{Entries: j.entries})
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, err
+	}
+	s := &tofuHostStore{
+		path:  filepath.Join(stateDir, "tofu-hosts.json"),
+		hosts: map[string]string{},
+	}
+	raw, err := os.ReadFile(s.path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+		return s, nil
+	}
+	if len(raw) == 0 {
+		return nil, errors.New("tofu_store_corrupt: empty file")
+	}
+	var tf tofuHostsFile
+	if err := json.Unmarshal(raw, &tf); err != nil {
+		return nil, fmt.Errorf("tofu_store_corrupt: %w", err)
+	}
+	if tf.Hosts == nil {
+		return nil, errors.New("tofu_store_corrupt: missing hosts map")
+	}
+	s.hosts = tf.Hosts
+	return s, nil
+}
+
+func (s *tofuHostStore) verifyOrPin(addr, expected, presented string) error {
+	if s == nil {
+		return errors.New("tofu_store_unavailable")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if existing, ok := s.hosts[addr]; ok {
+		if existing != presented {
+			return errHostKeyMismatch
+		}
+		return nil
+	}
+	if expected != "" && expected != presented {
+		return errHostKeyMismatch
+	}
+	s.hosts[addr] = presented
+	if err := atomicWriteJSON(s.path, tofuHostsFile{Hosts: s.hosts}); err != nil {
+		delete(s.hosts, addr)
+		return err
+	}
+	return nil
+}
+
+func atomicWriteJSON(path string, v any) error {
+	if path == "" {
+		return errors.New("state_path_not_configured")
+	}
+	encoded, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp := j.path + ".tmp"
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -255,5 +334,5 @@ func (j *executionJournal) persistLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, j.path)
+	return os.Rename(tmp, path)
 }

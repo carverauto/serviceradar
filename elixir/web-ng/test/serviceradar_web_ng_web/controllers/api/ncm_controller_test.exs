@@ -104,5 +104,82 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
 
     assert {:error, :target_query_required} =
              Ncm.launch_execution(admin_scope, %{kind: :backup}, [])
+
+    assert {:error, :conflicting_target_selection} =
+             Ncm.launch_execution(
+               admin_scope,
+               %{kind: :backup, target_query: "in:devices uid:sr:other"},
+               [%{device_uid: "sr:edge-1"}]
+             )
+  end
+
+  test "scope_actor preserves effective permissions and role_profile_id when scope.permissions is nil" do
+    profile_id = Ecto.UUID.generate()
+
+    scope =
+      Scope.for_user(%{
+        id: Ecto.UUID.generate(),
+        role: :operator,
+        role_profile_id: profile_id,
+        email: "op@example.net"
+      })
+
+    actor = Ncm.scope_actor(scope)
+    assert actor.role_profile_id == profile_id
+    assert %MapSet{} = actor.permissions
+    assert MapSet.member?(actor.permissions, "ncm.configs.view")
+  end
+
+  test "malformed API payloads return 422 instead of raising" do
+    admin_scope = %Scope{
+      user: %{id: Ecto.UUID.generate(), role: :admin, email: "admin@example.net"},
+      permissions:
+        MapSet.new([
+          "ncm.configs.view",
+          "ncm.diagnostics.run",
+          "ncm.scripts.execute",
+          "ncm.configs.restore"
+        ])
+    }
+
+    for bad_exec <- [
+          %{"kind" => "backup", "devices" => "not-a-list"},
+          %{"kind" => "backup", "devices" => ["not-an-object"]},
+          %{"kind" => "script", "variables" => ["not-a-map"]},
+          %{"kind" => "backup", "target_query" => 123},
+          %{"kind" => "backup", "vendor_syntax" => 123},
+          %{"kind" => "script", "script_id" => "not-a-uuid"},
+          %{"kind" => "backup", "approval_required" => "yes"},
+          %{"kind" => "script", "rollback_on_failure" => "yes"},
+          %{"kind" => "backup", "config_kind" => "bogus"}
+        ] do
+      conn =
+        build_conn()
+        |> Plug.Conn.assign(:current_scope, admin_scope)
+        |> NcmController.create_execution(bad_exec)
+
+      assert conn.status == 422, "expected 422 for #{inspect(bad_exec)}, got #{conn.status}"
+    end
+
+    bad_search =
+      build_conn()
+      |> Plug.Conn.assign(:current_scope, admin_scope)
+      |> NcmController.search(%{"q" => 123})
+
+    assert bad_search.status == 422
+
+    bad_capture =
+      build_conn()
+      |> Plug.Conn.assign(:current_scope, admin_scope)
+      |> NcmController.capture(%{"device_uid" => 42})
+
+    assert bad_capture.status == 422
+
+    bad_restore =
+      build_conn()
+      |> Plug.Conn.assign(:current_scope, admin_scope)
+      |> NcmController.restore(%{"revision_id" => "not-a-uuid", "device_uid" => 42})
+
+    assert bad_restore.status == 422
   end
 end

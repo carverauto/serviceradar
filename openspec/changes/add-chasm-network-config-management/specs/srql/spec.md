@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Network Configuration SRQL Entities
-SRQL SHALL expose `in:network_config_revisions`, `in:network_config_stanzas`, `in:network_config_compliance`, and `in:ncm_executions` entities gated by explicit RBAC permissions (`ncm.configs.view` for config revisions, stanzas, and compliance; `ncm.configs.view` or `ncm.scripts.execute` or `ncm.diagnostics.run` for executions), supporting filtering by `device_uid`, `config_kind`, `source`, `stanza_kind`, `parent_stanza_key`, `stanza_key`, `content_hash`, `body_hash`, `changed`, `change_type`, `status`, `state`, `kind`, `pack_name`, and text search predicates.
+SRQL SHALL expose `in:network_config_revisions`, `in:network_config_stanzas`, `in:network_config_compliance`, and `in:ncm_executions` entities gated by explicit `ncm.configs.view` RBAC permission (sensitive target outputs and traces remain excluded from `in:ncm_executions`), supporting filtering by `device_uid`, `config_kind`, `source`, `stanza_kind`, `parent_stanza_key`, `stanza_key`, `content_hash`, `body_hash`, `changed`, `change_type`, `status`, `state`, `kind`, `pack_name`, and text search predicates.
 
 #### Scenario: Unauthorized caller is denied NCM SRQL entities
 - **WHEN** a caller lacking `ncm.configs.view` queries `in:network_config_revisions` or `in:network_config_stanzas`

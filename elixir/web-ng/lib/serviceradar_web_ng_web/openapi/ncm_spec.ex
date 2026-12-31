@@ -103,13 +103,28 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "post" => op("Approve execution awaiting approval", "ncm.configs.restore", params: [id_param()])
       },
       "/api/v1/ncm/executions/{id}/pause" => %{
-        "post" => op("Pause running NCM execution", "ncm.scripts.execute", params: [id_param()])
+        "post" =>
+          op(
+            "Pause running NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            params: [id_param()]
+          )
       },
       "/api/v1/ncm/executions/{id}/resume" => %{
-        "post" => op("Resume paused NCM execution", "ncm.scripts.execute", params: [id_param()])
+        "post" =>
+          op(
+            "Resume paused NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            params: [id_param()]
+          )
       },
       "/api/v1/ncm/executions/{id}/cancel" => %{
-        "post" => op("Cancel NCM execution", "ncm.scripts.execute", params: [id_param()])
+        "post" =>
+          op(
+            "Cancel NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            params: [id_param()]
+          )
       },
       "/api/v1/ncm/restore" => %{
         "post" =>
@@ -185,16 +200,23 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       "NcmExecutionRequest" => %{
         "type" => "object",
         "required" => ["kind"],
+        "oneOf" => [
+          %{"required" => ["target_query"]},
+          %{"required" => ["devices"]}
+        ],
         "properties" => %{
           "kind" => %{"type" => "string", "enum" => ["script", "diagnostic", "backup"]},
           "script_id" => %{"type" => "string", "format" => "uuid"},
           "diagnostic_id" => %{"type" => "string", "format" => "uuid"},
           "target_query" => %{"type" => "string"},
           "vendor_syntax" => %{"type" => "string"},
+          "config_kind" => %{"type" => "string", "enum" => ["running", "startup"]},
           "devices" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}},
           "variables" => %{"$ref" => "#/components/schemas/AnyObject"},
           "canary_count" => %{"type" => "integer"},
-          "max_concurrency" => %{"type" => "integer"}
+          "max_concurrency" => %{"type" => "integer"},
+          "approval_required" => %{"type" => "boolean"},
+          "rollback_on_failure" => %{"type" => "boolean"}
         }
       },
       "NcmRestoreRequest" => %{

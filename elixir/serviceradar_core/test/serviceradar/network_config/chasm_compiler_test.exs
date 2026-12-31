@@ -71,8 +71,29 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
 
     assert {:error, [_ | _]} =
              ChasmCompiler.validate_variable_definitions([
-               %{"name" => "api_key", "type" => "secret", "default" => "plaintext-forbidden"}
+               %{
+                 "name" => "api_key",
+                 "type" => "string",
+                 "secret" => true,
+                 "default" => "plaintext-forbidden"
+               }
              ])
+
+    assert {:error, secret_type_errs} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "api_key", "type" => "secret", "secret" => false}
+             ])
+
+    assert Enum.any?(secret_type_errs, &String.contains?(&1, "unsupported type"))
+
+    for reserved <- ["Username", "Password", "PrivateKey", "username"] do
+      assert {:error, reserved_errs} =
+               ChasmCompiler.validate_variable_definitions([
+                 %{"name" => reserved, "type" => "string"}
+               ])
+
+      assert Enum.any?(reserved_errs, &String.contains?(&1, "reserved"))
+    end
   end
 
   test "rejects missing required variable and invalid CIDR/IPv4 types" do

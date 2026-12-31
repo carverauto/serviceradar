@@ -80,17 +80,22 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def search(conn, params) do
-    query = params["q"] || ""
-    target = if params["target"] == "revisions", do: :revisions, else: :stanzas
+    with {:ok, query} <- parse_optional_string(params["q"], "", :invalid_search_query),
+         {:ok, target} <- parse_search_target(params["target"]),
+         {:ok, stanza_kind} <- parse_optional_string(params["stanza_kind"], nil, :invalid_stanza_kind),
+         {:ok, device_uid} <- parse_optional_string(params["device_uid"], nil, :invalid_device_uid),
+         {:ok, limit} <- parse_strict_limit(params["limit"], 50) do
+      opts = [
+        target: target,
+        stanza_kind: stanza_kind,
+        device_uid: device_uid,
+        limit: limit
+      ]
 
-    opts = [
-      target: target,
-      stanza_kind: params["stanza_kind"],
-      device_uid: params["device_uid"],
-      limit: parse_limit(params["limit"], 50)
-    ]
-
-    respond(conn, Ncm.search_configs(scope(conn), query, opts), & &1)
+      respond(conn, Ncm.search_configs(scope(conn), query, opts), & &1)
+    else
+      {:error, reason} -> handle_error(conn, {:error, reason})
+    end
   end
 
   def capture(conn, %{"device_uid" => device_uid} = params) do
@@ -143,33 +148,36 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def create_execution(conn, params) do
-    case parse_generic_execution_kind(params["kind"]) do
-      {:ok, kind} ->
-        devices = params["devices"] || []
+    with {:ok, kind} <- parse_generic_execution_kind(params["kind"]),
+         {:ok, devices} <- parse_execution_devices(params),
+         {:ok, variables} <- parse_execution_variables(params),
+         {:ok, canary_count} <- parse_optional_int(params["canary_count"], 1, :invalid_canary_count),
+         {:ok, max_concurrency} <-
+           parse_optional_int(params["max_concurrency"], 4, :invalid_max_concurrency) do
+      attrs = %{
+        kind: kind,
+        script_id: params["script_id"],
+        diagnostic_id: params["diagnostic_id"],
+        target_query: params["target_query"],
+        vendor_syntax: params["vendor_syntax"],
+        config_kind: params["config_kind"],
+        variables: variables,
+        canary_count: canary_count,
+        max_concurrency: max_concurrency,
+        rollback_on_failure: Map.get(params, "rollback_on_failure"),
+        approval_required: Map.get(params, "approval_required")
+      }
 
-        attrs = %{
-          kind: kind,
-          script_id: params["script_id"],
-          diagnostic_id: params["diagnostic_id"],
-          target_query: params["target_query"],
-          vendor_syntax: params["vendor_syntax"],
-          variables: params["variables"] || %{},
-          canary_count: params["canary_count"] || 1,
-          max_concurrency: params["max_concurrency"] || 4,
-          rollback_on_failure: params["rollback_on_failure"],
-          approval_required: params["approval_required"] == true
-        }
+      case Ncm.launch_execution(scope(conn), attrs, devices) do
+        {:ok, exec, targets} ->
+          conn
+          |> put_status(:accepted)
+          |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
 
-        case Ncm.launch_execution(scope(conn), attrs, devices) do
-          {:ok, exec, targets} ->
-            conn
-            |> put_status(:accepted)
-            |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
-
-          error ->
-            handle_error(conn, error)
-        end
-
+        error ->
+          handle_error(conn, error)
+      end
+    else
       {:error, reason} ->
         handle_error(conn, {:error, reason})
     end
@@ -289,6 +297,49 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
 
   defp parse_limit(val, _default) when is_integer(val) and val >= 0, do: min(val, 500)
   defp parse_limit(_, default), do: default
+
+  defp parse_strict_limit(nil, default), do: {:ok, default}
+
+  defp parse_strict_limit(val, _default) when is_integer(val) and val >= 1 and val <= 500,
+    do: {:ok, val}
+
+  defp parse_strict_limit(val, _default) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {n, ""} when n >= 1 and n <= 500 -> {:ok, n}
+      _ -> {:error, :invalid_limit}
+    end
+  end
+
+  defp parse_strict_limit(_, _default), do: {:error, :invalid_limit}
+
+  defp parse_optional_string(nil, default, _err), do: {:ok, default}
+  defp parse_optional_string(val, _default, _err) when is_binary(val), do: {:ok, val}
+  defp parse_optional_string(_, _default, err), do: {:error, err}
+
+  defp parse_search_target(nil), do: {:ok, :stanzas}
+  defp parse_search_target("stanzas"), do: {:ok, :stanzas}
+  defp parse_search_target("revisions"), do: {:ok, :revisions}
+  defp parse_search_target(other), do: {:error, {:invalid_search_target, other}}
+
+  defp parse_execution_devices(params) do
+    case Map.get(params, "devices") do
+      nil -> {:ok, []}
+      list when is_list(list) -> {:ok, list}
+      _ -> {:error, :invalid_devices}
+    end
+  end
+
+  defp parse_execution_variables(params) do
+    case Map.get(params, "variables") do
+      nil -> {:ok, %{}}
+      map when is_map(map) -> {:ok, map}
+      _ -> {:error, :invalid_variables}
+    end
+  end
+
+  defp parse_optional_int(nil, default, _err), do: {:ok, default}
+  defp parse_optional_int(v, _default, _err) when is_integer(v), do: {:ok, v}
+  defp parse_optional_int(_, _default, err), do: {:error, err}
 
   defp parse_generic_execution_kind("script"), do: {:ok, :script}
   defp parse_generic_execution_kind("diagnostic"), do: {:ok, :diagnostic}

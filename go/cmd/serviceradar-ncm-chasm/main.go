@@ -27,8 +27,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"os"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -37,24 +37,40 @@ import (
 )
 
 const (
-	addonID       = "ncm"
-	addonVersion  = "0.1.0"
-	workQueueSize = 128
+	addonID         = "ncm"
+	addonVersion    = "0.1.0"
+	workQueueSize   = 128
+	defaultStateDir = "/var/lib/serviceradar/ncm-chasm"
 )
 
 type ncmConfig struct {
-	DefaultTimeoutSeconds int               `json:"default_timeout_seconds"`
-	MaxConcurrentSessions int               `json:"max_concurrent_sessions"`
-	ChunkSizeBytes        int               `json:"chunk_size_bytes"`
-	KnownHosts            map[string]string `json:"known_hosts"`
-	EnvelopeKeyB64        string            `json:"envelope_key_b64"`
-	StateDir              string            `json:"state_dir"`
+	DefaultTimeoutSeconds  int               `json:"default_timeout_seconds"`
+	MaxConcurrentSessions  int               `json:"max_concurrent_sessions"`
+	ChunkSizeBytes         int               `json:"chunk_size_bytes"`
+	KnownHosts             map[string]string `json:"known_hosts"`
+	EnvelopeKeyB64         string            `json:"envelope_key_b64"`
+	PreviousEnvelopeKeyB64 string            `json:"previous_envelope_key_b64"`
+	StateDir               string            `json:"state_dir"`
+
+	retainedEnvelopeKeys []string
+}
+
+func (c ncmConfig) candidateEnvelopeKeys() []string {
+	keys := make([]string, 0, 2+len(c.retainedEnvelopeKeys))
+	if c.EnvelopeKeyB64 != "" {
+		keys = append(keys, c.EnvelopeKeyB64)
+	}
+	if c.PreviousEnvelopeKeyB64 != "" {
+		keys = append(keys, c.PreviousEnvelopeKeyB64)
+	}
+	keys = append(keys, c.retainedEnvelopeKeys...)
+	return keys
 }
 
 func defaultConfig() ncmConfig {
 	stateDir := os.Getenv("STATE_DIRECTORY")
 	if stateDir == "" {
-		stateDir = filepath.Join(os.TempDir(), "serviceradar-ncm-chasm")
+		stateDir = defaultStateDir
 	}
 	return ncmConfig{
 		DefaultTimeoutSeconds: 60,
@@ -69,6 +85,7 @@ type queuedWork struct {
 	returnID string
 	payload  []byte
 	cfg      ncmConfig
+	journal  *executionJournal
 }
 
 // sessionLimiter provides a single shared concurrency accounting mechanism
@@ -127,8 +144,8 @@ type ncmAddon struct {
 	cfg        ncmConfig
 	journal    *executionJournal
 	journalErr error
-	seenMutex  sync.Mutex
-	seenHosts  map[string]string
+	tofuStore  *tofuHostStore
+	tofuErr    error
 	workQueue  chan queuedWork
 	wg         sync.WaitGroup
 }
@@ -149,7 +166,6 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 		executor:  exec,
 		limiter:   newSessionLimiter(cfg.MaxConcurrentSessions),
 		cfg:       cfg,
-		seenHosts: map[string]string{},
 		workQueue: make(chan queuedWork, workQueueSize),
 	}
 	a.records = newSpool(uint64(time.Now().UnixMicro()), func(returnID string) {
@@ -168,26 +184,43 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 		log.Printf("ncm-chasm: durable journal unavailable at %q: %v", cfg.StateDir, err)
 	} else {
 		a.journal = j
-		a.enqueueRecovered(pendingResults, cfg.ChunkSizeBytes)
+		a.enqueueRecovered(j, pendingResults, cfg.ChunkSizeBytes)
+	}
+	ts, tErr := openTofuHostStore(cfg.StateDir)
+	if tErr != nil {
+		a.tofuErr = tErr
+		log.Printf("ncm-chasm: durable TOFU host store unavailable at %q: %v", cfg.StateDir, tErr)
+	} else {
+		a.tofuStore = ts
 	}
 	go a.runWorkerDispatcher()
 	return a
 }
 
-func (a *ncmAddon) enqueueRecovered(pendingResults []executionResult, chunkSize int) {
+func journalRelayCallback(j *executionJournal) func(string) {
+	return func(returnID string) {
+		if j != nil {
+			if err := j.markRelayed(returnID); err != nil {
+				log.Printf("ncm-chasm: failed to persist relayed state for %s: %v", returnID, err)
+			}
+		}
+	}
+}
+
+func (a *ncmAddon) enqueueRecovered(j *executionJournal, pendingResults []executionResult, chunkSize int) {
 	if len(pendingResults) == 0 {
 		return
 	}
 	var deferred []executionResult
 	for _, res := range pendingResults {
-		if a.tryEnqueueOrTerminal(res, chunkSize) {
+		if a.tryEnqueueOrTerminal(j, res, chunkSize) {
 			deferred = append(deferred, res)
 		}
 	}
 	if len(deferred) > 0 {
 		go func() {
 			for _, res := range deferred {
-				a.enqueueResultBlocking(res, chunkSize)
+				a.enqueueResultBlockingFor(j, res, chunkSize)
 			}
 		}()
 	}
@@ -196,8 +229,9 @@ func (a *ncmAddon) enqueueRecovered(pendingResults []executionResult, chunkSize 
 // tryEnqueueOrTerminal attempts a single enqueue of res (falling back to a
 // bounded terminal failure record on permanent encoding/size errors). Returns
 // true only when transient spool capacity pressure requires a later retry.
-func (a *ncmAddon) tryEnqueueOrTerminal(res executionResult, chunkSize int) bool {
-	err := a.records.enqueueChunked(res, chunkSize)
+func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult, chunkSize int) bool {
+	cb := journalRelayCallback(j)
+	err := a.records.enqueueChunkedWithCallback(res, chunkSize, cb)
 	if err == nil {
 		return false
 	}
@@ -207,9 +241,9 @@ func (a *ncmAddon) tryEnqueueOrTerminal(res executionResult, chunkSize int) bool
 	code := terminalErrorCode(err)
 	log.Printf("ncm-chasm: permanent relay error for %s (%v); emitting terminal failure %s", res.ReturnID, err, code)
 	failRes := terminalFailureResult(res, code)
-	a.persistCompletion(failRes)
+	persistCompletionTo(j, failRes)
 
-	err = a.records.enqueueChunked(failRes, chunkSize)
+	err = a.records.enqueueChunkedWithCallback(failRes, chunkSize, cb)
 	if err == nil {
 		return false
 	}
@@ -217,7 +251,7 @@ func (a *ncmAddon) tryEnqueueOrTerminal(res executionResult, chunkSize int) bool
 		return true
 	}
 	minRes := executionResult{ReturnID: res.ReturnID, Status: "failed", Error: code}
-	err = a.records.enqueueChunked(minRes, chunkSize)
+	err = a.records.enqueueChunkedWithCallback(minRes, chunkSize, cb)
 	if errors.Is(err, errSpoolFull) {
 		return true
 	}
@@ -228,9 +262,17 @@ func (a *ncmAddon) tryEnqueueOrTerminal(res executionResult, chunkSize int) bool
 }
 
 func (a *ncmAddon) enqueueResultBlocking(res executionResult, chunkSize int) {
+	a.mu.Lock()
+	j := a.journal
+	a.mu.Unlock()
+	a.enqueueResultBlockingFor(j, res, chunkSize)
+}
+
+func (a *ncmAddon) enqueueResultBlockingFor(j *executionJournal, res executionResult, chunkSize int) {
+	cb := journalRelayCallback(j)
 	target := res
 	for {
-		err := a.records.enqueueChunked(target, chunkSize)
+		err := a.records.enqueueChunkedWithCallback(target, chunkSize, cb)
 		if err == nil {
 			return
 		}
@@ -243,7 +285,7 @@ func (a *ncmAddon) enqueueResultBlocking(res executionResult, chunkSize int) {
 
 		if target.Body != "" || target.TraceRedacted != "" || target.Status != "failed" {
 			target = terminalFailureResult(target, code)
-			a.persistCompletion(target)
+			persistCompletionTo(j, target)
 			continue
 		}
 		if target.DeviceUID != "" || target.Operation != "" || target.HostKeySHA256 != "" {
@@ -262,10 +304,7 @@ func terminalErrorCode(err error) string {
 	return "encoding_failed"
 }
 
-func (a *ncmAddon) persistCompletion(res executionResult) {
-	a.mu.Lock()
-	j := a.journal
-	a.mu.Unlock()
+func persistCompletionTo(j *executionJournal, res executionResult) {
 	if j != nil {
 		if err := j.markCompleted(res); err != nil {
 			log.Printf("ncm-chasm: failed to persist completion for %s: %v", res.ReturnID, err)
@@ -282,8 +321,8 @@ func (a *ncmAddon) runWorkerDispatcher() {
 			res := a.executor.runReturn(context.Background(), w.returnID, w.payload, w.cfg, a.verifyOrPinHostKey)
 			a.limiter.release()
 
-			a.persistCompletion(res)
-			a.enqueueResultBlocking(res, w.cfg.ChunkSizeBytes)
+			persistCompletionTo(w.journal, res)
+			a.enqueueResultBlockingFor(w.journal, res, w.cfg.ChunkSizeBytes)
 		}(job)
 	}
 }
@@ -330,15 +369,25 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 	}
 
 	var recovered []executionResult
+	var recoveredJournal *executionJournal
 	a.mu.Lock()
 	prevDir := a.cfg.StateDir
-	needJournal := cfg.StateDir != prevDir || a.journal == nil || a.journalErr != nil
-	if needJournal {
+	prevKey := a.cfg.EnvelopeKeyB64
+	prevRetained := a.cfg.retainedEnvelopeKeys
+
+	if a.journal != nil && cfg.StateDir != prevDir {
+		a.mu.Unlock()
+		return addon.ConfigureResult{
+			ConfigHash: hash,
+			Accepted:   false,
+			Error:      "state_dir_immutable_after_journal_open",
+		}, nil
+	}
+
+	if a.journal == nil || a.journalErr != nil {
 		j, pendingResults, err := openExecutionJournal(cfg.StateDir)
 		if err != nil {
-			if a.journal == nil {
-				a.journalErr = err
-			}
+			a.journalErr = err
 			a.mu.Unlock()
 			log.Printf("ncm-chasm: configure rejected; durable journal error at %q: %v", cfg.StateDir, err)
 			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
@@ -346,13 +395,37 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 		a.journal = j
 		a.journalErr = nil
 		recovered = pendingResults
+		recoveredJournal = j
 	}
+
+	if a.tofuStore == nil || a.tofuErr != nil {
+		ts, err := openTofuHostStore(cfg.StateDir)
+		if err != nil {
+			a.tofuErr = err
+			a.mu.Unlock()
+			log.Printf("ncm-chasm: configure rejected; durable TOFU store error at %q: %v", cfg.StateDir, err)
+			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
+		}
+		a.tofuStore = ts
+		a.tofuErr = nil
+	}
+
+	retained := make([]string, 0, 2)
+	if prevKey != "" && prevKey != cfg.EnvelopeKeyB64 && prevKey != cfg.PreviousEnvelopeKeyB64 {
+		retained = append(retained, prevKey)
+	}
+	for _, k := range prevRetained {
+		if k != "" && k != cfg.EnvelopeKeyB64 && k != cfg.PreviousEnvelopeKeyB64 && len(retained) < 2 {
+			retained = append(retained, k)
+		}
+	}
+	cfg.retainedEnvelopeKeys = retained
 	a.cfg = cfg
 	a.mu.Unlock()
 
 	a.limiter.setLimit(cfg.MaxConcurrentSessions)
 	if len(recovered) > 0 {
-		a.enqueueRecovered(recovered, cfg.ChunkSizeBytes)
+		a.enqueueRecovered(recoveredJournal, recovered, cfg.ChunkSizeBytes)
 	}
 
 	return addon.ConfigureResult{ConfigHash: hash, Accepted: true}, nil
@@ -362,11 +435,24 @@ func (a *ncmAddon) Health(context.Context) (addon.Health, error) {
 	a.mu.Lock()
 	j := a.journal
 	jErr := a.journalErr
+	ts := a.tofuStore
+	tErr := a.tofuErr
 	a.mu.Unlock()
 	if j == nil || jErr != nil {
 		reason := "durable_journal_unavailable"
 		if jErr != nil {
 			reason = jErr.Error()
+		}
+		return addon.Health{
+			Status:            addon.HealthUnhealthy,
+			Version:           addonVersion,
+			DegradationReason: reason,
+		}, nil
+	}
+	if ts == nil || tErr != nil {
+		reason := "durable_tofu_store_unavailable"
+		if tErr != nil {
+			reason = tErr.Error()
 		}
 		return addon.Health{
 			Status:            addon.HealthUnhealthy,
@@ -387,9 +473,23 @@ func (a *ncmAddon) snapshotConfig() ncmConfig {
 	for k, v := range a.cfg.KnownHosts {
 		copiedHosts[k] = v
 	}
+	copiedRetained := append([]string(nil), a.cfg.retainedEnvelopeKeys...)
 	c := a.cfg
 	c.KnownHosts = copiedHosts
+	c.retainedEnvelopeKeys = copiedRetained
 	return c
+}
+
+func lookupKnownHostPin(knownHosts map[string]string, addr string) string {
+	if pin := knownHosts[addr]; pin != "" {
+		return pin
+	}
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		if pin := knownHosts[host]; pin != "" {
+			return pin
+		}
+	}
+	return ""
 }
 
 func (a *ncmAddon) verifyOrPinHostKey(policy, addr, expected, presented string) error {
@@ -403,26 +503,21 @@ func (a *ncmAddon) verifyOrPinHostKey(policy, addr, expected, presented string) 
 		pin := expected
 		if pin == "" {
 			cfg := a.snapshotConfig()
-			pin = cfg.KnownHosts[addr]
+			pin = lookupKnownHostPin(cfg.KnownHosts, addr)
 		}
 		if pin == "" || pin != presented {
 			return errHostKeyMismatch
 		}
 		return nil
 	case hostKeyPolicyTOFU:
-		a.seenMutex.Lock()
-		defer a.seenMutex.Unlock()
-		if existing, ok := a.seenHosts[addr]; ok {
-			if existing != presented {
-				return errHostKeyMismatch
-			}
-			return nil
+		a.mu.Lock()
+		store := a.tofuStore
+		a.mu.Unlock()
+		if expected == "" {
+			cfg := a.snapshotConfig()
+			expected = lookupKnownHostPin(cfg.KnownHosts, addr)
 		}
-		if expected != "" && expected != presented {
-			return errHostKeyMismatch
-		}
-		a.seenHosts[addr] = presented
-		return nil
+		return store.verifyOrPin(addr, expected, presented)
 	default:
 		return errHostKeyMismatch
 	}
@@ -512,6 +607,16 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 			}
 			meta.ReturnID = returnID
 
+			if meta.ExpiresAtUnix > 0 && time.Now().Unix() > meta.ExpiresAtUnix {
+				log.Printf("ncm-chasm: dropping expired return %s (expired at %d)", returnID, meta.ExpiresAtUnix)
+				select {
+				case acks <- returnID:
+				case <-ctx.Done():
+					return
+				}
+				continue
+			}
+
 			dup, err := j.admit(meta)
 			if err != nil {
 				log.Printf("ncm-chasm: failed to persist admission for %s: %v", returnID, err)
@@ -532,7 +637,7 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 
 			a.wg.Add(1)
 			select {
-			case a.workQueue <- queuedWork{returnID: returnID, payload: payloadCopy, cfg: cfg}:
+			case a.workQueue <- queuedWork{returnID: returnID, payload: payloadCopy, cfg: cfg, journal: j}:
 			default:
 				a.wg.Done()
 				if err := j.unadmit(returnID); err != nil {

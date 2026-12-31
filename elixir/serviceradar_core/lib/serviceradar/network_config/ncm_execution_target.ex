@@ -21,6 +21,27 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
 
+  @summary_fields [
+    :id,
+    :execution_id,
+    :device_uid,
+    :host,
+    :vendor_syntax,
+    :is_canary,
+    :state,
+    :return_id,
+    :attempt_count,
+    :pre_revision_id,
+    :post_revision_id,
+    :last_error,
+    :next_run_at,
+    :started_at,
+    :completed_at,
+    :metadata,
+    :inserted_at,
+    :updated_at
+  ]
+
   postgres do
     table "ncm_execution_targets"
     repo ServiceRadar.Repo
@@ -77,7 +98,9 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     define :get_by_id, action: :by_id, args: [:id]
     define :get_by_return_id, action: :by_return_id, args: [:return_id]
     define :list_for_execution, action: :for_execution, args: [:execution_id]
+    define :list_summary_for_execution, action: :for_execution_summary, args: [:execution_id]
     define :record_dispatch, action: :record_dispatch
+    define :begin_rollback_verify, action: :begin_rollback_verify
     define :begin_pre_backup, action: :begin_pre_backup
     define :begin_executing, action: :begin_executing
     define :begin_post_backup, action: :begin_post_backup
@@ -108,6 +131,12 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
       argument :execution_id, :uuid, allow_nil?: false
       filter expr(execution_id == ^arg(:execution_id))
       prepare build(sort: [is_canary: :desc, inserted_at: :asc])
+    end
+
+    read :for_execution_summary do
+      argument :execution_id, :uuid, allow_nil?: false
+      filter expr(execution_id == ^arg(:execution_id))
+      prepare build(sort: [is_canary: :desc, inserted_at: :asc], select: @summary_fields)
     end
 
     read :due_for_resume do
@@ -150,6 +179,10 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :record_dispatch do
       accept [:metadata, :next_run_at]
+    end
+
+    update :begin_rollback_verify do
+      accept [:return_id, :attempt_count, :next_run_at, :metadata]
     end
 
     update :begin_pre_backup do
@@ -220,7 +253,10 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     import ServiceRadar.Policies
 
     system_bypass()
-    action_with_permission([:read, :by_id, :by_return_id, :for_execution], @view_check)
+    action_with_permission(
+      [:read, :by_id, :by_return_id, :for_execution, :for_execution_summary],
+      @view_check
+    )
   end
 
   attributes do

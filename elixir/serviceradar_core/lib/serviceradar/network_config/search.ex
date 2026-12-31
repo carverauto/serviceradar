@@ -97,7 +97,17 @@ defmodule ServiceRadar.NetworkConfig.Search do
 
   def authorize_view(_), do: {:error, :forbidden}
 
+  @spec escape_like(String.t()) :: String.t()
+  def escape_like(query) when is_binary(query) do
+    query
+    |> String.replace("\\", "\\\\")
+    |> String.replace("%", "\\%")
+    |> String.replace("_", "\\_")
+  end
+
   defp run_query(:revisions, query, _stanza_kind, device_uid, limit) do
+    like_pattern = "%" <> escape_like(query) <> "%"
+
     case mode() do
       :bm25 ->
         sql = """
@@ -106,12 +116,12 @@ defmodule ServiceRadar.NetworkConfig.Search do
                left(body, 2000) AS snippet
         FROM platform.network_config_revisions
         WHERE ($2::text IS NULL OR device_uid = $2)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE '%' || $1 || '%')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $3 ESCAPE '\\')
         ORDER BY score ASC, retrieved_at DESC
-        LIMIT $3
+        LIMIT $4
         """
 
-        query_rows(sql, [query, device_uid, limit], &revision_row/1)
+        query_rows(sql, [query, device_uid, like_pattern, limit], &revision_row/1)
 
       :ts_rank_cd ->
         sql = """
@@ -120,16 +130,18 @@ defmodule ServiceRadar.NetworkConfig.Search do
                left(body, 2000) AS snippet
         FROM platform.network_config_revisions
         WHERE ($2::text IS NULL OR device_uid = $2)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE '%' || $1 || '%')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $3 ESCAPE '\\')
         ORDER BY score DESC, retrieved_at DESC
-        LIMIT $3
+        LIMIT $4
         """
 
-        query_rows(sql, [query, device_uid, limit], &revision_row/1)
+        query_rows(sql, [query, device_uid, like_pattern, limit], &revision_row/1)
     end
   end
 
   defp run_query(:stanzas, query, stanza_kind, device_uid, limit) do
+    like_pattern = "%" <> escape_like(query) <> "%"
+
     case mode() do
       :bm25 ->
         sql = """
@@ -140,12 +152,12 @@ defmodule ServiceRadar.NetworkConfig.Search do
         FROM platform.network_config_stanzas
         WHERE ($2::text IS NULL OR stanza_kind = $2)
           AND ($3::text IS NULL OR device_uid = $3)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE '%' || $1 || '%')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $4 ESCAPE '\\')
         ORDER BY score ASC, device_uid ASC
-        LIMIT $4
+        LIMIT $5
         """
 
-        query_rows(sql, [query, stanza_kind, device_uid, limit], &stanza_row/1)
+        query_rows(sql, [query, stanza_kind, device_uid, like_pattern, limit], &stanza_row/1)
 
       :ts_rank_cd ->
         sql = """
@@ -156,12 +168,12 @@ defmodule ServiceRadar.NetworkConfig.Search do
         FROM platform.network_config_stanzas
         WHERE ($2::text IS NULL OR stanza_kind = $2)
           AND ($3::text IS NULL OR device_uid = $3)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE '%' || $1 || '%')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $4 ESCAPE '\\')
         ORDER BY score DESC, device_uid ASC
-        LIMIT $4
+        LIMIT $5
         """
 
-        query_rows(sql, [query, stanza_kind, device_uid, limit], &stanza_row/1)
+        query_rows(sql, [query, stanza_kind, device_uid, like_pattern, limit], &stanza_row/1)
     end
   end
 

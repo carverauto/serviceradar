@@ -34,6 +34,7 @@ const (
 	defaultRawChunkBytes = 128 * 1024
 	maxRawChunkBytes     = 160 * 1024
 	maxTraceJSONBytes    = 32 * 1024
+	maxTotalResultBytes  = 64 * 1024 * 1024
 	spoolLimit           = 2048
 )
 
@@ -62,9 +63,10 @@ type relayChunk struct {
 }
 
 type spoolEntry struct {
-	frame    *addon.AddonRecordFrame
-	returnID string
-	isFinal  bool
+	frame     *addon.AddonRecordFrame
+	returnID  string
+	isFinal   bool
+	onRelayed func(returnID string)
 }
 
 type spool struct {
@@ -266,11 +268,18 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 }
 
 func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
+	return s.enqueueChunkedWithCallback(res, chunkSize, nil)
+}
+
+func (s *spool) enqueueChunkedWithCallback(res executionResult, chunkSize int, onRelayed func(string)) error {
 	if chunkSize <= 0 || chunkSize > maxRawChunkBytes {
 		chunkSize = defaultRawChunkBytes
 	}
 
 	raw := []byte(res.Body)
+	if len(raw) > maxTotalResultBytes {
+		return errResultTooLarge
+	}
 	sum := sha256.Sum256(raw)
 	totalHash := hex.EncodeToString(sum[:])
 
@@ -287,9 +296,10 @@ func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
 	}
 	for idx, payload := range payloads {
 		s.pending = append(s.pending, spoolEntry{
-			frame:    &addon.AddonRecordFrame{Seq: s.nextSeq, Payload: payload},
-			returnID: res.ReturnID,
-			isFinal:  idx == len(payloads)-1,
+			frame:     &addon.AddonRecordFrame{Seq: s.nextSeq, Payload: payload},
+			returnID:  res.ReturnID,
+			isFinal:   idx == len(payloads)-1,
+			onRelayed: onRelayed,
 		})
 		s.nextSeq++
 	}
@@ -299,23 +309,30 @@ func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
 }
 
 func (s *spool) ack(watermark uint64) {
+	type relayCompletion struct {
+		returnID string
+		cb       func(string)
+	}
 	s.mu.Lock()
-	var completed []string
+	var completed []relayCompletion
 	kept := s.pending[:0]
 	for _, entry := range s.pending {
 		if entry.frame.GetSeq() > watermark {
 			kept = append(kept, entry)
 		} else if entry.isFinal && entry.returnID != "" {
-			completed = append(completed, entry.returnID)
+			cb := entry.onRelayed
+			if cb == nil {
+				cb = s.onRelayed
+			}
+			completed = append(completed, relayCompletion{returnID: entry.returnID, cb: cb})
 		}
 	}
 	s.pending = kept
-	cb := s.onRelayed
 	s.mu.Unlock()
 
-	if cb != nil {
-		for _, rid := range completed {
-			cb(rid)
+	for _, item := range completed {
+		if item.cb != nil {
+			item.cb(item.returnID)
 		}
 	}
 }

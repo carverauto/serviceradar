@@ -1,17 +1,21 @@
 defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Credentials.NativeDescriptors
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC.Catalog
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CredentialResolver
   alias ServiceRadar.NetworkConfig.Diff
+  alias ServiceRadar.NetworkConfig.Downparser
+  alias ServiceRadar.NetworkConfig.EnvelopeKey
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
   alias ServiceRadar.NetworkConfig.ProfileScheduler
   alias ServiceRadar.NetworkConfig.Search
+  alias ServiceRadar.NetworkConfig.TargetResolver
 
   if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
     @tag skip: "network_config_nif compilation is disabled"
@@ -132,8 +136,9 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     @tag skip: "network_config_nif compilation is disabled"
   end
 
-  test "junos compliance pack evaluates brace and set syntax accurately" do
-    pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "junos-vyos-mgmt-hardening"))
+  test "junos and routeros compliance packs scope NTP and SNMP rules to their sections" do
+    junos_pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "junos-vyos-mgmt-hardening"))
+    routeros_pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "routeros-mgmt-hardening"))
 
     junos_brace_ok = """
     system {
@@ -142,6 +147,17 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
       }
       ntp {
         server 192.0.2.123;
+      }
+    }
+    """
+
+    junos_brace_unrelated_server = """
+    system {
+      services {
+        ssh;
+      }
+      radius-server {
+        server 192.0.2.55;
       }
     }
     """
@@ -172,25 +188,65 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     set snmp community private authorization read-only
     """
 
-    assert {:ok, %{"status" => "compliant"}} = Compliance.evaluate(junos_brace_ok, [], pack.rules)
+    {:ok, ok_parsed} = Downparser.parse_v2(junos_brace_ok, "juniper_junos")
+    {:ok, unrelated_parsed} = Downparser.parse_v2(junos_brace_unrelated_server, "juniper_junos")
+    {:ok, bad_parsed} = Downparser.parse_v2(junos_brace_bad, "juniper_junos")
+    {:ok, set_ok_parsed} = Downparser.parse_v2(junos_set_ok, "juniper_junos")
+    {:ok, set_bad_parsed} = Downparser.parse_v2(junos_set_bad, "juniper_junos")
+
+    assert {:ok, %{"status" => "compliant"}} =
+             Compliance.evaluate(junos_brace_ok, ok_parsed.stanzas, junos_pack.rules)
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(
+               junos_brace_unrelated_server,
+               unrelated_parsed.stanzas,
+               junos_pack.rules
+             )
 
     assert {:ok, %{"status" => "non_compliant", "failed_count" => 3}} =
-             Compliance.evaluate(junos_brace_bad, [], pack.rules)
+             Compliance.evaluate(junos_brace_bad, bad_parsed.stanzas, junos_pack.rules)
 
-    assert {:ok, %{"status" => "compliant"}} = Compliance.evaluate(junos_set_ok, [], pack.rules)
+    assert {:ok, %{"status" => "compliant"}} =
+             Compliance.evaluate(junos_set_ok, set_ok_parsed.stanzas, junos_pack.rules)
 
     assert {:ok, %{"status" => "non_compliant", "failed_count" => 2}} =
-             Compliance.evaluate(junos_set_bad, [], pack.rules)
+             Compliance.evaluate(junos_set_bad, set_bad_parsed.stanzas, junos_pack.rules)
+
+    routeros_multiline_bad = """
+    /snmp community
+    set [ find default=yes ] name=public
+    """
+
+    routeros_other_section_ok = """
+    /interface bridge
+    add name=public
+    """
+
+    {:ok, ros_bad} = Downparser.parse_v2(routeros_multiline_bad, "mikrotik_routeros")
+    {:ok, ros_ok} = Downparser.parse_v2(routeros_other_section_ok, "mikrotik_routeros")
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(routeros_multiline_bad, ros_bad.stanzas, routeros_pack.rules)
+
+    assert {:ok, %{"status" => "compliant"}} =
+             Compliance.evaluate(routeros_other_section_ok, ros_ok.stanzas, routeros_pack.rules)
   end
 
-  test "orchestrator deterministic return_id, canary gating, and canary failure halt" do
-    r1 = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :executing, 1)
-    r2 = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :executing, 1)
-    r3 = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :post_backup, 1)
+  test "orchestrator deterministic return_id matches independent SHA-256 vector and varies across every identity component" do
+    # Independent oracle: "ncm-" <> first 24 lowercase hex chars of SHA-256("exec-1:sr:dev-1:executing:1")
+    expected_vector = "ncm-b3d204c6e44e8ade2d2f824f"
 
-    assert r1 == r2
-    assert r1 != r3
-    assert String.starts_with?(r1, "ncm-")
+    base = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :executing, 1)
+    assert base == expected_vector
+
+    different_exec = Orchestrator.deterministic_return_id("exec-2", "sr:dev-1", :executing, 1)
+    different_device = Orchestrator.deterministic_return_id("exec-1", "sr:dev-2", :executing, 1)
+    different_phase = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :post_backup, 1)
+    different_attempt = Orchestrator.deterministic_return_id("exec-1", "sr:dev-1", :executing, 2)
+
+    all_ids = [base, different_exec, different_device, different_phase, different_attempt]
+    assert length(Enum.uniq(all_ids)) == 5
 
     exec = %NcmExecution{id: "e1", max_concurrency: 2, canary_count: 1}
 
@@ -370,5 +426,56 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
 
     assert {:error, :forbidden} = Search.authorize_view(%{role: :viewer})
     assert :ok = Search.authorize_view(%{role: :system})
+    assert Search.escape_like("EDGE_A%100\\x") == "EDGE\\_A\\%100\\\\x"
+  end
+
+  test "NativeDescriptors publishes ncm and ssh descriptors and EnvelopeKey rotates across epochs" do
+    for provider <- ["ncm", "ssh"] do
+      assert {:ok, descriptor} = NativeDescriptors.fetch(provider)
+      assert descriptor["supports_rules"] == true
+      method_ids = Enum.map(descriptor["auth_methods"], & &1["id"])
+      assert "username_password" in method_ids
+      assert "ssh_private_key" in method_ids
+    end
+
+    t0 = 1_800_000_000
+    {curr, prev} = EnvelopeKey.active_keys_b64("agent-01", "inst-01", t0)
+    assert byte_size(Base.decode64!(curr)) == 32
+    assert byte_size(Base.decode64!(prev)) == 32
+    assert curr != prev
+
+    {next_curr, next_prev} =
+      EnvelopeKey.active_keys_b64("agent-01", "inst-01", t0 + EnvelopeKey.rotation_seconds())
+
+    assert next_prev == curr
+    assert next_curr != curr
+
+    configured = EnvelopeKey.configure_params("agent-01", "inst-01", %{}, t0)
+    assert configured["envelope_key_b64"] == curr
+    assert configured["previous_envelope_key_b64"] == prev
+  end
+
+  test "TargetResolver normalizes vendor_syntax and pool_id identically and rejects invalid rows or unassigned agents" do
+    row = %{
+      "uid" => "sr:edge-09",
+      "ip" => "192.0.2.9",
+      "agent_id" => "agent-west",
+      "pool_id" => "pool-core-01",
+      "metadata" => %{"vendor_syntax" => "arista_eos"}
+    }
+
+    assert {:ok,
+            %{
+              device_uid: "sr:edge-09",
+              host: "192.0.2.9",
+              vendor_syntax: "arista_eos",
+              agent_id: "agent-west",
+              pool_id: "pool-core-01"
+            }} = TargetResolver.normalize_inventory_row(row)
+
+    assert {:error, {:missing_device_host, "sr:edge-10"}} =
+             TargetResolver.normalize_inventory_row(%{"uid" => "sr:edge-10"}, "cisco_ios")
+
+    assert {:error, :missing_target_agent} = TargetResolver.resolve_addon_assignment(%{})
   end
 end

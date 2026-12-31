@@ -17,6 +17,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -29,127 +30,51 @@ const (
 	restoreModeUnsupported       = "unsupported"
 )
 
-type vendorProfile struct {
-	Name              string
-	DisablePage       string
-	ShowRunning       string
-	ShowStartup       string
-	SupportsStartup   bool
-	RestoreMode       string
-	EnterConfig       string
-	ExitConfig        []string
-	PromptRegex       string
-	ConfigPromptRegex string
-	ErrorRegex        string
+//go:embed vendors.json
+var embeddedVendorsJSON []byte
+
+type vendorCatalogFile struct {
+	CLIErrorRegex string                   `json:"cli_error_regex"`
+	Vendors       map[string]vendorProfile `json:"vendors"`
 }
 
-const commonCLIErrorRegex = `(?im)^\s*(?:%\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error|Bad)|syntax error|unknown command|bad command name|expected end of command|configuration failed|commit failed|error:\s+)`
+type vendorProfile struct {
+	Name              string   `json:"name"`
+	DisablePage       string   `json:"disable_page"`
+	ShowRunning       string   `json:"show_running"`
+	ShowStartup       string   `json:"show_startup"`
+	SupportsStartup   bool     `json:"supports_startup"`
+	RestoreMode       string   `json:"restore_mode"`
+	EnterConfig       string   `json:"enter_config"`
+	ExitConfig        []string `json:"exit_config"`
+	PromptRegex       string   `json:"prompt_regex"`
+	ConfigPromptRegex string   `json:"config_prompt_regex"`
+	ErrorRegex        string   `json:"error_regex,omitempty"`
+}
 
-// vendorProfiles defines the canonical per-vendor capability contract.
-// Keep startup-config and inline-restore semantics synchronized with
-// Elixir's ServiceRadar.NetworkConfig.ChasmCompiler and Orchestrator:
-//   - SupportsStartup=true ONLY for vendors with distinct startup-config
-//     files (cisco_ios, cisco_nxos, arista_eos).
-//   - RestoreMode=inline_override ONLY where the device accepts an atomic
-//     full-config replacement directly on the SSH shell (juniper_junos via
-//     `load override terminal` + EOF + `commit and-quit` for hierarchical
-//     brace syntax; `set` format is rejected to avoid merging).
-//   - RestoreMode=staged_file_replace rejects inline rollback with
-//     `restore_requires_staged_replace: <vendor>` rather than merging lines.
-//   - RestoreMode=unsupported rejects inline rollback with
-//     `unsupported_restore_vendor: <vendor>`.
-var vendorProfiles = map[string]vendorProfile{
-	"cisco_ios": {
-		Name:              "cisco-ios-backup",
-		DisablePage:       "terminal length 0",
-		ShowRunning:       "show running-config",
-		ShowStartup:       "show startup-config",
-		SupportsStartup:   true,
-		RestoreMode:       restoreModeStagedFileReplace,
-		EnterConfig:       "configure terminal",
-		ExitConfig:        []string{"end"},
-		PromptRegex:       `[>#]\s*$`,
-		ConfigPromptRegex: `\(config[^)]*\)#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"cisco_nxos": {
-		Name:              "cisco-nxos-backup",
-		DisablePage:       "terminal length 0",
-		ShowRunning:       "show running-config",
-		ShowStartup:       "show startup-config",
-		SupportsStartup:   true,
-		RestoreMode:       restoreModeStagedFileReplace,
-		EnterConfig:       "configure terminal",
-		ExitConfig:        []string{"end"},
-		PromptRegex:       `[>#]\s*$`,
-		ConfigPromptRegex: `\(config[^)]*\)#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"cisco_iosxr": {
-		Name:              "cisco-iosxr-backup",
-		DisablePage:       "terminal length 0",
-		ShowRunning:       "show running-config",
-		ShowStartup:       "",
-		SupportsStartup:   false,
-		RestoreMode:       restoreModeStagedFileReplace,
-		EnterConfig:       "configure terminal",
-		ExitConfig:        []string{"commit", "end"},
-		PromptRegex:       `[>#]\s*$`,
-		ConfigPromptRegex: `\(config[^)]*\)#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"arista_eos": {
-		Name:              "arista-eos-backup",
-		DisablePage:       "terminal length 0",
-		ShowRunning:       "show running-config",
-		ShowStartup:       "show startup-config",
-		SupportsStartup:   true,
-		RestoreMode:       restoreModeStagedFileReplace,
-		EnterConfig:       "configure terminal",
-		ExitConfig:        []string{"end"},
-		PromptRegex:       `[>#]\s*$`,
-		ConfigPromptRegex: `\(config[^)]*\)#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"juniper_junos": {
-		Name:              "juniper-junos-backup",
-		DisablePage:       "set cli screen-length 0",
-		ShowRunning:       "show configuration | no-more",
-		ShowStartup:       "",
-		SupportsStartup:   false,
-		RestoreMode:       restoreModeInlineOverride,
-		EnterConfig:       "configure",
-		ExitConfig:        []string{"commit and-quit"},
-		PromptRegex:       `[>#%]\s*$`,
-		ConfigPromptRegex: `#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"vyos": {
-		Name:              "vyos-backup",
-		DisablePage:       "terminal length 0",
-		ShowRunning:       "show configuration commands | no-more",
-		ShowStartup:       "",
-		SupportsStartup:   false,
-		RestoreMode:       restoreModeStagedFileReplace,
-		EnterConfig:       "configure",
-		ExitConfig:        []string{"commit", "save", "exit"},
-		PromptRegex:       `[$#]\s*$`,
-		ConfigPromptRegex: `#\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
-	"mikrotik_routeros": {
-		Name:              "mikrotik-routeros-backup",
-		DisablePage:       "",
-		ShowRunning:       "/export show-sensitive",
-		ShowStartup:       "",
-		SupportsStartup:   false,
-		RestoreMode:       restoreModeUnsupported,
-		EnterConfig:       "",
-		ExitConfig:        nil,
-		PromptRegex:       `\]\s*>\s*$`,
-		ConfigPromptRegex: `\]\s*>\s*$`,
-		ErrorRegex:        commonCLIErrorRegex,
-	},
+type sessionPrompts struct {
+	opRegex  string
+	cfgRegex string
+}
+
+var (
+	commonCLIErrorRegex string
+	vendorProfiles      map[string]vendorProfile
+)
+
+func init() {
+	var catalog vendorCatalogFile
+	if err := json.Unmarshal(embeddedVendorsJSON, &catalog); err != nil {
+		panic(fmt.Sprintf("invalid embedded vendors.json: %v", err))
+	}
+	commonCLIErrorRegex = catalog.CLIErrorRegex
+	vendorProfiles = make(map[string]vendorProfile, len(catalog.Vendors))
+	for k, v := range catalog.Vendors {
+		if v.ErrorRegex == "" {
+			v.ErrorRegex = commonCLIErrorRegex
+		}
+		vendorProfiles[k] = v
+	}
 }
 
 func lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
@@ -188,7 +113,71 @@ func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
 	}
 }
 
+func promptLineRegexForVendor(vendorSyntax string, p vendorProfile) (*regexp.Regexp, error) {
+	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
+	case "mikrotik_routeros":
+		return regexp.Compile(`^\[[^\]]+\]\s*>\s*$`)
+	case "juniper_junos":
+		return regexp.Compile(`^\S+[>#%]\s*$`)
+	case "vyos":
+		return regexp.Compile(`^\S+[$#]\s*$`)
+	default:
+		if p.PromptRegex != "" {
+			return regexp.Compile(`^\S+` + p.PromptRegex)
+		}
+		return regexp.Compile(`^\S+[>#]\s*$`)
+	}
+}
+
+func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt string) sessionPrompts {
+	trimmed := strings.TrimSpace(observedPrompt)
+	if trimmed == "" {
+		return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
+	}
+
+	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
+	switch key {
+	case "mikrotik_routeros":
+		anchored := `(?m)^` + regexp.QuoteMeta(trimmed) + `\s*$`
+		return sessionPrompts{opRegex: anchored, cfgRegex: anchored}
+	case "juniper_junos":
+		prefix := strings.TrimRight(trimmed, ">#%")
+		if prefix == "" {
+			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
+		}
+		q := regexp.QuoteMeta(prefix)
+		return sessionPrompts{
+			opRegex:  `(?m)^` + q + `[>#%]\s*$`,
+			cfgRegex: `(?m)^` + q + `#\s*$`,
+		}
+	case "vyos":
+		prefix := strings.TrimRight(trimmed, "$#")
+		if prefix == "" {
+			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
+		}
+		q := regexp.QuoteMeta(prefix)
+		return sessionPrompts{
+			opRegex:  `(?m)^` + q + `[$#]\s*$`,
+			cfgRegex: `(?m)^` + q + `#\s*$`,
+		}
+	default:
+		prefix := strings.TrimRight(trimmed, ">#")
+		if prefix == "" {
+			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
+		}
+		q := regexp.QuoteMeta(prefix)
+		return sessionPrompts{
+			opRegex:  `(?m)^` + q + `[>#]\s*$`,
+			cfgRegex: `(?m)^` + q + `\(config[^)]*\)#\s*$`,
+		}
+	}
+}
+
 func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
+	return builtinVendorFSMWithPrompt(vendorSyntax, configKind, "")
+}
+
+func builtinVendorFSMWithPrompt(vendorSyntax, configKind, promptRegex string) (string, error) {
 	p, err := lookupVendorProfile(vendorSyntax)
 	if err != nil {
 		return "", err
@@ -197,16 +186,19 @@ func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if promptRegex == "" {
+		promptRegex = p.PromptRegex
+	}
 
 	seqCases := []map[string]any{}
 	if p.DisablePage != "" {
 		seqCases = append(seqCases, map[string]any{
-			"regexp": p.PromptRegex,
+			"regexp": promptRegex,
 			"send":   p.DisablePage + "\n",
 		})
 	}
 	seqCases = append(seqCases, map[string]any{
-		"regexp": p.PromptRegex,
+		"regexp": promptRegex,
 		"send":   showCmd + "\n",
 		"goto":   "Capture",
 	})
@@ -241,7 +233,7 @@ func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
 						"goto":           "End",
 					},
 					{
-						"regexp":         p.PromptRegex,
+						"regexp":         promptRegex,
 						"result":         "R_SUCCESS",
 						"result_message": "backup captured",
 						"goto":           "End",

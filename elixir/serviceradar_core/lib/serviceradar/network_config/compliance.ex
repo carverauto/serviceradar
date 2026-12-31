@@ -241,14 +241,13 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "id" => "junos-ntp-present",
             "title" => "Require NTP server configuration",
             "severity" => "medium",
-            "scope" => "full",
-            "stanza_kind" => nil,
+            "scope" => "stanza",
+            "stanza_kind" => "ntp",
             "requirement" => "required",
             "mode" => "any",
             "match_kind" => "regex",
             "patterns" => [
               "^\\s*set\\s+system\\s+ntp\\s+server\\s+\\S+",
-              "^\\s*ntp\\s*\\{[^}]*\\bserver\\s+[^;\\s}]+",
               "^\\s*server\\s+[^;\\s]+\\s*;"
             ],
             "remediation" => "Configure at least one NTP server."
@@ -257,8 +256,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "id" => "junos-forbid-default-snmp-community",
             "title" => "Forbid default SNMP community strings",
             "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
+            "scope" => "stanza",
+            "stanza_kind" => "snmp",
             "requirement" => "forbidden",
             "mode" => "any",
             "match_kind" => "regex",
@@ -294,12 +293,12 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "id" => "routeros-forbid-default-snmp-community",
             "title" => "Forbid default SNMP community strings",
             "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
+            "scope" => "stanza",
+            "stanza_kind" => "snmp",
             "requirement" => "forbidden",
             "mode" => "any",
             "match_kind" => "regex",
-            "patterns" => ["snmp\\s+community.*\\bname=\"?(?:public|private)\"?\\b"],
+            "patterns" => ["\\bname=\"?(?:public|private)\"?\\b"],
             "remediation" =>
               "Remove default 'public'/'private' SNMP communities and enforce SNMPv3."
           }

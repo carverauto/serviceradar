@@ -147,24 +147,44 @@ pub fn detect_vendor(body: &str, hint: Option<&str>) -> VendorSyntax {
     }
 }
 
-/// Normalize volatile header/timestamp lines purely for deterministic content
-/// hashing. Never store the returned text in place of the verbatim config body.
+/// Normalize volatile vendor header/timestamp lines purely for deterministic
+/// content hashing. Volatile stripping is restricted to the leading vendor
+/// header region (plus VyOS's trailing `// vyos-config-version:` footer) and
+/// preserves meaningful lines and whitespace throughout the configuration body.
+/// Never store the returned text in place of the verbatim config body.
 #[must_use]
 pub fn normalize_for_hash(body: &str, vendor: VendorSyntax) -> String {
     let normalized_newlines = body.replace("\r\n", "\n").replace('\r', "\n");
-    let mut kept = Vec::new();
+    let raw_lines: Vec<&str> = normalized_newlines.lines().collect();
 
-    for line in normalized_newlines.lines() {
-        if is_volatile_line(line, vendor) {
-            continue;
+    let mut kept = Vec::with_capacity(raw_lines.len());
+    let mut in_header = true;
+
+    for line in raw_lines {
+        if in_header {
+            if is_volatile_header_line(line, vendor) {
+                continue;
+            }
+            if is_header_region_line(line, vendor) {
+                kept.push(line);
+                continue;
+            }
+            in_header = false;
         }
-        kept.push(line.trim_end());
+        kept.push(line);
     }
 
-    while kept.first().is_some_and(|l| l.is_empty()) {
+    while kept.first().is_some_and(|l| l.trim().is_empty()) {
         kept.remove(0);
     }
-    while kept.last().is_some_and(|l| l.is_empty()) {
+
+    while kept.last().is_some_and(|l| {
+        let t = l.trim();
+        t.is_empty()
+            || (vendor == VendorSyntax::Vyos
+                && t.to_ascii_lowercase()
+                    .starts_with("// vyos-config-version:"))
+    }) {
         kept.pop();
     }
 
@@ -177,7 +197,28 @@ pub fn normalize_for_hash(body: &str, vendor: VendorSyntax) -> String {
     }
 }
 
-fn is_volatile_line(line: &str, vendor: VendorSyntax) -> bool {
+/// Compute a stanza's content hash from its newline-normalized verbatim body
+/// without stripping volatile-looking lines inside configuration stanzas.
+#[must_use]
+pub fn hash_stanza_body(body: &str) -> String {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    sha256_hex(&normalized)
+}
+
+fn is_header_region_line(line: &str, vendor: VendorSyntax) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    match vendor {
+        VendorSyntax::JuniperJunos => trimmed.starts_with('#') || trimmed.starts_with("/*"),
+        VendorSyntax::Vyos => trimmed.starts_with("//") || trimmed.starts_with('#'),
+        VendorSyntax::MikrotikRouteros => trimmed.starts_with('#'),
+        _ => trimmed.starts_with('!'),
+    }
+}
+
+fn is_volatile_header_line(line: &str, vendor: VendorSyntax) -> bool {
     let trimmed = line.trim();
     let lower = trimmed.to_ascii_lowercase();
 

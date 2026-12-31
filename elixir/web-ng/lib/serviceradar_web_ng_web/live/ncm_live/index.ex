@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNG.RBAC
 
@@ -416,8 +417,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
     if RBAC.can?(scope, "ncm.configs.restore") do
       case Ncm.approve_execution(scope, id) do
-        {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout approved") |> load_tab_async("executions")}
-        {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+        {:ok, _} ->
+          {:noreply,
+           socket
+           |> put_flash(:info, "Rollout approved")
+           |> maybe_refresh_selected_execution(id)
+           |> load_tab_async("executions")}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, format_error(reason))}
       end
     else
       {:noreply, put_flash(socket, :error, "Requires ncm.configs.restore permission")}
@@ -428,8 +436,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     case Ncm.pause_execution(scope, id) do
-      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout paused") |> load_tab_async("executions")}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Rollout paused")
+         |> maybe_refresh_selected_execution(id)
+         |> load_tab_async("executions")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, format_error(reason))}
     end
   end
 
@@ -437,8 +452,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     case Ncm.resume_execution(scope, id) do
-      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout resumed") |> load_tab_async("executions")}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Rollout resumed")
+         |> maybe_refresh_selected_execution(id)
+         |> load_tab_async("executions")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, format_error(reason))}
     end
   end
 
@@ -446,8 +468,15 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     case Ncm.cancel_execution(scope, id) do
-      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout cancelled") |> load_tab_async("executions")}
-      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Rollout cancelled")
+         |> maybe_refresh_selected_execution(id)
+         |> load_tab_async("executions")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, format_error(reason))}
     end
   end
 
@@ -1088,7 +1117,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                               class="text-sr-brand hover:underline"
                             >Approve</button>
                           <% end %>
-                          <%= if e.state == :running && @can_exec_script do %>
+                          <%= if e.state == :running && can_control_execution?(assigns, e) do %>
                             <button
                               type="button"
                               phx-click="pause_execution"
@@ -1096,7 +1125,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                               class="text-amber-600 hover:underline"
                             >Pause</button>
                           <% end %>
-                          <%= if e.state == :paused && @can_exec_script do %>
+                          <%= if e.state == :paused && can_control_execution?(assigns, e) do %>
                             <button
                               type="button"
                               phx-click="resume_execution"
@@ -1104,7 +1133,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                               class="text-sr-brand hover:underline"
                             >Resume</button>
                           <% end %>
-                          <%= if e.state in [:pending, :awaiting_approval, :running, :paused] && @can_exec_script do %>
+                          <%= if e.state in [:pending, :awaiting_approval, :running, :paused] && can_control_execution?(assigns, e) do %>
                             <button
                               type="button"
                               phx-click="cancel_execution"
@@ -1254,6 +1283,36 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     ]
   end
 
+  defp can_control_execution?(assigns, execution) do
+    case ExecutionKindPermission.permission_for_kind(execution.kind) do
+      "ncm.diagnostics.run" -> assigns.can_run_diag
+      "ncm.scripts.execute" -> assigns.can_exec_script
+      "ncm.configs.restore" -> assigns.can_restore
+      _ -> false
+    end
+  end
+
+  defp maybe_refresh_selected_execution(
+         %{assigns: %{selected_execution: %{id: selected_id}, current_scope: scope}} = socket,
+         id
+       ) do
+    if to_string(selected_id) == to_string(id) do
+      case Ncm.get_execution(scope, id) do
+        {:ok, %{execution: exec, targets: targets}} ->
+          socket
+          |> assign(:selected_execution, exec)
+          |> assign(:selected_execution_targets, targets)
+
+        _ ->
+          socket
+      end
+    else
+      socket
+    end
+  end
+
+  defp maybe_refresh_selected_execution(socket, _id), do: socket
+
   defp decode_variables_list(raw) when is_binary(raw) do
     trimmed = String.trim(raw)
 
@@ -1271,8 +1330,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
         {:ok, _} ->
           {:error, "variables JSON must be a JSON array"}
 
-        {:error, err} ->
-          {:error, "invalid variables JSON: #{Exception.message(err)}"}
+        {:error, _err} ->
+          {:error, "invalid variables JSON"}
       end
     end
   end
@@ -1288,7 +1347,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
       case Jason.decode(trimmed) do
         {:ok, map} when is_map(map) -> {:ok, map}
         {:ok, _} -> {:error, "runtime variables JSON must be an object"}
-        {:error, err} -> {:error, "invalid runtime variables JSON: #{Exception.message(err)}"}
+        {:error, _err} -> {:error, "invalid runtime variables JSON"}
       end
     end
   end

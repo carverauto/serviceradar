@@ -26,9 +26,11 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
   @subject "addons.records.ncm.v1"
   @schema "serviceradar.ncm_record.v1"
   @ack_wait_ns 60_000_000_000
-  @max_ack_pending 2048
+  @max_ack_pending 16_384
+  @max_buffered_frames 12_288
   @max_total_chunks 2048
   @max_total_bytes 64 * 1024 * 1024
+  @progress_interval_ms 20_000
   @sha256_regex ~r/\A[0-9a-f]{64}\z/
 
   def subject, do: @subject
@@ -168,6 +170,7 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
          {:ok, _} <- Gnat.sub(conn, self(), inbox) do
       Process.monitor(conn)
       send(self(), :poll)
+      Process.send_after(self(), :progress, @progress_interval_ms)
       {:noreply, %{state | conn: conn, inbox: inbox}}
     else
       _ ->
@@ -180,12 +183,17 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
   def handle_info(:reconnect, state), do: {:noreply, state, {:continue, :connect}}
 
   def handle_info(:poll, %{conn: conn, inbox: inbox} = state) when not is_nil(conn) do
-    payload = Jason.encode!(%{batch: 16, no_wait: true})
+    buffered = buffered_frame_count(state.chunks)
+    room = max(@max_buffered_frames - buffered, 0)
 
-    _ =
-      Gnat.pub(conn, "$JS.API.CONSUMER.MSG.NEXT.#{stream_name()}.#{@durable_name}", payload,
-        reply_to: inbox
-      )
+    if room > 0 do
+      payload = Jason.encode!(%{batch: min(room, 64), no_wait: true})
+
+      _ =
+        Gnat.pub(conn, "$JS.API.CONSUMER.MSG.NEXT.#{stream_name()}.#{@durable_name}", payload,
+          reply_to: inbox
+        )
+    end
 
     Process.send_after(self(), :poll, 1_000)
     {:noreply, state}
@@ -193,15 +201,31 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
   def handle_info(:poll, state), do: {:noreply, state}
 
+  def handle_info(:progress, %{conn: conn} = state) when not is_nil(conn) do
+    state.chunks
+    |> Map.values()
+    |> Enum.flat_map(fn entry -> Map.values(entry.handles) end)
+    |> then(&ack_all(conn, &1, "+WPI"))
+
+    Process.send_after(self(), :progress, @progress_interval_ms)
+    {:noreply, state}
+  end
+
+  def handle_info(:progress, state), do: {:noreply, state}
+
   def handle_info({:msg, %{body: body, reply_to: reply_to} = msg}, state) do
     headers = Map.get(msg, :headers) || []
 
     next_state =
       with {:ok, origin} <- verify_origin(headers, assignment_verifier: state.assignment_verifier),
            {:ok, decoded} when is_map(decoded) <- Jason.decode(body) do
-        case ingest_chunk(state.chunks, decoded, origin: origin, ack_handle: reply_to) do
+        {chunks, evicted_handles} = maybe_evict_for_budget(state.chunks, decoded, origin)
+        if evicted_handles != [], do: ack_all(state.conn, evicted_handles, "-NAK")
+
+        case ingest_chunk(chunks, decoded, origin: origin, ack_handle: reply_to) do
           {:pending, buf} ->
-            # Do NOT ack incomplete chunks so a restart recovers all chunks from JetStream.
+            {buf, released} = drain_released_handles(buf)
+            if released != [], do: ack_all(state.conn, released, "+ACK")
             %{state | chunks: buf}
 
           {:ok, result, buf, handles} ->
@@ -350,7 +374,8 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
        total_sha: total_sha,
        chunks: %{index => raw_bytes},
        handles: handles,
-       duplicate_handles: []
+       released_handles: [],
+       inserted_mono: System.monotonic_time(:millisecond)
      }}
   end
 
@@ -365,20 +390,20 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
          raw_bytes,
          ack_handle
        ) do
-    {handles, dup_handles} =
+    {handles, released_handles} =
       cond do
         is_nil(ack_handle) ->
-          {entry.handles, entry.duplicate_handles}
+          {entry.handles, entry.released_handles}
 
         Map.get(entry.handles, index) == ack_handle ->
-          {entry.handles, entry.duplicate_handles}
+          {entry.handles, entry.released_handles}
 
         Map.has_key?(entry.handles, index) ->
           old_handle = Map.fetch!(entry.handles, index)
-          {Map.put(entry.handles, index, ack_handle), [old_handle | entry.duplicate_handles]}
+          {Map.put(entry.handles, index, ack_handle), [old_handle | entry.released_handles]}
 
         true ->
-          {Map.put(entry.handles, index, ack_handle), entry.duplicate_handles}
+          {Map.put(entry.handles, index, ack_handle), entry.released_handles}
       end
 
     consistent? =
@@ -401,16 +426,16 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
          | meta: meta,
            chunks: Map.put(entry.chunks, index, raw_bytes),
            handles: handles,
-           duplicate_handles: dup_handles
+           released_handles: released_handles
        }}
     else
-      {:error, :inconsistent_chunk_metadata, ordered_handles(handles, dup_handles)}
+      {:error, :inconsistent_chunk_metadata, ordered_handles(handles, released_handles)}
     end
   end
 
   defp finalize_reassembly(buffer, key, entry) do
     next_buffer = Map.delete(buffer, key)
-    handles = ordered_handles(entry.handles, entry.duplicate_handles)
+    handles = ordered_handles(entry.handles, entry.released_handles)
 
     reassembled =
       0..(entry.total - 1)
@@ -445,6 +470,36 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
         }
 
         {:ok, result, next_buffer, handles}
+    end
+  end
+
+  defp buffered_frame_count(chunks) when is_map(chunks) do
+    Enum.reduce(chunks, 0, fn {_k, entry}, acc -> acc + map_size(entry.handles) end)
+  end
+
+  defp drain_released_handles(chunks) when is_map(chunks) do
+    Enum.reduce(chunks, {%{}, []}, fn {key, entry}, {acc, released} ->
+      case Map.get(entry, :released_handles, []) do
+        [] -> {Map.put(acc, key, entry), released}
+        list -> {Map.put(acc, key, %{entry | released_handles: []}), Enum.reverse(list) ++ released}
+      end
+    end)
+  end
+
+  defp maybe_evict_for_budget(chunks, chunk, origin) do
+    key = chunk_key(chunk, origin)
+
+    if Map.has_key?(chunks, key) or buffered_frame_count(chunks) < @max_buffered_frames do
+      {chunks, []}
+    else
+      case Enum.min_by(chunks, fn {_k, entry} -> entry.inserted_mono end, fn -> nil end) do
+        nil ->
+          {chunks, []}
+
+        {oldest_key, oldest_entry} ->
+          evicted = ordered_handles(oldest_entry.handles, oldest_entry.released_handles)
+          {Map.delete(chunks, oldest_key), evicted}
+      end
     end
   end
 
