@@ -27,16 +27,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show do
     scope = socket.assigns.current_scope
 
     if ServiceRadarWebNG.RBAC.can?(scope, "settings.auth.manage") do
-      role_profiles =
-        case AdminApi.list_role_profiles(scope) do
-          {:ok, profiles} -> profiles
-          {:error, _} -> []
-        end
-
       socket =
         socket
         |> assign(:page_title, "Account")
-        |> assign(:role_profiles, role_profiles)
+        |> assign(:user, nil)
+        |> assign(:role_profiles, [])
         |> assign(:editing, false)
         |> assign(:form, to_form(%{}, as: :user))
         |> assign(:show_password_modal, false)
@@ -45,23 +40,61 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show do
         |> assign(:events, [])
         |> assign(:role_mapping_event, nil)
 
-      case AdminApi.get_user(scope, id) do
-        {:ok, user} ->
-          {events, events_page} = load_events(scope, user.id, nil, nil)
+      if connected?(socket) do
+        initial =
+          [
+            role_profiles: fn ->
+              case AdminApi.list_role_profiles(scope) do
+                {:ok, profiles} -> profiles
+                {:error, _} -> []
+              end
+            end,
+            user_result: fn -> AdminApi.get_user(scope, id) end
+          ]
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 2,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
 
-          {:ok,
-           socket
-           |> assign(:user, user)
-           |> assign(:form, to_form(default_form(user, role_profiles), as: :user))
-           |> assign(:events, events)
-           |> assign(:events_page, events_page)
-           |> assign(:role_mapping_event, load_role_mapping_event(scope, user.id))}
+        role_profiles = initial.role_profiles
 
-        {:error, error} ->
-          {:ok,
-           socket
-           |> put_flash(:error, user_load_error_message(error))
-           |> push_navigate(to: ~p"/settings/auth/users")}
+        case initial.user_result do
+          {:ok, user} ->
+            details =
+              [
+                events_result: fn -> load_events(scope, user.id, nil, nil) end,
+                role_mapping_event: fn -> load_role_mapping_event(scope, user.id) end
+              ]
+              |> Task.async_stream(
+                fn {key, fun} -> {key, fun.()} end,
+                max_concurrency: 2,
+                ordered: true,
+                timeout: :infinity
+              )
+              |> Map.new(fn {:ok, pair} -> pair end)
+
+            {events, events_page} = details.events_result
+
+            {:ok,
+             socket
+             |> assign(:role_profiles, role_profiles)
+             |> assign(:user, user)
+             |> assign(:form, to_form(default_form(user, role_profiles), as: :user))
+             |> assign(:events, events)
+             |> assign(:events_page, events_page)
+             |> assign(:role_mapping_event, details.role_mapping_event)}
+
+          {:error, error} ->
+            {:ok,
+             socket
+             |> put_flash(:error, user_load_error_message(error))
+             |> push_navigate(to: ~p"/settings/auth/users")}
+        end
+      else
+        {:ok, socket}
       end
     else
       {:ok,

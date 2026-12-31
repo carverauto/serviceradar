@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.CompositeChecksLive.RuleTable
   alias ServiceRadarWebNGWeb.Settings.CompositeChecksLive.SweepContext
   alias ServiceRadarWebNGWeb.Settings.Shell
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.SRQL.ScopeBuilder
   alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
@@ -80,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
        |> assign(:enable_error, nil)
        |> assign(:sweep_context, [])
        |> assign(:coverage_intervals, %{})
-       |> assign(:checks, list_checks(socket))
+       |> assign(:checks, if(connected?(socket), do: list_checks(socket), else: []))
        |> SRQLQueryPanel.init_srql("composite_results", default_limit: 50)}
     else
       {:ok,
@@ -92,10 +93,17 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
 
   @impl true
   def handle_params(params, uri, socket) do
+    socket = apply_action(socket, socket.assigns.live_action, params)
+
     socket =
-      socket
-      |> apply_action(socket.assigns.live_action, params)
-      |> SRQLQueryPanel.sync_query(params, uri, @srql_entities, "composite_results", @srql_opts)
+      if connected?(socket) do
+        SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "composite_results", @srql_opts)
+      else
+        socket
+        |> SRQLQueryPanel.init_srql("composite_results", default_limit: 50)
+        |> SRQLPage.sync_from_params(params, uri, @srql_opts)
+        |> update(:srql, &Map.put(&1, :loading, false))
+      end
 
     {:noreply, socket}
   end

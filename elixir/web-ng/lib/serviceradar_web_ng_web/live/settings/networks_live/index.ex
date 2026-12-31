@@ -22,7 +22,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Actions
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Events
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Infos
+  alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MtrJobs
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @refresh_interval to_timeout(second: 15)
@@ -44,28 +46,60 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
     can_manage_networks = can_manage_networks?(scope)
 
     if can_manage_networks do
-      sweep_groups = load_sweep_groups(scope)
+      connected? = connected?(socket)
+      can_view_mtr? = can_view_mtr_jobs?(scope)
+
+      loaded =
+        if connected? do
+          base_loaders = [
+            sweep_groups: fn -> load_sweep_groups(scope) end,
+            sweep_profiles: fn -> load_sweep_profiles(scope) end,
+            running_executions: fn -> load_running_executions(scope) end,
+            recent_executions: fn -> load_recent_executions(scope) end,
+            mapper_jobs: fn -> load_mapper_jobs(scope) end,
+            availability_transition_events: fn -> load_availability_transition_events(scope) end
+          ]
+
+          loaders =
+            if can_view_mtr? do
+              base_loaders ++
+                [
+                  mtr_running: fn -> MtrJobs.load_running(scope) end,
+                  mtr_recent: fn -> MtrJobs.load_recent(scope) end
+                ]
+            else
+              base_loaders
+            end
+
+          loaders
+          |> Task.async_stream(
+            fn {key, fun} -> {key, fun.()} end,
+            max_concurrency: 4,
+            ordered: true,
+            timeout: :infinity
+          )
+          |> Map.new(fn {:ok, pair} -> pair end)
+        else
+          %{
+            sweep_groups: [],
+            sweep_profiles: [],
+            running_executions: [],
+            recent_executions: [],
+            mapper_jobs: [],
+            availability_transition_events: nil
+          }
+        end
+
+      sweep_groups = loaded.sweep_groups
 
       sweep_group_summary_agents =
-        if connected?(socket) and socket.assigns.live_action == :index do
+        if connected? and socket.assigns.live_action == :index do
           load_sweep_group_summary_agents(scope, sweep_groups)
         else
           %{}
         end
 
-      sweep_lease_horizons =
-        if connected?(socket) and socket.assigns.live_action == :index do
-          load_sweep_group_lease_horizons(sweep_groups)
-        else
-          %{}
-        end
-
-      availability_transition_events =
-        if connected?(socket) do
-          load_availability_transition_events(scope)
-        end
-
-      if connected?(socket) do
+      if connected? do
         SweepPubSub.subscribe()
         AgentCommandsPubSub.subscribe()
         :timer.send_interval(@refresh_interval, self(), :refresh_active_scans)
@@ -77,16 +111,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:current_path, "/settings/networks")
         |> assign(:active_tab, :groups)
         |> assign(:sweep_groups, sweep_groups)
-        |> assign(:availability_transition_events, availability_transition_events)
+        |> assign(:availability_transition_events, loaded.availability_transition_events)
         |> assign(:sweep_group_summary_agents, sweep_group_summary_agents)
-        |> assign(:sweep_lease_horizons, sweep_lease_horizons)
+        |> assign(:sweep_lease_horizons, %{})
         |> assign(:sweep_deleted_devices_found, nil)
         |> assign(:sweep_lease_agents, %{})
-        |> assign(:sweep_profiles, load_sweep_profiles(scope))
-        |> assign(:running_executions, load_running_executions(scope))
-        |> assign(:recent_executions, load_recent_executions(scope))
+        |> assign(:sweep_profiles, loaded.sweep_profiles)
+        |> assign(:running_executions, loaded.running_executions)
+        |> assign(:recent_executions, loaded.recent_executions)
         |> assign(:execution_progress, %{})
-        |> assign_mtr_jobs(scope, load?: connected?(socket))
+        |> then(fn s ->
+          if connected? and can_view_mtr? do
+            assign_loaded_mtr_jobs(s, loaded.mtr_running, loaded.mtr_recent)
+          else
+            assign_mtr_jobs(s, scope, load?: false)
+          end
+        end)
         |> assign(:active_scans_filter, :all)
         |> assign(:mtr_refresh_pending, false)
         |> assign(:selected_group, nil)
@@ -100,7 +140,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         |> assign(:builder_sync, true)
         |> assign(:last_target_query, nil)
         |> assign(:show_mapper_form, nil)
-        |> assign(:mapper_jobs, load_mapper_jobs(scope))
+        |> assign(:mapper_jobs, loaded.mapper_jobs)
         |> assign(:mapper_agents, [])
         |> assign(:agent_picker, AgentPicker.new([]))
         |> assign(:agent_picker_open, false)
@@ -140,11 +180,22 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
     fallback_path = socket.assigns[:current_path] || "/settings/networks"
 
     socket =
-      SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "sweep_groups",
-        fallback_path: fallback_path,
-        default_limit: 50,
-        max_limit: 100
-      )
+      if connected?(socket) do
+        SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "sweep_groups",
+          fallback_path: fallback_path,
+          default_limit: 50,
+          max_limit: 100
+        )
+      else
+        socket
+        |> SRQLQueryPanel.init_srql("sweep_groups", default_limit: 50, builder_available: false)
+        |> SRQLPage.sync_from_params(params, uri,
+          fallback_path: fallback_path,
+          default_limit: 50,
+          max_limit: 100
+        )
+        |> update(:srql, &Map.put(&1, :loading, false))
+      end
 
     {:noreply, socket}
   end

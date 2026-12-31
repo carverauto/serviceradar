@@ -20,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.Settings.FieldSurveyLive.Index do
        socket
        |> assign(:page_title, "FieldSurvey Dashboard")
        |> assign(:current_path, @current_path)
-       |> assign(:entries, load_entries(scope))
+       |> assign(:entries, if(connected?(socket), do: load_entries(scope), else: []))
        |> assign(:editing_id, nil)
        |> assign(:preview, nil)
        |> assign(:playlist_params, params_from_attrs(FieldSurveyDashboardPlaylist.defaults()))

@@ -18,14 +18,17 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceHostnameRdnsLive do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, @permission) do
-      settings = load_or_create_settings(scope)
+      loaded? = connected?(socket)
+      settings = if loaded?, do: load_or_create_settings(scope)
+      form = if loaded?, do: settings_to_form(settings)
 
       {:ok,
        socket
        |> assign(:page_title, "Device Hostnames")
        |> assign(:current_path, @current_path)
+       |> assign(:loaded?, loaded?)
        |> assign(:settings, settings)
-       |> assign(:form, settings_to_form(settings))
+       |> assign(:form, form)
        |> assign(:running?, false)
        |> assign(:preview, nil)
        |> assign(:previewing?, false)}
@@ -172,7 +175,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeviceHostnameRdnsLive do
             </.ui_button>
           </div>
 
-          <div :if={is_nil(@settings)} role="alert" class={ui_alert_class("warning")}>
+          <div :if={@loaded? and is_nil(@settings)} role="alert" class={ui_alert_class("warning")}>
             <.icon name="hero-exclamation-triangle" class="size-5" />
             <div>
               <div class="font-semibold">Settings unavailable</div>
