@@ -11,8 +11,8 @@ ServiceRadar already enables PostGIS 3.6.2 in CNPG and maintains `platform.ocsf_
   - Building a new custom map tile server (reuse existing `MapboxSettings` and token-free fallback basemap).
 
 ## Decisions
-- Decision: Keep `platform.ocsf_devices.location` (`geography(Point, 4326)`) + GiST index as the single PostGIS spatial column, synced from canonical `latitude`/`longitude` metadata and explicit `location_source` (`manual | netbox | armis | starlink | snmp`), and migrate `platform.sync_device_location()` to reject only Null Island `(0, 0)` (`NOT (lat = 0 AND lon = 0)`) rather than `lat != 0 AND lon != 0`.
-  - Rationale: Avoids duplicating spatial columns, preserves zero-downtime rollout, and ensures devices on the equator or prime meridian receive a populated PostGIS `location` point and appear in `near:` spatial queries.
+- Decision: Keep `platform.ocsf_devices.location` (`geography(Point, 4326)`) + GiST index as the single PostGIS spatial column, synced from canonical `latitude`/`longitude` metadata and explicit `location_source` (`manual | netbox | armis | starlink | snmp`), and migrate `platform.sync_device_location()` to reject only Null Island `(0, 0)` (`NOT (lat = 0 AND lon = 0)`) rather than `lat != 0 AND lon != 0`, including a one-time migration backfill reconciling pre-existing `platform.ocsf_devices` rows that already have valid `(0, lon)` or `(lat, 0)` metadata and `location IS NULL`.
+  - Rationale: Avoids duplicating spatial columns, preserves zero-downtime rollout, and ensures both existing upgraded devices and newly written devices on the equator or prime meridian receive a populated PostGIS `location` point and appear in `near:` spatial queries.
 - Decision: Project `location` (canonical WGS84 Point representation backed by `platform.ocsf_devices.location`) explicitly alongside `latitude`, `longitude`, `site_code`, `site_name`, `location_source`, and `location_pinned` / `has_location` across Ash (`ServiceRadar.Inventory.Device`), SRQL (`in:devices`), and the HTTP API (`GET`/`PATCH /api/v1/devices/:uid/location`).
   - Rationale: Keeps the spatial point and scalar coordinate fields consistent across every API, SRQL, and UI consumer.
 - Decision: Manual operator coordinates set `metadata["location_source"] = "manual"` (and `location_pinned = true`), which sync ingestors MUST NOT overwrite unless an operator explicitly clears the pin.
@@ -28,7 +28,7 @@ ServiceRadar already enables PostGIS 3.6.2 in CNPG and maintains `platform.ocsf_
 - Historical replay storage growth -> Store compacted periodic topology + link-utilization snapshots on bounded retention with downsampled intervals matching existing telemetry retention tiers.
 
 ## Migration Plan
-1. Migrate `platform.sync_device_location()` to reject only `(0, 0)` and expose Ash/SRQL/API `location` + coordinate fields and `near:` filter (backwards compatible, nullable).
+1. Migrate `platform.sync_device_location()` to reject only `(0, 0)` with a one-time backfill reconciling pre-existing valid `(0, lon)` / `(lat, 0)` rows whose `location` is `NULL`, and expose Ash/SRQL/API `location` + coordinate + `location_pinned` fields and `near:` filter (backwards compatible, nullable).
 2. Wire `MapboxLocationPicker` + manual inputs in Device Details UI.
 3. Ship NetBox & Armis site coordinate extraction in plugin/sync updates.
 4. Add topology replay snapshot storage/API and publish the `backbone-netmap` Dashboard SDK package.

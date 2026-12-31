@@ -2,7 +2,7 @@
 
 ### Requirement: Device Geographic Coordinates Projection and Pin Precedence
 The system SHALL persist and project canonical device geographic coordinates (`location`, `latitude`, `longitude`, `site_code`, `site_name`, `location_source`, `location_pinned`) backed by `platform.ocsf_devices.location` (`geography(Point, 4326)`) and its GiST spatial index on `ServiceRadar.Inventory.Device` and in HTTP/JSON API responses.
-Coordinates MUST fall within `[-90, 90]` latitude and `[-180, 180]` longitude, and `(0.0, 0.0)` MUST be rejected as invalid. A CNPG migration MUST update the `device_location_sync` trigger (`platform.sync_device_location()`) so equator `(0.0, lon)` and prime-meridian `(lat, 0.0)` pins populate `platform.ocsf_devices.location` while only `(0.0, 0.0)` and out-of-range values are rejected. Operator-pinned coordinates (`location_pinned: true`) MUST take precedence over automated IPAM/discovery updates until the operator explicitly unpins or clears them.
+Coordinates MUST fall within `[-90, 90]` latitude and `[-180, 180]` longitude, and `(0.0, 0.0)` MUST be rejected as invalid. A CNPG migration MUST update the `device_location_sync` trigger (`platform.sync_device_location()`) so equator `(0.0, lon)` and prime-meridian `(lat, 0.0)` pins populate `platform.ocsf_devices.location` while only `(0.0, 0.0)` and out-of-range values are rejected, AND MUST execute a one-time backfill reconciling existing `platform.ocsf_devices` rows that already have valid `(0.0, lon)` or `(lat, 0.0)` metadata and `location IS NULL`. Operator-pinned coordinates (`location_pinned: true`) MUST take precedence over automated IPAM/discovery updates until the operator explicitly unpins or clears them.
 
 #### Scenario: Manual pin preserved across IPAM sync
 - **GIVEN** a router `sr:router-1` at `192.0.2.10` with operator-pinned coordinates `(37.7749, -122.4194)` and `location_pinned: true`
@@ -15,6 +15,12 @@ Coordinates MUST fall within `[-90, 90]` latitude and `[-180, 180]` longitude, a
 - **WHEN** the location update is persisted
 - **THEN** `platform.sync_device_location()` writes the non-null `geography(Point, 4326)` value to `platform.ocsf_devices.location`
 - **AND** the device is returned with its `location` point in Ash, API, and `in:devices near:` queries
+
+#### Scenario: Upgrade backfill reconciles existing equator and prime-meridian devices
+- **GIVEN** a pre-existing `platform.ocsf_devices` row saved before the trigger migration with `metadata` coordinates `(0.0, 30.0)` or `(51.5, 0.0)` and `location IS NULL`
+- **WHEN** the trigger migration runs during upgrade without any subsequent metadata write to that device
+- **THEN** the one-time backfill populates `platform.ocsf_devices.location` with the corresponding `geography(Point, 4326)` point
+- **AND** the device immediately appears in Ash, API, and `in:devices near:` proximity queries
 
 #### Scenario: Invalid or Null Island coordinates rejected
 - **GIVEN** an API or sync payload specifying `(0.0, 0.0)` or `(95.0, -122.0)`

@@ -11,9 +11,9 @@
 
 ## 3. Google Chasm Native Add-On & Control-Plane Orchestration
 - [ ] 3.1 Add `github.com/google/chasm/go` dependency to `go.mod` / Bazel and scaffold `addons/ncm-chasm/` (`addon.yaml`, `config.schema.json`, `serviceradar-ncm-chasm` Go binary) advertising `record-relay:v1` and `record-return:v1`.
-- [ ] 3.2 Implement SSH transport adapter (honoring `ssh_host_key_policy`), native Go Chasm FSM executor with secret redaction and bounded execution timeouts (zero Python), and bounded chunked `record-relay:v1` / `record-return:v1` config relay.
-- [ ] 3.3 Ship built-in declarative Chasm FSM definitions for Cisco IOS/IOS-XE, Cisco NX-OS, Arista EOS, Juniper Junos, Nokia SR Linux, and MikroTik RouterOS.
-- [ ] 3.4 Implement Core NCM scheduler, SRQL target compiler (`network_config_profiles`), short-lived credential grant broker (using `network_credential_secrets` / `network_credential_rules`), `addons.records.ncm.v1` ingestor, and on-demand `addons.returns.ncm.v1` dispatch.
+- [ ] 3.2 Implement SSH transport adapter (honoring `ssh_host_key_policy`), native Go Chasm FSM executor with secret redaction and bounded execution timeouts (zero Python), `record-return:v1` consumer for addressed Core-to-add-on on-demand capture requests (`<= 64 KiB`), and bounded chunked `record-relay:v1` config relay (`<= 256 KiB` per frame, tagging `return_id` when replying to an on-demand request) for both scheduled and on-demand captures.
+- [ ] 3.3 Ship built-in declarative Chasm FSM definitions aligned with `network_config_v2` supported syntaxes: Cisco IOS/IOS-XE, Cisco NX-OS, Arista EOS, Juniper Junos, and Nokia SR Linux.
+- [ ] 3.4 Implement Core NCM scheduler, SRQL target compiler (`network_config_profiles`), short-lived credential grant broker (using `network_credential_secrets` / `network_credential_rules`), chunked `addons.records.ncm.v1` (`record-relay:v1`) ingestor reassembling and SHA-256 verifying both scheduled and `return_id`-correlated on-demand captures, and addressed `<= 64 KiB` `addons.returns.ncm.v1` (`record-return:v1` with `Sr-Agent-Id` + `Sr-Addon-Instance`) on-demand capture request dispatch.
 
 ## 4. Compliance Policy Packs Engine
 - [ ] 4.1 Implement native compliance evaluator supporting full-config and stanza-scoped rules (`all` / `any` / `none` required/forbidden `whole_line` directive, literal substring, or regex patterns, severity, remediation guidance).
@@ -21,6 +21,6 @@
 
 ## 5. HTTP API, SRQL & LiveView UI
 - [ ] 5.1 Expose RBAC-protected HTTP/JSON APIs for NCM profiles, on-demand capture, chronological capture/revision history, revision/cross-device/stanza diffs, BM25/trigram config search, and compliance results (with `NarrowScopes` registration).
-- [ ] 5.2 Add SRQL entities `in:network_config_revisions`, `in:network_config_stanzas` (evaluating `changed` and `previous_body_hash` by comparing each `network_config_captures` revision stanza `body_hash` against `previous_revision_id`), and `in:network_config_compliance` in `rust/srql` and register them in `srql/catalog.ex`.
+- [ ] 5.2 Add SRQL entities `in:network_config_revisions`, `in:network_config_stanzas` (evaluating `change_type` in `added`/`modified`/`removed`/`unchanged`, `changed`, `body_hash`, and `previous_body_hash` over the union of `capture.previous_revision_id` and `capture.revision_id` stanza identities keyed by `(stanza_kind, parent_stanza_key, stanza_key)`), and `in:network_config_compliance` in `rust/srql` and register them in `srql/catalog.ex`.
 - [ ] 5.3 Build LiveView UI surfaces: Fleet Config Backups (Devices, Problems, Recent Changes, Config Search, Compare, Compliance Packs) and Device Details Config tab (revision switcher, side-by-side/unified diff with inline word highlights and patch copy, stanza explorer, on-demand Backup Now button).
 - [ ] 5.4 Run end-to-end tests against synthetic SSH/Chasm mock targets and live containerlab switches (Arista cEOS / Nokia SR Linux).

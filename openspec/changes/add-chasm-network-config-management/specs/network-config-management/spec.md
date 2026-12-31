@@ -1,19 +1,20 @@
 ## ADDED Requirements
 
 ### Requirement: Chasm Native Add-On Execution and Control-Plane Orchestration
-The system SHALL execute interactive SSH device configuration capture through a Go `agent-sidecar` native add-on (`addons/ncm-chasm/`, `serviceradar-ncm-chasm`) embedding `github.com/google/chasm/go`, managed from `web-ng` and `core` via SRQL-targeted NCM backup profiles, `Configure` RPC, bounded chunked `record-relay:v1`, and `record-return:v1`.
+The system SHALL execute interactive SSH device configuration capture through a Go `agent-sidecar` native add-on (`addons/ncm-chasm/`, `serviceradar-ncm-chasm`) embedding `github.com/google/chasm/go`, managed from `web-ng` and `core` via SRQL-targeted NCM backup profiles, `Configure` RPC, addressed Core-to-add-on `record-return:v1` capture requests (`<= 64 KiB` with `Sr-Agent-Id` and `Sr-Addon-Instance` headers), and add-on-to-Core bounded chunked `record-relay:v1` config delivery (`<= 256 KiB` per frame for both scheduled and on-demand captures).
 The add-on MUST run non-root, MUST NOT require or bundle Python (`chasm-engine` PyPI), MUST NOT store device credentials on disk, and MUST redact credential inputs from Chasm execution histories and logs. Operators MUST be able to trigger both scheduled captures and on-demand single-device captures from the control plane.
 
 #### Scenario: Scheduled running-config capture via Chasm add-on
 - **GIVEN** an active NCM profile targeting `in:devices vendor_name:Arista` with the built-in Arista EOS Chasm FSM and a matching SSH credential rule
 - **WHEN** the scheduled capture window fires
-- **THEN** the `ncm-chasm` add-on redeems the short-lived credential grant, runs the Arista EOS Chasm FSM over SSH, disables paging, captures running configuration, and relays the payload over `record-relay:v1`
-- **AND** Core ingests the revision into `platform.network_config_revisions` without logging the SSH password or key
+- **THEN** the `ncm-chasm` add-on redeems the short-lived credential grant, runs the Arista EOS Chasm FSM over SSH, disables paging, captures running configuration, and relays bounded chunks (`<= 256 KiB` per frame) over `record-relay:v1` on `addons.records.ncm.v1`
+- **AND** Core reassembles, SHA-256 verifies, and ingests the revision into `platform.network_config_revisions` without logging the SSH password or key
 
 #### Scenario: On-demand capture dispatched from Device Details
 - **GIVEN** an authenticated operator clicking "Backup Now" on device `sr:leaf-1` (`192.0.2.27`)
-- **WHEN** Core publishes an addressed capture request to `addons.returns.ncm.v1`
-- **THEN** the assigned `ncm-chasm` add-on instance executes the capture and returns the result within the configured timeout
+- **WHEN** Core publishes an addressed `<= 64 KiB` capture request with `Sr-Agent-Id` and `Sr-Addon-Instance` headers to `addons.returns.ncm.v1` (`record-return:v1`)
+- **THEN** the assigned `ncm-chasm` add-on instance executes the capture and relays the captured config chunks (`<= 256 KiB` per frame, tagged with the request's `return_id`) back to Core over `record-relay:v1` on `addons.records.ncm.v1` within the configured timeout
+- **AND** Core reassembles and SHA-256 verifies the payload and correlates completion back to the on-demand request by `return_id`
 
 ### Requirement: Unified Credential Custody and Host Key Policy Enforcement
 NCM captures SHALL resolve device SSH credentials exclusively from `platform.network_credential_secrets` via `platform.network_credential_rules` and SHALL enforce the rule's `ssh_host_key_policy` (`known_hosts`, `trust_on_first_use`, `skip_verify`).
@@ -26,7 +27,7 @@ Credentials MUST NOT be passed via environment variables, Helm values, or plaint
 
 ### Requirement: Content-Addressed Revisions, Chronological Captures, and Stanza Decomposition
 Core SHALL store content-addressed revisions in `platform.network_config_revisions` uniquely keyed by `(device_uid, config_kind, content_hash)` after deterministic volatile-header normalization, SHALL scope Ash identities, latest-revision lookups, and ingest hash comparisons by `(device_uid, config_kind)`, SHALL record chronological capture and change history in `platform.network_config_captures` (`device_uid`, `config_kind`, `revision_id`, `previous_revision_id`, `captured_at`, `changed`, `lines_added`, `lines_removed`), and SHALL decompose each newly stored revision via `rust/network-config-downparser` (`network_config_v2`) into typed hierarchical rows in `platform.network_config_stanzas`.
-Each content-addressed stanza row MUST record `stanza_kind`, `stanza_key`, `parent_stanza_key`, `line_start`, `line_end`, `body_hash`, `body`, secret-scrubbed `body_searchable`, and structured `facts` JSONB, while preserving `platform.network_config_interface_facts` projection; stanza-level change detection (`changed`, `previous_body_hash`) MUST be evaluated against the matching `(stanza_kind, stanza_key)` `body_hash` of `capture.previous_revision_id` from `platform.network_config_captures`.
+Each content-addressed stanza row MUST record `stanza_kind`, `stanza_key`, `parent_stanza_key`, `line_start`, `line_end`, `body_hash`, `body`, secret-scrubbed `body_searchable`, and structured `facts` JSONB, while preserving `platform.network_config_interface_facts` projection; stanza-level change detection (`change_type` in `added`, `modified`, `removed`, `unchanged`, plus `changed` and `previous_body_hash`) MUST be evaluated over the union of stanza identities from `capture.previous_revision_id` and `capture.revision_id` keyed by `(stanza_kind, parent_stanza_key, stanza_key)`.
 
 #### Scenario: Identical running and startup configs coexist without collision
 - **GIVEN** device `sr:leaf-1` whose `running` and `startup` configurations normalize to the same `content_hash`
