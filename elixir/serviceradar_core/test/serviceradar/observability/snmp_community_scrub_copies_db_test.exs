@@ -103,6 +103,25 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
         [%{"note" => note}]
       )
 
+    extra_vars = %{
+      "message" => text,
+      "body" => text,
+      "title" => text,
+      "description" => [text],
+      "group_summary" => [[text]],
+      "nested" => %{"message" => text},
+      "payload" => Jason.encode!(%{"message" => text})
+    }
+
+    ansible =
+      insert!(
+        """
+        INSERT INTO platform.northbound_action_invocations (action_id, input_values, state)
+        VALUES ('ansible.playbook.example', $1, 'pending') RETURNING id
+        """,
+        [%{"extra_vars" => extra_vars}]
+      )
+
     for _pass <- 1..2 do
       job = insert_job!()
       assert :ok = run_to_end(job)
@@ -113,6 +132,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
 
       stored = row("northbound_action_invocations", action)["input_values"]["note"]
       assert Jason.decode!(stored) == %{"message" => [masked], "args" => [text]}
+
+      assert row("northbound_action_invocations", ansible)["input_values"] == %{
+               "extra_vars" => extra_vars
+             }
     end
   end
 

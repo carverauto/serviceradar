@@ -419,9 +419,9 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
         key <- ["title", "description", "message"] do
       row = %{"body" => body, "attributes" => attrs}
       assert {_, forms} = StoredTrapRedaction.redact(row, ["attributes"])
-      action = %{"v" => ~s({#{bgp},"args":#{src},"#{key}":#{src}})}
+      action = %{"note" => ~s({#{bgp},"args":#{src},"#{key}":#{src}})}
       clean = ~s({#{bgp},"args":#{src},"#{key}":#{dst}})
-      assert StoredTrapRedaction.redact_copies(action, [], forms, :traps)["v"] == clean
+      assert StoredTrapRedaction.redact_copies(action, [], forms, :traps)["note"] == clean
     end
   end
 
@@ -450,9 +450,9 @@ defmodule ServiceRadar.Logging.SnmpTrapRedactionTest do
       action = %{"input_values" => Jason.encode!(%{"note" => doc})}
       assert {active, [_ | _]} = StoredTrapRedaction.redact_traps(action, ["input_values"])
       assert Jason.decode!(active["input_values"])["note"] == expected
-      copy = %{"v" => ~s({"args":["#{leaf}"],"#{key}":["#{leaf}"]})}
+      copy = %{"note" => ~s({"args":["#{leaf}"],"#{key}":["#{leaf}"]})}
       clean_copy = ~s({"args":["#{leaf}"],"#{key}":["#{masked}"]})
-      assert StoredTrapRedaction.redact_copies(copy, [], forms, :traps)["v"] == clean_copy
+      assert StoredTrapRedaction.redact_copies(copy, [], forms, :traps)["note"] == clean_copy
       open = ~s({"event":"trap","snmp":{"community":"[REDACTED]"},"#{key}":["#{leaf}"]})
       refute StoredTrapRedaction.checked?(%{"body" => open}, [], nil)
     end

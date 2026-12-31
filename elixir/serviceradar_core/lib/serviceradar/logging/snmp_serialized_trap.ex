@@ -58,30 +58,37 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
   end
 
   @spec rendered_texts(term()) :: [String.t()]
-  def rendered_texts(value), do: rendered_texts_in(value, true)
+  def rendered_texts(value), do: rendered_texts_in(value, :root)
 
-  defp rendered_texts_in(text, true) when is_binary(text), do: [text]
+  defp rendered_texts_in(text, state) when is_binary(text) and state in [:root, :rendered],
+    do: [text]
 
-  defp rendered_texts_in(list, rendered?) when is_list(list),
-    do: Enum.flat_map(list, &rendered_texts_in(&1, rendered?))
+  defp rendered_texts_in(list, state) when is_list(list) and state != :skip,
+    do: Enum.flat_map(list, &rendered_texts_in(&1, state))
 
-  defp rendered_texts_in(map, _) when is_map(map) and not is_struct(map),
-    do: Enum.flat_map(map, fn {k, v} -> rendered_texts_in(v, k in ["body", "message"]) end)
+  defp rendered_texts_in(map, state) when is_map(map) and not is_struct(map) and state != :skip do
+    Enum.flat_map(map, fn {k, v} -> rendered_texts_in(v, body_child(state, k)) end)
+  end
 
-  defp rendered_texts_in(_value, _rendered?), do: []
+  defp rendered_texts_in(_value, _state), do: []
 
   @spec map_rendered_texts(term(), (String.t() -> String.t())) :: term()
-  def map_rendered_texts(value, fun), do: map_rendered_in(value, true, fun)
+  def map_rendered_texts(value, fun), do: map_rendered_in(value, :root, fun)
 
-  defp map_rendered_in(text, true, fun) when is_binary(text), do: fun.(text)
+  defp map_rendered_in(text, state, fun) when is_binary(text) and state in [:root, :rendered],
+    do: fun.(text)
 
-  defp map_rendered_in(list, rendered?, fun) when is_list(list),
-    do: Enum.map(list, &map_rendered_in(&1, rendered?, fun))
+  defp map_rendered_in(list, state, fun) when is_list(list) and state != :skip,
+    do: Enum.map(list, &map_rendered_in(&1, state, fun))
 
-  defp map_rendered_in(map, _, fun) when is_map(map) and not is_struct(map),
-    do: Map.new(map, fn {k, v} -> {k, map_rendered_in(v, k in ["body", "message"], fun)} end)
+  defp map_rendered_in(map, state, fun)
+       when is_map(map) and not is_struct(map) and state != :skip do
+    Map.new(map, fn {k, v} -> {k, map_rendered_in(v, body_child(state, k), fun)} end)
+  end
 
-  defp map_rendered_in(value, _rendered?, _fun), do: value
+  defp map_rendered_in(value, _state, _fun), do: value
+
+  defp body_child(state, key), do: SnmpSerializedJson.child_state(state, key, :body)
 
   # Inside JSON, only decoded message bytes are eligible. A raw community
   # such as example[123] can still span one or more entire documents.
@@ -117,33 +124,29 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
           String.t(),
           [TextMask.range()],
           :plain | :rendered_json | :serialized_trap,
-          :copy | :nested,
           (String.t() -> [TextMask.range()])
         ) :: [TextMask.range()]
-  def scoped_copy_ranges(text, raw, :plain, purpose, decoded),
-    do: scoped_ranges(text, raw, decoded, purpose)
+  def scoped_copy_ranges(text, raw, :plain, decoded),
+    do: scoped_ranges(text, raw, decoded, :copy)
 
-  def scoped_copy_ranges(text, raw, :serialized_trap, _purpose, decoded) do
+  def scoped_copy_ranges(text, raw, :serialized_trap, decoded) do
     if String.contains?(text, "\\"),
       do: raw ++ decoded_doc_ranges(text, complete_docs(text), decoded, :copy),
       else: raw
   end
 
-  def scoped_copy_ranges(text, raw, :rendered_json, purpose, decoded) do
+  def scoped_copy_ranges(text, raw, :rendered_json, decoded) do
     docs = complete_docs(text)
-    rendered = rendered_doc_ranges(text, docs, purpose)
+    rendered = rendered_doc_ranges(text, docs, :copy)
 
-    outside(raw, docs, purpose) ++
-      keep_inside(raw, rendered) ++ decoded_doc_ranges(text, docs, decoded, purpose)
+    reject_inside_docs(raw, docs) ++
+      keep_inside(raw, rendered) ++ decoded_doc_ranges(text, docs, decoded, :copy)
   end
 
   defp scoped_ranges(text, raw, decoded, purpose) do
     docs = complete_docs(text)
-    outside(raw, docs, purpose) ++ decoded_doc_ranges(text, docs, decoded, purpose)
+    reject_inside_docs(raw, docs) ++ decoded_doc_ranges(text, docs, decoded, purpose)
   end
-
-  defp outside(_raw, _docs, :nested), do: []
-  defp outside(raw, docs, _purpose), do: reject_inside_docs(raw, docs)
 
   defp complete_docs(text),
     do:

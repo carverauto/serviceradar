@@ -15,13 +15,26 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
 
       fields = fn text ->
         %{
-          "args" => [@text],
+          "args" => [@text, %{"message" => @text}],
           "command" => @text,
-          "bgp" => %{"community" => @text},
-          "extra_vars" => %{"operator" => [[@text], nil], "note" => @text, "reason" => @text},
-          "configuration" => %{"snmp" => %{"community" => @text}},
+          "bgp" => %{"community" => @text, "body" => @text},
+          "extra_vars" => %{
+            "operator" => [[@text], nil],
+            "note" => @text,
+            "reason" => @text,
+            "message" => @text,
+            "body" => [@text],
+            "title" => @text,
+            "description" => [[@text]],
+            "group_summary" => [@text],
+            "event" => %{"message" => [@text]},
+            "items" => [%{"body" => [@text]}],
+            "metadata" => %{"dedupe_key" => @text},
+            "payload" => Jason.encode!(%{"message" => [@text], "title" => @text})
+          },
+          "configuration" => %{"snmp" => %{"community" => @text}, "description" => @text},
           "event" => %{"message" => [text]},
-          "items" => [%{"body" => [[text], false], "args" => [@text]}],
+          "items" => [%{"body" => [[text], false], "args" => [@text, %{"title" => @text}]}],
           "title" => text,
           "description" => [text],
           "group_summary" => [[text]]
@@ -46,13 +59,14 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     end
   end
 
-  test "operator text may surround a rendered field without becoming a copy itself" do
+  test "operator-owned fields keep embedded JSON while rendered fields mask nested copies" do
     wrap = fn text ->
       %{
-        "args" => Jason.encode!([@text]),
-        "outside" => @text <> ~s( {"args":"#{@text}", "message":"#{text}"}),
-        "encoded" => Jason.encode!([@text, %{"message" => [text]}]),
-        "configuration" => %{"command" => @text, "value" => @text}
+        "args" => Jason.encode!([@text, %{"message" => [@text]}]),
+        "outside" => @text <> ~s( {"args":"#{@text}", "message":"#{@text}"}),
+        "encoded" => Jason.encode!([@text, %{"message" => [@text]}]),
+        "configuration" => %{"command" => @text, "value" => @text, "title" => @text},
+        "note" => ~s({"args":"#{@text}", "message":"#{text}"})
       }
     end
 
@@ -61,7 +75,15 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
 
   test "a trap and its copies beside operator inputs in the same action" do
     inputs = %{
-      "args" => [@text],
+      "args" => [@text, %{"message" => @text}],
+      "extra_vars" => %{
+        "message" => @text,
+        "body" => [@text],
+        "title" => @text,
+        "description" => @text,
+        "group_summary" => [@text],
+        "payload" => Jason.encode!(%{"message" => @text})
+      },
       "log" => %{"body" => [@text], "attributes" => @attributes},
       "note" => @text
     }
@@ -73,7 +95,8 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     attrs = put_in(@attributes, ["snmp", "community"], "[REDACTED]")
 
     assert Jason.decode!(final["input_values"]) == %{
-             "args" => [@text],
+             "args" => inputs["args"],
+             "extra_vars" => inputs["extra_vars"],
              "log" => %{"body" => [@masked], "attributes" => attrs},
              "note" => @masked
            }
@@ -83,7 +106,13 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     copies = copies(Jason.encode!([@text]))
 
     metadata = fn text ->
-      %{"last_dedupe_key" => text, "command" => @text, "bgp" => %{"community" => @text}}
+      %{
+        "last_dedupe_key" => text,
+        "command" => @text,
+        "description" => @text,
+        "message" => @text,
+        "bgp" => %{"community" => @text}
+      }
     end
 
     assert_copies(
@@ -95,7 +124,14 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     )
 
     for column <- ["changes", "version_action_inputs"] do
-      version = fn text -> %{"metadata" => metadata.(text), "args" => [[@text]]} end
+      version = fn text ->
+        %{
+          "metadata" => metadata.(text),
+          "description" => @text,
+          "input_template" => %{"title" => @text, "extra_vars" => %{"message" => @text}},
+          "args" => [[@text]]
+        }
+      end
 
       assert_copies(
         target("northbound_action_event_handler_versions"),
@@ -119,25 +155,61 @@ defmodule ServiceRadar.Logging.StoredTrapCopyContextTest do
     nested = fn leaf ->
       Jason.encode!(%{
         "message" =>
-          Jason.encode!(%{"message" => [leaf, "reset link down now"], "args" => ["link down"]}),
-        "args" => ["link down"]
+          Jason.encode!(%{
+            "message" => [leaf, "reset link down now"],
+            "args" => ["link down"],
+            "extra_vars" => %{"message" => ["link down"]}
+          }),
+        "args" => ["link down"],
+        "extra_vars" => %{"title" => "link down"}
       })
     end
+
+    extra_vars = %{
+      "note" => "link down",
+      "args" => ["link down"],
+      "message" => "link down",
+      "body" => ["link down"],
+      "title" => "link down",
+      "description" => [["link down"]],
+      "group_summary" => "link down",
+      "nested" => %{"message" => "link down"},
+      "payload" => serialized.("link down")
+    }
 
     inputs = fn leaf ->
       %{
         "note" => serialized.(leaf),
         "reason" => "reset link down now",
-        "args" => serialized.(leaf),
+        "args" => serialized.("link down"),
         "description" => Jason.encode!([leaf, "reset link down now"]),
         "title" => "reset link down now " <> serialized.(leaf),
         "group_summary" => nested.(leaf),
         "event" => %{"message" => [leaf, "reset link down now"]},
-        "extra_vars" => %{"note" => "link down", "args" => ["link down"]}
+        "extra_vars" => extra_vars
       }
     end
 
     assert_inputs(inputs.("link down"), inputs.("[REDACTED] down"), copies)
+
+    quoted_log = %{"body" => ~s(link "down"), "attributes" => Jason.encode!(attrs)}
+    assert {_, [_ | _] = quoted_copies} = StoredTrapRedaction.redact(quoted_log, ["attributes"])
+
+    ansible_extra_vars = %{
+      "message" => ~s(link "down"),
+      "body" => ~s(link "down"),
+      "title" => ~s(link "down"),
+      "description" => [~s(link "down")],
+      "group_summary" => [[~s(link "down")]],
+      "nested" => %{"message" => ~s(link "down")},
+      "payload" => Jason.encode!(%{"message" => ~s(link "down")})
+    }
+
+    assert_inputs(
+      %{"extra_vars" => ansible_extra_vars},
+      %{"extra_vars" => ansible_extra_vars},
+      quoted_copies
+    )
 
     pair_log = %{"body" => "link password=example-pass", "attributes" => Jason.encode!(attrs)}
     assert {_, [_ | _] = pair_copies} = StoredTrapRedaction.redact(pair_log, ["attributes"])

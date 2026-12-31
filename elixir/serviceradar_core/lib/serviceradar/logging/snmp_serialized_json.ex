@@ -11,6 +11,10 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @ws [?\s, ?\t, ?\n, ?\r]
   @string_token ~r/"(?:[^"\\]++|\\.)*+"/s
   @cut_hex ~r/\A[0-9a-f]{16}\z/
+  @container_keys ~w(alert alert_snapshot alerts event event_summary events items log logs)
+  @metadata_rendered_keys ~w(dedupe_key last_dedupe_key)
+
+  @type rendered_state :: :root | :rendered | :container | :metadata | :skip
 
   @type span ::
           {:complete, non_neg_integer(), pos_integer(), term()}
@@ -192,50 +196,49 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   # Translate the selected bytes of decoded message leaves back into their
   # original JSON string tokens. A literal mask or repeated word is unambiguous.
-  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy | :nested) ::
-          [
-            TextMask.range()
-          ]
+  @spec message_ranges(String.t(), (String.t() -> [TextMask.range()]), :body | :copy) ::
+          [TextMask.range()]
   def message_ranges(slice, match, purpose), do: walk_rendered(slice, {:match, match}, purpose)
 
-  @spec rendered_ranges(String.t(), :body | :copy | :nested) :: [TextMask.range()]
+  @spec rendered_ranges(String.t(), :body | :copy) :: [TextMask.range()]
   def rendered_ranges(slice, purpose),
     do: slice |> walk_rendered(:tokens, purpose) |> Enum.reverse()
 
-  @spec rendered_key?(term(), :body | :copy | :nested) :: boolean()
-  def rendered_key?(key, purpose) do
-    key in ["body", "message"] or
-      (purpose != :body and key in ["title", "description", "group_summary"])
-  end
+  @spec child_state(rendered_state(), term(), :body | :copy) :: rendered_state()
+  def child_state(:skip, _key, _purpose), do: :skip
+  def child_state(:metadata, key, :copy) when key in @metadata_rendered_keys, do: :rendered
+  def child_state(:metadata, "event_summary", :copy), do: :container
+  def child_state(:metadata, _key, _purpose), do: :skip
+  def child_state(_state, key, _purpose) when key in ~w(body message), do: :rendered
+  def child_state(_state, key, :copy) when key in ~w(title description group_summary),
+    do: :rendered
+  def child_state(_state, key, _purpose) when key in @container_keys, do: :container
+  def child_state(_state, "metadata", :copy), do: :metadata
+  def child_state(_state, _key, _purpose), do: :skip
 
   defp walk_rendered(slice, mode, purpose) do
-    case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
-      {:ok, ordered} ->
-        tokens = Regex.scan(@string_token, slice, return: :index)
-
-        {[], ranges} =
-          text_leaf(slice, purpose != :nested, ordered, {mode, purpose}, {tokens, []})
-
-        ranges
-
-      {:error, _} ->
-        []
+    with {:ok, ordered} <- Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
+      tokens = Regex.scan(@string_token, slice, return: :index)
+      {[], ranges} = text_leaf(slice, :root, ordered, {mode, purpose}, {tokens, []})
+      ranges
+    else
+      _ -> []
     end
   end
 
-  defp text_leaf(slice, _, %Jason.OrderedObject{} = object, {_, purpose} = ctx, acc) do
+  defp text_leaf(slice, state, %Jason.OrderedObject{} = object, {_, purpose} = ctx, acc) do
     Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
-      text_leaf(slice, rendered_key?(key, purpose), value, ctx, {tokens, ranges})
+      text_leaf(slice, child_state(state, key, purpose), value, ctx, {tokens, ranges})
     end)
   end
 
   # An array inherits the rendering context of its parent, including a root body.
-  defp text_leaf(slice, rendered?, list, ctx, acc) when is_list(list),
-    do: Enum.reduce(list, acc, &text_leaf(slice, rendered?, &1, ctx, &2))
+  defp text_leaf(slice, state, list, ctx, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &text_leaf(slice, state, &1, ctx, &2))
 
-  defp text_leaf(slice, rendered?, value, {mode, _}, {[[{at, size}] | tokens], ranges})
+  defp text_leaf(slice, state, value, {mode, _}, {[[{at, size}] | tokens], ranges})
        when is_binary(value) do
-    if rendered? and size > 2 do
+    if state in [:root, :rendered] and size > 2 do
       found =
         case mode do
           :tokens ->
@@ -243,8 +246,8 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
           {:match, match} ->
             raw = binary_part(slice, at + 1, size - 2)
-            matches = TextMask.merge(match.(value))
-            for {pos, len} <- map_decoded_ranges(raw, matches), do: {at + 1 + pos, len}
+            for {pos, len} <- map_decoded_ranges(raw, TextMask.merge(match.(value))),
+                do: {at + 1 + pos, len}
         end
 
       {tokens, found ++ ranges}
@@ -253,7 +256,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     end
   end
 
-  defp text_leaf(_slice, _rendered?, _value, _ctx, acc), do: acc
+  defp text_leaf(_slice, _state, _value, _ctx, acc), do: acc
 
   defp has_json_object?(_text, pos, size) when pos >= size, do: false
 

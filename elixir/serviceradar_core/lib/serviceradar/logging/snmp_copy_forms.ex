@@ -118,9 +118,8 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   def count_words(redacted),
     do: redacted |> String.replace(SecretRedaction.redacted(), " ") |> String.split() |> length()
 
-  @doc "Masks copies in a stored text, an active input or only rendered fields nested in that input."
-  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps | :nested) ::
-          String.t()
+  @doc "Masks copies in a stored text or an active rendered input."
+  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps) :: String.t()
   def redact_text(value, forms, pairs, scope) do
     value = Enum.reduce(forms, value, &redact(&2, &1, scope))
 
@@ -145,9 +144,6 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
         redact(value, new(form, ranges, false), scope)
 
-      scope == :nested ->
-        value
-
       scope == :all or count_words(redacted) > 2 or
         SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
         redact_raw_pair(value, form, redacted)
@@ -169,26 +165,23 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   defp copy_ranges(value, form, kind, scope, short?) do
-    allow_raw? = not short? or (scope != :nested and String.trim(value) == text(form))
+    allow_raw? = not short? or String.trim(value) == text(form)
 
     if :binary.match(value, ["[", "{"]) == :nomatch do
-      if scope != :nested and allow_raw?, do: matches(value, form), else: []
+      if allow_raw?, do: matches(value, form), else: []
     else
       found = matches(value, form)
 
       if found == [] and not String.contains?(value, "\\") do
         []
       else
-        purpose = if scope == :nested, do: :nested, else: :copy
         raw = if allow_raw?, do: found, else: []
-        leaf_scope = if scope == :all, do: :all, else: :traps
 
         SnmpSerializedTrap.scoped_copy_ranges(
           value,
           raw,
           kind,
-          purpose,
-          &copy_ranges(&1, form, kind, leaf_scope, short?)
+          &copy_ranges(&1, form, kind, scope, short?)
         )
       end
     end
