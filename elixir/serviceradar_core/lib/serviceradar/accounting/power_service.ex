@@ -581,7 +581,9 @@ defmodule ServiceRadar.Accounting.PowerService do
   end
 
   defp parse_power_billing_rows(rows) do
-    Enum.reduce_while(rows, {:ok, [], %{}}, fn row, {:ok, samples, latest_currents} ->
+    Enum.reduce_while(rows, {:ok, [], [], %{}}, fn row,
+                                                   {:ok, power_samples, energy_rows,
+                                                    latest_currents} ->
       [ts, device_id, metric_name, val, unit, meta_raw, tags_raw, scale] = row
 
       case parse_telemetry_datetime(ts) do
@@ -601,45 +603,90 @@ defmodule ServiceRadar.Accounting.PowerService do
               latest_currents
             end
 
-          new_sample =
-            cond do
-              energy_metric?(norm_name, norm_unit) ->
-                nil
+          cond do
+            energy_metric?(norm_name, norm_unit) ->
+              kwh_val =
+                if norm_unit == "wh" and not String.contains?(norm_name, "kwh"),
+                  do: scaled_val / 1000.0,
+                  else: scaled_val
 
-              active_power_metric?(norm_name, norm_unit) ->
-                kw = to_kw(scaled_val, norm_name, norm_unit)
+              entry = %{
+                timestamp: dt,
+                device_id: device_id,
+                meter_key: "#{device_id}:#{norm_name}:#{phase}",
+                kwh: kwh_val
+              }
 
-                %{
-                  timestamp: dt,
-                  device_id: device_id,
-                  meter_key: "#{device_id}:#{norm_name}:#{phase}",
-                  kw: kw
-                }
+              {:cont, {:ok, power_samples, [entry | energy_rows], latest_currents}}
 
-              true ->
-                nil
-            end
+            active_power_metric?(norm_name, norm_unit) ->
+              kw = to_kw(scaled_val, norm_name, norm_unit)
 
-          samples = if new_sample, do: [new_sample | samples], else: samples
-          {:cont, {:ok, samples, latest_currents}}
+              sample = %{
+                timestamp: dt,
+                device_id: device_id,
+                meter_key: "#{device_id}:#{norm_name}:#{phase}",
+                kw: kw
+              }
+
+              {:cont, {:ok, [sample | power_samples], energy_rows, latest_currents}}
+
+            true ->
+              {:cont, {:ok, power_samples, energy_rows, latest_currents}}
+          end
 
         {:error, reason} ->
           {:halt, {:error, reason}}
       end
     end)
     |> case do
-      {:ok, samples, latest_currents} ->
+      {:ok, power_samples, energy_rows, latest_currents} ->
+        devices_with_power = MapSet.new(power_samples, & &1.device_id)
+
+        energy_fallback_samples =
+          energy_rows
+          |> Enum.reject(&MapSet.member?(devices_with_power, &1.device_id))
+          |> derive_energy_delta_samples()
+
         phase_currents =
           latest_currents
           |> Enum.group_by(fn {{_dev, phase}, _amps} -> phase end, fn {_, amps} -> amps end)
           |> Enum.sort_by(fn {phase, _} -> phase end)
           |> Enum.map(fn {_phase, amps} -> Enum.sum(amps) end)
 
-        {:ok, Enum.reverse(samples), phase_currents}
+        {:ok, Enum.reverse(power_samples) ++ energy_fallback_samples, phase_currents}
 
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp derive_energy_delta_samples([]), do: []
+
+  defp derive_energy_delta_samples(rows) do
+    rows
+    |> Enum.group_by(& &1.meter_key)
+    |> Enum.flat_map(fn {_meter_key, meter_rows} ->
+      meter_rows
+      |> Enum.sort_by(&DateTime.to_unix(&1.timestamp, :microsecond))
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.flat_map(fn [prev, cur] ->
+        delta = cur.kwh - prev.kwh
+
+        if delta >= 0.0 do
+          [
+            %{
+              timestamp: cur.timestamp,
+              device_id: cur.device_id,
+              meter_key: cur.meter_key,
+              kwh_delta: delta
+            }
+          ]
+        else
+          []
+        end
+      end)
+    end)
   end
 
   defp fetch_latest_power_readings(device_uid, opts) do

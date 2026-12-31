@@ -2525,17 +2525,43 @@ defmodule ServiceRadar.Notifications.Dispatcher do
   defp query_alert_syslog_context(device_uid, snapshot, window_start, window_end) do
     alert_title = String.downcase(to_string(snapshot_field(snapshot, "title") || ""))
 
-    sql = """
-    SELECT timestamp, COALESCE(body, '')
-    FROM platform.logs
-    WHERE (attributes->>'device_uid' = $1 OR resource_attributes->>'device_uid' = $1)
-      AND timestamp >= $2
-      AND timestamp <= $3
-    ORDER BY timestamp DESC
-    LIMIT 8
-    """
+    result =
+      case ServiceRadar.Analytics.StarRocks.Readers.backend(:logs) do
+        :starrocks ->
+          dev = String.replace(device_uid, "'", "''")
+          start_s = Calendar.strftime(window_start, "%Y-%m-%d %H:%M:%S")
+          end_s = Calendar.strftime(window_end, "%Y-%m-%d %H:%M:%S")
 
-    case safe_repo_query(sql, [device_uid, window_start, window_end]) do
+          sql = """
+          SELECT `timestamp`, COALESCE(body, '')
+          FROM #{ServiceRadar.Analytics.StarRocks.Env.table("logs")}
+          WHERE (
+            get_json_string(attributes, '$.device_uid') = '#{dev}'
+            OR get_json_string(resource_attributes, '$.device_uid') = '#{dev}'
+          )
+            AND `timestamp` >= '#{start_s}'
+            AND `timestamp` <= '#{end_s}'
+          ORDER BY `timestamp` DESC
+          LIMIT 8
+          """
+
+          ServiceRadar.Analytics.StarRocks.Query.execute(sql)
+
+        _ ->
+          sql = """
+          SELECT timestamp, COALESCE(body, '')
+          FROM platform.logs
+          WHERE (attributes->>'device_uid' = $1 OR resource_attributes->>'device_uid' = $1)
+            AND timestamp >= $2
+            AND timestamp <= $3
+          ORDER BY timestamp DESC
+          LIMIT 8
+          """
+
+          safe_repo_query(sql, [device_uid, window_start, window_end])
+      end
+
+    case result do
       {:ok, %{rows: rows}} when rows != [] ->
         rows
         |> Enum.reverse()
