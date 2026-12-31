@@ -66,10 +66,13 @@ fi
 # Web Station can route requests to an unrelated service on the NAS.
 CHECK_BACKEND = b"""
 if [ "${SYNOPKG_PKG_STATUS:-}" = INSTALL ]; then
-    for table in /proc/net/tcp /proc/net/tcp6; do
-        [ -e "$table" ] || continue
-        awk '$2 ~ /:46A0$/ && $4 == "0A" { exit 1 }' "$table" ||
+    if [ -e /proc/net/tcp ]; then
+        awk '$4 == "0A" && ($2 == "00000000:46A0" || $2 == "0100007F:46A0") { exit 1 }' /proc/net/tcp ||
             mode_fail "ServiceRadar requires a free local TCP port 18080."
-    done
+    fi
+    if [ -e /proc/net/tcp6 ]; then
+        awk '$4 == "0A" && ($2 == "00000000000000000000000000000000:46A0" || $2 == "0000000000000000FFFF000000000000:46A0" || $2 == "0000000000000000FFFF00000100007F:46A0") { exit 1 }' /proc/net/tcp6 ||
+            mode_fail "ServiceRadar requires a free local TCP port 18080."
+    fi
 fi
 """

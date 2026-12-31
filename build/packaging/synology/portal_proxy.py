@@ -25,6 +25,7 @@ _CADDYFILE = b"""{
 
 	@loopback {
 		host localhost 127.0.0.1
+		path /health/ready
 		header !X-Forwarded-Proto
 	}
 	handle @loopback {
@@ -40,7 +41,7 @@ _CADDYFILE = b"""{
 
 def configure_proxy(services, files):
     """Configure the portal build without changing the original Compose archive."""
-    if _CONFIG not in files or _MOUNT not in services["caddy"].get("volumes", []):
+    if not files.get(_CONFIG) or _MOUNT not in services["caddy"].get("volumes", []):
         raise ValueError("expected the release Caddyfile and its read-only mount")
 
     web = services["web-ng"]
