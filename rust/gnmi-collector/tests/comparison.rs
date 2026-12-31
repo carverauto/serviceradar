@@ -36,8 +36,17 @@ struct Load {
     rounds: usize,
     updates_per_notif: usize,
     points: usize,
-    flush_ms: usize,
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Window {
+    started: SystemTime,
+    snapshot_done: SystemTime,
+    epoch: SystemTime,
+    finished: SystemTime,
+}
+
+const WORKER_TIMEOUT: Duration = Duration::from_secs(75);
 
 const SCENARIOS: [Load; 3] = [
     Load {
@@ -47,7 +56,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 1,
         points: 1,
-        flush_ms: 5,
     },
     Load {
         devices: 4,
@@ -56,7 +64,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 1,
         points: 8,
-        flush_ms: 5,
     },
     Load {
         devices: 4,
@@ -65,7 +72,6 @@ const SCENARIOS: [Load; 3] = [
         rounds: 2,
         updates_per_notif: 8,
         points: 8,
-        flush_ms: 5,
     },
 ];
 
@@ -83,7 +89,9 @@ async fn collect(
         profile: Profile {
             batch: BatchConfig {
                 max_points: load.points,
-                max_age: Duration::from_millis(load.flush_ms as u64),
+                // Each burst fills whole batches. Age cannot fire before the
+                // worker deadline, so even single-update frames must coalesce.
+                max_age: WORKER_TIMEOUT,
                 ..Default::default()
             },
             ..Profile::in_octets_only()
@@ -118,26 +126,21 @@ async fn collect(
     let mut remaining = load.ports * load.rounds;
     while remaining > 0 {
         match sub.step(publisher, "metrics").await? {
-            Event::Stored { points, .. }
-                if (1..=remaining.min(load.points)).contains(&points) =>
-            {
-                if load.updates_per_notif == load.points {
-                    ensure!(
-                        points == load.points,
-                        "device-{id}: expected {}-point batch, got {points}",
-                        load.points
-                    );
-                }
+            Event::Stored { points, .. } if points == load.points && points <= remaining => {
                 remaining -= points;
                 messages += 1;
             }
-            event => bail!("device-{id}: unexpected event {event:?}"),
+            event => bail!(
+                "device-{id}: expected {}-point batch, got {event:?}",
+                load.points
+            ),
         }
     }
     Ok(messages)
 }
 
-async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
+async fn native(setup: &mut Setup, load: Load) -> Result<Window> {
+    let started = SystemTime::now();
     let (ready, mut signals) = mpsc::channel(load.devices);
     let mut workers = JoinSet::new();
     for index in 0..load.workers {
@@ -183,6 +186,7 @@ async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
         setup.stream.info().await?.state.messages == load.devices as u64,
         "each target needs a confirmed snapshot"
     );
+    let snapshot_done = SystemTime::now();
     let epoch = setup.start()?;
     let mut confirmed = 0;
     while let Some(done) = workers.join_next().await {
@@ -192,11 +196,17 @@ async fn native(setup: &mut Setup, load: Load) -> Result<SystemTime> {
         setup.stream.info().await?.state.messages == confirmed,
         "stored count differs from publisher receipts"
     );
-    Ok(epoch)
+    let finished = SystemTime::now();
+    Ok(Window {
+        started,
+        snapshot_done,
+        epoch,
+        finished,
+    })
 }
 
 async fn timeout_worker(f: impl Future<Output = Result<u64>>) -> Result<u64> {
-    timeout(Duration::from_secs(75), f)
+    timeout(WORKER_TIMEOUT, f)
         .await
         .context("worker deadline")?
 }
@@ -207,14 +217,14 @@ async fn compare() -> Result<()> {
         println!("{load:?}");
         {
             let mut setup = Setup::new(load, "metrics").await?;
-            let epoch = native(&mut setup, load).await?;
+            let window = native(&mut setup, load).await?;
             setup.broker.check()?;
-            verify::stored(&mut setup.stream, load, epoch, false).await?;
+            verify::stored(&mut setup.stream, load, window, false).await?;
         }
         if let Some(bin) = reference.as_ref() {
             let mut setup = Setup::new(load, "telemetry").await?;
-            let epoch = setup.reference(load, bin).await?;
-            verify::stored(&mut setup.stream, load, epoch, true).await?;
+            let window = setup.reference(load, bin).await?;
+            verify::stored(&mut setup.stream, load, window, true).await?;
         }
     }
     Ok(())

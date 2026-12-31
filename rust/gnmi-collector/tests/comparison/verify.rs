@@ -3,17 +3,17 @@
 
 //! Decode each format independently. A matching message count alone can hide
 //! duplicate points, switched targets, early syncs and rounded 64-bit counters.
-use super::Load;
+use super::{Load, Window};
 use anyhow::{Context, Result, bail, ensure};
 use async_nats::jetstream::{consumer::pull::OrderedConfig, stream::Stream};
 use prost::Message;
 use serviceradar_gnmi_collector::gnmi::{
     SubscribeResponse, subscribe_response::Response, typed_value::Value,
 };
-use serviceradar_metric_proto::{MetricBatch, MetricValueType};
+use serviceradar_metric_proto::{MetricBatch, MetricKind, MetricTemporality, MetricValueType};
 use std::{
     collections::HashMap,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio_stream::StreamExt;
 
@@ -24,24 +24,37 @@ const NATIVE_SUBJECTS: [&str; 4] = [
     "metrics.v1.b026.gnmi.dGVzdA.cmVhZGVy.ZGV2aWNlLTM",
 ];
 
+fn unix_nanos(time: SystemTime) -> Result<u64> {
+    time.duration_since(UNIX_EPOCH)?
+        .as_nanos()
+        .try_into()
+        .context("timestamp overflows u64")
+}
+
+#[derive(Clone, Copy)]
+struct WindowNanos {
+    started: u64,
+    snapshot_done: u64,
+    finished: u64,
+}
+
 struct Counter {
     device: String,
     first: u64,
     seen: usize,
     synced: bool,
     ports: usize,
+    last_emitted_ns: u64,
 }
 
 impl Counter {
-    fn observe(&mut self, value: u64, time: u64, interface: &str) -> Result<usize> {
+    fn expected_value(&self) -> u64 {
+        self.first + self.seen as u64
+    }
+
+    fn observe(&mut self, time: u64, interface: &str) -> Result<usize> {
         let second = self.seen.div_ceil(self.ports);
         let port = 1 + self.seen.saturating_sub(1) % self.ports;
-        ensure!(
-            value == self.first + self.seen as u64,
-            "{}: wrong counter at sample {}: {value}",
-            self.device,
-            self.seen
-        );
         ensure!(
             interface == format!("port/{port}")
                 && time == 1_700_000_000_000_000_000 + second as u64 * 1_000_000_000,
@@ -53,50 +66,72 @@ impl Counter {
         Ok(second)
     }
 
-    fn native(&mut self, batch: MetricBatch, header: Option<&str>, load: Load) -> Result<usize> {
+    fn native(
+        &mut self,
+        batch: MetricBatch,
+        header: Option<&str>,
+        load: Load,
+        window: WindowNanos,
+        published_ns: u64,
+    ) -> Result<usize> {
         ensure!(
             !batch.ingress_id.is_empty() && header == Some(batch.ingress_id.as_str()),
             "missing or mismatched message ID"
         );
+        let (min_window_ns, max_window_ns) = if self.seen == 0 {
+            (window.started, window.snapshot_done)
+        } else {
+            (window.snapshot_done, window.finished)
+        };
+        let min_ingress_ns = min_window_ns.max(self.last_emitted_ns);
+        ensure!(
+            min_ingress_ns <= batch.ingress_timestamp_unix_nano
+                && batch.ingress_timestamp_unix_nano <= batch.emitted_at_unix_nano
+                && batch.emitted_at_unix_nano <= published_ns
+                && published_ns <= max_window_ns,
+            "{}: ingest timestamps out of window or order (ingress={}, emitted={}, published={}, window={}..={})",
+            self.device,
+            batch.ingress_timestamp_unix_nano,
+            batch.emitted_at_unix_nano,
+            published_ns,
+            min_ingress_ns,
+            max_window_ns
+        );
+        self.last_emitted_ns = batch.emitted_at_unix_nano;
         let resource = batch.resource.context("missing resource")?;
         let identity = batch.ingest_identity.context("missing ingest identity")?;
         ensure!(
-            resource.device_id == self.device
+            batch.schema_version == "serviceradar.metric.v1"
+                && resource.device_id == self.device
                 && resource.partition == "test"
                 && identity.source == "gnmi"
-                && identity.producer_id == "reader",
+                && identity.payload_kind == "serviceradar.metric.v1"
+                && identity.producer_id == "reader"
+                && identity.producer_kind == "collector"
+                && identity.attested_by.is_empty(),
             "incorrect attribution"
         );
         let [metric] = batch.metrics.as_slice() else {
             bail!("expected one metric")
         };
         ensure!(
-            metric.name == "gnmi.interface.in_octets",
-            "unexpected metric name"
+            metric.name == "gnmi.interface.in_octets"
+                && metric.metric_type == "gnmi"
+                && metric.kind() == MetricKind::Sum
+                && metric.temporality() == MetricTemporality::Cumulative
+                && metric.is_monotonic
+                && metric.unit == "By"
+                && metric.counter_width == 64
+                && metric.scale == 0.0,
+            "unexpected in-octets metric profile"
         );
-        let count = metric.points.len();
-        if self.seen == 0 {
-            ensure!(
-                count == 1,
-                "{}: expected 1-point snapshot batch, got {count}",
-                self.device
-            );
-        } else {
-            ensure!(
-                (1..=load.points).contains(&count),
-                "{}: batch size {count} outside 1..={}",
-                self.device,
-                load.points
-            );
-            if load.updates_per_notif == load.points {
-                ensure!(
-                    count == load.points,
-                    "{}: expected {}-point batch, got {count}",
-                    self.device,
-                    load.points
-                );
-            }
-        }
+        let expected_points = if self.seen == 0 { 1 } else { load.points };
+        ensure!(
+            metric.points.len() == expected_points,
+            "{}: expected {expected_points}-point batch, got {}",
+            self.device,
+            metric.points.len()
+        );
         let mut second = 0;
         for point in &metric.points {
             let [attr] = point.attributes.as_slice() else {
@@ -106,11 +141,15 @@ impl Counter {
                 attr.key == "interface" && point.raw_value_type() == MetricValueType::Uint64,
                 "wrong dimension or type"
             );
-            second = self.observe(
-                point.raw_value.parse()?,
-                point.observed_at_unix_nano,
-                &attr.value,
-            )?;
+            let expected = self.expected_value();
+            ensure!(
+                point.raw_value == expected.to_string() && point.value == expected as f64,
+                "{}: expected counter {expected}, got raw {:?} and double {:?}",
+                self.device,
+                point.raw_value,
+                point.value
+            );
+            second = self.observe(point.observed_at_unix_nano, &attr.value)?;
         }
         Ok(second)
     }
@@ -156,7 +195,13 @@ impl Counter {
             let Some(Value::UintVal(value)) = update.val.and_then(|v| v.value) else {
                 bail!("expected unsigned counter")
             };
-            second = self.observe(value, notification.timestamp.try_into()?, interface)?;
+            ensure!(
+                value == self.expected_value(),
+                "{}: wrong counter at sample {}: {value}",
+                self.device,
+                self.seen
+            );
+            second = self.observe(notification.timestamp.try_into()?, interface)?;
         }
         Ok(second)
     }
@@ -165,9 +210,19 @@ impl Counter {
 pub async fn stored(
     stream: &mut Stream,
     load: Load,
-    epoch: SystemTime,
+    window: Window,
     reference: bool,
 ) -> Result<()> {
+    let window_ns = WindowNanos {
+        started: unix_nanos(window.started)?,
+        snapshot_done: unix_nanos(window.snapshot_done)?,
+        finished: unix_nanos(window.finished)?,
+    };
+    ensure!(
+        window_ns.started <= window_ns.snapshot_done
+            && window_ns.snapshot_done <= window_ns.finished,
+        "invalid collection window"
+    );
     let before = stream.info().await?.state.clone();
     ensure!(
         before.first_sequence == 1 && before.last_sequence == before.messages,
@@ -181,21 +236,12 @@ pub async fn stored(
             "expected {expected_messages} reference messages, stored {}",
             before.messages
         );
-    } else if load.updates_per_notif == load.points {
+    } else {
         let expected_messages =
             (load.devices * (1 + load.rounds * (load.ports / load.points))) as u64;
         ensure!(
             before.messages == expected_messages,
             "expected {expected_messages} native messages, stored {}",
-            before.messages
-        );
-    } else {
-        let min_messages =
-            (load.devices * (1 + (load.rounds * load.ports).div_ceil(load.points))) as u64;
-        let max_messages = (load.devices * (1 + load.rounds * load.ports)) as u64;
-        ensure!(
-            (min_messages..=max_messages).contains(&before.messages),
-            "stored {} native messages outside {min_messages}..={max_messages}",
             before.messages
         );
     }
@@ -219,6 +265,7 @@ pub async fn stored(
                 seen: 0,
                 synced: false,
                 ports: load.ports,
+                last_emitted_ns: 0,
             },
         );
     }
@@ -239,15 +286,34 @@ pub async fn stored(
             .get_mut(msg.subject.as_str())
             .context("unexpected subject")?;
         let first_round = counter.seen.saturating_sub(1) / load.ports;
+        let published = SystemTime::from(info.published);
+        let published_ns = unix_nanos(published)?;
         let last = if reference {
-            counter.reference(SubscribeResponse::decode(msg.payload.clone())?, load)?
+            let last = counter.reference(SubscribeResponse::decode(msg.payload.clone())?, load)?;
+            let (min_ns, max_ns) = if last == 0 {
+                (window_ns.started, window_ns.snapshot_done)
+            } else {
+                (window_ns.snapshot_done, window_ns.finished)
+            };
+            ensure!(
+                (min_ns..=max_ns).contains(&published_ns),
+                "{}: reference publish timestamp {published_ns} outside {min_ns}..={max_ns}",
+                counter.device
+            );
+            last
         } else {
             let header = msg
                 .headers
                 .as_ref()
                 .and_then(|h| h.get("Nats-Msg-Id"))
                 .map(|h| h.as_str());
-            counter.native(MetricBatch::decode(msg.payload.clone())?, header, load)?
+            counter.native(
+                MetricBatch::decode(msg.payload.clone())?,
+                header,
+                load,
+                window_ns,
+                published_ns,
+            )?
         };
         ensure!(last <= load.rounds, "extra point");
         for (r, lag) in latencies
@@ -256,8 +322,7 @@ pub async fn stored(
             .take(last)
             .skip(first_round)
         {
-            let elapsed = SystemTime::from(info.published)
-                .duration_since(epoch + Duration::from_secs(r as u64))?;
+            let elapsed = published.duration_since(window.epoch + Duration::from_secs(r as u64))?;
             *lag = (*lag).max(elapsed.as_micros());
         }
     }
