@@ -261,9 +261,10 @@ To get a refresh token:
 
 Give users the public HTTPS address of the installation, including any
 nonstandard port and path prefix, such as `https://radar.example.com:8443/ops`.
-They can enter it manually in the Flutter app even if the web app does
-not offer a setup code. See the [mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
-for scanning and browser approval.
+Use the final address. The Flutter app does not follow HTTP redirects for
+discovery or API requests. Browser sign-in can still redirect to your
+identity provider. See the [mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
+for manual entry, scanning and browser approval.
 
 For private installations, make sure the phone can reach the address on
 the local network or VPN. The certificate must cover that exact host name

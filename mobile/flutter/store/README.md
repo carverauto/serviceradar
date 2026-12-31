@@ -72,6 +72,10 @@ denial, backgrounding and the permission explanation on release devices.
 
 ## Android (Google Play Store)
 
+Use the build JDK selected in the [Mobile Flutter workflow](../../../.github/workflows/mobile-flutter.yml)
+so CameraX lint can run. Keep the app's [Java and Kotlin targets](../android/app/build.gradle.kts)
+unchanged.
+
 1. Create an upload keystore outside the repository (or in a gitignored path)
    and either:
    - Copy `android/key.properties.template` to `android/key.properties`
