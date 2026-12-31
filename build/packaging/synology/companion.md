@@ -143,11 +143,18 @@ its UID and assign [both monitoring workloads](README.md#optional-native-agent-o
    and new results from both workloads. The separate collector should
    continue refreshing its snapshot during the stop.
 
-If a pending candidate fails to confirm before its activation deadline
-or fails three consecutive starts, the supervisor can restore the previous
-executable. Check the rollout error and active version before retrying.
+The supervisor restores the previous executable if the candidate exits
+three times without gateway confirmation or misses its activation deadline.
+If the deadline passes during a retry delay, the supervisor skips the
+retry and rolls back. A run of at least one minute resets the failure
+count only for a confirmed release. Check the rollout error and active
+version before retrying.
+
 Repeated crashes without a pending release leave the package stopped.
 Recover the gateway or repair the configuration and start it explicitly.
+Stopping the companion in Package Center also stops automatic retries
+until you start it again.
+
 Keep the private directory intact. The seed initializes a new runtime
 only. Upgrading the companion SPK preserves the active agent. If the
 updater digest changes, stop the companion and have an administrator
