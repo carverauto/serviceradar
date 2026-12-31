@@ -306,10 +306,11 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
     end
   end
 
+  # Always started on the coordinator; BumblebeeCatalogRefreshWorker gates
+  # scheduling and execution on RuntimeFeatureSettingsRuntime so operators can
+  # toggle refresh live without restarting core-elx.
   defp bumblebee_catalog_scheduler_child do
-    if enabled?("BUMBLEBEE_CATALOG_REFRESH_ENABLED", :bumblebee_catalog_refresh_enabled, false) do
-      ServiceRadar.Inventory.BumblebeeCatalogScheduler
-    end
+    ServiceRadar.Inventory.BumblebeeCatalogScheduler
   end
 
   defp cli_auth_scheduler_child do

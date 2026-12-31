@@ -131,14 +131,10 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   end
 
   defp object_store_retention_entries(fetch) do
-    if truthy?(fetch, "OBJECT_STORE_RETENTION_ENABLED", "true") do
-      [
-        {env_or_default(fetch, "OBJECT_STORE_RETENTION_CRON", "0 3 * * *"),
-         ObjectStoreRetentionWorker, args: %{"enabled" => true}, queue: :maintenance}
-      ]
-    else
-      []
-    end
+    [
+      {env_or_default(fetch, "OBJECT_STORE_RETENTION_CRON", "0 3 * * *"),
+       ObjectStoreRetentionWorker, args: %{}, queue: :maintenance}
+    ]
   end
 
   defp capacity_forecasting_entries(fetch) do

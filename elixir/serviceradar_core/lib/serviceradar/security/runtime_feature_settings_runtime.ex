@@ -17,6 +17,7 @@ defmodule ServiceRadar.Security.RuntimeFeatureSettingsRuntime do
   use GenServer
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Observability.GeoIP
   alias ServiceRadar.Security.RuntimeFeatureSettings
   alias ServiceRadar.Security.RuntimeFeatureSettings.Notifier
 
@@ -125,10 +126,16 @@ defmodule ServiceRadar.Security.RuntimeFeatureSettingsRuntime do
   """
   @spec put_record(struct() | map() | nil) :: :ok
   def put_record(record) do
+    previous_geoip_city = value(:geolite_city_enabled)
     overrides = RuntimeFeatureSettings.overrides_from_record(record)
     meta = meta_from_record(record)
     safe_insert({@overrides_key, overrides})
     safe_insert({@meta_key, meta})
+
+    if value(:geolite_city_enabled) != previous_geoip_city do
+      sync_geoip_city()
+    end
+
     :ok
   end
 
@@ -252,6 +259,14 @@ defmodule ServiceRadar.Security.RuntimeFeatureSettingsRuntime do
 
   defp pubsub_available? do
     is_pid(Process.whereis(ServiceRadar.PubSub))
+  end
+
+  defp sync_geoip_city do
+    GeoIP.sync_city_database()
+  rescue
+    error ->
+      Logger.debug("RuntimeFeatureSettingsRuntime GeoIP sync error: #{Exception.message(error)}")
+      :ok
   end
 
   defp safe_lookup(key) do

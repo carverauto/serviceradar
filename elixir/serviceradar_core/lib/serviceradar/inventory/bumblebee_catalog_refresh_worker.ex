@@ -21,6 +21,7 @@ defmodule ServiceRadar.Inventory.BumblebeeCatalogRefreshWorker do
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.OutboundFeedPolicy
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.SweepJobs.ObanSupport
 
   require Logger
@@ -536,8 +537,15 @@ defmodule ServiceRadar.Inventory.BumblebeeCatalogRefreshWorker do
   end
 
   defp enabled?(config) do
-    Keyword.get(config, :enabled, false) ||
-      System.get_env("BUMBLEBEE_CATALOG_REFRESH_ENABLED", "false") in ~w(true 1 yes on)
+    case RuntimeFeatureSettingsRuntime.describe(:bumblebee_catalog_refresh_enabled) do
+      %{db_override: override, effective_enabled: effective} when is_boolean(override) ->
+        effective
+
+      _ ->
+        Keyword.get(config, :enabled, false) ||
+          RuntimeFeatureSettingsRuntime.enabled?(:bumblebee_catalog_refresh_enabled) ||
+          System.get_env("BUMBLEBEE_CATALOG_REFRESH_ENABLED", "false") in ~w(true 1 yes on)
+    end
   end
 
   defp config, do: Application.get_env(:serviceradar_core, __MODULE__, [])

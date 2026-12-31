@@ -18,14 +18,15 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetentionWorker do
     unique: [period: :infinity, states: :incomplete]
 
   alias ServiceRadar.Jobs.CronChain
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Dashboards.PackageRetention
 
   require Logger
 
-  @doc "The cron expression this job runs by, or `nil` while it is disabled."
-  @spec schedule() :: String.t() | nil
-  def schedule, do: if(config(:enabled?, false), do: config(:cron, "0 4 * * *"))
+  @doc "The cron expression this job runs by; execution gates on runtime feature settings."
+  @spec schedule() :: String.t()
+  def schedule, do: config(:cron, "0 4 * * *")
 
   @doc "Inserts the next scheduled run unless one is pending. Does nothing while disabled."
   @spec ensure_scheduled() ::
@@ -85,7 +86,13 @@ defmodule ServiceRadarWebNG.Dashboards.PackageRetentionWorker do
     end
   end
 
-  defp enabled?(args), do: bool_arg(args, "enabled", config(:enabled?, false))
+  defp enabled?(args) do
+    bool_arg(
+      args,
+      "enabled",
+      RuntimeFeatureSettingsRuntime.enabled?(:dashboard_package_retention_enabled)
+    )
+  end
 
   defp manual_args(opts) do
     %{"enabled" => true, "manual" => true}

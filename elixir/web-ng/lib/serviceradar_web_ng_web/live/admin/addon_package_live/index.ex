@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
   alias ServiceRadarWebNG.Plugins.NativeAddonImporter
   alias ServiceRadarWebNG.Plugins.NativeAddonSync
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -45,6 +46,7 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "plugins.view") do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
       packages = list_addon_packages(scope)
       release_options = combined_release_options([], packages)
 
@@ -52,6 +54,10 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
        socket
        |> assign(:can_assign_addons, RBAC.can?(scope, "plugins.assign"))
        |> assign(:can_review_addons, RBAC.can?(scope, "settings.plugins.manage"))
+       |> assign(
+         :runtime_toggles,
+         RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [:native_addon_auto_sync])
+       )
        |> assign(:page_title, "Add-ons")
        |> assign(:current_path, nil)
        |> assign(:addons_base_path, "/settings/agents/addons")
@@ -137,6 +143,15 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :runtime_toggles,
+       RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [:native_addon_auto_sync])
+     )}
+  end
+
   def handle_info(:load_first_party_addon_catalog, socket) do
     {:noreply, load_first_party_catalog(socket)}
   end
@@ -196,6 +211,27 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
   end
 
   @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :artifact_sync,
+      "settings.plugins.manage",
+      key,
+      enabled,
+      [:native_addon_auto_sync]
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(
+      socket,
+      :artifact_sync,
+      "settings.plugins.manage",
+      key,
+      [:native_addon_auto_sync]
+    )
+  end
+
   def handle_event("refresh", _params, socket) do
     packages = list_addon_packages(socket.assigns.current_scope)
 
@@ -585,6 +621,14 @@ defmodule ServiceRadarWebNGWeb.Admin.AddonPackageLive.Index do
             <.icon name="hero-arrow-path" class="size-4" /> Refresh
           </.ui_button>
         </div>
+
+        <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+          id="native-addon-sync-runtime-toggles"
+          title="Native Add-on Auto-Sync"
+          description="Control automatic background checks and imports of signed first-party native add-on releases without restarting web-ng."
+          toggles={@runtime_toggles}
+          writable={@can_review_addons}
+        />
 
         <% catalog_rows =
           combined_catalog_rows(

@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive do
   alias ServiceRadar.Inventory.DeviceCleanupSettings
   alias ServiceRadar.Inventory.DeviceCleanupWorker
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.InventoryCleanupLive.Form, as: CleanupForm
   alias ServiceRadarWebNGWeb.Settings.Shell
 
@@ -25,10 +26,13 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, @permission) do
+      RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
       socket =
         socket
         |> assign(:page_title, "Inventory Cleanup")
         |> assign(:current_path, @current_path)
+        |> assign(:runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:identity_policy))
 
       # Reading (and on first use creating) the settings row waits for the
       # connected mount.
@@ -46,12 +50,31 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive do
   end
 
   @impl true
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply, assign(socket, :runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:identity_policy))}
+  end
+
+  @impl true
   def handle_event(event, params, socket) do
     if RBAC.can?(socket.assigns.current_scope, @permission) do
       authorized_event(event, params, socket)
     else
       {:noreply, put_flash(socket, :error, "Not authorized")}
     end
+  end
+
+  defp authorized_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :identity_policy,
+      @permission,
+      key,
+      enabled
+    )
+  end
+
+  defp authorized_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(socket, :identity_policy, @permission, key)
   end
 
   defp authorized_event("validate_cleanup_settings", %{"cleanup" => params}, socket) do
@@ -104,13 +127,21 @@ defmodule ServiceRadarWebNGWeb.Settings.InventoryCleanupLive do
         palette={@settings_palette}
         stats={@settings_stats}
       >
-        <CleanupForm.render :if={@loaded?} form={@form} settings={@settings} />
-        <div
-          :if={not @loaded?}
-          id="inventory-cleanup-loading"
-          class="rounded-xl border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
-        >
-          Loading inventory cleanup settings…
+        <div class="space-y-6">
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="identity-policy-runtime-toggles"
+            title="Identity & Sighting Policy"
+            description="Control sightings-only mode, automatic promotion, fingerprinting, and topology endpoint identity promotion live across cluster nodes."
+            toggles={@runtime_toggles}
+          />
+          <CleanupForm.render :if={@loaded?} form={@form} settings={@settings} />
+          <div
+            :if={not @loaded?}
+            id="inventory-cleanup-loading"
+            class="rounded-xl border border-sr-line bg-sr-surface p-6 text-sm text-sr-muted"
+          >
+            Loading inventory cleanup settings…
+          </div>
         </div>
       </Shell.settings_chrome>
     </Layouts.app>

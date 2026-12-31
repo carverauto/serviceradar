@@ -7,7 +7,9 @@ defmodule ServiceRadarWebNGWeb.Api.RuntimeFeatureSettingsControllerTest do
   alias ServiceRadar.Security.RuntimeFeatureSettings
   alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Dashboards.PackageRetentionWorker
   alias ServiceRadarWebNGWeb.Api.RuntimeFeatureSettingsController
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
 
   @moduletag :db_free
 
@@ -153,6 +155,46 @@ defmodule ServiceRadarWebNGWeb.Api.RuntimeFeatureSettingsControllerTest do
       assert RuntimeFeatureSettings.permissions_for_group(group) != []
       assert RuntimeFeatureSettings.update_action_for_group(group)
     end
+  end
+
+  test "load_toggles/2 slices shared groups per settings page" do
+    addon_toggles =
+      RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [:native_addon_auto_sync])
+
+    assert Enum.map(addon_toggles, & &1.key) == ["native_addon_auto_sync"]
+
+    plugin_toggles =
+      RuntimeFeatureTogglesComponents.load_toggles(:artifact_sync, [
+        :first_party_plugin_auto_sync
+      ])
+
+    assert Enum.map(plugin_toggles, & &1.key) == ["first_party_plugin_auto_sync"]
+  end
+
+  test "PackageRetentionWorker keeps cron schedule when disabled and skips perform via runtime override" do
+    orig = Application.get_env(:serviceradar_web_ng, :dashboard_package_retention)
+
+    on_exit(fn ->
+      if is_nil(orig),
+        do: Application.delete_env(:serviceradar_web_ng, :dashboard_package_retention),
+        else: Application.put_env(:serviceradar_web_ng, :dashboard_package_retention, orig)
+
+      RuntimeFeatureSettingsRuntime.put_record(nil)
+    end)
+
+    if is_nil(Process.whereis(RuntimeFeatureSettingsRuntime)) do
+      start_supervised!(RuntimeFeatureSettingsRuntime)
+    end
+
+    Application.put_env(:serviceradar_web_ng, :dashboard_package_retention,
+      enabled?: false,
+      cron: "15 4 * * *"
+    )
+
+    assert PackageRetentionWorker.schedule() == "15 4 * * *"
+
+    RuntimeFeatureSettingsRuntime.put_record(%{dashboard_package_retention_enabled: false})
+    assert :ok = PackageRetentionWorker.perform(%Oban.Job{args: %{}})
   end
 
   defp scope_with_permissions(permissions) do

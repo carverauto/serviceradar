@@ -875,12 +875,38 @@ defmodule ServiceRadar.Security.RuntimeFeatureSettings do
   defp geolite_city_source_path do
     case Application.get_env(:serviceradar_core, :geolite_databases, []) do
       dbs when is_list(dbs) ->
-        Enum.find_value(dbs, fn entry ->
-          if geolite_city_entry?(entry), do: Map.get(entry, :source) || Map.get(entry, "source")
-        end)
+        explicit =
+          Enum.find_value(dbs, fn entry ->
+            if geolite_city_entry?(entry), do: Map.get(entry, :source) || Map.get(entry, "source")
+          end)
+
+        explicit || inferred_geolite_city_source(dbs) || configured_geolite_dir_city_path()
+
+      _ ->
+        configured_geolite_dir_city_path()
+    end
+  end
+
+  defp inferred_geolite_city_source(dbs) do
+    Enum.find_value(dbs, fn
+      entry when is_map(entry) ->
+        case Map.get(entry, :source) || Map.get(entry, "source") do
+          source when is_binary(source) and source != "" ->
+            Path.join(Path.dirname(source), "GeoLite2-City.mmdb")
+
+          _ ->
+            nil
+        end
 
       _ ->
         nil
+    end)
+  end
+
+  defp configured_geolite_dir_city_path do
+    case Application.get_env(:serviceradar_core, :geolite_mmdb_dir) do
+      dir when is_binary(dir) and dir != "" -> Path.join(dir, "GeoLite2-City.mmdb")
+      _ -> nil
     end
   end
 end

@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
   alias ServiceRadar.Analytics.StarRocks.RetentionSettings
   alias ServiceRadar.Observability.WarehouseRetentionNotifier
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.RuntimeFeatureTogglesComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @path "/settings/data-retention"
@@ -102,6 +103,10 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
         |> assign(:page_title, "Data retention")
         |> assign(:current_path, @path)
         |> assign(:can_manage?, can_manage?)
+        |> assign(
+          :runtime_toggles,
+          RuntimeFeatureTogglesComponents.load_toggles(:artifact_retention)
+        )
         |> assign(:warehouse_enabled?, warehouse_enabled?)
         |> assign(:entries, [])
         |> assign(:drafts, %{})
@@ -113,6 +118,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
         |> assign(:applier_health, initial_health)
 
       if connected?(socket) do
+        RuntimeFeatureTogglesComponents.subscribe_if_connected(socket)
+
         try do
           Phoenix.PubSub.subscribe(ServiceRadar.PubSub, WarehouseRetentionNotifier.topic())
         rescue
@@ -132,6 +139,25 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
   end
 
   @impl true
+  def handle_event("set_runtime_toggle", %{"key" => key, "enabled" => enabled}, socket) do
+    RuntimeFeatureTogglesComponents.handle_set_event(
+      socket,
+      :artifact_retention,
+      "settings.data_retention.manage",
+      key,
+      enabled
+    )
+  end
+
+  def handle_event("reset_runtime_toggle", %{"key" => key}, socket) do
+    RuntimeFeatureTogglesComponents.handle_reset_event(
+      socket,
+      :artifact_retention,
+      "settings.data_retention.manage",
+      key
+    )
+  end
+
   def handle_event("validate", %{"dataset" => dataset, "days" => days}, socket) do
     {:noreply,
      socket
@@ -172,6 +198,15 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
     else
       {:noreply, socket}
     end
+  end
+
+  def handle_info({:runtime_feature_settings_updated, _payload}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :runtime_toggles,
+       RuntimeFeatureTogglesComponents.load_toggles(:artifact_retention)
+     )}
   end
 
   def handle_info({:warehouse_retention_changed, _dataset}, socket) do
@@ -288,6 +323,14 @@ defmodule ServiceRadarWebNGWeb.Settings.DataRetentionLive do
         stats={@settings_stats}
       >
         <section class="space-y-4">
+          <RuntimeFeatureTogglesComponents.runtime_feature_toggle_card
+            id="artifact-retention-runtime-toggles"
+            title="Artifact & Package Retention"
+            description="Control scheduled JetStream object store cleanup (including dry-run mode) and dashboard package retention without restarting pods."
+            toggles={@runtime_toggles}
+            writable={@can_manage?}
+          />
+
           <div>
             <div class="flex flex-wrap items-center justify-between gap-2">
               <h1 class="text-xl font-semibold">Data retention</h1>

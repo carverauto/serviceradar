@@ -221,24 +221,18 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_first_party_plugin_sync_scheduler(children) do
-    config = Application.get_env(:serviceradar_web_ng, :first_party_plugin_import, [])
-
-    if Keyword.get(config, :auto_sync_enabled, false) do
-      # A new release's plugin index must not wait for the next hourly tick:
-      # once supervision is up, a changed SERVICERADAR_RELEASE_VERSION triggers
-      # the sync immediately. The task never blocks boot; failures are logged
-      # by the worker.
-      children ++
-        [
-          ServiceRadarWebNG.Plugins.FirstPartySyncScheduler,
-          version_sync_task(
-            :first_party_plugin_version_sync,
-            ServiceRadarWebNG.Plugins.FirstPartySyncWorker
-          )
-        ]
-    else
-      children
-    end
+    # Started unconditionally so operators can toggle first_party_plugin_auto_sync
+    # live in Settings without restarting web-ng. The worker checks
+    # RuntimeFeatureSettingsRuntime.enabled?/1 before syncing or running the
+    # version-change task.
+    children ++
+      [
+        ServiceRadarWebNG.Plugins.FirstPartySyncScheduler,
+        version_sync_task(
+          :first_party_plugin_version_sync,
+          ServiceRadarWebNG.Plugins.FirstPartySyncWorker
+        )
+      ]
   end
 
   # A one-shot task that asks a sync worker to run if the release version changed. The
@@ -253,17 +247,15 @@ defmodule ServiceRadarWebNG.Application do
   end
 
   defp maybe_add_native_addon_sync_scheduler(children) do
-    config = Application.get_env(:serviceradar_web_ng, :native_addon_import, [])
-
-    if Keyword.get(config, :auto_sync_enabled, false) do
-      children ++
-        [
-          ServiceRadarWebNG.Plugins.NativeAddonSyncScheduler,
-          version_sync_task(:native_addon_version_sync, ServiceRadarWebNG.Plugins.NativeAddonSyncWorker)
-        ]
-    else
-      children
-    end
+    # Started unconditionally so operators can toggle native_addon_auto_sync
+    # live in Settings without restarting web-ng. The worker checks
+    # RuntimeFeatureSettingsRuntime.enabled?/1 before syncing or running the
+    # version-change task.
+    children ++
+      [
+        ServiceRadarWebNG.Plugins.NativeAddonSyncScheduler,
+        version_sync_task(:native_addon_version_sync, ServiceRadarWebNG.Plugins.NativeAddonSyncWorker)
+      ]
   end
 
   defp maybe_add_first_party_dashboard_seeder(children) do

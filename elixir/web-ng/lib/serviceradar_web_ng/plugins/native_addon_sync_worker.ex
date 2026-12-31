@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.SweepJobs.ObanSupport
   alias ServiceRadarWebNG.Plugins.FirstPartyReleaseClient
   alias ServiceRadarWebNG.Plugins.NativeAddonImporter
@@ -576,7 +577,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   end
 
   defp auto_sync_enabled? do
-    Keyword.get(config(), :auto_sync_enabled, false)
+    RuntimeFeatureSettingsRuntime.enabled?(:native_addon_auto_sync)
   end
 
   defp repo_url(args) do

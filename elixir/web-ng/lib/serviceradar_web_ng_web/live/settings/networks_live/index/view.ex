@@ -47,6 +47,20 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View do
         </div>
 
         <%= if discovery_action?(@live_action) do %>
+          <div
+            id="discovery-identity-policy-link"
+            class="rounded-lg border border-sr-line bg-sr-surface px-4 py-3 text-xs text-sr-muted flex flex-wrap items-center justify-between gap-2"
+          >
+            <span>
+              Topology endpoint identity promotion and sighting promotion policies are managed in Inventory Cleanup.
+            </span>
+            <.link
+              navigate={~p"/settings/networks/inventory-cleanup"}
+              class="font-medium text-sr-brand hover:underline"
+            >
+              Manage identity policy &rarr;
+            </.link>
+          </div>
           <Discovery.render
             jobs={@mapper_jobs}
             show_form={@show_mapper_form}

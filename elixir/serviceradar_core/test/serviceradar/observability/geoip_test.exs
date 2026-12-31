@@ -3,7 +3,9 @@ defmodule ServiceRadar.Observability.GeoIPTest do
 
   import ExUnit.CaptureLog
 
+  alias Geolix.Adapter.MMDB2
   alias ServiceRadar.Observability.GeoIP
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
 
   @moduletag :db_free
   @loaded_key {GeoIP, :geolix_loaded}
@@ -11,13 +13,21 @@ defmodule ServiceRadar.Observability.GeoIPTest do
   setup do
     previous_geolix = Application.get_env(:geolix, :databases)
     previous_candidates = Application.get_env(:serviceradar_core, :geolite_databases)
+    previous_dir = Application.get_env(:serviceradar_core, :geolite_mmdb_dir)
+
+    if is_nil(Process.whereis(RuntimeFeatureSettingsRuntime)) do
+      start_supervised!(RuntimeFeatureSettingsRuntime)
+    end
 
     on_exit(fn ->
       restore_env(:geolix, :databases, previous_geolix)
       restore_env(:serviceradar_core, :geolite_databases, previous_candidates)
+      restore_env(:serviceradar_core, :geolite_mmdb_dir, previous_dir)
+      RuntimeFeatureSettingsRuntime.put_record(nil)
       :persistent_term.erase(@loaded_key)
     end)
 
+    RuntimeFeatureSettingsRuntime.put_record(nil)
     :persistent_term.erase(@loaded_key)
     :ok
   end
@@ -72,8 +82,43 @@ defmodule ServiceRadar.Observability.GeoIPTest do
     assert log =~ source
   end
 
+  test "sync_city_database/0 unloads city db on disable and tolerates missing file on enable" do
+    dir = Path.join(System.tmp_dir!(), "geoip-sync-#{System.unique_integer([:positive])}")
+    city_path = Path.join(dir, "GeoLite2-City.mmdb")
+    asn_path = Path.join(dir, "GeoLite2-ASN.mmdb")
+
+    Application.put_env(:serviceradar_core, :geolite_databases, [
+      %{id: :geolite2_asn, adapter: MMDB2, source: asn_path}
+    ])
+
+    Application.put_env(:geolix, :databases, [
+      %{id: :geolite2_city, adapter: MMDB2, source: city_path}
+    ])
+
+    RuntimeFeatureSettingsRuntime.put_record(%{geolite_city_enabled: true})
+    assert :ok = GeoIP.sync_city_database()
+    refute GeoIP.city_enabled?()
+    refute Enum.any?(Application.get_env(:geolix, :databases, []), &(&1[:id] == :geolite2_city))
+
+    RuntimeFeatureSettingsRuntime.put_record(%{geolite_city_enabled: false})
+    assert :ok = GeoIP.sync_city_database()
+    refute GeoIP.city_enabled?()
+    refute Enum.any?(Application.get_env(:geolix, :databases, []), &(&1[:id] == :geolite2_city))
+  end
+
+  test "city_database_spec/0 derives GeoLite2-City.mmdb beside sibling databases" do
+    dir = "/var/lib/serviceradar/geoip-test"
+
+    Application.put_env(:serviceradar_core, :geolite_databases, [
+      %{id: :geolite2_asn, adapter: MMDB2, source: Path.join(dir, "GeoLite2-ASN.mmdb")}
+    ])
+
+    assert %{id: :geolite2_city, source: expected} = GeoIP.city_database_spec()
+    assert expected == Path.join(dir, "GeoLite2-City.mmdb")
+  end
+
   defp configure_database(id, source) do
-    databases = [%{id: id, adapter: Geolix.Adapter.MMDB2, source: source}]
+    databases = [%{id: id, adapter: MMDB2, source: source}]
     Application.put_env(:geolix, :databases, databases)
     Application.put_env(:serviceradar_core, :geolite_databases, databases)
   end

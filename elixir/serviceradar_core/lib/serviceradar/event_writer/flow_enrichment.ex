@@ -17,6 +17,7 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   alias ServiceRadar.PrefixTags.ThreatIntelSource
   alias ServiceRadar.ReferenceData.ServicePorts
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.Types.Cidr
 
   require Logger
@@ -202,14 +203,15 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   @doc """
   Whether prefix-tag enrichment is enabled.
 
-  Controlled by Application env `:prefix_tag_enrichment_enabled` (default false).
-  Keep off until `prefix_tag` migrations are applied everywhere EventWriter
-  inserts; enabling with a pre-migration schema fails inserts. Fail-open when
-  enabled: lookup errors / empty tries leave rows untagged.
+  Reads from `ServiceRadar.Security.RuntimeFeatureSettingsRuntime` (ETS-backed
+  CNPG override, falling back to Application env `:prefix_tag_enrichment_enabled`,
+  default false). Keep off until `prefix_tag` migrations are applied everywhere
+  EventWriter inserts; enabling with a pre-migration schema fails inserts.
+  Fail-open when enabled: lookup errors / empty tries leave rows untagged.
   """
   @spec prefix_tag_enrichment_enabled?() :: boolean()
   def prefix_tag_enrichment_enabled? do
-    Application.get_env(:serviceradar_core, :prefix_tag_enrichment_enabled, false) == true
+    RuntimeFeatureSettingsRuntime.enabled?(:prefix_tag_enrichment_enabled)
   end
 
   @doc false
@@ -368,11 +370,12 @@ defmodule ServiceRadar.EventWriter.FlowEnrichment do
   @doc """
   Whether geo-derived tags (`geo:country:`, `geo:asn:`) are merged into the
   prefix-tag columns. Uses the resident Geolix MMDB; never imports MMDB into
-  the trie. Default false.
+  the trie. Reads from `ServiceRadar.Security.RuntimeFeatureSettingsRuntime`
+  (default false).
   """
   @spec geo_tag_derivation_enabled?() :: boolean()
   def geo_tag_derivation_enabled? do
-    Application.get_env(:serviceradar_core, :geo_tag_derivation_enabled, false) == true
+    RuntimeFeatureSettingsRuntime.enabled?(:geo_tag_derivation_enabled)
   end
 
   @doc false

@@ -10,6 +10,7 @@ defmodule ServiceRadar.ObjectStore.RetentionWorker do
 
   alias ServiceRadar.ObjectStore.NativeAddonArtifactRetention
   alias ServiceRadar.ObjectStore.ReleaseArtifactRetention
+  alias ServiceRadar.Security.RuntimeFeatureSettingsRuntime
   alias ServiceRadar.SweepJobs.ObanSupport
 
   require Logger
@@ -32,7 +33,12 @@ defmodule ServiceRadar.ObjectStore.RetentionWorker do
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
     if enabled?(args) do
-      dry_run? = bool_arg(args, "dry_run", config(:dry_run?, true))
+      dry_run? =
+        bool_arg(
+          args,
+          "dry_run",
+          RuntimeFeatureSettingsRuntime.value(:object_store_retention_dry_run)
+        )
 
       keep_latest =
         int_arg(args, "agent_release_keep_latest", config(:agent_release_keep_latest, 5))
@@ -86,7 +92,11 @@ defmodule ServiceRadar.ObjectStore.RetentionWorker do
   end
 
   defp enabled?(args) do
-    bool_arg(args, "enabled", config(:enabled?, false))
+    bool_arg(
+      args,
+      "enabled",
+      RuntimeFeatureSettingsRuntime.enabled?(:object_store_retention_enabled)
+    )
   end
 
   defp config(key, default) do
