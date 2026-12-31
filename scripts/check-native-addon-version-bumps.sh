@@ -111,6 +111,7 @@ flow-collector
 bmp-collector
 trapd
 log-collector
+nats-leaf
 EOF
 }
 
@@ -132,6 +133,7 @@ manifest_path() {
     bmp-collector) echo "addons/bmp-collector/addon.yaml" ;;
     trapd) echo "addons/trapd/addon.yaml" ;;
     log-collector) echo "addons/log-collector/addon.yaml" ;;
+    nats-leaf) echo "addons/nats-leaf/addon.yaml" ;;
     *) return 1 ;;
   esac
 }
@@ -293,6 +295,11 @@ path_belongs_to_addon() {
         rust/jetstream-push/src/*.rs|rust/jetstream-push/BUILD.bazel|rust/jetstream-push/Cargo.toml) return 0 ;;
       esac
       ;;
+    nats-leaf)
+      case "${path}" in
+        addons/nats-leaf/*|go/cmd/nats-leaf-addon/*) return 0 ;;
+      esac
+      ;;
   esac
 
   return 1
@@ -356,6 +363,78 @@ inventory_stanza_changed() {
   [[ "${base_stanza}" != "${head_stanza}" ]]
 }
 
+nats_server_stanzas() {
+  local ref="$1" module_data
+  if ! module_data="$(git_show_optional "${ref}" "MODULE.bazel")"; then
+    return 1
+  fi
+  if [[ -z "${module_data}" ]]; then
+    return 0
+  fi
+  MODULE_DATA="${module_data}" python3 - <<'PY'
+import os
+import re
+
+text = os.environ["MODULE_DATA"]
+blocks = []
+for match in re.finditer(r'http_archive\s*\(', text):
+    start = match.start()
+    depth = 0
+    end = start
+    in_triple = None
+    in_str = None
+    i = match.end() - 1
+    while i < len(text):
+        if in_triple:
+            if text.startswith(in_triple, i):
+                in_triple = None
+                i += 3
+                continue
+            i += 1
+            continue
+        if in_str:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == in_str:
+                in_str = None
+            i += 1
+            continue
+        if text.startswith('"""', i) or text.startswith("'''", i):
+            in_triple = text[i : i + 3]
+            i += 3
+            continue
+        ch = text[i]
+        if ch in ('"', "'"):
+            in_str = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+        i += 1
+    if end > start:
+        block = text[start:end]
+        name_match = re.search(r'name\s*=\s*"(nats_server_linux_[^"]+)"', block)
+        if name_match:
+            blocks.append((name_match.group(1), block))
+
+blocks.sort(key=lambda item: item[0])
+for name, block in blocks:
+    print(f"=== {name} ===")
+    print(block)
+PY
+}
+
+nats_server_stanzas_changed() {
+  local base_stanzas head_stanzas
+  base_stanzas="$(nats_server_stanzas "${BASE_REF}")" || exit 1
+  head_stanzas="$(nats_server_stanzas "${HEAD_REF}")" || exit 1
+  [[ "${base_stanzas}" != "${head_stanzas}" ]]
+}
+
 # True when the addon_inventory.bzl diff introduces new or modified bundle
 # content (i.e. added non-comment, non-blank lines). A diff that is purely
 # deletions (retiring an add-on bundle) does not add anything to the signed
@@ -389,12 +468,18 @@ required_bumps=""
 version_checks=""
 inventory_changed=false
 inventory_mapped=false
+module_bazel_changed=false
 
 while IFS= read -r path; do
   [[ -n "${path}" ]] || continue
 
   if [[ "${path}" == "build/native_addons/addon_inventory.bzl" ]]; then
     inventory_changed=true
+    continue
+  fi
+
+  if [[ "${path}" == "MODULE.bazel" ]]; then
+    module_bazel_changed=true
     continue
   fi
 
@@ -461,6 +546,11 @@ EOF
       exit 1
     fi
   fi
+fi
+
+if [[ "${module_bazel_changed}" == true ]] && nats_server_stanzas_changed; then
+  required_bumps="${required_bumps}nats-leaf"$'\n'
+  version_checks="${version_checks}nats-leaf"$'\n'
 fi
 
 required_bumps="$(printf '%s' "${required_bumps}" | sort -u | sed '/^$/d')"

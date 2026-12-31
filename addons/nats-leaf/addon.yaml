@@ -1,0 +1,46 @@
+# Edge NATS leaf server native add-on manifest.
+#
+# Runs serviceradar-nats-leaf-addon as an unprivileged agent-sidecar go-plugin
+# wrapper around the pinned upstream nats-server binary shipped alongside it
+# in the per-architecture pushed-artifact bundle.
+id: nats-leaf
+name: NATS Leaf Server
+version: 0.1.0
+description: >-
+  Managed edge NATS leaf server providing local JetStream buffering,
+  desired-state mirrors, fenced HA lease storage, and mTLS upstream leaf
+  connectivity under serviceradar-agent supervision.
+
+kind: native
+delivery: pushed-artifact
+supervision: agent-sidecar
+language: go
+
+capabilities:
+  - nats-leaf:v1
+
+requires:
+  base_agent: ">=1.2.0"
+  platforms: [linux]
+  os_capabilities: []
+  run_as: serviceradar
+
+plugin:
+  protocol: grpc
+  app_protocol_version: 1
+
+exec:
+  binary: serviceradar-nats-leaf-addon
+  install_path: /usr/local/lib/serviceradar/bin
+
+state_dirs:
+  - /var/lib/serviceradar/addons/nats-leaf/jetstream
+
+resources:
+  cpu_max_percent: 200
+  memory_max_bytes: 2147483648
+  memory_high_bytes: 1610612736
+  tasks_max: 256
+  slice: serviceradar-addons.slice
+
+config_schema: config.schema.json

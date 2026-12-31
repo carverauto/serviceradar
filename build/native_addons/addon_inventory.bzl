@@ -335,4 +335,32 @@ ADDON_BUNDLES = [
         ],
         "pushed_artifact_tarball": True,
     },
+    {
+        # Edge NATS leaf server add-on (nats-leaf:v1). Runs a thin Go
+        # agent-sidecar launcher wrapping the pinned upstream nats-server
+        # binary shipped per-architecture in the pushed-artifact bundle.
+        "name": "nats_leaf_addon_bundle",
+        "addon_id": "nats-leaf",
+        "repository_name": "serviceradar-addon-nats-leaf",
+        "language": "go",
+        "binary": "//go/cmd/nats-leaf-addon:serviceradar-nats-leaf-addon",
+        "binary_name": "serviceradar-nats-leaf-addon",
+        "platforms": [
+            ("linux", "amd64"),
+            ("linux", "arm64"),
+        ],
+        "manifest_entries": [
+            ("addon.yaml", "//addons/nats-leaf:addon.yaml"),
+            ("config.schema.json", "//addons/nats-leaf:config.schema.json"),
+        ],
+        "per_arch_data_entries": {
+            ("linux", "amd64"): [
+                ("bin/linux/amd64/nats-server", "@nats_server_linux_amd64//:nats_server", "0755"),
+            ],
+            ("linux", "arm64"): [
+                ("bin/linux/arm64/nats-server", "@nats_server_linux_arm64//:nats_server", "0755"),
+            ],
+        },
+        "pushed_artifact_tarball": True,
+    },
 ]

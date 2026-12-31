@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NATS Leaf Server Add-on Configuration",
+  "description": "Configuration delivered over the Configure RPC and rendered by serviceradar-nats-leaf-addon for the bundled nats-server leaf process.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "server_name",
+    "jetstream_domain",
+    "upstream_url",
+    "jetstream_max_memory",
+    "jetstream_max_file"
+  ],
+  "$defs": {
+    "byteSize": {
+      "description": "Finite positive byte limit as an integer byte count or NATS size string (e.g. 1G, 512MiB, 10G). Zero, negative, and unlimited values are rejected.",
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 1
+        },
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(?:[KMGTPkmgtp]i?[Bb]?|[Bb])?$"
+        }
+      ]
+    },
+    "tlsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "TLS/mTLS material. Supply either file paths (*_file) or inline PEM strings (*_pem), never mixed, and always supply cert and key as a complete pair.",
+      "properties": {
+        "ca_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the CA certificate PEM file."
+        },
+        "cert_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the certificate PEM file."
+        },
+        "key_file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Path to the private key PEM file."
+        },
+        "ca_pem": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Control-plane injected CA certificate PEM."
+        },
+        "cert_pem": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Control-plane injected certificate PEM."
+        },
+        "key_pem": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Control-plane injected private key PEM."
+        }
+      },
+      "dependentRequired": {
+        "cert_file": ["key_file"],
+        "key_file": ["cert_file"],
+        "cert_pem": ["key_pem"],
+        "key_pem": ["cert_pem"]
+      },
+      "allOf": [
+        {
+          "not": {
+            "required": ["ca_file", "ca_pem"]
+          }
+        },
+        {
+          "not": {
+            "required": ["cert_file", "cert_pem"]
+          }
+        },
+        {
+          "not": {
+            "required": ["key_file", "key_pem"]
+          }
+        },
+        {
+          "not": {
+            "required": ["cert_file", "key_pem"]
+          }
+        },
+        {
+          "not": {
+            "required": ["key_file", "cert_pem"]
+          }
+        }
+      ]
+    },
+    "directLeafIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component_id", "partition_id", "scope"],
+      "properties": {
+        "component_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "partition_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["publish", "subscribe"],
+          "properties": {
+            "publish": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "subscribe": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "mqttConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8883
+        },
+        "tls": {
+          "type": "boolean",
+          "default": true
+        },
+        "allow_insecure_plaintext": {
+          "type": "boolean",
+          "default": false
+        },
+        "ca_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cert_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key_file": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  },
+  "properties": {
+    "server_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "description": "Unique NATS leaf server name (typically nats-<edge-site-slug>)."
+    },
+    "jetstream_domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Per-site JetStream domain (typically edge_<site_id>)."
+    },
+    "local_listen": {
+      "type": "string",
+      "minLength": 1,
+      "default": "127.0.0.1:4222",
+      "description": "Host:port bind address for local collector clients."
+    },
+    "monitor_listen": {
+      "type": "string",
+      "minLength": 1,
+      "default": "127.0.0.1:8222",
+      "description": "Loopback host:port bind address for HTTP health and metrics monitoring."
+    },
+    "allow_non_loopback_monitor": {
+      "type": "boolean",
+      "default": false,
+      "description": "Explicit override allowing monitor_listen to bind a non-loopback address."
+    },
+    "store_dir": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/",
+      "default": "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+      "description": "Persistent version-independent JetStream storage directory."
+    },
+    "upstream_url": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(nats|tls)://[^@/]+$",
+      "description": "Upstream hub leafnode URL using nats:// or tls:// without embedded userinfo."
+    },
+    "account": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional upstream leafnode account name (e.g. EDGE)."
+    },
+    "jetstream_max_memory": {
+      "$ref": "#/$defs/byteSize",
+      "description": "Finite positive JetStream max_memory_store limit."
+    },
+    "jetstream_max_file": {
+      "$ref": "#/$defs/byteSize",
+      "description": "Finite positive JetStream max_file_store limit."
+    },
+    "deny_exports": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "default": [],
+      "description": "Subject patterns denied export from the leaf to the upstream hub."
+    },
+    "lame_duck_duration": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]*(ms|s|m|h)$",
+      "default": "30s",
+      "description": "Duration for graceful lame-duck drain before shutdown (nats-server minimum is 30s)."
+    },
+    "lame_duck_grace_period": {
+      "type": "string",
+      "pattern": "^[0-9]+(ms|s|m|h)$",
+      "default": "5s",
+      "description": "Grace period before rejecting/draining connections in lame-duck mode."
+    },
+    "debug": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enable NATS server debug logging."
+    },
+    "verify_and_map": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enable verify_and_map on local mTLS client connections."
+    },
+    "require_hybrid_kex": {
+      "type": "boolean",
+      "default": true,
+      "description": "Enforce TLS 1.3 with X25519MLKEM768 curve preference on upstream leaf TLS."
+    },
+    "creds_content": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional control-plane injected NKey/JWT .creds content."
+    },
+    "creds_file": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional host path to a NATS .creds file."
+    },
+    "local_tls": {
+      "$ref": "#/$defs/tlsConfig",
+      "description": "mTLS settings for the local client listener."
+    },
+    "upstream_tls": {
+      "$ref": "#/$defs/tlsConfig",
+      "description": "mTLS settings for the upstream hub leafnode connection."
+    },
+    "direct_leaf_identities": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/directLeafIdentity"
+      },
+      "default": [],
+      "description": "Optional assignment-scoped direct identities rendered into local authorization."
+    },
+    "mqtt": {
+      "$ref": "#/$defs/mqttConfig",
+      "description": "Optional native MQTT 3.1.1 listener settings."
+    }
+  },
+  "allOf": [
+    {
+      "not": {
+        "required": ["creds_content", "creds_file"]
+      }
+    }
+  ]
+}

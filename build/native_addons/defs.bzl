@@ -138,6 +138,41 @@ def declare_native_addon_targets(addon_bundles):
                 srcs.append(label)
             entry_args.append("--entry {}=$(location {})".format(archive_path, label))
 
+        # Optional per_arch_data_entries maps (os, arch) -> [(archive_path, label, mode)]
+        # so pushed-artifact tarballs ship architecture-matched auxiliary binaries (for
+        # example, nats-server at mode 0755) alongside the cross-compiled launcher binary.
+        per_arch_data = bundle.get("per_arch_data_entries", {})
+        platform_set = {p: True for p in bundle["platforms"]}
+        for platform_key in per_arch_data:
+            if platform_key not in platform_set:
+                fail("per_arch_data_entries key {} is not in platforms for add-on bundle {}".format(
+                    platform_key,
+                    name,
+                ))
+        for (os, arch) in bundle["platforms"]:
+            for item in per_arch_data.get((os, arch), []):
+                if len(item) != 3:
+                    fail("per_arch_data_entries item {} for {} ({}/{}) must be (archive_path, label, mode)".format(
+                        item,
+                        name,
+                        os,
+                        arch,
+                    ))
+                archive_path, label, mode = item
+                if mode not in ("0644", "0755"):
+                    fail("per_arch_data_entries mode {} for {} ({}/{}:{}) must be '0644' or '0755'".format(
+                        mode,
+                        name,
+                        os,
+                        arch,
+                        archive_path,
+                    ))
+                if label not in srcs:
+                    srcs.append(label)
+                entry_args.append(
+                    "--per-arch-entry {}/{}={}={}=$(location {})".format(os, arch, archive_path, mode, label),
+                )
+
         native.genrule(
             name = name,
             srcs = srcs,
