@@ -213,7 +213,8 @@ unverified scenario.
      pointing at the existing gateway's reachable control endpoint and
      `logging` set to `{"level": "info", "output": "stdout"}`.
      Check [gateway reachability](#gateway-reachability-on-a-bundled-stack)
-     before switching agents.
+     while staging `gateway_addr`, and leave **ServiceRadar Agent**
+     stopped until step 5.
    - Copy the existing mTLS PEM files into
      `/var/packages/ServiceRadarAgent/var/private/config/certs/`
      (`component.pem`, `component-key.pem`, `ca-chain.pem`) and update
@@ -272,11 +273,23 @@ the gateway's control port (TCP 50052) and release download port (TCP
 connected agent unable to download a release.
 
 If the trial uses the gateway's Docker bridge address, check it in
-Container Manager after any project recreation. The address can change.
-Verify the current `agent-gateway` service belongs to the intended project
-and both ports are reachable from DSM with the enrolled TLS identity.
-If the address changed, stop only **ServiceRadar Agent**, update only
-`gateway_addr` in its private `config/agent.json`, and start it again.
-Keep the certificate files and `gateway_security.server_name` unchanged.
-Verify a fresh heartbeat, configuration acknowledgment and local job result
-under the same UID before attempting a rollout.
+Container Manager during initial staging and after any project
+recreation. The address can change. Verify the current `agent-gateway`
+service belongs to the intended project and both ports are reachable
+from DSM with the enrolled TLS identity. Keep the certificate files and
+`gateway_security.server_name` unchanged.
+
+- **During initial staging (step 4):** Update only `gateway_addr` in the
+  staged `/var/packages/ServiceRadarAgent/var/private/config/agent.json`.
+  Do not start **ServiceRadar Agent** yet; finish step 4 and continue to
+  step 5 to stop the manual native host agent and verify it has exited
+  before starting the companion.
+- **After migration (companion already supervised):** If the address
+  changed, stop only **ServiceRadar Agent**, update only `gateway_addr`
+  in its private `config/agent.json`, and start it again, leaving the
+  bundled stack, bundled container agent, and any independent collector
+  running.
+
+After the supervised companion starts, verify a fresh heartbeat,
+configuration acknowledgment, and local job result under the same UID
+before attempting a rollout.
