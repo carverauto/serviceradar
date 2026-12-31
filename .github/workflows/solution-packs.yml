@@ -129,7 +129,22 @@ jobs:
         working-directory: js/cli
         run: |
           set -euo pipefail
-          sfw npm ci
+          installed=0
+          for attempt in 1 2 3; do
+            if sfw npm ci; then
+              installed=1
+              break
+            fi
+            if [[ "${attempt}" -lt 3 ]]; then
+              delay=$((attempt == 1 ? 5 : 15))
+              echo "sfw npm ci failed on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+              sleep "${delay}"
+            fi
+          done
+          if [[ "${installed}" -ne 1 ]]; then
+            echo "sfw npm ci failed after 3 attempts." >&2
+            exit 1
+          fi
           npm run build
 
       - name: Package, sign, verify, index, and upload solution packs
