@@ -64,7 +64,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SparklineTest do
 
   for {name, minutes_ago, segments} <- [
         {"evenly spaced buckets", [20, 15, 10, 5], 1},
-        {"buckets either side of one missing 5m bucket", [20, 15, 5], 2},
+        {"single skipped 5m bucket from sweep boundary jitter", [20, 15, 5], 1},
+        {"two consecutive missing 5m buckets", [30, 25, 10, 5], 2},
         {"buckets either side of a missing half hour", [55, 50, 15, 10], 2}
       ] do
     test "#{name} draw #{segments} line segment(s) placed in time" do

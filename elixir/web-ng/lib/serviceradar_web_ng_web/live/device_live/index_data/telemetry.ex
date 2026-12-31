@@ -210,6 +210,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Telemetry do
   # list says nothing about its time. Each point is placed at its fraction of
   # the window, and the line breaks where buckets are missing, so an hour with
   # one early probe and one late probe does not look like a steady hour.
+  # A single empty 5m bucket (delta == 2x) is tolerated because 5m sweeps jitter
+  # across 5m clock boundaries; gaps of 15m or more (2+ missing buckets) still split.
   # `nil` when a timestamp cannot be read; the sparkline then spaces by index.
   defp sparkline_segments(points, window_end_ms) do
     window_start_ms = window_end_ms - @sparkline_window_ms
@@ -231,7 +233,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexData.Telemetry do
       |> Enum.chunk_while(
         [],
         fn
-          {ms, _value} = point, [{previous_ms, _} | _] = segment when ms - previous_ms >= 2 * @sparkline_bucket_ms ->
+          {ms, _value} = point, [{previous_ms, _} | _] = segment when ms - previous_ms > 2 * @sparkline_bucket_ms ->
             {:cont, Enum.reverse(segment), [point]}
 
           point, segment ->
