@@ -138,30 +138,53 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
 
+  defp redact_pair(value, "", _redacted, _scope), do: value
+  defp redact_pair(value, form, form, _scope), do: value
+
+  defp redact_pair(value, form, redacted, :alert) do
+    ranges = alert_pair_ranges(form, redacted)
+    kind = SnmpSerializedTrap.form_kind(form, ranges)
+    found = copy_ranges(value, {:exact, form, ranges}, kind, :alert, false)
+    TextMask.mask(value, found, SecretRedaction.redacted())
+  end
+
   defp redact_pair(value, form, redacted, scope) do
     ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
 
-    matched? =
-      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted
-
     cond do
-      scope == :alert and matched? ->
-        # The alert engine supplies forms for known spans. A remaining pair
-        # only proves the complete phrase, including in a decoded string.
-        kind = SnmpSerializedTrap.form_kind(form, ranges)
-        found = copy_ranges(value, {:exact, form, ranges}, kind, scope, false)
-        TextMask.mask(value, found, SecretRedaction.redacted())
-
-      matched? ->
+      ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
         redact(value, new(form, ranges, false), scope)
 
-      scope != :traps or count_words(redacted) > 2 or
+      scope == :all or count_words(redacted) > 2 or
         SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
         redact_raw_pair(value, form, redacted)
 
       true ->
         value
     end
+  end
+
+  defp alert_pair_ranges(form, redacted) do
+    marker = SecretRedaction.redacted()
+
+    exact_ranges(form, redacted, marker) ||
+      exact_ranges(form, collapse_markers(redacted, marker), marker) ||
+      [{0, byte_size(form)}]
+  end
+
+  defp exact_ranges(form, redacted, marker) do
+    ranges = SnmpSerializedJson.relative_mask_ranges(form, redacted)
+
+    if ranges != [] and TextMask.mask(form, ranges, marker) == redacted,
+      do: ranges
+  end
+
+  defp collapse_markers(text, marker) do
+    double = marker <> marker
+
+    if String.contains?(text, double),
+      do: text |> String.replace(double, marker) |> collapse_markers(marker),
+      else: text
   end
 
   defp redact_raw_pair(value, form, redacted) do

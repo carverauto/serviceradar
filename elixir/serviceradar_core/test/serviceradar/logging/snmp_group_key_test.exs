@@ -175,6 +175,92 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
     assert output.message == String.replace(message, raw, masked)
   end
 
+  test "combined masks with unknown spans retain exact-only phrase matching without partial guesses" do
+    raw = "unit blue red green today"
+    rule = %{group_by: ["note"]}
+
+    for {first_mask, second_mask} <- [
+          {"unit [REDACTED] [REDACTED] green today", "unit blue [REDACTED] [REDACTED] today"},
+          {"unit [REDACTED] [REDACTED] green today", "unit blue red [REDACTED] today"},
+          {"unit blue red [REDACTED] today", "unit [REDACTED] [REDACTED] green today"}
+        ] do
+      first = note_snapshot(raw, first_mask)
+      second = %{first | group_values: %{"note" => second_mask}}
+
+      second_event = %{
+        attributes: %{"summary" => Jason.encode!(%{"detail" => "Seen: #{second_mask}"})}
+      }
+
+      {retained, _, fired} = IncidentGroup.remember(first, second, rule, second_event)
+      assert retained.diagnostics["masked_group_fields"]["note"] == "[REDACTED]"
+
+      assert Record.render_template("{summary}", fired) ==
+               Jason.encode!(%{"detail" => "Seen: [REDACTED]"})
+
+      encoded_diag = Jason.encode!(retained.diagnostics)
+      refute encoded_diag =~ "blue"
+      refute encoded_diag =~ "red"
+      refute encoded_diag =~ "green"
+
+      reloaded = %{retained | diagnostics: Jason.decode!(encoded_diag)}
+
+      rolled = %{
+        reloaded
+        | diagnostics: IncidentGroup.reset_samples(reloaded, %{}, ~U[2026-01-01 00:00:00Z])
+      }
+
+      escaped = ~S({"detail":"Received: unit \u0062lue red green today","load":1.00})
+      expected_json = ~S({"detail":"Received: [REDACTED]","load":1.00})
+
+      for snapshot <- [retained, reloaded, rolled] do
+        plain = "Received: #{raw}. Keep unit [REDACTED], [REDACTED] today, and blue."
+        expected = "Received: [REDACTED]. Keep unit [REDACTED], [REDACTED] today, and blue."
+
+        event = %{
+          message: plain,
+          attributes: %{"summary" => escaped, "nested" => Jason.encode!([escaped])}
+        }
+
+        {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+        assert output.message == expected
+        assert Record.render_template("{summary}", output) == expected_json
+        assert Record.render_template("{nested}", output) == Jason.encode!([expected_json])
+      end
+    end
+  end
+
+  test "adjacent markers and unseparated masks still redact complete phrases in serialized alert values" do
+    rule = %{group_by: ["note"]}
+
+    for {raw, masked, expected_masked} <- [
+          {"unit [REDACTED]blue today", "unit [REDACTED][REDACTED] today",
+           "unit [REDACTED][REDACTED] today"},
+          {"unit (blue)(red) today", "unit [REDACTED][REDACTED] today", "unit [REDACTED] today"}
+        ] do
+      snapshot = note_snapshot(raw, masked)
+      source = Jason.encode!(%{"detail" => "Received: #{raw}", "keep" => "blue"})
+      escaped_raw = String.replace(raw, "blue", ~S(\u0062lue))
+      escaped = String.replace(source, raw, escaped_raw)
+      expected = Jason.encode!(%{"detail" => "Received: #{expected_masked}", "keep" => "blue"})
+
+      for {value, clean} <- [
+            {source, expected},
+            {escaped, expected},
+            {Jason.encode!([escaped]), Jason.encode!([expected])}
+          ] do
+        event = %{attributes: %{"summary" => value}}
+        {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+        assert Record.render_template("{summary}", output) == clean
+
+        active = %{"input_values" => Jason.encode!(%{"args" => [value]})}
+        evidence = [{:text, [], [{raw, masked}]}]
+
+        assert StoredTrapRedaction.redact_only_copies(active, ["input_values"], evidence, :traps) ==
+                 active
+      end
+    end
+  end
+
   defp note_snapshot(raw, masked) do
     %{
       group_key: "note=#{raw}",

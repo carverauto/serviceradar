@@ -120,11 +120,9 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   defp match_pieces(orig, pos, ["" | rest], acc) do
     case :binary.match(orig, SecretRedaction.redacted(), scope: {pos, byte_size(orig) - pos}) do
-      {found, _size} when found > pos ->
-        match_pieces(orig, found, rest, maybe_add_range(orig, pos, found - pos, acc))
-
-      _ ->
-        []
+      {^pos, size} -> match_pieces(orig, pos + size, rest, acc)
+      {found, _} -> match_pieces(orig, found, rest, maybe_add_range(orig, pos, found - pos, acc))
+      :nomatch -> []
     end
   end
 

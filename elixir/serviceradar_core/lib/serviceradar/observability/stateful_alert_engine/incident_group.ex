@@ -56,14 +56,18 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
     case Map.get(diagnostics, @ranges) do
       saved when is_map(saved) ->
         for {key, entries} <- saved,
-            ranges = decode_ranges(entries, original[key], prior[key]),
-            ranges != [],
+            state = decode_ranges(entries, original[key], prior[key]),
+            state != nil,
             into: %{},
-            do: {key, ranges}
+            do: {key, state}
 
       _ ->
         %{}
     end
+  end
+
+  defp decode_ranges([], raw, masked) when is_binary(raw) and raw != "" and is_binary(masked) do
+    if masked == SecretRedaction.redacted(), do: :exact
   end
 
   defp decode_ranges(entries, raw, masked)
@@ -86,17 +90,17 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
          true <- TextMask.mask(raw, ordered, SecretRedaction.redacted()) == masked do
       ordered
     else
-      _ -> []
+      _ -> nil
     end
   end
 
-  defp decode_ranges(_, _, _), do: []
+  defp decode_ranges(_, _, _), do: nil
 
   defp merge_fields(prior, prior_ranges, changed, original) do
     keys = Enum.uniq(Map.keys(prior) ++ Map.keys(changed))
 
     Enum.reduce(keys, {%{}, %{}}, fn key, {fields, ranges} ->
-      {masked, field_ranges} =
+      {masked, field_state} =
         merge_field(
           Map.fetch(prior, key),
           Map.get(prior_ranges, key),
@@ -105,50 +109,60 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
         )
 
       fields = Map.put(fields, key, masked)
-      ranges = if field_ranges == [], do: ranges, else: Map.put(ranges, key, field_ranges)
+      ranges = if field_state == :none, do: ranges, else: Map.put(ranges, key, field_state)
       {fields, ranges}
     end)
   end
 
-  defp merge_field({:ok, left}, left_ranges, :error, raw),
-    do: {left, left_ranges || partial_ranges(raw, left)}
+  defp merge_field({:ok, left}, left_state, :error, raw),
+    do: {left, left_state || inferred_state(raw, left)}
 
-  defp merge_field(:error, _left_ranges, {:ok, right}, raw),
-    do: {right, partial_ranges(raw, right)}
+  defp merge_field(:error, _left_state, {:ok, right}, raw),
+    do: {right, inferred_state(raw, right)}
 
-  defp merge_field({:ok, same}, left_ranges, {:ok, same}, raw),
-    do: {same, left_ranges || partial_ranges(raw, same)}
+  defp merge_field({:ok, same}, left_state, {:ok, same}, raw),
+    do: {same, left_state || inferred_state(raw, same)}
 
-  defp merge_field({:ok, left}, left_ranges, {:ok, right}, raw) do
+  defp merge_field({:ok, left}, left_state, {:ok, right}, raw) do
     combine(
       left,
-      left_ranges || partial_ranges(raw, left),
+      left_state || inferred_state(raw, left),
       right,
-      partial_ranges(raw, right),
+      inferred_state(raw, right),
       raw
     )
   end
 
   # Two different partial masks of one value must never undo each other.
-  defp combine(left, left_ranges, right, right_ranges, raw)
+  defp combine(left, left_state, right, right_state, raw)
        when is_binary(raw) and raw != "" and is_binary(left) and is_binary(right) do
     marker = SecretRedaction.redacted()
 
     cond do
-      left != marker and right != marker and left_ranges != [] and right_ranges != [] ->
-        merged = merge_adjacent(left_ranges ++ right_ranges)
+      is_list(left_state) and is_list(right_state) ->
+        merged = merge_adjacent(left_state ++ right_state)
         {TextMask.mask(raw, merged, marker), merged}
 
-      left_ranges != [] or right_ranges != [] ->
-        {marker, [{0, byte_size(raw)}]}
+      left_state == [{0, byte_size(raw)}] ->
+        {marker, left_state}
+
+      left_state != :none or right_state != :none ->
+        {marker, :exact}
 
       true ->
-        {marker, []}
+        {marker, :none}
     end
   end
 
-  defp combine(_left, _left_ranges, _right, _right_ranges, _raw),
-    do: {SecretRedaction.redacted(), []}
+  defp combine(_left, _left_state, _right, _right_state, _raw),
+    do: {SecretRedaction.redacted(), :none}
+
+  defp inferred_state(raw, masked) do
+    case partial_ranges(raw, masked) do
+      [_ | _] = ranges -> ranges
+      [] -> if is_binary(masked) and partial_mask?(masked), do: :exact, else: :none
+    end
+  end
 
   # A single trap can repeat its community in the same note. The number of
   # hidden bytes determines the width only if every substitution restores
@@ -185,12 +199,13 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
     String.contains?(masked, marker) and String.trim(masked) != marker
   end
 
-  defp put_retained(snapshot, fields, ranges, original) do
+  defp put_retained(snapshot, fields, states, original) do
     persisted =
-      for {key, field_ranges} <- ranges,
-          partial_ranges(original[key], fields[key]) != field_ranges,
+      for {key, field_state} <- states,
+          encoded = encode_state(original[key], fields[key], field_state),
+          encoded != nil,
           into: %{} do
-        {key, Enum.map(field_ranges, fn {at, size} -> [at, size] end)}
+        {key, encoded}
       end
 
     diagnostics =
@@ -204,6 +219,18 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
     %{snapshot | diagnostics: diagnostics}
   end
+
+  defp encode_state(raw, masked, ranges) when is_list(ranges) and ranges != [] do
+    if partial_ranges(raw, masked) != ranges do
+      Enum.map(ranges, fn {at, size} -> [at, size] end)
+    end
+  end
+
+  defp encode_state(_raw, masked, :exact) when is_binary(masked) do
+    if not partial_mask?(masked), do: []
+  end
+
+  defp encode_state(_raw, _masked, _state), do: nil
 
   defp merge_adjacent(ranges) do
     ranges
@@ -256,7 +283,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   defp render(nil, _, _, _, _), do: nil
 
   defp render(event, fields, ranges, original, changed) do
-    event = mask_copies(event, fields, ranges, original)
+    event = mask_copies(event, fields, ranges, original, changed)
     event = Map.put(event, :attributes, Map.merge(event[:attributes] || %{}, fields))
 
     Enum.reduce([:body, :message, "body", "message"], event, fn key, out ->
@@ -284,7 +311,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   # One marker alone gives us no context. Retained ranges keep the exact
   # community boundaries even when combining partial masks hides the words.
-  defp mask_copies(value, fields, ranges, original) do
+  defp mask_copies(value, fields, states, original, changed \\ %{}) do
     {forms, pairs} =
       fields
       |> Enum.sort_by(fn {key, _masked} ->
@@ -297,11 +324,20 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
           not (is_binary(raw) and raw != "" and is_binary(masked)) ->
             {forms, pairs}
 
-          is_list(ranges[key]) and ranges[key] != [] ->
-            {[SnmpCopyForms.new(raw, ranges[key], false) | forms], pairs}
+          is_list(states[key]) and states[key] != [] ->
+            {[SnmpCopyForms.new(raw, states[key], false) | forms], pairs}
 
-          partial_mask?(masked) ->
-            {forms, [{raw, masked} | pairs]}
+          states[key] == :exact ->
+            extra =
+              case Map.get(changed, key) do
+                current when is_binary(current) and current != masked ->
+                  if partial_mask?(current), do: [{current, masked}], else: []
+
+                _ ->
+                  []
+              end
+
+            {forms, extra ++ [{raw, masked} | pairs]}
 
           true ->
             {forms, pairs}
