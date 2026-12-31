@@ -49,9 +49,9 @@ class OAuthEndpoints {
     if (authPath == null ||
         tokenPath == null ||
         revocationPath == null ||
-        clientId == null ||
+        clientId != 'serviceradar-mobile' ||
         redirectUri == null ||
-        scope == null) {
+        scope != 'mobile') {
       return null;
     }
     if (!_isServerPath(authPath) ||
@@ -64,25 +64,18 @@ class OAuthEndpoints {
       authorizationPath: authPath,
       tokenPath: tokenPath,
       revocationPath: revocationPath,
-      clientId: clientId,
+      clientId: clientId!,
       redirectUri: redirectUri,
-      scope: scope,
+      scope: scope!,
     );
   }
 }
 
-bool _isServerPath(String path) {
-  if (!path.startsWith('/') || path.startsWith('//')) return false;
-  if (path.split('/').any((segment) => segment == '.' || segment == '..')) {
-    return false;
-  }
-  final parsed = Uri.tryParse(path);
-  return parsed != null &&
-      !parsed.hasScheme &&
-      !parsed.hasAuthority &&
-      !parsed.hasQuery &&
-      !parsed.hasFragment;
-}
+final _relativePath = RegExp(r'^(?:/[a-zA-Z0-9_.~-]+)+$');
+
+bool _isServerPath(String path) =>
+    _relativePath.hasMatch(path) &&
+    !path.split('/').any((segment) => segment == '.' || segment == '..');
 
 class SignInAvailability {
   const SignInAvailability({required this.available, this.reason});

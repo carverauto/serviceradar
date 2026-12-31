@@ -238,16 +238,16 @@ class AppLockTest {
     /** The setting is in the list of installations, which a phone without any does not have. */
     @Test
     fun removingTheLastInstallationSwitchesTheLockOff() = runTest {
-        val phone = Phone(this, FakeInternet(host, FakeInstallation("host02.example.com")))
+        val other = FakeInstallation("host02.example.com")
+        val phone = Phone(this, FakeInternet(host, other))
         phone.app.start()
         phone.settle()
         val first = phone.signInTo(host)
         phone.app.addInstallation()
-        phone.app.connect("host02.example.com")
-        phone.settle()
+        val second = phone.signInTo(other)
         phone.app.lock.change(LockDelay.AT_ONCE)
         phone.settle()
-        val second = checkNotNull(phone.app.registry.value?.activeId)
+        assertEquals(second, phone.app.registry.value?.activeId)
 
         phone.app.remove(second)
         phone.settle()
@@ -270,12 +270,14 @@ class AppLockTest {
         val phone = Phone(this, FakeInternet(host))
         phone.app.start()
         phone.settle()
-        phone.app.connect("host01.example.com")
-        phone.settle()
+        val first = phone.signInTo(host)
+        // A signed-out installation can be removed without an online revocation.
+        phone.app.signOut()
+        assertTrue(phone.settle() is AppState.SignIn)
         phone.app.lock.change(LockDelay.AT_ONCE)
         phone.settle()
         phone.app.leftScreen()
-        phone.app.remove(checkNotNull(phone.app.registry.value?.activeId))
+        phone.app.remove(first)
         phone.settle()
         phone.app.lock.returned()
         assertTrue(!phone.isLocked)

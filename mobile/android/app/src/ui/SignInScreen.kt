@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -20,12 +21,19 @@ fun SignInScreen(
     notice: SignInNotice?,
     isBusy: Boolean,
     onSignIn: () -> Unit,
-    onInstallations: () -> Unit,
+    onInstallations: (() -> Unit)?,
+    onChangeAddress: (() -> Unit)? = null,
 ) {
+    BackHandler(enabled = onChangeAddress != null) { onChangeAddress?.invoke() }
     MessageScreen(stringResource(R.string.sign_in_title, installation.displayName)) {
         Text(notice?.message ?: stringResource(R.string.sign_in_hint))
         Button(onSignIn, Modifier.fillMaxWidth(), enabled = !isBusy) { Text(stringResource(R.string.sign_in)) }
         if (isBusy) CenteredProgress()
-        TextButton(onInstallations, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
+        onChangeAddress?.let {
+            TextButton(it, Modifier.fillMaxWidth()) { Text(stringResource(R.string.change_address)) }
+        }
+        onInstallations?.let {
+            TextButton(it, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
+        }
     }
 }

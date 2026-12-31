@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.core.InstallationAddress
 import com.serviceradar.mobile.core.SignInAttempt
 import java.util.UUID
 import kotlinx.serialization.json.Json
@@ -10,9 +11,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** A sign-in that waits for the browser. Android may stop the app meanwhile, so it is stored. */
-class PendingSignIn(val installationId: UUID, val attempt: SignInAttempt) {
+class PendingSignIn(
+    val installationId: UUID,
+    val attempt: SignInAttempt,
+    // An unconfirmed address is kept with its own pending PKCE attempt only.
+    val newAddress: InstallationAddress? = null,
+) {
     fun encode(): ByteArray = buildJsonObject {
         put("installation_id", installationId.toString())
+        newAddress?.let { put("new_address", it.origin) }
         put("state", attempt.state)
         put("code_verifier", attempt.codeVerifier)
     }.toString().toByteArray()
@@ -26,6 +33,7 @@ class PendingSignIn(val installationId: UUID, val attempt: SignInAttempt) {
                     state = fields.getValue("state").jsonPrimitive.content,
                     codeVerifier = fields.getValue("code_verifier").jsonPrimitive.content,
                 ),
+                fields["new_address"]?.let { InstallationAddress.parse(it.jsonPrimitive.content) },
             )
         }
     }

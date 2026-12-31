@@ -9,6 +9,7 @@ import '../models/json_helpers.dart';
 import '../models/panel_data.dart';
 import '../models/srql_result.dart';
 import 'http_transport.dart';
+import 'installation_address.dart';
 
 part 'serviceradar_api_dashboards.dart';
 
@@ -68,28 +69,9 @@ class ServiceRadarApi {
   final Future<T> Function<T>(Future<T> Function() action)? _requestGate;
   final DateTime Function() _now;
 
-  /// Normalizes user-entered server addresses to an `https://` origin URI.
-  ///
-  /// Returns `null` for any explicit non-`https` scheme, including cleartext
-  /// `http://`.
-  static Uri? normalizeServerAddress(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return null;
-    final withScheme = trimmed.contains('://') ? trimmed : 'https://$trimmed';
-    final uri = Uri.tryParse(withScheme);
-    if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return null;
-    if (uri.scheme != 'https') return null;
-    if (uri.userInfo.isNotEmpty) return null;
-    final cleanPath = uri.path.endsWith('/')
-        ? uri.path.substring(0, uri.path.length - 1)
-        : uri.path;
-    return Uri(
-      scheme: 'https',
-      host: uri.host,
-      port: uri.hasPort ? uri.port : null,
-      path: cleanPath,
-    );
-  }
+  /// A scanned address must include HTTPS. Typing only the host is also allowed.
+  static Uri? normalizeServerAddress(String raw, {bool scanned = false}) =>
+      installationAddress(raw, scanned: scanned);
 
   Future<MobileHttpResponse> _execute(MobileHttpRequest request) {
     final gate = _requestGate;

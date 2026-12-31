@@ -32,6 +32,17 @@ class BrowserSignInTest {
         return openBrowser()
     }
 
+    private fun TestScope.phoneAddingAnotherInstallation(): Phone {
+        val phone = Phone(this, FakeInternet(host, other))
+        phone.app.start()
+        phone.settle()
+        phone.signInTo(host)
+        phone.app.addInstallation()
+        phone.app.connect(other.host)
+        assertTrue(phone.settle() is AppState.SignIn)
+        return phone
+    }
+
     private val Phone.notice: SignInNotice?
         get() = (settle() as? AppState.SignIn ?: throw AssertionError("$state")).notice
 
@@ -89,6 +100,111 @@ class BrowserSignInTest {
         phone.app.browserAnswered(answer)
         assertTrue(phone.settle() is AppState.Ready)
         assertNull(phone.storage.texts["pending"])
+    }
+
+    @Test
+    fun returningToTheSavedInstallationDiscardsTheBrowserAnswerAcrossRestart() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val saved = checkNotNull(phone.app.registry.value?.activeId)
+        val answer = other.approve(phone.askToSignIn())
+        phone.app.browserClosed()
+        phone.app.open(saved)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("/oauth/token" !in other.paths)
+        assertNull(phone.storage.texts["pending"])
+    }
+
+    @Test
+    fun retryingTheSwitchAlsoRetriesDeletingThePendingSignIn() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val saved = checkNotNull(phone.app.registry.value?.activeId)
+        phone.askToSignIn()
+        phone.app.browserClosed()
+        phone.storage.isReadOnly = true
+        phone.app.open(saved)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
+
+        phone.storage.isReadOnly = false
+        phone.app.retry()
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertNull(phone.storage.texts["pending"])
+    }
+
+    @Test
+    fun aSavedInstallationCanResumeItsSignInWhenSelectedAgain() = runTest {
+        val phone = Phone(this, FakeInternet(host, other))
+        phone.app.start()
+        phone.settle()
+        val first = phone.signInTo(host)
+        val second = phone.signInTo(other)
+        phone.app.signOut()
+        assertTrue(phone.settle() is AppState.SignIn)
+        val answer = other.approve(phone.askToSignIn())
+        phone.app.browserClosed()
+        phone.app.open(first)
+        assertEquals(first, (phone.settle() as AppState.Ready).installation.id)
+        phone.app.open(second)
+        assertTrue(phone.settle() is AppState.SignIn)
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(second, (phone.settle() as AppState.Ready).installation.id)
+    }
+
+    @Test
+    fun aProvisionalSignInSurvivesRestartWithAnotherInstallationSaved() = runTest {
+        val phone = phoneAddingAnotherInstallation()
+        val provisional = checkNotNull(phone.state.installation).id
+        val answer = other.approve(phone.askToSignIn())
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(provisional, (phone.settle() as AppState.Ready).installation.id)
+        assertEquals(1, other.sessions)
+    }
+
+    @Test
+    fun retryRediscoversAProvisionalInstallationAfterProcessRestart() = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        val answer = host.approve(phone.askToSignIn())
+        phone.restart()
+        host.isReachable = false
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(Problem.OFFLINE, (phone.settle() as AppState.Failed).failure.problem)
+
+        host.isReachable = true
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        assertTrue(phone.settle() is AppState.Ready)
+    }
+
+    @Test
+    fun retryRediscoversAProvisionalInstallationAfterColdStartRefusal() = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        val state = stateOf(phone.askToSignIn())
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(callback("error=access_denied&state=$state"))
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+
+        host.isReachable = false
+        phone.app.signIn()
+        assertEquals(Problem.OFFLINE, (phone.settle() as AppState.Failed).failure.problem)
+
+        host.isReachable = true
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.SignIn).installation.id)
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        assertTrue(phone.settle() is AppState.Ready)
     }
 
     @Test

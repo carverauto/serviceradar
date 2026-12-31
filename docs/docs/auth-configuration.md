@@ -326,6 +326,21 @@ To get a refresh token:
 3. Ask users who are already signed in to sign in to the app again. Existing
    sign-ins keep the shorter limit.
 
+### Connect A Phone
+
+Give users the public HTTPS address of the installation, including any
+nonstandard port and path prefix, such as `https://radar.example.com:8443/ops`.
+Use the final address. The Flutter app does not follow HTTP redirects for
+discovery or API requests. Browser sign-in can still redirect to your
+identity provider. See the [mobile connection instructions](https://github.com/carverauto/serviceradar/blob/staging/mobile/flutter/README.md#connect-with-a-qr-code)
+for manual entry, scanning and browser approval.
+
+For private installations, make sure the phone can reach the address on
+the local network or VPN. The certificate must cover that exact host name
+or IP address. Provision the issuing CA in the trust stores used by the app
+and browser. If either rejects the certificate, correct the address, chain or
+trust configuration. A setup code cannot install a CA or bypass validation.
+
 ### Lost Or Replaced Devices
 
 Every user can see their own phones and tablets under **Settings -> Personal ->

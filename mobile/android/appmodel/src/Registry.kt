@@ -15,7 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 
-/** A saved installation. The server knows this phone's sign-in there by the same [id]. */
+/** The provisional [id] identifies this phone to the server and stays the same after saving. */
 data class Installation(val id: UUID, val address: InstallationAddress, val lastUsed: Instant) {
     val displayName: String
         get() = address.displayName

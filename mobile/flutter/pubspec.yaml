@@ -27,11 +27,15 @@ dependencies:
   intl: ^0.20.3
   video_player: ^2.14.1
   flutter_webrtc: ^1.8.0
+  camera: ^0.12.2
+  zxing_lib: ^1.1.4
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  camera_platform_interface: ^2.15.1
 
 flutter:
   uses-material-design: true

@@ -15,15 +15,15 @@ import Testing
         app.connect()
         #expect(app.state == .checking(try InstallationAddress("host01.example.com")))
         try await device.settle()
-        let installation = try #require(app.list.active)
+        let installation = try #require(app.state.installation)
         #expect(app.state == .signIn(installation, nil))
-        // Saved before sign-in, so the next launch does not ask for the address.
-        #expect(device.storage.content.list != nil)
+        #expect(app.list.installations.isEmpty && device.storage.content.list == nil)
 
         app.signIn()
         #expect(app.state == .signingIn(installation))
         try await device.settle()
         try device.shown("host01.example.com")
+        #expect(app.list.active == installation && device.storage.content.list != nil)
         #expect(device.browser.parameter("installation_id") == installation.id.uuidString.lowercased())
     }
 
@@ -65,7 +65,7 @@ import Testing
         device.network.set(.working, for: "host01.example.com")
         app.retry()
         try await device.settle()
-        #expect(app.state == .signIn(try #require(app.list.active), nil))
+        #expect(app.state == .signIn(try #require(app.state.installation), nil))
     }
 
     @Test(arguments: [
@@ -83,13 +83,45 @@ import Testing
         device.browser.answer = answer
         app.signIn()
         try await device.settle()
-        #expect(app.state == .signIn(try #require(app.list.active), notice))
+        #expect(app.state == .signIn(try #require(app.state.installation), notice))
         #expect(device.storage.content.tokens.isEmpty)
+        #expect(app.list.installations.isEmpty && device.storage.content.list == nil)
 
         device.browser.answer = .approve
         app.signIn()
         try await device.settle()
         try device.shown("host01.example.com")
+    }
+
+    @Test func aProvisionalInstallationReturnsToEditableConnect() async throws {
+        app.start()
+        app.addressInput = "host01.example.com"
+        app.connect()
+        try await device.settle()
+        device.browser.answer = .close
+        app.signIn()
+        try await device.settle()
+        #expect(app.state == .signIn(try #require(app.state.installation), nil))
+
+        app.addressInput = ""
+        app.cancelAdding()
+        #expect(app.state == .connect && app.addressInput == "host01.example.com")
+        #expect(app.list.installations.isEmpty)
+
+        app.connect()
+        try await device.settle()
+        device.browser.answer = .approve
+        device.storage.lock(.tokens)
+        app.signIn()
+        try await device.settle()
+        guard case .failed(.storageUnavailable, during: .open) = app.state else {
+            return #expect(Bool(false), "\(app.state)")
+        }
+
+        app.addressInput = ""
+        app.cancelAdding()
+        #expect(app.state == .connect && app.addressInput == "host01.example.com")
+        #expect(app.list.installations.isEmpty)
     }
 
     @Test func aCodeTheServerRefusesIsNotAnEndedSession() async throws {
@@ -103,6 +135,6 @@ import Testing
         device.network.revokeAll(at: "host01.example.com")
         device.network.isHolding = false
         try await device.settle()
-        #expect(app.state == .signIn(try #require(app.list.active), .notAccepted))
+        #expect(app.state == .signIn(try #require(app.state.installation), .notAccepted))
     }
 }

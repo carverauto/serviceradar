@@ -37,9 +37,7 @@
       "expect": {
         "screen": "sign_in",
         "notice": null,
-        "installations": [
-          "host01.example.com"
-        ],
+        "installations": [],
         "signed_in": false,
         "sent": [
           {
@@ -69,6 +67,9 @@
           {
             "request": "GET /api/mobile/v1/bootstrap"
           }
+        ],
+        "installations": [
+          "host01.example.com"
         ]
       }
     }

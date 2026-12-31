@@ -10,7 +10,10 @@ import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'dashboard_detail_screen.dart';
+import 'dashboard_web_actions.dart';
 import 'map_panel_widget.dart';
+
+part 'dashboard_rows.dart';
 
 /// Dashboards browser displaying folders, breadcrumbs, search, favorites star
 /// toggle, pagination (`next_page`), and both authored and SDK package
@@ -66,6 +69,25 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
   void initState() {
     super.initState();
     _currentFolder = widget.initialFolder;
+    unawaited(_fetchPage(page: 0, replace: true));
+  }
+
+  @override
+  void didUpdateWidget(covariant DashboardsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.baseUri == widget.baseUri && oldWidget.auth == widget.auth) {
+      return;
+    }
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    _query = '';
+    _currentFolder = widget.initialFolder;
+    _breadcrumbs = const [];
+    _folders = const [];
+    _favorites = const [];
+    _dashboards = const [];
+    _templates = const [];
+    _nextPage = null;
     unawaited(_fetchPage(page: 0, replace: true));
   }
 
@@ -356,6 +378,8 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
             for (var i = 0; i < _favorites.length; i++) ...<Widget>[
               if (i > 0) const ShiftHairlineDivider(),
               _DashboardRow(
+                baseUri: widget.baseUri,
+                auth: widget.auth,
                 item: _favorites[i],
                 onTap: () => _openDashboard(_favorites[i]),
                 onToggleFavorite: () =>
@@ -385,6 +409,8 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
             for (var i = 0; i < _dashboards.length; i++) ...<Widget>[
               if (i > 0) const ShiftHairlineDivider(),
               _DashboardRow(
+                baseUri: widget.baseUri,
+                auth: widget.auth,
                 item: _dashboards[i],
                 onTap: () => _openDashboard(_dashboards[i]),
                 onToggleFavorite: () =>
@@ -397,6 +423,8 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
             for (var i = 0; i < _templates.length; i++) ...<Widget>[
               if (i > 0) const ShiftHairlineDivider(),
               _DashboardRow(
+                baseUri: widget.baseUri,
+                auth: widget.auth,
                 item: _templates[i],
                 onTap: () => _openDashboard(_templates[i]),
                 onToggleFavorite: () =>
@@ -429,94 +457,6 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
             ),
         ],
       ),
-    );
-  }
-}
-
-class _BreadcrumbBar extends StatelessWidget {
-  const _BreadcrumbBar({
-    required this.breadcrumbs,
-    required this.onSelectFolder,
-  });
-
-  final List<FolderBreadcrumb> breadcrumbs;
-  final ValueChanged<String?> onSelectFolder;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ShiftPalette.of(context);
-    return SizedBox(
-      height: 40,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
-        children: <Widget>[
-          TextButton(
-            onPressed: () => onSelectFolder(null),
-            child: const Text('All'),
-          ),
-          for (final crumb in breadcrumbs) ...<Widget>[
-            Icon(
-              Icons.chevron_right_rounded,
-              size: 16,
-              color: palette.colors.muted,
-            ),
-            TextButton(
-              onPressed: () => onSelectFolder(crumb.id),
-              child: Text(crumb.title),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _DashboardRow extends StatelessWidget {
-  const _DashboardRow({
-    required this.item,
-    required this.onTap,
-    required this.onToggleFavorite,
-  });
-
-  final DashboardSummary item;
-  final VoidCallback onTap;
-  final VoidCallback onToggleFavorite;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ShiftPalette.of(context);
-    final subtitleParts = <String>[
-      if (item.type == 'package') 'Package',
-      if (item.description != null && item.description!.trim().isNotEmpty)
-        item.description!.trim(),
-    ];
-
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: ShiftRow(
-            title: item.title,
-            subtitle: subtitleParts.isEmpty ? null : subtitleParts.join(' · '),
-            leading: Icon(
-              item.type == 'package'
-                  ? Icons.extension_outlined
-                  : Icons.dashboard_outlined,
-              color: palette.colors.muted,
-            ),
-            trailing: ShiftTrailing.chevron,
-            onTap: onTap,
-          ),
-        ),
-        IconButton(
-          tooltip: item.favorite ? 'Remove favorite' : 'Add favorite',
-          onPressed: onToggleFavorite,
-          icon: Icon(
-            item.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-            color: item.favorite ? palette.colors.brand : palette.colors.muted,
-          ),
-        ),
-      ],
     );
   }
 }

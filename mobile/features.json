@@ -24,13 +24,35 @@
       }
     },
     {
+      "id": "installations.scan",
+      "title": "Scan a server address into Connect",
+      "requirement": "mobile-app: A scanned installation address fills Connect",
+      "scenarios": [
+        "sign_in.json",
+        "sign_in_cancelled.json",
+        "sign_in_unanswered.json",
+        "saved_sign_in_cancelled.json",
+        "certificate_refused.json",
+        "app_lock.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": 8291
+      },
+      "android": {
+        "state": "planned",
+        "issue": 8291
+      }
+    },
+    {
       "id": "signin.browser",
       "title": "Sign in with the browser",
       "requirement": "mobile-app: Users sign in with their normal account",
       "scenarios": [
         "sign_in.json",
         "sign_in_cancelled.json",
-        "sign_in_unanswered.json"
+        "sign_in_unanswered.json",
+        "saved_sign_in_cancelled.json"
       ],
       "ios": {
         "state": "done",
@@ -257,6 +279,20 @@
         "ui_tests": [
           "android/app/tests/ui/MapTest.kt"
         ]
+      }
+    },
+    {
+      "id": "dashboards.copy_link",
+      "title": "Copy the web link for a dashboard",
+      "requirement": "mobile-observability: Dashboard links can be copied without transferring a session",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": 8291
+      },
+      "android": {
+        "state": "planned",
+        "issue": 8291
       }
     },
     {

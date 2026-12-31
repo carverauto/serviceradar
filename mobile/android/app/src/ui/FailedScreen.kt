@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -21,8 +22,14 @@ import com.serviceradar.mobile.appmodel.title
 
 /** Says what is wrong and offers every way on that makes sense. */
 @Composable
-fun FailedScreen(state: AppState.Failed, model: AppModel, onInstallations: () -> Unit) {
+fun FailedScreen(
+    state: AppState.Failed,
+    model: AppModel,
+    onInstallations: (() -> Unit)?,
+    onChangeAddress: (() -> Unit)? = null,
+) {
     val installation = state.installation
+    BackHandler(enabled = onChangeAddress != null) { onChangeAddress?.invoke() }
     MessageScreen(state.failure.title) {
         // Before a list is read, only the phone can have failed.
         Text(state.failure.message(installation?.displayName ?: stringResource(R.string.this_device)))
@@ -30,7 +37,10 @@ fun FailedScreen(state: AppState.Failed, model: AppModel, onInstallations: () ->
         if (state.failure.problem == Problem.SAVED_LIST_UNREADABLE) {
             StartOverButton(model::startOver)
         }
-        if (installation != null) {
+        onChangeAddress?.let {
+            TextButton(it, Modifier.fillMaxWidth()) { Text(stringResource(R.string.change_address)) }
+        }
+        if (installation != null && onInstallations != null) {
             TextButton(onInstallations, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
         }
     }

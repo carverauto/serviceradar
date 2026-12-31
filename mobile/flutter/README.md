@@ -9,6 +9,38 @@ sign-in succeeds. From the top level of a secondary tab, Back returns to Home.
 While the app loads its lock settings or waits for you to unlock it, neither
 the Back button nor the predictive Back gesture dismisses the screen underneath.
 
+## Connect with a QR code
+
+1. In the web app, open **Settings > Personal > Mobile Devices**. If
+   **Add a phone** is available, choose it to display the setup code.
+   Otherwise, type the installation address in **Connect** and skip to step 3.
+2. In the phone app, choose **Scan a code** and allow the camera. Scan one
+   code at a time. Scanning fills in **Connect** without contacting the
+   server. Check the full HTTPS address, including any port and path,
+   against the address your administrator gave you. You can edit it here.
+3. Choose **Connect** or **Sign in**. Use **Switch account** if you need a
+   different account on a saved server. Check the account and approve the
+   request in the browser. The app saves a new installation only after
+   sign-in succeeds.
+
+The code contains the address alone. The scanner reads it on the phone and
+discards the images. Cancelling, locking the phone or leaving the app stops
+capture. If the app rejects the code or you deny camera access, type the
+address in **Connect**.
+
+For [private network and certificate requirements](../../docs/docs/auth-configuration.md#connect-a-phone)
+or to [revoke access for a lost phone](../../docs/docs/auth-configuration.md#lost-or-replaced-devices),
+see the authentication guide.
+
+## Send a dashboard to a computer
+
+Choose **Copy link** on the dashboard or beside a web-only package, then
+paste the URL on the computer. **Open in browser** opens the same address on
+the phone. The link preserves the installation path and applicable folder.
+It excludes session credentials, panel results, variables and time filters.
+Share it only with intended recipients because it can reveal a private host
+or dashboard name. The recipient needs their own access and may have to sign in.
+
 ## Camera playback
 
 Live camera views start muted. If the stream includes audio, tap the speaker

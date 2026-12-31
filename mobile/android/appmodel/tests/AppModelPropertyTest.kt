@@ -62,7 +62,9 @@ class AppModelPropertyTest {
 
     @Test
     fun theScreenAlwaysBelongsToTheInstallationTheUserChose() {
-        runBlocking { checkAll(1_000, steps) { runTest { Life(this).live(it) } } }
+        runBlocking {
+            checkAll(1_000, Arb.int(0..2), steps) { saved, steps -> runTest { Life(this).live(saved, steps) } }
+        }
         val cases = listOf("Ready", "SignIn", "Failed", "Connect", "removed", "not removed")
         assertEquals("$reached", emptyList<String>(), cases.filter { it !in reached })
     }
@@ -73,11 +75,13 @@ class AppModelPropertyTest {
         private var page: String? = null
         private val list get() = phone.app.registry.value?.installations.orEmpty()
 
-        suspend fun live(steps: List<Step>) {
+        suspend fun live(savedCount: Int, steps: List<Step>) {
             // So slow that many steps are taken in the middle of a call.
             phone.storage.callMillis = 300
             phone.app.start()
             phone.settle()
+            // Discovery alone no longer sets up an installation the user can remove.
+            hosts.take(savedCount).forEach { phone.signInTo(it) }
             for (step in steps) {
                 take(step)
                 check()
@@ -95,7 +99,13 @@ class AppModelPropertyTest {
                     last is AppState.Connect,
             )
             check()
-            last.installation?.let { assertEquals(phone.app.registry.value?.activeId, it.id) }
+            last.installation?.let { shown ->
+                if (last is AppState.Ready || list.any { it.id == shown.id }) {
+                    assertEquals(phone.app.registry.value?.activeId, shown.id)
+                } else {
+                    assertTrue(list.none { it.address == shown.address })
+                }
+            }
 
             val stored = Registry.decode(checkNotNull(phone.storage.registry.read() ?: Registry().encode()))
             assertEquals(phone.app.registry.value, stored)

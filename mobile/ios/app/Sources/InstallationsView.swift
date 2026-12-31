@@ -47,9 +47,10 @@ struct InstallationsView: View {
 
     private func row(for installation: Installation) -> some View {
         let isActive = model.list.active?.id == installation.id
+        let isShown = model.state.installation?.id == installation.id
         let isBeingRemoved = model.removing.contains(installation.id)
         return Button {
-            if !isActive { model.open(installation) }
+            if !isShown { model.open(installation) }
             dismiss()
         } label: {
             HStack {

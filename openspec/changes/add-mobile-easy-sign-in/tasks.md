@@ -2,14 +2,14 @@
 
 - [x] 1.1 Record the operator's choices in the proposal and reconcile any deferred sections before implementation.
 - [ ] 1.2 Confirm dependency, license, platform and distribution support for offline QR rendering and scanning and maintained WebAuthn verification. Use the repository dependency workflow for approved additions.
-- [ ] 1.3 Register the selected mobile actions in the parity manifest with tracked work and follow the platform feature rules. Use only invented shared scenarios. Keep unreleased actions planned until both platforms have test evidence.
+- [x] 1.3 Register the selected mobile actions in the parity manifest with tracked work and follow the platform feature rules. Use only invented shared scenarios. Keep unreleased actions planned until both platforms have test evidence.
 
 ## 2. Add address setup and scanning
 
 - [ ] 2.1 Implement the shared setup read, interactive JSON endpoint, documented schema and Mobile Devices action. Derive the address from trusted configuration and check availability with the discovery policy.
 - [ ] 2.2 Test the API and LiveView for identical QR text, personal and administrator views, invalid configuration, unavailable discovery and rejection of non-interactive credentials. Prove existing device grants are unchanged.
-- [ ] 2.3 Add an accessible scanner to Flutter Connect on both platforms. Update camera permission descriptions, privacy disclosures and localized denial guidance. Support review, editing, cancel and manual entry.
-- [ ] 2.4 Route the confirmed address through discovery and browser authorization, saving a new installation only after sign-in succeeds. Test scanner lifecycle, input rejection, app lock, saved servers, account switching, state mismatch, first-time and saved-server cancellation or token-exchange failure (confirming no new installation is persisted while Connect retains the editable address and previously saved installations stay intact), consent and secure storage in Flutter and aligned shared scenarios.
+- [x] 2.3 Add an accessible scanner to Flutter Connect on both platforms. Update camera permission descriptions, privacy disclosures and localized denial guidance. Support review, editing, cancel and manual entry.
+- [x] 2.4 Route the confirmed address through discovery and browser authorization, saving a new installation only after sign-in succeeds. Test scanner lifecycle, input rejection, app lock, saved servers, account switching, state mismatch, first-time and saved-server cancellation or token-exchange failure (confirming no new installation is persisted while Connect retains the editable address and previously saved installations stay intact), consent and secure storage in Flutter and aligned shared scenarios.
 - [ ] 2.5 Verify trusted private HTTPS, untrusted connections, IP addresses, installation prefixes and SSO with synthetic test installations. Confirm the scanner makes no request before confirmation.
 
 ## 3. Add local passkeys
@@ -23,8 +23,8 @@
 
 ## 4. Add dashboard link copying
 
-- [ ] 4.1 Offer Copy link for valid dashboard web destinations without affecting native rendering or the existing browser option.
-- [ ] 4.2 Test folder context, unsupported views, off-site paths, unknown query parameters, installation changes and links without authentication material.
+- [x] 4.1 Offer Copy link for valid dashboard web destinations without affecting native rendering or the existing browser option.
+- [x] 4.2 Test folder context, unsupported views, off-site paths, unknown query parameters, installation changes and links without authentication material.
 
 ## 5. Verify and release the approved parts
 

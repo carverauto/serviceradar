@@ -226,7 +226,9 @@ class BoundedHttpClient implements MobileHttpClient {
   @override
   Future<MobileHttpResponse> send(MobileHttpRequest request) async {
     try {
-      final httpRequest = http.Request(request.method, request.uri);
+      // Redirects to identity providers belong only in the system browser.
+      final httpRequest = http.Request(request.method, request.uri)
+        ..followRedirects = false;
       httpRequest.headers.addAll(request.headers);
       if (request.body != null) {
         httpRequest.bodyBytes = request.body!;
