@@ -34,6 +34,8 @@ defmodule ServiceRadar.Identity.AuthSettings do
     extensions: [AshCloak],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Ash.NotificationQueue
+
   @auth_manage_permission ServiceRadar.Identity.Constants.auth_manage_permission()
   @auth_manage_check {ServiceRadar.Policies.Checks.ActorHasPermission,
                       permission: @auth_manage_permission}
@@ -169,11 +171,14 @@ defmodule ServiceRadar.Identity.AuthSettings do
   end
 
   defp broadcast_cache_update(_changeset, result, _context) do
-    Phoenix.PubSub.broadcast(
-      ServiceRadar.PubSub,
-      "auth_settings:changed",
-      {:auth_settings_updated, result}
-    )
+    # A socket immediately re-reads policy on another connection.
+    NotificationQueue.after_commit(fn ->
+      Phoenix.PubSub.broadcast(
+        ServiceRadar.PubSub,
+        "auth_settings:changed",
+        {:auth_settings_updated, result}
+      )
+    end)
 
     {:ok, result}
   end

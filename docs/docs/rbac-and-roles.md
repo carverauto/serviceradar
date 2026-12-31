@@ -12,7 +12,7 @@ groups. Fleet-wide permissions combine one base profile with the profiles from
 all current group memberships. [Device group grants](#scoped-device-access-with-device-groups)
 can give a team edit access to specific devices.
 
-This page is for operators and administrators who manage who can do what. For how users sign in (local passwords, OIDC), see
+This page is for operators and administrators who manage who can do what. For sign-in methods, see
 [Authentication](./auth-configuration.md). For mapping identity-provider
 groups onto these roles and profiles, see
 [Group Permission Mapping](./group-permission-mapping.md).

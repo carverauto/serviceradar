@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
   @moduledoc """
   Issue single-use challenges and commit verified credentials or assertions.
-  Denials consume the current challenge. Storage failures roll back all writes.
+  Denials consume the current challenge. A failed sign-in confirmation
+  does not restore the challenge or roll back the verified credential's
+  signature counter. Only confirmation records a successful login.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -98,35 +100,42 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
   end
 
   @doc "Recheck once the tokens exist, then record the accepted sign-in."
-  def confirm(%User{id: id, hashed_password: hash}, origin) do
-    case Store.locked(id, &confirm_locked(&1, hash, origin)) do
+  def confirm(%{user: %User{id: id, hashed_password: hash}, key_id: key_id}, origin) do
+    case Store.locked(id, &confirm_locked(&1, hash, key_id, origin)) do
       {:ok, :ok} -> :ok
-      {:error, :missing} -> {:error, :denied}
+      {:error, reason} when reason in [:missing, :denied] -> {:error, :denied}
       {:error, {:account_locked, _}} = locked -> locked
-      {:error, :unavailable} -> {:error, :unavailable}
-      {:error, _} -> {:error, :denied}
-    end
-  end
-
-  defp confirm_locked(%User{hashed_password: hash} = current, hash, origin) do
-    with {:ok, _rp} <- Passkeys.authorize(current, origin),
-         {:ok, logged_in} <- Users.record_login(current, :passkey, actor: @actor),
-         {:ok, _authenticated} <- User.record_authentication(logged_in, actor: @actor) do
-      :ok
-    else
-      {:error, {:account_locked, _} = reason} -> {:refused, reason}
-      {:error, :denied} -> {:error, :denied}
       {:error, _} -> {:error, :unavailable}
     end
   end
 
-  defp confirm_locked(_changed, _hash, _origin), do: {:error, :denied}
+  defp confirm_locked(%User{hashed_password: hash} = current, hash, key_id, origin) do
+    # The owner can delete this exact enrollment during token creation.
+    with {:ok, %Passkey{}} <- lock_credential(current.id, key_id),
+         {:ok, _rp} <- Passkeys.authorize(current, origin) do
+      record_login(current)
+    else
+      {:ok, nil} -> {:refused, :denied}
+      {:error, {:account_locked, _} = reason} -> {:refused, reason}
+      {:error, :denied} -> {:refused, :denied}
+      {:error, _} -> {:error, :unavailable}
+    end
+  end
+
+  defp confirm_locked(_changed, _hash, _key_id, _origin), do: {:refused, :denied}
+
+  defp record_login(current) do
+    with {:ok, logged_in} <- Users.record_login(current, :passkey, actor: @actor),
+         {:ok, _authenticated} <- User.record_authentication(logged_in, actor: @actor) do
+      :ok
+    end
+  end
 
   # Lock and reload the exact credential after locking the account. It
   # may have been deleted or its signature counter advanced in the meantime.
   defp verify(user, key, assertion, challenge, origin) do
     with {:ok, rp} <- Passkeys.authorize(user, origin),
-         {:ok, %Passkey{} = current} <- lock_credential(key),
+         {:ok, %Passkey{} = current} <- lock_credential(user.id, key.id),
          {:ok, attrs} <- WebAuthn.verify(rp, challenge, current, assertion),
          {:ok, _rp} <- Passkeys.authorize(user, origin) do
       record_verification(user, current, attrs)
@@ -138,7 +147,7 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
 
   defp record_verification(user, current, attrs) do
     with {:ok, _} <- Ash.update(current, attrs, action: :verified, actor: @actor) do
-      user
+      %{user: user, key_id: current.id}
     end
   end
 
@@ -148,9 +157,9 @@ defmodule ServiceRadarWebNG.Auth.Passkeys.Ceremonies do
     |> Ash.read_one(actor: @actor)
   end
 
-  defp lock_credential(key) do
+  defp lock_credential(user_id, key_id) do
     Passkey
-    |> Ash.Query.filter(id == ^key.id and user_id == ^key.user_id)
+    |> Ash.Query.filter(id == ^key_id and user_id == ^user_id)
     |> Ash.Query.lock("FOR UPDATE")
     |> Ash.read_one(actor: @actor)
   end

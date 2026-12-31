@@ -21,9 +21,9 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   - Fallback to database on cache miss
   - Returns `{:error, :not_configured}` if no settings exist
 
-  When new settings no longer let every account sign in with its password, the
-  open pages, channels and streams on this node are asked again whether their
-  sign-in may go on. This happens here because only now do the new settings decide.
+  When settings restrict password access or disable passkeys, this node
+  asks open pages, channels and streams to recheck their sign-in after
+  updating the cache so password checks see the new policy.
   """
 
   use GenServer

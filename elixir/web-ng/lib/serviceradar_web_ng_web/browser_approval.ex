@@ -24,18 +24,30 @@ defmodule ServiceRadarWebNGWeb.BrowserApproval do
     unwrap = fn user -> with {:ok, record} <- store.(user), do: record end
 
     case SessionApproval.run(user, idp, [resource], unwrap) do
-      {:error, :local_login_denied} ->
-        {:error, "This account must sign in via your organization's SSO. Sign out, then sign in again with SSO."}
-
-      {:error, :session_ended} ->
-        {:error, "Your sign-in has ended. Sign in again."}
-
-      {:error, :revocation_unavailable} ->
-        {:error, "Your sign-in cannot be checked right now. Try again shortly."}
+      {:error, reason} when reason in [:local_login_denied, :session_ended, :revocation_unavailable] ->
+        {:error, refusal_message(reason, idp)}
 
       result ->
         result
     end
+  end
+
+  @doc "Returns the user-facing message for a session approval refusal."
+  @spec refusal_message(:local_login_denied | :session_ended | :revocation_unavailable, map()) :: String.t()
+  def refusal_message(:local_login_denied, %{auth_method: :passkey}) do
+    "Passkey sign-in is no longer allowed for this account. Sign out, then sign in again."
+  end
+
+  def refusal_message(:local_login_denied, _idp) do
+    "This account must sign in via your organization's SSO. Sign out, then sign in again with SSO."
+  end
+
+  def refusal_message(:session_ended, _idp) do
+    "Your sign-in has ended. Sign in again."
+  end
+
+  def refusal_message(:revocation_unavailable, _idp) do
+    "Your sign-in cannot be checked right now. Try again shortly."
   end
 
   @doc """

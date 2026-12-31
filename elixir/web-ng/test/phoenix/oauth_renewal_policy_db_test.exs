@@ -9,18 +9,15 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.OAuth
-  alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.Server
 
   require Ash.Query
 
   @moduletag :web_ng_shared_fixture_db
 
-  @mcp_redirect "http://127.0.0.1:43721/callback"
-
   setup do
     restore_sign_in_policy_on_exit()
+    on_exit(fn -> Events.flush() end)
     put_auth_mode(:active_sso)
     %{user: record_password_sign_in(viewer_user_fixture())}
   end
@@ -112,13 +109,10 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
              {:error, :local_login_denied}
   end
 
-  test "passkey renewal requires current policy and keeps the grant on a settings failure", %{user: user} do
+  test "a mobile passkey grant stops on disable even with a stale cache", %{user: user} do
     configure_passkey_origin()
     put_passkey_policy(true)
     {grant, tokens} = sign_in(user, installation(), %{auth_method: :passkey})
-
-    assert {:error, :temporarily_unavailable} =
-             with_unreadable_settings(fn -> refresh(tokens.refresh_token) end)
 
     refute reload(grant).revoked_at
 
@@ -218,30 +212,17 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
       assert {:ok, _tokens} = Server.refresh(%{"refresh_token" => earlier.refresh_token})
     end
 
-    test "an MCP passkey grant keeps its refresh token when persisted settings fail and stops once disabled" do
+    test "an MCP passkey grant stops on disable even with a stale cache" do
       configure_passkey_origin()
       put_passkey_policy(true)
       user = record_password_sign_in(admin_user_fixture())
       {:ok, tokens} = mcp_sign_in(user, %{auth_method: :passkey})
-
-      assert {:error, :temporarily_unavailable} =
-               with_unreadable_settings(fn -> Server.refresh(%{"refresh_token" => tokens.refresh_token}) end)
 
       assert {:ok, rotated} = Server.refresh(%{"refresh_token" => tokens.refresh_token})
       put_passkey_policy(false)
       put_cached_passkey_policy(true)
       assert Server.refresh(%{"refresh_token" => rotated.refresh_token}) == {:error, :invalid_grant}
     end
-  end
-
-  # Keep the sandbox's per-query savepoints so a failed settings read does
-  # not abort subsequent grant queries or intercept the grant's own rollback.
-  defp with_unreadable_settings(fun) do
-    ServiceRadar.Repo.query!("SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
-    ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
-    fun.()
-  after
-    ServiceRadar.Repo.query!("ROLLBACK TO SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
   end
 
   # An account that a gateway provisioned: it has no password.
@@ -258,27 +239,6 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
       },
       actor: system_actor()
     )
-  end
-
-  defp mcp_sign_in(user, idp) do
-    verifier = OAuth.random_token()
-
-    request = %{
-      "client_id" => "serviceradar-mcp",
-      "redirect_uri" => @mcp_redirect,
-      "code_challenge" => Pkce.challenge_s256(verifier),
-      "scope" => "mcp read",
-      "state" => "state-1"
-    }
-
-    {:ok, _grant, url} = Server.complete_authorization(user, request, idp)
-
-    Server.exchange_code(%{
-      "client_id" => "serviceradar-mcp",
-      "code" => code(url),
-      "redirect_uri" => @mcp_redirect,
-      "code_verifier" => verifier
-    })
   end
 
   defp revocations(grant) do

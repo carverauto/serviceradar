@@ -28,10 +28,10 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   An API token also ends with what it was issued under: its authorization grant,
   or the OAuth client whose credentials bought it.
 
-  ## Password sign-ins
+  ## Local sign-ins
 
-  A token from a sign-in with a password carries `password_claims/0`. It is good
-  only while its account may sign in with a password, whoever presents it.
+  Tokens marked by `password_claims/0` or `passkey_claims/0` remain subject
+  to the policy for the original sign-in method, whoever presents them.
 
   ## Integration with Permit
 

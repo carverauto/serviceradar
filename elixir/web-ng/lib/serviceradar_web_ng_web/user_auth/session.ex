@@ -73,9 +73,8 @@ defmodule ServiceRadarWebNGWeb.UserAuth.Session do
     end
   end
 
-  # A session made with a password goes on only while the account may still sign in
-  # with one. That is asked on every request, not only when the token is renewed:
-  # the browser keeps the cookie, so clearing it ends no copy of the session.
+  # Check local sign-in policy on every request because clearing the browser
+  # cookie cannot invalidate copies of the session.
   # Settings that cannot be read end nothing and issue nothing.
   defp continue_session(conn, user, claims, refresh) do
     case session_rule(get_session(conn, @identity_claims_key), user) do
@@ -126,7 +125,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth.Session do
   @doc """
   Whether a session with these identity claims may still be used.
 
-  A session made with a password may not once its account has to sign in with SSO.
+  A local session ends when policy denies its original sign-in method.
   Settings that cannot be read end no session.
   """
   @spec session_permitted?(map() | nil, map()) :: boolean()

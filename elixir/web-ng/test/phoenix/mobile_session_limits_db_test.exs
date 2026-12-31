@@ -5,10 +5,12 @@ defmodule ServiceRadarWebNGWeb.MobileSessionLimitsDbTest do
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
 
   alias ServiceRadar.Repo
+  alias ServiceRadar.Security.Events
 
   @moduletag :web_ng_shared_fixture_db
 
   setup do
+    on_exit(fn -> Events.flush() end)
     previous = Application.get_env(:serviceradar_web_ng, :mcp_idp_session_checker)
     Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn _ -> true end)
 

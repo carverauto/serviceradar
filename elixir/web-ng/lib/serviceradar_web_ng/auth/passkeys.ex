@@ -17,8 +17,15 @@ defmodule ServiceRadarWebNG.Auth.Passkeys do
   @app :serviceradar_web_ng
 
   @doc "Read persisted auth settings so passkey authorization never trusts a stale cache."
-  def settings do
-    case Ash.read_one(AuthSettings, actor: @actor) do
+  def settings, do: read_settings(AuthSettings)
+
+  @doc "Hold the policy stable until the authorization or grant transaction commits."
+  def locked_settings, do: read_settings(Ash.Query.lock(AuthSettings, "FOR SHARE"))
+
+  defp read_settings(query) do
+    query = Ash.Query.select(query, [:mode, :is_enabled, :passkeys_enabled])
+
+    case Ash.read_one(query, actor: @actor) do
       {:ok, nil} -> {:error, :not_configured}
       {:ok, settings} -> {:ok, settings}
       {:error, _reason} -> {:error, :unavailable}
@@ -55,7 +62,6 @@ defmodule ServiceRadarWebNG.Auth.Passkeys do
     end
   end
 
-  def decide(user, {:error, :not_read}), do: decide(user, settings())
   def decide(_user, {:error, :not_configured}), do: :deny
   def decide(_user, {:error, _reason}), do: :undecided
   def decide(_user, _settings), do: :deny

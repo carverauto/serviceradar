@@ -251,8 +251,11 @@ WebAuthn JSON conversion methods. Send the result of the credential's
 in the same browser session.
 
 To suspend use, disable **Allow passkeys for local accounts**. This blocks
-enrollment, new sign-ins, approvals and token renewal through passkeys.
-Saved credentials remain available for removal. Keep software that can read
+enrollment, new sign-ins, approvals and token issuance or renewal through
+passkeys. Existing passkey browser sessions end on the next request.
+Open pages, consoles and camera streams recheck their sign-in when the
+node receives the policy update. Saved credentials remain available for
+removal. Keep software that can read
 the stored `passkey` authentication method on all nodes during rollback.
 
 ## Mobile Sign-In
