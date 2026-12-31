@@ -249,8 +249,8 @@ Before the GitHub release becomes public, verify that it contains:
 - `serviceradar-image-security-v<version>.tar.gz`
 - the signed macOS ARM64 `.pkg` and its provenance JSON when the macOS
   job succeeds. If that job fails, is cancelled, or is skipped, publication
-  proceeds without the macOS installer; the other required assets still gate
-  finalization.
+  can proceed without the installer. The draft must still pass the
+  [shared draft check](#release-checksums).
 
 ### Check the public Compose images
 
@@ -300,12 +300,14 @@ The release process checks the upload plan and draft in four steps:
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
 3. The `Verify uploaded release assets via GitHub API` step runs the
-   [shared draft check](../build/release/draft_assets.jq). It requires exactly
+   [shared draft check](../build/release/draft_assets.jq). It checks the tag,
+   draft status and prerelease flag against the run. It requires exactly
    one non-empty copy of each required package file and a non-empty checksum
    sidecar for each installable. Stable releases require both the SPK and
    its sidecar. Prereleases omit both downloads, including numeric versions
-   marked as prereleases. Unexpected SPKs, SPK sidecars, or unselected macOS
-   installer assets left on a draft from an earlier attempt block publication.
+   marked as prereleases. Unexpected SPKs, orphaned installer sidecars and
+   macOS packages or provenance left over from an unselected build block
+   publication.
 4. Finalization runs the same draft check as step 3. It compares a digest
    of the sorted package inventory (names, asset IDs, sizes and available
    digests), including installers, provenance, sidecars, archives, the agent
@@ -566,13 +568,13 @@ change requires a new release.
 
 ## Recovery
 
-After a transient publish failure, rerun the failed release jobs; never delete
-and recreate the tag. Once publication succeeds, the image-security dispatch
-job starts the scan if its bundle is still missing. If the scan itself fails,
+After a transient publish failure, rerun the failed release jobs. Never delete
+and recreate the tag. Image security dispatch depends on the image job and
+can proceed while package verification is pending. If the scan itself fails,
 rerun **Image Security Scan** for that same tag first, then rerun the failed
 release jobs. A successful uploaded bundle is preserved on retry.
 
-For a manual retry, both jobs load the draft check from the workflow
+For a manual retry, `publish` and `finalize` load the draft check from the workflow
 revision. The packages and the demo deployment still use the tagged
 release commit, even when that commit predates the check.
 
