@@ -15,14 +15,15 @@
  */
 
 //! Multi-vendor structured stanza decomposition for IOS/IOS-XE, NX-OS, IOS-XR,
-//! Arista EOS, Juniper Junos (brace and set), VyOS, MikroTik RouterOS, and
-//! Nokia SR Linux. Every stanza retains its verbatim source lines.
+//! Arista EOS, Juniper Junos (brace and set), VyOS, and MikroTik RouterOS.
+//! Every stanza retains its verbatim source lines and a unique
+//! `(stanza_kind, parent_stanza_key, stanza_key)` identity within its revision.
 
 use crate::normalize::{VendorSyntax, normalize_for_hash, sha256_hex};
 use crate::{InterfaceFact, parse_ipv4_prefix, parse_ipv6_prefix, parse_vlan, strip_ignore_case};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// One immutable hierarchical stanza extracted from a verbatim config revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,7 +43,6 @@ pub struct ConfigStanza {
 #[must_use]
 pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<InterfaceFact>) {
     let lines: Vec<&str> = body.split('\n').collect();
-    // Strip trailing empty slot produced by a final newline so line_end matches editor lines.
     let effective_len = if lines.last() == Some(&"") && body.ends_with('\n') {
         lines.len().saturating_sub(1)
     } else {
@@ -50,16 +50,9 @@ pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<In
     };
     let slice = &lines[..effective_len];
 
-    let stanzas = match vendor {
+    let mut stanzas = match vendor {
         VendorSyntax::MikrotikRouteros => parse_routeros_stanzas(slice),
         VendorSyntax::JuniperJunos | VendorSyntax::Vyos => {
-            if slice.iter().any(|l| l.trim_start().starts_with("set ")) {
-                parse_set_stanzas(slice, vendor)
-            } else {
-                parse_brace_stanzas(slice, vendor)
-            }
-        }
-        VendorSyntax::NokiaSrl => {
             if slice.iter().any(|l| l.trim_start().starts_with("set ")) {
                 parse_set_stanzas(slice, vendor)
             } else {
@@ -69,10 +62,50 @@ pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<In
         _ => parse_indentation_stanzas(slice, vendor),
     };
 
+    ensure_unique_identities(&mut stanzas);
     let interface_facts = extract_interface_facts_from_stanzas(&stanzas, vendor);
     (stanzas, interface_facts)
 }
 
+fn ensure_unique_identities(stanzas: &mut [ConfigStanza]) {
+    let mut seen: HashMap<(String, Option<String>, String), usize> = HashMap::new();
+    for stanza in stanzas.iter_mut() {
+        let base_key = stanza.stanza_key.clone();
+        let identity = (
+            stanza.stanza_kind.clone(),
+            stanza.parent_stanza_key.clone(),
+            base_key.clone(),
+        );
+        let mut n = {
+            let count = seen.entry(identity.clone()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        if n > 1 {
+            let mut candidate = format!("{base_key}#{n}");
+            while seen.contains_key(&(
+                stanza.stanza_kind.clone(),
+                stanza.parent_stanza_key.clone(),
+                candidate.clone(),
+            )) {
+                n += 1;
+                candidate = format!("{base_key}#{n}");
+            }
+            seen.insert(identity, n);
+            seen.insert(
+                (
+                    stanza.stanza_kind.clone(),
+                    stanza.parent_stanza_key.clone(),
+                    candidate.clone(),
+                ),
+                1,
+            );
+            stanza.stanza_key = candidate;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_stanza(
     out: &mut Vec<ConfigStanza>,
     vendor: VendorSyntax,
@@ -101,6 +134,10 @@ fn push_stanza(
     });
 }
 
+fn is_groupable_flat_kind(kind: &str) -> bool {
+    matches!(kind, "acl" | "prefix_list")
+}
+
 fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza> {
     let mut out = Vec::new();
     let mut idx = 0usize;
@@ -118,7 +155,6 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
         let base_indent = indent_width(raw);
         let (kind, key) = classify_directive(trimmed);
 
-        // Look ahead for indented child lines belonging to this stanza block.
         let mut end = idx;
         let mut nested_headers: Vec<(usize, usize, String, String)> = Vec::new();
         let mut cursor = idx + 1;
@@ -142,7 +178,6 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
             let child_indent = indent_width(child_raw);
             if child_indent > base_indent {
                 end = cursor;
-                // Detect nested sub-stanzas (e.g. `address-family ipv4 unicast`, `neighbor ...`, `vrf ...`).
                 if is_nested_header(child_trimmed) {
                     let (sub_kind, sub_key) = classify_nested_directive(child_trimmed, &kind);
                     nested_headers.push((cursor, child_indent, sub_kind, sub_key));
@@ -153,7 +188,29 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
             }
         }
 
-        // Preserve trailing blank lines inside block only up to last non-empty child.
+        // Group adjacent flat numbered access-list or ip prefix-list directives
+        // sharing the same logical (kind, key) into a single contiguous stanza.
+        if end == idx && is_groupable_flat_kind(&kind) {
+            let mut next = idx + 1;
+            while next < lines.len() {
+                let next_raw = lines[next];
+                let next_trimmed = next_raw.trim();
+                if next_trimmed.is_empty() {
+                    break;
+                }
+                if indent_width(next_raw) != base_indent {
+                    break;
+                }
+                let (next_kind, next_key) = classify_directive(next_trimmed);
+                if next_kind == kind && next_key == key {
+                    end = next;
+                    next += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
         let stanza_lines = &lines[idx..=end];
         push_stanza(
             &mut out,
@@ -166,11 +223,31 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
             stanza_lines,
         );
 
-        // Emit nested child stanzas referencing parent_stanza_key.
+        let mut ancestor_stack: Vec<(usize, String)> = vec![(base_indent, format!("{kind}:{key}"))];
         for (pos, (sub_start, sub_indent, sub_kind, sub_key)) in nested_headers.iter().enumerate() {
+            while ancestor_stack
+                .last()
+                .is_some_and(|(anc_indent, _)| *anc_indent >= *sub_indent)
+            {
+                ancestor_stack.pop();
+            }
+
+            let parent_path = ancestor_stack
+                .iter()
+                .map(|(_, seg)| seg.as_str())
+                .collect::<Vec<_>>()
+                .join("/");
+
             let search_limit = nested_headers
                 .get(pos + 1)
-                .map_or(end + 1, |(next_start, _, _, _)| *next_start);
+                .map_or(end + 1, |(next_start, next_indent, _, _)| {
+                    if *next_indent <= *sub_indent {
+                        *next_start
+                    } else {
+                        end + 1
+                    }
+                });
+
             let mut sub_end = *sub_start;
             for c in (*sub_start + 1)..search_limit {
                 let t = lines[c].trim();
@@ -183,7 +260,7 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
                     break;
                 }
             }
-            let parent_path = format!("{kind}:{key}");
+
             push_stanza(
                 &mut out,
                 vendor,
@@ -194,6 +271,8 @@ fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<Config
                 sub_end + 1,
                 &lines[*sub_start..=sub_end],
             );
+
+            ancestor_stack.push((*sub_indent, format!("{sub_kind}:{sub_key}")));
         }
 
         idx = end + 1;
@@ -208,12 +287,10 @@ fn parse_brace_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza
         key: String,
         parent: Option<String>,
         start: usize,
-        depth: usize,
     }
 
     let mut out = Vec::new();
     let mut stack: Vec<Frame> = Vec::new();
-    let mut depth = 0usize;
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
@@ -224,22 +301,29 @@ fn parse_brace_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza
         if let Some(header) = trimmed.strip_suffix('{').map(str::trim)
             && !header.is_empty()
         {
-            let (kind, key) = classify_brace_header(header, vendor);
-            let parent = stack.last().map(|f| format!("{}:{}", f.kind, f.key));
-            depth += 1;
+            let (kind, key) = classify_brace_header(header);
+            let parent = if stack.is_empty() {
+                None
+            } else {
+                Some(
+                    stack
+                        .iter()
+                        .map(|f| format!("{}:{}", f.kind, f.key))
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                )
+            };
             stack.push(Frame {
                 kind,
                 key,
                 parent,
                 start: idx,
-                depth,
             });
             continue;
         }
 
         if trimmed == "}" || trimmed == "};" {
             if let Some(frame) = stack.pop() {
-                depth = frame.depth.saturating_sub(1);
                 push_stanza(
                     &mut out,
                     vendor,
@@ -269,7 +353,6 @@ fn parse_brace_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza
         }
     }
 
-    // Flush unclosed frames deterministically.
     while let Some(frame) = stack.pop() {
         let end = lines.len().saturating_sub(1);
         push_stanza(
@@ -301,11 +384,7 @@ fn parse_set_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza> 
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
-        let rest = if let Some(r) = trimmed.strip_prefix("set / ") {
-            r
-        } else if let Some(r) = trimmed.strip_prefix("set ") {
-            r
-        } else {
+        let Some(rest) = trimmed.strip_prefix("set ") else {
             continue;
         };
 
@@ -470,8 +549,7 @@ fn classify_directive(trimmed: &str) -> (String, String) {
         return ("prefix_list".to_string(), key.to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "route-map ") {
-        let key = rest.split_whitespace().next().unwrap_or("default");
-        return ("route_map".to_string(), key.to_string());
+        return ("route_map".to_string(), rest.trim().to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "route-policy ") {
         return ("policy".to_string(), rest.trim().to_string());
@@ -480,20 +558,10 @@ fn classify_directive(trimmed: &str) -> (String, String) {
         return ("ntp".to_string(), rest.trim().to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "snmp-server ") {
-        let key = rest
-            .split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return ("snmp".to_string(), key);
+        return ("snmp".to_string(), rest.trim().to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "aaa ") {
-        let key = rest
-            .split_whitespace()
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return ("aaa".to_string(), key);
+        return ("aaa".to_string(), rest.trim().to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "tacacs") {
         return (
@@ -529,11 +597,7 @@ fn classify_directive(trimmed: &str) -> (String, String) {
         let key = rest.split_whitespace().next().unwrap_or("banner");
         return ("banner".to_string(), key.to_string());
     }
-    let key = trimmed
-        .split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ");
+    let key = trimmed.trim().to_string();
     (
         "other".to_string(),
         if key.is_empty() {
@@ -544,41 +608,33 @@ fn classify_directive(trimmed: &str) -> (String, String) {
     )
 }
 
-fn classify_brace_header(header: &str, vendor: VendorSyntax) -> (String, String) {
+fn classify_brace_header(header: &str) -> (String, String) {
     let tokens: Vec<&str> = header.split_whitespace().collect();
     if tokens.is_empty() {
         return ("other".to_string(), "block".to_string());
     }
     let head = tokens[0].to_ascii_lowercase();
-    match (vendor, head.as_str()) {
-        (VendorSyntax::NokiaSrl, "interface") => (
-            "interface".to_string(),
-            tokens.get(1).copied().unwrap_or("default").to_string(),
-        ),
-        (VendorSyntax::NokiaSrl, "network-instance") => (
-            "vrf".to_string(),
-            tokens.get(1).copied().unwrap_or("default").to_string(),
-        ),
-        (_, "interfaces") => ("interface".to_string(), "interfaces".to_string()),
-        (_, "protocols") => ("routing".to_string(), "protocols".to_string()),
-        (_, "bgp") => (
+    match head.as_str() {
+        "interfaces" => ("interface".to_string(), "interfaces".to_string()),
+        "protocols" => ("routing".to_string(), "protocols".to_string()),
+        "bgp" => (
             "router_bgp".to_string(),
             tokens.get(1).copied().unwrap_or("default").to_string(),
         ),
-        (_, "ospf") => (
+        "ospf" => (
             "router_ospf".to_string(),
             tokens.get(1).copied().unwrap_or("default").to_string(),
         ),
-        (_, "isis") => (
+        "isis" => (
             "router_isis".to_string(),
             tokens.get(1).copied().unwrap_or("default").to_string(),
         ),
-        (_, "firewall") => ("firewall".to_string(), "firewall".to_string()),
-        (_, "policy-options") => ("policy".to_string(), "policy-options".to_string()),
-        (_, "system") => ("system".to_string(), "system".to_string()),
-        (_, "snmp") => ("snmp".to_string(), "snmp".to_string()),
-        (_, "vlans") => ("vlan".to_string(), "vlans".to_string()),
-        (_, "routing-instances") => ("vrf".to_string(), "routing-instances".to_string()),
+        "firewall" => ("firewall".to_string(), "firewall".to_string()),
+        "policy-options" => ("policy".to_string(), "policy-options".to_string()),
+        "system" => ("system".to_string(), "system".to_string()),
+        "snmp" => ("snmp".to_string(), "snmp".to_string()),
+        "vlans" => ("vlan".to_string(), "vlans".to_string()),
+        "routing-instances" => ("vrf".to_string(), "routing-instances".to_string()),
         _ => (
             head,
             tokens.get(1).copied().unwrap_or(tokens[0]).to_string(),
@@ -626,8 +682,6 @@ fn classify_set_tokens(tokens: &[&str]) -> (String, String, Option<String>) {
         ["snmp", ..] => ("snmp".to_string(), "snmp".to_string(), None),
         ["firewall", ..] => ("firewall".to_string(), "firewall".to_string(), None),
         ["policy-options", ..] => ("policy".to_string(), "policy-options".to_string(), None),
-        ["network-instance", name, ..] => ("vrf".to_string(), (*name).to_string(), None),
-        ["interface", name, ..] => ("interface".to_string(), (*name).to_string(), None),
         _ => (
             "other".to_string(),
             tokens.iter().take(2).copied().collect::<Vec<_>>().join(" "),
@@ -745,11 +799,7 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             continue;
         }
 
-        // Junos / VyOS `set` lines.
-        if let Some(rest) = cmd
-            .strip_prefix("set interfaces ")
-            .or_else(|| cmd.strip_prefix("set / interface "))
-        {
+        if let Some(rest) = cmd.strip_prefix("set interfaces ") {
             if let Some(idx) = rest.find(" description ") {
                 let val = rest[idx + " description ".len()..].trim().trim_matches('"');
                 if !val.is_empty() {
@@ -773,14 +823,9 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             continue;
         }
 
-        if cmd.eq_ignore_ascii_case("shutdown")
-            || cmd.eq_ignore_ascii_case("disable")
-            || cmd.eq_ignore_ascii_case("admin-state disable")
-        {
+        if cmd.eq_ignore_ascii_case("shutdown") || cmd.eq_ignore_ascii_case("disable") {
             fact.shutdown = true;
-        } else if cmd.eq_ignore_ascii_case("no shutdown")
-            || cmd.eq_ignore_ascii_case("admin-state enable")
-        {
+        } else if cmd.eq_ignore_ascii_case("no shutdown") {
             fact.shutdown = false;
         } else if let Some(rest) = strip_ignore_case(cmd, "description ") {
             let desc = rest.trim().trim_matches('"');

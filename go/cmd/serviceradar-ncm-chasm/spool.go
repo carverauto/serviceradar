@@ -51,22 +51,27 @@ type relayChunk struct {
 	DataB64       string `json:"data_b64"`
 }
 
-type spool struct {
-	mu      sync.Mutex
-	nextSeq uint64
-	pending []*addon.AddonRecordFrame
-	wake    chan struct{}
+type spoolEntry struct {
+	frame    *addon.AddonRecordFrame
+	returnID string
+	isFinal  bool
 }
 
-func newSpool(firstSeq uint64) *spool {
+type spool struct {
+	mu        sync.Mutex
+	nextSeq   uint64
+	pending   []spoolEntry
+	wake      chan struct{}
+	onRelayed func(returnID string)
+}
+
+func newSpool(firstSeq uint64, onRelayed func(returnID string)) *spool {
 	if firstSeq == 0 {
 		firstSeq = 1
 	}
-	return &spool{nextSeq: firstSeq, wake: make(chan struct{})}
+	return &spool{nextSeq: firstSeq, wake: make(chan struct{}), onRelayed: onRelayed}
 }
 
-// enqueueChunked splits result.Body into bounded chunks so every serialized
-// relayChunk stays strictly within addon.MaxAddonRecordPayloadBytes (256 KiB).
 func (s *spool) enqueueChunked(res executionResult, chunkSize int) bool {
 	if chunkSize <= 0 || chunkSize > maxRawChunkBytes {
 		chunkSize = defaultRawChunkBytes
@@ -81,7 +86,6 @@ func (s *spool) enqueueChunked(res executionResult, chunkSize int) bool {
 		totalChunks = (len(raw) + chunkSize - 1) / chunkSize
 	}
 
-	// Keep the redacted trace bounded so it never pushes frame 0 over 256 KiB.
 	trace := res.TraceRedacted
 	const maxTraceBytes = 32 * 1024
 	if len(trace) > maxTraceBytes {
@@ -130,8 +134,12 @@ func (s *spool) enqueueChunked(res executionResult, chunkSize int) bool {
 	if len(s.pending)+len(payloads) > spoolLimit {
 		return false
 	}
-	for _, payload := range payloads {
-		s.pending = append(s.pending, &addon.AddonRecordFrame{Seq: s.nextSeq, Payload: payload})
+	for idx, payload := range payloads {
+		s.pending = append(s.pending, spoolEntry{
+			frame:    &addon.AddonRecordFrame{Seq: s.nextSeq, Payload: payload},
+			returnID: res.ReturnID,
+			isFinal:  idx == len(payloads)-1,
+		})
 		s.nextSeq++
 	}
 	close(s.wake)
@@ -141,23 +149,33 @@ func (s *spool) enqueueChunked(res executionResult, chunkSize int) bool {
 
 func (s *spool) ack(watermark uint64) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var completed []string
 	kept := s.pending[:0]
-	for _, frame := range s.pending {
-		if frame.GetSeq() > watermark {
-			kept = append(kept, frame)
+	for _, entry := range s.pending {
+		if entry.frame.GetSeq() > watermark {
+			kept = append(kept, entry)
+		} else if entry.isFinal && entry.returnID != "" {
+			completed = append(completed, entry.returnID)
 		}
 	}
 	s.pending = kept
+	cb := s.onRelayed
+	s.mu.Unlock()
+
+	if cb != nil {
+		for _, rid := range completed {
+			cb(rid)
+		}
+	}
 }
 
 func (s *spool) after(sent uint64) ([]*addon.AddonRecordFrame, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var frames []*addon.AddonRecordFrame
-	for _, frame := range s.pending {
-		if frame.GetSeq() > sent {
-			frames = append(frames, frame)
+	for _, entry := range s.pending {
+		if entry.frame.GetSeq() > sent {
+			frames = append(frames, entry.frame)
 		}
 	}
 	return frames, s.wake

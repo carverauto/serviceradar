@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNGWeb.Api.NcmController
+  alias ServiceRadarWebNGWeb.OpenAPI.AdminSpec
 
   @moduletag :db_free
 
@@ -40,5 +41,44 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
       |> NcmController.search(%{"q" => "snmp-server"})
 
     assert conn.status == 403
+  end
+
+  test "create_execution rejects restore and unknown kinds so ncm.operate cannot launch restores" do
+    admin_scope = %Scope{
+      user: %{id: Ecto.UUID.generate(), role: :admin, email: "admin@example.net"},
+      permissions:
+        MapSet.new([
+          "ncm.configs.view",
+          "ncm.diagnostics.run",
+          "ncm.scripts.execute",
+          "ncm.configs.restore"
+        ])
+    }
+
+    restore_conn =
+      build_conn()
+      |> Plug.Conn.assign(:current_scope, admin_scope)
+      |> NcmController.create_execution(%{"kind" => "restore", "restore_revision_id" => Ecto.UUID.generate()})
+
+    assert restore_conn.status == 422
+
+    unknown_conn =
+      build_conn()
+      |> Plug.Conn.assign(:current_scope, admin_scope)
+      |> NcmController.create_execution(%{"kind" => "unknown_op"})
+
+    assert unknown_conn.status == 422
+  end
+
+  test "AdminSpec OpenAPI document publishes /api/v1/ncm operations" do
+    doc = AdminSpec.document()
+    paths = doc["paths"]
+
+    assert get_in(paths, ["/api/v1/ncm/revisions", "get"])
+    assert get_in(paths, ["/api/v1/ncm/diff", "get"])
+    assert get_in(paths, ["/api/v1/ncm/search", "post"])
+    assert get_in(paths, ["/api/v1/ncm/executions", "post"])
+    assert get_in(paths, ["/api/v1/ncm/restore", "post"])
+    assert get_in(doc, ["components", "schemas", "NcmExecutionRequest"])
   end
 end

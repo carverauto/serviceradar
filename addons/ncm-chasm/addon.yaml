@@ -3,8 +3,8 @@ name: NCM Chasm Add-on
 version: 0.1.0
 description: >-
   Pure-Go agent-sidecar native add-on embedding github.com/google/chasm/go for
-  SSH/Telnet network configuration backups, diagnostics, parameterized CLI
-  Command Scripts (C_SEQUENCE), and rollbacks with zero Python dependencies.
+  SSH network configuration backups, diagnostics, parameterized CLI
+  Command Scripts (C_SEQUENCE), and literal rollbacks with zero Python dependencies.
 
 kind: native
 delivery: pushed-artifact

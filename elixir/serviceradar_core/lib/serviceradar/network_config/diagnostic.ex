@@ -9,6 +9,7 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -48,9 +49,13 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
         :created_by_actor_id,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_diagnostic(changeset) end
     end
 
     update :update do
+      require_atomic? false
+
       accept [
         :description,
         :cli_template,
@@ -59,6 +64,19 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
         :timeout_seconds,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_diagnostic(changeset) end
+    end
+  end
+
+  defp validate_diagnostic(changeset) do
+    cli_template = Ash.Changeset.get_attribute(changeset, :cli_template) || ""
+    vars = Ash.Changeset.get_attribute(changeset, :variables) || []
+    syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
+
+    case ChasmCompiler.validate_diagnostic_template(cli_template, vars, syntaxes) do
+      :ok -> :ok
+      {:error, errs} -> {:error, field: :cli_template, message: Enum.join(errs, "; ")}
     end
   end
 

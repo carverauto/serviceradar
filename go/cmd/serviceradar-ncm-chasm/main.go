@@ -15,10 +15,9 @@
  */
 
 // Command serviceradar-ncm-chasm is the pure-Go agent-sidecar native add-on
-// embedding github.com/google/chasm/go for network configuration backups,
-// diagnostics, parameterized CLI Command Scripts (C_SEQUENCE), and rollbacks.
-// It has zero Python dependencies and speaks exclusively over the agent's
-// go-plugin gRPC contract (Configure, record-return:v1, record-relay:v1).
+// embedding github.com/google/chasm/go for SSH network configuration backups,
+// diagnostics, parameterized CLI Command Scripts (C_SEQUENCE), and literal
+// rollbacks with zero Python dependencies.
 package main
 
 import (
@@ -26,6 +25,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -34,8 +35,9 @@ import (
 )
 
 const (
-	addonID      = "ncm"
-	addonVersion = "0.1.0"
+	addonID       = "ncm"
+	addonVersion  = "0.1.0"
+	workQueueSize = 128
 )
 
 type ncmConfig struct {
@@ -43,15 +45,28 @@ type ncmConfig struct {
 	MaxConcurrentSessions int               `json:"max_concurrent_sessions"`
 	ChunkSizeBytes        int               `json:"chunk_size_bytes"`
 	KnownHosts            map[string]string `json:"known_hosts"`
+	EnvelopeKeyB64        string            `json:"envelope_key_b64"`
+	StateDir              string            `json:"state_dir"`
 }
 
 func defaultConfig() ncmConfig {
+	stateDir := os.Getenv("STATE_DIRECTORY")
+	if stateDir == "" {
+		stateDir = filepath.Join(os.TempDir(), "serviceradar-ncm-chasm")
+	}
 	return ncmConfig{
 		DefaultTimeoutSeconds: 60,
 		MaxConcurrentSessions: 4,
 		ChunkSizeBytes:        defaultRawChunkBytes,
 		KnownHosts:            map[string]string{},
+		StateDir:              stateDir,
 	}
+}
+
+type queuedWork struct {
+	returnID string
+	payload  []byte
+	cfg      ncmConfig
 }
 
 type ncmAddon struct {
@@ -60,22 +75,80 @@ type ncmAddon struct {
 
 	mu        sync.Mutex
 	cfg       ncmConfig
+	journal   *executionJournal
 	seenMutex sync.Mutex
 	seenHosts map[string]string
 	sem       chan struct{}
+	workQueue chan queuedWork
+	wg        sync.WaitGroup
 }
 
 func newNCMAddon(exec *executor) *ncmAddon {
+	return newNCMAddonWithStateDir(exec, "")
+}
+
+func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 	cfg := defaultConfig()
+	if stateDir != "" {
+		cfg.StateDir = stateDir
+	}
 	if exec == nil {
 		exec = newExecutor(nil)
 	}
-	return &ncmAddon{
-		records:   newSpool(uint64(time.Now().UnixMicro())),
+	a := &ncmAddon{
 		executor:  exec,
 		cfg:       cfg,
 		seenHosts: map[string]string{},
 		sem:       make(chan struct{}, cfg.MaxConcurrentSessions),
+		workQueue: make(chan queuedWork, workQueueSize),
+	}
+	a.records = newSpool(uint64(time.Now().UnixMicro()), func(returnID string) {
+		a.mu.Lock()
+		j := a.journal
+		a.mu.Unlock()
+		if j != nil {
+			j.markRelayed(returnID)
+		}
+	})
+	a.initJournalLocked(cfg.StateDir, cfg.ChunkSizeBytes)
+	go a.runWorkerDispatcher()
+	return a
+}
+
+func (a *ncmAddon) initJournalLocked(stateDir string, chunkSize int) {
+	j, pendingResults, err := openExecutionJournal(stateDir)
+	if err != nil {
+		j, _, _ = openExecutionJournal("")
+	}
+	a.journal = j
+	for _, res := range pendingResults {
+		_ = a.records.enqueueChunked(res, chunkSize)
+	}
+}
+
+func (a *ncmAddon) runWorkerDispatcher() {
+	for job := range a.workQueue {
+		_, sem := a.snapshotConfig()
+		sem <- struct{}{}
+		go func(w queuedWork, s chan struct{}) {
+			defer a.wg.Done()
+			defer func() { <-s }()
+
+			res := a.executor.runReturn(context.Background(), w.returnID, w.payload, w.cfg, a.verifyOrPinHostKey)
+
+			a.mu.Lock()
+			j := a.journal
+			a.mu.Unlock()
+			if j != nil {
+				_ = j.markCompleted(res)
+			}
+
+			// Retry enqueueing into the spool if momentarily full so completed
+			// results are never silently dropped after admission ack.
+			for !a.records.enqueueChunked(res, w.cfg.ChunkSizeBytes) {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}(job, sem)
 	}
 }
 
@@ -116,10 +189,17 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 	if cfg.KnownHosts == nil {
 		cfg.KnownHosts = map[string]string{}
 	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = defaultConfig().StateDir
+	}
 
 	a.mu.Lock()
+	prevDir := a.cfg.StateDir
 	a.cfg = cfg
 	a.sem = make(chan struct{}, cfg.MaxConcurrentSessions)
+	if cfg.StateDir != prevDir || a.journal == nil {
+		a.initJournalLocked(cfg.StateDir, cfg.ChunkSizeBytes)
+	}
 	a.mu.Unlock()
 
 	return addon.ConfigureResult{ConfigHash: hash, Accepted: true}, nil
@@ -241,27 +321,54 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 			}
 
 			if len(frame.GetPayload()) > addon.MaxRecordReturnPayloadBytes {
-				// Oversized return must be refused without executing.
 				continue
 			}
 
-			cfg, sem := a.snapshotConfig()
-			select {
-			case sem <- struct{}{}:
-			case <-ctx.Done():
-				return
+			returnID := frame.GetReturnId()
+			if returnID == "" {
+				continue
 			}
 
-			res := a.executor.runReturn(ctx, frame.GetReturnId(), frame.GetPayload(), cfg, a.verifyOrPinHostKey)
-			<-sem
+			var meta commandRequest
+			_ = json.Unmarshal(frame.GetPayload(), &meta)
+			meta.ReturnID = returnID
 
-			if !a.records.enqueueChunked(res, cfg.ChunkSizeBytes) {
-				// Leave return unacked when spool is saturated so Core redelivers.
+			a.mu.Lock()
+			j := a.journal
+			a.mu.Unlock()
+
+			if j != nil {
+				dup, err := j.admit(meta)
+				if err != nil {
+					continue
+				}
+				if dup {
+					select {
+					case acks <- returnID:
+					case <-ctx.Done():
+						return
+					}
+					continue
+				}
+			}
+
+			cfg, _ := a.snapshotConfig()
+			payloadCopy := make([]byte, len(frame.GetPayload()))
+			copy(payloadCopy, frame.GetPayload())
+
+			a.wg.Add(1)
+			select {
+			case a.workQueue <- queuedWork{returnID: returnID, payload: payloadCopy, cfg: cfg}:
+			default:
+				a.wg.Done()
+				if j != nil {
+					j.unadmit(returnID)
+				}
 				continue
 			}
 
 			select {
-			case acks <- frame.GetReturnId():
+			case acks <- returnID:
 			case <-ctx.Done():
 				return
 			}

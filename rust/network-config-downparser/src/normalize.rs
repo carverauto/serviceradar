@@ -15,13 +15,10 @@
  */
 
 //! Vendor detection, volatile-header normalization (for content hashing only;
-//! stored backup bodies remain verbatim), SHA-256 hashing, and trace-only
-//! secret redaction.
+//! stored backup bodies remain verbatim), and SHA-256 hashing.
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::OnceLock;
 
 /// Recognized vendor CLI configuration syntaxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +31,6 @@ pub enum VendorSyntax {
     JuniperJunos,
     Vyos,
     MikrotikRouteros,
-    NokiaSrl,
     Unknown,
 }
 
@@ -49,41 +45,37 @@ impl VendorSyntax {
             Self::JuniperJunos => "juniper_junos",
             Self::Vyos => "vyos",
             Self::MikrotikRouteros => "mikrotik_routeros",
-            Self::NokiaSrl => "nokia_srl",
             Self::Unknown => "unknown",
         }
     }
 
     #[must_use]
     pub fn from_hint(hint: &str) -> Option<Self> {
-        let h = hint.trim().to_ascii_lowercase().replace('-', "_");
+        let h = hint.trim().to_ascii_lowercase();
         match h.as_str() {
-            "cisco_ios" | "ios" | "ios_xe" | "iosxe" | "cisco_iosxe" | "cisco_ios_xe" => {
-                Some(Self::CiscoIos)
-            }
-            "cisco_nxos" | "nxos" | "nx_os" => Some(Self::CiscoNxos),
-            "cisco_iosxr" | "iosxr" | "ios_xr" | "xr" => Some(Self::CiscoIosxr),
-            "arista_eos" | "eos" | "arista" | "ceos" => Some(Self::AristaEos),
-            "juniper_junos" | "junos" | "juniper" => Some(Self::JuniperJunos),
+            "cisco_ios" => Some(Self::CiscoIos),
+            "cisco_nxos" => Some(Self::CiscoNxos),
+            "cisco_iosxr" => Some(Self::CiscoIosxr),
+            "arista_eos" => Some(Self::AristaEos),
+            "juniper_junos" => Some(Self::JuniperJunos),
             "vyos" => Some(Self::Vyos),
-            "mikrotik_routeros" | "routeros" | "mikrotik" => Some(Self::MikrotikRouteros),
-            "nokia_srl" | "srl" | "sr_linux" | "srlinux" | "nokia" => Some(Self::NokiaSrl),
+            "mikrotik_routeros" => Some(Self::MikrotikRouteros),
             _ => None,
         }
     }
 }
 
-/// Detect vendor syntax from an optional explicit hint or configuration markers.
+/// Detect vendor syntax from an optional canonical explicit hint or configuration markers.
 #[must_use]
 pub fn detect_vendor(body: &str, hint: Option<&str>) -> VendorSyntax {
-    if let Some(h) = hint
-        && let Some(vendor) = VendorSyntax::from_hint(h)
-    {
-        return vendor;
+    if let Some(raw_hint) = hint {
+        let trimmed = raw_hint.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unknown") {
+            return VendorSyntax::from_hint(trimmed).unwrap_or(VendorSyntax::Unknown);
+        }
     }
 
     let mut has_routeros_section = false;
-    let mut has_srl = false;
     let mut has_junos_set = false;
     let mut has_vyos_set = false;
     let mut has_iosxr = false;
@@ -102,12 +94,6 @@ pub fn detect_vendor(body: &str, hint: Option<&str>) -> VendorSyntax {
             || lower.contains("by routeros")
         {
             has_routeros_section = true;
-        }
-        if lower.starts_with("set / ")
-            || lower.starts_with("network-instance ")
-            || lower.starts_with("interface ethernet-1/")
-        {
-            has_srl = true;
         }
         if lower.starts_with("set interfaces ") && lower.contains(" unit ") {
             has_junos_set = true;
@@ -144,8 +130,6 @@ pub fn detect_vendor(body: &str, hint: Option<&str>) -> VendorSyntax {
 
     if has_routeros_section {
         VendorSyntax::MikrotikRouteros
-    } else if has_srl {
-        VendorSyntax::NokiaSrl
     } else if has_vyos_set {
         VendorSyntax::Vyos
     } else if has_junos_set || has_brace {
@@ -177,7 +161,6 @@ pub fn normalize_for_hash(body: &str, vendor: VendorSyntax) -> String {
         kept.push(line.trim_end());
     }
 
-    // Trim leading/trailing blank lines caused by stripped headers.
     while kept.first().is_some_and(|l| l.is_empty()) {
         kept.remove(0);
     }
@@ -239,45 +222,4 @@ pub fn sha256_hex(text: &str) -> String {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     hex
-}
-
-/// Redact secret-bearing directive values strictly for ephemeral execution traces
-/// and logs. Stored backups in `platform.network_config_revisions.body` and
-/// `platform.network_config_stanzas.body` MUST stay verbatim.
-#[must_use]
-pub fn redact_secrets_for_trace(text: &str) -> String {
-    static PATTERNS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        vec![
-            (
-                Regex::new(r"(?im)^(\s*enable\s+secret(?:\s+level\s+\d+)?(?:\s+\d+)?)\s+\S+(.*)$")
-                    .expect("valid regex"),
-                "$1 [REDACTED]$2",
-            ),
-            (
-                Regex::new(
-                    r"(?im)^(\s*(?:username\s+\S+(?:\s+privilege\s+\d+)?\s+)?(?:secret|password)(?:\s+\d+)?)\s+\S+(.*)$",
-                )
-                .expect("valid regex"),
-                "$1 [REDACTED]$2",
-            ),
-            (
-                Regex::new(r"(?im)^(\s*snmp-server\s+community)\s+\S+(.*)$").expect("valid regex"),
-                "$1 [REDACTED]$2",
-            ),
-            (
-                Regex::new(
-                    r"(?im)^(\s*(?:tacacs(?:-server)?|radius(?:-server)?|neighbor\s+\S+\s+password|key|authentication-key|pre-shared-key).*?\b(?:key|password|secret)(?:\s+\d+)?)\s+\S+(.*)$",
-                )
-                .expect("valid regex"),
-                "$1 [REDACTED]$2",
-            ),
-        ]
-    });
-
-    let mut out = text.to_string();
-    for (re, replacement) in patterns {
-        out = re.replace_all(&out, *replacement).into_owned();
-    }
-    out
 }

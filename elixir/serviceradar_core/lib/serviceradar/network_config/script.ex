@@ -9,6 +9,7 @@ defmodule ServiceRadar.NetworkConfig.Script do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -52,9 +53,13 @@ defmodule ServiceRadar.NetworkConfig.Script do
         :created_by_actor_id,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_script(changeset) end
     end
 
     update :update do
+      require_atomic? false
+
       accept [
         :description,
         :cli_template,
@@ -67,6 +72,28 @@ defmodule ServiceRadar.NetworkConfig.Script do
         :timeout_seconds,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_script(changeset) end
+    end
+  end
+
+  defp validate_script(changeset) do
+    vars = Ash.Changeset.get_attribute(changeset, :variables) || []
+    syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
+
+    with :ok <- ChasmCompiler.validate_variable_definitions(vars) do
+      cond do
+        syntaxes == [] ->
+          {:error, field: :vendor_syntaxes, message: "at least one vendor_syntax is required"}
+
+        bad = Enum.find(syntaxes, &(not ChasmCompiler.supported_vendor?(&1))) ->
+          {:error, field: :vendor_syntaxes, message: "unsupported vendor_syntax '#{bad}'"}
+
+        true ->
+          :ok
+      end
+    else
+      {:error, errs} -> {:error, field: :variables, message: Enum.join(errs, "; ")}
     end
   end
 

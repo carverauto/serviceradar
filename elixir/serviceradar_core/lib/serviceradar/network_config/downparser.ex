@@ -58,16 +58,6 @@ defmodule ServiceRadar.NetworkConfig.Downparser do
     error -> handle_nif_error(error)
   end
 
-  @spec redact_trace(String.t()) :: String.t()
-  def redact_trace(text) when is_binary(text) do
-    case Native.redact_trace(text) do
-      {:ok, redacted} -> redacted
-      _ -> text
-    end
-  rescue
-    _ -> text
-  end
-
   defp normalize_v2(decoded) when is_map(decoded) do
     %{
       parser_version: Map.get(decoded, "parser_version", @parser_version_v2),

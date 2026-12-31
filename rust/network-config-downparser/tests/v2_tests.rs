@@ -16,8 +16,9 @@
 
 use network_config_downparser::{
     ComplianceRule, PARSER_VERSION_V2, VendorSyntax, detect_vendor, diff_configs, diff_stanzas,
-    evaluate_compliance, parse_v2, redact_secrets_for_trace,
+    evaluate_compliance, parse_v2,
 };
+use std::collections::HashSet;
 
 const SYNTHETIC_IOS_CONFIG: &str = r#"! Last configuration change at 12:00:00 UTC Mon Jan 1 2026
 hostname edge01.example.net
@@ -35,6 +36,18 @@ router bgp 64496
  neighbor 198.51.100.1 remote-as 64497
  address-family ipv4 unicast
   neighbor 198.51.100.1 activate
+ vrf TENANT-A
+  address-family ipv4 unicast
+   neighbor 198.51.100.9 activate
+!
+access-list 10 permit 192.0.2.0 0.0.0.255
+access-list 10 deny any
+ip prefix-list UPLINK seq 10 permit 192.0.2.0/24
+ip prefix-list UPLINK seq 20 deny 0.0.0.0/0 le 32
+route-map INBOUND permit 10
+ match ip address prefix-list UPLINK
+route-map INBOUND permit 20
+ set local-preference 200
 !
 ip access-list standard VTY-ACL
  10 permit 192.0.2.0 0.0.0.255
@@ -54,7 +67,6 @@ fn v2_preserves_verbatim_body_and_normalizes_volatile_headers_for_hash() {
     assert_eq!(a.vendor_syntax, "cisco_ios");
     assert_eq!(a.content_hash, b.content_hash);
 
-    // Stored stanza bodies keep secrets verbatim (no scrubbing on stored backups).
     let secret_stanza = a
         .stanzas
         .iter()
@@ -64,28 +76,72 @@ fn v2_preserves_verbatim_body_and_normalizes_volatile_headers_for_hash() {
 }
 
 #[test]
-fn trace_redaction_masks_secrets_without_changing_parser_output() {
-    let redacted = redact_secrets_for_trace(SYNTHETIC_IOS_CONFIG);
-    assert!(!redacted.contains("$9$syntheticPlaceholderOnly"));
-    assert!(!redacted.contains("synthetic-comm"));
-    assert!(redacted.contains("[REDACTED]"));
-}
-
-#[test]
-fn v2_decomposes_nested_stanzas_and_multi_vendor_syntaxes() {
+fn v2_decomposes_unique_stanzas_full_ancestry_and_supported_vendors() {
     let ios = parse_v2(SYNTHETIC_IOS_CONFIG, None);
-    let kinds: Vec<&str> = ios.stanzas.iter().map(|s| s.stanza_kind.as_str()).collect();
-    assert!(kinds.contains(&"interface"));
-    assert!(kinds.contains(&"router_bgp"));
-    assert!(kinds.contains(&"address_family"));
-    assert!(kinds.contains(&"acl"));
-    assert!(kinds.contains(&"ntp"));
-    let af = ios
+
+    let mut identities = HashSet::new();
+    for s in &ios.stanzas {
+        let id = (
+            s.stanza_kind.clone(),
+            s.parent_stanza_key.clone(),
+            s.stanza_key.clone(),
+        );
+        assert!(
+            identities.insert(id.clone()),
+            "duplicate stanza identity emitted: {id:?}"
+        );
+    }
+
+    let root_af = ios
         .stanzas
         .iter()
-        .find(|s| s.stanza_kind == "address_family")
-        .expect("nested address_family stanza");
-    assert_eq!(af.parent_stanza_key.as_deref(), Some("router_bgp:64496"));
+        .find(|s| {
+            s.stanza_kind == "address_family"
+                && s.parent_stanza_key.as_deref() == Some("router_bgp:64496")
+        })
+        .expect("root address_family stanza");
+    assert_eq!(root_af.stanza_key, "ipv4 unicast");
+
+    let vrf_af = ios
+        .stanzas
+        .iter()
+        .find(|s| {
+            s.stanza_kind == "address_family"
+                && s.parent_stanza_key.as_deref() == Some("router_bgp:64496/vrf:TENANT-A")
+        })
+        .expect("nested vrf address_family stanza with full ancestry");
+    assert_eq!(vrf_af.stanza_key, "ipv4 unicast");
+
+    let acl10 = ios
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "acl" && s.stanza_key == "10")
+        .expect("grouped access-list 10");
+    assert!(acl10.body.contains("permit 192.0.2.0"));
+    assert!(acl10.body.contains("deny any"));
+
+    assert!(
+        ios.stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "route_map" && s.stanza_key == "INBOUND permit 10")
+    );
+    assert!(
+        ios.stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "route_map" && s.stanza_key == "INBOUND permit 20")
+    );
+
+    let junos_brace = "routing-instances {\n  CUST-A {\n    protocols {\n      bgp {\n        group PEERS {\n          peer-as 64498;\n        }\n      }\n    }\n  }\n}\n";
+    let jb = parse_v2(junos_brace, Some("juniper_junos"));
+    let bgp = jb
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "router_bgp")
+        .expect("junos nested bgp stanza");
+    assert_eq!(
+        bgp.parent_stanza_key.as_deref(),
+        Some("vrf:routing-instances/cust-a:CUST-A/routing:protocols")
+    );
 
     let junos_set = "set interfaces ge-0/0/1 unit 0 description \"Uplink\"\nset interfaces ge-0/0/1 unit 0 family inet address 192.0.2.10/30\nset protocols bgp group CORE peer-as 64498\n";
     let junos = parse_v2(junos_set, None);
@@ -105,15 +161,17 @@ fn v2_decomposes_nested_stanzas_and_multi_vendor_syntaxes() {
     let ros = parse_v2(routeros, None);
     assert!(ros.stanzas.iter().any(|s| s.stanza_kind == "router_bgp"));
 
-    let srl = "interface ethernet-1/1 {\n    admin-state enable\n    description \"fabric\"\n}\nnetwork-instance default {\n    type default\n}\n";
-    let srl_out = parse_v2(srl, Some("nokia_srl"));
-    assert_eq!(srl_out.vendor_syntax, "nokia_srl");
-    assert!(srl_out.stanzas.iter().any(|s| s.stanza_kind == "interface"));
-    assert!(srl_out.stanzas.iter().any(|s| s.stanza_kind == "vrf"));
+    // Non-canonical aliases and unsupported vendors do not map silently.
+    assert_eq!(VendorSyntax::from_hint("ios"), None);
+    assert_eq!(VendorSyntax::from_hint("nokia_srl"), None);
+    assert_eq!(
+        detect_vendor("hostname r1\n", Some("nokia_srl")),
+        VendorSyntax::Unknown
+    );
 }
 
 #[test]
-fn diff_computes_line_numbers_inline_word_spans_and_stanza_drift() {
+fn diff_handles_large_files_zero_context_anchors_and_trailing_newlines() {
     let rev1 = "no ip http server\ninterface Ethernet1/1\n description Old\nip access-list standard VTY-ACL\n 20 deny any log\n";
     let rev2 = "ip http server\ninterface Ethernet1/1\n description New\nip access-list standard VTY-ACL\n 20 permit any\n";
 
@@ -129,6 +187,35 @@ fn diff_computes_line_numbers_inline_word_spans_and_stanza_drift() {
         .find(|l| l.kind == "removed")
         .expect("removed line");
     assert!(!first_removed.word_spans.is_empty());
+
+    // Large file (2,001 lines) with only first and last lines changed reports +2 / -2.
+    let mut big_a: Vec<String> = (1..=2001).map(|i| format!("line-{i}")).collect();
+    let mut big_b = big_a.clone();
+    big_a[0] = "line-1-old".to_string();
+    big_b[0] = "line-1-new".to_string();
+    big_a[2000] = "line-2001-old".to_string();
+    big_b[2000] = "line-2001-new".to_string();
+    let big_diff = diff_configs(
+        &(big_a.join("\n") + "\n"),
+        &(big_b.join("\n") + "\n"),
+        0,
+    );
+    assert_eq!(big_diff.lines_added, 2);
+    assert_eq!(big_diff.lines_removed, 2);
+
+    // Zero-context pure insertion after line 3 anchors old_start at 3 (not 0).
+    let ins_diff = diff_configs("a\nb\nc\nd\n", "a\nb\nc\ninserted\nd\n", 0);
+    assert_eq!(ins_diff.hunks.len(), 1);
+    assert_eq!(ins_diff.hunks[0].old_start, 3);
+    assert_eq!(ins_diff.hunks[0].old_count, 0);
+    assert_eq!(ins_diff.hunks[0].new_start, 4);
+    assert_eq!(ins_diff.hunks[0].new_count, 1);
+
+    // Final-newline difference is detected instead of treated as equal.
+    let nl_diff = diff_configs("hostname sw01\n", "hostname sw01", 0);
+    assert_eq!(nl_diff.lines_added, 1);
+    assert_eq!(nl_diff.lines_removed, 1);
+    assert!(nl_diff.unified_patch.contains("\\ No newline at end of file"));
 
     let s1 = parse_v2(rev1, Some("cisco_ios")).stanzas;
     let s2 = parse_v2(
@@ -148,7 +235,7 @@ fn diff_computes_line_numbers_inline_word_spans_and_stanza_drift() {
 }
 
 #[test]
-fn compliance_whole_line_distinguishes_negated_http_server() {
+fn compliance_validates_rules_and_distinguishes_negated_directives() {
     let rules = vec![
         ComplianceRule {
             id: "mgmt-no-http".to_string(),
@@ -181,7 +268,8 @@ fn compliance_whole_line_distinguishes_negated_http_server() {
         compliant_cfg,
         &parse_v2(compliant_cfg, Some("cisco_ios")).stanzas,
         &rules,
-    );
+    )
+    .expect("valid rules evaluate");
     assert_eq!(ok.status, "compliant");
     assert_eq!(ok.failed_count, 0);
 
@@ -190,7 +278,37 @@ fn compliance_whole_line_distinguishes_negated_http_server() {
         bad_cfg,
         &parse_v2(bad_cfg, Some("cisco_ios")).stanzas,
         &rules,
-    );
+    )
+    .expect("valid rules evaluate");
     assert_eq!(bad.status, "non_compliant");
     assert_eq!(bad.failed_count, 2);
+
+    // Invalid regex or unknown match_kind must fail closed rather than silently pass.
+    let bad_regex_rule = ComplianceRule {
+        id: "broken-regex".to_string(),
+        title: "Broken".to_string(),
+        severity: "high".to_string(),
+        scope: "full".to_string(),
+        stanza_kind: None,
+        requirement: "forbidden".to_string(),
+        mode: "any".to_string(),
+        match_kind: "regex".to_string(),
+        patterns: vec!["[unclosed".to_string()],
+        remediation: None,
+    };
+    assert!(evaluate_compliance(compliant_cfg, &[], &[bad_regex_rule]).is_err());
+
+    let bad_match_kind = ComplianceRule {
+        id: "unknown-kind".to_string(),
+        title: "Unknown".to_string(),
+        severity: "high".to_string(),
+        scope: "full".to_string(),
+        stanza_kind: None,
+        requirement: "forbidden".to_string(),
+        mode: "any".to_string(),
+        match_kind: "fuzzy".to_string(),
+        patterns: vec!["ip http server".to_string()],
+        remediation: None,
+    };
+    assert!(evaluate_compliance(compliant_cfg, &[], &[bad_match_kind]).is_err());
 }

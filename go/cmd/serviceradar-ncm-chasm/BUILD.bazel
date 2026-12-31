@@ -4,7 +4,9 @@ go_library(
     name = "serviceradar-ncm-chasm_lib",
     srcs = [
         "executor.go",
+        "journal.go",
         "main.go",
+        "secrets.go",
         "spool.go",
         "vendors.go",
     ],

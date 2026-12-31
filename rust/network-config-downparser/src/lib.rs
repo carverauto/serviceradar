@@ -26,9 +26,7 @@ pub use compliance::{
     ComplianceEvaluation, ComplianceFinding, ComplianceRule, evaluate_compliance,
 };
 pub use diff::{DiffHunk, DiffLine, DiffResult, StanzaDrift, WordSpan, diff_configs, diff_stanzas};
-pub use normalize::{
-    VendorSyntax, detect_vendor, normalize_for_hash, redact_secrets_for_trace, sha256_hex,
-};
+pub use normalize::{VendorSyntax, detect_vendor, normalize_for_hash, sha256_hex};
 pub use stanzas::{ConfigStanza, decompose};
 
 use serde::{Deserialize, Serialize};

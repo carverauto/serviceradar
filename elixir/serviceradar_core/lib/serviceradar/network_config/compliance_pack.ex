@@ -9,6 +9,8 @@ defmodule ServiceRadar.NetworkConfig.CompliancePack do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -46,10 +48,27 @@ defmodule ServiceRadar.NetworkConfig.CompliancePack do
       upsert? true
       upsert_identity :unique_name
       upsert_fields [:description, :vendor_syntaxes, :rules, :enabled]
+      validate fn changeset, _ctx -> validate_pack(changeset) end
     end
 
     update :update do
+      require_atomic? false
       accept [:description, :vendor_syntaxes, :rules, :enabled]
+      validate fn changeset, _ctx -> validate_pack(changeset) end
+    end
+  end
+
+  defp validate_pack(changeset) do
+    rules = Ash.Changeset.get_attribute(changeset, :rules) || []
+    syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
+
+    with :ok <- Compliance.validate_rules(rules) do
+      case Enum.find(syntaxes, &(not ChasmCompiler.supported_vendor?(&1))) do
+        nil -> :ok
+        bad -> {:error, field: :vendor_syntaxes, message: "unsupported vendor_syntax '#{bad}'"}
+      end
+    else
+      {:error, msg} -> {:error, field: :rules, message: msg}
     end
   end
 

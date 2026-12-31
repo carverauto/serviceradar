@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNG.RBAC
 
@@ -31,10 +32,13 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
   @impl true
   def mount(_params, _session, socket) do
+    vendor_options = Enum.map(ChasmCompiler.supported_vendors(), &{&1, &1})
+
     {:ok,
      socket
      |> assign(:page_title, "Network Config Management")
      |> assign(:tabs, @tabs)
+     |> assign(:vendor_options, vendor_options)
      |> assign(:active_tab, "backups")
      |> assign(:device_uid, nil)
      |> assign(:loading, true)
@@ -48,18 +52,59 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> assign(:scripts, [])
      |> assign(:diagnostics, [])
      |> assign(:executions, [])
+     |> assign(:selected_execution, nil)
+     |> assign(:selected_execution_targets, [])
      |> assign(:compliance_packs, [])
      |> assign(:compliance_results, [])
      |> assign(:can_run_diag, false)
      |> assign(:can_exec_script, false)
      |> assign(:can_restore, false)
-     |> assign(:search_form, to_form(%{"q" => "", "target" => "stanzas", "mode" => "fts"}, as: :search))
-     |> assign(:diff_form, to_form(%{"from" => "", "to" => "", "stanza_key" => ""}, as: :diff))
+     |> assign(:search_form, to_form(%{"q" => "", "target" => "stanzas"}, as: :search))
+     |> assign(
+       :diff_form,
+       to_form(
+         %{"from" => "", "to" => "", "stanza_kind" => "", "parent_stanza_key" => "", "stanza_key" => ""},
+         as: :diff
+       )
+     )
      |> assign(
        :script_form,
        to_form(
          %{"name" => "", "vendor_syntaxes" => "cisco_ios", "cli_template" => "", "variables_json" => "[]"},
          as: :script
+       )
+     )
+     |> assign(
+       :launch_script_form,
+       to_form(
+         %{
+           "script_id" => "",
+           "target_query" => "in:devices",
+           "vendor_syntax" => "cisco_ios",
+           "variables_json" => "{}",
+           "canary_count" => "1",
+           "max_concurrency" => "4"
+         },
+         as: :launch_script
+       )
+     )
+     |> assign(
+       :diagnostic_form,
+       to_form(
+         %{"name" => "", "vendor_syntaxes" => "cisco_ios", "cli_template" => "", "variables_json" => "[]"},
+         as: :diagnostic
+       )
+     )
+     |> assign(
+       :launch_diagnostic_form,
+       to_form(
+         %{
+           "diagnostic_id" => "",
+           "target_query" => "in:devices",
+           "vendor_syntax" => "cisco_ios",
+           "variables_json" => "{}"
+         },
+         as: :launch_diagnostic
        )
      )}
   end
@@ -70,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
     if RBAC.can?(scope, "ncm.configs.view") do
       device_uid = params["uid"] || params["device_uid"]
-      tab = normalize_tab(params["tab"] || if(device_uid, do: "backups", else: "backups"))
+      tab = normalize_tab(params["tab"] || "backups")
 
       socket =
         socket
@@ -101,9 +146,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     if RBAC.can?(scope, "ncm.configs.view") do
       q = params["q"] || ""
       target = if params["target"] == "revisions", do: :revisions, else: :stanzas
-      mode = if params["mode"] == "regex", do: :regex, else: :fts
 
-      case Ncm.search_configs(scope, q, target: target, mode: mode, device_uid: socket.assigns.device_uid) do
+      case Ncm.search_configs(scope, q, target: target, device_uid: socket.assigns.device_uid) do
         {:ok, rows} ->
           {:noreply,
            socket
@@ -123,7 +167,13 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.configs.view") do
-      case Ncm.diff_revisions(scope, from_id, to_id, stanza_key: params["stanza_key"]) do
+      opts = [
+        stanza_kind: params["stanza_kind"],
+        parent_stanza_key: params["parent_stanza_key"],
+        stanza_key: params["stanza_key"]
+      ]
+
+      case Ncm.diff_revisions(scope, from_id, to_id, opts) do
         {:ok, result} ->
           {:noreply,
            socket
@@ -158,40 +208,141 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     end
   end
 
+  def handle_event("restore_revision", %{"id" => rev_id, "device_uid" => device_uid}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.configs.restore") do
+      case Ncm.restore_revision(scope, rev_id, device_uid) do
+        {:ok, exec, _targets} ->
+          {:noreply,
+           socket
+           |> put_flash(:info, "Queued literal restore rollout #{String.slice(to_string(exec.id), 0, 8)}")
+           |> assign(:active_tab, "executions")
+           |> load_tab_async("executions")}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Restore failed: #{inspect(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires ncm.configs.restore permission")}
+    end
+  end
+
   def handle_event("save_script", %{"script" => params}, socket) do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.scripts.execute") do
-      vars =
-        case Jason.decode(params["variables_json"] || "[]") do
-          {:ok, list} when is_list(list) -> list
-          _ -> []
-        end
-
-      syntaxes =
-        (params["vendor_syntaxes"] || "cisco_ios")
-        |> String.split(",", trim: true)
-        |> Enum.map(&String.trim/1)
-
-      attrs = %{
-        name: params["name"],
-        cli_template: params["cli_template"],
-        vendor_syntaxes: syntaxes,
-        variables: vars
-      }
-
-      case Ncm.create_script(scope, attrs) do
-        {:ok, _script} ->
-          {:noreply,
-           socket
-           |> put_flash(:info, "Command script saved")
-           |> load_tab_async("scripts")}
-
+      with {:ok, vars} <- decode_variables_list(params["variables_json"]),
+           syntaxes <- parse_syntaxes(params["vendor_syntaxes"]),
+           attrs <- %{
+             name: params["name"],
+             cli_template: params["cli_template"],
+             vendor_syntaxes: syntaxes,
+             variables: vars
+           },
+           {:ok, _script} <- Ncm.create_script(scope, attrs) do
+        {:noreply,
+         socket
+         |> put_flash(:info, "Command script saved")
+         |> load_tab_async("scripts")}
+      else
         {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Failed to save script: #{inspect(reason)}")}
+          {:noreply, put_flash(socket, :error, "Failed to save script: #{format_error(reason)}")}
       end
     else
       {:noreply, put_flash(socket, :error, "Requires ncm.scripts.execute permission")}
+    end
+  end
+
+  def handle_event("launch_script", %{"launch_script" => params}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.scripts.execute") do
+      with {:ok, vars} <- decode_variables_map(params["variables_json"]),
+           {:ok, exec, _targets} <-
+             Ncm.launch_execution(
+               scope,
+               %{
+                 kind: :script,
+                 script_id: params["script_id"],
+                 target_query: target_query_for(params["target_query"], socket.assigns.device_uid),
+                 vendor_syntax: params["vendor_syntax"],
+                 variables: vars,
+                 canary_count: parse_int(params["canary_count"], 1),
+                 max_concurrency: parse_int(params["max_concurrency"], 4)
+               },
+               []
+             ) do
+        {:noreply,
+         socket
+         |> put_flash(:info, "Launched script rollout #{String.slice(to_string(exec.id), 0, 8)}")
+         |> assign(:active_tab, "executions")
+         |> load_tab_async("executions")}
+      else
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Script launch failed: #{format_error(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires ncm.scripts.execute permission")}
+    end
+  end
+
+  def handle_event("save_diagnostic", %{"diagnostic" => params}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.diagnostics.run") do
+      with {:ok, vars} <- decode_variables_list(params["variables_json"]),
+           syntaxes <- parse_syntaxes(params["vendor_syntaxes"]),
+           attrs <- %{
+             name: params["name"],
+             cli_template: params["cli_template"],
+             vendor_syntaxes: syntaxes,
+             variables: vars
+           },
+           {:ok, _diag} <- Ncm.create_diagnostic(scope, attrs) do
+        {:noreply,
+         socket
+         |> put_flash(:info, "Diagnostic saved")
+         |> load_tab_async("diagnostics")}
+      else
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Failed to save diagnostic: #{format_error(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires ncm.diagnostics.run permission")}
+    end
+  end
+
+  def handle_event("launch_diagnostic", %{"launch_diagnostic" => params}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.diagnostics.run") do
+      with {:ok, vars} <- decode_variables_map(params["variables_json"]),
+           {:ok, exec, _targets} <-
+             Ncm.launch_execution(
+               scope,
+               %{
+                 kind: :diagnostic,
+                 diagnostic_id: params["diagnostic_id"],
+                 target_query: target_query_for(params["target_query"], socket.assigns.device_uid),
+                 vendor_syntax: params["vendor_syntax"],
+                 variables: vars,
+                 canary_count: 0,
+                 max_concurrency: 4
+               },
+               []
+             ) do
+        {:noreply,
+         socket
+         |> put_flash(:info, "Launched diagnostic #{String.slice(to_string(exec.id), 0, 8)}")
+         |> assign(:active_tab, "executions")
+         |> load_tab_async("executions")}
+      else
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Diagnostic launch failed: #{format_error(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires ncm.diagnostics.run permission")}
     end
   end
 
@@ -213,29 +364,62 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     end
   end
 
+  def handle_event("inspect_execution", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.configs.view") do
+      case Ncm.get_execution(scope, id) do
+        {:ok, %{execution: exec, targets: targets}} ->
+          {:noreply,
+           socket
+           |> assign(:selected_execution, exec)
+           |> assign(:selected_execution_targets, targets)}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, format_error(reason))}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Not authorized")}
+    end
+  end
+
   def handle_event("approve_execution", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "ncm.configs.restore") do
       case Ncm.approve_execution(scope, id) do
         {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout approved") |> load_tab_async("executions")}
-        {:error, reason} -> {:noreply, put_flash(socket, :error, inspect(reason))}
+        {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
       end
     else
       {:noreply, put_flash(socket, :error, "Requires ncm.configs.restore permission")}
     end
   end
 
+  def handle_event("pause_execution", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case Ncm.pause_execution(scope, id) do
+      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout paused") |> load_tab_async("executions")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+    end
+  end
+
+  def handle_event("resume_execution", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    case Ncm.resume_execution(scope, id) do
+      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout resumed") |> load_tab_async("executions")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
+    end
+  end
+
   def handle_event("cancel_execution", %{"id" => id}, socket) do
     scope = socket.assigns.current_scope
 
-    if RBAC.can?(scope, "ncm.scripts.execute") do
-      case Ncm.cancel_execution(scope, id) do
-        {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout cancelled") |> load_tab_async("executions")}
-        {:error, reason} -> {:noreply, put_flash(socket, :error, inspect(reason))}
-      end
-    else
-      {:noreply, put_flash(socket, :error, "Requires ncm.scripts.execute permission")}
+    case Ncm.cancel_execution(scope, id) do
+      {:ok, _} -> {:noreply, socket |> put_flash(:info, "Rollout cancelled") |> load_tab_async("executions")}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, format_error(reason))}
     end
   end
 
@@ -329,7 +513,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                         <th>Vendor</th>
                         <th>Stanzas</th>
                         <th>Hash</th>
-                        <th></th>
+                        <th>Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -340,15 +524,26 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                           <td>{rev.vendor_syntax}</td>
                           <td>{rev.stanza_count}</td>
                           <td class="font-mono text-xs">{String.slice(rev.content_hash, 0, 12)}</td>
-                          <td>
+                          <td class="space-x-2 text-xs">
                             <button
                               type="button"
                               phx-click="select_revision"
                               phx-value-id={rev.id}
-                              class="text-xs font-medium text-sr-brand hover:underline"
+                              class="font-medium text-sr-brand hover:underline"
                             >
                               Inspect
                             </button>
+                            <%= if @can_restore do %>
+                              <button
+                                type="button"
+                                phx-click="restore_revision"
+                                phx-value-id={rev.id}
+                                phx-value-device_uid={rev.device_uid}
+                                class="font-medium text-amber-600 hover:underline"
+                              >
+                                Restore
+                              </button>
+                            <% end %>
                           </td>
                         </tr>
                       <% end %>
@@ -364,7 +559,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                     <%= for stanza <- @stanzas do %>
                       <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-2">
                         <div class="flex items-center justify-between font-medium text-sr-ink">
-                          <span>{stanza.stanza_kind}: {stanza.stanza_key}</span>
+                          <span>
+                            {stanza.stanza_kind}: {stanza.stanza_key}
+                            <%= if stanza.parent_stanza_key do %>
+                              <span class="text-sr-muted">({stanza.parent_stanza_key})</span>
+                            <% end %>
+                          </span>
                           <span class="text-sr-muted">L{stanza.line_start}-{stanza.line_end}</span>
                         </div>
                         <pre class="mt-1 overflow-x-auto font-mono text-[11px] text-sr-muted">{stanza.body}</pre>
@@ -422,11 +622,6 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                   type="select"
                   options={[{"Stanzas", "stanzas"}, {"Full Revisions", "revisions"}]}
                 />
-                <.input
-                  field={@search_form[:mode]}
-                  type="select"
-                  options={[{"BM25 / Full-Text", "fts"}, {"Regex", "regex"}]}
-                />
                 <button
                   type="submit"
                   class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
@@ -450,37 +645,117 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                 for={@diff_form}
                 id="ncm-diff-form"
                 phx-submit="run_diff"
-                class="flex flex-wrap gap-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4"
+                class="grid gap-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4 md:grid-cols-3"
               >
-                <.input field={@diff_form[:from]} type="text" placeholder="From revision UUID" />
-                <.input field={@diff_form[:to]} type="text" placeholder="To revision UUID" />
-                <.input field={@diff_form[:stanza_key]} type="text" placeholder="Optional stanza key" />
-                <button
-                  type="submit"
-                  class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
-                >Compare</button>
+                <.input
+                  field={@diff_form[:from]}
+                  type="select"
+                  label="From Revision"
+                  options={revision_picker_options(@revisions)}
+                />
+                <.input
+                  field={@diff_form[:to]}
+                  type="select"
+                  label="To Revision"
+                  options={revision_picker_options(@revisions)}
+                />
+                <.input field={@diff_form[:stanza_kind]} type="text" label="Stanza Kind (optional)" placeholder="e.g. address_family" />
+                <.input field={@diff_form[:parent_stanza_key]} type="text" label="Parent Stanza Key (optional)" placeholder="e.g. router_bgp:64496" />
+                <.input field={@diff_form[:stanza_key]} type="text" label="Stanza Key (optional)" placeholder="e.g. ipv4 unicast" />
+                <div class="flex items-end">
+                  <button
+                    type="submit"
+                    class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
+                  >Compare</button>
+                </div>
               </.form>
               <%= if @diff_result do %>
-                <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-                  <div class="mb-2 text-xs text-sr-muted">
+                <div class="space-y-4 rounded-sr-panel border border-sr-line bg-sr-surface p-4">
+                  <div class="text-xs font-medium text-sr-muted">
                     +{@diff_result["lines_added"]} / -{@diff_result["lines_removed"]}
                   </div>
-                  <pre class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas p-3 font-mono text-xs">{@diff_result["unified_patch"]}</pre>
+                  <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
+                    <%= for hunk <- @diff_result["hunks"] || [] do %>
+                      <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
+                        @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk["new_count"]} @@
+                      </div>
+                      <%= for line <- hunk["lines"] || [] do %>
+                        <div class={[
+                          "flex gap-3 px-3 py-0.5 whitespace-pre",
+                          line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                          line["kind"] == "removed" && "bg-red-500/10 text-red-800"
+                        ]}>
+                          <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] || ""}</span>
+                          <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] || ""}</span>
+                          <span class="flex-1">
+                            <%= if (line["word_spans"] || []) != [] do %>
+                              <%= for span <- line["word_spans"] do %>
+                                <span class={[
+                                  span["kind"] == "added" && "rounded bg-emerald-500/25 font-semibold",
+                                  span["kind"] == "removed" && "rounded bg-red-500/25 font-semibold"
+                                ]}>{span["text"]}</span>
+                              <% end %>
+                            <% else %>
+                              {line["text"]}
+                            <% end %>
+                          </span>
+                        </div>
+                      <% end %>
+                    <% end %>
+                  </div>
+                  <details class="text-xs">
+                    <summary class="cursor-pointer font-medium text-sr-ink">Unified Patch</summary>
+                    <pre class="mt-2 overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas p-3 font-mono text-xs">{@diff_result["unified_patch"]}</pre>
+                  </details>
                 </div>
               <% end %>
             </div>
           <% @active_tab == "scripts" -> %>
             <div class="grid gap-4 lg:grid-cols-2">
-              <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-                <h2 class="mb-3 text-sm font-semibold text-sr-ink">Command Scripts (C_SEQUENCE)</h2>
-                <div class="space-y-2">
-                  <%= for s <- @scripts do %>
-                    <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-                      <div class="font-medium text-sr-ink">{s.name}</div>
-                      <pre class="mt-1 font-mono text-xs text-sr-muted">{s.cli_template}</pre>
-                    </div>
-                  <% end %>
+              <div class="space-y-4">
+                <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
+                  <h2 class="mb-3 text-sm font-semibold text-sr-ink">Command Scripts (C_SEQUENCE)</h2>
+                  <div class="space-y-2">
+                    <%= for s <- @scripts do %>
+                      <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
+                        <div class="font-medium text-sr-ink">{s.name}</div>
+                        <pre class="mt-1 font-mono text-xs text-sr-muted">{s.cli_template}</pre>
+                      </div>
+                    <% end %>
+                  </div>
                 </div>
+                <%= if @can_exec_script && @scripts != [] do %>
+                  <.form
+                    for={@launch_script_form}
+                    id="ncm-launch-script-form"
+                    phx-submit="launch_script"
+                    class="space-y-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4"
+                  >
+                    <h2 class="text-sm font-semibold text-sr-ink">Launch Command Script Rollout</h2>
+                    <.input
+                      field={@launch_script_form[:script_id]}
+                      type="select"
+                      label="Script"
+                      options={Enum.map(@scripts, &{&1.name, &1.id})}
+                    />
+                    <.input field={@launch_script_form[:target_query]} type="text" label="Target SRQL Query" />
+                    <.input
+                      field={@launch_script_form[:vendor_syntax]}
+                      type="select"
+                      label="Vendor Syntax"
+                      options={@vendor_options}
+                    />
+                    <.input field={@launch_script_form[:variables_json]} type="textarea" label="Runtime Variables JSON" />
+                    <div class="grid grid-cols-2 gap-3">
+                      <.input field={@launch_script_form[:canary_count]} type="number" label="Canary Count" />
+                      <.input field={@launch_script_form[:max_concurrency]} type="number" label="Max Concurrency" />
+                    </div>
+                    <button
+                      type="submit"
+                      class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
+                    >Launch Script</button>
+                  </.form>
+                <% end %>
               </div>
               <%= if @can_exec_script do %>
                 <.form
@@ -514,61 +789,179 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               <% end %>
             </div>
           <% @active_tab == "diagnostics" -> %>
-            <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-              <h2 class="mb-3 text-sm font-semibold text-sr-ink">Read-Only Diagnostics</h2>
-              <div class="space-y-2">
-                <%= for d <- @diagnostics do %>
-                  <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-                    <div class="font-medium text-sr-ink">{d.name}</div>
-                    <pre class="mt-1 font-mono text-xs text-sr-muted">{d.cli_template}</pre>
+            <div class="grid gap-4 lg:grid-cols-2">
+              <div class="space-y-4">
+                <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
+                  <h2 class="mb-3 text-sm font-semibold text-sr-ink">Read-Only Diagnostics</h2>
+                  <div class="space-y-2">
+                    <%= for d <- @diagnostics do %>
+                      <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
+                        <div class="font-medium text-sr-ink">{d.name}</div>
+                        <pre class="mt-1 font-mono text-xs text-sr-muted">{d.cli_template}</pre>
+                      </div>
+                    <% end %>
                   </div>
+                </div>
+                <%= if @can_run_diag && @diagnostics != [] do %>
+                  <.form
+                    for={@launch_diagnostic_form}
+                    id="ncm-launch-diagnostic-form"
+                    phx-submit="launch_diagnostic"
+                    class="space-y-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4"
+                  >
+                    <h2 class="text-sm font-semibold text-sr-ink">Run Diagnostic</h2>
+                    <.input
+                      field={@launch_diagnostic_form[:diagnostic_id]}
+                      type="select"
+                      label="Diagnostic"
+                      options={Enum.map(@diagnostics, &{&1.name, &1.id})}
+                    />
+                    <.input field={@launch_diagnostic_form[:target_query]} type="text" label="Target SRQL Query" />
+                    <.input
+                      field={@launch_diagnostic_form[:vendor_syntax]}
+                      type="select"
+                      label="Vendor Syntax"
+                      options={@vendor_options}
+                    />
+                    <.input field={@launch_diagnostic_form[:variables_json]} type="textarea" label="Runtime Variables JSON" />
+                    <button
+                      type="submit"
+                      class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
+                    >Run Diagnostic</button>
+                  </.form>
                 <% end %>
               </div>
+              <%= if @can_run_diag do %>
+                <.form
+                  for={@diagnostic_form}
+                  id="ncm-diagnostic-form"
+                  phx-submit="save_diagnostic"
+                  class="space-y-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4"
+                >
+                  <h2 class="text-sm font-semibold text-sr-ink">New Read-Only Diagnostic</h2>
+                  <.input field={@diagnostic_form[:name]} type="text" label="Name" />
+                  <.input field={@diagnostic_form[:vendor_syntaxes]} type="text" label="Vendors (comma-separated)" />
+                  <.input field={@diagnostic_form[:cli_template]} type="textarea" label="Show Command Template" />
+                  <.input field={@diagnostic_form[:variables_json]} type="textarea" label="Variables JSON" />
+                  <button
+                    type="submit"
+                    class="rounded-sr-control bg-sr-brand px-4 py-2 text-sm font-medium text-white"
+                  >Save Diagnostic</button>
+                </.form>
+              <% end %>
             </div>
           <% @active_tab == "executions" -> %>
-            <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-              <h2 class="mb-3 text-sm font-semibold text-sr-ink">Durable Fleet Rollouts</h2>
-              <table class={ui_table_class(size: "sm", class: "w-full")}>
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Kind</th>
-                    <th>State</th>
-                    <th>Target Query</th>
-                    <th>Canary / Max</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <%= for e <- @executions do %>
+            <div class="space-y-4">
+              <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
+                <h2 class="mb-3 text-sm font-semibold text-sr-ink">Durable Fleet Rollouts</h2>
+                <table class={ui_table_class(size: "sm", class: "w-full")}>
+                  <thead>
                     <tr>
-                      <td class="font-mono text-xs">{String.slice(to_string(e.id), 0, 8)}</td>
-                      <td>{e.kind}</td>
-                      <td>{e.state}</td>
-                      <td class="font-mono text-xs">{e.target_query}</td>
-                      <td>{e.canary_count} / {e.max_concurrency}</td>
-                      <td class="space-x-2 text-xs">
-                        <%= if e.state == :awaiting_approval && @can_restore do %>
-                          <button
-                            type="button"
-                            phx-click="approve_execution"
-                            phx-value-id={e.id}
-                            class="text-sr-brand hover:underline"
-                          >Approve</button>
-                        <% end %>
-                        <%= if e.state in [:pending, :awaiting_approval, :running, :paused] && @can_exec_script do %>
-                          <button
-                            type="button"
-                            phx-click="cancel_execution"
-                            phx-value-id={e.id}
-                            class="text-red-600 hover:underline"
-                          >Cancel</button>
-                        <% end %>
-                      </td>
+                      <th>ID</th>
+                      <th>Kind</th>
+                      <th>State</th>
+                      <th>Target Query</th>
+                      <th>Canary / Max</th>
+                      <th>Actions</th>
                     </tr>
-                  <% end %>
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    <%= for e <- @executions do %>
+                      <tr>
+                        <td class="font-mono text-xs">{String.slice(to_string(e.id), 0, 8)}</td>
+                        <td>{e.kind}</td>
+                        <td>{e.state}</td>
+                        <td class="font-mono text-xs">{e.target_query}</td>
+                        <td>{e.canary_count} / {e.max_concurrency}</td>
+                        <td class="space-x-2 text-xs">
+                          <button
+                            type="button"
+                            phx-click="inspect_execution"
+                            phx-value-id={e.id}
+                            class="text-sr-ink hover:underline"
+                          >Targets</button>
+                          <%= if e.state == :awaiting_approval && @can_restore do %>
+                            <button
+                              type="button"
+                              phx-click="approve_execution"
+                              phx-value-id={e.id}
+                              class="text-sr-brand hover:underline"
+                            >Approve</button>
+                          <% end %>
+                          <%= if e.state == :running && @can_exec_script do %>
+                            <button
+                              type="button"
+                              phx-click="pause_execution"
+                              phx-value-id={e.id}
+                              class="text-amber-600 hover:underline"
+                            >Pause</button>
+                          <% end %>
+                          <%= if e.state == :paused && @can_exec_script do %>
+                            <button
+                              type="button"
+                              phx-click="resume_execution"
+                              phx-value-id={e.id}
+                              class="text-sr-brand hover:underline"
+                            >Resume</button>
+                          <% end %>
+                          <%= if e.state in [:pending, :awaiting_approval, :running, :paused] && @can_exec_script do %>
+                            <button
+                              type="button"
+                              phx-click="cancel_execution"
+                              phx-value-id={e.id}
+                              class="text-red-600 hover:underline"
+                            >Cancel</button>
+                          <% end %>
+                        </td>
+                      </tr>
+                    <% end %>
+                  </tbody>
+                </table>
+              </div>
+
+              <%= if @selected_execution do %>
+                <div
+                  id="ncm-execution-targets-monitor"
+                  class="rounded-sr-panel border border-sr-line bg-sr-surface p-4"
+                >
+                  <h3 class="mb-3 text-sm font-semibold text-sr-ink">
+                    Per-Target Monitor &mdash; {String.slice(to_string(@selected_execution.id), 0, 8)} ({@selected_execution.kind} / {@selected_execution.state})
+                  </h3>
+                  <table class={ui_table_class(size: "sm", class: "w-full")}>
+                    <thead>
+                      <tr>
+                        <th>Device</th>
+                        <th>Host</th>
+                        <th>Canary</th>
+                        <th>Phase</th>
+                        <th>Attempts</th>
+                        <th>Return ID</th>
+                        <th>Output / Error</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <%= for t <- @selected_execution_targets do %>
+                        <tr>
+                          <td class="font-mono text-xs">{t.device_uid}</td>
+                          <td class="font-mono text-xs">{t.host}</td>
+                          <td>{if(t.is_canary, do: "Yes", else: "No")}</td>
+                          <td>{t.state}</td>
+                          <td>{t.attempt_count}</td>
+                          <td class="font-mono text-xs">{t.return_id || "-"}</td>
+                          <td class="max-w-md">
+                            <%= if t.last_error do %>
+                              <div class="text-xs text-red-600">{t.last_error}</div>
+                            <% end %>
+                            <%= if t.output_body && t.output_body != "" do %>
+                              <pre class="max-h-32 overflow-auto rounded border border-sr-line bg-sr-canvas p-1.5 font-mono text-[11px]">{t.output_body}</pre>
+                            <% end %>
+                          </td>
+                        </tr>
+                      <% end %>
+                    </tbody>
+                  </table>
+                </div>
+              <% end %>
             </div>
           <% @active_tab == "compliance" -> %>
             <div class="grid gap-4 lg:grid-cols-2">
@@ -577,8 +970,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
                 <div class="space-y-2">
                   <%= for p <- @compliance_packs do %>
                     <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-                      <div class="font-medium text-sr-ink">{Map.get(p, :name)}</div>
-                      <p class="text-xs text-sr-muted">{Map.get(p, :description)}</p>
+                      <div class="font-medium text-sr-ink">{p.name}</div>
+                      <p class="text-xs text-sr-muted">{p.description}</p>
                     </div>
                   <% end %>
                 </div>
@@ -625,6 +1018,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
     |> start_async({:ncm_load, tab}, fn ->
       case tab do
         "backups" -> Ncm.list_revisions(scope, device_uid: device_uid)
+        "compare" -> Ncm.list_revisions(scope, device_uid: device_uid)
         "changes" -> Ncm.list_captures(scope, device_uid: device_uid)
         "scripts" -> Ncm.list_scripts(scope)
         "diagnostics" -> Ncm.list_diagnostics(scope)
@@ -636,6 +1030,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   end
 
   defp apply_loaded(socket, "backups", {:ok, rows}), do: assign(socket, :revisions, rows)
+  defp apply_loaded(socket, "compare", {:ok, rows}), do: assign(socket, :revisions, rows)
   defp apply_loaded(socket, "changes", {:ok, rows}), do: assign(socket, :captures, rows)
   defp apply_loaded(socket, "scripts", {:ok, rows}), do: assign(socket, :scripts, rows)
   defp apply_loaded(socket, "diagnostics", {:ok, rows}), do: assign(socket, :diagnostics, rows)
@@ -649,4 +1044,82 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
   defp apply_loaded(socket, _tab, {:error, reason}), do: assign(socket, :error, inspect(reason))
   defp apply_loaded(socket, _tab, _), do: socket
+
+  defp revision_picker_options(revisions) do
+    [{"Select a revision...", ""} | Enum.map(revisions, fn r ->
+      {"#{r.device_uid} (#{r.config_kind} / #{String.slice(r.content_hash, 0, 8)})", r.id}
+    end)]
+  end
+
+  defp decode_variables_list(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    if trimmed == "" do
+      {:ok, []}
+    else
+      case Jason.decode(trimmed) do
+        {:ok, list} when is_list(list) ->
+          if Enum.all?(list, &is_map/1) do
+            {:ok, list}
+          else
+            {:error, "variables JSON must be an array of objects"}
+          end
+
+        {:ok, _} ->
+          {:error, "variables JSON must be a JSON array"}
+
+        {:error, err} ->
+          {:error, "invalid variables JSON: #{Exception.message(err)}"}
+      end
+    end
+  end
+
+  defp decode_variables_list(_), do: {:error, "invalid variables JSON"}
+
+  defp decode_variables_map(raw) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    if trimmed == "" do
+      {:ok, %{}}
+    else
+      case Jason.decode(trimmed) do
+        {:ok, map} when is_map(map) -> {:ok, map}
+        {:ok, _} -> {:error, "runtime variables JSON must be an object"}
+        {:error, err} -> {:error, "invalid runtime variables JSON: #{Exception.message(err)}"}
+      end
+    end
+  end
+
+  defp decode_variables_map(_), do: {:error, "invalid runtime variables JSON"}
+
+  defp parse_syntaxes(raw) when is_binary(raw) do
+    raw
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+  end
+
+  defp parse_syntaxes(_), do: []
+
+  defp target_query_for(query, device_uid) do
+    trimmed = String.trim(query || "")
+
+    cond do
+      trimmed != "" -> trimmed
+      is_binary(device_uid) and device_uid != "" -> "in:devices uid:#{device_uid}"
+      true -> "in:devices"
+    end
+  end
+
+  defp parse_int(val, default) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {n, ""} -> n
+      _ -> default
+    end
+  end
+
+  defp parse_int(val, _default) when is_integer(val), do: val
+  defp parse_int(_, default), do: default
+
+  defp format_error(reason) when is_binary(reason), do: reason
+  defp format_error(reason), do: inspect(reason)
 end

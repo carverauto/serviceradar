@@ -2692,7 +2692,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_filter_field: "device_uid",
       filter_fields: [
         "device_uid",
-        "device_id",
         "config_kind",
         "source",
         "vendor_syntax",
@@ -2714,7 +2713,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_filter_field: "stanza_kind",
       filter_fields: [
         "device_uid",
-        "device_id",
         "config_kind",
         "stanza_kind",
         "parent_stanza_key",
@@ -2736,7 +2734,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_sort_field: "",
       default_sort_dir: "desc",
       default_filter_field: "status",
-      filter_fields: ["device_uid", "device_id", "status", "pack_name"],
+      filter_fields: ["device_uid", "status", "pack_name"],
       array_fields: [],
       downsample: false
     },
@@ -2749,7 +2747,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_sort_field: "",
       default_sort_dir: "desc",
       default_filter_field: "state",
-      filter_fields: ["kind", "state", "status", "vendor_syntax"],
+      filter_fields: ["kind", "state", "vendor_syntax"],
       array_fields: [],
       downsample: false
     },
@@ -3900,14 +3898,6 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "sweep_coverage_daily" => "sweep_coverage",
     "sweep_overlap" => "device_sweep_overlap",
     "endpoint_vulnerability_assessment" => "endpoint_vulnerability_assessments",
-    "config_revisions" => "network_config_revisions",
-    "ncm_revisions" => "network_config_revisions",
-    "config_stanzas" => "network_config_stanzas",
-    "ncm_stanzas" => "network_config_stanzas",
-    "config_compliance" => "network_config_compliance",
-    "ncm_compliance" => "network_config_compliance",
-    "ncm_execution" => "ncm_executions",
-    "config_executions" => "ncm_executions",
     "package_vulnerabilities" => "endpoint_vulnerability_assessments",
     "vulnerability_matches" => "endpoint_vulnerability_assessments",
     "cve_matches" => "endpoint_vulnerability_assessments",

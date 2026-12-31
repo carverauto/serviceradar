@@ -33,17 +33,40 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
     assert compiled.secret_variables == %{"bgp_key" => "synth-secret-key"}
 
     decoded = Jason.decode!(compiled.fsm_json)
-    assert [%{"mode" => "C_SEQUENCE", "case" => cases}] = decoded["state"]
+    assert [%{"mode" => "C_SEQUENCE", "case" => cases}, %{"name" => "Verify", "mode" => "C_ANY"}] = decoded["state"]
     assert Enum.any?(cases, &String.contains?(&1["send"] || "", "{{{V.iface.Value}}}"))
     assert Enum.any?(cases, &String.contains?(&1["send"] || "", "{{{V.bgp_key.Value}}}"))
 
-    # Secret variable values are never embedded verbatim into compiled FSM JSON.
     refute String.contains?(compiled.fsm_json, "synth-secret-key")
 
     assert Enum.any?(
              decoded["parameters"]["variable"],
              &(&1["name"] == "bgp_key" and &1["secret"] == true and &1["value"] == "")
            )
+  end
+
+  test "preserves boolean false defaults and supplied false values and rejects bad defs" do
+    vars = [
+      %{"name" => "shut_port", "type" => "boolean", "required" => true, "default" => false},
+      %{"name" => "opt_flag", "type" => "boolean", "required" => false, "default" => false}
+    ]
+
+    assert {:ok, %{variables: %{"shut_port" => "false", "opt_flag" => "false"}}} =
+             ChasmCompiler.validate_and_split_variables(vars, %{})
+
+    assert {:ok, %{variables: %{"shut_port" => "false", "opt_flag" => "true"}}} =
+             ChasmCompiler.validate_and_split_variables(vars, %{
+               "shut_port" => false,
+               "opt_flag" => true
+             })
+
+    assert {:error, [_ | _]} =
+             ChasmCompiler.validate_and_split_variables([%{"name" => 123, "type" => "string"}], %{})
+
+    assert {:error, [_ | _]} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "api_key", "type" => "secret", "default" => "plaintext-forbidden"}
+             ])
   end
 
   test "rejects missing required variable and invalid CIDR/IPv4 types" do
@@ -61,7 +84,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
     assert length(errs) == 2
   end
 
-  test "compiles diagnostic read-only show command with vendor paging disabled" do
+  test "enforces read-only diagnostic commands and rejects newline injection and unknown vendors" do
     assert {:ok, compiled} =
              ChasmCompiler.compile_diagnostic(
                "show bgp summary",
@@ -72,8 +95,25 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
              )
 
     decoded = Jason.decode!(compiled.fsm_json)
-    [%{"mode" => "C_SEQUENCE", "case" => cases}] = decoded["state"]
+    [%{"mode" => "C_SEQUENCE", "case" => cases} | _] = decoded["state"]
     assert Enum.any?(cases, &(&1["send"] == "set cli screen-length 0\n"))
     assert Enum.any?(cases, &(&1["send"] == "show bgp summary\n"))
+
+    assert {:error, _} =
+             ChasmCompiler.compile_diagnostic("configure terminal\nreload", [], "cisco_ios", %{})
+
+    assert {:error, _} =
+             ChasmCompiler.compile_diagnostic(
+               "show interfaces $iface",
+               [%{"name" => "iface", "type" => "string", "required" => true}],
+               "cisco_ios",
+               %{"iface" => "Eth1\nconfigure terminal"}
+             )
+
+    assert {:error, _} =
+             ChasmCompiler.compile_diagnostic("show running-config | redirect flash:x", [], "cisco_ios", %{})
+
+    assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "nokia_srl", %{})
+    assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "unknown_vendor", %{})
   end
 end

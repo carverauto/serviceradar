@@ -69,11 +69,17 @@ pub struct StanzaDrift {
     pub previous_body_hash: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SourceLine<'a> {
+    text: &'a str,
+    has_newline: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditOp<'a> {
-    Equal(usize, usize, &'a str),
-    Delete(usize, &'a str),
-    Insert(usize, &'a str),
+    Equal(usize, usize, SourceLine<'a>),
+    Delete(usize, SourceLine<'a>),
+    Insert(usize, SourceLine<'a>),
 }
 
 /// Compute a deterministic line-anchored diff with inline word-level spans.
@@ -93,8 +99,8 @@ pub fn diff_configs(from_body: &str, to_body: &str, context_lines: usize) -> Dif
         }
     }
 
-    let hunks = build_hunks(&ops, context_lines);
-    let unified_patch = render_unified_patch(&hunks);
+    let (hunks, patch_hunks) = build_hunks(&ops, context_lines);
+    let unified_patch = render_unified_patch(&hunks, &patch_hunks);
 
     DiffResult {
         lines_added,
@@ -186,21 +192,32 @@ pub fn diff_stanzas(prev: &[ConfigStanza], next: &[ConfigStanza]) -> Vec<StanzaD
     out
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
+fn split_lines(text: &str) -> Vec<SourceLine<'_>> {
     if text.is_empty() {
         return Vec::new();
     }
-    let lines: Vec<&str> = text.split('\n').collect();
-    if text.ends_with('\n') && lines.last() == Some(&"") {
-        lines[..lines.len() - 1].to_vec()
-    } else {
-        lines
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if ch == '\n' {
+            lines.push(SourceLine {
+                text: &text[start..idx],
+                has_newline: true,
+            });
+            start = idx + 1;
+        }
     }
+    if start < text.len() {
+        lines.push(SourceLine {
+            text: &text[start..],
+            has_newline: false,
+        });
+    }
+    lines
 }
 
-/// LCS diff with prefix/suffix trimming and a size guard so pathological
-/// multi-megabyte configs stay bounded.
-fn compute_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
+/// Myers O((N+M)D) line diff with prefix/suffix trimming and bounded edit depth.
+fn compute_line_ops<'a>(old: &[SourceLine<'a>], new: &[SourceLine<'a>]) -> Vec<EditOp<'a>> {
     let mut prefix = 0usize;
     while prefix < old.len() && prefix < new.len() && old[prefix] == new[prefix] {
         prefix += 1;
@@ -212,57 +229,16 @@ fn compute_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
         new_end -= 1;
     }
 
-    let mut ops = Vec::new();
+    let mut ops = Vec::with_capacity(old.len().max(new.len()));
     for (i, line) in old[..prefix].iter().enumerate() {
-        ops.push(EditOp::Equal(i + 1, i + 1, line));
+        ops.push(EditOp::Equal(i + 1, i + 1, *line));
     }
 
     let old_mid = &old[prefix..old_end];
     let new_mid = &new[prefix..new_end];
 
-    if old_mid.len().saturating_mul(new_mid.len()) <= 4_000_000 {
-        let m = old_mid.len();
-        let n = new_mid.len();
-        let mut dp = vec![vec![0u32; n + 1]; m + 1];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                if old_mid[i] == new_mid[j] {
-                    dp[i][j] = dp[i + 1][j + 1] + 1;
-                } else {
-                    dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
-                }
-            }
-        }
-        let mut i = 0usize;
-        let mut j = 0usize;
-        while i < m && j < n {
-            if old_mid[i] == new_mid[j] {
-                ops.push(EditOp::Equal(prefix + i + 1, prefix + j + 1, old_mid[i]));
-                i += 1;
-                j += 1;
-            } else if dp[i + 1][j] >= dp[i][j + 1] {
-                ops.push(EditOp::Delete(prefix + i + 1, old_mid[i]));
-                i += 1;
-            } else {
-                ops.push(EditOp::Insert(prefix + j + 1, new_mid[j]));
-                j += 1;
-            }
-        }
-        while i < m {
-            ops.push(EditOp::Delete(prefix + i + 1, old_mid[i]));
-            i += 1;
-        }
-        while j < n {
-            ops.push(EditOp::Insert(prefix + j + 1, new_mid[j]));
-            j += 1;
-        }
-    } else {
-        for (i, line) in old_mid.iter().enumerate() {
-            ops.push(EditOp::Delete(prefix + i + 1, line));
-        }
-        for (j, line) in new_mid.iter().enumerate() {
-            ops.push(EditOp::Insert(prefix + j + 1, line));
-        }
+    if !old_mid.is_empty() || !new_mid.is_empty() {
+        myers_diff(old_mid, new_mid, prefix, prefix, &mut ops);
     }
 
     for k in 0..(old.len() - old_end) {
@@ -276,7 +252,139 @@ fn compute_line_ops<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<EditOp<'a>> {
     ops
 }
 
-fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> Vec<DiffHunk> {
+fn myers_diff<'a>(
+    old: &[SourceLine<'a>],
+    new: &[SourceLine<'a>],
+    old_offset: usize,
+    new_offset: usize,
+    out: &mut Vec<EditOp<'a>>,
+) {
+    let n = old.len();
+    let m = new.len();
+    if n == 0 {
+        for (j, line) in new.iter().enumerate() {
+            out.push(EditOp::Insert(new_offset + j + 1, *line));
+        }
+        return;
+    }
+    if m == 0 {
+        for (i, line) in old.iter().enumerate() {
+            out.push(EditOp::Delete(old_offset + i + 1, *line));
+        }
+        return;
+    }
+
+    const MAX_D: usize = 4096;
+    let max_d = (n + m).min(MAX_D);
+    let v_offset = max_d as isize;
+    let mut v = vec![0usize; 2 * max_d + 1];
+    let mut trace: Vec<Vec<usize>> = Vec::new();
+    let mut found_d: Option<usize> = None;
+
+    'outer: for d in 0..=max_d {
+        let mut x_d = vec![0usize; 2 * d + 1];
+        let d_isize = d as isize;
+        let mut k = -d_isize;
+        while k <= d_isize {
+            let idx = (k + v_offset) as usize;
+            let mut x = if k == -d_isize || (k != d_isize && v[idx - 1] < v[idx + 1]) {
+                v[idx + 1]
+            } else {
+                v[idx - 1] + 1
+            };
+            let mut y = (x as isize - k) as usize;
+            while x < n && y < m && old[x] == new[y] {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x;
+            x_d[(k + d_isize) as usize] = x;
+            if x >= n && y >= m {
+                trace.push(x_d);
+                found_d = Some(d);
+                break 'outer;
+            }
+            k += 2;
+        }
+        trace.push(x_d);
+    }
+
+    let Some(final_d) = found_d else {
+        for (i, line) in old.iter().enumerate() {
+            out.push(EditOp::Delete(old_offset + i + 1, *line));
+        }
+        for (j, line) in new.iter().enumerate() {
+            out.push(EditOp::Insert(new_offset + j + 1, *line));
+        }
+        return;
+    };
+
+    let mut rev_ops: Vec<EditOp<'a>> = Vec::new();
+    let mut x = n;
+    let mut y = m;
+
+    for d in (1..=final_d).rev() {
+        let prev = &trace[d - 1];
+        let prev_d = (d - 1) as isize;
+        let k = x as isize - y as isize;
+
+        let prev_k = if k == -(d as isize)
+            || (k != d as isize
+                && prev[(k - 1 + prev_d) as usize] < prev[(k + 1 + prev_d) as usize])
+        {
+            k + 1
+        } else {
+            k - 1
+        };
+
+        let prev_x = prev[(prev_k + prev_d) as usize];
+        let prev_y = (prev_x as isize - prev_k) as usize;
+
+        while x > prev_x && y > prev_y {
+            x -= 1;
+            y -= 1;
+            rev_ops.push(EditOp::Equal(old_offset + x + 1, new_offset + y + 1, old[x]));
+        }
+
+        if x == prev_x {
+            y -= 1;
+            rev_ops.push(EditOp::Insert(new_offset + y + 1, new[y]));
+        } else {
+            x -= 1;
+            rev_ops.push(EditOp::Delete(old_offset + x + 1, old[x]));
+        }
+    }
+
+    while x > 0 && y > 0 {
+        x -= 1;
+        y -= 1;
+        rev_ops.push(EditOp::Equal(old_offset + x + 1, new_offset + y + 1, old[x]));
+    }
+
+    rev_ops.reverse();
+    out.extend(rev_ops);
+}
+
+fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> (Vec<DiffHunk>, Vec<Vec<bool>>) {
+    let mut cursors_before: Vec<(u32, u32)> = Vec::with_capacity(ops.len());
+    let mut old_cur = 0u32;
+    let mut new_cur = 0u32;
+    for op in ops {
+        cursors_before.push((old_cur, new_cur));
+        match op {
+            EditOp::Equal(o, n, _) => {
+                old_cur = *o as u32;
+                new_cur = *n as u32;
+            }
+            EditOp::Delete(o, _) => {
+                old_cur = *o as u32;
+            }
+            EditOp::Insert(n, _) => {
+                new_cur = *n as u32;
+            }
+        }
+    }
+
     let change_indices: Vec<usize> = ops
         .iter()
         .enumerate()
@@ -287,7 +395,7 @@ fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> Vec<DiffHunk> {
         .collect();
 
     if change_indices.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
 
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -304,57 +412,65 @@ fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> Vec<DiffHunk> {
     }
 
     let mut hunks = Vec::with_capacity(ranges.len());
+    let mut newline_flags = Vec::with_capacity(ranges.len());
+
     for (start, end) in ranges {
         let slice = &ops[start..end];
+        let (old_before, new_before) = cursors_before[start];
+
         let old_start = slice
             .iter()
             .find_map(|op| match op {
                 EditOp::Equal(o, _, _) | EditOp::Delete(o, _) => Some(*o as u32),
                 EditOp::Insert(_, _) => None,
             })
-            .unwrap_or(0);
+            .unwrap_or(old_before);
         let new_start = slice
             .iter()
             .find_map(|op| match op {
                 EditOp::Equal(_, n, _) | EditOp::Insert(n, _) => Some(*n as u32),
                 EditOp::Delete(_, _) => None,
             })
-            .unwrap_or(0);
+            .unwrap_or(new_before);
 
         let mut old_count = 0u32;
         let mut new_count = 0u32;
         let mut lines: Vec<DiffLine> = Vec::with_capacity(slice.len());
+        let mut has_nl: Vec<bool> = Vec::with_capacity(slice.len());
 
         for op in slice {
             match op {
-                EditOp::Equal(o, n, text) => {
+                EditOp::Equal(o, n, src) => {
                     old_count += 1;
                     new_count += 1;
+                    has_nl.push(src.has_newline);
                     lines.push(DiffLine {
                         kind: "context".to_string(),
                         old_line: Some(*o as u32),
                         new_line: Some(*n as u32),
-                        text: (*text).to_string(),
+                        text: src.text.to_string(),
                         word_spans: Vec::new(),
                     });
                 }
-                EditOp::Delete(o, text) => {
+                EditOp::Delete(o, src) => {
                     old_count += 1;
+                    has_nl.push(src.has_newline);
                     lines.push(DiffLine {
                         kind: "removed".to_string(),
                         old_line: Some(*o as u32),
                         new_line: None,
-                        text: (*text).to_string(),
+                        text: src.text.to_string(),
                         word_spans: Vec::new(),
                     });
                 }
-                EditOp::Insert(n, text) => {
+                EditOp::Insert(n, src) => {
                     new_count += 1;
+                    has_nl.push(src.has_newline);
                     lines.push(DiffLine {
                         kind: "added".to_string(),
                         old_line: None,
                         new_line: Some(*n as u32),
-                        text: (*text).to_string(),
+                        text: src.text.to_string(),
                         word_spans: Vec::new(),
                     });
                 }
@@ -369,8 +485,10 @@ fn build_hunks(ops: &[EditOp<'_>], context_lines: usize) -> Vec<DiffHunk> {
             new_count,
             lines,
         });
+        newline_flags.push(has_nl);
     }
-    hunks
+
+    (hunks, newline_flags)
 }
 
 fn annotate_inline_word_spans(lines: &mut [DiffLine]) {
@@ -469,17 +587,17 @@ fn tokenize(s: &str) -> Vec<&str> {
     tokens
 }
 
-fn render_unified_patch(hunks: &[DiffHunk]) -> String {
+fn render_unified_patch(hunks: &[DiffHunk], newline_flags: &[Vec<bool>]) -> String {
     if hunks.is_empty() {
         return String::new();
     }
     let mut out = String::from("--- a/config\n+++ b/config\n");
-    for hunk in hunks {
+    for (hunk, has_nl_list) in hunks.iter().zip(newline_flags.iter()) {
         out.push_str(&format!(
             "@@ -{},{} +{},{} @@\n",
             hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count
         ));
-        for line in &hunk.lines {
+        for (line, has_nl) in hunk.lines.iter().zip(has_nl_list.iter()) {
             let prefix = match line.kind.as_str() {
                 "added" => '+',
                 "removed" => '-',
@@ -488,6 +606,9 @@ fn render_unified_patch(hunks: &[DiffHunk]) -> String {
             out.push(prefix);
             out.push_str(&line.text);
             out.push('\n');
+            if !has_nl {
+                out.push_str("\\ No newline at end of file\n");
+            }
         }
     }
     out

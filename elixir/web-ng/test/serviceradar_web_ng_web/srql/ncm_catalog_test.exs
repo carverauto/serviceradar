@@ -6,34 +6,40 @@ defmodule ServiceRadarWebNGWeb.SRQL.NcmCatalogTest do
 
   @moduletag :db_free
 
-  @ncm_aliases %{
-    "network_config_revisions" => "network_config_revisions",
-    "config_revisions" => "network_config_revisions",
-    "ncm_revisions" => "network_config_revisions",
-    "network_config_stanzas" => "network_config_stanzas",
-    "config_stanzas" => "network_config_stanzas",
-    "ncm_stanzas" => "network_config_stanzas",
-    "network_config_compliance" => "network_config_compliance",
-    "config_compliance" => "network_config_compliance",
-    "ncm_compliance" => "network_config_compliance",
-    "ncm_executions" => "ncm_executions",
-    "ncm_execution" => "ncm_executions",
-    "config_executions" => "ncm_executions"
-  }
+  @canonical_entities [
+    "network_config_revisions",
+    "network_config_stanzas",
+    "network_config_compliance",
+    "ncm_executions"
+  ]
 
-  test "every NCM SRQL entity and alias maps in Catalog and EntityAccess" do
+  @removed_aliases [
+    "config_revisions",
+    "ncm_revisions",
+    "config_stanzas",
+    "ncm_stanzas",
+    "config_compliance",
+    "ncm_compliance",
+    "ncm_execution",
+    "config_executions"
+  ]
+
+  test "canonical NCM SRQL entities map in Catalog and EntityAccess and removed aliases are absent" do
     aliases = Catalog.entity_aliases()
 
-    for {name, canonical} <- @ncm_aliases do
-      if name != canonical do
-        assert Map.get(aliases, name) == canonical,
-               "expected #{name} alias to map to #{canonical}"
-      end
-
-      entry = Catalog.entity(name)
-      assert entry.id == canonical
+    for entity <- @canonical_entities do
+      entry = Catalog.entity(entity)
+      assert entry.id == entity
       assert entry.default_sort_field == ""
-      assert EntityAccess.permission_for_entity(name) == {:ok, "ncm.configs.view"}
+      refute "device_id" in entry.filter_fields
+      assert EntityAccess.permission_for_entity(entity) == {:ok, "ncm.configs.view"}
+    end
+
+    refute "status" in Catalog.entity("ncm_executions").filter_fields
+
+    for removed <- @removed_aliases do
+      refute Map.has_key?(aliases, removed), "expected removed alias #{removed} to be absent"
+      assert EntityAccess.permission_for_entity(removed) == :unknown
     end
   end
 end

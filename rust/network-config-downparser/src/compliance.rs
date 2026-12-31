@@ -60,19 +60,116 @@ pub struct ComplianceEvaluation {
     pub findings: Vec<ComplianceFinding>,
 }
 
+enum CompiledPattern {
+    WholeLine(String),
+    Literal(String),
+    Regex(Regex),
+}
+
+struct ValidatedRule<'a> {
+    rule: &'a ComplianceRule,
+    patterns: Vec<CompiledPattern>,
+}
+
+fn validate_rule(rule: &ComplianceRule) -> Result<ValidatedRule<'_>, String> {
+    if rule.id.trim().is_empty() {
+        return Err("compliance rule is missing id".to_string());
+    }
+    match rule.scope.as_str() {
+        "full" => {}
+        "stanza" => {
+            if rule
+                .stanza_kind
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            {
+                return Err(format!(
+                    "compliance rule '{}' with scope 'stanza' requires stanza_kind",
+                    rule.id
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "compliance rule '{}' has invalid scope '{other}'",
+                rule.id
+            ));
+        }
+    }
+    if !matches!(rule.requirement.as_str(), "required" | "forbidden") {
+        return Err(format!(
+            "compliance rule '{}' has invalid requirement '{}'",
+            rule.id, rule.requirement
+        ));
+    }
+    if !matches!(rule.mode.as_str(), "all" | "any" | "none") {
+        return Err(format!(
+            "compliance rule '{}' has invalid mode '{}'",
+            rule.id, rule.mode
+        ));
+    }
+    if rule.patterns.is_empty() {
+        return Err(format!(
+            "compliance rule '{}' must declare at least one pattern",
+            rule.id
+        ));
+    }
+
+    let mut compiled = Vec::with_capacity(rule.patterns.len());
+    for pattern in &rule.patterns {
+        if pattern.trim().is_empty() {
+            return Err(format!(
+                "compliance rule '{}' contains an empty pattern",
+                rule.id
+            ));
+        }
+        match rule.match_kind.as_str() {
+            "whole_line" => compiled.push(CompiledPattern::WholeLine(pattern.trim().to_string())),
+            "literal" => compiled.push(CompiledPattern::Literal(pattern.clone())),
+            "regex" => {
+                let re = Regex::new(pattern).map_err(|err| {
+                    format!(
+                        "compliance rule '{}' has invalid regex '{}': {err}",
+                        rule.id, pattern
+                    )
+                })?;
+                compiled.push(CompiledPattern::Regex(re));
+            }
+            other => {
+                return Err(format!(
+                    "compliance rule '{}' has invalid match_kind '{other}'",
+                    rule.id
+                ));
+            }
+        }
+    }
+
+    Ok(ValidatedRule {
+        rule,
+        patterns: compiled,
+    })
+}
+
 /// Evaluate rules against verbatim configuration text and parsed stanzas.
-#[must_use]
+/// Fails with `Err` if any rule has an invalid scope, requirement, mode,
+/// match kind, or malformed regex pattern.
 pub fn evaluate_compliance(
     body: &str,
     stanzas: &[ConfigStanza],
     rules: &[ComplianceRule],
-) -> ComplianceEvaluation {
-    let mut findings = Vec::with_capacity(rules.len());
+) -> Result<ComplianceEvaluation, String> {
+    let validated: Vec<ValidatedRule<'_>> = rules
+        .iter()
+        .map(validate_rule)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut findings = Vec::with_capacity(validated.len());
     let mut passed_count = 0u32;
     let mut failed_count = 0u32;
 
-    for rule in rules {
-        let finding = evaluate_rule(body, stanzas, rule);
+    for vrule in &validated {
+        let finding = evaluate_rule(body, stanzas, vrule);
         if finding.passed {
             passed_count += 1;
         } else {
@@ -81,7 +178,7 @@ pub fn evaluate_compliance(
         findings.push(finding);
     }
 
-    ComplianceEvaluation {
+    Ok(ComplianceEvaluation {
         status: if failed_count == 0 {
             "compliant".to_string()
         } else {
@@ -90,10 +187,15 @@ pub fn evaluate_compliance(
         passed_count,
         failed_count,
         findings,
-    }
+    })
 }
 
-fn evaluate_rule(body: &str, stanzas: &[ConfigStanza], rule: &ComplianceRule) -> ComplianceFinding {
+fn evaluate_rule(
+    body: &str,
+    stanzas: &[ConfigStanza],
+    vrule: &ValidatedRule<'_>,
+) -> ComplianceFinding {
+    let rule = vrule.rule;
     if rule.scope == "stanza" {
         let target_kind = rule.stanza_kind.as_deref().unwrap_or("");
         let matching_stanzas: Vec<&ConfigStanza> = stanzas
@@ -121,7 +223,7 @@ fn evaluate_rule(body: &str, stanzas: &[ConfigStanza], rule: &ComplianceRule) ->
         }
 
         for stanza in matching_stanzas {
-            let (passed, hit_line, hit_text) = eval_block(&stanza.body, stanza.line_start, rule);
+            let (passed, hit_line, hit_text) = eval_block(&stanza.body, stanza.line_start, vrule);
             if !passed {
                 return ComplianceFinding {
                     rule_id: rule.id.clone(),
@@ -150,7 +252,7 @@ fn evaluate_rule(body: &str, stanzas: &[ConfigStanza], rule: &ComplianceRule) ->
         };
     }
 
-    let (passed, hit_line, hit_text) = eval_block(body, 1, rule);
+    let (passed, hit_line, hit_text) = eval_block(body, 1, vrule);
     ComplianceFinding {
         rule_id: rule.id.clone(),
         title: rule.title.clone(),
@@ -171,20 +273,19 @@ fn evaluate_rule(body: &str, stanzas: &[ConfigStanza], rule: &ComplianceRule) ->
 fn eval_block(
     text: &str,
     base_line: i32,
-    rule: &ComplianceRule,
+    vrule: &ValidatedRule<'_>,
 ) -> (bool, Option<i32>, Option<String>) {
-    let matches: Vec<Option<(i32, String)>> = rule
+    let matches: Vec<Option<(i32, String)>> = vrule
         .patterns
         .iter()
-        .map(|pattern| find_pattern_match(text, base_line, &rule.match_kind, pattern))
+        .map(|pattern| find_pattern_match(text, base_line, pattern))
         .collect();
 
     let first_hit = matches.iter().find_map(|m| m.clone());
     let all_matched = matches.iter().all(Option::is_some);
     let any_matched = matches.iter().any(Option::is_some);
 
-    let mode = rule.mode.as_str();
-    let passed = match (rule.requirement.as_str(), mode) {
+    let passed = match (vrule.rule.requirement.as_str(), vrule.rule.mode.as_str()) {
         ("required", "all") => all_matched,
         ("required", "any") => any_matched,
         ("required", "none") => !any_matched,
@@ -205,29 +306,26 @@ fn eval_block(
 fn find_pattern_match(
     text: &str,
     base_line: i32,
-    match_kind: &str,
-    pattern: &str,
+    pattern: &CompiledPattern,
 ) -> Option<(i32, String)> {
-    match match_kind {
-        "whole_line" => {
-            let expected = pattern.trim();
+    match pattern {
+        CompiledPattern::WholeLine(expected) => {
             for (idx, line) in text.lines().enumerate() {
-                if line.trim() == expected {
+                if line.trim() == expected.as_str() {
                     return Some((base_line + idx as i32, line.trim().to_string()));
                 }
             }
             None
         }
-        "literal" => {
+        CompiledPattern::Literal(needle) => {
             for (idx, line) in text.lines().enumerate() {
-                if line.contains(pattern) {
+                if line.contains(needle.as_str()) {
                     return Some((base_line + idx as i32, line.trim().to_string()));
                 }
             }
             None
         }
-        "regex" => {
-            let re = Regex::new(pattern).ok()?;
+        CompiledPattern::Regex(re) => {
             for (idx, line) in text.lines().enumerate() {
                 if re.is_match(line) {
                     return Some((base_line + idx as i32, line.trim().to_string()));
@@ -235,6 +333,5 @@ fn find_pattern_match(
             }
             None
         }
-        _ => None,
     }
 }

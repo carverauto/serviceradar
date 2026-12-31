@@ -71,7 +71,7 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'captured_at', c.captured_at, \
             'retrieved_at', r.retrieved_at, \
             'last_verified_at', r.last_verified_at\
-         ) AS row_json \
+         ) AS payload \
          FROM network_config_captures c \
          INNER JOIN network_config_revisions r ON r.id = c.revision_id\
          {where_sql} \
@@ -163,7 +163,7 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'line_end', d.line_end, \
             'facts', d.facts, \
             'captured_at', d.captured_at\
-        ) AS row_json \
+        ) AS payload \
         FROM drift d\
         {where_sql} \
         ORDER BY d.captured_at DESC, d.device_uid ASC, d.stanza_kind ASC, d.stanza_key ASC \
@@ -199,7 +199,7 @@ fn build_compliance_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'failed_count', r.failed_count, \
             'findings', r.findings, \
             'evaluated_at', r.evaluated_at\
-         ) AS row_json \
+         ) AS payload \
          FROM network_config_compliance_results r\
          {where_sql} \
          ORDER BY r.evaluated_at DESC, r.id ASC \
@@ -237,7 +237,7 @@ fn build_executions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'completed_at', e.completed_at, \
             'error_summary', e.error_summary, \
             'inserted_at', e.inserted_at\
-         ) AS row_json \
+         ) AS payload \
          FROM ncm_executions e\
          {where_sql} \
          ORDER BY e.inserted_at DESC, e.id ASC \
@@ -248,13 +248,13 @@ fn build_executions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
 
 fn revision_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
     match filter.field.as_str() {
-        "device_uid" | "device_id" => text_condition("r.device_uid", filter, binds, false),
+        "device_uid" => text_condition("r.device_uid", filter, binds, false),
         "config_kind" => text_condition("r.config_kind", filter, binds, false),
         "source" => text_condition("c.source", filter, binds, false),
         "vendor_syntax" => text_condition("r.vendor_syntax", filter, binds, false),
         "content_hash" => text_condition("r.content_hash", filter, binds, false),
         "changed" => bool_condition("c.changed", filter, binds),
-        "text" | "body" => text_condition("r.body", filter, binds, false),
+        "text" => text_condition("r.body", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported filter field for network_config_revisions: '{other}'"
         ))),
@@ -263,7 +263,7 @@ fn revision_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String
 
 fn stanza_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
     match filter.field.as_str() {
-        "device_uid" | "device_id" => text_condition("d.device_uid", filter, binds, false),
+        "device_uid" => text_condition("d.device_uid", filter, binds, false),
         "config_kind" => text_condition("d.config_kind", filter, binds, false),
         "stanza_kind" => text_condition("d.stanza_kind", filter, binds, false),
         "parent_stanza_key" => text_condition("d.parent_stanza_key", filter, binds, false),
@@ -271,7 +271,7 @@ fn stanza_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> 
         "body_hash" => text_condition("d.body_hash", filter, binds, false),
         "change_type" => text_condition("d.change_type", filter, binds, false),
         "changed" => bool_condition("d.changed", filter, binds),
-        "text" | "body" => text_condition("d.body", filter, binds, false),
+        "text" => text_condition("d.body", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported filter field for network_config_stanzas: '{other}'"
         ))),
@@ -280,7 +280,7 @@ fn stanza_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> 
 
 fn compliance_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
     match filter.field.as_str() {
-        "device_uid" | "device_id" => text_condition("r.device_uid", filter, binds, false),
+        "device_uid" => text_condition("r.device_uid", filter, binds, false),
         "status" => text_condition("r.status", filter, binds, false),
         "pack_name" => text_condition("r.pack_name", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
@@ -292,7 +292,7 @@ fn compliance_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Stri
 fn execution_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
     match filter.field.as_str() {
         "kind" => text_condition("e.kind", filter, binds, false),
-        "state" | "status" => text_condition("e.state", filter, binds, false),
+        "state" => text_condition("e.state", filter, binds, false),
         "vendor_syntax" => text_condition("e.vendor_syntax", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported filter field for ncm_executions: '{other}'"
@@ -311,37 +311,72 @@ fn join_where(parts: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parser::parse;
     use crate::query::advisory::plan_for_query;
 
     #[test]
-    fn builds_revisions_stanzas_compliance_and_executions_sql() {
-        let (rev_sql, rev_binds) = to_sql_and_params(&plan_for_query(
-            "in:network_config_revisions device_uid:sr:edge-1 changed:true",
-        ))
-        .expect("revisions sql");
-        assert!(rev_sql.contains("network_config_captures c"));
-        assert!(rev_sql.contains("c.changed = $"));
-        assert!(rev_binds.iter().any(|b| matches!(b, BindParam::Bool(true))));
+    fn builds_payload_column_sql_for_all_canonical_ncm_entities() {
+        for (query, expected_table) in [
+            (
+                "in:network_config_revisions device_uid:sr:edge-1 changed:true",
+                "network_config_captures c",
+            ),
+            (
+                "in:network_config_stanzas stanza_kind:router_bgp changed:true",
+                "network_config_stanzas",
+            ),
+            (
+                "in:network_config_compliance status:non_compliant",
+                "network_config_compliance_results r",
+            ),
+            (
+                "in:ncm_executions kind:script state:running",
+                "ncm_executions e",
+            ),
+        ] {
+            let (sql, _binds) = to_sql_and_params(&plan_for_query(query)).expect("sql");
+            assert!(
+                sql.contains(") AS payload "),
+                "query {query} must alias JSONB output as `payload` for advisory::JsonPayload: {sql}"
+            );
+            assert!(
+                !sql.contains("row_json"),
+                "query {query} must not use legacy row_json alias: {sql}"
+            );
+            assert!(sql.contains(expected_table), "missing {expected_table} in {sql}");
+        }
+    }
 
-        let (stanza_sql, _) = to_sql_and_params(&plan_for_query(
-            "in:network_config_stanzas stanza_kind:router_bgp changed:true",
-        ))
-        .expect("stanzas sql");
-        assert!(stanza_sql.contains("parent_stanza_key"));
-        assert!(stanza_sql.contains("change_type"));
-        assert!(stanza_sql.contains("previous_body_hash"));
-        assert!(stanza_sql.contains("CROSS JOIN LATERAL"));
+    #[test]
+    fn rejects_removed_entity_and_filter_aliases() {
+        for removed_entity in [
+            "in:config_revisions",
+            "in:ncm_revisions",
+            "in:config_stanzas",
+            "in:ncm_stanzas",
+            "in:config_compliance",
+            "in:ncm_compliance",
+            "in:ncm_execution",
+            "in:config_executions",
+        ] {
+            assert!(
+                parse(removed_entity).is_err(),
+                "expected removed alias {removed_entity} to be rejected"
+            );
+        }
 
-        let (comp_sql, _) = to_sql_and_params(&plan_for_query(
-            "in:network_config_compliance status:non_compliant",
-        ))
-        .expect("compliance sql");
-        assert!(comp_sql.contains("network_config_compliance_results"));
-
-        let (exec_sql, _) = to_sql_and_params(&plan_for_query(
-            "in:ncm_executions kind:script state:running",
-        ))
-        .expect("executions sql");
-        assert!(exec_sql.contains("ncm_executions"));
+        for removed_filter in [
+            "in:network_config_revisions device_id:sr:edge-1",
+            "in:network_config_revisions body:hostname",
+            "in:network_config_stanzas device_id:sr:edge-1",
+            "in:network_config_stanzas body:bgp",
+            "in:network_config_compliance device_id:sr:edge-1",
+            "in:ncm_executions status:running",
+        ] {
+            assert!(
+                to_sql_and_params(&plan_for_query(removed_filter)).is_err(),
+                "expected removed filter {removed_filter} to be rejected"
+            );
+        }
     }
 }

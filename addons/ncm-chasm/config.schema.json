@@ -15,7 +15,7 @@
     "max_concurrent_sessions": {
       "type": "integer",
       "title": "Max concurrent device sessions",
-      "description": "Maximum simultaneous SSH/Telnet Chasm sessions per add-on instance.",
+      "description": "Maximum simultaneous SSH Chasm sessions per add-on instance.",
       "minimum": 1,
       "maximum": 64,
       "default": 4
@@ -36,6 +36,16 @@
         "type": "string"
       },
       "default": {}
+    },
+    "envelope_key_b64": {
+      "type": "string",
+      "title": "Ephemeral return-envelope key (base64)",
+      "description": "Base64-encoded 32-byte AES-256-GCM key delivered over Configure RPC for in-memory unsealing of scoped record-return secrets."
+    },
+    "state_dir": {
+      "type": "string",
+      "title": "Durable admission journal directory",
+      "description": "Local directory for non-secret return_id deduplication and relay recovery state."
     }
   }
 }

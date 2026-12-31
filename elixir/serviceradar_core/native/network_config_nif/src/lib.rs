@@ -14,7 +14,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use network_config_downparser::{
     detect_vendor, diff_configs, diff_stanzas, evaluate_compliance, normalize_for_hash, parse,
-    parse_v2, redact_secrets_for_trace, sha256_hex, ComplianceRule, ConfigStanza, InterfaceFact,
+    parse_v2, sha256_hex, ComplianceRule, ConfigStanza, InterfaceFact,
 };
 use rustler::{NifMap, NifTaggedEnum};
 
@@ -124,20 +124,12 @@ fn evaluate_compliance_json(body: String, stanzas_json: String, rules_json: Stri
             serde_json::from_str(&stanzas_json).map_err(|e| e.to_string())?;
         let rules: Vec<ComplianceRule> =
             serde_json::from_str(&rules_json).map_err(|e| e.to_string())?;
-        let eval = evaluate_compliance(&body, &stanzas, &rules);
+        let eval = evaluate_compliance(&body, &stanzas, &rules)?;
         serde_json::to_string(&eval).map_err(|e| e.to_string())
     })) {
         Ok(Ok(json)) => JsonResult::Ok(json),
         Ok(Err(err)) => JsonResult::Error(err),
         Err(_) => JsonResult::Error("evaluate_compliance panicked".to_string()),
-    }
-}
-
-#[rustler::nif(schedule = "DirtyCpu")]
-fn redact_trace(text: String) -> JsonResult {
-    match catch_unwind(AssertUnwindSafe(|| redact_secrets_for_trace(&text))) {
-        Ok(out) => JsonResult::Ok(out),
-        Err(_) => JsonResult::Error("redact_trace panicked".to_string()),
     }
 }
 

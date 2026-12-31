@@ -77,6 +77,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     define :get_by_id, action: :by_id, args: [:id]
     define :get_by_return_id, action: :by_return_id, args: [:return_id]
     define :list_for_execution, action: :for_execution, args: [:execution_id]
+    define :record_dispatch, action: :record_dispatch
     define :begin_pre_backup, action: :begin_pre_backup
     define :begin_executing, action: :begin_executing
     define :begin_post_backup, action: :begin_post_backup
@@ -147,34 +148,38 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
       end
     end
 
+    update :record_dispatch do
+      accept [:metadata, :next_run_at]
+    end
+
     update :begin_pre_backup do
       require_atomic? false
-      accept [:return_id, :attempt_count, :next_run_at]
+      accept [:return_id, :attempt_count, :next_run_at, :metadata]
       change set_attribute(:started_at, &DateTime.utc_now/0)
       change transition_state(:pre_backup)
     end
 
     update :begin_executing do
       require_atomic? false
-      accept [:return_id, :pre_revision_id, :attempt_count, :next_run_at]
+      accept [:return_id, :pre_revision_id, :attempt_count, :next_run_at, :metadata]
       change transition_state(:executing)
     end
 
     update :begin_post_backup do
       require_atomic? false
-      accept [:return_id, :output_body, :redacted_trace, :next_run_at]
+      accept [:return_id, :attempt_count, :output_body, :redacted_trace, :next_run_at, :metadata]
       change transition_state(:post_backup)
     end
 
     update :begin_verifying do
       require_atomic? false
-      accept [:post_revision_id, :next_run_at]
+      accept [:post_revision_id, :next_run_at, :metadata]
       change transition_state(:verifying)
     end
 
     update :complete do
       require_atomic? false
-      accept [:post_revision_id, :output_body, :redacted_trace]
+      accept [:post_revision_id, :output_body, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:completed)
@@ -182,13 +187,13 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :begin_rollback do
       require_atomic? false
-      accept [:return_id, :last_error, :next_run_at]
+      accept [:return_id, :attempt_count, :last_error, :next_run_at, :metadata]
       change transition_state(:rolling_back)
     end
 
     update :mark_rolled_back do
       require_atomic? false
-      accept [:redacted_trace]
+      accept [:redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:rolled_back)
@@ -196,7 +201,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :mark_rollback_failed do
       require_atomic? false
-      accept [:last_error, :redacted_trace]
+      accept [:last_error, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:rollback_failed)
@@ -204,7 +209,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :fail do
       require_atomic? false
-      accept [:last_error, :redacted_trace]
+      accept [:last_error, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:failed)

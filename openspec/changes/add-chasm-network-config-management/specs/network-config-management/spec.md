@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Chasm Native Add-On Execution and Control-Plane Orchestration
-The pure-Go `agent-sidecar` native add-on (`addons/ncm-chasm/`, binary `serviceradar-ncm-chasm`, `run_as: serviceradar`) SHALL embed `github.com/google/chasm/go` with zero Python dependencies for interactive SSH/Telnet CLI automation.
+The pure-Go `agent-sidecar` native add-on (`addons/ncm-chasm/`, binary `serviceradar-ncm-chasm`, `run_as: serviceradar`) SHALL embed `github.com/google/chasm/go` with zero Python dependencies for interactive SSH CLI automation.
 Core and web-ng SHALL manage the add-on centrally via `Configure` RPC for scheduled backups, on-demand captures, diagnostics, parameterized Command Scripts, and rollbacks.
 The add-on MUST keep collector credentials off disk and apply Chasm `secret: true` redaction to collector login credentials and `secret: true` runtime variables in execution traces and logs.
 
@@ -64,7 +64,7 @@ Core SHALL append `device_uid`, `config_kind`, `revision_id`, `previous_revision
 - **THEN** the normalized `content_hash` matches the latest capture's revision for `(device_uid, config_kind)`, `last_verified_at` is updated, and no duplicate revision or stanza rows are inserted
 
 ### Requirement: Hierarchical Stanza Decomposition
-Core SHALL parse each new revision with `rust/network-config-downparser` (`network_config_v2`) across Cisco IOS/IOS-XE, NX-OS, IOS-XR, Arista EOS, Juniper Junos, VyOS, MikroTik RouterOS, and Nokia SR Linux into immutable `platform.network_config_stanzas` rows with `stanza_kind`, `stanza_key`, `parent_stanza_key`, `line_start`, `line_end`, `body_hash`, verbatim `body`, and JSONB `facts`, preserving `platform.network_config_interface_facts`.
+Core SHALL parse each new revision with `rust/network-config-downparser` (`network_config_v2`) across Cisco IOS/IOS-XE, NX-OS, IOS-XR, Arista EOS, Juniper Junos, VyOS, and MikroTik RouterOS into immutable `platform.network_config_stanzas` rows with `stanza_kind`, `stanza_key`, `parent_stanza_key`, `line_start`, `line_end`, `body_hash`, verbatim `body`, and JSONB `facts`, preserving `platform.network_config_interface_facts`.
 
 #### Scenario: Multi-vendor config decomposed into typed verbatim stanzas
 - **GIVEN** a captured running config containing `interface Ethernet1/1`, `router bgp 64496`, `ip access-list standard VTY-ACL`, and `ntp server 192.0.2.123`

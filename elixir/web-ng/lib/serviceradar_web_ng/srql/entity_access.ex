@@ -153,10 +153,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       power_metrics
     ),
     "ncm.configs.view" => ~w(
-      network_config_revisions config_revisions ncm_revisions
-      network_config_stanzas config_stanzas ncm_stanzas
-      network_config_compliance config_compliance ncm_compliance
-      ncm_executions ncm_execution config_executions
+      network_config_revisions
+      network_config_stanzas
+      network_config_compliance
+      ncm_executions
     )
   }
 

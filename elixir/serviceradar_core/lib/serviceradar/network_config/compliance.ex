@@ -1,24 +1,112 @@
 defmodule ServiceRadar.NetworkConfig.Compliance do
   @moduledoc """
-  Declarative configuration compliance evaluator backed by `network_config_nif`
-  (with a pure-Elixir fallback when NIF compilation is disabled) and built-in
-  hardening policy packs for supported vendor syntaxes.
+  Declarative configuration compliance evaluator backed exclusively by
+  `network_config_nif`, built-in hardening policy pack seeding, and
+  revision evaluation persistence.
   """
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkConfig.CompliancePack
+  alias ServiceRadar.NetworkConfig.ComplianceResult
   alias ServiceRadar.NetworkConfig.Native
+  alias ServiceRadar.NetworkConfig.Revision
+
+  @valid_scopes ~w(full stanza)
+  @valid_requirements ~w(required forbidden)
+  @valid_modes ~w(all any none)
+  @valid_match_kinds ~w(whole_line literal regex)
 
   @spec evaluate(String.t(), [map()], [map()]) :: {:ok, map()} | {:error, String.t()}
   def evaluate(body, stanzas, rules)
       when is_binary(body) and is_list(stanzas) and is_list(rules) do
-    stanzas_json = Jason.encode!(Enum.map(stanzas, &stanza_wire/1))
-    rules_json = Jason.encode!(Enum.map(rules, &rule_wire/1))
+    with :ok <- validate_rules(rules) do
+      stanzas_json = Jason.encode!(Enum.map(stanzas, &stanza_wire/1))
+      rules_json = Jason.encode!(Enum.map(rules, &rule_wire/1))
 
-    case Native.evaluate_compliance_json(body, stanzas_json, rules_json) do
-      {:ok, json} -> json |> Jason.decode() |> format_decode()
-      {:error, reason} -> {:error, reason}
+      case Native.evaluate_compliance_json(body, stanzas_json, rules_json) do
+        {:ok, json} -> json |> Jason.decode() |> format_decode()
+        {:error, reason} -> {:error, reason}
+      end
     end
   rescue
-    _ -> {:ok, fallback_evaluate(body, stanzas, rules)}
+    error -> handle_nif_error(error)
+  end
+
+  @spec validate_rules([map()]) :: :ok | {:error, String.t()}
+  def validate_rules(rules) when is_list(rules) do
+    Enum.reduce_while(rules, :ok, fn rule, :ok ->
+      case validate_rule(rule) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  def validate_rules(_), do: {:error, "rules must be a list"}
+
+  @doc "Seed all built-in hardening policy packs idempotently in CNPG."
+  @spec seed_builtin_packs(keyword()) :: {:ok, [CompliancePack.t()]} | {:error, term()}
+  def seed_builtin_packs(opts \\ []) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_compliance))
+
+    builtin_packs()
+    |> Enum.reduce_while({:ok, []}, fn attrs, {:ok, acc} ->
+      case CompliancePack.create(attrs, actor: actor) do
+        {:ok, pack} -> {:cont, {:ok, [pack | acc]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, packs} -> {:ok, Enum.reverse(packs)}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Evaluate a captured revision against every enabled compliance pack whose
+  `vendor_syntaxes` applies to `revision.vendor_syntax` (or empty list for all
+  vendors) and persist each verdict via `ComplianceResult.record/2`.
+  """
+  @spec evaluate_revision(Revision.t(), [map()], keyword()) ::
+          {:ok, [ComplianceResult.t()]} | {:error, term()}
+  def evaluate_revision(%Revision{} = revision, stanzas, opts \\ []) when is_list(stanzas) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_compliance))
+    now = Keyword.get(opts, :evaluated_at, DateTime.utc_now())
+
+    with {:ok, packs} <- load_enabled_packs(actor) do
+      applicable =
+        Enum.filter(packs, fn pack ->
+          pack.vendor_syntaxes == [] or revision.vendor_syntax in pack.vendor_syntaxes
+        end)
+
+      applicable
+      |> Enum.reduce_while({:ok, []}, fn pack, {:ok, acc} ->
+        with {:ok, eval} <- evaluate(revision.body, stanzas, pack.rules),
+             {:ok, result} <-
+               ComplianceResult.record(
+                 %{
+                   pack_id: pack.id,
+                   pack_name: pack.name,
+                   device_uid: revision.device_uid,
+                   revision_id: revision.id,
+                   status: if(eval["status"] == "compliant", do: :compliant, else: :non_compliant),
+                   passed_count: eval["passed_count"] || 0,
+                   failed_count: eval["failed_count"] || 0,
+                   findings: eval["findings"] || [],
+                   evaluated_at: now
+                 },
+                 actor: actor
+               ) do
+          {:cont, {:ok, [result | acc]}}
+        else
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+      |> case do
+        {:ok, results} -> {:ok, Enum.reverse(results)}
+        {:error, _} = err -> err
+      end
+    end
   end
 
   @doc "Built-in baseline hardening policy packs."
@@ -65,8 +153,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "stanza_kind" => nil,
             "requirement" => "required",
             "mode" => "any",
-            "match_kind" => "literal",
-            "patterns" => ["ntp server "],
+            "match_kind" => "regex",
+            "patterns" => ["^\\s*ntp\\s+server\\s+\\S+"],
             "remediation" => "Configure at least one authenticated NTP server."
           },
           %{
@@ -77,8 +165,10 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "stanza_kind" => nil,
             "requirement" => "required",
             "mode" => "any",
-            "match_kind" => "literal",
-            "patterns" => ["logging host ", "logging "],
+            "match_kind" => "regex",
+            "patterns" => [
+              "^\\s*logging\\s+(?:host\\s+(?:vrf\\s+\\S+\\s+)?\\S+|(?:\\d{1,3}\\.){3}\\d{1,3}\\b|[0-9a-fA-F:]+:[0-9a-fA-F:]+)"
+            ],
             "remediation" => "Configure remote syslog forwarding."
           }
         ]
@@ -110,16 +200,19 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "stanza_kind" => nil,
             "requirement" => "required",
             "mode" => "any",
-            "match_kind" => "literal",
-            "patterns" => ["ntp server", "system ntp"],
+            "match_kind" => "regex",
+            "patterns" => [
+              "^\\s*set\\s+system\\s+ntp\\s+server\\s+\\S+",
+              "^\\s*ntp\\s*\\{"
+            ],
             "remediation" => "Configure NTP servers."
           }
         ]
       },
       %{
-        name: "routeros-srl-mgmt-hardening",
-        description: "Baseline hardening for MikroTik RouterOS and Nokia SR Linux.",
-        vendor_syntaxes: ["mikrotik_routeros", "nokia_srl"],
+        name: "routeros-mgmt-hardening",
+        description: "Baseline hardening for MikroTik RouterOS.",
+        vendor_syntaxes: ["mikrotik_routeros"],
         builtin: true,
         enabled: true,
         rules: [
@@ -140,6 +233,74 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     ]
   end
 
+  defp load_enabled_packs(actor) do
+    with {:ok, packs} <- CompliancePack.list_enabled(actor: actor) do
+      if Enum.any?(packs, & &1.builtin) do
+        {:ok, packs}
+      else
+        with {:ok, _seeded} <- seed_builtin_packs(actor: actor) do
+          CompliancePack.list_enabled(actor: actor)
+        end
+      end
+    end
+  end
+
+  defp validate_rule(rule) when is_map(rule) do
+    id = get_field(rule, "id", "")
+    scope = get_field(rule, "scope", "")
+    stanza_kind = get_field(rule, "stanza_kind", nil)
+    requirement = get_field(rule, "requirement", "")
+    mode = get_field(rule, "mode", "")
+    match_kind = get_field(rule, "match_kind", "")
+    patterns = get_field(rule, "patterns", nil)
+
+    cond do
+      not is_binary(id) or String.trim(id) == "" ->
+        {:error, "compliance rule is missing id"}
+
+      scope not in @valid_scopes ->
+        {:error, "compliance rule '#{id}' has invalid scope '#{inspect(scope)}'"}
+
+      scope == "stanza" and (not is_binary(stanza_kind) or String.trim(stanza_kind) == "") ->
+        {:error, "compliance rule '#{id}' with scope 'stanza' requires stanza_kind"}
+
+      requirement not in @valid_requirements ->
+        {:error, "compliance rule '#{id}' has invalid requirement '#{inspect(requirement)}'"}
+
+      mode not in @valid_modes ->
+        {:error, "compliance rule '#{id}' has invalid mode '#{inspect(mode)}'"}
+
+      match_kind not in @valid_match_kinds ->
+        {:error, "compliance rule '#{id}' has invalid match_kind '#{inspect(match_kind)}'"}
+
+      not is_list(patterns) or patterns == [] ->
+        {:error, "compliance rule '#{id}' must declare at least one pattern"}
+
+      true ->
+        validate_patterns(id, match_kind, patterns)
+    end
+  end
+
+  defp validate_rule(_), do: {:error, "compliance rule must be a map"}
+
+  defp validate_patterns(id, match_kind, patterns) do
+    Enum.reduce_while(patterns, :ok, fn pattern, :ok ->
+      cond do
+        not is_binary(pattern) or String.trim(pattern) == "" ->
+          {:halt, {:error, "compliance rule '#{id}' contains an empty pattern"}}
+
+        match_kind == "regex" ->
+          case Regex.compile(pattern) do
+            {:ok, _} -> {:cont, :ok}
+            {:error, {msg, _}} -> {:halt, {:error, "compliance rule '#{id}' invalid regex: #{msg}"}}
+          end
+
+        true ->
+          {:cont, :ok}
+      end
+    end)
+  end
+
   defp stanza_wire(stanza) do
     %{
       stanza_kind: Map.get(stanza, :stanza_kind) || Map.get(stanza, "stanza_kind") || "",
@@ -157,152 +318,18 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
 
   defp rule_wire(rule) do
     %{
-      id: get_field(rule, "id", "rule"),
+      id: get_field(rule, "id", ""),
       title: get_field(rule, "title", ""),
       severity: get_field(rule, "severity", "medium"),
-      scope: get_field(rule, "scope", "full"),
+      scope: get_field(rule, "scope", ""),
       stanza_kind: get_field(rule, "stanza_kind", nil),
-      requirement: get_field(rule, "requirement", "required"),
-      mode: get_field(rule, "mode", "all"),
-      match_kind: get_field(rule, "match_kind", "whole_line"),
+      requirement: get_field(rule, "requirement", ""),
+      mode: get_field(rule, "mode", ""),
+      match_kind: get_field(rule, "match_kind", ""),
       patterns: get_field(rule, "patterns", []),
       remediation: get_field(rule, "remediation", nil)
     }
   end
-
-  defp fallback_evaluate(body, stanzas, rules) do
-    findings = Enum.map(rules, &eval_rule(body, stanzas, rule_wire(&1)))
-    failed = Enum.count(findings, &(!&1["passed"]))
-    passed = length(findings) - failed
-
-    %{
-      "status" => if(failed == 0, do: "compliant", else: "non_compliant"),
-      "passed_count" => passed,
-      "failed_count" => failed,
-      "findings" => findings
-    }
-  end
-
-  defp eval_rule(body, stanzas, rule) do
-    targets =
-      if rule.scope == "stanza" do
-        stanzas
-        |> Enum.map(&stanza_wire/1)
-        |> Enum.filter(&(&1.stanza_kind == rule.stanza_kind))
-      else
-        [%{body: body, line_start: 1, stanza_key: nil}]
-      end
-
-    case targets do
-      [] ->
-        ok = rule.requirement == "forbidden"
-
-        %{
-          "rule_id" => rule.id,
-          "title" => rule.title,
-          "severity" => rule.severity,
-          "passed" => ok,
-          "stanza_key" => nil,
-          "line_start" => nil,
-          "line_end" => nil,
-          "matched_text" => nil,
-          "remediation" => if(ok, do: nil, else: rule.remediation)
-        }
-
-      _ ->
-        Enum.find_value(targets, fn target ->
-          {ok, line, text} = eval_block(target.body, target.line_start, rule)
-
-          if ok do
-            nil
-          else
-            %{
-              "rule_id" => rule.id,
-              "title" => rule.title,
-              "severity" => rule.severity,
-              "passed" => false,
-              "stanza_key" => target.stanza_key,
-              "line_start" => line,
-              "line_end" => line,
-              "matched_text" => text,
-              "remediation" => rule.remediation
-            }
-          end
-        end) ||
-          %{
-            "rule_id" => rule.id,
-            "title" => rule.title,
-            "severity" => rule.severity,
-            "passed" => true,
-            "stanza_key" => nil,
-            "line_start" => nil,
-            "line_end" => nil,
-            "matched_text" => nil,
-            "remediation" => nil
-          }
-    end
-  end
-
-  defp eval_block(text, base_line, rule) do
-    matches = Enum.map(rule.patterns, &match_pattern(text, base_line, rule.match_kind, &1))
-    all? = Enum.all?(matches, &(!is_nil(&1)))
-    any? = Enum.any?(matches, &(!is_nil(&1)))
-    first = Enum.find(matches, &(!is_nil(&1)))
-
-    passed? =
-      case {rule.requirement, rule.mode} do
-        {"required", "all"} -> all?
-        {"required", "any"} -> any?
-        {"required", "none"} -> not any?
-        {"forbidden", "all"} -> not all?
-        {"forbidden", "any"} -> not any?
-        {"forbidden", "none"} -> not any?
-        _ -> false
-      end
-
-    case {passed?, first} do
-      {true, _} -> {true, nil, nil}
-      {false, {ln, txt}} -> {false, ln, txt}
-      {false, nil} -> {false, nil, nil}
-    end
-  end
-
-  defp match_pattern(text, base_line, "whole_line", pattern) do
-    expected = String.trim(pattern)
-
-    text
-    |> String.split("\n")
-    |> Enum.with_index()
-    |> Enum.find_value(fn {line, idx} ->
-      if String.trim(line) == expected, do: {base_line + idx, String.trim(line)}
-    end)
-  end
-
-  defp match_pattern(text, base_line, "literal", pattern) do
-    text
-    |> String.split("\n")
-    |> Enum.with_index()
-    |> Enum.find_value(fn {line, idx} ->
-      if String.contains?(line, pattern), do: {base_line + idx, String.trim(line)}
-    end)
-  end
-
-  defp match_pattern(text, base_line, "regex", pattern) do
-    case Regex.compile(pattern) do
-      {:ok, re} ->
-        text
-        |> String.split("\n")
-        |> Enum.with_index()
-        |> Enum.find_value(fn {line, idx} ->
-          if Regex.match?(re, line), do: {base_line + idx, String.trim(line)}
-        end)
-
-      _ ->
-        nil
-    end
-  end
-
-  defp match_pattern(_, _, _, _), do: nil
 
   defp get_field(map, key, default) do
     case Map.fetch(map, key) do
@@ -323,4 +350,14 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
 
   defp format_decode({:ok, val}), do: {:ok, val}
   defp format_decode({:error, err}), do: {:error, Exception.message(err)}
+
+  defp handle_nif_error(error) do
+    message = Exception.message(error)
+
+    if String.contains?(message, "nif") do
+      {:error, "network config nif is not loaded"}
+    else
+      {:error, message}
+    end
+  end
 end

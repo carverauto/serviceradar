@@ -28,6 +28,7 @@ defmodule ServiceRadar.Cluster.CoordinatorSeeders do
       workload_identity_addon_package_seeder_child(),
       endpoint_inventory_addon_package_seeder_child(),
       anomaly_addon_profile_seeder_child(),
+      ncm_compliance_pack_seeder_child(),
       retired_producer_schedule_cleaner_child()
     ]
   end
@@ -179,6 +180,12 @@ defmodule ServiceRadar.Cluster.CoordinatorSeeders do
   defp anomaly_addon_profile_seeder_child do
     if enabled?(:seeders_enabled, true) do
       ServiceRadar.Plugins.AnomalyAddonProfileSeeder
+    end
+  end
+
+  defp ncm_compliance_pack_seeder_child do
+    if enabled?(:seeders_enabled, true) do
+      ServiceRadar.NetworkConfig.CompliancePackSeeder
     end
   end
 

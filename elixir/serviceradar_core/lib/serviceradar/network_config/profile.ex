@@ -1,7 +1,7 @@
 defmodule ServiceRadar.NetworkConfig.Profile do
   @moduledoc """
   SRQL-targeted NCM backup schedule profile managed centrally and dispatched
-  to the `serviceradar-ncm-chasm` native add-on.
+  over SSH to the `serviceradar-ncm-chasm` native add-on.
   """
 
   use Ash.Resource,
@@ -9,6 +9,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -59,9 +60,13 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :credential_rule_id,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_profile(changeset) end
     end
 
     update :update do
+      require_atomic? false
+
       accept [
         :description,
         :enabled,
@@ -78,6 +83,29 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :last_run_at,
         :metadata
       ]
+
+      validate fn changeset, _ctx -> validate_profile(changeset) end
+    end
+  end
+
+  defp validate_profile(changeset) do
+    transport = Ash.Changeset.get_attribute(changeset, :transport)
+    vendor = Ash.Changeset.get_attribute(changeset, :vendor_syntax)
+    kinds = Ash.Changeset.get_attribute(changeset, :config_kinds) || []
+
+    cond do
+      transport != "ssh" ->
+        {:error, field: :transport, message: "only ssh transport is supported"}
+
+      not ChasmCompiler.supported_vendor?(vendor) ->
+        {:error, field: :vendor_syntax, message: "unsupported vendor_syntax '#{vendor}'"}
+
+      kinds == [] or Enum.any?(kinds, &(&1 not in ["running", "startup"])) ->
+        {:error,
+         field: :config_kinds, message: "config_kinds must contain only 'running' or 'startup'"}
+
+      true ->
+        :ok
     end
   end
 

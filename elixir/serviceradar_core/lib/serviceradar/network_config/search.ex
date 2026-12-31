@@ -5,8 +5,8 @@ defmodule ServiceRadar.NetworkConfig.Search do
 
   Uses `pg_textsearch` BM25 (`text_config = 'simple'`) when preloaded and
   automatically falls back to `ts_rank_cd` over generated `tsvector('simple', body)`
-  GIN indexes plus `pg_trgm` substring/regex matching. Callers MUST hold
-  `ncm.configs.view` (enforced by `authorize/1`).
+  GIN indexes plus `pg_trgm` substring matching. Callers MUST hold
+  `ncm.configs.view` (enforced by `authorize_view/1`).
   """
 
   alias ServiceRadar.Identity.RBAC
@@ -79,12 +79,11 @@ defmodule ServiceRadar.NetworkConfig.Search do
         {:ok, []}
       else
         scope = Keyword.get(opts, :target, :stanzas)
-        search_mode = Keyword.get(opts, :mode, :fts)
         limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(200)
         stanza_kind = Keyword.get(opts, :stanza_kind)
         device_uid = Keyword.get(opts, :device_uid)
 
-        run_query(scope, search_mode, trimmed, stanza_kind, device_uid, limit)
+        run_query(scope, trimmed, stanza_kind, device_uid, limit)
       end
     end
   end
@@ -98,21 +97,7 @@ defmodule ServiceRadar.NetworkConfig.Search do
 
   def authorize_view(_), do: {:error, :forbidden}
 
-  defp run_query(:revisions, :regex, pattern, _stanza_kind, device_uid, limit) do
-    sql = """
-    SELECT id::text, device_uid, config_kind, vendor_syntax, content_hash,
-           retrieved_at, 1.0::float8 AS score, left(body, 2000) AS snippet
-    FROM platform.network_config_revisions
-    WHERE body ~ $1
-      AND ($2::text IS NULL OR device_uid = $2)
-    ORDER BY retrieved_at DESC
-    LIMIT $3
-    """
-
-    query_rows(sql, [pattern, device_uid, limit], &revision_row/1)
-  end
-
-  defp run_query(:revisions, _mode, query, _stanza_kind, device_uid, limit) do
+  defp run_query(:revisions, query, _stanza_kind, device_uid, limit) do
     case mode() do
       :bm25 ->
         sql = """
@@ -144,23 +129,7 @@ defmodule ServiceRadar.NetworkConfig.Search do
     end
   end
 
-  defp run_query(:stanzas, :regex, pattern, stanza_kind, device_uid, limit) do
-    sql = """
-    SELECT id::text, revision_id::text, device_uid, stanza_kind, stanza_key,
-           parent_stanza_key, line_start, line_end, body_hash,
-           1.0::float8 AS score, left(body, 2000) AS snippet
-    FROM platform.network_config_stanzas
-    WHERE body ~ $1
-      AND ($2::text IS NULL OR stanza_kind = $2)
-      AND ($3::text IS NULL OR device_uid = $3)
-    ORDER BY device_uid ASC, line_start ASC
-    LIMIT $4
-    """
-
-    query_rows(sql, [pattern, stanza_kind, device_uid, limit], &stanza_row/1)
-  end
-
-  defp run_query(:stanzas, _mode, query, stanza_kind, device_uid, limit) do
+  defp run_query(:stanzas, query, stanza_kind, device_uid, limit) do
     case mode() do
       :bm25 ->
         sql = """

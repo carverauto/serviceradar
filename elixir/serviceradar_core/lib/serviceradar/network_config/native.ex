@@ -49,7 +49,4 @@ defmodule ServiceRadar.NetworkConfig.Native do
           {:ok, String.t()} | {:error, String.t()}
   def evaluate_compliance_json(_body, _stanzas_json, _rules_json),
     do: :erlang.nif_error(:nif_not_loaded)
-
-  @spec redact_trace(String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def redact_trace(_text), do: :erlang.nif_error(:nif_not_loaded)
 end

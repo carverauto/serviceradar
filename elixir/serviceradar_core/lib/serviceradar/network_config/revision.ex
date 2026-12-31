@@ -14,6 +14,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.Capture
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
@@ -33,6 +34,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     define :create, action: :create
     define :get_by_id, action: :by_id, args: [:id]
     define :touch_verified, action: :touch_verified
+    define :reconcile_v2, action: :reconcile_v2
     define :latest_for_device, action: :latest_for_device, args: [:device_uid]
 
     define :latest_for_device_and_kind,
@@ -67,18 +69,24 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
       upsert? true
       upsert_identity :device_kind_content_hash
-      # Preserve original retrieved_at on deduplicated rollbacks (A -> B -> A).
-      upsert_fields [:last_verified_at, :stanza_count, :vendor_syntax]
+      upsert_fields [:last_verified_at, :stanza_count, :vendor_syntax, :parser_version]
     end
 
     update :touch_verified do
       accept [:last_verified_at]
     end
 
+    update :reconcile_v2 do
+      accept [:last_verified_at, :stanza_count, :vendor_syntax, :parser_version]
+    end
+
     read :latest_for_device do
       argument :device_uid, :string, allow_nil?: false
-      filter expr(device_uid == ^arg(:device_uid) and config_kind == :running)
-      prepare build(sort: [retrieved_at: :desc], limit: 1)
+
+      manual fn ash_query, _ecto_query, context ->
+        device_uid = ash_query.arguments.device_uid
+        resolve_latest_for_device_and_kind(device_uid, :running, context)
+      end
     end
 
     read :latest_for_device_and_kind do
@@ -88,14 +96,51 @@ defmodule ServiceRadar.NetworkConfig.Revision do
         allow_nil?: false,
         constraints: [one_of: [:running, :startup]]
 
+      manual fn ash_query, _ecto_query, context ->
+        device_uid = ash_query.arguments.device_uid
+        kind = ash_query.arguments.config_kind
+        resolve_latest_for_device_and_kind(device_uid, kind, context)
+      end
+    end
+
+    read :latest_revision_fallback do
+      argument :device_uid, :string, allow_nil?: false
+
+      argument :config_kind, :atom,
+        allow_nil?: false,
+        constraints: [one_of: [:running, :startup]]
+
       filter expr(device_uid == ^arg(:device_uid) and config_kind == ^arg(:config_kind))
-      prepare build(sort: [retrieved_at: :desc], limit: 1)
+      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 1)
     end
 
     read :for_device do
       argument :device_uid, :string, allow_nil?: false
       filter expr(device_uid == ^arg(:device_uid))
-      prepare build(sort: [retrieved_at: :desc], limit: 100)
+      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 100)
+    end
+  end
+
+  defp resolve_latest_for_device_and_kind(device_uid, kind, context) do
+    opts = if Map.has_key?(context, :actor), do: [actor: context.actor], else: []
+
+    case Capture.latest_for_device_and_kind(device_uid, kind, opts) do
+      {:ok, [%Capture{revision_id: rev_id} | _]} ->
+        case __MODULE__.get_by_id(rev_id, opts) do
+          {:ok, %__MODULE__{} = rev} -> {:ok, [rev]}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, []} ->
+        __MODULE__
+        |> Ash.Query.for_read(
+          :latest_revision_fallback,
+          %{device_uid: device_uid, config_kind: kind}
+        )
+        |> Ash.read(opts)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -103,10 +148,17 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     import ServiceRadar.Policies
 
     system_bypass()
-    action_with_permission([:create, :touch_verified], @write_check)
+    action_with_permission([:create, :touch_verified, :reconcile_v2], @write_check)
 
     action_with_permission(
-      [:read, :by_id, :latest_for_device, :latest_for_device_and_kind, :for_device],
+      [
+        :read,
+        :by_id,
+        :latest_for_device,
+        :latest_for_device_and_kind,
+        :latest_revision_fallback,
+        :for_device
+      ],
       @view_check
     )
   end

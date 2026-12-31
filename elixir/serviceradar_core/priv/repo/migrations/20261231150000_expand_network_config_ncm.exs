@@ -78,7 +78,7 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
     """)
 
     execute("""
-    CREATE INDEX IF NOT EXISTS network_config_captures_return_id_idx
+    CREATE UNIQUE INDEX IF NOT EXISTS network_config_captures_return_id_uidx
       ON #{schema}.network_config_captures (return_id)
       WHERE return_id IS NOT NULL
     """)
@@ -130,12 +130,12 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
       vendor_syntax         text NOT NULL DEFAULT 'cisco_ios',
       config_kinds          text[] NOT NULL DEFAULT ARRAY['running']::text[],
       schedule_cron         text NOT NULL DEFAULT '0 */6 * * *',
-      transport             text NOT NULL DEFAULT 'ssh' CHECK (transport IN ('ssh', 'telnet')),
+      transport             text NOT NULL DEFAULT 'ssh' CHECK (transport IN ('ssh')),
       port                  integer NOT NULL DEFAULT 22,
       addon_agent_id        text,
       addon_instance        text,
       timeout_seconds       integer NOT NULL DEFAULT 60,
-      credential_rule_id    uuid,
+      credential_rule_id    uuid REFERENCES #{schema}.network_credential_rules(id) ON DELETE RESTRICT,
       last_run_at           timestamptz,
       metadata              jsonb NOT NULL DEFAULT '{}'::jsonb,
       inserted_at           timestamptz NOT NULL DEFAULT now(),
@@ -314,20 +314,34 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
     # Mirrors 20261220090000_create_docs_search_tables.exs and Ranking.ensure_bm25_indexes/0.
     execute("""
     DO $$
+    DECLARE
+      trgm_schema text;
     BEGIN
-      IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm') THEN
-        CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA #{schema};
+      SELECT n.nspname INTO trgm_schema
+      FROM pg_extension e
+      JOIN pg_namespace n ON n.oid = e.extnamespace
+      WHERE e.extname = 'pg_trgm';
+
+      IF trgm_schema IS NULL AND EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm') THEN
+        EXECUTE format('CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA %I', '#{schema}');
+        SELECT n.nspname INTO trgm_schema
+        FROM pg_extension e
+        JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname = 'pg_trgm';
       END IF;
 
-      IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
-        CREATE INDEX IF NOT EXISTS network_config_revisions_body_trgm_idx
-          ON #{schema}.network_config_revisions USING gin (body #{schema}.gin_trgm_ops);
-        CREATE INDEX IF NOT EXISTS network_config_stanzas_body_trgm_idx
-          ON #{schema}.network_config_stanzas USING gin (body #{schema}.gin_trgm_ops);
+      IF trgm_schema IS NOT NULL THEN
+        EXECUTE format(
+          'CREATE INDEX IF NOT EXISTS network_config_revisions_body_trgm_idx ON %I.network_config_revisions USING gin (body %I.gin_trgm_ops)',
+          '#{schema}',
+          trgm_schema
+        );
+        EXECUTE format(
+          'CREATE INDEX IF NOT EXISTS network_config_stanzas_body_trgm_idx ON %I.network_config_stanzas USING gin (body %I.gin_trgm_ops)',
+          '#{schema}',
+          trgm_schema
+        );
       END IF;
-    EXCEPTION
-      WHEN OTHERS THEN
-        RAISE WARNING 'Network config pg_trgm indexes not created: %', SQLERRM;
     END
     $$;
     """)

@@ -16,10 +16,10 @@ defmodule ServiceRadar.NetworkConfig.NcmExecution do
     authorizers: [Ash.Policy.Authorizer],
     primary_read_warning?: false
 
+  alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
-  @execute_check {ActorHasPermission, permission: "ncm.scripts.execute"}
   @restore_check {ActorHasPermission, permission: "ncm.configs.restore"}
 
   @public_fields [
@@ -186,8 +186,11 @@ defmodule ServiceRadar.NetworkConfig.NcmExecution do
 
     system_bypass()
     action_with_permission([:read, :by_id, :recent], @view_check)
-    action_with_permission([:create, :pause, :start, :cancel], @execute_check)
     action_with_permission([:approve], @restore_check)
+
+    policy action([:create, :pause, :start, :cancel]) do
+      authorize_if ExecutionKindPermission
+    end
   end
 
   attributes do

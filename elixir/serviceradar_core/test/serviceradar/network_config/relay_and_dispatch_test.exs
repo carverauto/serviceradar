@@ -1,14 +1,16 @@
 defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Edge.AddonReturn
   alias ServiceRadar.NetworkConfig.RelayConsumer
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
 
-  test "reassembles chunked relay frames and verifies SHA-256" do
+  test "reassembles chunked relay frames, preserves ack handles until final chunk, and verifies SHA-256 and byte length" do
     body = "hostname edge01.example.net\n" <> String.duplicate("interface Eth1\n", 200)
     part1 = binary_part(body, 0, div(byte_size(body), 2))
     part2 = binary_part(body, byte_size(part1), byte_size(body) - byte_size(part1))
     hash = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+    origin = %{agent_id: "agent-01", addon_instance: Ecto.UUID.generate()}
 
     chunk0 = %{
       "schema" => "serviceradar.ncm_record.v1",
@@ -21,62 +23,117 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
       "trace_redacted" => "<secret_redacted>",
       "chunk_index" => 0,
       "total_chunks" => 2,
+      "total_bytes" => byte_size(body),
       "total_sha256" => hash,
       "data_b64" => Base.encode64(part1)
     }
 
     chunk1 = %{chunk0 | "chunk_index" => 1, "data_b64" => Base.encode64(part2)}
 
-    assert {:pending, buf} = RelayConsumer.ingest_chunk(%{}, chunk0)
-    assert {:ok, result, %{}} = RelayConsumer.ingest_chunk(buf, chunk1)
+    assert {:pending, buf} =
+             RelayConsumer.ingest_chunk(%{}, chunk0, origin: origin, ack_handle: "reply-0")
+
+    assert {:ok, result, %{}, ["reply-0", "reply-1"]} =
+             RelayConsumer.ingest_chunk(buf, chunk1, origin: origin, ack_handle: "reply-1")
+
     assert result["body"] == body
     assert result["return_id"] == "ncm-ret-1"
-    assert result["trace_redacted"] == "<secret_redacted>"
+    assert result["attested_agent_id"] == "agent-01"
+    assert result["attested_addon_instance"] == origin.addon_instance
   end
 
-  test "rejects chunk reassembly on SHA-256 mismatch" do
-    chunk = %{
+  test "rejects missing SHA-256, mismatched SHA-256, inconsistent chunks, and bad field types" do
+    base = %{
       "schema" => "serviceradar.ncm_record.v1",
       "return_id" => "ncm-ret-bad",
+      "operation" => "backup",
       "device_uid" => "sr:edge01",
+      "config_kind" => "running",
+      "vendor_syntax" => "cisco_ios",
+      "status" => "succeeded",
       "chunk_index" => 0,
       "total_chunks" => 1,
+      "total_bytes" => 8,
       "total_sha256" => String.duplicate("0", 64),
       "data_b64" => Base.encode64("tampered")
     }
 
-    assert {:error, :sha256_mismatch, %{}} = RelayConsumer.ingest_chunk(%{}, chunk)
+    assert {:error, :sha256_mismatch, %{}, ["r1"]} =
+             RelayConsumer.ingest_chunk(%{}, base, ack_handle: "r1")
+
+    assert {:error, :invalid_total_sha256, %{}, ["r2"]} =
+             RelayConsumer.ingest_chunk(%{}, Map.put(base, "total_sha256", ""), ack_handle: "r2")
+
+    assert {:error, :invalid_field_type, %{}, ["r3"]} =
+             RelayConsumer.ingest_chunk(%{}, Map.put(base, "error", 123), ack_handle: "r3")
   end
 
-  test "return dispatcher enforces 64 KiB cap and sets required addressing headers" do
+  test "return dispatcher sets Nats-Msg-Id compatible with AddonReturn.decode, awaits PubAck, and forbids plaintext secrets" do
     parent = self()
+    instance_id = Ecto.UUID.generate()
+    key_b64 = Base.encode64(:binary.copy(<<0x33>>, 32))
 
-    publisher = fn subject, payload, headers ->
-      send(parent, {:published, subject, payload, headers})
-      :ok
+    assert {:ok, sealed} =
+             ReturnDispatcher.seal_secrets(key_b64, "ncm-ret-42", %{
+               "username" => "netops",
+               "password" => "synth-pass",
+               "private_key_pem" => "",
+               "secret_variables" => %{}
+             })
+
+    request_ok = fn subject, payload, req_opts ->
+      send(parent, {:js_request, subject, payload, req_opts})
+      {:ok, %{body: Jason.encode!(%{"stream" => "ADDON_RETURNS", "seq" => 1})}}
     end
 
-    assert :ok =
+    cmd = %{
+      "return_id" => "ncm-ret-42",
+      "operation" => "backup",
+      "device_uid" => "sr:edge01",
+      "sealed_secrets" => sealed
+    }
+
+    assert :ok = ReturnDispatcher.dispatch("agent-01", instance_id, cmd, request: request_ok)
+
+    assert_received {:js_request, "addons.returns.ncm.v1", payload, req_opts}
+    headers = Keyword.fetch!(req_opts, :headers)
+
+    assert {:ok, {"agent-01", "ncm", ^instance_id},
+            %{addon_id: "ncm", instance: ^instance_id, return_id: "ncm-ret-42"}} =
+             AddonReturn.decode(%{
+               topic: "addons.returns.ncm.v1",
+               body: payload,
+               headers: headers
+             })
+
+    # Stream rejection is propagated, never swallowed.
+    request_rejected = fn _subject, _payload, _req_opts ->
+      {:ok, %{body: Jason.encode!(%{"error" => %{"code" => 400, "description" => "max bytes"}})}}
+    end
+
+    assert {:error, {:jetstream, _}} =
+             ReturnDispatcher.dispatch("agent-01", instance_id, cmd, request: request_rejected)
+
+    # Plaintext secrets are forbidden on ADDON_RETURNS.
+    assert {:error, :plaintext_secrets_forbidden} =
              ReturnDispatcher.dispatch(
                "agent-01",
-               "ncm-01",
-               %{"return_id" => "ncm-1", "operation" => "backup"},
-               publisher: publisher
+               instance_id,
+               %{"return_id" => "ncm-plain", "password" => "plain-secret"},
+               request: request_ok
              )
 
-    assert_received {:published, "addons.returns.ncm.v1", _payload, headers}
-    assert {"sr-agent-id", "agent-01"} in headers
-    assert {"sr-addon-instance", "ncm-01"} in headers
-    assert {"nats-expected-stream", "ADDON_RETURNS"} in headers
+    assert {:error, :missing_return_id} =
+             ReturnDispatcher.dispatch("agent-01", instance_id, %{"operation" => "backup"},
+               request: request_ok
+             )
 
     assert {:error, :missing_address} =
-             ReturnDispatcher.dispatch("", "ncm-01", %{"operation" => "backup"},
-               publisher: publisher
-             )
+             ReturnDispatcher.dispatch("", instance_id, cmd, request: request_ok)
 
-    oversized = %{"fsm_json" => String.duplicate("x", 70_000)}
+    oversized = %{"return_id" => "ncm-big", "fsm_json" => String.duplicate("x", 70_000)}
 
     assert {:error, :payload_too_large} =
-             ReturnDispatcher.dispatch("agent-01", "ncm-01", oversized, publisher: publisher)
+             ReturnDispatcher.dispatch("agent-01", instance_id, oversized, request: request_ok)
   end
 end

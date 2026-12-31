@@ -67,6 +67,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   def diff(conn, %{"from" => from_id, "to" => to_id} = params) do
     opts = [
       context_lines: parse_limit(params["context"], 3),
+      stanza_kind: params["stanza_kind"],
+      parent_stanza_key: params["parent_stanza_key"],
       stanza_key: params["stanza_key"]
     ]
 
@@ -78,13 +80,11 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def search(conn, params) do
-    query = params["q"] || params["query"] || ""
+    query = params["q"] || ""
     target = if params["target"] == "revisions", do: :revisions, else: :stanzas
-    mode = if params["mode"] == "regex", do: :regex, else: :fts
 
     opts = [
       target: target,
-      mode: mode,
       stanza_kind: params["stanza_kind"],
       device_uid: params["device_uid"],
       limit: parse_limit(params["limit"], 50)
@@ -143,31 +143,37 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def create_execution(conn, params) do
-    devices = params["devices"] || []
+    case parse_generic_execution_kind(params["kind"]) do
+      {:ok, kind} ->
+        devices = params["devices"] || []
 
-    attrs = %{
-      kind: parse_kind(params["kind"]),
-      script_id: params["script_id"],
-      diagnostic_id: params["diagnostic_id"],
-      restore_revision_id: params["restore_revision_id"],
-      target_query: params["target_query"] || "in:devices",
-      vendor_syntax: params["vendor_syntax"],
-      runtime_variables: params["runtime_variables"] || %{},
-      secret_variables: params["secret_variables"] || %{},
-      canary_count: params["canary_count"] || 1,
-      max_concurrency: params["max_concurrency"] || 4,
-      rollback_on_failure: params["rollback_on_failure"] == true,
-      approval_required: params["approval_required"] == true
-    }
+        attrs = %{
+          kind: kind,
+          script_id: params["script_id"],
+          diagnostic_id: params["diagnostic_id"],
+          target_query: params["target_query"] || "in:devices",
+          vendor_syntax: params["vendor_syntax"],
+          variables: params["variables"] || %{},
+          runtime_variables: params["runtime_variables"] || %{},
+          secret_variables: params["secret_variables"] || %{},
+          canary_count: params["canary_count"] || 1,
+          max_concurrency: params["max_concurrency"] || 4,
+          rollback_on_failure: params["rollback_on_failure"],
+          approval_required: params["approval_required"] == true
+        }
 
-    case Ncm.launch_execution(scope(conn), attrs, devices) do
-      {:ok, exec, targets} ->
-        conn
-        |> put_status(:accepted)
-        |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
+        case Ncm.launch_execution(scope(conn), attrs, devices) do
+          {:ok, exec, targets} ->
+            conn
+            |> put_status(:accepted)
+            |> json(%{"data" => %{"execution" => execution_json(exec), "targets" => Enum.map(targets, &target_json/1)}})
 
-      error ->
-        handle_error(conn, error)
+          error ->
+            handle_error(conn, error)
+        end
+
+      {:error, reason} ->
+        handle_error(conn, {:error, reason})
     end
   end
 
@@ -199,13 +205,13 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     respond(conn, Ncm.list_compliance_packs(scope(conn)), fn packs ->
       Enum.map(packs, fn p ->
         %{
-          "id" => Map.get(p, :id),
-          "name" => Map.get(p, :name),
-          "description" => Map.get(p, :description),
-          "vendor_syntaxes" => Map.get(p, :vendor_syntaxes, []),
-          "rules" => Map.get(p, :rules, []),
-          "enabled" => Map.get(p, :enabled, true),
-          "builtin" => Map.get(p, :builtin, false)
+          "id" => p.id,
+          "name" => p.name,
+          "description" => p.description,
+          "vendor_syntaxes" => p.vendor_syntaxes,
+          "rules" => p.rules,
+          "enabled" => p.enabled,
+          "builtin" => p.builtin
         }
       end)
     end)
@@ -224,7 +230,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
           "description" => p.description,
           "vendor_syntaxes" => p.vendor_syntaxes,
           "rules" => p.rules,
-          "enabled" => p.enabled
+          "enabled" => p.enabled,
+          "builtin" => p.builtin
         }
       end,
       :created
@@ -277,18 +284,19 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
 
   defp parse_limit(val, default) when is_binary(val) do
     case Integer.parse(val) do
-      {n, ""} when n > 0 -> min(n, 500)
+      {n, ""} when n >= 0 -> min(n, 500)
       _ -> default
     end
   end
 
-  defp parse_limit(val, _default) when is_integer(val) and val > 0, do: min(val, 500)
+  defp parse_limit(val, _default) when is_integer(val) and val >= 0, do: min(val, 500)
   defp parse_limit(_, default), do: default
 
-  defp parse_kind("diagnostic"), do: :diagnostic
-  defp parse_kind("backup"), do: :backup
-  defp parse_kind("restore"), do: :restore
-  defp parse_kind(_), do: :script
+  defp parse_generic_execution_kind("script"), do: {:ok, :script}
+  defp parse_generic_execution_kind("diagnostic"), do: {:ok, :diagnostic}
+  defp parse_generic_execution_kind("backup"), do: {:ok, :backup}
+  defp parse_generic_execution_kind("restore"), do: {:error, :use_restore_endpoint}
+  defp parse_generic_execution_kind(other), do: {:error, {:invalid_execution_kind, other}}
 
   defp take_atoms(params, keys) do
     Enum.reduce(keys, %{}, fn key, acc ->
@@ -427,6 +435,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       "attempt_count" => t.attempt_count,
       "pre_revision_id" => t.pre_revision_id,
       "post_revision_id" => t.post_revision_id,
+      "output_body" => t.output_body,
       "redacted_trace" => t.redacted_trace,
       "last_error" => t.last_error,
       "started_at" => t.started_at,

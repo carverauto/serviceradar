@@ -18,12 +18,17 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,36 +49,49 @@ const (
 var errHostKeyMismatch = errors.New("ssh_host_key_mismatch")
 
 type commandRequest struct {
-	ReturnID         string            `json:"return_id"`
-	Operation        string            `json:"operation"`
-	DeviceUID        string            `json:"device_uid"`
-	Host             string            `json:"host"`
-	Port             int               `json:"port"`
-	Transport        string            `json:"transport"`
-	ConfigKind       string            `json:"config_kind"`
-	VendorSyntax     string            `json:"vendor_syntax"`
-	SSHHostKeyPolicy string            `json:"ssh_host_key_policy"`
-	ExpectedHostKey  string            `json:"expected_host_key"`
-	Username         string            `json:"username"`
-	Password         string            `json:"password"`
-	PrivateKeyPEM    string            `json:"private_key_pem"`
-	SecretVariables  map[string]string `json:"secret_variables"`
-	Variables        map[string]string `json:"variables"`
-	FSMJSON          string            `json:"fsm_json"`
-	TimeoutSeconds   int               `json:"timeout_seconds"`
+	ReturnID           string                 `json:"return_id"`
+	Operation          string                 `json:"operation"`
+	DeviceUID          string                 `json:"device_uid"`
+	Host               string                 `json:"host"`
+	Port               int                    `json:"port"`
+	Transport          string                 `json:"transport"`
+	ConfigKind         string                 `json:"config_kind"`
+	VendorSyntax       string                 `json:"vendor_syntax"`
+	SSHHostKeyPolicy   string                 `json:"ssh_host_key_policy"`
+	ExpectedHostKey    string                 `json:"expected_host_key"`
+	Variables          map[string]string      `json:"variables"`
+	FSMJSON            string                 `json:"fsm_json"`
+	RestoreBodyGzipB64 string                 `json:"restore_body_gzip_b64"`
+	RestoreBodySHA256  string                 `json:"restore_body_sha256"`
+	TimeoutSeconds     int                    `json:"timeout_seconds"`
+	SealedSecrets      *sealedSecretsEnvelope `json:"sealed_secrets"`
+
+	// Plaintext credential fields are rejected on wire payloads so secrets
+	// never travel unencrypted through ADDON_RETURNS.
+	Username        string            `json:"username"`
+	Password        string            `json:"password"`
+	PrivateKeyPEM   string            `json:"private_key_pem"`
+	SecretVariables map[string]string `json:"secret_variables"`
+}
+
+type resolvedSecrets struct {
+	Username        string
+	Password        string
+	PrivateKeyPEM   string
+	SecretVariables map[string]string
 }
 
 type executionResult struct {
-	ReturnID      string
-	Operation     string
-	DeviceUID     string
-	ConfigKind    string
-	VendorSyntax  string
-	Status        string
-	Error         string
-	HostKeySHA256 string
-	Body          string
-	TraceRedacted string
+	ReturnID      string `json:"return_id"`
+	Operation     string `json:"operation"`
+	DeviceUID     string `json:"device_uid"`
+	ConfigKind    string `json:"config_kind"`
+	VendorSyntax  string `json:"vendor_syntax"`
+	Status        string `json:"status"`
+	Error         string `json:"error,omitempty"`
+	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
+	Body          string `json:"body,omitempty"`
+	TraceRedacted string `json:"trace_redacted,omitempty"`
 }
 
 type hostKeyVerifier func(policy, addr, expected, presented string) error
@@ -83,7 +101,7 @@ type sessionConn struct {
 	hostKeySHA256 string
 }
 
-type dialerFunc func(ctx context.Context, req commandRequest, verify hostKeyVerifier) (sessionConn, error)
+type dialerFunc func(ctx context.Context, req commandRequest, creds resolvedSecrets, verify hostKeyVerifier) (sessionConn, error)
 
 type executor struct {
 	dial  dialerFunc
@@ -95,6 +113,15 @@ func newExecutor(dial dialerFunc) *executor {
 		dial = defaultDial
 	}
 	return &executor{dial: dial}
+}
+
+func validateOperation(op string) bool {
+	switch op {
+	case "backup", "diagnostic", "script", "rollback":
+		return true
+	default:
+		return false
+	}
 }
 
 func (e *executor) runReturn(
@@ -115,24 +142,90 @@ func (e *executor) runReturn(
 	if req.ReturnID == "" {
 		req.ReturnID = envelopeReturnID
 	}
-	if req.ConfigKind == "" {
-		req.ConfigKind = "running"
+	if req.ReturnID != envelopeReturnID && envelopeReturnID != "" {
+		return executionResult{
+			ReturnID: envelopeReturnID,
+			Status:   "failed",
+			Error:    "return_id_mismatch",
+		}
 	}
-	if req.Operation == "" {
-		req.Operation = "backup"
+
+	// Reject unsealed credential fields in wire payloads.
+	if req.Password != "" || req.PrivateKeyPEM != "" || len(req.SecretVariables) > 0 || req.Username != "" {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        "plaintext_secrets_rejected",
+		}
 	}
+
+	if !validateOperation(req.Operation) {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        fmt.Sprintf("unsupported_operation: %s", req.Operation),
+		}
+	}
+
 	if req.Transport == "" {
 		req.Transport = "ssh"
 	}
-	if req.Port <= 0 {
-		if req.Transport == "telnet" {
-			req.Port = 23
-		} else {
-			req.Port = 22
+	if req.Transport != "ssh" {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        fmt.Sprintf("unsupported_transport: %s", req.Transport),
 		}
 	}
-	if req.VendorSyntax == "" {
-		req.VendorSyntax = "cisco_ios"
+	if req.Port <= 0 {
+		req.Port = 22
+	}
+	if req.ConfigKind == "" {
+		req.ConfigKind = "running"
+	}
+
+	profile, err := lookupVendorProfile(req.VendorSyntax)
+	if err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        err.Error(),
+		}
+	}
+
+	bundle, err := unsealSecrets(cfg.EnvelopeKeyB64, req.ReturnID, req.SealedSecrets)
+	if err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        err.Error(),
+		}
+	}
+	creds := resolvedSecrets{
+		Username:        bundle.Username,
+		Password:        bundle.Password,
+		PrivateKeyPEM:   bundle.PrivateKeyPEM,
+		SecretVariables: bundle.SecretVariables,
 	}
 
 	timeoutSec := req.TimeoutSeconds
@@ -142,7 +235,11 @@ func (e *executor) runReturn(
 	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	machine, err := buildMachine(req, e.clock)
+	if req.Operation == "rollback" {
+		return e.runLiteralRestore(ctx, req, profile, creds, verify)
+	}
+
+	machine, err := buildMachine(req, creds, e.clock)
 	if err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
@@ -151,11 +248,11 @@ func (e *executor) runReturn(
 			ConfigKind:   req.ConfigKind,
 			VendorSyntax: req.VendorSyntax,
 			Status:       "failed",
-			Error:        err.Error(),
+			Error:        redactAllSecrets(err.Error(), creds),
 		}
 	}
 
-	conn, err := e.dial(ctx, req, verify)
+	conn, err := e.dial(ctx, req, creds, verify)
 	if err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
@@ -164,18 +261,15 @@ func (e *executor) runReturn(
 			ConfigKind:   req.ConfigKind,
 			VendorSyntax: req.VendorSyntax,
 			Status:       "failed",
-			Error:        err.Error(),
+			Error:        redactAllSecrets(err.Error(), creds),
 		}
 	}
 	defer conn.Close()
 
-	// Capture raw verbatim device output separately from Chasm's redacted
-	// History.Buffer so backups retain AAA/SNMP/BGP/TACACS/local secrets intact
-	// while execution traces redact collector login credentials and secret runtime vars.
-	recorder := &recordingReader{r: conn}
+	capture := newSessionCapture(conn)
 	buf := &chasm.Buffer{
-		In:            recorder,
-		Out:           conn,
+		In:            capture,
+		Out:           capture,
 		Clock:         e.clock,
 		BufferSize:    512 * 1024,
 		ChunkSize:     16 * 1024,
@@ -192,12 +286,13 @@ func (e *executor) runReturn(
 			ConfigKind:    req.ConfigKind,
 			VendorSyntax:  req.VendorSyntax,
 			Status:        "failed",
-			Error:         err.Error(),
+			Error:         redactAllSecrets(err.Error(), creds),
 			HostKeySHA256: conn.hostKeySHA256,
+			TraceRedacted: redactAllSecrets(machine.History.Buffer, creds),
 		}
 	}
 
-	trace := redactAllSecrets(machine.History.Buffer, req)
+	trace := redactAllSecrets(machine.History.Buffer, creds)
 	if machine.Result != chasm.ResultSuccess {
 		errMsg := machine.ResultMessage
 		if errMsg == "" {
@@ -210,9 +305,182 @@ func (e *executor) runReturn(
 			ConfigKind:    req.ConfigKind,
 			VendorSyntax:  req.VendorSyntax,
 			Status:        "failed",
-			Error:         redactAllSecrets(errMsg, req),
+			Error:         redactAllSecrets(errMsg, creds),
 			HostKeySHA256: conn.hostKeySHA256,
 			TraceRedacted: trace,
+		}
+	}
+
+	body, cliErr := extractOperationBody(req, profile, capture)
+	if cliErr != "" {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         redactAllSecrets("cli_error: "+cliErr, creds),
+			HostKeySHA256: conn.hostKeySHA256,
+			TraceRedacted: trace,
+		}
+	}
+
+	// Keep backup body 100% verbatim; redact collector creds and secret runtime
+	// variables from diagnostic and script output bodies so echoed secrets never leak.
+	if req.Operation != "backup" {
+		body = redactAllSecrets(body, creds)
+	}
+
+	return executionResult{
+		ReturnID:      req.ReturnID,
+		Operation:     req.Operation,
+		DeviceUID:     req.DeviceUID,
+		ConfigKind:    req.ConfigKind,
+		VendorSyntax:  req.VendorSyntax,
+		Status:        "succeeded",
+		HostKeySHA256: conn.hostKeySHA256,
+		Body:          body,
+		TraceRedacted: trace,
+	}
+}
+
+func (e *executor) runLiteralRestore(
+	ctx context.Context,
+	req commandRequest,
+	profile vendorProfile,
+	creds resolvedSecrets,
+	verify hostKeyVerifier,
+) executionResult {
+	body, err := decodeRestoreBody(req.RestoreBodyGzipB64, req.RestoreBodySHA256)
+	if err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        redactAllSecrets(err.Error(), creds),
+		}
+	}
+
+	conn, err := e.dial(ctx, req, creds, verify)
+	if err != nil {
+		return executionResult{
+			ReturnID:     req.ReturnID,
+			Operation:    req.Operation,
+			DeviceUID:    req.DeviceUID,
+			ConfigKind:   req.ConfigKind,
+			VendorSyntax: req.VendorSyntax,
+			Status:       "failed",
+			Error:        redactAllSecrets(err.Error(), creds),
+		}
+	}
+	defer conn.Close()
+
+	promptRE, err := regexp.Compile(profile.PromptRegex)
+	if err != nil {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         "invalid_prompt_regex",
+			HostKeySHA256: conn.hostKeySHA256,
+		}
+	}
+	cfgPromptRE, err := regexp.Compile(profile.ConfigPromptRegex)
+	if err != nil {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         "invalid_config_prompt_regex",
+			HostKeySHA256: conn.hostKeySHA256,
+		}
+	}
+
+	var traceBuf bytes.Buffer
+	sendAndWait := func(cmd string, waitRE *regexp.Regexp) error {
+		if _, err := io.WriteString(conn, cmd); err != nil {
+			return err
+		}
+		out, err := readUntilRegex(ctx, conn, waitRE)
+		traceBuf.WriteString(out)
+		if err != nil {
+			return err
+		}
+		if cliErr := detectCLIError(out, profile); cliErr != "" {
+			return fmt.Errorf("cli_error: %s", cliErr)
+		}
+		return nil
+	}
+
+	if err := sendAndWait("\n", promptRE); err != nil {
+		return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+	}
+	if profile.DisablePage != "" {
+		if err := sendAndWait(profile.DisablePage+"\n", promptRE); err != nil {
+			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+		}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.VendorSyntax)) {
+	case "juniper_junos":
+		if err := sendAndWait(profile.EnterConfig+"\n", cfgPromptRE); err != nil {
+			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+		}
+		loadCmd := "load override terminal\n"
+		if isSetFormat(body) {
+			loadCmd = "load set terminal\n"
+		}
+		if _, err := io.WriteString(conn, loadCmd); err != nil {
+			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+		}
+		if _, err := io.WriteString(conn, body); err != nil {
+			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+		}
+		if !strings.HasSuffix(body, "\n") {
+			if _, err := io.WriteString(conn, "\n"); err != nil {
+				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+			}
+		}
+		if err := sendAndWait("\x04", cfgPromptRE); err != nil {
+			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+		}
+		for _, exitCmd := range profile.ExitConfig {
+			if err := sendAndWait(exitCmd+"\n", promptRE); err != nil {
+				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+			}
+		}
+	default:
+		if profile.EnterConfig != "" {
+			if err := sendAndWait(profile.EnterConfig+"\n", cfgPromptRE); err != nil {
+				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+			}
+		}
+		for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if err := sendAndWait(line+"\n", cfgPromptRE); err != nil {
+				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+			}
+		}
+		for i, exitCmd := range profile.ExitConfig {
+			waitRE := cfgPromptRE
+			if i == len(profile.ExitConfig)-1 {
+				waitRE = promptRE
+			}
+			if err := sendAndWait(exitCmd+"\n", waitRE); err != nil {
+				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
+			}
 		}
 	}
 
@@ -224,15 +492,115 @@ func (e *executor) runReturn(
 		VendorSyntax:  req.VendorSyntax,
 		Status:        "succeeded",
 		HostKeySHA256: conn.hostKeySHA256,
-		Body:          recorder.String(),
-		TraceRedacted: trace,
+		TraceRedacted: redactAllSecrets("literal restore completed", creds),
 	}
 }
 
-func buildMachine(req commandRequest, clock chasm.Clock) (*chasm.Machine, error) {
+func failedRestoreResult(req commandRequest, hostKey string, err error, trace string, creds resolvedSecrets) executionResult {
+	return executionResult{
+		ReturnID:      req.ReturnID,
+		Operation:     req.Operation,
+		DeviceUID:     req.DeviceUID,
+		ConfigKind:    req.ConfigKind,
+		VendorSyntax:  req.VendorSyntax,
+		Status:        "failed",
+		Error:         redactAllSecrets(err.Error(), creds),
+		HostKeySHA256: hostKey,
+		TraceRedacted: redactAllSecrets(trace, creds),
+	}
+}
+
+func decodeRestoreBody(gzipB64, expectedSHA string) (string, error) {
+	if strings.TrimSpace(gzipB64) == "" {
+		return "", errors.New("missing_restore_body")
+	}
+	if len(expectedSHA) != 64 {
+		return "", errors.New("missing_restore_body_sha256")
+	}
+	compressed, err := base64.StdEncoding.DecodeString(gzipB64)
+	if err != nil {
+		return "", fmt.Errorf("invalid_restore_body_b64: %w", err)
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return "", fmt.Errorf("invalid_restore_body_gzip: %w", err)
+	}
+	defer gr.Close()
+
+	const maxRestoreBytes = 4 * 1024 * 1024
+	raw, err := io.ReadAll(io.LimitReader(gr, maxRestoreBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("restore_body_gunzip_failed: %w", err)
+	}
+	if len(raw) > maxRestoreBytes {
+		return "", errors.New("restore_body_too_large")
+	}
+	sum := sha256.Sum256(raw)
+	actual := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(actual, expectedSHA) {
+		return "", errors.New("restore_body_sha256_mismatch")
+	}
+	return string(raw), nil
+}
+
+func isSetFormat(body string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		return strings.HasPrefix(trimmed, "set ")
+	}
+	return false
+}
+
+func readUntilRegex(ctx context.Context, r io.Reader, re *regexp.Regexp) (string, error) {
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	type readRes struct {
+		data []byte
+		err  error
+	}
+	for {
+		ch := make(chan readRes, 1)
+		go func() {
+			n, err := r.Read(tmp)
+			if n > 0 {
+				cp := make([]byte, n)
+				copy(cp, tmp[:n])
+				ch <- readRes{data: cp, err: err}
+			} else {
+				ch <- readRes{err: err}
+			}
+		}()
+		select {
+		case <-ctx.Done():
+			return buf.String(), ctx.Err()
+		case res := <-ch:
+			if len(res.data) > 0 {
+				buf.Write(res.data)
+				if re.Match(buf.Bytes()) {
+					return buf.String(), nil
+				}
+			}
+			if res.err != nil {
+				return buf.String(), res.err
+			}
+		}
+	}
+}
+
+func buildMachine(req commandRequest, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
 	fsmText := req.FSMJSON
 	if strings.TrimSpace(fsmText) == "" {
-		fsmText = builtinVendorFSM(req.VendorSyntax, req.ConfigKind)
+		if req.Operation != "backup" {
+			return nil, errors.New("missing_fsm_json")
+		}
+		var err error
+		fsmText, err = builtinVendorFSM(req.VendorSyntax, req.ConfigKind)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	pm := &pb.Machine{}
@@ -245,23 +613,22 @@ func buildMachine(req commandRequest, clock chasm.Clock) (*chasm.Machine, error)
 		m.Parameters.Variables = map[string]*chasm.Variable{}
 	}
 
-	// Inject non-secret variables first.
 	for k, v := range req.Variables {
 		m.Parameters.Variables[k] = &chasm.Variable{Name: k, Value: v, Secret: false}
 	}
-	if req.Username != "" {
-		m.Parameters.Variables["Username"] = &chasm.Variable{Name: "Username", Value: req.Username, Secret: false}
-	}
 
-	// Inject collector credentials and secret runtime variables with Secret: true
-	// so Chasm redacts them from History.Buffer and HistoryProto.
-	if req.Password != "" {
-		m.Parameters.Variables["Password"] = &chasm.Variable{Name: "Password", Value: req.Password, Secret: true}
+	// Mark ALL collector login credentials (including username) and secret: true
+	// runtime script variables as Secret: true so Chasm redacts them from traces.
+	if creds.Username != "" {
+		m.Parameters.Variables["Username"] = &chasm.Variable{Name: "Username", Value: creds.Username, Secret: true}
 	}
-	if req.PrivateKeyPEM != "" {
-		m.Parameters.Variables["PrivateKey"] = &chasm.Variable{Name: "PrivateKey", Value: req.PrivateKeyPEM, Secret: true}
+	if creds.Password != "" {
+		m.Parameters.Variables["Password"] = &chasm.Variable{Name: "Password", Value: creds.Password, Secret: true}
 	}
-	for k, v := range req.SecretVariables {
+	if creds.PrivateKeyPEM != "" {
+		m.Parameters.Variables["PrivateKey"] = &chasm.Variable{Name: "PrivateKey", Value: creds.PrivateKeyPEM, Secret: true}
+	}
+	for k, v := range creds.SecretVariables {
 		m.Parameters.Variables[k] = &chasm.Variable{Name: k, Value: v, Secret: true}
 	}
 
@@ -272,15 +639,18 @@ func buildMachine(req commandRequest, clock chasm.Clock) (*chasm.Machine, error)
 	return &m, nil
 }
 
-func redactAllSecrets(text string, req commandRequest) string {
+func redactAllSecrets(text string, creds resolvedSecrets) string {
 	out := text
-	if req.Password != "" {
-		out = strings.ReplaceAll(out, req.Password, chasm.RedactionString)
+	if creds.Username != "" {
+		out = strings.ReplaceAll(out, creds.Username, chasm.RedactionString)
 	}
-	if req.PrivateKeyPEM != "" {
-		out = strings.ReplaceAll(out, req.PrivateKeyPEM, chasm.RedactionString)
+	if creds.Password != "" {
+		out = strings.ReplaceAll(out, creds.Password, chasm.RedactionString)
 	}
-	for _, secretVal := range req.SecretVariables {
+	if creds.PrivateKeyPEM != "" {
+		out = strings.ReplaceAll(out, creds.PrivateKeyPEM, chasm.RedactionString)
+	}
+	for _, secretVal := range creds.SecretVariables {
 		if secretVal != "" {
 			out = strings.ReplaceAll(out, secretVal, chasm.RedactionString)
 		}
@@ -288,49 +658,143 @@ func redactAllSecrets(text string, req commandRequest) string {
 	return out
 }
 
-type recordingReader struct {
-	r   io.Reader
-	mu  sync.Mutex
-	buf bytes.Buffer
+type commandSegment struct {
+	sent     string
+	received bytes.Buffer
 }
 
-func (rr *recordingReader) Read(p []byte) (int, error) {
-	n, err := rr.r.Read(p)
+type sessionCapture struct {
+	rw       io.ReadWriter
+	mu       sync.Mutex
+	segments []*commandSegment
+}
+
+func newSessionCapture(rw io.ReadWriter) *sessionCapture {
+	return &sessionCapture{
+		rw:       rw,
+		segments: []*commandSegment{{sent: ""}},
+	}
+}
+
+func (sc *sessionCapture) Write(p []byte) (int, error) {
+	sc.mu.Lock()
+	sc.segments = append(sc.segments, &commandSegment{sent: string(p)})
+	sc.mu.Unlock()
+	return sc.rw.Write(p)
+}
+
+func (sc *sessionCapture) Read(p []byte) (int, error) {
+	n, err := sc.rw.Read(p)
 	if n > 0 {
-		rr.mu.Lock()
-		rr.buf.Write(p[:n])
-		rr.mu.Unlock()
+		sc.mu.Lock()
+		sc.segments[len(sc.segments)-1].received.Write(p[:n])
+		sc.mu.Unlock()
 	}
 	return n, err
 }
 
-func (rr *recordingReader) String() string {
-	rr.mu.Lock()
-	defer rr.mu.Unlock()
-	return rr.buf.String()
+func (sc *sessionCapture) snapshot() []struct {
+	sent string
+	recv string
+} {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	out := make([]struct {
+		sent string
+		recv string
+	}, len(sc.segments))
+	for i, seg := range sc.segments {
+		out[i].sent = seg.sent
+		out[i].recv = seg.received.String()
+	}
+	return out
 }
 
-func defaultDial(ctx context.Context, req commandRequest, verify hostKeyVerifier) (sessionConn, error) {
-	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
-	if req.Transport == "telnet" {
-		d := net.Dialer{}
-		conn, err := d.DialContext(ctx, "tcp", addr)
-		if err != nil {
-			return sessionConn{}, fmt.Errorf("telnet_dial_failed: %w", err)
+func extractOperationBody(req commandRequest, p vendorProfile, capture *sessionCapture) (string, string) {
+	segs := capture.snapshot()
+	promptRE, _ := regexp.Compile(p.PromptRegex)
+	cfgPromptRE, _ := regexp.Compile(p.ConfigPromptRegex)
+
+	if req.Operation == "backup" {
+		showCmd, _ := showCommandFor(p, req.ConfigKind)
+		for i := len(segs) - 1; i >= 0; i-- {
+			sentTrim := strings.TrimSpace(segs[i].sent)
+			if sentTrim == showCmd {
+				cleaned := cleanCommandOutput(segs[i].recv, sentTrim, promptRE)
+				if cliErr := detectCLIError(cleaned, p); cliErr != "" {
+					return "", cliErr
+				}
+				return cleaned, ""
+			}
 		}
-		return sessionConn{ReadWriteCloser: &telnetStripper{Conn: conn}}, nil
+		return "", "show_command_not_observed"
 	}
 
+	var combined strings.Builder
+	for _, seg := range segs {
+		sentTrim := strings.TrimSpace(seg.sent)
+		if sentTrim == "" || sentTrim == p.DisablePage {
+			continue
+		}
+		cleaned := cleanCommandOutput(seg.recv, sentTrim, promptRE)
+		if cfgPromptRE != nil {
+			cleaned = stripTrailingPromptLine(cleaned, cfgPromptRE)
+		}
+		if cliErr := detectCLIError(cleaned, p); cliErr != "" {
+			return "", cliErr
+		}
+		combined.WriteString(cleaned)
+	}
+	return combined.String(), ""
+}
+
+func cleanCommandOutput(raw string, sentCmd string, promptRE *regexp.Regexp) string {
+	out := strings.ReplaceAll(raw, "\r\n", "\n")
+
+	// Strip echoed command line if the remote PTY echoed it at the start.
+	if sentCmd != "" {
+		if idx := strings.IndexByte(out, '\n'); idx >= 0 {
+			if strings.TrimSpace(out[:idx]) == sentCmd {
+				out = out[idx+1:]
+			}
+		}
+	}
+
+	return stripTrailingPromptLine(out, promptRE)
+}
+
+func stripTrailingPromptLine(out string, promptRE *regexp.Regexp) string {
+	if promptRE == nil || out == "" {
+		return out
+	}
+	trimmedRight := strings.TrimRight(out, "\n")
+	lastNL := strings.LastIndexByte(trimmedRight, '\n')
+	if lastNL < 0 {
+		if promptRE.MatchString(trimmedRight) {
+			return ""
+		}
+		return out
+	}
+	tailLine := trimmedRight[lastNL+1:]
+	if promptRE.MatchString(tailLine) {
+		return trimmedRight[:lastNL+1]
+	}
+	return out
+}
+
+func defaultDial(ctx context.Context, req commandRequest, creds resolvedSecrets, verify hostKeyVerifier) (sessionConn, error) {
+	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
+
 	var authMethods []ssh.AuthMethod
-	if req.PrivateKeyPEM != "" {
-		signer, err := ssh.ParsePrivateKey([]byte(req.PrivateKeyPEM))
+	if creds.PrivateKeyPEM != "" {
+		signer, err := ssh.ParsePrivateKey([]byte(creds.PrivateKeyPEM))
 		if err != nil {
 			return sessionConn{}, fmt.Errorf("invalid_ssh_private_key: %w", err)
 		}
 		authMethods = append(authMethods, ssh.PublicKeys(signer))
 	}
-	if req.Password != "" {
-		authMethods = append(authMethods, ssh.Password(req.Password))
+	if creds.Password != "" {
+		authMethods = append(authMethods, ssh.Password(creds.Password))
 	}
 
 	var presentedFingerprint string
@@ -340,7 +804,7 @@ func defaultDial(ctx context.Context, req commandRequest, verify hostKeyVerifier
 	}
 
 	sshCfg := &ssh.ClientConfig{
-		User:            req.Username,
+		User:            creds.Username,
 		Auth:            authMethods,
 		HostKeyCallback: hostKeyCB,
 	}
@@ -411,26 +875,4 @@ func (s *sshShellRW) Close() error {
 	_ = s.stdin.Close()
 	_ = s.sess.Close()
 	return s.client.Close()
-}
-
-// telnetStripper strips RFC 854 IAC negotiation sequences from raw TCP streams.
-type telnetStripper struct {
-	net.Conn
-}
-
-func (t *telnetStripper) Read(p []byte) (int, error) {
-	raw := make([]byte, len(p))
-	n, err := t.Conn.Read(raw)
-	if n == 0 {
-		return 0, err
-	}
-	out := p[:0]
-	for i := 0; i < n; i++ {
-		if raw[i] == 0xff && i+2 < n { // IAC + verb + option
-			i += 2
-			continue
-		}
-		out = append(out, raw[i])
-	}
-	return len(out), err
 }
