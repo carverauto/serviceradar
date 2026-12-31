@@ -110,7 +110,6 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   end
 
   defp structured_trap_texts(value) when is_map(value) and not is_struct(value) do
-    # Only a varbind list distinguishes a summary's own trap from SNMP configuration.
     direct = if trap?(value["snmp"]), do: [value["snmp"]], else: []
 
     own =
@@ -342,7 +341,8 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
   end
 
   @doc false
-  # Every trap has a list of varbinds. Without one, an operator can have entered the map.
+  # An SNMP map alone could be operator configuration. Require a varbind list
+  # when the map itself must identify the trap.
   @spec trap?(term()) :: boolean()
   def trap?(snmp), do: is_map(snmp) and is_list(snmp["varbinds"])
 
