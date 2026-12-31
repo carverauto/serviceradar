@@ -137,14 +137,25 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
   end
 
   test "a row is not shown to be clean by a group key with text behind the redaction that can belong to the community" do
-    row = &%{"group_key" => "snmp.community=" <> &1, "title" => @fired <> "snmp.community=" <> &1}
+    row =
+      &%{
+        "group_key" => "snmp.community=" <> &1,
+        "title" => @fired <> "snmp.community=" <> &1 <> " (1/3 in 300s)"
+      }
 
-    for community <- @odd_communities ++ Enum.map(@characters -- ["|"], &"ex#{&1}ample") do
-      for {field, text} <- row.(community) do
-        behind = if field == "title", do: " (1/3 in 300s)", else: ""
-        assert {redacted, []} = StoredTrapRedaction.redact(%{field => text <> behind}, [])
-        refute StoredTrapRedaction.checked?(redacted, [], nil, ["site"]), text <> behind
-      end
+    # Older masking stopped at an embedded apostrophe. Current masking consumes the word.
+    for {field, text} <- row.("[REDACTED]'ample") do
+      refute StoredTrapRedaction.checked?(%{field => text}, [], nil, ["site"]), text
+    end
+
+    assert {redacted, []} = StoredTrapRedaction.redact(row.("ex'ample"), [])
+    assert redacted == row.("[REDACTED]")
+    assert StoredTrapRedaction.checked?(redacted, [], nil, ["site"])
+
+    for community <- @odd_communities ++ Enum.map(@characters -- ["|", "'"], &"ex#{&1}ample"),
+        {field, text} <- row.(community) do
+      assert {redacted, []} = StoredTrapRedaction.redact(%{field => text}, [])
+      refute StoredTrapRedaction.checked?(redacted, [], nil, ["site"]), text
     end
 
     # Nothing tells here whether the text behind it belongs to the community.

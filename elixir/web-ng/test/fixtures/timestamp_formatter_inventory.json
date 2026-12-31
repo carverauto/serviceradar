@@ -488,7 +488,7 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng/srql.ex",
+    "path": "lib/serviceradar_web_ng/srql/results.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
     "fingerprint": "c81b22aa0c79957aa0a2d99b4c6d5774ecee163ee39e564a8bbd83c03513854d",
@@ -496,7 +496,7 @@
     "reason": "canonical UTC encoding of typed DateTime SRQL result values"
   },
   {
-    "path": "lib/serviceradar_web_ng/srql.ex",
+    "path": "lib/serviceradar_web_ng/srql/results.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 2,
     "fingerprint": "75c5c7f0bd431de362c80d1849af6e6c4117e296ac8f15b34757bd317a45aa71",

@@ -2,7 +2,7 @@ ExUnit.start()
 
 elixir_root = Path.expand("../elixir", __DIR__)
 
-for source <- ~w(secret_redaction.ex console_formatter.ex) do
+for source <- ~w(refused_community.ex secret_patterns.ex secret_redaction.ex console_formatter.ex) do
   Code.require_file(
     Path.join(elixir_root, "serviceradar_core/lib/serviceradar/logging/#{source}")
   )
