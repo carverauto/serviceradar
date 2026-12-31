@@ -195,7 +195,7 @@ class AppModel(
         scope.launch {
             try {
                 connections.signOut(installation)
-                if (pending?.installationId == id) usePending()
+                pending?.takeIf { it.installationId == id }?.let { usePending(it) }
                 val left = saved.update { it.remove(id) }
                 connections.forget(id)
                 exchanges.remove(id)
@@ -253,11 +253,7 @@ class AppModel(
 
     private suspend fun discardProvisionalIf(mismatch: (PendingSignIn) -> Boolean) {
         val waiting = pending
-        if (waiting?.newAddress != null && mismatch(waiting)) {
-            // Keep the request until deletion succeeds so a failed switch can be retried.
-            stored { storage.pendingSignIn.delete() }
-            pending = null
-        }
+        if (waiting?.newAddress != null && mismatch(waiting)) usePending(waiting)
     }
 
     private fun tokensFor(installation: Installation): TokenStore {
@@ -408,12 +404,12 @@ class AppModel(
         begin(AppState.SigningIn(installation)) {
             activate(installation.id)
             if (refusal != null) {
-                usePending()
+                usePending(request)
                 val byUser = refusal.error == "access_denied"
                 return@begin showSignIn(installation, if (byUser) null else SignInNotice.NOT_ACCEPTED)
             }
             val session = connections.to(installation).session
-            usePending()
+            usePending(request)
             val exchange = scope.async { runCatching { session.signIn(attempt, callback) } }
             exchanges[installation.id] = exchange
             try {
@@ -429,9 +425,9 @@ class AppModel(
     }
 
     /** An attempt is good for one answer. */
-    private suspend fun usePending() {
-        pending = null
+    private suspend fun usePending(request: PendingSignIn) {
         stored { storage.pendingSignIn.delete() }
+        if (pending === request) pending = null
     }
 
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */

@@ -154,6 +154,20 @@ class InstallationsTest {
     }
 
     @Test
+    fun selectingAfterFailedCallbackDeletionDiscardsPendingSignIn() = reselectWithPendingSignIn { saved, answer ->
+        app.start()
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+
+        storage.isReadOnly = true
+        app.browserAnswered(answer)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (settle() as AppState.Failed).failure.problem)
+
+        storage.isReadOnly = false
+        app.chooseFromList(saved)
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+    }
+
+    @Test
     fun reselectingAfterStartupDiscardsPendingSignIn() = reselectWithPendingSignIn { saved, answer ->
         app.start()
         assertEquals(saved, (settle() as AppState.Ready).installation.id)
