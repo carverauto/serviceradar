@@ -358,7 +358,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplay do
         )
 
       retention_hours =
-        positive_int(Keyword.get(opts, :retention_hours, default_retention), @default_retention_hours)
+        positive_int(
+          Keyword.get(opts, :retention_hours, default_retention),
+          @default_retention_hours
+        )
 
       prune_limit =
         positive_int(Keyword.get(opts, :prune_limit, default_prune_limit), @default_prune_limit)

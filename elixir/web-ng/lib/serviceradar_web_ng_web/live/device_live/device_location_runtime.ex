@@ -82,37 +82,38 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   def save(socket, params) when is_map(params) do
     scope = socket.assigns.current_scope
 
-    with {:ok, uid} <- verified_mutation_uid(socket) do
-      attrs = %{
-        "latitude" => Map.get(params, "latitude"),
-        "longitude" => Map.get(params, "longitude"),
-        "site_name" => Map.get(params, "site_name"),
-        "site_code" => Map.get(params, "site_code"),
-        "location_pinned" => parse_checkbox(Map.get(params, "location_pinned"))
-      }
+    case verified_mutation_uid(socket) do
+      {:ok, uid} ->
+        attrs = %{
+          "latitude" => Map.get(params, "latitude"),
+          "longitude" => Map.get(params, "longitude"),
+          "site_name" => Map.get(params, "site_name"),
+          "site_code" => Map.get(params, "site_code"),
+          "location_pinned" => parse_checkbox(Map.get(params, "location_pinned"))
+        }
 
-      case service().update(scope, uid, attrs) do
-        {:ok, view} ->
-          socket
-          |> patch_device_row_location(uid, view)
-          |> assign(:location_modal_open, false)
-          |> assign(:location_target_uid, nil)
-          |> assign(:location_error, nil)
-          |> put_flash(:info, "Device location saved")
+        case service().update(scope, uid, attrs) do
+          {:ok, view} ->
+            socket
+            |> patch_device_row_location(uid, view)
+            |> assign(:location_modal_open, false)
+            |> assign(:location_target_uid, nil)
+            |> assign(:location_error, nil)
+            |> put_flash(:info, "Device location saved")
 
-        {:error, :forbidden} ->
-          assign(socket, :location_error, "You do not have permission to update device location")
+          {:error, :forbidden} ->
+            assign(socket, :location_error, "You do not have permission to update device location")
 
-        {:error, :not_found} ->
-          assign(socket, :location_error, "Device not found")
+          {:error, :not_found} ->
+            assign(socket, :location_error, "Device not found")
 
-        {:error, reason} when is_atom(reason) ->
-          assign(socket, :location_error, DeviceLocation.format_validation_error(reason))
+          {:error, reason} when is_atom(reason) ->
+            assign(socket, :location_error, DeviceLocation.format_validation_error(reason))
 
-        {:error, reason} ->
-          assign(socket, :location_error, "Failed to save location: #{inspect(reason)}")
-      end
-    else
+          {:error, reason} ->
+            assign(socket, :location_error, "Failed to save location: #{inspect(reason)}")
+        end
+
       {:error, message} ->
         assign(socket, :location_error, message)
     end
@@ -121,26 +122,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   def clear(socket) do
     scope = socket.assigns.current_scope
 
-    with {:ok, uid} <- verified_mutation_uid(socket) do
-      case service().clear(scope, uid) do
-        {:ok, view} ->
-          socket
-          |> patch_device_row_location(uid, view)
-          |> assign(:location_modal_open, false)
-          |> assign(:location_target_uid, nil)
-          |> assign(:location_error, nil)
-          |> put_flash(:info, "Device location cleared")
+    case verified_mutation_uid(socket) do
+      {:ok, uid} ->
+        case service().clear(scope, uid) do
+          {:ok, view} ->
+            socket
+            |> patch_device_row_location(uid, view)
+            |> assign(:location_modal_open, false)
+            |> assign(:location_target_uid, nil)
+            |> assign(:location_error, nil)
+            |> put_flash(:info, "Device location cleared")
 
-        {:error, :forbidden} ->
-          assign(socket, :location_error, "You do not have permission to clear device location")
+          {:error, :forbidden} ->
+            assign(socket, :location_error, "You do not have permission to clear device location")
 
-        {:error, :not_found} ->
-          assign(socket, :location_error, "Device not found")
+          {:error, :not_found} ->
+            assign(socket, :location_error, "Device not found")
 
-        {:error, reason} ->
-          assign(socket, :location_error, "Failed to clear location: #{inspect(reason)}")
-      end
-    else
+          {:error, reason} ->
+            assign(socket, :location_error, "Failed to clear location: #{inspect(reason)}")
+        end
+
       {:error, message} ->
         assign(socket, :location_error, message)
     end

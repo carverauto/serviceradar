@@ -223,14 +223,11 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
   def format_validation_error(:invalid_coordinates),
     do: "latitude and longitude must be valid numbers"
 
-  def format_validation_error(:invalid_site_code),
-    do: "site_code must be a string or null"
+  def format_validation_error(:invalid_site_code), do: "site_code must be a string or null"
 
-  def format_validation_error(:invalid_site_name),
-    do: "site_name must be a string or null"
+  def format_validation_error(:invalid_site_name), do: "site_name must be a string or null"
 
-  def format_validation_error(:invalid_location_pinned),
-    do: "location_pinned must be a boolean"
+  def format_validation_error(:invalid_location_pinned), do: "location_pinned must be a boolean"
 
   def format_validation_error(other), do: inspect(other)
 
@@ -424,9 +421,8 @@ defmodule ServiceRadar.Inventory.DeviceLocation do
              params,
              :site_code,
              :invalid_site_code
-           ),
-         {:ok, args} <- maybe_put_site_arg(args, params, :site_name, :invalid_site_name) do
-      {:ok, args}
+           ) do
+      maybe_put_site_arg(args, params, :site_name, :invalid_site_name)
     end
   end
 

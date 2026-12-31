@@ -12,6 +12,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
   """
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeviceLocation
   alias ServiceRadar.Inventory.Sync.DeviceWrites
@@ -274,14 +275,14 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
       [uid]
     )
 
-    assert {:error, %Ash.Error.Query.NotFound{}} =
+    assert {:error, %NotFound{}} =
              DeviceLocation.apply_metadata_patch(
                %{uid: uid, metadata: %{}},
                %{"latitude" => 37.7, "longitude" => -122.4},
                []
              )
 
-    assert {:error, %Ash.Error.Query.NotFound{}} =
+    assert {:error, %NotFound{}} =
              DeviceLocation.remove_metadata_keys(
                %{uid: uid, metadata: %{}},
                ["latitude", "longitude"]

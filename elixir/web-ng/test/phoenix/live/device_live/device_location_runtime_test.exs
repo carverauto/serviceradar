@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
 
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadar.Inventory.DeviceLocation
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents
@@ -117,7 +118,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
     mismatched_row = %{"uid" => "sr:router-other", "ip" => "203.0.113.10", "metadata" => %{}}
 
     socket =
-      DeviceLocationRuntime.assign_defaults(%Phoenix.LiveView.Socket{
+      DeviceLocationRuntime.assign_defaults(%Socket{
         assigns: %{
           __changed__: %{},
           flash: %{},
@@ -245,7 +246,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
     row = %{"uid" => "sr:router-1", "ip" => "192.0.2.10", "metadata" => metadata}
     extra_results = Keyword.get(opts, :extra_results, [])
 
-    DeviceLocationRuntime.assign_defaults(%Phoenix.LiveView.Socket{
+    DeviceLocationRuntime.assign_defaults(%Socket{
       assigns: %{
         __changed__: %{},
         flash: %{},

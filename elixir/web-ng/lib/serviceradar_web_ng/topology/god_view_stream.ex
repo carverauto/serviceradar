@@ -6239,15 +6239,13 @@ defmodule ServiceRadarWebNG.Topology.GodViewStream do
 
   @doc false
   @spec snapshot_to_replay_inputs(map()) :: {[map()], [map()]}
-  def snapshot_to_replay_inputs(%{nodes: nodes, edges: edges})
-      when is_list(nodes) and is_list(edges) do
+  def snapshot_to_replay_inputs(%{nodes: nodes, edges: edges}) when is_list(nodes) and is_list(edges) do
     {Enum.map(nodes, &node_to_replay_map/1), Enum.map(edges, &edge_to_replay_map/1)}
   end
 
   def snapshot_to_replay_inputs(_snapshot), do: {[], []}
 
-  defp maybe_record_topology_replay(snapshot_opts, snapshot)
-       when is_map(snapshot_opts) and is_map(snapshot) do
+  defp maybe_record_topology_replay(snapshot_opts, snapshot) when is_map(snapshot_opts) and is_map(snapshot) do
     if default_snapshot_options?(snapshot_opts) do
       {replay_nodes, replay_edges} = snapshot_to_replay_inputs(snapshot)
 
