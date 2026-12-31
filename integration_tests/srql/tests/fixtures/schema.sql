@@ -74,6 +74,8 @@ CREATE TABLE public.ocsf_devices (
     deleted_reason      TEXT,
     partition           TEXT        NOT NULL DEFAULT 'default',
     switch_port_attachment JSONB,
+    uptime_seconds      BIGINT,
+    last_reboot_at      TIMESTAMP,
     -- Set while a live record is marked source_retired. Device queries select it and hide
     -- a marked record unless asked, so every device query fails without this column.
     source_retired_at   TIMESTAMPTZ
@@ -487,6 +489,51 @@ CREATE TABLE discovered_interfaces (
     available_metrics JSONB,
     created_at      TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (timestamp, device_id, interface_uid)
+);
+
+DROP TABLE IF EXISTS device_transceivers;
+CREATE TABLE device_transceivers (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    device_uid              TEXT NOT NULL,
+    if_index                INT,
+    if_name                 TEXT NOT NULL,
+    component_name          TEXT,
+    form_factor             TEXT,
+    vendor                  TEXT,
+    part_number             TEXT,
+    serial_number           TEXT,
+    wavelength_nm           DOUBLE PRECISION,
+    health                  TEXT NOT NULL DEFAULT 'no_readings',
+    rx_power_dbm            DOUBLE PRECISION,
+    tx_power_dbm            DOUBLE PRECISION,
+    bias_ma                 DOUBLE PRECISION,
+    temp_c                  DOUBLE PRECISION,
+    voltage_v               DOUBLE PRECISION,
+    pre_fec_ber             DOUBLE PRECISION,
+    post_fec_uncorrectable  BIGINT,
+    rx_low_alarm_dbm        DOUBLE PRECISION,
+    rx_low_warn_dbm         DOUBLE PRECISION,
+    rx_high_warn_dbm        DOUBLE PRECISION,
+    rx_high_alarm_dbm       DOUBLE PRECISION,
+    tx_low_alarm_dbm        DOUBLE PRECISION,
+    tx_low_warn_dbm         DOUBLE PRECISION,
+    tx_high_warn_dbm        DOUBLE PRECISION,
+    tx_high_alarm_dbm       DOUBLE PRECISION,
+    temp_high_warn_c        DOUBLE PRECISION,
+    temp_high_alarm_c       DOUBLE PRECISION,
+    rx_margin_db            DOUBLE PRECISION,
+    tx_margin_db            DOUBLE PRECISION,
+    rx_low_margin           BOOLEAN NOT NULL DEFAULT FALSE,
+    rx_high_margin          BOOLEAN NOT NULL DEFAULT FALSE,
+    tx_low_margin           BOOLEAN NOT NULL DEFAULT FALSE,
+    tx_high_margin          BOOLEAN NOT NULL DEFAULT FALSE,
+    margin_flags            TEXT[] NOT NULL DEFAULT '{}',
+    lane_readings           JSONB NOT NULL DEFAULT '{}',
+    source                  TEXT NOT NULL DEFAULT 'snmp',
+    last_observed_at        TIMESTAMP,
+    inserted_at             TIMESTAMP NOT NULL DEFAULT now(),
+    updated_at              TIMESTAMP NOT NULL DEFAULT now(),
+    UNIQUE (device_uid, if_name)
 );
 
 DROP TABLE IF EXISTS otel_traces;
