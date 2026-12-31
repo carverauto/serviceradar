@@ -46,6 +46,26 @@ Location**. To let sync take over again, uncheck the box and save.
 Use [SRQL device filters](./srql-language-reference.md#devices) to find nearby
 devices or list those still missing coordinates.
 
+### Optical and hardware health
+
+Open **Optical Health** (`/optical-health`) to triage transceivers across
+devices. Compare receive (RX) and transmit (TX) power with the module's
+reported thresholds. The RX sparkline shows the last 24 hours when history
+is available. On multi-lane optics, RX and TX can show different worst lanes.
+
+Use **RX low**, **RX high**, **TX low** or **TX high** to find ports with
+less than 3 dB of headroom in that direction, including threshold breaches.
+These filters are independent of health. A port can still be healthy with
+2 dB to spare. A missing margin means there is no reading or applicable
+threshold to compare.
+
+On a device, check **Details** for uptime, last reboot, open alerts,
+vulnerability counts, CPU trends and memory usage when available. The
+365-day availability heatmap carries the last known state across UTC days
+without transitions. Unknown time is excluded from the uptime percentage.
+Use **Health** for sensors and resource utilization such as TCAM, and
+**Inventory** for chassis, modules and field-replaceable units.
+
 ### Interfaces
 
 The **Interfaces** tab stays available while the device has retained interface
@@ -53,6 +73,8 @@ inventory, regardless of when the interfaces were last observed. The tab and
 the device query bar's default Interfaces query use the same SRQL inventory
 query, which asks for the latest row per interface without a time filter.
 The **Last observed** column shows the timestamp of each displayed inventory row.
+The **DOM** column shows [optical health](#optical-and-hardware-health)
+when the interface has a matching transceiver.
 
 If the inventory query returns no rows, the tab can infer interfaces from
 SNMP metrics collected in the last 24 hours. A notice identifies these rows as

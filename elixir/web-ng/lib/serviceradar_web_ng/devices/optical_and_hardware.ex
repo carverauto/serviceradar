@@ -31,7 +31,6 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   @max_triage_limit 500
   @availability_page_size 1_000
   @max_availability_pages 100
-  @epoch_start ~U[1970-01-01 00:00:00Z]
   @severity_rank %{"critical" => 4, "high" => 3, "medium" => 2, "low" => 1}
 
   @doc "Authorizes `devices.view` on `scope`."
@@ -98,6 +97,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
          {:ok, %Transceiver{} = row} <- Ash.get(Transceiver, id, scope: scope) do
       history =
         case transceiver_history(scope, row.device_uid, row.if_name,
+               transceiver: row,
                days: history_days,
                srql_module: srql_module
              ) do
@@ -137,7 +137,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
 
       history_by_if =
         if include_history? and filtered != [] do
-          load_device_rx_history(srql_module, scope, device_uid, history_days)
+          load_device_rx_history(srql_module, scope, filtered, history_days)
         else
           %{}
         end
@@ -203,17 +203,12 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
       as_of = Keyword.get_lazy(opts, :as_of, &DateTime.utc_now/0)
       start_dt = DateTime.shift(as_of, second: -(days * 86_400))
 
-      with {:ok, series} <-
-             fetch_optical_series(
-               srql_module,
-               scope,
-               device_uid,
-               if_name,
-               start_dt,
-               as_of,
-               "1d",
-               min(days + 2, 366)
-             ) do
+      row = Keyword.get(opts, :transceiver, %{device_uid: device_uid, if_name: if_name})
+      window = "time:[#{iso8601(start_dt)},#{iso8601(as_of)}] bucket:1d"
+
+      with {:ok, by_if} <- fetch_optical_series(srql_module, scope, [row], window, days + 2) do
+        series = Map.get(by_if, {device_uid, if_name}, [])
+
         {:ok,
          %{
            device_uid: device_uid,
@@ -262,7 +257,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
     end
   end
 
-  @doc "Returns combined hardware health overview (sensors, entities, resources, uptime, deduplicated CVEs/EPSS, alerts, CPU & memory trends)."
+  @doc "Returns hardware health, uptime, CVE and alert summaries, CPU trends and the latest memory breakdown."
   @spec device_hardware_health(term(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def device_hardware_health(scope, device_uid, opts \\ []) when is_binary(device_uid) do
     srql_module = Keyword.get(opts, :srql_module, default_srql_module())
@@ -325,7 +320,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
       window_start = DateTime.new!(start_date, ~T[00:00:00], "Etc/UTC")
 
       with {:ok, transitions} <-
-             fetch_availability_transitions(srql_module, scope, device_uid, window_start, as_of) do
+             fetch_availability_transitions(srql_module, scope, device_uid, window_start) do
         heatmap =
           AvailabilityHeatmap.build(transitions,
             days: days,
@@ -490,69 +485,66 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   defp filter_device_transceivers(rows, _), do: rows
 
   defp load_rx_sparklines_24h(srql_module, scope, rows) do
-    rows
-    |> Enum.group_by(& &1.device_uid)
-    |> Enum.reduce(%{}, fn {device_uid, dev_rows}, acc ->
-      if_names = MapSet.new(dev_rows, & &1.if_name)
-      by_if = query_device_optical_sparklines(srql_module, scope, device_uid, if_names)
+    srql_module
+    |> optical_history_by_port(scope, rows, "time:last_24h bucket:1h", 1_000)
+    |> Map.new(fn {key, points} -> {key, Enum.map(points, & &1.value)} end)
+  end
 
-      Enum.reduce(by_if, acc, fn {if_name, points}, inner ->
-        Map.put(inner, {device_uid, if_name}, points)
-      end)
+  defp load_device_rx_history(srql_module, scope, rows, days) do
+    srql_module
+    |> optical_history_by_port(scope, rows, "time:last_#{days}d bucket:1d", 2_000)
+    |> Map.new(fn {{_uid, if_name}, points} -> {if_name, points} end)
+  end
+
+  defp optical_history_by_port(srql_module, scope, rows, window, limit) do
+    rows
+    |> Enum.group_by(fn row -> {row.device_uid, optical_dimension(row)} end)
+    |> Enum.reduce(%{}, fn {_key, ports}, acc ->
+      case fetch_optical_series(srql_module, scope, ports, window, limit) do
+        {:ok, series} -> Map.merge(acc, series)
+        {:error, _} -> acc
+      end
     end)
   end
 
-  defp query_device_optical_sparklines(srql_module, scope, device_uid, allowed_if_names) do
-    escaped = escape_srql(device_uid)
+  # Downsampling returns only timestamp, series and value. Group before averaging
+  # so that ports on the same device never contribute to each other's readings.
+  defp optical_dimension(%{source: "gnmi"}), do: "tags.component"
+  defp optical_dimension(%{if_index: index}) when is_integer(index), do: "if_index"
+  defp optical_dimension(_), do: "tags.component"
+
+  defp optical_series_key(row, "if_index"), do: to_string(row.if_index)
+  defp optical_series_key(row, _), do: Map.get(row, :component_name) || row.if_name
+
+  defp fetch_optical_series(srql_module, scope, [first | _] = ports, window, limit) do
+    dimension = optical_dimension(first)
+    names = Map.new(ports, &{optical_series_key(&1, dimension), &1.if_name})
+
+    {metric, filter} =
+      case dimension do
+        "if_index" ->
+          {"transceiver.rx_power_dbm", "if_index:#{first.if_index}"}
+
+        "tags.component" ->
+          component = escape_srql(optical_series_key(first, dimension))
+          {"gnmi.transceiver.rx_power", ~s(tags.component:"#{component}")}
+      end
+
+    port_filter = if match?([_], ports), do: filter, else: ""
 
     query =
-      ~s(in:timeseries_metrics device_id:"#{escaped}" ) <>
-        "metric_name:(transceiver.rx_power_dbm,gnmi.transceiver.rx_power) " <>
-        "time:last_24h bucket:1h agg:avg sort:timestamp:asc limit:1000"
+      ~s(in:timeseries_metrics device_id:"#{escape_srql(first.device_uid)}" ) <>
+        "metric_name:#{metric} #{port_filter} #{window} agg:avg series:#{dimension} sort:timestamp:asc limit:#{limit}"
 
     case safe_srql_query(srql_module, query, scope) do
-      {:ok, %{"results" => results}} when is_list(results) ->
-        results
-        |> group_optical_points_by_interface()
-        |> Enum.filter(fn {if_name, _} -> MapSet.member?(allowed_if_names, if_name) end)
-        |> Map.new(fn {if_name, series} -> {if_name, Enum.map(series, & &1.value)} end)
+      {:ok, %{"results" => rows}} when is_list(rows) ->
+        points =
+          for row <- rows,
+              name = names[to_string(row["series"])],
+              value = numeric_value(row["value"]),
+              do: {{first.device_uid, name}, %{timestamp: row["timestamp"], value: value}}
 
-      _ ->
-        %{}
-    end
-  end
-
-  defp load_device_rx_history(srql_module, scope, device_uid, days) do
-    as_of = DateTime.utc_now()
-    start_dt = DateTime.shift(as_of, second: -(days * 86_400))
-    escaped = escape_srql(device_uid)
-
-    query =
-      ~s(in:timeseries_metrics device_id:"#{escaped}" ) <>
-        "metric_name:(transceiver.rx_power_dbm,gnmi.transceiver.rx_power) " <>
-        "time:[#{iso8601(start_dt)},#{iso8601(as_of)}] bucket:1d agg:avg sort:timestamp:asc limit:2000"
-
-    case safe_srql_query(srql_module, query, scope) do
-      {:ok, %{"results" => results}} when is_list(results) ->
-        group_optical_points_by_interface(results)
-
-      _ ->
-        %{}
-    end
-  end
-
-  defp fetch_optical_series(srql_module, scope, device_uid, if_name, start_dt, end_dt, bucket, limit) do
-    escaped = escape_srql(device_uid)
-
-    query =
-      ~s(in:timeseries_metrics device_id:"#{escaped}" ) <>
-        "metric_name:(transceiver.rx_power_dbm,gnmi.transceiver.rx_power) " <>
-        "time:[#{iso8601(start_dt)},#{iso8601(end_dt)}] bucket:#{bucket} agg:avg sort:timestamp:asc limit:#{limit}"
-
-    case safe_srql_query(srql_module, query, scope) do
-      {:ok, %{"results" => results}} when is_list(results) ->
-        by_if = group_optical_points_by_interface(results)
-        {:ok, Map.get(by_if, if_name, [])}
+        {:ok, Enum.group_by(points, &elem(&1, 0), &elem(&1, 1))}
 
       {:error, reason} ->
         {:error, reason}
@@ -561,50 +553,6 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
         {:error, {:unexpected_srql_response, other}}
     end
   end
-
-  defp group_optical_points_by_interface(results) do
-    results
-    |> Enum.reduce(%{}, fn row, acc ->
-      if_name = extract_optical_if_name(row)
-      val = numeric_value(row["value"] || row["avg"] || row[:value])
-      ts = row["timestamp"] || row["bucket"] || row[:timestamp]
-
-      if is_binary(if_name) and if_name != "" and is_number(val) do
-        point = %{timestamp: ts, value: val * 1.0}
-        Map.update(acc, if_name, [point], &[point | &1])
-      else
-        acc
-      end
-    end)
-    |> Map.new(fn {if_name, pts} -> {if_name, Enum.reverse(pts)} end)
-  end
-
-  defp extract_optical_if_name(row) when is_map(row) do
-    tags = row["tags"] || row[:tags] || %{}
-    meta = row["metadata"] || row[:metadata] || %{}
-
-    blank_to_nil(
-      row["if_name"] ||
-        tags["if_name"] ||
-        tags["interface"] ||
-        tags["component"] ||
-        meta["if_name"] ||
-        if_index_fallback(row["if_index"] || tags["if_index"])
-    )
-  end
-
-  defp extract_optical_if_name(_), do: nil
-
-  defp if_index_fallback(idx) when is_integer(idx) and idx > 0, do: "ifindex:#{idx}"
-
-  defp if_index_fallback(idx) when is_binary(idx) do
-    case Integer.parse(String.trim(idx)) do
-      {n, ""} when n > 0 -> "ifindex:#{n}"
-      _ -> nil
-    end
-  end
-
-  defp if_index_fallback(_), do: nil
 
   defp load_cpu_trends(srql_module, scope, device_uid, resources) do
     escaped = escape_srql(device_uid)
@@ -738,121 +686,31 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
 
   defp pct_of(_, _), do: 0.0
 
-  defp fetch_availability_transitions(srql_module, scope, device_uid, window_start, end_dt) do
-    escaped = escape_srql(device_uid)
-
-    prior_query =
-      ~s(in:device_availability_history uid:"#{escaped}" ) <>
-        "time:[#{iso8601(@epoch_start)},#{iso8601(window_start)}] " <>
-        "sort:changed_at:desc limit:1"
-
-    with {:ok, %{"results" => prior_rows}} when is_list(prior_rows) <-
-           safe_srql_query(srql_module, prior_query, scope),
-         {:ok, in_window_rows} <-
-           paginate_availability_window(
-             srql_module,
-             scope,
-             escaped,
-             window_start,
-             end_dt,
-             nil,
-             [],
-             MapSet.new(),
-             0
-           ) do
-      {:ok, prior_rows ++ in_window_rows}
-    else
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected_srql_response, other}}
-    end
-  end
-
-  defp paginate_availability_window(
-         _srql_module,
-         _scope,
-         _escaped,
-         _start_dt,
-         _end_dt,
-         _cursor,
-         acc,
-         _seen,
-         page
-       )
-       when page >= @max_availability_pages do
-    {:ok, Enum.reverse(acc)}
-  end
-
-  defp paginate_availability_window(
-         srql_module,
-         scope,
-         escaped,
-         start_dt,
-         end_dt,
-         cursor,
-         acc,
-         seen,
-         page
-       ) do
+  # Explicit SRQL time ranges are capped at 90 days. Page the device's
+  # transitions newest first until we have the state at the window boundary.
+  # AvailabilityHeatmap clips the resulting intervals to the requested dates.
+  defp fetch_availability_transitions(srql_module, scope, device_uid, window_start) do
     query =
-      ~s(in:device_availability_history uid:"#{escaped}" ) <>
-        "time:[#{iso8601(start_dt)},#{iso8601(end_dt)}] " <>
-        "sort:changed_at:asc limit:#{@availability_page_size}"
+      ~s(in:device_availability_history uid:"#{escape_srql(device_uid)}" ) <>
+        "sort:changed_at:desc sort:to_state:desc limit:#{@availability_page_size}"
 
-    opts =
-      if is_binary(cursor) and cursor != "",
-        do: %{scope: scope, cursor: cursor, direction: "next"},
-        else: %{scope: scope}
+    paginate_availability_window(srql_module, query, %{scope: scope}, window_start, [], @max_availability_pages)
+  end
 
+  defp paginate_availability_window(_, _, _, _, _, 0), do: {:error, :availability_page_limit}
+
+  defp paginate_availability_window(srql_module, query, opts, window_start, acc, remaining) do
     case safe_srql_query_opts(srql_module, query, opts) do
       {:ok, %{"results" => rows} = resp} when is_list(rows) ->
-        {new_acc, new_seen, added_count} =
-          Enum.reduce(rows, {acc, seen, 0}, fn row, {a, s, n} ->
-            key = availability_row_key(row)
+        transitions = Enum.reverse(rows, acc)
+        cursor = get_in(resp, ["pagination", "next_cursor"])
 
-            if MapSet.member?(s, key) do
-              {a, s, n}
-            else
-              {[row | a], MapSet.put(s, key), n + 1}
-            end
-          end)
-
-        next_cursor = get_in(resp, ["pagination", "next_cursor"])
-
-        cond do
-          is_binary(next_cursor) and next_cursor != "" and added_count > 0 ->
-            paginate_availability_window(
-              srql_module,
-              scope,
-              escaped,
-              start_dt,
-              end_dt,
-              next_cursor,
-              new_acc,
-              new_seen,
-              page + 1
-            )
-
-          length(rows) >= @availability_page_size and added_count > 0 ->
-            case next_window_start(List.last(rows), start_dt, end_dt) do
-              {:ok, next_start} ->
-                paginate_availability_window(
-                  srql_module,
-                  scope,
-                  escaped,
-                  next_start,
-                  end_dt,
-                  nil,
-                  new_acc,
-                  new_seen,
-                  page + 1
-                )
-
-              :done ->
-                {:ok, Enum.reverse(new_acc)}
-            end
-
-          true ->
-            {:ok, Enum.reverse(new_acc)}
+        if is_binary(cursor) and cursor != "" and rows != [] and
+             not reached_window_start?(hd(transitions), window_start) do
+          next_opts = Map.merge(opts, %{cursor: cursor, direction: "next"})
+          paginate_availability_window(srql_module, query, next_opts, window_start, transitions, remaining - 1)
+        else
+          {:ok, transitions}
         end
 
       {:error, reason} ->
@@ -863,29 +721,12 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
     end
   end
 
-  defp availability_row_key(row) when is_map(row) do
-    {
-      row["changed_at"] || row[:changed_at],
-      row["to_state"] || row[:to_state],
-      row["from_state"] || row[:from_state]
-    }
-  end
-
-  defp next_window_start(last_row, current_start, end_dt) when is_map(last_row) do
-    with {:ok, last_dt} <- parse_dt(last_row["changed_at"] || last_row[:changed_at]),
-         true <- DateTime.compare(last_dt, end_dt) == :lt do
-      advanced =
-        if DateTime.compare(last_dt, current_start) == :gt,
-          do: last_dt,
-          else: DateTime.add(last_dt, 1, :microsecond)
-
-      if DateTime.compare(advanced, end_dt) in [:lt, :eq], do: {:ok, advanced}, else: :done
-    else
-      _ -> :done
+  defp reached_window_start?(row, window_start) do
+    case parse_dt(row["changed_at"] || row[:changed_at]) do
+      {:ok, changed_at} -> DateTime.compare(changed_at, window_start) != :gt
+      :error -> false
     end
   end
-
-  defp next_window_start(_, _, _), do: :done
 
   defp safe_srql_query(srql_module, query, scope) do
     safe_srql_query_opts(srql_module, query, %{scope: scope})

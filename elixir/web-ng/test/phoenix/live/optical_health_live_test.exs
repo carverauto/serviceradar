@@ -122,10 +122,9 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       prior_ts = ~U[2025-11-20 00:00:00Z]
 
       Process.put(:fake_srql_handler, fn query, _opts ->
-        if String.contains?(query, "sort:changed_at:desc limit:1") do
+        # Exercise the real SRQL range guard before supplying the synthetic row.
+        with {:ok, _} <- ServiceRadarSRQL.Native.translate(query, 1_000, nil, nil, nil) do
           {:ok, %{"results" => [%{"changed_at" => DateTime.to_iso8601(prior_ts), "to_state" => "available"}]}}
-        else
-          {:ok, %{"results" => []}}
         end
       end)
 
@@ -146,22 +145,22 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
     test "paginates across multiple cursor pages within the window" do
       as_of = ~U[2026-12-03 23:59:59Z]
 
-      Process.put(:fake_srql_handler, fn query, opts ->
-        cond do
-          String.contains?(query, "sort:changed_at:desc limit:1") ->
-            {:ok, %{"results" => [%{"changed_at" => "2026-11-01T00:00:00Z", "to_state" => "available"}]}}
+      Process.put(:fake_srql_handler, fn _query, opts ->
+        case Map.get(opts, :cursor) do
+          "page-2" ->
+            {:ok,
+             %{
+               "results" => [
+                 %{"changed_at" => "2026-12-02T22:00:00Z", "to_state" => "unavailable"},
+                 %{"changed_at" => "2026-11-01T00:00:00Z", "to_state" => "available"}
+               ],
+               "pagination" => %{"next_cursor" => "older-history"}
+             }}
 
-          Map.get(opts, :cursor) == "page-2" ->
+          nil ->
             {:ok,
              %{
                "results" => [%{"changed_at" => "2026-12-03T06:00:00Z", "to_state" => "available"}],
-               "pagination" => %{}
-             }}
-
-          true ->
-            {:ok,
-             %{
-               "results" => [%{"changed_at" => "2026-12-02T22:00:00Z", "to_state" => "unavailable"}],
                "pagination" => %{"next_cursor" => "page-2"}
              }}
         end
@@ -199,8 +198,9 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
         {:ok,
          %{
            "results" => [
-             %{"timestamp" => "2026-11-01T00:00:00Z", "value" => -5.8, "tags" => %{"if_name" => "Ethernet1/1"}},
-             %{"timestamp" => "2026-12-01T00:00:00Z", "value" => -6.4, "tags" => %{"if_name" => "Ethernet1/1"}}
+             %{"timestamp" => "2026-11-01T00:00:00Z", "value" => -5.8, "series" => "Ethernet1/1"},
+             %{"timestamp" => "2026-11-01T00:00:00Z", "value" => -19.0, "series" => "Ethernet1/2"},
+             %{"timestamp" => "2026-12-01T00:00:00Z", "value" => -6.4, "series" => "Ethernet1/1"}
            ]
          }}
       end)

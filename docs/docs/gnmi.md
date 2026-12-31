@@ -429,6 +429,13 @@ and `ON_CHANGE` subscriptions and profile-driven `metric_mappings` per target:
 | **Hardware Drop / WJH & BGP** | NVIDIA Cumulus/NVOS What Just Happened (WJH), `oper-status`, BGP `ON_CHANGE` | Reshaped into structured OCSF events (`4001` / `1008`) alongside time-series metrics | OCSF v1.7.0 protobuf |
 | **Collector Self-Telemetry** | Internal runtime instrumentation | `gnmi.collector.active_sessions`, `publish_queue_depth`, `puback_latency_ns` (`Gauge`); `reconnects`, `dropped_points`, `gap_events` (`Sum`) | `1` / `ns` |
 
+The collector's `optics_dom` preset also subscribes to per-channel laser
+bias current (`gnmi.transceiver.bias_current` in mA), upper and lower RX
+and TX power thresholds, and the upper module temperature threshold.
+Threshold severity distinguishes warnings from alarms. See
+[Optical and hardware health](./device-configuration.md#optical-and-hardware-health)
+for interpreting margins.
+
 ### Why ServiceRadar vs. Standalone Go OTel Collectors (`otel-nv`)
 
 - **Bounded, zero-alloc Rust hot path**: Dedicated per-core `LocalSet` workers

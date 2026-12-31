@@ -308,6 +308,15 @@ series.
 - System Information: sysDescr, sysUpTime, sysName, sysLocation, sysContact
 - IP, TCP and SNMP Statistics: scalar MIB-II counters
 
+For [hardware health](./device-configuration.md#optical-and-hardware-health),
+select templates that match the tables your devices expose.
+
+- **Hardware Entity Inventory** walks ENTITY-MIB for chassis and module
+  inventory. **Environmental & Optical Sensors** reads ENTITY-SENSOR-MIB.
+- **Host Resources (CPU & Storage)** polls HOST-RESOURCES-MIB.
+- Vendor options include Cisco **Optical DOM & Entity Sensors**, Juniper
+  **Optical Transceiver DOM** and Arista **Hardware Utilization & TCAM**.
+
 **Synology DSM**
 
 Select Synology templates in a profile's **OID Templates** list. Scope the
