@@ -42,6 +42,7 @@ defmodule ServiceRadarWebNGWeb.Router.BrowserRoutes do
         live("/settings/catalog", CatalogLive.Index, :index)
         live("/security", SecurityLive.Index, :index)
         live("/security/threat-intel", Security.ThreatIntelLive.Index, :index)
+        live("/security/visibility", Security.VisibilityLive.Index, :index)
         live("/devices", DeviceLive.Index, :index)
         live("/devices/wifi", DeviceLive.Wifi, :index)
         live("/devices/identity", IdentityAuditLive.Index, :index)

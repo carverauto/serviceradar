@@ -346,6 +346,8 @@ see [Host Network Visibility](./netprobe.md).
 
 ## Related documentation
 
+- [Passive Visibility Workbench](./passive-visibility.md) - fleet-wide protocol
+  inventory, classification coverage, SRQL predicates, and bridge vs SPAN guidance
 - [Host Network Visibility](./netprobe.md) - installing and operating the
   collector
 - [Fingerprint Architecture](./fingerprint-architecture.md) - corpora,

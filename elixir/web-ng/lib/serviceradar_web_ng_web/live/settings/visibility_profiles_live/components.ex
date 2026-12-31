@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
   import ServiceRadarWebNGWeb.QueryBuilderComponents
   import ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState
 
+  alias ServiceRadar.Inventory.PassiveVisibility
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   attr(:profiles, :list, required: true)
@@ -23,11 +24,21 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
               {length(@profiles)} profile(s) configured
             </p>
           </div>
-          <.link :if={@can_write} navigate={~p"/settings/networks/visibility-profiles/new"}>
-            <.ui_button variant="primary" size="sm">
-              <.icon name="hero-plus" class="size-4" /> New Profile
+          <div class="flex flex-wrap items-center gap-2">
+            <.ui_button
+              id="visibility-profiles-fleet-coverage-link"
+              navigate={~p"/security/visibility"}
+              variant="outline"
+              size="sm"
+            >
+              <.icon name="hero-eye" class="size-4" /> View Fleet Coverage
             </.ui_button>
-          </.link>
+            <.link :if={@can_write} navigate={~p"/settings/networks/visibility-profiles/new"}>
+              <.ui_button variant="primary" size="sm">
+                <.icon name="hero-plus" class="size-4" /> New Profile
+              </.ui_button>
+            </.link>
+          </div>
         </div>
       </:header>
 
@@ -94,7 +105,11 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
                   <div class="flex flex-wrap gap-1 max-w-[180px]">
                     <.ui_badge
                       :for={iface <- profile.capture_interfaces || []}
-                      variant="ghost"
+                      variant={
+                        if PassiveVisibility.classify_interface_kind(iface) == "bridge",
+                          do: "info",
+                          else: "ghost"
+                      }
                       size="xs"
                     >
                       {iface}
@@ -106,6 +121,14 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
                       none
                     </span>
                   </div>
+                  <.ui_badge
+                    :if={Map.get(profile, :capture_mode)}
+                    variant="outline"
+                    size="xs"
+                    class="mt-1"
+                  >
+                    {capture_mode_label(Map.get(profile, :capture_mode))}
+                  </.ui_badge>
                 </td>
                 <td class="font-mono text-xs">{profile.sample_interval_ms} ms</td>
                 <td>
@@ -194,13 +217,19 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
   attr(:builder_open, :boolean, default: false)
   attr(:builder, :map, required: true)
   attr(:builder_sync, :boolean, default: true)
+  attr(:reported_interfaces, :list, default: [])
 
   def profile_form(assigns) do
     config = Catalog.entity("devices")
+    selected_interfaces = MapSet.new(parse_interfaces(assigns.form["capture_interfaces"]))
+    grouped_interfaces = group_reported_interfaces(assigns.reported_interfaces)
 
     assigns =
       assigns
       |> assign(:device_fields, device_filter_fields(config))
+      |> assign(:selected_interfaces, selected_interfaces)
+      |> assign(:grouped_interfaces, grouped_interfaces)
+      |> assign(:capture_mode_options, capture_mode_options())
       |> assign(:it_iot_dpi_options, Enum.map(it_iot_dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
       |> assign(:ot_dpi_options, Enum.map(ot_dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
       |> assign(:dpi_protocol_options, Enum.map(dpi_protocols(), &{&1, dpi_protocol_label(&1)}))
@@ -359,17 +388,119 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
           </div>
         </div>
 
-        <div class="rounded-lg border border-sr-line p-4 space-y-3">
-          <div class="text-sm font-semibold">Passive Fingerprinting</div>
+        <div class="rounded-lg border border-sr-line p-4 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div class="text-sm font-semibold">Passive Fingerprinting &amp; Capture Interfaces</div>
+              <p class="text-xs text-sr-muted">
+                Explicitly allowlist capture interfaces. Wildcards (<code class="font-mono">*</code>)
+                and <code class="font-mono">any</code> are rejected.
+              </p>
+            </div>
+            <label class="flex flex-col gap-1 min-w-[240px]">
+              <span class="text-xs font-medium text-sr-ink">Capture mode (guidance)</span>
+              <select
+                id="visibility-capture-mode"
+                name="form[capture_mode]"
+                class={ui_field_class(size: "sm")}
+              >
+                <option
+                  :for={{val, label} <- @capture_mode_options}
+                  value={val}
+                  selected={(@form["capture_mode"] || "") == val}
+                >
+                  {label}
+                </option>
+              </select>
+            </label>
+          </div>
+
+          <div
+            :if={@grouped_interfaces != []}
+            id="reported-interfaces-picker"
+            class="space-y-3 rounded-lg border border-sr-line bg-sr-subtle/30 p-3"
+          >
+            <div class="text-xs font-semibold uppercase tracking-wide text-sr-muted">
+              Reported agent interfaces
+            </div>
+            <div :for={{kind, entries} <- @grouped_interfaces} class="space-y-1.5">
+              <div class="flex items-center gap-2 text-xs font-medium text-sr-ink">
+                <span>{interface_kind_label(kind)}</span>
+                <.ui_badge :if={kind == "bridge"} size="xs" variant="info">
+                  Recommended for hypervisor east-west
+                </.ui_badge>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  :for={entry <- entries}
+                  type="button"
+                  id={"iface-chip-#{entry.name}"}
+                  phx-click="toggle_interface"
+                  phx-value-name={entry.name}
+                  class={[
+                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono text-xs transition cursor-pointer",
+                    if(MapSet.member?(@selected_interfaces, entry.name),
+                      do: "border-sr-brand bg-sr-brand/15 text-sr-brand font-semibold",
+                      else:
+                        if(kind == "bridge",
+                          do: "border-info/50 bg-info/10 text-sr-ink hover:border-sr-brand",
+                          else: "border-sr-line bg-sr-surface text-sr-ink hover:border-sr-brand"
+                        )
+                    )
+                  ]}
+                >
+                  <.icon
+                    name={
+                      if(MapSet.member?(@selected_interfaces, entry.name),
+                        do: "hero-check-circle",
+                        else: "hero-plus-circle"
+                      )
+                    }
+                    class="size-3.5"
+                  />
+                  <span>{entry.name}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
           <label class="flex flex-col gap-1.5">
-            <span class="text-xs font-medium text-sr-ink">Capture interfaces</span>
+            <span class="text-xs font-medium text-sr-ink">Capture interfaces (one per line or comma-separated)</span>
             <textarea
+              id="visibility-capture-interfaces"
               name="form[capture_interfaces]"
               class={ui_field_class(mono: true, class: "w-full min-h-24 py-2.5 text-xs")}
               rows="3"
-              placeholder="eth0"
+              placeholder="vmbr0&#10;ens18"
             >{@form["capture_interfaces"]}</textarea>
           </label>
+
+          <div
+            id="capture-mode-guidance"
+            class="grid grid-cols-1 gap-3 md:grid-cols-2 rounded-lg border border-sr-line bg-sr-subtle/20 p-3 text-xs"
+          >
+            <div>
+              <div class="font-semibold text-sr-brand">
+                Hypervisor Bridge (Recommended for Proxmox/KVM)
+              </div>
+              <p class="mt-1 text-sr-muted leading-relaxed">
+                Attach <code class="font-mono">netprobe</code>
+                to a host bridge such as <code class="font-mono">vmbr0</code>
+                to passively inspect VM/LXC east-west and LAN
+                broadcast traffic (ARP, DHCP, mDNS, SSDP, TLS/SSH/OT) without switch SPAN ports.
+              </p>
+            </div>
+            <div>
+              <div class="font-semibold text-sr-ink">
+                Switch SPAN / Mirror (Optional for physical segments)
+              </div>
+              <p class="mt-1 text-sr-muted leading-relaxed">
+                Mirror traffic to a dedicated read-only NIC such as <code class="font-mono">ens18</code>, keep TX/offloads disabled on the monitor port,
+                and allowlist only that interface name.
+              </p>
+            </div>
+          </div>
+
           <div class="flex flex-wrap gap-4">
             <.fingerprint_toggle
               name="tcp"
@@ -673,6 +804,20 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Components do
   end
 
   defp device_filter_fields(_), do: []
+
+  defp interface_kind_label("bridge"), do: "Bridges (Linux / Proxmox / KVM)"
+  defp interface_kind_label("physical"), do: "Physical NICs"
+  defp interface_kind_label("vlan"), do: "VLAN Sub-interfaces"
+  defp interface_kind_label("bond"), do: "Bonded Interfaces"
+  defp interface_kind_label(_), do: "Other Interfaces"
+
+  defp capture_mode_label(:hypervisor_bridge), do: "Hypervisor Bridge"
+  defp capture_mode_label("hypervisor_bridge"), do: "Hypervisor Bridge"
+  defp capture_mode_label(:span_mirror), do: "SPAN / Mirror"
+  defp capture_mode_label("span_mirror"), do: "SPAN / Mirror"
+  defp capture_mode_label(:host_local), do: "Host Local"
+  defp capture_mode_label("host_local"), do: "Host Local"
+  defp capture_mode_label(other), do: to_string(other)
 
   defp dpi_protocol_label("http1"), do: "HTTP/1"
   defp dpi_protocol_label("http2"), do: "HTTP/2"

@@ -1,6 +1,9 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.ClassificationRulePack
+  alias ServiceRadar.Inventory.DpiProtocolCatalog
+  alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.MetadataGroups
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Values
 
@@ -426,6 +429,276 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
     end
   end
 
+  @dpi_suffixes [
+    ".count",
+    ".confidence",
+    ".last_observed_at",
+    ".first_observed_at",
+    ".source",
+    ".interface",
+    ".profile_id",
+    ".category"
+  ]
+
+  @doc """
+  Extracts the bounded `metadata.classification_chain` decision chain map, or nil.
+  """
+  def classification_chain(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+
+    case Values.metadata_lookup(metadata, "classification_chain") do
+      chain when is_map(chain) and map_size(chain) > 0 ->
+        signals =
+          chain
+          |> Map.get("signals", [])
+          |> List.wrap()
+          |> Enum.filter(&is_map/1)
+          |> Enum.take(ClassificationRulePack.max_chain_signals())
+
+        Map.put(chain, "signals", signals)
+
+      _ ->
+        nil
+    end
+  end
+
+  def classification_chain(_row), do: nil
+
+  @doc """
+  Returns the normalized passive OS ensemble card data, or nil when absent.
+  """
+  def passive_os_ensemble(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+    nested = Values.metadata_lookup(metadata, "passive_fingerprint") || %{}
+    os_payload = passive_os_payload(row, metadata)
+    nested_os = passive_protocol_payload(metadata, nested, "os")
+
+    family =
+      passive_value(metadata, nested, "os", "family") ||
+        Values.metadata_lookup(os_payload, "family") ||
+        passive_value(metadata, nested, "tcp", "os_family")
+
+    name =
+      passive_value(metadata, nested, "os", "name") ||
+        Values.metadata_lookup(os_payload, "name") ||
+        passive_value(metadata, nested, "tcp", "os_name")
+
+    version_range =
+      passive_value(metadata, nested, "os", "version_range") ||
+        Values.metadata_lookup(os_payload, "version_range") ||
+        Values.metadata_lookup(os_payload, "version")
+
+    confidence =
+      passive_value(metadata, nested, "os", "confidence") ||
+        Values.metadata_lookup(os_payload, "confidence") ||
+        passive_value(metadata, nested, "tcp", "confidence")
+
+    agreement_count =
+      passive_value(metadata, nested, "os", "agreement_count") ||
+        Values.metadata_lookup(os_payload, "agreement_count")
+
+    disagreement =
+      case passive_value(metadata, nested, "os", "disagreement") do
+        nil -> Values.metadata_lookup(os_payload, "disagreement") == true
+        val -> val == true
+      end
+
+    observed_at =
+      Values.metadata_timestamp(
+        passive_value(metadata, nested, "os", "observed_at") ||
+          Values.metadata_lookup(os_payload, "observed_at")
+      )
+
+    source =
+      Values.metadata_lookup(nested_os, "source") ||
+        Values.metadata_lookup(os_payload, "source") ||
+        Values.metadata_lookup(metadata, "passive_fingerprint.source")
+
+    if Enum.any?([family, name, version_range], &Values.metadata_present?/1) or
+         positive_confidence?(confidence) do
+      %{
+        family: family,
+        name: name,
+        version_range: version_range,
+        confidence: confidence,
+        agreement_count: agreement_count,
+        disagreement: disagreement,
+        source: source,
+        observed_at: observed_at
+      }
+    end
+  end
+
+  def passive_os_ensemble(_row), do: nil
+
+  @doc """
+  Extracts JA4 / JA4S (read-if-present) / HASSH / HTTP / TCP passive fingerprint
+  pivot details for structured Device Details rendering.
+  """
+  def passive_fingerprint_pivots(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+    nested = Values.metadata_lookup(metadata, "passive_fingerprint") || %{}
+
+    ja4 = passive_value(metadata, nested, "tls", "ja4")
+    ja4s = passive_value(metadata, nested, "tls", "ja4s")
+    sni = passive_value(metadata, nested, "tls", "sni_redacted")
+    hassh = passive_value(metadata, nested, "ssh", "hassh")
+    hassh_server = passive_value(metadata, nested, "ssh", "hassh_server")
+
+    p0f_sig =
+      passive_value(metadata, nested, "tcp", "p0f_signature") ||
+        passive_value(metadata, nested, "tcp", "signature")
+
+    http_server = passive_value(metadata, nested, "http", "server")
+    http_ua = passive_value(metadata, nested, "http", "user_agent")
+
+    entries =
+      [
+        {ja4, %{label: "JA4", value: ja4, pivot_prefix: "ja4", mono: true}},
+        {ja4s, %{label: "JA4S", value: ja4s, pivot_prefix: "ja4s", mono: true}},
+        {sni, %{label: "TLS SNI", value: sni, pivot_prefix: nil, mono: false}},
+        {hassh, %{label: "HASSH", value: hassh, pivot_prefix: "hassh", mono: true}},
+        {hassh_server, %{label: "HASSH Server", value: hassh_server, pivot_prefix: nil, mono: true}},
+        {p0f_sig, %{label: "p0f Signature", value: p0f_sig, pivot_prefix: nil, mono: true}},
+        {http_server, %{label: "HTTP Server", value: http_server, pivot_prefix: nil, mono: false}},
+        {http_ua, %{label: "HTTP User-Agent", value: http_ua, pivot_prefix: nil, mono: false}}
+      ]
+      |> Enum.filter(fn {raw, _entry} -> Values.metadata_present?(raw) end)
+      |> Enum.map(&elem(&1, 1))
+
+    entries
+  end
+
+  def passive_fingerprint_pivots(_row), do: []
+
+  @doc """
+  Returns structured passive Recog banner-match rows for table rendering.
+  """
+  def passive_recog_table_rows(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+    nested = Values.metadata_lookup(metadata, "passive_fingerprint") || %{}
+
+    recog =
+      case Values.metadata_lookup(nested, "recog") do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    default_source = Values.metadata_lookup(metadata, "passive_fingerprint.source")
+
+    metadata
+    |> passive_recog_protocols(recog)
+    |> Enum.flat_map(fn {protocol, label} ->
+      payload = passive_recog_protocol_payload(metadata, recog, protocol)
+      product = passive_recog_value(metadata, payload, protocol, "product")
+      version = passive_recog_value(metadata, payload, protocol, "version")
+      os_family = passive_recog_value(metadata, payload, protocol, "os_family")
+      observed_at = passive_recog_value(metadata, payload, protocol, "observed_at")
+
+      if Enum.any?([product, version, os_family], &Values.metadata_present?/1) do
+        [
+          %{
+            protocol: label,
+            product: Values.format_metadata_value(product),
+            version: Values.format_metadata_value(version),
+            os_family: Values.format_metadata_value(os_family),
+            source: Values.metadata_lookup(payload, "source") || default_source,
+            observed_at: Values.metadata_timestamp(observed_at)
+          }
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  def passive_recog_table_rows(_row), do: []
+
+  @doc """
+  Extracts DHCP Option 12/60/PRL identity attributes and randomized-MAC warning flag.
+  """
+  def dhcp_identity_attributes(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+    nested = Values.metadata_lookup(metadata, "passive_fingerprint") || %{}
+    dhcp = passive_protocol_payload(metadata, nested, "dhcp")
+    mac = Map.get(row, "mac") || Map.get(row, :mac)
+
+    hostname = passive_value(metadata, nested, "dhcp", "hostname")
+    vendor_class = passive_value(metadata, nested, "dhcp", "vendor_class")
+    message_type = passive_value(metadata, nested, "dhcp", "message_type")
+    prl = passive_value(metadata, nested, "dhcp", "parameter_request_list")
+    option_order = passive_value(metadata, nested, "dhcp", "option_order")
+    observed_at = Values.metadata_timestamp(passive_value(metadata, nested, "dhcp", "observed_at"))
+    source = Values.metadata_lookup(dhcp, "source") || Values.metadata_lookup(metadata, "passive_fingerprint.source")
+
+    mac_randomized? =
+      passive_value(metadata, nested, "dhcp", "mac_randomized") == true or
+        Values.metadata_lookup(metadata, "mac_randomized") == true or
+        (is_binary(mac) and Mac.locally_administered_mac?(mac))
+
+    has_dhcp? =
+      Enum.any?([hostname, vendor_class, message_type, prl, option_order], &Values.metadata_present?/1)
+
+    if has_dhcp? or mac_randomized? do
+      %{
+        hostname: hostname,
+        vendor_class: vendor_class,
+        message_type: message_type,
+        parameter_request_list: prl,
+        option_order: option_order,
+        observed_at: observed_at,
+        source: source,
+        mac: mac,
+        mac_randomized: mac_randomized?
+      }
+    end
+  end
+
+  def dhcp_identity_attributes(_row), do: nil
+
+  @doc """
+  Dynamic multi-protocol DPI table rows enriched with `DpiProtocolCatalog`
+  labels, categories, sensitivity tags, and SRQL peer drilldown queries.
+  """
+  def dpi_table_rows(row) when is_map(row) do
+    metadata = Values.row_metadata(row)
+    nested = Values.metadata_lookup(metadata, "dpi") || %{}
+
+    metadata
+    |> dpi_observed_protocols(nested)
+    |> Enum.flat_map(fn {protocol, _label} ->
+      payload = dpi_protocol_payload(nested, protocol)
+      count = dpi_value(metadata, nested, protocol, "count")
+      confidence = dpi_value(metadata, nested, protocol, "confidence")
+      last_observed_at = Values.metadata_timestamp(dpi_value(metadata, nested, protocol, "last_observed_at"))
+      source = Values.metadata_lookup(payload, "source") || Values.metadata_lookup(metadata, "dpi.source")
+      interface = Values.metadata_lookup(payload, "interface") || Values.metadata_lookup(metadata, "dpi.interface")
+
+      if Enum.any?([count, confidence, last_observed_at], &Values.metadata_present?/1) do
+        entry = DpiProtocolCatalog.lookup(protocol)
+
+        [
+          %{
+            protocol: entry.key,
+            label: entry.label,
+            category: entry.category,
+            sensitivity: entry.sensitivity,
+            count: count,
+            confidence: confidence,
+            source: source,
+            interface: interface,
+            last_observed_at: last_observed_at,
+            drilldown_query: "in:devices dpi_protocol:#{entry.key}"
+          }
+        ]
+      else
+        []
+      end
+    end)
+  end
+
+  def dpi_table_rows(_row), do: []
+
   def dpi_rows(row) when is_map(row) do
     metadata = Values.row_metadata(row)
     nested = Values.metadata_lookup(metadata, "dpi") || %{}
@@ -457,8 +730,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
   def dpi_rows(_row), do: []
 
   defp dpi_observed_protocols(metadata, nested) do
-    known_set = MapSet.new(Enum.map(@dpi_protocols, &elem(&1, 0)))
-
     nested_keys =
       nested
       |> Map.keys()
@@ -470,14 +741,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
       |> Map.keys()
       |> Enum.flat_map(&dpi_flat_protocol_from_key/1)
 
+    observed = MapSet.new(nested_keys ++ flat_keys)
+
+    known_ordered =
+      @dpi_protocols
+      |> Enum.filter(fn {key, _label} -> MapSet.member?(observed, key) end)
+      |> Enum.map(fn {key, _label} -> {key, DpiProtocolCatalog.label_for(key)} end)
+
+    known_set = MapSet.new(Enum.map(@dpi_protocols, &elem(&1, 0)))
+
     extras =
-      (nested_keys ++ flat_keys)
-      |> Enum.uniq()
+      observed
       |> Enum.reject(&MapSet.member?(known_set, &1))
       |> Enum.sort()
-      |> Enum.map(&{&1, dpi_protocol_label(&1)})
+      |> Enum.map(&{&1, DpiProtocolCatalog.label_for(&1)})
 
-    @dpi_protocols ++ extras
+    known_ordered ++ extras
   end
 
   defp dpi_flat_protocol_from_key(key) when is_binary(key) do
@@ -486,7 +765,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
     if String.starts_with?(key, prefix) do
       rest = String.replace_prefix(key, prefix, "")
 
-      Enum.find_value([".count", ".confidence", ".last_observed_at"], fn suffix ->
+      Enum.find_value(@dpi_suffixes, fn suffix ->
         if String.ends_with?(rest, suffix) do
           rest
           |> String.replace_suffix(suffix, "")
@@ -580,9 +859,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
 
   defp passive_protocol_atom("tcp"), do: :tcp
   defp passive_protocol_atom("tls"), do: :tls
+  defp passive_protocol_atom("ssh"), do: :ssh
   defp passive_protocol_atom("http"), do: :http
   defp passive_protocol_atom("os"), do: :os
   defp passive_protocol_atom("recog"), do: :recog
+  defp passive_protocol_atom("dhcp"), do: :dhcp
   defp passive_protocol_atom(_), do: nil
 
   defp passive_value(metadata, nested, protocol, key) do

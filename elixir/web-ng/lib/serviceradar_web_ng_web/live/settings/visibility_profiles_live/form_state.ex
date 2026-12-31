@@ -16,6 +16,14 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
   @dpi_protocols @it_iot_dpi_protocols ++ @ot_dpi_protocols
   @capture_flag_keys ~w(dhcp_hostname dhcp_vendor_class http_uri)
   @flow_protocols ~w(tcp udp quic)
+  @capture_mode_options [
+    {"", "Unspecified"},
+    {"hypervisor_bridge", "Hypervisor Bridge (Proxmox/KVM)"},
+    {"span_mirror", "Switch SPAN / Mirror"},
+    {"host_local", "Host Local"}
+  ]
+  @valid_capture_modes ~w(hypervisor_bridge span_mirror host_local)
+  @interface_kind_order ~w(bridge physical vlan bond other)
 
   def default_form do
     %{
@@ -25,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       "target_query" => "",
       "priority" => "0",
       "capture_interfaces" => "",
+      "capture_mode" => "",
       "sample_interval_ms" => Integer.to_string(@default_sample_interval_ms),
       "retention_days" => Integer.to_string(@default_retention_days),
       "partition_id" => @default_partition,
@@ -55,6 +64,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       "target_query" => profile.target_query || "",
       "priority" => to_string(profile.priority || 0),
       "capture_interfaces" => Enum.join(profile.capture_interfaces || [], "\n"),
+      "capture_mode" => capture_mode_string(Map.get(profile, :capture_mode)),
       "sample_interval_ms" => to_string(profile.sample_interval_ms || @default_sample_interval_ms),
       "retention_days" => to_string(profile.retention_days || @default_retention_days),
       "partition_id" => profile.partition_id || @default_partition,
@@ -123,6 +133,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       target_query: blank_to_nil(form["target_query"]),
       priority: parse_int(form["priority"], 0),
       capture_interfaces: parse_interfaces(form["capture_interfaces"]),
+      capture_mode: parse_capture_mode(form["capture_mode"]),
       sample_interval_ms: parse_int(form["sample_interval_ms"], @default_sample_interval_ms),
       retention_days: parse_int(form["retention_days"], @default_retention_days),
       partition_id: blank_to_nil(form["partition_id"]) || @default_partition,
@@ -162,6 +173,10 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
       "Capture interfaces cannot use any or wildcards"
     )
     |> maybe_error(
+      trim(form["capture_mode"]) != "" and trim(form["capture_mode"]) not in @valid_capture_modes,
+      "Capture mode must be hypervisor_bridge, span_mirror, or host_local"
+    )
+    |> maybe_error(
       parse_int(form["sample_interval_ms"], -1) < 0,
       "Sample interval must be zero or greater"
     )
@@ -181,6 +196,63 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.FormState do
   def ot_dpi_protocols, do: @ot_dpi_protocols
   def capture_flag_keys, do: @capture_flag_keys
   def flow_protocols, do: @flow_protocols
+  def capture_mode_options, do: @capture_mode_options
+  def interface_kind_order, do: @interface_kind_order
+
+  def toggle_interface(current_value, name) when is_binary(name) do
+    trimmed = String.trim(name)
+    current = parse_interfaces(current_value)
+
+    updated =
+      if trimmed in current do
+        Enum.reject(current, &(&1 == trimmed))
+      else
+        Enum.uniq(current ++ [trimmed])
+      end
+
+    Enum.join(updated, "\n")
+  end
+
+  def group_reported_interfaces(interfaces) when is_list(interfaces) do
+    grouped =
+      interfaces
+      |> Enum.map(fn iface ->
+        name = iface |> Map.get(:name, Map.get(iface, "name")) |> to_string() |> String.trim()
+        raw_kind = Map.get(iface, :kind, Map.get(iface, "kind"))
+        kind = normalize_interface_kind(raw_kind, name)
+        agents = iface |> Map.get(:agents, Map.get(iface, "agents", [])) |> List.wrap()
+
+        %{name: name, kind: kind, agents: agents}
+      end)
+      |> Enum.reject(&(&1.name == ""))
+      |> Enum.uniq_by(& &1.name)
+      |> Enum.group_by(& &1.kind)
+
+    @interface_kind_order
+    |> Enum.map(fn kind ->
+      entries = grouped |> Map.get(kind, []) |> Enum.sort_by(& &1.name)
+      {kind, entries}
+    end)
+    |> Enum.reject(fn {_kind, entries} -> entries == [] end)
+  end
+
+  def group_reported_interfaces(_), do: []
+
+  defp normalize_interface_kind(kind, _name) when kind in ~w(bridge physical vlan bond other), do: kind
+
+  defp normalize_interface_kind(_kind, name) do
+    ServiceRadar.Inventory.PassiveVisibility.classify_interface_kind(name)
+  end
+
+  defp capture_mode_string(mode) when mode in [:hypervisor_bridge, :span_mirror, :host_local], do: Atom.to_string(mode)
+
+  defp capture_mode_string(mode) when mode in @valid_capture_modes, do: mode
+  defp capture_mode_string(_), do: ""
+
+  defp parse_capture_mode("hypervisor_bridge"), do: :hypervisor_bridge
+  defp parse_capture_mode("span_mirror"), do: :span_mirror
+  defp parse_capture_mode("host_local"), do: :host_local
+  defp parse_capture_mode(_), do: nil
 
   def fingerprint_enabled?(profile, name), do: map_truthy?(profile.fingerprint || %{}, name)
 
