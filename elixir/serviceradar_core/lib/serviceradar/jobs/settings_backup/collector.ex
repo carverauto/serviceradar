@@ -446,6 +446,11 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
       "collect_network" => get_field(record, :collect_network),
       "collect_processes" => get_field(record, :collect_processes),
       "process_limit" => get_field(record, :process_limit),
+      "collect_cgroups" => get_field(record, :collect_cgroups),
+      "cgroup_roots" => record |> get_field(:cgroup_roots) |> List.wrap() |> Enum.sort(),
+      "cgroup_include" => record |> get_field(:cgroup_include) |> List.wrap() |> Enum.sort(),
+      "cgroup_exclude" => record |> get_field(:cgroup_exclude) |> List.wrap() |> Enum.sort(),
+      "cgroup_limit" => get_field(record, :cgroup_limit),
       "disk_paths" => record |> get_field(:disk_paths) |> List.wrap() |> Enum.sort(),
       "disk_exclude_paths" =>
         record |> get_field(:disk_exclude_paths) |> List.wrap() |> Enum.sort(),

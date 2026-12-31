@@ -15,6 +15,7 @@ The System Monitoring (sysmon) feature collects host metrics from your agents:
 - **Disk**: Usage per mount point, read/write I/O
 - **Network**: Interface statistics, bytes in/out
 - **Processes**: Top processes by CPU/memory usage
+- **Workloads (Linux cgroup v2)**: Per-service CPU, memory, disk I/O, and task counts
 
 Process telemetry is diagnostic by default. It is published through the normal
 JetStream/CNPG metric path so troubleshooting views and SRQL can use it, but
@@ -67,6 +68,7 @@ Navigate to **Settings → Host Health** (`/settings/sysmon`) in the web UI
      - Disk metrics
      - Network metrics
      - Process list
+     - Linux cgroup v2 workload metrics (optional roots, include/exclude patterns, and limit)
    - **Disk Paths**: Specify which mount points to monitor (e.g., `/`, `/var`, `/data`)
 3. Enter a [Target Query](#profile-targeting-srql) and check the matching device count.
 4. Click **Create Profile**.
@@ -183,9 +185,12 @@ config directory before falling back to cached settings or defaults.
 
 The gateway evaluates SRQL profile targets in priority order, highest first.
 If no profile matches, the gateway disables sysmon. Once applied, the gateway
-configuration controls host settings and the master enable switch. The agent
-still reads cgroup selectors from the local file and never restores them
-from the cache.
+configuration controls host settings, the master enable switch, and cgroup v2
+workload collection when the profile enables `collect_cgroups`. Remote cgroup
+settings are cached so restarts continue collecting until the next gateway sync.
+When a remote profile leaves `collect_cgroups` off, a local `sysmon.json` file
+with `collect_cgroups: true` continues to act as an optional node-local override,
+and local-only selectors are never written into the cache.
 
 ## Profile Settings Reference
 
@@ -203,6 +208,11 @@ from the cache.
 | `collect_network` | Collect network interface metrics | `false` |
 | `collect_processes` | Collect process list | `false` |
 | `process_limit` | Maximum processes retained per sample, an integer from `0` through `2147483647`. Use `0` for all processes. | `25` |
+| `collect_cgroups` | Collect Linux cgroup v2 workload metrics (CPU, memory, disk I/O, tasks) | `false` |
+| `cgroup_roots` | Up to 32 cleaned absolute directories under `/sys/fs/cgroup` (max 512 bytes each). Empty samples the root only. | `["/sys/fs/cgroup/system.slice"]` |
+| `cgroup_include` | Up to 32 cleaned absolute glob patterns matching hierarchy paths | `["/system.slice/*.service"]` |
+| `cgroup_exclude` | Up to 32 cleaned absolute glob patterns whose subtrees are pruned | `["/system.slice/example.service"]` |
+| `cgroup_limit` | Maximum cgroups sampled per cycle, integer from `1` through `128` | `32` |
 | `disk_paths` | Mount points to monitor | `["/", "/var", "/data"]` |
 | `disk_exclude_paths` | Mount points to omit | `["/mnt/archive"]` |
 | `thresholds` | JSON object with nonblank keys and string values. Dotted entries below represent keys inside this object. | `{"cpu_warning":"75"}` |
@@ -213,9 +223,17 @@ from the cache.
 
 ## Workload metrics on Linux
 
-Enable sysmon for the agent. To measure systemd services on a cgroup v2
-host, merge these keys into the agent's existing `/etc/serviceradar/sysmon.json`.
-Collection is off by default.
+Enable sysmon for the agent and turn on **Collect Linux cgroup v2 workload
+metrics** in **Settings -> Host Health** (`/settings/sysmon`), or set the same
+fields through the `/api/admin/sysmon-profiles` REST API. Collection is off by
+default.
+
+When a remote profile enables `collect_cgroups`, its validated selectors are
+pushed over gRPC and cached for restarts. Invalid remote selectors disable
+cgroup collection with a warning log without affecting host metrics.
+
+If a remote profile leaves `collect_cgroups` disabled, you can still supply a
+node-local override by merging these keys into `/etc/serviceradar/sysmon.json`:
 
 ```json
 {
@@ -229,7 +247,8 @@ Collection is off by default.
 
 Omit any of these five settings to use its default. If you set any of them
 to JSON `null`, the agent logs the field name and disables cgroup collection.
-Enabled host metrics continue to be collected.
+Enabled host metrics continue to be collected. Local-only selectors are never
+persisted into the agent cache.
 
 Each root, include or exclude list accepts up to 32 entries of at most
 512 bytes each. Roots are absolute directories under `/sys/fs/cgroup`.

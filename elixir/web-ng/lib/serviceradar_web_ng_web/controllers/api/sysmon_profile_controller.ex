@@ -8,8 +8,9 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
   action_fallback(ServiceRadarWebNGWeb.Api.FallbackController)
 
   @fields ~w(name description sample_interval collect_cpu collect_memory collect_disk
-             collect_network collect_processes process_limit disk_paths disk_exclude_paths
-             thresholds enabled target_query priority)a
+             collect_network collect_processes process_limit collect_cgroups
+             cgroup_roots cgroup_include cgroup_exclude cgroup_limit
+             disk_paths disk_exclude_paths thresholds enabled target_query priority)a
   @response_fields [:id, :inserted_at, :updated_at | @fields]
 
   def index(conn, _params) do
@@ -95,11 +96,13 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileController do
 
   defp valid_type?(key, value) when key in [:description, :target_query], do: is_nil(value) or is_binary(value)
   defp valid_type?(key, value) when key in [:name, :sample_interval], do: is_binary(value) and String.trim(value) != ""
-  defp valid_type?(key, value) when key in [:priority, :process_limit], do: is_integer(value)
+  defp valid_type?(key, value) when key in [:priority, :process_limit, :cgroup_limit], do: is_integer(value)
+
   defp valid_type?(:thresholds, value), do: ValidateThresholds.valid?(value)
 
-  defp valid_type?(key, value) when key in [:disk_paths, :disk_exclude_paths],
-    do: is_list(value) and Enum.all?(value, &(is_binary(&1) and String.trim(&1) != ""))
+  defp valid_type?(key, value)
+       when key in [:disk_paths, :disk_exclude_paths, :cgroup_roots, :cgroup_include, :cgroup_exclude],
+       do: is_list(value) and Enum.all?(value, &(is_binary(&1) and String.trim(&1) != ""))
 
   defp valid_type?(_, value), do: is_boolean(value)
 

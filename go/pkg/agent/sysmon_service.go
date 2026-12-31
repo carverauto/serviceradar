@@ -80,12 +80,14 @@ type SysmonService struct {
 	dockerCutoff          int64
 
 	// Config refresh
-	rawConfig    sysmon.Config   // Original config for hash comparison
-	configHash   string          // Hash of current config for change detection
+	rawConfig    sysmon.Config   // Original effective config for hash comparison
+	remoteConfig sysmon.Config   // Validated gateway config (excludes local-only cgroup fallback)
+	configHash   string          // Hash of current effective config for change detection
+	cacheHash    string          // Hash of current cacheable config
 	runCtx       context.Context // Lifetime shared by refresh and collectors enabled after boot
 	stopRefresh  context.CancelFunc
 	refreshDone  chan struct{} // Signal that refresh loop has stopped
-	configSource string        // Host settings source, independent of local cgroup selectors
+	configSource string        // Host settings source ("default", "local:...", "cache:...", or "remote")
 
 	// Test support
 	testConfig *sysmon.Config // Override config for testing (uses faster intervals)

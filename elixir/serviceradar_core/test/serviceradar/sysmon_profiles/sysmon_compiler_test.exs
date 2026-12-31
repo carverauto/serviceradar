@@ -15,6 +15,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
   alias ServiceRadar.Repo
   alias ServiceRadar.SysmonProfiles.SysmonProfile
   alias ServiceRadar.SysmonProfiles.Targeting
+  alias ServiceRadar.SysmonProfiles.Validations.ValidateCgroups
 
   describe "module structure" do
     test "module is loaded and defined" do
@@ -48,6 +49,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
       assert config["collect_network"] == false
       assert config["collect_processes"] == false
       assert config["process_limit"] == 0
+      assert config["collect_cgroups"] == false
+      assert config["cgroup_roots"] == []
+      assert config["cgroup_include"] == []
+      assert config["cgroup_exclude"] == []
+      assert config["cgroup_limit"] == 32
       assert config["disk_paths"] == []
       assert config["disk_exclude_paths"] == []
       assert config["thresholds"] == %{}
@@ -232,6 +238,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
         collect_network: true,
         collect_processes: true,
         process_limit: 100,
+        collect_cgroups: true,
+        cgroup_roots: ["/sys/fs/cgroup/system.slice"],
+        cgroup_include: ["/system.slice/*.service"],
+        cgroup_exclude: ["/system.slice/skip.service"],
+        cgroup_limit: 64,
         disk_paths: ["/", "/var", "/home"],
         disk_exclude_paths: ["/var/lib/docker"],
         thresholds: %{
@@ -251,6 +262,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
       assert config["collect_network"] == true
       assert config["collect_processes"] == true
       assert config["process_limit"] == 100
+      assert config["collect_cgroups"] == true
+      assert config["cgroup_roots"] == ["/sys/fs/cgroup/system.slice"]
+      assert config["cgroup_include"] == ["/system.slice/*.service"]
+      assert config["cgroup_exclude"] == ["/system.slice/skip.service"]
+      assert config["cgroup_limit"] == 64
       assert config["disk_paths"] == ["/", "/var", "/home"]
       assert config["disk_exclude_paths"] == ["/var/lib/docker"]
       assert config["thresholds"]["cpu_warning"] == "70"
@@ -278,7 +294,93 @@ defmodule ServiceRadar.AgentConfig.Compilers.SysmonCompilerTest do
         target_query: "in:devices"
       }
 
-      assert %{"process_limit" => 25} = SysmonCompiler.compile_profile(profile)
+      assert %{"process_limit" => 25, "collect_cgroups" => false, "cgroup_limit" => 32} =
+               SysmonCompiler.compile_profile(profile)
+    end
+  end
+
+  describe "ValidateCgroups" do
+    test "accepts valid roots and glob patterns" do
+      assert :ok =
+               ValidateCgroups.validate_selectors(
+                 :cgroup_roots,
+                 ["/sys/fs/cgroup", "/sys/fs/cgroup/system.slice"],
+                 true
+               )
+
+      assert :ok =
+               ValidateCgroups.validate_selectors(
+                 :cgroup_include,
+                 ["/system.slice/*.service", "/user.slice/user-[0-9]*.slice"],
+                 false
+               )
+
+      assert :ok =
+               ValidateCgroups.validate_selectors(
+                 :cgroup_exclude,
+                 ["/system.slice/example.service"],
+                 false
+               )
+    end
+
+    test "rejects roots outside /sys/fs/cgroup, traversal, and malformed globs" do
+      for bad_root <- [
+            "/etc/passwd",
+            "/sys/fs/cgroup2",
+            "/sys/fs/cgroup/../etc",
+            "/sys/fs/cgroup/system.slice/",
+            "/sys/fs/cgroup//system.slice",
+            "system.slice",
+            "/sys/fs/cgroup/bad\0null",
+            "/sys/fs/cgroup/" <> String.duplicate("a", 512)
+          ] do
+        assert {:error, _} = ValidateCgroups.validate_selectors(:cgroup_roots, [bad_root], true),
+               inspect(bad_root)
+      end
+
+      for bad_glob <- [
+            "/invalid[",
+            "/invalid[]",
+            "/invalid[z-a]",
+            "/trailing\\",
+            "relative/*.service",
+            "/system.slice/.."
+          ] do
+        assert {:error, _} =
+                 ValidateCgroups.validate_selectors(:cgroup_include, [bad_glob], false),
+               inspect(bad_glob)
+      end
+
+      too_many = Enum.map(1..33, &"/sys/fs/cgroup/s#{&1}.slice")
+      assert {:error, _} = ValidateCgroups.validate_selectors(:cgroup_roots, too_many, true)
+    end
+
+    test "SysmonProfile changeset enforces cgroup_limit and selector rules" do
+      invalid_limit =
+        Ash.Changeset.for_create(SysmonProfile, :create, %{name: "bad-limit", cgroup_limit: 129})
+
+      refute invalid_limit.valid?
+
+      invalid_root =
+        Ash.Changeset.for_create(SysmonProfile, :create, %{
+          name: "bad-root",
+          collect_cgroups: true,
+          cgroup_roots: ["/var/lib/docker"]
+        })
+
+      refute invalid_root.valid?
+
+      valid =
+        Ash.Changeset.for_create(SysmonProfile, :create, %{
+          name: "good-cgroup",
+          collect_cgroups: true,
+          cgroup_roots: ["/sys/fs/cgroup/system.slice"],
+          cgroup_include: ["/system.slice/*.service"],
+          cgroup_exclude: ["/system.slice/noisy.service"],
+          cgroup_limit: 64
+        })
+
+      assert valid.valid?
     end
   end
 end

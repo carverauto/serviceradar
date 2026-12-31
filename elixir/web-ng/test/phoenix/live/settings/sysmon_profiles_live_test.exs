@@ -206,4 +206,37 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLiveTest do
     assert has_element?(edit_lv, "input[name='form[target_query]'][value='in:devices hostname:applied-host']")
     assert has_element?(edit_lv, "input[name='form[name]'][value='#{name}']")
   end
+
+  test "saves and displays Linux cgroup v2 workload settings", %{conn: conn, scope: scope} do
+    name = "Workloads #{Ash.UUID.generate()}"
+    {:ok, lv, _html} = live(conn, ~p"/settings/sysmon/new")
+
+    attrs = %{
+      name: name,
+      collect_cgroups: "true",
+      cgroup_roots: "/sys/fs/cgroup/system.slice",
+      cgroup_include: "/system.slice/*.service, /user.slice/*.slice",
+      cgroup_exclude: "/system.slice/skip.service",
+      cgroup_limit: "64"
+    }
+
+    lv |> form("#sysmon-profile-form", form: attrs) |> render_change()
+    lv |> form("#sysmon-profile-form", form: attrs) |> render_submit()
+
+    assert {:ok, profiles} = ServiceRadarWebNG.HostHealth.list(scope)
+    saved = Enum.find(profiles, &(&1.name == name))
+    assert saved.collect_cgroups == true
+    assert saved.cgroup_roots == ["/sys/fs/cgroup/system.slice"]
+    assert saved.cgroup_include == ["/system.slice/*.service", "/user.slice/*.slice"]
+    assert saved.cgroup_exclude == ["/system.slice/skip.service"]
+    assert saved.cgroup_limit == 64
+
+    {:ok, index_lv, _html} = live(conn, ~p"/settings/sysmon")
+    assert has_element?(index_lv, "span", "Workloads")
+
+    {:ok, edit_lv, _html} = live(conn, ~p"/settings/sysmon/#{saved.id}/edit")
+    assert has_element?(edit_lv, "input[name='form[cgroup_limit]'][value='64'][max='128']")
+    assert has_element?(edit_lv, "input[name='form[cgroup_roots]'][value='/sys/fs/cgroup/system.slice']")
+    assert has_element?(edit_lv, "pre", "\"collect_cgroups\": true")
+  end
 end

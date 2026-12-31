@@ -368,6 +368,91 @@ defmodule ServiceRadarWebNGWeb.Settings.SysmonProfilesLive.ProfileForm do
           </div>
         </div>
 
+        <!-- Workload / Cgroup v2 Section -->
+        <div class="space-y-4">
+          <h3 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
+            Workload / Cgroup v2 Metrics (Linux)
+          </h3>
+
+          <label class="flex items-center gap-2 cursor-pointer">
+            <.input
+              type="checkbox"
+              field={@form[:collect_cgroups]}
+              class={ui_checkbox_class()}
+            />
+            <span class="text-sm font-medium text-sr-ink">
+              Collect Linux cgroup v2 workload metrics (CPU, memory, disk I/O, tasks)
+            </span>
+          </label>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label class="flex items-center justify-between gap-2">
+                <span class="text-sm font-medium text-sr-ink">Cgroup Roots</span>
+              </label>
+              <.input
+                type="text"
+                field={@form[:cgroup_roots]}
+                value={path_text(@form[:cgroup_roots].value)}
+                class={ui_field_class(mono: true, class: "w-full text-sm")}
+                placeholder="/sys/fs/cgroup/system.slice"
+              />
+              <span class="text-xs text-sr-muted">
+                Comma-separated absolute paths under <code>/sys/fs/cgroup</code>. Empty samples root only.
+              </span>
+            </div>
+            <div>
+              <label class="flex items-center justify-between gap-2">
+                <span class="text-sm font-medium text-sr-ink">Cgroup Include Patterns</span>
+              </label>
+              <.input
+                type="text"
+                field={@form[:cgroup_include]}
+                value={path_text(@form[:cgroup_include].value)}
+                class={ui_field_class(mono: true, class: "w-full text-sm")}
+                placeholder="/system.slice/*.service"
+              />
+              <span class="text-xs text-sr-muted">
+                Comma-separated glob patterns matching cgroup hierarchy paths.
+              </span>
+            </div>
+            <div>
+              <label class="flex items-center justify-between gap-2">
+                <span class="text-sm font-medium text-sr-ink">Cgroup Exclude Patterns</span>
+              </label>
+              <.input
+                type="text"
+                field={@form[:cgroup_exclude]}
+                value={path_text(@form[:cgroup_exclude].value)}
+                class={ui_field_class(mono: true, class: "w-full text-sm")}
+                placeholder="/system.slice/example.service"
+              />
+              <span class="text-xs text-sr-muted">
+                Comma-separated glob patterns whose subtrees are pruned.
+              </span>
+            </div>
+            <div>
+              <label class="flex items-center justify-between gap-2">
+                <span class="text-sm font-medium text-sr-ink">Cgroup Sample Limit</span>
+                <span class="text-xs text-sr-muted">1-128, default 32</span>
+              </label>
+              <.input
+                type="number"
+                field={@form[:cgroup_limit]}
+                min="1"
+                max="128"
+                step="1"
+                class={ui_field_class(class: "w-full")}
+              />
+            </div>
+          </div>
+
+          <p class="text-xs text-sr-muted">
+            Per-workload tables surface on each Linux device's <strong>Details -> Workloads</strong>
+            tab once sampled. Max 32 entries per list, 512 bytes per entry.
+          </p>
+        </div>
+
         <!-- Actions -->
         <div class="flex justify-end gap-2 pt-4 border-t border-sr-line">
           <.link navigate={~p"/settings/sysmon"}>

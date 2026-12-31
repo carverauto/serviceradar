@@ -1330,6 +1330,13 @@ message SysmonConfig {
 
   // Maximum process metrics retained per sample. 0 means unlimited.
   int32 process_limit = 15;
+
+  // Linux cgroup v2 workload metrics collection
+  bool collect_cgroups = 16;
+  repeated string cgroup_roots = 17;
+  repeated string cgroup_include = 18;
+  repeated string cgroup_exclude = 19;
+  int32 cgroup_limit = 20;
 }
 
 // AgentCheckConfig defines a single check for the agent to perform.

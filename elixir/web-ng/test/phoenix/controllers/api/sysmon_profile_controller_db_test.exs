@@ -37,6 +37,11 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
         "collect_disk" => true,
         "collect_network" => true,
         "collect_processes" => false,
+        "collect_cgroups" => true,
+        "cgroup_roots" => ["/sys/fs/cgroup/system.slice"],
+        "cgroup_include" => ["/system.slice/*.service"],
+        "cgroup_exclude" => ["/system.slice/skip.service"],
+        "cgroup_limit" => 64,
         "disk_paths" => ["/", "/volume1"],
         "thresholds" => %{"cpu_warning" => "75"}
       })
@@ -50,7 +55,16 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
     assert get_resp_header(shown, "etag") == []
     assert %{"data" => saved} = json_response(shown, 200)
     assert Map.take(saved, Map.keys(attrs)) == attrs
-    assert %{"enabled" => true, "profile_id" => ^id, "collect_network" => true} = compiled(uid)
+
+    assert %{
+             "enabled" => true,
+             "profile_id" => ^id,
+             "collect_network" => true,
+             "collect_cgroups" => true,
+             "cgroup_limit" => 64
+           } =
+             compiled(uid)
+
     assert compiled(other) == original
 
     assert %{"data" => %{"enabled" => false} = disabled} =
@@ -121,6 +135,12 @@ defmodule ServiceRadarWebNGWeb.Api.SysmonProfileControllerDbTest do
           %{"collect_disks" => true},
           %{"enabled" => "true"},
           %{"process_limit" => -1},
+          %{"collect_cgroups" => "true"},
+          %{"cgroup_limit" => 0},
+          %{"cgroup_limit" => 129},
+          %{"cgroup_roots" => "/sys/fs/cgroup"},
+          %{"cgroup_roots" => ["/etc/passwd"]},
+          %{"cgroup_include" => ["/invalid["]},
           %{"priority" => -1},
           %{"priority" => 101},
           %{"priority" => 10_000},
