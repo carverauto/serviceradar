@@ -11,11 +11,8 @@ go_test(
     srcs = ["budget_test.go"],
     data = [
         "//:docker-compose.yml",
-        "//build/packaging/bmp-collector:systemd/serviceradar-bmp-collector.service",
         "//build/packaging/core-elx:systemd/serviceradar-core-elx.service",
         "//build/packaging/datasvc:systemd/serviceradar-datasvc.service",
-        "//build/packaging/flow-collector:systemd/serviceradar-flow-collector.service",
-        "//build/packaging/log-collector:systemd/serviceradar-log-collector.service",
         "//build/packaging/nats:config/jetstream-sizes.env",
         "//build/packaging/nats:config/nats-server.conf",
         "//build/packaging/nats:systemd/serviceradar-nats.service",
