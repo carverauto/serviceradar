@@ -23,8 +23,7 @@ The primary workflow is `.github/workflows/release.yml`. It:
    bundles listed under [Required Release Outputs](#required-release-outputs).
 6. Publishes the GitHub release only after every required asset exists and
    the [verified package inventory](#release-checksums) still matches the upload.
-7. Advances `demo/prod-release` after publication so `serviceradar-demo-prod`
-   can sync the verified release commit.
+7. For stable releases, performs the [demo handoff](#demo-handoff).
 
 `.github/workflows/native-addons.yml`, `.github/workflows/wasm-plugins.yml`,
 `.github/workflows/source-security.yml`, and the dispatched
@@ -288,7 +287,7 @@ filename inside the sidecar must stay the published asset name.
 
 The release process checks the upload plan and draft in four steps:
 
-1. Before the draft release is created or changed, it signs `SHA256SUMS`,
+1. Before making its own changes to the draft, the package publisher signs `SHA256SUMS`,
    hashes every file in the upload plan a second time and requires a matching
    `SHA256SUMS` line, plus a matching sidecar for each installable. A file
    type with no checksum rule is refused, so a new kind of asset cannot be
@@ -585,8 +584,8 @@ release tag (`runs-on: serviceradar-signing`). `make push_all_release` and
 `make push_wasm_plugins` are retired: they exit without publishing anything.
 
 Keep the release in draft until all [required outputs](#required-release-outputs)
-pass verification. Publishing early makes the release immutable and prevents
-later uploads of missing assets.
+pass verification. When immutable releases are enabled, publishing early
+prevents later uploads of missing assets.
 
 ### One signature format: classic Cosign `.sig` tags
 
