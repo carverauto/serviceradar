@@ -40,6 +40,8 @@ defmodule ServiceRadar.Identity do
 
   resources do
     resource ServiceRadar.Identity.User
+    resource ServiceRadar.Identity.Passkey
+    resource ServiceRadar.Identity.PasskeyChallenge
     resource ServiceRadar.Identity.RoleProfile
     resource ServiceRadar.Identity.UserAuthEvent
     resource ServiceRadar.Identity.RevokedToken

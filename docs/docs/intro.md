@@ -34,7 +34,7 @@ See [Architecture](./architecture.md) and [Data Pipeline](./data-pipeline.md) fo
 ## Security Model
 
 - **Automated service and agent identity:** Cloud, Helm, and Docker Compose installs provision platform TLS and agent enrollment credentials automatically. Day-1 onboarding uses UI onboarding packages rather than manual CA setup.
-- **Authentication and sessions:** Local password login, Direct SSO (OIDC), or gateway-proxied JWT auth with expirable UI and API sessions.
+- **Authentication and sessions:** Local passwords, optional [local passkeys](./auth-configuration.md#local-passkeys), Direct SSO (OIDC), or gateway-proxied JWT auth with expirable UI and API sessions.
 - **Role-based access control:** Instance-scoped roles and permissions covering settings, devices, telemetry, cameras, and APIs.
 - **Unified encrypted credentials:** Device and integration secrets (SNMP communities/v3, API tokens, camera credentials) live encrypted in CNPG and are bound through scoped rules.
 

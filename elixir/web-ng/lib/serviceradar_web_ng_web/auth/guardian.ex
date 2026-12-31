@@ -46,6 +46,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Hooks
+  alias ServiceRadarWebNG.Auth.Passkeys
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
   @default_idle_timeout_seconds 60 * 60
@@ -282,6 +283,8 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @spec password_claims() :: map()
   def password_claims, do: @password_claims
 
+  def passkey_claims, do: %{"service_radar_auth_method" => "passkey"}
+
   @doc """
   Creates an access token for a user, with `:claims` in addition to the usual ones.
 
@@ -375,18 +378,26 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   def verify_token(token, opts \\ []) do
     with {:ok, claims} <- decode_and_verify(token, %{}, opts),
          {:ok, user} <- resource_from_claims(claims),
-         :ok <- verify_password_sign_in(claims, user) do
+         :ok <- verify_local_sign_in(claims, user) do
       {:ok, user, claims}
     end
   end
 
   # Settings that cannot be read end nothing.
-  defp verify_password_sign_in(%{"service_radar_auth_method" => "password"}, user) do
+  defp verify_local_sign_in(%{"service_radar_auth_method" => "password"}, user) do
     rule = Application.fetch_env!(:serviceradar_web_ng, :oauth_local_login_rule)
     if rule.decide(user, rule.settings()) == :deny, do: {:error, :local_login_denied}, else: :ok
   end
 
-  defp verify_password_sign_in(_claims, _user), do: :ok
+  defp verify_local_sign_in(%{"service_radar_auth_method" => "passkey"}, user) do
+    case Passkeys.decide(user) do
+      :allow -> :ok
+      :deny -> {:error, :local_login_denied}
+      :undecided -> {:error, :revocation_unavailable}
+    end
+  end
+
+  defp verify_local_sign_in(_claims, _user), do: :ok
 
   @doc """
   Revokes a Guardian token by verifying its signature and claims and recording

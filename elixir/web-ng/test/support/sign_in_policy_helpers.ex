@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
   import ExUnit.Callbacks, only: [on_exit: 1]
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.AuthSettings
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.Users
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
@@ -32,6 +33,33 @@ defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
   def put_auth_mode(mode) do
     settings = %{is_enabled: mode != :password_only, mode: mode, provider_type: :oidc}
     put_loader(fn -> {:ok, settings} end)
+  end
+
+  @doc "Configure an invented HTTPS origin for browser passkey policy tests."
+  def configure_passkey_origin do
+    endpoint = ServiceRadarWebNGWeb.Endpoint
+    config = Application.fetch_env!(@app, endpoint)
+    on_exit(fn -> Application.put_env(@app, endpoint, config) end)
+    url = [scheme: "https", host: "monitor.example.org", port: 8443]
+    Application.put_env(@app, endpoint, Keyword.put(config, :url, url))
+  end
+
+  def put_passkey_policy(enabled) do
+    attrs = %{mode: :password_only, is_enabled: false, passkeys_enabled: enabled}
+
+    case Ash.read_one(AuthSettings, actor: actor()) do
+      {:ok, nil} -> AuthSettings.create!(attrs, actor: actor())
+      {:ok, settings} -> AuthSettings.update!(settings, attrs, actor: actor())
+    end
+  end
+
+  def put_cached_passkey_policy(enabled) do
+    settings = %{mode: :password_only, is_enabled: false, passkeys_enabled: enabled}
+    put_loader(fn -> {:ok, settings} end)
+
+    if :ets.whereis(ConfigCache) != :undefined do
+      :ets.insert(ConfigCache, {:auth_settings, settings, System.monotonic_time(:millisecond) + 60_000})
+    end
   end
 
   def put_break_glass(on?), do: Application.put_env(@app, :auth, force_local_login: on?, disable_sso: false)

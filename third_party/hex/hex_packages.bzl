@@ -58,6 +58,7 @@ HEX_PACKAGES = [
     ("elixir_uuid", "elixir_uuid", "1.2.1", "f7eba2ea6c3555cea09706492716b0d87397b88946e6380898c2889d68585752"),
     ("elixlsx", "elixlsx", "0.6.0", "c4766f47afea075a85950a5c6fe981e98b8b8a30cc076382aaacf2bb8dbcd25d"),
     ("equivalex", "equivalex", "1.0.3", "46fa311adb855117d36e461b9c0ad2598f72110ad17ad73d7533c78020e045fc"),
+    ("erl_webauthn", "erl_webauthn", "1.0.0", "88a9b92332c87bb4c5100e56cb1049038aaebdc5a800cdbb60a6bcd359b490d0"),
     ("erlex", "erlex", "0.2.9", "8cfffc0ec7159e6d73de2ab28a588064de80f88b2798d5cbe4482cbbc200178b"),
     ("esbuild", "esbuild", "0.10.0", "468489cda427b974a7cc9f03ace55368a83e1a7be12fba7e30969af78e5f8c70"),
     ("ets", "ets", "0.9.0", "2861fdfb04bcaeff370f1a5904eec864f0a56dcfebe5921ea9aadf2a481c822b"),

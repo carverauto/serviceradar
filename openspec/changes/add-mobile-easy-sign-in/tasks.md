@@ -14,11 +14,11 @@
 
 ## 3. Add local passkeys
 
-- [ ] 3.1 Add the default-off authentication setting, Ash credential resource, challenge state, expiry cleanup and migrations in Core. Add ownership and admin policies and test atomic completion across replicas.
-- [ ] 3.2 Carry the authentication method through Identity, events, browser claims, OAuth approval, code exchange, refresh, session limits and device displays. Test existing password, SSO, gateway, CLI and MCP flows before enabling writes.
-- [ ] 3.3 Apply current local eligibility and lockout checks. Cover policy changes, provider-managed users, emergency password access and unavailable configuration. Invalidate credentials and pending enrollment on every password replacement path.
-- [ ] 3.4 Add shared services, interactive JSON APIs, schemas and Settings actions for policy, self-service and administrative removal. Prove permission changes take effect in an open page, verify Ash policy denials and keep narrow token scopes excluded.
-- [ ] 3.5 Integrate browser enrollment and sign-in with the selected library. Test fresh password proof, exact origin, user verification, replay, expiry, concurrent account changes, CSRF, rate limits, audit redaction and accessible fallback.
+- [x] 3.1 Add the default-off authentication setting, Ash credential resource, challenge state, expiry cleanup and migrations in Core. Add ownership and admin policies and test atomic completion across replicas.
+- [x] 3.2 Carry the authentication method through Identity, events, browser claims, OAuth approval, code exchange, refresh, session limits and device displays. Test existing password, SSO, gateway, CLI and MCP flows before enabling writes.
+- [x] 3.3 Apply current local eligibility and lockout checks. Cover policy changes, provider-managed users, emergency password access and unavailable configuration. Invalidate credentials and pending enrollment on every password replacement path.
+- [x] 3.4 Add shared services, interactive JSON APIs, schemas and Settings actions for policy, self-service and administrative removal. Prove permission changes take effect in an open page, verify Ash policy denials and keep narrow token scopes excluded.
+- [x] 3.5 Integrate browser enrollment and sign-in with the selected library. Test fresh password proof, exact origin, user verification, replay, expiry, concurrent account changes, CSRF, rate limits, audit redaction and accessible fallback.
 - [ ] 3.6 Exercise browser sign-in with ordinary web and Flutter clients. Verify consent on every mobile authorization, grant isolation, limits, refresh, revocation, password reset and unchanged provider-controlled authentication.
 
 ## 4. Add dashboard link copying

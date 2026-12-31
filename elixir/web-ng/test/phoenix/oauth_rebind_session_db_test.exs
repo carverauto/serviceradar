@@ -44,6 +44,22 @@ defmodule ServiceRadarWebNGWeb.OAuthRebindSessionDbTest do
     assert {grant.idp_iss, grant.idp_sid, grant.idp_refresh_token} == {nil, nil, nil}
   end
 
+  test "a passkey starts a distinct MCP grant with no provider state", %{user: user} do
+    ServiceRadarWebNGWeb.SignInPolicyHelpers.restore_sign_in_policy_on_exit()
+    ServiceRadarWebNGWeb.SignInPolicyHelpers.configure_passkey_origin()
+    ServiceRadarWebNGWeb.SignInPolicyHelpers.put_passkey_policy(true)
+    provider = authorize(user, sso("session-example", "synthetic-token"))
+    passkey = authorize(user, %{auth_method: :passkey})
+    refute provider.id == passkey.id
+    assert reload(provider).revoked_at
+    assert passkey.auth_method == :passkey
+    assert {passkey.idp_iss, passkey.idp_sid, passkey.idp_refresh_token} == {nil, nil, nil}
+
+    password = authorize(user, %{auth_method: :password})
+    refute password.id == passkey.id
+    assert reload(passkey).revoked_at
+  end
+
   test "authorizing again in the same session without a token keeps the token and lease", %{user: user} do
     grant = authorize(user, sso("sid-a", "synthetic-token-s"))
     assert {:ok, {:leased, leased}} = Grants.lease_idp_check(grant.id)

@@ -90,7 +90,7 @@ SERVICERADAR_MCP_REFRESH_TTL_SECONDS=28800
 The `web-ng` service in `docker-compose.yml` forwards those variables. After
 the container is healthy, MCP is at `https://localhost/mcp` through Caddy
 (or `http://localhost:4000/mcp` if you talk to Phoenix directly). Compose
-login is local password unless you have configured SSO.
+uses local passwords by default.
 
 Restart only web-ng after flipping the flag; you do not need to recreate
 CNPG or NATS.
@@ -119,9 +119,9 @@ exist).
 ## Connect an agent (SSO)
 
 This is the path SSO-mandated deployments should use. ServiceRadar is the
-OAuth authorization server. The browser sign-in is the existing LoginPolicy
-(Authentik on demo, OIDC in production, local password where SSO is
-off). MCP clients do **not** talk to the IdP token endpoint.
+OAuth authorization server. The browser uses the installation's
+[sign-in policy](./auth-configuration.md). MCP clients do **not** talk
+to the IdP token endpoint.
 
 Shared rules for every client below:
 
@@ -140,8 +140,10 @@ Shared rules for every client below:
 
 Access tokens last **one hour**. Refresh behavior depends on the sign-in method.
 
-- Local password and Gateway Proxy logins use rotating refresh tokens
-  that expire after 8 hours by default. Local password grants also re-check
+- Local password, passkey and Gateway Proxy logins use rotating refresh tokens
+  that expire after 8 hours by default. Each refresh checks
+  [passkey eligibility](./auth-configuration.md#local-passkeys) for passkey grants.
+  Local password grants re-check
   [local password login policy](./auth-configuration.md#local-password-login-with-sso)
   at each refresh and end with `invalid_grant` if the account must use SSO;
   Gateway Proxy grants are not subject to that rule.
@@ -155,9 +157,9 @@ Access tokens last **one hour**. Refresh behavior depends on the sign-in method.
   to the web OIDC scopes (Settings → Authentication) so Authentik issues a
   refresh token, and include the `sid` claim on the id_token.
 
-Your MCP clients authorized the same way share one grant; authorizing from a
-password session and from an SSO or gateway session never share a grant (see
-[Local Password Login With SSO](./auth-configuration.md#local-password-login-with-sso)).
+Your MCP clients share one grant. Switching between a local password, a
+passkey and a provider sign-in (SSO or gateway) when authorizing MCP ends
+the previous grant. Clients using it must sign in again.
 Revoking the grant under **Settings -> MCP Sessions** signs all clients on it
 out. See [App Sign-Ins](./auth-configuration.md#app-sign-ins) for token
 revocation and account changes. After an upgrade, MCP access tokens issued
@@ -231,7 +233,7 @@ as HTTP transport; do not add a Bearer header if you are using OAuth login.
 
 1. The client opens `/oauth/authorize` with PKCE S256.
 2. Redirect to `/users/log-in` if you are not signed in.
-3. Sign in (Enterprise SSO where configured, otherwise local password).
+3. Sign in using one of the methods offered by the browser sign-in page.
 4. Approve the request if prompted. ServiceRadar remembers consent while the
    grant is active. Repeating a request whose code was already exchanged
    requires approval again.

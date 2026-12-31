@@ -11,6 +11,7 @@ defmodule ServiceRadar.Identity.Changes.RevokeUserTokens do
   use Ash.Resource.Change
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.Passkeys
   alias ServiceRadar.Identity.RevokedToken
 
   @impl Ash.Resource.Change
@@ -18,7 +19,8 @@ defmodule ServiceRadar.Identity.Changes.RevokeUserTokens do
     Ash.Changeset.after_action(changeset, fn changeset, user ->
       actor = SystemActor.system(:revoke_user_tokens)
 
-      with {:ok, _marker} <-
+      with :ok <- Passkeys.clear(user.id, actor: actor),
+           {:ok, _marker} <-
              RevokedToken.revoke_user(user.id, to_string(changeset.action.name), actor: actor) do
         {:ok, user}
       end

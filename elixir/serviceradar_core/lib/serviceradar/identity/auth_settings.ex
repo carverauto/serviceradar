@@ -52,6 +52,7 @@ defmodule ServiceRadar.Identity.AuthSettings do
     :claim_mappings,
     :is_enabled,
     :allow_password_fallback,
+    :passkeys_enabled,
     :sso_auto_provision,
     :mobile_idle_days,
     :mobile_absolute_days,
@@ -346,6 +347,13 @@ defmodule ServiceRadar.Identity.AuthSettings do
       allow_nil? false
       public? true
       description "Whether SSO is enabled"
+    end
+
+    attribute :passkeys_enabled, :boolean do
+      allow_nil? false
+      default false
+      public? true
+      description "Allow eligible local users to enroll and sign in with a passkey"
     end
 
     attribute :allow_password_fallback, :boolean do

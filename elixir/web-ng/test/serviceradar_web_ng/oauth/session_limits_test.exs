@@ -24,6 +24,25 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimitsTest do
     assert SessionLimits.refresh_expires_at(mobile, grant, days(90)) == :expired
   end
 
+  test "only OIDC sessions can use a retained provider token for verification" do
+    for method <- [:password, :passkey, :gateway] do
+      refute SessionLimits.verifiable?(grant(auth_method: method, idp_refresh_token: "synthetic"))
+    end
+
+    assert SessionLimits.verifiable?(grant(auth_method: :oidc, idp_refresh_token: "synthetic"))
+    refute SessionLimits.verifiable?(grant(auth_method: :oidc, idp_refresh_token: ""))
+  end
+
+  test "passkeys have the same idle and absolute limits as local passwords", %{mobile: mobile, mcp: mcp} do
+    password = grant(auth_method: :password)
+    passkey = grant(auth_method: :passkey)
+
+    for client <- [mobile, mcp], time <- [@start, days(80), days(90)] do
+      assert SessionLimits.refresh_expires_at(client, passkey, time) ==
+               SessionLimits.refresh_expires_at(client, password, time)
+    end
+  end
+
   test "SSO that can be re-checked gets the normal limits", %{mobile: mobile} do
     grant = grant(auth_method: :oidc, idp_refresh_token: "synthetic")
     assert SessionLimits.refresh_expires_at(mobile, grant, @start) == {:ok, days(30)}

@@ -23,14 +23,14 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
   `store` gets the locked account. Its result is returned in `{:ok, _}`, except
   that `{:refused, reason}` becomes `{:error, reason}` and `{:error, _}` also rolls
   back. The session is refused with `:local_login_denied` when the account may not
-  sign in with the password the session was made with, and with `:session_ended`
+  use the local method that opened the session, and with `:session_ended`
   when the user's sign-ins have been ended since. When that cannot be read, nothing
   is stored and the error is `:revocation_unavailable`.
   """
   @spec run(User.t(), map(), [Ash.Resource.t()], (User.t() -> term())) :: {:ok, term()} | {:error, term()}
   def run(%User{id: id}, idp, resources, store) when is_function(store, 1) do
     # Read before the transaction: a cache miss reads the database.
-    settings = SignInRule.settings()
+    settings = SignInRule.settings(idp)
 
     approve = fn ->
       with {:ok, user} <- lock(id),

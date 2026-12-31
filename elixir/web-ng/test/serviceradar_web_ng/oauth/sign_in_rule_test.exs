@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNG.OAuth.SignInRuleTest do
 
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.OAuth.SignInRule
 
   @moduletag :db_free
@@ -75,6 +76,41 @@ defmodule ServiceRadarWebNG.OAuth.SignInRuleTest do
     assert SignInRule.session(password, user(local_login_enabled: true), @sso) == :allow
 
     for method <- [:oidc, :gateway], do: assert(SignInRule.session(%{auth_method: method}, user(), @sso) == :allow)
+  end
+
+  test "passkey claims retain their method without changing an unmarked password login" do
+    assert IdP.auth_method(%{"service_radar_auth_method" => "passkey"}) == :passkey
+    assert IdP.auth_method(%{service_radar_auth_method: :passkey}) == :passkey
+    assert IdP.auth_method(%{}) == :password
+    assert IdP.auth_method(%{"unrelated" => true}) == :gateway
+    assert IdP.auth_method(%{"service_radar_auth_method" => "other"}) == nil
+  end
+
+  test "approval and token issue recheck passkey policy independently of emergency passwords" do
+    ServiceRadarWebNGWeb.SignInPolicyHelpers.configure_passkey_origin()
+    session = %{auth_method: :passkey}
+    grant = %McpOAuthGrant{auth_method: :passkey}
+    enabled = {:ok, %{is_enabled: false, mode: :password_only, passkeys_enabled: true}}
+    restricted = {:ok, %{is_enabled: true, mode: :active_sso, passkeys_enabled: true}}
+    local = user(status: :active)
+
+    for emergency? <- [false, true] do
+      break_glass(emergency?)
+
+      for {account, settings, decision} <- [
+            {local, enabled, :allow},
+            {local, @password_only, :deny},
+            {local, restricted, :deny},
+            {%{local | local_login_enabled: true}, restricted, :allow},
+            {%{local | hashed_password: nil}, enabled, :deny},
+            {%{local | external_id: "external-example"}, enabled, :deny},
+            {%{local | status: :inactive}, enabled, :deny},
+            {local, @unreadable, :undecided}
+          ] do
+        assert SignInRule.session(session, account, settings) == decision
+        assert SignInRule.grant(grant, account, settings) == decision
+      end
+    end
   end
 
   defp password_grant, do: %McpOAuthGrant{auth_method: :password}

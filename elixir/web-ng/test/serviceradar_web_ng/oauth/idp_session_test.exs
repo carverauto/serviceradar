@@ -43,8 +43,9 @@ defmodule ServiceRadarWebNG.OAuth.IdPSessionTest do
     assert IdPSession.check(grant) == :error
   end
 
-  test "a password or gateway sign-in has no identity provider to ask" do
-    for method <- [:password, :gateway], do: assert(IdPSession.check(%McpOAuthGrant{auth_method: method}) == {:ok, nil})
+  test "a local or gateway sign-in has no identity provider to ask" do
+    for method <- [:password, :passkey, :gateway],
+        do: assert(IdPSession.check(%McpOAuthGrant{auth_method: method}) == {:ok, nil})
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)

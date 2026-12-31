@@ -114,6 +114,9 @@ defmodule ServiceRadarWebNGWeb.Router.SessionRoutes do
     scope "/auth", ServiceRadarWebNGWeb do
       pipe_through(:browser)
 
+      post("/passkeys/options", PasskeyController, :options)
+      post("/passkeys/finish", PasskeyController, :finish)
+
       # Sign out
       delete("/sign-out", AuthController, :delete)
 

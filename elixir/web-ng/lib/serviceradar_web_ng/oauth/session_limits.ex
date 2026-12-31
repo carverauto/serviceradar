@@ -46,7 +46,8 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
 
   @doc "Whether each refresh can ask the identity provider if the session is live."
   @spec verifiable?(McpOAuthGrant.t()) :: boolean()
-  def verifiable?(%McpOAuthGrant{idp_refresh_token: token}), do: is_binary(token) and token != ""
+  def verifiable?(%McpOAuthGrant{auth_method: :oidc, idp_refresh_token: token}), do: is_binary(token) and token != ""
+  def verifiable?(%McpOAuthGrant{}), do: false
 
   @doc "Expiry of a refresh token issued at `now`, or why none may be issued."
   @spec refresh_expires_at(Client.t(), McpOAuthGrant.t(), DateTime.t()) ::
@@ -107,7 +108,7 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
     }
   end
 
-  defp absolute_seconds(client, %McpOAuthGrant{auth_method: method}) when method in [:password, :gateway],
+  defp absolute_seconds(client, %McpOAuthGrant{auth_method: method}) when method in [:password, :passkey, :gateway],
     do: client.absolute_seconds
 
   defp absolute_seconds(client, %McpOAuthGrant{auth_method: :oidc} = grant) do

@@ -12,6 +12,19 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       delete("/cli-sessions/:jti", CliSessionController, :delete)
     end
 
+    scope "/api/v1", ServiceRadarWebNGWeb do
+      pipe_through([:api_auth, :rate_limit_api_user, :interactive_user_only])
+
+      get("/user/passkeys", PasskeyController, :index)
+      patch("/user/passkeys/:id", PasskeyController, :rename)
+      delete("/user/passkeys/:id", PasskeyController, :delete)
+      post("/user/passkeys/registration/options", PasskeyController, :registration_options)
+      post("/user/passkeys/registration/finish", PasskeyController, :registration_finish)
+      get("/auth/passkey-policy", PasskeyController, :policy)
+      put("/auth/passkey-policy", PasskeyController, :update_policy)
+      delete("/users/:id/passkeys", PasskeyController, :clear)
+    end
+
     # Interactive-user-only self-service, MCP session, and mobile device APIs (M3.3).
     # Explicitly rejects `typ: "api"` OAuth tokens and static API keys.
     scope "/api/v1", ServiceRadarWebNGWeb.Api do

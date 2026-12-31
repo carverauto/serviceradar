@@ -26,6 +26,7 @@ export default [
         performance: "readonly",
         fetch: "readonly",
         AbortController: "readonly",
+        DOMException: "readonly",
         Response: "readonly",
         structuredClone: "readonly",
         WebSocket: "readonly",

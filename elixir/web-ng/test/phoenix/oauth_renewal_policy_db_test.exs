@@ -77,6 +77,58 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     assert {:ok, _tokens} = refresh(tokens.refresh_token)
   end
 
+  test "switching to a passkey replaces just the previous installation grant", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    phone = installation()
+    {original, previous} = sign_in(user, phone)
+    {other, other_tokens} = sign_in(user, installation())
+
+    {replacement, tokens} = sign_in(user, installation(id: phone.id), %{auth_method: :passkey})
+
+    assert reload(original).revoked_at
+    assert refresh(previous.refresh_token) == {:error, :invalid_grant}
+    refute reload(other).revoked_at
+    assert {:ok, _} = refresh(other_tokens.refresh_token)
+    assert replacement.auth_method == :passkey
+    assert {replacement.idp_sid, replacement.idp_iss, replacement.idp_refresh_token} == {nil, nil, nil}
+    assert {:ok, _} = refresh(tokens.refresh_token)
+  end
+
+  test "a passkey approval cannot be exchanged after policy is disabled", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    phone = installation()
+    {:ok, grant, url} = Server.complete_authorization(user, phone.params, %{auth_method: :passkey})
+    assert grant.auth_method == :passkey
+
+    put_passkey_policy(false)
+    put_cached_passkey_policy(true)
+    put_break_glass(true)
+    assert Server.exchange_code(code_params(code(url), phone)) == {:error, :invalid_grant}
+    assert reload(grant).revoked_at
+
+    assert Server.complete_authorization(user, installation().params, %{auth_method: :passkey}) ==
+             {:error, :local_login_denied}
+  end
+
+  test "passkey renewal requires current policy and keeps the grant on a settings failure", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    {grant, tokens} = sign_in(user, installation(), %{auth_method: :passkey})
+
+    assert {:error, :temporarily_unavailable} =
+             with_unreadable_settings(fn -> refresh(tokens.refresh_token) end)
+
+    refute reload(grant).revoked_at
+
+    assert {:ok, rotated} = refresh(tokens.refresh_token)
+    put_passkey_policy(false)
+    put_cached_passkey_policy(true)
+    assert refresh(rotated.refresh_token) == {:error, :invalid_grant}
+    assert reload(grant).revoked_at
+  end
+
   test "a code is exchanged only while its account may use a password", %{user: user} do
     phone = installation()
     {:ok, grant, url} = Server.complete_authorization(user, phone.params, %{auth_method: :password})
@@ -165,6 +217,31 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
 
       assert {:ok, _tokens} = Server.refresh(%{"refresh_token" => earlier.refresh_token})
     end
+
+    test "an MCP passkey grant keeps its refresh token when persisted settings fail and stops once disabled" do
+      configure_passkey_origin()
+      put_passkey_policy(true)
+      user = record_password_sign_in(admin_user_fixture())
+      {:ok, tokens} = mcp_sign_in(user, %{auth_method: :passkey})
+
+      assert {:error, :temporarily_unavailable} =
+               with_unreadable_settings(fn -> Server.refresh(%{"refresh_token" => tokens.refresh_token}) end)
+
+      assert {:ok, rotated} = Server.refresh(%{"refresh_token" => tokens.refresh_token})
+      put_passkey_policy(false)
+      put_cached_passkey_policy(true)
+      assert Server.refresh(%{"refresh_token" => rotated.refresh_token}) == {:error, :invalid_grant}
+    end
+  end
+
+  # Keep the sandbox's per-query savepoints so a failed settings read does
+  # not abort subsequent grant queries or intercept the grant's own rollback.
+  defp with_unreadable_settings(fun) do
+    ServiceRadar.Repo.query!("SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
+    ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
+    fun.()
+  after
+    ServiceRadar.Repo.query!("ROLLBACK TO SAVEPOINT settings_outage", [], sandbox_subtransaction: false)
   end
 
   # An account that a gateway provisioned: it has no password.
