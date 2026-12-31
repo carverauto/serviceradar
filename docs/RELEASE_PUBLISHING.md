@@ -287,7 +287,7 @@ The sidecar name is a contract with installers that discover a release. The
 one whose filename equals the last path segment of the package URL, so the
 filename inside the sidecar must stay the published asset name.
 
-The publisher refuses to continue in three places:
+The release process checks the upload plan and draft in four steps:
 
 1. Before the draft release is created or changed, it signs `SHA256SUMS`,
    hashes every file in the upload plan a second time and requires a matching
@@ -304,11 +304,13 @@ The publisher refuses to continue in three places:
    sidecar for each installable. Stable releases require both the SPK and
    its sidecar. Prereleases omit both downloads, including numeric versions
    marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
-   from an earlier attempt block publication. Finalization rechecks the draft
-   release mode, expected SPK and sidecar set, and signed checksum plan
-   identity before making the release public.
+   from an earlier attempt block publication.
+4. Before publication, finalization rechecks the draft's prerelease flag and
+   expected SPK and sidecar set. It compares the asset IDs, sizes and available
+   digests of the checksum manifest, signature bundle and any expected SPK pair
+   with the values recorded in step 3.
 
-A failure in any of them leaves the release as a draft.
+A failed check blocks publication.
 
 `serviceradar-agent-release-manifest.json` and its `.sig` are not listed in
 `SHA256SUMS`. The manifest is written after the runtime archives are uploaded,

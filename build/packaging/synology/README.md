@@ -42,12 +42,17 @@ cosign verify-blob \
 ```
 
 Stop unless the last line says `Verified` followed by the exact filename.
-The signature covers `SHA256SUMS`. The sidecar alone cannot verify the
-publisher. For a verified SPK, skip to [Install and test](#install-and-test).
+The release signature covers `SHA256SUMS`, which lists the digest of the
+downloaded SPK or Compose archive. For a local build such as v1.16.8, only
+the input archive is covered. The locally generated sidecar checks the
+integrity of your build. A sidecar alone cannot verify the publisher.
+For a verified SPK download, skip to
+[Install and test](#install-and-test).
 
 ## Build
 
-Build only for a release without an SPK or to customize the package.
+Build for a stable release without an SPK or to customize the package.
+DSM requires a numeric version, so prerelease suffixes are unsupported.
 [Verify the Compose archive](#verify-a-download) first. Use a source checkout
 at the matching release tag that includes the Synology builder. Put the
 archive and its `.sha256` file in the checkout root and run Bazel there.

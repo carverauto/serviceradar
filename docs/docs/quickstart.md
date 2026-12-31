@@ -27,14 +27,12 @@ access to GHCR, Docker Hub and Alpine mirrors. Check that loopback port
 `18080` is free and that your SSH account can forward to it.
 
 1. Choose a stable [GitHub release](https://github.com/carverauto/serviceradar/releases).
-   If it includes `ServiceRadar-<version>-0001.spk`, download it and its
-   `.spk.sha256` file, `SHA256SUMS` and `SHA256SUMS.sigstore.json` from that
-   release. [Verify the download](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#verify-a-download)
-   on your workstation. For v1.16.8 and earlier releases without an SPK,
+   [Download and verify the evaluation SPK](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#verify-a-download)
+   on your workstation. For v1.16.8,
    [build it from the verified Compose archive](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#build).
    The SPK has no DSM signature. Keep DSM signature and trust settings intact.
-2. In **Package Center > Manual Install**, select the verified
-   `ServiceRadar-<version>-0001.spk`. Choose and save a password for
+2. In [Package Center > Manual Install](https://github.com/carverauto/serviceradar/blob/staging/build/packaging/synology/README.md#install-and-test),
+   select `ServiceRadar-<version>-0001.spk`. Choose and save a password for
    `root@localhost` in the wizard. Start **ServiceRadar**. Container Manager
    may show stopped setup jobs. Check that they exited successfully.
 3. On your workstation, replace the SSH user and host below. Leave the
