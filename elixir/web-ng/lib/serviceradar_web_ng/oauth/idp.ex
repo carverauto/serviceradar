@@ -83,7 +83,7 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   end
 
   @doc "How the session that holds these identity claims was signed in."
-  @spec auth_method(map()) :: :password | :oidc | :gateway | nil
+  @spec auth_method(map()) :: :password | :passkey | :oidc | :gateway | nil
   def auth_method(claims) when is_map(claims) do
     case claims["service_radar_auth_method"] || claims[:service_radar_auth_method] do
       # GatewayAuth marks the sessions it establishes. One it established before it
@@ -91,6 +91,7 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
       nil when map_size(claims) > 0 -> :gateway
       nil -> :password
       method when method in ["oidc", :oidc] -> :oidc
+      method when method in ["passkey", :passkey] -> :passkey
       method when method in ["password", :password] -> :password
       method when method in ["gateway", :gateway] -> :gateway
       _unknown -> nil

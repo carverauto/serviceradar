@@ -3,9 +3,9 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   Opens, locks and revokes authorization grants.
 
   An MCP grant is shared by all of a user's MCP clients and re-bound on each
-  authorization. It belongs to one kind of sign-in: with a password, or through
-  single sign-on or a gateway. A sign-in of the other kind ends it and gets a
-  grant of its own.
+  authorization. Passwords, passkeys and provider logins have different
+  renewal policies. Changing between them ends the old grant so existing
+  refresh tokens cannot inherit a different policy.
 
   A per-installation client gets a new grant on each sign-in, which replaces that
   installation's previous one, so one grant is one sign-in.
@@ -106,6 +106,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   # A grant belongs to one kind of sign-in. It ends when the other kind follows.
   defp end_other_kind(nil, _user, _idp), do: {:ok, nil}
 
+  defp end_other_kind(%McpOAuthGrant{auth_method: :passkey} = grant, _user, %{auth_method: :passkey}), do: {:ok, grant}
+
+  defp end_other_kind(%McpOAuthGrant{} = grant, _user, %{auth_method: method})
+       when method == :passkey or grant.auth_method == :passkey do
+    with :ok <- close(grant), do: {:ok, nil}
+  end
+
   defp end_other_kind(%McpOAuthGrant{} = grant, user, idp) do
     if SignInRule.from_password?(grant, user) == (idp[:auth_method] == :password),
       do: {:ok, grant},
@@ -125,6 +132,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   defp for_client(%{auth_method: :gateway} = idp, %Client{gateway_auth_method: method}), do: %{idp | auth_method: method}
 
+  defp for_client(%{auth_method: :passkey}, _client), do: %{auth_method: :passkey}
   defp for_client(idp, _client), do: idp
 
   defp lock_active(user, client) do

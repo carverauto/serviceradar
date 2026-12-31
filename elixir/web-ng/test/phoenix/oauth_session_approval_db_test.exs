@@ -34,6 +34,28 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
     %{user: operator()}
   end
 
+  test "browser consent is required on every mobile authorization for passkey and provider sessions", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+
+    for claims <- [%{"service_radar_auth_method" => "passkey"}, @sso] do
+      phone = installation()
+      conn = user |> browser(claims) |> get("/oauth/authorize", phone.params)
+      assert redirected_to(conn) == "/oauth/consent"
+
+      {:ok, view, html} = live(conn, ~p"/oauth/consent")
+      assert html =~ to_string(user.email)
+      assert {:error, {:redirect, %{to: url}}} = render_click(view, "approve", %{})
+      assert {:ok, _tokens} = Server.exchange_code(code_params(code(url), phone))
+
+      next = installation(id: phone.id)
+      repeated = user |> browser(claims) |> get("/oauth/authorize", next.params)
+      assert redirected_to(repeated) == "/oauth/consent"
+      {:ok, _view, html} = live(repeated, ~p"/oauth/consent")
+      assert html =~ to_string(user.email)
+    end
+  end
+
   describe "an app sign-in" do
     test "is approved by a session from after the user's sign-ins were ended, not from before" do
       for claims <- [%{}, @sso] do

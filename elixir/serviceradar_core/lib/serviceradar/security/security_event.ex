@@ -18,6 +18,7 @@ defmodule ServiceRadar.Security.SecurityEvent do
 
   @kinds [
     :login_failed,
+    :passkey,
     :rate_limit_denied,
     :policy_denied,
     :lockout_triggered,

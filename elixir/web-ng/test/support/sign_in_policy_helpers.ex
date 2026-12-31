@@ -34,6 +34,20 @@ defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
     put_loader(fn -> {:ok, settings} end)
   end
 
+  @doc "Configure an invented HTTPS origin for browser passkey policy tests."
+  def configure_passkey_origin do
+    endpoint = ServiceRadarWebNGWeb.Endpoint
+    config = Application.fetch_env!(@app, endpoint)
+    on_exit(fn -> Application.put_env(@app, endpoint, config) end)
+    url = [scheme: "https", host: "monitor.example.org", port: 8443]
+    Application.put_env(@app, endpoint, Keyword.put(config, :url, url))
+  end
+
+  def put_passkey_policy(enabled) do
+    settings = %{mode: :password_only, is_enabled: false, passkeys_enabled: enabled}
+    put_loader(fn -> {:ok, settings} end)
+  end
+
   def put_break_glass(on?), do: Application.put_env(@app, :auth, force_local_login: on?, disable_sso: false)
 
   @doc "Turns the account's own permission for local sign-in on or off."

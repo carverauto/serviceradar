@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
 
   @behaviour ServiceRadarWebNG.OAuth.LocalLoginRule
 
+  alias ServiceRadarWebNG.Auth.LocalPolicy
   alias ServiceRadarWebNG.OAuth.LocalLoginRule
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
 
@@ -90,13 +91,7 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
   """
   @spec local_login_allowed?(map() | struct(), map() | struct() | nil) :: boolean()
   def local_login_allowed?(user, settings) do
-    cond do
-      force_local_login?() -> true
-      is_nil(hashed_password(user)) -> false
-      password_only?(settings) -> true
-      local_login_enabled?(user) -> true
-      true -> false
-    end
+    force_local_login?() or LocalPolicy.allowed?(user, settings)
   end
 
   @doc """
@@ -109,8 +104,7 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
   """
   @spec password_recovery_allowed?(map() | struct(), map() | struct() | nil) :: boolean()
   def password_recovery_allowed?(user, settings) do
-    not is_nil(hashed_password(user)) and
-      (password_only?(settings) or local_login_enabled?(user))
+    LocalPolicy.allowed?(user, settings)
   end
 
   @doc """
@@ -134,15 +128,7 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
   They do when SSO is disabled or the mode is `:password_only`.
   """
   @spec password_only?(term()) :: boolean()
-  def password_only?(%{is_enabled: false}), do: true
-  def password_only?(%{mode: :password_only}), do: true
-  def password_only?(_settings), do: false
-
-  defp hashed_password(%{hashed_password: hashed_password}), do: hashed_password
-  defp hashed_password(_), do: nil
-
-  defp local_login_enabled?(%{local_login_enabled: true}), do: true
-  defp local_login_enabled?(_), do: false
+  defdelegate password_only?(settings), to: LocalPolicy
 
   defp auth_config(key, default) do
     @app

@@ -22,7 +22,7 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  @auth_methods [:oidc, :password, :gateway]
+  @auth_methods [:oidc, :password, :passkey, :gateway]
   @mcp_manage_check {ActorHasPermission, permission: Constants.mcp_manage_permission()}
   @auth_manage_check {ActorHasPermission, permission: Constants.auth_manage_permission()}
   @mobile_client "serviceradar-mobile"

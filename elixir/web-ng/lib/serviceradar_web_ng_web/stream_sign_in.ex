@@ -91,7 +91,8 @@ defmodule ServiceRadarWebNGWeb.StreamSignIn do
     end
   end
 
-  defp permitted(user_id, %{auth_method: :password} = sign_in), do: decide(user_id, &SignInRule.session(sign_in, &1, &2))
+  defp permitted(user_id, %{auth_method: method} = sign_in) when method in [:password, :passkey],
+    do: decide(user_id, &SignInRule.session(sign_in, &1, &2))
 
   defp permitted(_user_id, _sign_in), do: :ok
 

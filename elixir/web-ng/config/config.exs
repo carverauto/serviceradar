@@ -61,8 +61,21 @@ config :esbuild,
 config :logger, :default_handler, formatter: {ServiceRadar.Logging.ConsoleFormatter, %{}}
 
 # The credentials API receives provider-specific material under `values`.
-# Filter the entire envelope before Phoenix formats request parameters.
-config :phoenix, :filter_parameters, ["password", "token", "secret", "values"]
+# Passkey requests also carry private device labels and credential proofs.
+# Filter them before Phoenix formats request parameters.
+config :phoenix, :filter_parameters, [
+  "password",
+  "token",
+  "secret",
+  "values",
+  "credential",
+  "label",
+  "clientDataJSON",
+  "attestationObject",
+  "authenticatorData",
+  "signature",
+  "userHandle"
+]
 
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason

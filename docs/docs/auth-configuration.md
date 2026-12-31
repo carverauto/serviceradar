@@ -186,6 +186,81 @@ In this mode, web-ng verifies the gateway JWT signature and required identity cl
 
 Gateway JWTs must include the mapped `email` and `sub` claims. New users are JIT-provisioned with the viewer role by default when they first access ServiceRadar through the gateway.
 
+## Local Passkeys
+
+Passkeys are off by default. They work on the web and in the system browser
+that handles mobile sign-in. Mobile users still review the account and
+approve each installation. The browser or passkey provider stores the private
+key. ServiceRadar stores the public credential and its verification state.
+
+### Enable Passkeys
+
+1. Apply the database migration and upgrade every Core and Web-NG node
+   before enabling the feature. Verify that password recovery, SSO and
+   mobile session revocation work.
+2. Configure the public HTTPS URL for Web-NG with a DNS hostname. The
+   hostname is the relying party ID. Use the exact configured origin,
+   including any nonstandard HTTPS port, in the browser. Every device
+   needs to trust the certificate chain for that hostname. For a private
+   CA, distribute trust to the phone and its browser through the normal
+   device management process. IP addresses do not support this option.
+3. With `settings.auth.manage`, open **Settings -> Authentication** and
+   enable **Allow passkeys for local accounts**.
+
+An active local user needs a password and permission to sign in locally.
+An account linked to an identity provider cannot use a local passkey,
+even if it still has a password. Emergency password access grants no
+extra passkey rights. Unsupported browsers retain the usual sign-in choices.
+
+### Enroll And Recover
+
+In **Settings -> Profile -> Passkeys**, name the passkey and confirm your
+current password. Choose **Add passkey** and complete the device prompt.
+Use a browser that supports WebAuthn JSON conversion and an authenticator
+that supports discoverable credentials and user verification. If the prompt
+expires or you cancel it, start again.
+
+On your next visit, choose **Sign in with a passkey** and verify your
+identity on the device. Cancelling the prompt leaves the other sign-in
+choices available. For mobile access, review and approve the installation
+in the system browser before returning to the app.
+
+Use **Rename** or **Remove** on your own entries in Profile. An administrator
+with `settings.auth.manage` can open an account in **Settings -> Users**
+and choose **Remove all passkeys**. Changing or resetting the local password
+also removes all registered passkeys and cancels pending enrollments. Use
+the normal password recovery process if you lose your authenticator.
+
+One passkey can sync to several devices. Removing a passkey prevents new
+sign-ins with it. Also revoke a lost phone under **Settings -> Personal ->
+Mobile Devices** to end its existing authorization.
+
+### Browser API And Rollback
+
+Use JSON with the interactive browser session and send the CSRF token in
+`X-CSRF-Token` for mutations. Passkey prompts require the configured origin.
+Each challenge expires after two minutes and can be used once. Starting a
+new prompt supersedes the previous prompt of that kind in the same session.
+
+| Operation | Endpoint |
+| --- | --- |
+| List your passkeys | `GET /api/v1/user/passkeys` |
+| Start enrollment with your password and a label | `POST /api/v1/user/passkeys/registration/options` |
+| Submit the new credential | `POST /api/v1/user/passkeys/registration/finish` |
+| Rename or remove your passkey | `PATCH` or `DELETE /api/v1/user/passkeys/:id` |
+| Read or change the administrator policy | `GET` or `PUT /api/v1/auth/passkey-policy` |
+| Clear a user's passkeys as an administrator | `DELETE /api/v1/users/:id/passkeys` |
+| Start or finish browser sign-in | `POST /auth/passkeys/options` or `POST /auth/passkeys/finish` |
+
+Both options responses contain `publicKey`. Submit the browser's
+`PublicKeyCredential.toJSON()` result as `credential` at the matching finish
+endpoint. Sign-in returns a local `redirect_to` path.
+
+To suspend use, disable **Allow passkeys for local accounts**. This blocks
+enrollment, new sign-ins, approvals and token renewal through passkeys.
+Saved credentials remain available for removal. Keep software that can read
+the stored `passkey` authentication method on all nodes during rollback.
+
 ## Mobile Sign-In
 
 The ServiceRadar app for iOS and Android signs in through the phone's browser,

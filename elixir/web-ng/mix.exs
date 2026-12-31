@@ -188,6 +188,9 @@ defmodule ServiceRadarWebNG.MixProject do
       # Guardian - JWT token management (replacing AshAuthentication tokens)
       {:guardian, "~> 2.3"},
 
+      # Server-side WebAuthn option generation and verification
+      {:erl_webauthn, "~> 1.0.0"},
+
       # Ueberauth - OAuth2/OIDC authentication strategies
       {:ueberauth, "~> 0.10"},
       {:ueberauth_oidcc, "~> 0.4"},

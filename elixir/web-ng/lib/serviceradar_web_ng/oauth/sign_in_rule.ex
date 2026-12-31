@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNG.OAuth.SignInRule do
   @moduledoc """
-  Whether a sign-in with a password may open an authorization grant or go on
-  under one.
+  Whether a local sign-in may open or continue an authorization grant.
+
+  Passkeys require persisted eligibility. The emergency password switch
+  never authorizes a passkey session or renews a passkey grant.
 
   The configured `ServiceRadarWebNG.OAuth.LocalLoginRule` decides who may sign in
   with a password, here as on the web forms. A grant that came from such a sign-in
@@ -13,6 +15,7 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
 
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.Auth.Passkeys
   alias ServiceRadarWebNG.OAuth.LocalLoginRule
 
   @doc "The settings to decide with. Read them before a transaction: a cache miss reads the database."
@@ -21,11 +24,14 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
 
   @doc "Decides for the browser session a user authorizes a client from."
   @spec session(map(), User.t(), LocalLoginRule.settings()) :: LocalLoginRule.decision()
+  def session(%{auth_method: :passkey}, user, settings), do: Passkeys.decide(user, settings)
   def session(%{auth_method: :password}, user, settings), do: rule().decide(user, settings)
   def session(_idp, _user, _settings), do: :allow
 
   @doc "Decides for a grant that tokens are about to be issued under."
   @spec grant(McpOAuthGrant.t(), User.t(), LocalLoginRule.settings()) :: LocalLoginRule.decision()
+  def grant(%McpOAuthGrant{auth_method: :passkey}, user, settings), do: Passkeys.decide(user, settings)
+
   def grant(%McpOAuthGrant{} = grant, user, settings) do
     if from_password?(grant, user), do: rule().decide(user, settings), else: :allow
   end

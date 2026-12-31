@@ -77,6 +77,55 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     assert {:ok, _tokens} = refresh(tokens.refresh_token)
   end
 
+  test "switching to a passkey replaces just the previous installation grant", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    phone = installation()
+    {original, previous} = sign_in(user, phone)
+    {other, other_tokens} = sign_in(user, installation())
+
+    {replacement, tokens} = sign_in(user, installation(id: phone.id), %{auth_method: :passkey})
+
+    assert reload(original).revoked_at
+    assert refresh(previous.refresh_token) == {:error, :invalid_grant}
+    refute reload(other).revoked_at
+    assert {:ok, _} = refresh(other_tokens.refresh_token)
+    assert replacement.auth_method == :passkey
+    assert {replacement.idp_sid, replacement.idp_iss, replacement.idp_refresh_token} == {nil, nil, nil}
+    assert {:ok, _} = refresh(tokens.refresh_token)
+  end
+
+  test "a passkey approval cannot be exchanged after policy is disabled", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    phone = installation()
+    {:ok, grant, url} = Server.complete_authorization(user, phone.params, %{auth_method: :passkey})
+    assert grant.auth_method == :passkey
+
+    put_passkey_policy(false)
+    put_break_glass(true)
+    assert Server.exchange_code(code_params(code(url), phone)) == {:error, :invalid_grant}
+    assert reload(grant).revoked_at
+
+    assert Server.complete_authorization(user, installation().params, %{auth_method: :passkey}) ==
+             {:error, :local_login_denied}
+  end
+
+  test "passkey renewal requires current policy and keeps the grant on a settings failure", %{user: user} do
+    configure_passkey_origin()
+    put_passkey_policy(true)
+    {grant, tokens} = sign_in(user, installation(), %{auth_method: :passkey})
+    put_auth_mode({:error, :unavailable})
+    assert refresh(tokens.refresh_token) == {:error, :temporarily_unavailable}
+    refute reload(grant).revoked_at
+
+    put_passkey_policy(true)
+    assert {:ok, rotated} = refresh(tokens.refresh_token)
+    put_passkey_policy(false)
+    assert refresh(rotated.refresh_token) == {:error, :invalid_grant}
+    assert reload(grant).revoked_at
+  end
+
   test "a code is exchanged only while its account may use a password", %{user: user} do
     phone = installation()
     {:ok, grant, url} = Server.complete_authorization(user, phone.params, %{auth_method: :password})

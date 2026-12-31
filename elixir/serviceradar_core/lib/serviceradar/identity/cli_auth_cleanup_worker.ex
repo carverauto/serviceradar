@@ -2,7 +2,7 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
   @moduledoc """
   Daily cleanup for the RFC 8628 CLI device-code flow.
 
-  Four jobs, all running off the same scheduled invocation:
+  Five jobs, all running off the same scheduled invocation:
 
   1. **Expire stale device authorizations** — `:pending` rows whose
      `expires_at` is in the past flip to `:expired`. The token endpoint
@@ -21,6 +21,8 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
   4. **Delete expired IdP token claims** -- `oauth_idp_token_claims` rows
      whose `expires_at` is in the past.
 
+  5. **Delete expired passkey challenges** left by abandoned browser prompts.
+
   Reschedules itself to run again 24 hours later. The `unique`
   constraint on the worker prevents double-scheduling.
   """
@@ -37,6 +39,7 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
   alias ServiceRadar.Identity.CliSession
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Identity.OAuthIdpTokenClaim
+  alias ServiceRadar.Identity.PasskeyChallenge
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
 
@@ -73,7 +76,8 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
     expire_active_cli_sessions(now)
     delete_old_device_authorizations(retention_cutoff)
     delete_old_cli_sessions(retention_cutoff)
-    delete_expired_idp_token_claims(now)
+    delete_expired(OAuthIdpTokenClaim, now)
+    delete_expired(PasskeyChallenge, now)
     schedule_next()
 
     :ok
@@ -189,9 +193,9 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
     end
   end
 
-  defp delete_expired_idp_token_claims(now) do
+  defp delete_expired(resource, now) do
     result =
-      OAuthIdpTokenClaim
+      resource
       |> Ash.Query.filter(expr(expires_at <= ^now))
       |> Ash.bulk_destroy(:destroy, %{},
         actor: SystemActor.system(:cli_auth_cleanup),
@@ -200,8 +204,11 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
       )
 
     case result do
-      %Ash.BulkResult{status: :success} -> :ok
-      %Ash.BulkResult{errors: errors} -> log_warning("delete expired IdP token claims", errors)
+      %Ash.BulkResult{status: :success} ->
+        :ok
+
+      %Ash.BulkResult{errors: errors} ->
+        log_warning("delete expired #{inspect(resource)}", errors)
     end
   end
 

@@ -4,8 +4,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
   import ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySchemas, only: [dashboard_source: 0, ref: 1, uuid: 0]
 
   alias ServiceRadarWebNGWeb.ListLimit
+  alias ServiceRadarWebNGWeb.OpenAPI.PasskeySpec
 
-  def paths do
+  def paths, do: Map.merge(identity_paths(), PasskeySpec.paths())
+
+  defp identity_paths do
     %{
       "/api/v1/cli-sessions" => %{
         "get" =>
@@ -380,7 +383,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySpec do
     }
   end
 
-  defdelegate schemas(), to: ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySchemas
+  def schemas do
+    Map.merge(ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySchemas.schemas(), PasskeySpec.schemas())
+  end
 
   defp op(summary, tag, opts) do
     status = Keyword.get(opts, :status, "200")

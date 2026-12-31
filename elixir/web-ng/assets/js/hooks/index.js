@@ -45,6 +45,7 @@ const terminalLibraries = () => [
 // Monaco) load on demand; //elixir/web-ng/assets:app_js_budget_test holds the
 // size of everything imported above. The hooks on /cameras stay static so live
 // video never waits for a second download.
+const Passkeys = lazyHook(() => import("./Passkeys"))
 const CameraArchivePlayer = lazyHook(() => import("./CameraArchivePlayer"))
 const CameraTimelinePlayer = lazyHook(() => import("./CameraTimelinePlayer"))
 const DashboardBuilderCanvas = lazyHook(() => import("./DashboardBuilderCanvas"), {events: ["clear_canvas_draft"]})
@@ -100,6 +101,7 @@ const GodViewBinaryStream = lazyHook(() => import("./god_view/GodViewBinaryStrea
 })
 
 export default {
+  Passkeys,
   AllMetadataCard,
   BulkEditTagsToggle,
   CameraArchivePlayer,

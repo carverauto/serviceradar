@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNG.OAuth.MobileDevices do
           id: Ash.UUID.t(),
           name: String.t() | nil,
           user_email: String.t() | nil,
-          auth_method: :password | :oidc,
+          auth_method: :password | :passkey | :oidc,
           signed_in_at: DateTime.t(),
           last_used_at: DateTime.t() | nil,
           status: :active | :expired | :revoked

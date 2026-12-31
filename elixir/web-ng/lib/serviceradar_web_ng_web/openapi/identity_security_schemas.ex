@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySchemas do
             "id" => uuid(),
             "client_id" => %{"type" => "string"},
             "scope" => %{"type" => "string"},
-            "auth_method" => %{"type" => "string", "enum" => ["oidc", "password", "gateway"]},
+            "auth_method" => %{"type" => "string", "enum" => ["oidc", "password", "passkey", "gateway"]},
             "status" => %{"type" => "string", "enum" => ["active", "revoked"]},
             "inserted_at" => datetime(false),
             "last_used_at" => datetime(true),
@@ -64,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.IdentitySecuritySchemas do
             "id" => uuid(),
             "name" => %{"type" => "string", "nullable" => true},
             "user_email" => %{"type" => "string", "nullable" => true},
-            "auth_method" => %{"type" => "string", "enum" => ["oidc", "password"]},
+            "auth_method" => %{"type" => "string", "enum" => ["oidc", "password", "passkey"]},
             "signed_in_at" => datetime(false),
             "last_used_at" => datetime(true),
             "status" => %{"type" => "string", "enum" => ["active", "expired", "revoked"]}

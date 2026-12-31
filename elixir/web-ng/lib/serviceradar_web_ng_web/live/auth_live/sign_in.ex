@@ -9,9 +9,11 @@ defmodule ServiceRadarWebNGWeb.AuthLive.SignIn do
   """
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadarWebNG.Auth.Passkeys
   alias ServiceRadarWebNG.OAuth.AuthorizationRequest
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
+  alias ServiceRadarWebNGWeb.PasskeyComponents
 
   @impl true
   def render(assigns) do
@@ -36,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.AuthLive.SignIn do
           <h1 class="text-xl font-semibold text-sr-ink">Sign in to your account</h1>
         </div>
 
+        <PasskeyComponents.sign_in :if={@passkey_origin} origin={@passkey_origin} />
         <%= case @auth_mode do %>
           <% :passive_proxy -> %>
             <.proxy_mode_message force_local_login={@force_local_login} form={@form} />
@@ -199,9 +202,19 @@ defmodule ServiceRadarWebNGWeb.AuthLive.SignIn do
      assign(socket,
        form: form,
        auth_mode: auth_mode,
+       passkey_origin: passkey_origin(socket),
        force_local_login: LoginPolicy.force_local_login?(),
        disable_sso: LoginPolicy.disable_sso?()
      )}
+  end
+
+  defp passkey_origin(socket) do
+    with true <- connected?(socket),
+         {:ok, origin} <- Passkeys.availability() do
+      origin
+    else
+      _ -> nil
+    end
   end
 
   defp get_auth_mode do
