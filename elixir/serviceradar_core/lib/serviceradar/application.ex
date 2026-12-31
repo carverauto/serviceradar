@@ -113,6 +113,7 @@ defmodule ServiceRadar.Application do
 
         # Passive visibility rollup cache (shared ETS, lock-free reads)
         ServiceRadar.Inventory.PassiveVisibility.Cache,
+        Children.passive_change_detector_task_supervisor_child(),
 
         # Applies stored warehouse retention; subscribes to setting changes, so
         # it starts after PubSub.

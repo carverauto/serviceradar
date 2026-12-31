@@ -174,6 +174,13 @@ defmodule ServiceRadar.Application.Children do
     {Task.Supervisor, name: ServiceRadar.EndpointInventoryIngestor.TaskSupervisor}
   end
 
+  def passive_change_detector_task_supervisor_child do
+    {Task.Supervisor,
+     name: ServiceRadar.Inventory.PassiveChangeDetector.TaskSupervisor,
+     max_children:
+       Application.get_env(:serviceradar_core, :passive_change_detector_max_concurrency, 8)}
+  end
+
   def endpoint_inventory_ingestor_queue_child do
     ServiceRadar.Inventory.EndpointInventoryIngestorQueue
   end
