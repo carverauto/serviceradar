@@ -40,13 +40,8 @@ pub struct Config {
     pub flow_attribution_ipc_batch: bool,
     #[serde(default = "default_external_flow_match_window_ms")]
     pub external_flow_match_window_ms: u32,
-    /// The address of the host netprobe runs on, stamped by the agent.
-    ///
-    /// Not derivable here: netprobe has no notion of "the" host address, and
-    /// picking one off a capture interface would be a guess that disagrees with
-    /// the identity the agent reports under. Empty means the payloads that need
-    /// a subject -- DPI endpoint selection, the process snapshot -- cannot name
-    /// one, and are not emitted rather than emitted against a guess.
+    /// Agent-supplied host address. See VisibilityAgentConfig.collector_ip
+    /// in netprobe.proto for behavior when this is empty.
     #[serde(default)]
     pub collector_ip: String,
 }

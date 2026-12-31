@@ -1013,22 +1013,9 @@ type VisibilityAgentConfig struct {
 	ExternalFlowMatchWindowMs    uint32                 `protobuf:"varint,42,opt,name=external_flow_match_window_ms,json=externalFlowMatchWindowMs,proto3" json:"external_flow_match_window_ms,omitempty"`
 	FlowAttributionIpcBatch      bool                   `protobuf:"varint,43,opt,name=flow_attribution_ipc_batch,json=flowAttributionIpcBatch,proto3" json:"flow_attribution_ipc_batch,omitempty"`
 	EmitRawFlowAttributionEvents bool                   `protobuf:"varint,44,opt,name=emit_raw_flow_attribution_events,json=emitRawFlowAttributionEvents,proto3" json:"emit_raw_flow_attribution_events,omitempty"`
-	// The address of the host netprobe is running on, stamped by the agent from
-	// its own configuration.
-	//
-	// netprobe cannot work this out for itself -- it has no notion of "the" host
-	// address, and picking one from a capture interface would be a guess that
-	// disagrees with the identity the agent already reports under. Two things need
-	// it, and both are wrong without it:
-	//
-	//   * DPI subject selection. A DPI event has two endpoints and the device is a
-	//     choice between them; the collector's own address wins when it is either
-	//     one. Core cannot make that choice (it has no attested collector address),
-	//     so netprobe must, before it sends.
-	//   * The process snapshot's subject, which IS this host.
-	//
-	// Empty means neither can be done and the affected payloads are not emitted,
-	// rather than emitted against a guessed subject.
+	// The agent supplies the collector address because a capture interface
+	// may not identify the host. See DpiEventBatch.subject_ips for DPI selection.
+	// An empty address disables process snapshots but still allows DPI events.
 	CollectorIp   string `protobuf:"bytes,48,opt,name=collector_ip,json=collectorIp,proto3" json:"collector_ip,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4991,17 +4978,14 @@ type DpiEventBatch struct {
 	BatchStartUnixNano int64                  `protobuf:"varint,2,opt,name=batch_start_unix_nano,json=batchStartUnixNano,proto3" json:"batch_start_unix_nano,omitempty"`
 	BatchEndUnixNano   int64                  `protobuf:"varint,3,opt,name=batch_end_unix_nano,json=batchEndUnixNano,proto3" json:"batch_end_unix_nano,omitempty"`
 	DroppedSinceLast   uint32                 `protobuf:"varint,4,opt,name=dropped_since_last,json=droppedSinceLast,proto3" json:"dropped_since_last,omitempty"`
-	// The device each event describes, chosen by netprobe, positionally aligned
-	// with `events`.
+	// One subject per event, in order, preserving the original packet direction.
+	// For gnmi.candidate, the ClientHello destination is the candidate server.
+	// Core uses destination_ip even if a legacy producer chose another subject
+	// or omitted it, and skips the event if the destination is blank.
 	//
-	// A DPI event has TWO endpoints and the device is a choice between them: the
-	// collector's own address wins when it is either one. Only netprobe can make
-	// that choice, because only netprobe knows its own address -- core has none
-	// attested. Carried alongside rather than by rewriting `source_ip`, so the
-	// packet's actual direction is not falsified to smuggle a decision through it.
-	//
-	// An empty entry means netprobe could not choose, and core falls back to
-	// source-then-destination.
+	// For other protocols, netprobe prefers collector_ip when it matches either
+	// endpoint, then source_ip, then destination_ip. Core lacks the collector
+	// address and uses source then destination for missing or blank entries.
 	SubjectIps    []string `protobuf:"bytes,5,rep,name=subject_ips,json=subjectIps,proto3" json:"subject_ips,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
