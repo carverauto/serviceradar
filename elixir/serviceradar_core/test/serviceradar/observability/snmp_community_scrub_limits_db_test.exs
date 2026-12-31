@@ -5,7 +5,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubLimitsDBTest do
 
   import ServiceRadar.TestSupport.SnmpCommunityScrubFixtures
 
+  alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Observability.SnmpCommunityScrub.Page
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Postgres
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
   alias ServiceRadar.TestSupport
 
@@ -46,6 +48,38 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubLimitsDBTest do
       assert {:ok, rows, _next, _part} = read.(target, 4, [])
       assert Ecto.UUID.load!(ids[name]) in Enum.map(rows, & &1.id)
     end
+  end
+
+  test "the first statement timeout stops a page of CNPG updates" do
+    target = Enum.find(Target.all(false), &(&1.name == "cnpg.logs"))
+    ids = for _ <- 1..2, do: @text |> insert_log!(nil) |> Ecto.UUID.load!()
+    cursor = {~N[2026-01-05 10:00:00], nil}
+    assert {:ok, rows, _, _} = Page.read(target, {:copies, []}, cursor, 3_600, 1, [])
+
+    changes = for row <- rows, row.id in ids, do: {row, %{row.columns | "body" => "clean"}}
+    assert length(changes) == 2
+    blocked = %{target | id: "COALESCE((#{@endless})::uuid, id)"}
+
+    assert {:error, {:too_long, 0}} = Postgres.update(blocked, changes, statement_ms: 200)
+  end
+
+  test "a failed warehouse read waits for an outage but ends incomplete on refusal" do
+    job = insert_job_at!("starrocks.logs")
+    versions = Enum.map(Schema.migrations(), &[&1.version])
+
+    attempt = fn reason ->
+      query = fn
+        "SELECT version" <> _ -> {:ok, versions}
+        _ -> {:error, reason}
+      end
+
+      run(job, @later, warehouse?: true, warehouse_query: query)
+    end
+
+    assert {:snooze, 300} = attempt.(:unavailable)
+    assert {:cancel, result} = attempt.(:refused)
+    assert result =~ "starrocks.logs"
+    assert result =~ "incomplete"
   end
 
   test "counts a row whose text is too large for a pattern, and goes on" do

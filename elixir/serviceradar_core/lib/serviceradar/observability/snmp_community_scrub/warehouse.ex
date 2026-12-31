@@ -6,9 +6,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   partial-update Stream Load is an upsert: for a row that retention dropped since
   it was read, it would store a new, nearly empty one.
 
-  StarRocks has no bind parameters and can log statements, so no statement holds
-  a community that the job knows: rows are found by marker or by the words around a
-  community, and an update carries redacted text only.
+  StarRocks can log SQL. Find rows by markers or by words around a community.
+  For each edited value send only substring offsets and a fixed mask. This keeps
+  other communities in the same row out of statements across pages and retries.
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
@@ -17,10 +17,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   alias ServiceRadar.Analytics.StarRocks.Schema
   alias ServiceRadar.Analytics.StarRocks.SchemaMigrator
   alias ServiceRadar.Analytics.StarRocks.StreamLoad
-  alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Filter
   alias ServiceRadar.Observability.SnmpCommunityScrub.Page
-  alias ServiceRadar.Observability.SnmpCommunityScrub.Target
+  alias ServiceRadar.Observability.SnmpCommunityScrub.WarehouseMask
 
   @max_statement_bytes 1_048_576
   @conditions 50
@@ -109,10 +108,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   warehouse does not take.
   """
   def update(target, changes, opts) do
-    {safe, unsafe} =
-      Enum.split_with(changes, fn {row, columns} -> safe_write?(target, row, columns, opts) end)
-
-    refused = Enum.map(unsafe, &elem(&1, 0))
+    {safe, refused} =
+      Enum.reduce(changes, {[], []}, fn {row, columns}, {safe, refused} ->
+        case expressions(target.columns, row.columns, columns) do
+          {:ok, edits} -> {[{row, edits} | safe], refused}
+          :refused -> {safe, [row | refused]}
+        end
+      end)
 
     case safe do
       [] ->
@@ -120,6 +122,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
 
       safe ->
         safe
+        |> Enum.reverse()
         |> Enum.chunk_while({[], 0}, &chunk/2, &{:cont, Enum.reverse(elem(&1, 0)), nil})
         |> then(&update_chunks(target, &1, opts))
         |> case do
@@ -129,16 +132,17 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
     end
   end
 
-  defp safe_write?(target, row, columns, opts) do
-    json = Target.json_columns(target)
-    group_names = Keyword.get(opts, :group_names, [])
-    changed = for {name, _type} <- target.columns, columns[name] != row.columns[name], do: name
-    emitted = Map.take(columns, changed)
-    {redacted, _trap_texts} = StoredTrapRedaction.redact(emitted, json)
+  defp expressions(columns, original, clean) do
+    for {name, type} <- columns, original[name] != clean[name], reduce: {:ok, %{}} do
+      {:ok, edits} ->
+        case WarehouseMask.expression(name, original[name], clean[name], type) do
+          {:ok, sql} -> {:ok, Map.put(edits, name, sql)}
+          :refused -> :refused
+        end
 
-    redacted == emitted and
-      not StoredTrapRedaction.withheld?(emitted, redacted) and
-      StoredTrapRedaction.checked_columns?(columns, changed, json, row.origin, group_names)
+      :refused ->
+        :refused
+    end
   end
 
   defp chunk({_row, columns} = change, {chunk, bytes}) do
@@ -158,6 +162,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
           written = result.written + more.written
           {:cont, {:ok, %{result | written: written, refused: more.refused ++ result.refused}}}
 
+        {:error, {:too_long, written}} ->
+          {:halt, {:error, {:too_long, result.written + written}}}
+
         {:error, _reason} = error ->
           {:halt, error}
       end
@@ -165,18 +172,21 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   end
 
   # A refused statement is halved, so that one row does not hold up the others and a few
-  # statements find it. So is one that takes too long.
+  # statements find it. A timeout instead stops the whole page, including sibling chunks.
   defp update_chunk(target, chunk, opts) do
     count = length(chunk)
 
-    case query(update_sql(target, chunk), opts) do
+    case Page.write_statement(opts, fn -> query(update_sql(target, chunk), opts) end) do
       {:ok, _rows} ->
         {:ok, %{written: count, refused: []}}
 
-      {:error, reason} when reason in [:refused, :too_long] and count == 1 ->
+      {:error, :too_long} ->
+        {:error, {:too_long, 0}}
+
+      {:error, :refused} when count == 1 ->
         {:ok, %{written: 0, refused: Enum.map(chunk, &elem(&1, 0))}}
 
-      {:error, reason} when reason in [:refused, :too_long] and count > 1 ->
+      {:error, :refused} ->
         {first, second} = Enum.split(chunk, div(count, 2))
         update_chunks(target, [first, second], opts)
 
@@ -190,14 +200,14 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Warehouse do
   defp update_sql(target, chunk) do
     changed =
       for {name, _type} <- target.columns,
-          Enum.any?(chunk, fn {row, columns} -> columns[name] != row.columns[name] end),
+          Enum.any?(chunk, fn {_row, edits} -> Map.has_key?(edits, name) end),
           do: name
 
     sets =
       Enum.map_join(changed, ", ", fn name ->
         cases =
-          for {row, columns} <- chunk, columns[name] != row.columns[name] do
-            " WHEN #{key(target, row)} THEN #{literal(columns[name])}"
+          for {row, edits} <- chunk, Map.has_key?(edits, name) do
+            " WHEN #{key(target, row)} THEN #{edits[name]}"
           end
 
         "`#{name}` = CASE#{cases} ELSE `#{name}` END"

@@ -3,6 +3,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
 
   alias ServiceRadar.Observability.SnmpCommunityScrub.Pass
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
+  alias ServiceRadar.Observability.SnmpCommunityScrub.Warehouse
 
   # Every value below is invented.
   @community "example-value"
@@ -40,7 +41,13 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
       end
     end
 
-    def update(_target, changes, opts) do
+    def update(target, changes, opts) do
+      if opts[:warehouse_query],
+        do: Warehouse.update(target, changes, opts),
+        else: write_rows(changes, opts)
+    end
+
+    defp write_rows(changes, opts) do
       none = %{written: 0, missed: [], refused: []}
 
       # Row by row, as in CNPG: what was written before an outage stays written.
@@ -281,6 +288,52 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.PassTest do
     assert bodies(opts) == [@text <> "[REDACTED]", @text <> "[REDACTED]"]
     assert [_, cleaned_second] = Store.rows(opts)
     assert Jason.decode!(cleaned_second.columns["attributes"])["note"] == @text <> "[REDACTED]"
+  end
+
+  test "a timed-out warehouse page checkpoints a smaller retry before sending another write" do
+    rows = for n <- 1..8, do: row(n, "SNMP community: example-test", nil)
+    opts = [rows: store!(rows), page_rows: 8, warehouse_query: &write_timeout/1]
+    read = Pass.new_position() |> Pass.resume(targets(), @before, opts) |> step()
+    position = read |> step() |> Pass.position() |> Jason.encode!() |> Jason.decode!()
+
+    assert_received :attempt
+    refute_received :attempt
+    assert %{"time" => nil, "id" => nil, "unresolved" => 0} = position
+    retry = position |> Pass.resume(targets(), @before, opts) |> step()
+    assert length(retry.page.rows) in 1..7
+    assert hd(retry.page.rows).id == id(1)
+
+    assert {:ended, %{"changed" => 0, "unresolved" => 8}} = run_steps(retry)
+    assert {:ended, %{"changed" => 8}} = run(Keyword.delete(opts, :warehouse_query))
+    assert bodies(opts) == List.duplicate("SNMP community: [REDACTED]", 8)
+  end
+
+  test "a sweep retries the same copies after a write timeout without losing the source" do
+    text = "unit 7 sent #{@community} today"
+    copies = for n <- 1..4, do: row(n, text, nil)
+    opts = [rows: store!(copies ++ [row(86_401, text, trap())]), page_rows: 4]
+    slow = [warehouse_query: &write_timeout/1] ++ opts
+
+    source =
+      Pass.new_position()
+      |> Pass.resume(targets(), @before, slow)
+      |> Stream.iterate(&step/1)
+      |> Enum.find(&match?(%{page: %{next: :done, trap_texts: [_ | _]}}, &1))
+
+    position = source |> step() |> Pass.position() |> Jason.encode!() |> Jason.decode!()
+    assert_received :attempt
+    refute_received :attempt
+    assert %{"sweep" => %{"time" => nil, "id" => nil, "left" => 0}} = position
+    assert {:ended, %{"changed" => 0, "unresolved" => 5}} = run(slow, position)
+    assert bodies(opts) == List.duplicate(text, 5)
+
+    assert {:ended, %{"changed" => 5, "unresolved" => 0}} = run(opts, position)
+    assert bodies(opts) == List.duplicate("unit 7 sent [REDACTED] today", 5)
+  end
+
+  defp write_timeout(_sql) do
+    send(self(), :attempt)
+    {:error, :too_long}
   end
 
   test "advances past a persistent minimum-size read timeout and reports incomplete coverage" do

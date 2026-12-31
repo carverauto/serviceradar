@@ -1,10 +1,7 @@
 defmodule ServiceRadarWebNG.SRQL do
   @moduledoc """
-  SRQL (ServiceRadar Query Language) module.
-
-  The Rust NIF compiles validated queries to parameterized SQL, fleet read plans,
-  or scoped provider read plans. SQL runs through Ecto adapters; agent extension
-  fleets use scoped Ash reads; optional provider entities execute through
+  Runs validated ServiceRadar queries. The Rust NIF produces parameterized SQL
+  for Ecto, scoped fleet reads for Ash, or provider plans for
   `ServiceRadarWebNG.SRQL.Provider`.
   """
 

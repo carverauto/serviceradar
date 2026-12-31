@@ -33,7 +33,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
   Some rows can hold a community, but nothing tells whether they do: the trap whose
   text or group key they repeat is no longer stored, or a text is too large to read.
   If verification leaves unchecked or unwritten rows, the job reports their
-  counts and ends as cancelled. Reapplying the migration enqueues a new job.
+  counts and ends as cancelled. A permanent read failure or repeated timeouts
+  reading the alert rules or routes also cancel the job with incomplete coverage.
+  Reapplying the migration enqueues a new job.
 
   ## Load and restarts
 
@@ -66,6 +68,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
   @rpc_timeout_ms 5_000
   @settle_seconds 3_600
   @retry_seconds 300
+  @settings_attempts 3
   @unresolved_seconds 86_400
   @run_ms 600_000
   # A finished sweep for copies is worth the rows that can be written after it.
@@ -96,8 +99,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
          {:ok, job} <- check_nodes(job, now, opts),
          :ok <- settled(job, now),
          :ok <- warehouse_ready(opts),
-         {:ok, names} <- read(&Postgres.group_names/1, "the alert rules", opts),
-         {:ok, templates} <- read(&Postgres.key_templates/1, "the notification routes", opts) do
+         {:ok, names} <- read(job, &Postgres.group_names/1, "the alert rules", opts),
+         {:ok, templates} <- read(job, &Postgres.key_templates/1, "the notification routes", opts),
+         {:ok, job} <- checkpoint(job, Map.delete(job.args, "settings_timeouts")) do
       work(job, Keyword.merge(opts, group_names: names, key_templates: templates))
     end
   end
@@ -160,11 +164,34 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
     end
   end
 
-  defp read(settings, name, opts) do
-    with {:error, reason} <- settings.(opts) do
-      Logger.warning("SNMP community scrub waits: #{name} failed with #{reason}")
-      {:snooze, @retry_seconds}
+  # Unlike table scans, these reads cannot be retried with a smaller range.
+  defp read(job, settings, name, opts) do
+    attempts = Map.get(job.args, "settings_timeouts", 0) + 1
+
+    case settings.(opts) do
+      {:error, :too_long} when attempts < @settings_attempts ->
+        with {:ok, _job} <- checkpoint(job, Map.put(job.args, "settings_timeouts", attempts)) do
+          Logger.warning("SNMP community scrub waits: reading #{name} timed out")
+          {:snooze, @retry_seconds}
+        end
+
+      {:error, reason} ->
+        read_failed(name, reason)
+
+      {:ok, _values} = result ->
+        result
     end
+  end
+
+  defp read_failed(name, :unavailable) do
+    Logger.warning("SNMP community scrub waits: #{name} is unavailable")
+    {:snooze, @retry_seconds}
+  end
+
+  defp read_failed(name, reason) do
+    result = "coverage incomplete: reading #{name} failed with #{reason}"
+    Logger.warning("SNMP community scrub ended: #{result}")
+    {:cancel, result}
   end
 
   defp work(job, opts) do
@@ -195,8 +222,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
           do: limits,
           else: %{limits | stop: min(now + limits.run_ms, limits.latest)}
 
-      # A page that was only read is lost with the run.
-      if next.target && now >= limits.stop && (is_nil(next.page) or next.sweep != pass.sweep),
+      # A page that was only read is lost with the run. A smaller retry is checkpointed.
+      saved? =
+        is_nil(next.page) or next.sweep != pass.sweep or
+          next.opts[:write_rows] != pass.opts[:write_rows]
+
+      if next.target && now >= limits.stop && saved?,
         do: {:snooze, @pause_seconds},
         else: work(job, next, limits)
     else
@@ -206,8 +237,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWorker do
       {:error, reason} ->
         # A sweep for copies reads other tables than the pass.
         target = (pass.page && pass.sweep && pass.sweep.target) || pass.target
-        Logger.warning("SNMP community scrub waits: #{target.name} failed with #{reason}")
-        {:snooze, @retry_seconds}
+        read_failed(target.name, reason)
     end
   end
 

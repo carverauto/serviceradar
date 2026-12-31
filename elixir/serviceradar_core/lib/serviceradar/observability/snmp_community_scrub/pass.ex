@@ -75,6 +75,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
       "time" => nil,
       "id" => nil,
       "part" => 1,
+      "write_rows" => nil,
       "failed" => [],
       "sweep" => nil
     })
@@ -93,7 +94,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     %__MODULE__{
       targets: targets,
       before: before,
-      opts: opts,
+      opts: Keyword.put(opts, :write_rows, position["write_rows"]),
       target: find(targets, position["target"] || hd(targets).name),
       cursor: cursor(position),
       counts: Map.take(position, @counts),
@@ -126,6 +127,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     |> Map.merge(pass.counts)
     |> Map.merge(%{
       "failed" => Enum.sort(pass.failed),
+      "write_rows" => pass.opts[:write_rows],
       "sweep" => sweep_position(pass.sweep)
     })
   end
@@ -177,7 +179,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
   defp read(%{target: target} = pass, %{until: until} = page) do
     filter = {:candidates, pass.before}
 
-    case Page.read(target, filter, page.next, @window_seconds, pass.part, pass.opts) do
+    # A resumed sweep must reconstruct its original source page even if its copies timed out.
+    opts = if until, do: Keyword.delete(pass.opts, :write_rows), else: pass.opts
+
+    case Page.read(target, filter, page.next, @window_seconds, pass.part, opts) do
       {:ok, rows, next, part} ->
         over? = until != nil and not before?(next, until)
         rows = if over?, do: Enum.reject(rows, &before?(until, {&1.time, &1.id})), else: rows
@@ -288,9 +293,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
         rows = Enum.reject(rows, &MapSet.member?(own, {target.name, &1.id, &1.time}))
         copies = Enum.map(rows, &sweep_row_copies(pass, target, &1, trap_texts))
 
-        with {:ok, result} <- update(target, Enum.map(copies, &{&1, &1.redacted}), pass.opts) do
-          pass = count(pass, "changed", result.written)
-
+        with {:ok, pass, result} <- update(pass, target, copies, sweep) do
           if result.missed != [] and pass.tries < @tries do
             {:ok, %{pass | sweep: sweep, tries: pass.tries + 1}}
           else
@@ -379,9 +382,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
 
   # Returns the rows that are left, or only the pass when its page has to be read again.
   defp write_rows(pass, rows) do
-    with {:ok, result} <- update(pass.target, Enum.map(rows, &{&1, &1.redacted}), pass.opts) do
-      pass = count(pass, "changed", result.written)
-
+    with {:ok, pass, result} <- update(pass, pass.target, rows, nil) do
       if result.missed != [] and pass.tries < @tries,
         do: {:ok, %{pass | page: nil, tries: pass.tries + 1}},
         else: {:ok, pass, result.missed ++ result.refused}
@@ -449,10 +450,20 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Pass do
     targets |> Enum.drop_while(&(&1.name != current.name)) |> Enum.at(1)
   end
 
-  defp update(target, changes, opts) do
-    case Enum.reject(changes, fn {row, columns} -> columns == row.columns end) do
-      [] -> {:ok, %{written: 0, missed: [], refused: []}}
-      changes -> target.store.update(target, changes, opts)
+  defp update(pass, target, rows, sweep) do
+    case Page.write(target, rows, pass.opts) do
+      {:ok, result, opts} ->
+        {:ok, count(%{pass | opts: opts}, "changed", result.written), result}
+
+      {:retry, written, opts} ->
+        pass = count(%{pass | opts: opts, sweep: sweep, tries: 0}, "changed", written)
+        # A smaller source page leaves former neighbours outside it. Sweep those copies too.
+        if sweep,
+          do: {:ok, pass},
+          else: {:ok, %{pass | page: nil, swept: Map.drop(pass.swept, pass.page.trap_texts)}}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

@@ -17,6 +17,7 @@ defmodule ServiceRadar.Logging.SnmpGroupKey do
   """
 
   alias ServiceRadar.Logging.SecretRedaction
+  alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.TextMask
 
   @prefix "snmp.community="
@@ -43,7 +44,21 @@ defmodule ServiceRadar.Logging.SnmpGroupKey do
   a template put behind it.
   """
   @spec redact(term(), term()) :: term()
-  def redact(value, record), do: value |> redact_known(group_communities(record)) |> redact()
+  def redact(value, record) do
+    # A promoted alert can retain the group values without the original trap's
+    # attributes. They also identify copies in the title, description and summary.
+    communities = group_communities(record)
+
+    traps =
+      for community <- communities,
+          community != SecretRedaction.redacted(),
+          do: {:trap, community, nil}
+
+    value
+    |> SnmpTrapCopies.redact_copies(traps)
+    |> redact_known(communities)
+    |> redact()
+  end
 
   defp redact(value) when is_map(value) and not is_struct(value),
     do: Map.new(value, fn {key, nested} -> {key, redact_field(key, nested)} end)

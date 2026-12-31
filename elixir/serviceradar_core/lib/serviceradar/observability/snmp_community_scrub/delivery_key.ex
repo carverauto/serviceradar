@@ -40,7 +40,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
     with {:ok, %{} = old_meta} <- ExactJson.decode(old),
          {:ok, %{} = clean_meta} <- ExactJson.decode(clean),
          scoped when scoped != clean_meta <-
-           scope_metadata_group_key(old_meta, clean_meta, alert_id) do
+           scope_metadata_group_key(%{"metadata" => old_meta}, clean_meta, alert_id) do
       %{redacted | "metadata" => ExactJson.encode!(scoped)}
     else
       _unchanged -> redacted
@@ -72,7 +72,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
     clean =
       case {old["metadata"], clean["metadata"]} do
         {%{} = old_meta, %{} = clean_meta} when is_binary(alert_id) ->
-          scoped_meta = scope_metadata_group_key(old_meta, clean_meta, alert_id)
+          scoped_meta = scope_metadata_group_key(old, clean_meta, alert_id)
 
           if scoped_meta == clean_meta do
             clean
@@ -115,18 +115,21 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
     end
   end
 
-  defp scope_metadata_group_key(old_meta, clean_meta, alert_id) do
-    case {old_meta["incident_group_key"], clean_meta["incident_group_key"]} do
-      {old_key, clean_key}
-      when is_binary(old_key) and is_binary(clean_key) and clean_key != old_key ->
-        Map.put(clean_meta, "incident_group_key", scope_group_key(clean_key, alert_id))
-
-      _unchanged ->
-        clean_meta
+  # A copied group with no incident rule does not define a delivery identity.
+  defp scope_metadata_group_key(alert, clean_meta, alert_id) do
+    with old_key when is_binary(old_key) <- alert["metadata"]["incident_group_key"],
+         clean_key when is_binary(clean_key) and clean_key != old_key <-
+           clean_meta["incident_group_key"],
+         {:ok, {:incident, _, _}} <- Dedupe.incident_identity(alert) do
+      Map.put(clean_meta, "incident_group_key", scope_group_key(clean_key, alert_id))
+    else
+      _unchanged -> clean_meta
     end
   end
 
-  defp scope_group_key(group_key, alert_id) do
+  @doc "Keeps distinct incidents distinct when their masked group keys coincide."
+  @spec scope_group_key(String.t(), String.t()) :: String.t()
+  def scope_group_key(group_key, alert_id) do
     prefix = "alert=#{alert_id}|"
     if String.starts_with?(group_key, prefix), do: group_key, else: prefix <> group_key
   end
@@ -147,13 +150,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.DeliveryKey do
        when is_binary(key) and is_binary(snapshot) and is_binary(clean) do
     marked? = clean_key != key and clean_key == SnmpGroupKey.without_words_behind(key)
 
-    if clean != snapshot or marked? do
-      computed = new_key(key, snapshot, clean, templates)
-      final_key = computed || scope_default_dedupe_key(key, clean_key, alert_id)
-      %{redacted | "dedupe_key" => final_key}
-    else
-      redacted
-    end
+    # A delivery may carry the default empty snapshot. Its key can still
+    # identify the alert by rule and group, including when only the key changed.
+    computed = if clean != snapshot or marked?, do: new_key(key, snapshot, clean, templates)
+    final_key = computed || scope_default_dedupe_key(key, clean_key, alert_id)
+    %{redacted | "dedupe_key" => final_key}
   end
 
   defp redact_dedupe_key(

@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
   alias ServiceRadar.TelemetryWriter.Settings
   alias ServiceRadarSRQL.Redaction
   alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNG.SRQL.Results
 
   @moduletag :db_free
 
@@ -137,7 +138,7 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
         refute inspect(row) =~ "example, value"
 
         assert {:ok, arrow_rows} =
-                 ServiceRadarWebNG.SRQL.Results.redact(
+                 Results.redact(
                    [%{"id" => "ev-1", "message" => "SNMP trap from 192.0.2.30: example, value", "unmapped" => original}],
                    %{"_query" => "in:events time:last_1h"}
                  )
@@ -175,16 +176,19 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
         "incident_rule_id" => "rule-1",
         "incident_group_key" => "snmp.community=example value|site=SITE01",
         "incident_group_values" => %{"snmp.community" => "example value", "site" => "SITE01"},
-        "token" => "keep-when-off"
+        "token" => "keep-when-off",
+        "note" => "community report for SITE01",
+        "event_summary" => %{"body" => "SNMP trap from 192.0.2.30: example value"}
       }
 
       for original <- [alert_meta, Jason.encode!(alert_meta)] do
         alert_result = %Postgrex.Result{
-          columns: ["id", "title", "metadata"],
+          columns: ["id", "title", "description", "metadata"],
           rows: [
             [
               "al-1",
               "Stateful rule Trap triggered for snmp.community=example value|site=SITE01 (1/3 in 300s)",
+              "SNMP trap from 192.0.2.30: example value",
               original
             ]
           ],
@@ -208,6 +212,15 @@ defmodule ServiceRadarWebNG.SRQLRedactionTest do
         assert decoded_meta["incident_group_key"] == "snmp.community=[REDACTED]|site=SITE01"
         assert decoded_meta["incident_group_values"] == %{"snmp.community" => "[REDACTED]", "site" => "SITE01"}
         assert decoded_meta["token"] == "keep-when-off"
+        assert decoded_meta["note"] == "community report for SITE01"
+        assert alert_row["description"] == "SNMP trap from 192.0.2.30: [REDACTED]"
+        assert decoded_meta["event_summary"]["body"] == alert_row["description"]
+
+        assert {:ok, arrow} =
+                 Results.encode_result_arrow(alert_result, "in:alerts", & &1)
+
+        assert arrow =~ "SNMP trap from 192.0.2.30: [REDACTED]"
+        refute arrow =~ "example value"
       end
     end
 
@@ -269,6 +282,44 @@ defmodule ServiceRadarWebNG.SRQLRedactionInterfacesTest do
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder.RuleForm
 
   @moduletag :web_ng_shared_fixture_db
+
+  test "SNMP incident preview matches raw data but hides copies in the sample" do
+    previous = Application.fetch_env(:serviceradar_web_ng, :srql_redaction_policy)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, policy} -> Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, policy)
+        :error -> Application.delete_env(:serviceradar_web_ng, :srql_redaction_policy)
+      end
+    end)
+
+    Application.put_env(:serviceradar_web_ng, :srql_redaction_policy, %{"enabled" => false})
+
+    id = Ecto.UUID.generate()
+    text = "SNMP trap from 192.0.2.41: preview-value"
+
+    metadata = %{
+      "incident_group_values" => %{"snmp.community" => "preview-value"},
+      "bgp" => %{"community" => "preview-value"}
+    }
+
+    SQL.query!(
+      Repo,
+      "INSERT INTO platform.alerts (id, title, description, metadata) VALUES ($1, $2, $3, $4)",
+      [Ecto.UUID.dump!(id), text, text, metadata]
+    )
+
+    scope = %{permissions: MapSet.new(["observability.alerts.view"])}
+
+    assert {:ok, %{"results" => [sample]}} =
+             SRQL.preview_match(~s(in:alerts id:"#{id}" limit:1), %{scope: scope}, fn rows ->
+               {:ok, %{"results" => Enum.filter(rows, &(&1["description"] == text))}}
+             end)
+
+    assert sample["title"] == "SNMP trap from 192.0.2.41: [REDACTED]"
+    assert sample["description"] == sample["title"]
+    assert sample["metadata"]["bgp"]["community"] == "preview-value"
+  end
 
   test "JSON and MCP mask the same log only at read time" do
     for key <- [:mcp_enabled, :srql_redaction_policy] do

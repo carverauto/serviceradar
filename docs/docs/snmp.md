@@ -80,22 +80,27 @@ refused-community messages and alert grouping fields even when optional
 redaction is off. The cleanup leaves configured device credentials intact.
 
 The job replaces communities and identifiable copies with `[REDACTED]` in
-logs, events, alerts, notifications, grouping and delivery keys, and saved
-action records. It leaves unrelated rows alone. A changed historical document
+logs, events, alerts, notifications and saved action records. It also masks
+grouping keys and regenerates affected delivery keys when possible. It
+checks rule state without changing the identity of an open incident. A
+remaining copy there prevents a clean result. A changed historical document
 may have other credentials masked as on the log page. Pending action inputs
 keep their operational values. Review saved queries and rules that matched
 `attributes.snmp.community`, as those filters are not rewritten.
 
 Watch the Core logs for the result.
 
-- `SNMP community scrub waits` means a node or store is unavailable or the
-  job has to retry a page.
-- `SNMP community scrub is not finished` reports progress between passes.
+- `SNMP community scrub waits` means the job is waiting for nodes or a store
+  to be ready, or retrying a timed-out rule or route read. A page timeout
+  triggers a smaller retry without this message.
+- `SNMP community scrub is not finished` means some rows could not be
+  written. The job tries again in a day.
 - `SNMP community scrub finished` requires a full verification pass with no
   remaining matches or unchecked rows.
-- `SNMP community scrub ended` reports incomplete work. Review the counts of
-  unwritten and unchecked rows. Truncated copies without a surviving source
-  trap and oversized text can be impossible to classify safely.
+- `SNMP community scrub ended` reports incomplete work. Check the failed
+  read or review the counts of unwritten and unchecked rows. Unchecked
+  results include skipped ranges, oversized text and truncated copies that
+  cannot be classified safely without the original trap.
 
 Masking is permanent. Rolling the migration back cancels only pending work.
 The job cannot change backups, exports or messages already sent. When

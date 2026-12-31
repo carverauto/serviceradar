@@ -53,6 +53,53 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
     end
   end
 
+  @doc """
+  Writes the changed rows. A timeout on a multi-row page stops at the current cursor
+  and reduces the next read, even when some writes have already committed. A lone
+  timed-out row counts as refused, so later rows can still be checked.
+  """
+  def write(target, rows, opts) do
+    changes = for row <- rows, row.columns != row.redacted, do: {row, row.redacted}
+
+    case changes do
+      [] ->
+        {:ok, %{written: 0, missed: [], refused: []}, opts}
+
+      _ ->
+        until = System.monotonic_time(:millisecond) + statement_ms(opts)
+        result = target.store.update(target, changes, Keyword.put(opts, :write_until, until))
+        written(result, changes, opts)
+    end
+  end
+
+  defp written({:error, {:too_long, 0}}, [{row, _columns}], opts),
+    do: {:ok, %{written: 0, missed: [], refused: [row]}, opts}
+
+  defp written({:error, {:too_long, count}}, changes, opts),
+    do: {:retry, count, Keyword.put(opts, :write_rows, div(length(changes), 2))}
+
+  defp written({:ok, result}, _changes, opts) do
+    opts =
+      if opts[:write_rows] && result.refused == [] && result.missed == [] do
+        size = 2 * page_rows(opts)
+        limit = Keyword.get(opts, :page_rows, @page_rows)
+        Keyword.put(opts, :write_rows, if(size < limit, do: size))
+      else
+        opts
+      end
+
+    {:ok, result, opts}
+  end
+
+  defp written({:error, _reason} = error, _changes, _opts), do: error
+
+  @doc "Do not start another statement when several slow ones have used the write budget."
+  def write_statement(opts, execute) do
+    if opts[:write_until] && System.monotonic_time(:millisecond) >= opts[:write_until],
+      do: {:error, :too_long},
+      else: execute.()
+  end
+
   @doc "How long one statement of the job may take, in milliseconds."
   @spec statement_ms(keyword()) :: pos_integer()
   def statement_ms(opts), do: Keyword.get(opts, :statement_ms, @statement_ms)
@@ -114,7 +161,7 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Page do
     end
   end
 
-  defp page_rows(opts), do: Keyword.get(opts, :page_rows, @page_rows)
+  defp page_rows(opts), do: opts[:write_rows] || Keyword.get(opts, :page_rows, @page_rows)
 
   defp window_end(time, window) do
     {seconds, _microseconds} = NaiveDateTime.to_gregorian_seconds(time)

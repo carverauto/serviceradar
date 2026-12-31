@@ -4,6 +4,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
   import ServiceRadar.TestSupport.AlertInbox
 
   alias ServiceRadar.Ingestion.RuntimeMetrics, as: MetricPublisher
+  alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Observability.AlertEvaluationLane
   alias ServiceRadar.Observability.AlertEvaluationReceipt
   alias ServiceRadar.Observability.StatefulAlertEngine.Completion
@@ -12,6 +13,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
   alias ServiceRadar.Observability.StatefulAlertRuleState
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
+  alias ServiceRadar.TestSupport.SnmpCommunityScrubFixtures, as: Scrub
 
   require Ash.Query
 
@@ -137,6 +139,90 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
 
     assert %{alert_id: alert_id} = Ash.get!(StatefulAlertRuleState, snapshot.id, actor: actor)
     assert alert_id == snapshot.alert_id
+  end
+
+  test "a stale open trap group prevents clean completion without changing the incident",
+       context do
+    %{rule: rule, actor: actor} = context
+    rule = group_traps(rule, actor)
+    snapshot = admit_trap(rule, actor, "historical-value")
+
+    assert {:ok, :kept} =
+             Owner.cleanup_snapshot(rule.id, snapshot.id, DateTime.shift(@time, day: 31))
+
+    job = Scrub.insert_job!()
+    assert {:cancel, reason} = Scrub.run_to_end(job)
+    args = Scrub.reload(job).args
+    assert args["unresolved"] == 1
+    refute inspect({reason, args}) =~ "historical-value"
+    retained = Ash.get!(StatefulAlertRuleState, snapshot.id, actor: actor)
+    assert retained.group_key == snapshot.group_key
+    assert retained.group_values == snapshot.group_values
+    assert retained.alert_id == snapshot.alert_id
+    assert retained.bucket_counts == snapshot.bucket_counts
+  end
+
+  test "matching a restored trap group keeps the incident and its distinct masked delivery key",
+       context do
+    %{rule: rule, actor: actor} = context
+    rule = group_traps(rule, actor)
+
+    for value <- ["example-first", "example-second"] do
+      snapshot = admit_trap(rule, actor, value)
+      assert is_binary(snapshot.alert_id)
+      assert snapshot.group_key == "snmp.community=#{value}|site=lab"
+
+      matched = admit_trap(rule, actor, value)
+      assert matched.id == snapshot.id
+      assert matched.alert_id == snapshot.alert_id
+      alert = Ash.get!(Alert, matched.alert_id, actor: actor)
+      assert alert.metadata["incident_occurrence_count"] == 2
+
+      assert alert.metadata["incident_group_key"] ==
+               "alert=#{alert.id}|snmp.community=[REDACTED]|site=lab"
+
+      assert alert.metadata["incident_group_values"] == %{
+               "snmp.community" => "[REDACTED]",
+               "site" => "lab"
+             }
+
+      refute inspect({alert.title, alert.description, alert.metadata}) =~ value
+
+      assert %{rows: [[history_key]]} =
+               Repo.query!(
+                 "SELECT group_key FROM platform.stateful_alert_rule_histories WHERE alert_id = $1",
+                 [Ecto.UUID.dump!(alert.id)]
+               )
+
+      assert history_key == "snmp.community=[REDACTED]|site=lab"
+    end
+  end
+
+  defp group_traps(rule, actor) do
+    rule
+    |> Ash.Changeset.for_update(:update, %{threshold: 1, group_by: ["snmp.community", "site"]},
+      actor: actor
+    )
+    |> Ash.update!()
+  end
+
+  defp admit_trap(rule, actor, value) do
+    attributes = %{"snmp" => %{"community" => value, "varbinds" => []}, "site" => "lab"}
+
+    trap = %{
+      event()
+      | message: "SNMP trap from 192.0.2.22: #{value}",
+        unmapped: %{"log_attributes" => attributes}
+    }
+
+    assert {:ok, [_]} = Inbox.admit(:event, [trap])
+    assert {:ok, {:processed, :completed}} = Owner.advance(rule.id)
+
+    key = "snmp.community=#{value}|site=lab"
+
+    StatefulAlertRuleState
+    |> Ash.Query.filter(rule_id == ^rule.id and group_key == ^key)
+    |> Ash.read_one!(actor: actor)
   end
 
   test "cleanup removes a stale snapshot whose incident alert retention already deleted", %{

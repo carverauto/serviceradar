@@ -1,22 +1,10 @@
 defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   @moduledoc false
 
-  # Runs a pass of the job that redacts stored SNMP communities over the logs
-  # and events of a disposable StarRocks warehouse. The rows are stored as the writer
-  # stores them, and the job's statements go through the real MySQL client: how
-  # StarRocks reads a string, orders a page, updates a row and words an error is
-  # nothing that another engine can show. Excluded by default (`:external`); run with
-  #
-  #   SERVICERADAR_TEST_STARROCKS_HOST=127.0.0.1 SERVICERADAR_TEST_STARROCKS_PORT=9030 \
-  #   SERVICERADAR_TEST_STARROCKS_HTTP=http://127.0.0.1:8030 \
-  #   SERVICERADAR_TEST_STARROCKS_USER=... SERVICERADAR_TEST_STARROCKS_PASSWORD=... \
-  #   mix test --include external test/external/snmp_community_scrub_live_test.exs
-  #
-  # Each test creates its own database `snmp_scrub_live_<n>`, and one test an
-  # account `snmp_scrub_live_<n>`, and drops them afterwards. The user needs
-  # CREATE DATABASE and CREATE USER, and a Stream Load has to reach the compute
-  # node that the Frontend names. Point it at a scratch warehouse, never a
-  # deployment's. Every value is invented.
+  # Synthetic data only. Use a disposable StarRocks warehouse, never a deployment.
+  # Requires CREATE DATABASE, CREATE USER and reachable compute nodes for Stream Load.
+  # Set SERVICERADAR_TEST_STARROCKS_{HOST,PORT,HTTP,USER,PASSWORD}, then run
+  # mix test --include external test/external/snmp_community_scrub_live_test.exs
 
   use ExUnit.Case, async: false
 
@@ -108,7 +96,6 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   end
 
   test "redacts a document of the largest size that a column takes" do
-    # Every quote and backslash doubles in the document, and again in the statement.
     note = String.duplicate(~s("\\), 200_000)
     attributes = "large" |> trap() |> Map.put("note", note)
     body = String.duplicate("line's\n", 145_000) <> "SNMP_COMMUNITY=example-value"
@@ -121,7 +108,9 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     {pass, statements} = run_pass()
 
     assert %{"changed" => 2, "unresolved" => 0} = pass.counts
-    assert statements |> Enum.map(&byte_size/1) |> Enum.max() > 2_000_000
+    updates = Enum.filter(statements, &String.starts_with?(&1, "UPDATE"))
+    assert updates != []
+    assert Enum.all?(updates, &(byte_size(&1) < 4096 and &1 =~ "substr("))
     assert [large, small] = rows("logs")
     assert large["body"] == String.replace(body, "example-value", "[REDACTED]")
     assert Jason.decode!(large["attributes"]) == Map.put(redacted_trap(), "note", note)
@@ -153,7 +142,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     assert [%{"id" => "kept", "body" => @head <> "[REDACTED]"}] = rows("logs")
   end
 
-  test "no statement opens more than the day it reads", ctx do
+  test "no statement opens more than the day it reads" do
     noons = for day <- 4..6, do: DateTime.new!(Date.new!(2026, 1, day), ~T[12:00:00])
 
     store!(
@@ -182,7 +171,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
              Warehouse.page(target, {:candidates, @before}, {day, nil}, next_day, 200, opts)
 
     assert {:ok, %{written: 1}} =
-             Warehouse.update(target, [{row, %{row.columns | "body" => "a"}}], opts)
+             Warehouse.update(target, [{row, %{row.columns | "body" => "[REDACTED]"}}], opts)
 
     statements = received_statements()
     assert length(statements) == 4
@@ -213,20 +202,26 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       store!(:logs, rows)
       target = Enum.find(Target.all(true), &(&1.name == "starrocks.logs"))
       {:ok, rows} = Warehouse.page(target, {:candidates, @before}, {nil, nil}, nil, 200, [])
-      changes = for row <- rows, do: {row, %{row.columns | "body" => "changed"}}
+      changes = for row <- rows, do: {row, %{row.columns | "body" => "[REDACTED]"}}
       {:ok, target: target, changes: changes}
     end
 
     test "a value that is too long is refused, and only its row", ctx do
-      [{row, columns} | others] = ctx.changes
-      too_long = %{columns | "body" => String.duplicate("a", 1_048_577)}
+      [{first, columns} | others] = ctx.changes
+      prefix = String.duplicate("a", 1_048_573)
+      body = prefix <> "abc"
+      store!(:logs, [log(first.id, @noon, body, trap("abc"))])
+      stored = Enum.find(rows("logs"), &(&1["id"] == first.id))
+      assert stored["body"] == body
+      row = put_in(first.columns["body"], body)
+      too_long = %{columns | "body" => prefix <> "[REDACTED]"}
 
       assert Warehouse.update(ctx.target, others ++ [{row, too_long}], []) ==
                {:ok, %{written: 7, missed: [], refused: [row]}}
 
       bodies = Map.new(rows("logs"), &{&1["id"], &1["body"]})
-      assert bodies[row.id] == @head <> "abc"
-      assert Enum.count(bodies, fn {_id, body} -> body == "changed" end) == 7
+      assert bodies[row.id] == body
+      assert Enum.count(bodies, fn {_id, body} -> body == "[REDACTED]" end) == 7
     end
 
     test "a statement that is wrong is refused" do
@@ -283,8 +278,6 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       assert Enum.all?(rows("logs"), &(&1["body"] == @head <> "abc"))
     end
   end
-
-  # Rows
 
   defp store_history! do
     route = %{"bgp" => %{"community" => "64500:100"}}
@@ -407,8 +400,6 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     assert {:ok, %{loaded: ^count}} = Destination.persist_warehouse(dataset, rows, config: config)
   end
 
-  # The job
-
   defp run_pass(opts \\ []) do
     test = self()
 
@@ -437,8 +428,6 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       0 -> []
     end
   end
-
-  # The warehouse
 
   defp query(sql) do
     with {:ok, %{rows: rows}} <- MySQL.query(sql, timeout: 300_000), do: {:ok, rows}

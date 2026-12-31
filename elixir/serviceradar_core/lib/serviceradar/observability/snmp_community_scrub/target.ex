@@ -10,12 +10,10 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   rows that an earlier release can have written from newer ones. `route` is the column with
   the notification route whose template made the deduplication key.
 
-  The order is the order of a pass. The logs come last, because their attributes
-  tell which part of a repeated text is the community. Accepted alert inputs that
-  wait for evaluation come first, so that no new alert is made from them.
-  The events of the warehouse are the exception: they follow its logs. A statement that
-  changes a row holds the new text, and the warehouse can log its statements. So a copy is
-  redacted there by the trap that explains it, and not before in part.
+  Each pass starts with pending alert inputs so the evaluator cannot create more
+  alerts from unmasked data. A trap's attributes identify the community in copied
+  text. The worker sweeps for copies before removing that evidence, including
+  when a warehouse event follows its source log in the scan order.
 
   The records of the actions that a trap started repeat its text. Some of their
   columns hold values that are still used: the inputs of an action, which an agent
@@ -29,12 +27,14 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
   known as notified. The two tables follow each other to keep the time between
   the two changes short.
 
+  Rule state is checked but never rewritten. Its key identifies the incident.
+  The evaluator can keep an open incident indefinitely, so any remaining copy
+  prevents a clean result until the owner can safely retire the snapshot.
+
   Not listed, because nothing is gained or the row must not change:
 
-    * rows that expire by themselves: agent commands (2 days), finished
-      background jobs (7 days), and the states of alert rules, which are the
-      identity of an open incident and are pruned 30 days after they were last
-      seen;
+    * rows that expire by themselves: agent commands (2 days) and finished
+      background jobs (7 days);
     * what an operator wrote: rules, routes, silences, saved queries and
       dashboards, and the history of their changes.
   """
@@ -114,6 +114,12 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
       postgres("notification_delivery_members", [{"alert_snapshot", :jsonb}],
         copies?: true,
         alert_id: "alert_id",
+        created: "inserted_at"
+      ),
+      postgres(
+        "stateful_alert_rule_states",
+        [{"group_key", :text}, {"group_values", :jsonb}, {"diagnostics", :jsonb}],
+        copies?: true,
         created: "inserted_at"
       ),
       postgres("stateful_alert_rule_histories", [{"group_key", :text}, {"details", :jsonb}],

@@ -521,6 +521,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/observability/alert_evaluation_inbox_readiness_test.exs": 1,
     "test/serviceradar/observability/snmp_community_scrub_copies_db_test.exs": 1,
     "test/serviceradar/observability/snmp_community_scrub_limits_db_test.exs": 1,
+    "test/serviceradar/observability/snmp_community_scrub_notifications_db_test.exs": 1,
     "test/serviceradar/observability/snmp_community_scrub_warehouse_db_test.exs": 1,
     "test/serviceradar/observability/snmp_community_scrub_worker_db_test.exs": 1,
     "test/serviceradar/observability/stateful_alert_engine_test.exs": 1,

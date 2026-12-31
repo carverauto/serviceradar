@@ -29,6 +29,13 @@ community strings. A clean result needs a subsequent complete verification
 pass. Retry transient failures with bounded pages and terminate with an
 explicit incomplete result if no progress is possible.
 
+StarRocks evaluates edits from substring offsets and a fixed mask. The job
+keeps row contents out of update statements even when a later page will
+identify another copy. It checkpoints smaller pages after timeouts. It
+reports incomplete coverage when a range cannot be read or an edit cannot
+be reproduced. The job checks rule state without rewriting incident identity
+or closing an active incident. A surviving copy there blocks a clean result.
+
 Rolling back the migration cancels pending work only. It cannot undo a
 redaction. This repair does not add a receiver format, republish old traps or
 change the compressed protobuf path.
@@ -447,8 +454,8 @@ children on demand.
 2. Hub and edge trap receivers publish only compressed protobuf. Configuration
    and permissions contain no selector for an alternate encoding.
 3. The rule editor and default rule catalog exclude traps. The Rust writer
-   rejects JSON trap subjects. Stored rows remain unchanged and readers
-   continue to hide sensitive data.
+   rejects JSON trap subjects. Readers mask communities while the upgrade
+   job repairs stored rows as described in [Historical community cleanup](#historical-community-cleanup).
 4. On Kubernetes, a dedicated PVC preserves the spool across pod replacement.
    A single receiver owns the claim. A temporary volume survives container
    restarts only while its pod exists.

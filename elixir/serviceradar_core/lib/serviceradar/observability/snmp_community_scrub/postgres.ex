@@ -134,13 +134,20 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
   Returns how many were `written`. A row that changed or went away since it was read
   is not written and is one of the `missed` rows: the caller reads the page again. The
-  `refused` rows are those that the database does not take.
+  `refused` rows are those that the database does not take. A timeout stops the page
+  and reports how many rows were already committed.
   """
+  # The evaluator owns the group key and its linked incident. Report any
+  # would-be changes in either the direct pass or a copy sweep as unresolved.
+  def update(%{table: "stateful_alert_rule_states"}, changes, _opts) do
+    {:ok, %{written: 0, missed: [], refused: Enum.map(changes, &elem(&1, 0))}}
+  end
+
   def update(target, changes, opts) do
     none = %{written: 0, missed: [], refused: []}
 
     Enum.reduce_while(changes, {:ok, none}, fn {row, _columns} = change, {:ok, result} ->
-      case update_row(target, change, opts) do
+      case Page.write_statement(opts, fn -> update_row(target, change, opts) end) do
         {:ok, %{num_rows: 0}} ->
           {:cont, {:ok, %{result | missed: [row | result.missed]}}}
 
@@ -149,6 +156,9 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Postgres do
 
         {:error, :unavailable} ->
           {:halt, {:error, :unavailable}}
+
+        {:error, :too_long} ->
+          {:halt, {:error, {:too_long, result.written}}}
 
         {:error, _code} ->
           {:cont, {:ok, %{result | refused: [row | result.refused]}}}

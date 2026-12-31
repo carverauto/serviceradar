@@ -11,7 +11,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
   import ServiceRadar.TestSupport.SnmpCommunityScrubFixtures, only: [insert_job_at!: 1]
 
   alias ServiceRadar.Analytics.StarRocks.Schema
-  alias ServiceRadar.Observability.SnmpCommunityScrub.Warehouse
   alias ServiceRadar.Observability.SnmpCommunityScrubWorker, as: Worker
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport
@@ -139,32 +138,70 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     for word <- ["example-", "secret", "words"], do: refute(Enum.any?(statements, &(&1 =~ word)))
   end
 
-  test "never emits a partially scrubbed warehouse document across multi-day traps", %{job: job} do
-    day_two = ~N[2026-01-06 10:20:30.123456]
-    insert_log!("log-1", @head <> "alpha-secret", attributes("alpha-secret"), @time)
-    insert_log!("log-2", @head <> "beta-secret", attributes("beta-secret"), day_two)
+  for {kind, prefix, other} <- [
+        {:standard, @head, @head},
+        {:custom, "unit 7 sent ", "unit 8 sent "}
+      ] do
+    test "masks #{kind} copies across checkpoints without emitting sibling values", %{job: job} do
+      first = unquote(prefix)
+      second = unquote(other)
 
-    insert_event!("event-1", "Rule fired", %{
-      "first" => @head <> "alpha-secret",
-      "second" => @head <> "beta-secret"
-    })
+      one = ~N[2026-01-05 23:20:30]
+      two = ~N[2026-01-06 10:20:30]
+      insert_log!("log-1", first <> "alpha-secret", attributes("alpha-secret"), one)
+      insert_log!("log-2", second <> "beta-secret", attributes("beta-secret"), two)
 
-    flush()
+      insert_event!("event-1", "Rule fired", %{
+        "first" => first <> "alpha-secret",
+        "second" => second <> "beta-secret"
+      })
 
-    assert {:snooze, 300} = run(job, @now)
-    assert {:snooze, 3600} = run(job, @later)
-    assert :ok = run(job, @later)
+      flush()
+      assert {:snooze, 300} = run(job, @now)
+
+      # Interrupt after the first source, then resume the stored job without its in-memory evidence.
+      until_first_edit(job, 128)
+      assert [event] = rows("warehouse_events", "true")
+
+      assert Jason.decode!(event["unmapped"]) == %{
+               "first" => first <> "[REDACTED]",
+               "second" => second <> "beta-secret"
+             }
+
+      refute inspect(Repo.get!(Oban.Job, job.id).args) =~ "alpha-secret"
+
+      assert {:snooze, 3600} = run(job, @later)
+      assert :ok = run(job, @later)
+      assert [event] = rows("warehouse_events", "true")
+
+      assert Jason.decode!(event["unmapped"]) == %{
+               "first" => first <> "[REDACTED]",
+               "second" => second <> "[REDACTED]"
+             }
+
+      statements = flush()
+      assert Enum.any?(statements, &String.starts_with?(&1, "UPDATE"))
+
+      for word <- ["alpha-secret", "beta-secret"],
+          do: refute(Enum.any?(statements, &(&1 =~ word)))
+    end
+  end
+
+  defp until_first_edit(_job, 0), do: flunk("no copy written before checkpoint limit")
+
+  defp until_first_edit(job, remaining) do
+    assert {:snooze, 60} =
+             Worker.run(Repo.get!(Oban.Job, job.id),
+               now: @later,
+               core_nodes: [],
+               warehouse?: true,
+               warehouse_query: &warehouse/1,
+               page_rows: 1,
+               run_ms: 0
+             )
 
     assert [event] = rows("warehouse_events", "true")
-
-    assert Jason.decode!(event["unmapped"]) == %{
-             "first" => @redacted_text,
-             "second" => @redacted_text
-           }
-
-    statements = flush()
-    assert Enum.any?(statements, &String.starts_with?(&1, "UPDATE"))
-    for word <- ["alpha-secret", "beta-secret"], do: refute(Enum.any?(statements, &(&1 =~ word)))
+    if event["unmapped"] =~ "alpha-secret", do: until_first_edit(job, remaining - 1)
   end
 
   test "finds a community in any case of letters", %{job: job} do
@@ -370,28 +407,6 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubWarehouseDBTest do
     assert [%{"body" => @redacted_text}, other] = rows("warehouse_logs", "true")
     refute other["attributes"] =~ "example-"
     assert :ok = run(job, @later)
-  end
-
-  test "an error of the warehouse itself is not taken for a refused row" do
-    for message <- [
-          "Failed to load data into tablet 1, because of too many versions, limit: 1000",
-          "Memory of query_pool exceed limit. try consume:1 Used: 2, Limit: 1.",
-          "Backend node not found. Check if any backend node is down.",
-          "Getting analyzing error. Detail message: Tablet lost replicas. Check if any backend is down or not.",
-          "killed manually: kill query 1",
-          "Access denied; you need (at least one of) the UPDATE privilege(s) on TABLE logs for this operation."
-        ] do
-      assert Warehouse.error_kind("(1064) " <> message) == :unavailable, message
-    end
-
-    assert Warehouse.error_kind("(5024) Query reached its timeout of 120 seconds") == :too_long
-
-    for message <- [
-          "Insert has filtered data, txn_id = 1, tracking sql = select tracking_log",
-          "Getting analyzing error. Detail message: Column 'a' cannot be resolved."
-        ] do
-      assert Warehouse.error_kind("(1064) " <> message) == :refused, message
-    end
   end
 
   defp run(job, now, warehouse \\ &warehouse/1) do
