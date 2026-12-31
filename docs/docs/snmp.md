@@ -75,6 +75,16 @@ Create log alert or promotion rules using the source `snmp` and fields such as
 available from your MIB catalog. Trap severity is determined during translation.
 The syslog Zen editor has no role in trap processing.
 
+The web UI uses the active MIB catalog to display trap names on promoted
+events and alerts, including device views and dashboard alerts. If only a
+prefix matches, the name keeps the remaining numeric suffix. Unresolved OIDs
+stay numeric. Notification action pages show the stored alert title below
+the translated title when they differ.
+
+Use stored values for filters, rules and silences. Display names do not
+change API responses or notification routing. Device metadata and enrichment
+rules show known names above the numeric Object ID or prefix used for matching.
+
 ## Validate collection
 
 Open **Devices**, select the device and choose **SNMP**. The tab shows
