@@ -36,12 +36,12 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
   @spec protected_ranges(String.t()) :: [TextMask.range()]
   def protected_ranges(text) when is_binary(text) do
-    if :binary.match(text, @json_open) != :nomatch do
+    if :binary.match(text, @json_open) == :nomatch do
+      []
+    else
       for {:complete, start, len, _doc} <- scan_spans(text, false),
           range <- protected_span_ranges(text, start, len),
           do: range
-    else
-      []
     end
   end
 

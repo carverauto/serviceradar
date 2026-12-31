@@ -172,8 +172,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
     own ++ Enum.flat_map(value, fn {_key, nested} -> serialized_texts(nested) end)
   end
 
-  defp serialized_texts(value) when is_list(value),
-    do: Enum.flat_map(value, &serialized_texts/1)
+  defp serialized_texts(value) when is_list(value), do: Enum.flat_map(value, &serialized_texts/1)
 
   defp serialized_texts(_value), do: []
 

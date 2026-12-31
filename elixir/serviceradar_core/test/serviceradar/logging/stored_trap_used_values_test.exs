@@ -131,11 +131,13 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
     config = %{"snmp" => %{"community" => "example-operator"}}
     config_json = Jason.encode!(config)
+
     mixed = %{
       "configuration" => config,
       "event" => "trap",
       "snmp" => %{"community" => "example-operator"}
     }
+
     mixed_json = Jason.encode!(mixed)
 
     row = %{
@@ -185,8 +187,10 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
   test "copy search words preserve non-JSON cut and extracted titles beside trailing JSON" do
     padding = String.duplicate("status ok ", 20)
+
     json =
       ~s({"configuration":{"snmp":{"community":"example-operator"}},"event":"trap","snmp":{"community":"example-value"}})
+
     body = "unit 7 sent example-value today " <> padding <> json
     attrs = %{"snmp" => %{"community" => "example-value", "varbinds" => []}}
 
