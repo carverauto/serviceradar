@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
   @moduledoc """
-  JSON API controller for listing and revoking signed-in mobile devices.
+  JSON API for phone setup and for listing and revoking mobile sign-ins.
   Requires an interactive user session (`typ: "api"` tokens and static API keys are rejected).
   """
 
@@ -9,11 +9,32 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
   alias ServiceRadarWebNG.OAuth.MobileDevices
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.UserSessionAuth
+  alias ServiceRadarWebNGWeb.MobileSetup
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   @manage_permission "settings.auth.manage"
   @max_page 10_000
+
+  @doc "GET /api/v1/mobile-devices/setup"
+  def setup(conn, _params) do
+    case MobileSetup.fetch(conn.assigns.current_scope) do
+      {:ok, setup} ->
+        json(conn, setup)
+
+      {:error, :permission_revoked} ->
+        {:error, :unauthorized}
+
+      {:error, :passive_proxy} ->
+        conn |> put_status(:forbidden) |> json(%{error: "passive_proxy"})
+
+      {:error, :invalid_server_url} ->
+        conn |> put_status(:service_unavailable) |> json(%{error: "invalid_server_url"})
+
+      {:error, _} ->
+        conn |> put_status(:service_unavailable) |> json(%{error: "temporarily_unavailable"})
+    end
+  end
 
   @doc """
   GET /api/v1/mobile-devices

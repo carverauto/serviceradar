@@ -140,7 +140,7 @@ groups:
     [Notifications Quickstart](./notification-quickstart.md)).
   - **Dashboards**: Dashboard Packages and the FieldSurvey dashboard playlist.
   - **Personal**: Mobile Devices (`/settings/mobile-devices`; see
-    [Mobile Sign-In](./auth-configuration.md#lost-or-replaced-devices)) and
+    [Mobile Sign-In](./auth-configuration.md#mobile-sign-in)) and
     your Profile (`/settings/profile`, which opens from the account menu
     rather than the tree).
 - **Network Services**

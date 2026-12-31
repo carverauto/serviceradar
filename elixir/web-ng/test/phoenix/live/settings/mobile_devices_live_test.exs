@@ -24,6 +24,48 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
     %{user: viewer_user_fixture(), other: viewer_user_fixture()}
   end
 
+  test "the setup API and both device views share only the trusted address and leave grants alone", %{user: user} do
+    endpoint = ServiceRadarWebNGWeb.Endpoint
+    previous = Application.fetch_env!(:serviceradar_web_ng, endpoint)
+    on_exit(fn -> Application.put_env(:serviceradar_web_ng, endpoint, previous) end)
+    url = [scheme: "https", host: "camera.example.com", port: 9443, path: "/install"]
+    Application.put_env(:serviceradar_web_ng, endpoint, Keyword.put(previous, :url, url))
+
+    {phone, _} = sign_in(user, installation())
+    expected = "https://camera.example.com:9443/install"
+
+    for {actor, path} <- [{user, @path}, {admin_user_fixture(), @path <> "?view=all"}] do
+      conn = log_in_user(build_conn(), actor)
+      grants = conn |> get(~p"/api/v1/mobile-devices") |> json_response(200)
+
+      assert %{"server_url" => expected} ==
+               conn
+               |> put_req_header("x-forwarded-host", "untrusted.example.com")
+               |> get(~p"/api/v1/mobile-devices/setup", %{"server_url" => "https://untrusted.example.com"})
+               |> json_response(200)
+
+      {:ok, view, _} = open(actor, path)
+      refute has_element?(view, "#mobile-setup-code")
+      view |> element("#add-phone") |> render_click()
+      assert has_element?(view, ~s(#mobile-setup-code[data-url="#{expected}"]))
+      assert has_element?(view, "#mobile-server-url", expected)
+      assert has_element?(view, row(phone))
+      view |> element("#add-phone") |> render_click()
+      refute has_element?(view, "#mobile-setup-code")
+
+      after_setup = conn |> get(~p"/api/v1/mobile-devices") |> json_response(200)
+      assert Enum.map(after_setup["devices"], & &1["id"]) == Enum.map(grants["devices"], & &1["id"])
+    end
+
+    Application.put_env(:serviceradar_web_ng, endpoint, Keyword.put(previous, :url, host: "example.com"))
+    conn = log_in_user(build_conn(), user)
+    assert %{"error" => "invalid_server_url"} == conn |> get(~p"/api/v1/mobile-devices/setup") |> json_response(503)
+    {:ok, view, _} = open(user, @path)
+    view |> element("#add-phone") |> render_click()
+    refute has_element?(view, "#mobile-setup-code")
+    assert has_element?(view, "#mobile-setup", "enter manually")
+  end
+
   describe "a user without the MCP permission" do
     # Every built-in role has it.
     setup %{user: user}, do: %{user: without_mcp_permission(user)}

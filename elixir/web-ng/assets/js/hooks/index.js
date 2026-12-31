@@ -17,6 +17,7 @@ import DashboardWindowSelect from "./DashboardWindowSelect"
 import DetailsState from "./DetailsState"
 import FullscreenToggle from "./FullscreenToggle"
 import UserTime from "./UserTime"
+import ServerAddressCode from "./ServerAddressCode"
 import SettingsNavTree from "./SettingsNavTree"
 import ServicePickerKeys from "./ServicePickerKeys"
 import SettingsViewFilter from "./SettingsViewFilter"
@@ -135,6 +136,7 @@ export default {
   RemoteAccessTCPText,
   RemoteAccessTerminal,
   RemoteConsoleTerminal,
+  ServerAddressCode,
   SettingsNavTree,
   ServicePickerKeys,
   SettingsViewFilter,
