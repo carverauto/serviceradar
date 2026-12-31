@@ -42,13 +42,15 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 		return empty, nil
 	}
 	seq := binary.BigEndian.Uint16(packet[2:4])
-	if r.seen && seq == r.packet {
+	// Compare in the 16-bit sequence space. A late packet must not rewind
+	// the receiver or interrupt an in-progress picture, even across wrap.
+	delta := seq - r.packet
+	if r.seen && (delta == 0 || delta >= 1<<15) {
 		return empty, nil
 	}
 	// A new connection can join in the middle of a picture. Treat it like
 	// a discontinuity, but do not skip a number before the first frame.
-	// Unsigned addition wraps at the RTP sequence boundary.
-	if !r.seen || seq != r.packet+1 {
+	if !r.seen || delta != 1 {
 		r.discard()
 	}
 	r.packet, r.seen = seq, true
@@ -69,39 +71,11 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 		r.discard()
 	}
 	r.timestamp, r.hasTimestamp = timestamp, true
-	if r.damaged {
-		// After joining part way through a picture or losing a packet,
-		// don't start again on a trailing fragment or a second slice.
-		if !newTime || !startsPicture(payload) {
-			return empty, nil
-		}
-		r.damaged = false
-	}
-
-	// The SDK reconstructs NAL units but doesn't reject continuation
-	// fragments after a different NAL, or an unfinished FU-A at the marker.
-	if payload[0]&0x1f == 28 {
-		if len(payload) < 3 {
-			r.discard()
-			return empty, nil
-		}
-		start, end := payload[1]&0x80 != 0, payload[1]&0x40 != 0
-		nalHeader := (payload[0] & 0xe0) | (payload[1] & 0x1f)
-		nalType := nalHeader & 0x1f
-		if start == r.fragmented || (start && end) || (marker && !end) ||
-			nalType == 0 || nalType > 23 || (!start && nalHeader != r.fragmentNAL) {
-			r.discard()
-			return empty, nil
-		}
-		if start {
-			r.fragmented, r.fragmentNAL = true, nalHeader
-		} else if end {
-			r.fragmented, r.fragmentNAL = false, 0
-		}
-	} else if r.fragmented {
+	if !r.acceptPayload(payload, marker, newTime) {
 		r.discard()
 		return empty, nil
 	}
+	r.damaged = false
 
 	data, keyframe, complete, err := r.decoder.Push(payload, marker, timestamp)
 	if err != nil || (complete && len(data) == 0) {
@@ -124,25 +98,73 @@ func (r *receiver) receive(packet []byte) (sdk.CameraMediaChunkMetadata, []byte)
 	}, data
 }
 
-// After loss, require the first slice of a picture or a leading parameter
-// set, delimiter or SEI. Check the first NAL in an aggregate or a FU-A start.
-func startsPicture(payload []byte) bool {
+// Check the entire packet before the SDK appends any of it to the picture.
+func (r *receiver) acceptPayload(payload []byte, marker, newTime bool) bool {
+	if payload[0]&0x80 != 0 { // forbidden_zero_bit
+		return false
+	}
 	nal := payload
-	switch payload[0] & 0x1f {
-	case 24: // STAP-A
-		if len(payload) < 3 {
+	kind := payload[0] & 0x1f
+	if kind == 24 { // STAP-A
+		nal = firstSTAPNAL(payload[1:])
+		if nal == nil {
 			return false
 		}
-		size := int(binary.BigEndian.Uint16(payload[1:3]))
-		if size > len(payload)-3 {
+	}
+	if r.damaged && (!newTime || !startsPicture(nal)) {
+		return false
+	}
+	if kind != 28 { // Only FU-A can continue a fragment.
+		return !r.fragmented
+	}
+	if len(payload) < 3 {
+		return false
+	}
+	start, end := payload[1]&0x80 != 0, payload[1]&0x40 != 0
+	nalHeader := (payload[0] & 0xe0) | (payload[1] & 0x1f)
+	nalType := nalHeader & 0x1f
+	if start == r.fragmented || (start && end) || (marker && !end) ||
+		nalType == 0 || nalType > 23 || (!start && nalHeader != r.fragmentNAL) {
+		return false
+	}
+	if start {
+		r.fragmented, r.fragmentNAL = true, nalHeader
+	} else if end {
+		r.fragmented, r.fragmentNAL = false, 0
+	}
+	return true
+}
+
+// Return the first NAL for loss recovery only if every length-prefixed
+// unit is a single NAL and the aggregate ends on a unit boundary.
+func firstSTAPNAL(units []byte) []byte {
+	var first []byte
+	for len(units) > 0 {
+		if len(units) < 3 {
+			return nil
+		}
+		size := int(binary.BigEndian.Uint16(units))
+		units = units[2:]
+		kind := units[0] & 0x1f
+		if size == 0 || size > len(units) || units[0]&0x80 != 0 || kind == 0 || kind > 23 {
+			return nil
+		}
+		if first == nil {
+			first = units[:size]
+		}
+		units = units[size:]
+	}
+	return first
+}
+
+// After loss, require the first slice of a picture or a leading parameter
+// set, delimiter or SEI. A FU-A must begin with a start fragment.
+func startsPicture(nal []byte) bool {
+	if nal[0]&0x1f == 28 {
+		if len(nal) < 2 || nal[1]&0x80 == 0 {
 			return false
 		}
-		nal = payload[3 : 3+size]
-	case 28: // FU-A
-		if len(payload) < 2 || payload[1]&0x80 == 0 {
-			return false
-		}
-		nal = payload[1:]
+		nal = nal[1:]
 	}
 	if len(nal) < 2 {
 		return false
