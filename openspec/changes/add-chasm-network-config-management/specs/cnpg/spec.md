@@ -1,7 +1,14 @@
 ## ADDED Requirements
 
-### Requirement: Network Config Capture History, Stanza Storage, and BM25 Search Indexes
-CNPG migrations SHALL replace the unique index on `platform.network_config_revisions(device_uid, content_hash)` with a unique index on `(device_uid, config_kind, content_hash)`, SHALL create `platform.network_config_captures` referencing `platform.network_config_revisions(id)` for chronological capture and rollback history, SHALL create `platform.network_config_stanzas` referencing `platform.network_config_revisions(id)` with `ON DELETE CASCADE`, and SHALL conditionally create `pg_textsearch` BM25 indexes (`USING bm25 (body_searchable) WITH (text_config = 'simple')`) when `pg_textsearch` is preloaded, while always maintaining generated `tsvector('simple', body_searchable)` GIN fallback indexes and `pg_trgm` GIN indexes on `network_config_revisions` and `network_config_stanzas`.
+### Requirement: Network Config Capture History and Stanza Storage
+CNPG SHALL replace revision uniqueness on `(device_uid, content_hash)` with `(device_uid, config_kind, content_hash)`. Both `platform.network_config_captures` and `platform.network_config_stanzas` SHALL reference `platform.network_config_revisions(id)`, with `ON DELETE CASCADE` for stanzas.
+
+#### Scenario: Migration supports rollback history
+- **WHEN** a device returns to a prior configuration
+- **THEN** a new chronological capture can reference the original revision
+
+### Requirement: Network Configuration Search Indexes
+CNPG SHALL create BM25 indexes on revisions and stanzas when pg_textsearch is preloaded (`USING bm25 (body_searchable) WITH (text_config = 'simple')`) and skip them otherwise. Both tables MUST always retain GIN indexes for generated `tsvector('simple', body_searchable)` and `pg_trgm`.
 Using the `'simple'` text configuration MUST preserve interface names, CIDRs, and network CLI keywords without English stop-word removal or stemming.
 
 #### Scenario: CNPG cluster with pg_textsearch preloaded uses BM25 index

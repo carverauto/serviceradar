@@ -2,13 +2,16 @@
 
 ### Requirement: Device Geographic Coordinates Projection and Pin Precedence
 The system SHALL persist and project canonical device geographic coordinates (`location`, `latitude`, `longitude`, `site_code`, `site_name`, `location_source`, `location_pinned`) backed by `platform.ocsf_devices.location` (`geography(Point, 4326)`) and its GiST spatial index on `ServiceRadar.Inventory.Device` and in HTTP/JSON API responses.
-Coordinates MUST fall within `[-90, 90]` latitude and `[-180, 180]` longitude, and `(0.0, 0.0)` MUST be rejected as invalid. A CNPG migration MUST update the `device_location_sync` trigger (`platform.sync_device_location()`) so equator `(0.0, lon)` and prime-meridian `(lat, 0.0)` pins populate `platform.ocsf_devices.location` while only `(0.0, 0.0)` and out-of-range values are rejected, AND MUST execute a one-time backfill reconciling existing `platform.ocsf_devices` rows that already have valid `(0.0, lon)` or `(lat, 0.0)` metadata and `location IS NULL`. Operator-pinned coordinates (`location_pinned: true`) MUST take precedence over automated IPAM/discovery updates until the operator explicitly unpins or clears them.
+Operator pins (`location_pinned: true`) MUST override IPAM and discovery until explicitly unpinned or cleared.
 
 #### Scenario: Manual pin preserved across IPAM sync
 - **GIVEN** a router `sr:router-1` at `192.0.2.10` with operator-pinned coordinates `(37.7749, -122.4194)` and `location_pinned: true`
 - **WHEN** a NetBox sync run reports site coordinates `(37.7800, -122.4100)` for `sr:router-1`
 - **THEN** the device retains `(37.7749, -122.4194)` and `location_source: "manual"`
 - **AND** `platform.ocsf_devices.location` remains synchronized to the pinned point
+
+### Requirement: Coordinate Validation and Upgrade Backfill
+The system SHALL accept latitudes in `[-90, 90]` and longitudes in `[-180, 180]` except the pair `(0, 0)`. CNPG MUST update `device_location_sync` (`platform.sync_device_location()`) to populate `platform.ocsf_devices.location` for valid points on either axis and backfill existing null locations with such metadata once during upgrade.
 
 #### Scenario: Equator and prime-meridian coordinates populate PostGIS location
 - **GIVEN** a device updated with equator coordinates `(0.0, 30.0)` or prime-meridian coordinates `(51.5, 0.0)`
@@ -28,8 +31,8 @@ Coordinates MUST fall within `[-90, 90]` latitude and `[-180, 180]` longitude, a
 - **THEN** the update is rejected with a validation error and `platform.ocsf_devices.location` is not modified
 
 ### Requirement: Device Location HTTP API and Mapbox Picker UI
-The system SHALL expose authenticated, RBAC-protected HTTP/JSON endpoints (`GET`, `PATCH`, `DELETE /api/v1/devices/:uid/location`) backed by a shared domain service returning `location`, `latitude`, `longitude`, `site_code`, `site_name`, `location_source`, and `location_pinned`, and SHALL embed an interactive Mapbox location picker with synchronized manual latitude and longitude inputs in the Device Details UI.
-Placing or dragging a pin on the map MUST update both input fields immediately, editing either input field MUST reposition the map pin, and saving MUST persist through the shared domain service with audit logging. When Mapbox is disabled or unconfigured, the picker MUST render the token-free fallback basemap cleanly.
+Authenticated RBAC-protected HTTP/JSON `GET`, `PATCH` and `DELETE` at `/api/v1/devices/:uid/location` SHALL use a shared domain service returning all seven geographic fields above.
+Device Details SHALL immediately sync Mapbox pin placement and dragging with manual latitude/longitude inputs in both directions, save through the audited service and use a token-free fallback basemap when Mapbox is disabled or unconfigured.
 
 #### Scenario: Operator places pin on map in Device Details
 - **GIVEN** an authenticated operator viewing device `sr:router-1` in Device Details

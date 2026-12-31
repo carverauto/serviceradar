@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
 ### Requirement: Backbone NetMap Reference Dashboard Package
-The system SHALL provide a reference `backbone-netmap` dashboard package authored with `@carverauto/serviceradar-dashboard-sdk` that consumes supported SRQL frames (`in:devices`, `in:interfaces`, `in:timeseries_metrics` / `in:snmp_metrics` / `in:gnmi_metrics`) and canonical live/replay topology utilization APIs (`GET /api/v1/topology/replay`) to render georeferenced devices and backbone links on Mapbox GL / deck.gl with node CPU/memory/uptime cards, speed-scaled utilization-colored links, error/discard outline alerts, switchable lenses, and historical replay controls.
-Clicking a node or link MUST drill down to the canonical Device Details or Interface Details view without duplicating backend authorization logic.
+The `backbone-netmap` package SHALL use `@carverauto/serviceradar-dashboard-sdk`, SRQL device, interface and timeseries/SNMP/gNMI metric frames, and live/replay topology APIs (`GET /api/v1/topology/replay`). Mapbox GL / deck.gl MUST show CPU/memory/uptime cards, speed-scaled links colored by utilization, error/discard outlines, lenses and replay controls.
+Node/link clicks MUST open Device/Interface Details using canonical authorization.
 
 #### Scenario: Operator views US backbone map with utilization and error overlay
 - **GIVEN** georeferenced backbone routers with active interface telemetry and topology links

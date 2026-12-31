@@ -8,9 +8,15 @@ The system SHALL persist per-device chassis/module/FRU inventory (`platform.devi
 - **WHEN** an operator opens the device overview or calls `GET /api/v1/devices/:uid/hardware-health`
 - **THEN** module CPU/memory cards, sensor health summaries, and hardware resource utilization bars are returned and rendered
 
-### Requirement: Device Overview Parity with Uptime, CVE Summary, Per-Core CPU, Stacked Memory, and 365-Day Availability Heatmap
-The Device Overview API and UI SHALL surface device uptime and derived last-reboot timestamp, CVE severity/KEV/EPSS summary badges linked to `endpoint_vulnerability_assessments`, a 365-day daily calendar Availability Heatmap reconstructed from the active availability-history reader (StarRocks when enabled, CNPG otherwise) across UTC day boundaries with an explicit `unknown` (`no_data`) neutral band, per-core CPU sparklines and stacked memory breakdowns (`Used`, `Buffers`, `Cached`, `Free`, `Swap`) for compute hosts, and per-module CPU/memory trends for network devices.
-The rollup MUST reconstruct continuous `available`, `unavailable`, and `unknown` state intervals across UTC day boundaries by carrying forward the latest prior state across quiet days with no transition rows, MUST classify only uncovered history (prior to first recorded observation) or explicit `unknown` state intervals in the `unknown` (`no_data`) neutral band, and MUST exclude `unknown` intervals/days from the aggregate uptime percentage denominator so missing history is never counted as uptime or downtime.
+### Requirement: Device Overview Health and Resource Trends
+The Device Overview API and UI SHALL show uptime, derived last reboot and CVE severity/KEV/EPSS badges linking to `endpoint_vulnerability_assessments`, plus per-core CPU sparklines and stacked memory (Used, Buffers, Cached, Free, Swap) for compute hosts or per-module CPU/memory trends for network devices.
+
+#### Scenario: Compute host overview
+- **WHEN** an operator opens a compute host with per-core CPU and memory data
+- **THEN** each core has a sparkline and the memory stack distinguishes all five categories
+
+### Requirement: Device Overview Availability Heatmap
+The Device Overview API and UI SHALL show a 365-day UTC calendar using the active availability-history reader (StarRocks when enabled, CNPG otherwise). The rollup MUST carry the latest available, unavailable or unknown state across midnight and quiet days. Only history before the first observation and explicit unknown intervals MUST use the neutral `unknown` (`no_data`) band and be excluded from the uptime denominator.
 
 #### Scenario: 365-day availability heatmap carries forward quiet days and excludes uncovered history across backends
 - **GIVEN** availability transition history (in StarRocks when enabled, or CNPG otherwise) starting 60 days ago for `sr:leaf-lon1-01` with an initial transition to `available`, one 54-minute `unavailable` interval on day 30, and 29 subsequent quiet days with zero transition rows

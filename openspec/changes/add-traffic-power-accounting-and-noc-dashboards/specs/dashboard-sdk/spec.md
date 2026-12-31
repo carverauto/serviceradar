@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
 ### Requirement: Observium-Parity NOC Operations Dashboard SDK Pack
-The system SHALL provide reference dashboard packages authored with `@carverauto/serviceradar-dashboard-sdk` for Observium-parity network operations including Sensor Tiles and Arc Gauges, Aggregated Backbone Capacity, Fibre Access Optical Power Map (geographic OLT/access district RX thresholds), and Datacentre Power NetMap (end-to-end utility meter, UPS, ATS, busway, PDU, and rack outlet flow).
-All packages MUST consume canonical SRQL frames and HTTP APIs without bypassing ServiceRadar RBAC or embedding direct database credentials.
+`@carverauto/serviceradar-dashboard-sdk` reference packages SHALL include Sensor Tiles and Arc Gauges, Aggregated Backbone Capacity, Fibre Access Optical Power Map (geographic OLT/access district RX thresholds) and Datacentre Power NetMap (utility meter, UPS, ATS, busway, PDU and rack outlet flow).
+Packages MUST use canonical SRQL frames and HTTP APIs under ServiceRadar RBAC without embedded database credentials.
 
 #### Scenario: Operator opens Datacentre Power NetMap package
 - **GIVEN** configured `platform.power_topology_edges` and live UPS/PDU kW telemetry

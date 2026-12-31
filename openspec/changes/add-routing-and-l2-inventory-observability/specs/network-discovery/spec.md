@@ -1,14 +1,17 @@
 ## ADDED Requirements
 
 ### Requirement: Persisted L2 Switching Inventory and LAG Membership
-The mapper and ingestion pipeline SHALL persist discovered VLANs (`platform.device_vlans`), Spanning Tree port states (`platform.device_stp_ports`), ARP/NDP entries (`platform.device_arp_entries`), FDB/MAC forwarding entries (`platform.device_fdb_entries`), and LAG/Port-Channel member links (`platform.interface_lag_members`) with bounded per-device caps, completed-snapshot freshness tracking (`observed_at` / `last_seen_generation`), and TTL pruning, and SHALL surface VLAN name-variation flags across switches plus inline LAG member ports on the Device Ports view.
-Unchanged entries that remain present on subsequent completed polls MUST advance their freshness (`observed_at` / `last_seen_generation`) across all five L2 tables so live entries never expire under TTL pruning, while entries absent from completed polls age out once past TTL.
+The mapper and ingestion pipeline SHALL persist VLANs, STP ports, ARP/NDP, FDB and LAG membership in the platform tables `device_vlans`, `device_stp_ports`, `device_arp_entries`, `device_fdb_entries` and `interface_lag_members` with per-device caps.
+Each completed poll MUST advance `observed_at` or `last_seen_generation` for all present entries, even unchanged ones, and prune absent entries past TTL.
 
 #### Scenario: Stable L2 entries remain retained across polls while absent entries expire
 - **GIVEN** a stable FDB MAC entry, VLAN, STP port, ARP entry, and LAG member observed unchanged on every completed poll for `sr:sw-1` beyond the configured TTL window, alongside a MAC entry that disappears after poll `#1`
 - **WHEN** completed snapshots are ingested and TTL pruning executes
 - **THEN** all unchanged entries still observed on subsequent completed polls retain updated freshness (`observed_at` / `last_seen_generation`) and are not evicted
 - **AND** the vanished MAC entry absent past the TTL window is pruned
+
+### Requirement: Switching Inventory Presentation
+Fleet inventory SHALL flag VLAN name variations across switches. Device Ports SHALL show LAG members inline.
 
 #### Scenario: Fleet VLAN matrix detects name variation across switches
 - **GIVEN** VLAN `100` named `CORP_DATA` on `sr:sw-1` and `CORP-DATA` on `sr:sw-2` with 42 unique learned MACs in `platform.device_fdb_entries`
