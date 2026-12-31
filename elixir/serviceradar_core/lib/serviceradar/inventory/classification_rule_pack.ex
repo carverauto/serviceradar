@@ -50,6 +50,21 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
     oui
   )
 
+  # Distinct, mutually-exclusive device-class ecosystems used to detect mDNS
+  # reflectors/proxies (e.g. UniFi/Avahi relaying services across VLANs).
+  @mdns_reflector_ecosystems [
+    MapSet.new(~w(_ipp._tcp _ipps._tcp _printer._tcp _pdl-datastream._tcp)),
+    MapSet.new(~w(_airplay._tcp _raop._tcp _googlecast._tcp _sonos._tcp)),
+    MapSet.new(~w(_hap._tcp _hap._udp _matter._tcp _matterd._udp _hue._tcp _meshcop._udp)),
+    MapSet.new(~w(_adisk._tcp)),
+    MapSet.new(~w(_companion-link._tcp _sleep-proxy._udp))
+  ]
+
+  @infra_device_roles MapSet.new(
+                        ~w(router gateway switch switch_l2 firewall access_point ap ap_bridge)
+                      )
+  @infra_device_types MapSet.new(~w(router switch firewall access_point))
+
   @doc "Default identifier emitted in `metadata.classification_chain.rule_pack_id`."
   @spec default_rule_pack_id() :: String.t()
   def default_rule_pack_id, do: @default_rule_pack_id
@@ -137,17 +152,75 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
   end
 
   @doc """
+  Returns true when an mDNS observation looks like a cross-VLAN reflector/proxy
+  (such as UniFi or Avahi) rather than a single-purpose endpoint.
+
+  Accepts a normalized evaluation context map, a list of service-type strings,
+  or a comma/whitespace-separated service-type string.
+  """
+  @spec mdns_reflector?(map() | [String.t()] | String.t() | nil) :: boolean()
+  def mdns_reflector?(ctx) when is_map(ctx) do
+    infra_device_context?(ctx) or
+      mdns_reflector?(ctx["mdns_services"] || ctx["mdns.service_types"])
+  end
+
+  def mdns_reflector?(services) when is_binary(services) do
+    services
+    |> String.split(~r/[,\s]+/, trim: true)
+    |> mdns_reflector?()
+  end
+
+  def mdns_reflector?(services) when is_list(services) do
+    normalized =
+      services
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(fn s -> s |> String.trim() |> String.downcase() end)
+      |> Enum.reject(&(&1 == ""))
+
+    ecosystem_count =
+      Enum.count(@mdns_reflector_ecosystems, fn ecosystem ->
+        Enum.any?(normalized, fn service ->
+          MapSet.member?(ecosystem, service) or
+            Enum.any?(ecosystem, &String.starts_with?(service, &1 <> "."))
+        end)
+      end)
+
+    ecosystem_count >= 3
+  end
+
+  def mdns_reflector?(_other), do: false
+
+  defp infra_device_context?(ctx) do
+    role = normalize_infra_token(ctx["device_role"] || ctx["role"])
+    type = normalize_infra_token(ctx["type"] || ctx["device_type"])
+
+    MapSet.member?(@infra_device_roles, role) or MapSet.member?(@infra_device_types, type)
+  end
+
+  defp normalize_infra_token(value) when is_binary(value) do
+    value
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "_")
+    |> String.trim("_")
+  end
+
+  defp normalize_infra_token(_value), do: ""
+
+  @doc """
   Evaluates a loaded pack against normalized context signals derived from
   passive DPI observations, SNMP metadata, mDNS, Recog, and `MacVendor` OUI.
   """
   @spec evaluate(t(), map()) :: map() | nil
   def evaluate(%{rules: rules, pack_version: pack_version}, ctx) when is_map(ctx) do
     randomized_mac? = randomized_mac_context?(ctx)
+    mdns_reflector? = mdns_reflector?(ctx)
 
     matches =
       rules
       |> Enum.filter(fn rule ->
-        not (randomized_mac? and rule.family == "oui") and rule_matches?(rule, ctx)
+        not (randomized_mac? and rule.family == "oui") and
+          not (mdns_reflector? and bare_mdns_service_rule?(rule)) and
+          rule_matches?(rule, ctx)
       end)
       |> Enum.uniq_by(& &1.family)
 
@@ -242,6 +315,16 @@ defmodule ServiceRadar.Inventory.ClassificationRulePack do
     ctx["mac_randomized"] == true or
       (is_binary(ctx["mac"]) and Mac.locally_administered_mac?(ctx["mac"]))
   end
+
+  defp bare_mdns_service_rule?(%{family: "mdns", id: id}) when is_binary(id) do
+    String.starts_with?(id, "mdns-service-")
+  end
+
+  defp bare_mdns_service_rule?(%{family: "mdns", match: match}) when is_map(match) do
+    is_list(match["mdns_services_contains"]) and map_size(match) == 1
+  end
+
+  defp bare_mdns_service_rule?(_rule), do: false
 
   defp entry_disagrees?(rule, winning_class, winning_vendor) do
     (is_binary(rule.set["asset_class"]) and rule.set["asset_class"] != winning_class) or

@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
   def network_visibility_section(assigns) do
     classification = AssetClassification.summary(assigns.device_row)
     chain = Fingerprints.classification_chain(assigns.device_row)
+    type_override = Fingerprints.authoritative_type_override(assigns.device_row, classification)
     dpi_table_rows = Fingerprints.dpi_table_rows(assigns.device_row)
     os_ensemble = Fingerprints.passive_os_ensemble(assigns.device_row)
     pivots = Fingerprints.passive_fingerprint_pivots(assigns.device_row)
@@ -36,6 +37,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
       assigns
       |> assign(:classification, classification)
       |> assign(:chain, chain)
+      |> assign(:type_override, type_override)
       |> assign(:dpi_table_rows, dpi_table_rows)
       |> assign(:os_ensemble, os_ensemble)
       |> assign(:pivots, pivots)
@@ -82,11 +84,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
         </div>
       </div>
 
-      <.passive_classification_summary :if={@has_classification} classification={@classification} />
+      <.passive_classification_summary
+        :if={@has_classification}
+        classification={@classification}
+        override={@type_override}
+      />
 
       <.classification_chain_panel
         :if={@has_chain}
         chain={@chain}
+        override={@type_override}
         timezone={@timezone}
         device_key={@device_key}
       />
@@ -128,6 +135,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
   end
 
   attr(:chain, :map, required: true)
+  attr(:override, :map, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")
   attr(:device_key, :string, default: "device")
 
@@ -150,8 +158,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
           <.ui_badge size="xs" variant={tier_badge_variant(@tier)}>
             Tier: {@tier}
           </.ui_badge>
-          <.ui_badge :if={@chain["winning_family"]} size="xs" variant="info">
+          <.ui_badge :if={@override} size="xs" variant="warning">
+            {@override.label}
+          </.ui_badge>
+          <.ui_badge :if={@chain["winning_family"] && !@override} size="xs" variant="info">
             Winner: {@chain["winning_family"]}
+          </.ui_badge>
+          <.ui_badge :if={@chain["winning_family"] && @override} size="xs" variant="ghost">
+            Passive guess: {@chain["winning_family"]}
           </.ui_badge>
           <.ui_badge :if={@chain["rule_pack_version"]} size="xs" variant="ghost">
             Pack {@chain["rule_pack_version"]}
@@ -196,6 +210,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
               </td>
               <td>
                 <%= cond do %>
+                  <% sig["selected"] == true && @override -> %>
+                    <.ui_badge size="xs" variant="warning">Overridden</.ui_badge>
                   <% sig["selected"] == true -> %>
                     <.ui_badge size="xs" variant="success">Winning</.ui_badge>
                   <% sig["disagreement"] == true -> %>
@@ -498,6 +514,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
   end
 
   attr(:classification, :map, required: true)
+  attr(:override, :map, default: nil)
 
   def passive_classification_summary(assigns) do
     ~H"""
@@ -508,6 +525,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.FingerprintPanels
       <div class="flex flex-wrap items-center gap-2">
         <.ui_badge :if={@classification["device_class"]} size="sm" variant="info">
           {@classification["device_class"]}
+        </.ui_badge>
+        <.ui_badge :if={@override} size="sm" variant="warning">
+          {@override.label}
         </.ui_badge>
         <.ui_badge :if={not is_nil(@classification["purdue_level"])} size="sm" variant="ghost">
           Purdue L{@classification["purdue_level"]}

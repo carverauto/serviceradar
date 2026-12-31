@@ -117,6 +117,43 @@ defmodule ServiceRadar.Inventory.AssetClassificationTest do
                })
              )
     end
+
+    test "mdns_reflector?/1 suppresses bare mDNS service rules while keeping real printers" do
+      {:ok, pack} = ClassificationRulePack.load_bundled()
+
+      reflector_services = [
+        "_ipp._tcp",
+        "_airplay._tcp",
+        "_hap._tcp",
+        "_matter._tcp",
+        "_adisk._tcp",
+        "_companion-link._tcp"
+      ]
+
+      assert ClassificationRulePack.mdns_reflector?(reflector_services)
+      assert ClassificationRulePack.mdns_reflector?(Enum.join(reflector_services, ","))
+      assert ClassificationRulePack.mdns_reflector?(%{"device_role" => "router"})
+      assert ClassificationRulePack.mdns_reflector?(%{"type" => "Access Point"})
+      refute ClassificationRulePack.mdns_reflector?(["_ipp._tcp", "_http._tcp"])
+      refute ClassificationRulePack.mdns_reflector?(["_ipp._tcp", "_airplay._tcp"])
+
+      assert is_nil(
+               ClassificationRulePack.evaluate(pack, %{"mdns_services" => reflector_services})
+             )
+
+      assert is_nil(
+               ClassificationRulePack.evaluate(pack, %{
+                 "device_role" => "router",
+                 "mdns_services" => ["_ipp._tcp", "_http._tcp"]
+               })
+             )
+
+      printer =
+        ClassificationRulePack.evaluate(pack, %{"mdns_services" => ["_ipp._tcp", "_http._tcp"]})
+
+      assert printer.device_class == "printer"
+      assert printer.rule_id == "mdns-service-printer"
+    end
   end
 
   describe "Decoders.AssetClassification" do

@@ -1,11 +1,30 @@
 defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
   @moduledoc false
 
+  alias ServiceRadar.Inventory.AssetClassification
   alias ServiceRadar.Inventory.ClassificationRulePack
   alias ServiceRadar.Inventory.DpiProtocolCatalog
   alias ServiceRadar.Inventory.Identity.Mac
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.MetadataGroups
   alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Values
+
+  @generic_device_types MapSet.new(~w(other unknown generic host))
+  @authoritative_type_sources ~w(
+    manual
+    armis
+    netbox
+    proxmox
+    unifi
+    hypervisor_enrichment
+    wifi_map
+    camera_plugin
+    endpoint_inventory
+    mapper
+    network_discovery
+    snmp
+    snmp_metrics
+    snmp-metrics
+  )
 
   @active_fingerprint_protocols [
     {"ssh", "SSH"},
@@ -463,6 +482,143 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Fingerprints do
   end
 
   def classification_chain(_row), do: nil
+
+  @doc """
+  Returns override metadata when the device's canonical `type` comes from a
+  higher-authority source (such as `mapper`, `snmp`, `manual`, `unifi`,
+  `proxmox`, `netbox`, or `armis`) and disagrees with the passive
+  classification guess.
+  """
+  def authoritative_type_override(row, classification) when is_map(row) and is_map(classification) do
+    canonical_type = canonical_device_type(row)
+    passive_class = normalize_passive_class(classification["device_class"])
+    classification_source = normalize_token(classification["classification_source"])
+
+    cond do
+      is_nil(canonical_type) or is_nil(passive_class) ->
+        nil
+
+      classification_source == "manual" ->
+        nil
+
+      types_agree?(canonical_type, passive_class) ->
+        nil
+
+      true ->
+        resolve_authoritative_source(row, canonical_type)
+    end
+  end
+
+  def authoritative_type_override(_row, _classification), do: nil
+
+  defp canonical_device_type(row) do
+    raw =
+      Map.get(row, "type") ||
+        Map.get(row, :type) ||
+        Map.get(row, "device_type") ||
+        Map.get(row, :device_type)
+
+    case raw do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+
+        if trimmed == "" or MapSet.member?(@generic_device_types, normalize_token(trimmed)) do
+          nil
+        else
+          trimmed
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp normalize_passive_class(value) when is_binary(value) do
+    normalized = normalize_token(value)
+    if normalized in ["", "unknown"], do: nil, else: normalized
+  end
+
+  defp normalize_passive_class(_value), do: nil
+
+  defp types_agree?(canonical_type, passive_class) do
+    canonical_norm = normalize_token(canonical_type)
+    {ocsf_type, _ocsf_type_id} = AssetClassification.ocsf_type_for_class(passive_class)
+    ocsf_norm = normalize_token(ocsf_type)
+
+    canonical_norm == passive_class or
+      (ocsf_norm not in ["", "other", "unknown"] and canonical_norm == ocsf_norm)
+  end
+
+  defp resolve_authoritative_source(row, canonical_type) do
+    provenance = Map.get(row, "attribute_provenance") || Map.get(row, :attribute_provenance) || %{}
+    type_prov = Map.get(provenance, "type") || Map.get(provenance, :type)
+
+    case type_prov do
+      %{"source" => source, "strength" => strength}
+      when is_integer(strength) and strength >= 3 ->
+        build_override(source, strength, canonical_type)
+
+      %{"strength" => strength} when is_integer(strength) ->
+        nil
+
+      _ ->
+        sources =
+          (Map.get(row, "discovery_sources") || Map.get(row, :discovery_sources) || [])
+          |> List.wrap()
+          |> Enum.filter(&is_binary/1)
+          |> Enum.map(&String.downcase(String.trim(&1)))
+
+        case Enum.find(@authoritative_type_sources, &(&1 in sources)) do
+          nil -> nil
+          source -> build_override(source, nil, canonical_type)
+        end
+    end
+  end
+
+  defp build_override(source, strength, canonical_type) do
+    source_norm = if is_binary(source), do: String.downcase(String.trim(source)), else: ""
+    source_label = format_source_label(source_norm)
+
+    %{
+      source: source_norm,
+      source_label: source_label,
+      strength: strength,
+      type: canonical_type,
+      label: "Overridden by #{source_label} (#{canonical_type})"
+    }
+  end
+
+  defp format_source_label("mapper"), do: "Mapper"
+  defp format_source_label("snmp"), do: "SNMP"
+  defp format_source_label("snmp_metrics"), do: "SNMP"
+  defp format_source_label("snmp-metrics"), do: "SNMP"
+  defp format_source_label("network_discovery"), do: "Network Discovery"
+  defp format_source_label("manual"), do: "Manual"
+  defp format_source_label("unifi"), do: "UniFi"
+  defp format_source_label("proxmox"), do: "Proxmox"
+  defp format_source_label("netbox"), do: "NetBox"
+  defp format_source_label("armis"), do: "Armis"
+  defp format_source_label("hypervisor_enrichment"), do: "Hypervisor"
+  defp format_source_label("wifi_map"), do: "WiFi Map"
+  defp format_source_label("camera_plugin"), do: "Camera"
+  defp format_source_label("endpoint_inventory"), do: "Endpoint Inventory"
+
+  defp format_source_label(source) when is_binary(source) and source != "" do
+    source
+    |> String.split(["_", "-"], trim: true)
+    |> Enum.map_join(" ", &String.capitalize/1)
+  end
+
+  defp format_source_label(_source), do: "Authoritative source"
+
+  defp normalize_token(value) when is_binary(value) do
+    value
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "_")
+    |> String.trim("_")
+  end
+
+  defp normalize_token(_value), do: ""
 
   @doc """
   Returns the normalized passive OS ensemble card data, or nil when absent.

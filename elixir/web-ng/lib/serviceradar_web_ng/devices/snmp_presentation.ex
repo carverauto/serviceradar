@@ -154,21 +154,30 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   }
 
   @numeric_types ~w(gauge counter float bytes integer)
+  @uptime_oids MapSet.new([
+                 "1.3.6.1.2.1.1.3.0",
+                 "1.3.6.1.2.1.25.1.1.0"
+               ])
+  # Cap derived uptime at 100 years to guard against overflow in DateTime.shift/2.
+  @max_uptime_seconds 3_155_760_000
   @decimal_pattern ~r/\A(?<int>[0-9]+)(?:\.(?<frac>[0-9]+))?(?:[eE](?<exp>[+-]?[0-9]{1,3}))?\z/
   @exponent_range -30..30
   @max_integer_digits 30
 
-  def readings(facts, profiles, companions, now) do
+  def readings(facts, profiles, companions, now, templates \\ []) do
     by_id = Map.new(profiles, &{&1.id, &1})
+    templates_by_id = Map.new(templates, &{&1.id, &1})
     by_index = Map.new(companions, &{identity(&1), &1})
     groups = for group <- BuiltinTemplates.seeded(), oid <- group.oids, into: %{}, do: {normalize(oid.oid), group.name}
 
-    Enum.map(facts, fn fact ->
-      key = base_oid(fact)
-      profile = by_id[fact.snmp_profile_id]
+    Enum.map(facts, fn raw_fact ->
+      key = base_oid(raw_fact)
+      profile = by_id[raw_fact.snmp_profile_id]
+      fact = enrich_from_templates(raw_fact, key, profile, templates_by_id)
       interval = profile && profile.poll_interval
       native? = native_observation?(fact)
       age = DateTime.diff(now, fact.collected_at, :second)
+      uptime = format_uptime_reading(fact, key)
 
       %{
         oid: fact.oid,
@@ -177,7 +186,10 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
         name: fact.oid_name,
         data_type: fact.data_type,
         value: fact.value,
-        unit: if(native?, do: unit(key)),
+        formatted_value: uptime && uptime.formatted_value,
+        uptime_seconds: uptime && uptime.uptime_seconds,
+        booted_at: uptime && uptime.booted_at,
+        unit: if(uptime, do: nil, else: if(native?, do: unit(key))),
         state: if(native?, do: get_in(@states, [key, fact.value])),
         capacity_bytes: capacity_bytes(fact, by_index, profile, now),
         group: Map.get(groups, key, "Other"),
@@ -315,4 +327,126 @@ defmodule ServiceRadarWebNG.Devices.SNMPPresentation do
   end
 
   defp freshness(_, _, _), do: :unknown
+
+  defp enrich_from_templates(fact, key, profile, templates_by_id) when is_binary(key) and is_map(profile) do
+    if is_nil(Map.get(fact, :scale)) or is_nil(Map.get(fact, :delta)) do
+      template_ids = Map.get(profile, :oid_template_ids) || []
+
+      matches =
+        template_ids
+        |> Enum.flat_map(fn id ->
+          case Map.get(templates_by_id, id) do
+            %{oids: oids} when is_list(oids) -> oids
+            _ -> []
+          end
+        end)
+        |> Enum.filter(fn entry ->
+          oid = entry_value(entry, :oid, "oid")
+          is_binary(oid) and normalize(oid) == key
+        end)
+        |> Enum.map(fn entry ->
+          {entry_value(entry, :scale, "scale"), entry_value(entry, :delta, "delta")}
+        end)
+        |> Enum.filter(fn {scale, delta} ->
+          is_number(scale) and scale > 0 and is_boolean(delta)
+        end)
+        |> Enum.uniq()
+
+      case matches do
+        [{scale, delta}] ->
+          fact
+          |> put_if_nil(:scale, scale)
+          |> put_if_nil(:delta, delta)
+
+        _ ->
+          fact
+      end
+    else
+      fact
+    end
+  end
+
+  defp enrich_from_templates(fact, _key, _profile, _templates_by_id), do: fact
+
+  defp entry_value(entry, atom_key, string_key) when is_map(entry) do
+    case Map.fetch(entry, atom_key) do
+      {:ok, value} -> value
+      :error -> Map.get(entry, string_key)
+    end
+  end
+
+  defp entry_value(_entry, _atom_key, _string_key), do: nil
+
+  defp put_if_nil(map, key, value) do
+    if is_nil(Map.get(map, key)), do: Map.put(map, key, value), else: map
+  end
+
+  defp format_uptime_reading(fact, key) do
+    scale = Map.get(fact, :scale)
+
+    with true <- MapSet.member?(@uptime_oids, key),
+         true <- fact.data_type in @numeric_types,
+         true <- Map.get(fact, :delta) === false,
+         true <- is_number(scale) and scale > 0,
+         {:ok, numeric_value} <- parse_non_neg_number(fact.value),
+         seconds_float = numeric_value * (0.01 / scale),
+         true <- seconds_float >= 0.0 and seconds_float <= @max_uptime_seconds do
+      uptime_seconds = round(seconds_float)
+
+      %{
+        uptime_seconds: uptime_seconds,
+        formatted_value: format_uptime(uptime_seconds),
+        booted_at: derive_booted_at(Map.get(fact, :collected_at), uptime_seconds)
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_non_neg_number(value) when is_integer(value) and value >= 0, do: {:ok, value * 1.0}
+  defp parse_non_neg_number(value) when is_float(value) and value >= 0.0, do: {:ok, value}
+
+  defp parse_non_neg_number(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case Integer.parse(trimmed) do
+      {int, ""} when int >= 0 ->
+        {:ok, int * 1.0}
+
+      _ ->
+        case Float.parse(trimmed) do
+          {float, ""} when float >= 0.0 -> {:ok, float}
+          _ -> :error
+        end
+    end
+  end
+
+  defp parse_non_neg_number(_), do: :error
+
+  defp format_uptime(seconds) when is_integer(seconds) and seconds >= 0 do
+    days = div(seconds, 86_400)
+    hours = div(rem(seconds, 86_400), 3_600)
+    minutes = div(rem(seconds, 3_600), 60)
+    secs = rem(seconds, 60)
+
+    cond do
+      days > 0 -> "#{days}d #{hours}h #{minutes}m"
+      hours > 0 -> "#{hours}h #{minutes}m"
+      minutes > 0 -> "#{minutes}m #{secs}s"
+      true -> "#{secs}s"
+    end
+  end
+
+  defp derive_booted_at(%DateTime{} = observed_at, uptime_seconds) do
+    DateTime.shift(observed_at, second: -uptime_seconds)
+  end
+
+  defp derive_booted_at(observed_at, uptime_seconds) when is_binary(observed_at) do
+    case DateTime.from_iso8601(observed_at) do
+      {:ok, dt, _offset} -> DateTime.shift(dt, second: -uptime_seconds)
+      _ -> nil
+    end
+  end
+
+  defp derive_booted_at(_observed_at, _uptime_seconds), do: nil
 end
