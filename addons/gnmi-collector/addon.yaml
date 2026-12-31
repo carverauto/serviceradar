@@ -7,7 +7,7 @@
 # id/version/capabilities match rust/gnmi-addon/src/config.rs.
 id: gnmi-collector
 name: gNMI Streaming Telemetry Collector
-version: 0.1.0
+version: 0.1.1
 description: >-
   Shared-nothing OpenConfig gNMI streaming telemetry collector for edge pools.
   Connects to a regional or local NATS server for desired target watches,
