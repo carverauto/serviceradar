@@ -28,6 +28,7 @@ defmodule ServiceRadar.Edge.AddonConfigContractFixturesTest do
              "bumblebee-scan",
              "flow-collector",
              "gnmi-collector",
+             "log-collector",
              "netprobe",
              "otel-collector",
              "rdp-adapter",

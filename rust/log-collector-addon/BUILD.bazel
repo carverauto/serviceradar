@@ -1,0 +1,54 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
+load("@rules_rs//rs:rust_library.bzl", "rust_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The unified log collector packaged as a native agent add-on
+# (agent-sidecar, log-collector:v1).
+rust_library(
+    name = "serviceradar_log_collector_addon",
+    srcs = glob(
+        ["src/**/*.rs"],
+        exclude = ["src/main.rs"],
+    ),
+    crate_name = "serviceradar_log_collector_addon",
+    crate_root = "src/lib.rs",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/log-collector:serviceradar_log_collector",
+    ],
+)
+
+rust_binary(
+    name = "serviceradar-log-collector-addon",
+    srcs = ["src/main.rs"],
+    crate_root = "src/main.rs",
+    deps = [":serviceradar_log_collector_addon"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+    ],
+)
+
+rust_test(
+    name = "log_collector_addon_test",
+    compile_data = [
+        "//addons/log-collector:log_collector_manifest",
+        "//go/pkg/agent:addonconfig_contract_fixtures",
+    ],
+    crate = ":serviceradar_log_collector_addon",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+        normal_dev = True,
+    ) + [
+        "//rust/addon-sdk:addon_sdk",
+        "//rust/log-collector:serviceradar_log_collector",
+    ],
+)

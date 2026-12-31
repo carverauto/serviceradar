@@ -1,5 +1,28 @@
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::path::PathBuf;
+
+/// Validate a NATS endpoint URL without echoing secrets in error messages.
+pub fn validate_nats_url(url: &str) -> anyhow::Result<()> {
+    let trimmed = url.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "nats.url must not be empty");
+    let rest = trimmed
+        .strip_prefix("nats://")
+        .or_else(|| trimmed.strip_prefix("tls://"))
+        .ok_or_else(|| anyhow::anyhow!("nats.url must start with nats:// or tls://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    anyhow::ensure!(
+        !authority.contains('@'),
+        "nats.url must not contain embedded userinfo"
+    );
+    let host = if let Some(after_bracket) = authority.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    anyhow::ensure!(!host.is_empty(), "nats.url must include a host");
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
@@ -16,6 +39,66 @@ pub struct Config {
     /// subject fetched from the store `[rules.nats]` or `[rules.datasvc]` names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rules: Option<RulesConfig>,
+}
+
+impl Config {
+    /// Validate collector configuration before starting or stopping pipelines.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        let _: SocketAddr = self
+            .health
+            .listen_addr
+            .trim()
+            .parse()
+            .map_err(|err| anyhow::anyhow!("invalid health.listen_addr: {err}"))?;
+
+        let flowgger_active = cfg!(feature = "syslog") && self.flowgger.enabled;
+        let otel_active = cfg!(feature = "otel") && self.otel.enabled;
+        anyhow::ensure!(
+            flowgger_active || otel_active,
+            "No inputs enabled — enable at least one of [flowgger] or [otel]"
+        );
+
+        if flowgger_active {
+            anyhow::ensure!(
+                !self.flowgger.config_file.trim().is_empty(),
+                "flowgger.config_file must not be empty when flowgger is enabled"
+            );
+        }
+        if otel_active {
+            anyhow::ensure!(
+                !self.otel.config_file.trim().is_empty(),
+                "otel.config_file must not be empty when otel is enabled"
+            );
+        }
+
+        if let Some(rules) = &self.rules {
+            anyhow::ensure!(
+                !rules.stream_name.trim().is_empty(),
+                "rules.stream_name must not be empty"
+            );
+            anyhow::ensure!(
+                !rules.subject.trim().is_empty(),
+                "rules.subject must not be empty"
+            );
+            match rules.source()? {
+                RulesSource::Nats(nats) => {
+                    validate_nats_url(&nats.url)?;
+                    anyhow::ensure!(
+                        !nats.bucket.trim().is_empty(),
+                        "rules.nats.bucket must not be empty"
+                    );
+                }
+                RulesSource::Datasvc(datasvc) => {
+                    anyhow::ensure!(
+                        !datasvc.address.trim().is_empty(),
+                        "rules.datasvc.address must not be empty"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
 }
 
 /// The ruleset the collector follows and the store it reads it from.

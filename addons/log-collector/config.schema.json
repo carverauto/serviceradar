@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Unified Log Collector Add-on Configuration",
+  "description": "Operator configuration delivered over the Configure RPC and parsed by serviceradar-log-collector-addon into a Config for serviceradar-log-collector.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["nats"],
+  "properties": {
+    "flowgger": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Flowgger syslog pipeline configuration.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Flowgger syslog pipeline."
+        },
+        "config_file": {
+          "type": "string",
+          "minLength": 1,
+          "default": "/etc/serviceradar/flowgger.toml",
+          "description": "Path to the native Flowgger TOML configuration file."
+        }
+      }
+    },
+    "otel": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "OpenTelemetry gRPC/HTTP pipeline configuration.",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the OpenTelemetry collector pipeline."
+        },
+        "config_file": {
+          "type": "string",
+          "minLength": 1,
+          "default": "/etc/serviceradar/otel.toml",
+          "description": "Path to the native OTEL TOML configuration file."
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Unified gRPC health listener settings.",
+      "properties": {
+        "listen_addr": {
+          "type": "string",
+          "minLength": 1,
+          "default": "127.0.0.1:50044",
+          "description": "Socket address (host:port) for the unified gRPC health check server."
+        }
+      }
+    },
+    "nats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "description": "NATS server and JetStream connectivity settings used for Zen ruleset following and mTLS validation.",
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^(nats|tls)://",
+          "description": "NATS endpoint URL using nats:// or tls:// without embedded userinfo."
+        },
+        "domain": {
+          "type": "string",
+          "description": "Optional JetStream domain holding the Zen rules bucket."
+        },
+        "tls_first": {
+          "type": "boolean",
+          "default": false,
+          "description": "Perform the TLS handshake before reading the NATS protocol INFO line."
+        },
+        "creds_file": {
+          "type": "string",
+          "description": "Optional path to a NATS .creds file."
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional mTLS settings. Provide either all three *_file paths or all three inline *_pem blobs (materialized verbatim to mode-0600 temporary files deleted on drop). Mixed or partial modes are rejected.",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "Path to the NATS CA certificate PEM file."
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "Path to the NATS client certificate PEM file."
+            },
+            "key_file": {
+              "type": "string",
+              "description": "Path to the NATS client private key PEM file."
+            },
+            "ca_pem": {
+              "type": "string",
+              "description": "Control-plane injected CA certificate PEM. Do not persist in an operator profile."
+            },
+            "cert_pem": {
+              "type": "string",
+              "description": "Control-plane injected client certificate PEM. Do not persist in an operator profile."
+            },
+            "key_pem": {
+              "type": "string",
+              "description": "Control-plane injected client private key PEM. Do not persist in an operator profile."
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional Zen ruleset follower configuration. Inherits top-level nats connectivity and mTLS settings.",
+      "properties": {
+        "stream_name": {
+          "type": "string",
+          "minLength": 1,
+          "default": "events",
+          "description": "JetStream stream name associated with the ruleset."
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "default": "logs.syslog",
+          "description": "Subject associated with the ruleset."
+        },
+        "bucket": {
+          "type": "string",
+          "minLength": 1,
+          "default": "serviceradar-zen-rules",
+          "description": "NATS KV bucket holding Zen rule bundles."
+        }
+      }
+    }
+  }
+}

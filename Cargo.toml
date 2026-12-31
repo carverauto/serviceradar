@@ -38,6 +38,7 @@ members = [
     "rust/snmp-trap",
     "rust/otel",
     "rust/log-collector",
+    "rust/log-collector-addon",
     "rust/afpacket",
     "rust/netprobe",
     "rust/workload-identity",

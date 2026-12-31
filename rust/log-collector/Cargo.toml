@@ -4,6 +4,10 @@ version = "0.1.0"
 description = "Unified log collector for ServiceRadar — syslog (via Flowgger) and OpenTelemetry gRPC"
 edition = "2024"
 
+[lib]
+name = "serviceradar_log_collector"
+path = "src/lib.rs"
+
 [[bin]]
 name = "serviceradar-log-collector"
 path = "src/main.rs"

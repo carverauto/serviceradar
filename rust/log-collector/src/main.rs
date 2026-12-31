@@ -1,24 +1,21 @@
-mod config;
-#[cfg(feature = "otel")]
-mod otel_pipeline;
-mod rules;
-#[cfg(feature = "otel")]
-use otel_pipeline::start_otel;
-
 #[cfg(feature = "syslog")]
 use anyhow::Context;
 use anyhow::Result;
 use clap::{Arg, Command};
 use config_bootstrap::{Bootstrap, BootstrapOptions, ConfigFormat};
-use log::{error, info};
+use log::info;
 use std::io::{Write, stderr};
-use std::net::SocketAddr;
-use std::sync::Once;
+use tokio::sync::watch;
+
+#[cfg(all(test, feature = "otel"))]
+use serviceradar_log_collector::otel_pipeline::OtelEnvOverrides;
 #[cfg(feature = "otel")]
-use std::time::Duration;
-use tokio::task::{JoinError, JoinSet};
-use tonic_health::ServingStatus;
-use tonic_health::server::health_reporter;
+use serviceradar_log_collector::otel_pipeline::resolve_active_otel_overrides;
+#[cfg(test)]
+use serviceradar_log_collector::unexpected_pipeline_exit;
+use serviceradar_log_collector::{
+    RuntimeOptions, config, ensure_rustls_provider_installed, run_with_options,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -41,14 +38,6 @@ async fn main() {
         let _ = writeln!(stderr(), "serviceradar-log-collector error: {err:#}");
         std::process::exit(1);
     }
-}
-
-fn ensure_rustls_provider_installed() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        #[allow(deprecated)]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
 }
 
 async fn run() -> Result<()> {
@@ -111,145 +100,20 @@ async fn run() -> Result<()> {
         None
     };
 
-    let mut health_server = tonic::transport::Server::builder();
-    #[cfg(feature = "syslog")]
-    if let Some(flowgger_config) = flowgger_config.as_deref()
-        && let Some(tls) = flowgger::health_tls_config(flowgger_config)?
-    {
-        health_server = health_server.tls_config(tls)?;
-    }
-
-    #[cfg(feature = "syslog")]
-    // --- Zen ruleset from the NATS rule bucket, or datasvc ---
-    let rules = cfg
-        .rules
-        .as_ref()
-        .map(|rules_cfg| -> Result<_> {
-            let source = rules_cfg.source()?;
-            let active = std::sync::Arc::new(serviceradar_zen_normalize::ActiveRules::new(
-                rules_cfg.stream_name.clone(),
-                rules_cfg.subject.clone(),
-            ));
-            let following = std::sync::Arc::clone(&active);
-            match source {
-                config::RulesSource::Nats(nats) => {
-                    info!(
-                        "Following Zen ruleset {} in NATS bucket {}",
-                        active.key(),
-                        nats.bucket
-                    );
-                    tokio::spawn(rules::follow(rules::NatsBucket(nats.clone()), following));
-                }
-                config::RulesSource::Datasvc(datasvc) => {
-                    info!("Following Zen ruleset {} in datasvc", active.key());
-                    tokio::spawn(rules::follow(rules::Datasvc(datasvc.endpoint()), following));
-                }
-            }
-            Ok(active)
-        })
-        .transpose()?;
-
-    let mut pipelines: JoinSet<Result<&'static str>> = JoinSet::new();
-
-    // --- Flowgger (syslog) pipeline ---
-    #[cfg(feature = "syslog")]
-    if let Some(flowgger_config) = flowgger_config {
-        info!(
-            "Starting Flowgger pipeline with config: {}",
-            cfg.flowgger.config_file
-        );
-        // Both entry points use the OTLP encoder on NATS. A configured
-        // ruleset can replace the built-in mapping without restarting.
-        let normalization = rules.map(|rules| flowgger::normalized::Normalization { rules });
-
-        // Flowgger uses sync threads internally, so we run it in a blocking task.
-        pipelines.spawn_blocking(move || {
-            match normalization {
-                Some(normalization) => {
-                    flowgger::start_normalized_pipeline(&flowgger_config, normalization)
-                }
-                None => flowgger::start_pipeline(&flowgger_config),
-            }
-            Ok("flowgger")
-        });
-    }
-
-    // --- OTEL gRPC collector ---
-    #[cfg(feature = "otel")]
-    if let Some(otel_overrides) = otel_overrides {
-        let otel_config_path = cfg.otel.config_file.clone();
-        info!("Starting OTEL collector with config: {otel_config_path}");
-
-        pipelines.spawn(async move {
-            let mut backoff_secs: u64 = 1;
-            loop {
-                if let Err(e) = start_otel(&otel_config_path, &otel_overrides).await {
-                    error!("OTEL collector error: {e}");
-                } else {
-                    error!("OTEL collector exited unexpectedly; restarting");
-                }
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(30);
-            }
-        });
-    }
-
-    if pipelines.is_empty() {
-        anyhow::bail!("No inputs enabled — enable at least one of [flowgger] or [otel]");
-    }
-
-    // --- Unified gRPC health check ---
-    let health_addr: SocketAddr = cfg.health.listen_addr.parse()?;
-    let (reporter, health_service) = health_reporter();
-
-    reporter
-        .set_service_status("", ServingStatus::Serving)
-        .await;
-    reporter
-        .set_service_status("log-collector", ServingStatus::Serving)
-        .await;
-
-    #[cfg(feature = "syslog")]
-    if cfg.flowgger.enabled {
-        reporter
-            .set_service_status("flowgger", ServingStatus::Serving)
-            .await;
-    }
-    #[cfg(feature = "otel")]
-    if cfg.otel.enabled {
-        reporter
-            .set_service_status("otel", ServingStatus::Serving)
-            .await;
-    }
-
-    info!("gRPC health server on {health_addr}");
-    pipelines.spawn(async move {
-        health_server
-            .add_service(health_service)
-            .serve(health_addr)
-            .await?;
-        Ok("health")
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            let _ = shutdown_tx.send(true);
+        }
     });
 
-    tokio::select! {
-        shutdown = tokio::signal::ctrl_c() => {
-            shutdown?;
-            info!("Shutdown signal received, stopping...");
-            Ok(())
-        }
-        completed = pipelines.join_next() => unexpected_pipeline_exit(completed),
-    }
-}
-
-fn unexpected_pipeline_exit(
-    completed: Option<std::result::Result<Result<&'static str>, JoinError>>,
-) -> Result<()> {
-    match completed {
-        Some(Ok(Ok(name))) => anyhow::bail!("{name} pipeline exited unexpectedly"),
-        Some(Ok(Err(err))) => Err(err.context("log collector service failed")),
-        Some(Err(err)) => anyhow::bail!("log collector pipeline task failed: {err}"),
-        None => anyhow::bail!("all log collector pipelines exited unexpectedly"),
-    }
+    let options = RuntimeOptions {
+        #[cfg(feature = "syslog")]
+        flowgger_config,
+        #[cfg(feature = "otel")]
+        otel_overrides,
+    };
+    run_with_options(cfg, options, shutdown_rx).await
 }
 
 fn resolve_config_path(cli_config: Option<&str>, env_config: Option<&str>) -> String {
@@ -294,17 +158,6 @@ impl CollectorEnvOverrides {
             cfg.otel.config_file = path.clone();
         }
     }
-}
-
-#[cfg(feature = "otel")]
-fn resolve_active_otel_overrides(
-    otel_enabled: bool,
-    get: impl Fn(&str) -> Option<String>,
-) -> Result<Option<OtelEnvOverrides>> {
-    if !otel_enabled {
-        return Ok(None);
-    }
-    Ok(Some(OtelEnvOverrides::from_env(get)?))
 }
 
 #[cfg(feature = "syslog")]
@@ -385,75 +238,6 @@ impl FlowggerEnvOverrides {
             if let Some(value) = value {
                 set_toml_string(table, "output", key, value);
             }
-        }
-    }
-}
-
-#[cfg(feature = "otel")]
-struct OtelEnvOverrides {
-    bind_address: Option<String>,
-    port: Option<u16>,
-    nats_url: Option<String>,
-    nats_creds_file: Option<String>,
-    subject: Option<String>,
-    logs_subject: Option<String>,
-    stream: Option<String>,
-}
-
-#[cfg(feature = "otel")]
-impl OtelEnvOverrides {
-    fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
-        let port = get("OTEL_PORT")
-            .map(|v| {
-                v.parse::<u16>().map_err(|_| {
-                    anyhow::anyhow!("OTEL_PORT must be a port number (0-65535), got {v:?}")
-                })
-            })
-            .transpose()?;
-        Ok(Self {
-            bind_address: get("OTEL_BIND_ADDRESS"),
-            port,
-            nats_url: get("OTEL_NATS_URL"),
-            nats_creds_file: get("OTEL_NATS_CREDS_FILE"),
-            subject: get("OTEL_SUBJECT"),
-            logs_subject: get("OTEL_LOGS_SUBJECT"),
-            stream: get("OTEL_STREAM"),
-        })
-    }
-
-    fn apply(&self, cfg: &mut otel::config::Config) {
-        if let Some(v) = &self.bind_address {
-            cfg.server.bind_address = v.clone();
-            let additional = [
-                Some(&mut cfg.server.http.bind_address),
-                cfg.server.metrics.as_mut().map(|m| &mut m.bind_address),
-            ];
-            for address in additional.into_iter().flatten() {
-                if address == "0.0.0.0" {
-                    *address = v.clone();
-                }
-            }
-        }
-        if let Some(v) = self.port {
-            cfg.server.port = v;
-        }
-        let Some(nats) = cfg.nats.as_mut() else {
-            return;
-        };
-        if let Some(v) = &self.nats_url {
-            nats.url = v.clone();
-        }
-        if let Some(v) = &self.nats_creds_file {
-            nats.creds_file = Some(v.clone());
-        }
-        if let Some(v) = &self.subject {
-            nats.subject = v.clone();
-        }
-        if let Some(v) = &self.logs_subject {
-            nats.logs_subject = Some(v.clone());
-        }
-        if let Some(v) = &self.stream {
-            nats.stream = v.clone();
         }
     }
 }

@@ -71,7 +71,7 @@ fn handle_client(
 ) {
     let remote_addr = match client.peer_addr() {
         Ok(peer_addr) => {
-            println!("Connection over TLS from [{peer_addr}]");
+            eprintln!("Connection over TLS from [{peer_addr}]");
             Some(peer_addr.ip().to_string())
         }
         Err(_) => None,
