@@ -106,7 +106,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
         )
 
       fields = Map.put(fields, key, masked)
-      ranges = if field_ranges != [], do: Map.put(ranges, key, field_ranges), else: ranges
+      ranges = if field_ranges == [], do: ranges, else: Map.put(ranges, key, field_ranges)
       {fields, ranges}
     end)
   end
