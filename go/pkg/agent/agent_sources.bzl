@@ -271,6 +271,7 @@ AGENT_TEST_SRCS = [
     "record_spool_late_test.go",
     "record_spool_test.go",
     "recovery_coordinator_test.go",
+    "recovery_copy_delivery_test.go",
     "edge_spool_runtime_test.go",
     "endpoint_inventory_commands_test.go",
     "endpoint_inventory_config_test.go",

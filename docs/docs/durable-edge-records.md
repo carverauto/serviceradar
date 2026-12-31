@@ -7,8 +7,8 @@ title: Durable Edge Records
 Every piece of durable data an agent collects reaches the platform as an
 **edge record**: a signed, typed record that the agent writes to an on-disk
 spool and delivers to `agent-gateway`. The agent lets go of a record only once
-the gateway has stored it in NATS JetStream or rejected it permanently, and a
-rejected record is moved to a local quarantine first. EventWriter then projects
+the gateway has stored it in NATS JetStream or the agent has handled a
+[permanent rejection](#permanent-rejections). EventWriter then projects
 each record from the primary stream into storage exactly once; an audit-stream
 record gets only its ledger row, and a security-quarantine record is held in
 JetStream without being written anywhere. This is the only path for agent data. It has no on/off switch in
@@ -26,9 +26,8 @@ is republished to, which ingestor stores it) are in
 - **Nothing is reclaimed before it is resolved.** A record stays in the agent
   spool until the gateway has published it to a replicated JetStream stream and
   received the PubAck, or has rejected it permanently. Only then does the
-  gateway acknowledge it, and only then does the agent reclaim its bytes; a
-  permanently rejected record is first copied to the agent's local spool
-  quarantine.
+  gateway acknowledge it. The agent needs durable local acknowledgements
+  for the entire segment before it can reclaim the space.
 - **Each record is stored once.** For a primary-stream record, EventWriter
   claims the delivery slot and the event ledger row in the same database
   transaction as the projector's writes; an audit-stream record claims only
@@ -130,6 +129,14 @@ agent config sets `edge_record_sender.spool_dir`.
   reclaim brings them down to 50%. The room above the high-water mark is kept
   for records already in flight. A refused append is retryable backpressure:
   the producer keeps the record and tries again.
+- **Reclaim.** Resolved bytes still count against the budget until the agent
+  durably checkpoints and cleans up the drained segment. If another recovery
+  occupies the slot, only a segment with every record accepted can use ordinary
+  space for the checkpoint and filesystem metadata. The free-space floor still
+  applies. Any permanent rejection, including a relocation to late admission,
+  requires a free recovery slot. The sender retries deferred cleanup on idle
+  polls for both ordinary and late records, even after restart. No new traffic
+  is needed.
 - **Fairness.** Between the two marks, the remaining room is shared byte-fairly
   between producer flows. A flow is admitted while it has taken less than a
   fixed quantum more than the least-served flow, so one busy producer cannot
@@ -186,8 +193,8 @@ and records signed by a compromise-revoked key use security quarantine. The
 gateway waits for the PubAck before reporting the sequence as resolved. Acks carry a
 contiguous **resolved watermark**: the first sequence a session cannot resolve
 (withheld, paused or retryable) caps the lane, and the agent's next session
-replays from it. A record the gateway rejects permanently is resolved as
-rejected, and the agent moves it to a local spool quarantine.
+replays from it. A [permanent rejection](#permanent-rejections) resolves
+the sequence as rejected.
 
 ### 3. JetStream holds the record
 
@@ -483,6 +490,8 @@ to append new records under those contracts. See [Without a grant](#without-a-gr
   accounts for that slot; its sequence is never reused. Recovery freezes the
   source, journals its per-sequence evidence, copies committed records into a
   new generation and publishes bounded loss manifests on the recovery lane.
+  A copy grant allows delivery before coverage is sealed. The agent cannot
+  resolve or reclaim the copied records until coverage is sealed.
   Source deletion requires durable coverage and retained rejection evidence.
   Transient proof cleanup additionally requires signed consumer completion; a
   gateway PubAck alone cannot authorize it. Old flat storage is retained and
@@ -498,10 +507,15 @@ to append new records under those contracts. See [Without a grant](#without-a-gr
 
 ### Permanent rejections
 
-A record the gateway rejects permanently (for example one stamped with a
+For `LATE_ADMISSION_REQUIRED`, the agent saves the original bytes in late
+storage before recording the live rejection. The record awaits late delivery
+instead of entering the local quarantine.
+
+Any other record the gateway rejects permanently (for example one stamped with a
 pre-derivation registry epoch, `static_registry_epoch`) is moved to the agent's
-local spool quarantine and counted, and its rejection code is logged once per
-sender run. It never blocks the lane. See the `agent_edge_spool_quarantined_*`
+local spool quarantine before reclaim. The agent counts it and logs its rejection code once per
+sender run. Delivery can advance while quarantine and reclaim wait for space.
+See the `agent_edge_spool_quarantined_*`
 and `agent_edge_spool_permanent_rejections_total` metrics below.
 
 ### Projection failures and the dead-letter stream

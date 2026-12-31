@@ -29,9 +29,6 @@ import (
 	"strings"
 
 	"github.com/carverauto/serviceradar/go/pkg/durablefs"
-	"github.com/carverauto/serviceradar/go/pkg/edge/edgerecord"
-	edgev1 "github.com/carverauto/serviceradar/proto/edge/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 var errReclaimState = errors.New("spool: invalid reclaim state")
@@ -154,20 +151,37 @@ func (s *Spool) refreshLayout() error {
 
 // ReclaimResolved retries reclamation after a restart or a busy recovery reserve.
 // Only a fully drained segment whose every record has durable terminal evidence,
-// accepted or permanently rejected, is eligible. A permanently rejected record
-// leaves through local quarantine (see quarantine.go) before the segment goes.
+// accepted or permanently rejected, is eligible. Recovery ownership defers
+// ordinary reclaim. See terminalProof for the rejection evidence to quarantine.
 func (s *Spool) ReclaimResolved() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reclaimLocked()
+	return s.reclaimLocked(false)
 }
 
-// reclaimPreconditionsLocked requires s.mu. It refuses reclaim on a recovery
-// hold, a fail-stopped or closed spool, a stale layout, or a failed allocator.
-func (s *Spool) reclaimPreconditionsLocked() error {
-	if err := s.requireNoRecoveryHold(); err != nil {
-		return err
+func (s *Spool) storageErrLocked() error {
+	if s.failErr != nil {
+		return s.failErr
 	}
+	if s.alloc != nil {
+		return s.alloc.Err()
+	}
+	return nil
+}
+
+func (s *Spool) needsReclaimLocked() bool {
+	return s.baseSeq != s.cleanedBase || (s.resolved > s.baseSeq && s.resolved == s.nextSeq-1)
+}
+
+func (s *Spool) needsReclaim() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.storageErrLocked() != nil || s.needsReclaimLocked()
+}
+
+// reclaimPreconditionsLocked requires s.mu. Verify storage health even when
+// the recovery coordinator owns cleanup and ordinary reclaim must stand down.
+func (s *Spool) reclaimPreconditionsLocked() error {
 	if s.failErr != nil {
 		return s.failErr
 	}
@@ -183,7 +197,7 @@ func (s *Spool) reclaimPreconditionsLocked() error {
 	return nil
 }
 
-func (s *Spool) reclaimLocked() error {
+func (s *Spool) reclaimLocked(remeasure bool) error {
 	if err := s.reclaimPreconditionsLocked(); err != nil {
 		return err
 	}
@@ -198,19 +212,29 @@ func (s *Spool) reclaimLocked() error {
 			return nil
 		}
 	}
-	// A previous publication may have completed before its cleanup did.
-	if err := s.cleanupReclaimed(); err != nil {
-		return s.stopReclaim(nil, err)
+	// The sender retries reclaim before delivery. A recovery destination is
+	// readable while its coordinator owns it, but only SealCoverage may lift
+	// its resolution hold. All other lanes must pass the durable hold check.
+	if err := s.requireNoRecoveryHold(); err != nil {
+		return err
 	}
-	if s.alloc != nil {
+	// A previous publication may have completed before its cleanup did.
+	if s.cleanedBase != s.baseSeq {
+		if err := s.cleanupReclaimed(); err != nil {
+			return s.stopReclaim(nil, err)
+		}
+		remeasure = true
+	}
+	if remeasure && s.alloc != nil {
 		if err := s.chargeLane(); err != nil {
 			return err
 		}
 	}
+	s.cleanedBase = s.baseSeq
 	if s.resolved <= s.baseSeq || s.resolved != s.nextSeq-1 {
 		return nil
 	}
-	proof, permanent, eligible, err := s.terminalProof()
+	proof, eligible, err := s.terminalProof()
 	if err != nil || !eligible {
 		return err
 	}
@@ -224,19 +248,62 @@ func (s *Spool) reclaimLocked() error {
 	var grant *RecoveryGrant
 	if s.alloc != nil {
 		grant, err = s.alloc.AcquireRecovery(s.dir)
-		if errors.Is(err, ErrRecoveryConcurrencyExhausted) || errors.Is(err, ErrReserveUnbacked) {
-			return nil // retain everything; the sender retries on its next pass
+		if errors.Is(err, ErrRecoveryConcurrencyExhausted) {
+			if !proof.acceptedOnly {
+				return nil
+			}
+			return s.reclaimDuringRecovery(proof.digest)
+		}
+		if errors.Is(err, ErrReserveUnbacked) {
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 	}
-	quarantined, err := s.quarantine(grant, permanent)
+	quarantined, err := s.quarantine(grant, proof.permanent)
 	if err != nil {
 		return s.stopReclaim(grant, err)
 	}
-	if err := s.cross(barrierQuarantined); err != nil {
+	if err := s.publishCheckpoint(grant, proof.digest); err != nil {
 		return s.stopReclaim(grant, err)
+	}
+	if grant != nil {
+		if err := s.settleReclaim(grant, before, quarantined); err != nil {
+			return err
+		}
+	}
+	s.cleanedBase = s.baseSeq
+	return nil
+}
+
+// Another generation's recovery can wait for control receipts indefinitely.
+// With no quarantine to copy, only a checkpoint and filesystem metadata need
+// space. Admit both against ordinary capacity, including the free-space floor,
+// without borrowing the active grant. If full, the next idle poll retries.
+func (s *Spool) reclaimDuringRecovery(proof [sha256.Size]byte) error {
+	charge := uint64(checkpointSize) + s.alloc.budgets[ArtifactFilesystemMetadata]
+	if err := s.alloc.admit(s.dir, charge); err != nil {
+		if errors.Is(err, ErrAdmissionRefused) {
+			return nil
+		}
+		return err
+	}
+	defer s.alloc.settle(charge, nil)
+	if err := s.publishCheckpoint(nil, proof); err != nil {
+		return s.stopReclaim(nil, err)
+	}
+	// Keep all old bytes charged until the new layout and cleanup are durable.
+	if err := s.chargeLane(); err != nil {
+		return s.stopReclaim(nil, err)
+	}
+	s.cleanedBase = s.baseSeq
+	return nil
+}
+
+func (s *Spool) publishCheckpoint(grant *RecoveryGrant, proof [sha256.Size]byte) error {
+	if err := s.cross(barrierQuarantined); err != nil {
+		return err
 	}
 	base := s.resolved
 	name := dataName(base)
@@ -248,30 +315,34 @@ func (s *Spool) reclaimLocked() error {
 	sum := sha256.Sum256(checkpoint[:56])
 	copy(checkpoint[56:], sum[:])
 	path := filepath.Join(s.dir, name+checkpointSuffix)
-	if grant == nil {
-		err = durablefs.WriteFile(path, checkpoint, filePerm)
-	} else {
-		err = grant.WriteBarrier(ArtifactDestinationSegment, path, checkpoint)
-	}
-	if err != nil {
-		return s.stopReclaim(grant, err)
-	}
 	publish := func() error { return s.publishReclaimed(name) }
-	if grant == nil {
-		err = publish()
-	} else {
-		err = grant.RunDestructive("publish reclaimed segment", publish)
+	switch {
+	case grant != nil:
+		if err := grant.WriteBarrier(ArtifactDestinationSegment, path, checkpoint); err != nil {
+			return err
+		}
+		if err := grant.RunDestructive("publish reclaimed segment", publish); err != nil {
+			return err
+		}
+	case s.alloc != nil:
+		if err := writeBarrier(s.alloc.fs, path, checkpoint); err != nil {
+			return err
+		}
+		if err := s.alloc.Err(); err != nil {
+			return err
+		}
+		if err := publish(); err != nil {
+			return err
+		}
+	default:
+		if err := durablefs.WriteFile(path, checkpoint, filePerm); err != nil {
+			return err
+		}
+		if err := publish(); err != nil {
+			return err
+		}
 	}
-	if err != nil {
-		return s.stopReclaim(grant, err)
-	}
-	if err := s.cross(barrierReclaimCleaned); err != nil {
-		return s.stopReclaim(grant, err)
-	}
-	if grant != nil {
-		return s.settleReclaim(grant, before, quarantined)
-	}
-	return nil
+	return s.cross(barrierReclaimCleaned)
 }
 
 func (s *Spool) publishReclaimed(name string) error {
@@ -341,103 +412,12 @@ func (s *Spool) stopReclaim(grant *RecoveryGrant, err error) error {
 	if grant != nil {
 		err = grant.FailStop("reclaim", err)
 	} else if s.alloc != nil {
-		s.alloc.settle(0, err)
+		s.alloc.mu.Lock()
+		s.alloc.failStopLocked(err)
+		s.alloc.mu.Unlock()
 	}
 	s.failErr = asFailStop(err)
 	return s.failErr
-}
-
-// terminalProof reports whether durable terminal evidence covers every retained
-// record with an accepted or permanently rejected disposition, the digest of that
-// evidence, and the permanently rejected records reclaim must quarantine first.
-func (s *Spool) terminalProof() ([32]byte, []permanentSlot, bool, error) {
-	var proof [32]byte
-	var permanent []permanentSlot
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		return proof, nil, false, err
-	}
-	next := s.baseSeq + 1
-	hash := sha256.New()
-	for _, entry := range entries { // ReadDir sorts the zero-padded watermarks.
-		through, ok := terminalSequence(entry.Name())
-		if !ok || through < next || through > s.resolved {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if err != nil {
-			return proof, nil, false, err
-		}
-		var ack edgev1.EdgeDeliveryAckV1
-		if proto.Unmarshal(b, &ack) != nil || ack.GetResolvedThroughSequence() != through {
-			return proof, nil, false, nil
-		}
-		for _, d := range ack.GetDispositions() {
-			seq := d.GetSequence()
-			if seq < next {
-				continue
-			}
-			if seq != next || seq > through {
-				return proof, nil, false, nil
-			}
-			rejected := false
-			switch d.GetKind() {
-			case edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_AUTHORITATIVE,
-				edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_AUDIT_ONLY,
-				edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_ACCEPTED_QUARANTINE:
-			case edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_PERMANENT:
-				rejected = true
-			case edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_UNSPECIFIED,
-				edgev1.EdgeRecordDispositionKind_EDGE_RECORD_DISPOSITION_KIND_REJECTED_RETRYABLE:
-				return proof, nil, false, nil
-			default:
-				return proof, nil, false, nil
-			}
-			loc := s.slots[seq-s.baseSeq-1]
-			if !loc.committed {
-				return proof, nil, false, nil
-			}
-			rec, err := readRecordAt(s.seg, loc)
-			if err != nil {
-				return proof, nil, false, err
-			}
-			if rec.Sequence != seq {
-				return proof, nil, false, nil
-			}
-			if id := d.GetEventId(); len(id) == 0 {
-				if !rejected {
-					return proof, nil, false, nil
-				}
-			} else if !bytes.Equal(rec.EventID, id) {
-				return proof, nil, false, nil
-			}
-			// A record resolved LATE_ADMISSION_REQUIRED was relocated to a late
-			// generation before this resolution was persisted; it is not a rejection to
-			// keep, so it does not take a slot in the evicting quarantine.
-			if rejected && d.GetRejectionCode() != edgerecord.RejectionLateAdmissionRequired {
-				disposition, err := proto.MarshalOptions{Deterministic: true}.Marshal(d)
-				if err != nil {
-					return proof, nil, false, err
-				}
-				permanent = append(permanent, permanentSlot{seq: seq, eventID: rec.EventID, loc: loc, disposition: disposition})
-			}
-			next++
-		}
-		if next != through+1 {
-			return proof, nil, false, nil
-		}
-		_, _ = hash.Write(b)
-	}
-	copy(proof[:], hash.Sum(nil))
-	return proof, permanent, next == s.nextSeq, nil
-}
-
-func terminalSequence(name string) (uint64, bool) {
-	if len(name) != len("terminal-")+20+len(".pb") || !strings.HasPrefix(name, "terminal-") || !strings.HasSuffix(name, ".pb") {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(name, "terminal-"), ".pb"), 10, 64)
-	return v, err == nil && name == fmt.Sprintf("terminal-%020d.pb", v)
 }
 
 // Only directories older than the durable pointer are obsolete. A newer directory
