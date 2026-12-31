@@ -86,6 +86,36 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrubCopiesDBTest do
     assert row("logs", log)["body"] == @redacted_text
   end
 
+  test "finds a quoted copy inside a serialized action note and keeps the operator argument" do
+    text = ~s(link "down")
+    masked = ~s([REDACTED] "down")
+    log = insert_log!(text, String.replace(attributes(), @community, "link"))
+
+    # The quotes are escaped once in the note and again in the JSONB input column.
+    note = Jason.encode!(%{"message" => [text], "args" => [text]})
+
+    action =
+      insert!(
+        """
+        INSERT INTO platform.northbound_action_invocations (action_id, input_values, state)
+        VALUES ('example.ticket', $1, 'pending') RETURNING id
+        """,
+        [%{"note" => note}]
+      )
+
+    for _pass <- 1..2 do
+      job = insert_job!()
+      assert :ok = run_to_end(job)
+      refute inspect(reload(job).args) =~ "link"
+
+      assert %{"body" => ^masked, "attributes" => attrs} = row("logs", log)
+      assert Jason.decode!(attrs) == redacted_attributes()
+
+      stored = row("northbound_action_invocations", action)["input_values"]["note"]
+      assert Jason.decode!(stored) == %{"message" => [masked], "args" => [text]}
+    end
+  end
+
   test "redacts the last deduplication key of an event handler, and its history" do
     insert_log!(@text, attributes())
 
