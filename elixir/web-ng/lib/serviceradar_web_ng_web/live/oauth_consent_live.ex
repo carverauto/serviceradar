@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.BrowserApproval
   alias ServiceRadarWebNGWeb.FeatureFlags
 
   @impl true
@@ -51,15 +52,8 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
          {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
       {:noreply, redirect_to_client(socket, url)}
     else
-      {:error, :local_login_denied} ->
-        message = "This account must sign in via your organization's SSO. Sign out, then sign in again with SSO."
-        {:noreply, put_flash(socket, :error, message)}
-
-      {:error, :session_ended} ->
-        {:noreply, put_flash(socket, :error, "Your sign-in has ended. Sign in again.")}
-
-      {:error, :revocation_unavailable} ->
-        {:noreply, put_flash(socket, :error, "Your sign-in cannot be checked right now. Try again shortly.")}
+      {:error, reason} when reason in [:local_login_denied, :session_ended, :revocation_unavailable] ->
+        {:noreply, put_flash(socket, :error, BrowserApproval.refusal_message(reason, idp))}
 
       _ ->
         {:noreply, put_flash(socket, :error, "Unable to complete authorization.")}

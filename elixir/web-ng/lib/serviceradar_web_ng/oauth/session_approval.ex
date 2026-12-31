@@ -24,8 +24,9 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
   that `{:refused, reason}` becomes `{:error, reason}` and `{:error, _}` also rolls
   back. The session is refused with `:local_login_denied` when the account may not
   use the local method that opened the session, and with `:session_ended`
-  when the user's sign-ins have been ended since. When that cannot be read, nothing
-  is stored and the error is `:revocation_unavailable`.
+  when the user's sign-ins have been ended since. When that or the sign-in
+  policy cannot be read, nothing is stored and the error is
+  `:revocation_unavailable`.
   """
   @spec run(User.t(), map(), [Ash.Resource.t()], (User.t() -> term())) :: {:ok, term()} | {:error, term()}
   def run(%User{id: id}, idp, resources, store) when is_function(store, 1) do
@@ -69,6 +70,10 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
   end
 
   defp check_rule(user, idp, settings) do
-    if SignInRule.session(idp, user, settings) == :allow, do: :ok, else: {:refused, :local_login_denied}
+    case SignInRule.session(idp, user, settings) do
+      :allow -> :ok
+      :deny -> {:refused, :local_login_denied}
+      :undecided -> throw({__MODULE__, :revocation_unavailable})
+    end
   end
 end

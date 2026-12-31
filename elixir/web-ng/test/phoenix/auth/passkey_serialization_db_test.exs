@@ -127,6 +127,24 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeySerializationDbTest do
                ]).rows
     end
 
+    test "an approval whose passkey policy read times out is temporarily unavailable and stores nothing", ctx do
+      phone = installation()
+
+      result =
+        lock_settings_while(ctx.settings, fn ->
+          Server.complete_authorization(ctx.user, phone.params, @method)
+        end)
+
+      assert result == {:error, :revocation_unavailable}
+
+      assert [] ==
+               Repo.query!("SELECT id FROM platform.mcp_oauth_grants WHERE installation_id = $1", [
+                 Ecto.UUID.dump!(phone.id)
+               ]).rows
+
+      assert {:ok, _grant, _url} = Server.complete_authorization(ctx.user, phone.params, @method)
+    end
+
     test "a code exchange blocked on the grant sees the committed disable", ctx do
       phone = installation()
       {:ok, grant, url} = Server.complete_authorization(ctx.user, phone.params, @method)
@@ -213,6 +231,14 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeySerializationDbTest do
   # has to wait for this writer. Refresh runs on its own connection and commits
   # or rolls back by itself, so the test cannot undo an accidental rotation.
   defp unavailable(settings, grant, refresh) do
+    lock_settings_while(settings, fn ->
+      {:ok, client} = Client.fetch(grant.client_id)
+      assert {:ok, _} = SessionLimits.put_current(client)
+      refresh.()
+    end)
+  end
+
+  defp lock_settings_while(settings, fun) do
     {:ok, result} =
       Repo.transaction(fn ->
         lock_row("auth_settings", settings.id)
@@ -220,9 +246,7 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeySerializationDbTest do
         task =
           Task.async(fn ->
             Repo.checkout(fn ->
-              {:ok, client} = Client.fetch(grant.client_id)
-              assert {:ok, _} = SessionLimits.put_current(client)
-              with_lock_timeout(refresh)
+              with_lock_timeout(fun)
             end)
           end)
 

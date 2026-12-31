@@ -95,6 +95,55 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
 
       assert grants(user) == []
     end
+
+    test "reports a passkey sign-in message when passkeys are disabled on a password-only installation", %{user: user} do
+      configure_passkey_origin()
+      put_auth_mode(:password_only)
+      put_passkey_policy(true)
+      user = put_local_login(user, false)
+      phone = installation()
+
+      conn = user |> browser(%{"service_radar_auth_method" => "passkey"}) |> get("/oauth/authorize", phone.params)
+      {:ok, view, _html} = live(conn, ~p"/oauth/consent")
+
+      put_passkey_policy(false)
+
+      html = render_click(view, "approve", %{})
+      assert html =~ "Passkey sign-in is no longer allowed for this account. Sign out, then sign in again."
+      refute html =~ "organization&#39;s SSO"
+      refute html =~ "organization's SSO"
+      assert grants(user) == []
+    end
+
+    test "reports a temporary failure when password or passkey policy cannot be read", %{user: user} do
+      configure_passkey_origin()
+      put_auth_mode(:password_only)
+      put_passkey_policy(true)
+      user = put_local_login(user, false)
+      phone = installation()
+
+      pw_conn = user |> browser(%{}) |> get("/oauth/authorize", phone.params)
+      {:ok, pw_view, _html} = live(pw_conn, ~p"/oauth/consent")
+      put_auth_mode({:error, :unavailable})
+
+      assert approve_app(user, session(user), %{}) == {:error, :revocation_unavailable}
+      assert render_click(pw_view, "approve", %{}) =~ "Your sign-in cannot be checked right now. Try again shortly."
+      assert grants(user) == []
+
+      put_auth_mode(:password_only)
+
+      pk_conn =
+        user |> browser(%{"service_radar_auth_method" => "passkey"}) |> get("/oauth/authorize", installation().params)
+
+      {:ok, pk_view, _html} = live(pk_conn, ~p"/oauth/consent")
+      ServiceRadar.Repo.query!("ALTER TABLE platform.auth_settings RENAME TO auth_settings_unreadable")
+
+      assert approve_app(user, session(user), %{"service_radar_auth_method" => "passkey"}) ==
+               {:error, :revocation_unavailable}
+
+      assert render_click(pk_view, "approve", %{}) =~ "Your sign-in cannot be checked right now. Try again shortly."
+      assert grants(user) == []
+    end
   end
 
   describe "a CLI session" do
@@ -106,6 +155,38 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
         put_local_login(user, false)
 
         assert render_click(view, "approve") =~ "must sign in via your organization"
+        assert stored.(user) == []
+      end
+    end
+
+    test "reports passkey denial without naming SSO on a password-only installation" do
+      configure_passkey_origin()
+      put_auth_mode(:password_only)
+      put_passkey_policy(true)
+
+      for {path, stored} <- cli_requests() do
+        user = put_local_login(operator(), false)
+        {:ok, view, _html} = user |> browser(%{"service_radar_auth_method" => "passkey"}) |> live(path)
+        put_passkey_policy(false)
+
+        html = render_click(view, "approve")
+        assert html =~ "Passkey sign-in is no longer allowed for this account. Sign out, then sign in again."
+        refute html =~ "organization&#39;s SSO"
+        refute html =~ "organization's SSO"
+        assert stored.(user) == []
+
+        put_passkey_policy(true)
+      end
+    end
+
+    test "reports a temporary failure when sign-in policy cannot be read" do
+      for {path, stored} <- cli_requests() do
+        put_auth_mode(:password_only)
+        user = put_local_login(operator(), false)
+        {:ok, view, _html} = user |> browser(%{}) |> live(path)
+        put_auth_mode({:error, :unavailable})
+
+        assert render_click(view, "approve") =~ "Your sign-in cannot be checked right now. Try again shortly."
         assert stored.(user) == []
       end
     end
