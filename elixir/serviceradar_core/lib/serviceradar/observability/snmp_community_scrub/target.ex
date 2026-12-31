@@ -16,10 +16,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
 
   The records of the actions that a trap started repeat its text. Some of their
   columns hold values that are still used: the inputs of an action, which an agent
-  receives, and the metadata of an event handler. Only traps, copies of their text
-  and the group keys of alert rules are redacted in these columns (`used`), and
-  neither another credential nor a community that an operator entered. An action that
-  still runs then gets the text without the community, as it does for a new trap.
+  receives, and the metadata of an event handler. In these columns (`used`), the
+  worker masks traps and alert group keys but preserves unrelated credentials.
+  A matching custom message identifies a copy only in a rendered field. An
+  operator argument stays an argument even if it contains a nested `message`
+  field with the same text.
 
   The group key of an incident is redacted in the alert and in the deduplication
   key of its deliveries. Both change in the same way, so the incident is still

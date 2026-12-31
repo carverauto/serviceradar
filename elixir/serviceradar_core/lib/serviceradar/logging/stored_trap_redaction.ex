@@ -8,12 +8,11 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   `redact_value/1` for documents, and `redact_snmp_trap/1` for a trap's text
   together with the attributes that carry its community. These are a log's `body`
   with its `attributes`, and an event's `message` with the `log_attributes` it
-  kept of the log it was made from. Any other text of the row that repeats the
-  trap is redacted as a copy of it.
+  kept of the log it was made from.
 
   For an accepted alert input, the scrub job compares a copy in memory to
   check for remaining communities. See `ServiceRadar.Observability.SnmpCommunityScrub.Target`
-  for the rules governing evaluator-owned rows.
+  for the rules governing evaluator-owned rows and active action inputs (`used`).
 
   A column that needs no redaction keeps its exact text.
   """
