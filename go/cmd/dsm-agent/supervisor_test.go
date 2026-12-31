@@ -240,16 +240,7 @@ func TestReleaseLifecycle(t *testing.T) {
 		{stuckCase, seedVersion, "rolled_back", "seed-installed 2.0.1 seed-installed"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			dir := t.TempDir()
-			config := filepath.Join(dir, "agent.json")
-			mustSucceed(t, os.WriteFile(config, []byte(tc.mode), 0o600))
-			root := filepath.Join(dir, "agent")
-			exe, err := os.Executable()
-			mustSucceed(t, err)
-			mustSucceed(t, initialize(root, exe))
-			staged := filepath.Join(root, versions, candidate)
-			mustSucceed(t, os.Mkdir(staged, 0o700))
-			mustSucceed(t, os.Link(filepath.Join(root, versions, seedVersion, agentBinary), filepath.Join(staged, agentBinary)))
+			dir, root, config := setupFixture(t, tc.mode)
 
 			superviseUntilReady(t, newSupervisor(), root, config)
 			stopped, err := os.ReadFile(filepath.Join(dir, "stopped"))

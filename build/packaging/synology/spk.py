@@ -326,6 +326,9 @@ def agent_mode_check(
     """Require an unambiguous, matching agent mode for existing package storage."""
     expected = b"native" if native_agent else b"bundled"
     if native_agent:
+        unmarked = b"""    else
+        mode_fail "Cannot determine existing ServiceRadar agent mode. Switching modes requires a fresh installation."
+"""
         prerequisites = b"""    if [ -L "$data/onboarding-signing" ] || [ ! -d "$data/onboarding-signing" ] ||
        [ -e "$data/agent-data" ] || [ -L "$data/agent-data" ] ||
        [ -e "$data/agent-checkers" ] || [ -L "$data/agent-checkers" ]; then
@@ -333,6 +336,7 @@ def agent_mode_check(
     fi
 """
     else:
+        unmarked = b""
         prerequisites = b"""    if [ -L "$data/onboarding-signing" ] ||
        [ -L "$data/agent-data" ] || [ ! -d "$data/agent-data" ] ||
        [ -L "$data/agent-checkers" ] || [ ! -d "$data/agent-checkers" ]; then
@@ -357,11 +361,11 @@ if [ -e "$data" ] || [ -L "$data" ]; then
         mode_fail "Cannot verify ServiceRadar agent mode for existing storage."
     fi
     marker="$data/.agent-mode"
-    mode=""
     if [ -e "$marker" ] || [ -L "$marker" ]; then
         if [ -L "$marker" ] || [ ! -f "$marker" ] || [ ! -r "$marker" ]; then
             mode_fail "Invalid ServiceRadar agent mode marker."
         fi
+        mode=""
         size=$(wc -c < "$marker")
         if [ "$((size))" -eq 7 ] || [ "$((size))" -eq 8 ]; then
             {
@@ -378,16 +382,10 @@ if [ -e "$data" ] || [ -L "$data" ]; then
         if [ -z "$mode" ]; then
             mode_fail "Invalid ServiceRadar agent mode marker."
         fi
-    elif [ ! -L "$data/bootstrap" ] && [ -d "$data/bootstrap" ] &&
-         [ ! -L "$data/agent-data" ] && [ -d "$data/agent-data" ] &&
-         [ ! -L "$data/agent-checkers" ] && [ -d "$data/agent-checkers" ]; then
-        mode=bundled
-    else
-        mode_fail "Cannot determine existing ServiceRadar agent mode. Switching modes requires a fresh installation."
-    fi
-    if [ "$mode" != """ + expected + b""" ]; then
-        mode_fail "Keep the existing agent mode. Switching modes requires a fresh installation."
-    fi
+        if [ "$mode" != """ + expected + b""" ]; then
+            mode_fail "Keep the existing agent mode. Switching modes requires a fresh installation."
+        fi
+""" + unmarked + b"""    fi
     if [ -L "$data/bootstrap" ] || [ ! -d "$data/bootstrap" ]; then
         mode_fail "Incomplete ServiceRadar storage for existing agent mode."
     fi
