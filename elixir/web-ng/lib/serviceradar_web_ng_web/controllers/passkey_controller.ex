@@ -67,8 +67,8 @@ defmodule ServiceRadarWebNGWeb.PasskeyController do
   def finish(conn, _params) do
     origin = origin(conn)
 
-    with {:ok, user} <- Ceremonies.finish(browser(conn), origin, conn.body_params["credential"]),
-         params = %{identity_claims: Guardian.passkey_claims(), confirm: fn -> Ceremonies.confirm(user, origin) end},
+    with {:ok, %{user: user} = proof} <- Ceremonies.finish(browser(conn), origin, conn.body_params["credential"]),
+         params = %{identity_claims: Guardian.passkey_claims(), confirm: fn -> Ceremonies.confirm(proof, origin) end},
          {:ok, conn, path} <- UserAuth.begin_session(conn, user, params) do
       _ = UserAuthEvents.record_login(conn, user, :passkey)
       _ = Hooks.on_user_authenticated(user, %{"method" => "passkey"})

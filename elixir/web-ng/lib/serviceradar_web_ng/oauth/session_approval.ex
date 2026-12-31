@@ -29,13 +29,12 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
   """
   @spec run(User.t(), map(), [Ash.Resource.t()], (User.t() -> term())) :: {:ok, term()} | {:error, term()}
   def run(%User{id: id}, idp, resources, store) when is_function(store, 1) do
-    # Read before the transaction: a cache miss reads the database.
-    settings = SignInRule.settings(idp)
+    read_settings = SignInRule.prepare_settings(idp)
 
     approve = fn ->
       with {:ok, user} <- lock(id),
            :ok <- check_ended(user, idp),
-           :ok <- check_rule(user, idp, settings) do
+           :ok <- check_rule(user, idp, read_settings.()) do
         store.(user)
       end
     end

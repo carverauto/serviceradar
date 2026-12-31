@@ -16,10 +16,10 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Audit
+  alias ServiceRadarWebNG.OAuth.AuthorizationCode
   alias ServiceRadarWebNG.OAuth.Client
   alias ServiceRadarWebNG.OAuth.Grants
   alias ServiceRadarWebNG.OAuth.IdPSession
-  alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.RefreshRotation
   alias ServiceRadarWebNG.OAuth.SessionApproval
@@ -71,7 +71,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   defp open_with_code(user, client, request, idp, opts) do
     SessionApproval.run(user, idp, Grants.resources(), fn user ->
       with {:ok, grant} <- Grants.open(user, client, request, idp, opts),
-           {:ok, code} <- issue_code(grant, request) do
+           {:ok, code} <- AuthorizationCode.issue(grant, request) do
         {grant, code}
       end
     end)
@@ -86,9 +86,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, code} <- fetch_code(plaintext),
          {:ok, grant} <- active_grant(code.grant_id),
          {:ok, client} <- current_limits(client) do
-      settings = SignInRule.settings(grant)
+      read_settings = SignInRule.prepare_settings(grant)
 
-      fn -> exchange_locked(client, settings, code.grant_id, plaintext, params) end
+      fn -> exchange_locked(client, read_settings, code.grant_id, plaintext, params) end
       |> Grants.transact()
       |> finish(&Audit.token_issued/1)
     end
@@ -103,9 +103,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, client} <- current_limits(client),
          :ok <- ensure_unexpired(client, grant, token),
          :ok <- ensure_idp_session(token, grant) do
-      settings = SignInRule.settings(grant)
+      read_settings = SignInRule.prepare_settings(grant)
 
-      fn -> refresh_locked(client, settings, grant.id, plaintext) end
+      fn -> refresh_locked(client, read_settings, grant.id, plaintext) end
       |> Grants.transact()
       |> finish(&Audit.refreshed/1)
     end
@@ -164,12 +164,12 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # Inside these transactions a refusal is an ordinary value, so writes that go
   # with it (ending a reused family) commit. `{:error, _}` rolls back.
 
-  defp exchange_locked(client, settings, grant_id, plaintext, params) do
+  defp exchange_locked(client, read_settings, grant_id, plaintext, params) do
     with {:ok, grant} <- Grants.lock(grant_id),
          {:ok, code} <- McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
-      if usable?(grant) and code_matches?(code, client, params) do
+      if usable?(grant) and AuthorizationCode.matches?(code, client, params) do
         with {:ok, _} <- McpOAuthCode.consume(code, actor: @actor) do
-          issue(client, settings, grant, Ecto.UUID.generate())
+          issue(client, read_settings.(), grant, Ecto.UUID.generate())
         end
       else
         {:refused, :invalid_grant}
@@ -177,14 +177,14 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  defp refresh_locked(client, settings, grant_id, plaintext) do
+  defp refresh_locked(client, read_settings, grant_id, plaintext) do
     with {:ok, grant} <- Grants.lock(grant_id),
          {:ok, token} <- McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor),
          {:ok, successor} <- fetch_successor(token) do
       if usable?(grant) do
         %{token | expires_at: SessionLimits.token_expires_at(client, grant, token)}
         |> RefreshRotation.decide(successor, DateTime.utc_now(), client.refresh_retry_seconds)
-        |> apply_decision(client, settings, grant, token)
+        |> apply_decision(client, read_settings.(), grant, token)
       else
         {:refused, :invalid_grant}
       end
@@ -315,23 +315,6 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     {:error, :temporarily_unavailable}
   end
 
-  defp issue_code(grant, request) do
-    plaintext = OAuth.random_token()
-
-    attrs = %{
-      grant_id: grant.id,
-      user_id: grant.user_id,
-      client_id: grant.client_id,
-      code_hash: OAuth.sha256_hex(plaintext),
-      redirect_uri: request["redirect_uri"],
-      code_challenge: request["code_challenge"],
-      scope: grant.scope,
-      expires_at: DateTime.shift(DateTime.utc_now(), second: OAuth.code_ttl_seconds())
-    }
-
-    with {:ok, _code} <- McpOAuthCode.create(attrs, actor: @actor), do: {:ok, plaintext}
-  end
-
   defp insert_refresh(grant, family_id, expires_at) do
     plaintext = OAuth.random_token()
 
@@ -357,13 +340,6 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   defp usable?(%McpOAuthGrant{revoked_at: nil}), do: true
   defp usable?(_grant), do: false
-
-  defp code_matches?(code, client, params) do
-    is_nil(code.consumed_at) and DateTime.after?(code.expires_at, DateTime.utc_now()) and
-      code.client_id == client.id and code.redirect_uri == params["redirect_uri"] and
-      Client.redirect_allowed?(client, code.redirect_uri) and
-      Pkce.valid_s256?(params["code_verifier"], code.code_challenge)
-  end
 
   # The identity provider is asked outside the transaction: a slow provider must
   # not hold a row lock. A spent token skips the question, because the answer is

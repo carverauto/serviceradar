@@ -2,16 +2,13 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  import ServiceRadarWebNGWeb.PasskeyFixtures
   import ServiceRadarWebNGWeb.SignInPolicyHelpers
 
   alias Plug.CSRFProtection.InvalidCSRFTokenError
   alias ServiceRadar.Identity.CliAuthCleanupWorker
   alias ServiceRadar.Identity.Passkey
-  alias ServiceRadar.Identity.PasskeyChallenge
-  alias ServiceRadar.Identity.User
-  alias ServiceRadar.Identity.UserAuthEvent
   alias ServiceRadar.Repo
-  alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.Security.SecurityEvent
@@ -20,7 +17,6 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
   alias ServiceRadarWebNG.Auth.Passkeys.Ceremonies
   alias ServiceRadarWebNG.Auth.Passkeys.Management
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
-  alias ServiceRadarWebNGWeb.Auth.PasswordReset
   alias ServiceRadarWebNGWeb.MobileOAuthHelpers, as: Mobile
   alias ServiceRadarWebNGWeb.PasskeyAuthenticator, as: Authenticator
   alias ServiceRadarWebNGWeb.StreamSignIn
@@ -55,6 +51,8 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     assert %{"enabled" => true, "origin" => @origin} = admin |> put(@policy, %{enabled: true}) |> json_response(200)
     ConfigCache.refresh()
     assert {:ok, @origin} = Passkeys.availability()
+    assert :allow = Passkeys.decide(ctx.owner)
+    assert :undecided = Passkeys.decide(ctx.owner, {:error, :not_read})
     assert admin |> delete("/api/v1/users/#{Ecto.UUID.generate()}/passkeys") |> json_response(404)
 
     # Never trust privileges captured by an earlier socket render.
@@ -292,25 +290,29 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
 
   test "login timestamps are only recorded after passkey confirmation accepts the session", ctx do
     enable(ctx)
-    {_id, handle} = register(ctx)
-    {started, options} = start_login()
-    credential = Authenticator.assertion(ctx.key, options, handle, counter: 2)
-    assert {:ok, verified} = Ceremonies.finish(get_session(started, :passkey_browser), @origin, credential)
-
+    {_id, verified} = verify_login(ctx)
     assert [%{sign_count: 2}] = keys(ctx.owner.id)
-    reloaded = Ash.get!(User, ctx.owner.id, actor: system_actor())
-    assert {reloaded.last_login_at, reloaded.last_auth_method, reloaded.authenticated_at} == {nil, nil, nil}
+    assert_no_login(ctx.owner)
 
     lock(ctx.owner)
     assert {:error, {:account_locked, _}} = Ceremonies.confirm(verified, @origin)
-    after_lock = Ash.get!(User, ctx.owner.id, actor: system_actor())
-    assert {after_lock.last_login_at, after_lock.last_auth_method, after_lock.authenticated_at} == {nil, nil, nil}
+    assert_no_login(ctx.owner)
 
-    assert ctx.admin |> browser() |> put(@policy, %{enabled: false}) |> json_response(200)
     other = viewer_user_fixture()
-    assert {:error, :denied} = Ceremonies.confirm(other, @origin)
-    disabled = Ash.get!(User, other.id, actor: system_actor())
-    assert {disabled.last_login_at, disabled.last_auth_method, disabled.authenticated_at} == {nil, nil, nil}
+    {_, pending} = verify_login(%{ctx | owner: other, key: Authenticator.new()})
+    assert ctx.admin |> browser() |> put(@policy, %{enabled: false}) |> json_response(200)
+    assert {:error, :denied} = Ceremonies.confirm(pending, @origin)
+    assert_no_login(other)
+  end
+
+  test "a different enrolled key cannot confirm a deleted credential's sign-in", ctx do
+    enable(ctx)
+    {other, _} = register(%{ctx | key: Authenticator.new()})
+    {id, verified} = verify_login(ctx)
+    assert ctx.owner |> browser() |> delete(@keys <> "/" <> id) |> response(204) == ""
+    assert [%{id: ^other}] = keys(ctx.owner.id)
+    assert {:error, :denied} = Ceremonies.confirm(verified, @origin)
+    assert_no_login(ctx.owner)
   end
 
   test "owner deletion and provider takeover both reject an outstanding assertion", ctx do
@@ -341,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
       assert [_] = keys(ctx.owner.id)
       assert [_] = challenges(ctx.owner.id)
 
-      assert {:ok, _} = replace_password(unquote(method), ctx.owner)
+      assert {:ok, _} = replace_password(unquote(method), ctx.owner, @password)
       assert [] == keys(ctx.owner.id)
       assert [] == challenges(ctx.owner.id)
       refute finish(started, @registration, Authenticator.registration(Authenticator.new(), options)).status == 201
@@ -445,24 +447,6 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
     end
   end
 
-  defp replace_password(:reset, owner) do
-    {:ok, token, _} = Guardian.create_access_token(owner, token_type: "reset")
-    PasswordReset.complete(token, "test_replacement_123!")
-  end
-
-  defp replace_password(:change, owner) do
-    fields = %{
-      current_password: @password,
-      password: "test_replacement_123!",
-      password_confirmation: "test_replacement_123!"
-    }
-
-    User.change_password(owner, fields, actor: system_actor())
-  end
-
-  defp replace_password(:replace, owner),
-    do: User.admin_set_password(owner, %{password: "test_replacement_123!"}, actor: system_actor())
-
   defp bootstrap(tokens) do
     build_conn()
     |> put_req_header("authorization", "Bearer #{tokens.access_token}")
@@ -470,6 +454,14 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
   end
 
   defp browser(user), do: log_in_user(build_conn(), user)
+
+  defp verify_login(ctx) do
+    {id, handle} = register(ctx)
+    {started, options} = start_login()
+    credential = Authenticator.assertion(ctx.key, options, handle, counter: 2)
+    assert {:ok, verified} = Ceremonies.finish(get_session(started, :passkey_browser), @origin, credential)
+    {id, verified}
+  end
 
   defp request(conn, path, body \\ %{}) do
     conn
@@ -500,27 +492,5 @@ defmodule ServiceRadarWebNGWeb.Auth.PasskeysDbTest do
   defp start_login(conn \\ build_conn()) do
     conn = request(conn, @login <> "/options")
     {conn, json_response(conn, 200)["publicKey"]}
-  end
-
-  defp keys(user_id), do: Passkey |> Ash.Query.filter(user_id == ^user_id) |> Ash.read!(actor: system_actor())
-
-  defp challenges(user_id),
-    do: PasskeyChallenge |> Ash.Query.filter(user_id == ^user_id) |> Ash.read!(actor: system_actor())
-
-  defp login_events(user_id) do
-    UserAuthEvent
-    |> Ash.Query.filter(user_id == ^user_id and event_type == "login")
-    |> Ash.read!(actor: system_actor())
-  end
-
-  defp expire_enrollment(id) do
-    Repo.query!("UPDATE platform.passkey_challenges SET expires_at = now() WHERE user_id = $1", [Ecto.UUID.dump!(id)])
-  end
-
-  defp lock(user) do
-    AuthLockout.lock_actor!(
-      %{actor_id: to_string(user.email), reason: "test", expires_at: DateTime.shift(DateTime.utc_now(), hour: 1)},
-      actor: system_actor()
-    )
   end
 end

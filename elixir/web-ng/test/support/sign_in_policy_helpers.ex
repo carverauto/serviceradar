@@ -7,9 +7,14 @@ defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
   alias ServiceRadar.Identity.AuthSettings
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.Users
+  alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
+  alias ServiceRadarWebNGWeb.MobileOAuthHelpers
 
   @app :serviceradar_web_ng
+  @mcp_redirect "http://127.0.0.1:43721/callback"
 
   @doc "Puts the settings and the break-glass switch back after the test."
   def restore_sign_in_policy_on_exit do
@@ -75,6 +80,27 @@ defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
   def record_password_sign_in(%User{} = user) do
     {:ok, user} = Users.record_login(user, :password, actor: actor())
     user
+  end
+
+  def mcp_sign_in(user, idp) do
+    verifier = OAuth.random_token()
+
+    request = %{
+      "client_id" => "serviceradar-mcp",
+      "redirect_uri" => @mcp_redirect,
+      "code_challenge" => Pkce.challenge_s256(verifier),
+      "scope" => "mcp read",
+      "state" => "state-1"
+    }
+
+    {:ok, _grant, url} = Server.complete_authorization(user, request, idp)
+
+    Server.exchange_code(%{
+      "client_id" => "serviceradar-mcp",
+      "code" => MobileOAuthHelpers.code(url),
+      "redirect_uri" => @mcp_redirect,
+      "code_verifier" => verifier
+    })
   end
 
   defp put_loader(loader) do

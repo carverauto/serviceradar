@@ -27,6 +27,21 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
   def settings(%{auth_method: :passkey}), do: Passkeys.settings()
   def settings(_subject), do: rule().settings()
 
+  @doc """
+  Prepare a settings read to run after locking the account or grant.
+
+  A passkey keeps its method for the life of its grant. Read its current
+  policy under the lock. Resolve password cache misses before taking a
+  database connection, since the cache may need another connection.
+  """
+  @spec prepare_settings(map()) :: (-> LocalLoginRule.settings())
+  def prepare_settings(%{auth_method: :passkey}), do: &Passkeys.locked_settings/0
+
+  def prepare_settings(_subject) do
+    cached = settings()
+    fn -> cached end
+  end
+
   @doc "Decides for the browser session a user authorizes a client from."
   @spec session(map(), User.t(), LocalLoginRule.settings()) :: LocalLoginRule.decision()
   def session(%{auth_method: :passkey}, user, settings), do: Passkeys.decide(user, settings)
