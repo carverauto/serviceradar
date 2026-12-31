@@ -850,3 +850,142 @@ impl DeviceAvailabilityTransitionRow {
         })
     }
 }
+
+/// Optical transceiver DOM snapshot (`platform.device_transceivers`).
+#[derive(Debug, Clone, Queryable, Selectable, Serialize)]
+#[diesel(table_name = crate::schema::device_transceivers, check_for_backend(diesel::pg::Pg))]
+pub struct TransceiverRow {
+    pub id: uuid::Uuid,
+    pub device_uid: String,
+    pub if_index: Option<i32>,
+    pub if_name: String,
+    pub component_name: Option<String>,
+    pub form_factor: Option<String>,
+    pub vendor: Option<String>,
+    pub part_number: Option<String>,
+    pub serial_number: Option<String>,
+    pub wavelength_nm: Option<f64>,
+    pub health: String,
+    pub rx_power_dbm: Option<f64>,
+    pub tx_power_dbm: Option<f64>,
+    pub bias_ma: Option<f64>,
+    pub temp_c: Option<f64>,
+    pub voltage_v: Option<f64>,
+    pub pre_fec_ber: Option<f64>,
+    pub post_fec_uncorrectable: Option<i64>,
+    pub rx_low_alarm_dbm: Option<f64>,
+    pub rx_low_warn_dbm: Option<f64>,
+    pub rx_high_warn_dbm: Option<f64>,
+    pub rx_high_alarm_dbm: Option<f64>,
+    pub tx_low_alarm_dbm: Option<f64>,
+    pub tx_low_warn_dbm: Option<f64>,
+    pub tx_high_warn_dbm: Option<f64>,
+    pub tx_high_alarm_dbm: Option<f64>,
+    pub temp_high_warn_c: Option<f64>,
+    pub temp_high_alarm_c: Option<f64>,
+    pub rx_margin_db: Option<f64>,
+    pub tx_margin_db: Option<f64>,
+    pub rx_low_margin: bool,
+    pub rx_high_margin: bool,
+    pub tx_low_margin: bool,
+    pub tx_high_margin: bool,
+    pub margin_flags: Vec<String>,
+    pub lane_readings: serde_json::Value,
+    pub source: String,
+    pub last_observed_at: Option<chrono::NaiveDateTime>,
+    pub inserted_at: chrono::NaiveDateTime,
+    pub updated_at: chrono::NaiveDateTime,
+}
+
+impl TransceiverRow {
+    pub fn into_json(self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+/// Hardware environmental sensor snapshot (`platform.device_sensors`).
+#[derive(Debug, Clone, Queryable, Selectable, Serialize)]
+#[diesel(table_name = crate::schema::device_sensors, check_for_backend(diesel::pg::Pg))]
+pub struct DeviceSensorRow {
+    pub id: uuid::Uuid,
+    pub device_uid: String,
+    pub sensor_index: String,
+    pub entity_index: Option<String>,
+    pub name: String,
+    pub sensor_class: String,
+    pub value: Option<f64>,
+    pub unit: Option<String>,
+    pub status: String,
+    pub low_warn: Option<f64>,
+    pub low_alarm: Option<f64>,
+    pub high_warn: Option<f64>,
+    pub high_alarm: Option<f64>,
+    pub source: String,
+    pub last_observed_at: Option<chrono::NaiveDateTime>,
+    pub inserted_at: chrono::NaiveDateTime,
+    pub updated_at: chrono::NaiveDateTime,
+}
+
+impl DeviceSensorRow {
+    pub fn into_json(self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+/// Chassis/module/FRU entity snapshot (`platform.device_hardware_entities`).
+#[derive(Debug, Clone, Queryable, Selectable, Serialize)]
+#[diesel(table_name = crate::schema::device_hardware_entities, check_for_backend(diesel::pg::Pg))]
+pub struct DeviceHardwareEntityRow {
+    pub id: uuid::Uuid,
+    pub device_uid: String,
+    pub entity_index: String,
+    pub parent_index: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub entity_class: String,
+    pub vendor: Option<String>,
+    pub model_name: Option<String>,
+    pub serial_number: Option<String>,
+    pub hardware_rev: Option<String>,
+    pub firmware_rev: Option<String>,
+    pub software_rev: Option<String>,
+    pub is_fru: bool,
+    pub status: String,
+    pub metadata: serde_json::Value,
+    pub last_observed_at: Option<chrono::NaiveDateTime>,
+    pub inserted_at: chrono::NaiveDateTime,
+    pub updated_at: chrono::NaiveDateTime,
+}
+
+impl DeviceHardwareEntityRow {
+    pub fn into_json(self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}
+
+/// Forwarding/TCAM/QoS hardware resource snapshot (`platform.device_hardware_resources`).
+#[derive(Debug, Clone, Queryable, Selectable, Serialize)]
+#[diesel(table_name = crate::schema::device_hardware_resources, check_for_backend(diesel::pg::Pg))]
+pub struct DeviceHardwareResourceRow {
+    pub id: uuid::Uuid,
+    pub device_uid: String,
+    pub resource_key: String,
+    pub name: String,
+    pub category: String,
+    pub used: Option<f64>,
+    pub limit_value: Option<f64>,
+    pub utilization_pct: Option<f64>,
+    pub unit: Option<String>,
+    pub status: String,
+    pub metadata: serde_json::Value,
+    pub source: String,
+    pub last_observed_at: Option<chrono::NaiveDateTime>,
+    pub inserted_at: chrono::NaiveDateTime,
+    pub updated_at: chrono::NaiveDateTime,
+}
+
+impl DeviceHardwareResourceRow {
+    pub fn into_json(self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|_| serde_json::json!({}))
+    }
+}

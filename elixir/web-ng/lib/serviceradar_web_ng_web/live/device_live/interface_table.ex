@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
+  alias ServiceRadarWebNGWeb.OpticalHealthLive.Components, as: OpticalComponents
 
   @settings_unread_editable "Interface settings could not be loaded. Reload the page to change metrics."
   @settings_unread_readonly "Interface settings could not be loaded. Reload the page to try again."
@@ -56,6 +57,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
             <th class="text-xs">MAC</th>
             <th class="text-xs">Type</th>
             <th class="text-xs">Speed</th>
+            <th class="text-xs">DOM</th>
             <th class="text-xs">Status</th>
             <th class="text-xs">Last observed</th>
           </tr>
@@ -207,6 +209,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceTable do
               <td class="text-xs font-mono">{Map.get(iface, "if_phys_address") || "—"}</td>
               <td class="text-xs">{format_interface_type(iface)}</td>
               <td class="text-xs font-mono">{format_bps(interface_speed(iface))}</td>
+              <td class="text-xs">
+                <OpticalComponents.inline_dom_cell transceiver={Map.get(iface, "transceiver")} />
+              </td>
               <td class="text-xs">
                 <.interface_status_badges iface={iface} />
               </td>

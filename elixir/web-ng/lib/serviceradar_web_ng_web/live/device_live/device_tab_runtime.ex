@@ -34,6 +34,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     process-listeners
     sysmon
     mtr
+    health
+    hardware_inventory
     guests
     events
     alerts

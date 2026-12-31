@@ -82,6 +82,16 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/visibility/changes\z}},
       {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/visibility\z}}
     ],
+    "optical.read" => [
+      {"GET", ~r{\A/api/v1/transceivers\z}},
+      {"GET", ~r{\A/api/v1/optical-health\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/optical-health\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/hardware-health\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/sensors\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/hardware-entities\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/hardware-resources\z}},
+      {"GET", ~r{\A/api/v1/devices/#{@device_uid_segment}/availability-heatmap\z}}
+    ],
     "snmp.walk" => [
       {"POST", ~r{\A/api/v1/snmp/walk\z}},
       {"GET", ~r{\A/api/v1/snmp/walk/#{@uuid_segment}\z}}

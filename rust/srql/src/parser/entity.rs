@@ -184,6 +184,18 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "device_availability_history"
         | "device_availability_transitions"
         | "availability_history" => Ok(Entity::DeviceAvailabilityHistory),
+        "transceivers" | "transceiver" | "optical_transceivers" => Ok(Entity::Transceivers),
+        "device_sensors" | "device_sensor" | "hardware_sensors" | "sensors" => {
+            Ok(Entity::DeviceSensors)
+        }
+        "device_hardware_entities"
+        | "device_hardware_entity"
+        | "hardware_entities"
+        | "fru_inventory" => Ok(Entity::DeviceHardwareEntities),
+        "device_hardware_resources"
+        | "device_hardware_resource"
+        | "hardware_resources"
+        | "tcam_resources" => Ok(Entity::DeviceHardwareResources),
         "device_identifiers" | "identifiers" | "device_identity" => Ok(Entity::DeviceIdentifiers),
         "identity_reconciliation_runs" | "reconciliation_runs" | "dire_runs" => {
             Ok(Entity::IdentityReconciliationRuns)

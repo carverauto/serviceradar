@@ -1195,6 +1195,16 @@ defmodule ServiceRadar.Inventory.Device do
       public? true
       description "Additional metadata, including protocol-specific passive_fingerprint evidence"
     end
+
+    attribute :uptime_seconds, :integer do
+      public? true
+      description "Most recently observed device uptime in seconds"
+    end
+
+    attribute :last_reboot_at, :utc_datetime do
+      public? true
+      description "Derived timestamp of the device's last reboot from uptime_seconds"
+    end
   end
 
   relationships do

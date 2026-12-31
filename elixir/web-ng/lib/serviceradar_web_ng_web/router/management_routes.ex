@@ -40,6 +40,15 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       get("/visibility/sensors", PassiveVisibilityController, :sensors)
       get("/visibility/changes", PassiveVisibilityController, :changes)
       get("/devices/:uid/visibility", PassiveVisibilityController, :device_visibility)
+
+      get("/transceivers", OpticalHealthController, :index)
+      get("/optical-health", OpticalHealthController, :index)
+      get("/devices/:uid/optical-health", OpticalHealthController, :device)
+      get("/devices/:uid/hardware-health", DeviceHardwareController, :hardware_health)
+      get("/devices/:uid/sensors", DeviceHardwareController, :sensors)
+      get("/devices/:uid/hardware-entities", DeviceHardwareController, :hardware_entities)
+      get("/devices/:uid/hardware-resources", DeviceHardwareController, :hardware_resources)
+      get("/devices/:uid/availability-heatmap", DeviceHardwareController, :availability_heatmap)
     end
 
     scope "/api/v1", ServiceRadarWebNGWeb do

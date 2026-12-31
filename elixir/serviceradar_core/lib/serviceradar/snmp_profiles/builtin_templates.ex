@@ -71,7 +71,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
   The built-in templates written into the database, each with its fixed `:id`.
   """
   @spec seeded() :: [map()]
-  def seeded, do: Standard.all() ++ Synology.all()
+  def seeded, do: Standard.all() ++ Synology.all() ++ NetworkVendors.seeded()
 
   @doc """
   The ids of the templates the default SNMP profile polls.

@@ -36,6 +36,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     "devices.view" => ~w(
       devices device device_inventory
       device_availability_history device_availability_transitions availability_history
+      transceivers transceiver optical_transceivers
+      device_sensors device_sensor hardware_sensors sensors
+      device_hardware_entities device_hardware_entity hardware_entities fru_inventory
+      device_hardware_resources device_hardware_resource hardware_resources tcam_resources
       agents agent ocsf_agents
       addon_fleet addon_fleets addon_statuses addon_status
       gateways gateway

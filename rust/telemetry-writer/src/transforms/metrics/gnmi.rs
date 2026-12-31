@@ -5,10 +5,10 @@
 //! batches (`openspec/changes/add-gnmi-collector/design.md` §5 and AI Fabric /
 //! Optics DOM / Collector Self-Telemetry extensions).
 
-use serviceradar_telemetry_proto::partition::{BLOCK_COUNT, block_for_key};
+use serviceradar_telemetry_proto::partition::{block_for_key, BLOCK_COUNT};
 
-use crate::transforms::TransformOutcome;
 use crate::transforms::logs::wire;
+use crate::transforms::TransformOutcome;
 
 const SCHEMA_V1: &str = "serviceradar.metric.v1";
 const MAX_ID_BYTES: usize = 128;
@@ -441,6 +441,7 @@ fn lookup_profile(name: &str) -> Option<Profile> {
         }
         "gnmi.transceiver.temperature" => gauge("Cel", Double, ComponentOrInterface),
         "gnmi.transceiver.voltage" => gauge("V", Double, ComponentOrInterface),
+        "gnmi.transceiver.bias_current" => gauge("mA", NonNegDouble, ComponentOrInterface),
         "gnmi.transceiver.pre_fec_ber" => gauge("1", NonNegDouble, ComponentOrInterface),
         "gnmi.transceiver.post_fec_uncorrectable" => counter("1", ComponentOrInterface),
         // Collector self-telemetry

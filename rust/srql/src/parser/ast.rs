@@ -102,6 +102,14 @@ pub enum Entity {
     DeletedDeviceSightings,
     /// Merged device availability history (`device_availability_transitions`).
     DeviceAvailabilityHistory,
+    /// Optical transceivers and DOM threshold margin status (`device_transceivers`).
+    Transceivers,
+    /// Hardware environmental sensors (`device_sensors`).
+    DeviceSensors,
+    /// Chassis/module/FRU entity inventory (`device_hardware_entities`).
+    DeviceHardwareEntities,
+    /// Forwarding/TCAM/QoS hardware resource utilization (`device_hardware_resources`).
+    DeviceHardwareResources,
     /// Boomerang Real User Monitoring (RUM) telemetry beacons (`rum_beacons`).
     RumBeacons,
     SecurityEvents,

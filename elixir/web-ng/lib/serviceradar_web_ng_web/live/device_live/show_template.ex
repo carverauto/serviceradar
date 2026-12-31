@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.DiscoverySourcesComponents
   import ServiceRadarWebNGWeb.DeviceLive.FactProvenanceComponents
   import ServiceRadarWebNGWeb.DeviceLive.FlowComponents
+  import ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents
   import ServiceRadarWebNGWeb.DeviceLive.HealthcheckComponents
   import ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   import ServiceRadarWebNGWeb.DeviceLive.LogComponents
@@ -228,10 +229,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             active_fingerprint_tab_visible={@active_fingerprint_tab_visible}
             process_listeners_tab_visible={@process_listeners_tab_visible}
             has_mtr={@has_mtr}
+            has_hardware_health={Map.get(assigns, :has_hardware_health, false)}
+            has_hardware_inventory={Map.get(assigns, :has_hardware_inventory, false)}
           />
 
           <div :if={@active_tab == "details"}>
             <div class="grid grid-cols-1 gap-4">
+              <.overview_summary_strip
+                :if={is_map(Map.get(assigns, :hardware_health_summary))}
+                uptime_seconds={@hardware_health_summary[:uptime_seconds]}
+                last_reboot_at={@hardware_health_summary[:last_reboot_at]}
+                cve_summary={@hardware_health_summary[:cve_summary] || %{}}
+                open_alerts_count={@hardware_health_summary[:open_alerts_count] || 0}
+              />
+              <.availability_heatmap_card
+                :if={is_map(Map.get(assigns, :availability_heatmap))}
+                heatmap={@availability_heatmap}
+              />
               <.ocsf_info_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
@@ -756,6 +770,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             timezone={@current_scope.user.timezone || "Etc/UTC"}
             can_run_mtr={can_run_mtr?(@current_scope)}
           />
+
+          <div :if={@active_tab == "health"}>
+            <.health_tab_panel
+              resources={Map.get(assigns, :hardware_resources, [])}
+              sensors={Map.get(assigns, :hardware_sensors, [])}
+            />
+          </div>
+
+          <div :if={@active_tab == "hardware_inventory"}>
+            <.inventory_tab_panel entities={Map.get(assigns, :hardware_entities, [])} />
+          </div>
         </div>
       </div>
 

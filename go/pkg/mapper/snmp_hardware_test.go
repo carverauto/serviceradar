@@ -1,0 +1,122 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package mapper
+
+import (
+	"math"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestScaleEntitySensorValue(t *testing.T) {
+	// 3330 milli (scale=8) with precision=0 => 3.33 V
+	assert.InDelta(t, 3.33, ScaleEntitySensorValue(3330, 8, 0), 0.0001)
+	// 251 units (scale=9) with precision=1 => 25.1 C
+	assert.InDelta(t, 25.1, ScaleEntitySensorValue(251, 9, 1), 0.0001)
+	// -1950 units (scale=9) with precision=2 => -19.50 dBm
+	assert.InDelta(t, -19.5, ScaleEntitySensorValue(-1950, 9, 2), 0.0001)
+}
+
+func TestEntityCorrelationAndSensorParsing(t *testing.T) {
+	entityEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhysicalName + ".1", Value: "Chassis"},
+		{OID: OIDEntPhysicalClass + ".1", Value: "3"},
+		{OID: OIDEntPhysicalIsFRU + ".1", Value: "1"},
+		{OID: OIDEntPhysicalName + ".100", Value: "Ethernet1/24"},
+		{OID: OIDEntPhysicalContainedIn + ".100", Value: "1"},
+		{OID: OIDEntPhysicalClass + ".100", Value: "10"},
+		{OID: OIDEntPhysicalName + ".101", Value: "QSFP-100G-SWDM4"},
+		{OID: OIDEntPhysicalContainedIn + ".101", Value: "100"},
+		{OID: OIDEntPhysicalClass + ".101", Value: "9"},
+		{OID: OIDEntPhysicalSerialNum + ".101", Value: "SYN-OPT-0001"},
+		{OID: OIDEntPhysicalName + ".102", Value: "Et1/24 RX Power"},
+		{OID: OIDEntPhysicalContainedIn + ".102", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".102", Value: "8"},
+	}
+
+	entities := ParseEntityPhysicalTable(entityEntries)
+	require.Len(t, entities, 4)
+	assert.True(t, entities["1"].IsFRU)
+	assert.Equal(t, "SYN-OPT-0001", entities["101"].SerialNum)
+
+	sensorEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhySensorType + ".102", Value: "14"},
+		{OID: OIDEntPhySensorScale + ".102", Value: "9"},
+		{OID: OIDEntPhySensorPrecision + ".102", Value: "1"},
+		{OID: OIDEntPhySensorValue + ".102", Value: "-62"},
+		{OID: OIDEntPhySensorOperStatus + ".102", Value: "1"},
+	}
+
+	sensors := ParseEntitySensorTable(sensorEntries, entities, map[string]int{"100": 24})
+	require.Len(t, sensors, 1)
+	assert.Equal(t, 24, sensors[0].IfIndex)
+	assert.Equal(t, "Et1/24 RX Power", sensors[0].Name)
+	assert.InDelta(t, -6.2, sensors[0].Value, 0.001)
+	assert.Equal(t, "dBm", sensors[0].Unit)
+	assert.Equal(t, "ok", sensors[0].Status)
+}
+
+func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
+	entries := []SNMPWalkEntry{
+		{OID: OIDJnxDomRxPower + ".512", Value: "-650"},
+		{OID: OIDJnxDomTxPower + ".512", Value: "-210"},
+		{OID: OIDJnxDomTxBias + ".512", Value: "15000"},
+		{OID: OIDJnxDomModuleTemp + ".512", Value: "34"},
+		{OID: OIDJnxDomModuleVolt + ".512", Value: "3310"},
+	}
+
+	samples := ParseJuniperDOMTable(entries)
+	require.Len(t, samples, 1)
+	assert.Equal(t, 512, samples[0].IfIndex)
+	assert.InDelta(t, -6.5, samples[0].RxPowerDBM, 0.001)
+	assert.InDelta(t, -2.1, samples[0].TxPowerDBM, 0.001)
+	assert.InDelta(t, 30.0, samples[0].BiasMA, 0.001)
+	assert.InDelta(t, 34.0, samples[0].TempC, 0.001)
+	assert.InDelta(t, 3.31, samples[0].VoltageV, 0.001)
+
+	envelopes := BuildOpticalJetStreamEnvelopes("sr:leaf-lon1-01", samples)
+	require.Len(t, envelopes, 5)
+	assert.Equal(t, "metrics.optical.dom", envelopes[0].Subject)
+	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
+}
+
+func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
+	arista := ParseAristaHardwareUtilTable([]SNMPWalkEntry{
+		{OID: OIDAristaHWUtilName + ".1", Value: "IPv6 LPM TCAM"},
+		{OID: OIDAristaHWUtilInUse + ".1", Value: "100"},
+		{OID: OIDAristaHWUtilMax + ".1", Value: "10000"},
+	})
+	require.Len(t, arista, 1)
+	assert.Equal(t, "IPv6 LPM TCAM", arista[0].Name)
+	assert.InDelta(t, 1.0, arista[0].UtilizationPct, 0.01)
+
+	cpus := ParseHostResourcesCPU([]SNMPWalkEntry{
+		{OID: OIDHrProcessorLoad + ".1", Value: "17"},
+		{OID: OIDHrProcessorLoad + ".2", Value: "42"},
+	})
+	require.Len(t, cpus, 2)
+	assert.Equal(t, "cpu_core_1", cpus[0].ResourceKey)
+	assert.InDelta(t, 42.0, cpus[1].UtilizationPct, 0.01)
+
+	dbm, ok := MWToDBM(1.0)
+	assert.True(t, ok)
+	assert.True(t, math.Abs(dbm) < 0.0001)
+	_, ok = MWToDBM(0)
+	assert.False(t, ok)
+}

@@ -3541,6 +3541,140 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         ]
       },
       downsample: false
+    },
+    %{
+      id: "transceivers",
+      label: "Optical Transceivers",
+      route: "/optical-health",
+      supported_shapes: [:rows],
+      default_time: "",
+      default_sort_field: "rx_margin_db",
+      default_sort_dir: "asc",
+      default_filter_field: "health",
+      filter_fields: [
+        "device_uid",
+        "device_id",
+        "uid",
+        "if_name",
+        "if_index",
+        "form_factor",
+        "vendor",
+        "part_number",
+        "serial_number",
+        "health",
+        "source",
+        "rx_power_dbm",
+        "tx_power_dbm",
+        "rx_margin_db",
+        "tx_margin_db",
+        "bias_ma",
+        "temp_c",
+        "voltage_v",
+        "rx_low_margin",
+        "rx_high_margin",
+        "tx_low_margin",
+        "tx_high_margin"
+      ],
+      numeric_fields: [
+        "if_index",
+        "rx_power_dbm",
+        "tx_power_dbm",
+        "rx_margin_db",
+        "tx_margin_db",
+        "bias_ma",
+        "temp_c",
+        "voltage_v"
+      ],
+      boolean_fields: [
+        "rx_low_margin",
+        "rx_high_margin",
+        "tx_low_margin",
+        "tx_high_margin"
+      ],
+      timestamp_fields: ["last_observed_at"],
+      known_values: %{
+        "health" => ["ok", "warning", "alert", "no_readings"]
+      },
+      downsample: false
+    },
+    %{
+      id: "device_sensors",
+      label: "Hardware Sensors",
+      route: "/devices",
+      supported_shapes: [:rows],
+      default_time: "",
+      default_sort_field: "sensor_class",
+      default_sort_dir: "asc",
+      default_filter_field: "status",
+      filter_fields: [
+        "device_uid",
+        "device_id",
+        "uid",
+        "sensor_index",
+        "name",
+        "sensor_class",
+        "value",
+        "status",
+        "source"
+      ],
+      numeric_fields: ["value"],
+      timestamp_fields: ["last_observed_at"],
+      known_values: %{
+        "status" => ["ok", "warning", "alert", "unknown"],
+        "sensor_class" => ["temperature", "fan", "psu", "voltage", "current", "power", "humidity", "other"]
+      },
+      downsample: false
+    },
+    %{
+      id: "device_hardware_entities",
+      label: "Hardware Entities",
+      route: "/devices",
+      supported_shapes: [:rows],
+      default_time: "",
+      default_sort_field: "entity_class",
+      default_sort_dir: "asc",
+      default_filter_field: "entity_class",
+      filter_fields: [
+        "device_uid",
+        "device_id",
+        "uid",
+        "entity_index",
+        "name",
+        "entity_class",
+        "vendor",
+        "model_name",
+        "serial_number",
+        "is_fru",
+        "status"
+      ],
+      boolean_fields: ["is_fru"],
+      downsample: false
+    },
+    %{
+      id: "device_hardware_resources",
+      label: "Hardware Resources",
+      route: "/devices",
+      supported_shapes: [:rows],
+      default_time: "",
+      default_sort_field: "utilization_pct",
+      default_sort_dir: "desc",
+      default_filter_field: "category",
+      filter_fields: [
+        "device_uid",
+        "device_id",
+        "uid",
+        "resource_key",
+        "name",
+        "category",
+        "utilization_pct",
+        "status",
+        "source"
+      ],
+      numeric_fields: ["utilization_pct"],
+      known_values: %{
+        "status" => ["ok", "warning", "alert", "unknown"]
+      },
+      downsample: false
     }
   ]
 
@@ -3724,6 +3858,17 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     "revivals" => "device_revival_audit",
     "device_availability_transitions" => "device_availability_history",
     "availability_history" => "device_availability_history",
+    "transceiver" => "transceivers",
+    "optical_transceivers" => "transceivers",
+    "device_sensor" => "device_sensors",
+    "hardware_sensors" => "device_sensors",
+    "sensors" => "device_sensors",
+    "device_hardware_entity" => "device_hardware_entities",
+    "hardware_entities" => "device_hardware_entities",
+    "fru_inventory" => "device_hardware_entities",
+    "device_hardware_resource" => "device_hardware_resources",
+    "hardware_resources" => "device_hardware_resources",
+    "tcam_resources" => "device_hardware_resources",
     "identifiers" => "device_identifiers",
     "device_identity" => "device_identifiers",
     "reconciliation_runs" => "identity_reconciliation_runs",

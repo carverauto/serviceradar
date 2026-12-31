@@ -1,0 +1,134 @@
+defmodule ServiceRadar.Inventory.OpticalHealthTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadar.Inventory.OpticalHealth
+
+  @thresholds %{
+    rx_low_alarm_dbm: -21.0,
+    rx_low_warn_dbm: -18.0,
+    rx_high_warn_dbm: -1.0,
+    rx_high_alarm_dbm: 2.0,
+    tx_low_alarm_dbm: -8.0,
+    tx_low_warn_dbm: -6.0,
+    tx_high_warn_dbm: 0.0,
+    tx_high_alarm_dbm: 2.0,
+    temp_high_warn_c: 65.0,
+    temp_high_alarm_c: 75.0
+  }
+
+  describe "health state and directional margin evaluation" do
+    test "classifies low RX optical alarm as alert with negative margin against low alarm" do
+      eval =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -40.0, tx_power_dbm: -3.0, bias_ma: 22.5, temp_c: 34.0})
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "alert"
+      assert eval.rx_margin_db == -19.0
+      assert eval.rx_low_margin == true
+      assert eval.rx_high_margin == false
+      assert eval.tx_low_margin == false
+      assert eval.tx_high_margin == false
+      assert "RX low" in eval.margin_flags
+    end
+
+    test "keeps optic within 3 dB of warning threshold as ok while setting independent flag" do
+      eval =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -16.0, tx_power_dbm: -3.0, temp_c: 32.0})
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "ok"
+      assert eval.rx_margin_db == 2.0
+      assert eval.rx_low_margin == true
+      assert eval.rx_high_margin == false
+      assert eval.margin_flags == ["RX low"]
+    end
+
+    test "TX-only alarm preserves healthy RX margin without setting RX low flag" do
+      eval =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -10.0, tx_power_dbm: -9.5, temp_c: 30.0})
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "alert"
+      assert eval.rx_margin_db == 8.0
+      assert eval.rx_low_margin == false
+      assert eval.tx_margin_db == -1.5
+      assert eval.tx_low_margin == true
+      assert eval.margin_flags == ["TX low"]
+    end
+
+    test "classifies warning threshold breach strictly as warning" do
+      eval =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -19.5, tx_power_dbm: -2.5, temp_c: 35.0})
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "warning"
+      assert eval.rx_margin_db == -1.5
+      assert eval.rx_low_margin == true
+    end
+
+    test "returns no_readings when neither RX nor TX power is present" do
+      eval = OpticalHealth.evaluate(@thresholds)
+
+      assert eval.health == "no_readings"
+      assert eval.rx_margin_db == nil
+      assert eval.tx_margin_db == nil
+      assert eval.margin_flags == []
+    end
+
+    test "aggregates multi-lane QSFP28 readings using worst-lane health and tightest margins" do
+      eval =
+        @thresholds
+        |> Map.merge(%{
+          temp_c: 38.0,
+          lane_readings: [
+            %{lane: 1, rx_power_dbm: -6.0, tx_power_dbm: -2.5, bias_ma: 30.0},
+            %{lane: 2, rx_power_dbm: -6.5, tx_power_dbm: -2.8, bias_ma: 31.2},
+            %{lane: 3, rx_power_dbm: -19.0, tx_power_dbm: -2.4, bias_ma: 33.4},
+            %{lane: 4, rx_power_dbm: -6.2, tx_power_dbm: -2.6, bias_ma: 29.8}
+          ]
+        })
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "warning"
+      assert eval.rx_margin_db == -1.0
+      assert eval.rx_power_dbm == -19.0
+      assert eval.bias_ma == 33.4
+      assert eval.rx_low_margin == true
+      assert length(eval.lane_readings) == 4
+    end
+
+    test "flags high RX/TX power independently when approaching high warning threshold" do
+      eval =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -1.5, tx_power_dbm: -0.5, temp_c: 40.0})
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "ok"
+      assert eval.rx_margin_db == 0.5
+      assert eval.tx_margin_db == 0.5
+      assert eval.rx_high_margin == true
+      assert eval.tx_high_margin == true
+      assert eval.margin_flags == ["RX high", "TX high"]
+    end
+  end
+
+  describe "unit helpers" do
+    test "converts mW and dBm symmetrically" do
+      assert OpticalHealth.mw_to_dbm(1.0) == 0.0
+      assert OpticalHealth.mw_to_dbm(0.1) == -10.0
+      assert OpticalHealth.mw_to_dbm(0.0) == nil
+      assert OpticalHealth.dbm_to_mw(0.0) == 1.0
+      assert OpticalHealth.dbm_to_mw(-10.0) == 0.1
+    end
+
+    test "computes last_reboot_at from uptime_seconds" do
+      now = ~U[2026-12-31 12:00:00Z]
+      assert OpticalHealth.compute_last_reboot_at(3600, now) == ~U[2026-12-31 11:00:00Z]
+      assert OpticalHealth.compute_last_reboot_at(nil, now) == nil
+    end
+  end
+end

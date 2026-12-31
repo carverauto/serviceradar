@@ -45,14 +45,15 @@ pub enum MetricId {
     TransceiverRxPower = 16,
     TransceiverTemperature = 17,
     TransceiverVoltage = 18,
-    TransceiverPreFecBer = 19,
-    TransceiverPostFecUncorrectable = 20,
-    CollectorActiveSessions = 21,
-    CollectorPublishQueueDepth = 22,
-    CollectorReconnects = 23,
-    CollectorDroppedPoints = 24,
-    CollectorGapEvents = 25,
-    CollectorPubackLatencyNs = 26,
+    TransceiverBiasCurrent = 19,
+    TransceiverPreFecBer = 20,
+    TransceiverPostFecUncorrectable = 21,
+    CollectorActiveSessions = 22,
+    CollectorPublishQueueDepth = 23,
+    CollectorReconnects = 24,
+    CollectorDroppedPoints = 25,
+    CollectorGapEvents = 26,
+    CollectorPubackLatencyNs = 27,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +82,7 @@ pub struct MetricDef {
 }
 
 impl MetricId {
-    pub const COUNT: usize = 27;
+    pub const COUNT: usize = 28;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::InterfaceInOctets,
@@ -103,6 +104,7 @@ impl MetricId {
         Self::TransceiverRxPower,
         Self::TransceiverTemperature,
         Self::TransceiverVoltage,
+        Self::TransceiverBiasCurrent,
         Self::TransceiverPreFecBer,
         Self::TransceiverPostFecUncorrectable,
         Self::CollectorActiveSessions,
@@ -271,6 +273,14 @@ impl MetricId {
                 is_counter: false,
                 unit: "V",
                 value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverBiasCurrent => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.bias_current",
+                is_counter: false,
+                unit: "mA",
+                value_spec: ValueTypeSpec::NonNegDouble,
                 required_attr: RequiredAttr::ComponentOrInterface,
             },
             Self::TransceiverPreFecBer => MetricDef {
@@ -1094,6 +1104,10 @@ fn extend_preset(
                 (
                     "/components/component[name=*]/transceiver/state/supply-voltage/instant",
                     "gnmi.transceiver.voltage",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/physical-channels/channel[index=*]/state/laser-bias-current/instant",
+                    "gnmi.transceiver.bias_current",
                 ),
                 (
                     "/components/component[name=*]/transceiver/state/pre-fec-ber/instant",

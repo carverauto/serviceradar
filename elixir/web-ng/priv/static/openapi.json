@@ -6735,6 +6735,31 @@
                   }
                 ],
                 "description": "Device hostname. Field included by default."
+              },
+              "uptime_seconds": {
+                "anyOf": [
+                  {
+                    "nullable": true,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Most recently observed device uptime in seconds. Field included by default."
+              },
+              "last_reboot_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Derived timestamp of the device's last reboot from uptime_seconds. Field included by default."
               }
             },
             "required": [
@@ -10278,6 +10303,12 @@
           },
           "hostname": {
             "$ref": "#/components/schemas/device-filter-hostname"
+          },
+          "uptime_seconds": {
+            "$ref": "#/components/schemas/device-filter-uptime_seconds"
+          },
+          "last_reboot_at": {
+            "$ref": "#/components/schemas/device-filter-last_reboot_at"
           }
         },
         "type": "deepObject"
@@ -37309,6 +37340,95 @@
           }
         },
         "type": "object"
+      },
+      "device-filter-uptime_seconds": {
+        "additionalProperties": false,
+        "description": "Most recently observed device uptime in seconds",
+        "properties": {
+          "eq": {
+            "type": "integer"
+          },
+          "greater_than": {
+            "type": "integer"
+          },
+          "greater_than_or_equal": {
+            "type": "integer"
+          },
+          "in": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "integer"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "integer"
+          },
+          "less_than": {
+            "type": "integer"
+          },
+          "less_than_or_equal": {
+            "type": "integer"
+          },
+          "not_eq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "device-filter-last_reboot_at": {
+        "additionalProperties": false,
+        "description": "Derived timestamp of the device's last reboot from uptime_seconds",
+        "properties": {
+          "eq": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "greater_than": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "greater_than_or_equal": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "in": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "less_than": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "less_than_or_equal": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "not_eq": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -41911,7 +42031,7 @@
             "name": "sort",
             "required": false,
             "schema": {
-              "pattern": "^(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata)(,(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata))*$",
+              "pattern": "^(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata|uptime_seconds|-uptime_seconds|\\+\\+uptime_seconds|--uptime_seconds|last_reboot_at|-last_reboot_at|\\+\\+last_reboot_at|--last_reboot_at)(,(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata|uptime_seconds|-uptime_seconds|\\+\\+uptime_seconds|--uptime_seconds|last_reboot_at|-last_reboot_at|\\+\\+last_reboot_at|--last_reboot_at))*$",
               "type": "string"
             },
             "style": "form"
@@ -41965,12 +42085,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata"
+                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,uptime_seconds,last_reboot_at"
               },
               "properties": {
                 "device": {
                   "description": "Comma separated field names for device",
-                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata",
+                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,uptime_seconds,last_reboot_at",
                   "type": "string"
                 }
               },
@@ -42991,12 +43111,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata"
+                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,uptime_seconds,last_reboot_at"
               },
               "properties": {
                 "device": {
                   "description": "Comma separated field names for device",
-                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata",
+                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,uptime_seconds,last_reboot_at",
                   "type": "string"
                 }
               },
