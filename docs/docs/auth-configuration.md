@@ -199,6 +199,22 @@ Each app installation has its own sign-in, so one phone can be signed out
 without affecting the user's other devices. The app is not supported in Gateway
 Proxy mode, because the gateway blocks its API requests.
 
+### Add a Phone
+
+Sign in to the Web UI, open **Settings -> Personal -> Mobile Devices** and
+select **Add a phone**. The QR code contains only the installation's configured
+HTTPS address, including any nonstandard port and base path. It contains no
+credentials and does not sign you in or change existing sessions.
+
+If your app offers **Scan a code**, scan the QR code. Otherwise, enter the
+address shown below it. Check the address before selecting **Connect** to
+sign in through the phone's browser.
+
+The phone and its browser must be able to reach the server and trust its
+certificate. If no address is shown, ask your administrator for a reachable
+HTTPS address. Setup rejects `localhost` and loopback addresses because they
+point back to the phone.
+
 ### Session Limits
 
 Set how long the app stays signed in under **Settings -> Authentication ->

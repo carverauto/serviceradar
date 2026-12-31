@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNGWeb.Api.MobileDeviceController do
   @moduledoc """
-  JSON API controller for listing and revoking signed-in mobile devices.
+  JSON API for phone setup and for listing and revoking mobile sign-ins.
   Requires an interactive user session (`typ: "api"` tokens and static API keys are rejected).
   """
 

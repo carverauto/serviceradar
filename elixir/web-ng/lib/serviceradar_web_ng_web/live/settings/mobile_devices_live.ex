@@ -1,7 +1,7 @@
 defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLive do
   @moduledoc """
-  Settings → Mobile Devices. Lists the phones and tablets signed in to the
-  ServiceRadar app, and signs them out.
+  Settings → Mobile Devices. Shows the server address for phone setup and
+  lets users view and revoke mobile sign-ins.
 
   Every user sees their own. Users with `settings.auth.manage` can switch to
   everyone's.

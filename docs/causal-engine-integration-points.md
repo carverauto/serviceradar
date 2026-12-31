@@ -339,7 +339,7 @@ limits explains the chokepoint above.
 - `rust/srql/src/query/mod.rs` — entity dispatch (what SRQL can query)
 - `rust/srql/src/config.rs` — `AppConfig` (`embedded` + `from_env`)
 - `elixir/serviceradar_srql/` — Rustler NIF (parse/translate only)
-- `elixir/web-ng/lib/serviceradar_web_ng_web/router.ex` — `POST /api/query`
+- `elixir/web-ng/lib/serviceradar_web_ng_web/router/service_routes.ex` - `POST /api/query`
 - `docs/docs/srql-language-reference.md`, `docs/docs/api-reference.md`
 
 **Database / data model**
