@@ -38,9 +38,8 @@ defmodule ServiceRadar.Logging.StoredTrapRedaction do
   def redact(row, json), do: redact(row, json, :all)
 
   @doc """
-  Does the same for a row with values that are still used, such as the inputs of
-  an action: only the traps and the alert groups in it are redacted, and no other
-  credential.
+  Like `redact/2` for active values such as action inputs. See the `used` policy
+  in `ServiceRadar.Observability.SnmpCommunityScrub.Target`.
   """
   @spec redact_traps(row(), [String.t()]) :: {row(), [SnmpTrapCopies.trap_text()]}
   def redact_traps(row, json), do: redact(row, json, :traps)

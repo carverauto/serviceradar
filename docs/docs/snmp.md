@@ -92,9 +92,12 @@ The evaluator uses the original grouping to match and recover incidents
 and masks trap communities in the groups it saves in alerts and history.
 Remaining copies and trap data the job cannot verify prevent a clean result.
 
-Pending actions keep their operator-supplied values. Review saved queries
-and rules that matched `attributes.snmp.community`. The job leaves those
-filters unchanged.
+Pending actions can receive masked trap text in event and alert fields
+and in template inputs such as `note` and `reason`. A matching phrase alone
+does not change unrelated command arguments or BGP communities.
+
+Review saved queries and rules that matched `attributes.snmp.community`.
+The job leaves those filters unchanged.
 
 Watch the Core logs for the result.
 
