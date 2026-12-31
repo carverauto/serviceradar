@@ -22,7 +22,8 @@ The primary workflow is `.github/workflows/release.yml`. It:
 5. Dispatches image security for the same release tag if its bundle is missing,
    then waits for the native add-on and Wasm plugin catalog indexes plus both
    security bundles.
-6. Publishes the GitHub release only after every required asset exists.
+6. Publishes the GitHub release only after every required asset exists and
+   the [verified package inventory](#release-checksums) still matches the upload.
 7. Advances `demo/prod-release` after publication so `serviceradar-demo-prod`
    can sync the verified release commit.
 
@@ -232,11 +233,9 @@ Before the GitHub release becomes public, verify that it contains:
 - `serviceradar-compose-<version>.tar.gz`, the standalone Compose project
   built by `//docker/compose:release_archive` with its
   [installation guide](../docker/compose/self-hosted.md)
-- for stable releases, `ServiceRadar-<version>-0001.spk` built from the same
-  archive by `//build/packaging/synology:release_spk`. The [Synology evaluation
-  package](../build/packaging/synology/README.md) includes the bundled agent
-  and publishes only the loopback web port. The release signature covers the
-  checksum manifest. The SPK itself is unsigned by DSM.
+- for stable releases, the [Synology evaluation package](../build/packaging/synology/README.md#verify-a-download)
+  `ServiceRadar-<version>-0001.spk` built from the same Compose archive by
+  `//build/packaging/synology:release_spk`
 - the signed checksum manifest and all [required sidecars](#release-checksums)
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`

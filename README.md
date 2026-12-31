@@ -26,15 +26,13 @@ ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT obs
 
 ### Evaluate on a Synology NAS
 
-On an x86_64 NAS with DSM 7.2.1 or later and Container Manager, look for
+On an x86_64 NAS with DSM and Container Manager, look for
 `ServiceRadar-<version>-0001.spk` in the stable [GitHub Releases](https://github.com/carverauto/serviceradar/releases).
 Follow the [Synology quickstart](./docs/docs/quickstart.md#synology-nas-evaluation)
-to verify the package or build it for an older release such as v1.16.8.
-
-Use **Package Center > Manual Install**, set the administrator password
-in the wizard and connect through an SSH tunnel. The default package
-includes the agent and only exposes the web interface on NAS loopback
-port `18080`. Skip the standalone Compose commands below on this NAS.
+to check compatibility, verify the download, install through Package Center
+and sign in through an SSH tunnel. It also covers builds for v1.16.8.
+The evaluation package includes the agent and binds the web interface to
+NAS loopback only. Skip the standalone Compose commands below on this NAS.
 
 ### Docker Compose (Single Node)
 
