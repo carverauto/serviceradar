@@ -31,6 +31,21 @@ the queries run. Use "Open full logs view" for broader filtering.
 
 Provider-neutral northbound action results are shown in the device Action History section for users with `northbound.actions.view`. Retained Ansible-provider invocations are excluded; canonical Ansible evidence appears only in the Ansible Operations history under `ansible.runs.view`. Launch feedback should direct operators to Action History, and target summaries should omit nil or unavailable fields.
 
+### Geo Location
+
+In the Device Details summary, choose **Set** or **Edit** under **Geo Location**.
+Click the map, drag the pin, or enter latitude and longitude in decimal degrees.
+The map and fields update together, even without a Mapbox token. Either coordinate
+can be zero, but the pair `(0, 0)` is invalid.
+
+Optionally enter a site name and code. Select **Pin manual coordinates** to
+prevent discovery or IPAM sync from replacing the point, then choose **Save
+Location**. To let sync take over again, uncheck the box and save.
+**Clear Coordinates** removes the point and pin while keeping the site labels.
+
+Use [SRQL device filters](./srql-language-reference.md#devices) to find nearby
+devices or list those still missing coordinates.
+
 ### Interfaces
 
 The **Interfaces** tab stays available while the device has retained interface

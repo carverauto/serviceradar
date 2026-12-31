@@ -27,7 +27,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
 
   setup do
     {:ok,
-     actor: SystemActor.system(:device_location_db_test),
+     opts: [actor: SystemActor.system(:device_location_db_test)],
      run: System.unique_integer([:positive])}
   end
 
@@ -215,7 +215,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
   end
 
   test "DeviceLocation validates site/pin types, preserves site labels on clear, and returns :not_found for soft-deleted rows",
-       %{actor: actor, run: run} do
+       %{opts: opts, run: run} do
     uid = "sr:geo-svc-#{run}"
 
     assert {:ok, _} =
@@ -224,28 +224,28 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
              ])
 
     assert {:error, :invalid_site_code} =
-             DeviceLocation.update(actor, uid, %{
+             DeviceLocation.update(opts, uid, %{
                "latitude" => 51.5,
                "longitude" => 0.0,
                "site_code" => %{"bad" => true}
              })
 
     assert {:error, :invalid_site_name} =
-             DeviceLocation.update(actor, uid, %{
+             DeviceLocation.update(opts, uid, %{
                "latitude" => 51.5,
                "longitude" => 0.0,
                "site_name" => [1, 2, 3]
              })
 
     assert {:error, :invalid_location_pinned} =
-             DeviceLocation.update(actor, uid, %{
+             DeviceLocation.update(opts, uid, %{
                "latitude" => 51.5,
                "longitude" => 0.0,
                "location_pinned" => "maybe"
              })
 
     assert {:ok, updated} =
-             DeviceLocation.update(actor, uid, %{
+             DeviceLocation.update(opts, uid, %{
                "latitude" => 51.5,
                "longitude" => 0.0,
                "site_code" => "LON1",
@@ -261,7 +261,7 @@ defmodule ServiceRadar.Inventory.DeviceLocationDbTest do
     assert updated.location_pinned == true
     assert {0.0, 51.5} == fetch_lon_lat(uid)
 
-    assert {:ok, cleared} = DeviceLocation.clear(actor, uid)
+    assert {:ok, cleared} = DeviceLocation.clear(opts, uid)
     assert is_nil(cleared.location)
     assert cleared.site_code == "LON1"
     assert cleared.site_name == "London POP"

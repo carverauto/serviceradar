@@ -484,6 +484,26 @@ creates no agent command, and removes the pending run from scan history.
 The scan page lists those addresses and lets users with permission add
 missing devices before retrying.
 
+## Device location and topology replay
+
+Use an active user-bound credential for `/api/v1/devices/{uid}/location`.
+The narrow scope is `devices.location`. Reading requires `devices.view` and
+changes also require fleet-wide `devices.update`.
+
+- `GET` returns the current point, coordinates, site labels, source and pin
+  state under `data`.
+- `PATCH` requires both `latitude` and `longitude` in the JSON body. Optional
+  fields are `site_code`, `site_name` and `location_pinned` (defaults to `true`).
+  The source becomes `manual`. Invalid coordinates return HTTP 422.
+- `DELETE` performs the same operation as
+  [Clear Coordinates](./device-configuration.md#geo-location).
+
+`GET /api/v1/topology/replay` returns available historical snapshots in
+`data.frames` and the current topology in `data.live`. The narrow scope is
+`topology.read`. Supply ISO 8601 `start` and `end` timestamps for a window of
+up to 30 days. By default, `end` is now and `start` is 24 hours earlier.
+The positive `limit` defaults to 120 frames and is capped at 240.
+
 ## Other endpoints
 
 Other endpoints include:

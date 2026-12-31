@@ -667,9 +667,24 @@ for issuance policy and alert handling.
 
 ### devices
 
+Device rows include `latitude`, `longitude` and a GeoJSON `location` point
+with coordinates in **longitude, latitude** order. The `near` filter takes
+**latitude first** and measures distance from the stored device point.
+Location filters also apply before grouping in `stats:` queries.
+
+```srql
+in:devices near:51.5,0,10km stats:"count() as total by type"
+in:devices has_location:false site_code:SITE%
+```
+
 | Field | Aliases | Description |
 |-------|---------|-------------|
 | `device_id` | `uid` | Unique device identifier |
+| `near` | | `latitude,longitude,radius` with a positive radius up to 20,000 km. Units are `m`, `km` (default) or `mi`. The center cannot be `(0, 0)`. |
+| `has_location` | | Whether the device has a stored point (`true` or `false`) |
+| `location_pinned` | | Whether the operator has [pinned the point](./device-configuration.md#geo-location) (`true` or `false`) |
+| `location_source` | | Coordinate source, such as `manual`, `netbox` or `armis`. Supports wildcards. |
+| `site_code`, `site_name` | | Site identifier and display name. Both support wildcards. |
 | `hostname` | | Device hostname (supports wildcards) |
 | `name` | | Device display name (supports wildcards; does not support lists) |
 | `ip` | | IP address -- supports wildcards, CIDR (`10.0.0.0/8`), and ranges (`10.0.0.10-10.0.0.50`), including in grouped `stats:` queries |
