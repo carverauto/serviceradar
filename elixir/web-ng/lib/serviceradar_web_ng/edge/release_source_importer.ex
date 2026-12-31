@@ -5,11 +5,13 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
 
   alias ServiceRadar.HTTP.EgressClient
   alias ServiceRadarWebNG.Edge.ReleaseFetchPolicy
+  alias ServiceRadarWebNG.ReleaseSourceCache
 
   @default_manifest_asset_name "serviceradar-agent-release-manifest.json"
   @default_signature_asset_name "serviceradar-agent-release-manifest.sig"
   @default_recent_release_limit 5
   @max_recent_release_scan_limit 50
+  @recent_releases_cache_ttl_ms 120_000
   @max_asset_redirects 5
   @default_provider "github"
   @github_host "github.com"
@@ -33,11 +35,11 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
   @spec default_repo_url() :: String.t()
   def default_repo_url, do: @default_repo_url
 
-  @spec list_recent_releases(import_attrs(), pos_integer()) ::
+  @spec list_recent_releases(import_attrs(), pos_integer(), keyword()) ::
           {:ok, [map()]} | {:error, String.t()}
-  def list_recent_releases(attrs, limit \\ @default_recent_release_limit)
+  def list_recent_releases(attrs, limit \\ @default_recent_release_limit, opts \\ [])
 
-  def list_recent_releases(attrs, limit) when is_map(attrs) do
+  def list_recent_releases(attrs, limit, opts) when is_map(attrs) and is_list(opts) do
     manifest_asset_name =
       normalize_string(Map.get(attrs, "manifest_asset_name") || Map.get(attrs, :manifest_asset_name)) ||
         @default_manifest_asset_name
@@ -46,19 +48,40 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
       normalize_string(Map.get(attrs, "signature_asset_name") || Map.get(attrs, :signature_asset_name)) ||
         @default_signature_asset_name
 
-    with {:ok, repo} <- import_repo(attrs),
-         {:ok, releases} <- fetch_recent_releases(repo, recent_release_scan_limit(limit)) do
-      {:ok,
-       releases
-       |> Enum.map(&summarize_release(&1, manifest_asset_name, signature_asset_name))
-       |> Enum.reject(&is_nil(&1))
-       |> Enum.filter(&agent_release_candidate?/1)
-       |> Enum.sort_by(&release_sort_key/1)
-       |> Enum.take(normalize_limit(limit))}
+    with {:ok, repo} <- import_repo(attrs) do
+      normalized_limit = normalize_limit(limit)
+      force? = Keyword.get(opts, :force, false) == true
+      ttl_ms = Keyword.get(opts, :cache_ttl_ms, @recent_releases_cache_ttl_ms)
+      now_ms = System.monotonic_time(:millisecond)
+
+      cache_key =
+        {repo.provider, repo.repo_url, manifest_asset_name, signature_asset_name, normalized_limit, http_client()}
+
+      case recent_releases_cache_lookup(cache_key, force?, ttl_ms, now_ms) do
+        {:ok, cached_releases} ->
+          {:ok, cached_releases}
+
+        :miss ->
+          with {:ok, releases} <- fetch_recent_releases(repo, recent_release_scan_limit(limit)) do
+            summarized =
+              releases
+              |> Enum.map(&summarize_release(&1, manifest_asset_name, signature_asset_name))
+              |> Enum.reject(&is_nil(&1))
+              |> Enum.filter(&agent_release_candidate?/1)
+              |> Enum.sort_by(&release_sort_key/1)
+              |> Enum.take(normalized_limit)
+
+            if is_integer(ttl_ms) and ttl_ms > 0 do
+              ReleaseSourceCache.put(cache_key, summarized, now_ms + ttl_ms)
+            end
+
+            {:ok, summarized}
+          end
+      end
     end
   end
 
-  def list_recent_releases(_attrs, _limit), do: {:error, "Release import settings are invalid"}
+  def list_recent_releases(_attrs, _limit, _opts), do: {:error, "Release import settings are invalid"}
 
   @spec import(import_attrs()) :: {:ok, map()} | {:error, String.t()}
   def import(attrs) when is_map(attrs) do
@@ -229,6 +252,14 @@ defmodule ServiceRadarWebNG.Edge.ReleaseSourceImporter do
         {:error, "Recent releases could not be loaded: #{format_request_error(reason)}"}
     end
   end
+
+  defp recent_releases_cache_lookup(_key, true, _ttl_ms, _now_ms), do: :miss
+
+  defp recent_releases_cache_lookup(key, false, ttl_ms, now_ms) when is_integer(ttl_ms) and ttl_ms > 0 do
+    ReleaseSourceCache.get(key, now_ms)
+  end
+
+  defp recent_releases_cache_lookup(_key, false, _ttl_ms, _now_ms), do: :miss
 
   defp normalize_limit(limit) when is_integer(limit) and limit > 0, do: min(limit, 5)
   defp normalize_limit(_limit), do: @default_recent_release_limit

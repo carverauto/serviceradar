@@ -69,6 +69,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
        |> assign(:release_publish, nil)
        |> assign(:recent_repo_releases, [])
        |> assign(:recent_repo_release_error, nil)
+       |> assign(:recent_repo_releases_loading, false)
+       |> assign(:recent_repo_releases_key, nil)
        |> assign(:release_form, release_form())
        # No form yet: handle_params/3 builds it once the releases are loaded, so
        # the version defaults to the newest published release. A form built here
@@ -97,22 +99,38 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
 
   @impl true
   def handle_params(params, _url, socket) do
-    {:noreply, load_page_data(socket, params)}
+    if connected?(socket) do
+      {:noreply,
+       socket
+       |> load_page_data(params)
+       |> maybe_start_recent_repo_releases_async()}
+    else
+      prefill = rollout_prefill_params(params)
+
+      {:noreply,
+       socket
+       |> assign(:rollout_form, rollout_form(prefill, []))
+       |> assign(:rollout_prefill_count, prefill_agent_count(prefill))
+       |> assign(:rollout_prefill_source, Map.get(params, "source"))
+       |> assign(:recent_repo_releases_loading, true)}
+    end
   end
 
   @impl true
   def handle_event("refresh", _params, socket) do
-    {:noreply, load_page_data(socket)}
+    {:noreply,
+     socket
+     |> load_page_data()
+     |> start_recent_repo_releases_async(force: true)}
   end
 
   def handle_event("change_release_import", %{"release_import" => params}, socket) do
-    previous_params = socket.assigns.release_import_form.params || %{}
     form = release_import_form(params)
 
     socket =
       socket
       |> assign(:release_import_form, form)
-      |> maybe_reload_recent_repo_releases(previous_params, params)
+      |> maybe_start_recent_repo_releases_async()
 
     {:noreply, socket}
   end
@@ -335,6 +353,27 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
     {:noreply, fail_release_publish(socket, Exception.format_exit(reason))}
   end
 
+  def handle_async(:recent_repo_releases, {:ok, {key, {releases, error}}}, socket) do
+    if key == socket.assigns.recent_repo_releases_key do
+      {:noreply,
+       socket
+       |> assign(:recent_repo_releases, releases)
+       |> assign(:recent_repo_release_error, error)
+       |> assign(:recent_repo_releases_loading, false)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:recent_repo_releases, {:exit, reason}, socket) do
+    Logger.warning("Failed to load recent GitHub releases: #{Exception.format_exit(reason)}")
+
+    {:noreply,
+     socket
+     |> assign(:recent_repo_release_error, "Recent releases could not be loaded.")
+     |> assign(:recent_repo_releases_loading, false)}
+  end
+
   defp mutate_rollout(socket, rollout_id, action) do
     scope = socket.assigns.current_scope
 
@@ -383,9 +422,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
     rollout_preview =
       build_rollout_preview(rollout_form.params || %{}, releases, connected_agents, scope)
 
-    {recent_repo_releases, recent_repo_release_error} =
-      load_recent_repo_releases(release_import_form.params || %{})
-
     rollout_page =
       socket.assigns
       |> Map.get(:rollout_page, 1)
@@ -408,8 +444,6 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
     |> assign(:rollout_prefill_count, prefill_count)
     |> assign(:rollout_prefill_source, Map.get(params, "source"))
     |> assign(:release_import_form, release_import_form)
-    |> assign(:recent_repo_releases, recent_repo_releases)
-    |> assign(:recent_repo_release_error, recent_repo_release_error)
     |> assign(:release_form, normalize_release_form(socket.assigns.release_form))
     |> assign(:rollout_form, rollout_form)
     |> assign(:rollout_preview, rollout_preview)
@@ -706,7 +740,11 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
                             Showing the latest {@visible_release_limit} agent releases from the selected GitHub repository.
                           </div>
                         </div>
-                        <span class="text-xs text-sr-muted">
+                        <span class="flex items-center gap-1.5 text-xs text-sr-muted">
+                          <.ui_spinner
+                            :if={@recent_repo_releases_loading and @recent_repo_releases != []}
+                            size="xs"
+                          />
                           {repo_name_from_url(@release_import_form[:repo_url].value || "")}
                         </span>
                       </div>
@@ -719,7 +757,18 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
                       </div>
 
                       <div
-                        :if={@recent_repo_releases == [] and is_nil(@recent_repo_release_error)}
+                        :if={@recent_repo_releases_loading and @recent_repo_releases == []}
+                        id="recent-repo-releases-loading"
+                        class="flex items-center gap-2 px-4 py-6 text-sm text-sr-muted"
+                      >
+                        <.ui_spinner size="xs" /> Loading recent releases from GitHub…
+                      </div>
+
+                      <div
+                        :if={
+                          not @recent_repo_releases_loading and @recent_repo_releases == [] and
+                            is_nil(@recent_repo_release_error)
+                        }
                         class="px-4 py-6 text-sm text-sr-muted"
                       >
                         No recent releases were returned for this repository.
@@ -1776,38 +1825,54 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsLive.Releases do
     end
   end
 
-  defp maybe_reload_recent_repo_releases(socket, previous_params, params) do
-    if repo_source_params_changed?(previous_params, params) do
-      {recent_repo_releases, recent_repo_release_error} = load_recent_repo_releases(params)
+  defp maybe_start_recent_repo_releases_async(socket) do
+    params = (socket.assigns.release_import_form && socket.assigns.release_import_form.params) || %{}
+    key = recent_repo_releases_key(params)
 
+    if key == socket.assigns.recent_repo_releases_key do
       socket
-      |> assign(:recent_repo_releases, recent_repo_releases)
-      |> assign(:recent_repo_release_error, recent_repo_release_error)
     else
       socket
+      |> assign(:recent_repo_releases, [])
+      |> start_recent_repo_releases_async([])
     end
   end
 
-  defp repo_source_params_changed?(previous_params, params) do
-    tracked_keys = ["provider", "repo_url", "manifest_asset_name", "signature_asset_name"]
+  defp start_recent_repo_releases_async(socket, opts) do
+    params = (socket.assigns.release_import_form && socket.assigns.release_import_form.params) || %{}
+    key = recent_repo_releases_key(params)
 
-    Enum.any?(tracked_keys, fn key ->
-      normalize_repo_source_value(Map.get(previous_params, key)) !=
-        normalize_repo_source_value(Map.get(params, key))
+    socket
+    |> assign(:recent_repo_releases_key, key)
+    |> assign(:recent_repo_releases_loading, true)
+    |> assign(:recent_repo_release_error, nil)
+    |> start_async(:recent_repo_releases, fn ->
+      {key, load_recent_repo_releases(params, opts)}
     end)
   end
+
+  defp recent_repo_releases_key(params) when is_map(params) do
+    {
+      normalize_repo_source_value(Map.get(params, "provider")),
+      normalize_repo_source_value(Map.get(params, "repo_url")),
+      normalize_repo_source_value(Map.get(params, "manifest_asset_name")),
+      normalize_repo_source_value(Map.get(params, "signature_asset_name"))
+    }
+  end
+
+  defp recent_repo_releases_key(_params), do: {nil, nil, nil, nil}
 
   defp normalize_repo_source_value(value) when is_binary(value), do: String.trim(value)
   defp normalize_repo_source_value(value), do: value
 
-  defp load_recent_repo_releases(params) when is_map(params) do
-    case ReleaseSourceImporter.list_recent_releases(params, @visible_release_limit) do
+  defp load_recent_repo_releases(params, opts) when is_map(params) do
+    case ReleaseSourceImporter.list_recent_releases(params, @visible_release_limit, opts) do
       {:ok, releases} -> {releases, nil}
       {:error, reason} -> {[], format_error(reason)}
     end
   end
 
-  defp load_recent_repo_releases(_params), do: {[], nil}
+  defp load_recent_repo_releases(_params, _opts), do: {[], nil}
 
   defp paginated_items(items, page, page_size) when is_list(items) do
     page = clamp_page(page, length(items), page_size)

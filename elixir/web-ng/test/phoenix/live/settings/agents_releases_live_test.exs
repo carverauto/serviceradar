@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.ReleaseSourceCache
 
   require Ash.Query
 
@@ -390,7 +391,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
       ReleaseImportClient
     )
 
-    {:ok, lv, html} = live(conn, ~p"/settings/agents/releases")
+    {:ok, lv, _html} = live(conn, ~p"/settings/agents/releases")
+    html = render_async(lv)
 
     assert html =~ "Recent Repository Releases"
     assert html =~ "latest 5 agent releases"
@@ -405,6 +407,73 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
     refute has_element?(lv, "#repo-release-next-page")
     assert has_element?(lv, "button[phx-value-release_tag='v7.0.0']:not([disabled])")
     assert has_element?(lv, "button[phx-value-release_tag='v6.9.9'][disabled]")
+  end
+
+  defmodule CountingReleaseImportClient do
+    @moduledoc false
+
+    def get(url, opts) do
+      if String.contains?(url, "/releases?per_page=") do
+        send(__MODULE__, {:recent_releases_requested, url})
+      end
+
+      ReleaseImportClient.get(url, opts)
+    end
+  end
+
+  test "disconnected SSR skips GitHub fetches and connected refreshes do not re-fetch recent releases",
+       %{conn: conn} do
+    ReleaseSourceCache.init()
+    ReleaseSourceCache.clear()
+
+    on_exit(fn ->
+      ReleaseSourceCache.clear()
+    end)
+
+    Process.register(self(), CountingReleaseImportClient)
+
+    Application.put_env(
+      :serviceradar_web_ng,
+      :agent_release_import_http_client,
+      CountingReleaseImportClient
+    )
+
+    # Disconnected GET renders cleanly without hitting GitHub or flashing empty state.
+    conn_resp = get(conn, ~p"/settings/agents/releases")
+    ssr_html = html_response(conn_resp, 200)
+    assert ssr_html =~ "Agent Releases"
+    assert ssr_html =~ "Loading recent releases from GitHub…"
+    refute ssr_html =~ "No recent releases were returned for this repository."
+    refute_received {:recent_releases_requested, _}
+
+    # Connected mount fetches GitHub releases once asynchronously.
+    {:ok, lv, _html} = live(conn_resp)
+    assert_receive {:recent_releases_requested, _}
+    assert render_async(lv) =~ "v7.0.0"
+
+    # Debounced refresh ticks (PubSub/poll) must not hit GitHub again.
+    send(lv.pid, :refresh_releases_page)
+    _ = render(lv)
+    refute_received {:recent_releases_requested, _}
+
+    # Typing a specific release tag does not change the repo source key.
+    lv
+    |> form("#import-release-form", %{
+      "release_import" => %{
+        "release_tag" => "v7.0.0"
+      }
+    })
+    |> render_change()
+
+    refute_received {:recent_releases_requested, _}
+
+    # Explicit Refresh button bypasses the cache and re-fetches from GitHub.
+    lv
+    |> element("button[phx-click='refresh']")
+    |> render_click()
+
+    assert_receive {:recent_releases_requested, _}
+    assert render_async(lv) =~ "v7.0.0"
   end
 
   test "published releases list is capped to the latest five", %{conn: conn, scope: scope} do
@@ -541,6 +610,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
     )
 
     {:ok, lv, _html} = live(conn, ~p"/settings/agents/releases")
+    render_async(lv)
 
     lv
     |> element("button[phx-value-release_tag='v7.0.0']")
@@ -574,6 +644,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AgentsReleasesLiveTest do
     Process.register(self(), BlockingReleaseArtifactMirror)
 
     {:ok, lv, _html} = live(conn, ~p"/settings/agents/releases")
+    render_async(lv)
 
     lv
     |> element("button[phx-value-release_tag='v7.0.0']")
