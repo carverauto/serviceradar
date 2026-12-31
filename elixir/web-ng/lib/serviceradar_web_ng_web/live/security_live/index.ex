@@ -100,6 +100,14 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                   <.icon name="hero-arrow-top-right-on-square" class="size-4" /> Raw Findings
                 </.ui_button>
                 <.ui_button
+                  navigate={~p"/security/visibility"}
+                  size="sm"
+                  variant="outline"
+                  class="border-sr-line-strong text-sr-ink hover:border-sr-brand hover:bg-sr-brand/10 hover:text-sr-brand"
+                >
+                  <.icon name="hero-eye" class="size-4" /> Passive Visibility
+                </.ui_button>
+                <.ui_button
                   navigate={~p"/settings/security/vulnerability-service"}
                   size="sm"
                   variant="ghost"
@@ -134,6 +142,12 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                   description="OCSF Scan Activity rows that explain scanner runs separately from finding outcomes."
                   href={observability_href("in:scan_activity time:last_7d sort:time:desc limit:80")}
                   icon="hero-magnifying-glass-circle"
+                />
+                <.workflow_card
+                  title="Passive visibility"
+                  description="Fleet-wide L7 DPI protocols, classification coverage, JA4/HASSH pivots, and sensor vantage."
+                  href={~p"/security/visibility"}
+                  icon="hero-eye"
                 />
                 <.workflow_card
                   title="DNS activity"
@@ -200,6 +214,14 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
             <.query_shortcut
               label="DNS blocks"
               query="in:dns_activity source:powerdns time:last_24h sort:time:desc limit:80"
+            />
+            <.query_shortcut
+              label="Unclassified devices"
+              query="in:devices unclassified:true limit:100"
+            />
+            <.query_shortcut
+              label="OT / ICS protocols"
+              query="in:devices dpi_protocol:(modbus_tcp,bacnet_ip) limit:100"
             />
           </div>
         </section>

@@ -209,6 +209,11 @@
             },
             {
               "type": "doc",
+              "id": "passive-visibility",
+              "label": "Passive Visibility Workbench"
+            },
+            {
+              "type": "doc",
               "id": "workload-identity",
               "label": "Workload Identity"
             },

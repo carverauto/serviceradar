@@ -604,6 +604,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
   defp operations_page_title("/observability/flows"), do: "Network Flows"
   defp operations_page_title("/observability/flows/attributed"), do: "Attributed Flows"
   defp operations_page_title("/security"), do: "Security"
+  defp operations_page_title("/security/visibility"), do: "Passive Visibility"
   defp operations_page_title("/catalog"), do: "Solution Packs"
   defp operations_page_title("/spatial"), do: "FieldSurvey"
   defp operations_page_title("/websites"), do: "Websites"

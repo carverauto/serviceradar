@@ -42,6 +42,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
         </.ui_button>
         <.ui_button
           :if={RBAC.can?(@current_scope, "devices.view")}
+          id="open-passive-visibility"
+          navigate={~p"/security/visibility"}
+          variant="ghost"
+          size="sm"
+        >
+          <.icon name="hero-eye" class="size-4" /> Passive Visibility
+        </.ui_button>
+        <.ui_button
+          :if={RBAC.can?(@current_scope, "devices.view")}
           id="open-deduplication-queue"
           navigate={~p"/devices/deduplication"}
           variant="ghost"

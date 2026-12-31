@@ -5,11 +5,94 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Filters do
   import ServiceRadarWebNGWeb.DeviceLive.IndexView.Rows, only: [has_any_filter?: 1, has_filter?: 3]
 
   alias ServiceRadarWebNGWeb.CompositeChecks.Catalog, as: CompositeCatalog
+  alias ServiceRadarWebNGWeb.SRQL.Builder
+
+  @passive_chips [
+    %{
+      id: "passive-chip-netprobe",
+      label: "Passive-only",
+      icon: "hero-eye",
+      predicate: "discovery_sources:(passive-netprobe)",
+      active_variant: "info"
+    },
+    %{
+      id: "passive-chip-classified",
+      label: "Passive Classified",
+      icon: "hero-tag",
+      predicate: "classification_source:passive",
+      active_variant: "primary"
+    },
+    %{
+      id: "passive-chip-unclassified",
+      label: "Unclassified",
+      icon: "hero-question-mark-circle",
+      predicate: "unclassified:true",
+      active_variant: "warning"
+    },
+    %{
+      id: "passive-chip-ja4",
+      label: "Has JA4",
+      icon: "hero-lock-closed",
+      predicate: "ja4:%",
+      active_variant: "info"
+    },
+    %{
+      id: "passive-chip-hassh",
+      label: "Has HASSH",
+      icon: "hero-command-line",
+      predicate: "hassh:%",
+      active_variant: "info"
+    },
+    %{
+      id: "passive-chip-ot",
+      label: "OT / ICS Protocols",
+      icon: "hero-cpu-chip",
+      predicate: "dpi_protocol:(modbus_tcp,bacnet_ip)",
+      active_variant: "danger"
+    }
+  ]
+
+  def passive_chips, do: @passive_chips
+
+  @doc """
+  Returns true when `predicate` is present as a token in the current SRQL query.
+  """
+  def predicate_active?(srql, predicate) when is_binary(predicate) do
+    query = current_query(srql)
+    predicate in Builder.tokenize(query)
+  end
+
+  @doc """
+  Toggles `predicate` inside the current SRQL query while preserving all other
+  predicates and ensuring an `in:devices` target prefix.
+  """
+  def toggle_filter_query(srql, predicate) when is_binary(predicate) do
+    tokens =
+      srql
+      |> current_query()
+      |> Builder.tokenize()
+      |> Enum.reject(&(&1 == ""))
+
+    updated =
+      if predicate in tokens do
+        Enum.reject(tokens, &(&1 == predicate))
+      else
+        tokens = ensure_devices_entity(tokens)
+        tokens ++ [predicate]
+      end
+
+    case updated do
+      [] -> "in:devices"
+      list -> Enum.join(list, " ")
+    end
+  end
 
   def render(assigns) do
+    assigns = assign(assigns, :passive_chips, @passive_chips)
+
     ~H"""
     <!-- Quick Filters -->
-    <div class="mb-4 flex flex-wrap items-center gap-2">
+    <div class="mb-3 flex flex-wrap items-center gap-2">
       <span class="mr-1 text-xs font-medium text-sr-muted">Quick filters:</span>
       <.ui_button
         navigate={~p"/devices?q=in:devices availability:available"}
@@ -78,8 +161,39 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Filters do
       </.ui_button>
     </div>
 
+    <div id="devices-passive-quick-filters" class="mb-4 flex flex-wrap items-center gap-2">
+      <span class="mr-1 text-xs font-medium text-sr-muted">Passive visibility:</span>
+      <.ui_button
+        :for={chip <- @passive_chips}
+        id={chip.id}
+        navigate={~p"/devices?#{%{q: toggle_filter_query(@srql, chip.predicate)}}"}
+        size="xs"
+        variant={if predicate_active?(@srql, chip.predicate), do: chip.active_variant, else: "ghost"}
+        aria-pressed={to_string(predicate_active?(@srql, chip.predicate))}
+      >
+        <.icon name={chip.icon} class="size-3" /> {chip.label}
+      </.ui_button>
+    </div>
+
     <.composite_filters checks={@composite_checks} srql={@srql} />
     """
+  end
+
+  defp current_query(srql) do
+    case Map.get(srql || %{}, :query) do
+      q when is_binary(q) -> q
+      _ -> ""
+    end
+  end
+
+  defp ensure_devices_entity([]), do: ["in:devices"]
+
+  defp ensure_devices_entity(tokens) do
+    if Enum.any?(tokens, &String.starts_with?(&1, "in:")) do
+      tokens
+    else
+      ["in:devices" | tokens]
+    end
   end
 
   attr(:checks, :list, default: [])

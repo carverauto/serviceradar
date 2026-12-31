@@ -10,9 +10,13 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
 
   alias ServiceRadar.AgentConfig.Compilers.VisibilityCompiler
   alias ServiceRadar.AgentConfig.ConfigServer
+  alias ServiceRadar.Inventory.Interface
+  alias ServiceRadar.Inventory.PassiveVisibility
   alias ServiceRadar.Inventory.VisibilityProfile
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
+
+  require Ash.Query
 
   @current_path "/settings/networks/visibility-profiles"
   @read_permission "visibility_profiles:read"
@@ -29,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
         |> assign(:page_title, "Visibility Profiles")
         |> assign(:current_path, @current_path)
         |> assign(:profiles, if(connected?(socket), do: load_profiles(scope), else: []))
+        |> assign(:reported_interfaces, if(connected?(socket), do: load_reported_interfaces(scope), else: []))
         |> assign(:selected_profile, nil)
         |> assign(:show_form, nil)
         |> assign(:form, default_form())
@@ -286,6 +291,20 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
      |> maybe_sync_builder_to_form()}
   end
 
+  def handle_event("toggle_interface", %{"name" => name}, socket) do
+    if socket.assigns.can_write do
+      updated_ifaces = toggle_interface(socket.assigns.form["capture_interfaces"], name)
+      form = Map.put(socket.assigns.form, "capture_interfaces", updated_ifaces)
+
+      {:noreply,
+       socket
+       |> assign(:form, form)
+       |> assign(:errors, validate_form(form))}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_event("builder_apply", _params, socket) do
     query = build_target_query(socket.assigns.builder)
     form = Map.put(socket.assigns.form, "target_query", query)
@@ -322,6 +341,7 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
             builder_open={@builder_open}
             builder={@builder}
             builder_sync={@builder_sync}
+            reported_interfaces={@reported_interfaces}
           />
         <% else %>
           <.profiles_panel profiles={@profiles} can_write={@can_write} can_delete={@can_delete} />
@@ -377,6 +397,53 @@ defmodule ServiceRadarWebNGWeb.Settings.VisibilityProfilesLive.Index do
       {:ok, profile} -> profile
       {:error, _reason} -> nil
     end
+  end
+
+  defp load_reported_interfaces(scope) do
+    Interface
+    |> Ash.Query.for_read(:read, %{}, scope: scope)
+    |> Ash.Query.filter(not is_nil(if_name) and not is_nil(agent_id))
+    |> Ash.Query.limit(200)
+    |> Ash.read(scope: scope)
+    |> case do
+      {:ok, results} ->
+        list =
+          cond do
+            is_list(results) -> results
+            is_map(results) and is_list(Map.get(results, :results)) -> results.results
+            true -> []
+          end
+
+        list
+        |> Enum.map(fn iface ->
+          name = String.trim(to_string(iface.if_name || ""))
+          raw_kind = if iface.interface_kind, do: to_string(iface.interface_kind)
+
+          %{
+            name: name,
+            kind:
+              if(raw_kind in ~w(bridge physical vlan bond),
+                do: raw_kind,
+                else: PassiveVisibility.classify_interface_kind(name)
+              ),
+            agents: if(iface.agent_id, do: [iface.agent_id], else: [])
+          }
+        end)
+        |> Enum.reject(&(&1.name == ""))
+        |> Enum.group_by(& &1.name)
+        |> Enum.map(fn {name, entries} ->
+          %{
+            name: name,
+            kind: hd(entries).kind,
+            agents: entries |> Enum.flat_map(& &1.agents) |> Enum.uniq()
+          }
+        end)
+
+      {:error, _reason} ->
+        []
+    end
+  rescue
+    _ -> []
   end
 
   defp compile_profile_preview(profile) do
