@@ -210,19 +210,23 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   def child_state(:metadata, "event_summary", :copy), do: :container
   def child_state(:metadata, _key, _purpose), do: :skip
   def child_state(_state, key, _purpose) when key in ~w(body message), do: :rendered
+
   def child_state(_state, key, :copy) when key in ~w(title description group_summary),
     do: :rendered
+
   def child_state(_state, key, _purpose) when key in @container_keys, do: :container
   def child_state(_state, "metadata", :copy), do: :metadata
   def child_state(_state, _key, _purpose), do: :skip
 
   defp walk_rendered(slice, mode, purpose) do
-    with {:ok, ordered} <- Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
-      tokens = Regex.scan(@string_token, slice, return: :index)
-      {[], ranges} = text_leaf(slice, :root, ordered, {mode, purpose}, {tokens, []})
-      ranges
-    else
-      _ -> []
+    case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
+      {:ok, ordered} ->
+        tokens = Regex.scan(@string_token, slice, return: :index)
+        {[], ranges} = text_leaf(slice, :root, ordered, {mode, purpose}, {tokens, []})
+        ranges
+
+      _ ->
+        []
     end
   end
 
@@ -246,6 +250,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
 
           {:match, match} ->
             raw = binary_part(slice, at + 1, size - 2)
+
             for {pos, len} <- map_decoded_ranges(raw, TextMask.merge(match.(value))),
                 do: {at + 1 + pos, len}
         end

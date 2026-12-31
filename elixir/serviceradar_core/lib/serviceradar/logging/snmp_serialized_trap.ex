@@ -126,8 +126,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
           :plain | :rendered_json | :serialized_trap,
           (String.t() -> [TextMask.range()])
         ) :: [TextMask.range()]
-  def scoped_copy_ranges(text, raw, :plain, decoded),
-    do: scoped_ranges(text, raw, decoded, :copy)
+  def scoped_copy_ranges(text, raw, :plain, decoded), do: scoped_ranges(text, raw, decoded, :copy)
 
   def scoped_copy_ranges(text, raw, :serialized_trap, decoded) do
     if String.contains?(text, "\\"),
