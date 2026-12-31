@@ -118,8 +118,9 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   def count_words(redacted),
     do: redacted |> String.replace(SecretRedaction.redacted(), " ") |> String.split() |> length()
 
-  @doc "Masks copies in a stored text or an active rendered input."
-  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :traps) :: String.t()
+  @doc "Masks copies in stored text, an alert projection or an active rendered input."
+  @spec redact_text(String.t(), [t()], [{String.t(), String.t()}], :all | :alert | :traps) ::
+          String.t()
   def redact_text(value, forms, pairs, scope) do
     value = Enum.reduce(forms, value, &redact(&2, &1, scope))
 
@@ -132,7 +133,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   defp unrestricted?(form), do: words(form) > 2 or SnmpSerializedTrap.serialized_form?(text(form))
 
   defp redact(value, form, scope) do
-    short? = scope != :all and not unrestricted?(form)
+    short? = scope == :traps and not unrestricted?(form)
     ranges = copy_ranges(value, form, form_kind(form), scope, short?)
     TextMask.mask(value, ranges, SecretRedaction.redacted())
   end
@@ -144,7 +145,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
       ranges != [] and TextMask.mask(form, ranges, SecretRedaction.redacted()) == redacted ->
         redact(value, new(form, ranges, false), scope)
 
-      scope == :all or count_words(redacted) > 2 or
+      scope != :traps or count_words(redacted) > 2 or
         SnmpSerializedTrap.serialized_form?(form) or String.trim(value) == form ->
         redact_raw_pair(value, form, redacted)
 
@@ -189,6 +190,7 @@ defmodule ServiceRadar.Logging.SnmpCopyForms do
   end
 
   defp purpose(_value, _form, _kind, :all), do: :stored
+  defp purpose(_value, _form, _kind, :alert), do: :alert
 
   # A complete body matched its own trap attributes. A phrase within an
   # action still needs the stricter checks on each destination field.

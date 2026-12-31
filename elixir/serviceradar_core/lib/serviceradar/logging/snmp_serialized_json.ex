@@ -15,7 +15,7 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
   @summary_keys ~w(title description group_summary)
   @metadata_rendered_keys ~w(dedupe_key last_dedupe_key)
 
-  @type purpose :: :body | :stored | :copy
+  @type purpose :: :body | :stored | :copy | :alert
   @type rendered_state :: :root | :rendered | :container | :metadata | :skip
 
   @type span ::
@@ -206,12 +206,12 @@ defmodule ServiceRadar.Logging.SnmpSerializedJson do
     do: slice |> walk_rendered(:tokens, purpose) |> Enum.reverse()
 
   @spec child_state(rendered_state(), term(), purpose()) :: rendered_state()
+  def child_state(_state, _key, :alert), do: :rendered
   def child_state(:skip, _key, _purpose), do: :skip
   def child_state(:metadata, key, :copy) when key in @metadata_rendered_keys, do: :rendered
   def child_state(:metadata, "event_summary", :copy), do: :container
   def child_state(:metadata, _key, _purpose), do: :skip
   def child_state(_state, key, _purpose) when key in ~w(body message), do: :rendered
-
   def child_state(_, key, purpose) when purpose != :body and key in @summary_keys, do: :rendered
 
   # Only active inputs (:copy) restrict the containers around rendered fields.

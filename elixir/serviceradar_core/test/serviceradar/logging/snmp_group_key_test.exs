@@ -1,8 +1,10 @@
 defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
-  @moduledoc "Stored rows that hold the group key of an alert rule that groups by the community."
+  @moduledoc "How grouped trap alerts retain evaluator identity and mask public copies."
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Logging.StoredTrapRedaction
+  alias ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup
+  alias ServiceRadar.Observability.StatefulAlertEngine.Record
 
   # Every value below is invented.
 
@@ -14,6 +16,61 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
 
   # These hold a quoted part, or what ServiceRadar itself writes behind a group key.
   @odd_communities ["a|b=c", ~s("a" b), "a\nb", "x (1/3 in 3s) y", "x (1/3 in 3s) - y", "x... y"]
+
+  test "rendering a grouped note masks copies inside template values without changing the input" do
+    text = "unit n next day"
+    masked = "unit [REDACTED] next day"
+    snapshot = note_snapshot(text, masked)
+    json = ~S({"details":[{"detail":"Received: unit \u006e next day"}],"other":"n","load":1.00})
+
+    expected =
+      ~S({"details":[{"detail":"Received: unit [REDACTED] next day"}],"other":"n","load":1.00})
+
+    plain = Jason.encode!(%{"detail" => "Received: " <> text})
+    cleaned = Jason.encode!(%{"detail" => "Received: " <> masked})
+
+    for {value, clean} <- [
+          {plain, cleaned},
+          {json, expected},
+          {Jason.encode!([json]), Jason.encode!([expected])}
+        ] do
+      event = %{attributes: %{"summary" => value}}
+
+      {^snapshot, _, output} =
+        IncidentGroup.remember(snapshot, snapshot, %{group_by: ["note"]}, event)
+
+      assert Record.render_template("Alarm: {summary}", output) == "Alarm: " <> clean
+
+      active = %{"input_values" => Jason.encode!(%{"args" => [value]})}
+      evidence = [{:text, [], [{text, masked}]}]
+
+      assert StoredTrapRedaction.redact_only_copies(active, ["input_values"], evidence, :traps) ==
+               active
+    end
+  end
+
+  test "two masked words still identify the whole phrase and neither word alone" do
+    first = note_snapshot("link down", "[REDACTED] down")
+    second = %{first | group_values: %{"note" => "link [REDACTED]"}}
+    rule = %{group_by: ["note"]}
+    {retained, _, _} = IncidentGroup.remember(first, second, rule, nil)
+    masked = "[REDACTED] [REDACTED]"
+    assert retained.diagnostics["masked_group_fields"]["note"] == masked
+
+    for phrase <- ["link down", "[REDACTED] down", "link [REDACTED]", masked] do
+      event = %{message: "Received: #{phrase}. Check link or down separately."}
+      {^retained, _, output} = IncidentGroup.remember(retained, retained, rule, event)
+      assert output.message == "Received: #{masked}. Check link or down separately."
+    end
+  end
+
+  defp note_snapshot(raw, masked) do
+    %{
+      group_key: "note=#{raw}",
+      group_values: %{"note" => raw},
+      diagnostics: %{"masked_group_fields" => %{"note" => masked}}
+    }
+  end
 
   test "redacts the whole community in a group key by the trap that sent it" do
     communities =

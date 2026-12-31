@@ -154,8 +154,8 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   defp mask_diagnostics(diagnostics, _fields, _original), do: diagnostics
 
-  # Only a complete phrase with its own context identifies a copy inside a
-  # later message or template argument. A bare community can be a common word.
+  # One marker alone gives us no context. Two independently masked words
+  # still identify the whole phrase, even if neither word remains visible.
   defp mask_copies(value, fields, original) do
     pairs =
       fields
@@ -164,7 +164,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
         if is_binary(raw) and raw != "" and is_binary(masked) and
              String.contains?(masked, SecretRedaction.redacted()) and
-             SnmpCopyForms.count_words(masked) > 0 do
+             String.trim(masked) != SecretRedaction.redacted() do
           [{raw, masked}]
         else
           []
@@ -179,7 +179,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   end
 
   defp mask_value(value, pairs) when is_binary(value) do
-    if String.valid?(value), do: SnmpCopyForms.redact_text(value, [], pairs, :all), else: value
+    if String.valid?(value), do: SnmpCopyForms.redact_text(value, [], pairs, :alert), else: value
   end
 
   defp mask_value(value, pairs) when is_map(value) and not is_struct(value),
