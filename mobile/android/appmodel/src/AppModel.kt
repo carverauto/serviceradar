@@ -81,6 +81,7 @@ class AppModel(
     private var isStarted = false
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
+    private var retryRestores = false
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
@@ -102,7 +103,7 @@ class AppModel(
     fun retry() {
         when (val step = (shown.value as? AppState.Failed)?.during) {
             AppState.Step.Start -> start()
-            is AppState.Step.Open -> open(step.installation)
+            is AppState.Step.Open -> open(step.installation, restoring = retryRestores)
             is AppState.Step.SignOut -> signOut(step.installation)
             null -> Unit
         }
@@ -167,7 +168,7 @@ class AppModel(
     private fun open(installation: Installation, restoring: Boolean = false) {
         if (!isStarted || installation.id in removing.value) return
         val target = saved(installation.id) ?: connections.known(installation.id) ?: installation
-        begin(AppState.Loading(target)) {
+        begin(AppState.Loading(target), restoring) {
             // Restoring the last screen at startup leaves an unfinished browser sign-in alone.
             if (!restoring) activate(target.id)
             load(target)
@@ -193,7 +194,7 @@ class AppModel(
                 stillSaved.value = installation
             }
             beingRemoved.update { it - id }
-            if (shown.value.installation?.id == id) openActive()
+            if (shown.value.installation?.id == id) openActive(restoring = true)
         }
     }
 
@@ -342,7 +343,7 @@ class AppModel(
     private fun refresh(id: UUID) {
         val ready = (shown.value as? AppState.Ready)?.takeIf { it.installation.id == id } ?: return
         if (refreshing?.isActive == true && refreshing === work) return
-        begin(ready) {
+        begin(ready, restoring = true) {
             try {
                 val bootstrap = ready.session.bootstrap()
                 ready.screens.show(Home.of(bootstrap))
@@ -432,7 +433,7 @@ class AppModel(
 
     // The screen
 
-    private fun begin(first: AppState, block: suspend () -> Unit) {
+    private fun begin(first: AppState, restoring: Boolean = false, block: suspend () -> Unit) {
         show(first)
         work = scope.launch {
             try {
@@ -440,7 +441,7 @@ class AppModel(
                 block()
             } catch (e: Exception) {
                 ensureActive()
-                fail(e)
+                fail(e, restoring)
             }
         }
     }
@@ -454,12 +455,13 @@ class AppModel(
     private fun replace(next: AppState) {
         page.value = null
         isBrowserOpen = false
+        retryRestores = false
         val left = (shown.value as? AppState.Ready)?.screens
         if (left != (next as? AppState.Ready)?.screens) left?.close()
         shown.value = next
     }
 
-    private fun fail(e: Exception) {
+    private fun fail(e: Exception, restoring: Boolean) {
         val failure = Failure.of(e) ?: throw e
         val current = shown.value
         if (current is AppState.Checking) {
@@ -473,5 +475,6 @@ class AppModel(
                 else -> AppState.Step.Open(installation)
             }
         replace(AppState.Failed(failure, step))
+        retryRestores = restoring && step is AppState.Step.Open
     }
 }
