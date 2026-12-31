@@ -406,8 +406,8 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   defp recheck_sockets(previous, settings) do
     if (password_only?(previous) and not password_only?(settings)) or
          (passkeys_enabled?(previous) and not passkeys_enabled?(settings)),
-      do: UserSockets.recheck_node(),
-      else: :ok
+       do: UserSockets.recheck_node(),
+       else: :ok
   end
 
   defp password_only?(:not_configured), do: true
