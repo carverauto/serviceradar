@@ -799,16 +799,23 @@ required = {
     "agent",
     "nats",
     "cli",
+}
+if set(names) != required:
+    raise SystemExit(f"RELEASE_PACKAGES mismatch: got {sorted(names)}, want {sorted(required)}")
+forbidden = {
+    "core-elx",
+    "web-ng",
+    "agent-gateway",
+    "datasvc",
+    "faker",
+    "bumblebee-scan",
     "log-collector",
     "flow-collector",
     "bmp-collector",
     "trapd",
 }
-if set(names) != required:
-    raise SystemExit(f"RELEASE_PACKAGES mismatch: got {sorted(names)}, want {sorted(required)}")
-forbidden = {"core-elx", "web-ng", "agent-gateway", "datasvc", "faker", "bumblebee-scan"}
 if forbidden & set(names):
-    raise SystemExit(f"RELEASE_PACKAGES still includes control-plane packages: {sorted(forbidden & set(names))}")
+    raise SystemExit(f"RELEASE_PACKAGES still includes non-release packages: {sorted(forbidden & set(names))}")
 print(f"RELEASE_PACKAGES ok: {', '.join(names)}")
 PY2
 

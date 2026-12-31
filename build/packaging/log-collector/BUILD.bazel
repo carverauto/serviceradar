@@ -1,30 +1,13 @@
 load("@rules_python//python:py_test.bzl", "py_test")
-load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("//build/packaging:package_rules.bzl", "serviceradar_package_from_config")
-load("//build/packaging:packages.bzl", "PACKAGES")
 
 package(default_visibility = ["//visibility:public"])
 
+# Config inputs shared with //docker/images:log_collector_image_amd64.
 exports_files([
     "config/flowgger.toml",
     "config/log-collector.toml",
     "config/otel.toml",
-    "systemd/serviceradar-log-collector.service",
 ])
-
-serviceradar_package_from_config(
-    name = "log-collector",
-    config = PACKAGES["log-collector"],
-)
-
-sh_binary(
-    name = "stage_log_collector_rpm",
-    srcs = ["//build/native_addons:stage_addon_bundle.sh"],
-    data = [":log-collector_rpm"],
-    env = {
-        "BUNDLE_RUNFILE": "$(rootpath :log-collector_rpm)",
-    },
-)
 
 py_test(
     name = "flowgger_config_test",
@@ -35,7 +18,5 @@ py_test(
         "config/flowgger.toml",
         "config/log-collector.toml",
         "config/otel.toml",
-        "//build/packaging:components.json",
     ],
-    env = {"PACKAGE_MANIFEST": json.encode(PACKAGES["log-collector"])},
 )

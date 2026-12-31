@@ -127,21 +127,22 @@ func inventory() []inventoryStream {
 // packagedUnits maps each size-owning service to the systemd unit that runs it.
 func packagedUnits() map[string]string {
 	return map[string]string{
-		natsService:      "build/packaging/nats/systemd/serviceradar-nats.service",
-		"datasvc":        "build/packaging/datasvc/systemd/serviceradar-datasvc.service",
-		"log-collector":  "build/packaging/log-collector/systemd/serviceradar-log-collector.service",
-		"flow-collector": "build/packaging/flow-collector/systemd/serviceradar-flow-collector.service",
-		"bmp-collector":  "build/packaging/bmp-collector/systemd/serviceradar-bmp-collector.service",
-		"core-elx":       "build/packaging/core-elx/systemd/serviceradar-core-elx.service",
+		natsService: "build/packaging/nats/systemd/serviceradar-nats.service",
+		"datasvc":   "build/packaging/datasvc/systemd/serviceradar-datasvc.service",
+		"core-elx":  "build/packaging/core-elx/systemd/serviceradar-core-elx.service",
 	}
 }
 
 // unpackagedServices own inventory streams but ship only as container images
-// (Docker Compose and Helm), never as deb/rpm packages, so they have no
-// systemd unit. Their sizes are checked through the Compose presets instead.
+// or native add-ons (Docker Compose, Helm, and serviceradar-agent), never as
+// standalone deb/rpm packages, so they have no systemd unit. Their sizes are
+// checked through the Compose presets instead.
 func unpackagedServices() map[string]string {
 	return map[string]string{
-		"web-ng": "container image only; the deb/rpm package was removed",
+		"web-ng":         "container image only; the deb/rpm package was removed",
+		"log-collector":  "native add-on and container image only; the deb/rpm package was removed",
+		"flow-collector": "native add-on and container image only; the deb/rpm package was removed",
+		"bmp-collector":  "native add-on and container image only; the deb/rpm package was removed",
 	}
 }
 

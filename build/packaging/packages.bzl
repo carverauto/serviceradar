@@ -3,28 +3,20 @@
 `PACKAGES` is the full inventory of buildable deb/rpm components. Local
 `bazel build //build/packaging/<name>:<name>_deb` still works for any entry.
 
-`RELEASE_PACKAGES` is the subset published to Forgejo on every tagged release.
+`RELEASE_PACKAGES` is the subset published to GitHub Releases on every tagged release.
 Control-plane services (core-elx, web-ng, agent-gateway, datasvc, faker, etc.)
-are container/Helm only — edge installers that still need packages are the
-agent, NATS, CLI helper, and collectors.
+are container/Helm only, and edge collectors (log-collector, flow-collector,
+bmp-collector, trapd, gnmi-collector) ship as first-party native add-ons
+managed through serviceradar-agent. Only the agent, NATS, and CLI helper ship
+as standalone Linux deb/rpm packages.
 """
 
 # Packages uploaded by //build/release:publish_packages / the release workflow.
-# Keep this list small: each fat release historically cost ~2.7 GiB of Forgejo
-# attachment storage (deb+rpm for every component).
 RELEASE_PACKAGES = [
     "agent",
     "nats",
     "cli",
-    "log-collector",
-    "flow-collector",
-    "bmp-collector",
-    "trapd",
 ]
-
-# The agent already ships srctl. Either package can supply the executable.
-_COLLECTOR_DEB_DEPENDS = ["systemd", "serviceradar-cli | serviceradar-agent"]
-_COLLECTOR_RPM_REQUIRES = ["systemd", "/usr/local/bin/srctl"]
 
 PACKAGES = {
     "agent": {
@@ -281,142 +273,6 @@ PACKAGES = {
             "/etc/serviceradar/faker.json",
         ],
     },
-    "trapd": {
-        "package_name": "serviceradar-trapd",
-        "description": "ServiceRadar SNMP trap receiver service",
-        "maintainer": "Carver Automation Corporation <support@carverauto.dev>",
-        "architecture": "amd64",
-        "section": "net",
-        "priority": "optional",
-        "deb_depends": _COLLECTOR_DEB_DEPENDS,
-        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
-        "binary": {
-            "target": "//rust/trapd:trapd",
-            "dest": "/usr/local/bin/serviceradar-trapd",
-        },
-        "files": [
-            {
-                "src": "config/trapd.json",
-                "dest": "/etc/serviceradar/trapd.json",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-        ],
-        "systemd": {
-            "src": "systemd/serviceradar-trapd.service",
-            "dest": "/lib/systemd/system/serviceradar-trapd.service",
-        },
-        "postinst": "scripts/postinstall.sh",
-        "prerm": "scripts/preremove.sh",
-        "conffiles": [
-            "/etc/serviceradar/trapd.json",
-        ],
-    },
-    "log-collector": {
-        "package_name": "serviceradar-log-collector",
-        "description": "ServiceRadar unified log collector (syslog + OTEL)",
-        "maintainer": "Carver Automation Corporation <support@carverauto.dev>",
-        "architecture": "amd64",
-        "section": "utils",
-        "priority": "optional",
-        "deb_depends": _COLLECTOR_DEB_DEPENDS,
-        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
-        "binary": {
-            "target": "//rust/log-collector:log-collector",
-            "dest": "/usr/local/bin/serviceradar-log-collector",
-        },
-        "files": [
-            {
-                "src": "config/flowgger.toml",
-                "dest": "/etc/serviceradar/flowgger.toml",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-            {
-                "src": "config/otel.toml",
-                "dest": "/etc/serviceradar/otel.toml",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-            {
-                "src": "config/log-collector.toml",
-                "dest": "/etc/serviceradar/log-collector.toml",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-        ],
-        "systemd": {
-            "src": "systemd/serviceradar-log-collector.service",
-            "dest": "/lib/systemd/system/serviceradar-log-collector.service",
-        },
-        "postinst": "scripts/postinstall.sh",
-        "prerm": "scripts/preremove.sh",
-        "conffiles": [
-            "/etc/serviceradar/flowgger.toml",
-            "/etc/serviceradar/log-collector.toml",
-            "/etc/serviceradar/otel.toml",
-        ],
-    },
-    "flow-collector": {
-        "package_name": "serviceradar-flow-collector",
-        "description": "ServiceRadar unified flow collector (NetFlow/IPFIX + sFlow)",
-        "maintainer": "Carver Automation Corporation <support@carverauto.dev>",
-        "architecture": "amd64",
-        "section": "net",
-        "priority": "optional",
-        "deb_depends": _COLLECTOR_DEB_DEPENDS,
-        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
-        "binary": {
-            "target": "//rust/flow-collector:flow-collector",
-            "dest": "/usr/local/bin/serviceradar-flow-collector",
-        },
-        "files": [
-            {
-                "src": "config/flow-collector.json",
-                "dest": "/etc/serviceradar/flow-collector.json",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-        ],
-        "systemd": {
-            "src": "systemd/serviceradar-flow-collector.service",
-            "dest": "/lib/systemd/system/serviceradar-flow-collector.service",
-        },
-        "postinst": "scripts/postinstall.sh",
-        "prerm": "scripts/preremove.sh",
-        "conffiles": [
-            "/etc/serviceradar/flow-collector.json",
-        ],
-    },
-    "bmp-collector": {
-        "package_name": "serviceradar-bmp-collector",
-        "description": "ServiceRadar BMP collector powered by Arancini runtime",
-        "maintainer": "Carver Automation Corporation <support@carverauto.dev>",
-        "architecture": "amd64",
-        "section": "net",
-        "priority": "optional",
-        "deb_depends": _COLLECTOR_DEB_DEPENDS,
-        "rpm_requires": _COLLECTOR_RPM_REQUIRES,
-        "binary": {
-            "target": "//rust/bmp-collector:bmp-collector",
-            "dest": "/usr/local/bin/serviceradar-bmp-collector",
-        },
-        "files": [
-            {
-                "src": "config/bmp-collector.json",
-                "dest": "/etc/serviceradar/bmp-collector.json",
-                "mode": "0644",
-                "rpm_filetag": "config(noreplace)",
-            },
-        ],
-        "systemd": {
-            "src": "systemd/serviceradar-bmp-collector.service",
-            "dest": "/lib/systemd/system/serviceradar-bmp-collector.service",
-        },
-        "postinst": "scripts/postinstall.sh",
-        "prerm": "scripts/preremove.sh",
-        "conffiles": ["/etc/serviceradar/bmp-collector.json"],
-    },
     "nats": {
         "package_name": "serviceradar-nats",
         "description": "ServiceRadar NATS JetStream service",
@@ -440,9 +296,8 @@ PACKAGES = {
             },
             {
                 # JetStream stream sizes (small profile). nats-server.conf reads
-                # max_file_store from it, and the NATS, datasvc, log-collector,
-                # flow-collector, bmp-collector and core-elx units load
-                # it with EnvironmentFile=.
+                # max_file_store from it, and the NATS, datasvc and core-elx
+                # units load it with EnvironmentFile=.
                 "src": "config/jetstream-sizes.env",
                 "dest": "/etc/serviceradar/jetstream-sizes.env",
                 "mode": "0644",

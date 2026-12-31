@@ -47,10 +47,7 @@ sh_test(
         "$(rootpath //build/packaging/bumblebee-scan:bumblebee-scan_postinst)",
         "$(rootpath :addon-template/scripts/postinstall.sh)",
         "$(rootpath //build/packaging/faker:faker_postinst)",
-        "$(rootpath //build/packaging/flow-collector:flow-collector_postinst)",
-        "$(rootpath //build/packaging/log-collector:log-collector_postinst)",
         "$(rootpath :profiler/scripts/postinstall.sh)",
-        "$(rootpath //build/packaging/trapd:trapd_postinst)",
         "$(rootpath //build/packaging/datasvc:datasvc_postinst)",
         "$(rootpath :sync/scripts/postinstall.sh)",
         "$(rootpath :postinstall_test_helpers.sh)",
@@ -65,9 +62,6 @@ sh_test(
         "//build/packaging/bumblebee-scan:bumblebee-scan_postinst",
         "//build/packaging/datasvc:datasvc_postinst",
         "//build/packaging/faker:faker_postinst",
-        "//build/packaging/flow-collector:flow-collector_postinst",
-        "//build/packaging/log-collector:log-collector_postinst",
-        "//build/packaging/trapd:trapd_postinst",
     ],
 )
 

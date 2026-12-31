@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the post-install scripts of the add-on and collector packages in a scratch root.
+# Runs the post-install scripts of the add-on and service packages in a scratch root.
 # Each must leave the target of a symbolic link alone, refuse a link at a path it
 # prepares by name, and otherwise end with the documented owners and modes.
 set -euo pipefail
@@ -7,16 +7,13 @@ set -euo pipefail
 bumblebee_postinstall="$1"
 template_postinstall="$2"
 faker_postinstall="$3"
-flow_postinstall="$4"
-log_postinstall="$5"
-profiler_postinstall="$6"
-trapd_postinstall="$7"
-datasvc_postinstall="$8"
-sync_postinstall="$9"
+profiler_postinstall="$4"
+datasvc_postinstall="$5"
+sync_postinstall="$6"
 # shellcheck source=build/packaging/postinstall_test_helpers.sh
-source "${10}"
+source "$7"
 # shellcheck source=build/packaging/postinstall_installer_harness.sh
-source "${11}"
+source "$8"
 
 # The modes that /etc/serviceradar starts with in the failure cases: open to its group,
 # and closed to others. A stopped installer gives back exactly the mode it found.
@@ -229,45 +226,12 @@ check_linked_parent "$faker_postinstall" /var/lib/serviceradar /etc/serviceradar
 check_final_owners "$faker_postinstall" service:/var/lib/serviceradar/faker \
     service:/var/log/serviceradar
 
-check_installer "$flow_postinstall" service:/etc/serviceradar/flow-collector.json:644
-check_shared_dirs_held "$flow_postinstall" saved service:775
-check_given_back_before_start "$flow_postinstall"
-# The package brings its file in /etc/serviceradar, but not /var/lib/serviceradar.
-check_first_install "$flow_postinstall" /var/lib/serviceradar /var/lib/serviceradar:755
-check_exchanged_while_entered "$flow_postinstall" /etc/serviceradar
-check_linked_parent "$flow_postinstall" /var/lib/serviceradar /etc/serviceradar
-check_final_owners "$flow_postinstall" service:/var/log/serviceradar \
-    service:/var/lib/serviceradar service:/usr/local/bin/serviceradar-flow-collector \
-    service:/etc/serviceradar/flow-collector.json
-
-check_installer "$log_postinstall" \
-    service:/etc/serviceradar/log-collector.toml:644 \
-    service:/etc/serviceradar/flowgger.toml:644 \
-    service:/etc/serviceradar/otel.toml:644
-check_shared_dirs_held "$log_postinstall" saved untouched
-check_given_back_before_start "$log_postinstall"
-check_exchanged_while_entered "$log_postinstall" /etc/serviceradar
-check_linked_parent "$log_postinstall" /etc/serviceradar
-check_final_owners "$log_postinstall" service:/var/log/serviceradar \
-    service:/usr/local/bin/serviceradar-log-collector \
-    service:/etc/serviceradar/log-collector.toml \
-    service:/etc/serviceradar/flowgger.toml \
-    service:/etc/serviceradar/otel.toml
-
 check_installer "$profiler_postinstall" service:/etc/serviceradar/profiler.toml:644
 check_shared_dirs_held "$profiler_postinstall" saved untouched
 check_given_back_before_start "$profiler_postinstall"
 check_exchanged_while_entered "$profiler_postinstall" /etc/serviceradar
 check_linked_parent "$profiler_postinstall" /etc/serviceradar
 check_final_owners "$profiler_postinstall" service:/etc/serviceradar/profiler.toml
-
-check_installer "$trapd_postinstall" service:/etc/serviceradar/trapd.json:644
-check_shared_dirs_held "$trapd_postinstall" saved untouched
-check_given_back_before_start "$trapd_postinstall"
-check_exchanged_while_entered "$trapd_postinstall" /etc/serviceradar
-check_linked_parent "$trapd_postinstall" /etc/serviceradar
-check_final_owners "$trapd_postinstall" service:/var/log/serviceradar \
-    service:/usr/local/bin/serviceradar-trapd service:/etc/serviceradar/trapd.json
 
 check_config_tree "$datasvc_postinstall"
 tree_walk=1 check_shared_dirs_held "$datasvc_postinstall" service:755 untouched
