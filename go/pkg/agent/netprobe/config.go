@@ -84,9 +84,9 @@ type bootstrapConfig struct {
 	ExternalFlowMatchWindowMs    uint32   `json:"external_flow_match_window_ms,omitempty"`
 	FlowAttributionIpcBatch      bool     `json:"flow_attribution_ipc_batch"`
 	EmitRawFlowAttributionEvents bool     `json:"emit_raw_flow_attribution_events"`
-	// Written so netprobe has it from BOOT, not only once the agent connects and
-	// applies config. The payloads that need it (DPI subject selection, the
-	// process snapshot's subject) start flowing before the first apply.
+	// Telemetry can start before the agent first applies configuration.
+	// Supply the host address at boot for process snapshots and DPI events
+	// that use collector identity. See VisibilityAgentConfig.collector_ip.
 	CollectorIP string `json:"collector_ip,omitempty"`
 }
 

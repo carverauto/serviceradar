@@ -535,23 +535,25 @@ fn refused(message: impl Into<String>) -> CommandResult {
     }
 }
 
-/// Wraps one broadcast of snapshots as a stream of single-record telemetry
-/// batches.
-///
-/// A lagged receiver is NOT an error here. Each snapshot completely supersedes
-/// the last, so falling behind means the older views are worth skipping -- and
-/// the count of skipped ones is reported as `dropped_since_last` so a quiet
-/// segment and a saturated producer stay distinguishable.
 /// The device a DPI event describes.
 ///
-/// The collector's own address wins when it is EITHER endpoint, then source,
-/// then destination -- the rule the agent's Go translator applied, reproduced
-/// here because it is the only side that knows the collector's address. Core can
-/// only prefer source, which is why this choice cannot be deferred to it.
+/// For `gnmi.candidate`, the dissector matches a TCP TLS ClientHello directed
+/// at a gNMI server port, so the candidate network device is always the
+/// destination server rather than the originating client or collector.
+///
+/// For all other protocols, the collector's own address wins when it is EITHER
+/// endpoint, then source, then destination -- the rule the agent's Go
+/// translator applied, reproduced here because it is the only side that knows
+/// the collector's address. Core can only prefer source, which is why this
+/// choice cannot be deferred to it.
 fn dpi_subject_ip(event: &DpiEvent, collector_ip: &str) -> String {
     let source = event.source_ip.trim();
     let destination = event.destination_ip.trim();
     let collector = collector_ip.trim();
+
+    if event.protocol == "gnmi.candidate" {
+        return destination.to_owned();
+    }
 
     if !collector.is_empty() && (collector == source || collector == destination) {
         return collector.to_owned();
@@ -610,6 +612,13 @@ where
         })
 }
 
+/// Wraps one broadcast of snapshots as a stream of single-record telemetry
+/// batches.
+///
+/// A lagged receiver is NOT an error here. Each snapshot completely supersedes
+/// the last, so falling behind means the older views are worth skipping -- and
+/// the count of skipped ones is reported as `dropped_since_last` so a quiet
+/// segment and a saturated producer stay distinguishable.
 fn snapshot_stream<T, F>(
     receiver: broadcast::Receiver<T>,
     schema: &'static str,
@@ -1439,6 +1448,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn gnmi_candidate_subject_is_always_the_destination_server() {
+        // Collector host initiating a TLS h2 ClientHello to a gNMI switch:
+        // the switch (destination) is the candidate, not the collector host.
+        assert_eq!(
+            dpi_subject_ip(
+                &DpiEvent {
+                    protocol: "gnmi.candidate".into(),
+                    source_ip: "192.0.2.50".into(),
+                    destination_ip: "192.0.2.10".into(),
+                    source_port: 49_152,
+                    destination_port: 6030,
+                    ..Default::default()
+                },
+                "192.0.2.50"
+            ),
+            "192.0.2.10"
+        );
+
+        // Passive SPAN capture where collector_ip is neither endpoint:
+        // destination still wins over source for gnmi.candidate.
+        assert_eq!(
+            dpi_subject_ip(
+                &DpiEvent {
+                    protocol: "gnmi.candidate".into(),
+                    source_ip: "192.0.2.51".into(),
+                    destination_ip: "192.0.2.11".into(),
+                    source_port: 51_000,
+                    destination_port: 57_400,
+                    ..Default::default()
+                },
+                "198.51.100.10"
+            ),
+            "192.0.2.11"
+        );
+
+        assert_eq!(
+            dpi_subject_ip(
+                &DpiEvent {
+                    protocol: "gnmi.candidate".into(),
+                    source_ip: "192.0.2.50".into(),
+                    destination_ip: "   ".into(),
+                    source_port: 49_152,
+                    destination_port: 6030,
+                    ..Default::default()
+                },
+                "192.0.2.50"
+            ),
+            ""
+        );
+
+        assert_eq!(
+            dpi_subject_ip(
+                &DpiEvent {
+                    protocol: "GNMI.CANDIDATE".into(),
+                    source_ip: "192.0.2.50".into(),
+                    destination_ip: "192.0.2.10".into(),
+                    source_port: 49_152,
+                    destination_port: 6030,
+                    ..Default::default()
+                },
+                "192.0.2.50"
+            ),
+            "192.0.2.50"
+        );
+    }
+
     #[tokio::test]
     async fn a_fingerprint_batch_opts_out_of_supersession() {
         let (addon, _process, fingerprint, _dpi) = addon_with_collector_ip("10.20.30.40");
@@ -1480,15 +1556,28 @@ mod tests {
 
     #[tokio::test]
     async fn a_dpi_batch_carries_the_subject_netprobe_chose() {
-        let (addon, _process, _fingerprint, dpi) = addon_with_collector_ip("10.20.30.40");
+        let (addon, _process, _fingerprint, dpi) = addon_with_collector_ip("198.51.100.40");
         let mut stream = addon.stream_telemetry();
 
         // Collector is the DESTINATION: core could only have picked the source.
         dpi.send(DpiEvent {
             protocol: "tls".into(),
-            source_ip: "10.20.30.65".into(),
-            destination_ip: "10.20.30.40".into(),
+            source_ip: "198.51.100.65".into(),
+            destination_ip: "198.51.100.40".into(),
             observed_at_unix_nano: 1_700_000_060_000_000_000,
+            ..Default::default()
+        })
+        .expect("send");
+
+        // Collector is the SOURCE talking to a gNMI switch: the switch
+        // (destination) must be attributed as the gnmi.candidate subject.
+        dpi.send(DpiEvent {
+            protocol: "gnmi.candidate".into(),
+            source_ip: "198.51.100.40".into(),
+            destination_ip: "192.0.2.10".into(),
+            source_port: 49_152,
+            destination_port: 57_400,
+            observed_at_unix_nano: 1_700_000_060_000_000_001,
             ..Default::default()
         })
         .expect("send");
@@ -1506,12 +1595,14 @@ mod tests {
 
         assert_eq!(
             payload.subject_ips,
-            vec!["10.20.30.40".to_string()],
-            "netprobe must resolve the subject; core cannot"
+            vec!["198.51.100.40".to_string(), "192.0.2.10".to_string()],
+            "netprobe must attribute generic DPI to the collector and gnmi.candidate to the destination server"
         );
         // The packet's real direction is untouched -- the choice rides alongside
         // rather than being smuggled through source_ip.
-        assert_eq!(payload.events[0].source_ip, "10.20.30.65");
+        assert_eq!(payload.events[0].source_ip, "198.51.100.65");
+        assert_eq!(payload.events[1].source_ip, "198.51.100.40");
+        assert_eq!(payload.events[1].destination_ip, "192.0.2.10");
     }
 
     #[tokio::test]

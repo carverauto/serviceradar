@@ -261,9 +261,14 @@ When `serviceradar-netprobe` observes TLS ClientHello traffic with ALPN `h2`
 (`EXT_ALPN` `0x0010`) on gNMI ports (`6030`, `9339`, `57400`, `50051`), its
 `gnmi_tls_alpn_h2` dissector emits a privacy-minimal `DpiEvent` with
 `protocol: "gnmi.candidate"` and confidence `0.97` (outranking generic `tls_sni`
-at `0.95`). Core enriches existing device metadata (`dpi.gnmi.candidate`)
-without altering DIRE identity resolution and records an OCSF Network Activity
-(`400199`) event. Cleartext HTTP/2 prefaces do not trigger `gnmi.candidate`.
+at `0.95`). Cleartext HTTP/2 prefaces do not trigger `gnmi.candidate`.
+
+Core uses the destination IP of the ClientHello to identify the candidate
+gNMI server, even when the collector initiates the connection. It adds
+`gnmi_candidate` metadata to an existing device without changing DIRE identity
+resolution and uses the server IP for the device and IP observable in the
+OCSF Network Activity (`400199`) event. Core skips detections with a missing
+or blank destination IP.
 
 ### Stage 2: Active Unary `Capabilities` Probe
 

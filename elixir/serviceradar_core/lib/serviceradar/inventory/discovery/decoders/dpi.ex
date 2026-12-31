@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   @moduledoc """
   Decodes a `serviceradar.netprobe.dpi.v1` payload into device observations.
 
-  Ported from `go/pkg/agent/netprobe/translator.go`
-  (`DpiEventToDiscoveredDevice`), whose output is pinned as golden fixtures so
-  this port can be SHOWN to be behavior-preserving.
+  Golden fixtures preserve the original Go translator's observation format.
+  See `DpiEventBatch.subject_ips` in `netprobe.proto` for endpoint selection
+  and compatibility with older producers.
 
   Registered `:enrichment_only`, and more emphatically than the fingerprint
   schema: a DPI event's natural subject is a 5-tuple, not a device, so the
@@ -16,7 +16,8 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   when empty -- the Go translator builds them into the literal map with no
   delete-if-empty pass. Reproduced rather than tidied.
 
-  Emits OBSERVATIONS ONLY; identity is stamped by `DiscoveryIngestor`. See the
+  `DiscoveryIngestor` stamps identity on the returned observations. The decoder
+  also publishes OCSF Network Activity events for gNMI candidates. See the
   Fingerprint decoder for why `_alias_collector_ip` is deliberately not emitted.
   """
 
@@ -79,7 +80,7 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
 
   defp observation(%DpiEvent{} = event, chosen_subject, opts) do
     protocol = event.protocol |> trim() |> String.downcase()
-    ip = subject_ip(event, chosen_subject)
+    ip = subject_ip(event, chosen_subject, protocol)
 
     cond do
       protocol == "" ->
@@ -99,16 +100,18 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
 
   defp observation(_event, _chosen_subject, _opts), do: {:skip, :skipped_no_protocol}
 
-  # A DPI event has two endpoints and the device is a choice between them. The
-  # collector's own address wins when it is EITHER one -- and only netprobe can
-  # apply that rule, because only netprobe knows its own address. So it makes the
-  # choice and sends it in `subject_ips`, positionally aligned with `events`.
-  #
-  # The fallback is source-then-destination, which is what core can work out
-  # alone. It is reached when the producer is too old to send a subject, or sent
-  # an empty one -- and it is WRONG whenever the collector was the destination,
-  # which is precisely why the choice moved to the producer.
-  defp subject_ip(%DpiEvent{} = event, chosen_subject) do
+  # For `gnmi.candidate`, the dissector matches a TCP TLS ClientHello sent from
+  # a client to a gNMI server port, so the destination endpoint is always the
+  # candidate network device -- even when an older netprobe binary populated
+  # `subject_ips` with the originating collector/source address.
+  defp subject_ip(%DpiEvent{} = event, _chosen_subject, @gnmi_candidate_protocol) do
+    trim(event.destination_ip)
+  end
+
+  # For other protocols, only netprobe knows which endpoint is the collector.
+  # If a legacy batch omits the subject, the source-first fallback can miss
+  # a collector that received the packet.
+  defp subject_ip(%DpiEvent{} = event, chosen_subject, _protocol) do
     case trim(chosen_subject) do
       "" ->
         case trim(event.source_ip) do

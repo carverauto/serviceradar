@@ -21,9 +21,7 @@ use crate::{
 pub struct RuntimeConfig {
     inner: Arc<RwLock<VisibilityState>>,
     capture_interfaces: Arc<Vec<String>>,
-    /// Where netprobe is running, stamped by the agent. See
-    /// VisibilityAgentConfig.collector_ip -- DPI subject selection and the
-    /// process snapshot both need it and neither can guess it.
+    /// Agent-supplied host address. See VisibilityAgentConfig.collector_ip.
     collector_ip: Arc<RwLock<String>>,
     flow_table_max_entries: u32,
     // Startup-only, like the two above, and stored for the same reason: apply()

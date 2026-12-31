@@ -925,8 +925,7 @@ func (p *PushLoop) applyMapperConfig(configJSON []byte) {
 		Msg("Applied mapper config from gateway")
 }
 
-// stampCollectorIP records WHERE netprobe is running, for the payloads that
-// need a subject: DPI endpoint selection and the process snapshot.
+// stampCollectorIP identifies the host running netprobe.
 //
 // Extracted so it is testable. The rule it enforces is one line but easy to get
 // wrong: the address comes from getSourceIP(), never from config.HostIP.
@@ -999,8 +998,8 @@ func (p *PushLoop) applyVisibilityConfig(
 	// the only thing that knows it. netprobe cannot derive it -- picking an
 	// address off a capture interface would be a guess that disagrees with the
 	// identity the agent already reports under -- and core has no attested
-	// collector address either. Without it netprobe cannot choose a DPI event's
-	// subject endpoint or name the host a process snapshot describes.
+	// collector address either. See VisibilityAgentConfig.collector_ip for
+	// how netprobe handles a missing address.
 	//
 	// Set after the gateway parse and before the add-on JSON merge, so an
 	// operator cannot override it with a different host's address.
