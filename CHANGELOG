@@ -1,3 +1,23 @@
+# ServiceRadar v1.16.8
+
+This patch release fixes Wasm plugin OCI publishing so parallel release pushes
+stage layers into a temporary directory and invoke `oras push` by clean basename
+(completing full Wasm plugin catalog publishing after `v1.16.7`), and adds
+fail-fast sibling workflow checks to the `finalize` release job so failed
+parallel workflows surface immediately instead of waiting for timeout.
+
+## Highlights since v1.16.7
+
+- **Wasm plugin OCI publishing fix:** Stage bundle zips and upload signatures
+  in a temporary directory and run `oras push` by basename in
+  `build/wasm_plugins/publish_plugin.sh` (matching `publish_addon.sh`) so
+  parallel Bazel release pushes no longer fail `oras` path validation (#8341).
+- **Release `finalize` fail-fast:** Check sibling release workflow runs
+  (`Publish Wasm Plugins`, `Publish Native Add-ons`, `Source Security Scan`,
+  `Image Security Scan`) in `.github/workflows/release.yml` and fail fast when
+  a required workflow concludes unsuccessfully instead of polling until timeout
+  (#8341).
+
 # ServiceRadar v1.16.7
 
 This patch release ships the fleet-wide Passive Visibility & Protocol Inventory
