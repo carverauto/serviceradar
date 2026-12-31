@@ -324,7 +324,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxReplayTest do
     updated = admit_trap(rule, actor, "renotify-secret", second_time)
     assert updated.id == snapshot.id
     assert updated.group_key == "snmp.community=renotify-secret|site=lab"
-    assert updated.last_notification_at == second_time
+    assert DateTime.compare(updated.last_notification_at, second_time) == :eq
 
     assert %{rows: rows} =
              Repo.query!(
