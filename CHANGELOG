@@ -1,3 +1,58 @@
+# ServiceRadar v1.16.6
+
+This patch release completes the first-party edge-collector native add-on suite
+(`flow-collector`, `bmp-collector`, `trapd`, and `log-collector`), fixes
+`rust/jetstream-pull` persistent wildcard inbox handling and `409 Batch Completed`
+classification to eliminate gNMI and flow graph gaps, speeds up LiveView page
+loads across interface details, device details, NetFlow, MTR, BGP, metrics,
+services, and network settings, polishes the Web RUM dashboard and Blueprint
+drawer positioning, projects single-node Kubernetes LoadBalancer VIPs as
+`HOSTED_ON` in topology, enables `anomalyScorer`, `geoipMmdb`, and first-party
+Wasm plugin auto-sync by default in the Helm chart, and adds mobile server
+address QR setup, SNMP template/OID editor fixes, edge spool cleanup retries,
+and camera recording RTP continuity fixes.
+
+## Highlights since v1.16.5
+
+- **Complete first-party edge-collector native add-on suite:** Add
+  `flow-collector` (`rust/flow-collector-addon`), `bmp-collector`
+  (`rust/bmp-collector-addon`), `trapd` (`rust/trapd-addon`), and
+  `log-collector` (`rust/log-collector-addon`) native add-ons with Draft 2020-12
+  JSON schemas, signed Bazel release bundles, CI version-bump guards, and
+  Elixir/Go/Rust config contract fixtures (#8278, #8279, #8281, #8282).
+- **JetStream pull persistent wildcard inbox & `409 Batch Completed` fix:**
+  Keep a persistent wildcard pull inbox in `rust/jetstream-pull` and classify
+  NATS `409 Batch Completed` responses cleanly so `telemetry-writer` consumers
+  no longer stall or redeliver batches on gNMI, NetFlow, and sFlow streams
+  (#8280).
+- **LiveView page-load & SSR performance:** Move `InterfaceLive.Show` metrics
+  and scoped gNMI queries to non-blocking async loads (#8283), parallelize
+  `DeviceLive.InterfaceData` and `SysmonMetrics.Sections` StarRocks queries
+  (#8285), load `NetflowLive.Visualize` and `DiagnosticsLive.Mtr` asynchronously
+  on connected mount (#8286), and gate disconnected `handle_params` queries on
+  BGP, Metric, Service History, NetFlow Dashboard, and Network Settings views
+  (#8287).
+- **Web RUM & Blueprint drawer UX:** Offset Blueprint overlays/drawers inside
+  `.sr-ops-content` below `--sr-ops-topbar-offset` via `ResizeObserver`,
+  paginate Route Hotspots to 20 rows per page, and expand the TTFB/Browser
+  Render/LCP trend chart to fill its container width (#8289).
+- **Helm chart defaults (`anomalyScorer`, `geoipMmdb`, first-party plugin sync):**
+  Enable `anomalyScorer.enabled`, `geoipMmdb.enabled` (per-replica `emptyDir`),
+  and `webNg.firstPartyPluginImport.autoSyncEnabled` by default in
+  `helm/serviceradar/values.yaml` while preserving `values-tenant.yaml`'s 2G
+  JetStream budget (#8288).
+- **Topology `HOSTED_ON` projection for single-node K8s LoadBalancer VIPs:**
+  Generalize `dgraph-topology` / `dgraph_nif` hosted containment to
+  `k8s_public_endpoints_v1` and add `K8sEndpointTopologyProjector` (#8284).
+- **Mobile setup QR, SNMP editor, camera continuity, agent spool & gNMI tests:**
+  Add server address QR code for mobile setup (#8299, #8290), restore SNMP
+  template search and preserve OID editor inputs (#8298), preserve camera
+  recording continuity across RTP packet loss (#8297), retry drained edge spool
+  cleanup without new traffic and split edge sender/spool modules (#8292, #8300),
+  expand `gnmi-collector` JetStream replay, TLS batching, and batch-coalescing
+  tests (#8293, #8305), update gNMI and contributing docs (#8277, #8275), and
+  raise release upload timeouts with transient retry handling (#8276).
+
 # ServiceRadar v1.16.5
 
 This patch release adds the `gnmi-collector` first-party native add-on
