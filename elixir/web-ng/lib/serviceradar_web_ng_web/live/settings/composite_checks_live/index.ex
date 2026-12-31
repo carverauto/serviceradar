@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.CompositeChecksLive.RuleTable
   alias ServiceRadarWebNGWeb.Settings.CompositeChecksLive.SweepContext
   alias ServiceRadarWebNGWeb.Settings.Shell
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.SRQL.ScopeBuilder
   alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
@@ -99,6 +100,9 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Index do
         SRQLQueryPanel.sync_query(socket, params, uri, @srql_entities, "composite_results", @srql_opts)
       else
         socket
+        |> SRQLQueryPanel.init_srql("composite_results", default_limit: 50)
+        |> SRQLPage.sync_from_params(params, uri, @srql_opts)
+        |> update(:srql, &Map.put(&1, :loading, false))
       end
 
     {:noreply, socket}

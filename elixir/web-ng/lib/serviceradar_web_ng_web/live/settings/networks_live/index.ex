@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Infos
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MtrJobs
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View
+  alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
   alias ServiceRadarWebNGWeb.SRQLQueryPanel
 
   @refresh_interval to_timeout(second: 15)
@@ -187,6 +188,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index do
         )
       else
         socket
+        |> SRQLQueryPanel.init_srql("sweep_groups", default_limit: 50, builder_available: false)
+        |> SRQLPage.sync_from_params(params, uri,
+          fallback_path: fallback_path,
+          default_limit: 50,
+          max_limit: 100
+        )
+        |> update(:srql, &Map.put(&1, :loading, false))
       end
 
     {:noreply, socket}
