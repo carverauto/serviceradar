@@ -940,24 +940,41 @@ const EVENT_DEVICE_ALIAS_PATHS: &[EventPath] = &[
     ("metadata", &["source_device_uid"]),
     ("metadata", &["device_id"]),
     ("metadata", &["service_radar", "device_id"]),
-    ("metadata", &["service_radar", "agent_id"]),
     ("metadata", &["service_radar", "device_hostname"]),
     ("metadata", &["service_radar", "source_instance"]),
     ("metadata", &["service_radar", "device_ip"]),
     ("metadata", &["service_radar", "source_ip"]),
-    ("metadata", &["agent_id"]),
     ("metadata", &["hostname"]),
     ("metadata", &["host_id"]),
     ("unmapped", &["device_uid"]),
     ("unmapped", &["source_device_uid"]),
     ("unmapped", &["device_id"]),
-    ("unmapped", &["agent_id"]),
     ("unmapped", &["hostname"]),
     ("unmapped", &["host_id"]),
     ("device", &["id"]),
     ("device", &["name"]),
     ("device", &["hostname"]),
     ("device", &["ip"]),
+];
+const EVENT_OBSERVER_AGENT_PATHS: &[EventPath] = &[
+    ("metadata", &["service_radar", "agent_id"]),
+    ("metadata", &["agent_id"]),
+    ("unmapped", &["agent_id"]),
+];
+const EVENT_EXPLICIT_SUBJECT_PATHS: &[EventPath] = &[
+    ("device", &["uid"]),
+    ("device", &["id"]),
+    ("device", &["name"]),
+    ("device", &["hostname"]),
+    ("device", &["ip"]),
+    ("metadata", &["service_radar", "device_uid"]),
+    ("metadata", &["service_radar", "device_id"]),
+    ("metadata", &["device_uid"]),
+    ("metadata", &["source_device_uid"]),
+    ("metadata", &["device_id"]),
+    ("unmapped", &["device_uid"]),
+    ("unmapped", &["source_device_uid"]),
+    ("unmapped", &["device_id"]),
 ];
 
 fn event_expr_matches_values(expr: &str, values: &[&str]) -> String {
@@ -1085,10 +1102,29 @@ fn event_type_filter_sql(filter: &Filter) -> Result<String> {
 /// canonical uid paths compare exactly; the alias keys compare case-insensitively,
 /// as hostnames do.
 ///
+/// Observer `agent_id` paths (`metadata.service_radar.agent_id`,
+/// `metadata.agent_id`, `unmapped.agent_id`) are fallback-only: they match
+/// solely when the event carries no non-empty explicit subject device identity,
+/// so events emitted by an agent on behalf of another monitored device do not
+/// appear on the agent host's Events tab.
+///
 /// Under negation the canonical equality arm stays three-valued (NULL when an
 /// event carries neither canonical path) while the optional alias keys are
 /// wrapped in `COALESCE(..., FALSE)` so missing optional paths never turn
 /// `NOT (...)` into `NULL`.
+fn event_subject_absent_sql() -> Result<String> {
+    Ok(EVENT_EXPLICIT_SUBJECT_PATHS
+        .iter()
+        .map(|(document, path)| {
+            Ok(format!(
+                "NULLIF(TRIM({}), '') IS NULL",
+                event_json_text(document, path)?
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join(" AND "))
+}
+
 fn event_device_identity_filter_sql(filter: &Filter) -> Result<String> {
     let (values, negate) = exact_values(filter, &filter.field)?;
     let canonical = event_paths_match_values(EVENT_CANONICAL_DEVICE_PATHS, &values)?;
@@ -1107,6 +1143,20 @@ fn event_device_identity_filter_sql(filter: &Filter) -> Result<String> {
             &lowered,
         ));
     }
+    let observer_arms = EVENT_OBSERVER_AGENT_PATHS
+        .iter()
+        .map(|(document, path)| {
+            Ok(event_expr_matches_values(
+                &format!("LOWER({})", event_json_text(document, path)?),
+                &lowered,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join(" OR ");
+    alias_arms.push(format!(
+        "(({}) AND ({observer_arms}))",
+        event_subject_absent_sql()?
+    ));
     let alias_keys = format!("COALESCE({}, FALSE)", alias_arms.join(" OR "));
     Ok(any_of(vec![canonical, alias_keys], negate))
 }
@@ -7183,7 +7233,14 @@ AND milliseconds_diff({home}, start_time) > 0)"
             );
             assert!(
                 compiled.sql.contains(
-                    "OR LOWER(get_json_string(device, '$.\"hostname\"')) = 'sr:device-0001' OR LOWER(get_json_string(device, '$.\"ip\"')) = 'sr:device-0001', FALSE)))"
+                    "OR LOWER(get_json_string(device, '$.\"hostname\"')) = 'sr:device-0001' OR LOWER(get_json_string(device, '$.\"ip\"')) = 'sr:device-0001' OR ((NULLIF(TRIM(get_json_string(device, '$.\"uid\"')), '') IS NULL"
+                ),
+                "{}",
+                compiled.sql
+            );
+            assert!(
+                compiled.sql.contains(
+                    "AND (LOWER(get_json_string(metadata, '$.\"service_radar\".\"agent_id\"')) = 'sr:device-0001' OR LOWER(get_json_string(metadata, '$.\"agent_id\"')) = 'sr:device-0001' OR LOWER(get_json_string(unmapped, '$.\"agent_id\"')) = 'sr:device-0001')), FALSE)))"
                 ),
                 "{}",
                 compiled.sql
@@ -7229,7 +7286,13 @@ AND milliseconds_diff({home}, start_time) > 0)"
             );
             assert!(
                 sql.contains(
-                    "OR LOWER(get_json_string(device, '$.\"ip\"')) IN ('sr:device-0001', 'host01.example.com', '192.0.2.10'), FALSE))) ORDER BY time DESC LIMIT 50 OFFSET 0"
+                    "OR LOWER(get_json_string(device, '$.\"ip\"')) IN ('sr:device-0001', 'host01.example.com', '192.0.2.10') OR ((NULLIF(TRIM(get_json_string(device, '$.\"uid\"')), '') IS NULL"
+                ),
+                "{entity}: {sql}"
+            );
+            assert!(
+                sql.contains(
+                    "AND (LOWER(get_json_string(metadata, '$.\"service_radar\".\"agent_id\"')) IN ('sr:device-0001', 'host01.example.com', '192.0.2.10') OR LOWER(get_json_string(metadata, '$.\"agent_id\"')) IN ('sr:device-0001', 'host01.example.com', '192.0.2.10') OR LOWER(get_json_string(unmapped, '$.\"agent_id\"')) IN ('sr:device-0001', 'host01.example.com', '192.0.2.10'))), FALSE))) ORDER BY time DESC LIMIT 50 OFFSET 0"
                 ),
                 "{entity}: {sql}"
             );
@@ -7430,6 +7493,74 @@ AND milliseconds_diff({home}, start_time) > 0)"
             sql.contains("LOWER(get_json_string(device, '$.\"hostname\"')) = 'host01.example.com'"),
             "{sql}"
         );
+    }
+
+    #[test]
+    fn an_event_device_filter_guards_observer_agent_paths_on_absent_subject_identity() {
+        let subject_guard = EVENT_EXPLICIT_SUBJECT_PATHS
+            .iter()
+            .map(|(doc, path)| {
+                format!(
+                    "NULLIF(TRIM({}), '') IS NULL",
+                    event_json_text(doc, path).expect("valid path")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let observer_clause = "AND (LOWER(get_json_string(metadata, '$.\"service_radar\".\"agent_id\"')) = 'agent-edge-01' OR LOWER(get_json_string(metadata, '$.\"agent_id\"')) = 'agent-edge-01' OR LOWER(get_json_string(unmapped, '$.\"agent_id\"')) = 'agent-edge-01'))";
+
+        for field in ["device_uid", "device_id", "uid", "source_device_uid"] {
+            let compiled = translate(
+                &plan(&format!("in:events {field}:\"agent-edge-01\" time:last_1h")),
+                "serviceradar",
+                None,
+            )
+            .expect(field);
+            let sql = &compiled.sql;
+            let expected_guarded = format!("(({subject_guard}) {observer_clause}");
+            assert!(sql.contains(&expected_guarded), "{field}: {sql}");
+            // Subject paths sit outside the guarded observer arm.
+            let guard_pos = sql.find(&expected_guarded).expect("guarded observer arm");
+            assert!(
+                sql[..guard_pos]
+                    .contains("LOWER(get_json_string(device, '$.\"name\"')) = 'agent-edge-01'"),
+                "{field}: {sql}"
+            );
+            assert!(
+                sql[..guard_pos].contains(
+                    "get_json_string(metadata, '$.\"service_radar\".\"device_uid\"') = 'agent-edge-01'"
+                ),
+                "{field}: {sql}"
+            );
+        }
+
+        // Negated device_uid wraps the full combined expression (including the guarded observer arm).
+        let negated_sql = translate(
+            &plan("in:events !device_uid:\"agent-edge-01\" time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated device_uid")
+        .sql;
+        let expected_guarded = format!("(({subject_guard}) {observer_clause}");
+        assert!(negated_sql.contains(" AND NOT (("), "{negated_sql}");
+        assert!(negated_sql.contains(&expected_guarded), "{negated_sql}");
+
+        // Explicit agent_id queries remain unguarded so observer lookups see every event.
+        let agent_sql = translate(
+            &plan("in:events agent_id:\"agent-edge-01\" time:last_1h"),
+            "serviceradar",
+            None,
+        )
+        .expect("agent_id")
+        .sql;
+        assert!(
+            agent_sql.contains(
+                "get_json_string(metadata, '$.\"service_radar\".\"agent_id\"') = 'agent-edge-01'"
+            ),
+            "{agent_sql}"
+        );
+        assert!(!agent_sql.contains("NULLIF(TRIM("), "{agent_sql}");
     }
 
     #[test]

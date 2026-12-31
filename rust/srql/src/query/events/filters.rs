@@ -56,12 +56,31 @@ const DEVICE_INVENTORY_ALIAS_EXPRESSIONS: &[&str] = &[
     "d.hostname",
     "d.name",
     "d.ip",
-    "d.agent_id",
     "d.metadata->>'sys_name'",
     "d.metadata->>'snmp_name'",
     "d.metadata->>'controller_name'",
     "d.metadata->>'unifi_device_id'",
     "d.metadata->>'device_id'",
+];
+const EVENT_OBSERVER_AGENT_EXPRESSIONS: &[&str] = &[
+    r#""ocsf_events"."metadata" #>> '{service_radar,agent_id}'"#,
+    r#""ocsf_events"."metadata" ->> 'agent_id'"#,
+    r#""ocsf_events"."unmapped" ->> 'agent_id'"#,
+];
+const EVENT_EXPLICIT_SUBJECT_EXPRESSIONS: &[&str] = &[
+    r#""ocsf_events"."device" ->> 'uid'"#,
+    r#""ocsf_events"."device" ->> 'id'"#,
+    r#""ocsf_events"."device" ->> 'name'"#,
+    r#""ocsf_events"."device" ->> 'hostname'"#,
+    r#""ocsf_events"."device" ->> 'ip'"#,
+    r#""ocsf_events"."metadata" #>> '{service_radar,device_uid}'"#,
+    r#""ocsf_events"."metadata" #>> '{service_radar,device_id}'"#,
+    r#""ocsf_events"."metadata" ->> 'device_uid'"#,
+    r#""ocsf_events"."metadata" ->> 'source_device_uid'"#,
+    r#""ocsf_events"."metadata" ->> 'device_id'"#,
+    r#""ocsf_events"."unmapped" ->> 'device_uid'"#,
+    r#""ocsf_events"."unmapped" ->> 'source_device_uid'"#,
+    r#""ocsf_events"."unmapped" ->> 'device_id'"#,
 ];
 
 pub(super) fn apply_filter<'a>(
@@ -635,6 +654,10 @@ fn apply_metadata_identity_filter<'a>(
         // a canonical lookup silently drops every pre-re-key / alias-keyed finding.
         if keys == EVENT_DEVICE_IDENTITY_KEYS {
             clauses.push(device_inventory_identity_clause(&value));
+            clauses.push(device_agent_identity_clause(&value));
+            clauses.push(event_observer_agent_fallback_clause(&sql_string_literal(
+                &value,
+            )));
         }
 
         // Legacy / free-text fallback: only widen to the non-indexable, leading-
@@ -750,6 +773,44 @@ fn canonical_device_identity_clause(value: &str) -> String {
 /// the device-detail panel lookup stay purely index-served.
 fn is_canonical_device_uid(value: &str) -> bool {
     value.starts_with("sr:")
+}
+
+fn event_subject_absent_clause() -> String {
+    EVENT_EXPLICIT_SUBJECT_EXPRESSIONS
+        .iter()
+        .map(|expr| format!("NULLIF(BTRIM({expr}), '') IS NULL"))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn event_observer_agent_fallback_clause(agent_expr: &str) -> String {
+    let agent_match = EVENT_OBSERVER_AGENT_EXPRESSIONS
+        .iter()
+        .map(|expr| format!("LOWER({expr}) = LOWER({agent_expr})"))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!(
+        "(({}) AND COALESCE(({agent_match}), FALSE))",
+        event_subject_absent_clause()
+    )
+}
+
+fn device_agent_identity_clause(value: &str) -> String {
+    let device_value = sql_string_literal(value);
+    format!(
+        "EXISTS (\
+           SELECT 1 \
+           FROM platform.ocsf_devices AS d \
+           WHERE (d.uid = {device_value} OR d.uid_alt = {device_value}) \
+             AND NULLIF(BTRIM(d.agent_id), '') IS NOT NULL \
+             AND (\
+               \"ocsf_events\".\"metadata\" #>> '{{service_radar,device_uid}}' = d.agent_id \
+               OR \"ocsf_events\".\"device\" ->> 'uid' = d.agent_id \
+               OR {}\
+             )\
+         )",
+        event_observer_agent_fallback_clause("d.agent_id")
+    )
 }
 
 fn device_inventory_identity_clause(value: &str) -> String {
