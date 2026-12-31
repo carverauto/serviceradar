@@ -61,7 +61,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   @spec write_rows([map()]) :: :ok
   def write_rows(rows) when is_list(rows) do
     actor = SystemActor.system(:device_snmp_fact_writer)
-    {synthetic_rows, snmp_fact_rows} = Enum.split_with(rows, &HardwareTelemetryProjector.synthetic_telemetry_row?/1)
+
+    {synthetic_rows, snmp_fact_rows} =
+      Enum.split_with(rows, &HardwareTelemetryProjector.synthetic_telemetry_row?/1)
 
     case valid_snmp_facts(snmp_fact_rows, actor) do
       [] ->

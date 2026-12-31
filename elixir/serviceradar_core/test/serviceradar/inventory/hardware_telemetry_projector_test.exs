@@ -112,11 +112,19 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
 
     proj = HardwareTelemetryProjector.build_projections(rows)
 
-    assert [%{device_uid: "sr:leaf-lon1-01", uptime_seconds: 3600, last_reboot_at: ~U[2026-12-31 11:00:00Z]}] =
+    assert [
+             %{
+               device_uid: "sr:leaf-lon1-01",
+               uptime_seconds: 3600,
+               last_reboot_at: ~U[2026-12-31 11:00:00Z]
+             }
+           ] =
              proj.uptimes
 
     assert [%{name: "Chassis", entity_class: "chassis", is_fru: true}] = proj.entities
-    assert [%{sensor_index: "102", sensor_class: "temperature", value: 31.5, status: "ok"}] = proj.sensors
+
+    assert [%{sensor_index: "102", sensor_class: "temperature", value: 31.5, status: "ok"}] =
+             proj.sensors
 
     assert [tx] = proj.transceivers
     assert_in_delta tx.rx_power_dbm, -6.5, 0.001

@@ -183,8 +183,11 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
     temp = to_float(get_field(attrs, :temp_c))
     temp_health = eval_temp(temp, thresholds.temp_high_warn, thresholds.temp_high_alarm)
 
-    worst_rx_lane = pick_worst_direction_lane(evaluated_lanes, "rx_power_dbm", "rx_margin_db", "rx_health")
-    worst_tx_lane = pick_worst_direction_lane(evaluated_lanes, "tx_power_dbm", "tx_margin_db", "tx_health")
+    worst_rx_lane =
+      pick_worst_direction_lane(evaluated_lanes, "rx_power_dbm", "rx_margin_db", "rx_health")
+
+    worst_tx_lane =
+      pick_worst_direction_lane(evaluated_lanes, "tx_power_dbm", "tx_margin_db", "tx_health")
 
     rx_margin =
       if worst_rx_lane,

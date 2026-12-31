@@ -50,7 +50,16 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
           "font-medium",
           margin_text_class(@margin_db)
         ]}>
-          {format_margin(@margin_db, @value, @low_warn, @low_alarm, @high_warn, @high_alarm, @low_margin, @high_margin)}
+          {format_margin(
+            @margin_db,
+            @value,
+            @low_warn,
+            @low_alarm,
+            @high_warn,
+            @high_alarm,
+            @low_margin,
+            @high_margin
+          )}
         </span>
       </div>
       <div class="relative h-2 w-full rounded-full bg-sr-subtle overflow-hidden border border-sr-line/60">

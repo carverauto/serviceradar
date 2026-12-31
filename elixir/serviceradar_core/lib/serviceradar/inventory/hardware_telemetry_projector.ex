@@ -182,7 +182,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           }
 
           Map.update(acc, entry.device_uid, entry, fn prev ->
-            if DateTime.compare(entry.observed_at, prev.observed_at) != :lt, do: entry, else: prev
+            if DateTime.before?(entry.observed_at, prev.observed_at), do: prev, else: entry
           end)
         else
           acc
@@ -199,8 +199,9 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   defp persist_uptimes(uptimes) do
     Enum.each(uptimes, fn %{device_uid: uid, uptime_seconds: secs, last_reboot_at: reboot} ->
       Repo.within_savepoint("device_uptime_update", fn ->
-        from(d in Device, where: d.uid == ^uid and is_nil(d.deleted_at))
-        |> Repo.update_all(set: [uptime_seconds: secs, last_reboot_at: reboot])
+        Repo.update_all(from(d in Device, where: d.uid == ^uid and is_nil(d.deleted_at)),
+          set: [uptime_seconds: secs, last_reboot_at: reboot]
+        )
       end)
     end)
   rescue
@@ -221,44 +222,43 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         device_uid = row[:device_id]
         ts = row[:timestamp] || DateTime.utc_now()
 
-        cond do
-          oid == OpticalMetrics.resource_subject_prefix() <> ":hardware.entity.present" ->
-            m = envelope_meta(meta)
-            idx = m["entity_index"] || meta["oid_index"]
+        if oid == OpticalMetrics.resource_subject_prefix() <> ":hardware.entity.present" do
+          m = envelope_meta(meta)
+          idx = m["entity_index"] || meta["oid_index"]
 
-            if is_binary(idx) and idx != "" do
-              ent = %{
-                device_uid: device_uid,
-                entity_index: idx,
-                parent_index: blank_to_nil(m["parent_index"]),
-                name: blank_to_nil(m["name"]) || "entity-#{idx}",
-                description: blank_to_nil(m["description"]),
-                entity_class: blank_to_nil(m["entity_class"]) || "other",
-                vendor: blank_to_nil(m["vendor"]),
-                model_name: blank_to_nil(m["model_name"]),
-                serial_number: blank_to_nil(m["serial_number"]),
-                hardware_rev: blank_to_nil(m["hardware_rev"]),
-                firmware_rev: blank_to_nil(m["firmware_rev"]),
-                software_rev: blank_to_nil(m["software_rev"]),
-                is_fru: m["is_fru"] in [true, "true", "1"],
-                status: "ok",
-                last_observed_at: ts
-              }
+          if is_binary(idx) and idx != "" do
+            ent = %{
+              device_uid: device_uid,
+              entity_index: idx,
+              parent_index: blank_to_nil(m["parent_index"]),
+              name: blank_to_nil(m["name"]) || "entity-#{idx}",
+              description: blank_to_nil(m["description"]),
+              entity_class: blank_to_nil(m["entity_class"]) || "other",
+              vendor: blank_to_nil(m["vendor"]),
+              model_name: blank_to_nil(m["model_name"]),
+              serial_number: blank_to_nil(m["serial_number"]),
+              hardware_rev: blank_to_nil(m["hardware_rev"]),
+              firmware_rev: blank_to_nil(m["firmware_rev"]),
+              software_rev: blank_to_nil(m["software_rev"]),
+              is_fru: m["is_fru"] in [true, "true", "1"],
+              status: "ok",
+              last_observed_at: ts
+            }
 
-              {s_acc, [ent | e_acc]}
-            else
-              {s_acc, e_acc}
-            end
+            {s_acc, [ent | e_acc]}
+          else
+            {s_acc, e_acc}
+          end
+        else
+          case match_entity_oid(oid) do
+            {field, idx} ->
+              val = raw_string(meta, row[:value])
 
-          true ->
-            case match_entity_oid(oid) do
-              {field, idx} ->
-                val = raw_string(meta, row[:value])
-
-                updated =
-                  Map.update(
-                    s_acc,
-                    {device_uid, idx},
+              updated =
+                Map.update(
+                  s_acc,
+                  {device_uid, idx},
+                  apply_entity_field(
                     %{
                       device_uid: device_uid,
                       entity_index: idx,
@@ -266,20 +266,22 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                       is_fru: false,
                       status: "ok",
                       last_observed_at: ts
-                    }
-                    |> apply_entity_field(field, val),
-                    fn existing ->
-                      existing
-                      |> apply_entity_field(field, val)
-                      |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
-                    end
-                  )
+                    },
+                    field,
+                    val
+                  ),
+                  fn existing ->
+                    existing
+                    |> apply_entity_field(field, val)
+                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                  end
+                )
 
-                {updated, e_acc}
+              {updated, e_acc}
 
-              nil ->
-                {s_acc, e_acc}
-            end
+            nil ->
+              {s_acc, e_acc}
+          end
         end
       end)
 
@@ -294,8 +296,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         Map.put(ent, :name, name)
       end)
 
-    (snmp_entities ++ Enum.reverse(env_list))
-    |> Enum.uniq_by(&{&1.device_uid, &1.entity_index})
+    Enum.uniq_by(snmp_entities ++ Enum.reverse(env_list), &{&1.device_uid, &1.entity_index})
   end
 
   defp match_entity_oid(oid) do
@@ -362,40 +363,39 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         device_uid = row[:device_id]
         ts = row[:timestamp] || DateTime.utc_now()
 
-        cond do
-          String.starts_with?(oid, sensor_prefix) ->
-            m = envelope_meta(meta)
-            idx = m["sensor_index"] || meta["oid_index"]
-            val = parse_float(meta["raw_value"]) || parse_float(row[:value])
+        if String.starts_with?(oid, sensor_prefix) do
+          m = envelope_meta(meta)
+          idx = m["sensor_index"] || meta["oid_index"]
+          val = parse_float(meta["raw_value"]) || parse_float(row[:value])
 
-            if is_binary(idx) and idx != "" and is_number(val) do
-              sensor = %{
-                device_uid: device_uid,
-                sensor_index: idx,
-                entity_index: blank_to_nil(m["entity_index"]),
-                name: blank_to_nil(m["name"]) || "sensor-#{idx}",
-                sensor_class: blank_to_nil(m["sensor_class"]) || "other",
-                value: val,
-                unit: blank_to_nil(m["unit"]),
-                status: normalize_sensor_status(m["status"]),
-                source: blank_to_nil(m["source"]) || "snmp",
-                last_observed_at: ts
-              }
+          if is_binary(idx) and idx != "" and is_number(val) do
+            sensor = %{
+              device_uid: device_uid,
+              sensor_index: idx,
+              entity_index: blank_to_nil(m["entity_index"]),
+              name: blank_to_nil(m["name"]) || "sensor-#{idx}",
+              sensor_class: blank_to_nil(m["sensor_class"]) || "other",
+              value: val,
+              unit: blank_to_nil(m["unit"]),
+              status: normalize_sensor_status(m["status"]),
+              source: blank_to_nil(m["source"]) || "snmp",
+              last_observed_at: ts
+            }
 
-              {s_acc, [sensor | e_acc]}
-            else
-              {s_acc, e_acc}
-            end
+            {s_acc, [sensor | e_acc]}
+          else
+            {s_acc, e_acc}
+          end
+        else
+          case match_sensor_oid(oid) do
+            {field, idx} ->
+              raw_val = raw_string(meta, row[:value])
 
-          true ->
-            case match_sensor_oid(oid) do
-              {field, idx} ->
-                raw_val = raw_string(meta, row[:value])
-
-                updated =
-                  Map.update(
-                    s_acc,
-                    {device_uid, idx},
+              updated =
+                Map.update(
+                  s_acc,
+                  {device_uid, idx},
+                  Map.put(
                     %{
                       device_uid: device_uid,
                       sensor_index: idx,
@@ -403,20 +403,22 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                       precision: 0,
                       status: "unknown",
                       last_observed_at: ts
-                    }
-                    |> Map.put(field, raw_val),
-                    fn existing ->
-                      existing
-                      |> Map.put(field, raw_val)
-                      |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
-                    end
-                  )
+                    },
+                    field,
+                    raw_val
+                  ),
+                  fn existing ->
+                    existing
+                    |> Map.put(field, raw_val)
+                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                  end
+                )
 
-                {updated, e_acc}
+              {updated, e_acc}
 
-              nil ->
-                {s_acc, e_acc}
-            end
+            nil ->
+              {s_acc, e_acc}
+          end
         end
       end)
 
@@ -451,8 +453,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         end
       end)
 
-    (snmp_sensors ++ Enum.reverse(env_list))
-    |> Enum.uniq_by(&{&1.device_uid, &1.sensor_index})
+    Enum.uniq_by(snmp_sensors ++ Enum.reverse(env_list), &{&1.device_uid, &1.sensor_index})
   end
 
   defp match_sensor_oid(oid) do
@@ -555,11 +556,13 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     end
   end
 
-  defp apply_gnmi_metric(tx, "gnmi.transceiver.rx_power", val, lane, _sev) when is_integer(lane) do
+  defp apply_gnmi_metric(tx, "gnmi.transceiver.rx_power", val, lane, _sev)
+       when is_integer(lane) do
     put_lane_reading(tx, lane, "rx_power_dbm", val)
   end
 
-  defp apply_gnmi_metric(tx, "gnmi.transceiver.tx_power", val, lane, _sev) when is_integer(lane) do
+  defp apply_gnmi_metric(tx, "gnmi.transceiver.tx_power", val, lane, _sev)
+       when is_integer(lane) do
     put_lane_reading(tx, lane, "tx_power_dbm", val)
   end
 
@@ -897,8 +900,11 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                   Map.update(
                     a_acc,
                     {device_uid, idx},
-                    %{device_uid: device_uid, idx: idx, last_observed_at: ts}
-                    |> Map.put(field, raw_val),
+                    Map.put(
+                      %{device_uid: device_uid, idx: idx, last_observed_at: ts},
+                      field,
+                      raw_val
+                    ),
                     fn cur ->
                       cur
                       |> Map.put(field, raw_val)
@@ -953,8 +959,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         }
       end)
 
-    (arista_resources ++ Enum.reverse(direct_list))
-    |> Enum.uniq_by(&{&1.device_uid, &1.resource_key})
+    Enum.uniq_by(arista_resources ++ Enum.reverse(direct_list), &{&1.device_uid, &1.resource_key})
   end
 
   defp match_arista_oid(oid) do
@@ -1114,7 +1119,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   end
 
   defp later_dt(%DateTime{} = a, %DateTime{} = b) do
-    if DateTime.compare(a, b) == :lt, do: b, else: a
+    if DateTime.before?(a, b), do: b, else: a
   end
 
   defp later_dt(nil, b), do: b

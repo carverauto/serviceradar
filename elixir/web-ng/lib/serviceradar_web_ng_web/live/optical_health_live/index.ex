@@ -71,8 +71,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   end
 
   @impl true
-  def handle_event("switch_tab", %{"tab" => tab}, socket)
-      when tab in ["triage", "list", "fleet_map"] do
+  def handle_event("switch_tab", %{"tab" => tab}, socket) when tab in ["triage", "list", "fleet_map"] do
     {:noreply, assign(socket, :active_tab, tab)}
   end
 

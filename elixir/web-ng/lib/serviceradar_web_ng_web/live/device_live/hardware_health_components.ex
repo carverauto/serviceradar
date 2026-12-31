@@ -29,7 +29,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
 
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
         <div class="text-[11px] uppercase tracking-wider text-sr-muted">CVEs, KEV &amp; EPSS</div>
-        <div :if={is_map(@cve_summary)} class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono">
+        <div
+          :if={is_map(@cve_summary)}
+          class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono"
+        >
           <span class="rounded border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
             C:{@cve_summary[:critical] || 0}
           </span>

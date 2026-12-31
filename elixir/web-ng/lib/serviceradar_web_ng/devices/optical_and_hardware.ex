@@ -115,10 +115,9 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   @doc "Returns optical transceivers, health summary, and bounded 24h/multi-month history for one device."
   @spec device_optical_health(term(), String.t(), map(), keyword()) ::
           {:ok, map()} | {:error, term()}
-  def device_optical_health(scope, device_uid, params \\ %{}, opts \\ [])
-      when is_binary(device_uid) do
+  def device_optical_health(scope, device_uid, params \\ %{}, opts \\ []) when is_binary(device_uid) do
     srql_module = Keyword.get(opts, :srql_module, default_srql_module())
-    history_days = (params["history_days"] || params[:history_days] || 90) |> parse_days(90)
+    history_days = parse_days(params["history_days"] || params[:history_days] || 90, 90)
     include_history? = parse_bool_param(params["include_history"], true)
 
     with {:ok, scope} <- authorize_view(scope),
@@ -195,8 +194,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   @doc "Returns bounded multi-month optical RX attenuation trend history from the active telemetry reader."
   @spec transceiver_history(term(), String.t(), String.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
-  def transceiver_history(scope, device_uid, if_name, opts \\ [])
-      when is_binary(device_uid) and is_binary(if_name) do
+  def transceiver_history(scope, device_uid, if_name, opts \\ []) when is_binary(device_uid) and is_binary(if_name) do
     with {:ok, scope} <- authorize_view(scope) do
       days = opts |> Keyword.get(:days, 90) |> parse_days(90)
       srql_module = Keyword.get(opts, :srql_module, default_srql_module())
@@ -570,15 +568,15 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
           []
       end
 
-    if sysmon_cores != [] do
-      sysmon_cores
-    else
+    if sysmon_cores == [] do
       resources
       |> Enum.filter(&(&1.category == "cpu"))
       |> Enum.map(fn r ->
         pct = if is_number(r.utilization_pct), do: Float.round(r.utilization_pct * 1.0, 1), else: 0.0
         %{label: r.name, current_pct: pct, series: [pct]}
       end)
+    else
+      sysmon_cores
     end
   end
 

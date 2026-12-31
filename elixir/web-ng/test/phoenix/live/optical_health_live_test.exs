@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
   @moduletag :db_free
 
   defmodule FakeSRQL do
+    @moduledoc false
     def query(query, opts) do
       pid = Process.get(:fake_srql_pid)
       if pid, do: send(pid, {:srql_query, query, opts})
