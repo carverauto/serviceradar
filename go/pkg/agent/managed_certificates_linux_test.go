@@ -562,7 +562,7 @@ func TestManagedCertificatesInstallBMPIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != tc.unit || f.operations[0].operation != "restart" || f.operations[0].owner != "serviceradar" {
+			if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != tc.unit || f.operations[0].operation != "restart" || f.operations[0].owner != managedCertificateServiceRadarOwner {
 				t.Fatalf("%s activation did not use its packaged service: %+v", tc.service, f.operations)
 			}
 			keyInfo, err := os.Stat(result.Files["client"].KeyPath)
@@ -574,11 +574,11 @@ func TestManagedCertificatesInstallBMPIdentity(t *testing.T) {
 }
 
 func TestManagedCertificateOwnerFallback(t *testing.T) {
-	srUser := &user.User{Uid: "1001", Username: "serviceradar"}
+	srUser := &user.User{Uid: "1001", Username: managedCertificateServiceRadarOwner}
 	natsUser := &user.User{Uid: "1002", Username: "nats"}
-	srGroup := &user.Group{Gid: "2001", Name: "serviceradar"}
+	srGroup := &user.Group{Gid: "2001", Name: managedCertificateServiceRadarOwner}
 	lookupGroup := func(name string) (*user.Group, error) {
-		if name != "serviceradar" {
+		if name != managedCertificateServiceRadarOwner {
 			return nil, user.UnknownGroupError(name)
 		}
 		return srGroup, nil
@@ -598,7 +598,7 @@ func TestManagedCertificateOwnerFallback(t *testing.T) {
 
 	t.Run("nats user missing falls back to serviceradar", func(t *testing.T) {
 		uid, gid, err := lookupManagedCertificateOwner("nats", func(name string) (*user.User, error) {
-			if name == "serviceradar" {
+			if name == managedCertificateServiceRadarOwner {
 				return srUser, nil
 			}
 			return nil, user.UnknownUserError(name)

@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	managedCertificateMaxRequest       = 256 * 1024
-	managedServiceNATSLeaf             = "nats-leaf"
-	managedRoleLocalServer             = "local_server"
-	managedCertificateUpdaterWaitDelay = 3 * time.Second
+	managedCertificateMaxRequest        = 256 * 1024
+	managedServiceNATSLeaf              = "nats-leaf"
+	managedRoleLocalServer              = "local_server"
+	managedCertificateServiceRadarOwner = "serviceradar"
+	managedCertificateUpdaterWaitDelay  = 3 * time.Second
 )
 
 func configureManagedCertificateUpdaterCancel(cmd *exec.Cmd) {
@@ -65,7 +66,7 @@ func managedAdapter(service string) (managedCertificateAdapter, error) {
 		return managedCertificateAdapter{
 			unit:      "serviceradar-" + service + ".service",
 			operation: "restart",
-			owner:     "serviceradar",
+			owner:     managedCertificateServiceRadarOwner,
 			keyMode:   0400,
 			roles:     []string{"client"},
 		}, nil
@@ -220,13 +221,13 @@ func lookupManagedCertificateOwner(name string, lookupUser func(string) (*user.U
 		if name == "nats" && errors.As(err, &unknownUser) {
 			// Hosts running only the nats-leaf native add-on do not install the
 			// retired serviceradar-nats package or its nats OS user.
-			u, err = lookupUser("serviceradar")
+			u, err = lookupUser(managedCertificateServiceRadarOwner)
 		}
 		if err != nil {
 			return 0, 0, err
 		}
 	}
-	g, err := lookupGroup("serviceradar")
+	g, err := lookupGroup(managedCertificateServiceRadarOwner)
 	if err != nil {
 		return 0, 0, err
 	}
