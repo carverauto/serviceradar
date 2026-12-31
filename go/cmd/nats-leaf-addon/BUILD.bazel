@@ -1,0 +1,53 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "serviceradar-nats-leaf-addon_lib",
+    srcs = [
+        "config.go",
+        "health.go",
+        "launcher.go",
+        "main.go",
+        "render.go",
+        "runtime.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/nats-leaf-addon",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//go/pkg/addon",
+        "//go/pkg/addon/sdk",
+    ],
+)
+
+go_binary(
+    name = "serviceradar-nats-leaf-addon",
+    embed = [":serviceradar-nats-leaf-addon_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "serviceradar-nats-leaf-addon_test",
+    srcs = ["launcher_test.go"],
+    embed = [":serviceradar-nats-leaf-addon_lib"],
+    deps = [
+        "//go/pkg/addon",
+    ],
+)
+
+go_test(
+    name = "serviceradar-nats-leaf-addon_integration_test",
+    size = "medium",
+    srcs = ["nats_integration_test.go"],
+    data = ["@nats_server_linux_amd64//:nats_server"],
+    embed = [":serviceradar-nats-leaf-addon_lib"],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    x_defs = {
+        "github.com/carverauto/serviceradar/go/cmd/nats-leaf-addon.testNATSBinaryRlocation": "$(rlocationpath @nats_server_linux_amd64//:nats_server)",
+    },
+    deps = [
+        "//go/pkg/addon",
+        "@io_bazel_rules_go//go/runfiles",
+    ],
+)

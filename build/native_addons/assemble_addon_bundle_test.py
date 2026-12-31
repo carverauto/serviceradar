@@ -137,6 +137,64 @@ class AssembleAddonBundleTest(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("expected linux/amd64 ELF machine 62, got 183", result.stderr)
 
+    def test_per_arch_entries_pack_matching_binary_with_mode_0755(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            launcher_amd64 = tmp / "demo-amd64"
+            launcher_arm64 = tmp / "demo-arm64"
+            aux_amd64 = tmp / "aux-amd64"
+            aux_arm64 = tmp / "aux-arm64"
+            launcher_amd64.write_bytes(fake_elf64(62))
+            launcher_arm64.write_bytes(fake_elf64(183))
+            aux_amd64.write_bytes(fake_elf64(62) + b"amd64-aux")
+            aux_arm64.write_bytes(fake_elf64(183) + b"arm64-aux")
+
+            args, bundle, _sha, _metadata, tarball_amd64 = self.base_args(tmp, launcher_amd64)
+            tarball_arm64 = tmp / "demo.linux.arm64.tar.gz"
+            args.extend([
+                "--artifact",
+                f"linux/arm64=bin/linux/arm64/demo-addon={launcher_arm64}",
+                "--tarball",
+                f"linux/arm64={tarball_arm64}",
+                "--per-arch-entry",
+                f"linux/amd64=bin/linux/amd64/helper=0755={aux_amd64}",
+                "--per-arch-entry",
+                f"linux/arm64=bin/linux/arm64/helper=0755={aux_arm64}",
+            ])
+            subprocess.run(args, check=True)
+
+            with zipfile.ZipFile(bundle) as zf:
+                self.assertEqual(zf.read("bin/linux/amd64/helper"), aux_amd64.read_bytes())
+                self.assertEqual(zf.read("bin/linux/arm64/helper"), aux_arm64.read_bytes())
+                self.assertEqual((zf.getinfo("bin/linux/amd64/helper").external_attr >> 16) & 0o777, 0o755)
+                self.assertEqual((zf.getinfo("bin/linux/arm64/helper").external_attr >> 16) & 0o777, 0o755)
+
+            for tarball, expected in ((tarball_amd64, aux_amd64.read_bytes()), (tarball_arm64, aux_arm64.read_bytes())):
+                with tarfile.open(tarball, "r:gz") as tf:
+                    self.assertEqual(sorted(tf.getnames()), ["addon.yaml", "config.schema.json", "demo-addon", "helper"])
+                    info = tf.getmember("helper")
+                    self.assertEqual(info.mode, 0o755)
+                    self.assertEqual(tf.extractfile(info).read(), expected)
+
+    def test_rejects_mismatched_executable_per_arch_entry(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            binary = tmp / "demo-addon"
+            wrong_aux = tmp / "helper"
+            binary.write_bytes(fake_elf64(62))
+            wrong_aux.write_bytes(fake_elf64(183))
+
+            args, bundle, _sha, _metadata, _tarball = self.base_args(tmp, binary)
+            args.extend([
+                "--per-arch-entry",
+                f"linux/amd64=bin/linux/amd64/helper=0755={wrong_aux}",
+            ])
+            result = subprocess.run(args, check=False, capture_output=True, text=True)
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("expected linux/amd64 ELF machine 62, got 183", result.stderr)
+            self.assertFalse(bundle.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

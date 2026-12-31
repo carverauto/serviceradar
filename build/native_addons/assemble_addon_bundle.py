@@ -30,6 +30,8 @@ def parse_args():
     parser.add_argument("--upload-signature-media-type", required=True)
     # Manifest/config files (mode 0644): archive_path=source_path
     parser.add_argument("--entry", action="append", default=[])
+    # Per-arch auxiliary files: os/arch=archive_path=mode=source_path
+    parser.add_argument("--per-arch-entry", action="append", default=[])
     # Per-arch executables (mode 0755): os/arch=archive_path=source_path
     parser.add_argument("--artifact", action="append", default=[])
     # Per-arch pushed-artifact tarball outputs: os/arch=out_path
@@ -45,6 +47,23 @@ def normalize_entries(raw_entries):
             raise ValueError(f"invalid --entry value: {raw}")
         members.append((archive_path, Path(source_path), False))
     return members
+
+
+def normalize_per_arch_entries(raw_entries):
+    entries = []
+    for raw in raw_entries:
+        platform, sep, rest = raw.partition("=")
+        if not sep:
+            raise ValueError(f"invalid --per-arch-entry value: {raw}")
+        archive_path, sep2, rest2 = rest.partition("=")
+        if not sep2:
+            raise ValueError(f"invalid --per-arch-entry value: {raw}")
+        mode_str, sep3, source_path = rest2.partition("=")
+        if not sep3 or mode_str not in {"0644", "0755"}:
+            raise ValueError(f"invalid --per-arch-entry value: {raw}")
+        os_name, _, arch = platform.partition("/")
+        entries.append((os_name, arch, archive_path, int(mode_str, 8), Path(source_path)))
+    return entries
 
 
 def normalize_artifacts(raw_artifacts):
@@ -85,12 +104,24 @@ def _deterministic_tarinfo(name: str, size: int, mode: int) -> tarfile.TarInfo:
     return info
 
 
-def write_tarball(out_path: Path, binary_name: str, binary_source: Path, file_members):
+def write_tarball(out_path: Path, binary_name: str, binary_source: Path, file_members, extra_members=()):
     """Produce a deterministic gzip tarball matching the agent's extractAddonTarball:
-    flat single-segment entries, the binary at 0755 and manifest/config/units at 0644."""
+    flat single-segment entries, the binary at 0755, manifest/config/units at 0644,
+    and per-arch auxiliary entries at their declared mode (0644 or 0755)."""
     members = [(binary_name, binary_source, 0o755)]
+    seen = {binary_name}
     for archive_path, source_path, _executable in file_members:
-        members.append((Path(archive_path).name, source_path, 0o644))
+        flat_name = Path(archive_path).name
+        if flat_name in seen:
+            raise ValueError(f"duplicate tarball member name: {flat_name}")
+        seen.add(flat_name)
+        members.append((flat_name, source_path, 0o644))
+    for archive_path, source_path, mode in extra_members:
+        flat_name = Path(archive_path).name
+        if flat_name in seen:
+            raise ValueError(f"duplicate tarball member name: {flat_name}")
+        seen.add(flat_name)
+        members.append((flat_name, source_path, mode))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     raw = io.BytesIO()
@@ -330,18 +361,26 @@ def main():
     metadata_path = Path(args.metadata_out)
 
     file_members = normalize_entries(args.entry)
+    per_arch_entries = normalize_per_arch_entries(args.per_arch_entry)
     artifacts = normalize_artifacts(args.artifact)
     tarballs = normalize_tarballs(args.tarball)
     binary_members = [
         (archive_path, source_path, True)
         for (_os, _arch, archive_path, source_path) in artifacts
     ]
-    members = file_members + binary_members
+    per_arch_members = [
+        (archive_path, source_path, mode == 0o755)
+        for (_os, _arch, archive_path, mode, source_path) in per_arch_entries
+    ]
+    members = file_members + per_arch_members + binary_members
 
     # Fail closed before producing any bundle output on an invalid manifest.
     validate_manifest(members)
     for os_name, arch, _archive_path, source_path in artifacts:
         validate_artifact_binary(os_name, arch, source_path)
+    for os_name, arch, _archive_path, mode, source_path in per_arch_entries:
+        if mode == 0o755:
+            validate_artifact_binary(os_name, arch, source_path)
 
     write_zip(bundle_path, members)
     digest = sha256_file(bundle_path)
@@ -350,15 +389,26 @@ def main():
     sha_path.parent.mkdir(parents=True, exist_ok=True)
     sha_path.write_text(f"{digest}\n", encoding="utf-8")
 
-    # Produce the per-arch pushed-artifact tarball (flat: binary + manifest/config/units)
-    # the agent fetches and extracts; record its name + sha256 alongside the bare binary.
+    # Produce the per-arch pushed-artifact tarball (flat: binary + manifest/config/units
+    # + matching per-arch auxiliary files) the agent fetches and extracts; record its
+    # name + sha256 alongside the bare binary.
+    per_arch_by_platform = {}
+    for os_name, arch, archive_path, mode, source_path in per_arch_entries:
+        per_arch_by_platform.setdefault((os_name, arch), []).append((archive_path, source_path, mode))
+
     tarball_meta = {}
     for (os_name, arch, archive_path, source_path) in artifacts:
         out_path = tarballs.get((os_name, arch))
         if out_path is None:
             continue
         binary_name = Path(archive_path).name
-        write_tarball(out_path, binary_name, source_path, file_members)
+        write_tarball(
+            out_path,
+            binary_name,
+            source_path,
+            file_members,
+            extra_members=per_arch_by_platform.get((os_name, arch), ()),
+        )
         tarball_meta[(os_name, arch)] = (out_path.name, sha256_file(out_path))
 
     artifact_meta = []

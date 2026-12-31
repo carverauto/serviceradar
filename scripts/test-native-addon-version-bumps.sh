@@ -36,7 +36,9 @@ mkdir -p \
   "${fixture}/addons/flow-collector" \
   "${fixture}/addons/trapd" \
   "${fixture}/addons/log-collector" \
+  "${fixture}/addons/nats-leaf" \
   "${fixture}/addons/bumblebee-scan" \
+  "${fixture}/go/cmd/nats-leaf-addon" \
   "${fixture}/go/pkg/bumblebee" \
   "${fixture}/rust/rdp-adapter" \
   "${fixture}/rust/rdp-connector-probe" \
@@ -92,6 +94,27 @@ printf 'pub fn trapd() {}\n' >rust/trapd/src/lib.rs
 printf 'version: 0.1.0\n' >addons/log-collector/addon.yaml
 printf '[package]\nname = "serviceradar-log-collector-addon"\nversion = "0.1.0"\n' >rust/log-collector-addon/Cargo.toml
 printf 'pub fn log_collector() {}\n' >rust/log-collector/src/lib.rs
+printf 'version: 0.1.0\n' >addons/nats-leaf/addon.yaml
+printf 'package main\n' >go/cmd/nats-leaf-addon/main.go
+cat >MODULE.bazel <<'EOF'
+http_archive(
+    name = "unrelated_tool",
+    sha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+    urls = ["https://example.test/unrelated-1.0.tar.gz"],
+)
+
+http_archive(
+    name = "nats_server_linux_amd64",
+    sha256 = "1111111111111111111111111111111111111111111111111111111111111111",
+    urls = ["https://example.test/nats-server-v2.14.0-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_server_linux_arm64",
+    sha256 = "2222222222222222222222222222222222222222222222222222222222222222",
+    urls = ["https://example.test/nats-server-v2.14.0-linux-arm64.tar.gz"],
+)
+EOF
 printf 'name: bumblebee-scan\nversion: 0.1.0\n' >addons/bumblebee-scan/addon.yaml
 printf 'package bumblebee\n' >go/pkg/bumblebee/runner.go
 printf 'pub trait Addon {}\n' >rust/addon-sdk/src/lib.rs
@@ -391,5 +414,37 @@ for source in rust/jetstream-push/tests/protocol.rs rust/jetstream-push/benches/
 done
 git commit -qm "exercise publisher without changing the runtime"
 scripts/check-native-addon-version-bumps.sh "${tests_base}" HEAD >/dev/null
+
+# nats-leaf launcher changes and MODULE.bazel nats_server_linux_* updates both
+# require bumping addons/nats-leaf/addon.yaml, while unrelated MODULE.bazel
+# archives do not.
+nats_base="$(git rev-parse HEAD)"
+sed -i.bak 's/unrelated-1.0/unrelated-1.1/' MODULE.bazel && rm -f MODULE.bazel.bak
+git add MODULE.bazel
+git commit -qm "change unrelated MODULE.bazel archive"
+scripts/check-native-addon-version-bumps.sh "${nats_base}" HEAD >/dev/null
+
+printf 'package main\n\nfunc changed() {}\n' >go/cmd/nats-leaf-addon/main.go
+git add go/cmd/nats-leaf-addon/main.go
+git commit -qm "change nats-leaf launcher without bumping"
+expect_failure \
+  "nats-leaf native add-on payload changed but addons/nats-leaf/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${nats_base}" HEAD
+printf 'package main\n' >go/cmd/nats-leaf-addon/main.go
+git add go/cmd/nats-leaf-addon/main.go
+git commit -qm "restore nats-leaf launcher"
+scripts/check-native-addon-version-bumps.sh "${nats_base}" HEAD >/dev/null
+
+sed -i.bak 's/v2\.14\.0-linux-arm64/v2.14.1-linux-arm64/' MODULE.bazel && rm -f MODULE.bazel.bak
+git add MODULE.bazel
+git commit -qm "bump nats_server_linux_arm64 without bumping nats-leaf manifest"
+expect_failure \
+  "nats-leaf native add-on payload changed but addons/nats-leaf/addon.yaml stayed at 0.1.0" \
+  scripts/check-native-addon-version-bumps.sh "${nats_base}" HEAD
+
+printf 'version: 0.1.1\n' >addons/nats-leaf/addon.yaml
+git add addons/nats-leaf/addon.yaml
+git commit -qm "bump nats-leaf manifest for nats-server update"
+scripts/check-native-addon-version-bumps.sh "${nats_base}" HEAD >/dev/null
 
 echo "native add-on version gate tests passed"

@@ -2391,6 +2391,22 @@ filegroup(
     ],
 )
 
+http_archive(
+    name = "nats_server_linux_arm64",
+    build_file_content = """
+filegroup(
+    name = "nats_server",
+    srcs = ["nats-server"],
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "ce7dc5f7d97b70dabc38b13157fed28d7d06227860676143c15c62c5c297996c",
+    strip_prefix = "nats-server-v2.14.0-linux-arm64",
+    urls = [
+        "https://github.com/nats-io/nats-server/releases/download/v2.14.0/nats-server-v2.14.0-linux-arm64.tar.gz",
+    ],
+)
+
 # --- CNPG extension sources ----------------------------------
 
 http_archive(
