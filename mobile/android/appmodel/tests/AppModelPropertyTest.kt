@@ -130,7 +130,11 @@ class AppModelPropertyTest {
                             (phone.state as? AppState.Failed)?.during == AppState.Step.Start
                     val isOnItsWayOut = chosen.id in app.removing.value
                     app.open(chosen.id)
-                    if (!isStarting && !isOnItsWayOut) assertEquals(AppState.Loading(chosen), phone.state)
+                    if (!isStarting && !isOnItsWayOut) {
+                        // A deliberate choice can leave the same loading screen visible.
+                        pageAtRestart = null
+                        assertEquals(AppState.Loading(chosen), phone.state)
+                    }
                 }
 
                 is Step.Remove -> list.getOrNull(step.index)?.let { app.remove(it.id) }
@@ -143,7 +147,7 @@ class AppModelPropertyTest {
 
                 is Step.Tap -> tap(step.button)
             }
-            val navigation = step is Step.Connect || step is Step.Open || step is Step.Remove ||
+            val navigation = step is Step.Connect || step is Step.Remove ||
                 (step is Step.Tap && step.button in listOf(Button.ADD, Button.BACK, Button.SIGN_OUT))
             if (navigation && before != phone.state) pageAtRestart = null
         }

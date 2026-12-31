@@ -7,6 +7,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -94,6 +95,85 @@ class InstallationsTest {
         phone.app.remove(first)
         assertEquals("operator@host02.example.com", phone.email)
         assertEquals(provisional, phone.state.installation?.id)
+    }
+
+    @Test
+    fun reselectingTheDisplayedInstallationKeepsTheDashboardOffline() = runTest {
+        val phone = phone()
+        val ready = phone.state as AppState.Ready
+        ready.screens.openSearch(Tab.DASHBOARDS)
+        val path = ready.screens.paths.value.getValue(Tab.DASHBOARDS)
+        other.isReachable = false
+
+        phone.app.chooseFromList(ready.installation.id)
+        assertEquals(ready, phone.settle())
+        assertEquals(path, (phone.state as AppState.Ready).screens.paths.value.getValue(Tab.DASHBOARDS))
+
+        phone.app.chooseFromList(phone.ids().first())
+        assertEquals("operator@host01.example.com", phone.email)
+    }
+
+    private fun reselectWithPendingSignIn(select: suspend Phone.(UUID, String) -> Unit) = runTest {
+        val phone = Phone(this, FakeInternet(host, other))
+        phone.app.start()
+        phone.settle()
+        val saved = phone.signInTo(host)
+        phone.app.addInstallation()
+        phone.app.connect(other.host)
+        assertTrue(phone.settle() is AppState.SignIn)
+        phone.app.signIn()
+        phone.settle()
+        val answer = other.approve(phone.openBrowser())
+
+        phone.restart()
+        phone.select(saved, answer)
+        assertNull(phone.storage.texts["pending"])
+        phone.restart()
+        phone.app.start()
+        phone.app.browserAnswered(answer)
+        assertEquals(saved, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("/oauth/token" !in other.paths)
+    }
+
+    @Test
+    fun reselectingAfterFailedStartupDiscardsPendingSignIn() = reselectWithPendingSignIn { saved, answer ->
+        host.isReachable = false
+        app.start()
+        assertEquals(Problem.OFFLINE, (settle() as AppState.Failed).failure.problem)
+
+        host.isReachable = true
+        storage.isReadOnly = true
+        app.chooseFromList(saved)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (settle() as AppState.Failed).failure.problem)
+        app.browserAnswered(answer)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (settle() as AppState.Failed).failure.problem)
+
+        storage.isReadOnly = false
+        app.retry()
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+    }
+
+    @Test
+    fun reselectingAfterStartupDiscardsPendingSignIn() = reselectWithPendingSignIn { saved, answer ->
+        app.start()
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+        app.chooseFromList(saved)
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+        assertNull(storage.texts["pending"])
+        app.browserAnswered(answer)
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
+    }
+
+    @Test
+    fun reselectingWhileLoadingDiscardsPendingSignIn() = reselectWithPendingSignIn { saved, answer ->
+        app.start()
+        val loading = app.state.first { it is AppState.Loading }
+        assertEquals(saved, loading.installation?.id)
+        app.chooseFromList(saved)
+        assertEquals(loading, state)
+        app.browserAnswered(answer)
+        assertEquals(loading, state)
+        assertEquals(saved, (settle() as AppState.Ready).installation.id)
     }
 
     @Test

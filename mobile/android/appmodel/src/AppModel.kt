@@ -160,6 +160,13 @@ class AppModel(
         if (known == null) check(input, address) else open(known.id)
     }
 
+    /** Re-selecting the current row keeps its screens unless it cancels a provisional sign-in. */
+    fun chooseFromList(id: UUID) {
+        val waiting = pending
+        val cancelsSignIn = waiting?.newAddress != null && waiting.installationId != id
+        if (shown.value.installation?.id != id || cancelsSignIn) open(id)
+    }
+
     /** Makes an installation the active one and shows it. */
     fun open(id: UUID) {
         if (!isStarted || id in removing.value) return

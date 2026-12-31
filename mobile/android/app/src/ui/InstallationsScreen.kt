@@ -55,7 +55,7 @@ fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit
                     isActive = installation.id == registry.activeId,
                     isBeingRemoved = installation.id in removing,
                     onOpen = {
-                        model.open(installation.id)
+                        model.chooseFromList(installation.id)
                         onClose()
                     },
                     onRemove = { toRemove = installation.id },
