@@ -83,20 +83,10 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
     refute encoded_diag =~ "down"
 
     reloaded = %{retained | diagnostics: Jason.decode!(encoded_diag)}
+    rolled = roll_snapshot(reloaded)
+    phrases = [raw, "[REDACTED] down", "blue team [REDACTED]", "blue [REDACTED] down", masked]
 
-    rolled = %{
-      reloaded
-      | diagnostics: IncidentGroup.reset_samples(reloaded, %{}, ~U[2026-01-01 00:00:00Z])
-    }
-
-    for snapshot <- [retained, reloaded, rolled],
-        phrase <- [
-          raw,
-          "[REDACTED] down",
-          "blue team [REDACTED]",
-          "blue [REDACTED] down",
-          masked
-        ] do
+    for snapshot <- [retained, reloaded, rolled], phrase <- phrases do
       plain = "Received: #{phrase}. Keep blue, team, down, blue team, blue [REDACTED]."
       expected = "Received: #{masked}. Keep blue, team, down, blue team, blue [REDACTED]."
       json = Jason.encode!(%{"detail" => "Received: #{phrase}"})
@@ -186,42 +176,24 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
         ] do
       first = note_snapshot(raw, first_mask)
       second = %{first | group_values: %{"note" => second_mask}}
-
-      second_event = %{
-        attributes: %{"summary" => Jason.encode!(%{"detail" => "Seen: #{second_mask}"})}
-      }
-
-      {retained, _, fired} = IncidentGroup.remember(first, second, rule, second_event)
+      ev = %{attributes: %{"summary" => Jason.encode!(%{"detail" => "Seen: #{second_mask}"})}}
+      {retained, _, fired} = IncidentGroup.remember(first, second, rule, ev)
       assert retained.diagnostics["masked_group_fields"]["note"] == "[REDACTED]"
-
-      assert Record.render_template("{summary}", fired) ==
-               Jason.encode!(%{"detail" => "Seen: [REDACTED]"})
-
+      seen = Jason.encode!(%{"detail" => "Seen: [REDACTED]"})
+      assert Record.render_template("{summary}", fired) == seen
       encoded_diag = Jason.encode!(retained.diagnostics)
-      refute encoded_diag =~ "blue"
-      refute encoded_diag =~ "red"
-      refute encoded_diag =~ "green"
-
+      refute encoded_diag =~ "blue" or encoded_diag =~ "red" or encoded_diag =~ "green"
       reloaded = %{retained | diagnostics: Jason.decode!(encoded_diag)}
-
-      rolled = %{
-        reloaded
-        | diagnostics: IncidentGroup.reset_samples(reloaded, %{}, ~U[2026-01-01 00:00:00Z])
-      }
-
+      rolled = roll_snapshot(reloaded)
       escaped = ~S({"detail":"Received: unit \u0062lue red green today","load":1.00})
       expected_json = ~S({"detail":"Received: [REDACTED]","load":1.00})
 
       for snapshot <- [retained, reloaded, rolled] do
         plain = "Received: #{raw}. Keep unit [REDACTED], [REDACTED] today, and blue."
         expected = "Received: [REDACTED]. Keep unit [REDACTED], [REDACTED] today, and blue."
-
-        event = %{
-          message: plain,
-          attributes: %{"summary" => escaped, "nested" => Jason.encode!([escaped])}
-        }
-
-        {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, event)
+        attrs = %{"summary" => escaped, "nested" => Jason.encode!([escaped])}
+        ev = %{message: plain, attributes: attrs}
+        {^snapshot, _, output} = IncidentGroup.remember(snapshot, snapshot, rule, ev)
         assert output.message == expected
         assert Record.render_template("{summary}", output) == expected_json
         assert Record.render_template("{nested}", output) == Jason.encode!([expected_json])
@@ -297,13 +269,47 @@ defmodule ServiceRadar.Logging.SnmpGroupKeyTest do
     end
   end
 
-  defp note_snapshot(raw, masked) do
-    %{
+  test "public group values, diagnostics, and template overrides apply the combined projection" do
+    detail = "route red today"
+    masked = "route [REDACTED] today"
+    body = ~s(blue {"detail":"#{detail}"})
+    clean = ~s([REDACTED] {"detail":"#{masked}"})
+    fields = %{"body" => ~s([REDACTED] {"detail":"#{detail}"}), "snmp.detail" => masked}
+    original = %{"body" => body, "snmp.detail" => detail, "extra" => "Seen: #{detail}"}
+    want = %{"body" => clean, "snmp.detail" => masked, "extra" => "Seen: #{masked}"}
+    want_key = "body=#{clean}|snmp.detail=#{masked}|extra=Seen: #{masked}"
+    rule = %{group_by: ["body", "snmp.detail", "extra"]}
+
+    base = %{
+      group_key: "body=#{body}|snmp.detail=#{detail}|extra=Seen: #{detail}",
+      group_values: original,
+      diagnostics: %{"samples" => %{"cmd" => body}}
+    }
+
+    first = %{base | group_values: Map.merge(original, fields)}
+    {retained, copy1, out1} = IncidentGroup.remember(base, first, rule, %{body: fields["body"]})
+    {^retained, copy2, out2} = IncidentGroup.remember(retained, retained, rule, %{body: body})
+    assert retained.group_values == original
+
+    for {copy, out} <- [{copy1, out1}, {copy2, out2}] do
+      assert copy.group_values == want
+      assert copy.group_key == want_key
+      assert copy.diagnostics == %{"samples" => %{"cmd" => clean}}
+      assert out.body == clean
+      assert Record.render_template("{body}|{extra}", out) == "#{clean}|Seen: #{masked}"
+    end
+  end
+
+  defp roll_snapshot(snap) do
+    %{snap | diagnostics: IncidentGroup.reset_samples(snap, %{}, ~U[2026-01-01 00:00:00Z])}
+  end
+
+  defp note_snapshot(raw, masked),
+    do: %{
       group_key: "note=#{raw}",
       group_values: %{"note" => raw},
       diagnostics: %{"masked_group_fields" => %{"note" => masked}}
     }
-  end
 
   test "redacts the whole community in a group key by the trap that sent it" do
     communities =

@@ -40,15 +40,17 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
       {snapshot, copy, event}
     else
       snapshot = put_retained(snapshot, fields, ranges, original)
-      values = Map.merge(original, fields)
+      {forms, pairs} = alert_matchers(fields, ranges, original, changed)
+      values = project_group_values(original, fields, ranges, forms, pairs)
       {:ok, key, values} = Record.build_group(rule.group_by, %{attributes: values})
+      public_fields = masked_fields(original, values)
 
       copy =
         copy
         |> Map.merge(%{group_key: key, group_values: values})
-        |> Map.replace_lazy(:diagnostics, &mask_diagnostics(&1, fields, ranges, original))
+        |> Map.replace_lazy(:diagnostics, &mask_diagnostics(&1, forms, pairs))
 
-      {snapshot, copy, render(event, fields, ranges, original, changed)}
+      {snapshot, copy, render(event, public_fields, original, changed, forms, pairs)}
     end
   end
 
@@ -278,12 +280,32 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
 
   defp restored_fields(_, _), do: %{}
 
+  defp project_group_values(original, fields, ranges, forms, pairs) do
+    Map.new(original, fn {key, raw} ->
+      projected =
+        case Map.fetch(fields, key) do
+          {:ok, masked} ->
+            if Map.has_key?(ranges, key) and is_binary(raw) and raw != "" and
+                 String.valid?(raw) and is_binary(masked) do
+              apply_matchers(raw, forms, pairs)
+            else
+              apply_matchers(masked, forms, pairs)
+            end
+
+          :error ->
+            apply_matchers(raw, forms, pairs)
+        end
+
+      {key, projected}
+    end)
+  end
+
   # Templates resolve attributes first. Default messages read the body or
   # message directly, including when a later input repeats a known group value.
-  defp render(nil, _, _, _, _), do: nil
+  defp render(nil, _, _, _, _, _), do: nil
 
-  defp render(event, fields, ranges, original, changed) do
-    event = mask_copies(event, fields, ranges, original, changed)
+  defp render(event, fields, original, changed, forms, pairs) do
+    event = apply_matchers(event, forms, pairs)
     event = Map.put(event, :attributes, Map.merge(event[:attributes] || %{}, fields))
 
     Enum.reduce([:body, :message, "body", "message"], event, fn key, out ->
@@ -302,55 +324,47 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
     end)
   end
 
-  defp mask_diagnostics(diagnostics, fields, ranges, original) when is_map(diagnostics) do
-    {retained, rest} = Map.split(diagnostics, [@fields, @ranges])
-    Map.merge(mask_copies(rest, fields, ranges, original), retained)
+  defp mask_diagnostics(diagnostics, forms, pairs) when is_map(diagnostics) do
+    diagnostics
+    |> Map.drop([@fields, @ranges])
+    |> apply_matchers(forms, pairs)
   end
 
-  defp mask_diagnostics(diagnostics, _fields, _ranges, _original), do: diagnostics
+  defp mask_diagnostics(diagnostics, _forms, _pairs), do: diagnostics
 
   # One marker alone gives us no context. Retained ranges keep the exact
   # community boundaries even when combining partial masks hides the words.
-  defp mask_copies(value, fields, states, original, changed \\ %{}) do
-    {forms, pairs} =
-      fields
-      |> Enum.sort_by(fn {key, _masked} ->
-        if is_binary(original[key]), do: -byte_size(original[key]), else: 0
-      end)
-      |> Enum.reduce({[], []}, fn {key, masked}, {forms, pairs} ->
-        raw = original[key]
+  defp alert_matchers(fields, states, original, changed) do
+    Enum.reduce(fields, {[], []}, fn {key, masked}, {forms, pairs} ->
+      raw = original[key]
 
-        cond do
-          not (is_binary(raw) and raw != "" and is_binary(masked)) ->
-            {forms, pairs}
+      cond do
+        not (is_binary(raw) and raw != "" and is_binary(masked)) ->
+          {forms, pairs}
 
-          is_list(states[key]) and states[key] != [] ->
-            {[SnmpCopyForms.new(raw, states[key], false) | forms], pairs}
+        is_list(states[key]) and states[key] != [] ->
+          {[SnmpCopyForms.new(raw, states[key], false) | forms], pairs}
 
-          states[key] == :exact ->
-            extra =
-              case Map.get(changed, key) do
-                current when is_binary(current) and current != masked ->
-                  if partial_mask?(current), do: [{current, masked}], else: []
+        states[key] == :exact ->
+          extra =
+            case Map.get(changed, key) do
+              current when is_binary(current) and current != masked ->
+                if partial_mask?(current), do: [{current, masked}], else: []
 
-                _ ->
-                  []
-              end
+              _ ->
+                []
+            end
 
-            {forms, extra ++ [{raw, masked} | pairs]}
+          {forms, extra ++ [{raw, masked} | pairs]}
 
-          true ->
-            {forms, pairs}
-        end
-      end)
-
-    forms = Enum.reverse(forms)
-    pairs = Enum.reverse(pairs)
-
-    if forms == [] and pairs == [],
-      do: value,
-      else: mask_value(value, forms, pairs)
+        true ->
+          {forms, pairs}
+      end
+    end)
   end
+
+  defp apply_matchers(value, [], []), do: value
+  defp apply_matchers(value, forms, pairs), do: mask_value(value, forms, pairs)
 
   defp mask_value(value, forms, pairs) when is_binary(value) do
     if String.valid?(value),
