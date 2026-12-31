@@ -1,26 +1,67 @@
 # Synology Package Center trial
 
-This target wraps a trusted, checksummed ServiceRadar Compose release from
-the same source version. It is for fresh installations on x86_64 DSM 7.2.1-69057+
-with Container Manager 20.10.23-1432+. It does not migrate pre-existing
-Compose projects. By default, the SPK publishes only the web interface on
-loopback. The bundled agent updates with the stack image. To update the local
+Use the SPK for a fresh install on x86_64 DSM 7.2.1-69057+ with Container
+Manager 20.10.23-1432+. It does not migrate existing Compose projects.
+The default SPK publishes only the web interface on loopback port `18080`.
+The bundled agent updates with the stack image. To update the local
 agent through Agent Releases, choose the
 [native agent](#optional-native-agent-on-dsm) before installing. You can
 enable [remote agents](#optional-remote-agents) and
 [ingestion listeners](#optional-ingestion-listeners) independently.
-The result is unsigned. Do not disable DSM signature checks or change global
-trust settings to install it.
+The SPK has no DSM signature. Keep DSM signature checks and global trust
+settings intact.
+
+## Verify a download
+
+Choose a stable [GitHub release](https://github.com/carverauto/serviceradar/releases)
+and download these four files from its **Assets** into an empty directory
+on your workstation.
+
+- `ServiceRadar-<version>-0001.spk` and `ServiceRadar-<version>-0001.spk.sha256`
+- `SHA256SUMS` and `SHA256SUMS.sigstore.json`
+
+Use the version without the leading `v`. If the release has no SPK, as
+with v1.16.8, substitute `serviceradar-compose-<version>.tar.gz` and its
+`.tar.gz.sha256` file for the first pair. Only use releases that provide
+the signed checksums.
+
+Edit the first line below to name the exact download. For v1.16.8, use
+`asset=serviceradar-compose-1.16.8.tar.gz`. In the download directory, run
+[Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3+
+and `sha256sum` to verify the release signature and match both checksums.
+
+```sh
+asset='ServiceRadar-<version>-0001.spk'
+cosign verify-blob \
+  --key https://raw.githubusercontent.com/carverauto/serviceradar/staging/docs/cosign.pub \
+  --bundle SHA256SUMS.sigstore.json SHA256SUMS &&
+  line=$(sha256sum "$asset") &&
+  grep -Fxq "$line" SHA256SUMS &&
+  test "$line" = "$(cat "$asset.sha256")" &&
+  printf 'Verified %s\n' "$asset"
+```
+
+Stop unless the last line says `Verified` followed by the exact filename.
+The release signature covers `SHA256SUMS`, which lists the digest of the
+downloaded SPK or Compose archive. For a local build such as v1.16.8, only
+the input archive is covered. The locally generated sidecar checks the
+integrity of your build. A sidecar alone cannot verify the publisher.
+For a verified SPK download, skip to
+[Install and test](#install-and-test).
 
 ## Build
 
-Download the official Compose tarball and its .sha256 sidecar into the same
-directory. Verify the release signature on SHA256SUMS and the archive digest
-before packaging. The sidecar checks integrity only. Provide an absolute path.
+Build for a stable release without an SPK or to customize the package.
+DSM requires a numeric version, so prerelease suffixes are unsupported.
+[Verify the Compose archive](#verify-a-download) first. Use a source checkout
+at the matching release tag that includes the Synology builder. Put the
+archive and its `.sha256` file in the checkout root and run Bazel there.
+Omit `--config=remote` if you do not use the project's remote build service.
 
 ```sh
 bazel run --config=remote --platforms=@platforms//host //build/packaging/synology:spk -- \
-  "$PWD/serviceradar-compose-$(cat VERSION).tar.gz" --revision 1
+  "$PWD/serviceradar-compose-$(cat VERSION).tar.gz" --revision 1 &&
+  sha256sum -c "ServiceRadar-$(cat VERSION)-0001.spk.sha256"
 ```
 
 The builder writes the SPK and a SHA256 sidecar beside the archive. Use
@@ -53,8 +94,9 @@ need verification.
    Start ServiceRadar in Package Center. Monitor project tasks and verify
    bootstrap jobs complete successfully. Keep package logs private.
 3. From your workstation, run
-   `ssh -L 18080:127.0.0.1:18080 user@nas.example.com`. Open
-   <http://localhost:18080> and sign in as `root@localhost` with the password
+   `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 user@nas.example.com`.
+   Once <http://127.0.0.1:18080/health/ready> returns HTTP 200, open
+   <http://127.0.0.1:18080> and sign in as `root@localhost` with the password
    you chose in Package Center. The SSH account needs local forwarding to
    `127.0.0.1:18080`. Confirm the bundled agent connects, or follow the
    [native setup](#optional-native-agent-on-dsm) to enroll the companion.

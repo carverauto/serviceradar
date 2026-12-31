@@ -29,7 +29,7 @@ var errChecksumCoverage = errors.New("release checksum coverage is incomplete")
 // isInstallable reports whether an operator downloads and installs or runs the
 // file. Each installable is published with a sidecar.
 func isInstallable(name string) bool {
-	return hasAnySuffix(name, ".deb", ".rpm", ".pkg", ".msi", ".tar.gz")
+	return hasAnySuffix(name, ".deb", ".rpm", ".pkg", ".msi", ".spk", ".tar.gz")
 }
 
 // isAttestation reports whether the file is published beside an installable to

@@ -232,6 +232,11 @@ Before the GitHub release becomes public, verify that it contains:
 - `serviceradar-compose-<version>.tar.gz`, the standalone Compose project
   built by `//docker/compose:release_archive` with its
   [installation guide](../docker/compose/self-hosted.md)
+- for stable releases, `ServiceRadar-<version>-0001.spk` built from the same
+  archive by `//build/packaging/synology:release_spk`. The [Synology evaluation
+  package](../build/packaging/synology/README.md) includes the bundled agent
+  and publishes only the loopback web port. The release signature covers the
+  checksum manifest. The SPK itself is unsigned by DSM.
 - the signed checksum manifest and all [required sidecars](#release-checksums)
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
@@ -271,7 +276,7 @@ the bundle.
 
 | Asset | Contents |
 | --- | --- |
-| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for each `.deb`, `.rpm`, `.pkg`, `.msi` and installable `.tar.gz` (agent, Terraform provider or Compose) |
+| `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for each `.deb`, `.rpm`, `.pkg`, `.msi`, `.spk` and installable `.tar.gz` (agent, Terraform provider or Compose) |
 | `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
@@ -282,7 +287,7 @@ The sidecar name is a contract with installers that discover a release. The
 one whose filename equals the last path segment of the package URL, so the
 filename inside the sidecar must stay the published asset name.
 
-The publisher refuses to continue in three places:
+The release process checks the upload plan and draft in four steps:
 
 1. Before the draft release is created or changed, it signs `SHA256SUMS`,
    hashes every file in the upload plan a second time and requires a matching
@@ -296,9 +301,16 @@ The publisher refuses to continue in three places:
 3. The `Verify uploaded release assets via GitHub API` step checks that the
    draft contains exactly one non-empty copy of the Compose archive, docs bundle, `SHA256SUMS`
    and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
-   sidecar for each installable.
+   sidecar for each installable. Stable releases require both the SPK and
+   its sidecar. Prereleases omit both downloads, including numeric versions
+   marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
+   from an earlier attempt block publication.
+4. Before publication, finalization rechecks the draft's prerelease flag and
+   expected SPK and sidecar set. It compares the asset IDs, sizes and available
+   digests of the checksum manifest, signature bundle and any expected SPK pair
+   with the values recorded in step 3.
 
-A failure in any of them leaves the release as a draft.
+A failed check blocks publication.
 
 `serviceradar-agent-release-manifest.json` and its `.sig` are not listed in
 `SHA256SUMS`. The manifest is written after the runtime archives are uploaded,

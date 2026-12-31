@@ -38,6 +38,13 @@ live configuration or credentials in test artifacts.
 
 ## Synology Package Center
 
+Build one evaluation SPK from the same Compose archive and version used by the
+stable release. Use the default bundled agent, revision 0001 and loopback-only
+web access. Check the package and its checksum before finalizing the draft.
+The signed checksum list authenticates the download. It does not grant a DSM
+package signature or imply Synology certification. Keep prerelease publication
+unchanged because DSM package versions require numeric components.
+
 Package the released Compose files under a single DSM project with an explicit
 Container Manager dependency and an unprivileged package account. Use the
 worker for project creation, start and stop. The initial trial targets fresh
