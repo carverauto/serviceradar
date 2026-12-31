@@ -2,9 +2,9 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   @moduledoc """
   Decodes a `serviceradar.netprobe.dpi.v1` payload into device observations.
 
-  Ported from `go/pkg/agent/netprobe/translator.go`
-  (`DpiEventToDiscoveredDevice`), whose output is pinned as golden fixtures so
-  this port can be SHOWN to be behavior-preserving.
+  Golden fixtures preserve the original Go translator's observation format.
+  See `DpiEventBatch.subject_ips` in `netprobe.proto` for endpoint selection
+  and compatibility with older producers.
 
   Registered `:enrichment_only`, and more emphatically than the fingerprint
   schema: a DPI event's natural subject is a 5-tuple, not a device, so the
@@ -16,7 +16,8 @@ defmodule ServiceRadar.Inventory.Discovery.Decoders.Dpi do
   when empty -- the Go translator builds them into the literal map with no
   delete-if-empty pass. Reproduced rather than tidied.
 
-  Emits OBSERVATIONS ONLY; identity is stamped by `DiscoveryIngestor`. See the
+  `DiscoveryIngestor` stamps identity on the returned observations. The decoder
+  also publishes OCSF Network Activity events for gNMI candidates. See the
   Fingerprint decoder for why `_alias_collector_ip` is deliberately not emitted.
   """
 

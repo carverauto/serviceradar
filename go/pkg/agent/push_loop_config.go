@@ -925,8 +925,7 @@ func (p *PushLoop) applyMapperConfig(configJSON []byte) {
 		Msg("Applied mapper config from gateway")
 }
 
-// stampCollectorIP records WHERE netprobe is running, for the payloads that
-// need a subject: DPI endpoint selection and the process snapshot.
+// stampCollectorIP identifies the host running netprobe.
 //
 // Extracted so it is testable. The rule it enforces is one line but easy to get
 // wrong: the address comes from getSourceIP(), never from config.HostIP.
