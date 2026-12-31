@@ -1117,6 +1117,7 @@ func (r *runner) snapshot() Status {
 	} else {
 		status.Capabilities = append([]string(nil), status.Capabilities...)
 	}
+	status.Details = coreaddon.CloneHealthDetails(status.Details)
 	return status
 }
 
@@ -1133,6 +1134,7 @@ func (r *runner) setState(state State, lastErr string) {
 	r.status.State = state
 	r.status.PID = 0
 	r.status.LastError = lastErr
+	r.status.Details = nil
 	if state != StateCircuitOpen {
 		r.circuitUntil = time.Time{}
 	}
@@ -1147,6 +1149,7 @@ func (r *runner) setRunning(pid int, version string, capabilities, advertised []
 	r.status.Capabilities = append([]string(nil), capabilities...)
 	r.advertised = append([]string(nil), advertised...)
 	r.status.DegradationReason = ""
+	r.status.Details = nil
 	r.status.LastStartedAt = time.Now().UTC()
 	r.status.LastExitedAt = time.Time{}
 	r.status.LastError = ""
@@ -1217,6 +1220,7 @@ func (r *runner) setHealthy(pid int, h coreaddon.Health) {
 	// Deliberately NOT taking h.Version: the delivered version set at start is
 	// authoritative (see startOnce), and a health report must not be able to walk it
 	// back to a stale self-reported string and stall the rollout gate.
+	r.status.Details = coreaddon.CloneHealthDetails(h.Details)
 	r.status.LastHealthAt = now
 	r.status.LastError = ""
 }
@@ -1227,6 +1231,7 @@ func (r *runner) setUnhealthy(pid int, lastErr string) {
 	r.status.State = StateUnhealthy
 	r.status.PID = pid
 	r.status.LastError = lastErr
+	r.status.Details = nil
 }
 
 func (r *runner) setExited(lastErr string) {
@@ -1235,6 +1240,7 @@ func (r *runner) setExited(lastErr string) {
 	r.status.PID = 0
 	r.status.LastExitedAt = time.Now().UTC()
 	r.status.LastError = lastErr
+	r.status.Details = nil
 }
 
 func (r *runner) circuitBreakerCoolingDown(now time.Time) bool {
@@ -1267,6 +1273,7 @@ func (r *runner) setCircuitOpen(lastErr string) {
 	r.status.LastExitedAt = time.Now().UTC()
 	r.status.LastError = lastErr
 	r.status.DegradationReason = lastErr
+	r.status.Details = nil
 }
 
 func (r *runner) recordRestart(err error) bool {

@@ -96,3 +96,44 @@ func TestToProtoStatusesEmpty(t *testing.T) {
 		t.Fatalf("expected nil for empty input")
 	}
 }
+
+const (
+	testDetailTrue  = "true"
+	testDetailFalse = "false"
+)
+
+func TestToProtoStatusesCopiesDetails(t *testing.T) {
+	srcDetails := map[string]string{
+		"jetstream_ready":    testDetailTrue,
+		"upstream_connected": testDetailFalse,
+		"store_dir":          "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+		"file_store_bytes":   "4096",
+		"memory_store_bytes": "2048",
+	}
+	out := ToProtoStatuses([]Status{
+		{
+			ID:      "nats-leaf",
+			State:   StateRunning,
+			Details: srcDetails,
+		},
+		{
+			ID:      "sample",
+			State:   StateRunning,
+			Details: map[string]string{},
+		},
+	})
+	if len(out) != 2 {
+		t.Fatalf("expected 2 statuses, got %d", len(out))
+	}
+	if out[0].GetDetails()["jetstream_ready"] != testDetailTrue || out[0].GetDetails()["store_dir"] != srcDetails["store_dir"] {
+		t.Fatalf("unexpected details on proto status: %v", out[0].GetDetails())
+	}
+	if out[1].GetDetails() != nil {
+		t.Fatalf("expected nil details for empty map, got %v", out[1].GetDetails())
+	}
+
+	srcDetails["jetstream_ready"] = testDetailFalse
+	if out[0].GetDetails()["jetstream_ready"] != testDetailTrue {
+		t.Fatalf("mutating source details mutated proto status: %v", out[0].GetDetails())
+	}
+}

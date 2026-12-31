@@ -121,6 +121,7 @@ message SidecarStatus {
   string apply_error = 10;       // Error from the latest failed apply/install/delivery attempt.
   string apply_disposition = 11; // Disposition of the latest failed apply attempt (permanent_failure | transient_failure).
   int64 apply_observed_at = 12;  // Unix nanoseconds, UTC when the apply failure was observed.
+  map<string, string> details = 13; // Bounded structured runtime health details reported by the add-on.
 }
 
 message ResultsResponse {

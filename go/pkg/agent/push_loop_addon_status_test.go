@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	agentaddon "github.com/carverauto/serviceradar/go/pkg/agent/addon"
+	agentnetprobe "github.com/carverauto/serviceradar/go/pkg/agent/netprobe"
 	"github.com/carverauto/serviceradar/go/pkg/agent/sidecar"
 	"github.com/carverauto/serviceradar/go/pkg/agent/updaterflags"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -407,6 +409,55 @@ func TestCapabilityStatusBoundsAndCountsOverflowAndUnknownValues(t *testing.T) {
 	}
 	if !strings.HasPrefix(sanitized[0].GetLastError(), "[overflow:") {
 		t.Fatalf("LastError = %q, want overflow marker", sanitized[0].GetLastError())
+	}
+}
+
+func TestCapabilityStatusForwardsAndBoundsSidecarDetails(t *testing.T) {
+	details := map[string]string{
+		"jetstream_ready":    "true",
+		"upstream_connected": "false",
+		"store_dir":          "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+		"file_store_bytes":   "4096",
+		"memory_store_bytes": "2048",
+		"":                   "empty-key-dropped",
+		strings.Repeat("k", maxSidecarDetailKeyBytes+1): "oversized-key-dropped",
+		"oversized_val": strings.Repeat("v", maxSidecarDetailValueBytes+1),
+	}
+	resp := buildAgentCapabilityStatusResponse(
+		[]string{"nats-leaf:v1"},
+		[]*proto.SidecarStatus{{
+			Name:    "addon:nats-leaf",
+			State:   string(agentaddon.StateRunning),
+			Details: details,
+		}},
+		false,
+		agentnetprobe.CorpusRevisions{},
+		capabilityStatusPayload{Status: capabilityStatusUnavailable},
+		0,
+	)
+
+	var decoded struct {
+		OverflowedValueCount int              `json:"overflowed_value_count"`
+		Sidecars             []map[string]any `json:"sidecars"`
+	}
+	if err := json.Unmarshal(resp.GetMessage(), &decoded); err != nil {
+		t.Fatalf("unmarshal capability payload: %v", err)
+	}
+	if decoded.OverflowedValueCount != 3 {
+		t.Fatalf("overflowed_value_count = %d, want 3", decoded.OverflowedValueCount)
+	}
+	if len(decoded.Sidecars) != 1 {
+		t.Fatalf("len(sidecars) = %d, want 1", len(decoded.Sidecars))
+	}
+	gotDetails, ok := decoded.Sidecars[0]["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected details object in sidecar JSON, got %#v", decoded.Sidecars[0]["details"])
+	}
+	if gotDetails["jetstream_ready"] != "true" || gotDetails["file_store_bytes"] != "4096" {
+		t.Fatalf("unexpected details in sidecar JSON: %v", gotDetails)
+	}
+	if len(gotDetails) != 5 {
+		t.Fatalf("len(gotDetails) = %d, want 5 (%v)", len(gotDetails), gotDetails)
 	}
 }
 

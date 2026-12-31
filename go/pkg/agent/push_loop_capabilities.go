@@ -165,8 +165,11 @@ type agentCapabilityStatusPayload struct {
 }
 
 const (
-	maxSidecarIdentifierBytes = 256
-	maxSidecarErrorBytes      = 65_536
+	maxSidecarIdentifierBytes  = 256
+	maxSidecarErrorBytes       = 65_536
+	maxSidecarDetailKeys       = 32
+	maxSidecarDetailKeyBytes   = 64
+	maxSidecarDetailValueBytes = 256
 )
 
 func (p *PushLoop) buildAgentCapabilityGatewayStatus(
@@ -327,6 +330,7 @@ func sanitizeSidecarStatusesForCapabilityReport(
 			DesiredVersion:  boundIdentifier(s.GetDesiredVersion()),
 			ApplyError:      boundError(s.GetApplyError()),
 			ApplyObservedAt: s.GetApplyObservedAt(),
+			Details:         boundSidecarDetails(s.GetDetails(), &overflowCount),
 		}
 
 		state := strings.TrimSpace(s.GetState())
@@ -349,6 +353,37 @@ func sanitizeSidecarStatusesForCapabilityReport(
 	}
 
 	return out, overflowCount, unknownCount
+}
+
+func boundSidecarDetails(src map[string]string, overflowCount *int) map[string]string {
+	if len(src) == 0 {
+		return nil
+	}
+
+	keys := make([]string, 0, len(src))
+	for k := range src {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	out := make(map[string]string, min(len(keys), maxSidecarDetailKeys))
+	for i, k := range keys {
+		if len(out) >= maxSidecarDetailKeys {
+			*overflowCount += len(keys) - i
+			break
+		}
+		v := src[k]
+		if k == "" || len(k) > maxSidecarDetailKeyBytes || len(v) > maxSidecarDetailValueBytes {
+			*overflowCount++
+			continue
+		}
+		out[k] = v
+	}
+
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func knownSidecarState(state string) bool {

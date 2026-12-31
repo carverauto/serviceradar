@@ -598,6 +598,45 @@ func TestSetHealthyReportsDegradedDistinctlyFromUnhealthy(t *testing.T) {
 	}
 }
 
+func TestSetHealthyCapturesAndClearsDetailsDefensively(t *testing.T) {
+	r := newRunner(Spec{ID: "nats-leaf"}, testConfig(t))
+	src := map[string]string{
+		"jetstream_ready":    testDetailTrue,
+		"upstream_connected": testDetailFalse,
+	}
+	r.setHealthy(42, coreaddon.Health{
+		Status:  coreaddon.HealthHealthy,
+		Details: src,
+	})
+	src["jetstream_ready"] = "mutated"
+
+	snap := r.snapshot()
+	if snap.Details["jetstream_ready"] != testDetailTrue || snap.Details["upstream_connected"] != testDetailFalse {
+		t.Fatalf("unexpected snapshot details: %v", snap.Details)
+	}
+	snap.Details["upstream_connected"] = "mutated"
+	if r.snapshot().Details["upstream_connected"] != testDetailFalse {
+		t.Fatal("mutating snapshot details affected runner state")
+	}
+
+	r.setUnhealthy(42, "probe timed out")
+	if r.snapshot().Details != nil {
+		t.Fatalf("expected details cleared on setUnhealthy, got %v", r.snapshot().Details)
+	}
+
+	r.setHealthy(42, coreaddon.Health{
+		Status:  coreaddon.HealthDegraded,
+		Details: map[string]string{"state": "degraded", "jetstream_ready": testDetailFalse},
+	})
+	if r.snapshot().Details["jetstream_ready"] != testDetailFalse {
+		t.Fatalf("expected degraded details captured, got %v", r.snapshot().Details)
+	}
+	r.setExited("exited")
+	if r.snapshot().Details != nil {
+		t.Fatalf("expected details cleared on setExited, got %v", r.snapshot().Details)
+	}
+}
+
 func TestRecordRestartOpensCircuitUntilRestartWindowExpires(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.RestartLimitPerMinute = 1

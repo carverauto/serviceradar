@@ -19,6 +19,7 @@ package addon
 import (
 	"math"
 
+	coreaddon "github.com/carverauto/serviceradar/go/pkg/addon"
 	"github.com/carverauto/serviceradar/proto"
 )
 
@@ -71,6 +72,7 @@ func ToProtoStatuses(statuses []Status) []*proto.SidecarStatus {
 			ApplyError:       status.ApplyError,
 			ApplyDisposition: status.ApplyDisposition,
 			ApplyObservedAt:  applyObservedAt,
+			Details:          coreaddon.CloneHealthDetails(status.Details),
 		})
 	}
 

@@ -407,7 +407,8 @@ func (l *Launcher) isProcessAliveLocked() bool {
 }
 
 func (l *Launcher) Health(ctx context.Context) (addon.Health, error) {
-	h, _ := l.HealthDetails(ctx)
+	h, details := l.HealthDetails(ctx)
+	h.Details = details
 	return h, nil
 }
 
