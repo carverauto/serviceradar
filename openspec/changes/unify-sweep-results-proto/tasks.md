@@ -1615,10 +1615,10 @@ change together with the requirements they implement.
   copy B yields AMBIGUOUS ALLOCATED SLOT (not COMMITTED, and not discarded) in
   both orderings; and no producer receipt is observable when any required copy or
   its directory metadata is not yet durable.
-  DONE in `go/pkg/edge/spool` (`evidence.go`, `resolve.go`, `recover.go`,
-  `spool.go`); their doc comments own the restart contract. Two evidence copies
-  live in their own files and directories, each entry carrying its generation and
-  a digest over its own bytes, and `combineViews` compares them: agreeing valid
+  DONE in `go/pkg/edge/spool`, whose doc comments own the restart contract.
+  Two evidence copies live in their own files and directories, each entry
+  carrying its generation and a digest over its own bytes, and `combineViews`
+  compares them: agreeing valid
   copies give the agreed state, any valid-copy disagreement is AMBIGUOUS whichever
   generation is higher, and an unreadable copy decides nothing. The producer
   receipt waits for the record, both copies, and their directory entries. On open
