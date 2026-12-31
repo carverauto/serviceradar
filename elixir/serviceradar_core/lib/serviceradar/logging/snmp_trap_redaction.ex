@@ -420,7 +420,10 @@ defmodule ServiceRadar.Logging.SnmpTrapRedaction do
 
   defp outside(ranges, text, snmp) do
     shown = Enum.flat_map(shown_texts(snmp), &:binary.matches(text, &1))
-    ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(TextMask.merge(shown))
+    # A JSON document identifies its own sensitive leaves. A whole-word
+    # match here could otherwise overwrite an equal BGP or operator value.
+    protected = TextMask.merge(shown ++ SnmpSerializedTrap.document_ranges(text))
+    ranges |> Enum.sort() |> Enum.dedup() |> reject_inside(protected)
   end
 
   # Both lists are in the order of the text, so a sender cannot make this slow.

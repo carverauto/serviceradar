@@ -27,6 +27,8 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   # The words of a custom trap rule, with the same characters.
   @words "it's a \"notice\" \\ \\n 100%_of \0 \u00fc\u6f22\u{1F389}; -- /* x */ for "
   @noon ~U[2026-01-05 12:00:00.123456Z]
+  @prefix ~s({"configuration":{"community":"example-operator","bgp":{"community":"64500:100"}},) <>
+            ~s("events":[{"event":"trap","snmp":{"community":")
 
   setup do
     name = "snmp_scrub_live_#{System.unique_integer([:positive])}"
@@ -69,7 +71,8 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
 
       assert %{"unresolved" => 0, "unchecked" => 0} = pass.counts
       # No statement holds a community, not even the end of one.
-      refute Enum.any?(statements, &(&1 =~ "example-" or &1 =~ "50%_[a]"))
+      assert Enum.any?(statements, &(&1 =~ "instr("))
+      refute Enum.any?(statements, &String.contains?(&1, ["example-", "50%_[a]", "64500:100"]))
 
       logs = rows("logs")
       events = rows("events")
@@ -148,14 +151,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     )
 
     target = Enum.find(Target.all(true), &(&1.name == "starrocks.logs"))
-    test = self()
-
-    recorded = fn sql ->
-      send(test, {:statement, sql})
-      query(sql)
-    end
-
-    opts = [warehouse_query: recorded]
+    opts = [warehouse_query: recorded_query()]
     day = ~N[2026-01-05 00:00:00]
     next_day = ~N[2026-01-06 00:00:00]
 
@@ -280,7 +276,7 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     route = %{"bgp" => %{"community" => "64500:100"}}
     midnight = ~U[2026-01-06 00:00:00.000000Z]
     custom = trap(@community)
-    serialized = ~s({"event":"trap","snmp":{"community":"example-nested"}})
+    serialized = @prefix <> ~s(example-nested"}}]})
 
     store!(:logs, [
       log("trap", @noon, @head <> @community, trap(@community)),
@@ -312,6 +308,8 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
       # Found by the words as the document spells them.
       event("custom-note", midnight, nil, %{"note" => @words <> @community <> " received"}),
       event("nested", @noon, nil, %{"event_summary" => %{"body" => serialized}}),
+      # A title cut inside the trap value and copied after the source cutoff.
+      event("nested-copy", DateTime.shift(@noon, day: 6), @prefix <> "example-ne...", nil),
       event("plain-event", @noon, "an event", nil),
       event("bgp-event", @noon, "community 64500:100", route)
     ])
@@ -333,8 +331,8 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
     unmapped = Map.new(events, &{&1["id"], &1["unmapped"] && Jason.decode!(&1["unmapped"])})
     custom = @words <> "[REDACTED] received"
 
-    assert Jason.decode!(unmapped["nested"]["event_summary"]["body"])["snmp"]["community"] ==
-             "[REDACTED]"
+    assert unmapped["nested"]["event_summary"]["body"] == @prefix <> ~s([REDACTED]"}}]})
+    assert message["nested-copy"] == @prefix <> "[REDACTED]..."
 
     assert message["promoted"] == @head <> "[REDACTED]"
     assert unmapped["promoted"] == %{"log_attributes" => redacted_trap()}
@@ -403,15 +401,8 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   end
 
   defp run_pass(opts \\ []) do
-    test = self()
-
-    recorded = fn sql ->
-      send(test, {:statement, sql})
-      query(sql)
-    end
-
     targets = Enum.filter(Target.all(true), &(&1.store == Warehouse))
-    opts = Keyword.put(opts, :warehouse_query, recorded)
+    opts = Keyword.put(opts, :warehouse_query, recorded_query())
     pass = finish(Pass.resume(Pass.new_position(), targets, @before, opts))
     {pass, received_statements()}
   end
@@ -421,6 +412,15 @@ defmodule ServiceRadar.External.SnmpCommunityScrubLiveTest do
   defp finish(pass) do
     assert {:ok, next} = Pass.step(pass)
     finish(next)
+  end
+
+  defp recorded_query do
+    test = self()
+
+    fn sql ->
+      send(test, {:statement, sql})
+      query(sql)
+    end
   end
 
   defp received_statements do

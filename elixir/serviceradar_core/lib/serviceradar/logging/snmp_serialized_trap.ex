@@ -44,6 +44,15 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
     byte_size(trimmed) >= 2 and json_start?(trimmed, 0, byte_size(trimmed))
   end
 
+  @spec document_ranges(String.t()) :: [TextMask.range()]
+  def document_ranges(text) do
+    if candidate?(text) do
+      for {:complete, start, length, _doc} <- scan_spans(text), do: {start, length}
+    else
+      []
+    end
+  end
+
   @spec trap_texts(term(), :all | :traps) :: [tuple()]
   def trap_texts(value, scope \\ :all), do: value |> collect_trap_texts(scope) |> Enum.uniq()
 
@@ -82,13 +91,13 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
     candidates =
       [slice, SnmpTrapRedaction.one_line(slice)]
       |> Enum.uniq()
-      |> Enum.map(&{&1, changed_ranges(&1, doc, clean)})
+      |> Enum.map(&{&1, changed_ranges(&1, clean)})
       |> Enum.filter(fn {_form, ranges} -> ranges != [] end)
 
     if candidates == [] do
       canonical = ExactJson.encode!(doc)
 
-      case changed_ranges(canonical, doc, clean) do
+      case changed_ranges(canonical, clean) do
         [] -> []
         ranges -> [{canonical, ranges}]
       end
@@ -162,14 +171,14 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
       for {:complete, start, len, doc} <- spans,
           redacted = clean.(doc),
           redacted != doc do
-        {start, len, encode_replacement(binary_part(text, start, len), doc, redacted)}
+        {start, len, encode_replacement(binary_part(text, start, len), redacted)}
       end
 
     if edits == [], do: text, else: splice(text, edits, 0, [])
   end
 
-  defp encode_replacement(slice, doc, redacted) do
-    case changed_ranges(slice, doc, redacted) do
+  defp encode_replacement(slice, redacted) do
+    case changed_ranges(slice, redacted) do
       [] ->
         ExactJson.encode!(redacted)
 
@@ -189,83 +198,65 @@ defmodule ServiceRadar.Logging.SnmpSerializedTrap do
     splice(text, rest, start + len, [acc, binary_part(text, pos, start - pos), replacement])
   end
 
-  defp changed_ranges(slice, doc, redacted) do
-    doc
-    |> changed_leaves(redacted, nil)
-    |> Enum.flat_map(&leaf_ranges(slice, &1))
-    |> TextMask.merge()
+  # Walk the decoded object in source order. Each key and string leaf consumes
+  # one quoted token, including leaves that stay unchanged. Equal values in
+  # different branches therefore never share a range.
+  @string_token ~r/"(?:[^"\\]++|\\.)*+"/s
+  defp changed_ranges(slice, redacted) do
+    case Jason.decode(slice, objects: :ordered_objects, floats: :decimals) do
+      {:ok, ordered} ->
+        tokens = Regex.scan(@string_token, slice, return: :index)
+        {[], ranges} = changed_leaves(ordered, redacted, {tokens, []})
+        TextMask.merge(ranges)
+
+      {:error, _} ->
+        []
+    end
   end
 
-  defp changed_leaves(same, same, _key), do: []
+  defp changed_leaves(%Jason.OrderedObject{} = object, clean, acc) do
+    fields = if is_map(clean), do: clean, else: %{}
 
-  defp changed_leaves(doc, redacted, _key) when is_map(doc) and is_map(redacted) do
-    Enum.flat_map(doc, fn {k, v} ->
-      case Map.fetch(redacted, k) do
-        {:ok, clean} -> changed_leaves(v, clean, k)
-        :error when k == "raw" and is_binary(v) -> [{k, v, SecretRedaction.redacted()}]
-        :error -> []
-      end
+    Enum.reduce(object, acc, fn {key, value}, {[_key | tokens], ranges} ->
+      # Forwarded varbinds drop the raw copy when their value is masked.
+      replacement = Map.get(fields, key, if(key == "raw", do: SecretRedaction.redacted()))
+      changed_leaves(value, replacement, {tokens, ranges})
     end)
   end
 
-  defp changed_leaves(doc, redacted, _key) when is_list(doc) and is_list(redacted) do
-    doc
-    |> Enum.zip(redacted)
-    |> Enum.flat_map(fn {v, clean} -> changed_leaves(v, clean, nil) end)
+  defp changed_leaves([value | tail], [clean | rest], acc),
+    do: changed_leaves(tail, rest, changed_leaves(value, clean, acc))
+
+  defp changed_leaves([value | tail], _clean, acc),
+    do: changed_leaves(tail, nil, changed_leaves(value, nil, acc))
+
+  defp changed_leaves(value, clean, {[[{at, size}] | tokens], ranges}) when is_binary(value) do
+    {tokens, leaf_ranges(value, clean, at + 1, size - 2) ++ ranges}
   end
 
-  defp changed_leaves(orig, clean, key) when is_binary(orig) and is_binary(clean) do
-    if orig == clean or clean == SecretRedaction.withheld_text(),
-      do: [],
-      else: [{key, orig, clean}]
-  end
+  defp changed_leaves(_value, _clean, acc), do: acc
 
-  defp changed_leaves(_doc, _redacted, _key), do: []
-
-  defp leaf_ranges(slice, {parent_key, orig, clean}) do
-    encoded_orig = Jason.encode!(orig)
-    inner_orig = binary_part(encoded_orig, 1, byte_size(encoded_orig) - 2)
-    encoded_clean = Jason.encode!(clean)
-    inner_clean = binary_part(encoded_clean, 1, byte_size(encoded_clean) - 2)
-
-    case relative_mask_ranges(inner_orig, inner_clean) do
-      [] ->
+  defp leaf_ranges(value, clean, start, size) do
+    cond do
+      value == clean or not is_binary(clean) or size == 0 ->
         []
 
-      rel_ranges ->
-        for value_start <- token_value_starts(slice, parent_key, encoded_orig),
-            {rel_at, rel_size} <- rel_ranges,
-            do: {value_start + rel_at, rel_size}
+      clean == SecretRedaction.redacted() ->
+        [{start, size}]
+
+      true ->
+        original = string_contents(value)
+
+        for {offset, length} <- relative_mask_ranges(original, string_contents(clean)),
+            byte_size(original) == size,
+            do: {start + offset, length}
     end
   end
 
-  defp token_value_starts(slice, nil, encoded_orig),
-    do: for({at, _len} <- :binary.matches(slice, encoded_orig), do: at + 1)
-
-  defp token_value_starts(slice, parent_key, encoded_orig) do
-    key_token = Jason.encode!(parent_key)
-
-    for {at, _len} <- :binary.matches(slice, encoded_orig),
-        preceded_by_key?(slice, at, key_token),
-        do: at + 1
+  defp string_contents(value) do
+    encoded = Jason.encode!(value)
+    binary_part(encoded, 1, byte_size(encoded) - 2)
   end
-
-  defp preceded_by_key?(slice, at, key_token) do
-    with colon when is_integer(colon) <- skip_ws_back(slice, at - 1),
-         true <- :binary.at(slice, colon) == ?:,
-         key_end when is_integer(key_end) <- skip_ws_back(slice, colon - 1),
-         key_start = key_end - byte_size(key_token) + 1,
-         true <- key_start >= 0 do
-      binary_part(slice, key_start, byte_size(key_token)) == key_token
-    else
-      _ -> false
-    end
-  end
-
-  defp skip_ws_back(_text, pos) when pos < 0, do: nil
-
-  defp skip_ws_back(text, pos),
-    do: if(:binary.at(text, pos) in @ws, do: skip_ws_back(text, pos - 1), else: pos)
 
   defp relative_mask_ranges(orig, clean) do
     case String.split(clean, SecretRedaction.redacted()) do

@@ -194,18 +194,37 @@ defmodule ServiceRadar.Logging.SnmpTrapCopies do
   @doc "The words by which a statement finds the copies of custom texts. They hold no credential."
   @spec copy_words([trap_text()]) :: [String.t()]
   def copy_words(trap_texts) do
-    whole =
-      for {:text, forms, pairs} <- trap_texts,
-          redacted <- Enum.map(forms, &SnmpCopyForms.redacted/1) ++ Enum.map(pairs, &elem(&1, 1)),
-          do: redacted
+    for {:text, forms, pairs} <- trap_texts,
+        word <- copy_words(forms, pairs),
+        uniq: true,
+        do: word
+  end
 
-    # A copy that is cut can end before the longest words.
-    cut = for {:text, forms, _} <- trap_texts, {_, _, {words, _}} <- forms, do: words
+  # A serialized trap can share a document with unrelated credentials. SQL
+  # only needs a fixed marker before the first mask, even for a cut copy.
+  # Keep exact form and pair comparisons in memory.
+  @json_markers [~s("community"), ~s("snmp"), ~s("detail"), ~s("value"), ~s("raw"), "{", "["]
+  defp copy_words(forms, pairs) do
+    markers = Enum.flat_map(forms, &document_markers/1)
 
-    # The words can name another credential, which a statement must not hold either.
-    (whole ++ cut)
-    |> Enum.map(&(&1 |> SecretRedaction.redact_text() |> longest_words()))
-    |> Enum.uniq()
+    if markers == [] do
+      whole = Enum.map(forms, &SnmpCopyForms.redacted/1) ++ Enum.map(pairs, &elem(&1, 1))
+      cut = for {_, _, {words, _}} <- forms, do: words
+      Enum.map(whole ++ cut, &(&1 |> SecretRedaction.redact_text() |> longest_words()))
+    else
+      markers
+    end
+  end
+
+  defp document_markers({[{prefix, _} | _], _, _} = form) do
+    text = SnmpCopyForms.text(form)
+
+    if SnmpSerializedTrap.serialized_form?(text) or SnmpSerializedTrap.document_ranges(text) != [] do
+      marker = Enum.find(@json_markers, &String.contains?(prefix, &1))
+      [marker || Enum.find(@json_markers, &String.contains?(text, &1))]
+    else
+      []
+    end
   end
 
   defp longest_words(redacted) do

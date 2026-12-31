@@ -178,6 +178,9 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     alert = Ash.get!(Alert, alert_id, actor: actor)
     assert alert.description == "SNMP trap from 192.0.2.22: [REDACTED]"
     refute inspect({alert.title, alert.description, alert.metadata}) =~ "unguarded-secret"
+
+    # The queued input is gone and the site's group carries no trap text.
+    assert :ok = Scrub.run_to_end(Scrub.insert_job!())
   end
 
   test "renotifying an open trap group writes a masked history key while keeping evaluator identity",
@@ -278,6 +281,20 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxSnmpTest do
     end
 
     assert_masked.(fired, 1)
+
+    # Once the input is gone, only the late snapshot retains the unlabelled copies.
+    assert [] =
+             Scrub.query!("SELECT 1 FROM platform.alert_evaluation_work WHERE rule_id = $1", [
+               Ecto.UUID.dump!(rule.id)
+             ])
+
+    job = Scrub.insert_job!()
+    assert {:cancel, reason} = Scrub.run_to_end(job, DateTime.shift(fired.inserted_at, hour: -2))
+    args = Scrub.reload(job).args
+    assert args["unchecked"] == 1
+    assert args["unresolved"] == 0
+    refute inspect({reason, args}) =~ value
+
     assert_masked.(advance.(2), 2)
 
     # The original window expires before the cooldown. The first input resolves

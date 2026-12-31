@@ -121,11 +121,11 @@ defmodule ServiceRadar.Observability.SnmpCommunityScrub.Target do
         alert_id: "alert_id",
         created: "inserted_at"
       ),
+      # Evaluating an older queued trap can create a new snapshot after the grace period.
       postgres(
         "stateful_alert_rule_states",
         [{"group_key", :text}, {"group_values", :jsonb}, {"diagnostics", :jsonb}],
-        copies?: true,
-        created: "inserted_at"
+        copies?: true
       ),
       postgres("stateful_alert_rule_histories", [{"group_key", :text}, {"details", :jsonb}],
         time: "event_time",

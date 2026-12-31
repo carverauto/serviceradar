@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Logging.SnmpTrapCopies
   alias ServiceRadar.Logging.StoredTrapRedaction
   alias ServiceRadar.Observability.SnmpCommunityScrub.Columns
   alias ServiceRadar.Observability.SnmpCommunityScrub.Target
@@ -51,7 +52,7 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
   test "only explicit trap evidence permits changing a serialized action input" do
     target = Enum.find(Target.all(false), &(&1.table == "northbound_action_invocations"))
-    config = %{"snmp" => %{"community" => "example-operator"}}
+    config = %{"snmp" => %{"community" => "example-community"}}
     trap = %{"event" => "trap", "snmp" => %{"community" => "example-community"}}
     text = Jason.encode!(%{"events" => [trap], "configuration" => config})
     row = %{"input_values" => Jason.encode!(%{"body" => text, "title" => Jason.encode!(config)})}
@@ -79,6 +80,59 @@ defmodule ServiceRadar.Logging.StoredTrapUsedValuesTest do
 
     assert decoded["operator"] == embedded["operator"]
     assert Columns.checked?(target, clean_embedded, nil, [])
+  end
+
+  test "a serialized copy keeps an identical BGP community and the source formatting" do
+    bgp = ~s({"community" : "64500:100"})
+    prefix = ~s([ #{bgp}, {"event":"trap", "snmp": { "community": ")
+    tail = ~s(" }}, #{bgp} ])
+    body = prefix <> "64500:100" <> tail
+    masked = prefix <> "[REDACTED]" <> tail
+
+    for scope <- [:all, :traps] do
+      row = %{"title" => "Fired: " <> body}
+
+      redact =
+        if scope == :all,
+          do: &StoredTrapRedaction.redact/2,
+          else: &StoredTrapRedaction.redact_traps/2
+
+      assert {clean, [_ | _] = texts} = redact.(row, [])
+      assert clean["title"] == "Fired: " <> masked
+
+      cut = %{"note" => "Received: " <> prefix <> "64500..."}
+      copy = StoredTrapRedaction.redact_copies(cut, [], texts, scope)
+      assert copy["note"] == "Received: " <> prefix <> "[REDACTED]..."
+    end
+  end
+
+  test "a structured trap uses its JSON paths even when the log text names the same community" do
+    bgp = ~s({"community":"64500:100","name":"example-route"})
+    prefix = ~s(Fired: 64500:100 body={"bgp":#{bgp}, "snmp":{"community":")
+    body = prefix <> ~s(64500:100"}})
+    attrs = %{"snmp" => %{"community" => "64500:100", "varbinds" => []}}
+    log = %{"body" => body, "attributes" => Jason.encode!(attrs)}
+
+    assert {clean, texts} = StoredTrapRedaction.redact(log, ["attributes"])
+
+    assert clean["body"] ==
+             ~s(Fired: [REDACTED] body={"bgp":#{bgp}, "snmp":{"community":"[REDACTED]"}})
+
+    refute Enum.any?(SnmpTrapCopies.copy_words(texts), &String.contains?(&1, "example-route"))
+  end
+
+  test "serialized copy filters find cut messages without carrying operator values into SQL" do
+    for suffix <- ["one", "two"] do
+      config =
+        ~s({"snmp":{"community":"example-operator-#{suffix}"},"label":"example-label-#{suffix}"})
+
+      prefix = ~s({"configuration":#{config},"event":"trap","snmp":{"community":")
+      text = prefix <> ~s(example-trap-#{suffix}"},"password":"example-pass-#{suffix}"})
+      assert {_, [_ | _] = texts} = StoredTrapRedaction.redact_traps(%{"message" => text}, [])
+      words = SnmpTrapCopies.copy_words(texts)
+      assert Enum.any?(words, &(&1 != "" and String.contains?(prefix, &1)))
+      for word <- words, do: refute(word =~ "example-")
+    end
   end
 
   test "redacts the traps in values that are still used, and no other credential" do
