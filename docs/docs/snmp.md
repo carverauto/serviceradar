@@ -88,8 +88,10 @@ historical document may have other credentials masked as on the log page.
 
 The job checks pending alert inputs and rule state without rewriting them,
 including snapshots created after the grace period from queued traps.
-The evaluator uses the original grouping to match and recover incidents
-and masks trap communities in the groups it saves in alerts and history.
+The evaluator keeps the original group key and values to match and recover
+incidents. It saves masked fields separately so later alerts and history
+can reuse them. The job counts a snapshot as unchecked if its group key or
+values still contain the original text for a masked field.
 Remaining copies and trap data the job cannot verify prevent a clean result.
 
 Pending actions can receive masked trap text in event and alert fields
