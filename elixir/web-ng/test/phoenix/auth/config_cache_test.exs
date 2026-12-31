@@ -416,17 +416,27 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
         :ets.delete(ConfigCache, :auth_settings)
       end
 
-      task =
-        Task.async(fn ->
-          1..2
-          |> Task.async_stream(fn _ -> ConfigCache.get_config() end, max_concurrency: 2, timeout: :infinity)
-          |> Enum.map(fn {:ok, result} -> result end)
-        end)
-
+      owner = Task.async(&ConfigCache.get_config/0)
       assert_receive {:loader_called, loader_pid}
+
+      # Failed loads leave the cache empty. A caller that arrives after the
+      # owner finishes would start another load and wait for a second release.
+      waiter = Task.async(&ConfigCache.get_config/0)
+      await_waiter(waiter.pid, System.monotonic_time(:millisecond) + 2_000)
       send(loader_pid, :release_loader)
 
-      assert [{:error, :load_failed}, {:error, :load_failed}] = Task.await(task, :infinity)
+      assert {:error, :load_failed} = Task.await(owner)
+      assert {:error, :load_failed} = Task.await(waiter)
+      refute_received {:loader_called, _}
+    end
+
+    defp await_waiter(pid, deadline) do
+      waiters = :sys.get_state(ConfigCache).refreshing.waiters
+
+      if !List.keymember?(waiters, pid, 0) do
+        assert System.monotonic_time(:millisecond) < deadline, "caller did not join the refresh"
+        await_waiter(pid, deadline)
+      end
     end
   end
 end
