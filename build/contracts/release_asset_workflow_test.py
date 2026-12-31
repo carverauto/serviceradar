@@ -2,8 +2,6 @@
 
 import os
 import json
-import platform
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,88 +9,14 @@ import unittest
 
 import yaml
 
+from build.contracts import release_workflow_fixture as fixture
+
 
 ROOT = (
     Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
     if "TEST_SRCDIR" in os.environ
     else Path(__file__).resolve().parents[2]
 )
-
-_EXPR_RE = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
-_PATH_RE = re.compile(
-    r"^\s*([A-Za-z_][A-Za-z0-9_-]*)"
-    r"((?:\s*\.\s*[A-Za-z_][A-Za-z0-9_-]*|\s*\[\s*'[^']*'\s*\])*)\s*$"
-)
-_SEGMENT_RE = re.compile(r"\.\s*([A-Za-z_][A-Za-z0-9_-]*)|\[\s*'([^']*)'\s*\]")
-_WORKFLOW_ENV_KEYS = frozenset({
-    "GH_TOKEN", "GITHUB_TOKEN", "MACOS_RESULT", "PRERELEASE",
-    "RELEASE_COMMIT", "RELEASE_ID", "RELEASE_TAG", "SIGNED_PLAN_ID", "VERSION",
-})
-
-
-def _job_needs(job):
-    raw = job.get("needs", [])
-    return [raw] if isinstance(raw, str) else list(raw)
-
-
-def _lookup_actions_path(expr, contexts):
-    match = _PATH_RE.match(expr)
-    if not match:
-        raise ValueError(f"Unsupported Actions expression: {expr!r}")
-    root, rest = match.groups()
-    segments = [root] + [dot or bracket for dot, bracket in _SEGMENT_RE.findall(rest)]
-    current = contexts
-    for segment in segments:
-        if not isinstance(current, dict):
-            return ""
-        lookup = {k.casefold(): v for k, v in current.items()}
-        if segment.casefold() not in lookup:
-            return ""
-        current = lookup[segment.casefold()]
-    if isinstance(current, dict):
-        raise ValueError(f"Actions expression resolved to object, not scalar: {expr!r}")
-    return "" if current is None else str(current)
-
-
-def _resolve_actions_mapping(mapping, contexts):
-    resolved = {}
-    for key, value in (mapping or {}).items():
-        rendered = _EXPR_RE.sub(lambda m: _lookup_actions_path(m.group(1), contexts), str(value))
-        if "${{" in rendered:
-            raise ValueError(f"Unclosed Actions expression in {key!r}: {value!r}")
-        resolved[key] = rendered
-    return resolved
-
-
-def _clean_base_env(root):
-    env = {k: v for k, v in os.environ.items() if k not in _WORKFLOW_ENV_KEYS}
-    env["PATH"] = f"{root}:{os.environ['PATH']}"
-    return env
-
-
-def _pinned_jq_binary():
-    """Locate the pinned jq for this host inside the test runfiles.
-
-    Mirrors scripts/test-external-wasm-plugin-release-workflow.sh: match the
-    arch-specific repository by substring because Bzlmod runfiles use the
-    canonical repository name (+http_file+jq_linux_<arch>), not the apparent
-    one. Fail explicitly when the declared tool is unavailable: no host
-    fallback, no skips.
-    """
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        repository = "jq_linux_amd64"
-    elif machine in ("aarch64", "arm64"):
-        repository = "jq_linux_arm64"
-    else:
-        raise FileNotFoundError(f"no pinned jq for machine {machine!r}")
-    srcdir = Path(os.environ["TEST_SRCDIR"])
-    for dirpath, _dirnames, filenames in os.walk(srcdir, followlinks=True):
-        if repository in dirpath and "downloaded" in filenames:
-            candidate = Path(dirpath) / "downloaded"
-            if os.access(candidate, os.X_OK):
-                return candidate
-    raise FileNotFoundError("declared jq runfile is unavailable")
 
 
 class ReleaseAssetWorkflowTest(unittest.TestCase):
@@ -123,68 +47,12 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["finalize"]["permissions"], {"contents": "write", "actions": "read"})
         self.assertEqual(dispatcher["permissions"], {"contents": "write", "actions": "write"})
 
-    def _publish_context(self, *, version="9.8.7", prerelease="false", macos_result="failure",
-                         release_commit="a" * 40, release_assets_outputs=None):
-        publish = self.release["jobs"]["publish"]
-        upstream = {
-            "source": {"result": "success", "outputs": {"tag": f"v{version}", "commit": release_commit}},
-            "macos": {"result": macos_result, "outputs": {}},
-            "windows-msi": {"result": "success", "outputs": {}},
-        }
-        steps = {
-            "release": {"outputs": {
-                "tag": f"v{version}", "version": version, "commit": release_commit,
-                "dry_run": "false", "prerelease": prerelease, "draft": "false",
-            }},
-        }
-        if release_assets_outputs is not None:
-            steps["release_assets"] = {"outputs": dict(release_assets_outputs)}
-        return {
-            "needs": {name: upstream[name] for name in _job_needs(publish) if name in upstream},
-            "steps": steps,
-            "github": {"token": "invented-test-token"},
-        }
-
-    def _resolve_publish_outputs(self, *, version="9.8.7", prerelease="false",
-                                 macos_result="failure", release_commit="a" * 40,
-                                 release_assets_outputs=None):
-        context = self._publish_context(
-            version=version, prerelease=prerelease, macos_result=macos_result,
-            release_commit=release_commit, release_assets_outputs=release_assets_outputs or {},
-        )
-        return _resolve_actions_mapping(self.release["jobs"]["publish"].get("outputs"), context)
-
-    def _resolve_step_env(self, job, step, context, *, job_env_keys=None):
-        raw_job_env = job.get("env") or {}
-        if job_env_keys is not None:
-            raw_job_env = {k: v for k, v in raw_job_env.items() if k in job_env_keys}
-        job_env = _resolve_actions_mapping(raw_job_env, context)
-        step_env = _resolve_actions_mapping(step.get("env"), {**context, "env": job_env})
-        return {**job_env, **step_env}
-
     def run_dispatch(self, *, assets=(), release_tag="v9.8.7", draft=True, fail_post=False):
-        images_outputs = _resolve_actions_mapping(self.release["jobs"]["publish-images"].get("outputs"), {
-            "steps": {
-                "release": {"outputs": {
-                    "tag": "v9.8.7", "version": "9.8.7", "commit": "a" * 40,
-                    "dry_run": "false", "prerelease": "false", "draft": "false",
-                }},
-                "draft_release": {"outputs": {"release_id": "123"}},
-            },
-        })
-        dispatcher = self.release["jobs"]["image-security-dispatch"]
-        step = next(s for s in dispatcher["steps"] if "run" in s)
-        dispatch_env = self._resolve_step_env(dispatcher, step, {
-            "needs": {
-                name: {"result": "success", "outputs": images_outputs if name == "publish-images" else {}}
-                for name in _job_needs(dispatcher)
-            },
-            "github": {"token": "invented-test-token"},
-        })
+        step = next(s for s in self.release["jobs"]["image-security-dispatch"]["steps"] if "run" in s)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             record = root / "requests.jsonl"
-            (root / "jq").symlink_to(_pinned_jq_binary())
+            (root / "jq").symlink_to(fixture.pinned_jq_binary())
             fake_gh = root / "gh"
             fake_gh.write_text(
                 "#!/usr/bin/env python3\n"
@@ -194,15 +62,11 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 "print(os.environ['RELEASE_RESPONSE'])\n"
             )
             fake_gh.chmod(0o755)
-            env = {
-                **_clean_base_env(root),
-                **dispatch_env,
-                "REQUESTS": str(record),
-                "FAIL_POST": str(fail_post).lower(),
-                "GITHUB_REPOSITORY": "example/release-fixture",
-                "RELEASE_RESPONSE": json.dumps({"id": 123, "tag_name": release_tag, "draft": draft,
-                                                "assets": list(assets)}),
-            }
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", REQUESTS=str(record),
+                       FAIL_POST=str(fail_post).lower(), RELEASE_TAG="v9.8.7", RELEASE_ID="123",
+                       GITHUB_REPOSITORY="example/release-fixture", GH_TOKEN="invented-test-token",
+                       RELEASE_RESPONSE=json.dumps({"id": 123, "tag_name": release_tag, "draft": draft,
+                                                   "assets": list(assets)}))
             result = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True,
                                     text=True, timeout=20)
             requests = [json.loads(line) for line in record.read_text().splitlines()]
@@ -270,18 +134,17 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                                draft_prerelease=None, draft=True):
         publish = self.release["jobs"]["publish"]
         step = next(s for s in publish["steps"] if s.get("id") == "release_assets")
-        context = self._publish_context(version=version, prerelease=prerelease, macos_result=macos_result)
-        step_env = self._resolve_step_env(publish, step, context, job_env_keys=("GH_TOKEN", "GITHUB_TOKEN"))
+        step_env = fixture.publish_environment(publish, step, version, prerelease, macos_result)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "jq").symlink_to(_pinned_jq_binary())
+            (root / "jq").symlink_to(fixture.pinned_jq_binary())
             curl = root / "curl"
             curl.write_text("#!/usr/bin/env python3\nimport os\nprint(os.environ['RELEASE_RESPONSE'])\n")
             curl.chmod(0o755)
             output = root / "output"
             is_pre = (prerelease == "true") if draft_prerelease is None else draft_prerelease
             env = {
-                **_clean_base_env(root),
+                **fixture.clean_base_env(root),
                 **step_env,
                 "GITHUB_OUTPUT": str(output),
                 "GITHUB_REPOSITORY": "example/release-fixture",
@@ -396,20 +259,15 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
                 step_outputs = self._parse_outputs(out)
             else:
                 step_outputs = {"release_id": "123", "signed_plan_id": signed_plan_id}
-            publish_outputs = self._resolve_publish_outputs(
-                version=version, prerelease=prerelease, macos_result=macos_result,
+            publish_outputs = fixture.publish_outputs(
+                self.release["jobs"]["publish"], version=version, prerelease=prerelease,
+                macos_result=macos_result,
                 release_assets_outputs=step_outputs,
             )
-        finalize_env = self._resolve_step_env(finalize, step, {
-            "needs": {
-                name: {"result": "success", "outputs": publish_outputs if name == "publish" else {}}
-                for name in _job_needs(finalize)
-            },
-            "github": {"token": "invented-test-token"},
-        })
+        finalize_env = fixture.finalize_environment(finalize, step, publish_outputs)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "jq").symlink_to(_pinned_jq_binary())
+            (root / "jq").symlink_to(fixture.pinned_jq_binary())
             state_file = root / "curl-index"
             state_file.write_text("0")
             responses_file = root / "curl-responses.json"
@@ -443,7 +301,7 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
             gh.chmod(0o755)
             output = root / "output"
             env = {
-                **_clean_base_env(root),
+                **fixture.clean_base_env(root),
                 **finalize_env,
                 "PARALLEL_ASSET_WAIT_TIMEOUT_SECONDS": "2",
                 "PARALLEL_ASSET_POLL_SECONDS": "1",
@@ -533,8 +391,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         assets = self._publish_assets() + mac
         published, outputs = self.run_asset_verification("success", assets)
         self.assertEqual(published.returncode, 0, published.stderr)
-        success_outputs = self._resolve_publish_outputs(
-            macos_result="success", release_assets_outputs=self._parse_outputs(outputs),
+        success_outputs = fixture.publish_outputs(
+            self.release["jobs"]["publish"], macos_result="success",
+            release_assets_outputs=self._parse_outputs(outputs),
         )
 
         def finalize(items, publish_outputs=success_outputs):
@@ -569,8 +428,9 @@ class ReleaseAssetWorkflowTest(unittest.TestCase):
         self.assertEqual(stale_out, "")
         no_mac_res, no_mac_out = self.run_asset_verification("failure", self._publish_assets())
         self.assertEqual(no_mac_res.returncode, 0, no_mac_res.stderr)
-        no_mac_outputs = self._resolve_publish_outputs(
-            macos_result="failure", release_assets_outputs=self._parse_outputs(no_mac_out),
+        no_mac_outputs = fixture.publish_outputs(
+            self.release["jobs"]["publish"], macos_result="failure",
+            release_assets_outputs=self._parse_outputs(no_mac_out),
         )
         added_mac, added_out = finalize(assets, publish_outputs=no_mac_outputs)
         self.assertNotEqual(added_mac.returncode, 0)

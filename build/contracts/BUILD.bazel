@@ -278,7 +278,10 @@ py_test(
 py_test(
     name = "release_asset_workflow_test",
     size = "small",
-    srcs = ["release_asset_workflow_test.py"],
+    srcs = [
+        "release_asset_workflow_test.py",
+        "release_workflow_fixture.py",
+    ],
     data = [
         "//:.github/workflows/image-security.yml",
         "//:.github/workflows/release.yml",
