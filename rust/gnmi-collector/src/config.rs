@@ -48,12 +48,17 @@ pub enum MetricId {
     TransceiverBiasCurrent = 19,
     TransceiverPreFecBer = 20,
     TransceiverPostFecUncorrectable = 21,
-    CollectorActiveSessions = 22,
-    CollectorPublishQueueDepth = 23,
-    CollectorReconnects = 24,
-    CollectorDroppedPoints = 25,
-    CollectorGapEvents = 26,
-    CollectorPubackLatencyNs = 27,
+    TransceiverRxPowerThresholdHigh = 22,
+    TransceiverRxPowerThresholdLow = 23,
+    TransceiverTxPowerThresholdHigh = 24,
+    TransceiverTxPowerThresholdLow = 25,
+    TransceiverTempThresholdHigh = 26,
+    CollectorActiveSessions = 27,
+    CollectorPublishQueueDepth = 28,
+    CollectorReconnects = 29,
+    CollectorDroppedPoints = 30,
+    CollectorGapEvents = 31,
+    CollectorPubackLatencyNs = 32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +87,7 @@ pub struct MetricDef {
 }
 
 impl MetricId {
-    pub const COUNT: usize = 28;
+    pub const COUNT: usize = 33;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::InterfaceInOctets,
@@ -107,6 +112,11 @@ impl MetricId {
         Self::TransceiverBiasCurrent,
         Self::TransceiverPreFecBer,
         Self::TransceiverPostFecUncorrectable,
+        Self::TransceiverRxPowerThresholdHigh,
+        Self::TransceiverRxPowerThresholdLow,
+        Self::TransceiverTxPowerThresholdHigh,
+        Self::TransceiverTxPowerThresholdLow,
+        Self::TransceiverTempThresholdHigh,
         Self::CollectorActiveSessions,
         Self::CollectorPublishQueueDepth,
         Self::CollectorReconnects,
@@ -297,6 +307,46 @@ impl MetricId {
                 is_counter: true,
                 unit: "1",
                 value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverRxPowerThresholdHigh => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.rx_power_threshold_high",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverRxPowerThresholdLow => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.rx_power_threshold_low",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverTxPowerThresholdHigh => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.tx_power_threshold_high",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverTxPowerThresholdLow => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.tx_power_threshold_low",
+                is_counter: false,
+                unit: "dBm",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverTempThresholdHigh => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.temp_threshold_high",
+                is_counter: false,
+                unit: "Cel",
+                value_spec: ValueTypeSpec::Double,
                 required_attr: RequiredAttr::ComponentOrInterface,
             },
             Self::CollectorActiveSessions => MetricDef {
@@ -836,6 +886,7 @@ pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
         ("interface", "name" | "interface-id") => "interface",
         ("component", "name") => "component",
         ("channel", "index") => "channel",
+        ("threshold", "severity") => "severity",
         ("queue", "name") => "queue",
         ("pfc-priority", "dot1p") => "priority",
         ("neighbor", "neighbor-address") => "neighbor",
@@ -847,6 +898,7 @@ pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
         (_, "component") => "component",
         (_, "queue") => "queue",
         (_, "channel") => "channel",
+        (_, "severity") => "severity",
         (_, "priority" | "dot1p") => "priority",
         (_, "traffic-class" | "traffic_class") => "traffic_class",
         _ => "key",
@@ -1116,6 +1168,26 @@ fn extend_preset(
                 (
                     "/components/component[name=*]/transceiver/state/post-fec-uncorrectable-blocks",
                     "gnmi.transceiver.post_fec_uncorrectable",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/input-power-upper",
+                    "gnmi.transceiver.rx_power_threshold_high",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/input-power-lower",
+                    "gnmi.transceiver.rx_power_threshold_low",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/output-power-upper",
+                    "gnmi.transceiver.tx_power_threshold_high",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/output-power-lower",
+                    "gnmi.transceiver.tx_power_threshold_low",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/module-temperature-upper",
+                    "gnmi.transceiver.temp_threshold_high",
                 ),
             ] {
                 add_sample(path, metric, subs, maps);

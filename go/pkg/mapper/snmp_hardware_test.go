@@ -73,12 +73,17 @@ func TestEntityCorrelationAndSensorParsing(t *testing.T) {
 }
 
 func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
+	// Independent numeric OIDs from JUNIPER-DOM-MIB (1.3.6.1.4.1.2636.3.60.1.1.1.1.<col>.<ifIndex>):
+	// col 5 = RxPower (0.01 dBm), col 6 = TxBias (0.001 mA), col 7 = TxPower (0.01 dBm),
+	// col 8 = ModuleTemp (1 C), col 9 = RxHighAlarm (0.01 dBm), col 25 = ModuleVoltage (0.001 V).
 	entries := []SNMPWalkEntry{
-		{OID: OIDJnxDomRxPower + ".512", Value: "-650"},
-		{OID: OIDJnxDomTxPower + ".512", Value: "-210"},
-		{OID: OIDJnxDomTxBias + ".512", Value: "15000"},
-		{OID: OIDJnxDomModuleTemp + ".512", Value: "34"},
-		{OID: OIDJnxDomModuleVolt + ".512", Value: "3310"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.512", Value: "-650"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.6.512", Value: "15000"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.7.512", Value: "-210"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.8.512", Value: "34"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.9.512", Value: "200"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.10.512", Value: "-2100"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.25.512", Value: "3310"},
 	}
 
 	samples := ParseJuniperDOMTable(entries)
@@ -86,29 +91,50 @@ func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
 	assert.Equal(t, 512, samples[0].IfIndex)
 	assert.InDelta(t, -6.5, samples[0].RxPowerDBM, 0.001)
 	assert.InDelta(t, -2.1, samples[0].TxPowerDBM, 0.001)
-	assert.InDelta(t, 30.0, samples[0].BiasMA, 0.001)
+	assert.InDelta(t, 15.0, samples[0].BiasMA, 0.001)
 	assert.InDelta(t, 34.0, samples[0].TempC, 0.001)
 	assert.InDelta(t, 3.31, samples[0].VoltageV, 0.001)
+	assert.True(t, samples[0].HasRxHighAlarm)
+	assert.InDelta(t, 2.0, samples[0].RxHighAlarmDBM, 0.001)
+	assert.True(t, samples[0].HasRxLowAlarm)
+	assert.InDelta(t, -21.0, samples[0].RxLowAlarmDBM, 0.001)
 
 	envelopes := BuildOpticalJetStreamEnvelopes("sr:leaf-lon1-01", samples)
 	require.Len(t, envelopes, 5)
 	assert.Equal(t, "metrics.optical.dom", envelopes[0].Subject)
 	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
+	assert.Equal(t, "2", envelopes[0].Tags["rx_high_alarm_dbm"])
+	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
 }
 
 func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
+	// Independent numeric OIDs from ARISTA-HARDWARE-UTILIZATION-MIB (1.3.6.1.4.1.30065.3.22.1.1.1.<col>.<idx>):
+	// col 1 = Resource, col 2 = Feature, col 3 = ForwardingElement,
+	// col 4 = InUseEntries, col 5 = FreeEntries, col 6 = CommittedEntries, col 7 = MaxEntries.
 	arista := ParseAristaHardwareUtilTable([]SNMPWalkEntry{
-		{OID: OIDAristaHWUtilName + ".1", Value: "IPv6 LPM TCAM"},
-		{OID: OIDAristaHWUtilInUse + ".1", Value: "100"},
-		{OID: OIDAristaHWUtilMax + ".1", Value: "10000"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", Value: "TCAM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.2.1", Value: "IPv6 LPM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.3.1", Value: "Jericho0"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.1", Value: "100"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.5.1", Value: "9900"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.6.1", Value: "500"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", Value: "10000"},
 	})
 	require.Len(t, arista, 1)
-	assert.Equal(t, "IPv6 LPM TCAM", arista[0].Name)
+	assert.Equal(t, "TCAM / IPv6 LPM / Jericho0", arista[0].Name)
+	assert.InDelta(t, 100.0, arista[0].Used, 0.001)
+	assert.InDelta(t, 10000.0, arista[0].Limit, 0.001)
 	assert.InDelta(t, 1.0, arista[0].UtilizationPct, 0.01)
 
+	resEnvelopes := BuildResourceJetStreamEnvelopes("sr:leaf-lon1-01", arista)
+	require.Len(t, resEnvelopes, 1)
+	assert.Equal(t, "metrics.hardware.resources", resEnvelopes[0].Subject)
+	assert.Equal(t, "hardware.resource.utilization_pct", resEnvelopes[0].Metric)
+	assert.InDelta(t, 1.0, resEnvelopes[0].Value, 0.01)
+
 	cpus := ParseHostResourcesCPU([]SNMPWalkEntry{
-		{OID: OIDHrProcessorLoad + ".1", Value: "17"},
-		{OID: OIDHrProcessorLoad + ".2", Value: "42"},
+		{OID: "1.3.6.1.2.1.25.3.3.1.2.1", Value: "17"},
+		{OID: "1.3.6.1.2.1.25.3.3.1.2.2", Value: "42"},
 	})
 	require.Len(t, cpus, 2)
 	assert.Equal(t, "cpu_core_1", cpus[0].ResourceKey)

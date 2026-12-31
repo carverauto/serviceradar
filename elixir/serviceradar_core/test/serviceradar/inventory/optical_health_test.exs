@@ -101,6 +101,51 @@ defmodule ServiceRadar.Inventory.OpticalHealthTest do
       assert length(eval.lane_readings) == 4
     end
 
+    test "selects representative RX/TX power from the worst-margin lane even on high-power breach" do
+      eval =
+        @thresholds
+        |> Map.merge(%{
+          rx_power_dbm: -10.0,
+          tx_power_dbm: -3.0,
+          lane_readings: [
+            %{lane: 1, rx_power_dbm: -10.0, tx_power_dbm: -3.0},
+            %{lane: 2, rx_power_dbm: 3.0, tx_power_dbm: 2.5}
+          ]
+        })
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "alert"
+      assert eval.rx_power_dbm == 3.0
+      assert eval.rx_margin_db == -1.0
+      assert eval.rx_high_margin == true
+      assert eval.tx_power_dbm == 2.5
+      assert eval.tx_margin_db == -0.5
+      assert eval.tx_high_margin == true
+    end
+
+    test "preserves float precision before strict <3 dB comparison" do
+      below_3 =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -15.004, tx_power_dbm: -3.0})
+        |> OpticalHealth.evaluate()
+
+      assert below_3.health == "ok"
+      assert below_3.rx_margin_db < 3.0
+      assert_in_delta below_3.rx_margin_db, 2.996, 1.0e-6
+      assert below_3.rx_low_margin == true
+      assert "RX low" in below_3.margin_flags
+
+      exact_3 =
+        @thresholds
+        |> Map.merge(%{rx_power_dbm: -15.0, tx_power_dbm: -3.0})
+        |> OpticalHealth.evaluate()
+
+      assert exact_3.health == "ok"
+      assert exact_3.rx_margin_db == 3.0
+      assert exact_3.rx_low_margin == false
+      assert exact_3.margin_flags == []
+    end
+
     test "flags high RX/TX power independently when approaching high warning threshold" do
       eval =
         @thresholds

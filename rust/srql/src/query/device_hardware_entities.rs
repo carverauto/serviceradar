@@ -1,4 +1,4 @@
-//! `in:device_hardware_entities` (aliases: `device_hardware_entity`, `hardware_entities`, `fru_inventory`).
+//! `in:device_hardware_entities`.
 
 use super::{BindParam, QueryPlan};
 use crate::{

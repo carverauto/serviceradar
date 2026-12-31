@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceSettings
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.Devices.OpticalAndHardware
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsPanels
   alias ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery
@@ -47,12 +48,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
 
     case interfaces_result do
       {:ok, {:ok, %{"results" => results}}} when is_list(results) and results != [] ->
-        merged = merge_gnmi_interfaces(Enum.filter(results, &is_map/1), gnmi_by_name, device_uid)
+        merged =
+          results
+          |> Enum.filter(&is_map/1)
+          |> merge_gnmi_interfaces(gnmi_by_name, device_uid)
+          |> attach_transceivers(scope, device_uid)
+
         {merged, nil}
 
       {:ok, {:ok, %{"results" => []}}} ->
         snmp_rows = load_snmp_derived_interfaces(srql_module, device_uid, scope)
-        {merge_gnmi_interfaces(snmp_rows, gnmi_by_name, device_uid), nil}
+
+        merged =
+          snmp_rows
+          |> merge_gnmi_interfaces(gnmi_by_name, device_uid)
+          |> attach_transceivers(scope, device_uid)
+
+        {merged, nil}
 
       {:ok, {:ok, other}} ->
         {[], "unexpected SRQL response: #{inspect(other)}"}
@@ -73,6 +85,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   # compile to DISTINCT ON plus error-metric laterals and, on a busy Repo
   # pool, routinely take the full 15s device-details timeout. EXISTS on the
   # hypertables is milliseconds; SRQL is only a fallback when Repo is down.
+  defp attach_transceivers([], _scope, _device_uid), do: []
+
+  defp attach_transceivers(interfaces, scope, device_uid) do
+    if Enum.all?(interfaces, &is_map(Map.get(&1, "transceiver"))) do
+      interfaces
+    else
+      %{by_name: by_name, by_index: by_index} =
+        OpticalAndHardware.transceivers_by_interface(scope, device_uid)
+
+      if map_size(by_name) == 0 and map_size(by_index) == 0 do
+        interfaces
+      else
+        Enum.map(interfaces, fn iface ->
+          if is_map(Map.get(iface, "transceiver")) do
+            iface
+          else
+            tx =
+              Map.get(by_name, Map.get(iface, "if_name")) ||
+                Map.get(by_index, Map.get(iface, "if_index"))
+
+            if is_map(tx), do: Map.put(iface, "transceiver", tx), else: iface
+          end
+        end)
+      end
+    end
+  end
+
   def has_interfaces?(srql_module, device_uid, scope) do
     case cheap_inventory_present?(device_uid) do
       {:ok, true} ->

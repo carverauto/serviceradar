@@ -6,25 +6,39 @@ defmodule ServiceRadarWebNG.SRQL.CatalogOpticalHardwareTest do
 
   @moduletag :db_free
 
-  @entity_alias_pairs [
-    {"transceivers", ~w(transceiver optical_transceivers)},
-    {"device_sensors", ~w(device_sensor hardware_sensors sensors)},
-    {"device_hardware_entities", ~w(device_hardware_entity hardware_entities fru_inventory)},
-    {"device_hardware_resources", ~w(device_hardware_resource hardware_resources tcam_resources)}
-  ]
+  @canonical_entities ~w(
+    transceivers
+    device_sensors
+    device_hardware_entities
+    device_hardware_resources
+  )
 
-  test "every new optical/hardware entity and alias is registered in Catalog and EntityAccess" do
+  @removed_aliases ~w(
+    transceiver
+    optical_transceivers
+    device_sensor
+    hardware_sensors
+    sensors
+    device_hardware_entity
+    hardware_entities
+    fru_inventory
+    device_hardware_resource
+    hardware_resources
+    tcam_resources
+  )
+
+  test "only the four canonical optical/hardware entities are registered in Catalog and EntityAccess" do
     aliases = Catalog.entity_aliases()
 
-    for {canonical, alias_list} <- @entity_alias_pairs do
+    for canonical <- @canonical_entities do
       entry = Catalog.entity(canonical)
       assert entry.id == canonical
       assert EntityAccess.permission_for_entity(canonical) == {:ok, "devices.view"}
+    end
 
-      for alias_name <- alias_list do
-        assert Map.get(aliases, alias_name) == canonical
-        assert EntityAccess.permission_for_entity(alias_name) == {:ok, "devices.view"}
-      end
+    for removed <- @removed_aliases do
+      refute Map.has_key?(aliases, removed)
+      assert EntityAccess.permission_for_entity(removed) == :unknown
     end
   end
 

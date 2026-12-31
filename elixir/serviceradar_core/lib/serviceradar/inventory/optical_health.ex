@@ -167,6 +167,8 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
           "rx_power_dbm" => rx,
           "tx_power_dbm" => tx,
           "bias_ma" => bias,
+          "rx_health" => rx_h,
+          "tx_health" => tx_h,
           "rx_margin_db" => rx_m,
           "tx_margin_db" => tx_m,
           "rx_low_margin" => rx_lo,
@@ -181,8 +183,18 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
     temp = to_float(get_field(attrs, :temp_c))
     temp_health = eval_temp(temp, thresholds.temp_high_warn, thresholds.temp_high_alarm)
 
-    rx_margin = min_present(Enum.map(evaluated_lanes, & &1["rx_margin_db"]))
-    tx_margin = min_present(Enum.map(evaluated_lanes, & &1["tx_margin_db"]))
+    worst_rx_lane = pick_worst_direction_lane(evaluated_lanes, "rx_power_dbm", "rx_margin_db", "rx_health")
+    worst_tx_lane = pick_worst_direction_lane(evaluated_lanes, "tx_power_dbm", "tx_margin_db", "tx_health")
+
+    rx_margin =
+      if worst_rx_lane,
+        do: worst_rx_lane["rx_margin_db"],
+        else: min_present(Enum.map(evaluated_lanes, & &1["rx_margin_db"]))
+
+    tx_margin =
+      if worst_tx_lane,
+        do: worst_tx_lane["tx_margin_db"],
+        else: min_present(Enum.map(evaluated_lanes, & &1["tx_margin_db"]))
 
     rx_low_flag = Enum.any?(evaluated_lanes, & &1["rx_low_margin"])
     rx_high_flag = Enum.any?(evaluated_lanes, & &1["rx_high_margin"])
@@ -199,16 +211,18 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
       end
 
     worst_rx =
-      to_float(get_field(attrs, :rx_power_dbm)) ||
-        min_present(Enum.map(evaluated_lanes, & &1["rx_power_dbm"]))
+      if worst_rx_lane,
+        do: worst_rx_lane["rx_power_dbm"],
+        else: to_float(get_field(attrs, :rx_power_dbm))
 
     worst_tx =
-      to_float(get_field(attrs, :tx_power_dbm)) ||
-        min_present(Enum.map(evaluated_lanes, & &1["tx_power_dbm"]))
+      if worst_tx_lane,
+        do: worst_tx_lane["tx_power_dbm"],
+        else: to_float(get_field(attrs, :tx_power_dbm))
 
     max_bias =
-      to_float(get_field(attrs, :bias_ma)) ||
-        max_present(Enum.map(evaluated_lanes, & &1["bias_ma"]))
+      max_present(Enum.map(evaluated_lanes, & &1["bias_ma"])) ||
+        to_float(get_field(attrs, :bias_ma))
 
     %{
       health: health,
@@ -226,6 +240,30 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
     }
   end
 
+  defp pick_worst_direction_lane(lanes, power_key, margin_key, health_key) do
+    candidates = Enum.filter(lanes, &is_number(&1[power_key]))
+
+    case candidates do
+      [] ->
+        nil
+
+      _ ->
+        with_margins = Enum.filter(candidates, &is_number(&1[margin_key]))
+
+        case with_margins do
+          [_ | _] ->
+            Enum.min_by(with_margins, fn lane ->
+              {lane[margin_key], -Map.get(@health_rank, lane[health_key], 0)}
+            end)
+
+          [] ->
+            Enum.min_by(candidates, fn lane ->
+              {-Map.get(@health_rank, lane[health_key], 0), lane[power_key]}
+            end)
+        end
+    end
+  end
+
   defp eval_optical_direction(nil, _la, _lw, _hw, _ha), do: {"no_readings", nil, false, false}
 
   defp eval_optical_direction(val, la, lw, hw, ha) do
@@ -241,23 +279,21 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
         true -> "ok"
       end
 
-    {low_margin, low_ref_is_alarm?} =
+    low_margin =
       cond do
-        low_alarm_hit? -> {round_db(val - la), true}
-        is_number(lw) -> {round_db(val - lw), false}
-        is_number(la) -> {round_db(val - la), true}
-        true -> {nil, false}
+        low_alarm_hit? -> val - la
+        is_number(lw) -> val - lw
+        is_number(la) -> val - la
+        true -> nil
       end
 
-    {high_margin, _high_ref_is_alarm?} =
+    high_margin =
       cond do
-        high_alarm_hit? -> {round_db(ha - val), true}
-        is_number(hw) -> {round_db(hw - val), false}
-        is_number(ha) -> {round_db(ha - val), true}
-        true -> {nil, false}
+        high_alarm_hit? -> ha - val
+        is_number(hw) -> hw - val
+        is_number(ha) -> ha - val
+        true -> nil
       end
-
-    _ = low_ref_is_alarm?
 
     margin =
       case {low_margin, high_margin} do
@@ -330,11 +366,9 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
     end
   end
 
-  defp to_float(val) when is_float(val), do: Float.round(val, 4)
+  defp to_float(val) when is_float(val), do: val
   defp to_float(val) when is_integer(val), do: val * 1.0
   defp to_float(_), do: nil
-
-  defp round_db(val) when is_number(val), do: Float.round(val * 1.0, 2)
 
   defp min_present(values) do
     values |> Enum.filter(&is_number/1) |> Enum.min(fn -> nil end)

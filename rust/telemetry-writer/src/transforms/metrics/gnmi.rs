@@ -209,7 +209,14 @@ fn is_dup(seen: &mut u16, tag: u32) -> bool {
 fn is_dimension_key(key: &str) -> bool {
     matches!(
         key,
-        "interface" | "component" | "queue" | "channel" | "priority" | "traffic_class" | "worker"
+        "interface"
+            | "component"
+            | "queue"
+            | "channel"
+            | "severity"
+            | "priority"
+            | "traffic_class"
+            | "worker"
     )
 }
 
@@ -436,10 +443,17 @@ fn lookup_profile(name: &str) -> Option<Profile> {
         | "gnmi.qos.queue_drops" => counter("1", Interface),
         "gnmi.qos.buffer_watermark" => gauge("By", Uint64, Interface),
         // Optics / Transceiver DOM metrics
-        "gnmi.transceiver.tx_power" | "gnmi.transceiver.rx_power" => {
+        "gnmi.transceiver.tx_power"
+        | "gnmi.transceiver.rx_power"
+        | "gnmi.transceiver.rx_power_threshold_high"
+        | "gnmi.transceiver.rx_power_threshold_low"
+        | "gnmi.transceiver.tx_power_threshold_high"
+        | "gnmi.transceiver.tx_power_threshold_low" => {
             gauge("dBm", Double, ComponentOrInterface)
         }
-        "gnmi.transceiver.temperature" => gauge("Cel", Double, ComponentOrInterface),
+        "gnmi.transceiver.temperature" | "gnmi.transceiver.temp_threshold_high" => {
+            gauge("Cel", Double, ComponentOrInterface)
+        }
         "gnmi.transceiver.voltage" => gauge("V", Double, ComponentOrInterface),
         "gnmi.transceiver.bias_current" => gauge("mA", NonNegDouble, ComponentOrInterface),
         "gnmi.transceiver.pre_fec_ber" => gauge("1", NonNegDouble, ComponentOrInterface),
@@ -554,10 +568,11 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
     let (
         mut seen_queue,
         mut seen_channel,
+        mut seen_severity,
         mut seen_priority,
         mut seen_traffic_class,
         mut seen_worker,
-    ) = (false, false, false, false, false);
+    ) = (false, false, false, false, false, false);
     while let Some((tag, wt)) = r.next_tag()? {
         if matches!(tag, 1..=9) && is_dup(&mut seen, tag) {
             return Err(err("invalid_gnmi_value", "duplicate point field"));
@@ -605,10 +620,11 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
                         }
                         seen_component = true;
                     }
-                    "queue" | "channel" | "priority" | "traffic_class" | "worker" => {
+                    "queue" | "channel" | "severity" | "priority" | "traffic_class" | "worker" => {
                         let slot = match k {
                             "queue" => &mut seen_queue,
                             "channel" => &mut seen_channel,
+                            "severity" => &mut seen_severity,
                             "priority" => &mut seen_priority,
                             "traffic_class" => &mut seen_traffic_class,
                             _ => &mut seen_worker,

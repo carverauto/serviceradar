@@ -33,6 +33,7 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.DeviceSNMPFact
+  alias ServiceRadar.Inventory.HardwareTelemetryProjector
   alias ServiceRadar.Repo
   alias ServiceRadar.SNMPProfiles.SNMPProfile
 
@@ -60,8 +61,9 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
   @spec write_rows([map()]) :: :ok
   def write_rows(rows) when is_list(rows) do
     actor = SystemActor.system(:device_snmp_fact_writer)
+    {synthetic_rows, snmp_fact_rows} = Enum.split_with(rows, &HardwareTelemetryProjector.synthetic_telemetry_row?/1)
 
-    case valid_snmp_facts(rows, actor) do
+    case valid_snmp_facts(snmp_fact_rows, actor) do
       [] ->
         :ok
 
@@ -71,6 +73,8 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
         |> Enum.chunk_every(@chunk_size)
         |> Enum.each(&insert_chunk/1)
     end
+
+    HardwareTelemetryProjector.project_rows(snmp_fact_rows ++ synthetic_rows)
   rescue
     error ->
       Logger.warning("device SNMP fact write failed", error: inspect(error))

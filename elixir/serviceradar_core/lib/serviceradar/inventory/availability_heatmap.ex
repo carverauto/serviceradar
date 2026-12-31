@@ -14,8 +14,6 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
 
   alias ServiceRadar.Analytics.StarRocks.Readers
 
-  @seconds_per_day 86_400
-
   @type band :: String.t()
   @type day_bucket :: %{
           date: String.t(),
@@ -107,32 +105,6 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
       unknown_days: unknown_days,
       buckets: buckets
     }
-  end
-
-  @doc """
-  Fetches transitions from the active availability-history store (StarRocks when
-  enabled, CNPG otherwise) via caller-provided backend loader callbacks and
-  returns the built heatmap.
-  """
-  @spec load(
-          String.t(),
-          %{
-            cnpg: (-> {:ok, [map()]} | {:error, term()}),
-            starrocks: (-> {:ok, [map()]} | {:error, term()})
-          },
-          keyword()
-        ) ::
-          {:ok, heatmap()} | {:error, term()}
-  def load(device_uid, loaders, opts \\ []) when is_binary(device_uid) and is_map(loaders) do
-    backend = active_backend()
-
-    case Readers.fetch(:availability_history, loaders) do
-      {:ok, transitions} when is_list(transitions) ->
-        {:ok, build(transitions, Keyword.merge(opts, device_uid: device_uid, backend: backend))}
-
-      {:error, _} = err ->
-        err
-    end
   end
 
   @doc "Classifies a day's uptime percentage into the Observium-parity color band."
@@ -304,7 +276,4 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
 
   defp clamp_days(days) when is_integer(days), do: days |> max(1) |> min(366)
   defp clamp_days(_), do: 365
-
-  @doc false
-  def seconds_per_day, do: @seconds_per_day
 end

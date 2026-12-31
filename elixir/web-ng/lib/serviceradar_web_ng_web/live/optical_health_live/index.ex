@@ -24,14 +24,13 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
       |> assign(:page_title, "Optical Health")
       |> assign(:active_tab, "triage")
       |> assign(:filters, %{
-        "device" => "",
+        "device_uid" => "",
         "vendor" => "",
         "part_number" => "",
         "serial_number" => "",
         "form_factor" => "",
         "health" => "",
-        "margin_flag" => "",
-        "ports_up" => false
+        "margin_flag" => ""
       })
       |> assign(:selected_optic, nil)
       |> assign(:srql, %{
@@ -51,9 +50,15 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
         tx_low_margin: 0,
         tx_high_margin: 0
       })
-      |> assign(:items, [])
-      |> assign(:grouped, %{alert: [], warning: [], no_readings: [], ok: []})
+      |> assign(:item_count, 0)
+      |> assign(:group_counts, %{alert: 0, warning: 0, no_readings: 0, ok: 0})
+      |> assign(:fleet_devices, [])
       |> assign(:error, nil)
+      |> stream(:transceivers, [], reset: true)
+      |> stream(:alert_transceivers, [], reset: true)
+      |> stream(:warning_transceivers, [], reset: true)
+      |> stream(:no_readings_transceivers, [], reset: true)
+      |> stream(:ok_transceivers, [], reset: true)
 
     socket =
       if connected?(socket) do
@@ -66,22 +71,19 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   end
 
   @impl true
-  def handle_event("switch_tab", %{"tab" => tab}, socket) when tab in ["triage", "list", "fleet_map"] do
+  def handle_event("switch_tab", %{"tab" => tab}, socket)
+      when tab in ["triage", "list", "fleet_map"] do
     {:noreply, assign(socket, :active_tab, tab)}
   end
 
   def handle_event("filter_change", params, socket) do
     filters =
-      Map.merge(socket.assigns.filters, %{
-        "device" => Map.get(params, "device", ""),
-        "vendor" => Map.get(params, "vendor", ""),
-        "part_number" => Map.get(params, "part_number", ""),
-        "serial_number" => Map.get(params, "serial_number", ""),
-        "form_factor" => Map.get(params, "form_factor", ""),
-        "health" => Map.get(params, "health", ""),
-        "margin_flag" => Map.get(params, "margin_flag", ""),
-        "ports_up" => Map.get(params, "ports_up") in ["true", "on", true]
-      })
+      socket.assigns.filters
+      |> Map.put("device_uid", Map.get(params, "device_uid", ""))
+      |> Map.put("vendor", Map.get(params, "vendor", ""))
+      |> Map.put("part_number", Map.get(params, "part_number", ""))
+      |> Map.put("serial_number", Map.get(params, "serial_number", ""))
+      |> Map.put("form_factor", Map.get(params, "form_factor", ""))
 
     {:noreply,
      socket
@@ -110,8 +112,12 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   end
 
   def handle_event("select_optic", %{"id" => id}, socket) do
-    optic = Enum.find(socket.assigns.items, &(&1.id == id))
-    {:noreply, assign(socket, :selected_optic, optic)}
+    scope = socket.assigns[:current_scope]
+
+    case OpticalAndHardware.get_transceiver(scope, id) do
+      {:ok, optic} -> {:noreply, assign(socket, :selected_optic, optic)}
+      {:error, _} -> {:noreply, assign(socket, :selected_optic, nil)}
+    end
   end
 
   def handle_event("close_drilldown", _params, socket) do
@@ -154,6 +160,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
 
         <div id="optical-summary-chips" class="flex flex-wrap gap-2">
           <button
+            id="optical-health-chip-alert"
             type="button"
             phx-click="toggle_chip"
             phx-value-kind="health"
@@ -163,6 +170,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             Alert <span class="ml-1 font-mono">{@summary.alert}</span>
           </button>
           <button
+            id="optical-health-chip-warning"
             type="button"
             phx-click="toggle_chip"
             phx-value-kind="health"
@@ -172,6 +180,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             Warning <span class="ml-1 font-mono">{@summary.warning}</span>
           </button>
           <button
+            id="optical-health-chip-no_readings"
             type="button"
             phx-click="toggle_chip"
             phx-value-kind="health"
@@ -181,6 +190,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             No readings <span class="ml-1 font-mono">{@summary.no_readings}</span>
           </button>
           <button
+            id="optical-health-chip-ok"
             type="button"
             phx-click="toggle_chip"
             phx-value-kind="health"
@@ -215,12 +225,12 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
         <form
           id="optical-filters-form"
           phx-change="filter_change"
-          class="grid grid-cols-2 gap-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4 md:grid-cols-4 lg:grid-cols-6"
+          class="grid grid-cols-2 gap-3 rounded-sr-panel border border-sr-line bg-sr-surface p-4 md:grid-cols-3 lg:grid-cols-5"
         >
           <input
             type="text"
-            name="device"
-            value={@filters["device"]}
+            name="device_uid"
+            value={@filters["device_uid"]}
             placeholder="Device UID"
             class="rounded-sr-control border border-sr-line bg-sr-canvas px-2.5 py-1.5 text-xs text-sr-ink placeholder:text-sr-muted"
           />
@@ -252,14 +262,6 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             placeholder="Form factor (QSFP28)"
             class="rounded-sr-control border border-sr-line bg-sr-canvas px-2.5 py-1.5 text-xs text-sr-ink placeholder:text-sr-muted"
           />
-          <label class="flex items-center gap-2 text-xs text-sr-muted">
-            <input
-              type="checkbox"
-              name="ports_up"
-              checked={@filters["ports_up"]}
-              class="rounded border-sr-line"
-            /> Ports up only
-          </label>
         </form>
 
         <div
@@ -274,25 +276,26 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             <div id="optical-triage-groups" class="space-y-4">
               <div
                 :for={
-                  {group_key, title, rows} <- [
-                    {:alert, "Alert", @grouped.alert},
-                    {:warning, "Warning", @grouped.warning},
-                    {:no_readings, "No readings", @grouped.no_readings},
-                    {:ok, "OK", @grouped.ok}
+                  {group_key, title, stream_items, count} <- [
+                    {:alert, "Alert", @streams.alert_transceivers, @group_counts.alert},
+                    {:warning, "Warning", @streams.warning_transceivers, @group_counts.warning},
+                    {:no_readings, "No readings", @streams.no_readings_transceivers,
+                     @group_counts.no_readings},
+                    {:ok, "OK", @streams.ok_transceivers, @group_counts.ok}
                   ]
                 }
-                :if={rows != []}
+                :if={count > 0}
                 id={"optical-group-#{group_key}"}
                 class="rounded-sr-panel border border-sr-line bg-sr-surface overflow-hidden"
               >
                 <div class="flex items-center justify-between border-b border-sr-line bg-sr-subtle/40 px-4 py-2.5">
                   <span class="text-sm font-semibold text-sr-ink">{title}</span>
-                  <span class="font-mono text-xs text-sr-muted">{length(rows)}</span>
+                  <span class="font-mono text-xs text-sr-muted">{count}</span>
                 </div>
-                <.optic_table rows={rows} />
+                <.optic_table stream_id={"optical-group-rows-#{group_key}"} rows={stream_items} />
               </div>
               <div
-                :if={@items == []}
+                :if={@item_count == 0}
                 class="rounded-sr-panel border border-sr-line bg-sr-surface p-8 text-center text-sm text-sr-muted"
               >
                 No optical transceivers match the current filters.
@@ -303,12 +306,12 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
               id="optical-list-view"
               class="rounded-sr-panel border border-sr-line bg-sr-surface overflow-hidden"
             >
-              <.optic_table rows={@items} />
+              <.optic_table stream_id="optical-list-rows" rows={@streams.transceivers} />
             </div>
           <% true -> %>
             <div id="optical-fleet-map" class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
               <div
-                :for={{device_uid, optics} <- Enum.group_by(@items, & &1.device_uid)}
+                :for={{device_uid, optics} <- @fleet_devices}
                 class="rounded-sr-panel border border-sr-line bg-sr-surface p-4 space-y-2"
               >
                 <div class="flex items-center justify-between">
@@ -366,7 +369,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             Multi-month attenuation trend (sampled from active JetStream telemetry backend).
           </p>
           <.sparkline
-            points={[]}
+            points={get_in(@selected_optic, [:history, :points]) || []}
             label="Multi-month RX optical attenuation trend"
             width={420}
             height={48}
@@ -377,7 +380,8 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
     """
   end
 
-  attr(:rows, :list, required: true)
+  attr(:stream_id, :string, required: true)
+  attr(:rows, :any, required: true)
 
   defp optic_table(assigns) do
     ~H"""
@@ -394,9 +398,10 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             <th class="px-3 py-2">24h RX</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-sr-line/60">
+        <tbody id={@stream_id} phx-update="stream" class="divide-y divide-sr-line/60">
           <tr
-            :for={optic <- @rows}
+            :for={{dom_id, optic} <- @rows}
+            id={dom_id}
             class="hover:bg-sr-subtle/40 cursor-pointer"
             phx-click="select_optic"
             phx-value-id={optic.id}
@@ -437,6 +442,8 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
                 high_warn={optic.rx_high_warn_dbm}
                 high_alarm={optic.rx_high_alarm_dbm}
                 margin_db={optic.rx_margin_db}
+                low_margin={optic.rx_low_margin}
+                high_margin={optic.rx_high_margin}
                 label="RX"
                 health={optic.health}
               />
@@ -449,6 +456,8 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
                 high_warn={optic.tx_high_warn_dbm}
                 high_alarm={optic.tx_high_alarm_dbm}
                 margin_db={optic.tx_margin_db}
+                low_margin={optic.tx_low_margin}
+                high_margin={optic.tx_high_margin}
                 label="TX"
                 health={optic.health}
               />
@@ -465,7 +474,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
             </td>
             <td class="px-3 py-2.5">
               <.sparkline
-                points={[]}
+                points={optic.rx_sparkline_24h || []}
                 stroke_class={
                   if optic.health == "alert", do: "stroke-rose-400", else: "stroke-emerald-400"
                 }
@@ -482,10 +491,28 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   defp load_data(socket, scope) do
     case OpticalAndHardware.list_transceivers(scope, socket.assigns.filters) do
       {:ok, %{summary: summary, items: items, grouped: grouped}} ->
+        fleet_devices =
+          items
+          |> Enum.group_by(& &1.device_uid, fn o ->
+            %{id: o.id, if_name: o.if_name, health: o.health}
+          end)
+          |> Enum.sort_by(&elem(&1, 0))
+
         socket
         |> assign(:summary, summary)
-        |> assign(:items, items)
-        |> assign(:grouped, grouped)
+        |> assign(:item_count, length(items))
+        |> assign(:group_counts, %{
+          alert: length(grouped.alert),
+          warning: length(grouped.warning),
+          no_readings: length(grouped.no_readings),
+          ok: length(grouped.ok)
+        })
+        |> assign(:fleet_devices, fleet_devices)
+        |> stream(:transceivers, items, reset: true)
+        |> stream(:alert_transceivers, grouped.alert, reset: true)
+        |> stream(:warning_transceivers, grouped.warning, reset: true)
+        |> stream(:no_readings_transceivers, grouped.no_readings, reset: true)
+        |> stream(:ok_transceivers, grouped.ok, reset: true)
         |> assign(:error, nil)
 
       {:error, :forbidden} ->
@@ -497,7 +524,8 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   end
 
   defp chip_class(active?, tone) do
-    base = "inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+    base =
+      "inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
 
     cond do
       active? and tone == :rose -> "#{base} border-rose-500 bg-rose-500/20 text-rose-200"

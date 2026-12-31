@@ -226,6 +226,8 @@ diesel::table! {
         source_retired_at -> Nullable<Timestamptz>,
         partition -> Text,
         switch_port_attachment -> Nullable<Jsonb>,
+        uptime_seconds -> Nullable<Int8>,
+        last_reboot_at -> Nullable<Timestamptz>,
     }
 }
 

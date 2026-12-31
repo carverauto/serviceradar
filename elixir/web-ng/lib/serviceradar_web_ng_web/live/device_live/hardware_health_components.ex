@@ -11,8 +11,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
 
   attr(:uptime_seconds, :any, default: nil)
   attr(:last_reboot_at, :any, default: nil)
-  attr(:cve_summary, :map, default: %{total: 0, critical: 0, high: 0, medium: 0, low: 0, kev: 0})
-  attr(:open_alerts_count, :integer, default: 0)
+  attr(:cve_summary, :any, default: nil)
+  attr(:open_alerts_count, :any, default: nil)
 
   def overview_summary_strip(assigns) do
     ~H"""
@@ -28,8 +28,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
       </div>
 
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-        <div class="text-[11px] uppercase tracking-wider text-sr-muted">CVEs &amp; KEV Exposure</div>
-        <div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono">
+        <div class="text-[11px] uppercase tracking-wider text-sr-muted">CVEs, KEV &amp; EPSS</div>
+        <div :if={is_map(@cve_summary)} class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-mono">
           <span class="rounded border border-rose-500/30 bg-rose-500/15 px-1.5 py-0.5 text-rose-300">
             C:{@cve_summary[:critical] || 0}
           </span>
@@ -48,13 +48,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
           >
             KEV:{@cve_summary[:kev]}
           </span>
+          <span
+            :if={is_number(@cve_summary[:max_epss_score])}
+            class="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-amber-200"
+            title="Highest EPSS exploit prediction score"
+          >
+            EPSS {Float.round(@cve_summary[:max_epss_score] * 100.0, 1)}%
+          </span>
+        </div>
+        <div :if={not is_map(@cve_summary)} class="mt-1.5 text-xs font-mono text-sr-muted">
+          Unavailable
         </div>
       </div>
 
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
         <div class="text-[11px] uppercase tracking-wider text-sr-muted">Open Alerts</div>
         <div class="mt-1 text-lg font-semibold font-mono tabular-nums text-sr-ink">
-          {@open_alerts_count}
+          {if is_integer(@open_alerts_count), do: @open_alerts_count, else: "Unavailable"}
         </div>
         <div class="mt-0.5 text-xs text-sr-muted">
           Active pending, acknowledged, or escalated

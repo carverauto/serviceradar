@@ -82,7 +82,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors do
                 oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.6",
                 name: "jnxDomCurrentTxLaserBiasCurrent",
                 data_type: "gauge",
-                scale: 0.002,
+                scale: 0.001,
                 delta: false
               },
               %{
@@ -100,7 +100,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors do
                 delta: false
               },
               %{
-                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.9",
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.25",
                 name: "jnxDomCurrentModuleVoltage",
                 data_type: "gauge",
                 scale: 0.001,
@@ -121,29 +121,50 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors do
           Enum.map(
             [
               %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.1",
+                name: "aristaHardwareUtilizationResource",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
                 oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.2",
-                name: "aristaHardwareUtilizationResourceName",
+                name: "aristaHardwareUtilizationFeature",
                 data_type: "string",
                 scale: 1.0,
                 delta: false
               },
               %{
                 oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.3",
-                name: "aristaHardwareUtilizationInUse",
-                data_type: "gauge",
+                name: "aristaHardwareUtilizationForwardingElement",
+                data_type: "string",
                 scale: 1.0,
                 delta: false
               },
               %{
                 oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.4",
-                name: "aristaHardwareUtilizationMax",
+                name: "aristaHardwareUtilizationInUseEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.5",
+                name: "aristaHardwareUtilizationFreeEntries",
                 data_type: "gauge",
                 scale: 1.0,
                 delta: false
               },
               %{
                 oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.6",
-                name: "aristaHardwareUtilizationInUsePercent",
+                name: "aristaHardwareUtilizationCommittedEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.7",
+                name: "aristaHardwareUtilizationMaxEntries",
                 data_type: "gauge",
                 scale: 1.0,
                 delta: false

@@ -1,4 +1,4 @@
-//! `in:device_hardware_resources` (aliases: `device_hardware_resource`, `hardware_resources`, `tcam_resources`).
+//! `in:device_hardware_resources`.
 
 use super::{BindParam, QueryPlan};
 use crate::{

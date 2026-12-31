@@ -527,7 +527,9 @@ fn emit_metrics(
                 ]
                 .iter()
                 .all(|s| s.is_empty());
-            if !env.is_gnmi && (interface || !snmp_meta.oid.is_empty()) {
+            let gnmi_transceiver =
+                env.is_gnmi && !device.is_empty() && metric_name.starts_with("gnmi.transceiver.");
+            if (!env.is_gnmi && (interface || !snmp_meta.oid.is_empty())) || gnmi_transceiver {
                 let before = outputs.state_inputs.len();
                 let mut number = wire::StackStr::<384>::new();
                 let raw = if raw_value.is_empty() && !text {
@@ -537,6 +539,25 @@ fn emit_metrics(
                 } else {
                     raw_value
                 };
+                let effective_snmp_meta = if gnmi_transceiver {
+                    let comp = merged.get("component");
+                    let iface_attr = merged.get("interface");
+                    let idx = if !iface_attr.is_empty() {
+                        iface_attr
+                    } else {
+                        comp
+                    };
+                    SnmpFactMeta {
+                        oid: metric_name,
+                        oid_index: idx,
+                        oid_name: metric_name,
+                        data_type: "gnmi_transceiver",
+                        snmp_profile_id: "",
+                        plugin_package_id: "",
+                    }
+                } else {
+                    snmp_meta
+                };
                 emit_metric_state_inputs(
                     msg,
                     device,
@@ -544,7 +565,7 @@ fn emit_metrics(
                     env.agent_id,
                     metric_name,
                     raw,
-                    snmp_meta,
+                    effective_snmp_meta,
                     metric_idx,
                     cur_point_idx,
                     if_index,
@@ -553,6 +574,7 @@ fn emit_metrics(
                     timestamp_us,
                     interface,
                     &point_meta,
+                    &merged,
                     merged.get("interface"),
                     env.gateway_id,
                     env.resource.host_id,

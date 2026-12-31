@@ -1,0 +1,192 @@
+defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadar.Inventory.HardwareTelemetryProjector
+
+  @ts ~U[2026-12-31 12:00:00Z]
+
+  test "projects sysUpTime, ENTITY-MIB, ENTITY-SENSOR-MIB, Juniper DOM, and Arista TCAM rows" do
+    rows = [
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => ".1.3.6.1.2.1.1.3.0",
+          "data_type" => "timeticks",
+          "raw_value" => "360000"
+        }
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.1", "raw_value" => "Chassis"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.5.1", "raw_value" => "3"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.16.1", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.1.102", "raw_value" => "8"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.2.102", "raw_value" => "9"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.3.102", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.4.102", "raw_value" => "315"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.5.102", "raw_value" => "1"}
+      },
+      # Juniper DOM: col 5 RX, col 6 bias (0.001 mA), col 9 RX high alarm, col 25 voltage (0.001 V)
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.512", "raw_value" => "-650"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.6.512", "raw_value" => "15000"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.9.512", "raw_value" => "200"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.25.512", "raw_value" => "3310"}
+      },
+      # Arista TCAM: cols 1..7 (col 6 committed must NOT be mistaken for percent)
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", "raw_value" => "TCAM"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.2.1", "raw_value" => "IPv6 LPM"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.3.1", "raw_value" => "Jericho0"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.4.1", "raw_value" => "100"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.6.1", "raw_value" => "500"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", "raw_value" => "10000"}
+      }
+    ]
+
+    proj = HardwareTelemetryProjector.build_projections(rows)
+
+    assert [%{device_uid: "sr:leaf-lon1-01", uptime_seconds: 3600, last_reboot_at: ~U[2026-12-31 11:00:00Z]}] =
+             proj.uptimes
+
+    assert [%{name: "Chassis", entity_class: "chassis", is_fru: true}] = proj.entities
+    assert [%{sensor_index: "102", sensor_class: "temperature", value: 31.5, status: "ok"}] = proj.sensors
+
+    assert [tx] = proj.transceivers
+    assert_in_delta tx.rx_power_dbm, -6.5, 0.001
+    assert_in_delta tx.bias_ma, 15.0, 0.001
+    assert_in_delta tx.rx_high_alarm_dbm, 2.0, 0.001
+    assert_in_delta tx.voltage_v, 3.31, 0.001
+
+    assert [res] = proj.resources
+    assert res.name == "TCAM / IPv6 LPM / Jericho0"
+    assert res.used == 100.0
+    assert res.limit_value == 10_000.0
+  end
+
+  test "projects gNMI transceiver per-lane channel readings and severity thresholds without polluting SNMP facts" do
+    rows = [
+      %{
+        device_id: "sr:leaf-par1-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.rx_power",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "channel" => "1",
+          "raw_value" => "-10.0"
+        }
+      },
+      %{
+        device_id: "sr:leaf-par1-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.rx_power",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "channel" => "2",
+          "raw_value" => "3.0"
+        }
+      },
+      %{
+        device_id: "sr:leaf-par1-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.rx_power_threshold_high",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "severity" => "CRITICAL",
+          "raw_value" => "2.0"
+        }
+      },
+      %{
+        device_id: "sr:leaf-par1-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.rx_power_threshold_low",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "severity" => "WARNING",
+          "raw_value" => "-18.0"
+        }
+      }
+    ]
+
+    assert Enum.all?(rows, &HardwareTelemetryProjector.synthetic_telemetry_row?/1)
+
+    proj = HardwareTelemetryProjector.build_projections(rows)
+    assert [tx] = proj.transceivers
+    assert tx.if_name == "Ethernet1/1"
+    assert tx.source == "gnmi"
+    assert tx.rx_high_alarm_dbm == 2.0
+    assert tx.rx_low_warn_dbm == -18.0
+    assert tx.lane_updates[1]["rx_power_dbm"] == -10.0
+    assert tx.lane_updates[2]["rx_power_dbm"] == 3.0
+  end
+end

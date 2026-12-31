@@ -23,6 +23,7 @@ import (
 	"time"
 
 	snmpchecker "github.com/carverauto/serviceradar/go/pkg/agent/snmp"
+	"github.com/carverauto/serviceradar/go/pkg/mapper"
 )
 
 type snmpMetricResult struct {
@@ -56,6 +57,9 @@ type snmpMetricResult struct {
 	ProfileID string
 	// Poll failure of a target availability point, whole.
 	Error string
+	// Optional canonical unit and structured hardware/DOM telemetry metadata.
+	Unit          string
+	ExtraMetadata map[string]string
 }
 
 // pushSNMPMetrics drains the SNMP readings onto the edge spool under the metrics
@@ -63,28 +67,35 @@ type snmpMetricResult struct {
 func (p *PushLoop) pushSNMPMetrics(ctx context.Context) bool {
 	p.server.mu.RLock()
 	snmpSvc := p.server.snmpService
+	mapperSvc := p.server.mapperService
 	p.server.mu.RUnlock()
 
-	if snmpSvc == nil || !snmpSvc.IsEnabled() {
-		return false
+	var results []snmpMetricResult
+
+	if snmpSvc != nil && snmpSvc.IsEnabled() {
+		statuses, err := snmpSvc.GetTargetStatuses(ctx)
+		if err != nil {
+			p.logger.Warn().Err(err).Msg("Failed to get SNMP target status for metadata")
+		} else {
+			metrics, err := snmpSvc.DrainMetrics(ctx)
+			if err != nil {
+				p.logger.Warn().Err(err).Msg("Failed to drain SNMP metrics")
+			} else {
+				results = append(results, p.buildSNMPDrainedResults(statuses, metrics, snmpSvc.GetProfileID())...)
+			}
+		}
 	}
 
-	// 1. Get metadata (HostIP, OID configs)
-	statuses, err := snmpSvc.GetTargetStatuses(ctx)
-	if err != nil {
-		p.logger.Warn().Err(err).Msg("Failed to get SNMP target status for metadata")
-		return false
+	if mapperSvc != nil {
+		if envelopes, ok := mapperSvc.DrainHardwareTelemetry(1000); ok && len(envelopes) > 0 {
+			results = append(results, buildMapperHardwareMetricResults(envelopes)...)
+		}
 	}
 
-	// 2. Drain buffered metrics
-	metrics, err := snmpSvc.DrainMetrics(ctx)
-	if err != nil {
-		p.logger.Warn().Err(err).Msg("Failed to drain SNMP metrics")
+	snmpEnabled := snmpSvc != nil && snmpSvc.IsEnabled()
+	if !snmpEnabled && len(results) == 0 {
 		return false
 	}
-
-	// 3. Build results for all drained points
-	results := p.buildSNMPDrainedResults(statuses, metrics, snmpSvc.GetProfileID())
 
 	capability := p.edgeMetricsCapability(time.Now())
 	if capability == nil {
@@ -92,6 +103,61 @@ func (p *PushLoop) pushSNMPMetrics(ctx context.Context) bool {
 		return false
 	}
 	return spoolEdgeMetrics(p, snmpEdgeMetrics(), &p.snmpEdge, results, capability)
+}
+
+func buildMapperHardwareMetricResults(envelopes []mapper.HardwareMetricEnvelope) []snmpMetricResult {
+	now := time.Now().UTC()
+	out := make([]snmpMetricResult, 0, len(envelopes))
+	for _, env := range envelopes {
+		targetIP := env.Tags["target_device_ip"]
+		deviceUID := env.Tags["device_uid"]
+		host := targetIP
+		if host == "" {
+			host = deviceUID
+		}
+		meta := make(map[string]string, len(env.Tags)+2)
+		for k, v := range env.Tags {
+			meta[k] = v
+		}
+		meta["telemetry_subject"] = env.Subject
+		if env.Unit != "" {
+			meta["unit"] = env.Unit
+		}
+		oidIndex := env.Tags["if_index"]
+		if oidIndex == "" {
+			oidIndex = env.Tags["sensor_index"]
+		}
+		if oidIndex == "" {
+			oidIndex = env.Tags["resource_key"]
+		}
+		if oidIndex == "" {
+			oidIndex = env.Tags["entity_index"]
+		}
+		res := snmpMetricResult{
+			Target:        deviceUID,
+			Host:          host,
+			Metric:        env.Metric,
+			OID:           env.Subject + ":" + env.Metric,
+			OIDIndex:      oidIndex,
+			Value:         env.Value,
+			RawValue:      strconv.FormatFloat(env.Value, 'f', -1, 64),
+			Timestamp:     now,
+			DataType:      "gauge",
+			Scale:         1.0,
+			Kind:          "gauge",
+			Unit:          env.Unit,
+			ExtraMetadata: meta,
+		}
+		if ifIdxStr := env.Tags["if_index"]; ifIdxStr != "" {
+			if parsed, err := strconv.Atoi(ifIdxStr); err == nil && parsed > 0 {
+				idx := parsed
+				res.IfIndex = &idx
+				res.InterfaceUID = "ifindex:" + strconv.Itoa(idx)
+			}
+		}
+		out = append(out, res)
+	}
+	return out
 }
 
 func (p *PushLoop) buildSNMPDrainedResults(

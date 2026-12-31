@@ -219,13 +219,8 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
             target_ip = blank_to(field(fact, :target_device_ip), nil) || payload_ip
             source = if target_ip, do: {:ip, {partition, target_ip}}, else: :explicit
 
-            row = %{
-              metric_type: "snmp",
-              device_id: device_uid,
-              metric_name: blank_to(field(fact, :oid_name), oid),
-              value: nil,
-              timestamp: collected_at,
-              metadata: %{
+            metadata =
+              %{
                 "oid" => oid,
                 "oid_index" => to_string(field(fact, :oid_index) || ""),
                 "data_type" => blank_to(field(fact, :data_type), "unknown"),
@@ -233,6 +228,20 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
                 "snmp_profile_id" => field(fact, :snmp_profile_id),
                 "plugin_package_id" => field(fact, :plugin_package_id)
               }
+              |> maybe_put_fact_meta("source", field(fact, :source))
+              |> maybe_put_fact_meta("component", field(fact, :component))
+              |> maybe_put_fact_meta("interface", field(fact, :interface))
+              |> maybe_put_fact_meta("channel", field(fact, :channel))
+              |> maybe_put_fact_meta("severity", field(fact, :severity))
+              |> maybe_put_fact_meta("meta", field(fact, :meta))
+
+            row = %{
+              metric_type: "snmp",
+              device_id: device_uid,
+              metric_name: blank_to(field(fact, :oid_name), oid),
+              value: nil,
+              timestamp: collected_at,
+              metadata: metadata
             }
 
             [{row, source}]
@@ -297,6 +306,10 @@ defmodule ServiceRadar.TelemetryWriter.StateOwners.InventoryAndTelemetryOwners.P
 
   defp non_neg_int(value) when is_integer(value) and value >= 0, do: value
   defp non_neg_int(_), do: nil
+
+  defp maybe_put_fact_meta(map, _key, nil), do: map
+  defp maybe_put_fact_meta(map, _key, ""), do: map
+  defp maybe_put_fact_meta(map, key, val), do: Map.put(map, key, val)
 
   defp ns_time(ns) when is_integer(ns) and ns > 0, do: DateTime.from_unix!(ns, :nanosecond)
   defp ns_time(_), do: DateTime.utc_now()

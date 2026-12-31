@@ -17,10 +17,15 @@
 package mapper
 
 import (
+	"context"
+	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/gosnmp/gosnmp"
 )
 
 // Canonical SNMP OID prefixes for hardware inventory, environmental sensors,
@@ -62,17 +67,28 @@ const (
 	OIDCiscoEntSensorStatus    = "1.3.6.1.4.1.9.9.91.1.1.1.1.5"
 
 	// JUNIPER-DOM-MIB (jnxDomCurrentTable)
-	OIDJnxDomRxPower    = "1.3.6.1.4.1.2636.3.60.1.1.1.1.5"
-	OIDJnxDomTxBias     = "1.3.6.1.4.1.2636.3.60.1.1.1.1.6"
-	OIDJnxDomTxPower    = "1.3.6.1.4.1.2636.3.60.1.1.1.1.7"
-	OIDJnxDomModuleTemp = "1.3.6.1.4.1.2636.3.60.1.1.1.1.8"
-	OIDJnxDomModuleVolt = "1.3.6.1.4.1.2636.3.60.1.1.1.1.9"
+	OIDJnxDomRxPower     = "1.3.6.1.4.1.2636.3.60.1.1.1.1.5"
+	OIDJnxDomTxBias      = "1.3.6.1.4.1.2636.3.60.1.1.1.1.6"
+	OIDJnxDomTxPower     = "1.3.6.1.4.1.2636.3.60.1.1.1.1.7"
+	OIDJnxDomModuleTemp  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.8"
+	OIDJnxDomRxHighAlarm = "1.3.6.1.4.1.2636.3.60.1.1.1.1.9"
+	OIDJnxDomRxLowAlarm  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.10"
+	OIDJnxDomRxHighWarn  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.11"
+	OIDJnxDomRxLowWarn   = "1.3.6.1.4.1.2636.3.60.1.1.1.1.12"
+	OIDJnxDomTxHighAlarm = "1.3.6.1.4.1.2636.3.60.1.1.1.1.13"
+	OIDJnxDomTxLowAlarm  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.14"
+	OIDJnxDomTxHighWarn  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.15"
+	OIDJnxDomTxLowWarn   = "1.3.6.1.4.1.2636.3.60.1.1.1.1.16"
+	OIDJnxDomModuleVolt  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.25"
 
-	// ARISTA-HARDWARE-UTILIZATION-MIB
-	OIDAristaHWUtilName    = "1.3.6.1.4.1.30065.3.22.1.1.1.2"
-	OIDAristaHWUtilInUse   = "1.3.6.1.4.1.30065.3.22.1.1.1.3"
-	OIDAristaHWUtilMax     = "1.3.6.1.4.1.30065.3.22.1.1.1.4"
-	OIDAristaHWUtilPercent = "1.3.6.1.4.1.30065.3.22.1.1.1.6"
+	// ARISTA-HARDWARE-UTILIZATION-MIB (aristaHardwareUtilizationEntry columns 1..7)
+	OIDAristaHWUtilResource          = "1.3.6.1.4.1.30065.3.22.1.1.1.1"
+	OIDAristaHWUtilFeature           = "1.3.6.1.4.1.30065.3.22.1.1.1.2"
+	OIDAristaHWUtilForwardingElement = "1.3.6.1.4.1.30065.3.22.1.1.1.3"
+	OIDAristaHWUtilInUse             = "1.3.6.1.4.1.30065.3.22.1.1.1.4"
+	OIDAristaHWUtilFree              = "1.3.6.1.4.1.30065.3.22.1.1.1.5"
+	OIDAristaHWUtilCommitted         = "1.3.6.1.4.1.30065.3.22.1.1.1.6"
+	OIDAristaHWUtilMax               = "1.3.6.1.4.1.30065.3.22.1.1.1.7"
 )
 
 // HardwareEntitySnapshot models an ENTITY-MIB physical component snapshot.
@@ -106,19 +122,35 @@ type HardwareSensorSample struct {
 
 // OpticalDOMSample models a transceiver optical reading destined for NATS JetStream.
 type OpticalDOMSample struct {
-	IfIndex    int     `json:"if_index"`
-	IfName     string  `json:"if_name,omitempty"`
-	RxPowerDBM float64 `json:"rx_power_dbm"`
-	HasRx      bool    `json:"has_rx"`
-	TxPowerDBM float64 `json:"tx_power_dbm"`
-	HasTx      bool    `json:"has_tx"`
-	BiasMA     float64 `json:"bias_ma"`
-	HasBias    bool    `json:"has_bias"`
-	TempC      float64 `json:"temp_c"`
-	HasTemp    bool    `json:"has_temp"`
-	VoltageV   float64 `json:"voltage_v"`
-	HasVoltage bool    `json:"has_voltage"`
-	Source     string  `json:"source"`
+	IfIndex        int     `json:"if_index"`
+	IfName         string  `json:"if_name,omitempty"`
+	RxPowerDBM     float64 `json:"rx_power_dbm"`
+	HasRx          bool    `json:"has_rx"`
+	TxPowerDBM     float64 `json:"tx_power_dbm"`
+	HasTx          bool    `json:"has_tx"`
+	BiasMA         float64 `json:"bias_ma"`
+	HasBias        bool    `json:"has_bias"`
+	TempC          float64 `json:"temp_c"`
+	HasTemp        bool    `json:"has_temp"`
+	VoltageV       float64 `json:"voltage_v"`
+	HasVoltage     bool    `json:"has_voltage"`
+	RxHighAlarmDBM float64 `json:"rx_high_alarm_dbm,omitempty"`
+	HasRxHighAlarm bool    `json:"has_rx_high_alarm,omitempty"`
+	RxLowAlarmDBM  float64 `json:"rx_low_alarm_dbm,omitempty"`
+	HasRxLowAlarm  bool    `json:"has_rx_low_alarm,omitempty"`
+	RxHighWarnDBM  float64 `json:"rx_high_warn_dbm,omitempty"`
+	HasRxHighWarn  bool    `json:"has_rx_high_warn,omitempty"`
+	RxLowWarnDBM   float64 `json:"rx_low_warn_dbm,omitempty"`
+	HasRxLowWarn   bool    `json:"has_rx_low_warn,omitempty"`
+	TxHighAlarmDBM float64 `json:"tx_high_alarm_dbm,omitempty"`
+	HasTxHighAlarm bool    `json:"has_tx_high_alarm,omitempty"`
+	TxLowAlarmDBM  float64 `json:"tx_low_alarm_dbm,omitempty"`
+	HasTxLowAlarm  bool    `json:"has_tx_low_alarm,omitempty"`
+	TxHighWarnDBM  float64 `json:"tx_high_warn_dbm,omitempty"`
+	HasTxHighWarn  bool    `json:"has_tx_high_warn,omitempty"`
+	TxLowWarnDBM   float64 `json:"tx_low_warn_dbm,omitempty"`
+	HasTxLowWarn   bool    `json:"has_tx_low_warn,omitempty"`
+	Source         string  `json:"source"`
 }
 
 // HardwareResourceSample models a TCAM/forwarding/storage utilization sample
@@ -437,7 +469,7 @@ func ParseJuniperDOMTable(entries []SNMPWalkEntry) []OpticalDOMSample {
 			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomTxBias), 0)
 			if ifIdx > 0 {
 				s := ensure(ifIdx)
-				s.BiasMA = v * 0.002
+				s.BiasMA = v * 0.001
 				s.HasBias = true
 			}
 		case hasOIDPrefix(oid, OIDJnxDomTxPower):
@@ -453,6 +485,62 @@ func ParseJuniperDOMTable(entries []SNMPWalkEntry) []OpticalDOMSample {
 				s := ensure(ifIdx)
 				s.TempC = v
 				s.HasTemp = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomRxHighAlarm):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomRxHighAlarm), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.RxHighAlarmDBM = v * 0.01
+				s.HasRxHighAlarm = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomRxLowAlarm):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomRxLowAlarm), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.RxLowAlarmDBM = v * 0.01
+				s.HasRxLowAlarm = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomRxHighWarn):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomRxHighWarn), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.RxHighWarnDBM = v * 0.01
+				s.HasRxHighWarn = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomRxLowWarn):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomRxLowWarn), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.RxLowWarnDBM = v * 0.01
+				s.HasRxLowWarn = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomTxHighAlarm):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomTxHighAlarm), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.TxHighAlarmDBM = v * 0.01
+				s.HasTxHighAlarm = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomTxLowAlarm):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomTxLowAlarm), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.TxLowAlarmDBM = v * 0.01
+				s.HasTxLowAlarm = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomTxHighWarn):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomTxHighWarn), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.TxHighWarnDBM = v * 0.01
+				s.HasTxHighWarn = true
+			}
+		case hasOIDPrefix(oid, OIDJnxDomTxLowWarn):
+			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomTxLowWarn), 0)
+			if ifIdx > 0 {
+				s := ensure(ifIdx)
+				s.TxLowWarnDBM = v * 0.01
+				s.HasTxLowWarn = true
 			}
 		case hasOIDPrefix(oid, OIDJnxDomModuleVolt):
 			ifIdx := parseIntDefault(oidSuffix(oid, OIDJnxDomModuleVolt), 0)
@@ -505,15 +593,23 @@ func ParseHostResourcesCPU(entries []SNMPWalkEntry) []HardwareResourceSample {
 
 // ParseAristaHardwareUtilTable parses ARISTA-HARDWARE-UTILIZATION-MIB entries.
 func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSample {
-	byKey := make(map[string]*HardwareResourceSample)
-	ensure := func(idx string) *HardwareResourceSample {
+	type aristaRow struct {
+		resource          string
+		feature           string
+		forwardingElement string
+		inUse             float64
+		free              float64
+		committed         float64
+		maxEntries        float64
+		hasFree           bool
+		hasMax            bool
+	}
+
+	byKey := make(map[string]*aristaRow)
+	ensure := func(idx string) *aristaRow {
 		r, ok := byKey[idx]
 		if !ok {
-			r = &HardwareResourceSample{
-				ResourceKey: "arista_hw_" + idx,
-				Category:    "tcam",
-				Unit:        "entries",
-			}
+			r = &aristaRow{}
 			byKey[idx] = r
 		}
 		return r
@@ -522,20 +618,31 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 	for _, e := range entries {
 		oid := strings.TrimPrefix(strings.TrimSpace(e.OID), ".")
 		switch {
-		case hasOIDPrefix(oid, OIDAristaHWUtilName):
-			idx := oidSuffix(oid, OIDAristaHWUtilName)
-			ensure(idx).Name = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDAristaHWUtilResource):
+			ensure(oidSuffix(oid, OIDAristaHWUtilResource)).resource = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDAristaHWUtilFeature):
+			ensure(oidSuffix(oid, OIDAristaHWUtilFeature)).feature = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDAristaHWUtilForwardingElement):
+			ensure(oidSuffix(oid, OIDAristaHWUtilForwardingElement)).forwardingElement = strings.TrimSpace(e.Value)
 		case hasOIDPrefix(oid, OIDAristaHWUtilInUse):
 			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				ensure(oidSuffix(oid, OIDAristaHWUtilInUse)).Used = v
+				ensure(oidSuffix(oid, OIDAristaHWUtilInUse)).inUse = v
+			}
+		case hasOIDPrefix(oid, OIDAristaHWUtilFree):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				row := ensure(oidSuffix(oid, OIDAristaHWUtilFree))
+				row.free = v
+				row.hasFree = true
+			}
+		case hasOIDPrefix(oid, OIDAristaHWUtilCommitted):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				ensure(oidSuffix(oid, OIDAristaHWUtilCommitted)).committed = v
 			}
 		case hasOIDPrefix(oid, OIDAristaHWUtilMax):
 			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				ensure(oidSuffix(oid, OIDAristaHWUtilMax)).Limit = v
-			}
-		case hasOIDPrefix(oid, OIDAristaHWUtilPercent):
-			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				ensure(oidSuffix(oid, OIDAristaHWUtilPercent)).UtilizationPct = v
+				row := ensure(oidSuffix(oid, OIDAristaHWUtilMax))
+				row.maxEntries = v
+				row.hasMax = true
 			}
 		}
 	}
@@ -549,13 +656,33 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 	out := make([]HardwareResourceSample, 0, len(keys))
 	for _, k := range keys {
 		r := byKey[k]
-		if r.Name == "" {
-			r.Name = r.ResourceKey
+		parts := make([]string, 0, 3)
+		for _, p := range []string{r.resource, r.feature, r.forwardingElement} {
+			if p != "" {
+				parts = append(parts, p)
+			}
 		}
-		if r.UtilizationPct == 0 && r.Limit > 0 && r.Used > 0 {
-			r.UtilizationPct = math.Round((r.Used/r.Limit)*10000) / 100
+		name := strings.Join(parts, " / ")
+		if name == "" {
+			name = "arista_hw_" + k
 		}
-		out = append(out, *r)
+		limit := r.maxEntries
+		if (!r.hasMax || limit <= 0) && r.hasFree && (r.inUse+r.free) > 0 {
+			limit = r.inUse + r.free
+		}
+		var pct float64
+		if limit > 0 {
+			pct = math.Round((r.inUse/limit)*10000) / 100
+		}
+		out = append(out, HardwareResourceSample{
+			ResourceKey:    "arista_hw_" + k,
+			Name:           name,
+			Category:       "tcam",
+			Used:           r.inUse,
+			Limit:          limit,
+			UtilizationPct: pct,
+			Unit:           "entries",
+		})
 	}
 	return out
 }
@@ -573,6 +700,30 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 			}
 			if s.IfName != "" {
 				tags["if_name"] = s.IfName
+			}
+			if s.HasRxLowAlarm {
+				tags["rx_low_alarm_dbm"] = strconv.FormatFloat(s.RxLowAlarmDBM, 'f', -1, 64)
+			}
+			if s.HasRxLowWarn {
+				tags["rx_low_warn_dbm"] = strconv.FormatFloat(s.RxLowWarnDBM, 'f', -1, 64)
+			}
+			if s.HasRxHighWarn {
+				tags["rx_high_warn_dbm"] = strconv.FormatFloat(s.RxHighWarnDBM, 'f', -1, 64)
+			}
+			if s.HasRxHighAlarm {
+				tags["rx_high_alarm_dbm"] = strconv.FormatFloat(s.RxHighAlarmDBM, 'f', -1, 64)
+			}
+			if s.HasTxLowAlarm {
+				tags["tx_low_alarm_dbm"] = strconv.FormatFloat(s.TxLowAlarmDBM, 'f', -1, 64)
+			}
+			if s.HasTxLowWarn {
+				tags["tx_low_warn_dbm"] = strconv.FormatFloat(s.TxLowWarnDBM, 'f', -1, 64)
+			}
+			if s.HasTxHighWarn {
+				tags["tx_high_warn_dbm"] = strconv.FormatFloat(s.TxHighWarnDBM, 'f', -1, 64)
+			}
+			if s.HasTxHighAlarm {
+				tags["tx_high_alarm_dbm"] = strconv.FormatFloat(s.TxHighAlarmDBM, 'f', -1, 64)
 			}
 			return tags
 		}
@@ -623,6 +774,270 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 		}
 	}
 	return out
+}
+
+// BuildSensorJetStreamEnvelopes converts hardware environmental sensor samples
+// into canonical JetStream envelopes on metrics.hardware.sensors.
+func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSample) []HardwareMetricEnvelope {
+	out := make([]HardwareMetricEnvelope, 0, len(samples))
+	for _, s := range samples {
+		tags := map[string]string{
+			"device_uid":   deviceUID,
+			"sensor_index": s.SensorIndex,
+			"name":         s.Name,
+			"sensor_class": s.SensorClass,
+			"status":       s.Status,
+			"source":       "snmp",
+		}
+		if s.EntityIndex != "" {
+			tags["entity_index"] = s.EntityIndex
+		}
+		if s.IfIndex > 0 {
+			tags["if_index"] = strconv.Itoa(s.IfIndex)
+		}
+		metricName := "hardware.sensor.value"
+		switch s.SensorClass {
+		case "temperature":
+			metricName = "hardware.sensor.temperature"
+		case "fan":
+			metricName = "hardware.sensor.fan_rpm"
+		case "voltage":
+			metricName = "hardware.sensor.voltage"
+		case "current":
+			metricName = "hardware.sensor.current"
+		case "power":
+			metricName = "hardware.sensor.power"
+		}
+		out = append(out, HardwareMetricEnvelope{
+			Subject: "metrics.hardware.sensors",
+			Metric:  metricName,
+			Value:   s.Value,
+			Unit:    s.Unit,
+			Tags:    tags,
+		})
+	}
+	return out
+}
+
+// BuildResourceJetStreamEnvelopes converts hardware resource samples into
+// canonical JetStream envelopes on metrics.hardware.resources.
+func BuildResourceJetStreamEnvelopes(deviceUID string, samples []HardwareResourceSample) []HardwareMetricEnvelope {
+	out := make([]HardwareMetricEnvelope, 0, len(samples))
+	for _, r := range samples {
+		tags := map[string]string{
+			"device_uid":   deviceUID,
+			"resource_key": r.ResourceKey,
+			"name":         r.Name,
+			"category":     r.Category,
+			"used":         strconv.FormatFloat(r.Used, 'f', -1, 64),
+			"limit_value":  strconv.FormatFloat(r.Limit, 'f', -1, 64),
+			"unit":         r.Unit,
+			"source":       "snmp",
+		}
+		out = append(out, HardwareMetricEnvelope{
+			Subject: "metrics.hardware.resources",
+			Metric:  "hardware.resource.utilization_pct",
+			Value:   r.UtilizationPct,
+			Unit:    "%",
+			Tags:    tags,
+		})
+	}
+	return out
+}
+
+// BuildEntityJetStreamEnvelopes converts ENTITY-MIB snapshots into canonical
+// JetStream envelopes on metrics.hardware.resources for current-state projection.
+func BuildEntityJetStreamEnvelopes(deviceUID string, entities map[string]HardwareEntitySnapshot) []HardwareMetricEnvelope {
+	keys := make([]string, 0, len(entities))
+	for k := range entities {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]HardwareMetricEnvelope, 0, len(keys))
+	for _, k := range keys {
+		ent := entities[k]
+		tags := map[string]string{
+			"device_uid":   deviceUID,
+			"entity_index": ent.EntityIndex,
+			"name":         ent.Name,
+			"entity_class": ent.EntityClass,
+			"is_fru":       strconv.FormatBool(ent.IsFRU),
+			"source":       "snmp",
+		}
+		if ent.ParentIndex != "" {
+			tags["parent_index"] = ent.ParentIndex
+		}
+		if ent.Description != "" {
+			tags["description"] = ent.Description
+		}
+		if ent.Vendor != "" {
+			tags["vendor"] = ent.Vendor
+		}
+		if ent.ModelName != "" {
+			tags["model_name"] = ent.ModelName
+		}
+		if ent.SerialNum != "" {
+			tags["serial_number"] = ent.SerialNum
+		}
+		if ent.HardwareRev != "" {
+			tags["hardware_rev"] = ent.HardwareRev
+		}
+		if ent.FirmwareRev != "" {
+			tags["firmware_rev"] = ent.FirmwareRev
+		}
+		if ent.SoftwareRev != "" {
+			tags["software_rev"] = ent.SoftwareRev
+		}
+		out = append(out, HardwareMetricEnvelope{
+			Subject: "metrics.hardware.resources",
+			Metric:  "hardware.entity.present",
+			Value:   1,
+			Unit:    "1",
+			Tags:    tags,
+		})
+	}
+	return out
+}
+
+// performHardwareDiscovery walks ENTITY-MIB, ENTITY-SENSOR-MIB, Cisco entity
+// sensors, Juniper DOM, HOST-RESOURCES-MIB CPU, and Arista TCAM tables on a
+// best-effort basis and publishes JetStream envelopes through
+// HardwareTelemetryPublisher when supported by the engine's publisher.
+func (e *DiscoveryEngine) performHardwareDiscovery(
+	ctx context.Context, job *DiscoveryJob, client *gosnmp.GoSNMP, snmpTargetIP string,
+) {
+	hwPub, ok := e.publisher.(HardwareTelemetryPublisher)
+	if !ok || client == nil {
+		return
+	}
+
+	phase, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	client.Context = phase
+	defer func() { client.Context = ctx }()
+
+	deviceID := e.lookupLocalDeviceID(job, snmpTargetIP)
+	if deviceID == "" {
+		deviceID = snmpTargetIP
+	}
+
+	envelopes := e.collectHardwareEnvelopes(client, deviceID, snmpTargetIP, job)
+	if len(envelopes) == 0 {
+		return
+	}
+
+	if err := hwPub.PublishHardwareTelemetry(phase, envelopes); err != nil && e.logger != nil {
+		e.logger.Debug().
+			Str("job_id", job.ID).
+			Str("target_ip", snmpTargetIP).
+			Err(err).
+			Msg("Failed to publish SNMP hardware telemetry envelopes")
+	}
+}
+
+func (e *DiscoveryEngine) collectHardwareEnvelopes(
+	client *gosnmp.GoSNMP, deviceID, snmpTargetIP string, job *DiscoveryJob,
+) []HardwareMetricEnvelope {
+	walk := func(root string) []SNMPWalkEntry {
+		return walkHardwareTable(client, root)
+	}
+
+	entityEntries := walk("1.3.6.1.2.1.47.1.1.1.1")
+	entities := ParseEntityPhysicalTable(entityEntries)
+
+	ifNamesByIdx := make(map[int]string)
+	entityToIfIndex := make(map[string]int)
+	if job != nil {
+		job.mu.RLock()
+		for _, iface := range job.Results.Interfaces {
+			if iface != nil && (iface.DeviceID == deviceID || iface.DeviceIP == snmpTargetIP) && iface.IfIndex > 0 {
+				ifNamesByIdx[int(iface.IfIndex)] = iface.IfName
+			}
+		}
+		job.mu.RUnlock()
+	}
+	for idx, ent := range entities {
+		for ifIdx, name := range ifNamesByIdx {
+			if name != "" && (ent.Name == name || ent.Description == name) {
+				entityToIfIndex[idx] = ifIdx
+				break
+			}
+		}
+	}
+
+	var sensorEntries []SNMPWalkEntry
+	sensorEntries = append(sensorEntries, walk("1.3.6.1.2.1.99.1.1.1")...)
+	sensorEntries = append(sensorEntries, walk("1.3.6.1.4.1.9.9.91.1.1.1.1")...)
+	sensors := ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
+
+	domSamples := ParseJuniperDOMTable(walk("1.3.6.1.4.1.2636.3.60.1.1.1.1"))
+	for i := range domSamples {
+		if name, ok := ifNamesByIdx[domSamples[i].IfIndex]; ok {
+			domSamples[i].IfName = name
+		}
+	}
+
+	var resources []HardwareResourceSample
+	resources = append(resources, ParseHostResourcesCPU(walk(OIDHrProcessorLoad))...)
+	resources = append(resources, ParseAristaHardwareUtilTable(walk("1.3.6.1.4.1.30065.3.22.1.1.1"))...)
+
+	var out []HardwareMetricEnvelope
+	out = append(out, BuildEntityJetStreamEnvelopes(deviceID, entities)...)
+	out = append(out, BuildSensorJetStreamEnvelopes(deviceID, sensors)...)
+	out = append(out, BuildOpticalJetStreamEnvelopes(deviceID, domSamples)...)
+	out = append(out, BuildResourceJetStreamEnvelopes(deviceID, resources)...)
+	for i := range out {
+		if out[i].Tags == nil {
+			out[i].Tags = map[string]string{}
+		}
+		out[i].Tags["target_device_ip"] = snmpTargetIP
+	}
+	return out
+}
+
+func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) []SNMPWalkEntry {
+	var pdus []gosnmp.SnmpPDU
+	var err error
+	if client.Version == gosnmp.Version1 {
+		pdus, err = client.WalkAll(rootOID)
+	} else {
+		pdus, err = client.BulkWalkAll(rootOID)
+	}
+	if err != nil || len(pdus) == 0 {
+		return nil
+	}
+	entries := make([]SNMPWalkEntry, 0, len(pdus))
+	for _, pdu := range pdus {
+		if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance || pdu.Type == gosnmp.EndOfMibView {
+			continue
+		}
+		entries = append(entries, SNMPWalkEntry{
+			OID:   strings.TrimPrefix(strings.TrimSpace(pdu.Name), "."),
+			Value: snmpPDUStringValue(pdu),
+		})
+	}
+	return entries
+}
+
+func snmpPDUStringValue(pdu gosnmp.SnmpPDU) string {
+	switch v := pdu.Value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []byte:
+		return strings.TrimSpace(string(v))
+	case int:
+		return strconv.Itoa(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint64:
+		return strconv.FormatUint(v, 10)
+	default:
+		return strings.TrimSpace(fmt.Sprint(v))
+	}
 }
 
 func hasOIDPrefix(oid, prefix string) bool {

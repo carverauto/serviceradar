@@ -74,6 +74,7 @@ pub(super) fn emit_metric_state_inputs(
     timestamp_us: i64,
     has_ifhost_identity: bool,
     metadata: &super::TagSet<'_>,
+    tags: &super::TagSet<'_>,
     interface: &str,
     gateway: &str,
     host_id: &str,
@@ -170,6 +171,35 @@ pub(super) fn emit_metric_state_inputs(
             if ip_attributed && !host_ip.is_empty() {
                 facts.push_str(",\"target_device_ip\":");
                 wire::push_json_str(facts, host_ip);
+            }
+            if data_type == "gnmi_transceiver" {
+                facts.push_str(",\"source\":\"gnmi\"");
+                for key in ["component", "interface", "channel", "severity"] {
+                    let v = tags.get(key);
+                    if !v.is_empty() {
+                        facts.push(',');
+                        wire::push_json_str(facts, key);
+                        facts.push(':');
+                        wire::push_json_str(facts, v);
+                    }
+                }
+            } else if snmp_meta.oid.starts_with("metrics.optical.")
+                || snmp_meta.oid.starts_with("metrics.hardware.")
+            {
+                facts.push_str(",\"meta\":{");
+                let mut first_meta = true;
+                for &(k, v) in metadata.as_slice() {
+                    if !k.is_empty() && !v.is_empty() {
+                        if !first_meta {
+                            facts.push(',');
+                        }
+                        first_meta = false;
+                        wire::push_json_str(facts, k);
+                        facts.push(':');
+                        wire::push_json_str(facts, v);
+                    }
+                }
+                facts.push('}');
             }
             facts.push('}');
 

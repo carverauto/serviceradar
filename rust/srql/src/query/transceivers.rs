@@ -1,4 +1,4 @@
-//! `in:transceivers` (aliases: `transceiver`, `optical_transceivers`):
+//! `in:transceivers`:
 //! Optical transceiver DOM inventory, mutually exclusive `health` states
 //! (`ok`, `warning`, `alert`, `no_readings`), directional `rx_margin_db` /
 //! `tx_margin_db` comparisons, and independent `<3 dB` directional margin flags.

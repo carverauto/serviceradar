@@ -1,4 +1,4 @@
-//! `in:device_sensors` (aliases: `device_sensor`, `hardware_sensors`, `sensors`).
+//! `in:device_sensors`.
 
 use super::{BindParam, QueryPlan};
 use crate::{

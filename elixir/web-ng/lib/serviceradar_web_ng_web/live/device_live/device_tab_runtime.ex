@@ -57,7 +57,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
       socket.assigns.has_logs,
       socket.assigns.has_mtr,
       socket.assigns.has_virtualization_guests,
-      Map.get(socket.assigns, :has_snmp_traps, false)
+      Map.get(socket.assigns, :has_snmp_traps, false),
+      Map.get(socket.assigns, :has_hardware_health, false),
+      Map.get(socket.assigns, :has_hardware_inventory, false)
     )
     |> authorize_active_tab(Map.get(socket.assigns, :device_row), socket.assigns.current_scope)
   end
@@ -69,7 +71,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
         has_logs,
         has_mtr,
         has_virtualization_guests,
-        has_snmp_traps \\ false
+        has_snmp_traps \\ false,
+        has_hardware_health \\ false,
+        has_hardware_inventory \\ false
       ) do
     case requested_tab do
       "interfaces" when not has_ifaces -> "details"
@@ -78,6 +82,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
       "snmp_traps" when not has_snmp_traps -> "details"
       "mtr" when not has_mtr -> "details"
       "guests" when not has_virtualization_guests -> "details"
+      "health" when not has_hardware_health -> "details"
+      "hardware_inventory" when not has_hardware_inventory -> "details"
       tab -> tab
     end
   end

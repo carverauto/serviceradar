@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
   attr(:high_warn, :any, default: nil)
   attr(:high_alarm, :any, default: nil)
   attr(:margin_db, :any, default: nil)
+  attr(:low_margin, :boolean, default: false)
+  attr(:high_margin, :boolean, default: false)
   attr(:label, :string, default: "RX")
   attr(:health, :string, default: "ok")
 
@@ -48,7 +50,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
           "font-medium",
           margin_text_class(@margin_db)
         ]}>
-          {format_margin(@margin_db, @label)}
+          {format_margin(@margin_db, @value, @low_warn, @low_alarm, @high_warn, @high_alarm, @low_margin, @high_margin)}
         </span>
       </div>
       <div class="relative h-2 w-full rounded-full bg-sr-subtle overflow-hidden border border-sr-line/60">
@@ -132,6 +134,9 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
   attr(:transceiver, :map, default: nil)
 
   def inline_dom_cell(assigns) do
+    lanes = extract_lanes(assigns.transceiver)
+    assigns = assign(assigns, :lanes, lanes)
+
     ~H"""
     <div :if={is_map(@transceiver)} class="space-y-0.5 text-[11px] font-mono tabular-nums">
       <div class="flex items-center gap-1.5">
@@ -164,6 +169,20 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
           {Float.round(dom_val(@transceiver, :bias_ma) * 1.0, 1)}mA
         </span>
       </div>
+      <div :if={@lanes != []} class="flex flex-wrap gap-1 pt-0.5">
+        <span
+          :for={lane <- @lanes}
+          class={[
+            "rounded px-1 py-0.5 text-[9px] font-mono",
+            health_pill_class(dom_val(lane, :health))
+          ]}
+          title={"Lane #{dom_val(lane, :lane)}: RX #{format_dbm(dom_val(lane, :rx_power_dbm))}, TX #{format_dbm(dom_val(lane, :tx_power_dbm))}"}
+        >
+          L{dom_val(lane, :lane)} {format_short_dbm(dom_val(lane, :rx_power_dbm))}/{format_short_dbm(
+            dom_val(lane, :tx_power_dbm)
+          )}
+        </span>
+      </div>
     </div>
     <span :if={not is_map(@transceiver)} class="text-xs text-sr-muted">-</span>
     """
@@ -188,24 +207,48 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
   defp format_dbm(val) when is_number(val), do: "#{Float.round(val * 1.0, 1)} dBm"
   defp format_dbm(_), do: "--"
 
+  defp format_short_dbm(val) when is_number(val), do: "#{Float.round(val * 1.0, 1)}"
+  defp format_short_dbm(_), do: "--"
+
   defp format_mw(val) when is_number(val) do
     "#{Float.round(OpticalHealth.dbm_to_mw(val), 3)} mW"
   end
 
   defp format_mw(_), do: "--"
 
-  defp format_margin(margin, _label) when is_number(margin) and margin < 0, do: "#{Float.round(margin * 1.0, 1)} dB low"
+  defp format_margin(margin, value, _low_warn, _low_alarm, high_warn, high_alarm, low_margin, high_margin)
+       when is_number(margin) and margin < 0 do
+    high_breach? =
+      (is_number(value) and
+         ((is_number(high_alarm) and value >= high_alarm) or
+            (is_number(high_warn) and value >= high_warn))) or
+        (high_margin == true and low_margin != true)
 
-  defp format_margin(margin, _label) when is_number(margin) and margin <= 3.0, do: "+#{Float.round(margin * 1.0, 1)} dB"
+    dir = if high_breach?, do: "high", else: "low"
+    "#{Float.round(margin * 1.0, 1)} dB #{dir}"
+  end
 
-  defp format_margin(margin, _label) when is_number(margin), do: "+#{Float.round(margin * 1.0, 1)} dB"
+  defp format_margin(margin, _value, _lw, _la, _hw, _ha, _lm, _hm) when is_number(margin) do
+    "+#{Float.round(margin * 1.0, 1)} dB"
+  end
 
-  defp format_margin(_, _), do: "n/a"
+  defp format_margin(_, _, _, _, _, _, _, _), do: "n/a"
 
   defp margin_text_class(margin) when is_number(margin) and margin < 0, do: "text-rose-400"
-  defp margin_text_class(margin) when is_number(margin) and margin <= 3.0, do: "text-amber-400"
+  defp margin_text_class(margin) when is_number(margin) and margin < 3.0, do: "text-amber-400"
   defp margin_text_class(margin) when is_number(margin), do: "text-emerald-400"
   defp margin_text_class(_), do: "text-sr-muted"
+
+  defp extract_lanes(tx) when is_map(tx) do
+    case dom_val(tx, :lane_readings) do
+      %{"lanes" => lanes} when is_list(lanes) -> Enum.filter(lanes, &is_map/1)
+      %{lanes: lanes} when is_list(lanes) -> Enum.filter(lanes, &is_map/1)
+      lanes when is_list(lanes) -> Enum.filter(lanes, &is_map/1)
+      _ -> []
+    end
+  end
+
+  defp extract_lanes(_), do: []
 
   defp build_polyline([], _w, _h), do: ""
   defp build_polyline([_single], _w, _h), do: ""

@@ -59,3 +59,9 @@ type Publisher interface {
 type RunReportPublisher interface {
 	PublishRunReport(ctx context.Context, report *RunReport) error
 }
+
+// HardwareTelemetryPublisher is an optional Publisher extension for emitting
+// JetStream-bound optical DOM, hardware sensor, entity, and resource envelopes.
+type HardwareTelemetryPublisher interface {
+	PublishHardwareTelemetry(ctx context.Context, envelopes []HardwareMetricEnvelope) error
+}

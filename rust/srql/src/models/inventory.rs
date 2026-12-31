@@ -201,6 +201,8 @@ pub struct DeviceRow {
     pub source_retired_at: Option<DateTime<Utc>>,
     pub partition: String,
     pub switch_port_attachment: Option<DbJson>,
+    pub uptime_seconds: Option<i64>,
+    pub last_reboot_at: Option<DateTime<Utc>>,
 }
 
 impl DeviceRow {
@@ -329,6 +331,8 @@ impl DeviceRow {
             "last_seen": self.last_seen_time,    // Alias for backward compatibility
             "created_time": self.created_time,
             "modified_time": self.modified_time,
+            "uptime_seconds": self.uptime_seconds,
+            "last_reboot_at": self.last_reboot_at,
 
             // OCSF Risk and Compliance
             "risk_level_id": self.risk_level_id,

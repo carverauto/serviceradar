@@ -15,6 +15,8 @@ defmodule ServiceRadar.Inventory.Transceiver do
   alias ServiceRadar.Inventory.OpticalHealth
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
+  require Ash.Query
+
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
 
   @writable_fields [
@@ -79,8 +81,18 @@ defmodule ServiceRadar.Inventory.Transceiver do
       argument :health, :string, allow_nil?: true
       argument :device_uid, :string, allow_nil?: true
       argument :vendor, :string, allow_nil?: true
+      argument :part_number, :string, allow_nil?: true
+      argument :serial_number, :string, allow_nil?: true
       argument :form_factor, :string, allow_nil?: true
-      prepare build(sort: [rx_margin_db: :asc, tx_margin_db: :asc, if_name: :asc])
+      argument :margin_flag, :string, allow_nil?: true
+      argument :limit, :integer, allow_nil?: true, default: 200
+
+      prepare fn query, _context ->
+        query
+        |> apply_triage_filters()
+        |> Ash.Query.sort(rx_margin_db: :asc, tx_margin_db: :asc, if_name: :asc)
+        |> Ash.Query.limit(clamp_triage_limit(Ash.Query.get_argument(query, :limit)))
+      end
     end
 
     create :upsert do
@@ -221,4 +233,80 @@ defmodule ServiceRadar.Inventory.Transceiver do
     |> Ash.Changeset.force_change_attribute(:bias_ma, eval.bias_ma)
     |> Ash.Changeset.force_change_attribute(:lane_readings, lane_payload)
   end
+
+  defp apply_triage_filters(query) do
+    query
+    |> maybe_filter_exact(:health)
+    |> maybe_filter_contains(:device_uid)
+    |> maybe_filter_contains(:vendor)
+    |> maybe_filter_contains(:part_number)
+    |> maybe_filter_contains(:serial_number)
+    |> maybe_filter_contains(:form_factor)
+    |> maybe_filter_margin_flag()
+  end
+
+  defp maybe_filter_exact(query, :health) do
+    case blank_to_nil(Ash.Query.get_argument(query, :health)) do
+      nil -> query
+      val -> Ash.Query.filter(query, health == ^val)
+    end
+  end
+
+  defp maybe_filter_contains(query, arg) do
+    case blank_to_nil(Ash.Query.get_argument(query, arg)) do
+      nil ->
+        query
+
+      val ->
+        pattern = "%#{escape_like(val)}%"
+        filter_ilike(query, arg, pattern)
+    end
+  end
+
+  defp filter_ilike(query, :device_uid, pattern),
+    do: Ash.Query.filter(query, fragment("? ILIKE ? ESCAPE '\\'", device_uid, ^pattern))
+
+  defp filter_ilike(query, :vendor, pattern),
+    do: Ash.Query.filter(query, fragment("? ILIKE ? ESCAPE '\\'", vendor, ^pattern))
+
+  defp filter_ilike(query, :part_number, pattern),
+    do: Ash.Query.filter(query, fragment("? ILIKE ? ESCAPE '\\'", part_number, ^pattern))
+
+  defp filter_ilike(query, :serial_number, pattern),
+    do: Ash.Query.filter(query, fragment("? ILIKE ? ESCAPE '\\'", serial_number, ^pattern))
+
+  defp filter_ilike(query, :form_factor, pattern),
+    do: Ash.Query.filter(query, fragment("? ILIKE ? ESCAPE '\\'", form_factor, ^pattern))
+
+  defp maybe_filter_margin_flag(query) do
+    case blank_to_nil(Ash.Query.get_argument(query, :margin_flag)) do
+      nil -> query
+      "rx_low" -> Ash.Query.filter(query, rx_low_margin == true)
+      "rx_high" -> Ash.Query.filter(query, rx_high_margin == true)
+      "tx_low" -> Ash.Query.filter(query, tx_low_margin == true)
+      "tx_high" -> Ash.Query.filter(query, tx_high_margin == true)
+      _unknown -> Ash.Query.filter(query, false)
+    end
+  end
+
+  defp escape_like(value) do
+    value
+    |> String.replace("\\", "\\\\")
+    |> String.replace("%", "\\%")
+    |> String.replace("_", "\\_")
+  end
+
+  defp blank_to_nil(nil), do: nil
+
+  defp blank_to_nil(val) when is_binary(val) do
+    case String.trim(val) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(val), do: val
+
+  defp clamp_triage_limit(n) when is_integer(n), do: n |> max(1) |> min(500)
+  defp clamp_triage_limit(_), do: 200
 end
