@@ -18,9 +18,6 @@
           "longitude": -122.4194,
           "location_source": "manual",
           "location_pinned": true,
-          "cpu_pct": 78.2,
-          "memory_pct": 72.5,
-          "uptime_seconds": 1210500,
           "alert_count": 2
         },
         {
@@ -34,9 +31,6 @@
           "longitude": -104.9903,
           "location_source": "netbox",
           "location_pinned": false,
-          "cpu_pct": 85.1,
-          "memory_pct": 81.4,
-          "uptime_seconds": 951300,
           "alert_count": 3
         },
         {
@@ -50,9 +44,6 @@
           "longitude": -74.006,
           "location_source": "manual",
           "location_pinned": true,
-          "cpu_pct": 92.0,
-          "memory_pct": 88.0,
-          "uptime_seconds": 420,
           "alert_count": 4
         }
       ]
@@ -94,11 +85,19 @@
     },
     {
       "id": "device_metrics",
-      "query": "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds) time:last_1h sort:timestamp:desc limit:2000",
+      "query": "in:timeseries_metrics metric_name:(cpu.usage_percent,memory.used_percent,sysUpTime) time:last_1h sort:timestamp:desc limit:2000",
       "encoding": "json_rows",
       "status": "ok",
       "refreshed_at": "2026-12-31T12:15:00Z",
-      "results": []
+      "results": [
+        {"device_id": "sr:bb-west-1", "metric_name": "cpu.usage_percent", "metric_type": "sysmon.cpu", "value": 74.2, "tags": {"core_id": "0"}, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-west-1", "metric_name": "cpu.usage_percent", "metric_type": "sysmon.cpu", "value": 82.2, "tags": {"core_id": "1"}, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-west-1", "metric_name": "memory.used_percent", "metric_type": "sysmon.memory", "value": 72.5, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-central-1", "metric_name": "cpu.usage_percent", "metric_type": "sysmon.cpu", "value": 85.1, "tags": {"core_id": "0"}, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-central-1", "metric_name": "memory.used_percent", "metric_type": "sysmon.memory", "value": 81.4, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-east-1", "metric_name": "cpu.usage_percent", "metric_type": "sysmon.cpu", "value": 92.0, "tags": {"core_id": "0"}, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-east-1", "metric_name": "memory.used_percent", "metric_type": "sysmon.memory", "value": 88.0, "timestamp": "2026-12-31T12:15:00Z"}
+      ]
     },
     {
       "id": "snmp_metrics",
@@ -106,7 +105,11 @@
       "encoding": "json_rows",
       "status": "ok",
       "refreshed_at": "2026-12-31T12:15:00Z",
-      "results": []
+      "results": [
+        {"device_id": "sr:bb-west-1", "metric_name": "sysUpTime", "metric_type": "snmp", "value": 1210500, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-central-1", "metric_name": "sysUpTime", "metric_type": "snmp", "value": 951300, "timestamp": "2026-12-31T12:15:00Z"},
+        {"device_id": "sr:bb-east-1", "metric_name": "sysUpTime", "metric_type": "snmp", "value": 420, "timestamp": "2026-12-31T12:15:00Z"}
+      ]
     },
     {
       "id": "gnmi_metrics",

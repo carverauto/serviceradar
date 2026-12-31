@@ -58,7 +58,7 @@ export default defineDashboardConfig({
       {
         id: "device_metrics",
         query:
-          "in:timeseries_metrics metric_name:(cpu_pct,memory_pct,uptime_seconds) time:last_1h sort:timestamp:desc limit:2000",
+          "in:timeseries_metrics metric_name:(cpu.usage_percent,memory.used_percent,sysUpTime) time:last_1h sort:timestamp:desc limit:2000",
         encoding: "json_rows",
         limit: 2000,
         required: false,

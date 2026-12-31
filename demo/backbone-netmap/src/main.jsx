@@ -23,9 +23,6 @@ import {
   toggleReplayPlayback,
 } from "./netmap.js"
 
-const EMPTY_REPLAY_FRAMES = Object.freeze([])
-const EMPTY_LIVE_EDGES = Object.freeze([])
-
 const CSS = `
 .sr-netmap{display:grid;grid-template-rows:auto 1fr auto;height:100%;font-family:ui-sans-serif,system-ui,sans-serif;background:#0f172a;color:#e2e8f0}
 .sr-netmap-light{background:#f8fafc;color:#0f172a}
@@ -39,7 +36,8 @@ const CSS = `
 .sr-netmap-stage{position:relative;min-height:360px;overflow:hidden}
 .sr-netmap-sidebar{border-left:1px solid rgba(148,163,184,.25);padding:.75rem;overflow:auto;display:flex;flex-direction:column;gap:.65rem}
 .sr-netmap-card{border:1px solid rgba(148,163,184,.25);border-radius:.5rem;padding:.55rem .65rem;font-size:.78rem}
-.sr-netmap-card a{color:#60a5fa;text-decoration:none;font-weight:600}
+.sr-netmap-link{background:none;border:0;padding:0;color:#60a5fa;font:inherit;font-weight:600;cursor:pointer;text-align:left}
+.sr-netmap-link:hover{text-decoration:underline}
 .sr-netmap-card-metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:.35rem;margin-top:.35rem;font-variant-numeric:tabular-nums}
 .sr-netmap-members{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.4rem;font-size:.72rem}
 .sr-netmap-legend{display:flex;flex-wrap:wrap;gap:.5rem;font-size:.72rem;align-items:center}
@@ -215,10 +213,7 @@ function DeckMap({model, handleSiteClick, handleLinkClick, children}) {
   )
 }
 
-export function BackboneNetmapDashboard({
-  replayFrames: initialReplayFrames = EMPTY_REPLAY_FRAMES,
-  liveEdges: initialLiveEdges = EMPTY_LIVE_EDGES,
-} = {}) {
+export function BackboneNetmapDashboard() {
   const api = useDashboardApi()
   const navigation = useDashboardNavigation()
   const devices = useFrameRows("devices", {decode: "auto"})
@@ -229,22 +224,16 @@ export function BackboneNetmapDashboard({
   const dark = useDashboardTheme() === "dark"
 
   const [lens, setLens] = useState("utilization")
-  const [liveEdges, setLiveEdges] = useState(initialLiveEdges)
-  const [replayState, setReplayState] = useState(() => createReplayState(initialReplayFrames, null, "live"))
+  const [liveEdges, setLiveEdges] = useState([])
+  const [replayState, setReplayState] = useState(() => createReplayState([], null, "live"))
   const [selectedSiteId, setSelectedSiteId] = useState(null)
 
   const openPath = useCallback(
     (path) => {
-      if (!path) return
+      if (!path || typeof navigation?.open !== "function") return
       try {
-        if (typeof navigation?.open === "function") {
-          navigation.open({type: "path", path})
-          return
-        }
+        navigation.open({type: "path", path})
       } catch (_error) {}
-      if (typeof window !== "undefined" && typeof window.location?.assign === "function") {
-        window.location.assign(path)
-      }
     },
     [navigation],
   )
@@ -268,7 +257,6 @@ export function BackboneNetmapDashboard({
   )
 
   useEffect(() => {
-    if (initialReplayFrames.length > 0 && initialLiveEdges.length > 0) return undefined
     const transport = typeof api?.fetch === "function" ? api.fetch : (typeof fetch === "function" ? fetch : null)
     if (!transport) return undefined
 
@@ -281,10 +269,10 @@ export function BackboneNetmapDashboard({
       .then((payload) => {
         if (!active || !payload) return
         const decoded = decodeTopologyReplayResponse(payload)
-        if (initialLiveEdges.length === 0 && Array.isArray(decoded.live?.edges)) {
+        if (Array.isArray(decoded.live?.edges)) {
           setLiveEdges(decoded.live.edges)
         }
-        if (initialReplayFrames.length === 0 && decoded.frames.length > 0) {
+        if (decoded.frames.length > 0) {
           setReplayState((prev) =>
             createReplayState(decoded.frames, prev.mode === "replay" ? prev.index : null, prev.mode),
           )
@@ -294,7 +282,7 @@ export function BackboneNetmapDashboard({
     return () => {
       active = false
     }
-  }, [api, initialReplayFrames, initialLiveEdges])
+  }, [api])
 
   useEffect(() => {
     if (!replayState.playing || replayState.frames.length <= 1) return undefined
@@ -391,7 +379,13 @@ export function BackboneNetmapDashboard({
             >
               <div style={{display: "flex", justifyContent: "space-between", alignItems: "center"}}>
                 {site.drilldown_url ? (
-                  <a href={site.drilldown_url}>{formatSiteLabel(site)}</a>
+                  <button
+                    type="button"
+                    className="sr-netmap-link"
+                    onClick={() => handleSiteClick(site)}
+                  >
+                    {formatSiteLabel(site)}
+                  </button>
                 ) : (
                   <strong>{formatSiteLabel(site)}</strong>
                 )}
@@ -407,9 +401,14 @@ export function BackboneNetmapDashboard({
               {site.devices.length > 0 ? (
                 <div className="sr-netmap-members">
                   {site.devices.map((dev) => (
-                    <a key={dev.uid} href={dev.drilldown_url}>
+                    <button
+                      key={dev.uid}
+                      type="button"
+                      className="sr-netmap-link"
+                      onClick={() => openPath(dev.drilldown_url)}
+                    >
                       {dev.hostname}
-                    </a>
+                    </button>
                   ))}
                 </div>
               ) : null}

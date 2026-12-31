@@ -7,7 +7,10 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayDbTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkDiscovery.TopologyReplay
+  alias ServiceRadar.NetworkDiscovery.TopologyReplaySnapshot
   alias ServiceRadar.TestSupport
+
+  require Ash.Query
 
   @moduletag :integration
 
@@ -51,21 +54,21 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayDbTest do
       }
     ]
 
-    assert {:ok, _old} =
+    assert {:ok, old_snap} =
              TopologyReplay.record_snapshot(nodes, edges,
                actor: actor,
                captured_at: t_old,
                prune: false
              )
 
-    assert {:ok, _first} =
+    assert {:ok, first_snap} =
              TopologyReplay.record_snapshot(nodes, edges,
                actor: actor,
                captured_at: t_one,
                prune: false
              )
 
-    assert {:ok, _second} =
+    assert {:ok, second_snap} =
              TopologyReplay.record_snapshot(nodes, edges,
                actor: actor,
                captured_at: t_two,
@@ -74,23 +77,42 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyReplayDbTest do
                prune_limit: 50
              )
 
+    # Verify the expired snapshot ID itself was pruned while the retained IDs remain persisted.
+    assert {:ok, nil} =
+             TopologyReplaySnapshot
+             |> Ash.Query.filter(id == ^old_snap.id)
+             |> Ash.read_one(actor: actor)
+
+    assert {:ok, retained} =
+             TopologyReplaySnapshot
+             |> Ash.Query.filter(id in ^[first_snap.id, second_snap.id])
+             |> Ash.read(actor: actor)
+
+    assert MapSet.new(Enum.map(retained, & &1.id)) ==
+             MapSet.new([first_snap.id, second_snap.id])
+
     assert {:ok, response} =
              TopologyReplay.list_frames(
                actor,
                %{
-                 "start" => "2026-12-19T00:00:00Z",
+                 "start" => "2026-12-31T10:55:00Z",
                  "end" => "2026-12-31T12:00:00Z",
-                 "limit" => "50"
+                 "limit" => "240"
                },
                now: ~U[2026-12-31 12:00:00.000000Z]
              )
 
-    captured_timestamps = Enum.map(response.frames, & &1.captured_at)
-    assert "2026-12-31T11:00:00.000000Z" in captured_timestamps
-    assert "2026-12-31T11:30:00.000000Z" in captured_timestamps
-    refute "2026-12-20T00:00:00.000000Z" in captured_timestamps
+    frame_ids = Enum.map(response.frames, & &1.id)
+    refute old_snap.id in frame_ids
 
-    latest = Enum.find(response.frames, &(&1.captured_at == "2026-12-31T11:30:00.000000Z"))
+    first_idx = Enum.find_index(frame_ids, &(&1 == first_snap.id))
+    second_idx = Enum.find_index(frame_ids, &(&1 == second_snap.id))
+    assert is_integer(first_idx)
+    assert is_integer(second_idx)
+    assert first_idx < second_idx
+
+    latest = Enum.find(response.frames, &(&1.id == second_snap.id))
+    assert latest.captured_at == "2026-12-31T11:30:00.000000Z"
     assert [edge] = latest.edges
     assert edge["source_if_uid"] == "ifindex:1"
     assert edge["utilization_pct"] == 42.0

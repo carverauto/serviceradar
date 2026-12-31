@@ -97,6 +97,13 @@ test("exported dashboard.config.mjs manifest satisfies SRQL and capability contr
   assert.ok(interfacesFrame.fields.includes("uid"), "interfaces frame must project uid")
   assert.ok(interfacesFrame.fields.includes("interface_uid"), "interfaces frame must project interface_uid")
   assert.ok(!interfacesFrame.fields.includes("device_uid"), "interfaces frame must not request nonexistent device_uid")
+
+  const metricsFrame = manifest.data_frames.find((f) => f.id === "device_metrics")
+  assert.ok(metricsFrame, "device_metrics frame must be declared")
+  assert.match(metricsFrame.query, /\bcpu\.usage_percent\b/)
+  assert.match(metricsFrame.query, /\bmemory\.used_percent\b/)
+  assert.match(metricsFrame.query, /\bsysUpTime\b/)
+  assert.doesNotMatch(metricsFrame.query, /\b(cpu_pct|memory_pct|uptime_seconds)\b/)
 })
 
 test("utilization bands and speed-scaled stroke widths map accurately across tiers", () => {
@@ -162,7 +169,7 @@ test("coordinate validation accepts equator and prime meridian while rejecting n
   assert.equal(isValidCoordinate(35, 190), false)
 })
 
-test("site aggregation selects newest timestamped metric sample per device and exposes member drilldowns", () => {
+test("site aggregation averages per-core sysmon CPU, uses newest producer samples, and exposes member drilldowns", () => {
   const sites = aggregateSites(
     [
       {
@@ -192,13 +199,18 @@ test("site aggregation selects newest timestamped metric sample per device and e
       },
     ],
     [
-      {device_uid: "sr:dev-a", metric_name: "cpu_pct", value: 20, timestamp: "2026-12-31T12:00:00Z"},
-      {device_uid: "sr:dev-a", metric_name: "cpu_pct", value: 99, timestamp: "2026-12-31T11:30:00Z"},
-      {device_uid: "sr:dev-b", metric_name: "cpu_pct", value: 60, timestamp: "2026-12-31T12:00:00Z"},
-      {device_uid: "sr:dev-a", metric_name: "memory_pct", value: 40, timestamp: "2026-12-31T12:00:00Z"},
-      {device_uid: "sr:dev-b", metric_name: "memory_pct", value: 80, timestamp: "2026-12-31T12:00:00Z"},
-      {device_uid: "sr:dev-a", metric_name: "uptime_seconds", value: 90_000, timestamp: "2026-12-31T12:00:00Z"},
-      {device_uid: "sr:dev-b", metric_name: "uptime_seconds", value: 3_600, timestamp: "2026-12-31T12:00:00Z"},
+      // Device A: 2 cores at 12:00 (10% and 30% -> 20% avg) plus stale 11:30 sample (99%).
+      {device_id: "sr:dev-a", metric_name: "cpu.usage_percent", value: 10, tags: {core_id: "0"}, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-a", metric_name: "cpu.usage_percent", value: 30, tags: {core_id: "1"}, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-a", metric_name: "cpu.usage_percent", value: 99, tags: {core_id: "0"}, timestamp: "2026-12-31T11:30:00Z"},
+      // Device B: 2 cores at 12:00 (50% and 70% -> 60% avg).
+      {device_id: "sr:dev-b", metric_name: "cpu.usage_percent", value: 50, tags: {core_id: "0"}, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-b", metric_name: "cpu.usage_percent", value: 70, tags: {core_id: "1"}, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-a", metric_name: "memory.used_percent", value: 40, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-a", metric_name: "memory.used_percent", value: 95, timestamp: "2026-12-31T11:30:00Z"},
+      {device_id: "sr:dev-b", metric_name: "memory.used_percent", value: 80, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-a", metric_name: "sysUpTime", value: 90_000, timestamp: "2026-12-31T12:00:00Z"},
+      {device_id: "sr:dev-b", metric_name: "sysUpTime", value: 3_600, timestamp: "2026-12-31T12:00:00Z"},
     ],
   )
 
@@ -237,11 +249,17 @@ test("decodes /api/v1/topology/replay envelope and isolates historical frames fr
     meta: null,
   })
 
-  // Live mode joins live edges with in:interfaces by real uid + interface_uid.
+  // Live mode joins live edges with in:interfaces by real uid + interface_uid
+  // and combines sysmon/SNMP producer metrics across device_metrics and snmp_metrics.
+  const steadyMetrics = [
+    ...steady.frames.find((f) => f.id === "device_metrics").results,
+    ...steady.frames.find((f) => f.id === "snmp_metrics").results,
+    ...steady.frames.find((f) => f.id === "gnmi_metrics").results,
+  ]
   const liveModel = buildNetmapViewModel({
     devices: steady.frames.find((f) => f.id === "devices").results,
     interfaces: steady.frames.find((f) => f.id === "interfaces").results,
-    metrics: steady.frames.find((f) => f.id === "device_metrics").results,
+    metrics: steadyMetrics,
     edges: decoded.live.edges,
     replayFrames: decoded.frames,
     mode: "live",
@@ -251,6 +269,10 @@ test("decodes /api/v1/topology/replay envelope and isolates historical frames fr
   assert.equal(liveModel.summary.siteCount, 3)
   assert.equal(liveModel.summary.linkCount, 2)
   assert.equal(liveModel.summary.erroredLinks, 0)
+  const westSite = liveModel.sites.find((s) => s.site_code === "WEST")
+  assert.equal(westSite.cpu_pct, 24.5)
+  assert.equal(westSite.memory_pct, 41.2)
+  assert.equal(westSite.uptime_seconds, 1_209_600)
   assert.equal(
     liveModel.links[0].source_drilldown_url,
     "/devices/sr%3Abb-west-1/interfaces/ifindex%3A1",

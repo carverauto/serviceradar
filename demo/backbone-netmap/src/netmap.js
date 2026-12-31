@@ -191,7 +191,16 @@ export function formatUptime(uptimeSeconds) {
 }
 
 function indexMetricsByDevice(metricsRows = []) {
-  const map = new Map()
+  const cpuCoresByDevice = new Map()
+  const scalarByDevice = new Map()
+
+  const recordLatest = (bucket, key, value, ts) => {
+    const existing = bucket.get(key)
+    if (!existing || (ts !== null && (existing.ts === null || ts > existing.ts))) {
+      bucket.set(key, {value, ts})
+    }
+  }
+
   for (const row of metricsRows) {
     const uid = String(row?.device_uid || row?.device_id || row?.uid || row?.tags?.device_uid || "").trim()
     const metricName = String(row?.metric_name || "").trim()
@@ -199,22 +208,37 @@ function indexMetricsByDevice(metricsRows = []) {
     if (!uid || !metricName || value === null) continue
 
     const ts = parseTimestampMs(row?.timestamp)
-    if (!map.has(uid)) map.set(uid, new Map())
-    const perDevice = map.get(uid)
-    const existing = perDevice.get(metricName)
 
-    if (!existing) {
-      perDevice.set(metricName, {value, ts})
-    } else if (ts !== null && (existing.ts === null || ts > existing.ts)) {
-      perDevice.set(metricName, {value, ts})
+    if (metricName === "cpu.usage_percent") {
+      if (!cpuCoresByDevice.has(uid)) cpuCoresByDevice.set(uid, new Map())
+      const coreKey =
+        String(row?.tags?.core_id ?? row?.tags?.cpu ?? row?.core_id ?? row?.series_key ?? "__overall__").trim() ||
+        "__overall__"
+      recordLatest(cpuCoresByDevice.get(uid), coreKey, value, ts)
+    } else if (metricName === "memory.used_percent") {
+      if (!scalarByDevice.has(uid)) scalarByDevice.set(uid, new Map())
+      recordLatest(scalarByDevice.get(uid), "memory_pct", value, ts)
+    } else if (metricName === "sysUpTime") {
+      if (!scalarByDevice.has(uid)) scalarByDevice.set(uid, new Map())
+      recordLatest(scalarByDevice.get(uid), "uptime_seconds", value, ts)
     }
   }
 
+  const allUids = new Set([...cpuCoresByDevice.keys(), ...scalarByDevice.keys()])
   const result = new Map()
-  for (const [uid, perDevice] of map.entries()) {
+  for (const uid of allUids) {
     const flat = {}
-    for (const [metricName, entry] of perDevice.entries()) {
-      flat[metricName] = entry.value
+    const cores = cpuCoresByDevice.get(uid)
+    if (cores && cores.size > 0) {
+      let sum = 0
+      for (const entry of cores.values()) sum += entry.value
+      flat.cpu_pct = Math.round((sum / cores.size) * 100) / 100
+    }
+    const scalars = scalarByDevice.get(uid)
+    if (scalars) {
+      for (const [slot, entry] of scalars.entries()) {
+        flat[slot] = entry.value
+      }
     }
     result.set(uid, flat)
   }
