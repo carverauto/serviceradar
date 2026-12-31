@@ -185,8 +185,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.IncidentGroup do
   defp mask_value(value, pairs) when is_map(value) and not is_struct(value),
     do: Map.new(value, fn {key, nested} -> {key, mask_value(nested, pairs)} end)
 
-  defp mask_value(value, pairs) when is_list(value),
-    do: Enum.map(value, &mask_value(&1, pairs))
+  defp mask_value(value, pairs) when is_list(value), do: Enum.map(value, &mask_value(&1, pairs))
 
   defp mask_value(value, _pairs), do: value
 end
