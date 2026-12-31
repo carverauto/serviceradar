@@ -2003,6 +2003,31 @@ ex_unit_test(
     deps = INTEGRATION_TEST_DEPS,
 )
 
+# The Compose image has an older glibc than the BEAM toolchain. Bring its
+# server and JDK into the regular RBE test image as runfiles.
+genrule(
+    name = "snmp_starrocks_server",
+    outs = ["snmp_starrocks.tar"],
+    cmd = "tar cf $@ -C / data/deploy/starrocks/fe data/deploy/starrocks/be usr/lib/jvm etc/java-17-openjdk usr/bin/mysql",
+    exec_properties = {"container-image": "docker://starrocks/allin1-ubuntu:3.5.21"},
+    tags = ["manual"],
+)
+
+ex_unit_test(
+    name = "snmp_scrub_starrocks_test",
+    size = "large",
+    srcs = ["test/db/snmp_scrub_starrocks_runner.exs"],
+    data = [
+        ":snmp_starrocks_server",
+        "test/external/snmp_community_scrub_live_test.exs",
+    ],
+    tags = [
+        "external",
+        "manual",
+    ],
+    deps = [":erlang_app"],
+)
+
 # Launched by //integration_tests/srql_parity:parity_test to apply StarRocks
 # migrations through ServiceRadar.Analytics.StarRocks.SchemaMigrator.
 ex_unit_test(
