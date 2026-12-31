@@ -302,7 +302,9 @@ The publisher refuses to continue in three places:
    draft contains exactly one non-empty copy of the Compose archive, docs bundle, `SHA256SUMS`
    and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
    sidecar for each installable. Stable releases require both the SPK and
-   its sidecar. A version suffix or an explicit prerelease flag skips the SPK.
+   its sidecar. Prereleases omit both downloads, including numeric versions
+   marked as prereleases. Unexpected SPKs or SPK sidecars left on a draft
+   from an earlier attempt block publication.
 
 A failure in any of them leaves the release as a draft.
 

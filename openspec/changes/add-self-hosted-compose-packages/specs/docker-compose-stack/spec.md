@@ -53,6 +53,11 @@ Each stable release SHALL include one default x86_64 ServiceRadar stack SPK for 
 - **WHEN** the release version has a prerelease suffix
 - **THEN** no evaluation SPK is built or required for publication
 
+#### Scenario: Explicit prerelease
+- **WHEN** a numeric version is explicitly marked as a prerelease
+- **THEN** the publisher omits the evaluation SPK and its sidecar
+- **AND** a draft retaining either from an earlier attempt cannot be finalized
+
 ### Requirement: Native Synology package lifecycle
 The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
 

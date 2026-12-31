@@ -25,6 +25,6 @@
 - [ ] 3.6.1 Cover cancellation, ownership checks and incomplete cleanup.
 - [ ] 3.7 Exercise both choices in Package Center with synthetic data, verify unrelated files survive, and test sign-in after reinstall.
 - [ ] 3.8 Verify HTTPS enrollment, mTLS check-in, configuration and newly ingested telemetry from a separate agent host.
-- [ ] 3.9 Build the default x86_64 SPK for stable releases and cover it with the signed checksums and a sidecar.
-- [ ] 3.10 Verify stable draft completeness, failure cases and unchanged prerelease behavior with synthetic inputs.
-- [ ] 3.11 Document package selection, verification and the evaluation login path.
+- [x] 3.9 Build the default x86_64 SPK for stable releases and cover it with the signed checksums and a sidecar.
+- [x] 3.10 Verify stable draft completeness, failure cases and unchanged prerelease behavior with synthetic inputs.
+- [x] 3.11 Document package selection, verification and the evaluation login path.
