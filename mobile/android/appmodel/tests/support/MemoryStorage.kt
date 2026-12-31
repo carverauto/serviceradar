@@ -9,6 +9,9 @@ class MemoryStorage : AppStorage {
     /** While this is set, nothing can be written or deleted. */
     var isReadOnly = false
 
+    /** The installation list may fail independently of encrypted token storage. */
+    var isRegistryReadOnly = false
+
     /** How long every call takes. */
     var callMillis = CALL_MILLIS
 
@@ -54,7 +57,10 @@ class MemoryStorage : AppStorage {
             return documents[name]
         }
 
-        override suspend fun write(bytes: ByteArray) = change { documents[name] = bytes }
+        override suspend fun write(bytes: ByteArray) = change {
+            if (isRegistryReadOnly && name == "registry") throw IOException("read-only registry")
+            documents[name] = bytes
+        }
 
         override suspend fun delete() = change { documents.remove(name) }
     }

@@ -2,6 +2,7 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.SignInAttempt
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
@@ -455,18 +456,45 @@ class BrowserSignInTest {
     }
 
     @Test
-    fun tokensThatCannotBeStoredAreNotLost() = runTest {
+    fun aBackgroundSignInCannotLeaveTokensOutsideTheRegistry() = runTest {
         val phone = phone()
-        val answer = host.approve(phone.askToSignIn())
-        val storage = phone.storage
-        phone.app.browserAnswered(answer)
-        // The attempt is used up, and the code is on its way.
+        val id = checkNotNull(phone.state.installation).id
+        phone.storage.isRegistryReadOnly = true
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        // Leave while the exchange is in flight, so nothing on screen retries the failed write.
         advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
-        storage.isReadOnly = true
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
-        storage.isReadOnly = false
-        phone.app.retry()
-        assertTrue(phone.settle() is AppState.Ready)
+        phone.app.addInstallation()
+        assertEquals(AppState.Connect(), phone.settle())
         assertEquals(1, host.sessions)
+        assertTrue(phone.app.registry.value?.installations?.isEmpty() == true)
+        assertTrue("tokens/$id" !in phone.storage.texts)
+
+        phone.storage.isRegistryReadOnly = false
+        phone.app.connect(host.host)
+        assertEquals(id, (phone.settle() as AppState.Ready).installation.id)
+        assertEquals(id, phone.app.registry.value?.activeId)
+        assertTrue("tokens/$id" in phone.storage.texts)
+        assertEquals(1, host.paths.count { it == "/oauth/token" })
+    }
+
+    @Test
+    fun tokensThatCannotBeStoredAreNotLost() = retryAfterWriteFailure(published = false)
+
+    @Test
+    fun aTokenWriteCanBeRetriedAfterSavingTheInstallation() = retryAfterWriteFailure(published = true)
+
+    private fun retryAfterWriteFailure(published: Boolean) = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        if (published) phone.app.registry.first { it?.activeId != null } else advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
+        phone.storage.isReadOnly = true
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as? AppState.Failed)?.failure?.problem)
+        phone.storage.isReadOnly = false
+        phone.app.retry()
+        assertEquals(id, (phone.settle() as AppState.Ready).installation.id)
+        assertTrue("tokens/$id" in phone.storage.texts)
+        assertEquals(1, host.sessions)
+        assertEquals(1, host.paths.count { it == "/oauth/token" })
     }
 }

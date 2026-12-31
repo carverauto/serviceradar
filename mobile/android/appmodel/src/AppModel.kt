@@ -11,6 +11,7 @@ import com.serviceradar.mobile.core.InstallationAddress
 import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
+import com.serviceradar.mobile.core.TokenStore
 import com.serviceradar.mobile.core.bootstrap
 import java.time.Clock
 import java.util.UUID
@@ -54,7 +55,7 @@ class AppModel(
             lock.awaitOpen()
             transport.send(request)
         }
-    private val connections = Connections(lockedTransport, storage, scope, clock)
+    private val connections = Connections(lockedTransport, storage, scope, clock, ::tokensFor)
     private val shown = MutableStateFlow<AppState>(AppState.Starting)
     private val beingRemoved = MutableStateFlow(emptySet<UUID>())
     private val stillSaved = MutableStateFlow<Installation?>(null)
@@ -259,6 +260,12 @@ class AppModel(
         }
     }
 
+    private fun tokensFor(installation: Installation): TokenStore {
+        val store = TokenDocument(storage.tokens(installation.id))
+        if (registry.value?.find(installation.id) != null) return store
+        return ProvisionalTokenStore(store) { check(remember(installation).id == installation.id) }
+    }
+
     /** An exchange can finish while a different installation is on screen. */
     private suspend fun remember(installation: Installation): Installation {
         saved.load().find(installation.id)?.let { return it }
@@ -407,13 +414,7 @@ class AppModel(
             }
             val session = connections.to(installation).session
             usePending()
-            val exchange = scope.async {
-                runCatching {
-                    session.signIn(attempt, callback)
-                    remember(installation)
-                    Unit
-                }
-            }
+            val exchange = scope.async { runCatching { session.signIn(attempt, callback) } }
             exchanges[installation.id] = exchange
             try {
                 exchange.await().getOrThrow()

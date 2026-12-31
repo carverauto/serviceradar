@@ -10,6 +10,8 @@ import com.serviceradar.mobile.core.OAuthClient
 import com.serviceradar.mobile.core.OAuthEndpoints
 import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInStatus
+import com.serviceradar.mobile.core.TokenStore
+import com.serviceradar.mobile.core.Tokens
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +29,7 @@ class Connections(
     private val storage: AppStorage,
     private val scope: CoroutineScope,
     private val clock: Clock,
+    private val tokensFor: (Installation) -> TokenStore,
 ) {
     private val open = mutableMapOf<UUID, Connection>()
 
@@ -53,7 +56,7 @@ class Connections(
 
     fun keep(installation: Installation, endpoints: OAuthEndpoints): Connection = open.getOrPut(installation.id) {
         val api = ApiClient(installation.address, transport)
-        val tokens = TokenDocument(storage.tokens(installation.id))
+        val tokens = tokensFor(installation)
         Connection(Session(api, OAuthClient(api, endpoints, clock), tokens, scope, clock), endpoints, installation)
     }
 
@@ -97,5 +100,16 @@ class Connections(
         null
     } catch (_: SignInUnavailableException) {
         null
+    }
+}
+
+/** Session retries a failed save with the same tokens. Refreshes must never re-add an installation. */
+internal class ProvisionalTokenStore(private val store: TokenStore, publish: suspend () -> Unit) : TokenStore by store {
+    private var beforeFirstSave: (suspend () -> Unit)? = publish
+
+    override suspend fun save(tokens: Tokens) {
+        beforeFirstSave?.invoke()
+        beforeFirstSave = null
+        store.save(tokens)
     }
 }
