@@ -21,56 +21,11 @@ defmodule ServiceRadar.Routing.BfdSession do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :vrf,
-        :local_ip,
-        :remote_ip,
-        :interface_name,
-        :local_disc,
-        :remote_disc,
-        :state,
-        :diagnostic,
-        :min_tx_ms,
-        :min_rx_ms,
-        :detect_multiplier,
-        :flaps_1h,
-        :flaps_24h,
-        :is_flapping,
-        :source,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :session_identity
-
-      upsert_fields [
-        :local_disc,
-        :remote_disc,
-        :state,
-        :diagnostic,
-        :min_tx_ms,
-        :min_rx_ms,
-        :detect_multiplier,
-        :flaps_1h,
-        :flaps_24h,
-        :is_flapping,
-        :source,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -88,7 +43,6 @@ defmodule ServiceRadar.Routing.BfdSession do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

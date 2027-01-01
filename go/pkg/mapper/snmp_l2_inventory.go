@@ -296,16 +296,14 @@ func bridgeIDMatchesMAC(bridgeID string, bridgeMAC string) bool {
 	return strings.HasSuffix(strings.ToLower(bridgeID), canonMAC)
 }
 
-func deriveSTPPortRole(portState, designatedRoot, designatedBridge, switchBridgeID, switchBridgeMAC string) string {
+func deriveSTPPortRole(portState, designatedBridge, switchBridgeMAC string) string {
 	if portState == snmpStateDisabled {
 		return snmpStateDisabled
 	}
-	if designatedBridge == "" && designatedRoot == "" {
+	if designatedBridge == "" || switchBridgeMAC == "" {
 		return snmpStateUnknown
 	}
-	localIsDesignated := (switchBridgeID != "" && strings.EqualFold(designatedBridge, switchBridgeID)) ||
-		bridgeIDMatchesMAC(designatedBridge, switchBridgeMAC)
-	if localIsDesignated {
+	if bridgeIDMatchesMAC(designatedBridge, switchBridgeMAC) {
 		return "designated"
 	}
 	switch portState {
@@ -1023,9 +1021,7 @@ func collectL2STPPorts(
 		}
 		s.PortRole = deriveSTPPortRole(
 			s.PortState,
-			s.DesignatedRoot,
 			s.DesignatedBridge,
-			switchDesignatedRoot,
 			switchBridgeMAC,
 		)
 		stpPorts = append(stpPorts, *s)

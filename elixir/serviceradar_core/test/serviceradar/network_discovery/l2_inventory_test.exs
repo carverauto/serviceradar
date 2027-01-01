@@ -1,6 +1,9 @@
 defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Edge.Projectors.MapperL2Inventory
+  alias Serviceradar.Edge.V1.AddonRecordV1
+  alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceFdbEntry
   alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
@@ -55,7 +58,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       }
 
       assert :ok =
-               SnapshotStore.ingest_status(%{message: Jason.encode!(snapshot)},
+               SnapshotStore.ingest_payload(Jason.encode!(snapshot),
                  repo: FakeRepo,
                  now: ~U[2026-12-31 09:00:00Z]
                )
@@ -89,15 +92,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       # Missing complete flag defaults to false -> no DELETEs executed
       assert :ok =
-               SnapshotStore.ingest_status(
-                 %{
-                   message:
-                     Jason.encode!(%{
-                       "device_uid" => "sr:sw-1",
-                       "generation" => 11,
-                       "vlans" => []
-                     })
-                 },
+               SnapshotStore.ingest_payload(
+                 Jason.encode!(%{
+                   "device_uid" => "sr:sw-1",
+                   "generation" => 11,
+                   "vlans" => []
+                 }),
                  repo: FakeRepo
                )
 
@@ -114,7 +114,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       }
 
       assert :ok =
-               SnapshotStore.ingest_status(%{message: Jason.encode!(partial_snapshot)},
+               SnapshotStore.ingest_payload(Jason.encode!(partial_snapshot),
                  repo: FakeRepo
                )
 
@@ -137,11 +137,48 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       }
 
       assert :ok =
-               SnapshotStore.ingest_status(%{message: Jason.encode!(interrupted_snapshot)},
+               SnapshotStore.ingest_payload(Jason.encode!(interrupted_snapshot),
                  repo: FakeRepo
                )
 
       refute_receive {:sql_query, _, _}
+    end
+
+    test "MapperL2Inventory edge projector validates standing-grant AddonRecordV1 envelopes" do
+      payload =
+        Jason.encode!(%{
+          "device_uid" => "sr:sw-edge-1",
+          "generation" => 55,
+          "complete" => true,
+          "vlans" => []
+        })
+
+      env = %AddonRecordV1{
+        addon_id: "mapper_l2_inventory",
+        addon_version: "1",
+        instance: "sr:sw-edge-1",
+        seq: 55,
+        payload: payload
+      }
+
+      body = AddonRecordV1.encode(env)
+
+      record = %EdgeRecordV1{
+        source_authorization: nil,
+        payload_family: :EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1,
+        compression: :EDGE_RECORD_COMPRESSION_NONE,
+        encoded_size: byte_size(body),
+        uncompressed_size: byte_size(body),
+        payload_sha256: :crypto.hash(:sha256, body),
+        projected_row_count: 1,
+        payload: body
+      }
+
+      assert {:ok, %AddonRecordV1{instance: "sr:sw-edge-1", seq: 55}} =
+               MapperL2Inventory.decode(record)
+
+      assert {:error, :mapper_l2_inventory_row_count} =
+               MapperL2Inventory.decode(%{record | projected_row_count: 2})
     end
 
     test "prune_absent refuses to delete when complete is false or completed_generation is missing" do

@@ -20,50 +20,11 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceStpPort do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :instance_id,
-        :if_index,
-        :if_name,
-        :bridge_port,
-        :port_role,
-        :port_state,
-        :path_cost,
-        :priority,
-        :designated_root,
-        :designated_bridge,
-        :is_root_bridge,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :stp_port_identity
-
-      upsert_fields [
-        :if_index,
-        :bridge_port,
-        :port_role,
-        :port_state,
-        :path_cost,
-        :priority,
-        :designated_root,
-        :designated_bridge,
-        :is_root_bridge,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -81,7 +42,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceStpPort do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

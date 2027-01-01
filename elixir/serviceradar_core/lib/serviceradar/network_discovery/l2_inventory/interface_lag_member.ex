@@ -20,42 +20,11 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.InterfaceLagMember do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :lag_if_index,
-        :lag_if_name,
-        :member_if_index,
-        :member_if_name,
-        :lacp_state,
-        :oper_state,
-        :source,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :lag_member_identity
-
-      upsert_fields [
-        :lag_if_index,
-        :member_if_index,
-        :lacp_state,
-        :oper_state,
-        :source,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -73,7 +42,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.InterfaceLagMember do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

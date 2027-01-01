@@ -21,46 +21,11 @@ defmodule ServiceRadar.Routing.IgpAdjacency do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :protocol,
-        :level_or_area,
-        :interface_name,
-        :neighbor_id,
-        :neighbor_ip,
-        :neighbor_system_name,
-        :state,
-        :uptime_seconds,
-        :metric,
-        :source,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :adjacency_identity
-
-      upsert_fields [
-        :neighbor_ip,
-        :neighbor_system_name,
-        :state,
-        :uptime_seconds,
-        :metric,
-        :source,
-        :last_transition_at,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -78,7 +43,6 @@ defmodule ServiceRadar.Routing.IgpAdjacency do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

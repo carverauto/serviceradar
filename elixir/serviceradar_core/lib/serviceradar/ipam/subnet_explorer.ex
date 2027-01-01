@@ -196,19 +196,25 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   @spec explore(map() | keyword(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def explore(params \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
+    include_routing_details? = Keyword.get(opts, :include_routing_details, false) == true
     target_cidr = get_param(params, :cidr)
     search_query = get_param(params, :q)
     limit = clamp_limit(get_param(params, :limit))
     offset = clamp_offset(get_param(params, :offset))
 
     if is_binary(target_cidr) and String.trim(target_cidr) != "" do
-      explore_single_cidr(repo, String.trim(target_cidr), search_query)
+      explore_single_cidr(
+        repo,
+        String.trim(target_cidr),
+        search_query,
+        include_routing_details?
+      )
     else
-      explore_fleet_cidrs(repo, search_query, limit, offset)
+      explore_fleet_cidrs(repo, search_query, limit, offset, include_routing_details?)
     end
   end
 
-  defp explore_single_cidr(repo, raw_cidr, search_query) do
+  defp explore_single_cidr(repo, raw_cidr, search_query, include_routing_details?) do
     with {:ok, info} <- calculate_cidr(raw_cidr),
          {:ok, iface_ips} <- fetch_discovered_interface_ips(repo, info.cidr),
          {:ok, arp_rows} <- fetch_arp_rows_for_cidr(repo, info.cidr),
@@ -218,7 +224,8 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
            |> Enum.reject(&(&1 == ""))
            |> Enum.uniq(),
          {:ok, fdb_rows} <- fetch_fdb_rows_for_macs(repo, macs),
-         {:ok, routing_rows} <- fetch_routing_rows_for_cidr(repo, info.cidr),
+         {:ok, routing_rows} <-
+           maybe_fetch_routing_rows_for_cidr(repo, info.cidr, include_routing_details?),
          {:ok, counts_by_cidr} <- fetch_utilization_counts_for_cidrs(repo, [info.cidr]),
          {:ok, track} <-
            classify_subnet(
@@ -232,7 +239,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     end
   end
 
-  defp explore_fleet_cidrs(repo, search_query, limit, offset) do
+  defp explore_fleet_cidrs(repo, search_query, limit, offset, include_routing_details?) do
     with {:ok, cidrs} <- fetch_current_cidrs(repo, search_query, limit, offset),
          {:ok, iface_ips} <- fetch_discovered_interface_ips_for_cidrs(repo, cidrs),
          {:ok, arp_rows} <- fetch_arp_rows_for_cidrs(repo, cidrs),
@@ -242,7 +249,8 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
            |> Enum.reject(&(&1 == ""))
            |> Enum.uniq(),
          {:ok, fdb_rows} <- fetch_fdb_rows_for_macs(repo, macs),
-         {:ok, routing_rows} <- fetch_routing_rows_for_cidrs(repo, cidrs),
+         {:ok, routing_rows} <-
+           maybe_fetch_routing_rows_for_cidrs(repo, cidrs, include_routing_details?),
          {:ok, counts_by_cidr} <- fetch_utilization_counts_for_cidrs(repo, cidrs) do
       fdb_index = index_fdb_by_mac(fdb_rows)
 
@@ -259,6 +267,16 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       {:ok, tracks}
     end
   end
+
+  defp maybe_fetch_routing_rows_for_cidr(_repo, _cidr, false), do: {:ok, []}
+
+  defp maybe_fetch_routing_rows_for_cidr(repo, cidr, true),
+    do: fetch_routing_rows_for_cidr(repo, cidr)
+
+  defp maybe_fetch_routing_rows_for_cidrs(_repo, _cidrs, false), do: {:ok, []}
+
+  defp maybe_fetch_routing_rows_for_cidrs(repo, cidrs, true),
+    do: fetch_routing_rows_for_cidrs(repo, cidrs)
 
   @doc "Traces an IP or MAC address to its ARP, FDB switchport, VLAN, and device records."
   @spec trace_endpoint(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -382,15 +400,24 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
 
   defp fetch_discovered_interface_ips(repo, target_cidr) when is_binary(target_cidr) do
     sql = """
-    SELECT DISTINCT ON (di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr)
-      di.device_id AS device_uid,
-      COALESCE(di.if_name, di.if_descr, '') AS if_name,
+    WITH latest_interfaces AS (
+      SELECT DISTINCT ON (di.device_id, di.interface_uid)
+        di.device_id,
+        di.if_name,
+        di.if_descr,
+        di.ip_addresses
+      FROM platform.discovered_interfaces di
+      ORDER BY di.device_id, di.interface_uid, di.timestamp DESC, di.created_at DESC
+    )
+    SELECT DISTINCT
+      li.device_id AS device_uid,
+      COALESCE(li.if_name, li.if_descr, '') AS if_name,
       ip_addr AS ip_address
-    FROM platform.discovered_interfaces di,
-         LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
+    FROM latest_interfaces li,
+         LATERAL unnest(COALESCE(li.ip_addresses, ARRAY[]::text[])) AS ip_addr
     WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
       AND ip_addr::inet <<= $1::text::cidr
-    ORDER BY di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr, di.timestamp DESC
+    ORDER BY device_uid, if_name, ip_address
     LIMIT 5000
     """
 
@@ -404,18 +431,27 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
 
   defp fetch_discovered_interface_ips_for_cidrs(repo, cidrs) do
     sql = """
-    SELECT DISTINCT ON (di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr)
-      di.device_id AS device_uid,
-      COALESCE(di.if_name, di.if_descr, '') AS if_name,
+    WITH latest_interfaces AS (
+      SELECT DISTINCT ON (di.device_id, di.interface_uid)
+        di.device_id,
+        di.if_name,
+        di.if_descr,
+        di.ip_addresses
+      FROM platform.discovered_interfaces di
+      ORDER BY di.device_id, di.interface_uid, di.timestamp DESC, di.created_at DESC
+    )
+    SELECT DISTINCT
+      li.device_id AS device_uid,
+      COALESCE(li.if_name, li.if_descr, '') AS if_name,
       ip_addr AS ip_address
-    FROM platform.discovered_interfaces di,
-         LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
+    FROM latest_interfaces li,
+         LATERAL unnest(COALESCE(li.ip_addresses, ARRAY[]::text[])) AS ip_addr
     WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
       AND EXISTS (
         SELECT 1 FROM unnest($1::text[]) AS c(net)
         WHERE ip_addr::inet <<= c.net::cidr
       )
-    ORDER BY di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr, di.timestamp DESC
+    ORDER BY device_uid, if_name, ip_address
     LIMIT 20000
     """
 
@@ -433,15 +469,24 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       SELECT DISTINCT net::cidr AS net, net::cidr::text AS cidr
       FROM unnest($1::text[]) AS t(net)
     ),
+    latest_interfaces AS (
+      SELECT DISTINCT ON (di.device_id, di.interface_uid)
+        di.device_id,
+        di.if_name,
+        di.if_descr,
+        di.ip_addresses
+      FROM platform.discovered_interfaces di
+      ORDER BY di.device_id, di.interface_uid, di.timestamp DESC, di.created_at DESC
+    ),
     iface_rows AS (
       SELECT DISTINCT
         tc.cidr,
-        di.device_id,
-        COALESCE(di.if_name, di.if_descr, '') AS if_name,
+        li.device_id,
+        COALESCE(li.if_name, li.if_descr, '') AS if_name,
         host(ip_addr::inet) AS ip
       FROM target_cidrs tc
-      JOIN platform.discovered_interfaces di ON true
-      CROSS JOIN LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
+      JOIN latest_interfaces li ON true
+      CROSS JOIN LATERAL unnest(COALESCE(li.ip_addresses, ARRAY[]::text[])) AS ip_addr
       WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
         AND ip_addr::inet <<= tc.net
         AND (

@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
   @impl true
   def mount(_params, _session, socket) do
     authorized? = RBAC.can?(socket.assigns[:current_scope], "devices.view")
+    can_view_routing? = RBAC.can?(socket.assigns[:current_scope], "observability.events.view")
 
     {:ok,
      socket
@@ -35,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
      |> assign(:has_next_page, false)
      |> assign(:track_count, 0)
      |> assign(:authorized?, authorized?)
+     |> assign(:can_view_routing?, can_view_routing?)
      |> stream_configure(:tracks, dom_id: &"subnet-track-#{String.replace(&1.cidr, ["/", ":", "."], "-")}")
      |> stream(:tracks, [])}
   end
@@ -58,7 +60,9 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
           |> maybe_put(:cidr, filter_cidr)
           |> maybe_put(:q, filter_q)
 
-        case SubnetExplorer.explore(query_params) do
+        case SubnetExplorer.explore(query_params,
+               include_routing_details: socket.assigns.can_view_routing?
+             ) do
           {:ok, tracks} ->
             {page_tracks, has_next?} = split_page(tracks)
 
@@ -371,7 +375,13 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
                     {Map.get(track, :routing_count, 0)} peer(s)
                   </div>
                   <div
-                    :for={peer <- Enum.take(Map.get(track, :routing_entries, []), 5)}
+                    :for={
+                      peer <-
+                        if(@can_view_routing?,
+                          do: Enum.take(Map.get(track, :routing_entries, []), 5),
+                          else: []
+                        )
+                    }
                     class="font-mono text-[11px]"
                   >
                     {String.upcase(to_string(peer["protocol"] || peer[:protocol] || "routing"))} {peer[

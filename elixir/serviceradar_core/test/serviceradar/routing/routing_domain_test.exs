@@ -1,6 +1,9 @@
 defmodule ServiceRadar.Routing.RoutingDomainTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Edge.Projectors.MapperRoutingSnapshot
+  alias Serviceradar.Edge.V1.AddonRecordV1
+  alias Serviceradar.Edge.V1.EdgeRecordV1
   alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.Processors.RoutingTelemetry
   alias ServiceRadar.EventWriter.RoutingTelemetryConsumer
@@ -179,7 +182,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       }
 
       assert :ok =
-               SnapshotIngestor.ingest_status(%{message: Jason.encode!(snapshot)},
+               SnapshotIngestor.ingest_payload(Jason.encode!(snapshot),
                  repo: FakeRepo,
                  publish: fn subject, body, _opts ->
                    send(parent, {:jetstream_pub, subject, Jason.decode!(body)})
@@ -947,6 +950,224 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert Queries.mac_fdb_utilization_pct(950, 1000) == 95.0
       assert Queries.mac_fdb_utilization_pct(950, nil) == nil
       assert Queries.mac_fdb_utilization_pct(1200, 1000) == 100.0
+    end
+
+    test "IGP metric identity distinguishes L1 and L2 adjacencies on the same neighbor and interface in CNPG and StarRocks" do
+      observed_at = ~U[2026-12-31 12:00:00Z]
+
+      l1 = %{
+        "event_type" => "igp_adjacency_transition",
+        "device_uid" => "sr:core-1",
+        "protocol" => "isis",
+        "level_or_area" => "L1",
+        "interface_name" => "Ethernet1/1",
+        "neighbor_id" => "02:00:5e:00:00:02",
+        "old_state" => "up",
+        "new_state" => "down",
+        "observed_at" => DateTime.to_iso8601(observed_at)
+      }
+
+      l2 = Map.put(l1, "level_or_area", "L2")
+
+      assert {:ok, cnpg_res} =
+               RoutingTelemetry.process_batch(
+                 [%{data: Jason.encode!(l1)}, %{data: Jason.encode!(l2)}],
+                 backend: :cnpg,
+                 repo: FakeRepo,
+                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
+                 insert_cnpg_events: fn rows -> {:ok, length(rows)} end
+               )
+
+      [m1, m2] = cnpg_res.metrics
+      assert m1.tags["level_or_area"] == "L1"
+      assert m2.tags["level_or_area"] == "L2"
+      assert m1.series_key != m2.series_key
+
+      parent = self()
+
+      assert {:ok, _sr_res} =
+               RoutingTelemetry.process_batch(
+                 [%{data: Jason.encode!(l1)}, %{data: Jason.encode!(l2)}],
+                 backend: :starrocks,
+                 repo: FakeRepo,
+                 load_warehouse: fn
+                   :metrics, rows ->
+                     send(parent, {:sr_metrics, rows})
+                     {:ok, %{loaded: length(rows)}}
+
+                   :events, rows ->
+                     {:ok, %{loaded: length(rows)}}
+                 end
+               )
+
+      assert_receive {:sr_metrics, [sr1, sr2]}
+      assert sr1.series_key != sr2.series_key
+    end
+
+    test "BFD 24-hour flap counting does not truncate active-window transitions at 256" do
+      now = ~U[2026-12-31 12:00:00Z]
+
+      prior =
+        for i <- 1..287 do
+          DateTime.add(now, -i * 300, :second)
+        end
+
+      payload = %{
+        "event_type" => "bfd_session_transition",
+        "device_uid" => "sr:edge-1",
+        "vrf" => "default",
+        "local_ip" => "192.0.2.1",
+        "remote_ip" => "192.0.2.2",
+        "interface_name" => "Ethernet1/1",
+        "old_state" => "up",
+        "new_state" => "down",
+        "transitioned" => true,
+        "observed_at" => DateTime.to_iso8601(now),
+        "transition_timestamps" => Enum.map(prior, &DateTime.to_iso8601/1)
+      }
+
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        if sql =~ "UPDATE platform.routing_bfd_sessions" do
+          send(parent, {:bfd_update, params})
+        end
+
+        {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end)
+
+      assert {:ok, res} =
+               RoutingTelemetry.process_message(payload,
+                 backend: :cnpg,
+                 repo: FakeRepo,
+                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
+                 insert_cnpg_events: fn rows -> {:ok, length(rows)} end
+               )
+
+      assert res.flap_summary.flaps_24h == 288
+      assert res.flap_summary.flaps_1h == 13
+      assert res.flap_summary.is_flapping
+
+      assert_receive {:bfd_update, params}
+      assert Enum.at(params, 6) == 288
+      assert length(Enum.at(params, 8)) == 288
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "bfd_health_summary scopes by device/flapping filters and bfd_session_timelines keys per session across CNPG and StarRocks" do
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        send(parent, {:bfd_sql, sql, params})
+
+        cond do
+          sql =~ "FROM platform.routing_bfd_sessions s" and sql =~ "LEFT JOIN platform.ocsf_devices" ->
+            {:ok, %{rows: [["EOS", 1, 0, 1, 1, 5, 14]]}}
+
+          sql =~ "GROUP BY 1, 2, 3, 4" ->
+            {:ok,
+             %{
+               rows: [
+                 ["sr:edge-1", "default", "192.0.2.2", "Ethernet1/1", 2, 4, 5, 10, 20, 14, 100, 40, 22],
+                 ["sr:edge-2", "default", "192.0.2.9", "Ethernet1/2", 60, 0, 0, 1440, 0, 0, 10_000, 0, 0]
+               ]
+             }}
+
+          sql =~ "FROM platform.timeseries_metrics m" ->
+            {:ok, %{rows: [[2, 4, 5, 10, 20, 14, 100, 40, 22]]}}
+
+          true ->
+            {:ok, %{rows: []}}
+        end
+      end)
+
+      summary =
+        Queries.bfd_health_summary(
+          %{"device_uid" => "sr:edge-1", "flapping" => "true"},
+          repo: FakeRepo,
+          telemetry_backend: :cnpg
+        )
+
+      assert summary.totals.flapping == 1
+      assert Enum.find(summary.periods, &(&1.period == "1h")) == %{period: "1h", up: 2, down: 4, flaps: 5}
+      assert_receive {:bfd_sql, os_sql, ["sr:edge-1", true]}
+      assert os_sql =~ "s.device_uid = $1"
+      assert os_sql =~ "s.is_flapping = $2"
+      assert_receive {:bfd_sql, period_sql, ["sr:edge-1", true]}
+      assert period_sql =~ "EXISTS"
+
+      sessions = [
+        %{device_uid: "sr:edge-1", vrf: "default", remote_ip: "192.0.2.2", interface_name: "Ethernet1/1"}
+      ]
+
+      cnpg_timelines = Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+      key = {"sr:edge-1", "default", "192.0.2.2", "Ethernet1/1"}
+
+      assert Map.fetch!(cnpg_timelines, key) == [
+               %{period: "1h", up: 2, down: 4, flaps: 5},
+               %{period: "24h", up: 10, down: 20, flaps: 14},
+               %{period: "7d", up: 100, down: 40, flaps: 22}
+             ]
+
+      sr_timelines =
+        Queries.bfd_session_timelines(sessions,
+          telemetry_backend: :starrocks,
+          warehouse_query: fn sql ->
+            assert sql =~ "GROUP BY 1, 2, 3, 4"
+            assert sql =~ "'sr:edge-1'"
+
+            {:ok,
+             %{
+               rows: [
+                 ["sr:edge-1", "default", "192.0.2.2", "Ethernet1/1", 3, 1, 2, 12, 8, 6, 80, 12, 9]
+               ]
+             }}
+          end
+        )
+
+      assert Map.fetch!(sr_timelines, key) == [
+               %{period: "1h", up: 3, down: 1, flaps: 2},
+               %{period: "24h", up: 12, down: 8, flaps: 6},
+               %{period: "7d", up: 80, down: 12, flaps: 9}
+             ]
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "MapperRoutingSnapshot edge projector validates standing-grant AddonRecordV1 envelopes" do
+      payload =
+        Jason.encode!(%{
+          "device_uid" => "sr:edge-1",
+          "bgp_peers" => []
+        })
+
+      env = %AddonRecordV1{
+        addon_id: "mapper_routing_snapshot",
+        addon_version: "1",
+        instance: "sr:edge-1",
+        seq: 1,
+        payload: payload
+      }
+
+      body = AddonRecordV1.encode(env)
+
+      record = %EdgeRecordV1{
+        source_authorization: nil,
+        payload_family: :EDGE_RECORD_PAYLOAD_FAMILY_RECORD_BATCH_V1,
+        compression: :EDGE_RECORD_COMPRESSION_NONE,
+        encoded_size: byte_size(body),
+        uncompressed_size: byte_size(body),
+        payload_sha256: :crypto.hash(:sha256, body),
+        projected_row_count: 1,
+        payload: body
+      }
+
+      assert {:ok, %AddonRecordV1{instance: "sr:edge-1", seq: 1}} =
+               MapperRoutingSnapshot.decode(record)
+
+      assert {:error, :mapper_routing_snapshot_row_count} =
+               MapperRoutingSnapshot.decode(%{record | projected_row_count: 2})
     end
   end
 end

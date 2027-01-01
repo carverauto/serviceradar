@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.SubnetExplorerController do
 
   alias ServiceRadar.IPAM.SubnetExplorer
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Auth.NarrowScopes
 
   require Logger
 
@@ -24,12 +25,20 @@ defmodule ServiceRadarWebNGWeb.Api.SubnetExplorerController do
           {:error, reason} -> render_error(conn, reason)
         end
       else
-        case SubnetExplorer.explore(params) do
+        case SubnetExplorer.explore(params, include_routing_details: can_read_routing?(conn)) do
           {:ok, tracks} -> json(conn, %{"data" => tracks})
           {:error, reason} -> render_error(conn, reason)
         end
       end
     end
+  end
+
+  defp can_read_routing?(conn) do
+    scope = conn.assigns[:current_scope]
+    token_scopes = NarrowScopes.parse(conn.assigns[:oauth_token_scope])
+
+    RBAC.can?(scope, "observability.events.view") and
+      NarrowScopes.allowed?(token_scopes, "GET", "/api/v1/routing/bgp")
   end
 
   defp authorize(conn, permission) do

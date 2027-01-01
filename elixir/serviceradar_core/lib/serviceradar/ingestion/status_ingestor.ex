@@ -9,11 +9,9 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
   alias ServiceRadar.Ingestion.TelemetryMetadata
   alias ServiceRadar.Inventory.DiscoveryIngestor
   alias ServiceRadar.NATS.JetStreamPublish
-  alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore, as: L2SnapshotStore
   alias ServiceRadar.NetworkDiscovery.MapperResultsIngestor
   alias ServiceRadar.Observability.AnomalyDetection.SeriesKey
   alias ServiceRadar.Observability.CausalPredictionSubject
-  alias ServiceRadar.Routing.SnapshotIngestor, as: RoutingSnapshotIngestor
 
   require Logger
 
@@ -42,14 +40,6 @@ defmodule ServiceRadar.Ingestion.StatusIngestor do
 
   defp process(%{service_type: "mapper_run_status"} = status, _opts) do
     MapperResultsIngestor.record_job_run_status(status)
-  end
-
-  defp process(%{service_type: "mapper_l2_inventory"} = status, opts) do
-    L2SnapshotStore.ingest_status(status, opts)
-  end
-
-  defp process(%{service_type: "mapper_routing_snapshot"} = status, opts) do
-    RoutingSnapshotIngestor.ingest_status(status, opts)
   end
 
   defp process(%{service_name: service_name} = status, _opts)

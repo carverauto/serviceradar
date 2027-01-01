@@ -12,12 +12,11 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
   require Logger
 
   @doc """
-  Ingests a `mapper_routing_snapshot` status message arriving from an edge agent.
+  Ingests a JSON-encoded routing snapshot payload delivered over the durable
+  edge-record pipeline.
   """
-  @spec ingest_status(map(), keyword()) :: :ok | {:error, term()}
-  def ingest_status(status, opts \\ [])
-
-  def ingest_status(%{message: message}, opts) when is_binary(message) do
+  @spec ingest_payload(binary(), keyword()) :: :ok | {:error, term()}
+  def ingest_payload(message, opts \\ []) when is_binary(message) do
     case Jason.decode(message) do
       {:ok, %{} = snapshot} ->
         ingest_snapshot(snapshot, opts)
@@ -27,8 +26,6 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
         {:error, {:invalid_json, reason}}
     end
   end
-
-  def ingest_status(_status, _opts), do: :ok
 
   @doc """
   Persists one routing snapshot (BGP, IGP, BFD, L2VPN) for a device and

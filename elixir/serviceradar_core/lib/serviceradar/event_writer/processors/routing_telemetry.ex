@@ -228,7 +228,6 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
         |> Enum.filter(&(DateTime.compare(&1, cutoff_24h) != :lt))
         |> Enum.uniq_by(&DateTime.to_unix(&1, :microsecond))
         |> Enum.sort({:desc, DateTime})
-        |> Enum.take(256)
 
       flap_summary = evaluate_bfd_flaps(updated_timestamps, observed_at, opts)
 
@@ -422,6 +421,7 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
   defp build_igp_metric_rows(payload, new_state, observed_at) do
     device_uid = to_string(fetch(payload, :device_uid) || "")
     protocol = to_string(fetch(payload, :protocol) || "igp")
+    level_or_area = to_string(fetch(payload, :level_or_area) || "")
     neighbor_id = to_string(fetch(payload, :neighbor_id) || "")
     if_name = to_string(fetch(payload, :interface_name) || "")
 
@@ -437,6 +437,7 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
         false,
         %{
           "protocol" => protocol,
+          "level_or_area" => level_or_area,
           "neighbor_id" => neighbor_id,
           "interface_name" => if_name,
           "state" => new_state

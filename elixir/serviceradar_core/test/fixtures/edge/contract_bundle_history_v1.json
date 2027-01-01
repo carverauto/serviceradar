@@ -245,7 +245,27 @@
           "projection_revision": 1
         }
       ]
+    },
+    {
+      "contract_id": "serviceradar.mapper.l2_inventory.snapshot",
+      "contract_version": 1,
+      "history": [
+        {
+          "contract_bundle_sha256": "4539f6a7efbf8503b8e6c7af220a8d566706409aa1e67a0504c792ee8c3bd80e",
+          "projection_revision": 1
+        }
+      ]
+    },
+    {
+      "contract_id": "serviceradar.mapper.routing.snapshot",
+      "contract_version": 1,
+      "history": [
+        {
+          "contract_bundle_sha256": "49ae98834a9c32c2500c80278de0b516f16b6f055b4bedbff0e976ce2409dd5e",
+          "projection_revision": 1
+        }
+      ]
     }
   ],
-  "registry_snapshot_sha256": "7fd128a2ccee037b5048552fa2a19f2681eb7682c8bfa28313d916d6a39d265d"
+  "registry_snapshot_sha256": "71801fb15b6101778846fd227a1ffc557cc2d4cc36640f09e0254df1278bb71a"
 }

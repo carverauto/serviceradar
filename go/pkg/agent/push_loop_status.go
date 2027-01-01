@@ -34,12 +34,10 @@ import (
 const (
 	// maxPluginResultsPerDrain bounds the plugin results one push takes from the
 	// plugin manager; the rest wait in its bounded queue for the next push.
-	maxPluginResultsPerDrain        = 10
-	mapperRunStatusType             = "mapper_run_status"
-	mapperL2InventoryStatusType     = "mapper_l2_inventory"
-	mapperRoutingSnapshotStatusType = "mapper_routing_snapshot"
-	mapperRunStatusMaxErrorBytes    = 256
-	mapperRunStatusMaxMessageBytes  = 1024
+	maxPluginResultsPerDrain       = 10
+	mapperRunStatusType            = "mapper_run_status"
+	mapperRunStatusMaxErrorBytes   = 256
+	mapperRunStatusMaxMessageBytes = 1024
 )
 
 func (p *PushLoop) buildStatusRequest(statuses []*proto.GatewayServiceStatus) *proto.GatewayStatusRequest {
@@ -407,9 +405,7 @@ func (p *PushLoop) forwardStatusAddonTelemetry(svc Service, status *proto.Status
 // bumblebee, k8s public endpoints, and the sweep summary metric sample) are
 // carried on the edge-record path instead and add no status.
 type mapperStatusAcks struct {
-	runReports       []RunReportAck
-	l2Snapshots      []SnapshotAck
-	routingSnapshots []SnapshotAck
+	runReports []RunReportAck
 }
 
 func (p *PushLoop) collectAllStatuses(ctx context.Context) []*proto.GatewayServiceStatus {
@@ -459,20 +455,8 @@ func (p *PushLoop) collectAllStatusesWithMapperAcks(ctx context.Context) ([]*pro
 		statuses = append(statuses, mapperStatuses...)
 	}
 
-	l2Statuses, l2Acks := p.collectMapperL2SnapshotStatuses(mapperSvc, cfg)
-	if len(l2Statuses) > 0 {
-		statuses = append(statuses, l2Statuses...)
-	}
-
-	routingStatuses, routingAcks := p.collectMapperRoutingSnapshotStatuses(mapperSvc, cfg)
-	if len(routingStatuses) > 0 {
-		statuses = append(statuses, routingStatuses...)
-	}
-
 	return statuses, mapperStatusAcks{
-		runReports:       runAcks,
-		l2Snapshots:      l2Acks,
-		routingSnapshots: routingAcks,
+		runReports: runAcks,
 	}
 }
 
@@ -534,108 +518,6 @@ func (p *PushLoop) collectMapperRunReportStatuses(
 	return statuses, acks
 }
 
-func (p *PushLoop) collectMapperL2SnapshotStatuses(
-	mapperSvc *MapperService,
-	cfg *ServerConfig,
-) ([]*proto.GatewayServiceStatus, []SnapshotAck) {
-	if mapperSvc == nil {
-		return nil, nil
-	}
-
-	snapshots := mapperSvc.PeekL2Snapshots()
-	if len(snapshots) == 0 {
-		return nil, nil
-	}
-
-	var agentID, partition, kvStoreID string
-	if cfg != nil {
-		agentID = cfg.AgentID
-		partition = cfg.Partition
-		kvStoreID = cfg.KVAddress
-	}
-	gatewayID := gatewayIDFromClient(p.gateway)
-
-	statuses := make([]*proto.GatewayServiceStatus, 0, len(snapshots))
-	acks := make([]SnapshotAck, 0, len(snapshots))
-	for _, snap := range snapshots {
-		if snap == nil || strings.TrimSpace(snap.DeviceUID) == "" {
-			continue
-		}
-		msgBytes, err := json.Marshal(snap)
-		if err != nil {
-			p.logger.Warn().Err(err).Str("device_uid", snap.DeviceUID).Msg("Failed to marshal mapper L2 snapshot")
-			continue
-		}
-		statuses = append(statuses, &proto.GatewayServiceStatus{
-			ServiceName: "mapper_l2:" + snap.DeviceUID,
-			Available:   snap.Complete,
-			Message:     msgBytes,
-			ServiceType: mapperL2InventoryStatusType,
-			AgentId:     agentID,
-			GatewayId:   gatewayID,
-			Partition:   partition,
-			Source:      "status",
-			KvStoreId:   kvStoreID,
-		})
-		acks = append(acks, SnapshotAck{
-			DeviceUID:  snap.DeviceUID,
-			Generation: snap.Generation,
-		})
-	}
-	return statuses, acks
-}
-
-func (p *PushLoop) collectMapperRoutingSnapshotStatuses(
-	mapperSvc *MapperService,
-	cfg *ServerConfig,
-) ([]*proto.GatewayServiceStatus, []SnapshotAck) {
-	if mapperSvc == nil {
-		return nil, nil
-	}
-
-	snapshots := mapperSvc.PeekRoutingSnapshots()
-	if len(snapshots) == 0 {
-		return nil, nil
-	}
-
-	var agentID, partition, kvStoreID string
-	if cfg != nil {
-		agentID = cfg.AgentID
-		partition = cfg.Partition
-		kvStoreID = cfg.KVAddress
-	}
-	gatewayID := gatewayIDFromClient(p.gateway)
-
-	statuses := make([]*proto.GatewayServiceStatus, 0, len(snapshots))
-	acks := make([]SnapshotAck, 0, len(snapshots))
-	for _, snap := range snapshots {
-		if snap == nil || strings.TrimSpace(snap.DeviceUID) == "" {
-			continue
-		}
-		msgBytes, err := json.Marshal(snap)
-		if err != nil {
-			p.logger.Warn().Err(err).Str("device_uid", snap.DeviceUID).Msg("Failed to marshal mapper routing snapshot")
-			continue
-		}
-		statuses = append(statuses, &proto.GatewayServiceStatus{
-			ServiceName: "mapper_routing:" + snap.DeviceUID,
-			Available:   true,
-			Message:     msgBytes,
-			ServiceType: mapperRoutingSnapshotStatusType,
-			AgentId:     agentID,
-			GatewayId:   gatewayID,
-			Partition:   partition,
-			Source:      "status",
-			KvStoreId:   kvStoreID,
-		})
-		acks = append(acks, SnapshotAck{
-			DeviceUID:  snap.DeviceUID,
-			Generation: snap.ObservedAt.UnixNano(),
-		})
-	}
-	return statuses, acks
-}
-
 func (p *PushLoop) ackMapperStatusAcks(acks mapperStatusAcks) {
 	if p == nil || p.server == nil {
 		return
@@ -650,12 +532,6 @@ func (p *PushLoop) ackMapperStatusAcks(acks mapperStatusAcks) {
 	}
 	if len(acks.runReports) > 0 {
 		mapperSvc.AckRunReports(acks.runReports)
-	}
-	if len(acks.l2Snapshots) > 0 {
-		mapperSvc.AckL2Snapshots(acks.l2Snapshots)
-	}
-	if len(acks.routingSnapshots) > 0 {
-		mapperSvc.AckRoutingSnapshots(acks.routingSnapshots)
 	}
 }
 

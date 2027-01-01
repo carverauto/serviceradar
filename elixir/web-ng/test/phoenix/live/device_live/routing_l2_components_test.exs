@@ -326,7 +326,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert "mac_fdb_utilization_pct" in l2vpn.numeric_fields
   end
 
-  test "SubnetExplorerLive pagination preserves q and cidr query parameters" do
+  test "SubnetExplorerLive pagination preserves q and cidr query parameters and gates routing details by permission" do
     socket = %Socket{
       assigns: %{
         __changed__: %{},
@@ -342,5 +342,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     uri = URI.parse(to)
     assert uri.path == "/subnets"
     assert URI.decode_query(uri.query) == %{"page" => "2", "q" => "192.0", "cidr" => "192.0.2.0/24"}
+
+    l2_only_socket = %Socket{
+      assigns: %{
+        __changed__: %{},
+        current_scope: %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+      },
+      private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+    }
+
+    {:ok, mounted_l2} = ServiceRadarWebNGWeb.SubnetExplorerLive.Index.mount(%{}, %{}, l2_only_socket)
+    assert mounted_l2.assigns.authorized?
+    refute mounted_l2.assigns.can_view_routing?
+
+    routing_socket = %Socket{
+      assigns: %{
+        __changed__: %{},
+        current_scope: %Scope{
+          user: nil,
+          permissions: MapSet.new(["devices.view", "observability.events.view"])
+        }
+      },
+      private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+    }
+
+    {:ok, mounted_routing} = ServiceRadarWebNGWeb.SubnetExplorerLive.Index.mount(%{}, %{}, routing_socket)
+    assert mounted_routing.assigns.authorized?
+    assert mounted_routing.assigns.can_view_routing?
   end
 end

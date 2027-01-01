@@ -107,14 +107,17 @@ func TestSTPPortStateAndRoleDerivation(t *testing.T) {
 	assert.Equal(t, "blocking", stpPortStateName(2))
 	assert.Equal(t, "unknown", stpPortStateName(99))
 
+	localMAC := "02:00:5e:00:00:01"
 	localBridge := "32768:02:00:5e:00:00:01"
 	remoteRoot := "4096:02:00:5e:00:00:aa"
 
-	assert.Equal(t, "designated", deriveSTPPortRole("forwarding", remoteRoot, localBridge, localBridge, "02:00:5e:00:00:01"))
-	assert.Equal(t, "root", deriveSTPPortRole("forwarding", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
-	assert.Equal(t, "alternate", deriveSTPPortRole("blocking", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
-	assert.Equal(t, "disabled", deriveSTPPortRole("disabled", remoteRoot, remoteRoot, localBridge, "02:00:5e:00:00:01"))
-	assert.Equal(t, "unknown", deriveSTPPortRole("forwarding", "", "", "", ""))
+	assert.Equal(t, "designated", deriveSTPPortRole("forwarding", localBridge, localMAC))
+	assert.Equal(t, "root", deriveSTPPortRole("forwarding", remoteRoot, localMAC))
+	assert.Equal(t, "alternate", deriveSTPPortRole("blocking", remoteRoot, localMAC))
+	assert.Equal(t, "designated", deriveSTPPortRole("forwarding", remoteRoot, "02:00:5e:00:00:aa"))
+	assert.Equal(t, "disabled", deriveSTPPortRole("disabled", remoteRoot, localMAC))
+	assert.Equal(t, "unknown", deriveSTPPortRole("forwarding", remoteRoot, ""))
+	assert.Equal(t, "unknown", deriveSTPPortRole("forwarding", "", localMAC))
 }
 
 func TestFDBVLANAndARPEntryStatusNames(t *testing.T) {

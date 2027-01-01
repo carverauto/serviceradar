@@ -46,13 +46,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
   end
 
   @doc """
-  Ingests a `mapper_l2_inventory` status payload from an edge agent, persisting
-  all observed rows and pruning absent expired rows strictly for completed tables.
+  Ingests a JSON-encoded L2 inventory snapshot payload delivered over the
+  durable edge-record pipeline, persisting observed rows and pruning absent
+  expired rows strictly for completed tables.
   """
-  @spec ingest_status(map(), keyword()) :: :ok | {:error, term()}
-  def ingest_status(status, opts \\ [])
-
-  def ingest_status(%{message: message}, opts) when is_binary(message) do
+  @spec ingest_payload(binary(), keyword()) :: :ok | {:error, term()}
+  def ingest_payload(message, opts \\ []) when is_binary(message) do
     case Jason.decode(message) do
       {:ok, %{} = snapshot} ->
         device_uid = to_string(get_val(snapshot, :device_uid, "") || "")
@@ -82,8 +81,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
         {:error, {:invalid_json, reason}}
     end
   end
-
-  def ingest_status(_status, _opts), do: :ok
 
   @doc """
   Ingests a device L2 inventory snapshot map.

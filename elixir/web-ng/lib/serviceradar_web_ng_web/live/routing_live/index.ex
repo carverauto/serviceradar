@@ -109,15 +109,23 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   defp safe_load(socket, "bfd", flapping_only, page) do
     offset = (page - 1) * @page_size
     base = %{limit: @page_size + 1, offset: offset}
-    filters = if flapping_only, do: Map.put(base, :flapping, true), else: base
+    summary_filters = if flapping_only, do: %{flapping: true}, else: %{}
+    filters = Map.merge(base, summary_filters)
     rows = Queries.list_bfd_sessions(filters)
     {page_rows, has_next?} = split_page(rows)
+    timelines = Queries.bfd_session_timelines(page_rows)
+    empty = Queries.empty_bfd_periods()
+
+    enriched_rows =
+      Enum.map(page_rows, fn sess ->
+        Map.put(sess, :timeline, Map.get(timelines, Queries.bfd_session_key(sess), empty))
+      end)
 
     socket
-    |> assign(:bfd_summary, Queries.bfd_health_summary())
-    |> assign(:row_count, length(page_rows))
+    |> assign(:bfd_summary, Queries.bfd_health_summary(summary_filters))
+    |> assign(:row_count, length(enriched_rows))
     |> assign(:has_next_page, has_next?)
-    |> stream(:bfd_sessions, page_rows, reset: true)
+    |> stream(:bfd_sessions, enriched_rows, reset: true)
   end
 
   defp safe_load(socket, "l2vpn", _flapping_only, page) do
@@ -539,6 +547,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
               <th class="px-4 py-3">Interface</th>
               <th class="px-4 py-3">State</th>
               <th class="px-4 py-3">Flaps (1h / 24h)</th>
+              <th class="px-4 py-3">Timeline (1h / 24h / 7d)</th>
               <th class="px-4 py-3">Health</th>
             </tr>
           </thead>
@@ -548,7 +557,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
             class="divide-y divide-sr-line text-sr-ink"
           >
             <tr id="routing-bfd-empty" class="hidden only:table-row">
-              <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
+              <td colspan="7" class="px-4 py-8 text-center text-sr-muted">
                 No BFD sessions match the current filter.
               </td>
             </tr>
@@ -565,6 +574,26 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
                 </span>
               </td>
               <td class="px-4 py-3 font-mono text-xs">{sess.flaps_1h} / {sess.flaps_24h}</td>
+              <td class="px-4 py-3">
+                <div class="flex flex-col gap-1 min-w-[160px]">
+                  <div
+                    :for={period <- Map.get(sess, :timeline, [])}
+                    class="flex items-center gap-2 text-[11px] font-mono"
+                  >
+                    <span class="w-6 text-sr-muted">{period.period}</span>
+                    <div class={[
+                      "h-1.5 flex-1 overflow-hidden rounded-full",
+                      if(period.up + period.down > 0, do: "bg-rose-500/30", else: "bg-sr-line/40")
+                    ]}>
+                      <div
+                        class="h-full bg-emerald-500"
+                        style={"width: #{period_up_pct(period)}%"}
+                      />
+                    </div>
+                    <span class="text-sr-muted">{period.up}/{period.down} ({period.flaps}f)</span>
+                  </div>
+                </div>
+              </td>
               <td class="px-4 py-3">
                 <span
                   :if={sess.is_flapping}

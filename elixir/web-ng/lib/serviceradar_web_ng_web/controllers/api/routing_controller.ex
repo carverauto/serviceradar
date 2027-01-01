@@ -31,9 +31,18 @@ defmodule ServiceRadarWebNGWeb.Api.RoutingController do
   @doc "GET /api/v1/routing/bfd"
   def bfd(conn, params) do
     with :ok <- authorize(conn, @permission) do
+      sessions = Queries.list_bfd_sessions(params)
+      timelines = Queries.bfd_session_timelines(sessions)
+      empty = Queries.empty_bfd_periods()
+
+      enriched =
+        Enum.map(sessions, fn sess ->
+          Map.put(sess, :timeline, Map.get(timelines, Queries.bfd_session_key(sess), empty))
+        end)
+
       json(conn, %{
-        "data" => Queries.list_bfd_sessions(params),
-        "summary" => Queries.bfd_health_summary()
+        "data" => enriched,
+        "summary" => Queries.bfd_health_summary(params)
       })
     end
   end

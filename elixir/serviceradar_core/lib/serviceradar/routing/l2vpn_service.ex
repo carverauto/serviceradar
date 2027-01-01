@@ -21,48 +21,11 @@ defmodule ServiceRadar.Routing.L2vpnService do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :service_type,
-        :service_name,
-        :service_id,
-        :vrf_rd,
-        :oper_state,
-        :admin_state,
-        :pe_count,
-        :attachment_circuits,
-        :mac_fdb_count,
-        :mac_fdb_limit,
-        :source,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :service_identity
-
-      upsert_fields [
-        :service_id,
-        :vrf_rd,
-        :oper_state,
-        :admin_state,
-        :pe_count,
-        :attachment_circuits,
-        :mac_fdb_count,
-        :mac_fdb_limit,
-        :source,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -80,7 +43,6 @@ defmodule ServiceRadar.Routing.L2vpnService do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

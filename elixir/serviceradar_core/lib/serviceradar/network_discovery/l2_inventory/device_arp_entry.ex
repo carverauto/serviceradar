@@ -20,44 +20,11 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :vrf,
-        :ip_address,
-        :ip_version,
-        :mac_address,
-        :if_index,
-        :if_name,
-        :vlan_id,
-        :entry_type,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :arp_identity
-
-      upsert_fields [
-        :ip_version,
-        :mac_address,
-        :if_index,
-        :if_name,
-        :vlan_id,
-        :entry_type,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -75,7 +42,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 

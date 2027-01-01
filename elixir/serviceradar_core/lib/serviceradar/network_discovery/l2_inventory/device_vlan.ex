@@ -20,41 +20,11 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan do
   end
 
   code_interface do
-    define :upsert, action: :upsert
     define :by_device, action: :by_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
-
-    create :upsert do
-      accept [
-        :device_uid,
-        :vlan_id,
-        :name,
-        :status,
-        :tagged_ports,
-        :untagged_ports,
-        :unique_mac_count,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-
-      upsert? true
-      upsert_identity :vlan_identity
-
-      upsert_fields [
-        :name,
-        :status,
-        :tagged_ports,
-        :untagged_ports,
-        :unique_mac_count,
-        :last_seen_generation,
-        :observed_at,
-        :metadata
-      ]
-    end
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -72,7 +42,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
     read_all()
   end
 
