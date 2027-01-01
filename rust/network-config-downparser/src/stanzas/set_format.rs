@@ -17,13 +17,21 @@
 use super::{ConfigStanza, is_secret_keyword, push_stanza};
 use crate::normalize::VendorSyntax;
 
+fn strip_set_directive(trimmed: &str) -> Option<&str> {
+    trimmed
+        .strip_prefix("set ")
+        .or_else(|| trimmed.strip_prefix("deactivate "))
+        .or_else(|| trimmed.strip_prefix("activate "))
+        .or_else(|| trimmed.strip_prefix("delete "))
+}
+
 pub(super) fn parse_set_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza> {
     let mut out = Vec::new();
     let mut current: Option<(String, Option<String>, String, usize, usize)> = None;
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
-        let Some(rest) = trimmed.strip_prefix("set ") else {
+        let Some(rest) = strip_set_directive(trimmed) else {
             if let Some((kind, parent, key, start, end)) = current.take() {
                 push_stanza(
                     &mut out,

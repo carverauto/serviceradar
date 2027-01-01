@@ -131,20 +131,6 @@ func decodeAEAD(keyB64 string) (cipher.AEAD, error) {
 	return gcm, nil
 }
 
-func unsealSecretsWithKeys(keysB64 []string, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
-	if env == nil {
-		return secretBundle{}, errMissingSealedSecrets
-	}
-	if env.Alg != "A256GCM" {
-		return secretBundle{}, fmt.Errorf("%w: %s", errUnsupportedEnvelopeAlg, env.Alg)
-	}
-	aeads, err := compileEnvelopeKeys(keysB64)
-	if err != nil {
-		return secretBundle{}, err
-	}
-	return unsealSecretsWithAEADs(aeads, returnID, env)
-}
-
 func unsealSecretsWithAEADs(aeads []cipher.AEAD, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
 	if env == nil {
 		return secretBundle{}, errMissingSealedSecrets

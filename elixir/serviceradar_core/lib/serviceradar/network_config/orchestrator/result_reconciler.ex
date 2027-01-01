@@ -139,6 +139,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
       status != "succeeded" ->
         handle_failed_phase(execution, target, err, trace, actor, opts)
 
+      operation == "backup" and (not is_binary(body) or String.trim(body) == "") ->
+        handle_failed_phase(execution, target, "empty_backup_body", trace, actor, opts)
+
       operation == "backup" ->
         with {:ok, rev_id} <- ingest_backup_result(target, result, actor, opts) do
           advance_after_backup(execution, target, rev_id, body, trace, actor, opts)

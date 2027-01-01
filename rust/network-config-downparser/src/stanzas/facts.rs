@@ -187,6 +187,24 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             }
             continue;
         }
+        if let Some(rest) = cmd.strip_prefix("deactivate interfaces ") {
+            if targets_interface_activation(rest) {
+                fact.shutdown = true;
+            }
+            continue;
+        }
+        if let Some(rest) = cmd.strip_prefix("activate interfaces ") {
+            if targets_interface_activation(rest) {
+                fact.shutdown = false;
+            }
+            continue;
+        }
+        if let Some(rest) = cmd.strip_prefix("delete interfaces ") {
+            if rest.ends_with(" disable") {
+                fact.shutdown = false;
+            }
+            continue;
+        }
 
         let opens_block = cmd.ends_with('{');
         let effective_cmd = if opens_block {
@@ -275,4 +293,21 @@ fn first_unquoted_token(raw: &str) -> &str {
         .next()
         .map(unquote_vendor_value)
         .unwrap_or("")
+}
+
+fn targets_interface_activation(rest: &str) -> bool {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    match tokens.as_slice() {
+        [_if_name] => true,
+        [if_type, _if_name]
+            if matches!(
+                if_type.to_ascii_lowercase().as_str(),
+                "ethernet" | "loopback" | "bonding"
+            ) =>
+        {
+            true
+        }
+        [_if_name, "unit", _unit] => true,
+        _ => false,
+    }
 }

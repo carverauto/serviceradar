@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
   use ExUnit.Case
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Credentials.NetworkCredentialRule
+  alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.Diagnostic
@@ -78,7 +80,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
             "/ip service\nset telnet disabled=no\n/snmp community\nadd name=syntheticsecret\n/interface wireguard\nadd name=wg0 private-key=\"syntheticwgkey\"\n/system identity\nset name=edge.example.net\n"
 
           _ ->
-            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\n"
+            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
         end
 
       attrs = %{device_uid: "device-#{vendor}", vendor_syntax: vendor, source: "chasm", body: body, config_kind: :running}
@@ -115,6 +117,10 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticNtpSecret", target: :stanzas)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticTacacsKey", target: :revisions)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticTacacsKey", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticOspfDigest", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticOspfDigest", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticHsrpText", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticHsrpText", target: :stanzas)
     assert {:ok, hits} = Ncm.search_configs(reader, "edge.example.net", target: :revisions)
     assert length(hits) == 7
     assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticsecret")))
@@ -146,6 +152,12 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert {:ok, %{"results" => []}} =
              SRQL.query("in:network_config_revisions text:%syntheticTacacsKey%", %{scope: reader})
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_revisions text:%syntheticOspfDigest%", %{scope: reader})
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_revisions text:%syntheticHsrpText%", %{scope: reader})
 
     assert {:ok, %{"results" => [_ | _]}} = SRQL.query(query <> " text:%edge.example.net%", %{scope: reader})
 
@@ -264,7 +276,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     # Re-ingesting with an added volatile header reuses the stored revision and keeps its original stanza line numbers.
     reused_body =
       "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n" <>
-        "hostname core.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\n"
+        "hostname core.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
 
     assert {:ok, :unchanged, reused} =
              submit_backup(%{
@@ -525,7 +537,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
                rules_loader: fn _ ->
                  {:ok,
                   [
-                    %ServiceRadar.Credentials.NetworkCredentialRule{
+                    %NetworkCredentialRule{
                       id: Ecto.UUID.generate(),
                       enabled: true,
                       priority: 1,
@@ -544,7 +556,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
                secret_resolver: fn _, _ ->
                  {:ok,
                   %{
-                    secret: %ServiceRadar.Credentials.NetworkCredentialSecret{username: "netops"},
+                    secret: %NetworkCredentialSecret{username: "netops"},
                     value: Jason.encode!(%{"password" => Ecto.UUID.generate()})
                   }}
                end,
@@ -557,6 +569,106 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert_received {:dispatched_cmd, cmd}
     {:ok, deadline_dt, _} = DateTime.from_iso8601(dispatched.metadata["attempt_deadline_at"])
     assert cmd.expires_at_unix + cmd.timeout_seconds == DateTime.to_unix(deadline_dt)
+
+    # Pre-publication permanent dispatch failure on :executing must NOT trigger rollback.
+    assert {:ok, pre_pub_exec, [pre_pub_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, pre_pub_executing} =
+      NcmExecutionTarget.begin_executing(
+        pre_pub_target,
+        %{
+          pre_revision_id: pre_rev.id,
+          return_id: "ncm-pre-pub-fail",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "script", "config_kind" => "running"}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    assert {:ok, %{state: :failed}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               pre_pub_exec,
+               pre_pub_executing,
+               actor: SystemActor.system(:test),
+               assignment_resolver: fn _ ->
+                 {:ok,
+                  %{
+                    agent_id: "agent-01",
+                    addon_instance: Ecto.UUID.generate(),
+                    envelope_key_b64: Base.encode64(:binary.copy(<<0x44>>, 32))
+                  }}
+               end,
+               rules_loader: fn _ ->
+                 {:ok,
+                  [
+                    %NetworkCredentialRule{
+                      id: Ecto.UUID.generate(),
+                      enabled: true,
+                      priority: 1,
+                      provider: "ncm",
+                      auth_method: "username_password",
+                      purpose: "ncm_config",
+                      allowed_ports: [22],
+                      scope_type: :agent,
+                      scope_value: "agent-01",
+                      secret_id: "sec-1",
+                      ssh_host_key_policy: :known_hosts
+                    }
+                  ]}
+               end,
+               target_matcher: fn _, _ -> true end,
+               secret_resolver: fn _, _ ->
+                 {:ok,
+                  %{
+                    secret: %NetworkCredentialSecret{username: "netops"},
+                    value: Jason.encode!(%{"password" => Ecto.UUID.generate()})
+                  }}
+               end,
+               dispatcher: fn _agent, _inst, _cmd, _opts -> {:error, :payload_too_large} end
+             )
+
+    assert {:ok, %{state: :failed}} = NcmExecution.get_by_id(pre_pub_exec.id, actor: SystemActor.system(:test))
+
+    # Empty successful backup body settles as a failed phase (:ok for +ACK), while empty diagnostic still completes.
+    assert {:ok, empty_bk_exec, [empty_bk_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, approval_required: false, target_query: "in:devices", canary_count: 0},
+               [%{device_uid: "empty-bk-1", host: "192.0.2.202", vendor_syntax: "cisco_ios"}],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    {:ok, empty_bk_exec_target} =
+      NcmExecutionTarget.begin_executing(
+        empty_bk_target,
+        %{
+          return_id: "ncm-empty-bk",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "backup", "config_kind" => "running"}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => empty_bk_exec_target.return_id,
+                 "device_uid" => "empty-bk-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "succeeded",
+                 "body" => ""
+               },
+               actor: SystemActor.system(:test)
+             )
+
+    assert {:ok, %{state: :failed, last_error: "empty_backup_body"}} =
+             NcmExecutionTarget.get_by_id(empty_bk_exec_target.id, actor: SystemActor.system(:test))
   end
 
   test "JetStream stores one copy of a retried backup command", %{dir: dir} do
@@ -643,7 +755,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
   # These backups have no interface facts to project into Dgraph.
   defp submit_backup(attrs) do
-    Ingest.submit(attrs, projector: fn _uid, _revision, [] -> :ok end)
+    Ingest.submit(attrs, projector: fn _uid, _revision, _facts -> :ok end)
   end
 
   defp scope(name, permissions) do

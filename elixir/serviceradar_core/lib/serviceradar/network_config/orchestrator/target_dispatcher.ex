@@ -102,7 +102,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
             "missing_target_return_id",
             nil,
             actor,
-            opts
+            Keyword.put(opts, :allow_rollback?, target.state != :executing)
           )
 
         not is_nil(active_deadline) and DateTime.before?(now, active_deadline) ->
@@ -120,7 +120,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
             reason,
             nil,
             actor,
-            opts
+            Keyword.put(opts, :allow_rollback?, target.state != :executing or already_dispatched?)
           )
 
         true ->
@@ -137,79 +137,88 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     end
   end
 
-  defp perform_dispatch(
-         fresh_execution,
-         target,
-         return_id,
-         next_phase_attempt,
-         dispatcher,
-         actor,
-         opts
-       ) do
-    with {:ok, assignment} <- resolve_assignment(fresh_execution, target, opts),
-         {:ok, command, attempt_deadline} <-
-           build_command(fresh_execution, target, assignment, opts),
+  defp perform_dispatch(exec, target, return_id, attempt, dispatcher, actor, opts) do
+    with {:ok, assignment} <- tag_err(resolve_assignment(exec, target, opts), :pre),
+         {:ok, command, deadline} <- tag_err(build_command(exec, target, assignment, opts), :pre),
          meta =
            Map.merge(target.metadata || %{}, %{
              "agent_id" => assignment.agent_id,
              "addon_instance" => assignment.addon_instance,
              "expected_operation" => command.operation,
              "config_kind" => command.config_kind,
-             "phase_attempt" => next_phase_attempt,
-             "attempt_deadline_at" => DateTime.to_iso8601(attempt_deadline)
+             "phase_attempt" => attempt,
+             "attempt_deadline_at" => DateTime.to_iso8601(deadline)
            }),
          {:ok, persisted} <-
-           NcmExecutionTarget.record_dispatch(
-             target,
-             %{metadata: meta, next_run_at: attempt_deadline},
-             actor: actor
+           tag_err(
+             NcmExecutionTarget.record_dispatch(target, %{metadata: meta, next_run_at: deadline},
+               actor: actor
+             ),
+             :pre
            ),
          :ok <-
-           dispatcher.(
-             assignment.agent_id,
-             assignment.addon_instance,
-             command,
-             Keyword.take(opts, [:publisher, :request, :timeout])
+           tag_err(
+             dispatcher.(
+               assignment.agent_id,
+               assignment.addon_instance,
+               command,
+               Keyword.take(opts, [:publisher, :request, :timeout])
+             ),
+             {:pub, persisted}
            ) do
-      record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor)
+      record_dispatched_if_unchanged(persisted, return_id, meta, deadline, actor)
     else
-      {:error, reason} ->
-        handle_dispatch_error(fresh_execution, target, next_phase_attempt, reason, actor, opts)
+      {:error, :pre, reason} ->
+        handle_dispatch_error(exec, target, attempt, reason, false, actor, opts)
+
+      {:error, {:pub, persisted}, reason} ->
+        handle_dispatch_error(
+          exec,
+          persisted,
+          attempt,
+          reason,
+          not definite_unpublish_error?(reason),
+          actor,
+          opts
+        )
     end
   end
 
-  defp handle_dispatch_error(fresh_execution, target, next_phase_attempt, reason, actor, opts) do
+  defp tag_err({:error, reason}, tag), do: {:error, tag, reason}
+  defp tag_err(other, _tag), do: other
+
+  defp handle_dispatch_error(exec, target, attempt, reason, indeterminate?, actor, opts) do
     Logger.warning("NCM target dispatch failed",
       target_id: target.id,
       phase: target.state,
-      attempt: next_phase_attempt,
+      attempt: attempt,
       reason: inspect(reason)
     )
 
-    if TargetLifecycle.permanent_dispatch_error?(reason) or
-         next_phase_attempt >= @max_dispatch_attempts do
+    if TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts do
+      already_dispatched? =
+        get_in(target.metadata || %{}, ["dispatched_return_id"]) == target.return_id
+
+      allow_rollback? = target.state != :executing or indeterminate? or already_dispatched?
+
       TargetLifecycle.terminate_target_failure(
-        fresh_execution,
+        exec,
         target,
         inspect(reason),
         nil,
         actor,
-        opts
+        Keyword.put(opts, :allow_rollback?, allow_rollback?)
       )
     else
       retry_meta =
-        target.metadata
-        |> Kernel.||(%{})
+        (target.metadata || %{})
         |> Map.delete("attempt_deadline_at")
-        |> Map.put("phase_attempt", next_phase_attempt)
+        |> Map.put("phase_attempt", attempt)
 
       _ =
         NcmExecutionTarget.record_dispatch(
           target,
-          %{
-            metadata: retry_meta,
-            next_run_at: DateTime.shift(DateTime.utc_now(), second: 30)
-          },
+          %{metadata: retry_meta, next_run_at: DateTime.shift(DateTime.utc_now(), second: 30)},
           actor: actor
         )
 
@@ -217,16 +226,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     end
   end
 
-  defp parse_attempt_deadline(metadata) when is_map(metadata) do
-    case Map.get(metadata, "attempt_deadline_at") do
-      raw when is_binary(raw) ->
-        case DateTime.from_iso8601(raw) do
-          {:ok, dt, _offset} -> dt
-          _ -> nil
-        end
-
-      _ ->
-        nil
+  defp parse_attempt_deadline(%{"attempt_deadline_at" => raw}) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _offset} -> dt
+      _ -> nil
     end
   end
 
@@ -476,6 +479,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     do: Map.put(map, :timeout_seconds, sec)
 
   defp maybe_put_timeout(map, _), do: map
+
+  defp definite_unpublish_error?({:jetstream, _}), do: true
+  defp definite_unpublish_error?(reason), do: TargetLifecycle.permanent_dispatch_error?(reason)
 
   defp positive_int_or(val, _fallback) when is_integer(val) and val > 0, do: val
   defp positive_int_or(_val, fallback), do: fallback

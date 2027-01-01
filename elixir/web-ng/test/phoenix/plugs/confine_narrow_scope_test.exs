@@ -45,31 +45,85 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
     test "ncm narrow scopes enforce read, operate, and restore boundaries" do
       id = Ecto.UUID.generate()
 
-      for {method, path} <- [
-            {"GET", "/api/v1/ncm/profiles"},
-            {"GET", "/api/v1/ncm/revisions"},
-            {"GET", "/api/v1/ncm/revisions/#{id}"},
-            {"GET", "/api/v1/ncm/captures"},
-            {"GET", "/api/v1/ncm/stanzas"},
-            {"GET", "/api/v1/ncm/diff"},
-            {"POST", "/api/v1/ncm/search"},
-            {"GET", "/api/v1/ncm/compliance/results"}
-          ] do
-        refute run(method, path, "ncm.read").halted, "expected #{method} #{path} allowed for ncm.read"
+      read_routes = [
+        {"GET", "/api/v1/ncm/profiles"},
+        {"GET", "/api/v1/ncm/revisions"},
+        {"GET", "/api/v1/ncm/revisions/#{id}"},
+        {"GET", "/api/v1/ncm/captures"},
+        {"GET", "/api/v1/ncm/stanzas"},
+        {"GET", "/api/v1/ncm/diff"},
+        {"GET", "/api/v1/ncm/search"},
+        {"POST", "/api/v1/ncm/search"},
+        {"GET", "/api/v1/ncm/scripts"},
+        {"GET", "/api/v1/ncm/diagnostics"},
+        {"GET", "/api/v1/ncm/executions"},
+        {"GET", "/api/v1/ncm/executions/#{id}"},
+        {"GET", "/api/v1/ncm/compliance/packs"},
+        {"GET", "/api/v1/ncm/compliance/results"}
+      ]
+
+      operate_routes = [
+        {"POST", "/api/v1/ncm/capture"},
+        {"POST", "/api/v1/ncm/profiles"},
+        {"PATCH", "/api/v1/ncm/profiles/#{id}"},
+        {"POST", "/api/v1/ncm/scripts"},
+        {"POST", "/api/v1/ncm/diagnostics"},
+        {"POST", "/api/v1/ncm/executions"},
+        {"GET", "/api/v1/ncm/executions/#{id}"},
+        {"POST", "/api/v1/ncm/executions/#{id}/pause"},
+        {"POST", "/api/v1/ncm/executions/#{id}/resume"},
+        {"POST", "/api/v1/ncm/executions/#{id}/cancel"}
+      ]
+
+      restore_routes = [
+        {"POST", "/api/v1/ncm/executions/#{id}/approve"},
+        {"POST", "/api/v1/ncm/restore"},
+        {"POST", "/api/v1/ncm/compliance/packs"}
+      ]
+
+      for {method, path} <- read_routes do
+        refute run(method, path, "ncm.read").halted,
+               "expected #{method} #{path} allowed for ncm.read"
+
+        assert run(method, path, "ncm.restore").status == 403,
+               "expected #{method} #{path} denied for ncm.restore"
+
+        assert run(method, path, "plugin.publish").status == 403,
+               "expected #{method} #{path} denied for plugin.publish"
       end
 
-      assert run("POST", "/api/v1/ncm/capture", "ncm.read").status == 403
-      assert run("POST", "/api/v1/ncm/scripts", "ncm.read").status == 403
-      assert run("POST", "/api/v1/ncm/restore", "ncm.read").status == 403
+      for {method, path} <- operate_routes do
+        refute run(method, path, "ncm.operate").halted,
+               "expected #{method} #{path} allowed for ncm.operate"
 
-      refute run("POST", "/api/v1/ncm/capture", "ncm.operate").halted
-      refute run("POST", "/api/v1/ncm/executions", "ncm.operate").halted
-      assert run("POST", "/api/v1/ncm/executions/#{id}/approve", "ncm.operate").status == 403
-      assert run("POST", "/api/v1/ncm/restore", "ncm.operate").status == 403
+        assert run(method, path, "ncm.restore").status == 403,
+               "expected #{method} #{path} denied for ncm.restore"
 
-      refute run("POST", "/api/v1/ncm/executions/#{id}/approve", "ncm.restore").halted
-      refute run("POST", "/api/v1/ncm/restore", "ncm.restore").halted
-      assert run("GET", "/api/v1/ncm/revisions/#{id}", "ncm.restore").status == 403
+        if {method, path} not in read_routes do
+          assert run(method, path, "ncm.read").status == 403,
+                 "expected #{method} #{path} denied for ncm.read"
+        end
+      end
+
+      for {method, path} <- read_routes, {method, path} not in operate_routes do
+        assert run(method, path, "ncm.operate").status == 403,
+               "expected #{method} #{path} denied for ncm.operate"
+      end
+
+      for {method, path} <- restore_routes do
+        refute run(method, path, "ncm.restore").halted,
+               "expected #{method} #{path} allowed for ncm.restore"
+
+        assert run(method, path, "ncm.read").status == 403,
+               "expected #{method} #{path} denied for ncm.read"
+
+        assert run(method, path, "ncm.operate").status == 403,
+               "expected #{method} #{path} denied for ncm.operate"
+      end
+
+      assert run("GET", "/api/v1/ncm/executions/not-a-uuid", "ncm.read").status == 403
+      assert run("PATCH", "/api/v1/ncm/profiles/not-a-uuid", "ncm.operate").status == 403
+      assert run("POST", "/api/v1/ncm/executions/not-a-uuid/approve", "ncm.restore").status == 403
     end
 
     test "a plugins.manage token reaches assignment, credential, and controller routes" do

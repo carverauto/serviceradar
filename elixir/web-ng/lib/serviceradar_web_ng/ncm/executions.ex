@@ -87,8 +87,8 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
     with :ok <- Ncm.authorize(scope, @perm_restore),
          {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
          {:ok, approved} <-
-           NcmExecution.approve(exec, %{approved_by_actor_id: Ncm.actor_id(scope)}, scope: scope) do
-      Orchestrator.wake_pending_targets(approved.id)
+           NcmExecution.approve(exec, %{approved_by_actor_id: Ncm.actor_id(scope)}, scope: scope),
+         :ok <- Orchestrator.wake_pending_targets(approved.id) do
       {:ok, approved}
     end
   end
@@ -119,8 +119,8 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
                exec.rollback_on_failure == true
              )
            ),
-         {:ok, resumed} <- NcmExecution.start_execution(exec, %{}, scope: scope) do
-      Orchestrator.wake_pending_targets(resumed.id)
+         {:ok, resumed} <- NcmExecution.start_execution(exec, %{}, scope: scope),
+         :ok <- Orchestrator.wake_pending_targets(resumed.id) do
       {:ok, resumed}
     end
   end

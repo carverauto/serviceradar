@@ -63,7 +63,13 @@ pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<In
     let mut stanzas = match vendor {
         VendorSyntax::MikrotikRouteros => parse_routeros_stanzas(slice),
         VendorSyntax::JuniperJunos | VendorSyntax::Vyos => {
-            if slice.iter().any(|l| l.trim_start().starts_with("set ")) {
+            if slice.iter().any(|l| {
+                let t = l.trim_start();
+                t.starts_with("set ")
+                    || t.starts_with("deactivate ")
+                    || t.starts_with("activate ")
+                    || t.starts_with("delete ")
+            }) {
                 parse_set_stanzas(slice, vendor)
             } else {
                 parse_brace_stanzas(slice, vendor)

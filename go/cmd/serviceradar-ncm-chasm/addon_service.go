@@ -109,7 +109,24 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 		}
 	}
 	cfg.retainedEnvelopeKeys = retained
-	if aeads, err := compileEnvelopeKeys(cfg.candidateEnvelopeKeys()); err == nil {
+	if cfg.EnvelopeKeyB64 != "" {
+		if _, err := decodeAEAD(cfg.EnvelopeKeyB64); err != nil {
+			a.mu.Unlock()
+			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
+		}
+	}
+	if cfg.PreviousEnvelopeKeyB64 != "" {
+		if _, err := decodeAEAD(cfg.PreviousEnvelopeKeyB64); err != nil {
+			a.mu.Unlock()
+			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
+		}
+	}
+	if keys := cfg.candidateEnvelopeKeys(); len(keys) > 0 {
+		aeads, err := compileEnvelopeKeys(keys)
+		if err != nil {
+			a.mu.Unlock()
+			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
+		}
 		cfg.envelopeAEADs = aeads
 	}
 	published := cfg

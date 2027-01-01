@@ -52,12 +52,13 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     vendor_hint = Map.get(attrs, :vendor_syntax) || Map.get(attrs, "vendor_syntax")
     body = Map.get(attrs, :body) || Map.get(attrs, "body") || ""
     return_id = Map.get(attrs, :return_id) || Map.get(attrs, "return_id")
-    now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at") || DateTime.utc_now()
+    explicit_now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at")
 
     with {:ok, parsed} <- parse_payload(body, vendor_hint, parser) do
       tx_result =
         Repo.transaction(fn ->
           Persistence.acquire_device_kind_lock!(device_uid, kind)
+          now = explicit_now || DateTime.utc_now()
 
           run_tx(
             return_id,
@@ -122,9 +123,24 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   end
 
   defp maybe_project(:running, projector, device_uid, revision, facts, capture_id, actor) do
-    case Persistence.latest_capture(device_uid, :running, actor) do
-      {:ok, %{id: ^capture_id}} -> projector.(device_uid, revision, facts)
-      {:ok, _other} -> :ok
+    case Repo.transaction(fn ->
+           Persistence.acquire_device_kind_lock!(device_uid, :running)
+
+           case Persistence.latest_capture(device_uid, :running, actor) do
+             {:ok, %{id: ^capture_id}} ->
+               case projector.(device_uid, revision, facts) do
+                 :ok -> :ok
+                 {:error, reason} -> Repo.rollback(reason)
+               end
+
+             {:ok, _other} ->
+               :ok
+
+             {:error, reason} ->
+               Repo.rollback(reason)
+           end
+         end) do
+      {:ok, :ok} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end

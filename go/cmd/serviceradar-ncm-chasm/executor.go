@@ -192,12 +192,7 @@ func (e *executor) runReturn(
 		return failedExecutionResult(req, err.Error(), "", "")
 	}
 
-	var bundle secretBundle
-	if len(cfg.envelopeAEADs) > 0 {
-		bundle, err = unsealSecretsWithAEADs(cfg.envelopeAEADs, req.ReturnID, req.SealedSecrets)
-	} else {
-		bundle, err = unsealSecretsWithKeys(cfg.candidateEnvelopeKeys(), req.ReturnID, req.SealedSecrets)
-	}
+	bundle, err := unsealSecretsWithAEADs(cfg.envelopeAEADs, req.ReturnID, req.SealedSecrets)
 	if err != nil {
 		return failedExecutionResult(req, err.Error(), "", "")
 	}

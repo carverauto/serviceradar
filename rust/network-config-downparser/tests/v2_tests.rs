@@ -803,3 +803,43 @@ fn vyos_service_ntp_and_snmp_classify_in_set_and_brace_formats() {
             .all(|s| !s.stanza_key.contains("public"))
     );
 }
+
+#[test]
+fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_facts() {
+    let active_cfg = concat!(
+        "set interfaces ge-0/0/0 description Uplink\n",
+        "set interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/30\n",
+    );
+    let deactivated_cfg = concat!(
+        "set interfaces ge-0/0/0 description Uplink\n",
+        "set interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/30\n",
+        "deactivate interfaces ge-0/0/0\n",
+    );
+    let reactivated_cfg = concat!(
+        "set interfaces ge-0/0/0 description Uplink\n",
+        "set interfaces ge-0/0/0 unit 0 family inet address 192.0.2.1/30\n",
+        "deactivate interfaces ge-0/0/0\n",
+        "activate interfaces ge-0/0/0\n",
+    );
+
+    let active = parse_v2(active_cfg, Some("juniper_junos"));
+    let deactivated = parse_v2(deactivated_cfg, Some("juniper_junos"));
+    let reactivated = parse_v2(reactivated_cfg, Some("juniper_junos"));
+
+    let active_stanza = active
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "interface" && s.stanza_key == "ge-0/0/0")
+        .expect("active ge-0/0/0 stanza");
+    let deactivated_stanza = deactivated
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "interface" && s.stanza_key == "ge-0/0/0")
+        .expect("deactivated ge-0/0/0 stanza");
+
+    assert!(deactivated_stanza.body.contains("deactivate interfaces ge-0/0/0"));
+    assert_ne!(active_stanza.body_hash, deactivated_stanza.body_hash);
+    assert!(!active.interface_facts[0].shutdown);
+    assert!(deactivated.interface_facts[0].shutdown);
+    assert!(!reactivated.interface_facts[0].shutdown);
+}

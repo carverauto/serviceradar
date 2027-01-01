@@ -283,7 +283,10 @@ func isSetFormat(body string) bool {
 		line, after, hasNL := strings.Cut(rest, "\n")
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
-			return strings.HasPrefix(trimmed, "set ")
+			return strings.HasPrefix(trimmed, "set ") ||
+				strings.HasPrefix(trimmed, "delete ") ||
+				strings.HasPrefix(trimmed, "deactivate ") ||
+				strings.HasPrefix(trimmed, "activate ")
 		}
 		if !hasNL {
 			return false

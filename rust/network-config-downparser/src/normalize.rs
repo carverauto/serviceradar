@@ -95,7 +95,11 @@ pub fn detect_vendor(body: &str, hint: Option<&str>) -> VendorSyntax {
         {
             has_routeros_section = true;
         }
-        if lower.starts_with("set interfaces ") && lower.contains(" unit ") {
+        if (lower.starts_with("set interfaces ")
+            || lower.starts_with("deactivate interfaces ")
+            || lower.starts_with("activate interfaces "))
+            && lower.contains(" unit ")
+        {
             has_junos_set = true;
         }
         if lower.starts_with("set interfaces ")

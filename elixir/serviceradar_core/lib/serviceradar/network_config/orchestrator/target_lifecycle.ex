@@ -152,24 +152,22 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   @doc "Wake non-terminal targets immediately after an execution is approved or resumed."
-  @spec wake_pending_targets(String.t(), keyword()) :: :ok
+  @spec wake_pending_targets(String.t(), keyword()) :: :ok | {:error, term()}
   def wake_pending_targets(execution_id, opts \\ []) when is_binary(execution_id) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
     now = DateTime.utc_now()
 
-    case NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
-      {:ok, targets} ->
-        targets
-        |> Enum.reject(&(&1.state in @terminal_target_states))
-        |> Enum.each(fn target ->
-          _ = NcmExecutionTarget.record_dispatch(target, %{next_run_at: now}, actor: actor)
-        end)
-
-      _ ->
-        :ok
+    with {:ok, targets} <-
+           NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
+      targets
+      |> Enum.reject(&(&1.state in @terminal_target_states))
+      |> Enum.reduce_while(:ok, fn target, :ok ->
+        case NcmExecutionTarget.record_dispatch(target, %{next_run_at: now}, actor: actor) do
+          {:ok, _} -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
     end
-
-    :ok
   end
 
   @doc "Settle all non-terminal targets when a parent execution is cancelled."
@@ -249,7 +247,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   def unschedule_target(%NcmExecutionTarget{next_run_at: nil} = target, _actor), do: {:ok, target}
 
   def unschedule_target(%NcmExecutionTarget{} = target, actor) do
-    NcmExecutionTarget.record_dispatch(target, %{next_run_at: nil}, actor: actor)
+    with {:ok, updated} <-
+           NcmExecutionTarget.record_dispatch(target, %{next_run_at: nil}, actor: actor) do
+      reconcile_unscheduled_target(updated, actor)
+    end
   end
 
   def settle_interrupted_target(%NcmExecutionTarget{state: state} = target, _exec_state, actor)
@@ -290,17 +291,22 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
     meta = target |> reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
     next_run_at = if execution.state == :running, do: DateTime.utc_now()
 
-    NcmExecutionTarget.begin_rollback(
-      target,
-      %{
-        return_id: rb_return,
-        attempt_count: target.attempt_count + 1,
-        last_error: reason,
-        next_run_at: next_run_at,
-        metadata: meta
-      },
-      actor: actor
-    )
+    with {:ok, rolling} <-
+           NcmExecutionTarget.begin_rollback(
+             target,
+             %{
+               return_id: rb_return,
+               attempt_count: target.attempt_count + 1,
+               last_error: reason,
+               next_run_at: next_run_at,
+               metadata: meta
+             },
+             actor: actor
+           ) do
+      if is_nil(next_run_at),
+        do: reconcile_unscheduled_target(rolling, actor),
+        else: {:ok, rolling}
+    end
   end
 
   def settle_and_finalize(execution_id, actor, transition_fn)
@@ -319,12 +325,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   def terminate_target_failure(execution, target, error_msg, trace, actor, opts) do
-    if rollback_eligible?(execution, target) do
+    if Keyword.get(opts, :allow_rollback?, true) and rollback_eligible?(execution, target) do
       with {:ok, rolling} <- checkpoint_rollback(execution, target, error_msg, actor) do
-        if execution.state == :running do
-          TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts)
-        else
+        if is_nil(rolling.next_run_at) do
           {:ok, rolling}
+        else
+          TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts)
         end
       end
     else
@@ -453,19 +459,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
            actor: actor
          ) do
       {:ok, updated} ->
-        case NcmExecution.get_by_id(target.execution_id, actor: actor) do
-          {:ok, %NcmExecution{state: :running}} ->
-            _ =
-              NcmExecutionTarget.record_dispatch(
-                updated,
-                %{next_run_at: DateTime.utc_now()},
-                actor: actor
-              )
-
-          _ ->
-            :ok
-        end
-
+        _ = reconcile_unscheduled_target(updated, actor)
         :reject
 
       {:error, _reason} ->
@@ -474,6 +468,24 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   defp requeue_paused_return(_target, _actor), do: :reject
+
+  defp reconcile_unscheduled_target(%NcmExecutionTarget{state: state} = updated, _actor)
+       when state in @terminal_target_states, do: {:ok, updated}
+
+  defp reconcile_unscheduled_target(%NcmExecutionTarget{} = updated, actor) do
+    case NcmExecution.get_by_id(updated.execution_id, actor: actor) do
+      {:ok, %NcmExecution{state: :running}} ->
+        NcmExecutionTarget.record_dispatch(updated, %{next_run_at: DateTime.utc_now()},
+          actor: actor
+        )
+
+      {:ok, _} ->
+        {:ok, updated}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   defp wrap_ok({:ok, _}), do: :ok
   defp wrap_ok({:error, reason}), do: {:error, reason}

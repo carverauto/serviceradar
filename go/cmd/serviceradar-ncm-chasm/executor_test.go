@@ -71,6 +71,11 @@ func testConfigWithKey(t *testing.T) (ncmConfig, []byte) {
 	key, keyB64 := testEnvelopeKey()
 	cfg := defaultConfig()
 	cfg.EnvelopeKeyB64 = keyB64
+	aeads, err := compileEnvelopeKeys([]string{keyB64})
+	if err != nil {
+		t.Fatalf("compileEnvelopeKeys: %v", err)
+	}
+	cfg.envelopeAEADs = aeads
 	return cfg, key
 }
 
@@ -1291,15 +1296,34 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	cfg := defaultConfig()
 	cfg.EnvelopeKeyB64 = base64.StdEncoding.EncodeToString(newKey)
 	cfg.PreviousEnvelopeKeyB64 = base64.StdEncoding.EncodeToString(oldKey)
+	aeads, err := compileEnvelopeKeys(cfg.candidateEnvelopeKeys())
+	if err != nil {
+		t.Fatalf("compileEnvelopeKeys: %v", err)
+	}
+	cfg.envelopeAEADs = aeads
 
 	// 1. In-flight command sealed with previous epoch key unseals during rotation.
 	env, err := sealSecrets(oldKey, "ret-rotated", secretBundle{Username: "u", Password: "p"})
 	if err != nil {
 		t.Fatalf("sealSecrets: %v", err)
 	}
-	bundle, err := unsealSecretsWithKeys(cfg.candidateEnvelopeKeys(), "ret-rotated", env)
+	bundle, err := unsealSecretsWithAEADs(cfg.envelopeAEADs, "ret-rotated", env)
 	if err != nil || bundle.Username != "u" || bundle.Password != "p" {
 		t.Fatalf("expected previous envelope key to unseal rotated command, got %+v err=%v", bundle, err)
+	}
+
+	// Invalid envelope key on Configure is rejected before publication without dropping prior valid keys.
+	aCfg := newNCMAddonWithStateDir(nil, t.TempDir())
+	validJSON, _ := json.Marshal(map[string]any{"envelope_key_b64": cfg.EnvelopeKeyB64})
+	if cr, err := aCfg.Configure(context.Background(), validJSON); err != nil || !cr.Accepted {
+		t.Fatalf("expected valid Configure accepted, got %+v err=%v", cr, err)
+	}
+	badJSON, _ := json.Marshal(map[string]any{"envelope_key_b64": "not-valid-base64!!!"})
+	if cr, err := aCfg.Configure(context.Background(), badJSON); err != nil || cr.Accepted {
+		t.Fatalf("expected invalid envelope_key_b64 rejected on Configure, got %+v err=%v", cr, err)
+	}
+	if len(aCfg.snapshotConfig().envelopeAEADs) == 0 {
+		t.Fatalf("expected previously compiled envelopeAEADs preserved after rejected Configure")
 	}
 
 	// 2. Expired command fails without dialing.
@@ -1544,9 +1568,7 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 }
 
 func TestPromptProbeFailsOnVendorCLIErrorBeforePrompt(t *testing.T) {
-	key := bytes.Repeat([]byte{0x61}, 32)
-	cfg := defaultConfig()
-	cfg.EnvelopeKeyB64 = base64.StdEncoding.EncodeToString(key)
+	cfg, key := testConfigWithKey(t)
 
 	errExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 		devInR, addonOutW := io.Pipe()
