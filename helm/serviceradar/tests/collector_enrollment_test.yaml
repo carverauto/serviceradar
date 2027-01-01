@@ -308,6 +308,44 @@ tests:
             port: 4004
             targetPort: collector-tls
 
+  - it: grants web-ng namespace-scoped read access to services for collector endpoint discovery
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.name
+          value: serviceradar-web-ng-service-reader
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["services"]
+              verbs: ["get", "list"]
+
+  - it: binds web-ng service-reader Role to the web-ng ServiceAccount
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: RoleBinding
+    asserts:
+      - equal:
+          path: metadata.name
+          value: serviceradar-web-ng-service-reader
+      - equal:
+          path: roleRef
+          value:
+            apiGroup: rbac.authorization.k8s.io
+            kind: Role
+            name: serviceradar-web-ng-service-reader
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: serviceradar-web-ng
+              namespace: sr-enroll-test
+
   - it: admits collector-tls port 4004 in NetworkPolicy when allowedPorts is restricted
     template: templates/network-policy.yaml
     documentSelector:
@@ -396,6 +434,32 @@ tests:
             valueFrom:
               fieldRef:
                 fieldPath: metadata.uid
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: POD_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.podIP
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: HOST_IP
+            valueFrom:
+              fieldRef:
+                fieldPath: status.hostIP
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: --pod-ip
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: $(POD_IP)
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: --host-ip
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: $(HOST_IP)
       - equal:
           path: spec.template.spec.initContainers[1].name
           value: renew-collector

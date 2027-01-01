@@ -89,6 +89,8 @@ type CollectorConfig struct {
 	WorkloadName  string
 	Namespace     string
 	NodeName      string
+	PodIP         string
+	HostIP        string
 	ImageDigest   string
 	MaxWait       time.Duration
 	SkipIfValid   bool
@@ -175,6 +177,8 @@ func parseCollectorEnrollFlags(args []string, cc *CollectorConfig) error {
 	workloadName := fs.String("workload-name", firstEnv("POD_NAME", "HOSTNAME"), "Workload name (pod name or container hostname)")
 	namespace := fs.String("namespace", envOrDefault(os.LookupEnv, "POD_NAMESPACE", ""), "Kubernetes namespace (optional)")
 	nodeName := fs.String("node-name", envOrDefault(os.LookupEnv, "NODE_NAME", ""), "Kubernetes node name (optional)")
+	podIP := fs.String("pod-ip", envOrDefault(os.LookupEnv, "POD_IP", ""), "Kubernetes pod IP address (optional)")
+	hostIP := fs.String("host-ip", envOrDefault(os.LookupEnv, "HOST_IP", ""), "Kubernetes host/node IP address (optional)")
 	imageDigest := fs.String("image-digest", envOrDefault(os.LookupEnv, "SERVICERADAR_IMAGE_DIGEST", ""), "Container image digest (optional)")
 	maxWait := fs.Duration("max-wait", collectorDefaultMaxWait, "Maximum time to retry transient errors while Core starts up")
 	skipIfValid := fs.Bool("skip-if-valid", false, "Skip enrollment if an existing certificate has more than 1/3 lifetime remaining")
@@ -195,6 +199,8 @@ func parseCollectorEnrollFlags(args []string, cc *CollectorConfig) error {
 	cc.WorkloadName = strings.TrimSpace(*workloadName)
 	cc.Namespace = strings.TrimSpace(*namespace)
 	cc.NodeName = strings.TrimSpace(*nodeName)
+	cc.PodIP = strings.TrimSpace(*podIP)
+	cc.HostIP = strings.TrimSpace(*hostIP)
 	cc.ImageDigest = strings.TrimSpace(*imageDigest)
 	cc.MaxWait = *maxWait
 	cc.SkipIfValid = *skipIfValid
@@ -215,6 +221,8 @@ func parseCollectorRenewFlags(args []string, cc *CollectorConfig) error {
 	fs.StringVar(&certDir, "output-dir", defaultDir, "Alias for --cert-dir")
 	certName := fs.String("cert-name", envOrDefault(os.LookupEnv, "SERVICERADAR_CERT_NAME", ""), "Certificate file base name (defaults to --collector-type)")
 	instanceID := fs.String("instance-id", firstEnv("POD_UID", "SERVICERADAR_INSTANCE_ID"), "Instance identifier (defaults to .instance-id in cert dir if present)")
+	podIP := fs.String("pod-ip", envOrDefault(os.LookupEnv, "POD_IP", ""), "Kubernetes pod IP address (optional)")
+	hostIP := fs.String("host-ip", envOrDefault(os.LookupEnv, "HOST_IP", ""), "Kubernetes host/node IP address (optional)")
 	checkInterval := fs.Duration("check-interval", 0, "Optional maximum sleep interval between certificate checks (0 sleeps until renewal deadline)")
 	reloadPIDFile := fs.String("reload-pid-file", "", "Optional PID file to signal after swapping the certificate and key")
 	reloadSignal := fs.String("reload-signal", "SIGHUP", "Signal to send to --reload-pid-file after renewal")
@@ -230,6 +238,8 @@ func parseCollectorRenewFlags(args []string, cc *CollectorConfig) error {
 	cc.OutputDir = strings.TrimSpace(certDir)
 	cc.CertName = strings.TrimSpace(*certName)
 	cc.InstanceID = strings.TrimSpace(*instanceID)
+	cc.PodIP = strings.TrimSpace(*podIP)
+	cc.HostIP = strings.TrimSpace(*hostIP)
 	cc.CheckInterval = *checkInterval
 	cc.ReloadPIDFile = strings.TrimSpace(*reloadPIDFile)
 	cc.ReloadSignal = strings.TrimSpace(*reloadSignal)

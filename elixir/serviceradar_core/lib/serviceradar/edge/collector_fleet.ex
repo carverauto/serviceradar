@@ -13,11 +13,14 @@ defmodule ServiceRadar.Edge.CollectorFleet do
   alias ServiceRadar.Edge.CollectorPackage
   alias ServiceRadar.Edge.ComponentCertificate
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
+  alias ServiceRadar.Edge.KubernetesServiceEndpoints
   alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.Edge.NatsCredential
   alias ServiceRadar.Edge.PubSub
   alias ServiceRadar.Edge.RevokedComponentCertificate
+  alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Inventory.Device
 
   require Ash.Query
 
@@ -55,6 +58,36 @@ defmodule ServiceRadar.Edge.CollectorFleet do
     "failed" => :failed
   }
 
+  @k8s_app_labels_by_type %{
+    log_collector: ["serviceradar-log-collector", "serviceradar-otlp"],
+    flowgger: ["serviceradar-log-collector"],
+    otel: ["serviceradar-otlp", "serviceradar-log-collector"],
+    trapd: ["serviceradar-trapd"],
+    flow_collector: ["serviceradar-flow-collector"],
+    netflow: ["serviceradar-flow-collector"],
+    sflow: ["serviceradar-flow-collector"],
+    bmp: ["serviceradar-bmp-collector"],
+    gnmi: ["serviceradar-gnmi-collector"],
+    k8s_inventory: ["serviceradar-k8s-inventory"],
+    trivy_sidecar: ["serviceradar-trivy-sidecar"],
+    falcosidekick: ["falcosidekick", "serviceradar-falcosidekick"]
+  }
+
+  @default_listen_ports_by_type %{
+    log_collector: [{514, "udp"}, {514, "tcp"}, {4317, "tcp"}],
+    flowgger: [{514, "udp"}],
+    otel: [{4317, "tcp"}, {4318, "tcp"}],
+    trapd: [{162, "udp"}],
+    flow_collector: [{2055, "udp"}, {6343, "udp"}],
+    netflow: [{2055, "udp"}],
+    sflow: [{6343, "udp"}],
+    bmp: [{11_019, "tcp"}],
+    gnmi: [],
+    k8s_inventory: [],
+    trivy_sidecar: [],
+    falcosidekick: []
+  }
+
   @doc """
   Lists logical collectors across all deployment modes with instance counts,
   linked `ManagedComponent` metadata, and certificate expiry summary.
@@ -73,8 +106,17 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       |> Ash.Query.load([:managed_component, :edge_site, :instances])
 
     case Ash.read(query, ash_opts) do
-      {:ok, packages} -> {:ok, Enum.map(packages, &summarize_collector/1)}
-      error -> error
+      {:ok, packages} ->
+        k8s_endpoints = load_k8s_endpoints(packages, opts)
+        host_ips = resolve_host_ips(packages, ash_opts)
+
+        {:ok,
+         Enum.map(packages, fn pkg ->
+           summarize_collector(pkg, k8s_endpoints, Map.get(host_ips, pkg.id, []))
+         end)}
+
+      error ->
+        error
     end
   end
 
@@ -90,7 +132,9 @@ defmodule ServiceRadar.Edge.CollectorFleet do
 
     case Ash.read_one(query, ash_opts) do
       {:ok, %CollectorPackage{} = package} ->
-        {:ok, detail_collector(package)}
+        k8s_endpoints = load_k8s_endpoints([package], opts)
+        host_ips = resolve_host_ips([package], ash_opts)
+        {:ok, detail_collector(package, k8s_endpoints, Map.get(host_ips, package.id, []))}
 
       {:ok, nil} ->
         {:error, :not_found}
@@ -380,7 +424,45 @@ defmodule ServiceRadar.Edge.CollectorFleet do
 
   defp apply_filter(query, _field, _value, _allowlist), do: Ash.Query.filter(query, false)
 
-  defp summarize_collector(%CollectorPackage{} = package) do
+  @doc """
+  Pure projection resolving `%{ip_addresses: [String.t()], endpoints: [map()]}`
+  for a collector given Kubernetes Service endpoints by app label and any
+  resolved edge host IP addresses.
+  """
+  @spec resolve_endpoints(map(), map(), [String.t()]) :: %{
+          ip_addresses: [String.t()],
+          endpoints: [map()]
+        }
+  def resolve_endpoints(package, k8s_endpoints_by_app, host_ips \\ []) do
+    instances = loaded_list(Map.get(package, :instances))
+    pod_ips = instances |> Enum.map(&Map.get(&1, :pod_ip)) |> Enum.filter(&non_empty_string?/1)
+    deployment_mode = Map.get(package, :deployment_mode)
+    collector_type = Map.get(package, :collector_type)
+
+    endpoints =
+      if deployment_mode == :kubernetes do
+        package
+        |> k8s_app_labels()
+        |> Enum.flat_map(&Map.get(k8s_endpoints_by_app, &1, []))
+        |> KubernetesServiceEndpoints.sort_and_dedupe()
+      else
+        host_ips
+        |> Enum.filter(&non_empty_string?/1)
+        |> Enum.uniq()
+        |> Enum.flat_map(&host_endpoints_for_type(&1, collector_type))
+        |> KubernetesServiceEndpoints.sort_and_dedupe()
+      end
+
+    ip_addresses =
+      (Enum.map(endpoints, & &1.ip) ++
+         pod_ips ++ if(deployment_mode == :kubernetes, do: [], else: host_ips))
+      |> Enum.filter(&non_empty_string?/1)
+      |> Enum.uniq()
+
+    %{ip_addresses: ip_addresses, endpoints: endpoints}
+  end
+
+  defp summarize_collector(%CollectorPackage{} = package, k8s_endpoints, host_ips) do
     instances = loaded_list(package.instances)
     component = loaded_one(package.managed_component)
     edge_site = loaded_one(package.edge_site)
@@ -397,6 +479,9 @@ defmodule ServiceRadar.Edge.CollectorFleet do
         [] -> nil
         dates -> Enum.max(dates, DateTime)
       end
+
+    %{ip_addresses: ip_addresses, endpoints: endpoints} =
+      resolve_endpoints(package, k8s_endpoints, host_ips)
 
     %{
       id: package.id,
@@ -418,13 +503,15 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       revoked_instance_count: revoked_count,
       latest_certificate_expires_at: latest_expiry,
       certificate_status: certificate_status(package, component, instances),
+      ip_addresses: ip_addresses,
+      endpoints: endpoints,
       metadata: package.metadata || %{},
       inserted_at: package.inserted_at,
       updated_at: package.updated_at
     }
   end
 
-  defp detail_collector(%CollectorPackage{} = package) do
+  defp detail_collector(%CollectorPackage{} = package, k8s_endpoints, host_ips) do
     instances =
       package.instances
       |> loaded_list()
@@ -432,7 +519,7 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       |> Enum.map(&serialize_instance/1)
 
     package
-    |> summarize_collector()
+    |> summarize_collector(k8s_endpoints, host_ips)
     |> Map.put(:instances, instances)
   end
 
@@ -445,6 +532,8 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       workload_name: inst.workload_name,
       namespace: inst.namespace,
       node_name: inst.node_name,
+      pod_ip: inst.pod_ip,
+      host_ip: inst.host_ip,
       image_digest: inst.image_digest,
       generation: inst.generation,
       current_certificate_fingerprint: inst.current_certificate_fingerprint,
@@ -459,6 +548,195 @@ defmodule ServiceRadar.Edge.CollectorFleet do
       updated_at: inst.updated_at
     }
   end
+
+  defp load_k8s_endpoints(packages, opts) do
+    if Enum.any?(packages, &(&1.deployment_mode == :kubernetes)) do
+      KubernetesServiceEndpoints.list_by_app(opts)
+    else
+      %{}
+    end
+  end
+
+  defp k8s_app_labels(package) do
+    type_labels = Map.get(@k8s_app_labels_by_type, Map.get(package, :collector_type), [])
+    sa_label = package |> Map.get(:metadata) |> safe_meta_get("service_account")
+
+    (type_labels ++ List.wrap(sa_label))
+    |> Enum.filter(&non_empty_string?/1)
+    |> Enum.uniq()
+  end
+
+  defp safe_meta_get(meta, key) when is_map(meta), do: Map.get(meta, key)
+  defp safe_meta_get(_, _), do: nil
+
+  defp host_endpoints_for_type(ip, collector_type) do
+    case Map.get(@default_listen_ports_by_type, collector_type, []) do
+      [] ->
+        [
+          %{
+            address: ip,
+            ip: ip,
+            port: nil,
+            protocol: nil,
+            scope: "host",
+            service_name: nil
+          }
+        ]
+
+      ports ->
+        Enum.map(ports, fn {port, proto} ->
+          %{
+            address: KubernetesServiceEndpoints.format_address(ip, port),
+            ip: ip,
+            port: port,
+            protocol: proto,
+            scope: "host",
+            service_name: nil
+          }
+        end)
+    end
+  end
+
+  defp resolve_host_ips(packages, ash_opts) do
+    edge_packages = Enum.reject(packages, &(&1.deployment_mode == :kubernetes))
+
+    if edge_packages == [] do
+      %{}
+    else
+      host_agent_ids =
+        edge_packages
+        |> Enum.map(fn pkg ->
+          case loaded_one(pkg.managed_component) do
+            %{host_agent_id: id} when is_binary(id) and id != "" -> id
+            _ -> nil
+          end
+        end)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.uniq()
+
+      agents_by_uid = load_agents_by_uid(host_agent_ids, ash_opts)
+
+      agent_device_uids =
+        agents_by_uid
+        |> Map.values()
+        |> Enum.map(& &1.device_uid)
+        |> Enum.filter(&non_empty_string?/1)
+        |> Enum.uniq()
+
+      hostnames =
+        edge_packages
+        |> Enum.map(& &1.hostname)
+        |> Enum.filter(&non_empty_string?/1)
+        |> Enum.uniq()
+
+      devices_by_uid = load_devices_by_uid(agent_device_uids, ash_opts)
+      devices_by_hostname = load_devices_by_hostname(hostnames, ash_opts)
+
+      Map.new(edge_packages, fn pkg ->
+        component = loaded_one(pkg.managed_component)
+
+        agent =
+          component && component.host_agent_id && Map.get(agents_by_uid, component.host_agent_id)
+
+        agent_ip = agent && valid_ip_or_nil(agent.ip)
+
+        agent_device_ip =
+          agent && agent.device_uid && get_device_ip(devices_by_uid, agent.device_uid)
+
+        host_device_ip =
+          pkg.hostname && get_device_ip(devices_by_hostname, String.downcase(pkg.hostname))
+
+        fallback_ip = valid_ip_or_nil(pkg.downloaded_by_ip)
+
+        ips =
+          [agent_ip, agent_device_ip, host_device_ip]
+          |> Enum.reject(&is_nil/1)
+          |> case do
+            [] -> List.wrap(fallback_ip)
+            resolved -> Enum.uniq(resolved)
+          end
+
+        {pkg.id, ips}
+      end)
+    end
+  end
+
+  defp load_agents_by_uid([], _ash_opts), do: %{}
+
+  defp load_agents_by_uid(uids, ash_opts) do
+    Agent
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(uid in ^uids)
+    |> Ash.read(ash_opts)
+    |> case do
+      {:ok, agents} -> Map.new(agents, &{&1.uid, &1})
+      _ -> %{}
+    end
+  rescue
+    _ -> %{}
+  end
+
+  defp load_devices_by_uid([], _ash_opts), do: %{}
+
+  defp load_devices_by_uid(uids, ash_opts) do
+    Device
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(uid in ^uids)
+    |> Ash.read(ash_opts)
+    |> case do
+      {:ok, devices} -> Map.new(devices, &{&1.uid, &1})
+      _ -> %{}
+    end
+  rescue
+    _ -> %{}
+  end
+
+  defp load_devices_by_hostname([], _ash_opts), do: %{}
+
+  defp load_devices_by_hostname(hostnames, ash_opts) do
+    lower_names = Enum.map(hostnames, &String.downcase/1)
+
+    Device
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(fragment("lower(?)", hostname) in ^lower_names)
+    |> Ash.read(ash_opts)
+    |> case do
+      {:ok, devices} ->
+        Enum.reduce(devices, %{}, fn device, acc ->
+          if non_empty_string?(device.hostname) and valid_ip_or_nil(device.ip) do
+            Map.put_new(acc, String.downcase(device.hostname), device)
+          else
+            acc
+          end
+        end)
+
+      _ ->
+        %{}
+    end
+  rescue
+    _ -> %{}
+  end
+
+  defp get_device_ip(map, key) do
+    case Map.get(map, key) do
+      %{ip: ip} -> valid_ip_or_nil(ip)
+      _ -> nil
+    end
+  end
+
+  defp valid_ip_or_nil(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case :inet.parse_strict_address(String.to_charlist(trimmed)) do
+      {:ok, addr} -> addr |> :inet.ntoa() |> to_string()
+      {:error, _} -> nil
+    end
+  end
+
+  defp valid_ip_or_nil(_), do: nil
+
+  defp non_empty_string?(value) when is_binary(value), do: String.trim(value) != ""
+  defp non_empty_string?(_), do: false
 
   defp certificate_status(package, component, instances) do
     cond do

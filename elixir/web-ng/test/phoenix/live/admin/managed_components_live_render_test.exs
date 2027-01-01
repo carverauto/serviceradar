@@ -187,6 +187,33 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLiveRenderTest do
     assert Enum.count(LazyHTML.query(details, "#component-details-modal [phx-click=revoke]")) == 1
   end
 
+  test "renders extracted certificate CN for chart-identity rows with short ID secondary label" do
+    chart_id = "chart-identity-0123456789abcdef0123456789abcdef"
+
+    chart_component = %ManagedComponent{
+      component_id: chart_id,
+      component_type: "nats-client",
+      host_agent_id: nil,
+      generation: 1,
+      blocked: false
+    }
+
+    doc =
+      [chart_component]
+      |> render_inventory(%{}, %{certificate_cns: %{chart_id => "serviceradar-web-ng"}})
+      |> LazyHTML.from_fragment()
+
+    row_text = LazyHTML.text(LazyHTML.query(doc, "#component-row-#{chart_id} button[phx-click=inspect]"))
+    assert row_text =~ "serviceradar-web-ng"
+    assert row_text =~ "chart-identity-0123456789ab..."
+    refute row_text =~ chart_id
+
+    assert Index.extract_subject_cn("CN=serviceradar-core,OU=Kubernetes,O=ServiceRadar") == "serviceradar-core"
+    assert Index.extract_subject_cn("CN=serviceradar-web-ng") == "serviceradar-web-ng"
+    assert Index.extract_subject_cn("#3010") == nil
+    assert Index.extract_subject_cn(nil) == nil
+  end
+
   defp certificate(fingerprint, generation) do
     %{role: "client", generation: generation, fingerprint: fingerprint, not_after: "2027-06-01"}
   end
@@ -203,6 +230,7 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLiveRenderTest do
       settings_stats: [],
       components: components,
       operations: operations,
+      certificate_cns: Map.get(history, :certificate_cns, %{}),
       loading?: false,
       selected: Map.get(history, :selected),
       certificates: Map.get(history, :certificates, []),

@@ -3,6 +3,7 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
 
   alias ServiceRadar.Edge.CollectorAttestation
   alias ServiceRadar.Edge.CollectorFleet
+  alias ServiceRadar.Edge.KubernetesServiceEndpoints
 
   @now ~U[2026-12-29 06:00:00Z]
 
@@ -422,5 +423,182 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
     assert cert_grant.deployment_mode == :kubernetes
     assert "flows.raw.netflow" in cert_grant.subjects
     assert jwt_grant.user_public_key == "UEXAMPLEKEY1"
+  end
+
+  test "extract_endpoints_by_app parses LoadBalancer and ClusterIP services and skips metrics/grpc ports" do
+    service_list = %{
+      "items" => [
+        %{
+          "metadata" => %{"name" => "serviceradar-log-collector"},
+          "spec" => %{
+            "type" => "ClusterIP",
+            "clusterIP" => "10.96.0.20",
+            "selector" => %{"app" => "serviceradar-log-collector"},
+            "ports" => [
+              %{"name" => "syslog", "port" => 514, "protocol" => "UDP"},
+              %{"name" => "otel-grpc", "port" => 4317, "protocol" => "TCP"},
+              %{"name" => "grpc", "port" => 50_044, "protocol" => "TCP"}
+            ]
+          }
+        },
+        %{
+          "metadata" => %{"name" => "serviceradar-log-collector-ext"},
+          "spec" => %{
+            "type" => "LoadBalancer",
+            "clusterIP" => "10.96.0.21",
+            "selector" => %{"app" => "serviceradar-log-collector"},
+            "ports" => [
+              %{"name" => "syslog", "port" => 514, "protocol" => "UDP"}
+            ]
+          },
+          "status" => %{
+            "loadBalancer" => %{"ingress" => [%{"ip" => "203.0.113.10"}]}
+          }
+        },
+        %{
+          "metadata" => %{"name" => "serviceradar-flow-collector-metrics"},
+          "spec" => %{
+            "type" => "ClusterIP",
+            "clusterIP" => "10.96.0.30",
+            "selector" => %{"app" => "serviceradar-flow-collector"},
+            "ports" => [
+              %{"name" => "metrics", "port" => 50_046, "protocol" => "TCP"}
+            ]
+          }
+        },
+        %{
+          "metadata" => %{"name" => "serviceradar-bmp-collector"},
+          "spec" => %{
+            "type" => "LoadBalancer",
+            "clusterIP" => "10.96.0.40",
+            "selector" => %{"app" => "serviceradar-bmp-collector"},
+            "ports" => [
+              %{"name" => "bmp", "port" => 11_019, "protocol" => "TCP"},
+              %{"name" => "metrics", "port" => 9092, "protocol" => "TCP"}
+            ]
+          },
+          "status" => %{
+            "loadBalancer" => %{"ingress" => [%{"ip" => "2001:db8::40"}]}
+          }
+        }
+      ]
+    }
+
+    by_app = KubernetesServiceEndpoints.extract_endpoints_by_app(service_list)
+
+    assert by_app["serviceradar-log-collector"] == [
+             %{
+               address: "203.0.113.10:514",
+               ip: "203.0.113.10",
+               port: 514,
+               protocol: "udp",
+               scope: "external",
+               service_name: "serviceradar-log-collector-ext"
+             },
+             %{
+               address: "10.96.0.20:514",
+               ip: "10.96.0.20",
+               port: 514,
+               protocol: "udp",
+               scope: "cluster",
+               service_name: "serviceradar-log-collector"
+             },
+             %{
+               address: "10.96.0.21:514",
+               ip: "10.96.0.21",
+               port: 514,
+               protocol: "udp",
+               scope: "cluster",
+               service_name: "serviceradar-log-collector-ext"
+             },
+             %{
+               address: "10.96.0.20:4317",
+               ip: "10.96.0.20",
+               port: 4317,
+               protocol: "tcp",
+               scope: "cluster",
+               service_name: "serviceradar-log-collector"
+             }
+           ]
+
+    refute Map.has_key?(by_app, "serviceradar-flow-collector")
+
+    assert [
+             %{address: "[2001:db8::40]:11019", scope: "external"},
+             %{address: "10.96.0.40:11019", scope: "cluster"}
+           ] = by_app["serviceradar-bmp-collector"]
+
+    assert KubernetesServiceEndpoints.list_by_app(service_fetcher: fn -> {:error, :forbidden} end) ==
+             %{}
+  end
+
+  test "resolve_endpoints maps Kubernetes service endpoints and edge host default ports" do
+    k8s_endpoints = %{
+      "serviceradar-flow-collector" => [
+        %{
+          address: "203.0.113.20:2055",
+          ip: "203.0.113.20",
+          port: 2055,
+          protocol: "udp",
+          scope: "external",
+          service_name: "serviceradar-flow-collector"
+        }
+      ]
+    }
+
+    k8s_resolved =
+      CollectorFleet.resolve_endpoints(
+        %{
+          deployment_mode: :kubernetes,
+          collector_type: :flow_collector,
+          metadata: %{"service_account" => "serviceradar-flow-collector"},
+          instances: [%{pod_ip: "10.244.0.12"}]
+        },
+        k8s_endpoints,
+        []
+      )
+
+    assert k8s_resolved.ip_addresses == ["203.0.113.20", "10.244.0.12"]
+    assert Enum.map(k8s_resolved.endpoints, & &1.address) == ["203.0.113.20:2055"]
+
+    edge_resolved =
+      CollectorFleet.resolve_endpoints(
+        %{deployment_mode: :edge_host, collector_type: :flowgger, instances: []},
+        k8s_endpoints,
+        ["198.51.100.25"]
+      )
+
+    assert edge_resolved.ip_addresses == ["198.51.100.25"]
+
+    assert edge_resolved.endpoints == [
+             %{
+               address: "198.51.100.25:514",
+               ip: "198.51.100.25",
+               port: 514,
+               protocol: "udp",
+               scope: "host",
+               service_name: nil
+             }
+           ]
+
+    gnmi_resolved =
+      CollectorFleet.resolve_endpoints(
+        %{deployment_mode: :edge_host, collector_type: :gnmi, instances: []},
+        %{},
+        ["198.51.100.26"]
+      )
+
+    assert gnmi_resolved.ip_addresses == ["198.51.100.26"]
+
+    assert gnmi_resolved.endpoints == [
+             %{
+               address: "198.51.100.26",
+               ip: "198.51.100.26",
+               port: nil,
+               protocol: nil,
+               scope: "host",
+               service_name: nil
+             }
+           ]
   end
 end

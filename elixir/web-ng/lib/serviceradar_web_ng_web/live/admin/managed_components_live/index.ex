@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
           page_title: "Service certificates",
           components: [],
           operations: %{},
+          certificate_cns: %{},
           certificates: [],
           revoked_fingerprints: MapSet.new(),
           revoked_generations: MapSet.new(),
@@ -179,11 +180,13 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
     with {:ok, rows} <- read_authorized(query, scope),
          components = Enum.take(rows, @page_size),
          ids = Enum.map(components, & &1.component_id),
-         {:ok, operations} <- open_operations(ids, scope) do
+         {:ok, operations} <- open_operations(ids, scope),
+         {:ok, certificate_cns} <- load_certificate_cns(ids, scope) do
       {:ok,
        %{
          components: components,
          operations: Map.new(operations, &{&1.component_id, &1}),
+         certificate_cns: certificate_cns,
          more?: length(rows) > @page_size
        }}
     end
@@ -195,6 +198,62 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
     |> Ash.Query.filter(component_id in ^ids and status != :superseded)
     |> read_authorized(scope)
   end
+
+  defp load_certificate_cns(ids, scope) do
+    chart_ids = Enum.filter(ids, &String.starts_with?(&1, "chart-identity-"))
+
+    if chart_ids == [] do
+      {:ok, %{}}
+    else
+      case ComponentCertificate
+           |> Ash.Query.for_read(:read, %{}, scope: scope)
+           |> Ash.Query.filter(component_id in ^chart_ids)
+           |> Ash.Query.sort(issued_at: :desc)
+           |> read_authorized(scope) do
+        {:ok, certs} ->
+          cns =
+            Enum.reduce(certs, %{}, fn cert, acc ->
+              with false <- Map.has_key?(acc, cert.component_id),
+                   cn when is_binary(cn) <- extract_subject_cn(cert.subject) do
+                Map.put(acc, cert.component_id, cn)
+              else
+                _ -> acc
+              end
+            end)
+
+          {:ok, cns}
+
+        _ ->
+          {:ok, %{}}
+      end
+    end
+  end
+
+  @doc false
+  def extract_subject_cn(subject) when is_binary(subject) do
+    trimmed = String.trim(subject)
+
+    if trimmed == "" or String.starts_with?(trimmed, "#") do
+      nil
+    else
+      case Regex.run(~r/(?:^|,)\s*CN=([^,]+)/i, trimmed) do
+        [_, cn] ->
+          cn = String.trim(cn)
+          if cn == "", do: nil, else: cn
+
+        _ ->
+          nil
+      end
+    end
+  end
+
+  def extract_subject_cn(_), do: nil
+
+  defp short_component_id("chart-identity-" <> hash) when byte_size(hash) > 12 do
+    "chart-identity-#{binary_part(hash, 0, 12)}..."
+  end
+
+  defp short_component_id(id), do: id
 
   # ActorHasPermission is a simple check. With no_filter_static_forbidden_reads?
   # a denied actor becomes a false filter, the query is skipped, and Ash.read
@@ -295,7 +354,10 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
 
   @impl true
   def render(assigns) do
-    assigns = assign(assigns, :selected_component, Enum.find(assigns.components, &(&1.component_id == assigns.selected)))
+    assigns =
+      assigns
+      |> assign_new(:certificate_cns, fn -> %{} end)
+      |> assign(:selected_component, Enum.find(assigns.components, &(&1.component_id == assigns.selected)))
 
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope}>
@@ -357,12 +419,19 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
                     <td class="max-w-sm">
                       <button
                         type="button"
-                        class="text-left font-mono text-xs break-all text-sr-brand hover:underline focus-visible:underline"
+                        class="text-left text-sr-brand hover:underline focus-visible:underline"
                         phx-click="inspect"
                         phx-value-id={component.component_id}
                         aria-haspopup="dialog"
                       >
-                        {component.component_id}
+                        <%= if cn = @certificate_cns[component.component_id] do %>
+                          <span class="block font-mono text-xs font-medium">{cn}</span>
+                          <span class="block font-mono text-[11px] text-sr-muted">
+                            {short_component_id(component.component_id)}
+                          </span>
+                        <% else %>
+                          <span class="font-mono text-xs break-all">{component.component_id}</span>
+                        <% end %>
                       </button>
                     </td>
                     <td>{component.component_type}</td>
@@ -406,7 +475,11 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
             size="xl"
           >
             <:title>Service certificate details</:title>
-            <.component_row component={@selected_component} operation={@operations[@selected]} />
+            <.component_row
+              component={@selected_component}
+              operation={@operations[@selected]}
+              certificate_cn={@certificate_cns[@selected]}
+            />
             <h3 class="font-semibold pt-4 border-t border-sr-line">Recent certificates</h3>
             <p :if={@certificates == []} class="text-sm text-sr-muted">No certificates issued yet.</p>
             <p class="text-xs text-sr-muted">
@@ -452,6 +525,7 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
 
   attr :component, :map, required: true
   attr :operation, :any, required: true
+  attr :certificate_cn, :string, default: nil
 
   def component_row(assigns) do
     assigns = assign(assigns, :infrastructure_grant, infrastructure_grant(assigns.component))
@@ -460,7 +534,9 @@ defmodule ServiceRadarWebNGWeb.Admin.ManagedComponentsLive.Index do
     <div id={"managed-component-#{@component.component_id}"} class="space-y-3">
       <div class="flex flex-wrap justify-between gap-3">
         <div class="min-w-0">
-          <h2 class="font-semibold">{@component.component_type}</h2>
+          <h2 class="font-semibold">
+            {@certificate_cn || @component.component_type}
+          </h2>
           <p class="font-mono text-xs break-all">{@component.component_id}</p>
           <p class="text-xs text-sr-muted">
             Host: {@component.host_agent_id || "Deployment managed"} / generation {@component.generation}

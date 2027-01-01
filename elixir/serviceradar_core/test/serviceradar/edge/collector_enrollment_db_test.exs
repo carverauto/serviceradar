@@ -160,7 +160,9 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
           "instance_id" => "pod-uid-1",
           "workload_name" => "bmp-collector-0",
           "namespace" => ctx.ns,
-          "node_name" => "node-a"
+          "node_name" => "node-a",
+          "pod_ip" => "10.244.0.10",
+          "host_ip" => "198.51.100.10"
         },
         ctx.enroll_opts
       )
@@ -175,7 +177,9 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
           "instance_id" => "pod-uid-2",
           "workload_name" => "bmp-collector-1",
           "namespace" => ctx.ns,
-          "node_name" => "node-b"
+          "node_name" => "node-b",
+          "pod_ip" => "not-an-ip",
+          "host_ip" => "198.51.100.11"
         },
         ctx.enroll_opts
       )
@@ -206,6 +210,14 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
     assert summary.id == r1.collector_id
     assert summary.instance_count == 2
     assert summary.connected_instance_count == 2
+    assert "10.244.0.10" in summary.ip_addresses
+
+    assert {:ok, instances} = CollectorFleet.list_instances(r1.collector_id, actor: ctx.actor)
+    inst_by_id = Map.new(instances, &{&1.instance_id, &1})
+    assert inst_by_id["pod-uid-1"].pod_ip == "10.244.0.10"
+    assert inst_by_id["pod-uid-1"].host_ip == "198.51.100.10"
+    assert inst_by_id["pod-uid-2"].pod_ip == nil
+    assert inst_by_id["pod-uid-2"].host_ip == "198.51.100.11"
 
     # Renewal succeeds for active instance in the same generation
     {:ok, renewed} =

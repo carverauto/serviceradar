@@ -217,6 +217,8 @@ func TestCollectorEnrollKubernetesHappyPath(t *testing.T) {
 		WorkloadName:  "flow-collector-abc",
 		Namespace:     "test-ns",
 		NodeName:      "test-node",
+		PodIP:         "10.244.0.10",
+		HostIP:        "198.51.100.10",
 		ImageDigest:   "sha256:deadbeef",
 		MaxWait:       5 * time.Second,
 	}
@@ -231,7 +233,7 @@ func TestCollectorEnrollKubernetesHappyPath(t *testing.T) {
 	if gotReq.Mode != "kubernetes" || gotReq.CollectorType != "flow_collector" || gotReq.Token != "synthetic-sa-jwt" {
 		t.Fatalf("unexpected request identity fields: %+v", gotReq)
 	}
-	if gotReq.WorkloadName != "flow-collector-abc" || gotReq.Namespace != "test-ns" || gotReq.NodeName != "test-node" || gotReq.ImageDigest != "sha256:deadbeef" {
+	if gotReq.WorkloadName != "flow-collector-abc" || gotReq.Namespace != "test-ns" || gotReq.NodeName != "test-node" || gotReq.PodIP != "10.244.0.10" || gotReq.HostIP != "198.51.100.10" || gotReq.ImageDigest != "sha256:deadbeef" {
 		t.Fatalf("unexpected request metadata fields: %+v", gotReq)
 	}
 
@@ -522,6 +524,8 @@ func TestCollectorRenewMTLSAndAtomicSwap(t *testing.T) {
 		CertName:      "log_collector",
 		TokenFile:     tokenFile,
 		InstanceID:    "pod-uid-1234",
+		PodIP:         "10.244.0.11",
+		HostIP:        "198.51.100.11",
 		ReloadPIDFile: pidFile,
 		ReloadSignal:  "SIGHUP",
 	}
@@ -564,7 +568,7 @@ func TestCollectorRenewMTLSAndAtomicSwap(t *testing.T) {
 	if gotClientSerial.Cmp(big.NewInt(50)) != 0 {
 		t.Fatalf("mTLS client cert serial = %v, want 50", gotClientSerial)
 	}
-	if gotReq.Token != "fresh-sa-token" || gotReq.InstanceID != "pod-uid-1234" {
+	if gotReq.Token != "fresh-sa-token" || gotReq.InstanceID != "pod-uid-1234" || gotReq.PodIP != "10.244.0.11" || gotReq.HostIP != "198.51.100.11" {
 		t.Fatalf("unexpected renew payload: %+v", gotReq)
 	}
 	if runtime.GOOS != authOSWindows {

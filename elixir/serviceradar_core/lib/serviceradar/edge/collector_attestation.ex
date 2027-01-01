@@ -80,8 +80,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
 
   Expected `params` keys (string keys matching the JSON API):
   `"mode"`, `"collector_type"`, `"token"`, `"csr_pem"`, `"instance_id"`,
-  `"workload_name"`, `"namespace"`, `"node_name"`, `"image_digest"`, and optional
-  `"ttl_hours"`.
+  `"workload_name"`, `"namespace"`, `"node_name"`, `"pod_ip"`, `"host_ip"`,
+  `"image_digest"`, and optional `"ttl_hours"`.
   """
   @spec enroll_attested(map(), keyword()) :: {:ok, enroll_result()} | {:error, term()}
   def enroll_attested(params, opts \\ [])
@@ -120,6 +120,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
                workload_name: workload_name,
                namespace: optional_string(params["namespace"]) || attested.namespace,
                node_name: optional_string(params["node_name"]),
+               pod_ip: optional_ip(params["pod_ip"]),
+               host_ip: optional_ip(params["host_ip"]),
                image_digest: optional_string(params["image_digest"]),
                now: now
              },
@@ -176,6 +178,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
              %{
                workload_name: optional_string(params["workload_name"]),
                node_name: optional_string(params["node_name"]),
+               pod_ip: optional_ip(params["pod_ip"]),
+               host_ip: optional_ip(params["host_ip"]),
                image_digest: optional_string(params["image_digest"]),
                now: now
              },
@@ -585,6 +589,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
       workload_name: meta.workload_name,
       namespace: meta.namespace,
       node_name: meta.node_name,
+      pod_ip: meta.pod_ip,
+      host_ip: meta.host_ip,
       image_digest: meta.image_digest,
       generation: component.generation,
       current_certificate_fingerprint: signed.fingerprint,
@@ -609,6 +615,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
       workload_name: meta.workload_name,
       namespace: meta.namespace,
       node_name: meta.node_name,
+      pod_ip: meta.pod_ip,
+      host_ip: meta.host_ip,
       image_digest: meta.image_digest,
       generation: component.generation,
       current_certificate_fingerprint: signed.fingerprint,
@@ -682,6 +690,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
              }
              |> maybe_put(:workload_name, meta.workload_name)
              |> maybe_put(:node_name, meta.node_name)
+             |> maybe_put(:pod_ip, meta.pod_ip)
+             |> maybe_put(:host_ip, meta.host_ip)
              |> maybe_put(:image_digest, meta.image_digest),
            {:ok, _updated_instance} <-
              current_instance
@@ -1142,6 +1152,17 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
   end
 
   defp optional_string(_), do: nil
+
+  defp optional_ip(value) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    case :inet.parse_strict_address(String.to_charlist(trimmed)) do
+      {:ok, addr} -> addr |> :inet.ntoa() |> to_string()
+      {:error, _} -> nil
+    end
+  end
+
+  defp optional_ip(_), do: nil
 
   defp validate_fingerprint(fp) do
     if Regex.match?(~r/\A[0-9a-f]{64}\z/, fp), do: :ok, else: {:error, :invalid_fingerprint}
