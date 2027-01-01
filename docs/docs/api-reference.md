@@ -393,9 +393,10 @@ actions, check both `succeeded` and `failed` before retrying any alerts.
 
 Open `/accounting` for traffic or `/power` for datacenter power. For narrow
 API tokens tied to a user, use `accounting.read` for reads or `accounting.manage` for reads
-and writes. The caller also needs the corresponding permission
-(`accounting.view` for reads, `accounting.manage` for configuration and
-finalization, or `accounting.statements.send` for manual email).
+and writes. The caller needs `accounting.view` for reads and
+`accounting.manage` for configuration and finalization. Sending a statement
+manually requires `accounting.statements.send`. Setting recipients or changing
+automatic delivery requires that permission in addition to `accounting.manage`.
 
 ### Set up metering
 
@@ -407,6 +408,8 @@ finalization, or `accounting.statements.send` for manual email).
   and read its per-link and combined rates with
   `GET /api/v1/accounting/backbone-groups/:id/series`. Each link's **Now**
   value uses the latest group bucket and reads zero if the link did not report.
+  Transfer totals count only the portion of each observed five-minute bucket
+  inside the requested window.
   To compare traffic with errors and discards, use
   `GET /api/v1/accounting/interfaces/:uid/dual-axis?device_uid=<uid>`.
   Both queries default to the last 24 hours. Supply ISO 8601 timestamps
@@ -416,7 +419,8 @@ finalization, or `accounting.statements.send` for manual email).
   inspect readings before adding the device to the topology. Manage connections with
   `GET/POST /api/v1/power/topology/edges` and
   `PATCH/DELETE /api/v1/power/topology/edges/:id`, and inspect
-  `GET /api/v1/power/topology`.
+  `GET /api/v1/power/topology`. Each combination of `source_uid`, `target_uid`,
+  `phase`, and `feed` must be unique, even when phase or feed is omitted.
   Create an account with `POST /api/v1/power/billing-accounts`. Set
   `scope_kind` to `rack`, `suite`, `cage`, or `colocation_feed` and supply
   `scope_ref`. By default, both endpoints of each edge whose feed, endpoint
@@ -441,7 +445,10 @@ The daily job at 00:05 UTC schedules monthly closes for active accounts
 whose `billing_day` (1 through 28) falls on that date. The period ends at
 00:00 UTC that day. To email statements automatically after either a
 scheduled or a manual close, configure [outbound mail](./outbound-mail.md),
-set `recipient_emails` and enable `auto_email_on_close`.
+set `recipient_emails` and enable `auto_email_on_close`. Update an existing
+account with `PATCH /api/v1/billing/accounts/:id` for traffic or
+`PATCH /api/v1/power/billing-accounts/:id` for power. Disable automatic
+delivery before or while clearing the recipient list.
 
 Check telemetry coverage before closing. Traffic accounts need at least
 one active member port. For a manual close, send `period_start` and
@@ -465,10 +472,15 @@ two operations and the returned period ID for download and email.
 
 Downloads and email use the stored PDF after verifying its SHA-256 digest.
 Compare the downloaded file's digest with `statement_sha256` on the period
-or the `X-Statement-SHA256` response header. For manual email, supply
-`recipients` as a nonempty array of up to 25 distinct email addresses.
-An invalid or blank entry rejects the entire list. Optional `notes` must
-be a string.
+or the `X-Statement-SHA256` response header.
+
+Use `recipients` for manual email and `recipient_emails` for automatic
+delivery. Both require a nonempty array of up to 25 distinct email addresses
+to send. An invalid or blank entry rejects the entire list. Each recipient
+gets a separate message. Manual requests can include a `notes` string.
+The period's `email_dispatched_at` records the latest dispatch of either
+kind. A manual send leaves `auto_email_dispatched_at` unchanged and does
+not cancel a pending automatic send.
 
 ## Horizon control-plane proxy
 
