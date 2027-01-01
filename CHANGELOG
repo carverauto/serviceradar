@@ -1,3 +1,40 @@
+# ServiceRadar v1.16.11
+
+This patch release adds least-privilege `CAP_NET_BIND_SERVICE` runtime support
+for capability-bearing `agent-sidecar` add-ons (with `log-collector 0.1.1` and
+`trapd 0.1.1`), completes the 1-click NATS Leaf native add-on deploy API/UI and
+`serviceradar-cli edge install leaf` coordination, fixes `EdgeLedgerRetentionWorker`
+PostgreSQL statement timeouts on multi-million-row edge ledgers, preserves
+executable bits when extracting co-packaged add-on binaries, fixes Edge Sites
+NATS Leaf health detail parsing and live heartbeats, and adds optical DOM
+triage and device hardware health monitoring.
+
+## Highlights since v1.16.10
+
+- **Edge ledger retention query bound (`EdgeLedgerRetentionWorker`):** Materialize
+  a bounded `inserted_at` index candidate batch with native `tid` keyset cursor
+  advancement across `edge_sweep_batch_slots`, `edge_delivery_slots`, and
+  `event_ledger`, eliminating 30s PostgreSQL `statement_timeout` failures caused
+  by full sequential anti-join scans on multi-million-row tables (#8372).
+- **1-click NATS Leaf native add-on deploy API, UI, and CLI:** Add
+  `ServiceRadarWebNG.Edge.NatsLeafAddonDeployment` and
+  `POST /api/admin/edge-sites/:id/nats-leaf-addon` (dual RBAC + narrow scope
+  `edge.manage`), add the deploy card to Edge Site detail views, and coordinate
+  `js/cli` `edge install leaf` onto the native add-on API (#8371).
+- **Privileged-port `CAP_NET_BIND_SERVICE` for collector sidecars:** Declare
+  `os_capabilities: [CAP_NET_BIND_SERVICE]` on `log-collector` (`0.1.1`) and
+  `trapd` (`0.1.1`), add `--addon-sidecar-install` root-owned staging and
+  `setcap` to `serviceradar-agent-updater`, and include `CAP_NET_BIND_SERVICE`
+  in `serviceradar-agent.service`'s `CapabilityBoundingSet` while keeping
+  `AmbientCapabilities=CAP_NET_RAW` unchanged (#8370).
+- **NATS Leaf Edge Site status and agent tarball exec-mode fixes:** Parse
+  string-encoded protobuf `details` and display live add-on heartbeats on
+  `/admin/edge-sites` (#8367), and preserve executable mode bits for
+  co-packaged add-on binaries during tarball extraction (#8366).
+- **Optical DOM triage and device hardware health monitoring:** Add optical
+  transceiver DOM telemetry triage and hardware health visibility across core
+  and web-ng (#8359), plus fleet NCM OpenSpec proposals (#8368, #8369).
+
 # ServiceRadar v1.16.10
 
 This patch release adds `local_auth_file` (`local-auth.conf`) include support
