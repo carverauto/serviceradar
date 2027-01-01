@@ -209,6 +209,8 @@
       "source_retired_at",
       "partition",
       "switch_port_attachment",
+      "uptime_seconds",
+      "last_reboot_at",
       "location",
       "latitude",
       "longitude",
@@ -216,9 +218,7 @@
       "site_name",
       "location_source",
       "location_pinned",
-      "has_location",
-      "uptime_seconds",
-      "last_reboot_at"
+      "has_location"
     ]
   },
   "viz": {
