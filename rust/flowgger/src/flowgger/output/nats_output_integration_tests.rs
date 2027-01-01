@@ -309,7 +309,7 @@ fn pending_acknowledgments_obey_count_and_byte_limits_and_retries_deduplicate() 
 }
 
 #[test]
-fn record_larger_than_publish_byte_budget_fails_without_publishing() {
+fn record_larger_than_publish_byte_budget_is_dropped_without_stopping_worker() {
     let runtime = RtBuilder::new_current_thread()
         .enable_all()
         .build()
@@ -318,18 +318,18 @@ fn record_larger_than_publish_byte_budget_fails_without_publishing() {
         let mut broker = Broker::start();
         let js = broker.connect().await;
         let (worker, tx) = worker(&broker.url, 2, 128);
+        let valid = sized_record(b'v', 64);
         tx.send(sized_record(b'x', 129)).unwrap();
+        tx.send(valid.clone()).unwrap();
         drop(tx);
-        let error = timeout(Duration::from_secs(5), worker.run())
+        timeout(Duration::from_secs(5), worker.run())
             .await
-            .unwrap()
-            .unwrap_err();
-        assert!(
-            error.contains("exceeding output.nats_max_inflight_bytes=128"),
-            "{error}"
-        );
+            .expect("worker did not drain after dropping oversized record")
+            .expect("oversized record must be dropped instead of failing the worker");
         let mut stream = js.get_stream("SYNTHETIC_LOGS").await.unwrap();
-        assert_eq!(stream.info().await.unwrap().state.messages, 0);
+        assert_eq!(stream.info().await.unwrap().state.messages, 1);
+        let stored = stream.get_raw_message(1).await.unwrap();
+        assert_eq!(stored.payload.as_ref(), &valid[1..]);
     });
 }
 

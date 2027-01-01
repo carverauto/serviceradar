@@ -270,11 +270,11 @@ fn fatal_error_waits_one_publish_timeout_for_admitted_records() {
             .expect("publisher did not connect and publish");
 
             // A stopped broker acknowledges nothing, so the next two records
-            // stay pending when the record over the byte budget arrives.
+            // stay pending when a pre-enqueue invalid-input error fails the output.
             signal_broker(&broker, "-STOP");
             tx.send(sized_record(b'b', 64)).unwrap();
             tx.send(sized_record(b'c', 64)).unwrap();
-            tx.send(sized_record(b'x', 257)).unwrap();
+            tx.send(record_frame("bad\nruleset", "trigger")).unwrap();
             let failed = Instant::now();
             sleep(Duration::from_millis(300)).await;
             assert!(
@@ -290,8 +290,7 @@ fn fatal_error_waits_one_publish_timeout_for_admitted_records() {
                     .unwrap()
                     .unwrap_err();
                 assert!(
-                    error.contains("exceeding output.nats_max_inflight_bytes=256")
-                        && !error.contains("abandoned"),
+                    error.contains("invalid input") && !error.contains("abandoned"),
                     "{error}"
                 );
                 assert_eq!(stream.info().await.unwrap().state.messages, 3);
@@ -302,7 +301,7 @@ fn fatal_error_waits_one_publish_timeout_for_admitted_records() {
                     .unwrap()
                     .unwrap_err();
                 assert!(
-                    error.contains("exceeding output.nats_max_inflight_bytes=256")
+                    error.contains("invalid input")
                         && error.contains("abandoned 2 pending and 0 staged"),
                     "{error}"
                 );

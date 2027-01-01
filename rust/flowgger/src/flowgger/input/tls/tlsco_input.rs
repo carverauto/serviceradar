@@ -74,11 +74,12 @@ fn handle_client(
     };
     let sslclient = StreamOwned::new(conn, client);
     let reader = BufReader::new(sslclient);
+    let max_bytes = tls_config.max_message_bytes;
     let splitter = match &tls_config.framing as &str {
-        "capnp" => Box::new(CapnpSplitter) as Box<Splitter<_>>,
-        "line" => Box::new(LineSplitter) as Box<Splitter<_>>,
-        "syslen" => Box::new(SyslenSplitter) as Box<Splitter<_>>,
-        "nul" => Box::new(NulSplitter) as Box<Splitter<_>>,
+        "capnp" => Box::new(CapnpSplitter::new(max_bytes)) as Box<Splitter<_>>,
+        "line" => Box::new(LineSplitter::new(max_bytes)) as Box<Splitter<_>>,
+        "syslen" => Box::new(SyslenSplitter::new(max_bytes)) as Box<Splitter<_>>,
+        "nul" => Box::new(NulSplitter::new(max_bytes)) as Box<Splitter<_>>,
         _ => panic!("Unsupported framing scheme"),
     };
     splitter.run(reader, tx, decoder, encoder);

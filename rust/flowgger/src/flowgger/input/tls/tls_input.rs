@@ -50,15 +50,15 @@ impl Input for TlsInput {
 }
 
 #[cfg(feature = "capnp-recompile")]
-pub fn get_capnp_splitter<T>() -> Box<dyn Splitter<T>>
+pub fn get_capnp_splitter<T>(max_message_bytes: usize) -> Box<dyn Splitter<T>>
 where
     T: std::io::Read,
 {
-    Box::new(CapnpSplitter) as Box<dyn Splitter<_>>
+    Box::new(CapnpSplitter::new(max_message_bytes)) as Box<dyn Splitter<_>>
 }
 
 #[cfg(not(feature = "capnp-recompile"))]
-pub fn get_capnp_splitter() -> ! {
+pub fn get_capnp_splitter(_max_message_bytes: usize) -> ! {
     panic!("Support for CapNProto is not compiled in")
 }
 
@@ -93,11 +93,12 @@ fn handle_client(
     // handshake surfaces as a read error handled by the splitter.
     let sslclient = StreamOwned::new(conn, client);
     let reader = BufReader::new(sslclient);
+    let max_bytes = tls_config.max_message_bytes;
     let splitter = match &tls_config.framing as &str {
-        "capnp" => get_capnp_splitter(),
-        "line" => Box::new(LineSplitter) as Box<dyn Splitter<_>>,
-        "syslen" => Box::new(SyslenSplitter) as Box<dyn Splitter<_>>,
-        "nul" => Box::new(NulSplitter) as Box<dyn Splitter<_>>,
+        "capnp" => get_capnp_splitter(max_bytes),
+        "line" => Box::new(LineSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
+        "syslen" => Box::new(SyslenSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
+        "nul" => Box::new(NulSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
         _ => panic!("Unsupported framing scheme"),
     };
     splitter.run(reader, tx, decoder, encoder);

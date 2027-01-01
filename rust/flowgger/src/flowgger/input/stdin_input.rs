@@ -4,7 +4,9 @@ use crate::flowgger::decoder::Decoder;
 use crate::flowgger::encoder::Encoder;
 #[cfg(feature = "capnp-recompile")]
 use crate::flowgger::splitter::CapnpSplitter;
-use crate::flowgger::splitter::{LineSplitter, NulSplitter, Splitter, SyslenSplitter};
+use crate::flowgger::splitter::{
+    LineSplitter, NulSplitter, Splitter, SyslenSplitter, parse_max_message_bytes,
+};
 use std::io::{BufReader, stdin};
 use std::sync::mpsc::SyncSender;
 
@@ -13,6 +15,7 @@ const DEFAULT_FRAMING: &str = "line";
 #[derive(Clone)]
 pub struct StdinConfig {
     framing: String,
+    max_message_bytes: usize,
 }
 
 pub struct StdinInput {
@@ -28,21 +31,25 @@ impl StdinInput {
                     .expect(r#"input.framing must be a string set to "line", "nul" or "syslen""#)
             })
             .to_owned();
-        let stdin_config = StdinConfig { framing };
+        let max_message_bytes = parse_max_message_bytes(config);
+        let stdin_config = StdinConfig {
+            framing,
+            max_message_bytes,
+        };
         StdinInput { stdin_config }
     }
 }
 
 #[cfg(feature = "capnp-recompile")]
-pub fn get_capnp_splitter<T>() -> Box<dyn Splitter<T>>
+pub fn get_capnp_splitter<T>(max_message_bytes: usize) -> Box<dyn Splitter<T>>
 where
     T: std::io::Read,
 {
-    Box::new(CapnpSplitter) as Box<dyn Splitter<_>>
+    Box::new(CapnpSplitter::new(max_message_bytes)) as Box<dyn Splitter<_>>
 }
 
 #[cfg(not(feature = "capnp-recompile"))]
-pub fn get_capnp_splitter() -> ! {
+pub fn get_capnp_splitter(_max_message_bytes: usize) -> ! {
     panic!("Support for CapNProto is not compiled in")
 }
 
@@ -54,11 +61,12 @@ impl Input for StdinInput {
         encoder: Box<dyn Encoder + Send>,
     ) {
         let reader = BufReader::new(stdin());
+        let max_bytes = self.stdin_config.max_message_bytes;
         let splitter = match &self.stdin_config.framing as &str {
-            "capnp" => get_capnp_splitter(),
-            "line" => Box::new(LineSplitter) as Box<dyn Splitter<_>>,
-            "syslen" => Box::new(SyslenSplitter) as Box<dyn Splitter<_>>,
-            "nul" => Box::new(NulSplitter) as Box<dyn Splitter<_>>,
+            "capnp" => get_capnp_splitter(max_bytes),
+            "line" => Box::new(LineSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
+            "syslen" => Box::new(SyslenSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
+            "nul" => Box::new(NulSplitter::new(max_bytes)) as Box<dyn Splitter<_>>,
             _ => panic!("Unsupported framing scheme"),
         };
         splitter.run(reader, tx, decoder, encoder);

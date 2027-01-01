@@ -7,7 +7,7 @@
 # id/version/capabilities match rust/log-collector-addon/src/config.rs.
 id: log-collector
 name: Unified Log Collector
-version: 0.1.1
+version: 0.1.2
 description: >-
   Unified edge log collector combining syslog (via Flowgger) and OpenTelemetry
   gRPC/HTTP ingestion with optional Zen ruleset normalization fetched from a
