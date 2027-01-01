@@ -1128,13 +1128,17 @@ pub(crate) fn model_matches_wjh(name: &str) -> bool {
 
 pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
     match (elem_name, key_name) {
-        ("interface", "name" | "interface-id") => "interface",
+        ("interface", "name" | "interface-id" | "id") => "interface",
         ("component", "name") => "component",
         ("channel", "index") => "channel",
         ("threshold", "severity") => "severity",
         ("queue", "name") => "queue",
         ("pfc-priority", "dot1p") => "priority",
         ("neighbor", "neighbor-address") => "neighbor",
+        ("area", "identifier") => "area",
+        ("level", "level-number") => "level",
+        ("afi-safi", "afi-safi-name") => "afi_safi",
+        ("peer", "local-discriminator") => "local_discriminator",
         ("network-instance", "name") => "network_instance",
         ("protocol", "identifier") => "protocol_identifier",
         ("protocol", "name") => "protocol_name",

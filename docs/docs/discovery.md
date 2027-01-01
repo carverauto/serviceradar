@@ -38,7 +38,8 @@ ENTITY-SENSOR-MIB readings.
 
 During SNMP topology discovery, Mapper also polls supported switching and
 [routing](./bgp-routing.md#routing-control-plane) tables. Open `/vlans` to
-compare VLANs across devices. On a device, use **L2 Switching** to inspect
+compare VLANs across devices. The matrix counts each learned MAC once per
+VLAN across switches. On a device, use **L2 Switching** to inspect
 VLANs, spanning tree ports, ARP/NDP and forwarding database (FDB) entries.
 Interface badges identify link aggregation group (LAG) membership.
 
@@ -50,7 +51,7 @@ Open `/subnets` to explore IPv4 and IPv6 prefixes from the latest device
 configurations. Utilization compares addresses observed on interfaces, in
 ARP/NDP tables or on routing peers with the usable host count. An unobserved
 address may still be in use. Trace an IP or MAC to see matching neighbor
-records and the VLANs and switchports where switches learned the MAC.
+records and the VLANs and switchports listed for that MAC in the FDB.
 
 ### Polling a Mapper job
 

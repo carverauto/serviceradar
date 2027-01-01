@@ -26,9 +26,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   `name_variation: true` whenever the same `vlan_id` carries more than one
   distinct non-empty name across switches.
 
-  When `distinct_macs_by_vlan` (a `%{vlan_id => count}` map or list of FDB rows)
-  is supplied, fleet `unique_mac_count` reflects distinct MAC addresses across
-  all switches rather than summing overlapping per-switch counts.
+  Supply distinct learned MAC counts by VLAN or FDB rows to count a MAC
+  seen on multiple switches only once per VLAN. Missing VLANs count as zero.
+  Without either source, the largest per-switch count is a lower bound.
   """
   @spec build_vlan_matrix([map()], map() | [map()] | nil) :: [map()]
   def build_vlan_matrix(vlan_rows, distinct_source \\ nil) when is_list(vlan_rows) do
@@ -81,8 +81,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   end
 
   @doc """
-  Computes complete fleet VLAN groups and distinct FDB MAC counts per VLAN
-  before applying `offset` and `limit` pagination.
+  Applies `offset` and `limit` to distinct VLAN IDs so a page boundary
+  never splits a VLAN's switches or its learned MAC count.
   """
   @spec list_vlan_matrix(keyword() | map(), keyword()) :: [map()]
   def list_vlan_matrix(filters \\ %{}, opts \\ []) do

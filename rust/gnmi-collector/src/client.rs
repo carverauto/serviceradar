@@ -1213,12 +1213,7 @@ fn project_frame_slice(
                     projection::EventValue::Uint64(u) => SmallStr::from_u64(u),
                     projection::EventValue::Bool(b) => SmallStr::from_bool(b),
                 };
-                let mut attrs = [
-                    ("", SmallStr::empty()),
-                    ("", SmallStr::empty()),
-                    ("", SmallStr::empty()),
-                    ("", SmallStr::empty()),
-                ];
+                let mut attrs = std::array::from_fn(|_| ("", SmallStr::empty()));
                 let src_attrs = ev.attrs();
                 for (dst, &(k, v)) in attrs.iter_mut().zip(src_attrs.iter()) {
                     *dst = (k, SmallStr::from_text(v));

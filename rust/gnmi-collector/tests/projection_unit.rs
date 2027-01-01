@@ -500,6 +500,20 @@ fn canonical_route_and_batch_builder_preserve_counter_precision_and_rollback() {
     assert!(short.is_empty());
 }
 
+fn make_path(origin: &str, elems: &[(&str, &[(&str, &str)])]) -> GnmiPath {
+    GnmiPath {
+        origin: origin.into(),
+        elem: elems
+            .iter()
+            .map(|(n, ks)| PathElem {
+                name: (*n).into(),
+                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings() {
     use serviceradar_gnmi_collector::{
@@ -552,18 +566,6 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
             .iter()
             .any(|s| s.mode == SubscriptionMode::OnChange as i32 && s.sample_interval == 0)
     );
-
-    let make_path = |origin: &str, elems: &[(&str, &[(&str, &str)])]| GnmiPath {
-        origin: origin.into(),
-        elem: elems
-            .iter()
-            .map(|(n, ks)| PathElem {
-                name: (*n).into(),
-                key: ks.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
-            })
-            .collect(),
-        ..Default::default()
-    };
 
     #[allow(deprecated)]
     let notif_frame = frame(Body::Update(Notification {
@@ -745,7 +747,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorActiveSessions,
                 value: SampleValue::Uint64(5),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", ""), ("", "")],
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -757,7 +759,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorPubackLatencyNs,
                 value: SampleValue::Uint64(150_000),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", "")],
+                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", ""), ("", "")],
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -784,7 +786,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::TransceiverPreFecBer,
                 value: SampleValue::Double(1e-70),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("component", "Ethernet1/1"), ("", ""), ("", ""), ("", "")],
+                attrs: [("component", "Ethernet1/1"), ("", ""), ("", ""), ("", ""), ("", "")],
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -1544,4 +1546,65 @@ fn desired_target_accepts_standalone_override_and_keyed_slash_interfaces() {
 
     assert_eq!(keyed_iface.sample_interval_ns, 5_000_000_000);
     assert!(compiled.has_on_change);
+}
+
+#[test]
+fn routing_preset_keeps_all_bgp_prefix_dimensions() {
+    use serviceradar_gnmi_collector::{CompiledProfile, MetricId, ProfilePreset, projection::visit_compiled};
+
+    let profile = CompiledProfile::from_preset(
+        ProfilePreset::RoutingControlPlane,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    let path = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "BGP"), ("name", "blue")]),
+            ("bgp", &[]),
+            ("neighbors", &[]),
+            ("neighbor", &[("neighbor-address", "192.0.2.15")]),
+            ("afi-safis", &[]),
+            ("afi-safi", &[("afi-safi-name", "IPV4_UNICAST")]),
+            ("state", &[]),
+            ("prefixes", &[]),
+            ("received", &[]),
+        ],
+    );
+    let bytes = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![Update {
+            path: Some(path),
+            val: Some(TypedValue {
+                value: Some(Value::UintVal(73)),
+            }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }));
+    let mut seen = 0;
+    visit_compiled(
+        &bytes,
+        &profile,
+        &mut |sample| {
+            assert_eq!(sample.metric, MetricId::RoutingBgpPrefixesReceived);
+            for pair in [
+                ("network_instance", "default"),
+                ("protocol_identifier", "BGP"),
+                ("protocol_name", "blue"),
+                ("neighbor", "192.0.2.15"),
+                ("afi_safi", "IPV4_UNICAST"),
+            ] {
+                assert!(sample.attrs().contains(&pair));
+            }
+            seen += 1;
+            Ok(())
+        },
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(seen, 1);
 }
