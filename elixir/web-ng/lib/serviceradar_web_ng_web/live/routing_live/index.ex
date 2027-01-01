@@ -396,8 +396,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
               <div class="flex items-center gap-2">
                 <span class="font-mono text-xs">{peer.updates_in} / {peer.updates_out}</span>
                 <% points =
-                  sparkline_points(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip}))
-                %>
+                  sparkline_points(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip})) %>
                 <svg
                   :if={points}
                   viewBox="0 0 60 20"

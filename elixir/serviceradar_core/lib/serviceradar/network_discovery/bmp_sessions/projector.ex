@@ -42,6 +42,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   alias ServiceRadar.NetworkDiscovery.TopologyProjectionWorker
   alias ServiceRadar.Observability.AdvisoryLocks
   alias ServiceRadar.Repo
+  alias ServiceRadar.Routing.BgpPrecedence
   alias ServiceRadar.SweepJobs.ObanSupport
 
   @default_liveness_timeout_seconds 120
@@ -427,6 +428,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end)
   end
 
+  # -- Transaction internals --
+
   @doc """
   Triggers egress stitch reconciliation for `device_id` using the same dispatch
   path as inventory changes (`TopologyProjectionWorker` when Oban is active,
@@ -489,8 +492,6 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     |> Enum.map(&{:exclusive, @lock_namespace <> &1})
     |> AdvisoryLocks.acquire_ordered!()
   end
-
-  # -- Transaction internals --
 
   defp apply_router_event_in_tx(event, now) do
     current = Repo.get(RouterConnection, event.router_ip)
@@ -859,10 +860,10 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   defp project_canonical_bgp_peer(event, join, now) do
     device_uid = join.device_uid || event.router_ip
-    vrf = ServiceRadar.Routing.BgpPrecedence.bmp_vrf(event.peer_distinguisher)
+    vrf = BgpPrecedence.bmp_vrf(event.peer_distinguisher)
 
     _ =
-      ServiceRadar.Routing.BgpPrecedence.project_bmp_session(
+      BgpPrecedence.project_bmp_session(
         %{
           device_uid: device_uid,
           router_ip: event.router_ip,

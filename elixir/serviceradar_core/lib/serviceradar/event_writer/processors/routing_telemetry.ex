@@ -385,20 +385,22 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
     }
 
     optional_metrics =
-      [
-        {"routing.bgp.prefixes_received", fetch(payload, :prefixes_received), "1", false},
-        {"routing.bgp.prefixes_accepted", fetch(payload, :prefixes_accepted), "1", false},
-        {"routing.bgp.prefixes_advertised", fetch(payload, :prefixes_advertised), "1", false},
-        {"routing.bgp.updates_in", fetch(payload, :updates_in), "1", true},
-        {"routing.bgp.updates_out", fetch(payload, :updates_out), "1", true}
-      ]
-      |> Enum.flat_map(fn
-        {name, val, unit, is_delta} when is_integer(val) or is_float(val) ->
-          [{name, val * 1.0, unit, is_delta}]
+      Enum.flat_map(
+        [
+          {"routing.bgp.prefixes_received", fetch(payload, :prefixes_received), "1", false},
+          {"routing.bgp.prefixes_accepted", fetch(payload, :prefixes_accepted), "1", false},
+          {"routing.bgp.prefixes_advertised", fetch(payload, :prefixes_advertised), "1", false},
+          {"routing.bgp.updates_in", fetch(payload, :updates_in), "1", true},
+          {"routing.bgp.updates_out", fetch(payload, :updates_out), "1", true}
+        ],
+        fn
+          {name, val, unit, is_delta} when is_integer(val) or is_float(val) ->
+            [{name, val * 1.0, unit, is_delta}]
 
-        _ ->
-          []
-      end)
+          _ ->
+            []
+        end
+      )
 
     metrics =
       optional_metrics ++

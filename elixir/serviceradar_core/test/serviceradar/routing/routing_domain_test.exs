@@ -306,7 +306,11 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       assert result.events == []
       assert result.flap_summary.flaps_1h == 0
-      assert Enum.any?(result.metrics, &(&1.metric_name == "routing.bfd.session_up" and &1.value == 0))
+
+      assert Enum.any?(
+               result.metrics,
+               &(&1.metric_name == "routing.bfd.session_up" and &1.value == 0)
+             )
     end
 
     test "writes strictly to CNPG when StarRocks is disabled" do
@@ -553,7 +557,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         )
 
       assert bmp_res.metrics_written == 1
-      assert_receive {:bmp_metric_rows, [%{metric_name: "routing.bgp.session_up", tags: %{"vrf" => "64500:10"}}]}
+
+      assert_receive {:bmp_metric_rows,
+                      [%{metric_name: "routing.bgp.session_up", tags: %{"vrf" => "64500:10"}}]}
 
       # list_bgp_peers enriches state-only peers with latest measured gNMI prefix/update/AFI counters per VRF
       Process.put(:fake_routing_all_fn, fn _query ->
@@ -585,10 +591,38 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             {:ok,
              %{
                rows: [
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "IPV4_UNICAST", "gnmi.routing.bgp.prefixes_received", 420.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "IPV4_UNICAST", "gnmi.routing.bgp.prefixes_sent", 120.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "", "gnmi.routing.bgp.updates_received", 85.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "", "gnmi.routing.bgp.updates_sent", 30.0]
+                 [
+                   "sr:edge-1",
+                   "64500:10",
+                   "198.51.100.2",
+                   "IPV4_UNICAST",
+                   "gnmi.routing.bgp.prefixes_received",
+                   420.0
+                 ],
+                 [
+                   "sr:edge-1",
+                   "64500:10",
+                   "198.51.100.2",
+                   "IPV4_UNICAST",
+                   "gnmi.routing.bgp.prefixes_sent",
+                   120.0
+                 ],
+                 [
+                   "sr:edge-1",
+                   "64500:10",
+                   "198.51.100.2",
+                   "",
+                   "gnmi.routing.bgp.updates_received",
+                   85.0
+                 ],
+                 [
+                   "sr:edge-1",
+                   "64500:10",
+                   "198.51.100.2",
+                   "",
+                   "gnmi.routing.bgp.updates_sent",
+                   30.0
+                 ]
                ]
              }}
 

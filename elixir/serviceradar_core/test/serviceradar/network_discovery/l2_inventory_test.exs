@@ -259,7 +259,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       parent = self()
 
       Process.put(:fake_repo_all, fn
-        %Ecto.Query{from: %{source: {_, DeviceVlan}}, distinct: distinct} when not is_nil(distinct) ->
+        %Ecto.Query{from: %{source: {_, DeviceVlan}}, distinct: distinct}
+        when not is_nil(distinct) ->
           [100, 200]
 
         %Ecto.Query{from: %{source: {_, DeviceVlan}}} ->
