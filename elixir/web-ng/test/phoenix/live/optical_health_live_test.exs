@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadarWebNG.Devices.OpticalAndHardware
+  alias ServiceRadarWebNG.Devices.OpticalAndHardware.Support
   alias ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents
   alias ServiceRadarWebNGWeb.OpticalHealthLive.Components, as: OpticalComponents
 
@@ -483,6 +484,150 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
 
       assert DeviceTabRuntime.resolve_active_tab("health", false, false, false, false, false, false, %{}) ==
                "details"
+    end
+  end
+
+  describe "OpticalAndHardware ISO-8601 UTC machine-output timestamp contract" do
+    test "serializes DateTime and NaiveDateTime with explicit UTC Z suffix across optical/hardware resources" do
+      dt = ~U[2026-11-15 14:32:05Z]
+      ndt = ~N[2026-11-15 14:32:05]
+      expected = "2026-11-15T14:32:05Z"
+
+      transceiver_base = %{
+        id: "tr-1",
+        device_uid: "sr:leaf-lon1-01",
+        if_index: 10,
+        if_name: "Ethernet1/1",
+        component_name: nil,
+        form_factor: "SFP+",
+        vendor: "Synthetic",
+        part_number: "SFP-10G-LR",
+        serial_number: "SYN-001",
+        wavelength_nm: 1310.0,
+        health: "ok",
+        rx_power_dbm: -6.2,
+        tx_power_dbm: -2.1,
+        bias_ma: 15.0,
+        temp_c: 34.0,
+        voltage_v: 3.31,
+        pre_fec_ber: nil,
+        post_fec_uncorrectable: nil,
+        rx_low_alarm_dbm: -21.0,
+        rx_low_warn_dbm: -18.0,
+        rx_high_warn_dbm: -1.0,
+        rx_high_alarm_dbm: 2.0,
+        tx_low_alarm_dbm: nil,
+        tx_low_warn_dbm: nil,
+        tx_high_warn_dbm: nil,
+        tx_high_alarm_dbm: nil,
+        rx_margin_db: 11.8,
+        tx_margin_db: nil,
+        rx_low_margin: false,
+        rx_high_margin: false,
+        tx_low_margin: false,
+        tx_high_margin: false,
+        margin_flags: [],
+        lane_readings: %{},
+        source: "snmp"
+      }
+
+      sensor_base = %{
+        id: "sen-1",
+        device_uid: "sr:leaf-lon1-01",
+        sensor_index: "101",
+        entity_index: "101",
+        name: "Inlet Temp",
+        sensor_class: "temperature",
+        value: 28.5,
+        unit: "Cel",
+        status: "ok",
+        low_warn: nil,
+        low_alarm: nil,
+        high_warn: 65.0,
+        high_alarm: 75.0,
+        source: "snmp"
+      }
+
+      entity_base = %{
+        id: "ent-1",
+        device_uid: "sr:leaf-lon1-01",
+        entity_index: "1",
+        parent_index: nil,
+        name: "Chassis",
+        description: "Chassis",
+        entity_class: "chassis",
+        vendor: "Synthetic",
+        model_name: "SW-48",
+        serial_number: "SYN-CH-1",
+        hardware_rev: "1.0",
+        firmware_rev: "1.0",
+        software_rev: "1.0",
+        is_fru: true,
+        status: "ok",
+        metadata: %{}
+      }
+
+      resource_base = %{
+        id: "res-1",
+        device_uid: "sr:leaf-lon1-01",
+        resource_key: "arista_hw_1",
+        name: "IPv6 LPM",
+        category: "tcam",
+        used: 100.0,
+        limit_value: 10_000.0,
+        utilization_pct: 1.0,
+        unit: "entries",
+        status: "ok",
+        metadata: %{},
+        source: "snmp"
+      }
+
+      for input <- [dt, ndt] do
+        outputs = [
+          Support.serialize_transceiver(Map.put(transceiver_base, :last_observed_at, input), []).last_observed_at,
+          Support.serialize_transceiver_string_keys(Map.put(transceiver_base, :last_observed_at, input))[
+            "last_observed_at"
+          ],
+          Support.serialize_sensor(Map.put(sensor_base, :last_observed_at, input)).last_observed_at,
+          Support.serialize_entity(Map.put(entity_base, :last_observed_at, input)).last_observed_at,
+          Support.serialize_resource(Map.put(resource_base, :last_observed_at, input)).last_observed_at
+        ]
+
+        for serialized <- outputs do
+          assert serialized == expected
+          assert String.ends_with?(serialized, "Z")
+          assert {:ok, ^dt, 0} = DateTime.from_iso8601(serialized)
+        end
+      end
+
+      assert is_nil(Support.serialize_transceiver(Map.put(transceiver_base, :last_observed_at, nil), []).last_observed_at)
+      assert is_nil(Support.serialize_sensor(Map.put(sensor_base, :last_observed_at, nil)).last_observed_at)
+      assert is_nil(Support.serialize_entity(Map.put(entity_base, :last_observed_at, nil)).last_observed_at)
+      assert is_nil(Support.serialize_resource(Map.put(resource_base, :last_observed_at, nil)).last_observed_at)
+    end
+
+    test "emits canonical ISO-8601 UTC range bounds in transceiver_history SRQL queries" do
+      as_of = ~U[2026-12-31 00:00:00Z]
+      expected_start = ~U[2026-10-02 00:00:00Z]
+      Process.put(:fake_srql_pid, self())
+      Process.put(:fake_srql_handler, fn _query, _opts -> {:ok, %{"results" => []}} end)
+
+      assert {:ok, %{points: []}} =
+               OpticalAndHardware.transceiver_history(
+                 authorized_scope(),
+                 "sr:leaf-lon1-01",
+                 "Ethernet1/1",
+                 days: 90,
+                 as_of: as_of,
+                 srql_module: FakeSRQL
+               )
+
+      assert_receive {:srql_query, query, _opts}
+      assert [_, from_iso, to_iso] = Regex.run(~r/time:\[([^,\]]+),([^\]]+)\]/, query)
+      assert String.ends_with?(from_iso, "Z")
+      assert String.ends_with?(to_iso, "Z")
+      assert {:ok, ^expected_start, 0} = DateTime.from_iso8601(from_iso)
+      assert {:ok, ^as_of, 0} = DateTime.from_iso8601(to_iso)
     end
   end
 end

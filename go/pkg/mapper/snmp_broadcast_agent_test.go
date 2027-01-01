@@ -27,6 +27,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,9 +43,10 @@ import (
 // real gosnmp client and the real BulkWalk paging instead of handing PDUs to
 // the parsers directly.
 type fakeSNMPAgent struct {
-	conn *net.UDPConn
-	oids []string
-	mib  map[string]gosnmp.SnmpPDU
+	conn     *net.UDPConn
+	oids     []string
+	mib      map[string]gosnmp.SnmpPDU
+	requests atomic.Int64
 }
 
 func compareOIDs(a, b string) int {
@@ -126,6 +128,7 @@ func (a *fakeSNMPAgent) serve() {
 		if err != nil {
 			continue
 		}
+		a.requests.Add(1)
 
 		var vars []gosnmp.SnmpPDU
 

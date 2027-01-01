@@ -202,6 +202,127 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Components do
   def health_pill_class("ok"), do: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
   def health_pill_class(_), do: "bg-sr-subtle text-sr-muted border border-sr-line"
 
+  def chip_class(active?, tone) do
+    base =
+      "inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
+
+    cond do
+      active? and tone == :rose -> "#{base} border-rose-500 bg-rose-500/20 text-rose-200"
+      active? and tone == :amber -> "#{base} border-amber-500 bg-amber-500/20 text-amber-200"
+      active? and tone == :emerald -> "#{base} border-emerald-500 bg-emerald-500/20 text-emerald-200"
+      active? -> "#{base} border-sr-brand bg-sr-brand/20 text-sr-ink"
+      true -> "#{base} border-sr-line bg-sr-surface text-sr-muted hover:text-sr-ink"
+    end
+  end
+
+  attr(:stream_id, :string, required: true)
+  attr(:rows, :any, required: true)
+
+  def optic_table(assigns) do
+    ~H"""
+    <div class="overflow-x-auto">
+      <table class={ui_table_class(size: "xs", class: "w-full")}>
+        <thead>
+          <tr class="border-b border-sr-line text-left text-[11px] uppercase tracking-wider text-sr-muted">
+            <th class="px-4 py-2">Device / Port</th>
+            <th class="px-3 py-2">Optic</th>
+            <th class="px-3 py-2">Flags</th>
+            <th class="px-3 py-2">RX Power Margin</th>
+            <th class="px-3 py-2">TX Power Margin</th>
+            <th class="px-3 py-2">Temp / Bias</th>
+            <th class="px-3 py-2">24h RX</th>
+          </tr>
+        </thead>
+        <tbody id={@stream_id} phx-update="stream" class="divide-y divide-sr-line/60">
+          <tr
+            :for={{dom_id, optic} <- @rows}
+            id={dom_id}
+            class="hover:bg-sr-subtle/40 cursor-pointer"
+            phx-click="select_optic"
+            phx-value-id={optic.id}
+          >
+            <td class="px-4 py-2.5">
+              <div class="font-medium text-xs text-sr-ink">{optic.device_uid}</div>
+              <div class="font-mono text-[11px] text-sr-muted">{optic.if_name}</div>
+            </td>
+            <td class="px-3 py-2.5 text-xs">
+              <div class="font-medium text-sr-ink">
+                {optic.part_number || optic.form_factor || "n/a"}
+              </div>
+              <div class="text-[11px] text-sr-muted">
+                {optic.vendor || ""} {optic.serial_number || ""}
+              </div>
+            </td>
+            <td class="px-3 py-2.5">
+              <div class="flex flex-wrap gap-1">
+                <span class={[
+                  "rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase",
+                  health_pill_class(optic.health)
+                ]}>
+                  {optic.health}
+                </span>
+                <span
+                  :for={flag <- optic.margin_flags}
+                  class="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                >
+                  {flag}
+                </span>
+              </div>
+            </td>
+            <td class="px-3 py-2.5">
+              <.power_margin_bar
+                value={optic.rx_power_dbm}
+                low_alarm={optic.rx_low_alarm_dbm}
+                low_warn={optic.rx_low_warn_dbm}
+                high_warn={optic.rx_high_warn_dbm}
+                high_alarm={optic.rx_high_alarm_dbm}
+                margin_db={optic.rx_margin_db}
+                low_margin={optic.rx_low_margin}
+                high_margin={optic.rx_high_margin}
+                label="RX"
+                health={optic.health}
+              />
+            </td>
+            <td class="px-3 py-2.5">
+              <.power_margin_bar
+                value={optic.tx_power_dbm}
+                low_alarm={optic.tx_low_alarm_dbm}
+                low_warn={optic.tx_low_warn_dbm}
+                high_warn={optic.tx_high_warn_dbm}
+                high_alarm={optic.tx_high_alarm_dbm}
+                margin_db={optic.tx_margin_db}
+                low_margin={optic.tx_low_margin}
+                high_margin={optic.tx_high_margin}
+                label="TX"
+                health={optic.health}
+              />
+            </td>
+            <td class="px-3 py-2.5 font-mono text-[11px] text-sr-ink tabular-nums">
+              <div>
+                {if is_number(optic.temp_c), do: "#{Float.round(optic.temp_c * 1.0, 1)} C", else: "--"}
+              </div>
+              <div class="text-sr-muted">
+                {if is_number(optic.bias_ma),
+                  do: "#{Float.round(optic.bias_ma * 1.0, 1)} mA",
+                  else: "--"}
+              </div>
+            </td>
+            <td class="px-3 py-2.5">
+              <.sparkline
+                points={optic.rx_sparkline_24h || []}
+                stroke_class={
+                  if optic.health == "alert", do: "stroke-rose-400", else: "stroke-emerald-400"
+                }
+                label={"24h RX sparkline for #{optic.if_name}"}
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    """
+  end
+
   defp dom_val(map, key) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end
