@@ -70,7 +70,10 @@ genrule(
 py_test(
     name = "spk_test",
     size = "small",
-    srcs = _SPK_SRCS + ["spk_test.py"],
+    srcs = _SPK_SRCS + [
+        "spk_test.py",
+        "spk_test_helpers.py",
+    ],
     data = [
         "MDEx-LICENSE.txt",
         "PACKAGE_ICON.PNG",
@@ -118,7 +121,10 @@ py_test(
 py_test(
     name = "portal_test",
     size = "small",
-    srcs = _SPK_SRCS + ["portal_test.py"],
+    srcs = _SPK_SRCS + [
+        "portal_test.py",
+        "spk_test_helpers.py",
+    ],
     args = [
         "$(rootpath //docker/compose:release_archive)",
         "$(rootpath //:VERSION)",

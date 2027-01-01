@@ -62,17 +62,13 @@ if [ ! -d "$root/.web-portal" ]; then
 fi
 """
 
-# DSM checks adminport (18443). Reject an occupied HTTP backend before
-# Web Station can route requests to an unrelated service on the NAS.
+# DSM checks adminport (18443). Check the actual IPv4 destination before
+# registration. An IPv6 wildcard may or may not accept IPv4 connections.
+# Only curl's "could not connect" (7) indicates no reachable backend.
 CHECK_BACKEND = b"""
 if [ "${SYNOPKG_PKG_STATUS:-}" = INSTALL ]; then
-    if [ -e /proc/net/tcp ]; then
-        awk '$4 == "0A" && ($2 == "00000000:46A0" || $2 == "0100007F:46A0") { exit 1 }' /proc/net/tcp ||
-            mode_fail "ServiceRadar requires a free local TCP port 18080."
-    fi
-    if [ -e /proc/net/tcp6 ]; then
-        awk '$4 == "0A" && ($2 == "00000000000000000000000000000000:46A0" || $2 == "0000000000000000FFFF000000000000:46A0" || $2 == "0000000000000000FFFF00000100007F:46A0") { exit 1 }' /proc/net/tcp6 ||
-            mode_fail "ServiceRadar requires a free local TCP port 18080."
-    fi
+    backend_status=0
+    /usr/bin/curl -q --noproxy '*' --silent --head --max-time 2 -o /dev/null http://127.0.0.1:18080/health/ready || backend_status=$?
+    [ "$backend_status" = 7 ] || mode_fail "ServiceRadar requires a free local TCP port 18080."
 fi
 """

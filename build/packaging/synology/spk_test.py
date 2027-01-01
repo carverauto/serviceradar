@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import subprocess
 import tarfile
@@ -19,6 +18,7 @@ import yaml
 from python.runfiles import runfiles
 
 from build.packaging.synology import spk
+from build.packaging.synology.spk_test_helpers import parse_info
 
 
 class SynologyPackageTest(unittest.TestCase):
@@ -73,16 +73,6 @@ class SynologyPackageTest(unittest.TestCase):
                 },
             }).encode(),
         }))
-
-    def parse_info(self, text):
-        info = {}
-        for line in text.splitlines():
-            match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)="([^"\\]*)"', line)
-            self.assertIsNotNone(match, f"invalid INFO line: {line!r}")
-            key, value = match.groups()
-            self.assertNotIn(key, info, f"duplicate INFO key: {key}")
-            info[key] = value
-        return info
 
     def compose_release(self):
         locator = runfiles.Create()
@@ -297,7 +287,7 @@ class SynologyPackageTest(unittest.TestCase):
     def test_container_manager_owns_one_socket_free_project(self):
         data = spk.package(self.source, "1.15.1", 1)
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-            info = self.parse_info(archive.extractfile("INFO").read().decode())
+            info = parse_info(archive.extractfile("INFO").read())
             self.assertEqual(info["install_dep_packages"].split(":")[0], "ContainerManager>=20.10.23-1432")
             self.assertEqual(info["version"], "1.15.1-0001")
             self.assertTrue(archive.getmember("scripts/start-stop-status").mode & 0o100)
@@ -336,7 +326,7 @@ class SynologyPackageTest(unittest.TestCase):
         self.assertEqual(services["caddy"]["ports"], ["127.0.0.1:18080:80"])
 
     def test_wizard_bootstraps_once_without_disclosing_password(self):
-        with tarfile.open(fileobj=io.BytesIO(spk.package(self.source, "1.15.1", 8))) as outer:
+        with tarfile.open(fileobj=io.BytesIO(spk.package(self.source, "1.15.1", 8, private_web=True))) as outer:
             wizard, = json.load(outer.extractfile("WIZARD_UIFILES/install_uifile"))
             fields = [field for item in wizard["items"] if item.get("type") == "password"
                       for field in item["subitems"]]
@@ -349,7 +339,6 @@ class SynologyPackageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = {"SYNOPKG_PKG_STATUS": "INSTALL", "SYNOPKG_PKGVAR": tmp}
-            hooks = [hook.replace(b"/proc/net/", os.fsencode(root) + b"/") for hook in hooks]
             for hook in hooks:
                 for bad in ("", "short", "x" * 73, " leading space", "trailing space ", "two\nlines now"):
                     result = subprocess.run(["sh"], input=hook, capture_output=True,

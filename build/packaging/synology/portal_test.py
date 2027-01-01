@@ -1,21 +1,25 @@
 """Exercise the DSM browser portal in the actual release packaging path."""
 
+import errno
+import http.server
 import io
 import ipaddress
 import json
 from pathlib import Path
-import re
 import shlex
+import socket
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 
 import yaml
 
 from build.packaging.synology import ingest, portal_proxy, spk
+from build.packaging.synology.spk_test_helpers import parse_info
 
 
 def unpack(**options):
@@ -30,19 +34,6 @@ def contents(files):
         return project["services"], payload.extractfile("serviceradar/docker/compose/Caddyfile").read()
 
 
-def parse_info(raw):
-    info = {}
-    for line in raw.decode().splitlines():
-        match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)="([^"\\]*)"', line)
-        if not match:
-            raise AssertionError(f"invalid INFO line: {line!r}")
-        key, value = match.groups()
-        if key in info:
-            raise AssertionError(f"duplicate INFO key: {key}")
-        info[key] = value
-    return info
-
-
 def wizard_descriptions(raw):
     steps = json.loads(raw)
     return [
@@ -53,155 +44,21 @@ def wizard_descriptions(raw):
     ]
 
 
-def _parse_caddyfile(raw):
-    stack = [[]]
-    for lineno, line in enumerate(raw.decode().splitlines(), 1):
+def directives(raw):
+    """Group the active directives by their enclosing blocks, without simulating Caddy."""
+    blocks = []
+    for line in raw.decode().splitlines():
         tokens = shlex.split(line, comments=True)
         if not tokens:
             continue
         if tokens == ["}"]:
-            if len(stack) == 1:
-                raise AssertionError(f"unexpected closing brace on line {lineno}")
-            stack.pop()
-            continue
-        if tokens[-1] == "{":
-            children = []
-            stack[-1].append((tokens[:-1], children))
-            stack.append(children)
-            continue
-        if "{" in tokens or "}" in tokens:
-            raise AssertionError(f"unsupported inline brace on line {lineno}: {line!r}")
-        stack[-1].append((tokens, []))
-    if len(stack) != 1:
-        raise AssertionError("unclosed block in Caddyfile")
-    return stack[0]
-
-
-def _wildcard_match(pattern, value):
-    regex = ".*".join(re.escape(part) for part in pattern.split("*"))
-    return re.fullmatch(regex, value) is not None
-
-
-def _host_without_port(host_header):
-    if host_header.startswith("["):
-        host, sep, _ = host_header[1:].partition("]")
-        return host.lower() if sep else host_header.lower()
-    host, _, _ = host_header.partition(":")
-    return host.lower()
-
-
-def _matches_predicates(predicates, path, headers):
-    norm_headers = {k.lower(): v for k, v in headers.items()}
-    for tokens, children in predicates:
-        if children:
-            raise AssertionError(f"unexpected matcher block: {tokens}")
-        kind, *args = tokens
-        if kind == "header":
-            if len(args) == 1 and args[0].startswith("!"):
-                if args[0][1:].lower() in norm_headers:
-                    return False
-            elif len(args) == 2:
-                actual = norm_headers.get(args[0].lower())
-                if actual is None or not _wildcard_match(args[1], actual):
-                    return False
-            else:
-                raise AssertionError(f"unsupported header matcher: {tokens}")
-        elif kind == "host":
-            if _host_without_port(norm_headers.get("host", "")) not in {item.lower() for item in args}:
-                return False
-        elif kind == "path":
-            if not any(_wildcard_match(pattern, path) for pattern in args):
-                return False
+            blocks.pop()
+        elif tokens[-1] == "{":
+            blocks.append(" ".join(tokens[:-1]))
         else:
-            raise AssertionError(f"unsupported matcher directive: {tokens}")
-    return True
-
-
-def _matcher_specificity(predicates):
-    lengths = [
-        len(pattern)
-        for tokens, _ in predicates
-        if tokens and tokens[0] == "path"
-        for pattern in tokens[1:]
-    ]
-    return max(lengths, default=0)
-
-
-def compile_caddy_router(raw):
-    blocks = _parse_caddyfile(raw)
-    global_opts = None
-    sites = {}
-    for tokens, children in blocks:
-        if tokens == []:
-            if global_opts is not None:
-                raise AssertionError("duplicate global options block")
-            global_opts = children
-        elif len(tokens) == 1:
-            if tokens[0] in sites:
-                raise AssertionError(f"duplicate site block: {tokens[0]}")
-            sites[tokens[0]] = children
-        else:
-            raise AssertionError(f"unexpected top-level block: {tokens}")
-    if global_opts != [(["auto_https", "off"], [])]:
-        raise AssertionError(f"expected auto_https off, got {global_opts!r}")
-    if list(sites) != [":80"]:
-        raise AssertionError(f"expected only :80 site block, got {list(sites)!r}")
-
-    matchers = {}
-    handles = []
-    for tokens, children in sites[":80"]:
-        if len(tokens) == 1 and tokens[0].startswith("@"):
-            if tokens[0] in matchers:
-                raise AssertionError(f"duplicate matcher: {tokens[0]}")
-            matchers[tokens[0]] = children
-        elif tokens and tokens[0] == "handle" and len(tokens) in (1, 2):
-            matcher = tokens[1] if len(tokens) == 2 else None
-            handles.append((matcher, children))
-        else:
-            raise AssertionError(f"unexpected directive outside handle: {tokens}")
-
-    matched = []
-    fallback = []
-    for matcher, body in handles:
-        if matcher is None:
-            fallback.append((None, body))
-        elif matcher.startswith("/"):
-            matched.append(([(["path", matcher], [])], body))
-        elif matcher in matchers:
-            matched.append((matchers[matcher], body))
-        else:
-            raise AssertionError(f"unknown matcher: {matcher}")
-    matched.sort(key=lambda item: _matcher_specificity(item[0]), reverse=True)
-    ordered = matched + fallback
-
-    def route(path, headers):
-        for predicates, body in ordered:
-            if predicates is not None and not _matches_predicates(predicates, path, headers):
-                continue
-            outcome = {"action": None, "upstream": None, "header_up": {}, "response_headers": []}
-            for tokens, sub in body:
-                if tokens[0] == "header" and len(tokens) == 2 and not sub:
-                    outcome["response_headers"].append(tokens[1])
-                elif tokens[0] == "reverse_proxy" and len(tokens) == 2:
-                    if outcome["action"] is not None:
-                        raise AssertionError(f"multiple actions in handle: {body!r}")
-                    outcome["action"] = "proxy"
-                    outcome["upstream"] = tokens[1]
-                    for sub_tokens, sub_children in sub:
-                        if sub_tokens[0] != "header_up" or len(sub_tokens) != 3 or sub_children:
-                            raise AssertionError(f"unsupported reverse_proxy option: {sub_tokens}")
-                        outcome["header_up"][sub_tokens[1]] = sub_tokens[2]
-                elif tokens[0] == "respond" and len(tokens) == 2 and not sub:
-                    if outcome["action"] is not None:
-                        raise AssertionError(f"multiple actions in handle: {body!r}")
-                    outcome["action"] = "respond"
-                    outcome["status"] = int(tokens[1])
-                else:
-                    raise AssertionError(f"unsupported handle directive: {tokens}")
-            return outcome
-        return {"action": "unmatched"}
-
-    return route
+            yield (*blocks, " ".join(tokens))
+    if blocks:
+        raise AssertionError(f"unclosed Caddyfile blocks: {blocks}")
 
 
 class PortalTest(unittest.TestCase):
@@ -258,49 +115,23 @@ class PortalTest(unittest.TestCase):
                          {"caddy": ["127.0.0.1:18080:80"]})
         env = services["web-ng"]["environment"]
         self.assertEqual([v for v in env if v.startswith("PHX_CHECK_ORIGIN=")], ["PHX_CHECK_ORIGIN=true"])
-        route = compile_caddy_router(config)
-        for path, headers in (
-            ("/users/log-in", {"Host": "nas.example.com:18443", "X-Forwarded-Proto": "https"}),
-            ("/live/websocket", {
-                "Host": "192.0.2.10:18443", "X-Forwarded-Proto": "https",
-                "Upgrade": "websocket", "Connection": "Upgrade",
-            }),
-            ("/health/ready", {"Host": "nas.example.com:18443", "X-Forwarded-Proto": "https"}),
-        ):
-            with self.subTest(portal_path=path, headers=headers):
-                self.assertEqual(route(path, headers), {
-                    "action": "proxy",
-                    "upstream": "web-ng:4000",
-                    "header_up": {"X-Forwarded-Proto": "https"},
-                    "response_headers": ["-Strict-Transport-Security"],
-                })
-        for host in ("127.0.0.1:18080", "127.0.0.1", "localhost:18080"):
-            with self.subTest(loopback_ready=host):
-                self.assertEqual(route("/health/ready", {"Host": host}), {
-                    "action": "proxy",
-                    "upstream": "web-ng:4000",
-                    "header_up": {},
-                    "response_headers": [],
-                })
-        for path, headers in (
-            ("/", {"Host": "127.0.0.1:18080"}),
-            ("/users/log-in", {"Host": "localhost:18080"}),
-            ("/health/ready/extra", {"Host": "127.0.0.1:18080"}),
-            ("/health/ready", {"Host": "127.0.0.1:18080", "X-Forwarded-Proto": "http"}),
-            ("/health/ready", {"Host": "nas.example.com:18080"}),
-            ("/users/log-in", {"Host": "nas.example.com:18443", "X-Forwarded-Proto": "http"}),
-            ("/users/log-in", {"Host": "nas.example.com:18443"}),
-            ("/users/log-in", {"Host": "nas.example.com:18080", "X-Forwarded-Proto": "https"}),
-            ("/users/log-in", {"Host": "nas.example.com", "X-Forwarded-Proto": "https"}),
-        ):
-            with self.subTest(rejected_path=path, headers=headers):
-                self.assertEqual(route(path, headers), {
-                    "action": "respond",
-                    "upstream": None,
-                    "header_up": {},
-                    "response_headers": [],
-                    "status": 403,
-                })
+        self.assert_portal_routes(config)
+
+    def assert_portal_routes(self, config):
+        # Verify the association of each matcher with its action. The portal
+        # has no path constraint so both login and WebSockets reach Phoenix.
+        self.assertCountEqual(directives(config), [
+            ("", "auto_https off"),
+            (":80", "@portal", "header Host *:18443"),
+            (":80", "@portal", "header X-Forwarded-Proto https"),
+            (":80", "handle @portal", "header -Strict-Transport-Security"),
+            (":80", "handle @portal", "reverse_proxy web-ng:4000", "header_up X-Forwarded-Proto https"),
+            (":80", "@loopback", "host localhost 127.0.0.1"),
+            (":80", "@loopback", "path /health/ready"),
+            (":80", "@loopback", "header !X-Forwarded-Proto"),
+            (":80", "handle @loopback", "reverse_proxy web-ng:4000"),
+            (":80", "handle", "respond 403"),
+        ])
 
     def test_custom_builds_keep_existing_web_behavior(self):
         lan = str(ipaddress.IPv4Network("10.0.0.0/8")[37])
@@ -347,15 +178,19 @@ class PortalTest(unittest.TestCase):
         files = {config_path: b"example"}
         portal_proxy.configure_proxy(services, files)
         self.assertEqual(services["web-ng"]["environment"], ["PHX_CHECK_ORIGIN=true"])
-        self.assertEqual(compile_caddy_router(files[config_path])("/health/ready", {"Host": "127.0.0.1:18080"})["action"], "proxy")
+        self.assert_portal_routes(files[config_path])
 
-    def hook(self, package, step, folder, status):
+    def hook(self, package, step, folder, status, *, port=None):
         env = {
             "SYNOPKG_PKGVAR": str(folder), "SYNOPKG_PKG_STATUS": status,
             "wizard_sr_password": "Example-Password", "wizard_sr_confirm": "Example-Password",
         }
-        script = package["scripts/" + step].replace(b"/proc/net/", str(folder).encode() + b"/")
-        return subprocess.run(["sh"], env=env, input=script, capture_output=True)
+        script = package["scripts/" + step]
+        if port is not None:
+            endpoint = b"http://127.0.0.1:18080/health/ready"
+            self.assertIn(endpoint, script)
+            script = script.replace(endpoint, f"http://127.0.0.1:{port}/health/ready".encode())
+        return subprocess.run(["sh"], env=env, input=script, capture_output=True, timeout=10)
 
     def test_existing_or_retained_data_cannot_silently_change_access(self):
         for same, other in ((self.default, self.private), (self.private, self.default)):
@@ -376,33 +211,59 @@ class PortalTest(unittest.TestCase):
                     self.assertNotEqual(self.hook(self.default, "preupgrade", tmp, "UPGRADE").returncode, 0)
 
     def test_fresh_install_rejects_busy_backend_before_portal_registration(self):
-        header = "  sl  local_address rem_address   st\n"
-        for filename, local_addr, state, should_reject in (
-            ("tcp", "00000000:46A0", "0A", True),
-            ("tcp", "0100007F:46A0", "0A", True),
-            ("tcp", "0A0200C0:46A0", "0A", False),
-            ("tcp", "0200007F:46A0", "0A", False),
-            ("tcp", "0100007F:46A1", "0A", False),
-            ("tcp", "0100007F:46A0", "06", False),
-            ("tcp", "00000000:46A0", "06", False),
-            ("tcp6", "00000000000000000000000000000000:46A0", "0A", True),
-            ("tcp6", "0000000000000000FFFF000000000000:46A0", "0A", True),
-            ("tcp6", "0000000000000000FFFF00000100007F:46A0", "0A", True),
-            ("tcp6", "00000000000000000000000001000000:46A0", "0A", False),
-            ("tcp6", "0000000000000000FFFF00000A0200C0:46A0", "0A", False),
-            ("tcp6", "B80D0120000000000000000001000000:46A0", "0A", False),
-            ("tcp6", "00000000000000000000000000000000:46A0", "06", False),
-        ):
-            with self.subTest(table=filename, local=local_addr, state=state), tempfile.TemporaryDirectory() as tmp:
-                remote = "00000000:0000" if filename == "tcp" else "00000000000000000000000000000000:0000"
-                Path(tmp, filename).write_text(f"{header}   0: {local_addr} {remote} {state}\n")
-                result = self.hook(self.default, "preinst", tmp, "INSTALL")
-                if should_reject:
+        class UnrelatedService(http.server.BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with http.server.HTTPServer(("127.0.0.1", 0), UnrelatedService) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = self.hook(self.default, "preinst", tmp, "INSTALL", port=server.server_port)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(b"18080", result.stderr)
                     self.assertFalse(Path(tmp, "data").exists())
-                else:
-                    self.assertEqual(result.returncode, 0, result.stderr)
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+
+    def test_fresh_install_accepts_unused_ipv4_backend(self):
+        with socket.socket() as reserve, tempfile.TemporaryDirectory() as tmp:
+            reserve.bind(("127.0.0.1", 0))
+            result = self.hook(self.default, "preinst", tmp, "INSTALL", port=reserve.getsockname()[1])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_only_dual_stack_wildcard_blocks_ipv4_backend(self):
+        if not socket.has_ipv6:
+            self.skipTest("IPv6 is unavailable")
+        for ipv6_only in (True, False):
+            with self.subTest(ipv6_only=ipv6_only):
+                try:
+                    listener = self.enterContext(socket.socket(socket.AF_INET6))
+                    listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, int(ipv6_only))
+                    listener.bind(("::", 0))
+                    listener.listen()
+                except OSError as exc:
+                    if exc.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.ENOPROTOOPT, errno.EADDRNOTAVAIL):
+                        self.skipTest(f"IPv6 wildcard sockets unavailable: {exc}")
+                    raise
+                port = listener.getsockname()[1]
+                with socket.socket() as reserve, tempfile.TemporaryDirectory() as tmp:
+                    if ipv6_only:
+                        # Reserve the IPv4 port without accepting connections.
+                        reserve.bind(("127.0.0.1", port))
+                    result = self.hook(self.default, "preinst", tmp, "INSTALL", port=port)
+                    if ipv6_only:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        # A service can accept connections without answering HTTP.
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(b"18080", result.stderr)
 
 
 if __name__ == "__main__":
