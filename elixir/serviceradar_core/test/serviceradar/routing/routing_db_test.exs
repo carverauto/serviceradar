@@ -216,7 +216,9 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert live_peer.state == "established"
 
     # Liveness lapse retires BMP claim so stale established row does not block gNMI/SNMP
-    assert {:ok, 1} = Projector.lapse_stale_connections(now: t_lapse, liveness_timeout_seconds: 60)
+    assert {:ok, 1} =
+             Projector.lapse_stale_connections(now: t_lapse, liveness_timeout_seconds: 60)
+
     assert Queries.list_bgp_peers(%{device_uid: router_ip}, telemetry_backend: :cnpg) == []
 
     # Subsequent SNMP observation can now govern current state
@@ -337,7 +339,10 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
              Projector.project_peer_events([ev_up_2_resolved], now: t3, publish: &noop_publish/3)
 
     assert Queries.list_bgp_peers(%{device_uid: router_ip}, telemetry_backend: :cnpg) == []
-    [resolved_peer] = Queries.list_bgp_peers(%{device_uid: resolved_dev}, telemetry_backend: :cnpg)
+
+    [resolved_peer] =
+      Queries.list_bgp_peers(%{device_uid: resolved_dev}, telemetry_backend: :cnpg)
+
     assert resolved_peer.source == "bmp"
     assert resolved_peer.state == "established"
 

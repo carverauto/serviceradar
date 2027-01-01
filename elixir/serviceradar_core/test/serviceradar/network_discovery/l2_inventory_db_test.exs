@@ -77,6 +77,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
              )
 
     vlans_after_stale = Queries.list_vlans(%{device_uid: dev, vlan_id: 100})
+
     assert [%{name: "CORP_V10", status: "active", tagged_ports: [], last_seen_generation: 10}] =
              vlans_after_stale
 

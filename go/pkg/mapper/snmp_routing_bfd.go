@@ -158,9 +158,13 @@ func parseBFDSessionsFromPDUs(
 		}
 	}
 
+	return sortedBFDSessionsWithRemoteIP(raw)
+}
+
+func sortedBFDSessionsWithRemoteIP(raw []BFDSessionSnapshot) []BFDSessionSnapshot {
 	out := make([]BFDSessionSnapshot, 0, len(raw))
 	for _, s := range raw {
-		if net.ParseIP(s.RemoteIP) == nil {
+		if s.RemoteIP == "" {
 			continue
 		}
 		out = append(out, s)

@@ -137,16 +137,19 @@ func parseL2VPNServicesFromPDUs(
 	return services
 }
 
+func upDownState(st int32) string {
+	if st == 1 {
+		return "up"
+	}
+	return snmpStateDown
+}
+
 func collectUpDownMap(pdus []gosnmp.SnmpPDU, base string) map[string]string {
 	out := make(map[string]string, len(pdus))
 	for _, pdu := range pdus {
 		if idx, ok := cutOIDPrefix(pdu.Name, base); ok {
 			if st, ok := pduToInt32(pdu); ok {
-				if st == 1 {
-					out[idx] = "up"
-				} else {
-					out[idx] = snmpStateDown
-				}
+				out[idx] = upDownState(st)
 			}
 		}
 	}
@@ -248,22 +251,14 @@ func appendVPLSServices(
 	for _, pdu := range vplsAdminPDUs {
 		if idx, ok := cutOIDPrefix(pdu.Name, oidVPLSConfigAdminStatus); ok {
 			if st, ok := pduToInt32(pdu); ok {
-				if st == 1 {
-					ensureVPLS(idx).AdminState = "up"
-				} else {
-					ensureVPLS(idx).AdminState = snmpStateDown
-				}
+				ensureVPLS(idx).AdminState = upDownState(st)
 			}
 		}
 	}
 	for _, pdu := range vplsOperPDUs {
 		if idx, ok := cutOIDPrefix(pdu.Name, oidVPLSStatusOperStatus); ok {
 			if st, ok := pduToInt32(pdu); ok {
-				if st == 1 {
-					ensureVPLS(idx).OperState = "up"
-				} else {
-					ensureVPLS(idx).OperState = snmpStateDown
-				}
+				ensureVPLS(idx).OperState = upDownState(st)
 			}
 		}
 	}

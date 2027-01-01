@@ -76,7 +76,10 @@ defmodule ServiceRadar.Routing.Queries do
 
     {clauses, params} =
       {[], [now]}
-      |> maybe_add_sql_eq("s.device_uid", Helpers.blank_to_nil(Helpers.get_param(filters, :device_uid)))
+      |> maybe_add_sql_eq(
+        "s.device_uid",
+        Helpers.blank_to_nil(Helpers.get_param(filters, :device_uid))
+      )
       |> maybe_add_sql_eq("s.state", Helpers.blank_to_nil(Helpers.get_param(filters, :state)))
       |> maybe_add_sql_eq(
         "s.is_flapping",

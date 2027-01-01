@@ -481,11 +481,11 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
           new_dev = canonical_bmp_device_uid(new_join.device_uid, session.router_ip)
 
           next_canonical =
-            if old_dev != new_dev do
+            if old_dev == new_dev do
+              canonical_acc
+            else
               vrf = BgpPrecedence.bmp_vrf(session.peer_distinguisher)
               [{old_dev, vrf, session.peer_ip}, {new_dev, vrf, session.peer_ip} | canonical_acc]
-            else
-              canonical_acc
             end
 
           {count + 1, next_edges, next_canonical}
@@ -494,7 +494,10 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
         end
       end)
 
-    case BgpPrecedence.reconcile_bmp_identities(changed_canonical_identities, repo: Repo, now: now) do
+    case BgpPrecedence.reconcile_bmp_identities(changed_canonical_identities,
+           repo: Repo,
+           now: now
+         ) do
       :ok -> :ok
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -508,8 +511,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
   end
 
   defp canonical_bmp_device_uid(device_uid, _router_ip)
-       when is_binary(device_uid) and device_uid != "",
-       do: device_uid
+       when is_binary(device_uid) and device_uid != "", do: device_uid
 
   defp canonical_bmp_device_uid(_device_uid, router_ip), do: router_ip
 

@@ -287,7 +287,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   defp merge_winner(winner, loser) do
     if rank(winner.source) == rank(loser.source) and
          not is_nil(winner.observed_at) and not is_nil(loser.observed_at) and
-         DateTime.compare(loser.observed_at, winner.observed_at) == :lt do
+         DateTime.before?(loser.observed_at, winner.observed_at) do
       winner
     else
       %{

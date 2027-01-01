@@ -46,8 +46,7 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
 
   defp select_source_deltas(by_source) when is_map(by_source) do
     preferred =
-      ["gnmi", "routing"]
-      |> Enum.find_value([], fn src ->
+      Enum.find_value(["gnmi", "routing"], [], fn src ->
         case Map.get(by_source, src) do
           values when is_list(values) and length(values) >= 2 ->
             values |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12)

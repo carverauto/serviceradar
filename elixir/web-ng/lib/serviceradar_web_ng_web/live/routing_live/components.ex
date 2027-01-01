@@ -115,7 +115,9 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
               <div class="flex items-center gap-2">
                 <span class="font-mono text-xs">{peer.updates_in} / {peer.updates_out}</span>
                 <% lines =
-                  directional_sparklines(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip})) %>
+                  directional_sparklines(
+                    Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip})
+                  ) %>
                 <svg
                   :if={lines}
                   viewBox="0 0 60 20"
@@ -288,7 +290,9 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
             </tr>
             <tr :for={{dom_id, sess} <- @sessions} id={dom_id} class="hover:bg-sr-line/20 transition">
               <td class="px-4 py-3 font-mono text-xs">{sess.device_uid}</td>
-              <td class="px-4 py-3 font-mono text-xs">{non_blank_or_dash(Map.get(sess, :local_ip))}</td>
+              <td class="px-4 py-3 font-mono text-xs">
+                {non_blank_or_dash(Map.get(sess, :local_ip))}
+              </td>
               <td class="px-4 py-3 font-mono text-xs">{sess.remote_ip}</td>
               <td class="px-4 py-3 font-mono text-xs">{sess.interface_name}</td>
               <td class="px-4 py-3">
@@ -445,11 +449,10 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
 
   defp address_family_labels(_), do: []
 
-  defp directional_sparklines(%{in: in_vals, out: out_vals})
-       when is_list(in_vals) and is_list(out_vals) do
+  defp directional_sparklines(%{in: in_vals, out: out_vals}) when is_list(in_vals) and is_list(out_vals) do
     all =
-      (if(length(in_vals) >= 2, do: in_vals, else: []) ++
-         if(length(out_vals) >= 2, do: out_vals, else: []))
+      if(length(in_vals) >= 2, do: in_vals, else: []) ++
+        if(length(out_vals) >= 2, do: out_vals, else: [])
 
     if all == [] do
       nil

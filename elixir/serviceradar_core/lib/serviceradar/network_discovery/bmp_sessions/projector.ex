@@ -386,7 +386,9 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
           devices =
             deleted_rows
-            |> Enum.map(fn {dev, if_uid, asn, _router_ip, _rd, _peer_ip} -> {dev, if_uid, asn} end)
+            |> Enum.map(fn {dev, if_uid, asn, _router_ip, _rd, _peer_ip} ->
+              {dev, if_uid, asn}
+            end)
             |> devices_with_retired_edges()
 
           {count, devices}
@@ -788,8 +790,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   defp canonical_bmp_device_uid(device_uid, _router_ip)
-       when is_binary(device_uid) and device_uid != "",
-       do: device_uid
+       when is_binary(device_uid) and device_uid != "", do: device_uid
 
   defp canonical_bmp_device_uid(_device_uid, router_ip), do: router_ip
 
@@ -921,13 +922,13 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     prev_canonical = canonical_bmp_device_uid(prev_device_uid, event.router_ip)
     new_canonical = canonical_bmp_device_uid(join.device_uid, event.router_ip)
 
-    if prev_canonical != new_canonical do
+    if prev_canonical == new_canonical do
+      :ok
+    else
       reconcile_bmp_canonical_peers(
         [{prev_device_uid, event.router_ip, event.peer_distinguisher, event.peer_ip}],
         now
       )
-    else
-      :ok
     end
   end
 
