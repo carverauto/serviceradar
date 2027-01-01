@@ -3,10 +3,11 @@
 - [ ] 1.2 Add Ash resources (`AshStateMachine` + `AshOban` on `NcmSnapshotRun`, `Ash.Policy.Authorizer` RBAC on all resources) and idempotent seeders for built-in vendor syslog change-detection patterns and the 6 canned diagnostics.
 - [ ] 1.3 Add monthly partition maintenance worker and configurable retention pruning for `network_config_captures`, `ncm_snapshot_runs`, and `ncm_diagnostic_results`.
 
-## 2. 100k-Scale Fleet Scheduler & Unchanged Fast Path
-- [ ] 2.1 Implement cursor-paged, `(partition_id, agent_id)`-sharded `FleetSnapshotScheduler` with windowed deterministic jitter, `Oban.insert_all` batching, and per-agent / per-group concurrency pacing.
-- [ ] 2.2 Implement content-addressed unchanged fast path in `Ncm.Ingest` (skip downparser stanza re-extraction, stanza writes, and unchanged compliance re-runs when `sha256` matches latest revision).
-- [ ] 2.3 Add scale benchmark and load-simulation tests validating 100,000-device keyset fan-out bounded memory and unchanged-snapshot write amplification.
+## 2. 100k-Scale Fleet Batching, Concurrency & Unchanged Fast Path
+- [ ] 2.1 Implement NCM Fleet Execution Settings (`batch_size_per_agent`, `max_concurrent_tasks_per_agent`, `max_concurrent_tasks_fleet`, `inter_batch_delay_seconds`, `batch_failure_abort_threshold_pct`) with global defaults, per-agent overrides, and per-task overrides, synced into `serviceradar-ncm-chasm` `Configure` RPC.
+- [ ] 2.2 Implement cursor-paged, `(partition_id, agent_id)`-sharded batched fleet dispatcher (`FleetSnapshotScheduler` + shared multi-device batch runner for snapshots, command scripts, diagnostics, syslog pushes, and bulk save-to-startup) with windowed jitter, `Oban.insert_all` chunking, and mutating-batch failure circuit breaker.
+- [ ] 2.3 Implement content-addressed unchanged fast path in `Ncm.Ingest` (skip downparser stanza re-extraction, stanza writes, and unchanged compliance re-runs when `sha256` matches latest revision).
+- [ ] 2.4 Add scale benchmark and load-simulation tests validating 100,000-device keyset batched fan-out bounded memory, per-agent batch limits, circuit-breaker pause behavior, and unchanged-snapshot write amplification.
 
 ## 3. Startup-vs-Running Drift & Single-Session Sidecar Pipelining
 - [ ] 3.1 Add `canonical_hash(vendor, body)` in `rust/network-config-downparser` (ignoring volatile timestamp/header comments across IOS/NX-OS/EOS/Junos/SR Linux/RouterOS) and expose via `network_config_nif`.

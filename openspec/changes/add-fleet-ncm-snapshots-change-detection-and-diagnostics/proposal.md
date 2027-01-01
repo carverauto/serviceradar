@@ -6,8 +6,9 @@ Enterprise network operators managing 100,000+ routers, switches, and firewalls 
 
 ## What Changes
 
-- **100k+ Device Fleet Snapshot Orchestration**:
-  - Add cursor-paged, partition- and agent-sharded SRQL fan-out (`FleetSnapshotScheduler`) with configurable nightly execution windows, deterministic jitter, per-agent in-flight session caps, and per-site/device-group rate limits so 100,000+ devices snapshot reliably without exhausting control-plane memory, DB pools, or AAA/TACACS+ servers.
+- **100k+ Device Fleet Batching & Concurrency Controls (All NCM Device Tasks)**:
+  - Add configurable batch execution and concurrency controls in **NCM Settings UI** and API (global defaults, per-agent overrides, and per-job/profile overrides) governing **all** multi-device NCM tasks (snapshots, command scripts, diagnostics, syslog pushes, and bulk save-to-startup remediations): `batch_size_per_agent` (default `100` devices per batch per agent), `max_concurrent_tasks_per_agent` (equivalent to OpenText NA's per-core concurrent task cap, default `50`, configurable e.g. `1..250`), `max_concurrent_tasks_fleet` (optional global ceiling across all agents), `inter_batch_delay_seconds` (optional AAA/WAN cooldown between batches), and `batch_failure_abort_threshold_pct` (optional canary circuit breaker pausing mutating fleet rollouts when a batch exceeds the failure ratio).
+  - Add cursor-paged, partition- and agent-sharded SRQL fan-out (`FleetSnapshotScheduler`) with configurable nightly execution windows, deterministic jitter, and batched dispatch waves so 100,000+ devices execute reliably without exhausting control-plane memory, DB pools, or AAA/TACACS+ servers.
   - Add a content-addressed unchanged fast path: when `sha256` matches the latest stored revision for `(device_uid, config_kind)`, skip Rust stanza re-parsing, stanza re-insertion, and unchanged compliance re-evaluation, recording only a lightweight verification capture row.
   - Partition high-volume chronological NCM tables (`network_config_captures`, `ncm_snapshot_runs`, `ncm_diagnostic_results`) by time with configurable retention policies, and harden `serviceradar-ncm-chasm` for single-session snapshot pipelining (capturing running + startup + diagnostics in one SSH/gNMI session) and bounded WAL/sidecar journaling.
 - **Composite Device Snapshots & Startup-vs-Running Drift**:

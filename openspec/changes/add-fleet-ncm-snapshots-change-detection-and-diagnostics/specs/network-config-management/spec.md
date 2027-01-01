@@ -1,12 +1,16 @@
 ## ADDED Requirements
 
-### Requirement: 100k-Device Fleet Snapshot Scheduling and Unchanged Fast Path
-The system MUST schedule and execute fleet-wide NCM snapshots across 100,000+ managed devices using cursor-paged, agent-sharded fan-out with windowed jitter, per-agent concurrency limits, and a content-addressed unchanged fast path.
+### Requirement: 100k-Device Fleet Snapshot Scheduling, Per-Agent Batching, and Unchanged Fast Path
+The system MUST execute all multi-device NCM tasks (scheduled/on-demand snapshots, command scripts, diagnostics, syslog pushes, and bulk save-to-startup operations) across 100,000+ managed devices using cursor-paged, agent-sharded batched dispatch with Settings-configurable per-agent batch size, per-agent concurrency cap, optional fleet-wide concurrency ceiling, inter-batch delay, and mutating-task batch failure circuit breaker, and MUST use a content-addressed unchanged fast path for snapshots.
 The scheduler MUST NOT materialize the full matched device cohort in memory at once, and MUST skip stanza re-parsing, stanza re-insertion, and unchanged compliance re-evaluation when a captured configuration's `sha256` hash matches the device's latest stored revision for that `config_kind`.
 
-#### Scenario: Nightly 100k-device fleet snapshot distributes load without memory or DB write storms
-- **WHEN** a nightly Snapshot Profile matching 100,000 devices across 40 edge agents starts with a 4-hour window
-- **THEN** Core streams matching `device_uid`s in bounded keyset pages, shards dispatches by `(partition_id, agent_id)` with deterministic jitter across the 4-hour window, enforces per-agent max-in-flight session caps, and for unchanged configs writes only a lightweight chronological capture verification row referencing the existing `revision_id` without re-parsing stanzas
+#### Scenario: Nightly 100k-device fleet snapshot executes in configurable per-agent batches without memory or DB write storms
+- **WHEN** a nightly Snapshot Profile matching 100,000 devices across 40 edge agents starts with Settings configured to `batch_size_per_agent: 100` and `max_concurrent_tasks_per_agent: 50` over a 4-hour window
+- **THEN** Core streams matching `device_uid`s in bounded keyset pages, dispatches at most 100 queued devices per active batch per agent with at most 50 concurrent sessions on each `serviceradar-ncm-chasm` sidecar, advances to the next batch as active batches drain, and for unchanged configs writes only a lightweight chronological capture verification row referencing the existing `revision_id` without re-parsing stanzas
+
+#### Scenario: Mutating fleet command script or syslog push pauses on batch failure circuit breaker
+- **WHEN** an operator launches a fleet Command Script or Syslog Push across 5,000 devices with `batch_size_per_agent: 100` and `batch_failure_abort_threshold_pct: 20` and 25 devices in an agent's first batch fail
+- **THEN** Core halts dispatching subsequent batches for that fleet job, marks the job `paused_on_failure_threshold` with failure diagnostics, and awaits an explicit operator resume or abort action
 
 #### Scenario: High-volume NCM snapshot and diagnostic history uses time partitioning
 - **WHEN** snapshot runs, capture verification records, and diagnostic results accumulate over multiple months
