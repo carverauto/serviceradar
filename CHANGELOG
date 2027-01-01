@@ -1,3 +1,43 @@
+# ServiceRadar v1.16.12
+
+This patch release enables attested Kubernetes collector enrollment by default
+in the Helm chart (with a dedicated port 4004 internal HTTPS/mTLS listener on
+`web-ng`, `serverAuth` EKU and namespace SANs for Kubernetes `log-collector`,
+and `nats.certificateAuthorization.enabled: true`), rolls out forward-only
+RFC 9562 UUIDv7 across Elixir Tier-1 resources, random `sr:<uuid>` device IDs,
+Go, and Rust generators (bumping `bmp-collector` to `0.1.1` and `otel-collector`
+to `0.1.38`), and includes 95th-percentile traffic and power accounting with
+vector PDF statements, NOC dashboards, and optical DOM hardware health
+monitoring.
+
+## Highlights since v1.16.11
+
+- **Kubernetes collector enrollment enabled by default:** Add an internal HTTPS
+  + optional-mTLS Bandit listener (`ServiceRadarWebNG.CollectorEnrollmentListener`
+  on port `4004`) to `web-ng` for attested enrollment and mTLS renewal, emit
+  `serverAuth` EKU and namespace DNS/IP SANs for Kubernetes `:log_collector`
+  certs so OTLP/gRPC `:4317` stays intact, wire `SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE`,
+  fix the attestation policy `bindings` key and CLI args, gate
+  `flow-collector-bootstrap` to `legacy_static`, and flip Helm defaults to
+  `collectors.enrollment.mode: enrolled` and
+  `nats.certificateAuthorization.enabled: true` (#8379).
+- **Forward-only RFC 9562 UUIDv7 across Elixir, Go, and Rust:** Convert 84
+  Tier-1 high-write Ash resources to `uuid_v7_primary_key` (with zero DDL
+  migrations), convert 102 non-secret Elixir generators and 4 random `sr:<uuid>`
+  device ID generators to `Ash.UUIDv7.generate()` (preserving OAuth boundaries
+  and deterministic hash/UUIDv5 IDs), switch 4 runtime SQL `gen_random_uuid()`
+  sites to `platform.uuid_generate_v7()`, and migrate 6 Go plus remaining Rust
+  (`bmp-collector`, `otel-addon`) non-test generators to UUIDv7 while bumping
+  `bmp-collector` (`0.1.1`) and `otel-collector` (`0.1.38`) native add-ons
+  (#8382, #8380).
+- **Traffic and power accounting plus NOC dashboards:** Add 95th-percentile
+  traffic billing, power accounting, vector PDF statements, and NOC dashboards
+  (#8362).
+- **Optical DOM monitoring and hardware health:** Add optical DOM telemetry,
+  SNMP hardware inventory walks, and overview parity (#8373).
+- **Fleet NCM telemetry writer docs:** Update Fleet NCM documentation to reflect
+  `rust/telemetry-writer` ownership (#8376).
+
 # ServiceRadar v1.16.11
 
 This patch release adds least-privilege `CAP_NET_BIND_SERVICE` runtime support
