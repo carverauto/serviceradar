@@ -109,7 +109,12 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
                to_string(remote_ip || ""), to_string(if_name || "")}
 
             if MapSet.member?(key_set, exact_key) do
-              Map.update(acc, exact_key, zero_period_counts(), &add_period_counts(&1, period_vals))
+              Map.update(
+                acc,
+                exact_key,
+                zero_period_counts(),
+                &add_period_counts(&1, period_vals)
+              )
             else
               acc
             end

@@ -153,8 +153,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
     deduped =
       Enum.uniq_by(rows, fn r ->
         {to_string(get_val(r, :vrf, "default") || "default"),
-         to_string(get_val(r, :ip_address, "") || ""),
-         to_string(get_val(r, :if_name, "") || "")}
+         to_string(get_val(r, :ip_address, "") || ""), to_string(get_val(r, :if_name, "") || "")}
       end)
 
     exec_chunked_insert(

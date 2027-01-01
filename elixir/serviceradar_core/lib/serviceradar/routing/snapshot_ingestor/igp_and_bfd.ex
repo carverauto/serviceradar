@@ -356,8 +356,12 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
        when (local_ip == "" or remote_ip == "") and is_integer(local_disc) and local_disc > 0 do
     candidate =
       case Map.get(prior_by_disc, {vrf, if_name, local_disc}) do
-        {_, _, _} = hit -> hit
-        :ambiguous -> nil
+        {_, _, _} = hit ->
+          hit
+
+        :ambiguous ->
+          nil
+
         nil ->
           case Map.get(prior_by_disc, {vrf, local_disc}) do
             {_, _, _} = hit -> hit

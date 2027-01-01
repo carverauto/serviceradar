@@ -1315,9 +1315,13 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         }
       ]
 
-      timelines = Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+      timelines =
+        Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
 
-      assert Map.fetch!(timelines, {"sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"}) ==
+      assert Map.fetch!(
+               timelines,
+               {"sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"}
+             ) ==
                [
                  %{period: "1h", up: 0, down: 0, flaps: 0},
                  %{period: "24h", up: 0, down: 0, flaps: 0},
