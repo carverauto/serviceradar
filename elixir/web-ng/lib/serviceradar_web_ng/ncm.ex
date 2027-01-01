@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNG.Ncm do
 
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadar.Identity.RBAC.Catalog, as: RBACCatalog
+  alias ServiceRadarWebNG.Ncm.Credentials
   alias ServiceRadarWebNG.Ncm.Executions
   alias ServiceRadarWebNG.Ncm.Queries
 
@@ -39,6 +40,13 @@ defmodule ServiceRadarWebNG.Ncm do
   defdelegate resume_execution(scope, id), to: Executions
   defdelegate cancel_execution(scope, id), to: Executions
   defdelegate restore_revision(scope, revision_id, device_uid), to: Executions
+  defdelegate normalize_generic_kind(kind), to: Executions
+
+  defdelegate effective_credential_for_device(scope, device_uid, opts \\ []), to: Credentials
+  defdelegate test_device_access(scope, device_uid, opts \\ []), to: Credentials
+
+  defdelegate create_device_credential_override(scope, device_uid, attrs, opts \\ []),
+    to: Credentials
 
   @spec authorize(term(), String.t() | nil) :: :ok | {:error, :forbidden}
   def authorize(_, nil), do: {:error, :forbidden}

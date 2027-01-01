@@ -1,28 +1,26 @@
 defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
   @moduledoc """
-  Builds sealed NCM return commands from snapshotted templates and unified CNPG
-  credentials, persists phase checkpoints with deterministic `return_id`, and
-  dispatches through `ReturnDispatcher` with bounded per-phase retries.
+  Persists phase checkpoints with deterministic `return_id`, guards active
+  execution window deadlines (including indeterminate PubAck timeouts), and
+  dispatches sealed commands built by `CommandBuilder` through
+  `ReturnDispatcher`.
   """
 
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.NetworkConfig.ChasmCompiler
-  alias ServiceRadar.NetworkConfig.CredentialResolver
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Orchestrator.CommandBuilder
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
-  alias ServiceRadar.NetworkConfig.Revision
-  alias ServiceRadar.NetworkConfig.TargetResolver
 
-  require Ash.Query
   require Logger
 
   @max_dispatch_attempts 3
 
   def preview_command(%NcmExecution{} = execution, %NcmExecutionTarget{} = target, opts) do
-    with {:ok, assignment} <- resolve_assignment(execution, target, opts),
-         {:ok, command, _deadline} <- build_command(execution, target, assignment, opts) do
+    with {:ok, assignment} <- CommandBuilder.resolve_assignment(execution, target, opts),
+         {:ok, command, _deadline, _cred_meta} <-
+           CommandBuilder.build_command(execution, target, assignment, opts) do
       {:ok, command}
     end
   end
@@ -40,7 +38,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     meta =
       target.metadata
       |> Kernel.||(%{})
-      |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
+      |> Map.drop([
+        "dispatched_return_id",
+        "maybe_dispatched_return_id",
+        "attempt_deadline_at",
+        "credential_rule_id",
+        "credential_remaining_fallbacks",
+        "tried_credential_rule_ids"
+      ])
       |> Map.merge(%{
         "expected_operation" => op,
         "config_kind" => TargetLifecycle.config_kind_for(execution, target),
@@ -92,7 +97,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     already_dispatched? = get_in(target.metadata || %{}, ["dispatched_return_id"]) == return_id
     possibly_dispatched? = possibly_dispatched?(target, return_id)
     now = DateTime.utc_now()
-    active_deadline = if already_dispatched?, do: parse_attempt_deadline(target.metadata)
+
+    # Honor the original execution window deadline for both confirmed and
+    # indeterminate (maybe_dispatched) publishes so a slow still-running script
+    # cannot overlap with a retry or concurrent rollback return_id.
+    active_deadline =
+      if already_dispatched? or possibly_dispatched?,
+        do: parse_attempt_deadline(target.metadata)
 
     with {:ok, fresh_execution} <- NcmExecution.get_by_id(execution.id, actor: actor) do
       cond do
@@ -151,10 +162,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
   defp perform_dispatch(exec, target, return_id, attempt, dispatcher, actor, opts) do
     prior_possibly_dispatched? = possibly_dispatched?(target, return_id)
 
-    with {:ok, assignment} <- tag_err(resolve_assignment(exec, target, opts), :pre),
-         {:ok, command, deadline} <- tag_err(build_command(exec, target, assignment, opts), :pre),
+    with {:ok, assignment} <- tag_err(CommandBuilder.resolve_assignment(exec, target, opts), :pre),
+         {:ok, command, deadline, cred_meta} <-
+           tag_err(CommandBuilder.build_command(exec, target, assignment, opts), :pre),
          meta =
-           Map.merge(target.metadata || %{}, %{
+           (target.metadata || %{})
+           |> Map.merge(cred_meta)
+           |> Map.merge(%{
              "agent_id" => assignment.agent_id,
              "addon_instance" => assignment.addon_instance,
              "expected_operation" => command.operation,
@@ -189,20 +203,41 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
           attempt,
           reason,
           prior_possibly_dispatched?,
+          false,
           actor,
           opts
         )
 
       {:error, {:pub, persisted}, reason} ->
-        possibly_published? = prior_possibly_dispatched? or not definite_unpublish_error?(reason)
-        handle_dispatch_error(exec, persisted, attempt, reason, possibly_published?, actor, opts)
+        current_possibly_published? = not definite_unpublish_error?(reason)
+        possibly_published? = prior_possibly_dispatched? or current_possibly_published?
+
+        handle_dispatch_error(
+          exec,
+          persisted,
+          attempt,
+          reason,
+          possibly_published?,
+          current_possibly_published?,
+          actor,
+          opts
+        )
     end
   end
 
   defp tag_err({:error, reason}, tag), do: {:error, tag, reason}
   defp tag_err(other, _tag), do: other
 
-  defp handle_dispatch_error(exec, target, attempt, reason, possibly_published?, actor, opts) do
+  defp handle_dispatch_error(
+         exec,
+         target,
+         attempt,
+         reason,
+         possibly_published?,
+         current_possibly_published?,
+         actor,
+         opts
+       ) do
     Logger.warning("NCM target dispatch failed",
       target_id: target.id,
       phase: target.state,
@@ -210,38 +245,64 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       reason: inspect(reason)
     )
 
-    if TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts do
-      allow_rollback? = target.state != :executing or possibly_published?
+    existing_meta = target.metadata || %{}
+    existing_deadline = parse_attempt_deadline(existing_meta)
 
-      TargetLifecycle.terminate_target_failure(
-        exec,
-        target,
-        inspect(reason),
-        nil,
-        actor,
-        Keyword.put(opts, :allow_rollback?, allow_rollback?)
-      )
-    else
-      base_meta =
-        (target.metadata || %{})
-        |> Map.delete("attempt_deadline_at")
-        |> Map.put("phase_attempt", attempt)
+    preserve_window? =
+      current_possibly_published? and not is_nil(existing_deadline) and
+        DateTime.before?(DateTime.utc_now(), existing_deadline)
 
-      retry_meta =
-        if possibly_published?,
-          do: Map.put(base_meta, "maybe_dispatched_return_id", target.return_id),
-          else: Map.delete(base_meta, "maybe_dispatched_return_id")
+    cond do
+      preserve_window? ->
+        retry_meta =
+          existing_meta
+          |> Map.put("phase_attempt", attempt)
+          |> Map.put("maybe_dispatched_return_id", target.return_id)
 
-      _ =
-        NcmExecutionTarget.record_dispatch(
+        _ =
+          NcmExecutionTarget.record_dispatch(
+            target,
+            %{metadata: retry_meta, next_run_at: existing_deadline},
+            actor: actor
+          )
+
+        {:error, reason}
+
+      TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts ->
+        allow_rollback? = target.state != :executing or possibly_published?
+
+        TargetLifecycle.terminate_target_failure(
+          exec,
           target,
-          %{metadata: retry_meta, next_run_at: DateTime.shift(DateTime.utc_now(), second: 30)},
-          actor: actor
+          inspect(reason),
+          nil,
+          actor,
+          Keyword.put(opts, :allow_rollback?, allow_rollback?)
         )
 
-      {:error, reason}
+      true ->
+        retry_meta =
+          existing_meta
+          |> Map.delete("attempt_deadline_at")
+          |> Map.put("phase_attempt", attempt)
+          |> maybe_put_maybe_dispatched(possibly_published?, target.return_id)
+
+        _ =
+          NcmExecutionTarget.record_dispatch(
+            target,
+            %{metadata: retry_meta, next_run_at: DateTime.shift(DateTime.utc_now(), second: 30)},
+            actor: actor
+          )
+
+        {:error, reason}
     end
   end
+
+  defp maybe_put_maybe_dispatched(meta, true, return_id),
+    do: Map.put(meta, "maybe_dispatched_return_id", return_id)
+
+  defp maybe_put_maybe_dispatched(meta, false, _return_id),
+    do: Map.delete(meta, "maybe_dispatched_return_id")
 
   defp possibly_dispatched?(target, return_id) when is_binary(return_id) and return_id != "" do
     meta = target.metadata || %{}
@@ -298,218 +359,6 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     end
   end
 
-  defp resolve_assignment(execution, target, opts) do
-    ctx = %{
-      device_uid: target.device_uid,
-      agent_id:
-        Keyword.get(opts, :agent_id) || get_in(execution.metadata || %{}, ["agent_id"]) ||
-          get_in(target.metadata || %{}, ["agent_id"]),
-      addon_instance:
-        Keyword.get(opts, :addon_instance) ||
-          get_in(execution.metadata || %{}, ["addon_instance"]) ||
-          get_in(target.metadata || %{}, ["addon_instance"])
-    }
-
-    TargetResolver.resolve_addon_assignment(ctx, opts)
-  end
-
-  defp build_command(execution, target, assignment, opts) do
-    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
-    return_id = target.return_id
-
-    op =
-      TargetLifecycle.expected_operation_for(execution.kind, target.state, target.metadata || %{})
-
-    cfg_kind = TargetLifecycle.config_kind_for(execution, target)
-
-    cred_ctx = %{
-      device_uid: target.device_uid,
-      agent_id: assignment.agent_id,
-      gateway_id: get_in(target.metadata || %{}, ["gateway_id"]),
-      partition: get_in(target.metadata || %{}, ["partition"]),
-      pool_id: get_in(target.metadata || %{}, ["pool_id"]),
-      port: get_in(execution.metadata || %{}, ["port"]) || 22,
-      operation: op,
-      purpose: get_in(execution.metadata || %{}, ["credential_purpose"]),
-      credential_rule_id: get_in(execution.metadata || %{}, ["credential_rule_id"])
-    }
-
-    with {:ok, creds} <- CredentialResolver.resolve_for_target(cred_ctx, opts),
-         {:ok, secret_vars} <- decrypt_secret_variables(execution, actor),
-         {:ok, op_payload, runtime_vars, runtime_secrets} <-
-           build_operation_payload(execution, target, op, secret_vars, actor),
-         {:ok, sealed} <-
-           seal_command_secrets(assignment, return_id, creds, runtime_secrets, opts) do
-      timeout_seconds =
-        positive_int_or(
-          Map.get(op_payload, :timeout_seconds),
-          TargetLifecycle.effective_timeout_seconds(execution, target)
-        )
-
-      window_sec = TargetLifecycle.dispatch_window_seconds(timeout_seconds)
-      attempt_deadline = DateTime.shift(DateTime.utc_now(), second: window_sec)
-      latest_start_unix = DateTime.to_unix(attempt_deadline) - timeout_seconds
-
-      cmd =
-        %{
-          return_id: return_id,
-          operation: op,
-          device_uid: target.device_uid,
-          host: target.host,
-          port: creds.port,
-          transport: "ssh",
-          config_kind: cfg_kind,
-          vendor_syntax: target.vendor_syntax,
-          ssh_host_key_policy: creds.ssh_host_key_policy,
-          expected_host_key: creds.expected_host_key,
-          expires_at_unix: latest_start_unix,
-          variables: runtime_vars,
-          sealed_secrets: sealed
-        }
-        |> Map.merge(op_payload)
-        |> maybe_put_timeout(timeout_seconds)
-
-      with :ok <- ReturnDispatcher.validate_payload_size(cmd) do
-        {:ok, cmd, attempt_deadline}
-      end
-    end
-  end
-
-  defp build_operation_payload(execution, target, "backup", _secret_vars, _actor) do
-    cfg_kind = TargetLifecycle.config_kind_for(execution, target)
-
-    with :ok <- ChasmCompiler.validate_config_kind(target.vendor_syntax, cfg_kind) do
-      {:ok, %{}, %{}, %{}}
-    end
-  end
-
-  defp build_operation_payload(execution, target, "diagnostic", secret_vars, _actor) do
-    with {:ok, diag} <- load_snapshot(execution, "ncm-diagnostic", 60),
-         {:ok, compiled} <-
-           ChasmCompiler.compile_diagnostic(
-             diag.cli_template,
-             diag.variables,
-             target.vendor_syntax,
-             Map.merge(execution.runtime_variables || %{}, secret_vars),
-             name: diag.name,
-             timeout_seconds: diag.timeout_seconds
-           ) do
-      {:ok, %{fsm_json: compiled.fsm_json, timeout_seconds: diag.timeout_seconds},
-       compiled.variables, compiled.secret_variables}
-    end
-  end
-
-  defp build_operation_payload(execution, target, "script", secret_vars, _actor) do
-    with {:ok, script} <- load_snapshot(execution, "ncm-command-script", 90),
-         {:ok, compiled} <-
-           ChasmCompiler.compile_script(
-             script.cli_template,
-             script.variables,
-             target.vendor_syntax,
-             Map.merge(execution.runtime_variables || %{}, secret_vars),
-             name: script.name,
-             timeout_seconds: script.timeout_seconds
-           ) do
-      {:ok, %{fsm_json: compiled.fsm_json, timeout_seconds: script.timeout_seconds},
-       compiled.variables, compiled.secret_variables}
-    end
-  end
-
-  defp build_operation_payload(execution, target, "rollback", _secret_vars, actor) do
-    rev_id =
-      if target.state == :rolling_back do
-        target.pre_revision_id
-      else
-        execution.restore_revision_id
-      end
-
-    with true <- is_binary(rev_id) and rev_id != "",
-         {:ok, %Revision{body: body, device_uid: rev_device_uid}} <-
-           Revision.get_by_id(rev_id, actor: actor),
-         :ok <- ensure_revision_device_matches(rev_device_uid, target.device_uid),
-         :ok <- ChasmCompiler.validate_restore(target.vendor_syntax, body) do
-      sha = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
-      compressed = :zlib.gzip(body)
-
-      {:ok, %{restore_body_gzip_b64: Base.encode64(compressed), restore_body_sha256: sha}, %{},
-       %{}}
-    else
-      false -> {:error, :missing_restore_revision_id}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp load_snapshot(execution, default_name, default_timeout) do
-    case get_in(execution.metadata || %{}, ["template_snapshot"]) do
-      %{"cli_template" => tpl} = snap when is_binary(tpl) ->
-        {:ok,
-         %{
-           name: snap["name"] || default_name,
-           cli_template: tpl,
-           variables: snap["variables"] || [],
-           timeout_seconds: positive_int_or(snap["timeout_seconds"], default_timeout)
-         }}
-
-      _ ->
-        {:error, :missing_template_snapshot}
-    end
-  end
-
-  defp ensure_revision_device_matches(rev_uid, target_uid) when rev_uid == target_uid, do: :ok
-
-  defp ensure_revision_device_matches(rev_uid, target_uid),
-    do: {:error, {:revision_device_mismatch, rev_uid, target_uid}}
-
-  defp seal_command_secrets(assignment, return_id, creds, runtime_secrets, opts) do
-    key_b64 = Keyword.get(opts, :envelope_key_b64) || assignment.envelope_key_b64
-
-    bundle = %{
-      "username" => creds.username || "",
-      "password" => creds.password || "",
-      "private_key_pem" => creds.private_key_pem || "",
-      "secret_variables" => runtime_secrets || %{}
-    }
-
-    ReturnDispatcher.seal_secrets(key_b64, return_id, bundle)
-  end
-
-  defp decrypt_secret_variables(execution, actor) do
-    query =
-      NcmExecution
-      |> Ash.Query.filter(id == ^execution.id)
-      |> Ash.Query.load(:secret_variables)
-
-    case Ash.read_one(query, actor: actor) do
-      {:ok, nil} ->
-        {:error, {:secret_variables_decrypt_failed, :execution_not_found}}
-
-      {:ok, %NcmExecution{secret_variables: nil}} ->
-        {:ok, %{}}
-
-      {:ok, %NcmExecution{secret_variables: raw}} when is_binary(raw) ->
-        case Jason.decode(raw) do
-          {:ok, decoded} when is_map(decoded) -> {:ok, decoded}
-          _ -> {:error, :invalid_secret_variables_json}
-        end
-
-      {:ok, %NcmExecution{}} ->
-        {:error, :invalid_secret_variables_json}
-
-      {:error, reason} ->
-        {:error, {:secret_variables_decrypt_failed, reason}}
-    end
-  rescue
-    error -> {:error, {:secret_variables_decrypt_failed, Exception.message(error)}}
-  end
-
-  defp maybe_put_timeout(map, sec) when is_integer(sec) and sec > 0,
-    do: Map.put(map, :timeout_seconds, sec)
-
-  defp maybe_put_timeout(map, _), do: map
-
   defp definite_unpublish_error?({:jetstream, _}), do: true
   defp definite_unpublish_error?(reason), do: TargetLifecycle.permanent_dispatch_error?(reason)
-
-  defp positive_int_or(val, _fallback) when is_integer(val) and val > 0, do: val
-  defp positive_int_or(_val, fallback), do: fallback
 end

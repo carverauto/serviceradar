@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
     socket
     |> assign(:loading, true)
+    |> maybe_load_effective_credential()
     |> start_async({:ncm_load, tab}, fn ->
       case tab do
         "backups" ->
@@ -324,6 +325,64 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized")}
+    end
+  end
+
+  def maybe_load_effective_credential(
+        %{assigns: %{device_uid: uid, current_scope: scope, effective_credential: current}} = socket
+      )
+      when is_binary(uid) and uid != "" and (is_nil(current) or (is_tuple(current) and elem(current, 0) == :error)) do
+    start_async(socket, :ncm_effective_credential, fn ->
+      Ncm.effective_credential_for_device(scope, uid)
+    end)
+  end
+
+  def maybe_load_effective_credential(socket), do: socket
+
+  def reload_effective_credential(socket) do
+    socket
+    |> assign(:effective_credential, nil)
+    |> maybe_load_effective_credential()
+  end
+
+  def handle_test_access(device_uid, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "ncm.diagnostics.run") do
+      case Ncm.test_device_access(scope, device_uid) do
+        {:ok, %{execution: exec}} ->
+          {:noreply,
+           socket
+           |> put_flash(:info, "Queued access test #{String.slice(to_string(exec.id), 0, 8)}")
+           |> assign(:active_tab, "executions")
+           |> load_tab_async("executions")}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Access test failed: #{Forms.format_error(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires ncm.diagnostics.run permission")}
+    end
+  end
+
+  def handle_save_credential_override(params, socket) do
+    scope = socket.assigns.current_scope
+    device_uid = socket.assigns.device_uid
+
+    if RBAC.can?(scope, "settings.credentials.manage") and is_binary(device_uid) do
+      case Ncm.create_device_credential_override(scope, device_uid, params) do
+        {:ok, _rule} ->
+          {:noreply,
+           socket
+           |> assign(:show_override_form, false)
+           |> put_flash(:info, "Device-specific credential override saved")
+           |> reload_effective_credential()}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, "Failed to save override: #{Forms.format_error(reason)}")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Requires settings.credentials.manage permission")}
     end
   end
 

@@ -78,7 +78,7 @@ func (e *executor) runLiteralRestore(
 
 	capture := newSessionCapture(conn)
 	buf := newSessionBuffer(ctx, capture, e.clock)
-	sp, err := probeSessionPrompt(ctx, buf, req.VendorSyntax, profile, e.clock, req.TimeoutSeconds)
+	_, sp, err := probeSessionPrompt(ctx, buf, req.VendorSyntax, profile, e.clock, req.TimeoutSeconds)
 	if err != nil {
 		return failedRestoreResult(req, conn.hostKeySHA256, err, "", creds)
 	}
@@ -163,8 +163,23 @@ func buildJunosOverrideMachine(
 			SendInitial: "\n",
 			CaseMode:    chasm.CaseModeSequence,
 			Cases: []*chasm.Case{
-				{Regexp: sp.opRegex, Send: profile.DisablePage + "\n"},
-				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n"},
+				{Regexp: sp.opRegex, Send: "\n"},
+				{Regexp: sp.opRegex, Send: profile.DisablePage + "\n", Goto: "VerifyDisablePage"},
+			},
+		},
+		{
+			Name:     "VerifyDisablePage",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
+				errCase("device reported CLI error disabling paging"),
+				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "EnterConfigLoad"},
+			},
+		},
+		{
+			Name:     "EnterConfigLoad",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
+				errCase("device reported CLI error entering configuration mode"),
 				{
 					Regexp: sp.cfgRegex,
 					Send:   "load override terminal\n{{{V.RestoreBody.Value}}}\x04",

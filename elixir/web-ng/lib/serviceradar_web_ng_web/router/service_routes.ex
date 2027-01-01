@@ -220,6 +220,9 @@ defmodule ServiceRadarWebNGWeb.Router.ServiceRoutes do
       get("/compliance/packs", NcmController, :list_compliance_packs)
       post("/compliance/packs", NcmController, :create_compliance_pack)
       get("/compliance/results", NcmController, :list_compliance_results)
+      get("/devices/:device_uid/effective-credential", NcmCredentialController, :effective_credential)
+      post("/devices/:device_uid/test-access", NcmCredentialController, :test_access)
+      post("/devices/:device_uid/credential-override", NcmCredentialController, :create_override)
     end
 
     scope "/api", ServiceRadarWebNGWeb.Api do

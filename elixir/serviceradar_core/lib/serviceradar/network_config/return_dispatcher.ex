@@ -22,6 +22,8 @@ defmodule ServiceRadar.NetworkConfig.ReturnDispatcher do
     "password",
     :private_key_pem,
     "private_key_pem",
+    :enable_password,
+    "enable_password",
     :secret_variables,
     "secret_variables"
   ]

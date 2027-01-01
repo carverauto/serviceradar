@@ -54,6 +54,7 @@ type secretBundle struct {
 	Username        string            `json:"username"`
 	Password        string            `json:"password"`
 	PrivateKeyPEM   string            `json:"private_key_pem"`
+	EnablePassword  string            `json:"enable_password,omitempty"`
 }
 
 func appendEnvelopeAAD(dst []byte, returnID string) []byte {

@@ -73,6 +73,23 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
         as: :launch_diagnostic
       )
     )
+    |> assign(
+      :credential_override_form,
+      to_form(
+        %{
+          "name" => "",
+          "purpose" => "ncm_config",
+          "auth_method" => "username_password",
+          "username" => "",
+          "password" => "",
+          "enable_password" => "",
+          "private_key" => "",
+          "port" => "22",
+          "ssh_host_key_policy" => "known_hosts"
+        },
+        as: :credential_override
+      )
+    )
   end
 
   def decode_variables_list(raw) when is_binary(raw) do

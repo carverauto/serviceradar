@@ -873,9 +873,14 @@ fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_
     );
     let interleaved_deactivated = parse_v2(interleaved_deactivated_cfg, Some("juniper_junos"));
     assert_eq!(interleaved_deactivated.interface_facts.len(), 1);
-    assert_eq!(interleaved_deactivated.interface_facts[0].if_name, "ge-0/0/0");
     assert_eq!(
-        interleaved_deactivated.interface_facts[0].description.as_deref(),
+        interleaved_deactivated.interface_facts[0].if_name,
+        "ge-0/0/0"
+    );
+    assert_eq!(
+        interleaved_deactivated.interface_facts[0]
+            .description
+            .as_deref(),
         Some("Uplink")
     );
     assert!(interleaved_deactivated.interface_facts[0].shutdown);
@@ -893,7 +898,10 @@ fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_
     );
     let interleaved_reactivated = parse_v2(interleaved_reactivated_cfg, Some("juniper_junos"));
     assert_eq!(interleaved_reactivated.interface_facts.len(), 1);
-    assert_eq!(interleaved_reactivated.interface_facts[0].if_name, "ge-0/0/0");
+    assert_eq!(
+        interleaved_reactivated.interface_facts[0].if_name,
+        "ge-0/0/0"
+    );
     assert!(!interleaved_reactivated.interface_facts[0].shutdown);
 
     let vyos_interleaved_cfg = concat!(
@@ -906,4 +914,179 @@ fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_
     assert_eq!(vyos_interleaved.interface_facts.len(), 1);
     assert_eq!(vyos_interleaved.interface_facts[0].if_name, "ethernet eth0");
     assert!(!vyos_interleaved.interface_facts[0].shutdown);
+}
+
+#[test]
+fn arista_eos_header_only_banner_motd_uses_eof_terminator() {
+    let cfg = concat!(
+        "hostname leaf01.example.net\n",
+        "banner motd\n",
+        "Authorized access only\n",
+        "No unauthorized changes\n",
+        "EOF\n",
+        "interface Ethernet1\n",
+        " description Uplink\n",
+    );
+    let parsed = parse_v2(cfg, Some("arista_eos"));
+    let banners: Vec<_> = parsed
+        .stanzas
+        .iter()
+        .filter(|s| s.stanza_kind == "banner")
+        .collect();
+    assert_eq!(
+        banners.len(),
+        1,
+        "expected single banner stanza: {:?}",
+        parsed.stanzas
+    );
+    assert!(banners[0].body.contains("Authorized access only"));
+    assert!(banners[0].body.contains("No unauthorized changes"));
+    assert!(banners[0].body.contains("EOF"));
+    assert_eq!(banners[0].line_start, 2);
+    assert_eq!(banners[0].line_end, 5);
+    assert!(
+        parsed
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "interface" && s.stanza_key == "Ethernet1")
+    );
+
+    // Non-motd Arista header-only banner and non-Arista header-only banner motd must not consume following stanzas.
+    let eos_login = concat!(
+        "banner login\n",
+        "interface Ethernet2\n",
+        " description KeepMe\n",
+    );
+    let parsed_eos_login = parse_v2(eos_login, Some("arista_eos"));
+    assert!(
+        parsed_eos_login
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "interface" && s.stanza_key == "Ethernet2")
+    );
+
+    let ios_motd = concat!(
+        "banner motd\n",
+        "interface Ethernet0/1\n",
+        " description KeepIos\n",
+    );
+    let parsed_ios_motd = parse_v2(ios_motd, Some("cisco_ios"));
+    assert!(
+        parsed_ios_motd
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "interface" && s.stanza_key == "Ethernet0/1")
+    );
+}
+
+#[test]
+fn junos_delete_interfaces_directives_apply_in_source_order() {
+    let cfg = concat!(
+        "set interfaces ge-0/0/1 description OldDesc\n",
+        "set interfaces ge-0/0/1 unit 0 family inet address 192.0.2.1/30\n",
+        "set interfaces ge-0/0/1 unit 0 vlan-id 100\n",
+        "set interfaces ge-0/0/1 disable\n",
+        "delete interfaces ge-0/0/1 description\n",
+        "delete interfaces ge-0/0/1 unit 0 vlan-id\n",
+        "delete interfaces ge-0/0/1 unit 0 family inet address 192.0.2.1/30\n",
+        "delete interfaces ge-0/0/1 disable\n",
+        "set interfaces ge-0/0/2 description Removed\n",
+        "delete interfaces ge-0/0/2\n",
+        "set interfaces ge-0/0/3 description ReplacedOld\n",
+        "set interfaces ge-0/0/3 unit 0 family inet address 198.51.100.1/30\n",
+        "delete interfaces ge-0/0/3\n",
+        "set interfaces ge-0/0/3 description ReplacedNew\n",
+        "set interfaces ge-0/0/4 description PhysKeep\n",
+        "set interfaces ge-0/0/4 disable\n",
+        "set interfaces ge-0/0/4 unit 0 family inet address 192.0.2.5/30\n",
+        "delete interfaces ge-0/0/4 unit 0\n",
+        "set interfaces ge-0/0/5 unit 0 family inet address 192.0.2.9/30\n",
+        "set interfaces ge-0/0/5 unit 0 family inet address 198.51.100.9/30\n",
+        "delete interfaces ge-0/0/5 unit 0 family inet address 203.0.113.1/30\n",
+        "delete interfaces ge-0/0/5 unit 0 family inet address 192.0.2.9/30 primary\n",
+        "delete interfaces ge-0/0/5 unit 0 family inet address 192.0.2.9/30\n",
+    );
+    let parsed = parse_v2(cfg, Some("juniper_junos"));
+    assert_eq!(parsed.interface_facts.len(), 4);
+
+    let ge1 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/1")
+        .expect("ge-0/0/1 kept");
+    assert_eq!(ge1.description, None);
+    assert_eq!(ge1.vlan, None);
+    assert_eq!(ge1.ipv4_prefix, None);
+    assert!(!ge1.shutdown);
+
+    assert!(
+        parsed
+            .interface_facts
+            .iter()
+            .all(|f| f.if_name != "ge-0/0/2")
+    );
+
+    let ge3 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/3")
+        .expect("ge-0/0/3 recreated");
+    assert_eq!(ge3.description.as_deref(), Some("ReplacedNew"));
+    assert_eq!(ge3.ipv4_prefix, None);
+
+    let ge4 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/4")
+        .expect("ge-0/0/4 keeps physical facts after unit delete");
+    assert_eq!(ge4.description.as_deref(), Some("PhysKeep"));
+    assert!(ge4.shutdown);
+    assert_eq!(ge4.ipv4_prefix, None);
+
+    let ge5 = parsed
+        .interface_facts
+        .iter()
+        .find(|f| f.if_name == "ge-0/0/5")
+        .expect("ge-0/0/5 preserves surviving address");
+    assert_eq!(ge5.ipv4_prefix.as_deref(), Some("198.51.100.8/30"));
+}
+
+#[test]
+fn routeros_compliance_joins_backslash_continuations_preserving_verbatim_body_and_lines() {
+    let cfg = concat!(
+        "/ip service\n",
+        "set telnet address=192.0.2.0/24 \\\n",
+        "    disabled=no\n",
+    );
+    let parsed = parse_v2(cfg, Some("mikrotik_routeros"));
+    let svc = parsed
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "service")
+        .expect("service stanza");
+    assert!(
+        svc.body
+            .contains("address=192.0.2.0/24 \\\n    disabled=no")
+    );
+    assert_eq!(svc.line_start, 1);
+    assert_eq!(svc.line_end, 3);
+
+    let rules = vec![ComplianceRule {
+        id: "ros-forbid-telnet".to_string(),
+        title: "Forbid telnet".to_string(),
+        severity: "high".to_string(),
+        scope: "stanza".to_string(),
+        stanza_kind: Some("service".to_string()),
+        requirement: "forbidden".to_string(),
+        mode: "any".to_string(),
+        match_kind: "regex".to_string(),
+        patterns: vec![
+            r"^\s*(?:/ip\s+service\s+)?set\s+telnet\s+.*disabled=no(?:\s|$)".to_string(),
+        ],
+        remediation: None,
+    }];
+    let eval = evaluate_compliance(cfg, &parsed.stanzas, &rules).expect("eval");
+    assert_eq!(eval.status, "non_compliant");
+    assert_eq!(eval.findings[0].line_start, Some(2));
+    assert_eq!(eval.findings[0].line_end, Some(3));
 }

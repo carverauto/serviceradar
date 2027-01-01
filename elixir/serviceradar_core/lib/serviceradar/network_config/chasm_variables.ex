@@ -6,7 +6,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmVariables do
   """
 
   @supported_types ~w(string integer boolean ipv4 cidr)
-  @reserved_variable_names MapSet.new(~w(username password privatekey))
+  @reserved_variable_names MapSet.new(~w(username password privatekey enablepassword))
   @var_pattern ~r/\$([A-Za-z_][A-Za-z0-9_]*)/
 
   @spec var_pattern() :: Regex.t()

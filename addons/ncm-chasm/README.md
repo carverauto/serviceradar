@@ -27,7 +27,7 @@ precedence. A missing or mismatched fingerprint stops the connection.
 Grant `ncm.configs.view` only to operators trusted with device secrets.
 Backups retain those secrets verbatim for rollback fidelity, so revision views
 and diffs can expose them, while searchable indexes and search snippets scrub
-embedded secrets.
+embedded secrets such as ISAKMP keys and IKEv2 pre-shared keys.
 To request a capture, grant `ncm.diagnostics.run` and select **Backup Now** on
 the device's Configs page.
 
@@ -36,11 +36,38 @@ enabled, operators also need `ncm.configs.restore` to save the script or to
 launch, pause, resume, or cancel its rollout. Approving a pending rollout
 requires `ncm.configs.restore`.
 
+## Device overrides and rule selection
+
+On the device's **Configs** page, **Effective Credential Rule** shows the
+matching backup rule for SSH port 22 and the number of fallbacks. With
+`ncm.diagnostics.run`, select **Test Access** to queue a running configuration
+backup on port 22. To test an override on another port, pass `port` in the
+JSON body of `POST /api/v1/ncm/devices/{device_uid}/test-access`. Check
+**Rollouts** for the result. A successful backup verifies read access only.
+
+With `settings.credentials.manage`, select **Add Device-Specific Override**
+to create an encrypted credential and a rule for this device and the selected SSH port.
+Choose the purpose and supply a username with either a password or an SSH
+private key. For Cisco IOS, NX-OS, IOS XR and Arista EOS, add an optional
+**Enable Password** if the device requires privilege elevation. Chasm uses
+it when the initial prompt ends in `>`. Only credential managers see whether
+an enable password is configured.
+
+Core ranks eligible rules by scope first. Device rules and queries targeting
+a single device with `in:devices uid:...` come first, followed by pool, agent,
+gateway, partition and other rules. Within each group, lower numeric priority
+wins. An explicitly bound rule is the only rule Core tries.
+
+During a running execution, an SSH or enable authentication failure can
+advance to the next matching rule, up to five rules total per phase. Core
+records rule outcomes in the execution target's `credential_attempts` metadata.
+
 ## Script and diagnostic variables
 
 For a template such as `show interfaces $iface`, enter a list in **Variables JSON**
 when saving the template. Anchor the optional `regex` with `^` and `$` to match
-the entire value.
+the entire value. The collector reserves `Username`, `Password`, `PrivateKey`
+and `EnablePassword` regardless of case.
 
 ```json
 [{"name":"iface","type":"string","required":true,"regex":"^Ethernet[0-9]+/[0-9]+$"}]
@@ -49,6 +76,11 @@ the entire value.
 At launch, supply an object such as `{"iface":"Ethernet1/2"}`. Core checks
 defaults when saving and runtime values at launch. For a secret variable,
 set `secret` to `true` and supply its value at launch without a plaintext default.
+
+When launching through the API, send `script_id` only for scripts,
+`diagnostic_id` only for diagnostics and neither for backups. The generic
+execution endpoint rejects `restore_revision_id`. Use `POST /api/v1/ncm/restore`
+with `revision_id` and `device_uid` for a restore.
 
 ## Restore limits
 

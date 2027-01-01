@@ -55,13 +55,21 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     Repo.query!("CREATE SCHEMA platform")
 
+    Repo.query!("CREATE OR REPLACE FUNCTION uuid_generate_v7() RETURNS uuid LANGUAGE sql AS 'SELECT uuidv7()'")
+
     versions = [
       20_260_123_205_147,
       20_260_506_143_000,
+      20_260_506_181_000,
+      20_260_521_153_000,
+      20_260_713_133_500,
+      20_260_828_040_000,
       20_260_919_130_000,
       20_260_919_130_100,
+      20_261_117_173_000,
       20_261_226_010_000,
-      20_261_231_150_000
+      20_261_231_150_000,
+      20_270_101_120_000
     ]
 
     for version <- versions do
@@ -69,6 +77,19 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       [{module, _}] = Code.require_file(path)
       :ok = Ecto.Migrator.up(Repo, version, module, prefix: "platform", log: false)
     end
+
+    for table <- ["network_credential_secret_versions", "network_credential_rule_versions"] do
+      Repo.query!("""
+      ALTER TABLE platform.#{table}
+        ADD COLUMN IF NOT EXISTS actor jsonb,
+        ADD COLUMN IF NOT EXISTS actor_id text,
+        ADD COLUMN IF NOT EXISTS request_id text
+      """)
+    end
+
+    Repo.query!(
+      "ALTER TABLE platform.network_credential_secret_versions ALTER COLUMN version_action_inputs DROP NOT NULL"
+    )
 
     {:ok, _} = Compliance.seed_builtin_packs()
     {:ok, dir: dir}
@@ -87,7 +108,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
             "/ip service\nset telnet disabled=no\n/snmp community\nadd name=syntheticsecret\n/interface wireguard\nadd name=wg0 private-key=\"syntheticwgkey\"\n/system identity\nset name=edge.example.net\n"
 
           _ ->
-            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
+            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ncrypto isakmp key syntheticIkeKey address 192.0.2.20\ncrypto ikev2 keyring KR1\n peer P1\n  address 192.0.2.20\n  pre-shared-key local syntheticIkeV2Key\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
         end
 
       attrs = %{device_uid: "device-#{vendor}", vendor_syntax: vendor, source: "chasm", body: body, config_kind: :running}
@@ -128,10 +149,16 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticOspfDigest", target: :stanzas)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticHsrpText", target: :revisions)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticHsrpText", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticIkeKey", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticIkeKey", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticIkeV2Key", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticIkeV2Key", target: :stanzas)
     assert {:ok, hits} = Ncm.search_configs(reader, "edge.example.net", target: :revisions)
     assert length(hits) == 7
     assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticsecret")))
     assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticwgkey")))
+    assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticIkeKey")))
+    assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticIkeV2Key")))
     assert Enum.any?(hits, &String.contains?(&1.snippet, "<redacted>"))
     denied = scope("viewer", ["devices.view"])
     assert {:error, :forbidden} = Ncm.search_configs(denied, "edge.example.net")
@@ -400,7 +427,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     # Re-ingesting with an added volatile header reuses the stored revision and keeps its original stanza line numbers.
     reused_body =
       "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n" <>
-        "hostname core.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
+        "hostname core.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\ncrypto isakmp key syntheticIkeKey address 192.0.2.20\ncrypto ikev2 keyring KR1\n peer P1\n  address 192.0.2.20\n  pre-shared-key local syntheticIkeV2Key\ninterface GigabitEthernet0/1\n ip ospf message-digest-key 1 md5 7 syntheticOspfDigest\n standby 1 authentication text syntheticHsrpText\n"
 
     assert {:ok, :unchanged, reused} =
              submit_backup(%{
@@ -882,8 +909,40 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       NcmExecutionTarget.get_by_id(uncertain_executing.id, actor: SystemActor.system(:test))
 
     assert after_timeout.metadata["maybe_dispatched_return_id"] == "ncm-uncertain-pub"
+    assert is_binary(after_timeout.metadata["attempt_deadline_at"])
+    {:ok, preserved_deadline, _} = DateTime.from_iso8601(after_timeout.metadata["attempt_deadline_at"])
+    assert DateTime.compare(after_timeout.next_run_at, preserved_deadline) != :lt
 
     test_pid = self()
+
+    # Before the preserved execution deadline expires, retry must NOT overlap or trigger rollback.
+    assert {:ok, %{state: :executing}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               uncertain_exec,
+               after_timeout,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, cmd, _ ->
+                 send(test_pid, {:premature_dispatch, cmd.operation})
+                 :ok
+               end)
+             )
+
+    refute_received {:premature_dispatch, _}
+
+    # Once the preserved deadline has elapsed, a pre-pub permanent failure triggers rollback.
+    expired_meta =
+      Map.put(
+        after_timeout.metadata,
+        "attempt_deadline_at",
+        DateTime.to_iso8601(DateTime.shift(DateTime.utc_now(), second: -10))
+      )
+
+    {:ok, after_deadline} =
+      NcmExecutionTarget.record_dispatch(
+        after_timeout,
+        %{metadata: expired_meta, next_run_at: DateTime.shift(DateTime.utc_now(), second: -10)},
+        actor: SystemActor.system(:test)
+      )
+
     {:ok, fail_once} = Agent.start_link(fn -> true end)
 
     fail_first_then_allow_rules = fn actor ->
@@ -897,7 +956,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, %{state: :rolling_back}} =
              TargetDispatcher.maybe_dispatch_current_phase(
                uncertain_exec,
-               after_timeout,
+               after_deadline,
                dispatch_opts
                |> Keyword.put(:rules_loader, fail_first_then_allow_rules)
                |> Keyword.put(:dispatcher, fn _, _, cmd, _ ->
@@ -908,6 +967,324 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     Agent.stop(fail_once)
     assert_received {:uncertain_dispatched, "rollback"}
+
+    # A 3rd (final) indeterminate PubAck timeout must also preserve its execution window before rollback.
+    assert {:ok, third_exec, [third_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, third_executing} =
+      NcmExecutionTarget.begin_executing(
+        third_target,
+        %{
+          pre_revision_id: pre_rev.id,
+          return_id: "ncm-third-timeout",
+          attempt_count: 1,
+          metadata: %{
+            "expected_operation" => "script",
+            "config_kind" => "running",
+            "phase_attempt" => 2
+          }
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    assert {:error, :timeout} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               third_exec,
+               third_executing,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, _, _ -> {:error, :timeout} end)
+             )
+
+    {:ok, after_third_timeout} =
+      NcmExecutionTarget.get_by_id(third_executing.id, actor: SystemActor.system(:test))
+
+    assert after_third_timeout.state == :executing
+    assert after_third_timeout.metadata["phase_attempt"] == 3
+    assert is_binary(after_third_timeout.metadata["attempt_deadline_at"])
+
+    assert {:ok, %{state: :executing}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               third_exec,
+               after_third_timeout,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, cmd, _ ->
+                 send(test_pid, {:third_premature_dispatch, cmd.operation})
+                 :ok
+               end)
+             )
+
+    refute_received {:third_premature_dispatch, _}
+
+    third_expired_meta =
+      Map.put(
+        after_third_timeout.metadata,
+        "attempt_deadline_at",
+        DateTime.to_iso8601(DateTime.shift(DateTime.utc_now(), second: -10))
+      )
+
+    {:ok, after_third_deadline} =
+      NcmExecutionTarget.record_dispatch(
+        after_third_timeout,
+        %{metadata: third_expired_meta, next_run_at: DateTime.shift(DateTime.utc_now(), second: -10)},
+        actor: SystemActor.system(:test)
+      )
+
+    assert {:ok, %{state: :rolling_back}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               third_exec,
+               after_third_deadline,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, cmd, _ ->
+                 send(test_pid, {:third_expired_dispatched, cmd.operation})
+                 :ok
+               end)
+             )
+
+    assert_received {:third_expired_dispatched, "rollback"}
+
+    # Cross-kind template IDs are rejected at the shared launch boundary and through HTTP NcmController.
+    assert {:error, {:unsupported_option_for_kind, :backup, :script_id}} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, script_id: rb_script.id, target_query: "in:devices"},
+               [junos_dev],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    assert {:error, {:unsupported_option_for_kind, :script, :diagnostic_id}} =
+             Orchestrator.launch_execution(
+               %{
+                 kind: :script,
+                 script_id: rb_script.id,
+                 diagnostic_id: Ash.UUIDv7.generate(),
+                 target_query: "in:devices"
+               },
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    for {kind, caller} <- [{"backup", operator}, {"script", admin}, {"diagnostic", operator}] do
+      cross_kind_conn =
+        Phoenix.ConnTest.build_conn()
+        |> Plug.Conn.assign(:current_scope, caller)
+        |> NcmController.create_execution(%{
+          "kind" => kind,
+          "restore_revision_id" => pre_rev.id,
+          "devices" => [%{"device_uid" => "junos-1"}]
+        })
+
+      assert %{"error" => err} = Phoenix.ConnTest.json_response(cross_kind_conn, 422)
+      assert err =~ "unsupported_option_for_kind"
+      assert err =~ "restore_revision_id"
+    end
+
+    # Ordered credential fallback advances from device rule to agent rule and audits both success and exhaustion.
+    dev_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "fb-device",
+      enabled: true,
+      priority: 100,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_backup",
+      allowed_ports: [22],
+      scope_type: :device,
+      scope_value: "fb-router-1",
+      secret_id: "sec-fb-1",
+      ssh_host_key_policy: :known_hosts
+    }
+
+    agent_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "fb-agent",
+      enabled: true,
+      priority: 5,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_backup",
+      allowed_ports: [22],
+      scope_type: :agent,
+      scope_value: "agent-01",
+      secret_id: "sec-fb-2",
+      ssh_host_key_policy: :known_hosts
+    }
+
+    fb_opts = [
+      actor: SystemActor.system(:test),
+      projector: fn _uid, _rev, _facts -> :ok end,
+      assignment_resolver: Keyword.fetch!(dispatch_opts, :assignment_resolver),
+      target_matcher: fn _, _ -> true end,
+      rules_loader: fn _ -> {:ok, [agent_rule, dev_rule]} end,
+      secret_resolver: fn sid, _ ->
+        {:ok,
+         %{
+           secret: %NetworkCredentialSecret{username: "u-" <> sid},
+           value: Jason.encode!(%{"password" => "pw-" <> sid})
+         }}
+      end,
+      dispatcher: fn _agent, _inst, cmd, _opts ->
+        send(test_pid, {:fb_dispatched, cmd.return_id})
+        :ok
+      end
+    ]
+
+    assert {:ok, fb_exec, [fb_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, approval_required: false, target_query: "in:devices", canary_count: 0},
+               [%{device_uid: "fb-router-1", host: "192.0.2.210", vendor_syntax: "cisco_ios"}],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    assert {:ok, fb_started} = TargetDispatcher.start_initial_phase(fb_exec, fb_target, fb_opts)
+    assert fb_started.metadata["credential_rule_id"] == dev_rule.id
+    assert fb_started.metadata["credential_remaining_fallbacks"] == 1
+    assert_received {:fb_dispatched, first_rid}
+
+    # Checkpoint persistence error during fallback propagates so reconciliation retries without terminating.
+    viewer_actor = %{id: Ash.UUIDv7.generate(), role: :viewer, permissions: MapSet.new(["ncm.configs.view"])}
+
+    assert {:error, _} =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => first_rid,
+                 "device_uid" => "fb-router-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "failed",
+                 "error" => "ssh_auth_failed: unable to authenticate"
+               },
+               Keyword.put(fb_opts, :actor, viewer_actor)
+             )
+
+    assert {:ok, %{state: :executing}} =
+             NcmExecutionTarget.get_by_id(fb_started.id, actor: SystemActor.system(:test))
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => first_rid,
+                 "device_uid" => "fb-router-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "failed",
+                 "error" => "ssh_auth_failed: unable to authenticate"
+               },
+               fb_opts
+             )
+
+    assert_received {:fb_dispatched, second_rid}
+    assert second_rid != first_rid
+    assert {:ok, fb_after} = NcmExecutionTarget.get_by_id(fb_started.id, actor: SystemActor.system(:test))
+    assert fb_after.metadata["credential_rule_id"] == agent_rule.id
+    assert fb_after.metadata["tried_credential_rule_ids"] == [dev_rule.id]
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => second_rid,
+                 "device_uid" => "fb-router-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "succeeded",
+                 "body" => "hostname fb-router-1\nend\n"
+               },
+               fb_opts
+             )
+
+    assert {:ok, fb_completed} = NcmExecutionTarget.get_by_id(fb_started.id, actor: SystemActor.system(:test))
+    assert fb_completed.state == :completed
+
+    assert [
+             %{"rule_id" => dev_id_1, "status" => "failed"},
+             %{"rule_id" => agent_id_1, "status" => "succeeded"}
+           ] =
+             Enum.map(fb_completed.metadata["credential_attempts"], &Map.take(&1, ["rule_id", "status"]))
+
+    assert dev_id_1 == dev_rule.id
+    assert agent_id_1 == agent_rule.id
+
+    # Exhausted fallback records both failed attempts before marking the target failed.
+    assert {:ok, exh_exec, [exh_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, approval_required: false, target_query: "in:devices", canary_count: 0},
+               [%{device_uid: "fb-router-1", host: "192.0.2.210", vendor_syntax: "cisco_ios"}],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    assert {:ok, exh_started} = TargetDispatcher.start_initial_phase(exh_exec, exh_target, fb_opts)
+    assert_received {:fb_dispatched, exh_rid1}
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => exh_rid1,
+                 "device_uid" => "fb-router-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "failed",
+                 "error" => "ssh_auth_failed: bad primary"
+               },
+               fb_opts
+             )
+
+    assert_received {:fb_dispatched, exh_rid2}
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => exh_rid2,
+                 "device_uid" => "fb-router-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "cisco_ios",
+                 "config_kind" => "running",
+                 "status" => "failed",
+                 "error" => "enable_auth_failed: bad fallback"
+               },
+               fb_opts
+             )
+
+    assert {:ok, exh_failed} = NcmExecutionTarget.get_by_id(exh_started.id, actor: SystemActor.system(:test))
+    assert exh_failed.state == :failed
+
+    assert [
+             %{"rule_id" => dev_id_2, "status" => "failed"},
+             %{"rule_id" => agent_id_2, "status" => "failed"}
+           ] =
+             Enum.map(exh_failed.metadata["credential_attempts"], &Map.take(&1, ["rule_id", "status"]))
+
+    assert dev_id_2 == dev_rule.id
+    assert agent_id_2 == agent_rule.id
+
+    # Device credential override rolls back secret creation atomically if rule creation fails.
+    cred_mgr = scope("cred-mgr", ["settings.credentials.manage"])
+
+    override_attrs = %{
+      "name" => "atomic-override-router-1",
+      "purpose" => "ncm_config",
+      "auth_method" => "username_password",
+      "username" => "netops",
+      "password" => Ash.UUIDv7.generate(),
+      "enable_password" => Ash.UUIDv7.generate()
+    }
+
+    assert {:error, :simulated_rule_failure} =
+             Ncm.create_device_credential_override(
+               cred_mgr,
+               "sr:atomic-1",
+               override_attrs,
+               rule_creator: fn _attrs, _opts -> {:error, :simulated_rule_failure} end
+             )
+
+    assert {:ok, created_override} =
+             Ncm.create_device_credential_override(cred_mgr, "sr:atomic-1", override_attrs)
+
+    assert created_override.name == "atomic-override-router-1"
+    assert created_override.has_enable_password == true
 
     # Crash after record_dispatch on final attempt (before dispatched_return_id is recorded) triggers rollback.
     assert {:ok, crash_exec, [crash_target]} =

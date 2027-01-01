@@ -1,6 +1,6 @@
 id: ncm
 name: NCM Chasm Add-on
-version: 0.1.0
+version: 0.1.1
 description: >-
   Pure-Go agent-sidecar native add-on embedding github.com/google/chasm/go for
   SSH network configuration backups, diagnostics, parameterized CLI

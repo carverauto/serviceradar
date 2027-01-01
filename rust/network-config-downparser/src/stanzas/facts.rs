@@ -15,11 +15,17 @@
  */
 
 use super::ConfigStanza;
+use super::set_facts::SetInterfaceState;
 use super::set_format::strip_set_directive;
 use crate::normalize::VendorSyntax;
 use crate::{InterfaceFact, parse_ipv4_prefix, parse_ipv6_prefix, parse_vlan, strip_ignore_case};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+
+enum InterfaceEntry {
+    Brace(InterfaceFact),
+    Set(String, SetInterfaceState),
+}
 
 pub(super) fn extract_stanza_facts(
     kind: &str,
@@ -81,11 +87,16 @@ fn strip_disambiguation_suffix(key: &str) -> &str {
     key
 }
 
+fn is_set_interface_body(body: &str, vendor: VendorSyntax) -> bool {
+    matches!(vendor, VendorSyntax::JuniperJunos | VendorSyntax::Vyos)
+        && strip_set_directive(body.trim_start()).is_some()
+}
+
 pub(super) fn extract_interface_facts_from_stanzas(
     stanzas: &[ConfigStanza],
     vendor: VendorSyntax,
 ) -> Vec<InterfaceFact> {
-    let mut facts: Vec<InterfaceFact> = Vec::new();
+    let mut entries: Vec<InterfaceEntry> = Vec::new();
     let mut index_by_name: HashMap<String, usize> = HashMap::new();
 
     for stanza in stanzas {
@@ -98,8 +109,7 @@ pub(super) fn extract_interface_facts_from_stanzas(
         if strip_ignore_case(&stanza.stanza_key, "range ").is_some() {
             continue;
         }
-        let is_set_stanza = matches!(vendor, VendorSyntax::JuniperJunos | VendorSyntax::Vyos)
-            && strip_set_directive(stanza.body.trim_start()).is_some();
+        let is_set_stanza = is_set_interface_body(&stanza.body, vendor);
         let target_name = if is_set_stanza {
             strip_disambiguation_suffix(&stanza.stanza_key)
         } else {
@@ -108,23 +118,49 @@ pub(super) fn extract_interface_facts_from_stanzas(
         if target_name.trim().is_empty() {
             continue;
         }
-        if is_set_stanza && let Some(&existing_idx) = index_by_name.get(target_name) {
-            apply_interface_block(&mut facts[existing_idx], &stanza.body, vendor);
-        } else if let Some(fact) = parse_interface_block(target_name, &stanza.body, vendor) {
-            if is_set_stanza {
-                index_by_name.insert(target_name.to_string(), facts.len());
+        if is_set_stanza {
+            if let Some(&existing_idx) = index_by_name.get(target_name)
+                && let InterfaceEntry::Set(_, state) = &mut entries[existing_idx]
+            {
+                state.apply_block(&stanza.body);
+            } else {
+                let mut state = SetInterfaceState::default();
+                state.apply_block(&stanza.body);
+                index_by_name.insert(target_name.to_string(), entries.len());
+                entries.push(InterfaceEntry::Set(target_name.to_string(), state));
             }
-            facts.push(fact);
+        } else if let Some(fact) = parse_brace_interface_block(target_name, &stanza.body, vendor) {
+            entries.push(InterfaceEntry::Brace(fact));
         }
     }
-    facts
+
+    entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            InterfaceEntry::Brace(fact) => Some(fact),
+            InterfaceEntry::Set(name, state) => state.into_interface_fact(&name),
+        })
+        .collect()
 }
 
 fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Option<InterfaceFact> {
     if if_name.trim().is_empty() {
         return None;
     }
+    if is_set_interface_body(body, vendor) {
+        let mut state = SetInterfaceState::default();
+        state.apply_block(body);
+        state.into_interface_fact(if_name)
+    } else {
+        parse_brace_interface_block(if_name, body, vendor)
+    }
+}
 
+fn parse_brace_interface_block(
+    if_name: &str,
+    body: &str,
+    vendor: VendorSyntax,
+) -> Option<InterfaceFact> {
     let mut fact = InterfaceFact {
         if_name: if_name.trim().to_string(),
         ipv4_prefix: None,
@@ -134,12 +170,6 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
         shutdown: false,
         vrf: None,
     };
-
-    apply_interface_block(&mut fact, body, vendor);
-    Some(fact)
-}
-
-fn apply_interface_block(fact: &mut InterfaceFact, body: &str, vendor: VendorSyntax) {
     let mut brace_stack: Vec<String> = Vec::new();
 
     for raw in body.lines() {
@@ -149,48 +179,6 @@ fn apply_interface_block(fact: &mut InterfaceFact, body: &str, vendor: VendorSyn
         }
         if cmd == "}" {
             brace_stack.pop();
-            continue;
-        }
-
-        if let Some(rest) = cmd.strip_prefix("set interfaces ") {
-            if let Some(idx) = rest.find(" description ") {
-                let val = unquote_vendor_value(&rest[idx + " description ".len()..]);
-                if !val.is_empty() {
-                    fact.description = Some(val.to_string());
-                }
-            }
-            if let Some(idx) = rest.find(" address ") {
-                let addr = first_unquoted_token(&rest[idx + " address ".len()..]);
-                if addr.contains(':') && fact.ipv6_prefix.is_none() {
-                    fact.ipv6_prefix = parse_ipv6_prefix(addr);
-                } else if fact.ipv4_prefix.is_none() {
-                    fact.ipv4_prefix = parse_ipv4_prefix(addr);
-                }
-            }
-            if let Some(idx) = rest.find(" vlan-id ") {
-                fact.vlan = parse_vlan(first_unquoted_token(&rest[idx + " vlan-id ".len()..]));
-            }
-            if rest.ends_with(" disable") {
-                fact.shutdown = true;
-            }
-            continue;
-        }
-        if let Some(rest) = cmd.strip_prefix("deactivate interfaces ") {
-            if targets_interface_activation(rest) {
-                fact.shutdown = true;
-            }
-            continue;
-        }
-        if let Some(rest) = cmd.strip_prefix("activate interfaces ") {
-            if targets_interface_activation(rest) {
-                fact.shutdown = false;
-            }
-            continue;
-        }
-        if let Some(rest) = cmd.strip_prefix("delete interfaces ") {
-            if rest.ends_with(" disable") {
-                fact.shutdown = false;
-            }
             continue;
         }
 
@@ -260,9 +248,11 @@ fn apply_interface_block(fact: &mut InterfaceFact, body: &str, vendor: VendorSyn
             brace_stack.push(effective_cmd.to_ascii_lowercase());
         }
     }
+
+    Some(fact)
 }
 
-fn unquote_vendor_value(raw: &str) -> &str {
+pub(super) fn unquote_vendor_value(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed.len() >= 2
         && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
@@ -274,26 +264,9 @@ fn unquote_vendor_value(raw: &str) -> &str {
     }
 }
 
-fn first_unquoted_token(raw: &str) -> &str {
+pub(super) fn first_unquoted_token(raw: &str) -> &str {
     raw.split_whitespace()
         .next()
         .map(unquote_vendor_value)
         .unwrap_or("")
-}
-
-fn targets_interface_activation(rest: &str) -> bool {
-    let tokens: Vec<&str> = rest.split_whitespace().collect();
-    match tokens.as_slice() {
-        [_if_name] => true,
-        [if_type, _if_name]
-            if matches!(
-                if_type.to_ascii_lowercase().as_str(),
-                "ethernet" | "loopback" | "bonding"
-            ) =>
-        {
-            true
-        }
-        [_if_name, "unit", _unit] => true,
-        _ => false,
-    }
 }

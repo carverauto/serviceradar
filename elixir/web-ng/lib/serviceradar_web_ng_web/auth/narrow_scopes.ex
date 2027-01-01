@@ -163,7 +163,8 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/ncm/executions\z}},
       {"GET", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}\z}},
       {"GET", ~r{\A/api/v1/ncm/compliance/packs\z}},
-      {"GET", ~r{\A/api/v1/ncm/compliance/results\z}}
+      {"GET", ~r{\A/api/v1/ncm/compliance/results\z}},
+      {"GET", ~r{\A/api/v1/ncm/devices/[^/]+/effective-credential\z}}
     ],
     "ncm.operate" => [
       {"POST", ~r{\A/api/v1/ncm/capture\z}},
@@ -175,12 +176,14 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}\z}},
       {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/pause\z}},
       {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/resume\z}},
-      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/cancel\z}}
+      {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/cancel\z}},
+      {"POST", ~r{\A/api/v1/ncm/devices/[^/]+/test-access\z}}
     ],
     "ncm.restore" => [
       {"POST", ~r{\A/api/v1/ncm/executions/#{@uuid_segment}/approve\z}},
       {"POST", ~r{\A/api/v1/ncm/restore\z}},
-      {"POST", ~r{\A/api/v1/ncm/compliance/packs\z}}
+      {"POST", ~r{\A/api/v1/ncm/compliance/packs\z}},
+      {"POST", ~r{\A/api/v1/ncm/devices/[^/]+/credential-override\z}}
     ],
     "sysmon.manage" => [
       {"GET", ~r{\A/api/admin/sysmon-profiles\z}},

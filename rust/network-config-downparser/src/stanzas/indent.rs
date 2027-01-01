@@ -43,7 +43,7 @@ pub(super) fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) ->
         let mut nested_headers: Vec<(usize, usize, String, String)> = Vec::new();
 
         if kind == "banner"
-            && let Some((delim, closed_on_header)) = extract_banner_delimiter(trimmed)
+            && let Some((delim, closed_on_header)) = extract_banner_delimiter(trimmed, vendor)
         {
             if !closed_on_header {
                 let mut cursor = idx + 1;
@@ -195,12 +195,16 @@ pub(super) fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) ->
     out
 }
 
-fn extract_banner_delimiter(header_trimmed: &str) -> Option<(&str, bool)> {
+fn extract_banner_delimiter(header_trimmed: &str, vendor: VendorSyntax) -> Option<(&str, bool)> {
     let rest = strip_ignore_case(header_trimmed, "banner ")?.trim_start();
     let banner_type = rest.split_whitespace().next()?;
     let after_type = rest[banner_type.len()..].trim_start();
     if after_type.is_empty() {
-        return None;
+        return if vendor == VendorSyntax::AristaEos && banner_type.eq_ignore_ascii_case("motd") {
+            Some(("EOF", false))
+        } else {
+            None
+        };
     }
 
     let delim = if after_type.starts_with("^C") || after_type.starts_with("^c") {
