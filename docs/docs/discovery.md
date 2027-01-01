@@ -18,10 +18,15 @@ or both (`snmp_api`). For scoped SNMP credentials and credential failures, see
 [Mapper target credentials](./credentials.md#mapper-target-credentials).
 
 During SNMP hardware discovery, Mapper collects up to 4,096 values per
-table walk. Each column in a row counts separately. Mapper discards results
-from failed or truncated walks. The single-column CPU load walk
-(`hrProcessorLoad`) keeps the first 4,096 readings if it exceeds the limit.
+table walk. Each column in a row counts separately. Mapper discards
+truncated tables except for the single-column CPU load walk
+(`hrProcessorLoad`), which keeps the first 4,096 readings.
 Truncation warnings in the agent logs include the target IP and root OID.
+
+Mapper discards all readings from a failed walk, even if earlier pages
+succeeded. A protocol error, an empty response, or an invalid or
+non-increasing OID can cause a walk to fail. `NoSuchName` in SNMPv1 and
+`EndOfMibView` in SNMPv2c and SNMPv3 mark normal completion.
 
 If the physical inventory or Cisco threshold walk fails or exceeds the
 limit, Mapper skips entity sensor readings for that poll to avoid clearing
