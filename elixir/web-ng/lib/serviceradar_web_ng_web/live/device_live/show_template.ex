@@ -537,11 +537,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           <div :if={@active_tab == "l2" and RBAC.can?(@current_scope, "devices.view")}>
             <RoutingL2Components.l2_switching_panel
               subtab={Map.get(assigns, :l2_subtab, "vlans")}
-              vlans={Map.get(assigns, :device_l2_vlans, [])}
-              stp_ports={Map.get(assigns, :device_l2_stp_ports, [])}
-              arp_entries={Map.get(assigns, :device_l2_arp_entries, [])}
-              fdb_entries={Map.get(assigns, :device_l2_fdb_entries, [])}
-              neighbours={Map.get(assigns, :device_l2_neighbours, [])}
+              vlans={@streams.device_l2_vlans}
+              stp_ports={@streams.device_l2_stp_ports}
+              arp_entries={@streams.device_l2_arp_entries}
+              fdb_entries={@streams.device_l2_fdb_entries}
+              neighbours={@streams.device_l2_neighbours}
+              pages={Map.get(assigns, :l2_pages, %{})}
+              has_next={Map.get(assigns, :l2_has_next, %{})}
+              row_counts={Map.get(assigns, :l2_row_counts, %{})}
             />
           </div>
 
@@ -549,10 +552,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             @active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")
           }>
             <RoutingL2Components.device_routing_panel
-              bgp_peers={Map.get(assigns, :device_routing_bgp, [])}
-              igp_adjacencies={Map.get(assigns, :device_routing_igp, [])}
-              bfd_sessions={Map.get(assigns, :device_routing_bfd, [])}
-              l2vpn_services={Map.get(assigns, :device_routing_l2vpn, [])}
+              bgp_peers={@streams.device_routing_bgp}
+              igp_adjacencies={@streams.device_routing_igp}
+              bfd_sessions={@streams.device_routing_bfd}
+              l2vpn_services={@streams.device_routing_l2vpn}
+              pages={Map.get(assigns, :routing_pages, %{})}
+              has_next={Map.get(assigns, :routing_has_next, %{})}
+              row_counts={Map.get(assigns, :routing_row_counts, %{})}
             />
           </div>
 

@@ -1135,10 +1135,14 @@ pub(crate) fn map_attr_name(elem_name: &str, key_name: &str) -> &'static str {
         ("queue", "name") => "queue",
         ("pfc-priority", "dot1p") => "priority",
         ("neighbor", "neighbor-address") => "neighbor",
+        ("neighbor", "router-id") => "router_id",
+        ("adjacency", "system-id") => "system_id",
         ("area", "identifier") => "area",
         ("level", "level-number") => "level",
         ("afi-safi", "afi-safi-name") => "afi_safi",
         ("peer", "local-discriminator") => "local_discriminator",
+        ("peer", "remote-discriminator") => "remote_discriminator",
+        ("peer", "remote-address") => "remote_address",
         ("network-instance", "name") => "network_instance",
         ("protocol", "identifier") => "protocol_identifier",
         ("protocol", "name") => "protocol_name",
@@ -1535,11 +1539,11 @@ fn extend_preset(
                     "gnmi.routing.bgp.updates_sent",
                 ),
                 (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency/state/count",
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
                     "gnmi.routing.isis.adjacency_count",
                 ),
                 (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor/state/count",
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
                     "gnmi.routing.ospf.neighbor_count",
                 ),
                 (
@@ -1555,11 +1559,11 @@ fn extend_preset(
                     OnChangeEventKind::BgpSessionState,
                 ),
                 (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency/state/adjacency-state",
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/adjacency-state",
                     OnChangeEventKind::IsisAdjacencyState,
                 ),
                 (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor/state/adjacency-state",
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
                     OnChangeEventKind::OspfNeighborState,
                 ),
                 (

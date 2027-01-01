@@ -264,7 +264,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
         {applied, devices, _join_cache} =
           Enum.reduce(events, {0, MapSet.new(), %{}}, fn event, {applied, devices, join_cache} ->
-            case apply_peer_event_in_tx(event, now, join_cache) do
+            case apply_peer_event_in_tx(event, now, join_cache, opts) do
               {:applied, reconciled_devices, next_cache} ->
                 next_devices = Enum.reduce(reconciled_devices, devices, &MapSet.put(&2, &1))
                 {applied + 1, next_devices, next_cache}
@@ -562,7 +562,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
-  defp apply_peer_event_in_tx(event, now, join_cache) do
+  defp apply_peer_event_in_tx(event, now, join_cache, opts) do
     current = Repo.get(RouterConnection, event.router_ip)
     seen_at = event_seen_at(event, now)
 
@@ -572,7 +572,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
       :accept ->
         bump_connection_liveness(current, event, seen_at, now)
-        apply_peer_upsert(event, now, join_cache)
+        apply_peer_upsert(event, now, join_cache, opts)
 
       :accept_and_resume_connection ->
         last_seen = max_datetime(current.last_seen_at, seen_at)
@@ -587,7 +587,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         )
 
         restore_lapsed_sessions(event.router_ip, event.connection_id, now)
-        apply_peer_upsert(event, now, join_cache)
+        apply_peer_upsert(event, now, join_cache, opts)
 
       :accept_and_seed_connection ->
         upsert_router_connection(
@@ -601,7 +601,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           now
         )
 
-        apply_peer_upsert(event, now, join_cache)
+        apply_peer_upsert(event, now, join_cache, opts)
 
       :accept_and_advance_connection ->
         upsert_router_connection(
@@ -616,14 +616,14 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         )
 
         mark_router_sessions_unknown(event.router_ip, event.connection_id, event.timestamp, now)
-        apply_peer_upsert(event, now, join_cache)
+        apply_peer_upsert(event, now, join_cache, opts)
     end
   end
 
-  defp apply_peer_upsert(event, now, join_cache) do
+  defp apply_peer_upsert(event, now, join_cache, opts) do
     {join, next_cache} = resolve_peer_join(event.router_ip, event.peer_ip, join_cache)
 
-    case upsert_peer_session(event, join, now) do
+    case upsert_peer_session(event, join, now, opts) do
       {:applied, devices} -> {:applied, devices, next_cache}
       :discarded -> {:discarded, next_cache}
     end
@@ -743,7 +743,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     )
   end
 
-  defp upsert_peer_session(event, join, now) do
+  defp upsert_peer_session(event, join, now, opts) do
     previous_edge = fetch_session_edge(event)
     new_edge = edge_tuple(join.device_uid, join.interface_uid, event.peer_asn)
 
@@ -846,54 +846,61 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     if num_rows == 0 do
       :discarded
     else
-      _ = project_canonical_bgp_peer(event, join, now)
+      case project_canonical_bgp_peer(event, join, now, opts) do
+        :ok ->
+          devices =
+            []
+            |> maybe_add_new_edge_device(new_edge, new_edge_existed_before?)
+            |> maybe_add_retired_edge_device(previous_edge, new_edge)
+            |> Enum.uniq()
 
-      devices =
-        []
-        |> maybe_add_new_edge_device(new_edge, new_edge_existed_before?)
-        |> maybe_add_retired_edge_device(previous_edge, new_edge)
-        |> Enum.uniq()
+          {:applied, devices}
 
-      {:applied, devices}
+        {:error, reason} ->
+          Repo.rollback(reason)
+      end
     end
   end
 
-  defp project_canonical_bgp_peer(event, join, now) do
+  defp project_canonical_bgp_peer(event, join, now, opts) do
     device_uid = join.device_uid || event.router_ip
     vrf = BgpPrecedence.bmp_vrf(event.peer_distinguisher)
+    pub_opts = Keyword.take(opts, [:publish, :in_transaction?, :enqueue, :after_publish])
 
-    _ =
-      BgpPrecedence.project_bmp_session(
-        %{
-          device_uid: device_uid,
-          router_ip: event.router_ip,
-          peer_ip: event.peer_ip,
-          peer_asn: event.peer_asn,
-          local_asn: event.local_asn,
-          peer_bgp_id: event.peer_bgp_id,
-          peer_type: event.peer_type,
-          peer_distinguisher: event.peer_distinguisher,
-          vrf: vrf,
-          state: event.state,
-          reason: event.reason,
-          connection_id: event.connection_id,
-          timestamp: event.timestamp
-        },
-        now: now
-      )
-
-    _ =
-      ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(%{
-        "device_uid" => device_uid,
-        "vrf" => vrf,
-        "peer_ip" => event.peer_ip,
-        "remote_asn" => event.peer_asn,
-        "state" => if(event.state == "up", do: "established", else: event.state),
-        "source" => "bmp",
-        "observed_at" => DateTime.to_iso8601(event.timestamp || now)
-      })
-
-    :ok
+    with {:ok, _} <-
+           BgpPrecedence.project_bmp_session(
+             %{
+               device_uid: device_uid,
+               router_ip: event.router_ip,
+               peer_ip: event.peer_ip,
+               peer_asn: event.peer_asn,
+               local_asn: event.local_asn,
+               peer_bgp_id: event.peer_bgp_id,
+               peer_type: event.peer_type,
+               peer_distinguisher: event.peer_distinguisher,
+               vrf: vrf,
+               state: event.state,
+               reason: event.reason,
+               connection_id: event.connection_id,
+               timestamp: event.timestamp
+             },
+             now: now
+           ),
+         :ok <-
+           ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(
+             %{
+               "device_uid" => device_uid,
+               "vrf" => vrf,
+               "peer_ip" => event.peer_ip,
+               "remote_asn" => event.peer_asn,
+               "state" => if(event.state == "up", do: "established", else: event.state),
+               "source" => "bmp",
+               "observed_at" => DateTime.to_iso8601(event.timestamp || now)
+             },
+             pub_opts
+           ) do
+      :ok
+    end
   end
 
   defp fetch_session_edge(event) do

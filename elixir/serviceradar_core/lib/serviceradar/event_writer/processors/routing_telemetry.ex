@@ -161,7 +161,15 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
         with {:ok, {flap_summary, effective_payload, transitioned?}} <-
                update_bfd_flap_state(payload, repo, observed_at, opts) do
           new_state = normalize_state(fetch(effective_payload, :new_state))
-          metrics = build_bfd_metric_rows(effective_payload, new_state, flap_summary, observed_at)
+
+          metrics =
+            build_bfd_metric_rows(
+              effective_payload,
+              new_state,
+              flap_summary,
+              transitioned?,
+              observed_at
+            )
 
           events =
             if transitioned? and (flap_summary.is_flapping or new_state in ["down", "failing"]) do
@@ -438,7 +446,7 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
     ]
   end
 
-  defp build_bfd_metric_rows(payload, new_state, flap_summary, observed_at) do
+  defp build_bfd_metric_rows(payload, new_state, flap_summary, transitioned?, observed_at) do
     device_uid = to_string(fetch(payload, :device_uid) || "")
     vrf = to_string(fetch(payload, :vrf) || "default")
     remote_ip = to_string(fetch(payload, :remote_ip) || "")
@@ -449,7 +457,8 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
       "remote_ip" => remote_ip,
       "interface_name" => if_name,
       "state" => new_state,
-      "is_flapping" => to_string(flap_summary.is_flapping)
+      "is_flapping" => to_string(flap_summary.is_flapping),
+      "transitioned" => to_string(transitioned?)
     }
 
     [

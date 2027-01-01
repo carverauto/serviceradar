@@ -177,20 +177,113 @@ defmodule ServiceRadar.Routing.Queries do
         end
       )
 
-    periods =
-      [
-        %{period: "1h", up: totals.up, down: totals.down, flaps: totals.flaps_1h},
-        %{period: "24h", up: totals.up, down: totals.down, flaps: totals.flaps_24h},
-        %{
-          period: "7d",
-          up: totals.up,
-          down: totals.down,
-          flaps: totals.flaps_24h
-        }
-      ]
+    periods = fetch_bfd_period_telemetry(opts)
 
     %{totals: totals, by_os: by_os, periods: periods}
   end
+
+  defp fetch_bfd_period_telemetry(opts) do
+    row =
+      case active_telemetry_backend(opts) do
+        :starrocks -> fetch_starrocks_bfd_period_row(opts)
+        :cnpg -> fetch_cnpg_bfd_period_row(opts)
+      end
+
+    case row do
+      [up_1h, down_1h, flaps_1h, up_24h, down_24h, flaps_24h, up_7d, down_7d, flaps_7d] ->
+        [
+          %{period: "1h", up: to_count(up_1h), down: to_count(down_1h), flaps: to_count(flaps_1h)},
+          %{
+            period: "24h",
+            up: to_count(up_24h),
+            down: to_count(down_24h),
+            flaps: to_count(flaps_24h)
+          },
+          %{period: "7d", up: to_count(up_7d), down: to_count(down_7d), flaps: to_count(flaps_7d)}
+        ]
+
+      _ ->
+        [
+          %{period: "1h", up: 0, down: 0, flaps: 0},
+          %{period: "24h", up: 0, down: 0, flaps: 0},
+          %{period: "7d", up: 0, down: 0, flaps: 0}
+        ]
+    end
+  end
+
+  defp fetch_cnpg_bfd_period_row(opts) do
+    repo = Keyword.get(opts, :repo, Repo)
+
+    sql = """
+    SELECT
+      COUNT(*) FILTER (WHERE "timestamp" >= now() - interval '1 hour' AND value >= 1)::bigint AS up_1h,
+      COUNT(*) FILTER (WHERE "timestamp" >= now() - interval '1 hour' AND value < 1)::bigint AS down_1h,
+      COUNT(*) FILTER (
+        WHERE "timestamp" >= now() - interval '1 hour'
+          AND metric_name = 'routing.bfd.session_up'
+          AND tags->>'transitioned' = 'true'
+      )::bigint AS flaps_1h,
+      COUNT(*) FILTER (WHERE "timestamp" >= now() - interval '24 hours' AND value >= 1)::bigint AS up_24h,
+      COUNT(*) FILTER (WHERE "timestamp" >= now() - interval '24 hours' AND value < 1)::bigint AS down_24h,
+      COUNT(*) FILTER (
+        WHERE "timestamp" >= now() - interval '24 hours'
+          AND metric_name = 'routing.bfd.session_up'
+          AND tags->>'transitioned' = 'true'
+      )::bigint AS flaps_24h,
+      COUNT(*) FILTER (WHERE value >= 1)::bigint AS up_7d,
+      COUNT(*) FILTER (WHERE value < 1)::bigint AS down_7d,
+      COUNT(*) FILTER (
+        WHERE metric_name = 'routing.bfd.session_up'
+          AND tags->>'transitioned' = 'true'
+      )::bigint AS flaps_7d
+    FROM platform.timeseries_metrics
+    WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up')
+      AND "timestamp" >= now() - interval '7 days'
+    """
+
+    case safe_query(repo, sql, []) do
+      {:ok, %{rows: [row]}} -> row
+      _ -> nil
+    end
+  end
+
+  defp fetch_starrocks_bfd_period_row(opts) do
+    table = StarRocksEnv.table("timeseries_metrics")
+
+    sql =
+      "SELECT " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -1 HOUR) AND value >= 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -1 HOUR) AND value < 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -1 HOUR) AND metric_name = 'routing.bfd.session_up' AND get_json_string(tags, '$.transitioned') = 'true' THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR) AND value >= 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR) AND value < 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR) AND metric_name = 'routing.bfd.session_up' AND get_json_string(tags, '$.transitioned') = 'true' THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN value >= 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN value < 1 THEN 1 ELSE 0 END), 0), " <>
+        "COALESCE(SUM(CASE WHEN metric_name = 'routing.bfd.session_up' AND get_json_string(tags, '$.transitioned') = 'true' THEN 1 ELSE 0 END), 0) " <>
+        "FROM #{table} " <>
+        "WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up') " <>
+        "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -7 DAY)"
+
+    query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
+
+    case query_fn.(sql) do
+      {:ok, %{rows: [row]}} -> row
+      _ -> nil
+    end
+  end
+
+  defp to_count(v) when is_integer(v) and v >= 0, do: v
+  defp to_count(v) when is_float(v) and v >= 0.0, do: trunc(v)
+
+  defp to_count(v) when is_binary(v) do
+    case Integer.parse(String.trim(v)) do
+      {n, ""} when n >= 0 -> n
+      _ -> 0
+    end
+  end
+
+  defp to_count(_), do: 0
 
   @doc """
   Returns recent BGP update series points keyed by `{device_uid, vrf, peer_ip}`

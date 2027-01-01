@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"net"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -47,10 +48,11 @@ func TestParseBGPPeersFromPDUs(t *testing.T) {
 	assert.Equal(t, "snmp", peers[0].Source)
 }
 
-func TestParseVendorBGPv2IPv6Peers(t *testing.T) {
+func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	// Cisco BGP v2 index: type=2 (IPv6), len=16, 2001:db8::2
 	ipv6Suffix := ".2.16.32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.2"
 	peers := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPCisco,
 		oidCiscoBGPPeer2State,
 		oidCiscoBGPPeer2RemoteAs,
 		oidCiscoBGPPeer2InUpdates,
@@ -64,53 +66,129 @@ func TestParseVendorBGPv2IPv6Peers(t *testing.T) {
 	)
 
 	require.Len(t, peers, 1)
+	assert.Equal(t, "default", peers[0].VRF)
 	assert.Equal(t, "2001:db8::2", peers[0].PeerIP)
 	assert.Equal(t, int64(64501), peers[0].RemoteASN)
 	assert.Equal(t, "established", peers[0].State)
 	assert.Equal(t, int64(75), peers[0].UpdatesIn)
 	assert.Equal(t, int64(30), peers[0].UpdatesOut)
 	assert.Equal(t, int64(1800), peers[0].UptimeSeconds)
+
+	// Arista BGPv2 peers with identical remote IP in different routing instances (1=default, 2=vrf-2)
+	aristaDefault := ".1.1.4.198.51.100.2"
+	aristaVRF2 := ".2.1.4.198.51.100.2"
+	aristaPeers := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPArista,
+		oidAristaBGP4V2State,
+		oidAristaBGP4V2RemoteAs,
+		oidAristaBGP4V2InUpdates,
+		oidAristaBGP4V2OutUpdates,
+		"",
+		[]gosnmp.SnmpPDU{
+			{Name: oidAristaBGP4V2State + aristaDefault, Type: gosnmp.Integer, Value: 6},
+			{Name: oidAristaBGP4V2State + aristaVRF2, Type: gosnmp.Integer, Value: 3},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidAristaBGP4V2RemoteAs + aristaDefault, Type: gosnmp.Integer, Value: 64510},
+			{Name: oidAristaBGP4V2RemoteAs + aristaVRF2, Type: gosnmp.Integer, Value: 64520},
+		},
+		nil,
+		nil,
+		nil,
+	)
+	require.Len(t, aristaPeers, 2)
+	assert.Equal(t, "default", aristaPeers[0].VRF)
+	assert.Equal(t, "198.51.100.2", aristaPeers[0].PeerIP)
+	assert.Equal(t, int64(64510), aristaPeers[0].RemoteASN)
+	assert.Equal(t, "established", aristaPeers[0].State)
+	assert.Equal(t, "vrf-2", aristaPeers[1].VRF)
+	assert.Equal(t, "198.51.100.2", aristaPeers[1].PeerIP)
+	assert.Equal(t, int64(64520), aristaPeers[1].RemoteASN)
+	assert.Equal(t, "active", aristaPeers[1].State)
+
+	// Juniper BGPv2 peers with identical remote IP across routing instances (0=default, 12=vrf-12)
+	juniperDefault := ".0.1.4.192.0.2.1.1.4.198.51.100.9"
+	juniperVRF12 := ".12.1.4.203.0.113.1.1.4.198.51.100.9"
+	juniperPeers := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPJuniper,
+		oidJuniperBGPM2State,
+		oidJuniperBGPM2RemoteAs,
+		"",
+		"",
+		oidJuniperBGPM2Uptime,
+		[]gosnmp.SnmpPDU{
+			{Name: oidJuniperBGPM2State + juniperDefault, Type: gosnmp.Integer, Value: 6},
+			{Name: oidJuniperBGPM2State + juniperVRF12, Type: gosnmp.Integer, Value: 6},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidJuniperBGPM2RemoteAs + juniperDefault, Type: gosnmp.Integer, Value: 64500},
+			{Name: oidJuniperBGPM2RemoteAs + juniperVRF12, Type: gosnmp.Integer, Value: 64599},
+		},
+		nil,
+		nil,
+		nil,
+	)
+	require.Len(t, juniperPeers, 2)
+	assert.Equal(t, "default", juniperPeers[0].VRF)
+	assert.Equal(t, "192.0.2.1", juniperPeers[0].LocalIP)
+	assert.Equal(t, "vrf-12", juniperPeers[1].VRF)
+	assert.Equal(t, "203.0.113.1", juniperPeers[1].LocalIP)
+	assert.Equal(t, int64(64599), juniperPeers[1].RemoteASN)
 }
 
 func TestParseOSPFCompositeIndexAndOSPFv3(t *testing.T) {
 	ifNames := map[int32]string{
 		512: "Ethernet512",
 		10:  "Ethernet1/10",
+		11:  "Ethernet1/11",
+		12:  "Ethernet1/12",
 	}
+	// Area map is indexed by LOCAL interface IP (as produced by collectOSPFAreaMap), not remote neighbor IP.
 	areaByKey := map[string]string{
-		"ip:192.0.2.2": "0.0.0.1",
-		"ip:198.0.2.2": "0.0.0.2",
-		"if:512":       "0.0.0.5",
+		"ip:192.0.2.1":    "0.0.0.0",
+		"ip:198.51.100.1": "0.0.0.1",
+		"if:512":          "0.0.0.5",
+	}
+	_, net0, err := net.ParseCIDR("192.0.2.1/30")
+	require.NoError(t, err)
+	_, net1, err := net.ParseCIDR("198.51.100.1/30")
+	require.NoError(t, err)
+	localIfs := []ospfLocalInterface{
+		{LocalIP: "192.0.2.1", Network: net0, IfIndex: 11, IfName: "Ethernet1/11", Area: "0.0.0.0"},
+		{LocalIP: "198.51.100.1", Network: net1, IfIndex: 12, IfName: "Ethernet1/12", Area: "0.0.0.1"},
 	}
 
-	// Two neighbors differing ONLY in first octet (192.0.2.2 vs 198.0.2.2) plus addressless ifIndex > 255
+	// Addressed neighbors on different RFC 5737 subnets (area 0 and area 1) plus addressless ifIndex > 255
 	ospf := parseOSPFNeighborsWithContext(
 		[]gosnmp.SnmpPDU{
 			{Name: oidOSPFNbrIPAddr + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
-			{Name: oidOSPFNbrIPAddr + ".198.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("198.0.2.2")},
+			{Name: oidOSPFNbrIPAddr + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
 			{Name: oidOSPFNbrIPAddr + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
 		},
 		[]gosnmp.SnmpPDU{
 			{Name: oidOSPFNbrRtrID + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
-			{Name: oidOSPFNbrRtrID + ".198.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("198.0.2.2")},
+			{Name: oidOSPFNbrRtrID + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
 			{Name: oidOSPFNbrRtrID + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
 		},
 		[]gosnmp.SnmpPDU{
 			{Name: oidOSPFNbrState + ".192.0.2.2.0", Type: gosnmp.Integer, Value: 8},
-			{Name: oidOSPFNbrState + ".198.0.2.2.0", Type: gosnmp.Integer, Value: 4},
+			{Name: oidOSPFNbrState + ".198.51.100.2.0", Type: gosnmp.Integer, Value: 4},
 			{Name: oidOSPFNbrState + ".203.0.113.5.512", Type: gosnmp.Integer, Value: 8},
 		},
 		ifNames,
 		areaByKey,
+		localIfs,
 	)
 
 	require.Len(t, ospf, 3)
 	assert.Equal(t, "192.0.2.2", ospf[0].NeighborIP)
-	assert.Equal(t, "0.0.0.1", ospf[0].LevelOrArea)
+	assert.Equal(t, "Ethernet1/11", ospf[0].InterfaceName)
+	assert.Equal(t, "0.0.0.0", ospf[0].LevelOrArea)
 	assert.Equal(t, "full", ospf[0].State)
 
-	assert.Equal(t, "198.0.2.2", ospf[1].NeighborIP)
-	assert.Equal(t, "0.0.0.2", ospf[1].LevelOrArea)
+	assert.Equal(t, "198.51.100.2", ospf[1].NeighborIP)
+	assert.Equal(t, "Ethernet1/12", ospf[1].InterfaceName)
+	assert.Equal(t, "0.0.0.1", ospf[1].LevelOrArea)
 	assert.Equal(t, "twoWay", ospf[1].State)
 
 	assert.Equal(t, "203.0.113.5", ospf[2].NeighborIP)
@@ -168,15 +246,32 @@ func TestParseISISBFDAndL2VPNServices(t *testing.T) {
 		[]gosnmp.SnmpPDU{
 			{Name: oidBFDSessState + ".42", Type: gosnmp.Integer, Value: 4},
 			{Name: oidBFDSessState + ".43", Type: gosnmp.Integer, Value: 1},
+			{Name: oidBFDSessState + ".44", Type: gosnmp.Integer, Value: 4},
 		},
 		[]gosnmp.SnmpPDU{{Name: oidBFDSessDiag + ".42", Type: gosnmp.Integer, Value: 0}},
 		[]gosnmp.SnmpPDU{
 			{Name: oidBFDSessAddr + ".42", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
 			{Name: oidBFDSessAddr + ".43", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 3}},
 		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidBFDSessDiscriminator + ".42", Type: gosnmp.Gauge32, Value: uint32(1042)},
+			{Name: oidBFDSessDiscriminator + ".44", Type: gosnmp.Gauge32, Value: uint32(1044)},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidBFDSessRemoteDiscr + ".42", Type: gosnmp.Gauge32, Value: uint32(2042)},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidBFDSessInterface + ".42", Type: gosnmp.Integer, Value: 10},
+		},
+		map[int32]string{10: "Ethernet1/10"},
 	)
 	require.Len(t, bfd, 2)
 	assert.Equal(t, "192.0.2.2", bfd[0].RemoteIP)
+	assert.Equal(t, "Ethernet1/10", bfd[0].InterfaceName)
+	require.NotNil(t, bfd[0].LocalDisc)
+	assert.Equal(t, int64(1042), *bfd[0].LocalDisc)
+	require.NotNil(t, bfd[0].RemoteDisc)
+	assert.Equal(t, int64(2042), *bfd[0].RemoteDisc)
 	assert.Equal(t, "up", bfd[0].State)
 	assert.Equal(t, "192.0.2.3", bfd[1].RemoteIP)
 	assert.Equal(t, "admindown", bfd[1].State)

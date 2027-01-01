@@ -74,9 +74,12 @@ const (
 	oidOSPFv3NbrState   = ".1.3.6.1.2.1.191.1.9.1.7"
 
 	// RFC 7331 BFD-STD-MIB session table columns.
-	oidBFDSessState = ".1.3.6.1.2.1.222.1.2.1.1.7"
-	oidBFDSessDiag  = ".1.3.6.1.2.1.222.1.2.1.1.10"
-	oidBFDSessAddr  = ".1.3.6.1.2.1.222.1.2.1.1.18"
+	oidBFDSessDiscriminator = ".1.3.6.1.2.1.222.1.2.1.1.3"
+	oidBFDSessRemoteDiscr   = ".1.3.6.1.2.1.222.1.2.1.1.4"
+	oidBFDSessState         = ".1.3.6.1.2.1.222.1.2.1.1.7"
+	oidBFDSessDiag          = ".1.3.6.1.2.1.222.1.2.1.1.10"
+	oidBFDSessInterface     = ".1.3.6.1.2.1.222.1.2.1.1.16"
+	oidBFDSessAddr          = ".1.3.6.1.2.1.222.1.2.1.1.18"
 
 	// RFC 4382 MPLS-L3VPN-STD-MIB VRF table columns.
 	oidMPLSL3VPNIfConfRowStatus = ".1.3.6.1.2.1.10.166.11.1.2.1.1.5"
@@ -131,11 +134,14 @@ type IGPAdjacencySnapshot struct {
 
 // BFDSessionSnapshot represents one BFD session row from BFD-STD-MIB.
 type BFDSessionSnapshot struct {
-	VRF        string `json:"vrf"`
-	RemoteIP   string `json:"remote_ip"`
-	State      string `json:"state"`
-	Diagnostic string `json:"diagnostic,omitempty"`
-	Source     string `json:"source"`
+	VRF           string `json:"vrf"`
+	RemoteIP      string `json:"remote_ip"`
+	InterfaceName string `json:"interface_name,omitempty"`
+	LocalDisc     *int64 `json:"local_disc,omitempty"`
+	RemoteDisc    *int64 `json:"remote_disc,omitempty"`
+	State         string `json:"state"`
+	Diagnostic    string `json:"diagnostic,omitempty"`
+	Source        string `json:"source"`
 }
 
 // AttachmentCircuitSnapshot represents one attachment circuit / PE endpoint bound to an L2VPN/VRF.
@@ -271,12 +277,12 @@ func trailingIPv4FromOID(oid, base string) (string, bool) {
 	return strings.Join(octets, "."), true
 }
 
-// decodeInetAddressSuffix parses an InetAddressType + InetAddress OID suffix
-// (supporting both length-prefixed `<type>.<len>.<octets...>` and unprefixed
-// `<type>.<octets...>`, IPv4 type 1 and IPv6 type 2) at the end of a suffix.
-func decodeInetAddressSuffix(parts []string) (string, bool) {
+// decodeInetAddressSuffixWithPrefix parses an InetAddressType + InetAddress OID
+// suffix at the end of `parts`, returning any leading index components alongside
+// the decoded IP address.
+func decodeInetAddressSuffixWithPrefix(parts []string) ([]string, string, bool) {
 	if len(parts) < 5 {
-		return "", false
+		return nil, "", false
 	}
 	// Try IPv6 with length prefix (1 + 1 + 16 = 18) or direct (1 + 16 = 17)
 	if len(parts) >= 18 {
@@ -284,7 +290,7 @@ func decodeInetAddressSuffix(parts []string) (string, bool) {
 		l, err2 := strconv.Atoi(parts[len(parts)-17])
 		if err1 == nil && err2 == nil && t == 2 && l == 16 {
 			if ip, ok := octetsToIP(parts[len(parts)-16:]); ok {
-				return ip, true
+				return parts[:len(parts)-18], ip, true
 			}
 		}
 	}
@@ -292,7 +298,7 @@ func decodeInetAddressSuffix(parts []string) (string, bool) {
 		t, err1 := strconv.Atoi(parts[len(parts)-17])
 		if err1 == nil && t == 2 {
 			if ip, ok := octetsToIP(parts[len(parts)-16:]); ok {
-				return ip, true
+				return parts[:len(parts)-17], ip, true
 			}
 		}
 	}
@@ -302,7 +308,7 @@ func decodeInetAddressSuffix(parts []string) (string, bool) {
 		l, err2 := strconv.Atoi(parts[len(parts)-5])
 		if err1 == nil && err2 == nil && t == 1 && l == 4 {
 			if ip, ok := octetsToIP(parts[len(parts)-4:]); ok {
-				return ip, true
+				return parts[:len(parts)-6], ip, true
 			}
 		}
 	}
@@ -310,11 +316,55 @@ func decodeInetAddressSuffix(parts []string) (string, bool) {
 		t, err1 := strconv.Atoi(parts[len(parts)-5])
 		if err1 == nil && t == 1 {
 			if ip, ok := octetsToIP(parts[len(parts)-4:]); ok {
-				return ip, true
+				return parts[:len(parts)-5], ip, true
 			}
 		}
 	}
-	return "", false
+	return nil, "", false
+}
+
+type vendorBGPFlavor int
+
+const (
+	vendorBGPCisco vendorBGPFlavor = iota
+	vendorBGPJuniper
+	vendorBGPArista
+)
+
+func decodeVendorBGPPeerIndex(flavor vendorBGPFlavor, oid, base string) (string, string, string, bool) {
+	parts, ok := oidSuffixParts(oid, base)
+	if !ok {
+		return "", "", "", false
+	}
+	prefix, peerIP, ok := decodeInetAddressSuffixWithPrefix(parts)
+	if !ok {
+		return "", "", "", false
+	}
+
+	vrf := "default"
+	localIP := ""
+
+	switch flavor {
+	case vendorBGPJuniper:
+		if len(prefix) > 0 && prefix[0] != "" && prefix[0] != "0" {
+			vrf = "vrf-" + prefix[0]
+		}
+		if len(prefix) > 1 {
+			if _, decodedLocal, okLocal := decodeInetAddressSuffixWithPrefix(prefix[1:]); okLocal {
+				localIP = decodedLocal
+			}
+		}
+	case vendorBGPArista:
+		if len(prefix) > 0 && prefix[0] != "" && prefix[0] != "0" && prefix[0] != "1" {
+			vrf = "vrf-" + prefix[0]
+		}
+	case vendorBGPCisco:
+		if len(prefix) > 0 && !(len(prefix) == 1 && prefix[0] == "0") {
+			vrf = "vrf-" + strings.Join(prefix, ".")
+		}
+	}
+
+	return vrf, localIP, peerIP, true
 }
 
 func octetsToIP(octets []string) (string, bool) {
@@ -518,67 +568,64 @@ func parseBGPPeersFromPDUs(
 }
 
 // parseVendorBGPv2PeersFromPDUs decodes Cisco, Juniper, or Arista BGP v2 MIB
-// peer PDUs (supporting IPv4 and IPv6 peers) using the given base OIDs.
+// peer PDUs (supporting IPv4, IPv6, and per-instance VRFs) using the given base OIDs.
 func parseVendorBGPv2PeersFromPDUs(
+	flavor vendorBGPFlavor,
 	stateBase, remoteASBase, inUpdBase, outUpdBase, uptimeBase string,
 	statePDUs, remoteASPDUs, inUpdPDUs, outUpdPDUs, uptimePDUs []gosnmp.SnmpPDU,
 ) []BGPPeerSnapshot {
 	peers := make(map[string]*BGPPeerSnapshot)
-	ensure := func(ip string) *BGPPeerSnapshot {
-		p, ok := peers[ip]
+	ensure := func(vrf, localIP, ip string) *BGPPeerSnapshot {
+		key := vrf + "|" + ip
+		p, ok := peers[key]
 		if !ok {
 			p = &BGPPeerSnapshot{
-				VRF:         "default",
+				VRF:         vrf,
 				PeerIP:      ip,
+				LocalIP:     localIP,
 				State:       snmpStateUnknown,
 				AdminStatus: "enabled",
 				Source:      "snmp",
 			}
-			peers[ip] = p
+			peers[key] = p
+		} else if p.LocalIP == "" && localIP != "" {
+			p.LocalIP = localIP
 		}
 		return p
 	}
 
-	peerFromOID := func(oid, base string) (string, bool) {
-		parts, ok := oidSuffixParts(oid, base)
-		if !ok {
-			return "", false
-		}
-		return decodeInetAddressSuffix(parts)
-	}
-
 	for _, pdu := range statePDUs {
-		if ip, ok := peerFromOID(pdu.Name, stateBase); ok {
+		if vrf, localIP, ip, ok := decodeVendorBGPPeerIndex(flavor, pdu.Name, stateBase); ok {
 			if st, ok := pduToInt32(pdu); ok {
-				ensure(ip).State = bgpStateName(st)
+				ensure(vrf, localIP, ip).State = bgpStateName(st)
 			}
 		}
 	}
 	for _, pdu := range remoteASPDUs {
-		if ip, ok := peerFromOID(pdu.Name, remoteASBase); ok {
+		if vrf, localIP, ip, ok := decodeVendorBGPPeerIndex(flavor, pdu.Name, remoteASBase); ok {
 			if asn, ok := pduToInt64(pdu); ok {
-				ensure(ip).RemoteASN = asn
+				ensure(vrf, localIP, ip).RemoteASN = asn
 			}
 		}
 	}
 	for _, pdu := range inUpdPDUs {
-		if ip, ok := peerFromOID(pdu.Name, inUpdBase); ok {
+		if vrf, localIP, ip, ok := decodeVendorBGPPeerIndex(flavor, pdu.Name, inUpdBase); ok {
 			if c, ok := pduToInt64(pdu); ok {
-				ensure(ip).UpdatesIn = c
+				ensure(vrf, localIP, ip).UpdatesIn = c
 			}
 		}
 	}
 	for _, pdu := range outUpdPDUs {
-		if ip, ok := peerFromOID(pdu.Name, outUpdBase); ok {
+		if vrf, localIP, ip, ok := decodeVendorBGPPeerIndex(flavor, pdu.Name, outUpdBase); ok {
 			if c, ok := pduToInt64(pdu); ok {
-				ensure(ip).UpdatesOut = c
+				ensure(vrf, localIP, ip).UpdatesOut = c
 			}
 		}
 	}
 	for _, pdu := range uptimePDUs {
-		if ip, ok := peerFromOID(pdu.Name, uptimeBase); ok {
+		if vrf, localIP, ip, ok := decodeVendorBGPPeerIndex(flavor, pdu.Name, uptimeBase); ok {
 			if up, ok := pduToInt64(pdu); ok {
-				ensure(ip).UptimeSeconds = up
+				ensure(vrf, localIP, ip).UptimeSeconds = up
 			}
 		}
 	}
@@ -587,7 +634,12 @@ func parseVendorBGPv2PeersFromPDUs(
 	for _, p := range peers {
 		out = append(out, *p)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].PeerIP < out[j].PeerIP })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].VRF != out[j].VRF {
+			return out[i].VRF < out[j].VRF
+		}
+		return out[i].PeerIP < out[j].PeerIP
+	})
 	return out
 }
 
@@ -717,10 +769,57 @@ func parseISISAdjacenciesFromPDUs(
 	return out
 }
 
+type ospfLocalInterface struct {
+	LocalIP string
+	Network *net.IPNet
+	IfIndex int32
+	IfName  string
+	Area    string
+}
+
+func resolveOSPFAddressedLocalInterface(
+	nbrIP string, localIfs []ospfLocalInterface, areaByKey map[string]string,
+) (string, string) {
+	parsed := net.ParseIP(nbrIP)
+	if parsed == nil || parsed.To4() == nil {
+		return "", ""
+	}
+	nbr4 := parsed.To4()
+
+	var best *ospfLocalInterface
+	bestOnes := -1
+	for i := range localIfs {
+		cand := &localIfs[i]
+		if cand.Network == nil || !cand.Network.Contains(nbr4) {
+			continue
+		}
+		ones, _ := cand.Network.Mask.Size()
+		if best == nil ||
+			ones > bestOnes ||
+			(ones == bestOnes && cand.Area != "" && best.Area == "") ||
+			(ones == bestOnes && (cand.Area != "") == (best.Area != "") && cand.LocalIP < best.LocalIP) {
+			best = cand
+			bestOnes = ones
+		}
+	}
+	if best == nil {
+		return "", ""
+	}
+	area := best.Area
+	if area == "" && best.LocalIP != "" {
+		area = areaByKey["ip:"+best.LocalIP]
+	}
+	if area == "" && best.IfIndex > 0 {
+		area = areaByKey["if:"+strconv.Itoa(int(best.IfIndex))]
+	}
+	return best.IfName, area
+}
+
 func parseOSPFNeighborsWithContext(
 	ipPDUs, rtrIDPDUs, statePDUs []gosnmp.SnmpPDU,
 	ifNames map[int32]string,
 	areaByKey map[string]string,
+	localIfs []ospfLocalInterface,
 ) []IGPAdjacencySnapshot {
 	adjs := make(map[string]*IGPAdjacencySnapshot)
 	ensure := func(nbrIP string, addrLessIdx int32) *IGPAdjacencySnapshot {
@@ -728,22 +827,16 @@ func parseOSPFNeighborsWithContext(
 		a, ok := adjs[key]
 		if !ok {
 			ifName := ""
+			area := ""
 			if addrLessIdx > 0 {
 				if name, found := ifNames[addrLessIdx]; found && name != "" {
 					ifName = name
 				} else {
 					ifName = "ifIndex-" + strconv.Itoa(int(addrLessIdx))
 				}
-			}
-			area := ""
-			if addrLessIdx > 0 {
 				area = areaByKey["if:"+strconv.Itoa(int(addrLessIdx))]
-			}
-			if area == "" {
-				area = areaByKey["ip:"+nbrIP]
-			}
-			if area == "" {
-				area = areaByKey["default"]
+			} else {
+				ifName, area = resolveOSPFAddressedLocalInterface(nbrIP, localIfs, areaByKey)
 			}
 			a = &IGPAdjacencySnapshot{
 				Protocol:      "ospf",
@@ -864,16 +957,18 @@ func parseOSPFv3NeighborsFromPDUs(
 }
 
 // parseBFDSessionsFromPDUs converts BFD-STD-MIB table PDUs into normalized session snapshots.
-func parseBFDSessionsFromPDUs(statePDUs, diagPDUs, addrPDUs []gosnmp.SnmpPDU) []BFDSessionSnapshot {
+func parseBFDSessionsFromPDUs(
+	statePDUs, diagPDUs, addrPDUs, localDiscPDUs, remoteDiscPDUs, ifIdxPDUs []gosnmp.SnmpPDU,
+	ifNames map[int32]string,
+) []BFDSessionSnapshot {
 	sessions := make(map[string]*BFDSessionSnapshot)
 	ensure := func(idx string) *BFDSessionSnapshot {
 		s, ok := sessions[idx]
 		if !ok {
 			s = &BFDSessionSnapshot{
-				VRF:      "default",
-				RemoteIP: "bfd-" + idx,
-				State:    snmpStateUnknown,
-				Source:   "snmp",
+				VRF:    "default",
+				State:  snmpStateUnknown,
+				Source: "snmp",
 			}
 			sessions[idx] = s
 		}
@@ -903,17 +998,52 @@ func parseBFDSessionsFromPDUs(statePDUs, diagPDUs, addrPDUs []gosnmp.SnmpPDU) []
 	}
 	for _, pdu := range addrPDUs {
 		if idx := idxFrom(pdu.Name, oidBFDSessAddr); idx != "" {
-			if ip, ok := pduToIPString(pdu); ok {
+			if ip, ok := pduToIPString(pdu); ok && net.ParseIP(ip) != nil {
 				ensure(idx).RemoteIP = ip
+			}
+		}
+	}
+	for _, pdu := range localDiscPDUs {
+		if idx := idxFrom(pdu.Name, oidBFDSessDiscriminator); idx != "" {
+			if d, ok := pduToInt64(pdu); ok && d > 0 {
+				val := d
+				ensure(idx).LocalDisc = &val
+			}
+		}
+	}
+	for _, pdu := range remoteDiscPDUs {
+		if idx := idxFrom(pdu.Name, oidBFDSessRemoteDiscr); idx != "" {
+			if d, ok := pduToInt64(pdu); ok && d > 0 {
+				val := d
+				ensure(idx).RemoteDisc = &val
+			}
+		}
+	}
+	for _, pdu := range ifIdxPDUs {
+		if idx := idxFrom(pdu.Name, oidBFDSessInterface); idx != "" {
+			if ifIdx, ok := pduToInt32(pdu); ok && ifIdx > 0 {
+				if name := ifNames[ifIdx]; name != "" {
+					ensure(idx).InterfaceName = name
+				} else {
+					ensure(idx).InterfaceName = "ifIndex-" + strconv.Itoa(int(ifIdx))
+				}
 			}
 		}
 	}
 
 	out := make([]BFDSessionSnapshot, 0, len(sessions))
 	for _, s := range sessions {
+		if net.ParseIP(s.RemoteIP) == nil {
+			continue
+		}
 		out = append(out, *s)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].RemoteIP < out[j].RemoteIP })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].RemoteIP != out[j].RemoteIP {
+			return out[i].RemoteIP < out[j].RemoteIP
+		}
+		return out[i].InterfaceName < out[j].InterfaceName
+	})
 	return out
 }
 
@@ -934,11 +1064,72 @@ func (e *DiscoveryEngine) collectOSPFAreaMap(client *gosnmp.GoSNMP) map[string]s
 		if ip != "" && ip != "0.0.0.0" {
 			areas["ip:"+ip] = area
 		}
-		if _, exists := areas["default"]; !exists {
-			areas["default"] = area
-		}
 	}
 	return areas
+}
+
+func (e *DiscoveryEngine) collectOSPFLocalInterfaces(
+	job *DiscoveryJob, client *gosnmp.GoSNMP, deviceUID string, ifNames map[int32]string, areaByKey map[string]string,
+) []ospfLocalInterface {
+	out := make([]ospfLocalInterface, 0)
+	addCIDR := func(rawCIDR string, ifIdx int32, ifName string) {
+		ip, ipNet, err := net.ParseCIDR(strings.TrimSpace(rawCIDR))
+		if err != nil || ip == nil || ip.To4() == nil || ipNet == nil {
+			return
+		}
+		localIP := ip.To4().String()
+		name := strings.TrimSpace(ifName)
+		if name == "" && ifIdx > 0 {
+			name = ifNames[ifIdx]
+		}
+		area := areaByKey["ip:"+localIP]
+		if area == "" && ifIdx > 0 {
+			area = areaByKey["if:"+strconv.Itoa(int(ifIdx))]
+		}
+		out = append(out, ospfLocalInterface{
+			LocalIP: localIP,
+			Network: ipNet,
+			IfIndex: ifIdx,
+			IfName:  name,
+			Area:    area,
+		})
+	}
+
+	if job != nil && job.Results != nil {
+		job.mu.RLock()
+		for _, iface := range job.Results.Interfaces {
+			if iface == nil || iface.DeviceID != deviceUID || iface.Metadata == nil {
+				continue
+			}
+			rawList := strings.TrimSpace(iface.Metadata["ip_cidrs"])
+			if rawList == "" {
+				continue
+			}
+			ifName := strings.TrimSpace(iface.IfName)
+			if ifName == "" {
+				ifName = strings.TrimSpace(iface.IfDescr)
+			}
+			for _, cidr := range strings.Split(rawList, ",") {
+				addCIDR(cidr, iface.IfIndex, ifName)
+			}
+		}
+		job.mu.RUnlock()
+	}
+
+	if len(out) == 0 && client != nil {
+		if ipToIfIndex, ipToPrefixLen, err := e.walkIPAddrTable(client); err == nil {
+			for ip, ifIdx := range ipToIfIndex {
+				prefixLen, ok := ipToPrefixLen[ip]
+				if !ok {
+					continue
+				}
+				idx32 := safeInt32(ifIdx)
+				addCIDR(fmt.Sprintf("%s/%d", ip, prefixLen), idx32, ifNames[idx32])
+			}
+		}
+	}
+
+	return out
 }
 
 func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
@@ -956,6 +1147,7 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 
 	ifNames := e.knownInterfaceNamesByIndex(job, deviceUID)
 	ospfAreas := e.collectOSPFAreaMap(client)
+	ospfLocalIfs := e.collectOSPFLocalInterfaces(job, client, deviceUID, ifNames, ospfAreas)
 
 	stdBGP := parseBGPPeersFromPDUs(
 		collectFDBPDUs(client, oidBGPPeerState),
@@ -967,6 +1159,7 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		collectFDBPDUs(client, oidBGPPeerFsmEstablishedTm),
 	)
 	ciscoBGP := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPCisco,
 		oidCiscoBGPPeer2State,
 		oidCiscoBGPPeer2RemoteAs,
 		oidCiscoBGPPeer2InUpdates,
@@ -979,6 +1172,7 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		collectFDBPDUs(client, oidCiscoBGPPeer2Uptime),
 	)
 	juniperBGP := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPJuniper,
 		oidJuniperBGPM2State,
 		oidJuniperBGPM2RemoteAs,
 		"",
@@ -991,6 +1185,7 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		collectFDBPDUs(client, oidJuniperBGPM2Uptime),
 	)
 	aristaBGP := parseVendorBGPv2PeersFromPDUs(
+		vendorBGPArista,
 		oidAristaBGP4V2State,
 		oidAristaBGP4V2RemoteAs,
 		oidAristaBGP4V2InUpdates,
@@ -1024,6 +1219,7 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		collectFDBPDUs(client, oidOSPFNbrState),
 		ifNames,
 		ospfAreas,
+		ospfLocalIfs,
 	)...)
 	igp = append(igp, parseOSPFv3NeighborsFromPDUs(
 		collectFDBPDUs(client, oidOSPFv3NbrRtrID),
@@ -1036,6 +1232,10 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		collectFDBPDUs(client, oidBFDSessState),
 		collectFDBPDUs(client, oidBFDSessDiag),
 		collectFDBPDUs(client, oidBFDSessAddr),
+		collectFDBPDUs(client, oidBFDSessDiscriminator),
+		collectFDBPDUs(client, oidBFDSessRemoteDiscr),
+		collectFDBPDUs(client, oidBFDSessInterface),
+		ifNames,
 	)
 
 	l2vpn := e.collectL2VPNServices(client, ifNames)

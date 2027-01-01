@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -143,4 +144,16 @@ func TestBuildL2CompletedTablesPreservesPerTableCompletionAndRespectsInterruptio
 	clean, allClean := buildL2CompletedTables(nil, map[string]bool{}, map[string]bool{})
 	assert.True(t, allClean)
 	assert.Equal(t, []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}, clean)
+
+	// Partial failure on any constituent walk (e.g. IP-MIB timeout while legacy IPv4 succeeds)
+	// must exclude that table from completedTables so TTL pruning cannot drop unchecked entries.
+	partialTrunc := map[string]bool{}
+	partialFail := map[string]bool{}
+	walkErr := errors.New("snmp timeout")
+	recordL2TableStatus("arp_entries", partialTrunc, partialFail, l2WalkStatus{err: walkErr}, l2WalkStatus{})
+	recordL2TableStatus("lag_members", partialTrunc, partialFail, l2WalkStatus{}, l2WalkStatus{err: walkErr})
+	recordL2TableStatus("fdb_entries", partialTrunc, partialFail, l2WalkStatus{}, l2WalkStatus{err: walkErr})
+	partialCompleted, partialAll := buildL2CompletedTables(nil, partialTrunc, partialFail)
+	assert.False(t, partialAll)
+	assert.Equal(t, []string{"vlans", "stp_ports"}, partialCompleted)
 }

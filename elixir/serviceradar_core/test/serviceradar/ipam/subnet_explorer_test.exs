@@ -9,7 +9,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
         send(pid, {:subnet_sql, sql, params})
       end
 
-      {:ok, %{columns: [], rows: []}}
+      case Process.get(:fake_subnet_query_fn) do
+        fun when is_function(fun, 2) -> fun.(sql, params)
+        _ -> {:ok, %{columns: [], rows: []}}
+      end
     end
   end
 
@@ -170,6 +173,63 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
     assert slash32.usable_hosts == 1
     assert slash32.observed_count == 1
     assert slash32.utilization_pct == 100.0
+  end
+
+  test "fleet exploration normalizes CIDRs before pagination, scopes interface evidence to selected CIDRs, and overlays uncapped counts" do
+    Process.put(:fake_subnet_repo_pid, self())
+
+    Process.put(:fake_subnet_query_fn, fn sql, _params ->
+      cond do
+        sql =~ "WITH latest_revisions" ->
+          {:ok, %{columns: ["cidr"], rows: [["192.0.2.0/24"]]}}
+
+        sql =~ "WITH target_cidrs" ->
+          {:ok,
+           %{
+             columns: [
+               "cidr",
+               "interface_count",
+               "arp_count",
+               "arp_only_count",
+               "routing_count",
+               "observed_count"
+             ],
+             rows: [["192.0.2.0/24", 12, 120, 108, 2, 127]]
+           }}
+
+        sql =~ "FROM platform.device_arp_entries a" ->
+          {:ok,
+           %{
+             columns: ["device_uid", "ip_address", "mac_address", "if_name", "vlan_id"],
+             rows: [["sr:gw-1", "192.0.2.55", "02:00:5e:00:01:55", "Vlan100", 100]]
+           }}
+
+        true ->
+          {:ok, %{columns: [], rows: []}}
+      end
+    end)
+
+    assert {:ok, [track]} =
+             SubnetExplorer.explore(%{q: "192.0.2.55", limit: 10, offset: 0}, repo: FakeRepo)
+
+    assert track.cidr == "192.0.2.0/24"
+    assert track.interface_count == 12
+    assert track.arp_count == 120
+    assert track.arp_only_count == 108
+    assert track.routing_count == 2
+    assert track.observed_count == 127
+    assert track.utilization_pct == 50.0
+
+    assert_receive {:subnet_sql, cidr_sql, ["%192.0.2.55%", nil, 10, 0]}
+    assert cidr_sql =~ "network(prefix::inet)"
+    assert cidr_sql =~ "platform.device_arp_entries"
+
+    assert_receive {:subnet_sql, iface_sql, [["192.0.2.0/24"]]}
+    assert iface_sql =~ "platform.discovered_interfaces"
+    assert iface_sql =~ "unnest($1::text[])"
+  after
+    Process.delete(:fake_subnet_query_fn)
+    Process.delete(:fake_subnet_repo_pid)
   end
 
   test "rejects invalid CIDRs" do

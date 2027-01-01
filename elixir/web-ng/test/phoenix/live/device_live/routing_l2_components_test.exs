@@ -6,10 +6,52 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.SubnetExplorerController
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
   alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.SRQL.Catalog
+
+  defmodule FakeDeviceL2Queries do
+    def list_fdb_entries(%{limit: limit, offset: offset}) do
+      1..55
+      |> Enum.map(fn n ->
+        %{
+          id: "fdb-#{n}",
+          vlan_id: 100,
+          mac_address: "02:00:5e:00:00:#{String.pad_leading(Integer.to_string(n, 16), 2, "0")}",
+          if_name: "Ethernet1/#{n}",
+          entry_status: "learned"
+        }
+      end)
+      |> Enum.drop(offset)
+      |> Enum.take(limit)
+    end
+  end
+
+  defmodule FakeDeviceRoutingQueries do
+    def list_bgp_peers(%{limit: limit, offset: offset}) do
+      1..52
+      |> Enum.map(fn n ->
+        %{
+          id: "bgp-#{n}",
+          vrf: "default",
+          peer_ip: "198.51.100.#{n}",
+          remote_asn: 64_500 + n,
+          state: "established",
+          source: "bmp",
+          prefixes_received: n,
+          prefixes_advertised: 1
+        }
+      end)
+      |> Enum.drop(offset)
+      |> Enum.take(limit)
+    end
+
+    def list_igp_adjacencies(_), do: []
+    def list_bfd_sessions(_), do: []
+    def list_l2vpn_services(_), do: []
+  end
 
   @moduletag :db_free
 
@@ -57,22 +99,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert html =~ "Ethernet56/1"
   end
 
-  test "renders interactive L2 switching sub-tabs including Neighbours and device routing panel" do
+  test "renders streamed interactive L2 switching sub-tabs with pagination and streamed device routing panel" do
     vlans_html =
       render_component(&RoutingL2Components.l2_switching_panel/1,
         subtab: "vlans",
         vlans: [
-          %{
-            vlan_id: 100,
-            name: "CORP_DATA",
-            status: "active",
-            tagged_ports: ["Ethernet49/1"],
-            untagged_ports: ["Ethernet1/1"]
-          }
-        ]
+          {"device-l2-vlan-100",
+           %{
+             vlan_id: 100,
+             name: "CORP_DATA",
+             status: "active",
+             tagged_ports: ["Ethernet49/1"],
+             untagged_ports: ["Ethernet1/1"]
+           }}
+        ],
+        pages: %{"vlans" => 1},
+        has_next: %{"vlans" => true},
+        row_counts: %{"vlans" => 1}
       )
 
     assert vlans_html =~ ~s(phx-click="switch_l2_subtab")
+    assert vlans_html =~ ~s(phx-update="stream")
+    assert vlans_html =~ ~s(phx-click="paginate_l2")
     assert vlans_html =~ "Neighbours"
     assert vlans_html =~ "CORP_DATA"
     assert vlans_html =~ "Ethernet49/1"
@@ -81,15 +129,19 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
       render_component(&RoutingL2Components.l2_switching_panel/1,
         subtab: "neighbours",
         neighbours: [
-          %{
-            protocol: "lldp",
-            local_if_name: "Ethernet49/1",
-            neighbor_name: "spine-1.example.net",
-            neighbor_id: "sr:spine-1",
-            neighbor_port: "Ethernet1/1",
-            neighbor_ip: "192.0.2.1"
-          }
-        ]
+          {"device-l2-neighbour-1",
+           %{
+             protocol: "lldp",
+             local_if_name: "Ethernet49/1",
+             neighbor_name: "spine-1.example.net",
+             neighbor_id: "sr:spine-1",
+             neighbor_port: "Ethernet1/1",
+             neighbor_ip: "192.0.2.1"
+           }}
+        ],
+        pages: %{"neighbours" => 1},
+        has_next: %{"neighbours" => false},
+        row_counts: %{"neighbours" => 1}
       )
 
     assert neighbours_html =~ "spine-1.example.net"
@@ -98,51 +150,118 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     routing_html =
       render_component(&RoutingL2Components.device_routing_panel/1,
         bgp_peers: [
-          %{
-            vrf: "default",
-            peer_ip: "198.51.100.2",
-            remote_asn: 64_500,
-            state: "established",
-            source: "bmp",
-            prefixes_received: 42,
-            prefixes_advertised: 12
-          }
+          {"device-routing-bgp-1",
+           %{
+             vrf: "default",
+             peer_ip: "198.51.100.2",
+             remote_asn: 64_500,
+             state: "established",
+             source: "bmp",
+             prefixes_received: 42,
+             prefixes_advertised: 12
+           }}
         ],
         igp_adjacencies: [
-          %{
-            protocol: "isis",
-            level_or_area: "L2",
-            interface_name: "Ethernet1/1",
-            neighbor_id: "02:00:5e:00:00:02",
-            neighbor_ip: "192.0.2.2",
-            state: "up"
-          }
+          {"device-routing-igp-1",
+           %{
+             protocol: "isis",
+             level_or_area: "L2",
+             interface_name: "Ethernet1/1",
+             neighbor_id: "02:00:5e:00:00:02",
+             neighbor_ip: "192.0.2.2",
+             state: "up"
+           }}
         ],
         bfd_sessions: [
-          %{
-            remote_ip: "192.0.2.2",
-            interface_name: "Ethernet1/1",
-            state: "up",
-            flaps_1h: 0,
-            flaps_24h: 0,
-            is_flapping: false
-          }
+          {"device-routing-bfd-1",
+           %{
+             remote_ip: "192.0.2.2",
+             interface_name: "Ethernet1/1",
+             state: "up",
+             flaps_1h: 0,
+             flaps_24h: 0,
+             is_flapping: false
+           }}
         ],
         l2vpn_services: [
-          %{
-            service_type: "vpls",
-            service_name: "VPLS-1001",
-            oper_state: "up",
-            pe_count: 4,
-            mac_fdb_count: 950,
-            mac_fdb_limit: 1000
-          }
-        ]
+          {"device-routing-l2vpn-1",
+           %{
+             service_type: "vpls",
+             service_name: "VPLS-1001",
+             oper_state: "up",
+             pe_count: 4,
+             mac_fdb_count: 950,
+             mac_fdb_limit: 1000
+           }}
+        ],
+        pages: %{"bgp" => 1, "igp" => 1, "bfd" => 1, "l2vpn" => 1},
+        has_next: %{"bgp" => true, "igp" => false, "bfd" => false, "l2vpn" => false},
+        row_counts: %{"bgp" => 1, "igp" => 1, "bfd" => 1, "l2vpn" => 1}
       )
 
+    assert routing_html =~ ~s(phx-update="stream")
+    assert routing_html =~ ~s(phx-click="paginate_routing")
     assert routing_html =~ "198.51.100.2"
     assert routing_html =~ "VPLS-1001"
     assert routing_html =~ "Ethernet1/1"
+  end
+
+  test "DeviceTabRuntime paginates device L2 and routing tables into LiveView streams" do
+    scope = %Scope{
+      user: nil,
+      permissions: MapSet.new(["devices.view", "observability.events.view"])
+    }
+
+    base_socket =
+      %Phoenix.LiveView.Socket{
+        assigns: %{__changed__: %{}, current_scope: scope},
+        private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+      }
+      |> DeviceMountAssigns.assign_defaults(default_limit: 50, flows_limit: 50, logs_limit: 50)
+
+    page1 =
+      DeviceTabRuntime.load_l2_data(base_socket, "sr:sw-1",
+        subtab: "fdb",
+        page: 1,
+        l2_queries: FakeDeviceL2Queries
+      )
+
+    assert page1.assigns.l2_pages["fdb"] == 1
+    assert page1.assigns.l2_has_next["fdb"] == true
+    assert page1.assigns.l2_row_counts["fdb"] == 50
+
+    page2 =
+      DeviceTabRuntime.load_l2_data(page1, "sr:sw-1",
+        subtab: "fdb",
+        page: 2,
+        l2_queries: FakeDeviceL2Queries
+      )
+
+    assert page2.assigns.l2_pages["fdb"] == 2
+    assert page2.assigns.l2_has_next["fdb"] == false
+    assert page2.assigns.l2_row_counts["fdb"] == 5
+
+    bgp_p1 =
+      DeviceTabRuntime.load_routing_data(base_socket, "sr:sw-1",
+        section: "bgp",
+        page: 1,
+        routing_queries: FakeDeviceRoutingQueries
+      )
+
+    assert bgp_p1.assigns.routing_pages["bgp"] == 1
+    assert bgp_p1.assigns.routing_has_next["bgp"] == true
+    assert bgp_p1.assigns.routing_row_counts["bgp"] == 50
+
+    bgp_p2 =
+      DeviceTabRuntime.load_routing_data(bgp_p1, "sr:sw-1",
+        section: "bgp",
+        page: 2,
+        routing_queries: FakeDeviceRoutingQueries
+      )
+
+    assert bgp_p2.assigns.routing_pages["bgp"] == 2
+    assert bgp_p2.assigns.routing_has_next["bgp"] == false
+    assert bgp_p2.assigns.routing_row_counts["bgp"] == 2
   end
 
   test "DeviceTabRuntime authorizes l2 and routing device tabs via shared RBAC" do

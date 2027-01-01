@@ -47,11 +47,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
   end
 
   attr :subtab, :string, default: "vlans"
-  attr :vlans, :list, default: []
-  attr :stp_ports, :list, default: []
-  attr :arp_entries, :list, default: []
-  attr :fdb_entries, :list, default: []
-  attr :neighbours, :list, default: []
+  attr :vlans, :any, default: []
+  attr :stp_ports, :any, default: []
+  attr :arp_entries, :any, default: []
+  attr :fdb_entries, :any, default: []
+  attr :neighbours, :any, default: []
+  attr :pages, :map, default: %{}
+  attr :has_next, :map, default: %{}
+  attr :row_counts, :map, default: %{}
 
   @doc "Renders per-device L2 switching sub-tabs (`VLANs`, `STP`, `ARP/NDP`, `FDB`, `Neighbours`)."
   def l2_switching_panel(assigns) do
@@ -97,13 +100,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   <th class="px-3 py-2">Designated Root</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-sr-line">
-                <tr :if={@stp_ports == []}>
+              <tbody
+                id="device-l2-stp-rows"
+                phx-update="stream"
+                class="divide-y divide-sr-line"
+              >
+                <tr id="device-l2-stp-empty" class="hidden only:table-row">
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No STP ports persisted.
                   </td>
                 </tr>
-                <tr :for={p <- @stp_ports}>
+                <tr :for={{dom_id, p} <- @stp_ports} id={dom_id}>
                   <td class="px-3 py-2 font-mono">{p.if_name}</td>
                   <td class="px-3 py-2">{p.port_role}</td>
                   <td class="px-3 py-2">{p.port_state}</td>
@@ -113,6 +120,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </tbody>
             </table>
           </div>
+          <.device_table_pagination
+            id="device-l2-stp-pagination"
+            event="paginate_l2"
+            target_key="subtab"
+            target_value="stp"
+            page={Map.get(@pages, "stp", 1)}
+            has_next={Map.get(@has_next, "stp", false)}
+            row_count={Map.get(@row_counts, "stp", 0)}
+          />
         <% "arp" -> %>
           <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
             <table class="min-w-full divide-y divide-sr-line text-xs">
@@ -125,13 +141,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   <th class="px-3 py-2">Type</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-sr-line">
-                <tr :if={@arp_entries == []}>
+              <tbody
+                id="device-l2-arp-rows"
+                phx-update="stream"
+                class="divide-y divide-sr-line"
+              >
+                <tr id="device-l2-arp-empty" class="hidden only:table-row">
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No ARP/NDP entries persisted.
                   </td>
                 </tr>
-                <tr :for={a <- @arp_entries}>
+                <tr :for={{dom_id, a} <- @arp_entries} id={dom_id}>
                   <td class="px-3 py-2 font-mono">{a.ip_address}</td>
                   <td class="px-3 py-2 font-mono">{a.mac_address}</td>
                   <td class="px-3 py-2 font-mono">{a.if_name || "-"}</td>
@@ -141,6 +161,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </tbody>
             </table>
           </div>
+          <.device_table_pagination
+            id="device-l2-arp-pagination"
+            event="paginate_l2"
+            target_key="subtab"
+            target_value="arp"
+            page={Map.get(@pages, "arp", 1)}
+            has_next={Map.get(@has_next, "arp", false)}
+            row_count={Map.get(@row_counts, "arp", 0)}
+          />
         <% "fdb" -> %>
           <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
             <table class="min-w-full divide-y divide-sr-line text-xs">
@@ -152,13 +181,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   <th class="px-3 py-2">Status</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-sr-line">
-                <tr :if={@fdb_entries == []}>
+              <tbody
+                id="device-l2-fdb-rows"
+                phx-update="stream"
+                class="divide-y divide-sr-line"
+              >
+                <tr id="device-l2-fdb-empty" class="hidden only:table-row">
                   <td colspan="4" class="px-3 py-6 text-center text-sr-muted">
                     No FDB entries persisted.
                   </td>
                 </tr>
-                <tr :for={f <- @fdb_entries}>
+                <tr :for={{dom_id, f} <- @fdb_entries} id={dom_id}>
                   <td class="px-3 py-2 font-mono">{f.mac_address}</td>
                   <td class="px-3 py-2 font-mono">{f.vlan_id}</td>
                   <td class="px-3 py-2 font-mono">{f.if_name}</td>
@@ -167,6 +200,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </tbody>
             </table>
           </div>
+          <.device_table_pagination
+            id="device-l2-fdb-pagination"
+            event="paginate_l2"
+            target_key="subtab"
+            target_value="fdb"
+            page={Map.get(@pages, "fdb", 1)}
+            has_next={Map.get(@has_next, "fdb", false)}
+            row_count={Map.get(@row_counts, "fdb", 0)}
+          />
         <% "neighbours" -> %>
           <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
             <table class="min-w-full divide-y divide-sr-line text-xs">
@@ -179,13 +221,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   <th class="px-3 py-2">Address</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-sr-line">
-                <tr :if={@neighbours == []}>
+              <tbody
+                id="device-l2-neighbours-rows"
+                phx-update="stream"
+                class="divide-y divide-sr-line"
+              >
+                <tr id="device-l2-neighbours-empty" class="hidden only:table-row">
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No LLDP/CDP/L2 neighbours observed for this device.
                   </td>
                 </tr>
-                <tr :for={n <- @neighbours}>
+                <tr :for={{dom_id, n} <- @neighbours} id={dom_id}>
                   <td class="px-3 py-2 uppercase">{n.protocol}</td>
                   <td class="px-3 py-2 font-mono">{n.local_if_name || "-"}</td>
                   <td class="px-3 py-2 font-mono">{n.neighbor_name || n.neighbor_id || "-"}</td>
@@ -195,6 +241,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </tbody>
             </table>
           </div>
+          <.device_table_pagination
+            id="device-l2-neighbours-pagination"
+            event="paginate_l2"
+            target_key="subtab"
+            target_value="neighbours"
+            page={Map.get(@pages, "neighbours", 1)}
+            has_next={Map.get(@has_next, "neighbours", false)}
+            row_count={Map.get(@row_counts, "neighbours", 0)}
+          />
         <% _ -> %>
           <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
             <table class="min-w-full divide-y divide-sr-line text-xs">
@@ -207,11 +262,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   <th class="px-3 py-2">Untagged</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-sr-line">
-                <tr :if={@vlans == []}>
+              <tbody
+                id="device-l2-vlans-rows"
+                phx-update="stream"
+                class="divide-y divide-sr-line"
+              >
+                <tr id="device-l2-vlans-empty" class="hidden only:table-row">
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">No VLANs persisted.</td>
                 </tr>
-                <tr :for={v <- @vlans}>
+                <tr :for={{dom_id, v} <- @vlans} id={dom_id}>
                   <td class="px-3 py-2 font-mono">{v.vlan_id}</td>
                   <td class="px-3 py-2">{v.name}</td>
                   <td class="px-3 py-2">{v.status}</td>
@@ -221,15 +280,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               </tbody>
             </table>
           </div>
+          <.device_table_pagination
+            id="device-l2-vlans-pagination"
+            event="paginate_l2"
+            target_key="subtab"
+            target_value="vlans"
+            page={Map.get(@pages, "vlans", 1)}
+            has_next={Map.get(@has_next, "vlans", false)}
+            row_count={Map.get(@row_counts, "vlans", 0)}
+          />
       <% end %>
     </div>
     """
   end
 
-  attr :bgp_peers, :list, default: []
-  attr :igp_adjacencies, :list, default: []
-  attr :bfd_sessions, :list, default: []
-  attr :l2vpn_services, :list, default: []
+  attr :bgp_peers, :any, default: []
+  attr :igp_adjacencies, :any, default: []
+  attr :bfd_sessions, :any, default: []
+  attr :l2vpn_services, :any, default: []
+  attr :pages, :map, default: %{}
+  attr :has_next, :map, default: %{}
+  attr :row_counts, :map, default: %{}
 
   @doc "Renders per-device control-plane Routing tab (BGP, IGP, BFD, L2VPN)."
   def device_routing_panel(assigns) do
@@ -237,7 +308,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
     <div id="device-routing-panel" class="space-y-6">
       <section class="rounded-sr-control border border-sr-line bg-sr-surface overflow-x-auto">
         <div class="border-b border-sr-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-sr-muted">
-          BGP Peers ({length(@bgp_peers)})
+          BGP Peers ({Map.get(@row_counts, "bgp", 0)})
         </div>
         <table class="min-w-full divide-y divide-sr-line text-xs">
           <thead class="text-left uppercase text-sr-muted">
@@ -250,13 +321,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               <th class="px-3 py-2">Prefixes Rx/Tx</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-sr-line">
-            <tr :if={@bgp_peers == []}>
+          <tbody
+            id="device-routing-bgp-rows"
+            phx-update="stream"
+            class="divide-y divide-sr-line"
+          >
+            <tr id="device-routing-bgp-empty" class="hidden only:table-row">
               <td colspan="6" class="px-3 py-4 text-center text-sr-muted">
                 No BGP peers for this device.
               </td>
             </tr>
-            <tr :for={peer <- @bgp_peers}>
+            <tr :for={{dom_id, peer} <- @bgp_peers} id={dom_id}>
               <td class="px-3 py-2">{peer.vrf}</td>
               <td class="px-3 py-2 font-mono">{peer.peer_ip}</td>
               <td class="px-3 py-2 font-mono">AS{peer.remote_asn || "-"}</td>
@@ -268,11 +343,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
             </tr>
           </tbody>
         </table>
+        <div class="border-t border-sr-line px-4 py-2">
+          <.device_table_pagination
+            id="device-routing-bgp-pagination"
+            event="paginate_routing"
+            target_key="section"
+            target_value="bgp"
+            page={Map.get(@pages, "bgp", 1)}
+            has_next={Map.get(@has_next, "bgp", false)}
+            row_count={Map.get(@row_counts, "bgp", 0)}
+          />
+        </div>
       </section>
 
       <section class="rounded-sr-control border border-sr-line bg-sr-surface overflow-x-auto">
         <div class="border-b border-sr-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-sr-muted">
-          IS-IS &amp; OSPF Adjacencies ({length(@igp_adjacencies)})
+          IS-IS &amp; OSPF Adjacencies ({Map.get(@row_counts, "igp", 0)})
         </div>
         <table class="min-w-full divide-y divide-sr-line text-xs">
           <thead class="text-left uppercase text-sr-muted">
@@ -284,13 +370,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               <th class="px-3 py-2">State</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-sr-line">
-            <tr :if={@igp_adjacencies == []}>
+          <tbody
+            id="device-routing-igp-rows"
+            phx-update="stream"
+            class="divide-y divide-sr-line"
+          >
+            <tr id="device-routing-igp-empty" class="hidden only:table-row">
               <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
                 No IGP adjacencies for this device.
               </td>
             </tr>
-            <tr :for={adj <- @igp_adjacencies}>
+            <tr :for={{dom_id, adj} <- @igp_adjacencies} id={dom_id}>
               <td class="px-3 py-2 uppercase">{adj.protocol}</td>
               <td class="px-3 py-2">{adj.level_or_area}</td>
               <td class="px-3 py-2 font-mono">{adj.interface_name}</td>
@@ -299,11 +389,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
             </tr>
           </tbody>
         </table>
+        <div class="border-t border-sr-line px-4 py-2">
+          <.device_table_pagination
+            id="device-routing-igp-pagination"
+            event="paginate_routing"
+            target_key="section"
+            target_value="igp"
+            page={Map.get(@pages, "igp", 1)}
+            has_next={Map.get(@has_next, "igp", false)}
+            row_count={Map.get(@row_counts, "igp", 0)}
+          />
+        </div>
       </section>
 
       <section class="rounded-sr-control border border-sr-line bg-sr-surface overflow-x-auto">
         <div class="border-b border-sr-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-sr-muted">
-          BFD Sessions ({length(@bfd_sessions)})
+          BFD Sessions ({Map.get(@row_counts, "bfd", 0)})
         </div>
         <table class="min-w-full divide-y divide-sr-line text-xs">
           <thead class="text-left uppercase text-sr-muted">
@@ -315,13 +416,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               <th class="px-3 py-2">Health</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-sr-line">
-            <tr :if={@bfd_sessions == []}>
+          <tbody
+            id="device-routing-bfd-rows"
+            phx-update="stream"
+            class="divide-y divide-sr-line"
+          >
+            <tr id="device-routing-bfd-empty" class="hidden only:table-row">
               <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
                 No BFD sessions for this device.
               </td>
             </tr>
-            <tr :for={s <- @bfd_sessions}>
+            <tr :for={{dom_id, s} <- @bfd_sessions} id={dom_id}>
               <td class="px-3 py-2 font-mono">{s.remote_ip}</td>
               <td class="px-3 py-2 font-mono">{s.interface_name}</td>
               <td class="px-3 py-2">{s.state}</td>
@@ -330,11 +435,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
             </tr>
           </tbody>
         </table>
+        <div class="border-t border-sr-line px-4 py-2">
+          <.device_table_pagination
+            id="device-routing-bfd-pagination"
+            event="paginate_routing"
+            target_key="section"
+            target_value="bfd"
+            page={Map.get(@pages, "bfd", 1)}
+            has_next={Map.get(@has_next, "bfd", false)}
+            row_count={Map.get(@row_counts, "bfd", 0)}
+          />
+        </div>
       </section>
 
       <section class="rounded-sr-control border border-sr-line bg-sr-surface overflow-x-auto">
         <div class="border-b border-sr-line px-4 py-2.5 text-xs font-semibold uppercase tracking-wider text-sr-muted">
-          L2VPN &amp; VRF Services ({length(@l2vpn_services)})
+          L2VPN &amp; VRF Services ({Map.get(@row_counts, "l2vpn", 0)})
         </div>
         <table class="min-w-full divide-y divide-sr-line text-xs">
           <thead class="text-left uppercase text-sr-muted">
@@ -346,13 +462,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
               <th class="px-3 py-2">MAC FDB</th>
             </tr>
           </thead>
-          <tbody class="divide-y divide-sr-line">
-            <tr :if={@l2vpn_services == []}>
+          <tbody
+            id="device-routing-l2vpn-rows"
+            phx-update="stream"
+            class="divide-y divide-sr-line"
+          >
+            <tr id="device-routing-l2vpn-empty" class="hidden only:table-row">
               <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
                 No L2VPN or VRF services for this device.
               </td>
             </tr>
-            <tr :for={svc <- @l2vpn_services}>
+            <tr :for={{dom_id, svc} <- @l2vpn_services} id={dom_id}>
               <td class="px-3 py-2 uppercase">{svc.service_type}</td>
               <td class="px-3 py-2 font-medium">{svc.service_name}</td>
               <td class="px-3 py-2">{svc.oper_state}</td>
@@ -363,7 +483,58 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
             </tr>
           </tbody>
         </table>
+        <div class="border-t border-sr-line px-4 py-2">
+          <.device_table_pagination
+            id="device-routing-l2vpn-pagination"
+            event="paginate_routing"
+            target_key="section"
+            target_value="l2vpn"
+            page={Map.get(@pages, "l2vpn", 1)}
+            has_next={Map.get(@has_next, "l2vpn", false)}
+            row_count={Map.get(@row_counts, "l2vpn", 0)}
+          />
+        </div>
       </section>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :event, :string, required: true
+  attr :target_key, :string, required: true
+  attr :target_value, :string, required: true
+  attr :page, :integer, required: true
+  attr :has_next, :boolean, required: true
+  attr :row_count, :integer, required: true
+
+  defp device_table_pagination(assigns) do
+    ~H"""
+    <div id={@id} class="flex items-center justify-between text-xs text-sr-muted">
+      <span>Page {@page} · Showing {@row_count} row(s)</span>
+      <div class="flex items-center gap-2">
+        <button
+          :if={@page > 1}
+          id={"#{@id}-prev"}
+          type="button"
+          phx-click={@event}
+          phx-value-page={@page - 1}
+          {%{"phx-value-#{@target_key}" => @target_value}}
+          class="rounded-sr-control border border-sr-line bg-sr-surface px-2.5 py-1 text-sr-ink hover:bg-sr-line/30"
+        >
+          Previous
+        </button>
+        <button
+          :if={@has_next}
+          id={"#{@id}-next"}
+          type="button"
+          phx-click={@event}
+          phx-value-page={@page + 1}
+          {%{"phx-value-#{@target_key}" => @target_value}}
+          class="rounded-sr-control border border-sr-line bg-sr-surface px-2.5 py-1 text-sr-ink hover:bg-sr-line/30"
+        >
+          Next
+        </button>
+      </div>
     </div>
     """
   end

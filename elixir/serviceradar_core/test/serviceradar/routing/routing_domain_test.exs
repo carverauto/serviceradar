@@ -439,14 +439,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       end
     end
 
-    test "backfill_from_bmp_sessions deduplicates unified keys deterministically and IGP upsert derives uptime" do
+    test "IGP upsert derives uptime and forces non-operational state uptime to zero" do
       Process.put(:fake_routing_repo_pid, self())
       now = ~U[2026-12-31 12:00:00Z]
-
-      assert {:ok, 1} = BgpPrecedence.backfill_from_bmp_sessions(repo: FakeRepo, now: now)
-      assert_receive {:sql_query, backfill_sql, [^now]}
-      assert backfill_sql =~ "SELECT DISTINCT ON"
-      assert backfill_sql =~ "s.id DESC"
 
       assert :ok =
                SnapshotIngestor.ingest_snapshot(
@@ -471,6 +466,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:sql_query, igp_sql, igp_params}
       assert igp_sql =~ "EXTRACT(EPOCH FROM"
       assert igp_sql =~ "WHEN EXCLUDED.state NOT IN ('up', 'full')"
+      assert igp_sql =~ "WHERE EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at"
       assert Enum.at(igp_params, 8) == nil
       assert Enum.at(igp_params, 11) == now
 
@@ -499,6 +495,236 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:sql_query, _down_sql, down_params}
       assert Enum.at(down_params, 7) == "down"
       assert Enum.at(down_params, 8) == 0
+    end
+
+    test "stale IGP and BFD observations do not mutate rows or publish transitions, and publish failures propagate" do
+      parent = self()
+      newer = ~U[2026-12-31 12:10:00Z]
+      older = ~U[2026-12-31 12:00:00Z]
+
+      Process.put(:fake_routing_query_fn, fn sql, _params ->
+        cond do
+          sql =~ "FROM platform.routing_igp_adjacencies" ->
+            {:ok, %{rows: [["isis", "L2", "Ethernet1/1", "02:00:5e:00:00:02", "up", newer]]}}
+
+          sql =~ "FROM platform.routing_bfd_sessions" ->
+            {:ok, %{rows: [["default", "192.0.2.1", "192.0.2.2", "Ethernet1/1", 42, "up", newer]]}}
+
+          true ->
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      assert :ok =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "observed_at" => DateTime.to_iso8601(older),
+                   "igp_adjacencies" => [
+                     %{
+                       "protocol" => "isis",
+                       "level_or_area" => "L2",
+                       "interface_name" => "Ethernet1/1",
+                       "neighbor_id" => "02:00:5e:00:00:02",
+                       "state" => "down"
+                     }
+                   ],
+                   "bfd_sessions" => [
+                     %{
+                       "vrf" => "default",
+                       "local_ip" => "192.0.2.1",
+                       "remote_ip" => "192.0.2.2",
+                       "interface_name" => "Ethernet1/1",
+                       "state" => "down"
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn subject, body, _opts ->
+                   send(parent, {:unexpected_pub, subject, body})
+                   :ok
+                 end
+               )
+
+      refute_receive {:unexpected_pub, _, _}
+
+      # Publish failure must propagate as an error rather than returning :ok
+      fresher = ~U[2026-12-31 12:15:00Z]
+
+      assert {:error, :nats_unavailable} =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "observed_at" => DateTime.to_iso8601(fresher),
+                   "igp_adjacencies" => [
+                     %{
+                       "protocol" => "isis",
+                       "level_or_area" => "L2",
+                       "interface_name" => "Ethernet1/1",
+                       "neighbor_id" => "02:00:5e:00:00:02",
+                       "state" => "down"
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn _subject, _body, _opts -> {:error, :nats_unavailable} end
+               )
+
+      # Durable fallback enqueues when direct JetStream publish fails
+      assert :ok =
+               TelemetryPublisher.publish_igp_transition(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "protocol" => "isis",
+                   "neighbor_id" => "02:00:5e:00:00:02",
+                   "old_state" => "up",
+                   "new_state" => "down",
+                   "observed_at" => DateTime.to_iso8601(fresher)
+                 },
+                 in_transaction?: fn -> false end,
+                 publish: fn _subject, _body, _opts -> {:error, :timeout} end,
+                 enqueue: fn job ->
+                   send(parent, {:enqueued_durable_job, job})
+                   {:ok, job}
+                 end
+               )
+
+      assert_receive {:enqueued_durable_job, _job}
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "bfd_health_summary reads period-specific historical telemetry instead of copying current totals" do
+      Process.put(:fake_routing_query_fn, fn sql, _params ->
+        cond do
+          sql =~ "FROM platform.routing_bfd_sessions" ->
+            {:ok, %{rows: [["EOS", 1, 1, 0, 0, 0, 1]]}}
+
+          sql =~ "FROM platform.timeseries_metrics" ->
+            # Down for 6 days (600 down samples), restored today (10 up in 1h, 100 up in 24h)
+            {:ok, %{rows: [[10, 0, 0, 100, 0, 1, 100, 600, 4]]}}
+
+          true ->
+            {:ok, %{rows: []}}
+        end
+      end)
+
+      summary = Queries.bfd_health_summary(repo: FakeRepo, telemetry_backend: :cnpg)
+
+      assert summary.totals.up == 1
+      assert summary.totals.down == 0
+
+      assert summary.periods == [
+               %{period: "1h", up: 10, down: 0, flaps: 0},
+               %{period: "24h", up: 100, down: 0, flaps: 1},
+               %{period: "7d", up: 100, down: 600, flaps: 4}
+             ]
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "SyncStatusProjector preserves OSPF router_id and BFD discriminators without assigning discriminator to remote_ip" do
+      observed_at = ~U[2026-12-31 12:00:00.000Z]
+
+      ospf_event = %{
+        "class_uid" => 4001,
+        "time" => DateTime.to_unix(observed_at, :millisecond),
+        "message" => "gNMI OSPF neighbor-state transition on sr:core-1: FULL",
+        "device" => %{"uid" => "sr:core-1"},
+        "unmapped" => %{
+          "state" => "FULL",
+          "attributes" => %{
+            "network_instance" => "default",
+            "area" => "0.0.0.1",
+            "interface" => "Ethernet1/2",
+            "router_id" => "198.51.100.2"
+          }
+        }
+      }
+
+      assert {:ok, parsed_ospf} = ServiceRadar.Gnmi.SyncStatusProjector.parse_routing_event(ospf_event)
+      assert parsed_ospf.event_kind == "ospf_neighbor_state"
+      assert parsed_ospf.neighbor_id == "198.51.100.2"
+      assert parsed_ospf.level_or_area == "0.0.0.1"
+      assert parsed_ospf.interface_name == "Ethernet1/2"
+
+      bfd_event = %{
+        "class_uid" => 4001,
+        "time" => DateTime.to_unix(observed_at, :millisecond),
+        "message" => "gNMI BFD session-state transition on sr:core-1: DOWN",
+        "device" => %{"uid" => "sr:core-1"},
+        "unmapped" => %{
+          "state" => "DOWN",
+          "attributes" => %{
+            "interface" => "Ethernet1/1",
+            "local_discriminator" => "42"
+          }
+        }
+      }
+
+      assert {:ok, parsed_bfd} = ServiceRadar.Gnmi.SyncStatusProjector.parse_routing_event(bfd_event)
+      assert parsed_bfd.event_kind == "bfd_session_state"
+      assert parsed_bfd.local_disc == 42
+      assert is_nil(parsed_bfd.remote_ip)
+
+      # Without a known session for discriminator 42, SnapshotIngestor must NOT project remote_ip="42"
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        if sql =~ "INSERT INTO platform.routing_bfd_sessions" do
+          send(parent, {:bfd_insert, params})
+        end
+
+        {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end)
+
+      assert :ok =
+               SnapshotIngestor.ingest_gnmi_event(parsed_bfd,
+                 repo: FakeRepo,
+                 publish: fn _, _, _ -> :ok end
+               )
+
+      refute_receive {:bfd_insert, _}
+
+      # When an existing session has local_disc=42, gNMI resolves its real remote_ip
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        cond do
+          sql =~ "FROM platform.routing_bfd_sessions" ->
+            {:ok,
+             %{
+               rows: [
+                 [
+                   "default",
+                   "192.0.2.1",
+                   "192.0.2.2",
+                   "Ethernet1/1",
+                   42,
+                   "up",
+                   ~U[2026-12-31 11:55:00Z]
+                 ]
+               ]
+             }}
+
+          sql =~ "INSERT INTO platform.routing_bfd_sessions" ->
+            send(parent, {:bfd_insert, params})
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+
+          true ->
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      assert :ok =
+               SnapshotIngestor.ingest_gnmi_event(parsed_bfd,
+                 repo: FakeRepo,
+                 publish: fn _, _, _ -> :ok end
+               )
+
+      assert_receive {:bfd_insert, bfd_params}
+      assert Enum.at(bfd_params, 3) == "192.0.2.2"
+      assert Enum.at(bfd_params, 5) == 42
+    after
+      Process.delete(:fake_routing_query_fn)
     end
 
     test "state-only gNMI/BMP updates omit absent counters and list_bgp_peers + sparklines isolate VRFs and surface gNMI metrics" do

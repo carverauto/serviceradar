@@ -125,87 +125,6 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   end
 
   @doc """
-  Backfills existing rows from `platform.bmp_peer_sessions` into canonical
-  `platform.routing_bgp_peers` using the same precedence-and-freshness rule.
-  """
-  @spec backfill_from_bmp_sessions(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def backfill_from_bmp_sessions(opts \\ []) do
-    repo = Keyword.get(opts, :repo, Repo)
-    now = Keyword.get(opts, :now, DateTime.utc_now())
-
-    sql = """
-    INSERT INTO platform.routing_bgp_peers (
-      id, device_uid, vrf, peer_ip, local_ip, local_asn, remote_asn, remote_bgp_id,
-      state, admin_status, source, address_families,
-      prefixes_received, prefixes_accepted, prefixes_advertised,
-      updates_in, updates_out, uptime_seconds,
-      last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
-    )
-    SELECT
-      gen_random_uuid(),
-      ranked.device_uid,
-      ranked.vrf,
-      ranked.peer_ip,
-      ranked.router_ip,
-      ranked.local_asn,
-      ranked.peer_asn,
-      ranked.peer_bgp_id,
-      CASE WHEN lower(ranked.state) = 'up' THEN 'established' ELSE lower(ranked.state) END,
-      'enabled',
-      'bmp',
-      '{}'::jsonb,
-      0, 0, 0, 0, 0, 0,
-      ranked.last_reason,
-      ranked.last_transition_at,
-      COALESCE(ranked.last_transition_at, ranked.updated_at, $1),
-      jsonb_strip_nulls(jsonb_build_object('bmp_connection_id', ranked.connection_id, 'bmp_peer_type', ranked.peer_type)),
-      $1,
-      $1
-    FROM (
-      SELECT DISTINCT ON (
-        COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
-        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
-             THEN s.peer_distinguisher ELSE 'default' END,
-        s.peer_ip
-      )
-        COALESCE(NULLIF(s.device_uid, ''), s.router_ip) AS device_uid,
-        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
-             THEN s.peer_distinguisher ELSE 'default' END AS vrf,
-        s.peer_ip,
-        s.router_ip,
-        s.local_asn,
-        s.peer_asn,
-        s.peer_bgp_id,
-        s.state,
-        s.last_reason,
-        s.last_transition_at,
-        s.updated_at,
-        s.connection_id,
-        s.peer_type
-      FROM platform.bmp_peer_sessions s
-      WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
-        AND s.peer_ip IS NOT NULL
-      ORDER BY
-        COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
-        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
-             THEN s.peer_distinguisher ELSE 'default' END,
-        s.peer_ip,
-        COALESCE(s.last_transition_at, s.updated_at) DESC NULLS LAST,
-        CASE WHEN lower(s.state) = 'up' THEN 1 ELSE 0 END DESC,
-        s.updated_at DESC NULLS LAST,
-        s.id DESC
-    ) ranked
-    ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
-      #{on_conflict_set_sql(:backfill)}
-    """
-
-    case repo.query(sql, [now]) do
-      {:ok, %{num_rows: count}} -> {:ok, count}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  @doc """
   Upserts a batch of BGP peer observations into `platform.routing_bgp_peers`
   enforcing `bmp > gnmi > snmp` precedence and freshness tie-breaking inside
   PostgreSQL `ON CONFLICT`.
@@ -235,7 +154,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       $18, $19, $20, $21::jsonb, $22, $22
     )
     ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
-      #{on_conflict_set_sql(:upsert)}
+      #{on_conflict_set_sql()}
     """
 
     Enum.reduce_while(merged, {:ok, 0}, fn peer, {:ok, count} ->
@@ -271,35 +190,21 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     end)
   end
 
-  defp on_conflict_set_sql(mode) do
+  defp on_conflict_set_sql do
     inc = rank_case_sql("EXCLUDED.source")
     cur = rank_case_sql("platform.routing_bgp_peers.source")
 
     winner =
       "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
 
-    counters_sql =
-      case mode do
-        :upsert ->
-          """
-          prefixes_received = #{counter_merge_sql(winner, "$12", "prefixes_received")},
-          prefixes_accepted = #{counter_merge_sql(winner, "$13", "prefixes_accepted")},
-          prefixes_advertised = #{counter_merge_sql(winner, "$14", "prefixes_advertised")},
-          updates_in = #{counter_merge_sql(winner, "$15", "updates_in")},
-          updates_out = #{counter_merge_sql(winner, "$16", "updates_out")},
-          uptime_seconds = #{counter_merge_sql(winner, "$17", "uptime_seconds")},
-          """
-
-        :backfill ->
-          """
-          prefixes_received = platform.routing_bgp_peers.prefixes_received,
-          prefixes_accepted = platform.routing_bgp_peers.prefixes_accepted,
-          prefixes_advertised = platform.routing_bgp_peers.prefixes_advertised,
-          updates_in = platform.routing_bgp_peers.updates_in,
-          updates_out = platform.routing_bgp_peers.updates_out,
-          uptime_seconds = platform.routing_bgp_peers.uptime_seconds,
-          """
-      end
+    counters_sql = """
+    prefixes_received = #{counter_merge_sql(winner, "$12", "prefixes_received")},
+    prefixes_accepted = #{counter_merge_sql(winner, "$13", "prefixes_accepted")},
+    prefixes_advertised = #{counter_merge_sql(winner, "$14", "prefixes_advertised")},
+    updates_in = #{counter_merge_sql(winner, "$15", "updates_in")},
+    updates_out = #{counter_merge_sql(winner, "$16", "updates_out")},
+    uptime_seconds = #{counter_merge_sql(winner, "$17", "uptime_seconds")},
+    """
 
     """
       local_ip = CASE WHEN #{winner}

@@ -1608,3 +1608,169 @@ fn routing_preset_keeps_all_bgp_prefix_dimensions() {
     .unwrap();
     assert_eq!(seen, 1);
 }
+
+#[test]
+fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, MetricId, OnChangeEventKind, ProfilePreset, projection::visit_compiled,
+    };
+
+    let profile = CompiledProfile::from_preset(
+        ProfilePreset::RoutingControlPlane,
+        Duration::from_secs(5),
+    )
+    .unwrap();
+
+    let isis_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "ISIS"), ("name", "core")]),
+            ("isis", &[]),
+            ("interfaces", &[]),
+            ("interface", &[("interface-id", "Ethernet1/1")]),
+            ("levels", &[]),
+            ("level", &[("level-number", "2")]),
+            ("adjacencies", &[]),
+            ("adjacency", &[("system-id", "1920.0200.0002")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let ospf_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "OSPF"), ("name", "1")]),
+            ("ospfv2", &[]),
+            ("areas", &[]),
+            ("area", &[("identifier", "0.0.0.1")]),
+            ("interfaces", &[]),
+            ("interface", &[("id", "Ethernet1/2")]),
+            ("neighbors", &[]),
+            ("neighbor", &[("router-id", "198.51.100.2")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let isis_count = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "ISIS"), ("name", "core")]),
+            ("isis", &[]),
+            ("interfaces", &[]),
+            ("interface", &[("interface-id", "Ethernet1/1")]),
+            ("levels", &[]),
+            ("level", &[("level-number", "2")]),
+            ("adjacencies", &[]),
+            ("adjacency", &[("system-id", "1920.0200.0002")]),
+            ("state", &[]),
+            ("count", &[]),
+        ],
+    );
+    let ospf_count = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "OSPF"), ("name", "1")]),
+            ("ospfv2", &[]),
+            ("areas", &[]),
+            ("area", &[("identifier", "0.0.0.1")]),
+            ("interfaces", &[]),
+            ("interface", &[("id", "Ethernet1/2")]),
+            ("neighbors", &[]),
+            ("neighbor", &[("router-id", "198.51.100.2")]),
+            ("state", &[]),
+            ("count", &[]),
+        ],
+    );
+
+    let bytes = frame(Body::Update(Notification {
+        timestamp: 1_800_000_000_000_000_000,
+        update: vec![
+            Update {
+                path: Some(isis_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("UP".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(ospf_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("FULL".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(isis_count),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(1)),
+                }),
+                ..Default::default()
+            },
+            Update {
+                path: Some(ospf_count),
+                val: Some(TypedValue {
+                    value: Some(Value::UintVal(1)),
+                }),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    }));
+
+    let mut samples = Vec::new();
+    let mut events = Vec::new();
+    visit_compiled(
+        &bytes,
+        &profile,
+        &mut |sample| {
+            samples.push((
+                sample.metric,
+                sample
+                    .attrs()
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+            Ok(())
+        },
+        &mut |ev| {
+            events.push((
+                ev.kind,
+                ev.attrs()
+                    .iter()
+                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                    .collect::<Vec<_>>(),
+            ));
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].0, OnChangeEventKind::IsisAdjacencyState);
+    assert_eq!(events[0].1.len(), 6);
+    assert!(events[0].1.contains(&("system_id".into(), "1920.0200.0002".into())));
+    assert_eq!(events[1].0, OnChangeEventKind::OspfNeighborState);
+    assert_eq!(events[1].1.len(), 6);
+    assert!(events[1].1.contains(&("router_id".into(), "198.51.100.2".into())));
+
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0].0, MetricId::RoutingIsisAdjacencyCount);
+    assert_eq!(samples[0].1.len(), 6);
+    assert!(samples[0].1.contains(&("system_id".into(), "1920.0200.0002".into())));
+    assert_eq!(samples[1].0, MetricId::RoutingOspfNeighborCount);
+    assert_eq!(samples[1].1.len(), 6);
+    assert!(samples[1].1.contains(&("router_id".into(), "198.51.100.2".into())));
+}

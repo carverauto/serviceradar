@@ -633,12 +633,13 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 	})
 	dot3adPDUs, d3Trunc, d3Err := boundedCollectPDUs(client, oidDot3adAggPortSelectedAgg, defaultMaxL2LAGEntries)
 	ifStackPDUs, isTrunc, isErr := boundedCollectPDUs(client, oidIfStackStatus, defaultMaxL2LAGEntries*4)
-	if d3Trunc || isTrunc {
-		truncated["lag_members"] = true
-	}
-	if d3Err != nil && isErr != nil {
-		failedTables["lag_members"] = true
-	}
+	recordL2TableStatus(
+		"lag_members",
+		truncated,
+		failedTables,
+		l2WalkStatus{truncated: d3Trunc, err: d3Err},
+		l2WalkStatus{truncated: isTrunc, err: isErr},
+	)
 	lagMembers := extractLAGMembersWithState(ifNames, ifOperStates, lacpStates, dot3adPDUs, ifStackPDUs)
 	if len(lagMembers) > defaultMaxL2LAGEntries {
 		lagMembers = lagMembers[:defaultMaxL2LAGEntries]
@@ -670,6 +671,22 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 	if err := pub.PublishL2Inventory(job.ctx, snapshot); err != nil {
 		e.logger.Debug().Str("job_id", job.ID).Str("target_ip", targetIP).Err(err).
 			Msg("Failed to publish L2 inventory snapshot")
+	}
+}
+
+type l2WalkStatus struct {
+	truncated bool
+	err       error
+}
+
+func recordL2TableStatus(table string, truncated, failedTables map[string]bool, walks ...l2WalkStatus) {
+	for _, w := range walks {
+		if w.truncated {
+			truncated[table] = true
+		}
+		if w.err != nil {
+			failedTables[table] = true
+		}
 	}
 }
 
@@ -786,14 +803,13 @@ func (e *DiscoveryEngine) collectL2FDB(
 		}
 		return appendFDB(vid, mac, bp)
 	})
-	if d1Trunc || q1Trunc {
-		truncated["fdb_entries"] = true
-	}
-	if d1Err != nil && q1Err != nil {
-		failedTables["fdb_entries"] = true
-	} else if (d1Err != nil && len(fdbEntries) == 0) || (q1Err != nil && len(fdbEntries) == 0) {
-		failedTables["fdb_entries"] = true
-	}
+	recordL2TableStatus(
+		"fdb_entries",
+		truncated,
+		failedTables,
+		l2WalkStatus{truncated: d1Trunc, err: d1Err},
+		l2WalkStatus{truncated: q1Trunc, err: q1Err},
+	)
 
 	return fdbEntries, vlanMACSets
 }
@@ -832,7 +848,7 @@ func collectL2VLANs(
 		}
 		return nil
 	})
-	_, _ = boundedBulkWalk(client, oidDot1qVlanStaticRowStatus, func(pdu gosnmp.SnmpPDU) error {
+	vRowTrunc, vRowErr := boundedBulkWalk(client, oidDot1qVlanStaticRowStatus, func(pdu gosnmp.SnmpPDU) error {
 		if vid, ok := parseVLANIDFromOID(pdu.Name); ok && vid > 0 {
 			v, err := ensureVLAN(vid)
 			if err != nil {
@@ -869,12 +885,15 @@ func collectL2VLANs(
 	}
 	vEgrTrunc, vEgrErr := walkPorts(oidDot1qVlanStaticEgress, egressByVLAN)
 	vUntTrunc, vUntErr := walkPorts(oidDot1qVlanStaticUntagged, untaggedByVLAN)
-	if vNameTrunc || vEgrTrunc || vUntTrunc {
-		truncated["vlans"] = true
-	}
-	if vNameErr != nil || vEgrErr != nil || vUntErr != nil {
-		failedTables["vlans"] = true
-	}
+	recordL2TableStatus(
+		"vlans",
+		truncated,
+		failedTables,
+		l2WalkStatus{truncated: vNameTrunc, err: vNameErr},
+		l2WalkStatus{truncated: vRowTrunc, err: vRowErr},
+		l2WalkStatus{truncated: vEgrTrunc, err: vEgrErr},
+		l2WalkStatus{truncated: vUntTrunc, err: vUntErr},
+	)
 
 	vlans := make([]VLANEntry, 0, len(vlanMap))
 	for vid, v := range vlanMap {
@@ -1097,12 +1116,13 @@ func collectL2ARPEntries(
 		}
 		return appendARP(ifIdx, ip, 4, raw)
 	})
-	if ipPhysTrunc || ipMediaTrunc {
-		truncated["arp_entries"] = true
-	}
-	if ipPhysErr != nil && ipMediaErr != nil {
-		failedTables["arp_entries"] = true
-	}
+	recordL2TableStatus(
+		"arp_entries",
+		truncated,
+		failedTables,
+		l2WalkStatus{truncated: ipPhysTrunc, err: ipPhysErr},
+		l2WalkStatus{truncated: ipMediaTrunc, err: ipMediaErr},
+	)
 
 	return arpEntries
 }

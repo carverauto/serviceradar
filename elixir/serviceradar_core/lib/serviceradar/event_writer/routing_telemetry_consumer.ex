@@ -15,16 +15,13 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
   alias Gnat.Jetstream.API.Consumer, as: JetstreamConsumerApi
   alias Gnat.Jetstream.API.Util
   alias ServiceRadar.EventWriter.Config
+  alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.ConsumerSetup
   alias ServiceRadar.EventWriter.Processors.RoutingTelemetry
 
   require Logger
 
-  @stream_name "ROUTING_TELEMETRY"
   @durable_name "serviceradar-event-writer-routing-telemetry"
-  @subject "routing.telemetry.>"
-  @stream_max_bytes 536_870_912
-  @stream_max_age_ns 86_400_000_000_000
   @pull_batch_size 64
   @pull_expires_ns 2_000_000_000
   @idle_poll_ms 1_000
@@ -48,7 +45,7 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
   end
 
   @spec stream_name() :: String.t()
-  def stream_name, do: @stream_name
+  def stream_name, do: stream_config().stream_name
 
   @spec durable_name() :: String.t()
   def durable_name, do: @durable_name
@@ -77,7 +74,7 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
             pull_subject = "_INBOX.routing_telemetry.#{:erlang.unique_integer([:positive])}"
             {:ok, sid} = Gnat.sub(conn, self(), pull_subject)
 
-            Logger.info("RoutingTelemetryConsumer connected to JetStream stream #{@stream_name}")
+            Logger.info("RoutingTelemetryConsumer connected to JetStream stream #{stream_name()}")
 
             next = %{
               state
@@ -107,7 +104,7 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
   def handle_info(:pull, %{connected: true, pull_inflight: 0} = state) do
     state = cancel_timer(state)
     request = Jason.encode!(%{batch: @pull_batch_size, expires: @pull_expires_ns})
-    subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream_name}.#{@durable_name}"
+    subject = "$JS.API.CONSUMER.MSG.NEXT.#{stream_name()}.#{@durable_name}"
 
     case Gnat.pub(state.conn, subject, request, reply_to: state.pull_subject) do
       :ok ->
@@ -178,45 +175,49 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
     :ok
   end
 
+  defp stream_config, do: Streams.routing_telemetry_stream()
+
   defp ensure_stream_and_consumer(conn) do
+    cfg = stream_config()
+
     stream_payload = %{
-      name: @stream_name,
-      subjects: [@subject],
-      retention: "limits",
-      storage: "file",
-      discard: "old",
-      max_bytes: @stream_max_bytes,
-      max_age: @stream_max_age_ns
+      name: cfg.stream_name,
+      subjects: [cfg.subject],
+      retention: cfg.stream_retention,
+      storage: cfg.stream_storage,
+      discard: cfg.stream_discard,
+      max_bytes: cfg.stream_max_bytes,
+      max_age: cfg.stream_max_age
     }
 
-    with :ok <- ensure_stream(conn, stream_payload) do
-      ensure_consumer(conn)
+    with :ok <- ensure_stream(conn, cfg.stream_name, stream_payload) do
+      ensure_consumer(conn, cfg)
     end
   end
 
-  defp ensure_stream(conn, payload) do
-    case Util.request(conn, "$JS.API.STREAM.INFO.#{@stream_name}", "") do
+  defp ensure_stream(conn, name, payload) do
+    case Util.request(conn, "$JS.API.STREAM.INFO.#{name}", "") do
       {:ok, _} ->
         :ok
 
       _ ->
-        case Util.request(conn, "$JS.API.STREAM.CREATE.#{@stream_name}", Jason.encode!(payload)) do
+        case Util.request(conn, "$JS.API.STREAM.CREATE.#{name}", Jason.encode!(payload)) do
           {:ok, _} -> :ok
           {:error, reason} -> {:error, reason}
         end
     end
   end
 
-  defp ensure_consumer(conn) do
-    case JetstreamConsumerApi.info(conn, @stream_name, @durable_name) do
+  defp ensure_consumer(conn, cfg) do
+    case JetstreamConsumerApi.info(conn, cfg.stream_name, @durable_name) do
       {:ok, _} ->
         :ok
 
       _ ->
         consumer = %JetstreamConsumerApi{
-          stream_name: @stream_name,
+          stream_name: cfg.stream_name,
           durable_name: @durable_name,
-          filter_subject: @subject,
+          filter_subject: cfg.subject,
           ack_policy: :explicit,
           deliver_policy: :all,
           max_deliver: @max_deliver

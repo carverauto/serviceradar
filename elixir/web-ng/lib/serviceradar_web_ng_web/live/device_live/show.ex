@@ -1779,7 +1779,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       socket =
         socket
         |> assign(:l2_subtab, subtab)
-        |> DeviceTabRuntime.load_l2_data(socket.assigns.device_uid)
+        |> DeviceTabRuntime.load_l2_data(socket.assigns.device_uid, subtab: subtab)
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("paginate_l2", %{"subtab" => subtab, "page" => page}, socket)
+      when subtab in ~w(vlans stp arp fdb neighbours) do
+    if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
+      socket =
+        DeviceTabRuntime.load_l2_data(socket, socket.assigns.device_uid,
+          subtab: subtab,
+          page: page
+        )
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("paginate_routing", %{"section" => section, "page" => page}, socket)
+      when section in ~w(bgp igp bfd l2vpn) do
+    if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
+      socket =
+        DeviceTabRuntime.load_routing_data(socket, socket.assigns.device_uid,
+          section: section,
+          page: page
+        )
 
       {:noreply, socket}
     else

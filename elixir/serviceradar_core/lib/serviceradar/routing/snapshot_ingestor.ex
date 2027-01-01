@@ -148,6 +148,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
                 local_ip: get_val(event, :local_ip) || "",
                 remote_ip: get_val(event, :remote_ip) || "",
                 interface_name: get_val(event, :interface_name) || "",
+                local_disc: get_opt_int(event, :local_disc),
+                remote_disc: get_opt_int(event, :remote_disc),
                 state: get_val(event, :state),
                 source: "gnmi"
               }
@@ -193,248 +195,280 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       end)
       |> Enum.reject(&(&1.peer_ip == ""))
 
-    with {:ok, _count} <- BgpPrecedence.upsert_peers(normalized, repo: repo, now: now) do
-      pub_opts = Keyword.take(opts, [:publish])
+    run_in_tx(repo, fn ->
+      with {:ok, _count} <- BgpPrecedence.upsert_peers(normalized, repo: repo, now: now) do
+        pub_opts = publish_opts(opts)
 
-      Enum.each(normalized, fn peer ->
-        sample =
-          %{
-            "device_uid" => peer.device_uid,
-            "vrf" => peer.vrf,
-            "peer_ip" => peer.peer_ip,
-            "remote_asn" => peer.remote_asn,
-            "state" => peer.state,
-            "source" => peer.source,
-            "observed_at" => DateTime.to_iso8601(observed_at)
-          }
-          |> maybe_put("prefixes_received", peer.prefixes_received)
-          |> maybe_put("prefixes_accepted", peer.prefixes_accepted)
-          |> maybe_put("prefixes_advertised", peer.prefixes_advertised)
-          |> maybe_put("updates_in", peer.updates_in)
-          |> maybe_put("updates_out", peer.updates_out)
+        Enum.reduce_while(normalized, :ok, fn peer, :ok ->
+          sample =
+            %{
+              "device_uid" => peer.device_uid,
+              "vrf" => peer.vrf,
+              "peer_ip" => peer.peer_ip,
+              "remote_asn" => peer.remote_asn,
+              "state" => peer.state,
+              "source" => peer.source,
+              "observed_at" => DateTime.to_iso8601(observed_at)
+            }
+            |> maybe_put("prefixes_received", peer.prefixes_received)
+            |> maybe_put("prefixes_accepted", peer.prefixes_accepted)
+            |> maybe_put("prefixes_advertised", peer.prefixes_advertised)
+            |> maybe_put("updates_in", peer.updates_in)
+            |> maybe_put("updates_out", peer.updates_out)
 
-        _ = TelemetryPublisher.publish_bgp_sample(sample, pub_opts)
-      end)
-
-      :ok
-    end
+          case TelemetryPublisher.publish_bgp_sample(sample, pub_opts) do
+            :ok -> {:cont, :ok}
+            {:error, reason} -> {:halt, {:error, reason}}
+          end
+        end)
+      end
+    end)
   end
 
   defp ingest_igp(_repo, _device_uid, _observed_at, _now, [], _opts), do: :ok
 
   defp ingest_igp(repo, device_uid, observed_at, now, adjs, opts) do
-    prior_states = fetch_prior_igp_states(repo, device_uid)
-    pub_opts = Keyword.take(opts, [:publish])
+    run_in_tx(repo, fn ->
+      prior_states = fetch_prior_igp_states(repo, device_uid)
+      pub_opts = publish_opts(opts)
 
-    sql = """
-    INSERT INTO platform.routing_igp_adjacencies (
-      id, device_uid, protocol, level_or_area, interface_name, neighbor_id,
-      neighbor_ip, neighbor_system_name, state, uptime_seconds, metric, source,
-      last_transition_at, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (
-      gen_random_uuid(), $1, $2, $3, $4, $5,
-      $6, $7, $8, CASE WHEN $8 IN ('up', 'full') THEN COALESCE($9::bigint, 0) ELSE 0 END, $10, $11,
-      $12, $13, $14::jsonb, $15, $15
-    )
-    ON CONFLICT (device_uid, protocol, level_or_area, interface_name, neighbor_id) DO UPDATE SET
-      neighbor_ip = COALESCE(EXCLUDED.neighbor_ip, platform.routing_igp_adjacencies.neighbor_ip),
-      neighbor_system_name = COALESCE(EXCLUDED.neighbor_system_name, platform.routing_igp_adjacencies.neighbor_system_name),
-      state = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
-        THEN EXCLUDED.state ELSE platform.routing_igp_adjacencies.state END,
-      uptime_seconds = CASE
-        WHEN EXCLUDED.observed_at < platform.routing_igp_adjacencies.observed_at
-          THEN platform.routing_igp_adjacencies.uptime_seconds
-        WHEN EXCLUDED.state NOT IN ('up', 'full')
-          THEN 0
-        WHEN $9::bigint IS NOT NULL
-          THEN $9::bigint
-        WHEN EXCLUDED.state <> platform.routing_igp_adjacencies.state
-          THEN 0
-        ELSE GREATEST(
-          platform.routing_igp_adjacencies.uptime_seconds,
-          GREATEST(
-            0,
-            EXTRACT(EPOCH FROM (
-              EXCLUDED.observed_at - COALESCE(
-                platform.routing_igp_adjacencies.last_transition_at,
-                platform.routing_igp_adjacencies.inserted_at
-              )
-            ))::bigint
-          )
-        )
-      END,
-      metric = COALESCE(EXCLUDED.metric, platform.routing_igp_adjacencies.metric),
-      source = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
-        THEN EXCLUDED.source ELSE platform.routing_igp_adjacencies.source END,
-      last_transition_at = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
-        AND EXCLUDED.state <> platform.routing_igp_adjacencies.state
-        THEN EXCLUDED.observed_at ELSE platform.routing_igp_adjacencies.last_transition_at END,
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.routing_igp_adjacencies.observed_at),
-      metadata = platform.routing_igp_adjacencies.metadata || EXCLUDED.metadata,
-      updated_at = EXCLUDED.updated_at
-    """
-
-    Enum.reduce_while(adjs, :ok, fn adj, :ok ->
-      protocol = normalize_igp_protocol(get_val(adj, :protocol))
-      level_or_area = to_string(get_val(adj, :level_or_area) || "")
-      if_name = to_string(get_val(adj, :interface_name) || "")
-      neighbor_id = to_string(get_val(adj, :neighbor_id) || "")
-      new_state = normalize_state(get_val(adj, :state))
-      source = normalize_igp_source(get_val(adj, :source))
-      key = {protocol, level_or_area, if_name, neighbor_id}
-      old_state = Map.get(prior_states, key)
-
-      if neighbor_id == "" do
-        {:cont, :ok}
-      else
-        observed_uptime =
-          if new_state in ["up", "full"], do: get_opt_int(adj, :uptime_seconds), else: 0
-
-        params = [
-          device_uid,
-          protocol,
-          level_or_area,
-          if_name,
-          neighbor_id,
-          get_val(adj, :neighbor_ip),
-          get_val(adj, :neighbor_system_name),
-          new_state,
-          observed_uptime,
-          get_val(adj, :metric),
-          source,
-          observed_at,
-          observed_at,
-          get_map(adj, :metadata),
-          now
-        ]
-
-        case repo.query(sql, params) do
-          {:ok, _} ->
-            if old_state != new_state do
-              _ =
-                TelemetryPublisher.publish_igp_transition(
-                  %{
-                    "device_uid" => device_uid,
-                    "protocol" => protocol,
-                    "level_or_area" => level_or_area,
-                    "interface_name" => if_name,
-                    "neighbor_id" => neighbor_id,
-                    "old_state" => old_state || "unknown",
-                    "new_state" => new_state,
-                    "observed_at" => DateTime.to_iso8601(observed_at)
-                  },
-                  pub_opts
+      sql = """
+      INSERT INTO platform.routing_igp_adjacencies (
+        id, device_uid, protocol, level_or_area, interface_name, neighbor_id,
+        neighbor_ip, neighbor_system_name, state, uptime_seconds, metric, source,
+        last_transition_at, observed_at, metadata, inserted_at, updated_at
+      )
+      VALUES (
+        gen_random_uuid(), $1, $2, $3, $4, $5,
+        $6, $7, $8, CASE WHEN $8 IN ('up', 'full') THEN COALESCE($9::bigint, 0) ELSE 0 END, $10, $11,
+        $12, $13, $14::jsonb, $15, $15
+      )
+      ON CONFLICT (device_uid, protocol, level_or_area, interface_name, neighbor_id) DO UPDATE SET
+        neighbor_ip = COALESCE(EXCLUDED.neighbor_ip, platform.routing_igp_adjacencies.neighbor_ip),
+        neighbor_system_name = COALESCE(EXCLUDED.neighbor_system_name, platform.routing_igp_adjacencies.neighbor_system_name),
+        state = EXCLUDED.state,
+        uptime_seconds = CASE
+          WHEN EXCLUDED.state NOT IN ('up', 'full')
+            THEN 0
+          WHEN $9::bigint IS NOT NULL
+            THEN $9::bigint
+          WHEN EXCLUDED.state <> platform.routing_igp_adjacencies.state
+            THEN 0
+          ELSE GREATEST(
+            platform.routing_igp_adjacencies.uptime_seconds,
+            GREATEST(
+              0,
+              EXTRACT(EPOCH FROM (
+                EXCLUDED.observed_at - COALESCE(
+                  platform.routing_igp_adjacencies.last_transition_at,
+                  platform.routing_igp_adjacencies.inserted_at
                 )
-            end
+              ))::bigint
+            )
+          )
+        END,
+        metric = COALESCE(EXCLUDED.metric, platform.routing_igp_adjacencies.metric),
+        source = EXCLUDED.source,
+        last_transition_at = CASE
+          WHEN EXCLUDED.state <> platform.routing_igp_adjacencies.state
+          THEN EXCLUDED.observed_at
+          ELSE platform.routing_igp_adjacencies.last_transition_at
+        END,
+        observed_at = EXCLUDED.observed_at,
+        metadata = platform.routing_igp_adjacencies.metadata || EXCLUDED.metadata,
+        updated_at = EXCLUDED.updated_at
+      WHERE EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
+      """
 
+      Enum.reduce_while(adjs, :ok, fn adj, :ok ->
+        protocol = normalize_igp_protocol(get_val(adj, :protocol))
+        level_or_area = to_string(get_val(adj, :level_or_area) || "")
+        if_name = to_string(get_val(adj, :interface_name) || "")
+        neighbor_id = to_string(get_val(adj, :neighbor_id) || "")
+        new_state = normalize_state(get_val(adj, :state))
+        source = normalize_igp_source(get_val(adj, :source))
+        key = {protocol, level_or_area, if_name, neighbor_id}
+        {old_state, prior_observed_at} = Map.get(prior_states, key, {nil, nil})
+
+        cond do
+          neighbor_id == "" ->
             {:cont, :ok}
 
-          {:error, reason} ->
-            {:halt, {:error, reason}}
+          stale_observation?(prior_observed_at, observed_at) ->
+            {:cont, :ok}
+
+          true ->
+            observed_uptime =
+              if new_state in ["up", "full"], do: get_opt_int(adj, :uptime_seconds), else: 0
+
+            params = [
+              device_uid,
+              protocol,
+              level_or_area,
+              if_name,
+              neighbor_id,
+              get_val(adj, :neighbor_ip),
+              get_val(adj, :neighbor_system_name),
+              new_state,
+              observed_uptime,
+              get_val(adj, :metric),
+              source,
+              observed_at,
+              observed_at,
+              get_map(adj, :metadata),
+              now
+            ]
+
+            case repo.query(sql, params) do
+              {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
+                if old_state != new_state do
+                  case TelemetryPublisher.publish_igp_transition(
+                         %{
+                           "device_uid" => device_uid,
+                           "protocol" => protocol,
+                           "level_or_area" => level_or_area,
+                           "interface_name" => if_name,
+                           "neighbor_id" => neighbor_id,
+                           "old_state" => old_state || "unknown",
+                           "new_state" => new_state,
+                           "observed_at" => DateTime.to_iso8601(observed_at)
+                         },
+                         pub_opts
+                       ) do
+                    :ok -> {:cont, :ok}
+                    {:error, reason} -> {:halt, {:error, reason}}
+                  end
+                else
+                  {:cont, :ok}
+                end
+
+              {:ok, _} ->
+                {:cont, :ok}
+
+              {:error, reason} ->
+                {:halt, {:error, reason}}
+            end
         end
-      end
+      end)
     end)
   end
 
   defp ingest_bfd(_repo, _device_uid, _observed_at, _now, [], _opts), do: :ok
 
   defp ingest_bfd(repo, device_uid, observed_at, now, sessions, opts) do
-    prior_states = fetch_prior_bfd_states(repo, device_uid)
-    pub_opts = Keyword.take(opts, [:publish])
+    run_in_tx(repo, fn ->
+      {prior_by_key, prior_by_disc} = fetch_prior_bfd_states(repo, device_uid)
+      pub_opts = publish_opts(opts)
 
-    sql = """
-    INSERT INTO platform.routing_bfd_sessions (
-      id, device_uid, vrf, local_ip, remote_ip, interface_name,
-      local_disc, remote_disc, state, diagnostic,
-      min_tx_ms, min_rx_ms, detect_multiplier,
-      flaps_1h, flaps_24h, is_flapping, source,
-      last_transition_at, observed_at, metadata, inserted_at, updated_at
-    )
-    VALUES (
-      gen_random_uuid(), $1, $2, $3, $4, $5,
-      $6, $7, $8, $9,
-      $10, $11, $12,
-      0, 0, false, $13,
-      $14, $15, $16::jsonb, $17, $17
-    )
-    ON CONFLICT (device_uid, vrf, local_ip, remote_ip, interface_name) DO UPDATE SET
-      local_disc = COALESCE(EXCLUDED.local_disc, platform.routing_bfd_sessions.local_disc),
-      remote_disc = COALESCE(EXCLUDED.remote_disc, platform.routing_bfd_sessions.remote_disc),
-      state = CASE WHEN EXCLUDED.observed_at >= platform.routing_bfd_sessions.observed_at
-        THEN EXCLUDED.state ELSE platform.routing_bfd_sessions.state END,
-      diagnostic = CASE WHEN EXCLUDED.observed_at >= platform.routing_bfd_sessions.observed_at
-        THEN COALESCE(EXCLUDED.diagnostic, platform.routing_bfd_sessions.diagnostic)
-        ELSE platform.routing_bfd_sessions.diagnostic END,
-      source = CASE WHEN EXCLUDED.observed_at >= platform.routing_bfd_sessions.observed_at
-        THEN EXCLUDED.source ELSE platform.routing_bfd_sessions.source END,
-      last_transition_at = CASE WHEN EXCLUDED.observed_at >= platform.routing_bfd_sessions.observed_at
-        AND EXCLUDED.state <> platform.routing_bfd_sessions.state
-        THEN EXCLUDED.observed_at ELSE platform.routing_bfd_sessions.last_transition_at END,
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.routing_bfd_sessions.observed_at),
-      metadata = platform.routing_bfd_sessions.metadata || EXCLUDED.metadata,
-      updated_at = EXCLUDED.updated_at
-    """
+      sql = """
+      INSERT INTO platform.routing_bfd_sessions (
+        id, device_uid, vrf, local_ip, remote_ip, interface_name,
+        local_disc, remote_disc, state, diagnostic,
+        min_tx_ms, min_rx_ms, detect_multiplier,
+        flaps_1h, flaps_24h, is_flapping, source,
+        last_transition_at, observed_at, metadata, inserted_at, updated_at
+      )
+      VALUES (
+        gen_random_uuid(), $1, $2, $3, $4, $5,
+        $6, $7, $8, $9,
+        $10, $11, $12,
+        0, 0, false, $13,
+        $14, $15, $16::jsonb, $17, $17
+      )
+      ON CONFLICT (device_uid, vrf, local_ip, remote_ip, interface_name) DO UPDATE SET
+        local_disc = COALESCE(EXCLUDED.local_disc, platform.routing_bfd_sessions.local_disc),
+        remote_disc = COALESCE(EXCLUDED.remote_disc, platform.routing_bfd_sessions.remote_disc),
+        state = EXCLUDED.state,
+        diagnostic = COALESCE(EXCLUDED.diagnostic, platform.routing_bfd_sessions.diagnostic),
+        min_tx_ms = COALESCE(EXCLUDED.min_tx_ms, platform.routing_bfd_sessions.min_tx_ms),
+        min_rx_ms = COALESCE(EXCLUDED.min_rx_ms, platform.routing_bfd_sessions.min_rx_ms),
+        detect_multiplier = COALESCE(EXCLUDED.detect_multiplier, platform.routing_bfd_sessions.detect_multiplier),
+        source = EXCLUDED.source,
+        last_transition_at = CASE
+          WHEN EXCLUDED.state <> platform.routing_bfd_sessions.state
+          THEN EXCLUDED.observed_at
+          ELSE platform.routing_bfd_sessions.last_transition_at
+        END,
+        observed_at = EXCLUDED.observed_at,
+        metadata = platform.routing_bfd_sessions.metadata || EXCLUDED.metadata,
+        updated_at = EXCLUDED.updated_at
+      WHERE EXCLUDED.observed_at >= platform.routing_bfd_sessions.observed_at
+      """
 
-    Enum.reduce_while(sessions, :ok, fn sess, :ok ->
-      vrf = to_string(get_val(sess, :vrf) || "default")
-      local_ip = to_string(get_val(sess, :local_ip) || "")
-      remote_ip = to_string(get_val(sess, :remote_ip) || "")
-      if_name = to_string(get_val(sess, :interface_name) || "")
-      new_state = normalize_state(get_val(sess, :state))
-      source = normalize_igp_source(get_val(sess, :source))
-      key = {vrf, local_ip, remote_ip, if_name}
-      old_state = Map.get(prior_states, key)
+      Enum.reduce_while(sessions, :ok, fn sess, :ok ->
+        vrf = to_string(get_val(sess, :vrf) || "default")
+        raw_local_ip = to_string(get_val(sess, :local_ip) || "")
+        raw_remote_ip = to_string(get_val(sess, :remote_ip) || "")
+        raw_if_name = to_string(get_val(sess, :interface_name) || "")
+        local_disc = get_opt_int(sess, :local_disc)
+        remote_disc = get_opt_int(sess, :remote_disc)
 
-      if remote_ip == "" do
-        {:cont, :ok}
-      else
-        transition_at = if old_state == new_state, do: nil, else: observed_at
+        {local_ip, remote_ip, if_name} =
+          resolve_bfd_identity(vrf, raw_local_ip, raw_remote_ip, raw_if_name, local_disc, prior_by_disc)
 
-        params = [
-          device_uid,
-          vrf,
-          local_ip,
-          remote_ip,
-          if_name,
-          get_val(sess, :local_disc),
-          get_val(sess, :remote_disc),
-          new_state,
-          get_val(sess, :diagnostic),
-          get_val(sess, :min_tx_ms),
-          get_val(sess, :min_rx_ms),
-          get_val(sess, :detect_multiplier),
-          source,
-          transition_at,
-          observed_at,
-          get_map(sess, :metadata),
-          now
-        ]
+        new_state = normalize_state(get_val(sess, :state))
+        source = normalize_igp_source(get_val(sess, :source))
+        key = {vrf, local_ip, remote_ip, if_name}
+        {old_state, prior_observed_at} = Map.get(prior_by_key, key, {nil, nil})
 
-        case repo.query(sql, params) do
-          {:ok, _} ->
-            _ =
-              TelemetryPublisher.publish_bfd_transition(
-                %{
-                  "device_uid" => device_uid,
-                  "vrf" => vrf,
-                  "local_ip" => local_ip,
-                  "remote_ip" => remote_ip,
-                  "interface_name" => if_name,
-                  "old_state" => old_state || new_state,
-                  "new_state" => new_state,
-                  "transitioned" => old_state != nil and old_state != new_state,
-                  "observed_at" => DateTime.to_iso8601(observed_at)
-                },
-                pub_opts
-              )
-
+        cond do
+          not valid_ip?(remote_ip) ->
             {:cont, :ok}
 
-          {:error, reason} ->
-            {:halt, {:error, reason}}
+          stale_observation?(prior_observed_at, observed_at) ->
+            {:cont, :ok}
+
+          true ->
+            transition_at = if old_state == new_state, do: nil, else: observed_at
+
+            params = [
+              device_uid,
+              vrf,
+              local_ip,
+              remote_ip,
+              if_name,
+              local_disc,
+              remote_disc,
+              new_state,
+              get_val(sess, :diagnostic),
+              get_val(sess, :min_tx_ms),
+              get_val(sess, :min_rx_ms),
+              get_val(sess, :detect_multiplier),
+              source,
+              transition_at,
+              observed_at,
+              get_map(sess, :metadata),
+              now
+            ]
+
+            case repo.query(sql, params) do
+              {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
+                case TelemetryPublisher.publish_bfd_transition(
+                       %{
+                         "device_uid" => device_uid,
+                         "vrf" => vrf,
+                         "local_ip" => local_ip,
+                         "remote_ip" => remote_ip,
+                         "interface_name" => if_name,
+                         "old_state" => old_state || new_state,
+                         "new_state" => new_state,
+                         "transitioned" => old_state != nil and old_state != new_state,
+                         "observed_at" => DateTime.to_iso8601(observed_at)
+                       },
+                       pub_opts
+                     ) do
+                  :ok -> {:cont, :ok}
+                  {:error, reason} -> {:halt, {:error, reason}}
+                end
+
+              {:ok, _} ->
+                {:cont, :ok}
+
+              {:error, reason} ->
+                {:halt, {:error, reason}}
+            end
         end
-      end
+      end)
     end)
   end
 
@@ -516,15 +550,19 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
   defp fetch_prior_igp_states(repo, device_uid) do
     sql = """
-    SELECT protocol, level_or_area, interface_name, neighbor_id, state
+    SELECT protocol, level_or_area, interface_name, neighbor_id, state, observed_at
     FROM platform.routing_igp_adjacencies
     WHERE device_uid = $1
     """
 
     case repo.query(sql, [device_uid]) do
       {:ok, %{rows: rows}} ->
-        Map.new(rows, fn [proto, area, if_name, nbr_id, state] ->
-          {{proto, area, if_name, nbr_id}, state}
+        Map.new(rows, fn
+          [proto, area, if_name, nbr_id, state, obs_at] ->
+            {{proto, area, if_name, nbr_id}, {state, parse_timestamp(obs_at)}}
+
+          [proto, area, if_name, nbr_id, state] ->
+            {{proto, area, if_name, nbr_id}, {state, nil}}
         end)
 
       _ ->
@@ -534,19 +572,98 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
   defp fetch_prior_bfd_states(repo, device_uid) do
     sql = """
-    SELECT vrf, local_ip, remote_ip, interface_name, state
+    SELECT vrf, local_ip, remote_ip, interface_name, local_disc, state, observed_at
     FROM platform.routing_bfd_sessions
     WHERE device_uid = $1
     """
 
     case repo.query(sql, [device_uid]) do
       {:ok, %{rows: rows}} ->
-        Map.new(rows, fn [vrf, local_ip, remote_ip, if_name, state] ->
-          {{vrf, local_ip, remote_ip, if_name}, state}
+        Enum.reduce(rows, {%{}, %{}}, fn
+          [vrf, local_ip, remote_ip, if_name, local_disc, state, obs_at], {by_key, by_disc} ->
+            next_key =
+              Map.put(by_key, {vrf, local_ip, remote_ip, if_name}, {state, parse_timestamp(obs_at)})
+
+            next_disc =
+              if is_integer(local_disc) and local_disc > 0 do
+                identity = {local_ip, remote_ip, if_name}
+
+                by_disc
+                |> Map.put({vrf, if_name, local_disc}, identity)
+                |> Map.put_new({vrf, local_disc}, identity)
+              else
+                by_disc
+              end
+
+            {next_key, next_disc}
+
+          [vrf, local_ip, remote_ip, if_name, state], {by_key, by_disc} ->
+            {Map.put(by_key, {vrf, local_ip, remote_ip, if_name}, {state, nil}), by_disc}
+
+          _, acc ->
+            acc
         end)
 
       _ ->
-        %{}
+        {%{}, %{}}
+    end
+  end
+
+  defp resolve_bfd_identity(_vrf, local_ip, remote_ip, if_name, _local_disc, _prior_by_disc)
+       when remote_ip != "" do
+    {local_ip, remote_ip, if_name}
+  end
+
+  defp resolve_bfd_identity(vrf, local_ip, "", if_name, local_disc, prior_by_disc)
+       when is_integer(local_disc) and local_disc > 0 do
+    case Map.get(prior_by_disc, {vrf, if_name, local_disc}) ||
+           Map.get(prior_by_disc, {vrf, local_disc}) do
+      {resolved_local, resolved_remote, resolved_if} ->
+        {if(local_ip == "", do: resolved_local, else: local_ip), resolved_remote,
+         if(if_name == "", do: resolved_if, else: if_name)}
+
+      nil ->
+        {local_ip, "", if_name}
+    end
+  end
+
+  defp resolve_bfd_identity(vrf, local_ip, remote_ip, if_name, _local_disc, _prior_by_disc) do
+    _ = vrf
+    {local_ip, remote_ip, if_name}
+  end
+
+  defp valid_ip?(ip) when is_binary(ip) do
+    trimmed = String.trim(ip)
+
+    trimmed != "" and
+      match?({:ok, _}, :inet.parse_address(String.to_charlist(trimmed)))
+  end
+
+  defp valid_ip?(_), do: false
+
+  defp stale_observation?(%DateTime{} = prior, %DateTime{} = incoming) do
+    DateTime.compare(incoming, prior) == :lt
+  end
+
+  defp stale_observation?(_, _), do: false
+
+  defp publish_opts(opts) do
+    Keyword.take(opts, [:publish, :in_transaction?, :enqueue, :after_publish])
+  end
+
+  defp run_in_tx(repo, fun) do
+    if Code.ensure_loaded?(repo) and function_exported?(repo, :transaction, 1) do
+      case repo.transaction(fn ->
+             case fun.() do
+               :ok -> :ok
+               {:error, reason} -> repo.rollback(reason)
+             end
+           end) do
+        {:ok, :ok} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      fun.()
     end
   end
 

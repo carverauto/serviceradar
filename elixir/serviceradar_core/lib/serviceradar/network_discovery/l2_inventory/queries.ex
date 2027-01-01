@@ -224,11 +224,18 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   def list_device_neighbours(device_uid, opts \\ []) when is_binary(device_uid) do
     repo = Keyword.get(opts, :repo, Repo)
     limit = clamp_limit(Keyword.get(opts, :limit, @default_limit))
+    offset = clamp_offset(Keyword.get(opts, :offset, 0))
 
     from(l in TopologyLink,
       where: l.local_device_id == ^device_uid,
-      order_by: [desc: l.timestamp],
-      limit: ^limit
+      order_by: [
+        desc: l.timestamp,
+        asc: l.local_if_name,
+        asc: l.neighbor_device_id,
+        asc: l.neighbor_chassis_id
+      ],
+      limit: ^limit,
+      offset: ^offset
     )
     |> repo.all()
     |> Enum.map(fn l ->

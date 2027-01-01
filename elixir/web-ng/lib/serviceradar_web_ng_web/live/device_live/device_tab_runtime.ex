@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   @moduledoc false
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [cancel_async: 2, connected?: 1, start_async: 3]
+  import Phoenix.LiveView, only: [cancel_async: 2, connected?: 1, start_async: 3, stream: 4]
 
   import ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents,
     only: [active_fingerprint_tab_visible?: 2]
@@ -23,6 +23,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   require Logger
 
   @gnmi_live_refresh_ms 10_000
+  @device_table_page_size 50
+  @l2_subtabs ~w(vlans stp arp fdb neighbours)
+  @routing_sections ~w(bgp igp bfd l2vpn)
 
   @valid_tabs ~w(
     details
@@ -153,32 +156,86 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     |> maybe_reload_profiles_for_active_tab(active_tab, uid)
   end
 
-  def load_l2_data(socket, uid) when is_binary(uid) and uid != "" do
+  def device_table_page_size, do: @device_table_page_size
+
+  def load_l2_data(socket, uid, opts \\ [])
+
+  def load_l2_data(socket, uid, opts) when is_binary(uid) and uid != "" do
     if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
-      socket
-      |> assign(:device_l2_vlans, safe_call(fn -> L2Queries.list_vlans(%{device_uid: uid}) end, []))
-      |> assign(
-        :device_l2_stp_ports,
-        safe_call(fn -> L2Queries.list_stp_ports(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_l2_arp_entries,
-        safe_call(fn -> L2Queries.list_arp_entries(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_l2_fdb_entries,
-        safe_call(fn -> L2Queries.list_fdb_entries(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_l2_neighbours,
-        safe_call(fn -> L2Queries.list_device_neighbours(uid) end, [])
-      )
+      subtab = Keyword.get(opts, :subtab, Map.get(socket.assigns, :l2_subtab, "vlans"))
+      subtabs = if subtab == :all, do: @l2_subtabs, else: [subtab]
+      page_override = Keyword.get(opts, :page)
+      page_size = Keyword.get(opts, :page_size, @device_table_page_size)
+      queries = Keyword.get(opts, :l2_queries, L2Queries)
+
+      Enum.reduce(subtabs, socket, fn tab, acc ->
+        if tab in @l2_subtabs do
+          pages = Map.get(acc.assigns, :l2_pages, %{})
+          page = parse_page(page_override || Map.get(pages, tab, 1))
+          offset = (page - 1) * page_size
+          rows = fetch_l2_rows(queries, tab, uid, page_size + 1, offset)
+          {page_rows, has_next?} = split_page(rows, page_size)
+          stream_key = l2_stream_key(tab)
+
+          acc
+          |> assign(:l2_pages, Map.put(pages, tab, page))
+          |> assign(:l2_has_next, Map.put(Map.get(acc.assigns, :l2_has_next, %{}), tab, has_next?))
+          |> assign(
+            :l2_row_counts,
+            Map.put(Map.get(acc.assigns, :l2_row_counts, %{}), tab, length(page_rows))
+          )
+          |> stream(stream_key, page_rows, reset: true)
+        else
+          acc
+        end
+      end)
     else
       socket
     end
   end
 
-  def load_l2_data(socket, _uid), do: socket
+  def load_l2_data(socket, _uid, _opts), do: socket
+
+  def load_routing_data(socket, uid, opts \\ [])
+
+  def load_routing_data(socket, uid, opts) when is_binary(uid) and uid != "" do
+    if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
+      section = Keyword.get(opts, :section, :all)
+      sections = if section == :all, do: @routing_sections, else: [section]
+      page_override = Keyword.get(opts, :page)
+      page_size = Keyword.get(opts, :page_size, @device_table_page_size)
+      queries = Keyword.get(opts, :routing_queries, RoutingQueries)
+
+      Enum.reduce(sections, socket, fn sec, acc ->
+        if sec in @routing_sections do
+          pages = Map.get(acc.assigns, :routing_pages, %{})
+          page = parse_page(page_override || Map.get(pages, sec, 1))
+          offset = (page - 1) * page_size
+          rows = fetch_routing_rows(queries, sec, uid, page_size + 1, offset)
+          {page_rows, has_next?} = split_page(rows, page_size)
+          stream_key = routing_stream_key(sec)
+
+          acc
+          |> assign(:routing_pages, Map.put(pages, sec, page))
+          |> assign(
+            :routing_has_next,
+            Map.put(Map.get(acc.assigns, :routing_has_next, %{}), sec, has_next?)
+          )
+          |> assign(
+            :routing_row_counts,
+            Map.put(Map.get(acc.assigns, :routing_row_counts, %{}), sec, length(page_rows))
+          )
+          |> stream(stream_key, page_rows, reset: true)
+        else
+          acc
+        end
+      end)
+    else
+      socket
+    end
+  end
+
+  def load_routing_data(socket, _uid, _opts), do: socket
 
   defp maybe_load_lag_members_for_active_tab(socket, "interfaces", uid) when is_binary(uid) and uid != "" do
     members = safe_call(fn -> L2Queries.lag_members_by_interface(uid) end, %{})
@@ -190,31 +247,74 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   defp maybe_load_l2_for_active_tab(socket, "l2", uid), do: load_l2_data(socket, uid)
   defp maybe_load_l2_for_active_tab(socket, _tab, _uid), do: socket
 
-  defp maybe_load_routing_for_active_tab(socket, "routing", uid) when is_binary(uid) and uid != "" do
-    if RBAC.can?(socket.assigns[:current_scope], "observability.events.view") do
-      socket
-      |> assign(
-        :device_routing_bgp,
-        safe_call(fn -> RoutingQueries.list_bgp_peers(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_routing_igp,
-        safe_call(fn -> RoutingQueries.list_igp_adjacencies(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_routing_bfd,
-        safe_call(fn -> RoutingQueries.list_bfd_sessions(%{device_uid: uid}) end, [])
-      )
-      |> assign(
-        :device_routing_l2vpn,
-        safe_call(fn -> RoutingQueries.list_l2vpn_services(%{device_uid: uid}) end, [])
-      )
+  defp maybe_load_routing_for_active_tab(socket, "routing", uid), do: load_routing_data(socket, uid)
+  defp maybe_load_routing_for_active_tab(socket, _tab, _uid), do: socket
+
+  defp fetch_l2_rows(queries, "vlans", uid, limit, offset) do
+    safe_call(fn -> queries.list_vlans(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_l2_rows(queries, "stp", uid, limit, offset) do
+    safe_call(fn -> queries.list_stp_ports(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_l2_rows(queries, "arp", uid, limit, offset) do
+    safe_call(fn -> queries.list_arp_entries(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_l2_rows(queries, "fdb", uid, limit, offset) do
+    safe_call(fn -> queries.list_fdb_entries(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_l2_rows(queries, "neighbours", uid, limit, offset) do
+    safe_call(fn -> queries.list_device_neighbours(uid, limit: limit, offset: offset) end, [])
+  end
+
+  defp fetch_routing_rows(queries, "bgp", uid, limit, offset) do
+    safe_call(fn -> queries.list_bgp_peers(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_routing_rows(queries, "igp", uid, limit, offset) do
+    safe_call(fn -> queries.list_igp_adjacencies(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_routing_rows(queries, "bfd", uid, limit, offset) do
+    safe_call(fn -> queries.list_bfd_sessions(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp fetch_routing_rows(queries, "l2vpn", uid, limit, offset) do
+    safe_call(fn -> queries.list_l2vpn_services(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+  end
+
+  defp l2_stream_key("vlans"), do: :device_l2_vlans
+  defp l2_stream_key("stp"), do: :device_l2_stp_ports
+  defp l2_stream_key("arp"), do: :device_l2_arp_entries
+  defp l2_stream_key("fdb"), do: :device_l2_fdb_entries
+  defp l2_stream_key("neighbours"), do: :device_l2_neighbours
+
+  defp routing_stream_key("bgp"), do: :device_routing_bgp
+  defp routing_stream_key("igp"), do: :device_routing_igp
+  defp routing_stream_key("bfd"), do: :device_routing_bfd
+  defp routing_stream_key("l2vpn"), do: :device_routing_l2vpn
+
+  defp split_page(rows, page_size) do
+    if length(rows) > page_size do
+      {Enum.take(rows, page_size), true}
     else
-      socket
+      {rows, false}
     end
   end
 
-  defp maybe_load_routing_for_active_tab(socket, _tab, _uid), do: socket
+  defp parse_page(page) when is_integer(page) and page > 0, do: page
+
+  defp parse_page(raw) when is_binary(raw) do
+    case Integer.parse(String.trim(raw)) do
+      {n, ""} when n > 0 -> n
+      _ -> 1
+    end
+  end
+
+  defp parse_page(_), do: 1
 
   defp safe_call(fun, fallback) do
     fun.()

@@ -290,11 +290,14 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
          interface_name: attrs["interface"] || attrs["interface_id"] || attrs["id"] || "",
          level_or_area:
            attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
-         neighbor_id: attrs["neighbor_id"] || attrs["system_id"] || attrs["neighbor"] || "",
+         neighbor_id:
+           attrs["neighbor_id"] || attrs["system_id"] || attrs["router_id"] || attrs["neighbor"] ||
+             "",
          neighbor_ip: attrs["neighbor"] || attrs["neighbor_ip"],
-         remote_ip:
-           attrs["remote_address"] || attrs["peer"] || attrs["neighbor"] ||
-             attrs["local_discriminator"] || attrs["local-discriminator"]
+         local_disc: parse_opt_int(attrs["local_discriminator"] || attrs["local-discriminator"]),
+         remote_disc:
+           parse_opt_int(attrs["remote_discriminator"] || attrs["remote-discriminator"]),
+         remote_ip: attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
        }}
     else
       _ -> :ignored
@@ -323,6 +326,17 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   end
 
   defp classify_routing_event_kind(_), do: :ignored
+
+  defp parse_opt_int(val) when is_integer(val) and val > 0, do: val
+
+  defp parse_opt_int(val) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp parse_opt_int(_), do: nil
 
   defp apply_routing_event(routing_event, opts) do
     ingest_fun = Keyword.get(opts, :ingest_routing, &default_ingest_routing/2)

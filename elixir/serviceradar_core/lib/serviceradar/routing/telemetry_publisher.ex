@@ -8,7 +8,7 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
   never directly to telemetry tables in CNPG or StarRocks.
   """
 
-  alias ServiceRadar.NATS.JetStreamPublish
+  alias ServiceRadar.NATS.DurablePublish
 
   require Logger
 
@@ -103,22 +103,76 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
   end
 
   defp publish_event(kind, payload, opts) do
-    publish_fun = Keyword.get(opts, :publish, &JetStreamPublish.publish/3)
-    msg_id = Keyword.get(opts, :msg_id, Ecto.UUID.generate())
-
     body_map =
       payload
       |> Map.put_new("observed_at", DateTime.to_iso8601(DateTime.utc_now()))
       |> Map.put_new("schema_version", "1.0")
 
-    with {:ok, encoded} <- Jason.encode(body_map),
-         :ok <- publish_fun.(subject(kind), encoded, msg_id: msg_id) do
-      :ok
+    msg_id = Keyword.get_lazy(opts, :msg_id, fn -> default_msg_id(kind, body_map) end)
+    subject = subject(kind)
+
+    with {:ok, encoded} <- Jason.encode(body_map) do
+      do_publish(kind, subject, encoded, msg_id, opts)
     else
+      {:error, reason} ->
+        Logger.warning("routing telemetry encode failed", kind: kind, reason: inspect(reason))
+        {:error, reason}
+    end
+  end
+
+  defp do_publish(kind, subject, encoded, msg_id, opts) do
+    use_durable? =
+      not Keyword.has_key?(opts, :publish) or
+        Keyword.has_key?(opts, :enqueue) or
+        Keyword.has_key?(opts, :in_transaction?)
+
+    result =
+      if use_durable? do
+        durable_opts =
+          [msg_id: msg_id] ++
+            Keyword.take(opts, [:publish, :in_transaction?, :enqueue, :after_publish])
+
+        DurablePublish.publish(subject, encoded, durable_opts)
+      else
+        publish_fun = Keyword.fetch!(opts, :publish)
+        publish_fun.(subject, encoded, msg_id: msg_id)
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:ok, :enqueued} ->
+        :ok
+
       {:error, reason} ->
         Logger.warning("routing telemetry publish failed", kind: kind, reason: inspect(reason))
         {:error, reason}
     end
+  end
+
+  defp default_msg_id(kind, payload) do
+    key_parts = [
+      kind,
+      to_string(payload["event_type"] || ""),
+      to_string(payload["device_uid"] || ""),
+      to_string(payload["vrf"] || ""),
+      to_string(payload["protocol"] || ""),
+      to_string(payload["level_or_area"] || ""),
+      to_string(payload["interface_name"] || ""),
+      to_string(payload["peer_ip"] || payload["neighbor_id"] || payload["remote_ip"] || ""),
+      to_string(payload["local_ip"] || ""),
+      to_string(payload["new_state"] || payload["state"] || ""),
+      to_string(payload["observed_at"] || "")
+    ]
+
+    digest =
+      :sha256
+      |> :crypto.hash(Enum.join(key_parts, "\u0000"))
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 32)
+
+    "routing-telemetry:#{kind}:#{digest}"
   end
 
   defp to_iso8601(%DateTime{} = dt), do: DateTime.to_iso8601(dt)

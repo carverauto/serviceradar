@@ -17,8 +17,7 @@ use crate::{
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_INTERFACE_BYTES: usize = 128;
 pub const MAX_PATH_ELEMS: usize = 16;
-// Routing paths include a network instance, two protocol keys and two leaf dimensions.
-pub const MAX_POINT_ATTRS: usize = 5;
+pub const MAX_POINT_ATTRS: usize = 6;
 
 const SMALL_UPDATES: usize = 8;
 const INLINE_UPDATES: usize = 64;

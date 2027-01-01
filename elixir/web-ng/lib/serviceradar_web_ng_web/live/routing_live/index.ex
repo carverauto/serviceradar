@@ -208,7 +208,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
     Float.round(up / (up + down) * 100.0, 1)
   end
 
-  defp period_up_pct(_), do: 100.0
+  defp period_up_pct(_), do: 0.0
 
   @impl true
   def render(assigns) do
@@ -503,7 +503,10 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
                 {period.up} up · {period.down} down · {period.flaps} flap(s)
               </span>
             </div>
-            <div class="h-2 w-full overflow-hidden rounded-full bg-rose-500/30">
+            <div class={[
+              "h-2 w-full overflow-hidden rounded-full",
+              if(period.up + period.down > 0, do: "bg-rose-500/30", else: "bg-sr-line/40")
+            ]}>
               <div
                 class="h-full bg-emerald-500"
                 style={"width: #{period_up_pct(period)}%"}

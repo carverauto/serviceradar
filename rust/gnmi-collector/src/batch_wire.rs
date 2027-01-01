@@ -16,8 +16,8 @@ use crate::{
 
 /// Worst-case encoded size of one MetricPoint (128B interface, u64::MAX, i64::MAX timestamp).
 pub(crate) const MAX_POINT_WIRE_BYTES: usize = 200;
-/// Worst-case encoded size of a multi-attribute MetricPoint (up to 5 attributes).
-pub(crate) const MAX_MULTI_ATTR_POINT_WIRE_BYTES: usize = 960;
+/// Worst-case encoded size of a multi-attribute MetricPoint (up to 6 attributes).
+pub(crate) const MAX_MULTI_ATTR_POINT_WIRE_BYTES: usize = 1152;
 
 const TAG_INGRESS_ID: u8 = 0x22; // MetricBatch.ingress_id (field 4, LD)
 const TAG_INGRESS_TS: u8 = 0x28; // MetricBatch.ingress_timestamp_unix_nano (field 5, varint)
