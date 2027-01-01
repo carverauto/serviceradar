@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
   alias ServiceRadarWebNG.SRQL
   alias ServiceRadarWebNGWeb.Api.NcmController
 
-  unless System.get_env("TEST_TARGET") do
+  if !System.get_env("TEST_TARGET") do
     @moduletag skip: "requires the isolated Bazel service runfiles"
   end
 
@@ -43,7 +43,9 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     Repo.query!("CREATE SCHEMA platform")
 
-    for version <- [20260506143000, 20260919130000, 20260919130100, 20261226010000, 20261231150000] do
+    versions = [20_260_506_143_000, 20_260_919_130_000, 20_260_919_130_100, 20_261_226_010_000, 20_261_231_150_000]
+
+    for version <- versions do
       [path] = Path.wildcard("../serviceradar_core/priv/repo/migrations/#{version}_*.exs")
       [{module, _}] = Code.require_file(path)
       :ok = Ecto.Migrator.up(Repo, version, module, prefix: "platform", log: false)
@@ -156,7 +158,8 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     run("chown", ["nobody", dir])
     File.mkdir!(dir <> "/deps")
 
-    for path <- Path.wildcard(dir <> "/usr/lib/x86_64-linux-gnu/lib{uring*,icu*,ldap*,lber*,pq*,xml*,xslt*,ssl*,crypto*}.so*") do
+    for path <-
+          Path.wildcard(dir <> "/usr/lib/x86_64-linux-gnu/lib{uring*,icu*,ldap*,lber*,pq*,xml*,xslt*,ssl*,crypto*}.so*") do
       File.ln_s!(path, dir <> "/deps/" <> Path.basename(path))
     end
 

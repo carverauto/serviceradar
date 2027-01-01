@@ -300,8 +300,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
 
   defp parse_strict_limit(nil, default), do: {:ok, default}
 
-  defp parse_strict_limit(val, _default) when is_integer(val) and val >= 1 and val <= 500,
-    do: {:ok, val}
+  defp parse_strict_limit(val, _default) when is_integer(val) and val >= 1 and val <= 500, do: {:ok, val}
 
   defp parse_strict_limit(val, _default) when is_binary(val) do
     case Integer.parse(String.trim(val)) do

@@ -135,7 +135,12 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     read :for_device do
       argument :device_uid, :string, allow_nil?: false
       filter expr(device_uid == ^arg(:device_uid))
-      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 100, select: @summary_fields)
+
+      prepare build(
+                sort: [retrieved_at: :desc, inserted_at: :desc],
+                limit: 100,
+                select: @summary_fields
+              )
     end
   end
 

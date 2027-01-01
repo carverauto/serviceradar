@@ -21,6 +21,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     AES-256-GCM before entering `ADDON_RETURNS`.
   """
 
+  alias Ash.Error.Invalid
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.RBAC
@@ -79,7 +80,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
           {:error, %NotFound{}} ->
             :reject
 
-          {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
+          {:error, %Invalid{errors: [%NotFound{}]}} ->
             :reject
 
           _ ->
@@ -89,7 +90,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       {:error, %NotFound{}} ->
         :reject
 
-      {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
+      {:error, %Invalid{errors: [%NotFound{}]}} ->
         :reject
 
       _ ->
@@ -173,7 +174,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
 
     with {:ok, execution} <- NcmExecution.get_by_id(target.execution_id, actor: actor),
-         {:ok, targets} <- NcmExecutionTarget.list_summary_for_execution(execution.id, actor: actor) do
+         {:ok, targets} <-
+           NcmExecutionTarget.list_summary_for_execution(execution.id, actor: actor) do
       cond do
         execution.state in [:awaiting_approval, :paused] ->
           unschedule_target(target, actor)
@@ -506,7 +508,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       {:error, %NotFound{}} ->
         {:error, :rejected}
 
-      {:error, %Ash.Error.Invalid{errors: [%NotFound{}]}} ->
+      {:error, %Invalid{errors: [%NotFound{}]}} ->
         {:error, :rejected}
 
       {:error, reason} ->
@@ -952,7 +954,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     end)
   end
 
-  defp unschedule_target(%NcmExecutionTarget{next_run_at: nil} = target, _actor), do: {:ok, target}
+  defp unschedule_target(%NcmExecutionTarget{next_run_at: nil} = target, _actor),
+    do: {:ok, target}
 
   defp unschedule_target(%NcmExecutionTarget{} = target, actor) do
     NcmExecutionTarget.record_dispatch(target, %{next_run_at: nil}, actor: actor)
@@ -963,7 +966,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     unschedule_target(target, actor)
   end
 
-  defp settle_interrupted_target(%NcmExecutionTarget{state: :rolling_back} = target, exec_state, actor) do
+  defp settle_interrupted_target(
+         %NcmExecutionTarget{state: :rolling_back} = target,
+         exec_state,
+         actor
+       ) do
     NcmExecutionTarget.mark_rollback_failed(
       target,
       %{last_error: "execution #{exec_state}"},
@@ -1250,8 +1257,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   end
 
   defp ensure_revision_device_matches(rev_device_uid, target_device_uid)
-       when rev_device_uid == target_device_uid,
-       do: :ok
+       when rev_device_uid == target_device_uid, do: :ok
 
   defp ensure_revision_device_matches(rev_device_uid, target_device_uid),
     do: {:error, {:revision_device_mismatch, rev_device_uid, target_device_uid}}

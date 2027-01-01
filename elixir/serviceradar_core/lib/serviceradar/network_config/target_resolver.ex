@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
   (`ServiceRadar.Plugins.AddonAssignment`) for dispatch and origin attestation.
   """
 
+  alias Ash.Error.Unknown
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.NetworkConfig.ChasmCompiler
@@ -144,7 +145,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
          true <- is_nil(preferred_agent) or assignment.agent_uid == preferred_agent do
       {:ok, assignment_payload(assignment)}
     else
-      {:error, %Ash.Error.Unknown{}} = err -> err
+      {:error, %Unknown{}} = err -> err
       _ -> {:error, :no_ncm_addon_assignment}
     end
   end
@@ -185,7 +186,7 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
          true <- approved_ncm?(assignment) do
       :ok
     else
-      {:error, %Ash.Error.Unknown{}} = err -> err
+      {:error, %Unknown{}} = err -> err
       _ -> {:error, :unassigned_addon_origin}
     end
   end

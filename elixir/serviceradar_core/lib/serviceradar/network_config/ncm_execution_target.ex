@@ -253,6 +253,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     import ServiceRadar.Policies
 
     system_bypass()
+
     action_with_permission(
       [:read, :by_id, :by_return_id, :for_execution, :for_execution_summary],
       @view_check

@@ -3815,7 +3815,8 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
           enabled: addon[:enabled] || false,
           binary_path: assignment_string(addon[:binary_path]),
           args: addon[:args] || [],
-          config_json: encode_json(Map.get(addon, :ncm_config, Map.get(addon, :webhook_config, params))),
+          config_json:
+            encode_json(Map.get(addon, :ncm_config, Map.get(addon, :webhook_config, params))),
           capabilities: addon[:capabilities] || [],
           os_capabilities: addon[:os_capabilities] || [],
           devices: addon[:devices] || [],

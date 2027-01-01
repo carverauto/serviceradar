@@ -165,13 +165,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
   defp existing_capture_for_return(_, _actor), do: :none
 
-  defp reconcile_replayed_capture_tx(
-         existing,
-         parsed,
-         now,
-         evaluate_compliance?,
-         actor
-       ) do
+  defp reconcile_replayed_capture_tx(existing, parsed, now, evaluate_compliance?, actor) do
     with {:ok, reconciled} <- reconcile_stanzas(existing, parsed, now, actor),
          :ok <-
            maybe_evaluate_compliance(

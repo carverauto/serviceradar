@@ -29,7 +29,9 @@ defmodule ServiceRadar.NetworkConfig.EnvelopeKey do
   def active_keys_b64(agent_id, assignment_id, unix_seconds \\ System.system_time(:second))
       when is_binary(agent_id) and is_binary(assignment_id) and is_integer(unix_seconds) do
     epoch = epoch_for(unix_seconds)
-    {derive_key_b64(agent_id, assignment_id, epoch), derive_key_b64(agent_id, assignment_id, epoch - 1)}
+
+    {derive_key_b64(agent_id, assignment_id, epoch),
+     derive_key_b64(agent_id, assignment_id, epoch - 1)}
   end
 
   @spec derive_key_b64(String.t(), String.t(), integer()) :: String.t()

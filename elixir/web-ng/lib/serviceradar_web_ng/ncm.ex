@@ -170,7 +170,8 @@ defmodule ServiceRadarWebNG.Ncm do
   end
 
   def trigger_capture(scope, device_uid, attrs \\ %{}) do
-    raw_kind = if is_map(attrs), do: Map.get(attrs, "config_kind", Map.get(attrs, :config_kind, "running")), else: :invalid
+    raw_kind =
+      if is_map(attrs), do: Map.get(attrs, "config_kind", Map.get(attrs, :config_kind, "running")), else: :invalid
 
     with :ok <- authorize(scope, @perm_diag),
          {:ok, uid} <- validate_non_blank_string(device_uid, :invalid_device_uid),
@@ -467,7 +468,7 @@ defmodule ServiceRadarWebNG.Ncm do
   defp maybe_put_config_kind_metadata(attrs, nil), do: attrs
 
   defp maybe_put_config_kind_metadata(attrs, cfg_kind) do
-    meta = Map.merge(Map.get(attrs, :metadata) || %{}, %{"config_kind" => cfg_kind})
+    meta = Map.put(Map.get(attrs, :metadata) || %{}, "config_kind", cfg_kind)
     Map.put(attrs, :metadata, meta)
   end
 
@@ -520,24 +521,16 @@ defmodule ServiceRadarWebNG.Ncm do
   defp validate_config_kind_param(other), do: {:error, {:invalid_config_kind, other}}
 
   defp ensure_revision_device_matches(%Revision{device_uid: rev_uid}, %{device_uid: target_uid})
-       when rev_uid == target_uid,
-       do: :ok
+       when rev_uid == target_uid, do: :ok
 
   defp ensure_revision_device_matches(%Revision{device_uid: rev_uid}, %{device_uid: target_uid}),
     do: {:error, {:revision_device_mismatch, rev_uid, target_uid}}
 
-  defp ensure_revision_vendor_matches(
-         %Revision{vendor_syntax: rev_vendor},
-         %{vendor_syntax: target_vendor}
-       )
-       when rev_vendor == target_vendor,
-       do: :ok
+  defp ensure_revision_vendor_matches(%Revision{vendor_syntax: rev_vendor}, %{vendor_syntax: target_vendor})
+       when rev_vendor == target_vendor, do: :ok
 
-  defp ensure_revision_vendor_matches(
-         %Revision{vendor_syntax: rev_vendor},
-         %{vendor_syntax: target_vendor}
-       ),
-       do: {:error, {:revision_vendor_mismatch, rev_vendor, target_vendor}}
+  defp ensure_revision_vendor_matches(%Revision{vendor_syntax: rev_vendor}, %{vendor_syntax: target_vendor}),
+    do: {:error, {:revision_vendor_mismatch, rev_vendor, target_vendor}}
 
   defp normalize_kind(k) when k in [:script, "script"], do: {:ok, :script}
   defp normalize_kind(k) when k in [:diagnostic, "diagnostic"], do: {:ok, :diagnostic}

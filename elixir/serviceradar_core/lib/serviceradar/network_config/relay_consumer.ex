@@ -481,7 +481,7 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     Enum.reduce(chunks, {%{}, []}, fn {key, entry}, {acc, released} ->
       case Map.get(entry, :released_handles, []) do
         [] -> {Map.put(acc, key, entry), released}
-        list -> {Map.put(acc, key, %{entry | released_handles: []}), Enum.reverse(list) ++ released}
+        list -> {Map.put(acc, key, %{entry | released_handles: []}), Enum.reverse(list, released)}
       end
     end)
   end

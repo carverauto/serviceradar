@@ -6,7 +6,10 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   for the pure-Go `serviceradar-ncm-chasm` native add-on.
   """
 
-  @vendors_json_path Path.expand("../../../../../go/cmd/serviceradar-ncm-chasm/vendors.json", __DIR__)
+  @vendors_json_path Path.expand(
+                       "../../../../../go/cmd/serviceradar-ncm-chasm/vendors.json",
+                       __DIR__
+                     )
   @external_resource @vendors_json_path
 
   @vendor_catalog @vendors_json_path |> File.read!() |> Jason.decode!()
@@ -44,16 +47,20 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   @var_pattern ~r/\$([A-Za-z_][A-Za-z0-9_]*)/
 
   @supported_vendors @vendor_profiles |> Map.keys() |> Enum.sort()
-  @startup_config_vendors (for {v, p} <- @vendor_profiles, p.supports_startup, do: v)
-                          |> Enum.sort()
-  @inline_restore_vendors (for {v, p} <- @vendor_profiles,
-                               p.restore_mode == "inline_override",
-                               do: v)
-                          |> Enum.sort()
-  @staged_replace_vendors (for {v, p} <- @vendor_profiles,
-                               p.restore_mode == "staged_file_replace",
-                               do: v)
-                          |> Enum.sort()
+  for_result = for {v, p} <- @vendor_profiles, p.supports_startup, do: v
+  @startup_config_vendors Enum.sort(for_result)
+  for_result =
+    for {v, p} <- @vendor_profiles,
+        p.restore_mode == "inline_override",
+        do: v
+
+  @inline_restore_vendors Enum.sort(for_result)
+  for_result =
+    for {v, p} <- @vendor_profiles,
+        p.restore_mode == "staged_file_replace",
+        do: v
+
+  @staged_replace_vendors Enum.sort(for_result)
 
   @spec supported_vendors() :: [String.t()]
   def supported_vendors, do: @supported_vendors
