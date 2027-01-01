@@ -516,6 +516,74 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert svc.pe_count == 0
     assert svc.observed_at == t_new
     assert svc.metadata == %{"rev" => "new"}
+
+    t_vpls_1 = ~U[2026-12-31 12:00:00.000000Z]
+    t_vpls_2 = ~U[2026-12-31 12:05:00.000000Z]
+    t_vpls_3 = ~U[2026-12-31 12:10:00.000000Z]
+
+    assert :ok =
+             SnapshotIngestor.ingest_snapshot(
+               %{
+                 device_uid: dev,
+                 observed_at: t_vpls_1,
+                 l2vpn_services: [
+                   %{
+                     service_type: "vpls",
+                     service_name: "VPLS-1001",
+                     oper_state: "up",
+                     admin_state: "up",
+                     mac_fdb_count: 950,
+                     mac_fdb_limit: 1000
+                   }
+                 ]
+               },
+               now: t_vpls_1,
+               publish: &noop_publish/3
+             )
+
+    assert :ok =
+             SnapshotIngestor.ingest_snapshot(
+               %{
+                 device_uid: dev,
+                 observed_at: t_vpls_2,
+                 l2vpn_services: [
+                   %{
+                     service_type: "vpls",
+                     service_name: "VPLS-1001",
+                     oper_state: "up",
+                     admin_state: "up"
+                   }
+                 ]
+               },
+               now: t_vpls_2,
+               publish: &noop_publish/3
+             )
+
+    [vpls_preserved] = Queries.list_l2vpn_services(%{device_uid: dev, service_type: "vpls"})
+    assert vpls_preserved.mac_fdb_count == 950
+    assert vpls_preserved.mac_fdb_limit == 1000
+
+    assert :ok =
+             SnapshotIngestor.ingest_snapshot(
+               %{
+                 device_uid: dev,
+                 observed_at: t_vpls_3,
+                 l2vpn_services: [
+                   %{
+                     service_type: "vpls",
+                     service_name: "VPLS-1001",
+                     oper_state: "up",
+                     admin_state: "up",
+                     mac_fdb_count: 0
+                   }
+                 ]
+               },
+               now: t_vpls_3,
+               publish: &noop_publish/3
+             )
+
+    [vpls_zeroed] = Queries.list_l2vpn_services(%{device_uid: dev, service_type: "vpls"})
+    assert vpls_zeroed.mac_fdb_count == 0
   end
 
   test "BFD parallel 5-tuple sessions stay isolated and rolling flap counters expire at read time" do
@@ -554,7 +622,7 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     end
 
     t_active = DateTime.shift(t0, minute: 10)
-    sessions_active = Queries.list_bfd_sessions(%{device_uid: dev}, now: t_active)
+    assert {:ok, sessions_active} = Queries.list_bfd_sessions(%{device_uid: dev}, now: t_active)
     assert length(sessions_active) == 2
 
     [flapping_sess, stable_sess] = sessions_active
@@ -570,10 +638,10 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     # After 2 hours with NO new sample, flaps_1h expires to 0 and is_flapping becomes false
     t_after_1h = DateTime.shift(t0, hour: 2)
 
-    assert Queries.list_bfd_sessions(%{device_uid: dev, flapping: true}, now: t_after_1h) == []
+    assert {:ok, []} = Queries.list_bfd_sessions(%{device_uid: dev, flapping: true}, now: t_after_1h)
 
-    summary_after_1h =
-      Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_1h, telemetry_backend: :cnpg)
+    assert {:ok, summary_after_1h} =
+             Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_1h, telemetry_backend: :cnpg)
 
     assert summary_after_1h.totals.flapping == 0
     assert summary_after_1h.totals.flaps_1h == 0
@@ -582,8 +650,8 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     # After 25 hours with NO new sample, flaps_24h also expires to 0
     t_after_24h = DateTime.shift(t0, hour: 25)
 
-    summary_after_24h =
-      Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_24h, telemetry_backend: :cnpg)
+    assert {:ok, summary_after_24h} =
+             Queries.bfd_health_summary(%{device_uid: dev}, now: t_after_24h, telemetry_backend: :cnpg)
 
     assert summary_after_24h.totals.flaps_1h == 0
     assert summary_after_24h.totals.flaps_24h == 0

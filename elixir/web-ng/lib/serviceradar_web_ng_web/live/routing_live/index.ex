@@ -31,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
      |> assign(:has_next_page, false)
      |> assign(:row_count, 0)
      |> assign(:bgp_sparklines, %{})
+     |> assign(:bfd_error, nil)
      |> assign(
        :bfd_summary,
        %{totals: %{total: 0, up: 0, down: 0, flapping: 0}, by_os: [], periods: []}
@@ -115,21 +116,33 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
     base = %{limit: @page_size + 1, offset: offset}
     summary_filters = if flapping_only, do: %{flapping: true}, else: %{}
     filters = Map.merge(base, summary_filters)
-    rows = Queries.list_bfd_sessions(filters)
-    {page_rows, has_next?} = split_page(rows)
-    timelines = Queries.bfd_session_timelines(page_rows)
-    empty = Queries.empty_bfd_periods()
 
-    enriched_rows =
-      Enum.map(page_rows, fn sess ->
-        Map.put(sess, :timeline, Map.get(timelines, Queries.bfd_session_key(sess), empty))
-      end)
+    with {:ok, rows} <- Queries.list_bfd_sessions(filters),
+         {page_rows, has_next?} = split_page(rows),
+         {:ok, timelines} <- Queries.bfd_session_timelines(page_rows),
+         {:ok, summary} <- Queries.bfd_health_summary(summary_filters) do
+      empty = Queries.empty_bfd_periods()
 
-    socket
-    |> assign(:bfd_summary, Queries.bfd_health_summary(summary_filters))
-    |> assign(:row_count, length(enriched_rows))
-    |> assign(:has_next_page, has_next?)
-    |> stream(:bfd_sessions, enriched_rows, reset: true)
+      enriched_rows =
+        Enum.map(page_rows, fn sess ->
+          Map.put(sess, :timeline, Map.get(timelines, Queries.bfd_session_key(sess), empty))
+        end)
+
+      socket
+      |> assign(:bfd_error, nil)
+      |> assign(:bfd_summary, summary)
+      |> assign(:row_count, length(enriched_rows))
+      |> assign(:has_next_page, has_next?)
+      |> stream(:bfd_sessions, enriched_rows, reset: true)
+    else
+      {:error, _reason} ->
+        socket
+        |> assign(:bfd_error, "BFD telemetry backend is temporarily unavailable.")
+        |> assign(:bfd_summary, nil)
+        |> assign(:row_count, 0)
+        |> assign(:has_next_page, false)
+        |> stream(:bfd_sessions, [], reset: true)
+    end
   end
 
   defp safe_load(socket, "l2vpn", _flapping_only, page) do
@@ -223,6 +236,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
                 sessions={@streams.bfd_sessions}
                 flapping_only={@flapping_only}
                 summary={@bfd_summary}
+                error={@bfd_error}
               />
             <% "l2vpn" -> %>
               <Components.l2vpn_table services={@streams.l2vpn_services} />

@@ -7,7 +7,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
   alias ServiceRadar.Routing.BfdFlapTracker
   alias ServiceRadar.Routing.Queries.Helpers
 
-  @spec bfd_health_summary(keyword() | map(), keyword()) :: map()
+  @spec bfd_health_summary(keyword() | map(), keyword()) :: {:ok, map()} | {:error, term()}
   def bfd_health_summary(filters_or_opts \\ %{}, opts \\ []) do
     {filters, opts} = split_summary_args(filters_or_opts, opts)
     repo = Keyword.get(opts, :repo, Repo)
@@ -30,42 +30,42 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     ORDER BY flapping_count DESC, down_count DESC, total DESC
     """
 
-    by_os =
-      case repo.query(sql, [now | filter_params]) do
-        {:ok, %{rows: rows}} ->
-          Enum.map(rows, fn [os_name, total, up, down, flapping, f1h, f24h] ->
-            %{
-              os_name: os_name,
-              total: total || 0,
-              up: up || 0,
-              down: down || 0,
-              flapping: flapping || 0,
-              flaps_1h: f1h || 0,
-              flaps_24h: f24h || 0
-            }
-          end)
-
-        _ ->
-          []
-      end
-
-    totals =
-      Enum.reduce(
-        by_os,
-        %{total: 0, up: 0, down: 0, flapping: 0, flaps_1h: 0, flaps_24h: 0},
-        fn row, acc ->
+    with {:ok, %{rows: rows}} <- Helpers.safe_query(repo, sql, [now | filter_params]),
+         {:ok, periods} <- fetch_bfd_period_telemetry(filters, opts) do
+      by_os =
+        Enum.map(rows, fn [os_name, total, up, down, flapping, f1h, f24h] ->
           %{
-            total: acc.total + row.total,
-            up: acc.up + row.up,
-            down: acc.down + row.down,
-            flapping: acc.flapping + row.flapping,
-            flaps_1h: acc.flaps_1h + row.flaps_1h,
-            flaps_24h: acc.flaps_24h + row.flaps_24h
+            os_name: os_name,
+            total: total || 0,
+            up: up || 0,
+            down: down || 0,
+            flapping: flapping || 0,
+            flaps_1h: f1h || 0,
+            flaps_24h: f24h || 0
           }
-        end
-      )
+        end)
 
-    %{totals: totals, by_os: by_os, periods: fetch_bfd_period_telemetry(filters, opts)}
+      totals =
+        Enum.reduce(
+          by_os,
+          %{total: 0, up: 0, down: 0, flapping: 0, flaps_1h: 0, flaps_24h: 0},
+          fn row, acc ->
+            %{
+              total: acc.total + row.total,
+              up: acc.up + row.up,
+              down: acc.down + row.down,
+              flapping: acc.flapping + row.flapping,
+              flaps_1h: acc.flaps_1h + row.flaps_1h,
+              flaps_24h: acc.flaps_24h + row.flaps_24h
+            }
+          end
+        )
+
+      {:ok, %{totals: totals, by_os: by_os, periods: periods}}
+    else
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_query_result, other}}
+    end
   end
 
   @spec bfd_session_key(map()) :: {String.t(), String.t(), String.t(), String.t(), String.t()}
@@ -89,41 +89,43 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
   end
 
   @spec bfd_session_timelines([map()], keyword()) ::
-          %{{String.t(), String.t(), String.t(), String.t(), String.t()} => [map()]}
+          {:ok, %{{String.t(), String.t(), String.t(), String.t(), String.t()} => [map()]}}
+          | {:error, term()}
   def bfd_session_timelines(sessions, opts \\ []) when is_list(sessions) do
     keys = sessions |> Enum.map(&bfd_session_key/1) |> Enum.uniq()
     device_uids = keys |> Enum.map(&elem(&1, 0)) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
 
     if device_uids == [] do
-      %{}
+      {:ok, %{}}
     else
-      rows = fetch_bfd_session_timeline_rows(device_uids, opts)
-      key_set = MapSet.new(keys)
-      acc_init = Map.new(keys, fn k -> {k, zero_period_counts()} end)
+      with {:ok, rows} <- fetch_bfd_session_timeline_rows(device_uids, opts) do
+        key_set = MapSet.new(keys)
+        acc_init = Map.new(keys, fn k -> {k, zero_period_counts()} end)
 
-      counts_by_key =
-        Enum.reduce(rows, acc_init, fn
-          [dev, vrf, local_ip, remote_ip, if_name | period_vals], acc ->
-            exact_key =
-              {to_string(dev || ""), Helpers.normalize_vrf(vrf), to_string(local_ip || ""),
-               to_string(remote_ip || ""), to_string(if_name || "")}
+        counts_by_key =
+          Enum.reduce(rows, acc_init, fn
+            [dev, vrf, local_ip, remote_ip, if_name | period_vals], acc ->
+              exact_key =
+                {to_string(dev || ""), Helpers.normalize_vrf(vrf), to_string(local_ip || ""),
+                 to_string(remote_ip || ""), to_string(if_name || "")}
 
-            if MapSet.member?(key_set, exact_key) do
-              Map.update(
-                acc,
-                exact_key,
-                zero_period_counts(),
-                &add_period_counts(&1, period_vals)
-              )
-            else
+              if MapSet.member?(key_set, exact_key) do
+                Map.update(
+                  acc,
+                  exact_key,
+                  zero_period_counts(),
+                  &add_period_counts(&1, period_vals)
+                )
+              else
+                acc
+              end
+
+            _, acc ->
               acc
-            end
+          end)
 
-          _, acc ->
-            acc
-        end)
-
-      Map.new(counts_by_key, fn {k, counts} -> {k, period_counts_to_list(counts)} end)
+        {:ok, Map.new(counts_by_key, fn {k, counts} -> {k, period_counts_to_list(counts)} end)}
+      end
     end
   end
 
@@ -153,9 +155,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       )
       |> maybe_add_sql_filter(
         "s.is_flapping = $",
-        Helpers.parse_optional_bool(
-          Helpers.get_param(filters, :flapping) || Helpers.get_param(filters, :is_flapping)
-        )
+        Helpers.parse_optional_bool(Helpers.get_param(filters, :flapping))
       )
 
     if clauses == [] do
@@ -176,13 +176,13 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
     case {filter_params == [], Helpers.active_telemetry_backend(opts)} do
       {true, :starrocks} ->
-        opts |> fetch_starrocks_bfd_period_row() |> period_row_to_list()
+        fetch_starrocks_bfd_periods(opts)
 
       {true, :cnpg} ->
-        opts |> fetch_cnpg_bfd_period_row() |> period_row_to_list()
+        fetch_cnpg_bfd_periods(opts)
 
       {false, :cnpg} ->
-        filters |> fetch_cnpg_filtered_bfd_period_row(opts) |> period_row_to_list()
+        fetch_cnpg_filtered_bfd_periods(filters, opts)
 
       {false, :starrocks} ->
         fetch_starrocks_filtered_bfd_periods(filters, opts)
@@ -190,29 +190,30 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
   end
 
   defp period_row_to_list([u1, d1, f1, u24, d24, f24, u7, d7, f7]) do
-    [
-      %{
-        period: "1h",
-        up: Helpers.to_count(u1),
-        down: Helpers.to_count(d1),
-        flaps: Helpers.to_count(f1)
-      },
-      %{
-        period: "24h",
-        up: Helpers.to_count(u24),
-        down: Helpers.to_count(d24),
-        flaps: Helpers.to_count(f24)
-      },
-      %{
-        period: "7d",
-        up: Helpers.to_count(u7),
-        down: Helpers.to_count(d7),
-        flaps: Helpers.to_count(f7)
-      }
-    ]
+    {:ok,
+     [
+       %{
+         period: "1h",
+         up: Helpers.to_count(u1),
+         down: Helpers.to_count(d1),
+         flaps: Helpers.to_count(f1)
+       },
+       %{
+         period: "24h",
+         up: Helpers.to_count(u24),
+         down: Helpers.to_count(d24),
+         flaps: Helpers.to_count(f24)
+       },
+       %{
+         period: "7d",
+         up: Helpers.to_count(u7),
+         down: Helpers.to_count(d7),
+         flaps: Helpers.to_count(f7)
+       }
+     ]}
   end
 
-  defp period_row_to_list(_), do: empty_bfd_periods()
+  defp period_row_to_list(other), do: {:error, {:invalid_bfd_period_row, other}}
 
   defp cnpg_period_select_sql(alias_prefix) do
     p = if alias_prefix == "", do: "", else: alias_prefix <> "."
@@ -253,7 +254,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       "COALESCE(SUM(CASE WHEN metric_name = 'routing.bfd.session_up' AND get_json_string(tags, '$.transitioned') = 'true' THEN 1 ELSE 0 END), 0)"
   end
 
-  defp fetch_cnpg_bfd_period_row(opts) do
+  defp fetch_cnpg_bfd_periods(opts) do
     repo = Keyword.get(opts, :repo, Repo)
 
     sql = """
@@ -263,13 +264,10 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       AND "timestamp" >= now() - interval '7 days'
     """
 
-    case Helpers.safe_query(repo, sql, []) do
-      {:ok, %{rows: [row]}} -> row
-      _ -> nil
-    end
+    parse_period_query_result(Helpers.safe_query(repo, sql, []))
   end
 
-  defp fetch_cnpg_filtered_bfd_period_row(filters, opts) do
+  defp fetch_cnpg_filtered_bfd_periods(filters, opts) do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
     {where_sql, params} = build_bfd_filter_where(filters, 2)
@@ -292,10 +290,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       )
     """
 
-    case Helpers.safe_query(repo, sql, [now | params]) do
-      {:ok, %{rows: [row]}} -> row
-      _ -> nil
-    end
+    parse_period_query_result(Helpers.safe_query(repo, sql, [now | params]))
   end
 
   defp fetch_starrocks_filtered_bfd_periods(filters, opts) do
@@ -309,41 +304,44 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     #{where_sql}
     """
 
-    sessions =
-      case Helpers.safe_query(repo, sql, [now | params]) do
-        {:ok, %{rows: rows}} ->
-          Enum.map(rows, fn [dev, vrf, local_ip, remote_ip, if_name] ->
-            %{
-              device_uid: dev,
-              vrf: vrf,
-              local_ip: local_ip,
-              remote_ip: remote_ip,
-              interface_name: if_name
-            }
-          end)
-
-        _ ->
-          []
-      end
-
-    if sessions == [] do
-      empty_bfd_periods()
-    else
-      sessions
-      |> bfd_session_timelines(opts)
-      |> Map.values()
-      |> Enum.reduce(zero_period_counts(), fn periods, acc ->
-        Enum.reduce(periods, acc, fn %{period: p, up: u, down: d, flaps: f}, inner ->
-          Map.update!(inner, p, fn cur ->
-            %{up: cur.up + u, down: cur.down + d, flaps: cur.flaps + f}
-          end)
+    with {:ok, %{rows: rows}} <- Helpers.safe_query(repo, sql, [now | params]) do
+      sessions =
+        Enum.map(rows, fn [dev, vrf, local_ip, remote_ip, if_name] ->
+          %{
+            device_uid: dev,
+            vrf: vrf,
+            local_ip: local_ip,
+            remote_ip: remote_ip,
+            interface_name: if_name
+          }
         end)
-      end)
-      |> period_counts_to_list()
+
+      if sessions == [] do
+        {:ok, empty_bfd_periods()}
+      else
+        with {:ok, timelines} <- bfd_session_timelines(sessions, opts) do
+          periods =
+            timelines
+            |> Map.values()
+            |> Enum.reduce(zero_period_counts(), fn periods, acc ->
+              Enum.reduce(periods, acc, fn %{period: p, up: u, down: d, flaps: f}, inner ->
+                Map.update!(inner, p, fn cur ->
+                  %{up: cur.up + u, down: cur.down + d, flaps: cur.flaps + f}
+                end)
+              end)
+            end)
+            |> period_counts_to_list()
+
+          {:ok, periods}
+        end
+      end
+    else
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_query_result, other}}
     end
   end
 
-  defp fetch_starrocks_bfd_period_row(opts) do
+  defp fetch_starrocks_bfd_periods(opts) do
     table = StarRocksEnv.table("timeseries_metrics")
 
     sql =
@@ -353,11 +351,18 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
         "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -7 DAY)"
 
     query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
+    parse_period_query_result(safe_warehouse_query(query_fn, sql))
+  end
 
-    case query_fn.(sql) do
-      {:ok, %{rows: [row]}} -> row
-      _ -> nil
-    end
+  defp parse_period_query_result({:ok, %{rows: [row]}}), do: period_row_to_list(row)
+  defp parse_period_query_result({:ok, %{rows: []}}), do: {:ok, empty_bfd_periods()}
+  defp parse_period_query_result({:error, reason}), do: {:error, reason}
+  defp parse_period_query_result(other), do: {:error, {:unexpected_query_result, other}}
+
+  defp safe_warehouse_query(query_fn, sql) do
+    query_fn.(sql)
+  rescue
+    _ -> {:error, :warehouse_query_failed}
   end
 
   defp fetch_bfd_session_timeline_rows(device_uids, opts) do
@@ -386,8 +391,9 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     """
 
     case Helpers.safe_query(repo, sql, [device_uids]) do
-      {:ok, %{rows: rows}} -> rows
-      _ -> []
+      {:ok, %{rows: rows}} -> {:ok, rows}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_query_result, other}}
     end
   end
 
@@ -395,7 +401,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     quoted = Enum.flat_map(device_uids, &Helpers.quote_id/1)
 
     if quoted == [] do
-      []
+      {:ok, []}
     else
       table = StarRocksEnv.table("timeseries_metrics")
       in_list = Enum.join(quoted, ", ")
@@ -415,9 +421,10 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
       query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
 
-      case query_fn.(sql) do
-        {:ok, %{rows: rows}} -> rows
-        _ -> []
+      case safe_warehouse_query(query_fn, sql) do
+        {:ok, %{rows: rows}} -> {:ok, rows}
+        {:error, reason} -> {:error, reason}
+        other -> {:error, {:unexpected_query_result, other}}
       end
     end
   end

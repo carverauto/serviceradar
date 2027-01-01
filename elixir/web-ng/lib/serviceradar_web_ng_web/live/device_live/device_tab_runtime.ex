@@ -284,7 +284,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   end
 
   defp fetch_routing_rows(queries, "bfd", uid, limit, offset) do
-    safe_call(fn -> queries.list_bfd_sessions(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_call(
+      fn ->
+        case queries.list_bfd_sessions(%{device_uid: uid, limit: limit, offset: offset}) do
+          {:ok, rows} -> rows
+          {:error, _} -> []
+        end
+      end,
+      []
+    )
   end
 
   defp fetch_routing_rows(queries, "l2vpn", uid, limit, offset) do

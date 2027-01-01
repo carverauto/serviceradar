@@ -239,6 +239,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
       :device_l2_neighbours,
       dom_id:
         &stream_row_dom_id("device-l2-neighbour", &1, [
+          :id,
           :protocol,
           :local_if_name,
           :neighbor_id,

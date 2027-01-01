@@ -63,12 +63,25 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
       old_state = normalize_state(fetch(transition, :old_state))
       new_state = normalize_state(fetch(transition, :new_state))
 
-      if old_state != new_state and new_state in ["down", "init", "failed", "missing"] do
+      if should_emit_igp_loss_event?(old_state, new_state) do
         publish_ocsf_event("igp", build_ocsf_routing_event(transition), transition, opts)
       else
         :ok
       end
     end
+  end
+
+  defp igp_operational?(state), do: state in ["up", "full"]
+
+  defp should_emit_igp_loss_event?(old_state, new_state)
+       when old_state == new_state,
+       do: false
+
+  defp should_emit_igp_loss_event?(old_state, new_state) do
+    not igp_operational?(new_state) and
+      (igp_operational?(old_state) or
+         (old_state == "unknown" and
+            new_state in ["down", "init", "initializing", "failed", "missing"]))
   end
 
   @doc """
@@ -184,7 +197,7 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
     neighbor_id = to_string(fetch(transition, :neighbor_id) || "")
     if_name = to_string(fetch(transition, :interface_name) || "")
     new_state = normalize_state(fetch(transition, :new_state))
-    up_val = if new_state in ["up", "full"], do: 1.0, else: 0.0
+    up_val = if igp_operational?(new_state), do: 1.0, else: 0.0
 
     tags = [
       entry("protocol", protocol),
@@ -285,8 +298,11 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
       case String.downcase(new_state) do
         "down" -> 4
         "failing" -> 4
+        "failed" -> 4
+        "missing" -> 4
         "flapping" -> 3
         "up" -> 1
+        "full" -> 1
         "established" -> 1
         _ -> 2
       end

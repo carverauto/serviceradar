@@ -16,6 +16,10 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       {:ok, %{num_rows: 1, rows: [], columns: []}}
     end
+
+    def all(_query) do
+      Process.get(:fake_repo_all_rows, [])
+    end
   end
 
   describe "SnapshotStore completeness gating and bounding" do
@@ -192,6 +196,78 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       assert v200.name_variation == false
       assert v200.unique_mac_count == 0
+    end
+
+    test "list_device_neighbours returns distinct ids and falls back past empty strings to chassis_id and port_descr" do
+      Process.put(:fake_repo_all_rows, [
+        %{
+          id: "01944f00-0000-7000-8000-000000000001",
+          protocol: "lldp",
+          local_if_name: "Ethernet1/1",
+          neighbor_system_name: "",
+          neighbor_device_id: "",
+          neighbor_chassis_id: "02:00:5e:00:00:aa",
+          neighbor_port_id: "",
+          neighbor_port_descr: "swp1",
+          neighbor_mgmt_addr: ""
+        },
+        %{
+          id: "01944f00-0000-7000-8000-000000000002",
+          protocol: "lldp",
+          local_if_name: "Ethernet1/1",
+          neighbor_system_name: "   ",
+          neighbor_device_id: " ",
+          neighbor_chassis_id: "02:00:5e:00:00:bb",
+          neighbor_port_id: "",
+          neighbor_port_descr: "swp2",
+          neighbor_mgmt_addr: "192.0.2.20"
+        }
+      ])
+
+      [first, second] = Queries.list_device_neighbours("sr:sw-1", repo: FakeRepo)
+
+      assert first.id == "01944f00-0000-7000-8000-000000000001"
+      assert first.neighbor_name == nil
+      assert first.neighbor_id == "02:00:5e:00:00:aa"
+      assert first.neighbor_port == "swp1"
+      assert first.neighbor_ip == nil
+
+      assert second.id == "01944f00-0000-7000-8000-000000000002"
+      assert second.neighbor_name == nil
+      assert second.neighbor_id == "02:00:5e:00:00:bb"
+      assert second.neighbor_port == "swp2"
+      assert second.neighbor_ip == "192.0.2.20"
+    after
+      Process.delete(:fake_repo_all_rows)
+    end
+
+    test "upsert_vlans omits unique_mac_count from conflict updates when incoming count is nil" do
+      Process.put(:fake_repo_pid, self())
+
+      assert :ok =
+               SnapshotStore.ingest_payload(
+                 Jason.encode!(%{
+                   "device_uid" => "sr:sw-1",
+                   "generation" => 20,
+                   "complete" => false,
+                   "vlans" => [
+                     %{"vlan_id" => 100, "name" => "CORP", "status" => "active"},
+                     %{
+                       "vlan_id" => 200,
+                       "name" => "ZEROED",
+                       "status" => "active",
+                       "unique_mac_count" => 0
+                     }
+                   ]
+                 }),
+                 repo: FakeRepo
+               )
+
+      assert_receive {:sql_query, sql_with, _params_with}
+      assert sql_with =~ "unique_mac_count = CASE"
+
+      assert_receive {:sql_query, sql_without, _params_without}
+      refute sql_without =~ "unique_mac_count ="
     end
   end
 end

@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"testing"
 	"time"
@@ -486,7 +487,8 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 	vpls1 := byName["VPLS-1001"]
 	assert.Equal(t, "vpls", vpls1.ServiceType)
 	assert.Equal(t, 4, vpls1.PECount)
-	assert.Equal(t, int64(950), vpls1.MACFDBCount)
+	require.NotNil(t, vpls1.MACFDBCount)
+	assert.Equal(t, int64(950), *vpls1.MACFDBCount)
 	require.NotNil(t, vpls1.MACFDBLimit)
 	assert.Equal(t, int64(1000), *vpls1.MACFDBLimit)
 	require.Len(t, vpls1.AttachmentCircuits, 1)
@@ -494,9 +496,13 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 
 	vpls2 := byName["VPLS-1002"]
 	assert.Equal(t, 0, vpls2.PECount)
-	assert.Equal(t, int64(0), vpls2.MACFDBCount)
+	assert.Nil(t, vpls2.MACFDBCount)
 	assert.Nil(t, vpls2.MACFDBLimit)
 	require.Len(t, vpls2.AttachmentCircuits, 1)
+
+	vpls2JSON, err := json.Marshal(vpls2)
+	require.NoError(t, err)
+	assert.NotContains(t, string(vpls2JSON), "mac_fdb_count")
 
 	vrf := byName["corp"]
 	assert.Equal(t, "vrf", vrf.ServiceType)
@@ -514,7 +520,10 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 
 	spbm := byName["SPBM-ISID-100"]
 	assert.Equal(t, "spbm", spbm.ServiceType)
-	assert.Equal(t, 1, spbm.PECount)
+	assert.Equal(t, "unknown", spbm.OperState)
+	assert.Equal(t, "unknown", spbm.AdminState)
+	assert.Equal(t, 0, spbm.PECount)
+	assert.Empty(t, spbm.AttachmentCircuits)
 }
 
 func TestRoutingPerTableCompletionAndFailureTracking(t *testing.T) {

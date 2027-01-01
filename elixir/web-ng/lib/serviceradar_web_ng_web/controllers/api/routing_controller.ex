@@ -30,9 +30,10 @@ defmodule ServiceRadarWebNGWeb.Api.RoutingController do
 
   @doc "GET /api/v1/routing/bfd"
   def bfd(conn, params) do
-    with :ok <- authorize(conn, @permission) do
-      sessions = Queries.list_bfd_sessions(params)
-      timelines = Queries.bfd_session_timelines(sessions)
+    with :ok <- authorize(conn, @permission),
+         {:ok, sessions} <- Queries.list_bfd_sessions(params),
+         {:ok, timelines} <- Queries.bfd_session_timelines(sessions),
+         {:ok, summary} <- Queries.bfd_health_summary(params) do
       empty = Queries.empty_bfd_periods()
 
       enriched =
@@ -42,8 +43,16 @@ defmodule ServiceRadarWebNGWeb.Api.RoutingController do
 
       json(conn, %{
         "data" => enriched,
-        "summary" => Queries.bfd_health_summary(params)
+        "summary" => summary
       })
+    else
+      {:error, _reason} ->
+        conn
+        |> put_status(:service_unavailable)
+        |> json(%{"error" => "bfd_telemetry_unavailable"})
+
+      %Plug.Conn{} = halted_conn ->
+        halted_conn
     end
   end
 

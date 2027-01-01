@@ -308,5 +308,61 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
     for entry <- entries do
       assert String.at(entry.id, 14) == "7"
     end
+
+    assert length(Queries.list_arp_entries(%{device_uid: dev, mac_address: "02:00:5e:00:10:01"})) == 1
+    assert length(Queries.list_arp_entries(%{device_uid: dev, mac: "02:00:5e:00:10:01"})) == 2
+  end
+
+  test "VLAN upsert preserves prior unique_mac_count when FDB count is omitted and updates when observed zero" do
+    dev = "sr:vlan-mac-#{System.unique_integer([:positive])}"
+    t1 = ~U[2026-12-30 10:00:00.000000Z]
+    t2 = ~U[2026-12-30 10:05:00.000000Z]
+    t3 = ~U[2026-12-30 10:10:00.000000Z]
+
+    assert :ok =
+             SnapshotStore.ingest_payload(
+               Jason.encode!(%{
+                 "device_uid" => dev,
+                 "generation" => 1,
+                 "observed_at" => DateTime.to_iso8601(t1),
+                 "complete" => true,
+                 "vlans" => [
+                   %{"vlan_id" => 100, "name" => "CORP", "status" => "active", "unique_mac_count" => 5}
+                 ]
+               }),
+               now: t1
+             )
+
+    assert :ok =
+             SnapshotStore.ingest_payload(
+               Jason.encode!(%{
+                 "device_uid" => dev,
+                 "generation" => 2,
+                 "observed_at" => DateTime.to_iso8601(t2),
+                 "complete" => false,
+                 "vlans" => [
+                   %{"vlan_id" => 100, "name" => "CORP", "status" => "active"}
+                 ]
+               }),
+               now: t2
+             )
+
+    assert [%{unique_mac_count: 5}] = Queries.list_vlans(%{device_uid: dev, vlan_id: 100})
+
+    assert :ok =
+             SnapshotStore.ingest_payload(
+               Jason.encode!(%{
+                 "device_uid" => dev,
+                 "generation" => 3,
+                 "observed_at" => DateTime.to_iso8601(t3),
+                 "complete" => true,
+                 "vlans" => [
+                   %{"vlan_id" => 100, "name" => "CORP", "status" => "active", "unique_mac_count" => 0}
+                 ]
+               }),
+               now: t3
+             )
+
+    assert [%{unique_mac_count: 0}] = Queries.list_vlans(%{device_uid: dev, vlan_id: 100})
   end
 end

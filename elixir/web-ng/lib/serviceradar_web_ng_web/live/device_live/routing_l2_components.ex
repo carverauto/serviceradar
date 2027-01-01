@@ -234,11 +234,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                   </td>
                 </tr>
                 <tr :for={{dom_id, n} <- @neighbours} id={dom_id}>
-                  <td class="px-3 py-2 uppercase">{n.protocol}</td>
-                  <td class="px-3 py-2 font-mono">{n.local_if_name || "-"}</td>
-                  <td class="px-3 py-2 font-mono">{n.neighbor_name || n.neighbor_id || "-"}</td>
-                  <td class="px-3 py-2 font-mono">{n.neighbor_port || "-"}</td>
-                  <td class="px-3 py-2 font-mono">{n.neighbor_ip || "-"}</td>
+                  <td class="px-3 py-2 uppercase">{non_blank(n.protocol) || "l2"}</td>
+                  <td class="px-3 py-2 font-mono">{non_blank(n.local_if_name) || "-"}</td>
+                  <td class="px-3 py-2 font-mono">
+                    {non_blank(n.neighbor_name) || non_blank(n.neighbor_id) || "-"}
+                  </td>
+                  <td class="px-3 py-2 font-mono">{non_blank(n.neighbor_port) || "-"}</td>
+                  <td class="px-3 py-2 font-mono">{non_blank(n.neighbor_ip) || "-"}</td>
                 </tr>
               </tbody>
             </table>
@@ -317,5 +319,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
       row_counts={@row_counts}
     />
     """
+  end
+
+  defp non_blank(nil), do: nil
+
+  defp non_blank(val) do
+    trimmed = val |> to_string() |> String.trim()
+    if trimmed == "", do: nil, else: trimmed
   end
 end

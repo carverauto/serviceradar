@@ -428,6 +428,64 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                         "severity_id" => 4,
                         "log_name" => "events.ocsf.routing.v1"
                       }}
+
+      for {proto, old_s, new_s} <- [
+            {"ospf", "full", "exchangeStart"},
+            {"isis", "up", "initializing"}
+          ] do
+        assert :ok =
+                 TelemetryPublisher.publish_igp_transition(
+                   %{
+                     "protocol" => proto,
+                     "device_uid" => "sr:core-1",
+                     "interface_name" => "Ethernet1/2",
+                     "neighbor_id" => "192.0.2.3",
+                     "old_state" => old_s,
+                     "new_state" => new_s,
+                     "observed_at" => now
+                   },
+                   publish: fn subject, body, _opts ->
+                     decoded =
+                       if String.starts_with?(subject, "metrics."),
+                         do: MetricBatch.decode(body),
+                         else: Jason.decode!(body)
+
+                     send(parent, {:igp_loss, proto, subject, decoded})
+                     :ok
+                   end
+                 )
+
+        assert_receive {:igp_loss, ^proto, "metrics.routing.igp",
+                        %MetricBatch{
+                          metrics: [%{name: "routing.igp.adjacency_up", points: [%{value: +0.0}]}]
+                        }}
+
+        assert_receive {:igp_loss, ^proto, "events.ocsf.routing.v1",
+                        %{
+                          "class_uid" => 4001,
+                          "unmapped" => %{"protocol" => ^proto, "old_state" => ^old_s, "new_state" => ^new_s}
+                        }}
+      end
+
+      assert :ok =
+               TelemetryPublisher.publish_igp_transition(
+                 %{
+                   "protocol" => "ospf",
+                   "device_uid" => "sr:core-1",
+                   "interface_name" => "Ethernet1/2",
+                   "neighbor_id" => "192.0.2.3",
+                   "old_state" => "down",
+                   "new_state" => "exchangeStart",
+                   "observed_at" => now
+                 },
+                 publish: fn subject, _body, _opts ->
+                   send(parent, {:igp_startup, subject})
+                   :ok
+                 end
+               )
+
+      assert_receive {:igp_startup, "metrics.routing.igp"}
+      refute_receive {:igp_startup, "events.ocsf.routing.v1"}
     end
 
     test "BfdFlapTracker propagates history read failures and missing-row updates as errors" do
@@ -611,7 +669,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         end
       end)
 
-      summary = Queries.bfd_health_summary(repo: FakeRepo, telemetry_backend: :cnpg)
+      assert {:ok, summary} = Queries.bfd_health_summary(repo: FakeRepo, telemetry_backend: :cnpg)
 
       assert summary.totals.up == 1
       assert summary.totals.down == 0
@@ -1062,12 +1120,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         end
       end)
 
-      summary =
-        Queries.bfd_health_summary(
-          %{"device_uid" => "sr:edge-1", "flapping" => "true"},
-          repo: FakeRepo,
-          telemetry_backend: :cnpg
-        )
+      assert {:ok, summary} =
+               Queries.bfd_health_summary(
+                 %{"device_uid" => "sr:edge-1", "flapping" => "true"},
+                 repo: FakeRepo,
+                 telemetry_backend: :cnpg
+               )
 
       assert summary.totals.flapping == 1
 
@@ -1102,8 +1160,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         }
       ]
 
-      cnpg_timelines =
-        Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+      assert {:ok, cnpg_timelines} =
+               Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
 
       key_a = {"sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"}
       key_b = {"sr:edge-1", "default", "192.0.2.10", "192.0.2.2", "Ethernet1/1"}
@@ -1120,10 +1178,10 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                %{period: "7d", up: 10_000, down: 0, flaps: 0}
              ]
 
-      sr_timelines =
-        Queries.bfd_session_timelines(sessions,
-          telemetry_backend: :starrocks,
-          warehouse_query: fn sql ->
+      assert {:ok, sr_timelines} =
+               Queries.bfd_session_timelines(sessions,
+                 telemetry_backend: :starrocks,
+                 warehouse_query: fn sql ->
             assert sql =~ "GROUP BY 1, 2, 3, 4, 5"
             assert sql =~ "$.local_ip"
             assert sql =~ "'sr:edge-1'"
@@ -1315,8 +1373,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         }
       ]
 
-      timelines =
-        Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+      assert {:ok, timelines} =
+               Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
 
       assert Map.fetch!(
                timelines,
@@ -1327,6 +1385,83 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  %{period: "24h", up: 0, down: 0, flaps: 0},
                  %{period: "7d", up: 0, down: 0, flaps: 0}
                ]
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "BFD queries propagate CNPG and StarRocks failures instead of returning empty results and ignore non-canonical is_flapping" do
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        send(parent, {:bfd_filter_check, sql, params})
+        {:ok, %{rows: []}}
+      end)
+
+      assert {:ok, []} =
+               Queries.list_bfd_sessions(%{"is_flapping" => "true"}, repo: FakeRepo)
+
+      assert_receive {:bfd_filter_check, list_sql, [%DateTime{}, 100, 0]}
+      refute list_sql =~ "s.is_flapping ="
+
+      assert {:ok, _summary} =
+               Queries.bfd_health_summary(%{"is_flapping" => "true"},
+                 repo: FakeRepo,
+                 telemetry_backend: :cnpg
+               )
+
+      assert_receive {:bfd_filter_check, summary_sql, [%DateTime{}]}
+      refute summary_sql =~ "s.is_flapping ="
+      assert_receive {:bfd_filter_check, _period_sql, []}
+
+      Process.put(:fake_routing_query_fn, fn _sql, _params ->
+        {:error, :db_unavailable}
+      end)
+
+      assert {:error, :db_unavailable} = Queries.list_bfd_sessions(%{}, repo: FakeRepo)
+
+      assert {:error, :db_unavailable} =
+               Queries.bfd_health_summary(%{}, repo: FakeRepo, telemetry_backend: :cnpg)
+
+      sessions = [
+        %{
+          device_uid: "sr:edge-1",
+          vrf: "default",
+          local_ip: "192.0.2.1",
+          remote_ip: "192.0.2.2",
+          interface_name: "Ethernet1/1"
+        }
+      ]
+
+      assert {:error, :db_unavailable} =
+               Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+
+      assert {:error, :starrocks_timeout} =
+               Queries.bfd_session_timelines(sessions,
+                 telemetry_backend: :starrocks,
+                 warehouse_query: fn _sql -> {:error, :starrocks_timeout} end
+               )
+
+      Process.put(:fake_routing_query_fn, fn sql, _params ->
+        if sql =~ "LEFT JOIN platform.ocsf_devices" do
+          {:ok, %{rows: [["EOS", 1, 1, 0, 0, 0, 0]]}}
+        else
+          {:ok, %{rows: [["sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"]]}}
+        end
+      end)
+
+      assert {:error, :starrocks_timeout} =
+               Queries.bfd_health_summary(%{},
+                 repo: FakeRepo,
+                 telemetry_backend: :starrocks,
+                 warehouse_query: fn _sql -> {:error, :starrocks_timeout} end
+               )
+
+      assert {:error, :starrocks_timeout} =
+               Queries.bfd_health_summary(%{"device_uid" => "sr:edge-1"},
+                 repo: FakeRepo,
+                 telemetry_backend: :starrocks,
+                 warehouse_query: fn _sql -> {:error, :starrocks_timeout} end
+               )
     after
       Process.delete(:fake_routing_query_fn)
     end

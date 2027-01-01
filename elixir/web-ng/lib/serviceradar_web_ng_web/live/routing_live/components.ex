@@ -206,12 +206,22 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
 
   attr :sessions, :any, required: true
   attr :flapping_only, :boolean, required: true
-  attr :summary, :map, required: true
+  attr :summary, :map, default: nil
+  attr :error, :string, default: nil
 
   def bfd_table(assigns) do
     ~H"""
     <div id="routing-bfd-panel" class="space-y-4">
-      <div id="bfd-health-summary" class="grid gap-4 md:grid-cols-2">
+      <div
+        :if={@error}
+        id="bfd-unavailable-alert"
+        role="alert"
+        class="rounded-sr-control border border-rose-500/40 bg-rose-500/10 p-4 text-sm text-rose-700"
+      >
+        {@error}
+      </div>
+
+      <div :if={@summary && is_nil(@error)} id="bfd-health-summary" class="grid gap-4 md:grid-cols-2">
         <div class="rounded-sr-control border border-sr-line bg-sr-surface p-4 space-y-3">
           <h2 class="text-xs font-semibold uppercase tracking-wider text-sr-muted">
             Device / OS BFD Health Breakdown
@@ -264,7 +274,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
           {if(@flapping_only, do: "Showing Flapping Only", else: "Filter Flapping Sessions")}
         </button>
       </div>
-      <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
+      <div :if={is_nil(@error)} class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-surface">
         <table class="min-w-full divide-y divide-sr-line text-sm">
           <thead class="bg-sr-surface/70 text-left text-xs uppercase tracking-wider text-sr-muted">
             <tr>

@@ -12,7 +12,72 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
       "id, device_uid, vlan_id, name, status, tagged_ports, untagged_ports, " <>
         "unique_mac_count, last_seen_generation, observed_at, metadata, inserted_at, updated_at"
 
-    conflict = """
+    deduped = Enum.uniq_by(rows, &get_val(&1, :vlan_id, 0))
+
+    {with_counts, without_counts} =
+      Enum.split_with(deduped, fn r -> is_integer(get_opt_int(r, :unique_mac_count)) end)
+
+    row_params = fn r ->
+      [
+        device_uid,
+        get_val(r, :vlan_id, 0) || 0,
+        to_string(get_val(r, :name, "") || ""),
+        to_string(get_val(r, :status, "unknown") || "unknown"),
+        normalize_string_list(get_val(r, :tagged_ports, [])),
+        normalize_string_list(get_val(r, :untagged_ports, [])),
+        get_opt_int(r, :unique_mac_count) || 0,
+        generation,
+        observed_at,
+        normalize_map(get_val(r, :metadata, %{})),
+        now,
+        now
+      ]
+    end
+
+    with :ok <-
+           maybe_upsert_vlan_batch(
+             repo,
+             cols,
+             vlan_conflict_sql(true),
+             with_counts,
+             row_params
+           ) do
+      maybe_upsert_vlan_batch(
+        repo,
+        cols,
+        vlan_conflict_sql(false),
+        without_counts,
+        row_params
+      )
+    end
+  end
+
+  defp maybe_upsert_vlan_batch(_repo, _cols, _conflict, [], _row_params), do: :ok
+
+  defp maybe_upsert_vlan_batch(repo, cols, conflict, rows, row_params) do
+    exec_chunked_insert(
+      repo,
+      "platform.device_vlans",
+      cols,
+      conflict,
+      rows,
+      row_params,
+      [10]
+    )
+  end
+
+  defp vlan_conflict_sql(update_mac_count?) do
+    mac_count_clause =
+      if update_mac_count? do
+        """
+        unique_mac_count = CASE WHEN EXCLUDED.unique_mac_count IS DISTINCT FROM platform.device_vlans.unique_mac_count
+          THEN EXCLUDED.unique_mac_count ELSE platform.device_vlans.unique_mac_count END,
+        """
+      else
+        ""
+      end
+
+    """
     ON CONFLICT (device_uid, vlan_id) DO UPDATE SET
       name = CASE WHEN EXCLUDED.name IS DISTINCT FROM platform.device_vlans.name
         THEN EXCLUDED.name ELSE platform.device_vlans.name END,
@@ -22,9 +87,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
         THEN EXCLUDED.tagged_ports ELSE platform.device_vlans.tagged_ports END,
       untagged_ports = CASE WHEN EXCLUDED.untagged_ports IS DISTINCT FROM platform.device_vlans.untagged_ports
         THEN EXCLUDED.untagged_ports ELSE platform.device_vlans.untagged_ports END,
-      unique_mac_count = CASE WHEN EXCLUDED.unique_mac_count IS DISTINCT FROM platform.device_vlans.unique_mac_count
-        THEN EXCLUDED.unique_mac_count ELSE platform.device_vlans.unique_mac_count END,
-      last_seen_generation = EXCLUDED.last_seen_generation,
+      #{mac_count_clause}last_seen_generation = EXCLUDED.last_seen_generation,
       observed_at = EXCLUDED.observed_at,
       metadata = CASE WHEN EXCLUDED.metadata IS DISTINCT FROM platform.device_vlans.metadata
         THEN platform.device_vlans.metadata || EXCLUDED.metadata ELSE platform.device_vlans.metadata END,
@@ -33,33 +96,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
        OR (EXCLUDED.last_seen_generation = platform.device_vlans.last_seen_generation
            AND EXCLUDED.observed_at >= platform.device_vlans.observed_at)
     """
-
-    deduped = Enum.uniq_by(rows, &get_val(&1, :vlan_id, 0))
-
-    exec_chunked_insert(
-      repo,
-      "platform.device_vlans",
-      cols,
-      conflict,
-      deduped,
-      fn r ->
-        [
-          device_uid,
-          get_val(r, :vlan_id, 0) || 0,
-          to_string(get_val(r, :name, "") || ""),
-          to_string(get_val(r, :status, "unknown") || "unknown"),
-          normalize_string_list(get_val(r, :tagged_ports, [])),
-          normalize_string_list(get_val(r, :untagged_ports, [])),
-          get_val(r, :unique_mac_count, 0) || 0,
-          generation,
-          observed_at,
-          normalize_map(get_val(r, :metadata, %{})),
-          now,
-          now
-        ]
-      end,
-      [10]
-    )
   end
 
   def upsert_stp_ports(_repo, _device_uid, _gen, _observed_at, _now, []), do: :ok
@@ -341,6 +377,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
 
   defp normalize_map(map) when is_map(map), do: map
   defp normalize_map(_), do: %{}
+
+  defp get_opt_int(map, key) do
+    case get_val(map, key) do
+      v when is_integer(v) and v >= 0 -> v
+      _ -> nil
+    end
+  end
 
   def get_val(map, key, default \\ nil) do
     case Map.fetch(map, key) do

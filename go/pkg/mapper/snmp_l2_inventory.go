@@ -71,11 +71,11 @@ var errWalkCapReached = errors.New("l2 walk cap reached")
 
 // VLANEntry is a persisted Q-BRIDGE-MIB VLAN snapshot row.
 type VLANEntry struct {
+	UniqueMACs    *int     `json:"unique_mac_count,omitempty"`
 	Name          string   `json:"name"`
 	Status        string   `json:"status"`
 	TaggedPorts   []string `json:"tagged_ports"`
 	UntaggedPorts []string `json:"untagged_ports"`
-	UniqueMACs    int      `json:"unique_mac_count"`
 	VLANID        int32    `json:"vlan_id"`
 }
 

@@ -67,7 +67,7 @@ defmodule ServiceRadar.Routing.Queries do
     query |> repo.all() |> Enum.map(&igp_to_map/1)
   end
 
-  @spec list_bfd_sessions(keyword() | map(), keyword()) :: [map()]
+  @spec list_bfd_sessions(keyword() | map(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_bfd_sessions(filters \\ %{}, opts \\ []) do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
@@ -83,9 +83,7 @@ defmodule ServiceRadar.Routing.Queries do
       |> maybe_add_sql_eq("s.state", Helpers.blank_to_nil(Helpers.get_param(filters, :state)))
       |> maybe_add_sql_eq(
         "s.is_flapping",
-        Helpers.parse_optional_bool(
-          Helpers.get_param(filters, :flapping) || Helpers.get_param(filters, :is_flapping)
-        )
+        Helpers.parse_optional_bool(Helpers.get_param(filters, :flapping))
       )
 
     where_sql = if clauses == [], do: "", else: "WHERE " <> Enum.join(clauses, " AND ")
@@ -115,8 +113,9 @@ defmodule ServiceRadar.Routing.Queries do
     """
 
     case Helpers.safe_query(repo, sql, params ++ [limit, offset]) do
-      {:ok, %{rows: rows}} -> Enum.map(rows, &bfd_row_to_map/1)
-      _ -> []
+      {:ok, %{rows: rows}} -> {:ok, Enum.map(rows, &bfd_row_to_map/1)}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_query_result, other}}
     end
   end
 
@@ -142,7 +141,7 @@ defmodule ServiceRadar.Routing.Queries do
   @doc """
   Computes BFD device/OS health breakdowns and multi-period state counts (`1h`,
   `24h`, `7d`) for the BFD Session Monitor UI and API, scoped to any active
-  `device_uid`, `state`, or `flapping` / `is_flapping` filters.
+  `device_uid`, `state`, or `flapping` filters.
   """
   defdelegate bfd_health_summary(filters_or_opts \\ %{}, opts \\ []), to: BfdTelemetry
 

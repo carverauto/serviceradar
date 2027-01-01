@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   alias Phoenix.LiveView.Lifecycle
   alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.Api.RoutingController
   alias ServiceRadarWebNGWeb.Api.SubnetExplorerController
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
@@ -55,7 +56,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     end
 
     def list_igp_adjacencies(_), do: []
-    def list_bfd_sessions(_), do: []
+    def list_bfd_sessions(_), do: {:ok, []}
     def list_l2vpn_services(_), do: []
   end
 
@@ -273,6 +274,65 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert fleet_bfd_html =~ "Local IP"
     assert fleet_bfd_html =~ "192.0.2.1"
     assert fleet_bfd_html =~ "192.0.2.9"
+
+    unavailable_bfd_html =
+      render_component(&FleetRoutingComponents.bfd_table/1,
+        sessions: [],
+        flapping_only: false,
+        summary: nil,
+        error: "BFD telemetry backend is temporarily unavailable."
+      )
+
+    assert unavailable_bfd_html =~ "bfd-unavailable-alert"
+    assert unavailable_bfd_html =~ "BFD telemetry backend is temporarily unavailable."
+    refute unavailable_bfd_html =~ "No BFD sessions match the current filter."
+    refute unavailable_bfd_html =~ "Multi-Period Session State"
+
+    unresolved_neighbours_html =
+      render_component(&RoutingL2Components.l2_switching_panel/1,
+        subtab: "neighbours",
+        neighbours: [
+          {"device-l2-neighbour-01944f00-0000-7000-8000-000000000001",
+           %{
+             id: "01944f00-0000-7000-8000-000000000001",
+             protocol: "lldp",
+             local_if_name: "Ethernet1/1",
+             neighbor_name: "",
+             neighbor_id: "02:00:5e:00:00:aa",
+             neighbor_port: "swp1",
+             neighbor_ip: ""
+           }},
+          {"device-l2-neighbour-01944f00-0000-7000-8000-000000000002",
+           %{
+             id: "01944f00-0000-7000-8000-000000000002",
+             protocol: "lldp",
+             local_if_name: "Ethernet1/1",
+             neighbor_name: "  ",
+             neighbor_id: "02:00:5e:00:00:bb",
+             neighbor_port: "swp2",
+             neighbor_ip: nil
+           }}
+        ],
+        pages: %{"neighbours" => 1},
+        has_next: %{"neighbours" => false},
+        row_counts: %{"neighbours" => 2}
+      )
+
+    assert unresolved_neighbours_html =~ "02:00:5e:00:00:aa"
+    assert unresolved_neighbours_html =~ "02:00:5e:00:00:bb"
+    assert unresolved_neighbours_html =~ "swp1"
+    assert unresolved_neighbours_html =~ "swp2"
+  end
+
+  test "RoutingController.bfd returns 503 when BFD query backend is unavailable" do
+    conn =
+      :get
+      |> Plug.Test.conn("/api/v1/routing/bfd")
+      |> assign(:current_scope, %Scope{user: nil, permissions: MapSet.new(["observability.events.view"])})
+      |> RoutingController.bfd(%{})
+
+    assert conn.status == 503
+    assert Jason.decode!(conn.resp_body) == %{"error" => "bfd_telemetry_unavailable"}
   end
 
   test "DeviceTabRuntime paginates device L2 and routing tables into LiveView streams" do

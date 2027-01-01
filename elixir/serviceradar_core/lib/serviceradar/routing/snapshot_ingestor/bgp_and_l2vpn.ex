@@ -81,7 +81,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
     VALUES (
       uuidv7(), $1, $2, $3, $4, $5,
       $6, $7, $8, $9,
-      $10, $11, $12, $13, $14::jsonb,
+      COALESCE($10::bigint, 0), $11, $12, $13, $14::jsonb,
       $15, $15
     )
     ON CONFLICT (device_uid, service_type, service_name) DO UPDATE SET
@@ -91,7 +91,10 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
       admin_state = EXCLUDED.admin_state,
       pe_count = EXCLUDED.pe_count,
       attachment_circuits = EXCLUDED.attachment_circuits,
-      mac_fdb_count = EXCLUDED.mac_fdb_count,
+      mac_fdb_count = CASE
+        WHEN $10::bigint IS NOT NULL THEN $10::bigint
+        ELSE platform.routing_l2vpn_services.mac_fdb_count
+      END,
       mac_fdb_limit = COALESCE(EXCLUDED.mac_fdb_limit, platform.routing_l2vpn_services.mac_fdb_limit),
       source = EXCLUDED.source,
       observed_at = EXCLUDED.observed_at,
@@ -123,7 +126,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
           Normalize.normalize_state(Normalize.get_val(svc, :admin_state)),
           Normalize.get_int(svc, :pe_count, 0),
           circuits,
-          Normalize.get_int(svc, :mac_fdb_count, 0),
+          Normalize.get_opt_int(svc, :mac_fdb_count),
           Normalize.get_val(svc, :mac_fdb_limit),
           Normalize.normalize_source(Normalize.get_val(svc, :source)),
           observed_at,

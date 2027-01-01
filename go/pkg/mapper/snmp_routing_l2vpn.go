@@ -297,7 +297,8 @@ func appendVPLSServices(
 	for _, pdu := range vplsFdbCountPDUs {
 		if idx, ok := cutOIDPrefix(pdu.Name, oidTimetraSvcTlsFdbNumEntries); ok {
 			if count, ok := pduToInt64(pdu); ok && count >= 0 {
-				ensureVPLS(idx).MACFDBCount = count
+				v := count
+				ensureVPLS(idx).MACFDBCount = &v
 			}
 		}
 	}
@@ -316,25 +317,18 @@ func appendSPBMServices(services []L2VPNServiceSnapshot, spbmIsidPDUs []gosnmp.S
 		if v, ok := pduToInt64(pdu); ok && v > 0 {
 			isid = strconv.FormatInt(v, 10)
 		}
-		idx, exists := idxByIsid[isid]
-		if !exists {
-			idx = len(spbmSlice)
-			idxByIsid[isid] = idx
+		if _, exists := idxByIsid[isid]; !exists {
+			idxByIsid[isid] = len(spbmSlice)
 			spbmSlice = append(spbmSlice, L2VPNServiceSnapshot{
 				AttachmentCircuits: []AttachmentCircuitSnapshot{},
 				ServiceType:        "spbm",
 				ServiceName:        "SPBM-ISID-" + isid,
 				ServiceID:          isid,
-				OperState:          "up",
-				AdminState:         "up",
+				OperState:          snmpStateUnknown,
+				AdminState:         snmpStateUnknown,
 				Source:             "snmp",
 			})
 		}
-		spbmSlice[idx].PECount++
-		spbmSlice[idx].AttachmentCircuits = append(spbmSlice[idx].AttachmentCircuits, AttachmentCircuitSnapshot{
-			InterfaceName: "spbm-" + strings.Join(parts, "."),
-			Status:        "up",
-		})
 	}
 	return append(services, spbmSlice...)
 }

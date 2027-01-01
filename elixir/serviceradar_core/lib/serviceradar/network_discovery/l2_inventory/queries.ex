@@ -161,7 +161,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_eq(:ip_address, get_param(filters, :ip_address))
-      |> maybe_mac_eq(:mac_address, get_param(filters, :mac_address) || get_param(filters, :mac))
+      |> maybe_mac_eq(:mac_address, get_param(filters, :mac_address))
       |> maybe_int_eq(:ip_version, get_param(filters, :ip_version))
 
     query |> repo.all() |> Enum.map(&arp_to_map/1)
@@ -187,7 +187,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
       )
       |> maybe_eq(:device_uid, get_param(filters, :device_uid))
       |> maybe_int_eq(:vlan_id, get_param(filters, :vlan_id))
-      |> maybe_mac_eq(:mac_address, get_param(filters, :mac_address) || get_param(filters, :mac))
+      |> maybe_mac_eq(:mac_address, get_param(filters, :mac_address))
       |> maybe_eq(:if_name, get_param(filters, :if_name))
 
     query |> repo.all() |> Enum.map(&fdb_to_map/1)
@@ -232,7 +232,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
         desc: l.timestamp,
         asc: l.local_if_name,
         asc: l.neighbor_device_id,
-        asc: l.neighbor_chassis_id
+        asc: l.neighbor_chassis_id,
+        asc: l.id
       ],
       limit: ^limit,
       offset: ^offset
@@ -240,12 +241,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
     |> repo.all()
     |> Enum.map(fn l ->
       %{
-        protocol: l.protocol || "l2",
-        local_if_name: l.local_if_name,
-        neighbor_name: l.neighbor_system_name,
-        neighbor_id: l.neighbor_device_id || l.neighbor_chassis_id,
-        neighbor_port: l.neighbor_port_id || l.neighbor_port_descr,
-        neighbor_ip: l.neighbor_mgmt_addr
+        id: l.id,
+        protocol: blank_to_nil(l.protocol) || "l2",
+        local_if_name: blank_to_nil(l.local_if_name),
+        neighbor_name: blank_to_nil(l.neighbor_system_name),
+        neighbor_id: blank_to_nil(l.neighbor_device_id) || blank_to_nil(l.neighbor_chassis_id),
+        neighbor_port: blank_to_nil(l.neighbor_port_id) || blank_to_nil(l.neighbor_port_descr),
+        neighbor_ip: blank_to_nil(l.neighbor_mgmt_addr)
       }
     end)
   end
@@ -400,6 +402,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   end
 
   defp clamp_offset(_), do: 0
+
+  defp blank_to_nil(nil), do: nil
+
+  defp blank_to_nil(val) do
+    trimmed = val |> to_string() |> String.trim()
+    if trimmed == "", do: nil, else: trimmed
+  end
 
   defp get_param(filters, key) when is_list(filters), do: Keyword.get(filters, key)
 

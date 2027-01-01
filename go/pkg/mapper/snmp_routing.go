@@ -159,6 +159,7 @@ type AttachmentCircuitSnapshot struct {
 // L2VPNServiceSnapshot represents a VRF/VPLS/VPWS/SPBM transport service row.
 // Fields ordered for minimal GC pointer scan (160 B, ptrdata 128 B).
 type L2VPNServiceSnapshot struct {
+	MACFDBCount        *int64                      `json:"mac_fdb_count,omitempty"`
 	MACFDBLimit        *int64                      `json:"mac_fdb_limit,omitempty"`
 	AttachmentCircuits []AttachmentCircuitSnapshot `json:"attachment_circuits"`
 	ServiceType        string                      `json:"service_type"`
@@ -169,7 +170,6 @@ type L2VPNServiceSnapshot struct {
 	AdminState         string                      `json:"admin_state"`
 	Source             string                      `json:"source"`
 	PECount            int                         `json:"pe_count"`
-	MACFDBCount        int64                       `json:"mac_fdb_count"`
 }
 
 // RoutingSnapshot aggregates control-plane SNMP tables for one device.

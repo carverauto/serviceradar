@@ -307,6 +307,8 @@ func collectL2VLANs(
 		l2WalkStatus{truncated: vUntTrunc, err: vUntErr},
 	)
 
+	fdbComplete := !truncated["fdb_entries"] && !failedTables["fdb_entries"] && vlanMACSets != nil
+
 	for i := range vlans {
 		vid := vlans[i].VLANID
 		untagged := untaggedByVLAN[vid]
@@ -325,7 +327,10 @@ func collectL2VLANs(
 		}
 		vlans[i].UntaggedPorts = untagged
 		vlans[i].TaggedPorts = tagged
-		vlans[i].UniqueMACs = len(vlanMACSets[vid])
+		if fdbComplete {
+			c := len(vlanMACSets[vid])
+			vlans[i].UniqueMACs = &c
+		}
 	}
 	sort.Slice(vlans, func(i, j int) bool { return vlans[i].VLANID < vlans[j].VLANID })
 

@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -284,4 +285,44 @@ func TestCollectL2ARPEntriesPreservesLinkLocalNeighborsPerInterface(t *testing.T
 	assert.Equal(t, "02:00:5e:00:11:01", e11.MACAddress)
 	assert.Equal(t, "static", e11.EntryType)
 	assert.Equal(t, 6, e11.IPVersion)
+}
+
+func TestCollectL2VLANsOmitsUniqueMACsWhenFDBIncomplete(t *testing.T) {
+	const (
+		qBridgeVlanName      = ".1.3.6.1.2.1.17.7.1.4.3.1.1"
+		qBridgeVlanRowStatus = ".1.3.6.1.2.1.17.7.1.4.3.1.5"
+	)
+
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: qBridgeVlanName + ".100", Type: gosnmp.OctetString, Value: []byte("CORP")},
+		{Name: qBridgeVlanRowStatus + ".100", Type: gosnmp.Integer, Value: 1},
+		{Name: qBridgeVlanName + ".200", Type: gosnmp.OctetString, Value: []byte("EMPTY")},
+		{Name: qBridgeVlanRowStatus + ".200", Type: gosnmp.Integer, Value: 1},
+	})
+	client := connectFakeSNMPClient(t, agent)
+	resolvePort := func(bp int32) (int32, string) { return bp, "Ethernet1/1" }
+
+	macSets := map[int32]map[string]struct{}{
+		100: {"02:00:5e:00:00:01": {}},
+	}
+
+	complete := collectL2VLANs(client, resolvePort, macSets, l2WalkStatus{}, map[string]bool{}, map[string]bool{})
+	require.Len(t, complete, 2)
+	require.NotNil(t, complete[0].UniqueMACs)
+	assert.Equal(t, 1, *complete[0].UniqueMACs)
+	require.NotNil(t, complete[1].UniqueMACs)
+	assert.Equal(t, 0, *complete[1].UniqueMACs)
+
+	failed := collectL2VLANs(client, resolvePort, macSets, l2WalkStatus{}, map[string]bool{}, map[string]bool{"fdb_entries": true})
+	require.Len(t, failed, 2)
+	assert.Nil(t, failed[0].UniqueMACs)
+	assert.Nil(t, failed[1].UniqueMACs)
+
+	raw, err := json.Marshal(failed[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "unique_mac_count")
+
+	trunc := collectL2VLANs(client, resolvePort, macSets, l2WalkStatus{}, map[string]bool{"fdb_entries": true}, map[string]bool{})
+	require.Len(t, trunc, 2)
+	assert.Nil(t, trunc[0].UniqueMACs)
 }
