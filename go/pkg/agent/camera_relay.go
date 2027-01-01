@@ -28,7 +28,6 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/proto"
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
-	"github.com/google/uuid"
 )
 
 var (
@@ -192,7 +191,7 @@ type cameraRelayManager struct {
 
 func newCameraRelayManager(gateway cameraRelayGateway, log logger.Logger) *cameraRelayManager {
 	return &cameraRelayManager{
-		incarnationID:   uuid.NewString(),
+		incarnationID:   newUUIDv7String(),
 		startOperations: make(map[string]*cameraRelayStartOperation),
 		stopOperations:  make(map[string]cameraRelayStopOperation),
 		sessions:        make(map[string]*cameraRelayHandle),

@@ -7,7 +7,7 @@
 # id/version/capabilities match rust/bmp-collector-addon/src/config.rs.
 id: bmp-collector
 name: BMP Collector
-version: 0.1.0
+version: 0.1.1
 description: >-
   BGP Monitoring Protocol (RFC 7854) collector for edge hosts. Accepts BMP
   router sessions over TCP, decodes updates via arancini-lib, and publishes

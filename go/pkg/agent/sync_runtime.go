@@ -14,8 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/carverauto/serviceradar/go/pkg/agent/syncsources"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 	"github.com/carverauto/serviceradar/go/pkg/models"
@@ -330,7 +328,7 @@ func (r *SyncRuntime) executeRun(ctx context.Context, runner *syncSourceRunner, 
 		return
 	}
 
-	runID := uuid.NewString()
+	runID := newUUIDv7String()
 
 	timeout := r.runTimeout
 	if timeout <= 0 {

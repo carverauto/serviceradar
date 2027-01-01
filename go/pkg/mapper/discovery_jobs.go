@@ -103,9 +103,14 @@ func (e *DiscoveryEngine) enqueueDiscovery(ctx context.Context, params *Discover
 	return discoveryID, nil
 }
 
-// generateDiscoveryID creates a unique ID for a discovery job
+// generateDiscoveryID creates a unique RFC 9562 UUIDv7 for a discovery job,
+// falling back to UUIDv4 if v7 generation fails.
 func generateDiscoveryID() string {
-	return uuid.New().String()
+	if id, err := uuid.NewV7(); err == nil {
+		return id.String()
+	}
+
+	return uuid.NewString()
 }
 
 // GetDiscoveryStatus retrieves the status of a discovery operation

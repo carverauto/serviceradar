@@ -202,7 +202,8 @@ fn spool_usage_batch_is_an_ocsf_event_record_from_this_addon() {
         record.payload_kind,
         addon_sdk::pb::TelemetryPayloadKind::OcsfEvent as i32
     );
-    assert!(!record.event_id.is_empty());
+    let parsed_event_id = Uuid::parse_str(&record.event_id).expect("event_id is a valid UUID");
+    assert_eq!(parsed_event_id.get_version(), Some(uuid::Version::SortRand));
     assert!(record.event_time_unix_nano > 0);
 
     let event: Value = addon_sdk::ocsf::decode(&record.payload).unwrap();

@@ -3,7 +3,9 @@ package natsutil
 import (
 	"errors"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -115,3 +117,15 @@ func TestIsStreamMissingErr(t *testing.T) {
 	}
 }
 
+func TestBuildOCSFEventMintsUUIDv7(t *testing.T) {
+	t.Parallel()
+
+	event := buildOCSFEvent("synthetic event", time.Unix(1_765_500_000, 0).UTC(), 1, "Informational")
+	parsed, err := uuid.Parse(event.ID)
+	if err != nil {
+		t.Fatalf("buildOCSFEvent ID %q is not a valid UUID: %v", event.ID, err)
+	}
+	if parsed.Version() != uuid.Version(7) {
+		t.Fatalf("buildOCSFEvent ID %q has version %d, want 7", event.ID, parsed.Version())
+	}
+}

@@ -56,7 +56,12 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
         .as_str()
         .expect("connection_id string")
         .to_string();
-    assert!(!conn_id_1.is_empty());
+    let parsed_conn_id_1 =
+        uuid::Uuid::parse_str(&conn_id_1).expect("connection_id is a valid UUID");
+    assert_eq!(
+        parsed_conn_id_1.get_version(),
+        Some(uuid::Version::SortRand)
+    );
     assert_eq!(connected.payload["router_addr"], "127.0.0.1");
     assert_eq!(connected.payload["state"], "connected");
     assert_eq!(heartbeat.payload["router_addr"], "127.0.0.1");
@@ -434,6 +439,12 @@ async fn live_bmp_session_peer_and_router_lifecycle_end_to_end() {
         .as_str()
         .expect("session 2 connection_id")
         .to_string();
+    let parsed_conn_id_2 =
+        uuid::Uuid::parse_str(&conn_id_2).expect("session 2 connection_id is a valid UUID");
+    assert_eq!(
+        parsed_conn_id_2.get_version(),
+        Some(uuid::Version::SortRand)
+    );
     assert_ne!(
         conn_id_1, conn_id_2,
         "reconnect must generate a distinct connection_id"
