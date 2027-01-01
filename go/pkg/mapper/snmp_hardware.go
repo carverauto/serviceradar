@@ -318,7 +318,7 @@ func entityClassFromCode(code int) string {
 	case 12:
 		return "cpu"
 	default:
-		return "other"
+		return snmpEnumOther
 	}
 }
 
@@ -339,7 +339,7 @@ func sensorClassFromCode(code int) (string, string) {
 	case 14:
 		return sensorClassPower, sensorUnitDBM
 	default:
-		return "other", ""
+		return snmpEnumOther, ""
 	}
 }
 

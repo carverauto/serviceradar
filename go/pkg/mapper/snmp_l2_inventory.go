@@ -31,6 +31,7 @@ import (
 )
 
 const (
+	snmpEnumOther     = "other"
 	snmpStateUnknown  = "unknown"
 	snmpStateDisabled = "disabled"
 	snmpStateActive   = "active"
@@ -188,7 +189,7 @@ func stpPortStateName(state int32) string {
 func fdbStatusName(status int32) string {
 	switch status {
 	case 1:
-		return "other"
+		return snmpEnumOther
 	case 2:
 		return "invalid"
 	case 3:
@@ -218,7 +219,7 @@ func vlanRowStatusName(status int32) string {
 func arpEntryTypeName(entryType int32) string {
 	switch entryType {
 	case 1:
-		return "other"
+		return snmpEnumOther
 	case 2:
 		return "invalid"
 	case 3:
