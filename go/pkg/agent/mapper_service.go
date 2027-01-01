@@ -411,11 +411,11 @@ type SnapshotAck struct {
 
 // MapperResultPublisher buffers discovered devices for push-based ingestion.
 type MapperResultPublisher struct {
-	hardwareTelemetry []mapper.HardwareMetricEnvelope
 	mu                sync.Mutex
 	results           []map[string]interface{}
 	ifaces            []map[string]interface{}
 	links             []map[string]interface{}
+	hardwareTelemetry []mapper.HardwareMetricEnvelope
 	runReports        map[string]*mapper.RunReport
 	l2Snapshots       map[string]*mapper.L2InventorySnapshot
 	routingSnapshots  map[string]*mapper.RoutingSnapshot
@@ -424,10 +424,10 @@ type MapperResultPublisher struct {
 
 func NewMapperResultPublisher() *MapperResultPublisher {
 	return &MapperResultPublisher{
-		hardwareTelemetry: make([]mapper.HardwareMetricEnvelope, 0, 256),
 		results:           make([]map[string]interface{}, 0, 256),
 		ifaces:            make([]map[string]interface{}, 0, 256),
 		links:             make([]map[string]interface{}, 0, 256),
+		hardwareTelemetry: make([]mapper.HardwareMetricEnvelope, 0, 256),
 		runReports:        make(map[string]*mapper.RunReport),
 		l2Snapshots:       make(map[string]*mapper.L2InventorySnapshot),
 		routingSnapshots:  make(map[string]*mapper.RoutingSnapshot),
