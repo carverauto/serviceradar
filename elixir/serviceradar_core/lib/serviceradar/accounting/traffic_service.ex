@@ -636,7 +636,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
         {:ok, dt} ->
           effective_ts =
             if DateTime.to_unix(dt, :second) == start_bucket_unix and
-                 DateTime.compare(dt, start_dt) == :lt do
+                 DateTime.before?(dt, start_dt) do
               start_dt
             else
               dt

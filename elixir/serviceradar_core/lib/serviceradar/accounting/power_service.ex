@@ -547,10 +547,10 @@ defmodule ServiceRadar.Accounting.PowerService do
         []
       end
 
-    if explicit_uids != [] do
-      {:ok, explicit_uids}
-    else
+    if explicit_uids == [] do
       resolve_target_devices_from_topology(account.scope_ref, opts)
+    else
+      {:ok, explicit_uids}
     end
   end
 
