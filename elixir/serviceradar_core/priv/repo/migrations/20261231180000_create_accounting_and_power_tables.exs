@@ -154,6 +154,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
       add(:statement_sha256, :text)
       add(:closed_at, :utc_datetime_usec)
       add(:email_dispatched_at, :utc_datetime_usec)
+      add(:auto_email_dispatched_at, :utc_datetime_usec)
       add(:metadata, :map, null: false, default: %{})
       add(:inserted_at, :utc_datetime_usec, null: false, default: fragment("now()"))
       add(:updated_at, :utc_datetime_usec, null: false, default: fragment("now()"))
@@ -216,7 +217,8 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
       END IF;
 
       IF TG_OP = 'UPDATE' AND OLD.status = 'closed' THEN
-        IF NEW.status IS DISTINCT FROM OLD.status
+        IF NEW.id IS DISTINCT FROM OLD.id
+          OR NEW.status IS DISTINCT FROM OLD.status
           OR NEW.billing_account_id IS DISTINCT FROM OLD.billing_account_id
           OR NEW.period_start IS DISTINCT FROM OLD.period_start
           OR NEW.period_end IS DISTINCT FROM OLD.period_end
@@ -240,6 +242,8 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
           OR NEW.statement_artifact_ref IS DISTINCT FROM OLD.statement_artifact_ref
           OR NEW.statement_sha256 IS DISTINCT FROM OLD.statement_sha256
           OR NEW.closed_at IS DISTINCT FROM OLD.closed_at
+          OR NEW.metadata IS DISTINCT FROM OLD.metadata
+          OR NEW.inserted_at IS DISTINCT FROM OLD.inserted_at
         THEN
           RAISE EXCEPTION 'closed billing period % is immutable', OLD.id;
         END IF;
@@ -419,6 +423,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
       add(:statement_sha256, :text)
       add(:closed_at, :utc_datetime_usec)
       add(:email_dispatched_at, :utc_datetime_usec)
+      add(:auto_email_dispatched_at, :utc_datetime_usec)
       add(:metadata, :map, null: false, default: %{})
       add(:inserted_at, :utc_datetime_usec, null: false, default: fragment("now()"))
       add(:updated_at, :utc_datetime_usec, null: false, default: fragment("now()"))
@@ -460,7 +465,8 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
       END IF;
 
       IF TG_OP = 'UPDATE' AND OLD.status = 'closed' THEN
-        IF NEW.status IS DISTINCT FROM OLD.status
+        IF NEW.id IS DISTINCT FROM OLD.id
+          OR NEW.status IS DISTINCT FROM OLD.status
           OR NEW.power_billing_account_id IS DISTINCT FROM OLD.power_billing_account_id
           OR NEW.period_start IS DISTINCT FROM OLD.period_start
           OR NEW.period_end IS DISTINCT FROM OLD.period_end
@@ -476,6 +482,8 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
           OR NEW.statement_artifact_ref IS DISTINCT FROM OLD.statement_artifact_ref
           OR NEW.statement_sha256 IS DISTINCT FROM OLD.statement_sha256
           OR NEW.closed_at IS DISTINCT FROM OLD.closed_at
+          OR NEW.metadata IS DISTINCT FROM OLD.metadata
+          OR NEW.inserted_at IS DISTINCT FROM OLD.inserted_at
         THEN
           RAISE EXCEPTION 'closed power billing period % is immutable', OLD.id;
         END IF;

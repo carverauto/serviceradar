@@ -269,7 +269,9 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
       "statement_artifact_ref" => period.statement_artifact_ref,
       "statement_sha256" => period.statement_sha256,
       "closed_at" => period.closed_at && DateTime.to_iso8601(period.closed_at),
-      "email_dispatched_at" => period.email_dispatched_at && DateTime.to_iso8601(period.email_dispatched_at)
+      "email_dispatched_at" => period.email_dispatched_at && DateTime.to_iso8601(period.email_dispatched_at),
+      "auto_email_dispatched_at" =>
+        period.auto_email_dispatched_at && DateTime.to_iso8601(period.auto_email_dispatched_at)
     }
   end
 
@@ -326,7 +328,6 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
   end
 
   defp parse_optional_datetime(nil, default, _field), do: {:ok, default}
-  defp parse_optional_datetime("", default, _field), do: {:ok, default}
 
   defp parse_optional_datetime(raw, _default, field) when is_binary(raw) do
     case DateTime.from_iso8601(raw) do
@@ -341,6 +342,9 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
     do: conn |> put_status(:unauthorized) |> json(%{"error" => "unauthorized"})
 
   defp render_error(conn, {:error, :forbidden}), do: conn |> put_status(:forbidden) |> json(%{"error" => "forbidden"})
+
+  defp render_error(conn, {:error, %Ash.Error.Forbidden{}}),
+    do: conn |> put_status(:forbidden) |> json(%{"error" => "forbidden"})
 
   defp render_error(conn, {:error, :not_found}), do: conn |> put_status(:not_found) |> json(%{"error" => "not_found"})
 

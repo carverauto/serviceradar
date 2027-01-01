@@ -1,7 +1,12 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import fs from "node:fs"
-import { buildOpticalDistrictFeatures, classifyRxPower, rxStatusColor } from "./model.js"
+import {
+  buildOpticalDistrictFeatures,
+  classifyRxPower,
+  computeInitialViewState,
+  rxStatusColor,
+} from "./model.js"
 
 test("classifyRxPower maps optical RX dBm thresholds and missing values", () => {
   assert.equal(classifyRxPower(-18.5), "ok")
@@ -58,4 +63,25 @@ test("buildOpticalDistrictFeatures ignores optical TX power, generic optical met
 
   assert.equal(byId.get("olt-tx-only.example.net").properties.rx_dbm, null)
   assert.equal(byId.get("olt-tx-only.example.net").properties.status, "unknown")
+})
+
+test("computeInitialViewState centers on valid feature coordinates and falls back only when empty", () => {
+  const emptyView = computeInitialViewState([])
+  assert.deepEqual(emptyView.center, [0, 0])
+  assert.equal(emptyView.zoom, 9)
+
+  const remoteFeatures = buildOpticalDistrictFeatures(
+    [
+      { uid: "olt-a.example.net", lat: 37.75, lon: -122.45 },
+      { uid: "olt-b.example.net", lat: 37.85, lon: -122.25 },
+    ],
+    [],
+  )
+  const remoteView = computeInitialViewState(remoteFeatures)
+  assert.deepEqual(remoteView.center, [-122.35, 37.8])
+  assert.ok(remoteView.zoom >= 8 && remoteView.zoom <= 11)
+
+  const singleView = computeInitialViewState([remoteFeatures[0]])
+  assert.deepEqual(singleView.center, [-122.45, 37.75])
+  assert.equal(singleView.zoom, 12)
 })

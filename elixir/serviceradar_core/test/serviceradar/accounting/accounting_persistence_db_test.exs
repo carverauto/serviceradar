@@ -309,9 +309,29 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
 
     assert again.id == period.id
 
-    # Closed billing period DB trigger rejects mutation and deletion
+    # Closed billing period DB trigger rejects mutation of billed values, id, metadata, inserted_at, and deletion
     assert_raise Postgrex.Error, ~r/immutable/, fn ->
       Repo.query!("UPDATE platform.billing_periods SET p95_billable_bps = 0 WHERE id = $1", [
+        Ecto.UUID.dump!(period.id)
+      ])
+    end
+
+    assert_raise Postgrex.Error, ~r/immutable/, fn ->
+      Repo.query!(
+        "UPDATE platform.billing_periods SET metadata = '{\"tampered\":true}'::jsonb WHERE id = $1",
+        [Ecto.UUID.dump!(period.id)]
+      )
+    end
+
+    assert_raise Postgrex.Error, ~r/immutable/, fn ->
+      Repo.query!(
+        "UPDATE platform.billing_periods SET inserted_at = now() - interval '1 day' WHERE id = $1",
+        [Ecto.UUID.dump!(period.id)]
+      )
+    end
+
+    assert_raise Postgrex.Error, ~r/immutable/, fn ->
+      Repo.query!("UPDATE platform.billing_periods SET id = gen_random_uuid() WHERE id = $1", [
         Ecto.UUID.dump!(period.id)
       ])
     end
@@ -322,17 +342,38 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
       ])
     end
 
-    # Email dispatch updates email_dispatched_at cleanly (allowed by trigger)
+    # Manual email dispatch updates email_dispatched_at without suppressing automated period-close dispatch
     assert {:ok, _audit} =
              StatementDispatch.send_statement_email(
-               period,
-               ["billing@example.net"],
+               sr_period,
+               ["reviewer@example.net"],
                actor: actor,
-               mailer_fn: fn _email -> {:ok, %{id: "msg-db-1"}} end
+               mailer_fn: fn _email -> {:ok, %{id: "msg-manual-1"}} end
              )
 
-    {:ok, reloaded} = TrafficService.get_period(period.id, actor: actor)
-    assert reloaded.email_dispatched_at
+    {:ok, after_manual} = TrafficService.get_period(sr_period.id, actor: actor)
+    assert after_manual.email_dispatched_at
+    assert is_nil(after_manual.auto_email_dispatched_at)
+
+    # Automated dispatch still sends to the account's configured recipients and sets auto_email_dispatched_at
+    assert :ok =
+             PeriodCloseWorker.dispatch_for_period("traffic", sr_period.id, actor,
+               mailer_fn: fn email ->
+                 send(parent, {:auto_email_sent, email.to})
+                 {:ok, %{id: "msg-auto-1"}}
+               end
+             )
+
+    assert_receive {:auto_email_sent, [{"", "billing@example.net"}]}
+
+    {:ok, after_auto} = TrafficService.get_period(sr_period.id, actor: actor)
+    assert after_auto.auto_email_dispatched_at
+
+    # Second automated dispatch skips cleanly now that auto_email_dispatched_at is recorded
+    assert :ok =
+             PeriodCloseWorker.dispatch_for_period("traffic", sr_period.id, actor,
+               mailer_fn: fn _email -> flunk("auto email should not resend after completion") end
+             )
   end
 
   test "BackboneCapacityGroup validates members.ports shape and duplicate identities" do
@@ -598,6 +639,185 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
       )
     end
 
+    # Closed power billing period DB trigger protects metadata, inserted_at, and id
+    assert_raise Postgrex.Error, ~r/immutable/, fn ->
+      Repo.query!(
+        "UPDATE platform.power_billing_periods SET metadata = '{\"tampered\":true}'::jsonb WHERE id = $1",
+        [Ecto.UUID.dump!(period.id)]
+      )
+    end
+
+    assert_raise Postgrex.Error, ~r/immutable/, fn ->
+      Repo.query!(
+        "UPDATE platform.power_billing_periods SET inserted_at = now() - interval '1 day' WHERE id = $1",
+        [Ecto.UUID.dump!(period.id)]
+      )
+    end
+
+    # Unresolved power scope (empty target_device_uids + no matching topology edge) must fail instead of closing a zero statement
+    {:ok, unresolved_power_acct} =
+      PowerService.create_billing_account(
+        %{
+          name: "Unresolved-Scope-#{System.unique_integer([:positive])}",
+          customer_name: "Example Colo",
+          scope_kind: "rack",
+          scope_ref: "DC1-UNMATCHED-RACK",
+          target_device_uids: []
+        },
+        actor: actor
+      )
+
+    assert {:error, :no_target_devices} =
+             PowerService.finalize_period(unresolved_power_acct, @base_dt, period_end,
+               actor: actor,
+               backend: :cnpg,
+               now: close_now,
+               enqueue_auto_email: false
+             )
+
+    # Multi-inlet Raritan PDU preserves physical inlet identity (4 kW inlet 1 + 8 kW inlet 2 = 12 kW, NOT 6 kW average)
+    # and suppresses competing per-pole readings on each inlet independently.
+    {:ok, raritan_acct} =
+      PowerService.create_billing_account(
+        %{
+          name: "Raritan-Dual-Inlet-#{System.unique_integer([:positive])}",
+          customer_name: "Example Dual Feed Colo",
+          scope_kind: "rack",
+          scope_ref: "DC1-R2",
+          target_device_uids: ["pdu-raritan-1.example.net"],
+          commitment_kw: Decimal.new("10.0"),
+          kwh_rate: Decimal.new("0.15"),
+          demand_kw_rate: Decimal.new("10.0")
+        },
+        actor: actor
+      )
+
+    insert_power_row(
+      @base_dt,
+      "pdu-raritan-1.example.net",
+      "measurementsInletSensorValue",
+      4000.0,
+      "W",
+      1.0,
+      %{
+        "telemetry_class" => "power",
+        "power_vendor" => "raritan",
+        "power_subsystem" => "input",
+        "power_phase" => "total",
+        "power_unit" => "W",
+        "oid_index" => "1.1.5",
+        "data_type" => "gauge"
+      }
+    )
+
+    insert_power_row(
+      @base_dt,
+      "pdu-raritan-1.example.net",
+      "measurementsInletSensorValue",
+      8000.0,
+      "W",
+      1.0,
+      %{
+        "telemetry_class" => "power",
+        "power_vendor" => "raritan",
+        "power_subsystem" => "input",
+        "power_phase" => "total",
+        "power_unit" => "W",
+        "oid_index" => "1.2.5",
+        "data_type" => "gauge"
+      }
+    )
+
+    # Competing pole readings for inlet 1 (1.1.1.5..1.1.3.5) must NOT add on top of inlet 1 total
+    for {phase, pole_idx} <- [{"A", 1}, {"B", 2}, {"C", 3}] do
+      insert_power_row(
+        @base_dt,
+        "pdu-raritan-1.example.net",
+        "measurementsInletPoleSensorValue",
+        1333.33,
+        "W",
+        1.0,
+        %{
+          "telemetry_class" => "power",
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => phase,
+          "power_unit" => "W",
+          "oid_index" => "1.1.#{pole_idx}.5",
+          "data_type" => "gauge"
+        }
+      )
+    end
+
+    assert {:ok, raritan_period} =
+             PowerService.finalize_period(raritan_acct, @base_dt, period_end,
+               actor: actor,
+               backend: :cnpg,
+               now: close_now,
+               enqueue_auto_email: false
+             )
+
+    assert Decimal.equal?(raritan_period.peak_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(raritan_period.total_kwh, Decimal.from_float(1.0))
+
+    # RBAC boundary: accounting.manage without accounting.statements.send cannot configure recipient_emails or auto_email_on_close
+    manage_only_actor = %{
+      id: Ecto.UUID.generate(),
+      role: :operator,
+      permissions: MapSet.new(["accounting.view", "accounting.manage"])
+    }
+
+    manage_and_send_actor = %{
+      id: Ecto.UUID.generate(),
+      role: :operator,
+      permissions: MapSet.new(["accounting.view", "accounting.manage", "accounting.statements.send"])
+    }
+
+    assert {:ok, managed_traffic} =
+             TrafficService.create_account(
+               %{
+                 name: "Manage-Only-Traffic-#{System.unique_integer([:positive])}",
+                 customer_name: "Example Managed LLC"
+               },
+               actor: manage_only_actor
+             )
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             TrafficService.create_account(
+               %{
+                 name: "Forbidden-AutoEmail-#{System.unique_integer([:positive])}",
+                 customer_name: "Example Managed LLC",
+                 recipient_emails: ["external@example.net"],
+                 auto_email_on_close: true
+               },
+               actor: manage_only_actor
+             )
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             TrafficService.update_account(
+               managed_traffic,
+               %{recipient_emails: ["external@example.net"]},
+               actor: manage_only_actor
+             )
+
+    assert {:ok, _updated_with_send} =
+             TrafficService.update_account(
+               managed_traffic,
+               %{recipient_emails: ["billing@example.net"], auto_email_on_close: true},
+               actor: manage_and_send_actor
+             )
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             PowerService.create_billing_account(
+               %{
+                 name: "Forbidden-Power-AutoEmail-#{System.unique_integer([:positive])}",
+                 customer_name: "Example Colo",
+                 scope_ref: "DC1-SEC",
+                 auto_email_on_close: true
+               },
+               actor: manage_only_actor
+             )
+
     # Verify PowerTopologyEdge update CRUD round-trip
     {:ok, edge} =
       PowerService.create_topology_edge(
@@ -652,7 +872,7 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
         unit,
         scale,
         metadata,
-        "#{device_id}:#{metric_name}:#{Map.get(metadata, "power_phase", "total")}"
+        "#{device_id}:#{metric_name}:#{Map.get(metadata, "oid_index", "")}:#{Map.get(metadata, "power_phase", "total")}"
       ]
     )
   end

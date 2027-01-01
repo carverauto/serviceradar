@@ -96,3 +96,49 @@ test("buildPowerNetMap preserves per-phase demand on 3-phase edges and avoids at
     assert.equal(edge.state, "unknown")
   }
 })
+
+test("buildPowerNetMap selects canonical UPS output subsystem instead of summing input, output, and bypass power", () => {
+  const edges = [
+    {
+      source_uid: "meter-1",
+      source_kind: "utility_meter",
+      target_uid: "ups-main",
+      target_kind: "ups",
+      rated_kw: 20,
+    },
+  ]
+
+  const metrics = [
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "ups-main",
+      metric_name: "upsInputTruePower",
+      unit: "W",
+      value: 11000,
+      metadata: { power_subsystem: "input", power_phase: "total", power_unit: "W" },
+    },
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "ups-main",
+      metric_name: "upsOutputPower",
+      unit: "W",
+      value: 10000,
+      metadata: { power_subsystem: "output", power_phase: "total", power_unit: "W" },
+    },
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "ups-main",
+      metric_name: "upsBypassPower",
+      unit: "W",
+      value: 0,
+      metadata: { power_subsystem: "bypass", power_phase: "total", power_unit: "W" },
+    },
+  ]
+
+  const graph = buildPowerNetMap(edges, metrics)
+  const ups = graph.nodes.find((n) => n.uid === "ups-main")
+  assert.equal(ups.loadKw, 10)
+  assert.equal(graph.edges[0].loadKw, 10)
+  assert.equal(graph.edges[0].utilizationPct, 50)
+  assert.equal(graph.edges[0].state, "ok")
+})

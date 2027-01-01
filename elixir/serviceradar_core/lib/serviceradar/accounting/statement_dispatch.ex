@@ -46,9 +46,14 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
           {:ok, map()} | {:error, term()}
   def send_statement_email(period, recipients, opts \\ []) do
     actor = Keyword.get(opts, :actor)
+    dispatch_mode = Keyword.get(opts, :dispatch_mode, :manual)
     mailer_fn = Keyword.get(opts, :mailer_fn, &default_send/1)
-    record_dispatch_fn = Keyword.get(opts, :record_dispatch_fn, &default_record_dispatch/3)
     now = Keyword.get(opts, :now, DateTime.utc_now())
+
+    record_dispatch_fn =
+      Keyword.get(opts, :record_dispatch_fn, fn p, ts, act ->
+        default_record_dispatch(p, ts, act, dispatch_mode)
+      end)
 
     with {:ok, clean_recipients} <- validate_recipients(recipients),
          {:ok, notes} <- validate_notes(Keyword.get(opts, :notes)),
@@ -179,17 +184,24 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
     |> Swoosh.Email.attachment(attachment)
   end
 
-  defp default_record_dispatch(%{__struct__: m} = period, now, actor)
+  defp default_record_dispatch(%{__struct__: m} = period, now, actor, dispatch_mode)
        when m in [BillingPeriod, PowerBillingPeriod] do
+    attrs =
+      case dispatch_mode do
+        :auto -> %{email_dispatched_at: now, auto_email_dispatched_at: now}
+        _ -> %{email_dispatched_at: now}
+      end
+
     case period
-         |> Ash.Changeset.for_update(:record_email_dispatch, %{email_dispatched_at: now})
+         |> Ash.Changeset.for_update(:record_email_dispatch, attrs)
          |> Ash.update(actor: actor) do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp default_record_dispatch(_period, _now, _actor), do: {:error, :unsupported_period_record}
+  defp default_record_dispatch(_period, _now, _actor, _dispatch_mode),
+    do: {:error, :unsupported_period_record}
 
   defp default_send(email), do: OutboundMail.deliver(email)
 

@@ -2422,7 +2422,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           list
 
         _ ->
-          fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt, opts)
+          fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt)
       end
 
     syslog_context =
@@ -2432,7 +2432,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           list
 
         _ ->
-          fetch_alert_syslog_context(device_uid, snapshot, scope.channel, anchor_dt, opts)
+          fetch_alert_syslog_context(device_uid, snapshot, scope.channel, anchor_dt)
       end
 
     chart_opts =
@@ -2450,9 +2450,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         :threshold,
         parse_numeric_opt(
           snapshot_field(snapshot, "threshold_value") ||
-            get_in(snapshot, ["metadata", "threshold_value"]) ||
-            snapshot_field(snapshot, "threshold") ||
-            get_in(snapshot, ["metadata", "threshold"])
+            get_in(snapshot, ["metadata", "threshold_value"])
         )
       )
 
@@ -2463,22 +2461,15 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     ]
   end
 
-  defp fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt, opts)
+  defp fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt)
        when is_binary(device_uid) and device_uid != "" and is_binary(metric_name) and
               metric_name != "" do
     window_start = DateTime.shift(anchor_dt, hour: -1)
     window_end = DateTime.shift(anchor_dt, minute: 1)
-
-    case Keyword.get(opts, :metric_series_fetcher) do
-      fun when is_function(fun, 4) ->
-        fun.(device_uid, metric_name, window_start, window_end)
-
-      nil ->
-        query_alert_metric_series(device_uid, metric_name, snapshot, window_start, window_end)
-    end
+    query_alert_metric_series(device_uid, metric_name, snapshot, window_start, window_end)
   end
 
-  defp fetch_alert_metric_series(_device_uid, _metric_name, _snapshot, _anchor_dt, _opts), do: []
+  defp fetch_alert_metric_series(_device_uid, _metric_name, _snapshot, _anchor_dt), do: []
 
   defp query_alert_metric_series(device_uid, metric_name, snapshot, window_start, window_end) do
     series_key =
@@ -2607,25 +2598,18 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     end
   end
 
-  defp fetch_alert_syslog_context(device_uid, snapshot, channel, anchor_dt, opts)
+  defp fetch_alert_syslog_context(device_uid, snapshot, channel, anchor_dt)
        when is_binary(device_uid) and device_uid != "" do
-    window_start = DateTime.shift(anchor_dt, minute: -5)
-    window_end = DateTime.shift(anchor_dt, minute: 1)
-
-    case Keyword.get(opts, :syslog_context_fetcher) do
-      fun when is_function(fun, 3) ->
-        fun.(device_uid, window_start, window_end)
-
-      nil ->
-        if include_syslog_context_channel?(channel) and log_context_eligible_alert?(snapshot) do
-          query_alert_syslog_context(device_uid, snapshot, window_start, window_end)
-        else
-          []
-        end
+    if include_syslog_context_channel?(channel) and log_context_eligible_alert?(snapshot) do
+      window_start = DateTime.shift(anchor_dt, minute: -5)
+      window_end = DateTime.shift(anchor_dt, minute: 1)
+      query_alert_syslog_context(device_uid, snapshot, window_start, window_end)
+    else
+      []
     end
   end
 
-  defp fetch_alert_syslog_context(_device_uid, _snapshot, _channel, _anchor_dt, _opts), do: []
+  defp fetch_alert_syslog_context(_device_uid, _snapshot, _channel, _anchor_dt), do: []
 
   defp include_syslog_context_channel?(channel) do
     case field(channel, :config) do

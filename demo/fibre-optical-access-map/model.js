@@ -90,3 +90,42 @@ export function buildOpticalDistrictFeatures(devices, opticalMetrics) {
     })
     .filter(Boolean)
 }
+
+export function computeInitialViewState(features) {
+  const safeFeatures = Array.isArray(features) ? features : []
+  const coords = safeFeatures
+    .map((f) => f?.geometry?.coordinates)
+    .filter(
+      (c) =>
+        Array.isArray(c) &&
+        c.length >= 2 &&
+        Number.isFinite(Number(c[0])) &&
+        Number.isFinite(Number(c[1])),
+    )
+    .map((c) => [Number(c[0]), Number(c[1])])
+
+  if (coords.length === 0) {
+    return { center: [0, 0], zoom: 9, bearing: 0, pitch: 0 }
+  }
+
+  let minLon = Infinity
+  let maxLon = -Infinity
+  let minLat = Infinity
+  let maxLat = -Infinity
+  for (const [lon, lat] of coords) {
+    if (lon < minLon) minLon = lon
+    if (lon > maxLon) maxLon = lon
+    if (lat < minLat) minLat = lat
+    if (lat > maxLat) maxLat = lat
+  }
+
+  const centerLon = Number(((minLon + maxLon) / 2).toFixed(4))
+  const centerLat = Number(((minLat + maxLat) / 2).toFixed(4))
+  const maxSpan = Math.max(maxLon - minLon, maxLat - minLat)
+  const zoom =
+    maxSpan === 0
+      ? 12
+      : Math.max(2, Math.min(13, Math.floor(Math.log2(360 / (maxSpan * 2.2)))))
+
+  return { center: [centerLon, centerLat], zoom, bearing: 0, pitch: 0 }
+}

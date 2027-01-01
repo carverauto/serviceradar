@@ -122,29 +122,37 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
       assert conn_future_power.status == 400
     end
 
-    test "analytics endpoints reject malformed start/end timestamps and missing device_uid" do
+    test "analytics endpoints reject malformed or empty start/end timestamps and missing device_uid" do
       scope = operator_scope()
       id = Ecto.UUID.generate()
 
-      conn_bb =
-        :get
-        |> build_conn("/api/v1/accounting/backbone-groups/#{id}/series")
-        |> assign(:current_scope, scope)
-        |> AccountingController.backbone_group_series(%{"id" => id, "start" => "not-a-date"})
+      for bad_params <- [
+            %{"id" => id, "start" => "not-a-date"},
+            %{"id" => id, "start" => ""},
+            %{"id" => id, "end" => ""}
+          ] do
+        conn_bb =
+          :get
+          |> build_conn("/api/v1/accounting/backbone-groups/#{id}/series")
+          |> assign(:current_scope, scope)
+          |> AccountingController.backbone_group_series(bad_params)
 
-      assert conn_bb.status == 400
+        assert conn_bb.status == 400
+      end
 
-      conn_da_bad_end =
-        :get
-        |> build_conn("/api/v1/accounting/interfaces/ifindex:7/dual-axis")
-        |> assign(:current_scope, scope)
-        |> AccountingController.interface_dual_axis(%{
-          "uid" => "ifindex:7",
-          "device_uid" => "rtr-1.example.net",
-          "end" => "not-a-date"
-        })
+      for bad_params <- [
+            %{"uid" => "ifindex:7", "device_uid" => "rtr-1.example.net", "end" => "not-a-date"},
+            %{"uid" => "ifindex:7", "device_uid" => "rtr-1.example.net", "start" => ""},
+            %{"uid" => "ifindex:7", "device_uid" => "rtr-1.example.net", "end" => ""}
+          ] do
+        conn_da =
+          :get
+          |> build_conn("/api/v1/accounting/interfaces/ifindex:7/dual-axis")
+          |> assign(:current_scope, scope)
+          |> AccountingController.interface_dual_axis(bad_params)
 
-      assert conn_da_bad_end.status == 400
+        assert conn_da.status == 400
+      end
 
       conn_da_missing_dev =
         :get
@@ -153,6 +161,40 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
         |> AccountingController.interface_dual_axis(%{"uid" => "ifindex:7"})
 
       assert conn_da_missing_dev.status == 400
+    end
+
+    test "manage-only operator without accounting.statements.send gets 403 when configuring auto-email recipients" do
+      manage_only_scope = %Scope{
+        user: %{id: Ecto.UUID.generate(), role: :operator, email: "mgr@example.net"},
+        permissions: MapSet.new(["accounting.view", "accounting.manage"])
+      }
+
+      conn_traffic =
+        :post
+        |> build_conn("/api/v1/billing/accounts")
+        |> assign(:current_scope, manage_only_scope)
+        |> AccountingController.create_account(%{
+          "name" => "Escalate-Traffic",
+          "customer_name" => "Example LLC",
+          "recipient_emails" => ["external@example.net"],
+          "auto_email_on_close" => true
+        })
+
+      assert conn_traffic.status == 403
+
+      conn_power =
+        :post
+        |> build_conn("/api/v1/power/billing-accounts")
+        |> assign(:current_scope, manage_only_scope)
+        |> PowerController.create_account(%{
+          "name" => "Escalate-Power",
+          "customer_name" => "Example Colo",
+          "scope_ref" => "DC1-A1",
+          "recipient_emails" => ["external@example.net"],
+          "auto_email_on_close" => true
+        })
+
+      assert conn_power.status == 403
     end
 
     test "statement send endpoints reject non-string notes and invalid recipient entries with 400" do

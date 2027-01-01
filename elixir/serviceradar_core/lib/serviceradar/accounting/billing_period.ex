@@ -83,7 +83,7 @@ defmodule ServiceRadar.Accounting.BillingPeriod do
     end
 
     update :record_email_dispatch do
-      accept [:email_dispatched_at]
+      accept [:email_dispatched_at, :auto_email_dispatched_at]
     end
   end
 
@@ -141,6 +141,7 @@ defmodule ServiceRadar.Accounting.BillingPeriod do
     attribute :statement_sha256, :string, public?: true
     attribute :closed_at, :utc_datetime_usec, public?: true
     attribute :email_dispatched_at, :utc_datetime_usec, public?: true
+    attribute :auto_email_dispatched_at, :utc_datetime_usec, public?: true
     attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
 
     create_timestamp :inserted_at

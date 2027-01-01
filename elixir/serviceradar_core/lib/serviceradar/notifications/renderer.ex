@@ -605,9 +605,7 @@ defmodule ServiceRadar.Notifications.Renderer do
     threshold =
       Keyword.get(explicit, :threshold) ||
         numeric_value(lookup_nested(alert_snapshot, ["threshold_value"])) ||
-        numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold_value"])) ||
-        numeric_value(lookup_nested(alert_snapshot, ["threshold"])) ||
-        numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold"]))
+        numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold_value"]))
 
     base = [title: title, unit: unit]
     base = if is_number(threshold), do: Keyword.put(base, :threshold, threshold), else: base

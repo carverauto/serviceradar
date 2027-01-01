@@ -118,7 +118,8 @@ const BILLING_PERIODS_SPEC: EntitySpec = EntitySpec {
         'statement_artifact_ref', bp.statement_artifact_ref, \
         'statement_sha256', bp.statement_sha256, \
         'closed_at', bp.closed_at, \
-        'email_dispatched_at', bp.email_dispatched_at\
+        'email_dispatched_at', bp.email_dispatched_at, \
+        'auto_email_dispatched_at', bp.auto_email_dispatched_at\
     )",
     default_order: "bp.period_start DESC, bp.overage_bps DESC",
     time_column: Some("bp.period_start"),

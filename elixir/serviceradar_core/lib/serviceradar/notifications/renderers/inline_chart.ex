@@ -37,24 +37,32 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChart do
       all_vals = if is_number(threshold), do: [threshold | values], else: values
       min_v = Enum.min(all_vals)
       max_v = Enum.max(all_vals)
-      span = max(max_v - min_v, 1.0)
+      range = max_v - min_v
 
       plot_w = @width - @pad_x * 2
       plot_h = @height - @pad_y * 2
       count = max(length(values) - 1, 1)
+
+      y_for = fn val ->
+        if range > 0 do
+          @pad_y + plot_h - (val - min_v) / range * plot_h
+        else
+          @pad_y + plot_h / 2
+        end
+      end
 
       points =
         values
         |> Enum.with_index()
         |> Enum.map_join(" ", fn {val, idx} ->
           px = @pad_x + plot_w * idx / count
-          py = @pad_y + plot_h - (val - min_v) / span * plot_h
+          py = y_for.(val)
           "#{fmt(px)},#{fmt(py)}"
         end)
 
       threshold_line =
         if is_number(threshold) do
-          ty = @pad_y + plot_h - (threshold - min_v) / span * plot_h
+          ty = y_for.(threshold)
 
           ~s{<line x1="#{@pad_x}" y1="#{fmt(ty)}" x2="#{@width - @pad_x}" y2="#{fmt(ty)}" stroke="#dc2626" stroke-width="1.2" stroke-dasharray="4 3" />} <>
             ~s{<text x="#{@width - @pad_x - 4}" y="#{fmt(max(ty - 3, 10))}" text-anchor="end" font-size="9" fill="#dc2626">threshold #{escape(format_num(threshold, unit))}</text>}

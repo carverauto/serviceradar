@@ -20,6 +20,29 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
     refute svg =~ "<script>"
   end
 
+  test "render_svg scales small positive ranges across full plot height and centers constant series" do
+    small_svg =
+      InlineChart.render_svg(
+        [%{value: -22.0}, %{value: -21.8}],
+        title: "Optical RX",
+        unit: "dBm",
+        threshold: -21.9
+      )
+
+    # Plot rect spans y=16.0 (max -21.8) to y=104.0 (min -22.0), midpoint y=60.0 (threshold -21.9).
+    assert small_svg =~ ~s(points="28.0,104.0 452.0,16.0")
+    assert small_svg =~ ~s(y1="60.0" x2="452" y2="60.0")
+
+    flat_svg =
+      InlineChart.render_svg(
+        [%{value: -22.0}, %{value: -22.0}],
+        title: "Constant RX",
+        unit: "dBm"
+      )
+
+    assert flat_svg =~ ~s(points="28.0,60.0 452.0,60.0")
+  end
+
   test "render_syslog_context highlights matched lines and escapes HTML" do
     html =
       InlineChart.render_syslog_context([
@@ -76,5 +99,18 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
     assert html =~ "Optical RX threshold breach"
     assert html =~ "&lt;script&gt;bad()&lt;/script&gt;"
     refute html =~ "<script>bad()</script>"
+
+    legacy_only_snapshot =
+      alert_snapshot
+      |> Map.delete("threshold_value")
+      |> Map.put("threshold", -22.0)
+
+    assert {:ok, legacy_rendered} =
+             Renderer.render(legacy_only_snapshot, template, :html,
+               supported_formats: [:html],
+               include_action_links?: false
+             )
+
+    refute legacy_rendered.payload["html"] =~ "threshold -22.00"
   end
 end

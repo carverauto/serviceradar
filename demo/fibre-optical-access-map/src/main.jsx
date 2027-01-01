@@ -1,14 +1,15 @@
 import React, { useMemo } from "react"
 import { mountReactDashboard, useFrameRows } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { scatter, useDeckLayers, useDeckMap } from "@carverauto/serviceradar-dashboard-sdk/map"
-import { buildOpticalDistrictFeatures, rxStatusColor } from "../model.js"
+import { buildOpticalDistrictFeatures, computeInitialViewState, rxStatusColor } from "../model.js"
 
 function OpticalAccessMap() {
   const devices = useFrameRows("access_devices", { decode: "auto" })
   const optical = useFrameRows("optical_metrics", { decode: "auto" })
 
   const features = useMemo(() => buildOpticalDistrictFeatures(devices, optical), [devices, optical])
-  const map = useDeckMap({ initialViewState: { center: [0, 0], zoom: 9, bearing: 0, pitch: 0 } })
+  const initialViewState = useMemo(() => computeInitialViewState(features), [features])
+  const map = useDeckMap({ initialViewState })
 
   const counts = useMemo(() => {
     const out = { ok: 0, warning: 0, critical: 0, unknown: 0 }

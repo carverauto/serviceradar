@@ -16,7 +16,7 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
       email when `auto_email_on_close` is enabled and not yet dispatched.
     * `%{"mode" => "dispatch_email", "account_type" => "traffic" | "power",
         "period_id" => uuid}` — retry-safe email dispatch for an already closed
-      period, skipping cleanly when `email_dispatched_at` is already set.
+      period, skipping cleanly when `auto_email_dispatched_at` is already set.
   """
 
   use Oban.Worker, queue: :maintenance, max_attempts: 5
@@ -217,8 +217,11 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
 
   defp maybe_dispatch_email(account, period, opts) do
     if account.auto_email_on_close and account.recipient_emails != [] and
-         is_nil(period.email_dispatched_at) do
-      dispatch_opts = Keyword.put_new(opts, :notes, "Automated period-close statement delivery.")
+         is_nil(period.auto_email_dispatched_at) do
+      dispatch_opts =
+        opts
+        |> Keyword.put_new(:notes, "Automated period-close statement delivery.")
+        |> Keyword.put(:dispatch_mode, :auto)
 
       case StatementDispatch.send_statement_email(period, account.recipient_emails, dispatch_opts) do
         {:ok, _audit} -> :ok

@@ -62,6 +62,22 @@ function normalizeFeed(raw) {
   return val ? val.toLowerCase() : null
 }
 
+function resolveSubsystem(row, name) {
+  const explicit = String(row?.metadata?.power_subsystem || "").trim().toLowerCase()
+  if (explicit) return explicit
+  if (name.includes("bypass")) return "bypass"
+  if (name.includes("input")) return "input"
+  if (name.includes("output")) return "output"
+  return null
+}
+
+function subsystemTier(subsystem) {
+  if (subsystem === "output" || subsystem === "pdu_phase" || subsystem === null) return 1
+  if (subsystem === "input") return 2
+  if (subsystem === "bypass") return 3
+  return 4
+}
+
 function sampleTimeMs(row) {
   const raw = row?.timestamp ?? row?.time ?? 0
   if (typeof raw === "number") return raw
@@ -86,8 +102,7 @@ export function buildPowerNetMap(edges, metrics) {
     }
   }
 
-  const demandByDevicePhase = new Map()
-  const demandByDeviceFeed = new Map()
+  const demandCandidatesByDevice = new Map()
   const faultByDevice = new Map()
 
   for (const { row, phase, feed } of latestBySeries.values()) {
@@ -104,6 +119,38 @@ export function buildPowerNetMap(edges, metrics) {
 
     if (isDemandMetric(name, unit)) {
       const kw = Math.max(0, normalizeKw(val, name, unit))
+      const tier = subsystemTier(resolveSubsystem(row, name))
+      let list = demandCandidatesByDevice.get(dev)
+      if (!list) {
+        list = []
+        demandCandidatesByDevice.set(dev, list)
+      }
+      list.push({ name, phase, feed, kw, tier })
+    }
+  }
+
+  const demandByDevicePhase = new Map()
+  const demandByDeviceFeed = new Map()
+
+  for (const [dev, candidates] of demandCandidatesByDevice.entries()) {
+    const minTier = Math.min(...candidates.map((c) => c.tier))
+    const tierRows = candidates.filter((c) => c.tier === minTier)
+
+    const chosenMetricByGranularity = new Map()
+    for (const c of tierRows) {
+      const gran = c.phase === "total" ? "total" : "phased"
+      const prevName = chosenMetricByGranularity.get(gran)
+      if (!prevName || c.name.localeCompare(prevName) < 0) {
+        chosenMetricByGranularity.set(gran, c.name)
+      }
+    }
+
+    const selected = tierRows.filter((c) => {
+      const gran = c.phase === "total" ? "total" : "phased"
+      return c.name === chosenMetricByGranularity.get(gran)
+    })
+
+    for (const { phase, feed, kw } of selected) {
       let byPhase = demandByDevicePhase.get(dev)
       if (!byPhase) {
         byPhase = new Map()

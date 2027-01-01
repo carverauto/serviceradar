@@ -419,7 +419,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
 
   defp maybe_enqueue_auto_email(account, period, opts) do
     if Keyword.get(opts, :enqueue_auto_email, true) and account.auto_email_on_close and
-         account.recipient_emails != [] and is_nil(period.email_dispatched_at) do
+         account.recipient_emails != [] and is_nil(period.auto_email_dispatched_at) do
       oban_opts = Keyword.take(opts, [:available_fun, :insert_fun])
 
       case PeriodCloseWorker.enqueue_email_dispatch("traffic", period.id, oban_opts) do

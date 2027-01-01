@@ -8,10 +8,12 @@ defmodule ServiceRadar.Accounting.BillingAccount do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Accounting.Policies.ChangesAutoEmailConfig
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "accounting.view"}
   @manage_check {ActorHasPermission, permission: "accounting.manage"}
+  @send_check {ActorHasPermission, permission: "accounting.statements.send"}
 
   postgres do
     table "billing_accounts"
@@ -91,6 +93,10 @@ defmodule ServiceRadar.Accounting.BillingAccount do
     system_bypass()
     read_with_permission(@view_check)
     action_type_with_permission([:create, :update, :destroy], @manage_check)
+
+    policy [action_type([:create, :update]), {ChangesAutoEmailConfig, []}] do
+      authorize_if @send_check
+    end
   end
 
   attributes do
