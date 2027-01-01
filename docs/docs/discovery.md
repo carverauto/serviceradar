@@ -17,6 +17,13 @@ Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
 or both (`snmp_api`). For scoped SNMP credentials and credential failures, see
 [Mapper target credentials](./credentials.md#mapper-target-credentials).
 
+During SNMP hardware discovery, Mapper collects up to 4,096 values per
+table walk. Each column in a row counts separately. If a walk exceeds the
+limit, Mapper skips the truncated table to avoid publishing incomplete
+records. For the single-column CPU load walk (`hrProcessorLoad`), it keeps
+the first 4,096 readings. If inventory or sensor readings are missing,
+check the agent logs for a truncation warning with the target IP and root OID.
+
 ### Polling a Mapper job
 
 The gRPC `StartDiscovery` call returns a discovery ID when the Mapper accepts
