@@ -68,15 +68,21 @@ All production source files added by this change MUST remain modular (`<= ~500 L
 - When `target_mode == :cluster_collector`: resolve from global NCM/Platform setting `central_syslog_collector_host` + `port` + `transport`.
 - **Vendor Syslog Push Drivers**: Deterministic Chasm CLI command templates (plus OpenConfig `/system/logging/remote-servers` for gNMI targets) with mandatory **Dry-Run Preview** before fleet push. Never removes unrelated pre-existing syslog servers unless the operator explicitly enables `replace_existing_targets` (default `false` — additive & safe!).
 
-### Decision 5: Non-Blocking Syslog Config-Change Detection & Coalesced Debounce Timer
+### Decision 5: Non-Blocking Syslog & Trap Config-Change Detection via Zen Rules & Coalesced Debounce Timer
 - **Choice**:
-  - In `EventWriter.Processors.Logs` / `LogPromotion` (running on normalized syslog batches), evaluate a lightweight, in-memory `:persistent_term`-cached table of enabled `ncm_change_detection_patterns` (fast substring pre-filter before regex match -> sub-microsecond reject on 99.99% of syslog lines!).
-  - When a syslog message matches AND resolves to a known `device_uid` (via `source_ip` / device IP / hostname correlation): publish a compact JSON signal to JetStream subject **`ncm.change_detected.v1`** (`device_uid`, `pattern_id`, `vendor`, `observed_at`, `actor`, `actor_source_ip`, `syslog_excerpt`, `syslog_event_id`). Log ingestion never waits on NCM DB writes.
+  - **Reuse Zen (`platform.zen_rules` + `rust/zen-normalize` Rustler NIF)** — do NOT build a second regex engine or parallel pattern table in Elixir. Ship a managed Zen rule pack (`pack_id: "ncm-config-change-detection"`, seeded via `ZenRuleSeeder` from `priv/zen/rules/`) covering Cisco IOS/IOS-XE, Cisco NX-OS, Arista EOS, Juniper Junos, Nokia SR Linux, MikroTik RouterOS, and SNMP config-change traps (`ciscoConfigManEvent`), using GoRules JDM `contains(...)` pre-filters + `extract(body, regex)[1]` capture expressions (matching existing `coraza_waf.json` / `syslog_severity.json` patterns).
+  - Operators can enable, disable, edit, or add arbitrary vendor/custom regex Zen rules in the existing Zen Rules UI (linked directly from NCM Settings -> Change Detection!).
+  - Matching Zen rules stamp canonical fields onto the normalized log record:
+    - `event_name = "ncm.config.change_detected"`
+    - `attributes.ncm.change_detected = true`
+    - `attributes.ncm.vendor`, `attributes.ncm.change_kind` (`"running_modified"` | `"startup_saved"` | `"commit_completed"`), `attributes.ncm.actor`, `attributes.ncm.actor_source_ip`, `attributes.ncm.rule_name`.
+  - In `EventWriter.Processors.Logs`, perform an O(1) map check (`get_in(attrs, ["ncm", "change_detected"]) == true`) on already-Zen-normalized batches: when true AND the log resolves to a known `device_uid` (via `source_ip` / device IP / hostname correlation), publish a compact JSON signal to JetStream subject **`ncm.change_detected.v1`** (`device_uid`, `rule_name`, `vendor`, `change_kind`, `observed_at`, `actor`, `actor_source_ip`, `syslog_excerpt`, `syslog_event_id`). Log ingestion never waits on NCM DB writes and gains full OCSF/SRQL visibility into `event_name:ncm.config.change_detected` logs automatically.
   - `Ncm.ChangeDetectionConsumer` consumes `ncm.change_detected.v1`, resolves the device's applicable change-detection policy (`debounce_seconds` default `600`, `max_wait_seconds` default `1800`, `enabled` default `true`), and atomically upserts `platform.ncm_pending_change_triggers`:
     - `scheduled_for = LEAST(now() + debounce_seconds, first_event_at + max_wait_seconds)`
     - Increments `event_count`, preserves `first_event_at`, updates `last_event_at`, `last_actor`, `last_syslog_excerpt`.
-  - A periodic lightweight sweeper / scheduled Oban worker claims due rows (`WHERE scheduled_for <= now() AND state = 'pending' FOR UPDATE SKIP LOCKED`), transitions them to `dispatched`, and launches a single composite `NcmSnapshotRun` (`trigger_source: :syslog_change`, carrying `triggered_by_actor` and `trigger_event_count` onto the capture audit record!).
+  - A periodic lightweight sweeper / scheduled Oban worker claims due rows (`WHERE scheduled_for <= now() AND state = 'pending' FOR UPDATE SKIP LOCKED`), transitions them to `dispatched`, and launches a single composite `NcmSnapshotRun` (`trigger_source: :syslog_change` or `:snmp_trap_change`, carrying `triggered_by_actor` and `trigger_event_count` onto the capture audit record!).
   - **Self-Trigger Suppression**: When ServiceRadar itself pushes a config or syslog update, it records a short-lived suppression window (or correlates the resulting snapshot) so ServiceRadar's own post-push verification snapshot does not trigger a redundant second change-detection loop!
+- **Alternatives Considered**: Building a dedicated `ncm_change_detection_patterns` table and Elixir regex matcher (rejected — duplicates ServiceRadar's existing Rust-NIF Zen rule engine, Rule Editor UI, and pack management).
 
 ### Decision 6: Dual Diagnostic Pipelines (Canned OCSF Projections vs User BM25 Blobs)
 - **Canned Diagnostics (Structured, JetStream -> Canonical OCSF/Inventory/Topology)**:
@@ -117,8 +123,8 @@ All production source files added by this change MUST remain modular (`<= ~500 L
 
 ## Migration Plan
 
-1. Additive CNPG migrations only (`ncm_snapshot_runs`, `ncm_syslog_policies`, `ncm_change_detection_patterns`, `ncm_pending_change_triggers`, `ncm_canned_diagnostics`, `ncm_diagnostic_results`, plus device NCM summary columns `startup_running_in_sync` and `unsaved_changes_detected_at`). Zero destructive edits to existing tables.
-2. Seed default vendor change-detection patterns and canned diagnostic catalog idempotently via migration/seeder.
+1. Additive CNPG migrations only (`ncm_snapshot_runs`, `ncm_syslog_policies`, `ncm_pending_change_triggers`, `ncm_canned_diagnostics`, `ncm_diagnostic_results`, `ncm_software_level_policies`, `ncm_software_level_evaluations`, plus device NCM summary columns `startup_running_in_sync` and `unsaved_changes_detected_at`). Zero destructive edits to existing tables.
+2. Seed the managed `ncm-config-change-detection` Zen rule pack via `ZenRuleSeeder` and the canned diagnostic catalog idempotently via migration/seeder.
 3. Roll out `serviceradar-ncm-chasm` single-session snapshot protocol with backward compatibility (`record-return:v1` keeps single-command `backup`/`diagnostic`/`script`/`restore` working alongside new `snapshot` op).
 4. Enable change-detection trigger consumer behind a Settings toggle (default enabled for matched devices with NCM profiles, 10-minute debounce wait).
 

@@ -43,12 +43,16 @@ The system MUST allow operators to configure SRQL-scoped Syslog Target Policies 
 - **WHEN** an operator executes a Syslog Target Policy push with default settings (`replace_existing_targets: false`, `save_config_after_push: true`)
 - **THEN** the provisioning driver adds the resolved ServiceRadar syslog host without deleting unrelated existing syslog servers, saves running to startup if requested, and verifies the configured host on the subsequent snapshot
 
-### Requirement: Syslog-Driven Config Change Detection with Configurable Coalesce Delay
-The system MUST detect configuration-change syslog messages (and optional SNMP config-change traps) asynchronously via JetStream (`ncm.change_detected.v1`), coalesce rapid change bursts per device over a Settings-configurable debounce window (default 10 minutes) bounded by a configurable max-wait ceiling (default 30 minutes), extract the change actor when present, and automatically trigger a composite Device Snapshot.
+### Requirement: Syslog and Trap Config-Change Detection via Zen Rules with Configurable Coalesce Delay
+The system MUST detect configuration-change syslog messages and SNMP config-change traps using ServiceRadar's existing Rust-NIF Zen Rules engine (`platform.zen_rules`, seeded via a managed `ncm-config-change-detection` rule pack and extensible by operators with custom regexes), publish matched signals asynchronously via JetStream (`ncm.change_detected.v1`), coalesce rapid change bursts per device over a Settings-configurable debounce window (default 10 minutes) bounded by a configurable max-wait ceiling (default 30 minutes), extract the change actor when present, and automatically trigger a composite Device Snapshot.
 
-#### Scenario: Burst of config-change syslogs coalesces into one debounced snapshot
+#### Scenario: Burst of Zen-matched config-change syslogs coalesces into one debounced snapshot
 - **WHEN** a managed device emits 4 `%SYS-5-CONFIG_I` / `%SYS-5-CFG_CHG` syslog messages within 3 minutes from user `netops` at `203.0.113.15` and the configured debounce wait is 10 minutes
-- **THEN** log ingestion publishes change signals onto JetStream `ncm.change_detected.v1` without blocking log writes, `Ncm.ChangeDetectionConsumer` coalesces all 4 signals into one `ncm_pending_change_triggers` row scheduled 10 minutes after the last event (capped at `first_event_at + max_wait`), and launches a single `NcmSnapshotRun` (`trigger_source: :syslog_change`) tagged with `actor: "netops"`
+- **THEN** the managed Zen rule stamps `event_name: "ncm.config.change_detected"`, `attributes.ncm.change_detected: true`, and `attributes.ncm.actor: "netops"`, `EventWriter` publishes change signals onto JetStream `ncm.change_detected.v1` via an O(1) attribute check without blocking log writes, `Ncm.ChangeDetectionConsumer` coalesces all 4 signals into one `ncm_pending_change_triggers` row scheduled 10 minutes after the last event (capped at `first_event_at + max_wait`), and launches a single `NcmSnapshotRun` (`trigger_source: :syslog_change`) tagged with `actor: "netops"`
+
+#### Scenario: Operator adds a custom vendor regex Zen rule for change detection
+- **WHEN** an operator adds a custom `ZenRule` matching a vendor-specific configuration commit syslog regex that sets `attributes.ncm.change_detected = true`
+- **THEN** normalized syslogs matching that custom Zen rule flow through the identical JetStream `ncm.change_detected.v1` debounce and snapshot pipeline without code changes or restarts
 
 #### Scenario: ServiceRadar-initiated config pushes suppress redundant self-trigger loops
 - **WHEN** ServiceRadar executes a managed config push or syslog-provisioning change that emits a config-change syslog message
@@ -80,5 +84,5 @@ The system MUST allow operators to define ordered, SRQL-scoped Software Level po
 The system MUST expose all fleet snapshot, startup-vs-running drift, syslog target policy, change-detection settings, software-level compliance, and canned/user diagnostic capabilities API-first via authenticated RBAC-protected HTTP/JSON endpoints registered in `NarrowScopes`, corresponding SRQL entities, and modular Web-NG LiveView screens (`<= 500 LOC` per source file).
 
 #### Scenario: Operator configures syslog policies, software levels, and change-detection wait time via API or Settings UI
-- **WHEN** an operator with `ncm.manage` updates the change-detection debounce wait time, edits vendor syslog patterns, saves a Software Level policy, or creates an SRQL-scoped Syslog Target Policy via the HTTP/JSON API or NCM Settings LiveView
-- **THEN** both surfaces invoke the same domain service, enforce identical RBAC and input validation, immediately refresh the `:persistent_term` matcher cache, and expose live snapshot, drift, software-level compliance, and diagnostic status through `in:ncm_snapshots`, `in:ncm_diagnostic_results`, `in:ncm_syslog_policies`, `in:ncm_change_triggers`, `in:ncm_software_level_policies`, and `in:ncm_software_level_evaluations`
+- **WHEN** an operator with `ncm.manage` updates the change-detection debounce wait time, manages `ncm-config-change-detection` Zen rules, saves a Software Level policy, or creates an SRQL-scoped Syslog Target Policy via the HTTP/JSON API or NCM Settings LiveView
+- **THEN** both surfaces invoke the same domain service, enforce identical RBAC and input validation, immediately sync updated Zen rules and debounce settings, and expose live snapshot, drift, software-level compliance, and diagnostic status through `in:ncm_snapshots`, `in:ncm_diagnostic_results`, `in:ncm_syslog_policies`, `in:ncm_change_triggers`, `in:ncm_software_level_policies`, and `in:ncm_software_level_evaluations`
