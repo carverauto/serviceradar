@@ -190,8 +190,8 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   @doc """
   Explores observed subnets from CNPG using current config revisions, actual
   discovered interface IP addresses, ARP/NDP caches, FDB switchports, and
-  routing peers. Scopes database queries to `cidr` when targeting a specific
-  prefix so fleet-scale tables never drop matching hosts before classification.
+  routing peers. Keep the utilization aggregate separate from the bounded
+  detail queries so their row limits do not cap host counts.
   """
   @spec explore(map() | keyword(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def explore(params \\ %{}, opts \\ []) do

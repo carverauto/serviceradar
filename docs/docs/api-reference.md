@@ -495,10 +495,18 @@ clients need the listed scope in addition to the caller's RBAC permission.
 
 Use `GET /api/v1/routing/bgp?source=snmp` to list [unified peers](./bgp-routing.md#routing-control-plane)
 whose selected source is SNMP. Routing lists accept `limit` and `offset`.
-The BFD response also includes a fleet-wide `summary`.
+
+Use `GET /api/v1/routing/bfd?flapping=true` to restrict `data` to flapping
+sessions. The top-level `summary` still covers the fleet. Its `totals` and
+`by_os` count current sessions. In `periods`, `up` and `down` count telemetry
+samples and `flaps` counts recorded state transitions over the last hour,
+24 hours and seven days. One session can contribute many samples.
 
 Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
-paths accept `cidr` for a single prefix. A nonempty `trace` takes precedence
+paths accept `cidr` for a single prefix. Without `cidr`, `limit` and `offset`
+page through distinct networks after normalization. Host details are bounded,
+so the utilization counts can exceed the number of hosts listed.
+A nonempty `trace` takes precedence
 and returns `arp_entries` and `switchports`, for example
 `GET /api/v1/subnets/explore?trace=192.0.2.10`.
 
