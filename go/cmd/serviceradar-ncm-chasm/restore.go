@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/google/chasm/go/chasm"
 )
@@ -89,10 +90,13 @@ func (e *executor) runLiteralRestore(
 	}
 
 	if err := machine.Start(ctx, buf); err != nil {
+		if capture.overflowed() {
+			return failedRestoreResult(req, conn.hostKeySHA256, errResultTooLarge, machine.History.Buffer, creds)
+		}
 		return failedRestoreResult(req, conn.hostKeySHA256, err, machine.History.Buffer, creds)
 	}
 
-	trace := redactAllSecrets(machine.History.Buffer, creds)
+	trace := redactTrace(machine.History.Buffer, creds)
 	if machine.Result != chasm.ResultSuccess {
 		errMsg := machine.ResultMessage
 		if errMsg == "" {
@@ -122,17 +126,7 @@ func buildJunosOverrideMachine(
 	clock chasm.Clock,
 	timeoutSeconds int,
 ) (*chasm.Machine, error) {
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 60
-	}
-	globalMs := timeoutSeconds * 1000
-	defaultMs := globalMs / 2
-	if defaultMs <= 0 {
-		defaultMs = 500
-	}
-	if defaultMs >= globalMs {
-		globalMs = defaultMs + 1000
-	}
+	defaultMs, globalMs := normalizeTimeoutsMs(timeoutSeconds)
 
 	// Ensure a newline terminates the override payload before Ctrl-D (0x04)
 	// without modifying any line endings inside the verbatim body itself.
@@ -141,43 +135,44 @@ func buildJunosOverrideMachine(
 		overridePayload += "\n"
 	}
 
-	errCase := func(msg string) map[string]any {
-		return map[string]any{
-			"regexp":         profile.ErrorRegex,
-			"result":         "R_FAILURE",
-			"result_message": msg,
-			"goto":           "End",
+	errCase := func(msg string) *chasm.Case {
+		return &chasm.Case{
+			Regexp:           profile.ErrorRegex,
+			SetResult:        chasm.ResultFailure,
+			SetResultMessage: msg,
+			Goto:             "End",
 		}
 	}
 
-	states := []map[string]any{}
-	startNext := "EnterConfig"
+	states := make([]*chasm.State, 0, 6)
 	if profile.DisablePage != "" {
-		states = append(states, map[string]any{
-			"name":       "Start",
-			"send_first": "\n",
-			"mode":       "C_ANY",
-			"case": []map[string]any{
-				errCase("device reported CLI error during restore"),
-				{"regexp": sp.opRegex, "send": profile.DisablePage + "\n", "goto": startNext},
+		states = append(states,
+			&chasm.State{
+				Name:        "Start",
+				SendInitial: "\n",
+				CaseMode:    chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					errCase("device reported CLI error during restore"),
+					{Regexp: sp.opRegex, Send: profile.DisablePage + "\n", Goto: "EnterConfig"},
+				},
 			},
-		})
-		states = append(states, map[string]any{
-			"name": "EnterConfig",
-			"mode": "C_ANY",
-			"case": []map[string]any{
-				errCase("device reported CLI error before configure"),
-				{"regexp": sp.opRegex, "send": profile.EnterConfig + "\n", "goto": "LoadOverride"},
+			&chasm.State{
+				Name:     "EnterConfig",
+				CaseMode: chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					errCase("device reported CLI error before configure"),
+					{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "LoadOverride"},
+				},
 			},
-		})
+		)
 	} else {
-		states = append(states, map[string]any{
-			"name":       "Start",
-			"send_first": "\n",
-			"mode":       "C_ANY",
-			"case": []map[string]any{
+		states = append(states, &chasm.State{
+			Name:        "Start",
+			SendInitial: "\n",
+			CaseMode:    chasm.CaseModeAny,
+			Cases: []*chasm.Case{
 				errCase("device reported CLI error before configure"),
-				{"regexp": sp.opRegex, "send": profile.EnterConfig + "\n", "goto": "LoadOverride"},
+				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "LoadOverride"},
 			},
 		})
 	}
@@ -188,105 +183,98 @@ func buildJunosOverrideMachine(
 	}
 
 	states = append(states,
-		map[string]any{
-			"name": "LoadOverride",
-			"mode": "C_ANY",
-			"case": []map[string]any{
+		&chasm.State{
+			Name:     "LoadOverride",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
 				errCase("device reported CLI error entering configuration mode"),
 				{
-					"regexp": sp.cfgRegex,
-					"send":   "load override terminal\n{{{V.RestoreBody.Value}}}\x04",
-					"goto":   "WaitLoaded",
+					Regexp: sp.cfgRegex,
+					Send:   "load override terminal\n{{{V.RestoreBody.Value}}}\x04",
+					Goto:   "WaitLoaded",
 				},
 			},
 		},
-		map[string]any{
-			"name": "WaitLoaded",
-			"mode": "C_ANY",
-			"case": []map[string]any{
+		&chasm.State{
+			Name:     "WaitLoaded",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
 				errCase("device reported CLI error during load override"),
-				{"regexp": sp.cfgRegex, "send": exitCmds[0] + "\n", "goto": "Commit"},
+				{Regexp: sp.cfgRegex, Send: exitCmds[0] + "\n", Goto: "Commit"},
 			},
 		},
 	)
 
-	if len(exitCmds) == 1 {
-		states = append(states, map[string]any{
-			"name": "Commit",
-			"mode": "C_ANY",
-			"case": []map[string]any{
-				errCase("device reported CLI error during commit"),
-				{
-					"regexp":         postCommitPrompts.opRegex,
-					"result":         "R_SUCCESS",
-					"result_message": "literal restore completed",
-					"goto":           "End",
-				},
-			},
-		})
-	} else {
-		for i := 1; i < len(exitCmds); i++ {
-			nextName := fmt.Sprintf("Commit%d", i+1)
-			if i == len(exitCmds)-1 {
-				nextName = "CommitDone"
-			}
-			curName := "Commit"
-			if i > 1 {
-				curName = fmt.Sprintf("Commit%d", i)
-			}
-			states = append(states, map[string]any{
-				"name": curName,
-				"mode": "C_ANY",
-				"case": []map[string]any{
-					errCase("device reported CLI error during commit"),
-					{"regexp": postCommitPrompts.opRegex, "send": exitCmds[i] + "\n", "goto": nextName},
-				},
-			})
-		}
-		states = append(states, map[string]any{
-			"name": "CommitDone",
-			"mode": "C_ANY",
-			"case": []map[string]any{
-				errCase("device reported CLI error during commit"),
-				{
-					"regexp":         postCommitPrompts.opRegex,
-					"result":         "R_SUCCESS",
-					"result_message": "literal restore completed",
-					"goto":           "End",
-				},
-			},
-		})
-	}
+	states = append(states, buildCommitStates(exitCmds, postCommitPrompts.opRegex, errCase)...)
 
-	def := map[string]any{
-		"name":        "juniper-junos-inline-override",
-		"description": "Native Chasm Junos load override terminal restore FSM",
-		"parameters": map[string]any{
-			"default_timeout_ms": defaultMs,
-			"global_timeout_ms":  globalMs,
-		},
-		"state": states,
-	}
-	pm, err := marshalProtoMachine(def)
-	if err != nil {
-		return nil, err
-	}
-	m := chasm.FromProto(pm)
-	if m.Parameters.Variables == nil {
-		m.Parameters.Variables = map[string]*chasm.Variable{}
-	}
 	// Mark RestoreBody Secret: true so config secrets never enter Chasm History.Buffer.
-	m.Parameters.Variables["RestoreBody"] = &chasm.Variable{
-		Name:   "RestoreBody",
-		Value:  overridePayload,
-		Secret: true,
+	vars := chasm.Variables{
+		"RestoreBody": {
+			Name:   "RestoreBody",
+			Value:  overridePayload,
+			Secret: true,
+		},
 	}
-	attachCredentialVars(m.Parameters.Variables, creds)
-	m.Clock = clock
+	attachCredentialVars(vars, creds)
+
+	m := &chasm.Machine{
+		Name:        "juniper-junos-inline-override",
+		Description: "Native Chasm Junos load override terminal restore FSM",
+		Parameters: chasm.Parameters{
+			DefaultTimeout: time.Duration(defaultMs) * time.Millisecond,
+			GlobalTimeout:  time.Duration(globalMs) * time.Millisecond,
+			Variables:      vars,
+		},
+		States: states,
+		Clock:  clock,
+	}
 	if err := m.Build(); err != nil {
 		return nil, fmt.Errorf("restore_fsm_build_failed: %w", err)
 	}
-	return &m, nil
+	return m, nil
+}
+
+func buildCommitStates(exitCmds []string, opRegex string, errCase func(string) *chasm.Case) []*chasm.State {
+	commitSuccess := &chasm.Case{
+		Regexp:           opRegex,
+		SetResult:        chasm.ResultSuccess,
+		SetResultMessage: "literal restore completed",
+		Goto:             "End",
+	}
+	if len(exitCmds) == 1 {
+		return []*chasm.State{
+			{
+				Name:     "Commit",
+				CaseMode: chasm.CaseModeAny,
+				Cases:    []*chasm.Case{errCase("device reported CLI error during commit"), commitSuccess},
+			},
+		}
+	}
+	out := make([]*chasm.State, 0, len(exitCmds))
+	for i := 1; i < len(exitCmds); i++ {
+		nextName := fmt.Sprintf("Commit%d", i+1)
+		if i == len(exitCmds)-1 {
+			nextName = "CommitDone"
+		}
+		curName := "Commit"
+		if i > 1 {
+			curName = fmt.Sprintf("Commit%d", i)
+		}
+		out = append(out, &chasm.State{
+			Name:     curName,
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
+				errCase("device reported CLI error during commit"),
+				{Regexp: opRegex, Send: exitCmds[i] + "\n", Goto: nextName},
+			},
+		})
+	}
+	out = append(out, &chasm.State{
+		Name:     "CommitDone",
+		CaseMode: chasm.CaseModeAny,
+		Cases:    []*chasm.Case{errCase("device reported CLI error during commit"), commitSuccess},
+	})
+	return out
 }
 
 func failedRestoreResult(req commandRequest, hostKey string, err error, trace string, creds resolvedSecrets) executionResult {
@@ -339,12 +327,16 @@ func decodeRestoreBody(gzipB64, expectedSHA string) (string, error) {
 }
 
 func isSetFormat(body string) bool {
-	for _, line := range strings.Split(body, "\n") {
+	rest := body
+	for {
+		line, after, hasNL := strings.Cut(rest, "\n")
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+		if trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			return strings.HasPrefix(trimmed, "set ")
 		}
-		return strings.HasPrefix(trimmed, "set ")
+		if !hasNL {
+			return false
+		}
+		rest = after
 	}
-	return false
 }

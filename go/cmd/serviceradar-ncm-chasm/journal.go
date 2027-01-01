@@ -17,12 +17,15 @@
 package main
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 )
@@ -48,6 +51,7 @@ const (
 )
 
 type journalEntry struct {
+	Result       *executionResult `json:"result,omitempty"`
 	ReturnID     string           `json:"return_id"`
 	Operation    string           `json:"operation"`
 	DeviceUID    string           `json:"device_uid"`
@@ -55,34 +59,48 @@ type journalEntry struct {
 	VendorSyntax string           `json:"vendor_syntax"`
 	State        string           `json:"state"`
 	UpdatedAt    int64            `json:"updated_at"`
-	Result       *executionResult `json:"result,omitempty"`
 }
 
 type journalFile struct {
 	Entries map[string]*journalEntry `json:"entries"`
 }
 
-// executionJournal persists non-secret return admission and unacked completion
-// results keyed by return_id so restarts never double-push changes and never
-// drop completed results before Core acknowledges them. Collector credentials
-// and secret runtime variables are NEVER stored in the journal.
+// executionJournal persists non-secret return admission metadata in
+// returns-journal.json and unacked completion bodies in per-return sidecar
+// files under results/ so j.mu is never held across multi-MB writes or fsyncs.
+// Collector credentials and secret runtime variables are NEVER stored.
 type executionJournal struct {
-	mu      sync.Mutex
-	path    string
-	entries map[string]*journalEntry
+	entries    map[string]*journalEntry
+	path       string
+	resultsDir string
+	mu         sync.Mutex
+}
+
+func (j *executionJournal) sidecarName(returnID string) string {
+	sum := sha256.Sum256([]byte(returnID))
+	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+func (j *executionJournal) sidecarPath(returnID string) string {
+	return filepath.Join(j.resultsDir, j.sidecarName(returnID))
 }
 
 func openExecutionJournal(stateDir string) (*executionJournal, []executionResult, error) {
 	if stateDir == "" {
 		return nil, nil, errJournalStateDirRequired
 	}
-	j := &executionJournal{
-		entries: map[string]*journalEntry{},
-	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, nil, err
 	}
-	j.path = filepath.Join(stateDir, "returns-journal.json")
+	resultsDir := filepath.Join(stateDir, "results")
+	if err := os.MkdirAll(resultsDir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	j := &executionJournal{
+		entries:    map[string]*journalEntry{},
+		path:       filepath.Join(stateDir, "returns-journal.json"),
+		resultsDir: resultsDir,
+	}
 	raw, err := os.ReadFile(j.path)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -108,6 +126,7 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 	}
 
 	var toRelay []executionResult
+	activeSidecars := map[string]struct{}{}
 	dirty := false
 	now := time.Now().Unix()
 
@@ -123,14 +142,46 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 				Status:       "failed",
 				Error:        "interrupted_during_execution_ambiguous_outcome",
 			}
+			if err := atomicWriteJSON(j.sidecarPath(entry.ReturnID), res); err != nil {
+				return nil, nil, err
+			}
+			activeSidecars[j.sidecarName(entry.ReturnID)] = struct{}{}
 			entry.State = journalStateCompleted
 			entry.UpdatedAt = now
-			entry.Result = &res
+			entry.Result = nil
 			toRelay = append(toRelay, res)
 			dirty = true
 		case journalStateCompleted:
-			if entry.Result != nil {
+			name := j.sidecarName(entry.ReturnID)
+			sidecar := filepath.Join(j.resultsDir, name)
+			if sRaw, err := os.ReadFile(sidecar); err == nil {
+				var res executionResult
+				if err := json.Unmarshal(sRaw, &res); err != nil {
+					return nil, nil, fmt.Errorf("%w: corrupt sidecar for %q: %w", errJournalCorrupt, entry.ReturnID, err)
+				}
+				activeSidecars[name] = struct{}{}
+				toRelay = append(toRelay, res)
+			} else if entry.Result != nil {
+				// Migrate legacy inline result to sidecar on restart.
+				if wErr := atomicWriteJSON(sidecar, *entry.Result); wErr != nil {
+					return nil, nil, wErr
+				}
+				activeSidecars[name] = struct{}{}
 				toRelay = append(toRelay, *entry.Result)
+				entry.Result = nil
+				dirty = true
+			} else if os.IsNotExist(err) {
+				toRelay = append(toRelay, executionResult{
+					ReturnID:     entry.ReturnID,
+					Operation:    entry.Operation,
+					DeviceUID:    entry.DeviceUID,
+					ConfigKind:   entry.ConfigKind,
+					VendorSyntax: entry.VendorSyntax,
+					Status:       "failed",
+					Error:        "journal_result_sidecar_missing",
+				})
+			} else {
+				return nil, nil, err
 			}
 		}
 	}
@@ -140,8 +191,23 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 			return nil, nil, err
 		}
 	}
-
+	cleanupOrphanSidecars(j.resultsDir, activeSidecars)
 	return j, toRelay, nil
+}
+
+func cleanupOrphanSidecars(resultsDir string, active map[string]struct{}) {
+	dirEntries, err := os.ReadDir(resultsDir)
+	if err != nil {
+		return
+	}
+	for _, de := range dirEntries {
+		if de.IsDir() {
+			continue
+		}
+		if _, keep := active[de.Name()]; !keep {
+			_ = os.Remove(filepath.Join(resultsDir, de.Name()))
+		}
+	}
 }
 
 func (j *executionJournal) admit(req commandRequest) (duplicate bool, err error) {
@@ -182,12 +248,20 @@ func (j *executionJournal) unadmit(returnID string) error {
 }
 
 func (j *executionJournal) markCompleted(res executionResult) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	// Bound trace size and persist the full result body to its own sidecar
+	// outside j.mu so concurrent workers and gRPC streams are never blocked.
+	res.TraceRedacted = fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
+	sidecar := j.sidecarPath(res.ReturnID)
+	if err := atomicWriteJSON(sidecar, res); err != nil {
+		return err
+	}
 
-	copyRes := res
+	j.mu.Lock()
 	entry, ok := j.entries[res.ReturnID]
-	if !ok {
+	var prev journalEntry
+	if ok {
+		prev = *entry
+	} else {
 		entry = &journalEntry{ReturnID: res.ReturnID}
 		j.entries[res.ReturnID] = entry
 	}
@@ -197,8 +271,21 @@ func (j *executionJournal) markCompleted(res executionResult) error {
 	entry.VendorSyntax = res.VendorSyntax
 	entry.State = journalStateCompleted
 	entry.UpdatedAt = time.Now().Unix()
-	entry.Result = &copyRes
-	return j.persistLocked()
+	entry.Result = nil
+
+	err := j.persistLocked()
+	if err != nil {
+		if ok {
+			*entry = prev
+		} else {
+			delete(j.entries, res.ReturnID)
+		}
+	}
+	j.mu.Unlock()
+	if err != nil && (!ok || prev.State != journalStateCompleted) {
+		_ = os.Remove(sidecar)
+	}
+	return err
 }
 
 func (j *executionJournal) markRelayed(returnID string) error {
@@ -206,10 +293,9 @@ func (j *executionJournal) markRelayed(returnID string) error {
 		return nil
 	}
 	j.mu.Lock()
-	defer j.mu.Unlock()
-
 	entry, ok := j.entries[returnID]
 	if !ok {
+		j.mu.Unlock()
 		return nil
 	}
 	entry.State = journalStateRelayed
@@ -217,10 +303,20 @@ func (j *executionJournal) markRelayed(returnID string) error {
 	entry.Result = nil
 
 	j.pruneRelayedLocked(time.Now().Unix())
-	return j.persistLocked()
+	err := j.persistLocked()
+	j.mu.Unlock()
+	if err == nil {
+		if rmErr := os.Remove(j.sidecarPath(returnID)); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+	}
+	return err
 }
 
 func (j *executionJournal) pruneRelayedLocked(nowUnix int64) {
+	if len(j.entries) <= maxRelayedRetained {
+		return
+	}
 	type pair struct {
 		id string
 		ts int64
@@ -239,11 +335,8 @@ func (j *executionJournal) pruneRelayedLocked(nowUnix int64) {
 	if totalRelayed <= maxRelayedRetained || len(expired) == 0 {
 		return
 	}
-	sort.Slice(expired, func(i, k int) bool { return expired[i].ts < expired[k].ts })
-	drop := totalRelayed - maxRelayedRetained
-	if drop > len(expired) {
-		drop = len(expired)
-	}
+	slices.SortFunc(expired, func(a, b pair) int { return cmp.Compare(a.ts, b.ts) })
+	drop := min(totalRelayed-maxRelayedRetained, len(expired))
 	for i := 0; i < drop; i++ {
 		delete(j.entries, expired[i].id)
 	}
@@ -258,9 +351,9 @@ type tofuHostsFile struct {
 }
 
 type tofuHostStore struct {
-	mu    sync.Mutex
-	path  string
 	hosts map[string]string
+	path  string
+	mu    sync.Mutex
 }
 
 func openTofuHostStore(stateDir string) (*tofuHostStore, error) {

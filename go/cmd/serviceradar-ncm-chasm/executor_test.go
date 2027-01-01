@@ -664,7 +664,7 @@ func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
 			VendorSyntax: vendor,
 			ConfigKind:   "running",
 		}
-		if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0)), 60); err != nil {
+		if _, err := buildBuiltinMachine(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0)), 60); err != nil {
 			t.Fatalf("built-in FSM for %s failed to compile: %v", vendor, err)
 		}
 	}

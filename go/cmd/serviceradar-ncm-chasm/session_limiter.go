@@ -22,8 +22,8 @@ import "sync"
 // across dynamic Configure updates so already-active sessions count toward
 // a lowered MaxConcurrentSessions limit.
 type sessionLimiter struct {
-	mu     sync.Mutex
 	cond   *sync.Cond
+	mu     sync.Mutex
 	active int
 	limit  int
 }

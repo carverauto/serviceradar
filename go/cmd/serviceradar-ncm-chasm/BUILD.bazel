@@ -38,7 +38,10 @@ go_binary(
 
 go_test(
     name = "serviceradar-ncm-chasm_test",
-    srcs = ["executor_test.go"],
+    srcs = [
+        "executor_test.go",
+        "perf_test.go",
+    ],
     embed = [":serviceradar-ncm-chasm_lib"],
     deps = [
         "//go/pkg/addon",

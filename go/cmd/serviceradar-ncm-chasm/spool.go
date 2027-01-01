@@ -23,6 +23,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"sync"
 	"unicode/utf8"
 
@@ -36,12 +38,16 @@ const (
 	maxTraceJSONBytes    = 32 * 1024
 	maxTotalResultBytes  = 64 * 1024 * 1024
 	spoolLimit           = 2048
+	spoolReserveDigits   = 4 // len("2048")
 )
 
 var (
 	errSpoolFull      = errors.New("spool_full")
 	errResultTooLarge = errors.New("result_too_large")
 	errEncodingFailed = errors.New("encoding_failed")
+
+	hashBufPool = sync.Pool{New: func() any { return new([32768]byte) }}
+	rawBufPool  = sync.Pool{New: func() any { return new([maxRawChunkBytes]byte) }}
 )
 
 type relayChunk struct {
@@ -55,33 +61,53 @@ type relayChunk struct {
 	Error         string `json:"error,omitempty"`
 	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
 	TraceRedacted string `json:"trace_redacted,omitempty"`
+	TotalSHA256   string `json:"total_sha256"`
+	DataB64       string `json:"data_b64"`
 	ChunkIndex    int    `json:"chunk_index"`
 	TotalChunks   int    `json:"total_chunks"`
 	TotalBytes    int    `json:"total_bytes"`
+}
+
+type relayChunkHeader struct {
+	Schema        string `json:"schema"`
+	ReturnID      string `json:"return_id,omitempty"`
+	Operation     string `json:"operation"`
+	DeviceUID     string `json:"device_uid"`
+	ConfigKind    string `json:"config_kind"`
+	VendorSyntax  string `json:"vendor_syntax"`
+	Status        string `json:"status"`
+	Error         string `json:"error,omitempty"`
+	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
 	TotalSHA256   string `json:"total_sha256"`
-	DataB64       string `json:"data_b64"`
+	TotalBytes    int    `json:"total_bytes"`
 }
 
 type spoolEntry struct {
 	frame     *addon.AddonRecordFrame
+	onRelayed func(returnID string)
 	returnID  string
 	isFinal   bool
-	onRelayed func(returnID string)
 }
 
 type spool struct {
+	wake      chan struct{}
+	spaceCh   chan struct{}
+	onRelayed func(returnID string)
+	pending   []spoolEntry
 	mu        sync.Mutex
 	nextSeq   uint64
-	pending   []spoolEntry
-	wake      chan struct{}
-	onRelayed func(returnID string)
 }
 
 func newSpool(firstSeq uint64, onRelayed func(returnID string)) *spool {
 	if firstSeq == 0 {
 		firstSeq = 1
 	}
-	return &spool{nextSeq: firstSeq, wake: make(chan struct{}), onRelayed: onRelayed}
+	return &spool{
+		nextSeq:   firstSeq,
+		wake:      make(chan struct{}),
+		spaceCh:   make(chan struct{}),
+		onRelayed: onRelayed,
+	}
 }
 
 func terminalFailureResult(res executionResult, errCode string) executionResult {
@@ -99,199 +125,237 @@ func terminalFailureResult(res executionResult, errCode string) executionResult 
 	}
 }
 
+func sha256HexString(s string) string {
+	h := sha256.New()
+	bp := hashBufPool.Get().(*[32768]byte)
+	for off := 0; off < len(s); {
+		n := copy(bp[:], s[off:])
+		_, _ = h.Write(bp[:n])
+		off += n
+	}
+	hashBufPool.Put(bp)
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0]))
+}
+
+// fitTraceForJSON returns the longest UTF-8-aligned suffix of trace whose
+// encoding/json representation (with default escapeHTML=true) fits within
+// maxJSONBytes, scanning backwards in O(min(len(trace), maxJSONBytes)) with
+// zero allocations.
 func fitTraceForJSON(trace string, maxJSONBytes int) string {
 	if trace == "" || maxJSONBytes <= 2 {
 		return ""
 	}
-	if b, err := json.Marshal(trace); err == nil && len(b) <= maxJSONBytes {
-		return trace
-	}
-	// Binary search the longest suffix starting on a valid UTF-8 boundary
-	// whose JSON-encoded representation fits within maxJSONBytes.
-	n := len(trace)
-	lo, hi := 0, n
-	best := n
-	for lo <= hi {
-		mid := lo + (hi-lo)/2
-		start := mid
-		for start < n && !utf8.RuneStart(trace[start]) {
-			start++
-		}
-		b, err := json.Marshal(trace[start:])
-		if err == nil && len(b) <= maxJSONBytes {
-			best = start
-			hi = mid - 1
+	budget := maxJSONBytes - 2
+	cost := 0
+	i := len(trace)
+	for i > 0 {
+		r, size := utf8.DecodeLastRuneInString(trace[:i])
+		var step int
+		if r == utf8.RuneError && size == 1 {
+			step = 3 // UTF-8 U+FFFD replacement
 		} else {
-			lo = mid + 1
-		}
-	}
-	return trace[best:]
-}
-
-func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace string, chunkSize int) ([][]byte, error) {
-	marshalChunk := func(idx, totalChunks int, piece []byte, includeTrace bool, curTrace string) ([]byte, error) {
-		chunk := relayChunk{
-			Schema:        recordSchema,
-			ReturnID:      res.ReturnID,
-			Operation:     res.Operation,
-			DeviceUID:     res.DeviceUID,
-			ConfigKind:    res.ConfigKind,
-			VendorSyntax:  res.VendorSyntax,
-			Status:        res.Status,
-			Error:         res.Error,
-			HostKeySHA256: res.HostKeySHA256,
-			ChunkIndex:    idx,
-			TotalChunks:   totalChunks,
-			TotalBytes:    len(raw),
-			TotalSHA256:   totalHash,
-			DataB64:       base64.StdEncoding.EncodeToString(piece),
-		}
-		if includeTrace {
-			chunk.TraceRedacted = curTrace
-		}
-		return json.Marshal(chunk)
-	}
-
-	if len(raw) == 0 {
-		encoded, err := marshalChunk(0, 1, nil, true, trace)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
-		}
-		if len(encoded) > addon.MaxAddonRecordPayloadBytes {
-			if trace != "" {
-				encoded, err = marshalChunk(0, 1, nil, false, "")
-				if err != nil {
-					return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
+			switch r {
+			case '"', '\\', '\n', '\r', '\t':
+				step = 2
+			case '<', '>', '&', '\u2028', '\u2029':
+				step = 6
+			default:
+				if r < 0x20 {
+					step = 6
+				} else {
+					step = size
 				}
 			}
-			if len(encoded) > addon.MaxAddonRecordPayloadBytes {
-				return nil, errResultTooLarge
-			}
 		}
-		return [][]byte{encoded}, nil
+		if cost+step > budget {
+			return trace[i:]
+		}
+		cost += step
+		i -= size
 	}
+	return trace
+}
 
-	// Reserve digit width for the maximum chunk index/total (spoolLimit = 2048).
-	reserveTotal := spoolLimit
-	emptyChunk0, err := marshalChunk(reserveTotal, reserveTotal, nil, trace != "", trace)
+const (
+	chunkIdxKey   = `,"chunk_index":`
+	totalChunkKey = `,"total_chunks":`
+	dataB64Key    = `,"data_b64":"`
+	dataB64Close  = `"}`
+	// Fixed JSON bytes excluding header, trace, digits, and base64 payload.
+	chunkFixedJSONLen = len(chunkIdxKey) + len(totalChunkKey) + len(dataB64Key) + len(dataB64Close)
+)
+
+func buildChunkPayloads(res executionResult, body string, totalHash string, trace string, chunkSize int) ([][]byte, error) {
+	hdrBytes, err := json.Marshal(relayChunkHeader{
+		Schema:        recordSchema,
+		ReturnID:      res.ReturnID,
+		Operation:     res.Operation,
+		DeviceUID:     res.DeviceUID,
+		ConfigKind:    res.ConfigKind,
+		VendorSyntax:  res.VendorSyntax,
+		Status:        res.Status,
+		Error:         res.Error,
+		HostKeySHA256: res.HostKeySHA256,
+		TotalSHA256:   totalHash,
+		TotalBytes:    len(body),
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 	}
-	if len(emptyChunk0) >= addon.MaxAddonRecordPayloadBytes && trace != "" {
-		trace = ""
-		emptyChunk0, err = marshalChunk(reserveTotal, reserveTotal, nil, false, "")
+	// Strip trailing '}' so we append chunk_index, total_chunks, optional trace, and data_b64 directly.
+	headerPrefix := hdrBytes[:len(hdrBytes)-1]
+
+	var traceSuffix []byte
+	if trace != "" {
+		tb, err := json.Marshal(trace)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 		}
+		traceSuffix = make([]byte, 0, len(`,"trace_redacted":`)+len(tb))
+		traceSuffix = append(traceSuffix, `,"trace_redacted":`...)
+		traceSuffix = append(traceSuffix, tb...)
 	}
-	if len(emptyChunk0) >= addon.MaxAddonRecordPayloadBytes {
+
+	reserveFixed := len(headerPrefix) + chunkFixedJSONLen + 2*spoolReserveDigits
+	if len(body) == 0 {
+		useTrace := len(traceSuffix) > 0 && reserveFixed+len(traceSuffix) <= addon.MaxAddonRecordPayloadBytes
+		if !useTrace && len(headerPrefix)+chunkFixedJSONLen+2 > addon.MaxAddonRecordPayloadBytes {
+			return nil, errResultTooLarge
+		}
+		frame := encodeSingleChunkFrame(headerPrefix, traceSuffix, useTrace, 0, 1, nil)
+		if len(frame) > addon.MaxAddonRecordPayloadBytes {
+			return nil, errResultTooLarge
+		}
+		return [][]byte{frame}, nil
+	}
+
+	availN := addon.MaxAddonRecordPayloadBytes - reserveFixed
+	if availN < 4 {
 		return nil, errResultTooLarge
 	}
-	emptyLater, err := marshalChunk(reserveTotal, reserveTotal, nil, false, "")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
-	}
-	if len(emptyLater) >= addon.MaxAddonRecordPayloadBytes {
+	capN := min(chunkSize, (availN/4)*3)
+	if capN <= 0 {
 		return nil, errResultTooLarge
 	}
 
-	// Greedily pack raw slices so every marshaled JSON frame fits within
-	// addon.MaxAddonRecordPayloadBytes even when metadata/escaping consumes budget.
-	var pieces [][]byte
-	offset := 0
-	for offset < len(raw) {
-		if len(pieces) >= spoolLimit {
-			return nil, errResultTooLarge
+	useTrace := len(traceSuffix) > 0
+	cap0 := capN
+	if useTrace {
+		avail0 := availN - len(traceSuffix)
+		maxRaw0 := (avail0 / 4) * 3
+		if maxRaw0 <= 0 {
+			useTrace = false
+		} else {
+			cap0 = min(chunkSize, maxRaw0)
 		}
-		idx := len(pieces)
-		emptyLen := len(emptyLater)
-		includeTrace := false
-		curTrace := ""
-		if idx == 0 {
-			emptyLen = len(emptyChunk0)
-			includeTrace = trace != ""
-			curTrace = trace
-		}
-		availB64 := addon.MaxAddonRecordPayloadBytes - emptyLen
-		maxRawForFrame := (availB64 / 4) * 3
-		take := min(chunkSize, maxRawForFrame, len(raw)-offset)
-		var fitted []byte
-		for take > 0 {
-			candidate := raw[offset : offset+take]
-			encoded, err := marshalChunk(reserveTotal, reserveTotal, candidate, includeTrace, curTrace)
-			if err != nil {
-				return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
-			}
-			if len(encoded) <= addon.MaxAddonRecordPayloadBytes {
-				fitted = candidate
-				break
-			}
-			excess := len(encoded) - addon.MaxAddonRecordPayloadBytes
-			shrink := (excess*3)/4 + 3
-			if shrink >= take {
-				take /= 2
-			} else {
-				take -= shrink
-			}
-		}
-		if len(fitted) == 0 {
-			if idx == 0 && trace != "" {
-				trace = ""
-				emptyChunk0 = emptyLater
-				continue
-			}
-			return nil, errResultTooLarge
-		}
-		pieces = append(pieces, fitted)
-		offset += len(fitted)
 	}
 
-	totalChunks := len(pieces)
+	totalChunks := calcTotalChunks(len(body), cap0, capN)
+	if useTrace && totalChunks > spoolLimit {
+		useTrace = false
+		cap0 = capN
+		totalChunks = calcTotalChunks(len(body), cap0, capN)
+	}
+	if totalChunks > spoolLimit {
+		return nil, errResultTooLarge
+	}
+
+	scratch := rawBufPool.Get().(*[maxRawChunkBytes]byte)
+	defer rawBufPool.Put(scratch)
+
 	payloads := make([][]byte, 0, totalChunks)
-	for i, piece := range pieces {
-		encoded, err := marshalChunk(i, totalChunks, piece, i == 0 && trace != "", trace)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
+	offset := 0
+	for idx := 0; idx < totalChunks; idx++ {
+		limit := capN
+		includeTrace := false
+		if idx == 0 {
+			limit = cap0
+			includeTrace = useTrace
 		}
-		if len(encoded) > addon.MaxAddonRecordPayloadBytes {
+		take := min(limit, len(body)-offset)
+		n := copy(scratch[:take], body[offset:offset+take])
+		frame := encodeSingleChunkFrame(headerPrefix, traceSuffix, includeTrace, idx, totalChunks, scratch[:n])
+		if len(frame) > addon.MaxAddonRecordPayloadBytes {
 			return nil, errResultTooLarge
 		}
-		payloads = append(payloads, encoded)
+		payloads = append(payloads, frame)
+		offset += n
 	}
 	return payloads, nil
 }
 
-func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
-	return s.enqueueChunkedWithCallback(res, chunkSize, nil)
+func calcTotalChunks(totalLen, cap0, capN int) int {
+	if totalLen <= cap0 {
+		return 1
+	}
+	return 1 + (totalLen-cap0+capN-1)/capN
 }
 
-func (s *spool) enqueueChunkedWithCallback(res executionResult, chunkSize int, onRelayed func(string)) error {
+func encodeSingleChunkFrame(headerPrefix, traceSuffix []byte, includeTrace bool, idx, totalChunks int, piece []byte) []byte {
+	var idxBuf [16]byte
+	idxBytes := strconv.AppendInt(idxBuf[:0], int64(idx), 10)
+	var totBuf [16]byte
+	totBytes := strconv.AppendInt(totBuf[:0], int64(totalChunks), 10)
+
+	b64Len := base64.StdEncoding.EncodedLen(len(piece))
+	extra := len(headerPrefix) + chunkFixedJSONLen + len(idxBytes) + len(totBytes) + b64Len
+	if includeTrace {
+		extra += len(traceSuffix)
+	}
+	out := make([]byte, 0, extra)
+	out = append(out, headerPrefix...)
+	if includeTrace {
+		out = append(out, traceSuffix...)
+	}
+	out = append(out, chunkIdxKey...)
+	out = append(out, idxBytes...)
+	out = append(out, totalChunkKey...)
+	out = append(out, totBytes...)
+	out = append(out, dataB64Key...)
+	if b64Len > 0 {
+		start := len(out)
+		out = out[:start+b64Len]
+		base64.StdEncoding.Encode(out[start:], piece)
+	}
+	out = append(out, dataB64Close...)
+	return out
+}
+
+func prepareChunkPayloads(res executionResult, chunkSize int) ([][]byte, error) {
 	if chunkSize <= 0 || chunkSize > maxRawChunkBytes {
 		chunkSize = defaultRawChunkBytes
 	}
-
-	raw := []byte(res.Body)
-	if len(raw) > maxTotalResultBytes {
-		return errResultTooLarge
+	if len(res.Body) > maxTotalResultBytes {
+		return nil, errResultTooLarge
 	}
-	sum := sha256.Sum256(raw)
-	totalHash := hex.EncodeToString(sum[:])
-
+	totalHash := sha256HexString(res.Body)
 	trace := fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
-	payloads, err := buildChunkPayloads(res, raw, totalHash, trace, chunkSize)
+	return buildChunkPayloads(res, res.Body, totalHash, trace, chunkSize)
+}
+
+func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
+	payloads, err := prepareChunkPayloads(res, chunkSize)
 	if err != nil {
 		return err
 	}
+	_, err = s.enqueuePrepared(payloads, res.ReturnID, nil)
+	return err
+}
 
+// enqueuePrepared appends pre-encoded frames atomically. When the spool is
+// full it returns (spaceWaitCh, errSpoolFull) captured under s.mu so callers
+// cannot miss an ack wakeup.
+func (s *spool) enqueuePrepared(payloads [][]byte, returnID string, onRelayed func(string)) (<-chan struct{}, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.pending)+len(payloads) > spoolLimit {
-		return errSpoolFull
+		return s.spaceCh, errSpoolFull
 	}
 	for idx, payload := range payloads {
 		s.pending = append(s.pending, spoolEntry{
 			frame:     &addon.AddonRecordFrame{Seq: s.nextSeq, Payload: payload},
-			returnID:  res.ReturnID,
+			returnID:  returnID,
 			isFinal:   idx == len(payloads)-1,
 			onRelayed: onRelayed,
 		})
@@ -299,15 +363,16 @@ func (s *spool) enqueueChunkedWithCallback(res executionResult, chunkSize int, o
 	}
 	close(s.wake)
 	s.wake = make(chan struct{})
-	return nil
+	return nil, nil
 }
 
 func (s *spool) ack(watermark uint64) {
 	type relayCompletion struct {
-		returnID string
 		cb       func(string)
+		returnID string
 	}
 	s.mu.Lock()
+	prevLen := len(s.pending)
 	var completed []relayCompletion
 	kept := s.pending[:0]
 	for _, entry := range s.pending {
@@ -321,7 +386,13 @@ func (s *spool) ack(watermark uint64) {
 			completed = append(completed, relayCompletion{returnID: entry.returnID, cb: cb})
 		}
 	}
+	// Clear dead tail slots so acked AddonRecordFrame payloads are GC'd immediately.
+	clear(s.pending[len(kept):])
 	s.pending = kept
+	if len(kept) < prevLen {
+		close(s.spaceCh)
+		s.spaceCh = make(chan struct{})
+	}
 	s.mu.Unlock()
 
 	for _, item := range completed {
@@ -334,11 +405,15 @@ func (s *spool) ack(watermark uint64) {
 func (s *spool) after(sent uint64) ([]*addon.AddonRecordFrame, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var frames []*addon.AddonRecordFrame
-	for _, entry := range s.pending {
-		if entry.frame.GetSeq() > sent {
-			frames = append(frames, entry.frame)
-		}
+	start := sort.Search(len(s.pending), func(i int) bool {
+		return s.pending[i].frame.GetSeq() > sent
+	})
+	if start >= len(s.pending) {
+		return nil, s.wake
+	}
+	frames := make([]*addon.AddonRecordFrame, len(s.pending)-start)
+	for i, entry := range s.pending[start:] {
+		frames[i] = entry.frame
 	}
 	return frames, s.wake
 }

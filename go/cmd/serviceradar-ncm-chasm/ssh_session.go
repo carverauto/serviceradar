@@ -28,9 +28,7 @@ import (
 	"time"
 
 	"github.com/google/chasm/go/chasm"
-	pb "github.com/google/chasm/go/proto/chasm/v1"
 	"golang.org/x/crypto/ssh"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var (
@@ -58,8 +56,8 @@ func newSessionBuffer(ctx context.Context, rw io.ReadWriter, clock chasm.Clock) 
 		In:            rw,
 		Out:           rw,
 		Clock:         clock,
-		BufferSize:    512 * 1024,
-		ChunkSize:     16 * 1024,
+		BufferSize:    64 * 1024,
+		ChunkSize:     8 * 1024,
 		ChunkInterval: 20 * time.Millisecond,
 	}
 	buf.Start(ctx)
@@ -82,39 +80,34 @@ func probeSessionPrompt(
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = 15
 	}
-	stateTimeoutMs := timeoutSeconds * 1000
-	def := map[string]any{
-		"name":        "probe-session-prompt",
-		"description": "Native Chasm prompt-capture FSM",
-		"parameters": map[string]any{
-			"default_timeout_ms": stateTimeoutMs,
-			"global_timeout_ms":  stateTimeoutMs + 1000,
-			"variable": []map[string]any{
-				{"name": "ObservedPrompt", "value": "", "secret": false},
+	stateTimeout := time.Duration(timeoutSeconds) * time.Second
+	m := &chasm.Machine{
+		Name:        "probe-session-prompt",
+		Description: "Native Chasm prompt-capture FSM",
+		Parameters: chasm.Parameters{
+			DefaultTimeout: stateTimeout,
+			GlobalTimeout:  stateTimeout + time.Second,
+			Variables: chasm.Variables{
+				"ObservedPrompt": {Name: "ObservedPrompt", Value: "", Secret: false},
 			},
 		},
-		"state": []map[string]any{
+		States: []*chasm.State{
 			{
-				"name":       "Start",
-				"send_first": "\n",
-				"mode":       "C_ANY",
-				"case": []map[string]any{
+				Name:        "Start",
+				SendInitial: "\n",
+				CaseMode:    chasm.CaseModeAny,
+				Cases: []*chasm.Case{
 					{
-						"regexp":         captureRE,
-						"result":         "R_SUCCESS",
-						"result_message": "prompt captured",
-						"goto":           "End",
+						Regexp:           captureRE,
+						SetResult:        chasm.ResultSuccess,
+						SetResultMessage: "prompt captured",
+						Goto:             "End",
 					},
 				},
 			},
 		},
+		Clock: clock,
 	}
-	raw, err := marshalProtoMachine(def)
-	if err != nil {
-		return sessionPrompts{}, err
-	}
-	m := chasm.FromProto(raw)
-	m.Clock = clock
 	if err := m.Build(); err != nil {
 		return sessionPrompts{}, fmt.Errorf("prompt_probe_build_failed: %w", err)
 	}
@@ -137,18 +130,6 @@ func probeSessionPrompt(
 		return sessionPrompts{}, errPromptNotFound
 	}
 	return deriveSessionPrompts(vendorSyntax, profile, observed), nil
-}
-
-func marshalProtoMachine(def map[string]any) (*pb.Machine, error) {
-	encoded, err := protojsonMarshal(def)
-	if err != nil {
-		return nil, err
-	}
-	pm := &pb.Machine{}
-	if err := protojson.Unmarshal(encoded, pm); err != nil {
-		return nil, fmt.Errorf("invalid_chasm_fsm: %w", err)
-	}
-	return pm, nil
 }
 
 func defaultDial(ctx context.Context, req commandRequest, creds resolvedSecrets, verify hostKeyVerifier) (sessionConn, error) {

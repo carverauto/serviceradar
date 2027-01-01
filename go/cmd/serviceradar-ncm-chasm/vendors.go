@@ -23,6 +23,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/chasm/go/chasm"
 )
 
 var (
@@ -51,17 +55,20 @@ type vendorCatalogFile struct {
 }
 
 type vendorProfile struct {
+	errorRE           *regexp.Regexp
+	promptRE          *regexp.Regexp
+	cfgPromptRE       *regexp.Regexp
+	ExitConfig        []string `json:"exit_config"`
 	Name              string   `json:"name"`
 	DisablePage       string   `json:"disable_page"`
 	ShowRunning       string   `json:"show_running"`
 	ShowStartup       string   `json:"show_startup"`
-	SupportsStartup   bool     `json:"supports_startup"`
 	RestoreMode       string   `json:"restore_mode"`
 	EnterConfig       string   `json:"enter_config"`
-	ExitConfig        []string `json:"exit_config"`
 	PromptRegex       string   `json:"prompt_regex"`
 	ConfigPromptRegex string   `json:"config_prompt_regex"`
 	ErrorRegex        string   `json:"error_regex,omitempty"`
+	SupportsStartup   bool     `json:"supports_startup"`
 }
 
 type sessionPrompts struct {
@@ -69,7 +76,7 @@ type sessionPrompts struct {
 	cfgRegex string
 }
 
-func vendorProfiles() map[string]vendorProfile {
+var loadVendorCatalog = sync.OnceValue(func() map[string]vendorProfile {
 	var catalog vendorCatalogFile
 	if err := json.Unmarshal(embeddedVendorsJSON, &catalog); err != nil {
 		panic(fmt.Sprintf("invalid embedded vendors.json: %v", err))
@@ -77,10 +84,23 @@ func vendorProfiles() map[string]vendorProfile {
 	for k, v := range catalog.Vendors {
 		if v.ErrorRegex == "" {
 			v.ErrorRegex = catalog.CLIErrorRegex
-			catalog.Vendors[k] = v
 		}
+		if v.ErrorRegex != "" {
+			v.errorRE = regexp.MustCompile(v.ErrorRegex)
+		}
+		if v.PromptRegex != "" {
+			v.promptRE = regexp.MustCompile(v.PromptRegex)
+		}
+		if v.ConfigPromptRegex != "" {
+			v.cfgPromptRE = regexp.MustCompile(v.ConfigPromptRegex)
+		}
+		catalog.Vendors[k] = v
 	}
 	return catalog.Vendors
+})
+
+func vendorProfiles() map[string]vendorProfile {
+	return loadVendorCatalog()
 }
 
 func lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
@@ -295,10 +315,105 @@ func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind
 	return string(encoded), nil
 }
 
-func detectCLIError(output string, p vendorProfile) string {
-	re, err := regexp.Compile(p.ErrorRegex)
+func buildBuiltinBackupMachine(vendorSyntax string, p vendorProfile, configKind, promptRegex string, timeoutSeconds int) (*chasm.Machine, error) {
+	showCmd, err := showCommandFor(vendorSyntax, p, configKind)
 	if err != nil {
-		return ""
+		return nil, err
+	}
+	if promptRegex == "" {
+		promptRegex = p.PromptRegex
+	}
+	defaultMs, globalMs := normalizeTimeoutsMs(timeoutSeconds)
+
+	seqCases := make([]*chasm.Case, 0, 3)
+	if p.DisablePage != "" {
+		seqCases = append(seqCases, &chasm.Case{
+			Regexp: promptRegex,
+			Send:   p.DisablePage + "\n",
+		})
+	}
+	seqCases = append(seqCases, &chasm.Case{
+		Regexp: promptRegex,
+		Send:   showCmd + "\n",
+		Goto:   "Capture",
+	})
+
+	startMode := chasm.CaseModeSequence
+	if len(seqCases) < 2 {
+		startMode = chasm.CaseModeAny
+		seqCases = append([]*chasm.Case{
+			{
+				Regexp:           p.ErrorRegex,
+				SetResult:        chasm.ResultFailure,
+				SetResultMessage: "device reported CLI error before backup",
+				Goto:             "End",
+			},
+		}, seqCases...)
+	}
+
+	return &chasm.Machine{
+		Name:        p.Name,
+		Description: "Built-in read-only configuration backup FSM",
+		Parameters: chasm.Parameters{
+			DefaultTimeout: time.Duration(defaultMs) * time.Millisecond,
+			GlobalTimeout:  time.Duration(globalMs) * time.Millisecond,
+			Variables:      chasm.Variables{},
+		},
+		States: []*chasm.State{
+			{
+				Name:        "Start",
+				SendInitial: "\n",
+				CaseMode:    startMode,
+				Cases:       seqCases,
+			},
+			{
+				Name:     "Capture",
+				CaseMode: chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					{
+						Regexp:           p.ErrorRegex,
+						SetResult:        chasm.ResultFailure,
+						SetResultMessage: "device reported CLI error during backup",
+						Goto:             "End",
+					},
+					{
+						Regexp:           promptRegex,
+						SetResult:        chasm.ResultSuccess,
+						SetResultMessage: "backup captured",
+						Goto:             "End",
+					},
+				},
+			},
+		},
+	}, nil
+}
+
+func normalizeTimeoutsMs(timeoutSeconds int) (defaultMs, globalMs int) {
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 60
+	}
+	globalMs = timeoutSeconds * 1000
+	defaultMs = globalMs / 2
+	if defaultMs <= 0 {
+		defaultMs = 500
+	}
+	if defaultMs >= globalMs {
+		globalMs = defaultMs + 1000
+	}
+	return defaultMs, globalMs
+}
+
+func detectCLIError(output string, p vendorProfile) string {
+	re := p.errorRE
+	if re == nil {
+		if p.ErrorRegex == "" {
+			return ""
+		}
+		var err error
+		re, err = regexp.Compile(p.ErrorRegex)
+		if err != nil {
+			return ""
+		}
 	}
 	loc := re.FindStringIndex(output)
 	if loc == nil {

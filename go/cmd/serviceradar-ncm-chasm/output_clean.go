@@ -24,27 +24,34 @@ import (
 	"sync"
 )
 
-type commandSegment struct {
-	sent     string
-	received bytes.Buffer
+const maxCaptureBytes = maxTotalResultBytes + 64*1024
+
+type segmentSpan struct {
+	sent  string
+	start int
+	end   int
 }
 
 type sessionCapture struct {
-	rw       io.ReadWriter
-	mu       sync.Mutex
-	segments []*commandSegment
+	rw         io.ReadWriter
+	spans      []segmentSpan
+	buf        bytes.Buffer
+	mu         sync.Mutex
+	totalBytes int
+	overflow   bool
 }
 
 func newSessionCapture(rw io.ReadWriter) *sessionCapture {
 	return &sessionCapture{
-		rw:       rw,
-		segments: []*commandSegment{{sent: ""}},
+		rw:    rw,
+		spans: []segmentSpan{{}},
 	}
 }
 
 func (sc *sessionCapture) Write(p []byte) (int, error) {
 	sc.mu.Lock()
-	sc.segments = append(sc.segments, &commandSegment{sent: string(p)})
+	pos := sc.buf.Len()
+	sc.spans = append(sc.spans, segmentSpan{sent: string(p), start: pos, end: pos})
 	sc.mu.Unlock()
 	return sc.rw.Write(p)
 }
@@ -53,7 +60,14 @@ func (sc *sessionCapture) Read(p []byte) (int, error) {
 	n, err := sc.rw.Read(p)
 	if n > 0 {
 		sc.mu.Lock()
-		sc.segments[len(sc.segments)-1].received.Write(p[:n])
+		if sc.totalBytes+n > maxCaptureBytes {
+			sc.overflow = true
+			sc.mu.Unlock()
+			return 0, errResultTooLarge
+		}
+		sc.buf.Write(p[:n])
+		sc.spans[len(sc.spans)-1].end = sc.buf.Len()
+		sc.totalBytes += n
 		sc.mu.Unlock()
 	}
 	return n, err
@@ -61,49 +75,53 @@ func (sc *sessionCapture) Read(p []byte) (int, error) {
 
 func (sc *sessionCapture) reset() {
 	sc.mu.Lock()
-	sc.segments = []*commandSegment{{sent: ""}}
+	sc.buf.Reset()
+	clear(sc.spans)
+	sc.spans = append(sc.spans[:0], segmentSpan{})
+	sc.totalBytes = 0
+	sc.overflow = false
 	sc.mu.Unlock()
 }
 
-func (sc *sessionCapture) snapshot() []struct {
-	sent string
-	recv string
-} {
+func (sc *sessionCapture) overflowed() bool {
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
-	out := make([]struct {
-		sent string
-		recv string
-	}, len(sc.segments))
-	for i, seg := range sc.segments {
-		out[i].sent = seg.sent
-		out[i].recv = seg.received.String()
+	v := sc.overflow
+	sc.mu.Unlock()
+	return v
+}
+
+func resolvePromptRE(pattern, defaultPattern string, compiled *regexp.Regexp) *regexp.Regexp {
+	if pattern == "" || pattern == defaultPattern {
+		if compiled != nil {
+			return compiled
+		}
+		pattern = defaultPattern
 	}
-	return out
+	if pattern == "" {
+		return nil
+	}
+	re, _ := regexp.Compile(pattern)
+	return re
 }
 
 func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts, capture *sessionCapture) (string, string) {
-	segs := capture.snapshot()
-	opPattern := sp.opRegex
-	if opPattern == "" {
-		opPattern = p.PromptRegex
-	}
-	cfgPattern := sp.cfgRegex
-	if cfgPattern == "" {
-		cfgPattern = p.ConfigPromptRegex
-	}
-	promptRE, _ := regexp.Compile(opPattern)
-	cfgPromptRE, _ := regexp.Compile(cfgPattern)
+	promptRE := resolvePromptRE(sp.opRegex, p.PromptRegex, p.promptRE)
+	cfgPromptRE := resolvePromptRE(sp.cfgRegex, p.ConfigPromptRegex, p.cfgPromptRE)
+
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	raw := capture.buf.Bytes()
 
 	if req.Operation == operationBackup {
 		showCmd, err := showCommandFor(req.VendorSyntax, p, req.ConfigKind)
 		if err != nil {
 			return "", err.Error()
 		}
-		for i := len(segs) - 1; i >= 0; i-- {
-			sentTrim := strings.TrimSpace(segs[i].sent)
+		for i := len(capture.spans) - 1; i >= 0; i-- {
+			sentTrim := strings.TrimSpace(capture.spans[i].sent)
 			if sentTrim == showCmd {
-				cleaned := cleanCommandOutput(segs[i].recv, sentTrim, promptRE)
+				seg := string(raw[capture.spans[i].start:capture.spans[i].end])
+				cleaned := cleanCommandOutput(seg, sentTrim, promptRE)
 				if cliErr := detectCLIError(cleaned, p); cliErr != "" {
 					return "", cliErr
 				}
@@ -114,12 +132,13 @@ func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts
 	}
 
 	var combined strings.Builder
-	for _, seg := range segs {
-		sentTrim := strings.TrimSpace(seg.sent)
+	for _, span := range capture.spans {
+		sentTrim := strings.TrimSpace(span.sent)
 		if sentTrim == "" || sentTrim == p.DisablePage {
 			continue
 		}
-		cleaned := cleanCommandOutput(seg.recv, sentTrim, promptRE)
+		seg := string(raw[span.start:span.end])
+		cleaned := cleanCommandOutput(seg, sentTrim, promptRE)
 		if cfgPromptRE != nil {
 			cleaned = stripTrailingPromptLine(cleaned, cfgPromptRE)
 		}

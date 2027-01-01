@@ -22,10 +22,12 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"errors"
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/addon/sdk"
@@ -38,16 +40,18 @@ const (
 	defaultStateDir = "/var/lib/serviceradar/ncm-chasm"
 )
 
+// ncmConfig is treated as immutable once published into ncmAddon.cfg so
+// hot-path readers take an atomic pointer load with zero map cloning.
 type ncmConfig struct {
-	DefaultTimeoutSeconds  int               `json:"default_timeout_seconds"`
-	MaxConcurrentSessions  int               `json:"max_concurrent_sessions"`
-	ChunkSizeBytes         int               `json:"chunk_size_bytes"`
 	KnownHosts             map[string]string `json:"known_hosts"`
-	EnvelopeKeyB64         string            `json:"envelope_key_b64"`
-	PreviousEnvelopeKeyB64 string            `json:"previous_envelope_key_b64"`
-	StateDir               string            `json:"state_dir"`
-
-	retainedEnvelopeKeys []string
+	envelopeAEADs          []cipher.AEAD
+	retainedEnvelopeKeys   []string
+	EnvelopeKeyB64         string `json:"envelope_key_b64"`
+	PreviousEnvelopeKeyB64 string `json:"previous_envelope_key_b64"`
+	StateDir               string `json:"state_dir"`
+	DefaultTimeoutSeconds  int    `json:"default_timeout_seconds"`
+	MaxConcurrentSessions  int    `json:"max_concurrent_sessions"`
+	ChunkSizeBytes         int    `json:"chunk_size_bytes"`
 }
 
 func (c ncmConfig) candidateEnvelopeKeys() []string {
@@ -77,24 +81,23 @@ func defaultConfig() ncmConfig {
 }
 
 type queuedWork struct {
-	returnID string
-	payload  []byte
-	cfg      ncmConfig
+	cfg      *ncmConfig
 	journal  *executionJournal
+	payload  []byte
+	returnID string
 }
 
 type ncmAddon struct {
-	records  *spool
-	executor *executor
-	limiter  *sessionLimiter
-
-	mu         sync.Mutex
-	cfg        ncmConfig
+	records    *spool
+	executor   *executor
+	limiter    *sessionLimiter
 	journal    *executionJournal
 	journalErr error
 	tofuStore  *tofuHostStore
 	tofuErr    error
 	workQueue  chan queuedWork
+	cfg        atomic.Pointer[ncmConfig]
+	mu         sync.Mutex
 	wg         sync.WaitGroup
 }
 
@@ -113,9 +116,9 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 	a := &ncmAddon{
 		executor:  exec,
 		limiter:   newSessionLimiter(cfg.MaxConcurrentSessions),
-		cfg:       cfg,
 		workQueue: make(chan queuedWork, workQueueSize),
 	}
+	a.cfg.Store(&cfg)
 	a.records = newSpool(uint64(time.Now().UnixMicro()), func(returnID string) {
 		a.mu.Lock()
 		j := a.journal
@@ -179,32 +182,41 @@ func (a *ncmAddon) enqueueRecovered(j *executionJournal, pendingResults []execut
 // true only when transient spool capacity pressure requires a later retry.
 func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult, chunkSize int) bool {
 	cb := journalRelayCallback(j)
-	err := a.records.enqueueChunkedWithCallback(res, chunkSize, cb)
+	payloads, err := prepareChunkPayloads(res, chunkSize)
 	if err == nil {
-		return false
-	}
-	if errors.Is(err, errSpoolFull) {
-		return true
+		_, err = a.records.enqueuePrepared(payloads, res.ReturnID, cb)
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, errSpoolFull) {
+			return true
+		}
 	}
 	code := terminalErrorCode(err)
 	log.Printf("ncm-chasm: permanent relay error for %s (%v); emitting terminal failure %s", res.ReturnID, err, code)
 	failRes := terminalFailureResult(res, code)
 	persistCompletionTo(j, failRes)
 
-	err = a.records.enqueueChunkedWithCallback(failRes, chunkSize, cb)
+	payloads, err = prepareChunkPayloads(failRes, chunkSize)
 	if err == nil {
-		return false
-	}
-	if errors.Is(err, errSpoolFull) {
-		return true
+		_, err = a.records.enqueuePrepared(payloads, failRes.ReturnID, cb)
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, errSpoolFull) {
+			return true
+		}
 	}
 	minRes := executionResult{ReturnID: res.ReturnID, Status: "failed", Error: code}
-	err = a.records.enqueueChunkedWithCallback(minRes, chunkSize, cb)
+	payloads, err = prepareChunkPayloads(minRes, chunkSize)
 	if err == nil {
-		return false
-	}
-	if errors.Is(err, errSpoolFull) {
-		return true
+		_, err = a.records.enqueuePrepared(payloads, minRes.ReturnID, cb)
+		if err == nil {
+			return false
+		}
+		if errors.Is(err, errSpoolFull) {
+			return true
+		}
 	}
 	if err != nil {
 		log.Printf("ncm-chasm: unable to enqueue minimal terminal failure for %s: %v", res.ReturnID, err)
@@ -223,13 +235,20 @@ func (a *ncmAddon) enqueueResultBlockingFor(j *executionJournal, res executionRe
 	cb := journalRelayCallback(j)
 	target := res
 	for {
-		err := a.records.enqueueChunkedWithCallback(target, chunkSize, cb)
+		payloads, err := prepareChunkPayloads(target, chunkSize)
 		if err == nil {
-			return
-		}
-		if errors.Is(err, errSpoolFull) {
-			time.Sleep(50 * time.Millisecond)
-			continue
+			for {
+				waitCh, enqErr := a.records.enqueuePrepared(payloads, target.ReturnID, cb)
+				if enqErr == nil {
+					return
+				}
+				if errors.Is(enqErr, errSpoolFull) {
+					<-waitCh
+					continue
+				}
+				err = enqErr
+				break
+			}
 		}
 		code := terminalErrorCode(err)
 		log.Printf("ncm-chasm: permanent relay error for %s (%v); emitting terminal failure %s", target.ReturnID, err, code)
@@ -268,10 +287,11 @@ func (a *ncmAddon) runWorkerDispatcher() {
 		a.limiter.acquire()
 		go func(w queuedWork) {
 			defer a.wg.Done()
+			// Hold the session slot through enqueue so a full spool bounds
+			// parked workers to MaxConcurrentSessions instead of piling up in RAM.
+			defer a.limiter.release()
 
-			res := a.executor.runReturn(context.Background(), w.returnID, w.payload, w.cfg, a.verifyOrPinHostKey)
-			a.limiter.release()
-
+			res := a.executor.runReturn(context.Background(), w.returnID, w.payload, *w.cfg, a.verifyOrPinHostKey)
 			persistCompletionTo(w.journal, res)
 			a.enqueueResultBlockingFor(w.journal, res, w.cfg.ChunkSizeBytes)
 		}(job)

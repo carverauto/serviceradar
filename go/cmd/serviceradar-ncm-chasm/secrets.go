@@ -42,6 +42,8 @@ var (
 	errUnsupportedEnvelopeAlg     = errors.New("unsupported_envelope_alg")
 )
 
+const aadPrefix = "ncm-return:"
+
 type sealedSecretsEnvelope struct {
 	Alg           string `json:"alg"`
 	NonceB64      string `json:"nonce_b64"`
@@ -50,14 +52,15 @@ type sealedSecretsEnvelope struct {
 }
 
 type secretBundle struct {
+	SecretVariables map[string]string `json:"secret_variables"`
 	Username        string            `json:"username"`
 	Password        string            `json:"password"`
 	PrivateKeyPEM   string            `json:"private_key_pem"`
-	SecretVariables map[string]string `json:"secret_variables"`
 }
 
-func envelopeAAD(returnID string) []byte {
-	return []byte("ncm-return:" + returnID)
+func appendEnvelopeAAD(dst []byte, returnID string) []byte {
+	dst = append(dst, aadPrefix...)
+	return append(dst, returnID...)
 }
 
 func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecretsEnvelope, error) {
@@ -80,7 +83,9 @@ func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecre
 	if err != nil {
 		return nil, err
 	}
-	sealed := gcm.Seal(nil, nonce, plaintext, envelopeAAD(returnID))
+	var aadStack [128]byte
+	aad := appendEnvelopeAAD(aadStack[:0], returnID)
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
 	tagLen := gcm.Overhead()
 	ct := sealed[:len(sealed)-tagLen]
 	tag := sealed[len(sealed)-tagLen:]
@@ -92,6 +97,76 @@ func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecre
 	}, nil
 }
 
+// compileEnvelopeKeys decodes unique valid 32-byte AES-256-GCM keys once
+// during Configure so hot-path return handling avoids base64 and cipher setup.
+func compileEnvelopeKeys(keysB64 []string) ([]cipher.AEAD, error) {
+	var aeads []cipher.AEAD
+	var seen [4]string
+	seenCount := 0
+	var seenOverflow map[string]struct{}
+	var lastErr error
+	foundAny := false
+
+	for _, k := range keysB64 {
+		if k == "" {
+			continue
+		}
+		foundAny = true
+		dup := false
+		for i := 0; i < seenCount; i++ {
+			if seen[i] == k {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if seenCount < len(seen) {
+			seen[seenCount] = k
+			seenCount++
+		} else {
+			if seenOverflow == nil {
+				seenOverflow = map[string]struct{}{}
+			}
+			if _, ok := seenOverflow[k]; ok {
+				continue
+			}
+			seenOverflow[k] = struct{}{}
+		}
+
+		gcm, err := decodeAEAD(k)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		aeads = append(aeads, gcm)
+	}
+	if !foundAny {
+		return nil, errMissingEnvelopeKey
+	}
+	if len(aeads) == 0 {
+		return nil, lastErr
+	}
+	return aeads, nil
+}
+
+func decodeAEAD(keyB64 string) (cipher.AEAD, error) {
+	key, err := base64.StdEncoding.DecodeString(keyB64)
+	if err != nil || len(key) != 32 {
+		return nil, errInvalidEnvelopeKey
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, errInvalidEnvelopeCipher
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, errInvalidEnvelopeGCM
+	}
+	return gcm, nil
+}
+
 func unsealSecretsWithKeys(keysB64 []string, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
 	if env == nil {
 		return secretBundle{}, errMissingSealedSecrets
@@ -99,80 +174,76 @@ func unsealSecretsWithKeys(keysB64 []string, returnID string, env *sealedSecrets
 	if env.Alg != "A256GCM" {
 		return secretBundle{}, fmt.Errorf("%w: %s", errUnsupportedEnvelopeAlg, env.Alg)
 	}
-
-	var candidates []string
-	seen := map[string]struct{}{}
-	for _, k := range keysB64 {
-		if k == "" {
-			continue
-		}
-		if _, ok := seen[k]; ok {
-			continue
-		}
-		seen[k] = struct{}{}
-		candidates = append(candidates, k)
+	aeads, err := compileEnvelopeKeys(keysB64)
+	if err != nil {
+		return secretBundle{}, err
 	}
-	if len(candidates) == 0 {
-		return secretBundle{}, errMissingEnvelopeKey
-	}
-
-	var lastErr error
-	for _, keyB64 := range candidates {
-		bundle, err := unsealSecrets(keyB64, returnID, env)
-		if err == nil {
-			return bundle, nil
-		}
-		lastErr = err
-	}
-	return secretBundle{}, lastErr
+	return unsealSecretsWithAEADs(aeads, returnID, env)
 }
 
-func unsealSecrets(keyB64 string, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
+func unsealSecretsWithAEADs(aeads []cipher.AEAD, returnID string, env *sealedSecretsEnvelope) (secretBundle, error) {
 	if env == nil {
 		return secretBundle{}, errMissingSealedSecrets
 	}
 	if env.Alg != "A256GCM" {
 		return secretBundle{}, fmt.Errorf("%w: %s", errUnsupportedEnvelopeAlg, env.Alg)
 	}
-	if keyB64 == "" {
+	if len(aeads) == 0 {
 		return secretBundle{}, errMissingEnvelopeKey
 	}
-	key, err := base64.StdEncoding.DecodeString(keyB64)
-	if err != nil || len(key) != 32 {
-		return secretBundle{}, errInvalidEnvelopeKey
-	}
-	nonce, err := base64.StdEncoding.DecodeString(env.NonceB64)
+
+	nonceLen := base64.StdEncoding.DecodedLen(len(env.NonceB64))
+	ctMaxLen := base64.StdEncoding.DecodedLen(len(env.CiphertextB64))
+	tagMaxLen := base64.StdEncoding.DecodedLen(len(env.TagB64))
+
+	nonceBuf := make([]byte, nonceLen)
+	nn, err := base64.StdEncoding.Decode(nonceBuf, []byte(env.NonceB64))
 	if err != nil {
 		return secretBundle{}, errInvalidEnvelopeNonce
 	}
-	ct, err := base64.StdEncoding.DecodeString(env.CiphertextB64)
+	nonce := nonceBuf[:nn]
+
+	combined := make([]byte, ctMaxLen+tagMaxLen)
+	cn, err := base64.StdEncoding.Decode(combined, []byte(env.CiphertextB64))
 	if err != nil {
 		return secretBundle{}, errInvalidEnvelopeCiphertext
 	}
-	tag, err := base64.StdEncoding.DecodeString(env.TagB64)
+	tn, err := base64.StdEncoding.Decode(combined[cn:], []byte(env.TagB64))
 	if err != nil {
 		return secretBundle{}, errInvalidEnvelopeTag
 	}
+	combined = combined[:cn+tn]
 
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return secretBundle{}, errInvalidEnvelopeCipher
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return secretBundle{}, errInvalidEnvelopeGCM
-	}
-	if len(nonce) != gcm.NonceSize() || len(tag) != gcm.Overhead() {
-		return secretBundle{}, errInvalidEnvelopeSizes
-	}
+	var aadStack [128]byte
+	aad := appendEnvelopeAAD(aadStack[:0], returnID)
 
-	combined := make([]byte, 0, len(ct)+len(tag))
-	combined = append(combined, ct...)
-	combined = append(combined, tag...)
-
-	plaintext, err := gcm.Open(nil, nonce, combined, envelopeAAD(returnID))
-	if err != nil {
-		return secretBundle{}, errSealedSecretsDecryptFailed
+	var plaintext []byte
+	var ptBuf []byte
+	if len(aeads) > 1 {
+		ptBuf = make([]byte, 0, len(combined))
+	}
+	var lastErr error
+	for _, gcm := range aeads {
+		if nn != gcm.NonceSize() || tn != gcm.Overhead() {
+			lastErr = errInvalidEnvelopeSizes
+			continue
+		}
+		dst := combined[:0]
+		if len(aeads) > 1 {
+			dst = ptBuf[:0]
+		}
+		pt, err := gcm.Open(dst, nonce, combined, aad)
+		if err == nil {
+			plaintext = pt
+			break
+		}
+		lastErr = errSealedSecretsDecryptFailed
+	}
+	if plaintext == nil {
+		if lastErr == nil {
+			return secretBundle{}, errMissingEnvelopeKey
+		}
+		return secretBundle{}, lastErr
 	}
 
 	var bundle secretBundle

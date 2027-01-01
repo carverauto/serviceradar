@@ -72,9 +72,10 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 	var recovered []executionResult
 	var recoveredJournal *executionJournal
 	a.mu.Lock()
-	prevDir := a.cfg.StateDir
-	priorEnvelope := a.cfg.EnvelopeKeyB64
-	prevRetained := a.cfg.retainedEnvelopeKeys
+	prevCfg := a.cfg.Load()
+	prevDir := prevCfg.StateDir
+	priorEnvelope := prevCfg.EnvelopeKeyB64
+	prevRetained := prevCfg.retainedEnvelopeKeys
 
 	if a.journal != nil && cfg.StateDir != prevDir {
 		a.mu.Unlock()
@@ -121,7 +122,11 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 		}
 	}
 	cfg.retainedEnvelopeKeys = retained
-	a.cfg = cfg
+	if aeads, err := compileEnvelopeKeys(cfg.candidateEnvelopeKeys()); err == nil {
+		cfg.envelopeAEADs = aeads
+	}
+	published := cfg
+	a.cfg.Store(&published)
 	a.mu.Unlock()
 
 	a.limiter.setLimit(cfg.MaxConcurrentSessions)
@@ -167,18 +172,8 @@ func (a *ncmAddon) Health(context.Context) (addon.Health, error) {
 	}, nil
 }
 
-func (a *ncmAddon) snapshotConfig() ncmConfig {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	copiedHosts := make(map[string]string, len(a.cfg.KnownHosts))
-	for k, v := range a.cfg.KnownHosts {
-		copiedHosts[k] = v
-	}
-	copiedRetained := append([]string(nil), a.cfg.retainedEnvelopeKeys...)
-	c := a.cfg
-	c.KnownHosts = copiedHosts
-	c.retainedEnvelopeKeys = copiedRetained
-	return c
+func (a *ncmAddon) snapshotConfig() *ncmConfig {
+	return a.cfg.Load()
 }
 
 func lookupKnownHostPin(knownHosts map[string]string, addr string) string {
@@ -268,6 +263,15 @@ func (a *ncmAddon) RelayRecords(ctx context.Context, acks <-chan uint64) (<-chan
 	return out, nil
 }
 
+type returnAdmissionMeta struct {
+	ReturnID      string `json:"return_id"`
+	Operation     string `json:"operation"`
+	DeviceUID     string `json:"device_uid"`
+	ConfigKind    string `json:"config_kind"`
+	VendorSyntax  string `json:"vendor_syntax"`
+	ExpiresAtUnix int64  `json:"expires_at_unix,omitempty"`
+}
+
 func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon.RecordReturnFrame) (<-chan string, error) {
 	acks := make(chan string)
 	go func() {
@@ -302,7 +306,7 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 				continue
 			}
 
-			var meta commandRequest
+			var meta returnAdmissionMeta
 			if err := json.Unmarshal(frame.GetPayload(), &meta); err != nil {
 				log.Printf("ncm-chasm: malformed return payload metadata for %s: %v", returnID, err)
 			}
@@ -318,7 +322,14 @@ func (a *ncmAddon) StreamRecordReturns(ctx context.Context, frames <-chan *addon
 				continue
 			}
 
-			dup, err := j.admit(meta)
+			dup, err := j.admit(commandRequest{
+				ReturnID:      meta.ReturnID,
+				Operation:     meta.Operation,
+				DeviceUID:     meta.DeviceUID,
+				ConfigKind:    meta.ConfigKind,
+				VendorSyntax:  meta.VendorSyntax,
+				ExpiresAtUnix: meta.ExpiresAtUnix,
+			})
 			if err != nil {
 				log.Printf("ncm-chasm: failed to persist admission for %s: %v", returnID, err)
 				continue
