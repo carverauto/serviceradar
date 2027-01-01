@@ -2625,6 +2625,41 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
             fragment(
               """
               (COALESCE(?, '{}'::jsonb) - 'classification_source' - 'classification_rule_id' - 'classification_confidence' - 'classification_reason'
+                 - (SELECT CASE
+                     WHEN COALESCE(?->'classification_chain'->>'winning_rule_id', '') LIKE 'mdns-service-%'
+                      AND COALESCE(EXCLUDED.metadata->'classification_chain'->>'winning_rule_id', 'mdns-service-') LIKE 'mdns-service-%'
+                      AND (
+                        lower(COALESCE(NULLIF(btrim(
+                          CASE WHEN g.type_accepted
+                            THEN COALESCE(NULLIF(btrim(EXCLUDED.type), ''), ?)
+                            ELSE ?
+                          END
+                        ), ''), '')) IN ('router', 'switch', 'firewall', 'access point', 'access_point')
+                        OR lower(COALESCE(NULLIF(btrim(
+                          CASE WHEN g.type_accepted
+                            THEN COALESCE(NULLIF(btrim(EXCLUDED.metadata->>'device_role'), ''), NULLIF(btrim(?->>'device_role'), ''))
+                            ELSE NULLIF(btrim(?->>'device_role'), '')
+                          END
+                        ), ''), '')) IN ('router', 'gateway', 'switch', 'switch_l2', 'firewall', 'access_point', 'ap', 'ap_bridge')
+                        OR lower(btrim(COALESCE(
+                          NULLIF(btrim(EXCLUDED.metadata->>'mdns.ambiguous_model'), ''),
+                          NULLIF(btrim(?->>'mdns.ambiguous_model'), ''),
+                          ''
+                        ))) = 'true'
+                      )
+                     THEN ARRAY['device_class', 'classification_chain', 'classification_evidence', 'classification_pack_version']
+                     ELSE ARRAY[]::text[]
+                   END
+                   FROM (
+                     SELECT
+                       NOT (COALESCE(?->'type_manually_set' = 'true'::jsonb,
+                              'manual' = ANY(COALESCE(?, ARRAY[]::text[])))
+                            AND NOT ('manual' = ANY(COALESCE(EXCLUDED.discovery_sources, ARRAY[]::text[])))
+                            AND lower(COALESCE(NULLIF(btrim(?), ''), 'unknown')) <> 'unknown')
+                       AND platform.sr_attribute_write_accepted(?, EXCLUDED.attribute_provenance, 'type',
+                            NULLIF(btrim(?), '') IS NOT NULL OR NULLIF(btrim(?->>'device_role'), '') IS NOT NULL)
+                       AS type_accepted
+                   ) AS g)
                  - CASE WHEN platform.sr_attribute_write_accepted(?, EXCLUDED.attribute_provenance, 'vendor',
                           NULLIF(btrim(?), '') IS NOT NULL OR NULLIF(btrim(?), '') IS NOT NULL)
                      THEN ARRAY['mac_vendor', 'mac_vendor_source', 'mac_vendor_oui_prefix', 'mac_vendor_oui_snapshot_id']
@@ -2827,7 +2862,19 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                               AS complete
                      FROM (SELECT COALESCE(?, '{}'::jsonb) AS m) AS s0) AS s)
               """,
-              # stored side: classification strip, vendor decision
+              # stored side: classification strip, stale mDNS eviction, vendor decision
+              d.metadata,
+              d.metadata,
+              d.type,
+              d.type,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.metadata,
+              d.discovery_sources,
+              d.type,
+              d.attribute_provenance,
+              d.type,
               d.metadata,
               d.attribute_provenance,
               d.vendor_name,

@@ -5,6 +5,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
   """
 
   alias ServiceRadar.Inventory.AssetClassification
+  alias ServiceRadar.Inventory.ClassificationRulePack
   alias ServiceRadar.Inventory.Sync.FieldAliases
   alias ServiceRadar.Inventory.Sync.Normalize
 
@@ -619,6 +620,7 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
   end
 
   def merge_classification_metadata(metadata, classification) do
+    classification = if is_map(classification), do: classification, else: %{}
     existing_passive = if is_map(metadata), do: Map.get(metadata, "passive_classification")
     existing_protocols = if is_map(metadata), do: Map.get(metadata, "observed_protocols")
     existing_evidence = if is_map(metadata), do: Map.get(metadata, "classification_evidence")
@@ -631,6 +633,26 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
       if is_map(metadata), do: Map.get(metadata, "classification_pack_version")
 
     existing_chain = if is_map(metadata), do: Map.get(metadata, "classification_chain")
+
+    new_chain = Map.get(classification, :classification_chain)
+    new_pack_version = Map.get(classification, :pack_version)
+    new_class = Map.get(classification, :device_class)
+
+    stale_mdns? =
+      stale_mdns_service_chain?(existing_chain) and
+        mdns_reflector_or_infra?(metadata, classification)
+
+    existing_evidence =
+      if stale_mdns?,
+        do: reject_mdns_service_evidence(existing_evidence),
+        else: existing_evidence
+
+    {existing_chain, existing_pack_version, existing_class} =
+      if stale_mdns? and not non_bare_mdns_chain?(new_chain) do
+        {nil, nil, nil}
+      else
+        {existing_chain, existing_pack_version, if(stale_mdns?, do: nil, else: existing_class)}
+      end
 
     metadata = strip_classification_metadata(metadata)
 
@@ -657,20 +679,19 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
         List.wrap(Map.get(classification, :evidence)) ++ List.wrap(existing_evidence)
       )
 
+    final_chain = new_chain || existing_chain
+
+    final_pack_version =
+      case final_chain do
+        nil -> new_pack_version
+        _ -> new_pack_version || existing_pack_version
+      end
+
     metadata
     |> maybe_put_map_value("passive_classification", existing_passive)
-    |> maybe_put_map_value(
-      "classification_pack_version",
-      Map.get(classification, :pack_version) || existing_pack_version
-    )
-    |> maybe_put_map_value(
-      "classification_chain",
-      Map.get(classification, :classification_chain) || existing_chain
-    )
-    |> maybe_put_map_value(
-      "device_class",
-      Map.get(classification, :device_class) || existing_class
-    )
+    |> maybe_put_map_value("classification_pack_version", final_pack_version)
+    |> maybe_put_map_value("classification_chain", final_chain)
+    |> maybe_put_map_value("device_class", new_class || existing_class)
     |> maybe_put_map_value(
       "purdue_level",
       AssetClassification.normalize_purdue_level(
@@ -684,6 +705,65 @@ defmodule ServiceRadar.Inventory.Sync.Enrichment do
     )
     |> maybe_put_non_empty_list("observed_protocols", protocols)
     |> maybe_put_non_empty_list("classification_evidence", evidence)
+  end
+
+  defp stale_mdns_service_chain?(%{"winning_rule_id" => "mdns-service-" <> _}), do: true
+  defp stale_mdns_service_chain?(_chain), do: false
+
+  defp non_bare_mdns_chain?(chain) when is_map(chain), do: not stale_mdns_service_chain?(chain)
+  defp non_bare_mdns_chain?(_chain), do: false
+
+  defp mdns_reflector_or_infra?(metadata, classification) when is_map(metadata) do
+    nested_mdns =
+      case Map.get(metadata, "mdns") do
+        %{} = map -> map
+        _ -> %{}
+      end
+
+    device_role =
+      Map.get(metadata, "device_role") ||
+        Map.get(metadata, "_device_role") ||
+        Map.get(metadata, "role") ||
+        Map.get(classification, :role)
+
+    device_type =
+      Map.get(metadata, "type") ||
+        Map.get(metadata, "device_type") ||
+        Map.get(classification, :type)
+
+    mdns_services =
+      Map.get(metadata, "mdns.service_types") ||
+        Map.get(metadata, "mdns_services") ||
+        Map.get(nested_mdns, "service_types")
+
+    ambiguous_model =
+      Map.get(metadata, "mdns.ambiguous_model") ||
+        Map.get(nested_mdns, "ambiguous_model")
+
+    truthy_flag?(ambiguous_model) or
+      ClassificationRulePack.mdns_reflector?(%{
+        "device_role" => device_role,
+        "type" => device_type,
+        "mdns.service_types" => mdns_services
+      })
+  end
+
+  defp mdns_reflector_or_infra?(_metadata, _classification), do: false
+
+  defp truthy_flag?(true), do: true
+
+  defp truthy_flag?(value) when is_binary(value),
+    do: value |> String.trim() |> String.downcase() == "true"
+
+  defp truthy_flag?(_value), do: false
+
+  defp reject_mdns_service_evidence(evidence) do
+    evidence
+    |> List.wrap()
+    |> Enum.reject(fn
+      %{"rule_id" => "mdns-service-" <> _} -> true
+      _ -> false
+    end)
   end
 
   defp maybe_put_non_empty_list(map, _key, []), do: map
