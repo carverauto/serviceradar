@@ -16,6 +16,9 @@ defmodule ServiceRadar.Camera.IngestOwner do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     check_constraints do
       check_constraint :epoch, "camera_ingest_owner_epoch_nonnegative", check: "epoch >= 0"
 
@@ -46,7 +49,7 @@ defmodule ServiceRadar.Camera.IngestOwner do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :camera_source_id, :uuid, allow_nil?: false
     attribute :stream_profile_id, :uuid, allow_nil?: false
     attribute :owner_token, :uuid, sensitive?: true

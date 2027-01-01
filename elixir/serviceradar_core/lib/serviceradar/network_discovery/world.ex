@@ -112,7 +112,7 @@ defmodule ServiceRadar.NetworkDiscovery.World do
   by `WorldRetention`.
   """
   def stage_candidate(layout_version, metadata, positions, relations) do
-    stage = %{layout_version: layout_version, token: @unverified_digest <> Ecto.UUID.generate()}
+    stage = %{layout_version: layout_version, token: @unverified_digest <> Ash.UUIDv7.generate()}
 
     with :ok <- begin_stage(stage, Map.take(metadata, @stage_fields)),
          :ok <- clear_stage(stage, "topology_world_relations", "relation_id"),

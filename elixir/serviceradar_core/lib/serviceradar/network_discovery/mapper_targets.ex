@@ -109,8 +109,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperTargets do
   """
   def check_run_size(job, seeds) do
     result = %{
-      discovery_id: Ash.UUID.generate(),
-      job_id: job.id || Ash.UUID.generate(),
+      discovery_id: Ash.UUIDv7.generate(),
+      job_id: job.id || Ash.UUIDv7.generate(),
       job_name: job.name || "",
       seeds: seeds
     }

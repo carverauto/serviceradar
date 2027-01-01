@@ -46,7 +46,7 @@ defmodule ServiceRadar.Observability.MtrStateTriggerWorker do
   defp dispatch_transition(target_ctx, {mode, transition_class}) do
     incident_correlation_id =
       if mode == :incident do
-        Ecto.UUID.generate()
+        Ash.UUIDv7.generate()
       end
 
     case MtrPolicy.list_enabled() do

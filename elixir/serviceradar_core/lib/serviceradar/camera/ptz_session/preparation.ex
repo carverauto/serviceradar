@@ -24,7 +24,7 @@ defmodule ServiceRadar.Camera.PtzSession.Preparation do
   end
 
   defp run(owner, target, control_pid) do
-    request_id = Ecto.UUID.generate()
+    request_id = Ash.UUIDv7.generate()
     :ok = PtzPubSub.subscribe_session(request_id)
     request = Protocol.request(request_id, 1, {:prepare, target})
 

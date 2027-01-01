@@ -330,7 +330,7 @@ defmodule ServiceRadar.Inventory.Remediation.AgentLinks do
 
   defp create_attrs(agent) do
     %{
-      uid: "sr:" <> Ecto.UUID.generate(),
+      uid: "sr:" <> Ash.UUIDv7.generate(),
       hostname: agent.host || agent.name,
       agent_id: agent.uid,
       discovery_sources: ["agent"],

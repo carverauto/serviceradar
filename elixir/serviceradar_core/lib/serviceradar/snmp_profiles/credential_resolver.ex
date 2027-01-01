@@ -448,7 +448,7 @@ defmodule ServiceRadar.SNMPProfiles.CredentialResolver do
   defp digest_device(digest, device_uid), do: :crypto.hash_update(digest, [device_uid, "\n"])
 
   defp bulk_audit_rows(groups, context) when is_map(groups) do
-    run_id = Ecto.UUID.generate()
+    run_id = Ash.UUIDv7.generate()
 
     Enum.map(groups, fn {_group, entry} ->
       digest = entry.digest |> :crypto.hash_final() |> Base.encode16(case: :lower)

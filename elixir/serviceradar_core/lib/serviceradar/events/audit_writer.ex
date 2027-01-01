@@ -161,7 +161,7 @@ defmodule ServiceRadar.Events.AuditWriter do
       now = DateTime.utc_now()
 
       event = %{
-        id: Ecto.UUID.generate(),
+        id: Ash.UUIDv7.generate(),
         time: now,
         class_uid: OCSF.class_event_log_activity(),
         category_uid: OCSF.category_system_activity(),

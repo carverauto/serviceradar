@@ -261,7 +261,7 @@ defmodule ServiceRadar.Inventory.DeviceSNMPFactWriter do
          [:device_uid, :oid, :oid_name, :oid_index, :value, :data_type] ++
            [:plugin_package_id, :snmp_profile_id, :collected_at]
        )
-       |> Map.merge(%{id: Ecto.UUID.generate(), inserted_at: now, updated_at: now})}
+       |> Map.merge(%{id: Ash.UUIDv7.generate(), inserted_at: now, updated_at: now})}
     else
       {:error, Ash.Error.to_error_class(changeset.errors)}
     end

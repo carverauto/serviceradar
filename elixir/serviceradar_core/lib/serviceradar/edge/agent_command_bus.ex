@@ -1200,7 +1200,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
              Keyword.get(opts, :required_partition) || normalized.partition_id
            ),
          ttl_seconds = netperf_run_ttl_seconds(normalized, opts),
-         permit_id = Ecto.UUID.generate(),
+         permit_id = Ash.UUIDv7.generate(),
          {:ok, permit} <-
            NetperfPermitSigning.sign_on_demand(
              %{
@@ -1916,8 +1916,8 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   defp normalize_endpoint_inventory_metadata(metadata) when is_map(metadata), do: metadata
   defp normalize_endpoint_inventory_metadata(_metadata), do: %{}
 
-  defp normalize_cohort_query_id(nil), do: Ecto.UUID.generate()
-  defp normalize_cohort_query_id(""), do: Ecto.UUID.generate()
+  defp normalize_cohort_query_id(nil), do: Ash.UUIDv7.generate()
+  defp normalize_cohort_query_id(""), do: Ash.UUIDv7.generate()
   defp normalize_cohort_query_id(query_id) when is_binary(query_id), do: query_id
   defp normalize_cohort_query_id(query_id), do: to_string(query_id)
 
@@ -3315,7 +3315,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
 
   defp insert_command(repo, attrs, ash_opts) do
     if repo == ControlRepo do
-      command_id = Map.get(attrs, :command_id) || Ecto.UUID.generate()
+      command_id = Map.get(attrs, :command_id) || Ash.UUIDv7.generate()
       ttl_seconds = Map.get(attrs, :ttl_seconds) || 60
 
       expires_at =

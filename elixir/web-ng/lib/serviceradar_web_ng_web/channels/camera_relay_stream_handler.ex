@@ -38,7 +38,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   def init(options) do
     relay_session_id = Keyword.fetch!(options, :relay_session_id)
     scope = Keyword.fetch!(options, :scope)
-    viewer_id = Keyword.get_lazy(options, :viewer_id, &Ecto.UUID.generate/0)
+    viewer_id = Keyword.get_lazy(options, :viewer_id, &Ash.UUIDv7.generate/0)
 
     state = %{
       relay_session_id: relay_session_id,

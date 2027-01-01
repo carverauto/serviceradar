@@ -570,7 +570,7 @@ defmodule ServiceRadar.Inventory.Remediation.MultiGuestSplit do
     do: {:cont, skip(state, plan.uid, plan.skip_reason)}
 
   defp split_unit(plan, state, run) do
-    token = Ecto.UUID.generate()
+    token = Ash.UUIDv7.generate()
 
     preflight =
       Manifest.record(

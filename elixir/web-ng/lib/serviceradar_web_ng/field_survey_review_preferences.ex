@@ -146,7 +146,7 @@ defmodule ServiceRadarWebNG.FieldSurveyReviewPreferences do
         inserted_at,
         updated_at
       )
-      VALUES (gen_random_uuid(), $1, $2, true, true, '{}'::jsonb, now(), now())
+      VALUES (platform.uuid_generate_v7(), $1, $2, true, true, '{}'::jsonb, now(), now())
       ON CONFLICT (user_id, session_id) DO UPDATE
       SET favorite = true,
           default_view = true,

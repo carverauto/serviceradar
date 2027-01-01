@@ -25,6 +25,9 @@ defmodule ServiceRadar.Camera.RelaySession do
   postgres do
     table "camera_relay_sessions"
     repo ServiceRadar.Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
   end
 
@@ -161,7 +164,7 @@ defmodule ServiceRadar.Camera.RelaySession do
       accept [:close_reason]
 
       change transition_state(:closing)
-      change set_attribute(:close_command_id, &Ecto.UUID.generate/0)
+      change set_attribute(:close_command_id, &Ash.UUIDv7.generate/0)
       change set_attribute(:close_requested_at, &DateTime.utc_now/0)
     end
 
@@ -192,7 +195,7 @@ defmodule ServiceRadar.Camera.RelaySession do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :camera_source_id, :uuid do
       allow_nil? false

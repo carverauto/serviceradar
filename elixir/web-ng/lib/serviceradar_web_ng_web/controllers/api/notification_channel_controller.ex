@@ -202,7 +202,7 @@ defmodule ServiceRadarWebNGWeb.Api.NotificationChannelController do
       :record_test_dispatch,
       %{
         channel_id: channel.id,
-        dedupe_key: "test-send:" <> Ecto.UUID.generate(),
+        dedupe_key: "test-send:" <> Ash.UUIDv7.generate(),
         payload_format: negotiated_format(channel.provider),
         provider_version: channel.provider.definition_version,
         alert_snapshot: TestSend.sample_alert(),

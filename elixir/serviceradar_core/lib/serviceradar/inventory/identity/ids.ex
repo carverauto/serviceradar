@@ -462,7 +462,7 @@ defmodule ServiceRadar.Inventory.Identity.Ids do
   defp maybe_add_seed(acc, prefix, value), do: acc ++ ["#{prefix}:#{value}"]
 
   defp return_random_uuid do
-    "sr:" <> Ecto.UUID.generate()
+    "sr:" <> Ash.UUIDv7.generate()
   end
 
   defp uuid_from_hash(hash_bytes) when byte_size(hash_bytes) >= 16 do

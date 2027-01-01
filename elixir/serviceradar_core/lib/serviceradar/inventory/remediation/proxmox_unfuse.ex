@@ -479,7 +479,7 @@ defmodule ServiceRadar.Inventory.Remediation.ProxmoxUnfuse do
   end
 
   defp apply_split(device, plan, manifest, actor) do
-    candidate_token = Ecto.UUID.generate()
+    candidate_token = Ash.UUIDv7.generate()
 
     with :ok <- Manifest.ensure_writable(manifest),
          :ok <- record_candidate_preflight(manifest, candidate_token, device, plan) do

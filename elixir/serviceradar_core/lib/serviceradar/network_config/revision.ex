@@ -65,7 +65,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string do
       allow_nil? false

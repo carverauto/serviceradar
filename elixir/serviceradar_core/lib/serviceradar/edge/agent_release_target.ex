@@ -88,7 +88,7 @@ defmodule ServiceRadar.Edge.AgentReleaseTarget do
   end
 
   attributes do
-    uuid_primary_key :id, source: :target_id
+    uuid_v7_primary_key :id, source: :target_id
 
     attribute :agent_id, :string do
       allow_nil? false

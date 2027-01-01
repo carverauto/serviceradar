@@ -171,7 +171,7 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRule do
     attribute :integration_id, :uuid do
       allow_nil? false
       public? true
-      default &Ecto.UUID.generate/0
+      default &Ash.UUIDv7.generate/0
 
       description "Immutable identity of the configured integration scope"
     end
@@ -179,7 +179,7 @@ defmodule ServiceRadar.Credentials.NetworkCredentialRule do
     attribute :controller_id, :uuid do
       allow_nil? false
       public? true
-      default &Ecto.UUID.generate/0
+      default &Ash.UUIDv7.generate/0
 
       description "Immutable identity of the configured controller scope"
     end

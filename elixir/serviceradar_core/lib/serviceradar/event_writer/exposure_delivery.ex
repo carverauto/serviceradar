@@ -317,7 +317,7 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
   end
 
   defp capture(bucket, entries, ingest, locked) do
-    id = Ecto.UUID.generate()
+    id = Ash.UUIDv7.generate()
     sequences = sequences(entries)
 
     with {:ok, body, hash} <- ExposureRecovery.encode(bucket, id, entries),
@@ -351,7 +351,7 @@ defmodule ServiceRadar.EventWriter.ExposureDelivery do
     # A legacy batch may already have issued a load. Preserve its exact grouping
     # (and therefore labels), and never treat failed capture as unstarted work.
     with {:ok, entries} <- fetch_messages(sequences, bucket),
-         id = Ecto.UUID.generate(),
+         id = Ash.UUIDv7.generate(),
          {:ok, body, hash} <- ExposureRecovery.encode(bucket, id, entries),
          :ok <- locked.() do
       case Repo.query!(

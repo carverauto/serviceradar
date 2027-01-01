@@ -554,7 +554,7 @@ defmodule ServiceRadar.Edge.AgentReleaseManager do
   # is therefore committed on the target before the command can reach the agent;
   # otherwise the download is refused and the result finds no target to update.
   defp send_release_command(target, rollout, release, payload, agent, actor) do
-    command_id = Ecto.UUID.generate()
+    command_id = Ash.UUIDv7.generate()
 
     with {:ok, dispatched_target} <-
            mark_target_status(

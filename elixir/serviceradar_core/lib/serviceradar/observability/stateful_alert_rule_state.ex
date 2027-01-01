@@ -66,7 +66,7 @@ defmodule ServiceRadar.Observability.StatefulAlertRuleState do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :rule_id, :uuid do
       allow_nil? false

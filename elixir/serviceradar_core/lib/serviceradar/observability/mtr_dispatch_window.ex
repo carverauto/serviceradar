@@ -70,7 +70,7 @@ defmodule ServiceRadar.Observability.MtrDispatchWindow do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :target_key, :string do
       allow_nil? false

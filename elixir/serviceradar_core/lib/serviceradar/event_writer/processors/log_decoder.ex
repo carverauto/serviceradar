@@ -487,6 +487,6 @@ defmodule ServiceRadar.EventWriter.Processors.LogDecoder do
   defp empty_metadata_value?(_value), do: false
 
   defp generated_uuid do
-    Ecto.UUID.dump!(Ecto.UUID.generate())
+    Ecto.UUID.dump!(Ash.UUIDv7.generate())
   end
 end

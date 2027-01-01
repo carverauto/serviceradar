@@ -73,7 +73,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
 
   defp claim_and_dispatch(source, opts) do
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    request_id = Ecto.UUID.generate()
+    request_id = Ash.UUIDv7.generate()
 
     case claim(source, request_id, now) do
       {:ok, %Snapshot{request_id: ^request_id} = row} -> dispatch(source, row, opts)

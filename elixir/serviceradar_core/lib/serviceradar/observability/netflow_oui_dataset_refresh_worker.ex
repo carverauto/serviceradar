@@ -179,7 +179,7 @@ defmodule ServiceRadar.Observability.NetflowOuiDatasetRefreshWorker do
   end
 
   defp promote_snapshot(source_url, payload, rows, etag) do
-    snapshot_id = Ecto.UUID.dump!(Ecto.UUID.generate())
+    snapshot_id = Ecto.UUID.dump!(Ash.UUIDv7.generate())
     source_sha256 = sha256(payload)
     record_count = length(rows)
     now = DateTime.truncate(DateTime.utc_now(), :second)

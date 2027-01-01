@@ -218,7 +218,7 @@ defmodule ServiceRadar.WebRTC.RelayMonitor do
   end
 
   defp prepare(relay, body, baseline),
-    do: %{relay | unsent: %{id: Ecto.UUID.generate(), body: body, baseline: baseline}}
+    do: %{relay | unsent: %{id: Ash.UUIDv7.generate(), body: body, baseline: baseline}}
 
   defp send_unsent(%{unsent: nil} = relay, _state), do: relay
 

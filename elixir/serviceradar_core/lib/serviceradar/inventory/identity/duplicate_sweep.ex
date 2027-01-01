@@ -80,7 +80,7 @@ defmodule ServiceRadar.Inventory.Identity.DuplicateSweep do
     max_merges = normalize_max_merges(Keyword.get(opts, :max_merges))
 
     context = %{
-      run_id: Ash.UUID.generate(),
+      run_id: Ash.UUIDv7.generate(),
       started_at: DateTime.utc_now(),
       started_monotonic: System.monotonic_time(:millisecond),
       max_merges: max_merges,

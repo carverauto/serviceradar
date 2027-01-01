@@ -23,7 +23,7 @@ defmodule ServiceRadar.Spatial.SurveySpectrumObservation do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :session_id, :string, allow_nil?: false
     attribute :sidekick_id, :string, allow_nil?: false

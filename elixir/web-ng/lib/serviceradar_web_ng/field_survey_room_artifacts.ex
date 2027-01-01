@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNG.FieldSurveyRoomArtifacts do
       when is_binary(session_id) and is_binary(user_id) and is_binary(payload) do
     artifact_type = normalize_artifact_type(Keyword.get(opts, :artifact_type))
     content_type = normalize_content_type(Keyword.get(opts, :content_type))
-    object_id = Ecto.UUID.generate()
+    object_id = Ash.UUIDv7.generate()
     object_key = object_key(session_id, artifact_type, object_id)
     byte_size = byte_size(payload)
     sha256 = FieldSurveyArtifactStore.sha256(payload)

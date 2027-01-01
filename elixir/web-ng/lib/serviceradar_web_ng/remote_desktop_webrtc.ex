@@ -42,7 +42,7 @@ defmodule ServiceRadarWebNG.RemoteDesktopWebRTC do
   def create_session(session_id, opts) when is_binary(session_id) do
     if enabled?() do
       with {:ok, actor_id} <- required_actor_id(opts) do
-        viewer_session_id = Ecto.UUID.generate()
+        viewer_session_id = Ash.UUIDv7.generate()
 
         binding_opts = [
           actor_id: actor_id,

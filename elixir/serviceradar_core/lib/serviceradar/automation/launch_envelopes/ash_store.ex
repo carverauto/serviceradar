@@ -227,7 +227,7 @@ defmodule ServiceRadar.Automation.LaunchEnvelopes.AshStore do
     AuditEvent.record(
       %{
         grant_id: grant.id,
-        event_key: Ecto.UUID.generate(),
+        event_key: Ash.UUIDv7.generate(),
         event_type: :envelope_resolved,
         outcome: :succeeded,
         tenant_id: grant.tenant_id,

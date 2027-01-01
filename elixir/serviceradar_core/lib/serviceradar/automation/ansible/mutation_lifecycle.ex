@@ -398,7 +398,7 @@ defmodule ServiceRadar.Automation.Ansible.MutationLifecycle do
     target = value(context, :target)
     latest = latest_phase(phases)
     digest = sha256(bytes)
-    transaction_id = value(latest, :transaction_id) || Ash.UUID.generate()
+    transaction_id = value(latest, :transaction_id) || Ash.UUIDv7.generate()
     generation = (value(latest, :generation) || 0) + 1
     previous = phase_atom(value(latest, :phase))
 

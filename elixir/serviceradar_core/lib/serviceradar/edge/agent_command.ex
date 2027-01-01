@@ -247,7 +247,7 @@ defmodule ServiceRadar.Edge.AgentCommand do
   end
 
   attributes do
-    uuid_primary_key :id, source: :command_id
+    uuid_v7_primary_key :id, source: :command_id
 
     attribute :command_type, :string do
       allow_nil? false

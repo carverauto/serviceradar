@@ -45,7 +45,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
 
     Map.merge(template, %{
       "schema" => "serviceradar.producer_schedule_run.v1",
-      "invocation_id" => Ash.UUID.generate(),
+      "invocation_id" => Ash.UUIDv7.generate(),
       "action_id" => action_id,
       "plugin_assignment_id" => to_string(assignment.id),
       "plugin_package_id" => to_string(PluginAssignment.effective_package_id(assignment)),
@@ -70,7 +70,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
 
     Map.merge(template, %{
       "schema" => "serviceradar.producer_schedule_run.v1",
-      "invocation_id" => Ash.UUID.generate(),
+      "invocation_id" => Ash.UUIDv7.generate(),
       "action_id" => action_id,
       "addon_assignment_id" => to_string(assignment.id),
       "addon_package_id" => to_string(assignment.addon_package_id),

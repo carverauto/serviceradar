@@ -54,7 +54,7 @@ defmodule ServiceRadar.Identity.UserAuthEvent do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :event_type, :string do
       allow_nil? false

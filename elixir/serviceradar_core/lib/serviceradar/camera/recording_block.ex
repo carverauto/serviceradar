@@ -20,6 +20,9 @@ defmodule ServiceRadar.Camera.RecordingBlock do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     custom_indexes do
       index [:camera_source_id, :archive_published_at, :id],
         name: "camera_recording_blocks_publication_index",
@@ -230,7 +233,7 @@ defmodule ServiceRadar.Camera.RecordingBlock do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :block_key, :string,
       allow_nil?: false,

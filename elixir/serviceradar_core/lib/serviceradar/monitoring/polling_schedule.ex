@@ -257,7 +257,7 @@ defmodule ServiceRadar.Monitoring.PollingSchedule do
 
       change fn changeset, _context ->
         node_id = Ash.Changeset.get_argument(changeset, :node_id)
-        lock_token = Ash.UUID.generate()
+        lock_token = Ash.UUIDv7.generate()
 
         changeset
         |> Ash.Changeset.change_attribute(:lock_token, lock_token)

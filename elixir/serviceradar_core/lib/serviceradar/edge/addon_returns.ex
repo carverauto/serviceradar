@@ -65,7 +65,7 @@ defmodule ServiceRadar.Edge.AddonReturns do
 
   @impl true
   def handle_info(:connect, state) do
-    inbox = "_INBOX.addon_returns." <> Ecto.UUID.generate()
+    inbox = "_INBOX.addon_returns." <> Ash.UUIDv7.generate()
 
     with {:ok, conn} <- Connection.get(),
          {:ok, _} <- JetstreamConsumer.delete_durable(conn, @stream, @durable),

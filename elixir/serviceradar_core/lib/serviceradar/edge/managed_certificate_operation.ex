@@ -8,6 +8,11 @@ defmodule ServiceRadar.Edge.ManagedCertificateOperation do
   postgres do
     table "managed_certificate_operations"
     repo ServiceRadar.Repo
+
+    # Preserve committed SQL column defaults; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")],
+                       install_command_id: ~s[fragment("gen_random_uuid()")]
+
     schema "platform"
     identity_wheres_to_sql current_component: "status != 'superseded'"
 
@@ -65,8 +70,8 @@ defmodule ServiceRadar.Edge.ManagedCertificateOperation do
   end
 
   attributes do
-    uuid_primary_key :id
-    attribute :install_command_id, :uuid, allow_nil?: false, default: &Ash.UUID.generate/0
+    uuid_v7_primary_key :id
+    attribute :install_command_id, :uuid, allow_nil?: false, default: &Ash.UUIDv7.generate/0
     attribute :generation, :integer, allow_nil?: false, constraints: [min: 1], public?: true
     attribute :host_agent_id, :string, allow_nil?: false, public?: true
     attribute :partition_id, :string, allow_nil?: false, public?: true

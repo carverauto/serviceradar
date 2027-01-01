@@ -148,10 +148,10 @@ defmodule ServiceRadar.Edge.NetperfPermitSigning do
     now_unix = DateTime.to_unix(now, :second)
     duration_sec = Map.fetch!(params, :duration_sec)
     ttl_sec = Map.get(params, :ttl_seconds, max(duration_sec + 120, 300))
-    command_id = Map.get(params, :command_id) || Ecto.UUID.generate()
+    command_id = Map.get(params, :command_id) || Ash.UUIDv7.generate()
 
     claims = %{
-      permit_id: Map.get(params, :permit_id) || Ecto.UUID.generate(),
+      permit_id: Map.get(params, :permit_id) || Ash.UUIDv7.generate(),
       partition_id: Map.fetch!(params, :partition_id),
       sender_agent_id: Map.fetch!(params, :sender_agent_id),
       responder_agent_id: Map.fetch!(params, :responder_agent_id),

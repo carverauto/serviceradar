@@ -150,7 +150,7 @@ defmodule ServiceRadar.Automation.LaunchEnvelopes do
   @spec allocate(keyword()) :: {:ok, allocation()} | {:error, term()}
   def allocate(opts) do
     issued_at = opts |> Keyword.get(:now, DateTime.utc_now()) |> DateTime.truncate(:microsecond)
-    command_id = Keyword.get_lazy(opts, :command_id, &Ecto.UUID.generate/0)
+    command_id = Keyword.get_lazy(opts, :command_id, &Ash.UUIDv7.generate/0)
 
     with {:ok, command_id} <- canonical_uuid(command_id),
          {:ok, reference, verifier} <- Cipher.issue_reference(cipher_opts(opts)) do

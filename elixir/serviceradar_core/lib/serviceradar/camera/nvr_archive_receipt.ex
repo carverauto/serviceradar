@@ -42,6 +42,9 @@ defmodule ServiceRadar.Camera.NVRArchiveReceipt do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     identity_index_names archive_copy: "camera_nvr_archive_receipts_copy_index"
 
     custom_indexes do
@@ -117,7 +120,7 @@ defmodule ServiceRadar.Camera.NVRArchiveReceipt do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :storage_id, :uuid do
       allow_nil? false

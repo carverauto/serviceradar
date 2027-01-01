@@ -2156,7 +2156,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
         endpoint_host(Map.get(target, "host")) ||
           Map.get(target, "name") ||
           Map.get(target, "id") ||
-          Ecto.UUID.generate()
+          Ash.UUIDv7.generate()
 
       Map.put_new(acc, key, target)
     end)
