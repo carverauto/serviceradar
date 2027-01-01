@@ -341,7 +341,6 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         {ConsumerReconciler, config: owned},
         ServiceRadar.Edge.PipelineStats,
         {ServiceRadar.EventWriter.ConsumerLagReporter, owned},
-        ServiceRadar.EventWriter.RoutingTelemetryConsumer,
         ServiceRadar.FlowAttribution.Correlator,
         ServiceRadar.Edge.AddonRecordsStream,
         ServiceRadar.Webhooks.RecordConsumer,

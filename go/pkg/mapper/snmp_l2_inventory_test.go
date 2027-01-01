@@ -159,3 +159,20 @@ func TestBuildL2CompletedTablesPreservesPerTableCompletionAndRespectsInterruptio
 	assert.False(t, partialAll)
 	assert.Equal(t, []string{"vlans", "stp_ports"}, partialCompleted)
 }
+
+func TestBuildDot1qFdbIDToVLANsUsesLatestTimeMarkAndHandlesSVL(t *testing.T) {
+	pdus := []gosnmp.SnmpPDU{
+		// Older timeMark maps VLAN 200 -> FDB ID 3
+		{Name: oidDot1qVlanFdbID + ".100.200", Type: gosnmp.Gauge32, Value: uint32(3)},
+		// Newer timeMark updates VLAN 200 -> FDB ID 7
+		{Name: oidDot1qVlanFdbID + ".250.200", Type: gosnmp.Gauge32, Value: uint32(7)},
+		// Shared VLAN learning: VLAN 201 also maps -> FDB ID 7
+		{Name: oidDot1qVlanFdbID + ".250.201", Type: gosnmp.Gauge32, Value: uint32(7)},
+	}
+
+	mapping := buildDot1qFdbIDToVLANs(pdus)
+	assert.Equal(t, []int32{200, 201}, resolveDot1qVLANIDs(7, mapping))
+	assert.Empty(t, mapping[3])
+	// Fallback when device exposes no mapping for an FDB ID
+	assert.Equal(t, []int32{42}, resolveDot1qVLANIDs(42, mapping))
+}

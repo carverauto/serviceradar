@@ -164,7 +164,6 @@ defmodule ServiceRadar.EventWriter.ReleaseRuntimeConfigTest do
     {"METRICS", "metrics", "metrics.>"},
     {"SCAN_RESULTS", "scan_results", "scans.results.>"},
     {"MTR_RESULTS", "mtr_results", "mtr.results.>"},
-    {"ROUTING_TELEMETRY", "ROUTING_TELEMETRY", "routing.telemetry.>"},
     {"MQTT_EVENTS", "MQTT_EVENTS", "mqtt.events.>"},
     {"AVAILABILITY_TRANSITIONS", "events", "availability.transitions.>"},
     {"RUM_BEACONS", "events", "rum.beacons.>"},

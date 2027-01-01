@@ -67,7 +67,6 @@ defmodule ServiceRadar.EventWriter.Config.Subscriptions do
       metrics(profile),
       Streams.scan_results_stream(),
       Streams.mtr_results_stream(),
-      Streams.routing_telemetry_stream(),
       Streams.mqtt_events_stream(),
       Streams.availability_transitions_stream(),
       Streams.rum_beacons_stream(),

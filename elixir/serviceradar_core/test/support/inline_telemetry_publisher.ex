@@ -23,7 +23,6 @@ defmodule ServiceRadar.TestSupport.InlineTelemetryPublisher do
     "EDGE_RECORD_AUDIT" => Processors.EdgeRecord,
     "EDGE_RECORD_RECOVERY" => Processors.EdgeRecord,
     "MTR_RESULTS" => Processors.Mtr,
-    "ROUTING_TELEMETRY" => Processors.RoutingTelemetry,
     "EXPOSURE_TRANSITIONS" => Processors.ExposureTransitions,
     "EXPOSURE_DIMENSIONS" => Processors.ExposureDimensions,
     "EXPOSURE_RECOVERY" => Processors.ExposureSnapshots

@@ -12,6 +12,9 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
     dev_a = "sr:subnet-db-a-#{System.unique_integer([:positive])}"
     dev_b = "sr:subnet-db-b-#{System.unique_integer([:positive])}"
 
+    insert_device!(dev_a, "192.0.2.10", now)
+    insert_device!(dev_b, "198.51.100.5", now)
+
     rev_a = insert_config_revision!(dev_a, now)
     rev_b = insert_config_revision!(dev_b, now)
 
@@ -58,6 +61,19 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
              "192.0.2.11",
              "192.0.2.254"
            ]
+  end
+
+  defp insert_device!(device_uid, ip, ts) do
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_devices (
+        uid, ip, hostname, is_available, first_seen_time, last_seen_time, created_time, modified_time
+      )
+      VALUES ($1, $2, $1, true, $3, $3, $3, $3)
+      ON CONFLICT (uid) DO NOTHING
+      """,
+      [device_uid, ip, ts]
+    )
   end
 
   defp insert_config_revision!(device_uid, retrieved_at) do

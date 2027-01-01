@@ -4,11 +4,10 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
   alias ServiceRadar.Edge.Projectors.MapperRoutingSnapshot
   alias Serviceradar.Edge.V1.AddonRecordV1
   alias Serviceradar.Edge.V1.EdgeRecordV1
-  alias ServiceRadar.EventWriter.Config.Streams
-  alias ServiceRadar.EventWriter.Processors.RoutingTelemetry
-  alias ServiceRadar.EventWriter.RoutingTelemetryConsumer
   alias ServiceRadar.Gnmi.Presets
   alias ServiceRadar.Gnmi.SyncStatusProjector
+  alias Serviceradar.Metric.V1.MetricBatch
+  alias ServiceRadar.Routing.BfdFlapTracker
   alias ServiceRadar.Routing.BgpPeer
   alias ServiceRadar.Routing.BgpPrecedence
   alias ServiceRadar.Routing.Queries
@@ -184,215 +183,252 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert :ok =
                SnapshotIngestor.ingest_payload(Jason.encode!(snapshot),
                  repo: FakeRepo,
+                 persist_bfd_state: false,
                  publish: fn subject, body, _opts ->
-                   send(parent, {:jetstream_pub, subject, Jason.decode!(body)})
+                   decoded =
+                     if String.starts_with?(subject, "metrics.") do
+                       MetricBatch.decode(body)
+                     else
+                       Jason.decode!(body)
+                     end
+
+                   send(parent, {:jetstream_pub, subject, decoded})
                    :ok
                  end
                )
 
-      assert_receive {:jetstream_pub, "routing.telemetry.bgp", %{"peer_ip" => "198.51.100.2"}}
+      assert_receive {:jetstream_pub, "metrics.routing.bgp", %MetricBatch{} = bgp_batch}
+      assert bgp_batch.resource.device_id == "sr:edge-1"
+      assert bgp_batch.resource.target_device_ip == "198.51.100.2"
 
-      assert_receive {:jetstream_pub, "routing.telemetry.igp",
-                      %{"protocol" => "isis", "new_state" => "down"}}
+      assert_receive {:jetstream_pub, "metrics.routing.igp", %MetricBatch{} = igp_batch}
+      assert [%{name: "routing.igp.adjacency_up", points: [%{value: +0.0}]}] = igp_batch.metrics
 
-      assert_receive {:jetstream_pub, "routing.telemetry.bfd",
-                      %{"remote_ip" => "192.0.2.2", "new_state" => "down"}}
+      assert_receive {:jetstream_pub, "events.ocsf.routing.v1",
+                      %{
+                        "class_uid" => 4001,
+                        "unmapped" => %{"protocol" => "isis", "new_state" => "down"}
+                      }}
+
+      assert_receive {:jetstream_pub, "metrics.routing.bfd", %MetricBatch{} = bfd_batch}
+      assert Enum.any?(bfd_batch.metrics, &(&1.name == "routing.bfd.session_up"))
     end
   end
 
-  describe "RoutingTelemetry EventWriter stream, flap evaluator, and single-backend persistence" do
-    test "uses uppercase ROUTING_TELEMETRY stream name consistently" do
-      stream = Streams.routing_telemetry_stream()
-      assert stream.name == "ROUTING_TELEMETRY"
-      assert stream.stream_name == "ROUTING_TELEMETRY"
-      assert stream.subject == "routing.telemetry.>"
+  describe "TelemetryPublisher (telemetry-writer MetricBatch + OCSF) and BfdFlapTracker" do
+    test "uses canonical telemetry-writer subjects for metrics and OCSF events" do
+      assert TelemetryPublisher.subject("bgp") == "metrics.routing.bgp"
+      assert TelemetryPublisher.subject("igp") == "metrics.routing.igp"
+      assert TelemetryPublisher.subject("bfd") == "metrics.routing.bfd"
+      assert TelemetryPublisher.event_subject() == "events.ocsf.routing.v1"
     end
 
-    test "persists BGP samples, evaluates BFD flaps, emits OCSF events, and writes strictly to StarRocks when enabled" do
+    test "publishes BGP MetricBatch protobufs and omits absent counters" do
       parent = self()
       now = ~U[2026-12-31 12:00:00Z]
 
-      bgp_msg = %{
-        data:
-          Jason.encode!(%{
-            "event_type" => "bgp_peer_sample",
-            "device_uid" => "sr:edge-1",
-            "peer_ip" => "198.51.100.2",
-            "state" => "established",
-            "prefixes_received" => 42,
-            "updates_in" => 10,
-            "observed_at" => DateTime.to_iso8601(now)
-          })
+      sample = %{
+        "device_uid" => "sr:edge-1",
+        "peer_ip" => "198.51.100.2",
+        "state" => "established",
+        "prefixes_received" => 42,
+        "updates_in" => 10,
+        "observed_at" => DateTime.to_iso8601(now)
       }
 
-      bfd_msg = %{
-        data:
-          Jason.encode!(%{
-            "event_type" => "bfd_session_transition",
+      assert :ok =
+               TelemetryPublisher.publish_bgp_sample(sample,
+                 publish: fn subject, body, _opts ->
+                   send(parent, {:pub, subject, MetricBatch.decode(body)})
+                   :ok
+                 end
+               )
+
+      assert_receive {:pub, "metrics.routing.bgp", %MetricBatch{} = batch}
+      assert batch.schema_version == "serviceradar.metric.v1"
+      assert batch.resource.device_id == "sr:edge-1"
+      assert batch.resource.target_device_ip == "198.51.100.2"
+      assert batch.ingest_identity.source == "routing-telemetry"
+
+      names = Enum.map(batch.metrics, & &1.name)
+      assert "routing.bgp.prefixes_received" in names
+      assert "routing.bgp.updates_in" in names
+      assert "routing.bgp.session_up" in names
+      refute "routing.bgp.updates_out" in names
+      refute "routing.bgp.prefixes_advertised" in names
+
+      rx = Enum.find(batch.metrics, &(&1.name == "routing.bgp.prefixes_received"))
+      assert hd(rx.points).value == 42.0
+      assert rx.kind == :METRIC_KIND_GAUGE
+
+      upd = Enum.find(batch.metrics, &(&1.name == "routing.bgp.updates_in"))
+      assert hd(upd.points).value == 10.0
+      assert upd.kind == :METRIC_KIND_SUM
+      assert upd.temporality == :METRIC_TEMPORALITY_CUMULATIVE
+      assert upd.is_monotonic == true
+      assert upd.counter_width == 64
+    end
+
+    test "build_ocsf_routing_event emits deterministic timestamp-ordered RFC 9562 UUIDv7 ids" do
+      t1 = ~U[2026-12-31 12:00:00.000Z]
+      t2 = ~U[2026-12-31 12:00:05.000Z]
+
+      attrs = %{
+        "device_uid" => "sr:edge-1",
+        "vrf" => "default",
+        "protocol" => "bfd",
+        "interface_name" => "Ethernet1/1",
+        "local_ip" => "192.0.2.1",
+        "remote_ip" => "192.0.2.2",
+        "old_state" => "up",
+        "new_state" => "down",
+        "observed_at" => t1
+      }
+
+      ev1a = TelemetryPublisher.build_ocsf_routing_event(attrs)
+      ev1b = TelemetryPublisher.build_ocsf_routing_event(attrs)
+      ev2 = TelemetryPublisher.build_ocsf_routing_event(Map.put(attrs, "observed_at", t2))
+
+      uuid_v7_re = ~r/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      assert ev1a["id"] == ev1b["id"]
+      assert ev1a["id"] =~ uuid_v7_re
+      assert ev2["id"] =~ uuid_v7_re
+      assert ev1a["id"] < ev2["id"]
+    end
+
+    test "BfdFlapTracker evaluates flapping windows and TelemetryPublisher emits OCSF events only on transitions" do
+      parent = self()
+      now = ~U[2026-12-31 12:00:00Z]
+
+      {:ok, summary} =
+        BfdFlapTracker.record_transition(
+          %{
             "device_uid" => "sr:edge-1",
             "remote_ip" => "192.0.2.2",
             "old_state" => "up",
             "new_state" => "down",
             "transitioned" => true,
-            "transition_timestamps" => [
-              "2026-12-31T11:51:00Z",
-              "2026-12-31T11:55:00Z"
-            ],
+            "transition_timestamps" => ["2026-12-31T11:51:00Z", "2026-12-31T11:55:00Z"],
             "observed_at" => DateTime.to_iso8601(now)
-          })
-      }
-
-      {:ok, result} =
-        RoutingTelemetry.process_batch([bgp_msg, bfd_msg],
-          backend: :starrocks,
+          },
           persist_bfd_state: false,
-          now: now,
-          load_warehouse: fn dataset, rows ->
-            send(parent, {:starrocks_load, dataset, rows})
-            {:ok, %{loaded: length(rows)}}
-          end,
-          insert_cnpg_metrics: fn _rows ->
-            flunk("must not write CNPG metrics when StarRocks is active")
-          end,
-          insert_cnpg_events: fn _rows ->
-            flunk("must not write CNPG events when StarRocks is active")
-          end
+          now: now
         )
 
-      assert result.backend == :starrocks
-      assert result.flap_summary.flaps_1h == 3
-      assert result.flap_summary.is_flapping == true
-      assert result.metrics_written == 5
-      assert result.events_written == 1
+      assert summary == %{flaps_1h: 3, flaps_24h: 3, is_flapping: true}
 
-      assert_receive {:starrocks_load, :metrics, metric_rows}
-      refute Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.updates_out"))
-      refute Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.prefixes_advertised"))
-      # The default StarRocks primary key budget is 128 bytes across all three columns.
-      assert Enum.all?(metric_rows, fn row ->
-               8 + byte_size(row.gateway_id) + byte_size(row.series_key) + 2 <= 128
-             end)
+      assert :ok =
+               TelemetryPublisher.publish_bfd_transition(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "remote_ip" => "192.0.2.2",
+                   "old_state" => "up",
+                   "new_state" => "down",
+                   "transitioned" => true,
+                   "flaps_1h" => summary.flaps_1h,
+                   "is_flapping" => summary.is_flapping,
+                   "observed_at" => DateTime.to_iso8601(now)
+                 },
+                 publish: fn subject, body, _opts ->
+                   decoded =
+                     if String.starts_with?(subject, "metrics."),
+                       do: MetricBatch.decode(body),
+                       else: Jason.decode!(body)
 
-      assert length(Enum.uniq_by(metric_rows, & &1.series_key)) == length(metric_rows)
-
-      assert Enum.any?(
-               metric_rows,
-               &(&1.metric_name == "routing.bgp.prefixes_received" and &1.value == 42.0)
-             )
-
-      assert Enum.any?(
-               metric_rows,
-               &(&1.metric_name == "routing.bfd.flaps_1h" and &1.value == 3.0)
-             )
-
-      assert_receive {:starrocks_load, :events, [ocsf_event]}
-      assert ocsf_event.class_uid == 4001
-      assert ocsf_event.unmapped["is_flapping"] == true
-    end
-
-    test "a repeated BFD down sample records state without announcing another transition" do
-      sample = %{
-        "event_type" => "bfd_session_transition",
-        "device_uid" => "sr:edge-1",
-        "remote_ip" => "192.0.2.2",
-        "old_state" => "down",
-        "new_state" => "down",
-        "transitioned" => false
-      }
-
-      assert {:ok, result} =
-               RoutingTelemetry.process_message(sample,
-                 backend: :cnpg,
-                 persist_bfd_state: false,
-                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
-                 insert_cnpg_events: fn _ -> flunk("unchanged state is not a transition") end
+                   send(parent, {:pub, subject, decoded})
+                   :ok
+                 end
                )
 
-      assert result.events == []
-      assert result.flap_summary.flaps_1h == 0
+      assert_receive {:pub, "metrics.routing.bfd", %MetricBatch{} = bfd_batch}
+      flaps = Enum.find(bfd_batch.metrics, &(&1.name == "routing.bfd.flaps_1h"))
+      assert hd(flaps.points).value == 3.0
+      assert Enum.any?(flaps.tags, &(&1.key == "local_ip"))
 
-      assert Enum.any?(
-               result.metrics,
-               &(&1.metric_name == "routing.bfd.session_up" and &1.value == 0)
-             )
+      assert_receive {:pub, "events.ocsf.routing.v1", ocsf_event}
+      assert ocsf_event["class_uid"] == 4001
+      assert ocsf_event["severity_id"] == 4
+      assert ocsf_event["unmapped"]["is_flapping"] == true
+
+      # Repeated down sample records metric without emitting another OCSF transition event
+      assert :ok =
+               TelemetryPublisher.publish_bfd_transition(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "remote_ip" => "192.0.2.2",
+                   "old_state" => "down",
+                   "new_state" => "down",
+                   "transitioned" => false,
+                   "observed_at" => DateTime.to_iso8601(now)
+                 },
+                 publish: fn subject, _body, _opts ->
+                   send(parent, {:repeat_pub, subject})
+                   :ok
+                 end
+               )
+
+      assert_receive {:repeat_pub, "metrics.routing.bfd"}
+      refute_receive {:repeat_pub, "events.ocsf.routing.v1"}
     end
 
-    test "writes strictly to CNPG when StarRocks is disabled" do
+    test "publishes IGP adjacency metric and OCSF event on down transition" do
       parent = self()
       now = ~U[2026-12-31 12:00:00Z]
 
-      {:ok, result} =
-        RoutingTelemetry.process_message(
-          %{
-            "event_type" => "igp_adjacency_transition",
-            "protocol" => "isis",
-            "device_uid" => "sr:core-1",
-            "interface_name" => "Ethernet1/1",
-            "neighbor_id" => "192.0.2.2",
-            "old_state" => "up",
-            "new_state" => "down",
-            "observed_at" => now
-          },
-          backend: :cnpg,
-          load_warehouse: fn _, _ -> flunk("must not load StarRocks when CNPG is active") end,
-          insert_cnpg_metrics: fn rows ->
-            send(parent, {:cnpg_metrics, rows})
-            {:ok, length(rows)}
-          end,
-          insert_cnpg_events: fn rows ->
-            send(parent, {:cnpg_events, rows})
-            {:ok, length(rows)}
-          end
-        )
+      assert :ok =
+               TelemetryPublisher.publish_igp_transition(
+                 %{
+                   "protocol" => "isis",
+                   "device_uid" => "sr:core-1",
+                   "interface_name" => "Ethernet1/1",
+                   "neighbor_id" => "192.0.2.2",
+                   "old_state" => "up",
+                   "new_state" => "down",
+                   "observed_at" => now
+                 },
+                 publish: fn subject, body, _opts ->
+                   decoded =
+                     if String.starts_with?(subject, "metrics."),
+                       do: MetricBatch.decode(body),
+                       else: Jason.decode!(body)
 
-      assert result.backend == :cnpg
-      assert_receive {:cnpg_metrics, [%{metric_name: "routing.igp.adjacency_up", value: 0.0}]}
-      assert_receive {:cnpg_events, [%{class_uid: 4001, severity_id: 4}]}
+                   send(parent, {:igp_pub, subject, decoded})
+                   :ok
+                 end
+               )
+
+      assert_receive {:igp_pub, "metrics.routing.igp",
+                      %MetricBatch{
+                        metrics: [%{name: "routing.igp.adjacency_up", points: [%{value: +0.0}]}]
+                      }}
+
+      assert_receive {:igp_pub, "events.ocsf.routing.v1",
+                      %{
+                        "class_uid" => 4001,
+                        "severity_id" => 4,
+                        "log_name" => "events.ocsf.routing.v1"
+                      }}
     end
 
-    test "propagates BFD history read failures and missing-row updates as batch errors" do
+    test "BfdFlapTracker propagates history read failures and missing-row updates as errors" do
       now = ~U[2026-12-31 12:00:00Z]
 
-      bfd_msg = %{
-        data:
-          Jason.encode!(%{
-            "event_type" => "bfd_session_transition",
-            "device_uid" => "sr:edge-1",
-            "vrf" => "default",
-            "local_ip" => "192.0.2.1",
-            "remote_ip" => "192.0.2.2",
-            "interface_name" => "Ethernet1/1",
-            "old_state" => "up",
-            "new_state" => "down",
-            "observed_at" => DateTime.to_iso8601(now)
-          })
+      attrs = %{
+        "device_uid" => "sr:edge-1",
+        "vrf" => "default",
+        "local_ip" => "192.0.2.1",
+        "remote_ip" => "192.0.2.2",
+        "interface_name" => "Ethernet1/1",
+        "old_state" => "up",
+        "new_state" => "down",
+        "observed_at" => DateTime.to_iso8601(now)
       }
 
       assert {:error, {:bfd_history_read_failed, :db_timeout}} =
-               RoutingTelemetry.process_batch([bfd_msg],
-                 backend: :cnpg,
-                 repo: FailingHistoryRepo,
-                 now: now,
-                 insert_cnpg_metrics: fn _ ->
-                   flunk("must not write metrics after history read error")
-                 end,
-                 insert_cnpg_events: fn _ ->
-                   flunk("must not write events after history read error")
-                 end
-               )
+               BfdFlapTracker.record_transition(attrs, repo: FailingHistoryRepo, now: now)
 
       assert {:error, :bfd_session_not_found} =
-               RoutingTelemetry.process_batch([bfd_msg],
-                 backend: :cnpg,
-                 repo: MissingRowUpdateRepo,
-                 now: now,
-                 insert_cnpg_metrics: fn _ ->
-                   flunk("must not write metrics after missing session update")
-                 end,
-                 insert_cnpg_events: fn _ ->
-                   flunk("must not write events after missing session update")
-                 end
-               )
+               BfdFlapTracker.record_transition(attrs, repo: MissingRowUpdateRepo, now: now)
     end
 
     test "gNMI routing_control_plane preset defines required BGP, IS-IS, OSPF, and BFD subscriptions and mappings" do
@@ -402,19 +438,20 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       mappings_by_path = Map.new(preset.metric_mappings, &{&1["gnmi_path_pattern"], &1})
 
       expected_metrics = [
-        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/received",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/received",
          "gnmi.routing.bgp.prefixes_received"},
-        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/sent",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/sent",
          "gnmi.routing.bgp.prefixes_sent"},
-        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/received/UPDATE",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
          "gnmi.routing.bgp.updates_received"},
-        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/sent/UPDATE",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
          "gnmi.routing.bgp.updates_sent"},
-        {"/network-instances/network-instance/protocols/protocol/isis/interfaces/interface/levels/level/adjacencies/adjacency/state/count",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
          "gnmi.routing.isis.adjacency_count"},
-        {"/network-instances/network-instance/protocols/protocol/ospfv2/areas/area/interfaces/interface/neighbors/neighbor/state/count",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
          "gnmi.routing.ospf.neighbor_count"},
-        {"/bfd/interfaces/interface/peers/peer/state/session-up", "gnmi.routing.bfd.session_up"}
+        {"/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
+         "gnmi.routing.bfd.session_up"}
       ]
 
       for {path, metric_name} <- expected_metrics do
@@ -426,13 +463,14 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       end
 
       expected_events = [
-        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
          "bgp_session_state"},
-        {"/network-instances/network-instance/protocols/protocol/isis/interfaces/interface/levels/level/adjacencies/adjacency/state/adjacency-state",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/adjacency-state",
          "isis_adjacency_state"},
-        {"/network-instances/network-instance/protocols/protocol/ospfv2/areas/area/interfaces/interface/neighbors/neighbor/state/adjacency-state",
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
          "ospf_neighbor_state"},
-        {"/bfd/interfaces/interface/peers/peer/state/session-state", "bfd_session_state"}
+        {"/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
+         "bfd_session_state"}
       ]
 
       for {path, event_kind} <- expected_events do
@@ -725,6 +763,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert :ok =
                SnapshotIngestor.ingest_gnmi_event(parsed_bfd,
                  repo: FakeRepo,
+                 persist_bfd_state: false,
                  publish: fn _, _, _ -> :ok end
                )
 
@@ -753,7 +792,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  },
                  repo: FakeRepo,
                  publish: fn _subject, body, _opts ->
-                   send(parent, {:gnmi_bgp_sample, Jason.decode!(body)})
+                   send(parent, {:gnmi_bgp_sample, MetricBatch.decode(body)})
                    :ok
                  end
                )
@@ -762,38 +801,35 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert Enum.at(upsert_params, 11) == nil
       assert Enum.at(upsert_params, 14) == nil
 
-      assert_receive {:gnmi_bgp_sample, sample}
-      assert sample["vrf"] == "64500:10"
-      refute Map.has_key?(sample, "prefixes_received")
-      refute Map.has_key?(sample, "updates_in")
+      assert_receive {:gnmi_bgp_sample, %MetricBatch{} = sample_batch}
+      assert Enum.map(sample_batch.metrics, & &1.name) == ["routing.bgp.session_up"]
+      [session_metric] = sample_batch.metrics
+      assert Enum.find(session_metric.tags, &(&1.key == "vrf")).value == "64500:10"
 
       # Processing state-only BMP sample emits only routing.bgp.session_up with canonical VRF
       assert BgpPrecedence.bmp_vrf("64500:10") == "64500:10"
       assert BgpPrecedence.bmp_vrf("0:0") == "default"
 
-      {:ok, bmp_res} =
-        RoutingTelemetry.process_message(
-          %{
-            "event_type" => "bgp_peer_sample",
-            "device_uid" => "sr:edge-1",
-            "vrf" => "64500:10",
-            "peer_ip" => "198.51.100.2",
-            "state" => "established",
-            "source" => "bmp",
-            "observed_at" => now
-          },
-          backend: :cnpg,
-          insert_cnpg_metrics: fn rows ->
-            send(parent, {:bmp_metric_rows, rows})
-            {:ok, length(rows)}
-          end,
-          insert_cnpg_events: fn _ -> {:ok, 0} end
-        )
+      assert :ok =
+               TelemetryPublisher.publish_bgp_sample(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "vrf" => "64500:10",
+                   "peer_ip" => "198.51.100.2",
+                   "state" => "established",
+                   "source" => "bmp",
+                   "observed_at" => now
+                 },
+                 publish: fn subject, body, _opts ->
+                   send(parent, {:bmp_metric_batch, subject, MetricBatch.decode(body)})
+                   :ok
+                 end
+               )
 
-      assert bmp_res.metrics_written == 1
+      assert_receive {:bmp_metric_batch, "metrics.routing.bgp",
+                      %MetricBatch{metrics: [%{name: "routing.bgp.session_up", tags: bmp_tags}]}}
 
-      assert_receive {:bmp_metric_rows,
-                      [%{metric_name: "routing.bgp.session_up", tags: %{"vrf" => "64500:10"}}]}
+      assert Enum.find(bmp_tags, &(&1.key == "vrf")).value == "64500:10"
 
       # list_bgp_peers enriches state-only peers with latest measured gNMI prefix/update/AFI counters per VRF
       Process.put(:fake_routing_all_fn, fn _query ->
@@ -887,28 +923,6 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert Map.get(sparklines, {"sr:edge-1", "64500:20", "198.51.100.2"}) == [99.0]
     end
 
-    test "RoutingTelemetryConsumer ignores stale pull timeouts and clears active timer on matching timeout" do
-      active_id = make_ref()
-      stale_id = make_ref()
-
-      state = %RoutingTelemetryConsumer{
-        connected: true,
-        pull_inflight: 64,
-        pull_id: active_id
-      }
-
-      assert {:noreply, ^state} =
-               RoutingTelemetryConsumer.handle_info({:pull_timeout, stale_id}, state)
-
-      assert {:noreply, next} =
-               RoutingTelemetryConsumer.handle_info({:pull_timeout, active_id}, state)
-
-      assert next.pull_inflight == 0
-      assert next.pull_id == nil
-      assert is_reference(next.timer_ref)
-      Process.cancel_timer(next.timer_ref)
-    end
-
     test "SyncStatusProjector routes gNMI 4001 BGP transition events to SnapshotIngestor" do
       parent = self()
       observed_at = ~U[2026-12-31 12:00:00.000Z]
@@ -952,11 +966,10 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert Queries.mac_fdb_utilization_pct(1200, 1000) == 100.0
     end
 
-    test "IGP metric identity distinguishes L1 and L2 adjacencies on the same neighbor and interface in CNPG and StarRocks" do
+    test "IGP metric tags distinguish L1 and L2 adjacencies on the same neighbor and interface" do
       observed_at = ~U[2026-12-31 12:00:00Z]
 
       l1 = %{
-        "event_type" => "igp_adjacency_transition",
         "device_uid" => "sr:core-1",
         "protocol" => "isis",
         "level_or_area" => "L1",
@@ -969,39 +982,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       l2 = Map.put(l1, "level_or_area", "L2")
 
-      assert {:ok, cnpg_res} =
-               RoutingTelemetry.process_batch(
-                 [%{data: Jason.encode!(l1)}, %{data: Jason.encode!(l2)}],
-                 backend: :cnpg,
-                 repo: FakeRepo,
-                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
-                 insert_cnpg_events: fn rows -> {:ok, length(rows)} end
-               )
+      %MetricBatch{metrics: [m1]} = TelemetryPublisher.build_igp_metric_batch(l1)
+      %MetricBatch{metrics: [m2]} = TelemetryPublisher.build_igp_metric_batch(l2)
 
-      [m1, m2] = cnpg_res.metrics
-      assert m1.tags["level_or_area"] == "L1"
-      assert m2.tags["level_or_area"] == "L2"
-      assert m1.series_key != m2.series_key
-
-      parent = self()
-
-      assert {:ok, _sr_res} =
-               RoutingTelemetry.process_batch(
-                 [%{data: Jason.encode!(l1)}, %{data: Jason.encode!(l2)}],
-                 backend: :starrocks,
-                 repo: FakeRepo,
-                 load_warehouse: fn
-                   :metrics, rows ->
-                     send(parent, {:sr_metrics, rows})
-                     {:ok, %{loaded: length(rows)}}
-
-                   :events, rows ->
-                     {:ok, %{loaded: length(rows)}}
-                 end
-               )
-
-      assert_receive {:sr_metrics, [sr1, sr2]}
-      assert sr1.series_key != sr2.series_key
+      assert Enum.find(m1.tags, &(&1.key == "level_or_area")).value == "L1"
+      assert Enum.find(m2.tags, &(&1.key == "level_or_area")).value == "L2"
+      assert m1.tags != m2.tags
     end
 
     test "BFD 24-hour flap counting does not truncate active-window transitions at 256" do
@@ -1012,8 +998,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
           DateTime.shift(now, minute: -i * 5)
         end
 
-      payload = %{
-        "event_type" => "bfd_session_transition",
+      attrs = %{
         "device_uid" => "sr:edge-1",
         "vrf" => "default",
         "local_ip" => "192.0.2.1",
@@ -1036,17 +1021,11 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         {:ok, %{num_rows: 1, rows: [], columns: []}}
       end)
 
-      assert {:ok, res} =
-               RoutingTelemetry.process_message(payload,
-                 backend: :cnpg,
-                 repo: FakeRepo,
-                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
-                 insert_cnpg_events: fn rows -> {:ok, length(rows)} end
-               )
+      assert {:ok, summary} = BfdFlapTracker.record_transition(attrs, repo: FakeRepo)
 
-      assert res.flap_summary.flaps_24h == 288
-      assert res.flap_summary.flaps_1h == 13
-      assert res.flap_summary.is_flapping
+      assert summary.flaps_24h == 288
+      assert summary.flaps_1h == 13
+      assert summary.is_flapping
 
       assert_receive {:bfd_update, params}
       assert Enum.at(params, 6) == 288
@@ -1055,7 +1034,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       Process.delete(:fake_routing_query_fn)
     end
 
-    test "bfd_health_summary scopes by device/flapping filters and bfd_session_timelines keys per session across CNPG and StarRocks" do
+    test "bfd_health_summary scopes by device/flapping filters and bfd_session_timelines keys per 5-tuple session across CNPG and StarRocks" do
       parent = self()
 
       Process.put(:fake_routing_query_fn, fn sql, params ->
@@ -1066,13 +1045,14 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
               sql =~ "LEFT JOIN platform.ocsf_devices" ->
             {:ok, %{rows: [["EOS", 1, 0, 1, 1, 5, 14]]}}
 
-          sql =~ "GROUP BY 1, 2, 3, 4" ->
+          sql =~ "GROUP BY 1, 2, 3, 4, 5" ->
             {:ok,
              %{
                rows: [
                  [
                    "sr:edge-1",
                    "default",
+                   "192.0.2.1",
                    "192.0.2.2",
                    "Ethernet1/1",
                    2,
@@ -1086,10 +1066,11 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                    22
                  ],
                  [
-                   "sr:edge-2",
+                   "sr:edge-1",
                    "default",
-                   "192.0.2.9",
-                   "Ethernet1/2",
+                   "192.0.2.10",
+                   "192.0.2.2",
+                   "Ethernet1/1",
                    60,
                    0,
                    0,
@@ -1132,11 +1113,20 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert os_sql =~ "s.is_flapping = $2"
       assert_receive {:bfd_sql, period_sql, ["sr:edge-1", true]}
       assert period_sql =~ "EXISTS"
+      assert period_sql =~ "local_ip"
 
       sessions = [
         %{
           device_uid: "sr:edge-1",
           vrf: "default",
+          local_ip: "192.0.2.1",
+          remote_ip: "192.0.2.2",
+          interface_name: "Ethernet1/1"
+        },
+        %{
+          device_uid: "sr:edge-1",
+          vrf: "default",
+          local_ip: "192.0.2.10",
           remote_ip: "192.0.2.2",
           interface_name: "Ethernet1/1"
         }
@@ -1145,19 +1135,27 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       cnpg_timelines =
         Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
 
-      key = {"sr:edge-1", "default", "192.0.2.2", "Ethernet1/1"}
+      key_a = {"sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"}
+      key_b = {"sr:edge-1", "default", "192.0.2.10", "192.0.2.2", "Ethernet1/1"}
 
-      assert Map.fetch!(cnpg_timelines, key) == [
+      assert Map.fetch!(cnpg_timelines, key_a) == [
                %{period: "1h", up: 2, down: 4, flaps: 5},
                %{period: "24h", up: 10, down: 20, flaps: 14},
                %{period: "7d", up: 100, down: 40, flaps: 22}
+             ]
+
+      assert Map.fetch!(cnpg_timelines, key_b) == [
+               %{period: "1h", up: 60, down: 0, flaps: 0},
+               %{period: "24h", up: 1440, down: 0, flaps: 0},
+               %{period: "7d", up: 10_000, down: 0, flaps: 0}
              ]
 
       sr_timelines =
         Queries.bfd_session_timelines(sessions,
           telemetry_backend: :starrocks,
           warehouse_query: fn sql ->
-            assert sql =~ "GROUP BY 1, 2, 3, 4"
+            assert sql =~ "GROUP BY 1, 2, 3, 4, 5"
+            assert sql =~ "$.local_ip"
             assert sql =~ "'sr:edge-1'"
 
             {:ok,
@@ -1166,6 +1164,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  [
                    "sr:edge-1",
                    "default",
+                   "192.0.2.1",
                    "192.0.2.2",
                    "Ethernet1/1",
                    3,
@@ -1183,7 +1182,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
           end
         )
 
-      assert Map.fetch!(sr_timelines, key) == [
+      assert Map.fetch!(sr_timelines, key_a) == [
                %{period: "1h", up: 3, down: 1, flaps: 2},
                %{period: "24h", up: 12, down: 8, flaps: 6},
                %{period: "7d", up: 80, down: 12, flaps: 9}
