@@ -102,8 +102,6 @@ defmodule ServiceRadar.Inventory.HardwareResource do
     computed_pct =
       if is_number(used) and is_number(limit) and limit > 0 do
         Float.round(used / limit * 100.0, 2)
-      else
-        nil
       end
 
     status =

@@ -118,7 +118,9 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
 
       # JetStream deduplicates across the whole stream, including different subjects.
       id =
-        if map_size(groups) == 1, do: batch.ingress_id, else: batch.ingress_id <> ":" <> destination
+        if map_size(groups) == 1,
+          do: batch.ingress_id,
+          else: batch.ingress_id <> ":" <> destination
 
       case JetStreamPublish.publish(destination, MetricBatch.encode(part), [msg_id: id] ++ opts) do
         :ok -> {:cont, :ok}

@@ -143,7 +143,7 @@ func buildMapperHardwareMetricResults(envelopes []mapper.HardwareMetricEnvelope)
 		dataType := "gauge"
 		if env.ValueMissing {
 			value = "unknown"
-			rawValue = "unknown"
+			rawValue = value
 			dataType = "string"
 			meta["utilization_known"] = "false"
 		}

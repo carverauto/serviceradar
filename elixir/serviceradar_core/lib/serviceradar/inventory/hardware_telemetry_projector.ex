@@ -858,8 +858,6 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
               utilization_pct =
                 if known_util? and is_number(used) and is_number(limit_value) and limit_value > 0 do
                   parse_float(meta["raw_value"]) || parse_float(row[:value])
-                else
-                  nil
                 end
 
               res = %{
