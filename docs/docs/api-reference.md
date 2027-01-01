@@ -501,11 +501,17 @@ sessions. The top-level `summary` still covers the fleet. Its `totals` and
 `by_os` count current sessions. In `periods`, `up` and `down` count telemetry
 samples and `flaps` counts recorded state transitions over the last hour,
 24 hours and seven days. One session can contribute many samples.
+Each session in `data` includes a `timeline` with the same counters for
+that session over `1h`, `24h` and `7d`.
 
 Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
 paths accept `cidr` for a single prefix. Without `cidr`, `limit` and `offset`
 page through distinct networks after normalization. Host details are bounded,
 so the utilization counts can exceed the number of hosts listed.
+Routing peers contribute to utilization and `routing_count` even when
+`routing_entries` is empty. Viewing peer details also requires the routing
+permission and, for narrowly scoped clients, the routing scope listed above.
+
 A nonempty `trace` takes precedence
 and returns `arp_entries` and `switchports`, for example
 `GET /api/v1/subnets/explore?trace=192.0.2.10`.

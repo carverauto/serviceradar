@@ -287,6 +287,13 @@ incomplete-run population guard and conflicting-identity refusal apply. A
 sync page the spool refuses fails its run. The projection rules are the
 discovery projectors under `ServiceRadar.Edge.Projectors`.
 
+Mapper sends switching inventory and routing state as separate per-device
+[snapshot records](./durable-edge-records.md#supported-data-families).
+If the discovery spool temporarily refuses a snapshot, the agent retries
+that generation before reading newer snapshots of the same kind. Core routes
+the payloads to `L2Inventory.SnapshotStore` and `Routing.SnapshotIngestor`,
+respectively.
+
 Workload identity snapshots ride the
 `serviceradar.workload_identity.snapshot` contract. The agent holds at most one
 built snapshot until the spool admits all of its records, and spools the file
