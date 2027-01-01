@@ -54,6 +54,10 @@ and broadcast addresses are excluded for prefixes through `/30`. All addresses
 count as usable for IPv4 `/31` and `/32` and for IPv6. An unobserved address
 may still be in use. Trace an IP or MAC to see matching neighbor
 records and the VLANs and switchports listed for that MAC in the FDB.
+An IPv6 link-local address can match multiple neighbors on the same device.
+In the [trace API response](./api-reference.md#routing-and-switching-inventory),
+check `if_name` and `vrf` in each `arp_entries` record before tracing the
+corresponding MAC to a switchport.
 
 ### Polling a Mapper job
 

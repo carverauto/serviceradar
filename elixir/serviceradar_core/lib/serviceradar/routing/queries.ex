@@ -153,9 +153,8 @@ defmodule ServiceRadar.Routing.Queries do
   defdelegate empty_bfd_periods(), to: BfdTelemetry
 
   @doc """
-  Returns multi-period (`1h`, `24h`, `7d`) session-state timelines keyed by
-  `{device_uid, vrf, remote_ip, interface_name}` from the active telemetry
-  backend (`:starrocks` or `:cnpg`).
+  Returns session-state timelines (`1h`, `24h`, `7d`) from the active telemetry
+  backend (`:starrocks` or `:cnpg`), keyed by the result of `bfd_session_key/1`.
   """
   defdelegate bfd_session_timelines(sessions, opts \\ []), to: BfdTelemetry
 
