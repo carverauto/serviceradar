@@ -197,9 +197,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
     with {:ok, _actor} <- authorize(conn, "accounting.view"),
          {:ok, start_dt, end_dt} <- parse_window(params),
          {:ok, data} <-
-           TrafficService.dual_axis_interface_series(uid, start_dt, end_dt,
-             device_uid: device_uid
-           ) do
+           TrafficService.dual_axis_interface_series(uid, start_dt, end_dt, device_uid: device_uid) do
       json(conn, %{"data" => data})
     else
       error -> render_error(conn, error)
@@ -337,8 +335,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
     end
   end
 
-  defp parse_optional_datetime(_raw, _default, field),
-    do: {:error, {:invalid, "invalid #{field} ISO-8601 timestamp"}}
+  defp parse_optional_datetime(_raw, _default, field), do: {:error, {:invalid, "invalid #{field} ISO-8601 timestamp"}}
 
   defp render_error(conn, {:error, :unauthorized}),
     do: conn |> put_status(:unauthorized) |> json(%{"error" => "unauthorized"})

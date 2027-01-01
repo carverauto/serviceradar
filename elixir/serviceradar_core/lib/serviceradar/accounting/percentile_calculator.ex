@@ -580,7 +580,9 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
           """
       end
 
-    elapsed = "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
+    elapsed =
+      "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
+
     rate_expr = MetricConsumers.counter_rate_sql(elapsed)
     in_list = Enum.map_join(@in_octet_metrics, ", ", &"'#{&1}'")
     out_list = Enum.map_join(@out_octet_metrics, ", ", &"'#{&1}'")

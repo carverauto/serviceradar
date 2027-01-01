@@ -243,7 +243,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
       when is_binary(interface_uid) do
     with :ok <- validate_positive_window(start_dt, end_dt),
          {:ok, device_uid} <- require_device_uid(Keyword.get(opts, :device_uid)),
-         {:ok, points} <- fetch_dual_axis_points(device_uid, interface_uid, start_dt, end_dt, opts) do
+         {:ok, points} <-
+           fetch_dual_axis_points(device_uid, interface_uid, start_dt, end_dt, opts) do
       {:ok,
        %{
          device_uid: device_uid,
@@ -723,7 +724,9 @@ defmodule ServiceRadar.Accounting.TrafficService do
           query_fn.(sql)
 
         :cnpg ->
-          elapsed = "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
+          elapsed =
+            "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
+
           rate_expr = MetricConsumers.counter_rate_sql(elapsed)
 
           sql = """

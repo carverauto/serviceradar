@@ -872,9 +872,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
     start_dt = DateTime.shift(end_dt, day: -1)
     selected = %{device_uid: device_uid, interface_uid: interface_uid}
 
-    case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt,
-           device_uid: device_uid
-         ) do
+    case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt, device_uid: device_uid) do
       {:ok, dual} ->
         socket
         |> assign(:selected_interface, selected)
@@ -925,8 +923,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
 
   defp stacked_link_layers(%{series: [], links: _}), do: []
 
-  defp stacked_link_layers(%{series: combined_series, links: links})
-       when is_list(combined_series) and is_list(links) do
+  defp stacked_link_layers(%{series: combined_series, links: links}) when is_list(combined_series) and is_list(links) do
     buckets = Enum.map(combined_series, & &1.bucket_start)
     count = length(buckets)
 

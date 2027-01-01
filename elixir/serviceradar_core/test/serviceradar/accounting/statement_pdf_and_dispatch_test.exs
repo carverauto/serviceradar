@@ -193,7 +193,9 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     assert {:error, :invalid_recipient_email} =
              StatementDispatch.validate_recipients(["ok@example.net", "   "])
 
-    assert {:error, :invalid_notes} = StatementDispatch.validate_notes(%{"unexpected" => "object"})
+    assert {:error, :invalid_notes} =
+             StatementDispatch.validate_notes(%{"unexpected" => "object"})
+
     assert {:error, :invalid_notes} = StatementDispatch.validate_notes(["list"])
     assert {:ok, ""} = StatementDispatch.validate_notes(nil)
     assert {:ok, "ok"} = StatementDispatch.validate_notes("  ok  ")

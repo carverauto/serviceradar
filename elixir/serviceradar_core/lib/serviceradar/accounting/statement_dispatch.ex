@@ -53,7 +53,8 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
     with {:ok, clean_recipients} <- validate_recipients(recipients),
          {:ok, notes} <- validate_notes(Keyword.get(opts, :notes)),
          {:ok, pdf_bytes, filename} <- fetch_statement_pdf(period, opts),
-         :ok <- deliver_to_recipients(period, clean_recipients, filename, pdf_bytes, notes, mailer_fn),
+         :ok <-
+           deliver_to_recipients(period, clean_recipients, filename, pdf_bytes, notes, mailer_fn),
          :ok <- record_dispatch_fn.(period, now, actor) do
       audit = %{
         period_id: period.id,
@@ -99,18 +100,16 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
       true ->
         trimmed = Enum.map(recipients, &String.trim/1)
 
-        cond do
-          Enum.any?(trimmed, &(&1 == "" or invalid_email?(&1))) ->
-            {:error, :invalid_recipient_email}
+        if Enum.any?(trimmed, &(&1 == "" or invalid_email?(&1))) do
+          {:error, :invalid_recipient_email}
+        else
+          cleaned = Enum.uniq(trimmed)
 
-          true ->
-            cleaned = Enum.uniq(trimmed)
-
-            if length(cleaned) > @max_recipients do
-              {:error, :too_many_recipients}
-            else
-              {:ok, cleaned}
-            end
+          if length(cleaned) > @max_recipients do
+            {:error, :too_many_recipients}
+          else
+            {:ok, cleaned}
+          end
         end
     end
   end

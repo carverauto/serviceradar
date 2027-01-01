@@ -275,7 +275,10 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
                cnpg_query_fn: fn sql, params ->
                  assert sql =~ "device_id = $1"
                  assert sql =~ "tags->>'interface_uid' = $2"
-                 assert sql =~ "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)"
+
+                 assert sql =~
+                          "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)"
+
                  assert sql =~ "previous_reset_anchor"
                  assert Enum.at(params, 0) == "rtr-1.example.net"
                  assert Enum.at(params, 1) == "eth0"
@@ -318,8 +321,18 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
 
   test "aggregate_backbone aligns per-link Now to the latest common bucket" do
     samples = [
-      %{timestamp: @base_unix, port_key: "core-a:et1", in_bps: 1_000_000_000, out_bps: 200_000_000},
-      %{timestamp: @base_unix + 300, port_key: "core-b:et1", in_bps: 2_000_000_000, out_bps: 400_000_000}
+      %{
+        timestamp: @base_unix,
+        port_key: "core-a:et1",
+        in_bps: 1_000_000_000,
+        out_bps: 200_000_000
+      },
+      %{
+        timestamp: @base_unix + 300,
+        port_key: "core-b:et1",
+        in_bps: 2_000_000_000,
+        out_bps: 400_000_000
+      }
     ]
 
     agg =
