@@ -117,6 +117,80 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteNatsLeafAddonTest do
            }
   end
 
+  test "site_to_json/2 projects string-encoded protobuf details and drives display_state/1" do
+    for {raw_js, raw_upstream, expected_js, expected_upstream, expected_state} <- [
+          {"true", "true", true, true, {"Running", "success"}},
+          {" TRUE ", " False ", true, false, {"Running (Upstream Disconnected)", "warning"}},
+          {"false", "true", false, true, {"Degraded", "warning"}}
+        ] do
+      status = %AddonStatus{
+        agent_uid: "agent-edge-alpha",
+        addon_id: "nats-leaf",
+        state: "running",
+        active: true,
+        version: "0.1.1",
+        arch: "amd64",
+        restart_count: 0,
+        details: %{
+          "jetstream_ready" => raw_js,
+          "upstream_connected" => raw_upstream,
+          "store_dir" => "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+          "file_store_bytes" => " 10485760 ",
+          "store_dir_bytes" => "12582912",
+          "memory_store_bytes" => "0",
+          "leaf_remotes" => "1"
+        },
+        last_health_at: ~U[2026-01-02 03:04:05Z],
+        reported_at: ~U[2026-01-02 03:04:05Z]
+      }
+
+      payload = EdgeSiteController.site_to_json(@site, status)
+
+      assert payload.nats_leaf_addon.jetstream_ready === expected_js
+      assert payload.nats_leaf_addon.upstream_connected === expected_upstream
+      assert payload.nats_leaf_addon.file_store_bytes === 10_485_760
+      assert payload.nats_leaf_addon.store_dir_bytes === 12_582_912
+      assert payload.nats_leaf_addon.memory_store_bytes === 0
+      assert payload.nats_leaf_addon.leaf_remotes === 1
+      assert NatsLeafAddonStatus.display_state(payload.nats_leaf_addon) == expected_state
+    end
+  end
+
+  test "project/1 returns nil for invalid or oversized string-encoded details" do
+    oversized = String.duplicate("9", 21)
+
+    for {bad_bool, bad_int} <- [
+          {"yes", "-1"},
+          {"1", "12.5"},
+          {"", "100abc"},
+          {"enabled", oversized}
+        ] do
+      projected =
+        NatsLeafAddonStatus.project(%AddonStatus{
+          agent_uid: "agent-edge-alpha",
+          addon_id: "nats-leaf",
+          state: "running",
+          active: true,
+          details: %{
+            "jetstream_ready" => bad_bool,
+            "upstream_connected" => bad_bool,
+            "file_store_bytes" => bad_int,
+            "store_dir_bytes" => bad_int,
+            "memory_store_bytes" => bad_int,
+            "leaf_remotes" => bad_int
+          }
+        })
+
+      assert projected.jetstream_ready == nil
+      assert projected.upstream_connected == nil
+      assert projected.file_store_bytes == nil
+      assert projected.store_dir_bytes == nil
+      assert projected.memory_store_bytes == nil
+      assert projected.leaf_remotes == nil
+      assert NatsLeafAddonStatus.display_state(projected) == {"Running", "success"}
+    end
+  end
+
   test "NatsLeafAddonStatus.format_bytes/1 formats storage usage compactly" do
     assert NatsLeafAddonStatus.format_bytes(nil) == "—"
     assert NatsLeafAddonStatus.format_bytes(0) == "0 B"
