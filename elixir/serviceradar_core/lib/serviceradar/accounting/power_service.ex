@@ -269,10 +269,12 @@ defmodule ServiceRadar.Accounting.PowerService do
   Aggregates kWh energy, peak kW demand, and phase imbalance from 5-minute
   power samples.
 
-  Within each 5-minute bucket, multiple polls from the same meter (`meter_key`
-  or `device_id`) are averaged to prevent poll-rate inflation, then distinct
-  meters in the same bucket are summed. Explicit cumulative energy deltas
-  (`:kwh_delta`) are summed directly across buckets when supplied.
+  Within each bucket, demand derived from cumulative energy readings is
+  weighted by the seconds each interval covers. This keeps short intervals
+  from skewing peak demand when polls are unevenly spaced. Direct kW polls
+  use the arithmetic mean per meter. The bucket sums demand across meters
+  and uses each meter's energy deltas when available, otherwise estimating
+  energy from its mean demand over five minutes.
   """
   @spec compute_power_period([map()], Decimal.t() | number(), keyword()) :: map()
   def compute_power_period(samples, commitment_kw, opts \\ []) when is_list(samples) do
