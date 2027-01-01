@@ -55,6 +55,7 @@ For `mix serviceradar.db.migrate`, `ServiceRadar.HTTP.EgressClient`, and LiveVie
 ## Iron Laws
 
 - **Ecto**: never use `:float` for money. Always pin values with `^` in queries. Use separate queries for `has_many`, `JOIN` for `belongs_to`.
+- **UUIDv7**: use `uuid_v7_primary_key :id` on new Ash resources, `Ash.UUIDv7.generate()` / `Ash.UUIDv7.bingenerate()` in Elixir (never `Ecto.UUID.generate()` for new IDs), `fragment("uuidv7()")` for PG 18 migration defaults, and deterministic RFC 9562 UUIDv7 (`48-bit timestamp_ms || SHA-256(seed)[0..10]` with version `7` + RFC 9562 variant, matching `rust/telemetry-writer/src/transforms/ids.rs`) for retryable JetStream/OCSF event IDs.
 - **Oban**: jobs must be idempotent. Args use string keys. Never store structs in args.
 - **Security**: no `String.to_atom/1` with user input. Authorize in every LiveView `handle_event`. Never use `raw/1` with untrusted content.
 - **OTP**: no process without a runtime reason. Supervise all long-lived processes.

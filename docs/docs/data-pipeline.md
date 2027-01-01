@@ -48,7 +48,13 @@ to the dedicated `SNMP_TRAPS` work queue. The Rust telemetry writer reads
 both streams and writes logs to StarRocks when enabled or to CNPG otherwise.
 [Flows](./netflow.md#flow-storage-and-delivery) always require StarRocks.
 The writer evaluates log promotion rules once per record using a stable
-identity derived from the JetStream message.
+identity derived from the JetStream message. Event and telemetry row IDs use
+RFC 9562 UUIDv7 (time-ordered 48-bit millisecond timestamp prefix plus a
+deterministic SHA-256 seed suffix in `rust/telemetry-writer/src/transforms/ids.rs`)
+so JetStream redeliveries produce the same ID for idempotent deduplication while
+preserving time-ordered storage locality in CNPG and StarRocks. Producers that
+already emit a valid UUIDv7 `"id"` on OCSF events have that ID preserved
+verbatim by the Rust telemetry writer.
 
 PostgreSQL text and jsonb cannot hold a NUL character (U+0000). The field
 determines what to search for in stored text and JSON.
@@ -150,11 +156,11 @@ cannot subscribe. NATS maps the MQTT topic to the JetStream subject
 Each JSON object needs a nonblank `topic` and an object for `message.data`.
 `message.source` may be absent, as in radar alarms, but must be an object when
 present. If the payload lacks a usable `timestamp`,
-EventWriter uses the JetStream publication time. It drops malformed envelopes,
+the Rust telemetry writer uses the JetStream publication time. It drops malformed envelopes,
 subjects for other vendors, and events with neither timestamp.
 
 Look for OCSF Event Log Activity records with `log_provider=axis-camera` and
-`log_name=mqtt_events`. To resolve `device.uid`, EventWriter tries the
+`log_name=mqtt_events`. To resolve `device.uid`, the Rust telemetry writer tries the
 AXIS hardware serial, MAC address, camera integration ID and active inventory
 IP address in that order. It skips ambiguous matches. If no match resolves,
 the event keeps `axis:<serial>` or, when the serial is absent, `axis:<camera_id>`.
