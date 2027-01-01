@@ -29,7 +29,6 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/scan"
 	"github.com/carverauto/serviceradar/go/pkg/sweeper"
 	"github.com/carverauto/serviceradar/proto"
-	"github.com/google/uuid"
 )
 
 // SweepService implements Service for network scanning.
@@ -534,7 +533,7 @@ func (s *SweepService) GetSweepResults(ctx context.Context, lastSequence string)
 			if cycle.ExecutionID != "" {
 				s.executionID = cycle.ExecutionID
 			} else {
-				s.executionID = uuid.New().String()
+				s.executionID = newUUIDv7String()
 			}
 
 			s.logger.Info().

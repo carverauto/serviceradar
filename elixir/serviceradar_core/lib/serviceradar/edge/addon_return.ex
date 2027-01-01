@@ -47,7 +47,8 @@ defmodule ServiceRadar.Edge.AddonReturn do
   defp header(_, _), do: :invalid
 
   def deliver({agent, addon, instance}, frame) do
-    with {:ok, assignments} <- assignments(agent),
+    with :ok <- check_return_deliverable(addon, frame),
+         {:ok, assignments} <- assignments(agent),
          true <- assigned?(assignments, addon, instance),
          [_ | _] <- AgentCommandBus.lookup_control_session_entries(agent),
          {:ok, id} <-
@@ -57,10 +58,17 @@ defmodule ServiceRadar.Edge.AddonReturn do
            ) do
       await_completion(id, System.monotonic_time(:millisecond) + 12_000)
     else
+      :reject -> :reject
       false -> :reject
       _ -> :retry
     end
   end
+
+  defp check_return_deliverable("ncm", %{return_id: return_id}) when is_binary(return_id) do
+    ServiceRadar.NetworkConfig.Orchestrator.return_deliverable?(return_id)
+  end
+
+  defp check_return_deliverable(_, _), do: :ok
 
   defp assignments(agent) do
     AddonAssignment

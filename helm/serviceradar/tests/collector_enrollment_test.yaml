@@ -4,6 +4,7 @@ templates:
   - templates/collector-attestation-policy-configmap.yaml
   - templates/core.yaml
   - templates/web.yaml
+  - templates/network-policy.yaml
   - templates/flow-collector.yaml
   - templates/log-collector.yaml
   - templates/trapd.yaml
@@ -21,14 +22,18 @@ set:
       catalog:
         fePasswordSecretName: sr-fe-password
 tests:
-  - it: defaults to legacy_static without rendering enrollment RBAC or attestation policy
+  - it: omits enrollment RBAC when legacy_static opt-out is set
     template: templates/collector-enrollment-rbac.yaml
+    set:
+      collectors.enrollment.mode: legacy_static
     asserts:
       - hasDocuments:
           count: 0
 
-  - it: defaults to legacy_static without rendering attestation policy ConfigMap
+  - it: omits attestation policy ConfigMap when legacy_static opt-out is set
     template: templates/collector-attestation-policy-configmap.yaml
+    set:
+      collectors.enrollment.mode: legacy_static
     asserts:
       - hasDocuments:
           count: 0
@@ -39,6 +44,7 @@ tests:
       path: kind
       value: Deployment
     set:
+      collectors.enrollment.mode: legacy_static
       flowCollector.enabled: true
     asserts:
       - contains:
@@ -68,6 +74,7 @@ tests:
       path: kind
       value: ConfigMap
     set:
+      collectors.enrollment.mode: legacy_static
       flowCollector.enabled: true
       k8sInventory.enabled: true
     asserts:
@@ -95,6 +102,8 @@ tests:
     documentSelector:
       path: kind
       value: Deployment
+    set:
+      collectors.enrollment.mode: legacy_static
     asserts:
       - notContains:
           path: spec.template.spec.containers[0].env
@@ -166,6 +175,12 @@ tests:
           pattern: 'certificate_ttl: 24h'
       - matchRegex:
           path: data["collector-attestation-policy.yaml"]
+          pattern: '(?m)^bindings:$'
+      - notMatchRegex:
+          path: data["collector-attestation-policy.yaml"]
+          pattern: 'allowed_service_accounts'
+      - matchRegex:
+          path: data["collector-attestation-policy.yaml"]
           pattern: 'collector_type: flow_collector'
       - matchRegex:
           path: data["collector-attestation-policy.yaml"]
@@ -209,7 +224,7 @@ tests:
             configMap:
               name: serviceradar-collector-attestation-policy
 
-  - it: mounts attestation policy ConfigMap read-only on web-ng when enrolled
+  - it: mounts attestation policy ConfigMap read-only and configures mTLS enrollment listener on web-ng when enrolled
     template: templates/web.yaml
     documentSelector:
       path: kind
@@ -218,10 +233,35 @@ tests:
       collectors.enrollment.mode: enrolled
     asserts:
       - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 4004
+            name: collector-enroll
+      - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE
             value: /etc/serviceradar/attestation/collector-attestation-policy.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_ENABLED
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_PORT
+            value: "4004"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COLLECTOR_CA_CERT_FILE
+            value: /etc/serviceradar/issuer/root.pem
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COLLECTOR_CA_KEY_FILE
+            value: /etc/serviceradar/issuer/root-key.pem
       - contains:
           path: spec.template.spec.containers[0].volumeMounts
           content:
@@ -229,11 +269,73 @@ tests:
             mountPath: /etc/serviceradar/attestation
             readOnly: true
       - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: issuer-ca
+            mountPath: /etc/serviceradar/issuer
+            readOnly: true
+      - contains:
           path: spec.template.spec.volumes
           content:
             name: collector-attestation-policy
             configMap:
               name: serviceradar-collector-attestation-policy
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: issuer-ca
+            secret:
+              secretName: serviceradar-runtime-certs
+              items:
+                - key: root.pem
+                  path: root.pem
+                - key: root-key.pem
+                  path: root-key.pem
+
+  - it: exposes collector-enroll port 4004 on web-ng Service when enrolled
+    template: templates/web.yaml
+    documentIndex: 2
+    asserts:
+      - isKind:
+          of: Service
+      - equal:
+          path: metadata.name
+          value: serviceradar-web-ng
+      - contains:
+          path: spec.ports
+          content:
+            name: collector-enroll
+            port: 4004
+            targetPort: collector-enroll
+
+  - it: admits collector-enroll port 4004 in NetworkPolicy when allowedPorts is restricted
+    template: templates/network-policy.yaml
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-egress
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.ingress.allowedPorts:
+        - {protocol: TCP, port: 4000}
+    asserts:
+      - contains:
+          path: spec.ingress[0].ports
+          content:
+            protocol: TCP
+            port: 4004
+
+  - it: keeps allowedPorts open when empty even in enrolled mode
+    template: templates/network-policy.yaml
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-egress
+    set:
+      networkPolicy.enabled: true
+      logCollector.tcpCollector.enabled: false
+      networkPolicy.ingress.allowedPorts: []
+    asserts:
+      - notExists:
+          path: spec.ingress[0].ports
 
   - it: configures enrolled flow-collector with memory emptyDir, root-only CA, projected token, enroll initContainer, and renew sidecar
     template: templates/flow-collector.yaml
@@ -278,6 +380,15 @@ tests:
       - contains:
           path: spec.template.spec.initContainers[0].args
           content: flow_collector
+      - contains:
+          path: spec.template.spec.initContainers[0].args
+          content: https://serviceradar-web-ng.sr-enroll-test.svc.cluster.local:4004
+      - notContains:
+          path: spec.template.spec.initContainers[0].args
+          content: --certificate-ttl
+      - notContains:
+          path: spec.template.spec.initContainers[1].args
+          content: --certificate-ttl
       - contains:
           path: spec.template.spec.initContainers[0].env
           content:

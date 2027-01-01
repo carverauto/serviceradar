@@ -75,7 +75,7 @@ defmodule ServiceRadar.Plugins.PluginAssignmentRecoveryAudit do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     # These are intentionally IDs rather than relationships. Recovery evidence
     # must remain explainable even after normal assignment retention/deletion.

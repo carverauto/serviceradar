@@ -561,7 +561,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NotificationsLive.TestSend do
   end
 
   defp request(provider, config, secrets, rendered) do
-    delivery_id = Ecto.UUID.generate()
+    delivery_id = Ash.UUIDv7.generate()
     dedupe_key = "test-send:" <> delivery_id
     now = DateTime.to_iso8601(DateTime.utc_now())
 

@@ -1,14 +1,12 @@
 defmodule ServiceRadar.NetworkConfig.Revision do
   @moduledoc """
-  Retrieved running or startup config for a canonical device.
+  Content-addressed verbatim running or startup config for a canonical device.
 
-  The body and content hash stay in CNPG. They are never written as Dgraph
-  predicates. Duplicate `(device_uid, content_hash)` submissions are
-  idempotent.
-
-  A running-config routinely carries SNMP communities, TACACS/RADIUS keys and
-  local secrets, so reads are operator-only and `body` is sensitive: it is
-  redacted by `inspect/1` and by AshAdmin rather than rendered verbatim.
+  Keyed by `(device_uid, config_kind, content_hash)` where `content_hash` is
+  computed over a volatile-header-normalized view while `body` remains 100%
+  verbatim and unaltered so rollbacks never break AAA/SNMP/BGP/TACACS/local
+  secrets. Access is gated behind `ncm.configs.view` (plus system bypass) and
+  `body` is marked `sensitive? true` so `inspect/1` and AshAdmin redact it.
   """
 
   use Ash.Resource,
@@ -16,22 +14,62 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.NetworkConfig.Capture
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @view_check {ActorHasPermission, permission: "ncm.configs.view"}
+  @write_check {ActorHasPermission, permission: "ncm.diagnostics.run"}
+
+  @summary_fields [
+    :id,
+    :device_uid,
+    :source,
+    :config_kind,
+    :retrieved_at,
+    :last_verified_at,
+    :content_hash,
+    :parser_version,
+    :vendor_syntax,
+    :stanza_count,
+    :inserted_at,
+    :updated_at
+  ]
+
+  @spec summary_fields() :: [atom()]
+  def summary_fields, do: @summary_fields
+
   postgres do
     table "network_config_revisions"
     repo ServiceRadar.Repo
     schema "platform"
     migrate? false
 
-    identity_index_names device_content_hash: "network_config_revisions_device_hash_uidx"
+    identity_index_names device_kind_content_hash:
+                           "network_config_revisions_device_kind_hash_uidx"
   end
 
   code_interface do
     define :create, action: :create
+    define :get_by_id, action: :by_id, args: [:id]
+    define :touch_verified, action: :touch_verified
+    define :reconcile_v2, action: :reconcile_v2
     define :latest_for_device, action: :latest_for_device, args: [:device_uid]
+
+    define :latest_for_device_and_kind,
+      action: :latest_for_device_and_kind,
+      args: [:device_uid, :config_kind]
+
+    define :list_for_device, action: :for_device, args: [:device_uid]
   end
 
   actions do
     defaults [:read]
+
+    read :by_id do
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id))
+    end
 
     create :create do
       accept [
@@ -39,20 +77,93 @@ defmodule ServiceRadar.NetworkConfig.Revision do
         :source,
         :config_kind,
         :retrieved_at,
+        :last_verified_at,
         :content_hash,
         :body,
-        :parser_version
+        :parser_version,
+        :vendor_syntax,
+        :stanza_count
       ]
 
       upsert? true
-      upsert_identity :device_content_hash
-      upsert_fields [:retrieved_at]
+      upsert_identity :device_kind_content_hash
+      upsert_fields [:last_verified_at]
+    end
+
+    update :touch_verified do
+      accept [:last_verified_at]
+    end
+
+    update :reconcile_v2 do
+      accept [:last_verified_at, :stanza_count, :vendor_syntax, :parser_version]
     end
 
     read :latest_for_device do
       argument :device_uid, :string, allow_nil?: false
+
+      manual fn ash_query, _ecto_query, context ->
+        device_uid = ash_query.arguments.device_uid
+        resolve_latest_for_device_and_kind(device_uid, :running, context)
+      end
+    end
+
+    read :latest_for_device_and_kind do
+      argument :device_uid, :string, allow_nil?: false
+
+      argument :config_kind, :atom,
+        allow_nil?: false,
+        constraints: [one_of: [:running, :startup]]
+
+      manual fn ash_query, _ecto_query, context ->
+        device_uid = ash_query.arguments.device_uid
+        kind = ash_query.arguments.config_kind
+        resolve_latest_for_device_and_kind(device_uid, kind, context)
+      end
+    end
+
+    read :latest_revision_fallback do
+      argument :device_uid, :string, allow_nil?: false
+
+      argument :config_kind, :atom,
+        allow_nil?: false,
+        constraints: [one_of: [:running, :startup]]
+
+      filter expr(device_uid == ^arg(:device_uid) and config_kind == ^arg(:config_kind))
+      prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 1)
+    end
+
+    read :for_device do
+      argument :device_uid, :string, allow_nil?: false
       filter expr(device_uid == ^arg(:device_uid))
-      prepare build(sort: [retrieved_at: :desc], limit: 1)
+
+      prepare build(
+                sort: [retrieved_at: :desc, inserted_at: :desc],
+                limit: 100,
+                select: @summary_fields
+              )
+    end
+  end
+
+  defp resolve_latest_for_device_and_kind(device_uid, kind, context) do
+    opts = if Map.has_key?(context, :actor), do: [actor: context.actor], else: []
+
+    case Capture.latest_for_device_and_kind(device_uid, kind, opts) do
+      {:ok, [%Capture{revision_id: rev_id} | _]} ->
+        case __MODULE__.get_by_id(rev_id, opts) do
+          {:ok, %__MODULE__{} = rev} -> {:ok, [rev]}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:ok, []} ->
+        __MODULE__
+        |> Ash.Query.for_read(
+          :latest_revision_fallback,
+          %{device_uid: device_uid, config_kind: kind}
+        )
+        |> Ash.read(opts)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -60,12 +171,23 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     import ServiceRadar.Policies
 
     system_bypass()
-    operator_action_type(:create)
-    read_operator_plus()
+    action_with_permission([:create, :touch_verified, :reconcile_v2], @write_check)
+
+    action_with_permission(
+      [
+        :read,
+        :by_id,
+        :latest_for_device,
+        :latest_for_device_and_kind,
+        :latest_revision_fallback,
+        :for_device
+      ],
+      @view_check
+    )
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string do
       allow_nil? false
@@ -88,6 +210,11 @@ defmodule ServiceRadar.NetworkConfig.Revision do
       public? true
     end
 
+    attribute :last_verified_at, :utc_datetime_usec do
+      allow_nil? true
+      public? true
+    end
+
     attribute :content_hash, :string do
       allow_nil? false
       public? true
@@ -102,7 +229,19 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
     attribute :parser_version, :string do
       allow_nil? false
-      default "network_config_v1"
+      default "network_config_v2"
+      public? true
+    end
+
+    attribute :vendor_syntax, :string do
+      allow_nil? false
+      default "unknown"
+      public? true
+    end
+
+    attribute :stanza_count, :integer do
+      allow_nil? false
+      default 0
       public? true
     end
 
@@ -111,6 +250,6 @@ defmodule ServiceRadar.NetworkConfig.Revision do
   end
 
   identities do
-    identity :device_content_hash, [:device_uid, :content_hash]
+    identity :device_kind_content_hash, [:device_uid, :config_kind, :content_hash]
   end
 end

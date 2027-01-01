@@ -129,7 +129,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Inbox do
 
   defp admit_maintenance_ready(rule_name, cutoff, now, live_series_keys) do
     limits = limits()
-    source_key = "maintenance:" <> Ash.UUID.generate()
+    source_key = "maintenance:" <> Ash.UUIDv7.generate()
     payload = %{cutoff: cutoff, now: now, live_series_keys: MapSet.to_list(live_series_keys)}
     json = Jason.encode!(payload)
     payload = Jason.decode!(json)

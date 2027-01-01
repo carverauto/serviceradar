@@ -1,21 +1,26 @@
 defmodule ServiceRadar.NetworkConfig.Ingest do
   @moduledoc """
-  Persist a retrieved config revision, parse it into interface facts, and
-  project Prefix / Interface updates.
+  Persist a verbatim config revision scoped by `(device_uid, config_kind)`,
+  append chronological capture history (`platform.network_config_captures`),
+  decompose immutable stanzas (`platform.network_config_stanzas`), parse
+  interface facts, evaluate compliance policy packs, and project Prefix /
+  Interface updates.
 
-  Duplicate content hashes for the same device do not create another
-  revision and do not rebuild facts, with one exception: a revision whose
-  facts never landed replays them onto that same revision instead of being
-  reported as an unchanged no-op it can never recover from. A body that
-  parses to no interfaces at all has already reached its final state, so it
-  settles as unchanged rather than replaying on every submission.
+  Volatile headers are normalized solely when computing `content_hash`.
+  Stored `body` text stays 100% verbatim and unaltered so rollbacks never break
+  AAA/SNMP/BGP/TACACS/local secrets. On rollback (`A -> B -> A`), revision `A`
+  is reused without overwriting its original `retrieved_at` while a new capture
+  records `previous_revision_id: B`, `changed: true`, and exact diff line counts.
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.Downparser
+  alias ServiceRadar.NetworkConfig.Ingest.Persistence
   alias ServiceRadar.NetworkConfig.InterfaceFact
   alias ServiceRadar.NetworkConfig.Projector
   alias ServiceRadar.NetworkConfig.Revision
+  alias ServiceRadar.Repo
 
   @type submit_result ::
           {:ok, :unchanged, Revision.t()}
@@ -38,31 +43,120 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   @spec submit(map(), keyword()) :: submit_result()
   def submit(attrs, opts \\ []) when is_map(attrs) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:network_config_ingest))
-    parser = Keyword.get(opts, :parser, &Downparser.parse/1)
+    parser = Keyword.get(opts, :parser)
     projector = Keyword.get(opts, :projector, &Projector.project/3)
+    evaluate_compliance? = Keyword.get(opts, :evaluate_compliance?, is_nil(parser))
 
     device_uid = required(attrs, :device_uid)
+    kind = config_kind(attrs)
+    vendor_hint = Map.get(attrs, :vendor_syntax) || Map.get(attrs, "vendor_syntax")
     body = Map.get(attrs, :body) || Map.get(attrs, "body") || ""
-    hash = content_hash(body)
+    return_id = Map.get(attrs, :return_id) || Map.get(attrs, "return_id")
+    explicit_now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at")
 
-    with {:ok, latest} <- latest_revision(device_uid, actor) do
-      if unchanged?(latest && latest.content_hash, hash) do
-        resume(latest, device_uid, body, parser, projector, actor)
-      else
-        create_and_project(attrs, device_uid, body, hash, parser, projector, actor)
+    with {:ok, parsed} <- parse_payload(body, vendor_hint, parser) do
+      tx_result =
+        Repo.transaction(fn ->
+          Persistence.acquire_device_kind_lock!(device_uid, kind)
+          now = explicit_now || DateTime.utc_now()
+
+          run_tx(
+            return_id,
+            attrs,
+            device_uid,
+            kind,
+            body,
+            now,
+            parsed,
+            evaluate_compliance?,
+            actor
+          )
+        end)
+
+      case tx_result do
+        {:ok, {:created, revision, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   revision,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
+            {:ok, :created, revision, parsed.facts}
+          end
+
+        {:ok, {:reproject, reconciled, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   reconciled,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
+            {:ok, :reprojected, reconciled, parsed.facts}
+          end
+
+        {:ok, {:unchanged, reconciled, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   reconciled,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
+            {:ok, :unchanged, reconciled}
+          end
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
 
+  defp maybe_project(:running, projector, device_uid, revision, facts, capture_id, actor) do
+    case Repo.transaction(fn ->
+           Persistence.acquire_device_kind_lock!(device_uid, :running)
+
+           case Persistence.latest_capture(device_uid, :running, actor) do
+             {:ok, %{id: ^capture_id}} ->
+               case projector.(device_uid, revision, facts) do
+                 :ok -> :ok
+                 {:error, reason} -> Repo.rollback(reason)
+               end
+
+             {:ok, _other} ->
+               :ok
+
+             {:error, reason} ->
+               Repo.rollback(reason)
+           end
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp maybe_project(
+         _config_kind,
+         _projector,
+         _device_uid,
+         _revision,
+         _facts,
+         _capture_id,
+         _actor
+       ), do: :ok
+
   @doc """
   What a resubmission of an already-recorded body should do.
-
-  Facts are written after the revision row, so a revision holding none of them
-  is either an ingest that failed part-way or a config that declares no
-  interfaces. The parser settles which: facts it produced that never landed are
-  a failed ingest and must replay, while a body that parses to nothing is
-  already in its final state and must settle, or an identical resubmission
-  would re-parse and re-project it on every cycle for the life of the device.
   """
   @spec resume_action([term()], [term()]) :: :unchanged | :reproject
   def resume_action(stored_facts, parsed_facts)
@@ -70,81 +164,235 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   def resume_action([], []), do: :unchanged
   def resume_action([], [_ | _]), do: :reproject
 
-  defp resume(%Revision{} = revision, device_uid, body, parser, projector, actor) do
-    with {:ok, stored} <- InterfaceFact.by_revision(revision.id, actor: actor),
-         {:ok, parsed} <- parse_for_resume(stored, body, parser) do
-      case resume_action(stored, parsed) do
-        :unchanged ->
-          {:ok, :unchanged, revision}
+  defp run_tx(return_id, attrs, device_uid, kind, body, now, parsed, evaluate_compliance?, actor) do
+    case Persistence.existing_capture_for_return(return_id, actor) do
+      {:ok, capture, %Revision{} = existing} ->
+        reconcile_replayed_capture_tx(
+          capture,
+          existing,
+          body,
+          parsed,
+          evaluate_compliance?,
+          actor
+        )
 
-        :reproject ->
-          reproject(revision, device_uid, parsed, projector, actor)
-      end
+      {:error, reason} ->
+        Repo.rollback(reason)
+
+      :none ->
+        case Persistence.latest_revision(device_uid, kind, actor) do
+          {:ok, latest} ->
+            if unchanged?(latest && latest.content_hash, parsed.content_hash) do
+              handle_unchanged_tx(
+                latest,
+                attrs,
+                device_uid,
+                kind,
+                body,
+                now,
+                parsed,
+                evaluate_compliance?,
+                actor
+              )
+            else
+              handle_changed_tx(
+                latest,
+                attrs,
+                device_uid,
+                kind,
+                body,
+                now,
+                parsed,
+                evaluate_compliance?,
+                actor
+              )
+            end
+
+          {:error, reason} ->
+            Repo.rollback(reason)
+        end
     end
   end
 
-  defp parse_for_resume([], body, parser), do: parser.(body)
-  defp parse_for_resume(_stored, _body, _parser), do: {:ok, []}
+  defp reconcile_replayed_capture_tx(capture, existing, body, parsed, evaluate_compliance?, actor) do
+    verified_at = existing.last_verified_at || capture.captured_at
 
-  defp reproject(revision, device_uid, facts, projector, actor) do
-    with :ok <- persist_facts(revision, facts, actor),
-         :ok <- projector.(device_uid, revision, facts) do
-      {:ok, :reprojected, revision, facts}
+    with {:ok, reconciled, stanzas} <-
+           Persistence.reconcile_stanzas(existing, body, parsed, verified_at, actor),
+         :ok <-
+           Persistence.maybe_evaluate_compliance(
+             evaluate_compliance?,
+             reconciled,
+             stanzas,
+             capture.captured_at,
+             actor
+           ),
+         {:ok, stored_facts} <- InterfaceFact.by_revision(reconciled.id, actor: actor),
+         action = resume_action(stored_facts, parsed.facts),
+         {:ok, final_rev} <-
+           Persistence.persist_missing_facts(
+             reconciled,
+             stored_facts,
+             parsed.facts,
+             action,
+             actor
+           ) do
+      {action, final_rev, capture.id}
+    else
+      {:error, reason} -> Repo.rollback(reason)
     end
   end
 
-  defp create_and_project(attrs, device_uid, body, hash, parser, projector, actor) do
-    retrieved_at =
-      Map.get(attrs, :retrieved_at) ||
-        Map.get(attrs, "retrieved_at") ||
-        DateTime.utc_now()
+  defp handle_unchanged_tx(
+         latest,
+         attrs,
+         device_uid,
+         kind,
+         body,
+         now,
+         parsed,
+         evaluate_compliance?,
+         actor
+       ) do
+    with {:ok, verified} <-
+           Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
+         {:ok, reconciled, stanzas} <-
+           Persistence.reconcile_stanzas(verified, body, parsed, now, actor),
+         :ok <-
+           Persistence.maybe_evaluate_compliance(
+             evaluate_compliance?,
+             reconciled,
+             stanzas,
+             now,
+             actor
+           ),
+         {:ok, stored_facts} <- InterfaceFact.by_revision(reconciled.id, actor: actor),
+         action = resume_action(stored_facts, parsed.facts),
+         {:ok, final_rev} <-
+           Persistence.persist_missing_facts(
+             reconciled,
+             stored_facts,
+             parsed.facts,
+             action,
+             actor
+           ),
+         {:ok, capture} <-
+           Persistence.record_capture(
+             attrs,
+             device_uid,
+             kind,
+             final_rev.id,
+             final_rev.id,
+             now,
+             false,
+             0,
+             0,
+             actor
+           ) do
+      {action, final_rev, capture.id}
+    else
+      {:error, reason} -> Repo.rollback(reason)
+    end
+  end
 
+  defp handle_changed_tx(
+         latest,
+         attrs,
+         device_uid,
+         kind,
+         body,
+         now,
+         parsed,
+         evaluate_compliance?,
+         actor
+       ) do
     create_attrs = %{
       device_uid: device_uid,
       source: required(attrs, :source),
-      config_kind: config_kind(attrs),
-      retrieved_at: retrieved_at,
-      content_hash: hash,
+      config_kind: kind,
+      retrieved_at: now,
+      last_verified_at: now,
+      content_hash: parsed.content_hash,
       body: body,
-      parser_version: Downparser.parser_version()
+      parser_version: parsed.parser_version,
+      vendor_syntax: parsed.vendor_syntax,
+      stanza_count: length(parsed.stanzas)
     }
 
-    with {:ok, facts} <- parser.(body),
-         {:ok, revision} <- Revision.create(create_attrs, actor: actor),
-         :ok <- persist_facts(revision, facts, actor),
-         :ok <- projector.(device_uid, revision, facts) do
-      {:ok, :created, revision, facts}
+    with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+         {:ok, {lines_added, lines_removed}} <-
+           Persistence.compute_diff_counts(latest, revision.body),
+         {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),
+         action = resume_action(stored_facts, parsed.facts),
+         {:ok, revision} <-
+           Persistence.persist_missing_facts(revision, stored_facts, parsed.facts, action, actor),
+         {:ok, revision, stanzas} <-
+           Persistence.reconcile_stanzas(revision, body, parsed, now, actor),
+         :ok <-
+           Persistence.maybe_evaluate_compliance(
+             evaluate_compliance?,
+             revision,
+             stanzas,
+             now,
+             actor
+           ),
+         {:ok, capture} <-
+           Persistence.record_capture(
+             attrs,
+             device_uid,
+             kind,
+             revision.id,
+             latest && latest.id,
+             now,
+             true,
+             lines_added,
+             lines_removed,
+             actor
+           ) do
+      {:created, revision, capture.id}
+    else
+      {:error, reason} -> Repo.rollback(reason)
     end
   end
 
-  defp persist_facts(revision, facts, actor) do
-    Enum.reduce_while(facts, :ok, fn fact, :ok ->
-      attrs = %{
-        revision_id: revision.id,
-        device_uid: revision.device_uid,
-        if_name: fact.if_name,
-        ipv4_prefix: fact.ipv4_prefix,
-        ipv6_prefix: fact.ipv6_prefix,
-        vlan: fact.vlan,
-        description: fact.description,
-        shutdown: fact.shutdown || false,
-        vrf: fact.vrf
-      }
+  defp parse_payload(body, vendor_hint, nil) do
+    case Downparser.parse_v2(body, vendor_hint) do
+      {:ok, out} ->
+        {:ok,
+         %{
+           content_hash: out.content_hash,
+           vendor_syntax: out.vendor_syntax,
+           parser_version: out.parser_version,
+           facts: out.interface_facts,
+           stanzas: out.stanzas
+         }}
 
-      case InterfaceFact.create(attrs, actor: actor) do
-        {:ok, _} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+      {:error, reason} ->
+        {:error, {:parse_failed, reason}}
+    end
   end
 
-  defp latest_revision(device_uid, actor) do
-    case Revision.latest_for_device(device_uid, actor: actor) do
-      {:ok, [%Revision{} = revision | _]} -> {:ok, revision}
-      {:ok, []} -> {:ok, nil}
-      {:ok, %Revision{} = revision} -> {:ok, revision}
-      {:ok, nil} -> {:ok, nil}
-      {:error, reason} -> {:error, reason}
+  defp parse_payload(body, vendor_hint, parser) when is_function(parser, 1) do
+    case parser.(body) do
+      {:ok, facts} when is_list(facts) ->
+        {:ok,
+         %{
+           content_hash: content_hash(body),
+           vendor_syntax:
+             if(is_binary(vendor_hint) and String.trim(vendor_hint) != "",
+               do: ChasmCompiler.normalize_vendor(vendor_hint),
+               else: "unknown"
+             ),
+           parser_version: Downparser.parser_version(),
+           facts: facts,
+           stanzas: []
+         }}
+
+      {:error, reason} ->
+        {:error, {:parse_failed, reason}}
+
+      other ->
+        {:error, {:parse_failed, other}}
     end
   end
 

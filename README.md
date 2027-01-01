@@ -99,6 +99,7 @@ For full first-data verification steps, see the [Self-Hosted Quickstart](https:/
 
 ## Capabilities
 
+- **Network Configuration Management (NCM)**. Open `/ncm` to search backups across devices, review compliance results, and monitor script rollouts. Use `/devices/:uid/configs` to capture a configuration and compare revisions. See the [NCM Chasm add-on](./addons/ncm-chasm/README.md) for setup, access requirements, and restore limits.
 - **Durable Edge Data Pipeline**: Agents spool metrics, check results, and inventory to disk as signed edge records. The gateway acknowledges a record only after NATS JetStream stores it, and the Rust `telemetry-writer` service (enabled by default alongside `core-elx`) projects telemetry into CNPG or StarRocks. See [Durable Edge Records](./docs/docs/durable-edge-records.md).
 - **SNMP Engine**: Embedded agent SNMPv1/v2c/v3 polling, high-rate MIB-translated trap ingestion via `serviceradar-trapd`, an interactive MIB Browser with custom MIB uploads, and live SNMP Walk diagnostics backed by the REST API. See [SNMP Ingest Guide](./docs/docs/snmp.md).
 - **Network Discovery and Passive DPI (`netprobe`)**: Automated ICMP/TCP/SNMP/LLDP/CDP sweeps and banner grabbing, plus the privileged Rust `serviceradar-netprobe` add-on using eBPF kprobes, TC taps, and AF_XDP for process-to-flow attribution and passive IT/IoT/OT DPI and fingerprinting. See [Host Network Visibility](./docs/docs/netprobe.md).

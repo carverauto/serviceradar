@@ -244,7 +244,7 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery.Executor do
     now = DateTime.utc_now()
 
     if Lease.claimable?(status, request.lease_expires_at, now) do
-      lease_token = Ecto.UUID.generate()
+      lease_token = Ash.UUIDv7.generate()
       lease_expires_at = DateTime.shift(now, second: @lease_seconds)
 
       case Lease.claim_current(request.id, lease_token, now, lease_expires_at, actor: @actor) do

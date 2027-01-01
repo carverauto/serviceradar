@@ -1141,6 +1141,7 @@ _TEST_RUNTIME_DATA = glob(
     "//addons/trapd:trapd_manifest",
     "//addons/workload-identity:workload_identity_manifest",
     "//go/pkg/agent:addonconfig_contract_fixtures",
+    "//go/cmd/serviceradar-ncm-chasm:vendors.json",
 ]
 
 INTEGRATION_RUNTIME_DATA = _TEST_RUNTIME_DATA + glob(
@@ -1403,6 +1404,7 @@ CORE_SRCS = [
     # runfiles, which is a different directory and not the one the baked-in path points
     # at -- the drift test then fails with "could not read file .../erlang_app_mix/go/...".
     "//go/pkg/agent:addonconfig_contract_fixtures",
+    "//go/cmd/serviceradar-ncm-chasm:vendors.json",
 ]
 
 # Bazel builds the cdylibs; Mix must not shell out to cargo. `use Rustler` merges

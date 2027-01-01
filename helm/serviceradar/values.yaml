@@ -128,13 +128,14 @@ tools:
 
 collectors:
   enrollment:
-    # Supported modes: "legacy_static" (transition default) or "enrolled" (zero-touch TokenReview per-pod enrollment).
-    # Wave 3 flips default to "enrolled" alongside nats.certificateAuthorization.enabled: true once control-plane endpoints land.
-    mode: legacy_static
+    # Supported modes: "enrolled" (default, zero-touch TokenReview per-pod enrollment) or
+    # "legacy_static" (transition opt-out mounting shared static collector certs from Secret).
+    mode: enrolled
+    tlsPort: 4004
     audience: serviceradar-collector-enrollment
     tokenExpirationSeconds: 600
     certificateTtl: "24h"
-    coreUrl: "" # defaults to https://serviceradar-web-ng.<ns>.svc.cluster.local:4000
+    coreUrl: "" # defaults to https://serviceradar-web-ng.<ns>.svc.cluster.local:<tlsPort>
     cliImage:
       repository: "" # defaults to serviceradar-tools image (which ships serviceradar-cli)
       tag: ""
@@ -422,7 +423,7 @@ nats:
   # nats-callout-*.conf keys in the runtime certificate Secret. Before turning
   # it on, check that every chart identity is adopted.
   certificateAuthorization:
-    enabled: false
+    enabled: true
     # Optional public leaves for first adoption by Core. Use the consumer name
     # without a leading serviceradar- for the Secret and PEM filenames.
     # - {identity: example-reader, secretName: example-reader-tls, certificateKey: example-reader.pem}

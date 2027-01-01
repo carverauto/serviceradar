@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -62,8 +63,12 @@ func TestSweepResultsIncludeSweepGroupIDFromConfigWhenExecutionContextEmpty(t *t
 	require.NoError(t, err)
 	require.True(t, resp.HasNewData)
 	require.Equal(t, "group-1", resp.SweepGroupId)
+	execID, err := uuid.Parse(resp.ExecutionId)
+	require.NoError(t, err)
+	require.Equal(t, uuid.Version(7), execID.Version())
 
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(resp.Data, &payload))
 	require.Equal(t, "group-1", payload["sweep_group_id"])
+	require.Equal(t, resp.ExecutionId, payload["execution_id"])
 }

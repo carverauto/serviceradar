@@ -178,7 +178,7 @@ defmodule ServiceRadar.SweepJobs.SweepGroupExecution do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :status, :atom do
       allow_nil? false

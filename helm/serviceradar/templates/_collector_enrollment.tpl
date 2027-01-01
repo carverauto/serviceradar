@@ -2,10 +2,10 @@
 Reusable helpers for unified zero-touch Kubernetes collector enrollment
 (openspec/changes/unify-collector-enrollment).
 
-When collectors.enrollment.mode is "legacy_static" (transition default), all
-helpers emit nothing or false so existing templates render identically.
-When collectors.enrollment.mode is "enrolled", collector pods mount only public
-root.pem, a memory-backed emptyDir at /etc/serviceradar/certs, and a projected
+When collectors.enrollment.mode is "legacy_static" (transition opt-out), all
+helpers emit nothing or false so existing static-Secret templates render unchanged.
+When collectors.enrollment.mode is "enrolled" (default), collector pods mount only
+public root.pem, a memory-backed emptyDir at /etc/serviceradar/certs, and a projected
 ServiceAccount token, enrolling via initContainer and renewing via a Kubernetes
 native sidecar.
 */ -}}
@@ -13,7 +13,7 @@ native sidecar.
 {{- define "serviceradar.collectorEnrollmentMode" -}}
 {{- $collectors := default (dict) .Values.collectors -}}
 {{- $enrollment := default (dict) $collectors.enrollment -}}
-{{- $mode := default "legacy_static" $enrollment.mode -}}
+{{- $mode := default "enrolled" $enrollment.mode -}}
 {{- if not (has $mode (list "legacy_static" "enrolled")) -}}
 {{- fail (printf "collectors.enrollment.mode must be \"legacy_static\" or \"enrolled\", got %q" $mode) -}}
 {{- end -}}
@@ -22,6 +22,11 @@ native sidecar.
 
 {{- define "serviceradar.collectorEnrollmentEnabled" -}}
 {{- ternary "true" "false" (eq (include "serviceradar.collectorEnrollmentMode" .) "enrolled") -}}
+{{- end -}}
+
+{{- define "serviceradar.collectorEnrollmentTlsPort" -}}
+{{- $enrollment := default (dict) (default (dict) .Values.collectors).enrollment -}}
+{{- printf "%d" (int64 (default 4004 $enrollment.tlsPort)) -}}
 {{- end -}}
 
 {{- define "serviceradar.collectorEnrollmentAudience" -}}
@@ -46,7 +51,7 @@ native sidecar.
 {{- if $url -}}
 {{- $url -}}
 {{- else -}}
-{{- printf "https://serviceradar-web-ng.%s.svc.cluster.local:4000" .Release.Namespace -}}
+{{- printf "https://serviceradar-web-ng.%s.svc.cluster.local:%s" .Release.Namespace (include "serviceradar.collectorEnrollmentTlsPort" .) -}}
 {{- end -}}
 {{- end -}}
 
@@ -118,6 +123,47 @@ Emit env var for core and web-ng pointing to the collector attestation policy.
 {{- end -}}
 
 {{- /*
+Emit env vars configuring web-ng's internal HTTPS + optional-mTLS collector
+enrollment listener and CA signing key paths.
+*/ -}}
+{{- define "serviceradar.collectorEnrollmentTlsEnv" -}}
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+- name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_ENABLED
+  value: "true"
+- name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_PORT
+  value: {{ include "serviceradar.collectorEnrollmentTlsPort" . | quote }}
+- name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_CERT_FILE
+  value: "/etc/serviceradar/certs/web.pem"
+- name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_KEY_FILE
+  value: "/etc/serviceradar/certs/web-key.pem"
+- name: SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_CA_FILE
+  value: "/etc/serviceradar/certs/root.pem"
+- name: COLLECTOR_CA_CERT_FILE
+  value: "/etc/serviceradar/issuer/root.pem"
+- name: COLLECTOR_CA_KEY_FILE
+  value: "/etc/serviceradar/issuer/root-key.pem"
+{{- end }}
+{{- end -}}
+
+{{- define "serviceradar.collectorEnrollmentIssuerVolumeMount" -}}
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+- name: issuer-ca
+  mountPath: /etc/serviceradar/issuer
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "serviceradar.collectorEnrollmentIssuerVolume" -}}
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) }}
+- name: issuer-ca
+  secret:
+    secretName: {{ include "serviceradar.runtimeIssuerSecretName" . | quote }}
+    items:
+{{ include "serviceradar.runtimeCertItems" (list "root.pem" "root-key.pem") | indent 6 }}
+{{- end }}
+{{- end -}}
+
+{{- /*
 Downward API env vars shared by enroll-collector and renew-collector containers.
 */ -}}
 {{- define "serviceradar.collectorEnrollmentDownwardEnv" -}}
@@ -151,7 +197,6 @@ Expects dict: {root: ., collectorType: "flow_collector", certName: "flow-collect
 {{- $image := include "serviceradar.collectorEnrollmentCliImage" $root -}}
 {{- $pullPolicy := include "serviceradar.imagePullPolicy" $root -}}
 {{- $coreUrl := include "serviceradar.collectorEnrollmentCoreUrl" $root -}}
-{{- $certTtl := include "serviceradar.collectorEnrollmentCertificateTtl" $root -}}
 - name: enroll-collector
   image: {{ $image }}
   imagePullPolicy: {{ $pullPolicy }}
@@ -174,8 +219,6 @@ Expects dict: {root: ., collectorType: "flow_collector", certName: "flow-collect
   - /etc/serviceradar/certs
   - --cert-name
   - {{ $certName | quote }}
-  - --certificate-ttl
-  - {{ $certTtl | quote }}
   env:
   {{- include "serviceradar.collectorEnrollmentDownwardEnv" $root | nindent 2 }}
   volumeMounts:
@@ -215,8 +258,6 @@ Expects dict: {root: ., collectorType: "flow_collector", certName: "flow-collect
   - /etc/serviceradar/certs
   - --cert-name
   - {{ $certName | quote }}
-  - --certificate-ttl
-  - {{ $certTtl | quote }}
   env:
   {{- include "serviceradar.collectorEnrollmentDownwardEnv" $root | nindent 2 }}
   volumeMounts:

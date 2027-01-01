@@ -78,7 +78,7 @@ defmodule ServiceRadar.Observability.StatefulAlertEngine.Input do
     # caller supplies a distinct occurrence inside the same admission/write
     # transaction; the original event ID remains in incident diagnostics.
     source_id = Map.get(record, :__alert_evaluation_occurrence_id__) || id
-    occurrence = if is_nil(source_id), do: Ash.UUID.generate(), else: normalize_id(source_id)
+    occurrence = if is_nil(source_id), do: Ash.UUIDv7.generate(), else: normalize_id(source_id)
     source_key = "#{signal}:" <> Base.encode16(:crypto.hash(:sha256, occurrence), case: :lower)
 
     payload_id = if is_nil(id), do: occurrence, else: normalize_id(id)

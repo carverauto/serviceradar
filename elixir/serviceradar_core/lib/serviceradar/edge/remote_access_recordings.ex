@@ -171,7 +171,7 @@ defmodule ServiceRadar.Edge.RemoteAccessRecordings do
   def export(recording_or_id, opts \\ [])
 
   def export(%RemoteAccessRecording{} = recording, opts) do
-    export_id = Ecto.UUID.generate()
+    export_id = Ash.UUIDv7.generate()
 
     with :ok <- authorize_export(opts),
          {:ok, export} <- locked_export(recording, opts, export_id) do

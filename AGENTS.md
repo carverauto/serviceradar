@@ -154,14 +154,23 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   first (the script validates a CHANGELOG entry for the version, and updates
   `VERSION`, `helm/serviceradar/Chart.yaml`, and the demo ArgoCD source). The
   user runs the release/push.
-- **All metrics/telemetry flow through NATS JetStream first — never write metrics
-  directly to the database.** Every metric source (interface/flow/OTEL metrics,
-  SNMP counters, and sysmon cpu/mem/disk/process) MUST publish to a JetStream
-  subject and be persisted by the `event_writer` consumer pipeline. CNPG remains
-  the control-plane/current-state store. When StarRocks is enabled it is the ONLY
-  telemetry store: EventWriter writes telemetry to StarRocks and not to CNPG, and
-  telemetry readers read the warehouse, never a CNPG telemetry table (which stops
-  receiving rows); when StarRocks is disabled, EventWriter writes telemetry to CNPG
+- **All metrics/telemetry flow through NATS JetStream first and are persisted by
+  `rust/telemetry-writer` — never write metrics directly to the database and never
+  add new telemetry processors to legacy Elixir `EventWriter`.** Every metric,
+  event, and log source (interface/flow/OTEL/routing metrics, SNMP counters,
+  gNMI metrics, OCSF events, and sysmon cpu/mem/disk/process) MUST publish to a
+  canonical JetStream subject (`metrics.>` `MetricBatch`, `events.ocsf.>` OCSF
+  JSON with deterministic RFC 9562 UUIDv7 `"id"` matching
+  `rust/telemetry-writer/src/transforms/ids.rs`, or `logs.>`) and be persisted by
+  **`rust/telemetry-writer`** (`rust/telemetry-writer/src/worker/routing.rs`).
+  Legacy Elixir `EventWriter` is deprecated for bulk telemetry ingestion — do NOT
+  add new telemetry streams, consumers, or `EventWriter.Processors.*` modules for
+  new metrics, events, or logs (only existing control-plane/edge-record projection
+  seams remain there). CNPG remains the control-plane/current-state store. When
+  StarRocks is enabled it is the ONLY telemetry store: `rust/telemetry-writer`
+  writes telemetry to StarRocks and not to CNPG, and telemetry readers read the
+  warehouse, never a CNPG telemetry table (which stops receiving rows); when
+  StarRocks is disabled, `rust/telemetry-writer` writes telemetry to CNPG
   (see `openspec/changes/extend-starrocks-to-all-telemetry`, design Decision 1).
   Never both at once, and never neither: CNPG stays a complete telemetry backend
   for installations without StarRocks, so do not remove a CNPG telemetry writer,
@@ -171,7 +180,7 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   `in:flows` and `in:attributed_flows` require StarRocks and return
   `{:error, :starrocks_required}` without it. Their UI must report that state
   rather than read legacy CNPG flow rows. Without StarRocks, the chart refuses
-  to render the flow collector, and EventWriter acknowledges flow batches
+  to render the flow collector, and `rust/telemetry-writer` acknowledges flow batches
   without storing them. Do not add a CNPG flow write path back. See
   `openspec/changes/archive/2026-10-07-move-flow-attribution-to-starrocks`, commit `a1c9468b95`,
   and `openspec/changes/add-starrocks-telemetry-analytics`.
@@ -195,6 +204,29 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   straight in a hypertable is invisible to every real-time consumer (anomaly
   detection, the causal engine) until it is queried back out. Keeping all metrics
   on JetStream first makes every stream subscribable.
+- **Use RFC 9562 UUIDv7 for new primary keys and time-ordered or idempotent
+  event IDs — never UUIDv4 for new tables or retryable events.** Time-ordered
+  UUIDv7 preserves B-tree and partition locality in CNPG and StarRocks while
+  remaining globally unique, and deterministic UUIDv7 deduplicates JetStream
+  redeliveries across both backends:
+  - **Elixir / Ash**: declare `uuid_v7_primary_key :id` on new Ash resources and
+    use `Ash.UUIDv7.generate()` / `Ash.UUIDv7.bingenerate()` instead of
+    `Ecto.UUID.generate()`. In PostgreSQL 18 migrations that need a DB default,
+    use `fragment("uuidv7()")` instead of `gen_random_uuid()`.
+  - **Rust**: use `deterministic_uuid_v7` / `deterministic_uuid_v7_bytes` in
+    `rust/telemetry-writer/src/transforms/ids.rs` for idempotent telemetry/event
+    identities, or `uuid::Uuid::now_v7()` when non-deterministic time-ordered
+    IDs are needed.
+  - **Go**: use `github.com/google/uuid` `uuid.NewV7()` for new time-ordered
+    IDs, or deterministic RFC 9562 UUIDv7 for retryable event identities.
+  - **Deterministic RFC 9562 UUIDv7 layout** (canonical across Elixir, Rust, and
+    Go for retryable/redeliverable OCSF events and records): 48-bit big-endian
+    Unix `timestamp_ms` in bytes `0..6` followed by the first 10 bytes of
+    `SHA-256(seed)` in bytes `6..16`, with version nibble `7`
+    (`(b6 & 0x0f) | 0x70`) and RFC 9562 variant `10xx` (`(b8 & 0x3f) | 0x80`).
+    `rust/telemetry-writer` preserves a valid incoming UUIDv7 `"id"` verbatim,
+    giving both time-ordered locality and idempotent `ON CONFLICT` / warehouse
+    deduplication.
 - **Integration and device credentials use the unified CNPG credential model —
   never Kubernetes/Vault/Helm/env secrets.** Community strings, SNMPv3 users,
   UniFi / Proxmox / NetBox / Armis / plugin tokens, SSH-to-device keys, and

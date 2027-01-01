@@ -724,7 +724,7 @@ defmodule ServiceRadarWebNG.Devices.ManualDeviceCreator do
     |> String.slice(0, 32)
   end
 
-  defp generate_device_uid(_ip, _partition), do: Ash.UUID.generate()
+  defp generate_device_uid(_ip, _partition), do: Ash.UUIDv7.generate()
 
   defp hostname_resolver do
     Application.get_env(:serviceradar_web_ng, :device_hostname_resolver, HostnameResolver)

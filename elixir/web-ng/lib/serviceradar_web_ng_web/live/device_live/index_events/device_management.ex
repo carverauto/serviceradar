@@ -448,7 +448,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   end
 
   defp start_background_import(socket, scope, devices, partition, dry_run?) do
-    import_id = Ecto.UUID.generate()
+    import_id = Ash.UUIDv7.generate()
     total_chunks = length(BulkDeviceImporter.chunk_devices(devices))
 
     if connected?(socket) do

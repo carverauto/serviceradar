@@ -291,7 +291,7 @@ defmodule ServiceRadar.Observability.MtrMetricsIngestor do
       )
 
     if is_binary(target_value) and String.trim(target_value) != "" do
-      trace_id = stable_trace_id(result) || Ecto.UUID.generate()
+      trace_id = stable_trace_id(result) || Ash.UUIDv7.generate()
       trace_time = trace_time(result, now)
 
       trace_row =

@@ -45,6 +45,9 @@ defmodule ServiceRadar.Camera.ArchiveUploadDispatch do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     references do
       reference :archive_upload_intent, on_delete: :restrict
     end
@@ -313,7 +316,7 @@ defmodule ServiceRadar.Camera.ArchiveUploadDispatch do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :schema_version, :integer,
       allow_nil?: false,

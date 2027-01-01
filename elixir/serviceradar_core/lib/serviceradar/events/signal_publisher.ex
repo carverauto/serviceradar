@@ -17,7 +17,7 @@ defmodule ServiceRadar.Events.SignalPublisher do
 
   @spec publish(String.t(), map()) :: :ok | {:error, term()}
   def publish("signals.analytics.inventory." <> _ = subject, payload) when is_map(payload) do
-    case DurablePublish.publish(subject, Jason.encode!(payload), msg_id: Ash.UUID.generate()) do
+    case DurablePublish.publish(subject, Jason.encode!(payload), msg_id: Ash.UUIDv7.generate()) do
       :ok -> :ok
       {:ok, :enqueued} -> :ok
       {:error, reason} -> {:error, reason}

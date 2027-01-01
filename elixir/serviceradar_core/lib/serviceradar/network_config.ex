@@ -1,10 +1,14 @@
 defmodule ServiceRadar.NetworkConfig do
   @moduledoc """
-  Domain for retrieved device configurations and parsed interface facts.
+  Domain for Chasm-backed network configuration management (NCM):
+  verbatim content-addressed backups, chronological capture history,
+  hierarchical stanzas, parsed interface facts, parameterized Command Scripts,
+  Diagnostics, DBOS-style durable fleet rollouts, and compliance policy packs.
 
-  Revision bodies and parsed facts live in CNPG. The topology projector
-  turns facts into Prefix / Interface updates on the configured graph
-  backend; it does not treat parser output as the graph.
+  All stored config bodies remain 100% verbatim in CNPG; reads, diffs,
+  searches, diagnostics, scripts, and restores are enforced by explicit RBAC
+  (`ncm.configs.view`, `ncm.diagnostics.run`, `ncm.scripts.execute`,
+  `ncm.configs.restore`).
   """
 
   use Ash.Domain, extensions: [AshAdmin.Domain]
@@ -15,7 +19,17 @@ defmodule ServiceRadar.NetworkConfig do
 
   resources do
     resource ServiceRadar.NetworkConfig.Revision
+    resource ServiceRadar.NetworkConfig.Capture
+    resource ServiceRadar.NetworkConfig.Stanza
     resource ServiceRadar.NetworkConfig.InterfaceFact
+    resource ServiceRadar.NetworkConfig.Profile
+    resource ServiceRadar.NetworkConfig.Script
+    resource ServiceRadar.NetworkConfig.Diagnostic
+    resource ServiceRadar.NetworkConfig.NcmExecution
+    resource ServiceRadar.NetworkConfig.NcmExecution.Version
+    resource ServiceRadar.NetworkConfig.NcmExecutionTarget
+    resource ServiceRadar.NetworkConfig.CompliancePack
+    resource ServiceRadar.NetworkConfig.ComplianceResult
   end
 
   authorization do

@@ -33,6 +33,7 @@ tests:
     set:
       partitionId: acme
       nats.leafnodes.enabled: true
+      nats.certificateAuthorization.enabled: false
     asserts:
       - contains:
           path: spec.ports

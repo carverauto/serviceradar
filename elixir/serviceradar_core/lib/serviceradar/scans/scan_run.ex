@@ -156,7 +156,7 @@ defmodule ServiceRadar.Scans.ScanRun do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :agent_id, :string do
       allow_nil? false

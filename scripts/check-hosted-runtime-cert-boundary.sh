@@ -163,8 +163,18 @@ for (kind, name), doc in hosted_resources.items():
             fail(f"{kind}/{name} projects {secret_name} without explicit items")
         if secret_name == RUNTIME and ({"root-key.pem", "cnpg-ca-key.pem"} & set(keys)):
             fail(f"{kind}/{name} projects a CA signing key from the runtime Secret")
-        if secret_name == ISSUER and set(keys) != {"root.pem", "root-key.pem"}:
-            fail(f"{kind}/{name} has an unexpected edge issuer projection: {keys}")
+        if secret_name == ISSUER:
+            allowed_issuer_projections = [{"root.pem", "root-key.pem"}]
+            if (kind, name) == ("Deployment", "serviceradar-core"):
+                allowed_issuer_projections.append(
+                    {
+                        "nats-callout-issuer.seed",
+                        "nats-callout-auth.seed",
+                        "nats-callout-system.seed",
+                    }
+                )
+            if set(keys) not in allowed_issuer_projections:
+                fail(f"{kind}/{name} has an unexpected edge issuer projection: {keys}")
         if secret_name == CNPG_ISSUER and set(keys) != {"cnpg-ca.pem", "cnpg-ca-key.pem"}:
             fail(f"{kind}/{name} has an unexpected CNPG issuer projection: {keys}")
 

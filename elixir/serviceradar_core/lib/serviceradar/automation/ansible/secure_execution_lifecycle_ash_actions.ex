@@ -147,7 +147,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionLifecycleAshActions do
   defp maybe_hold_targets(%{mutating: false}, _execution, _targets, _diagnostics), do: :ok
 
   defp maybe_hold_targets(_operation, execution, targets, diagnostics) do
-    transaction_id = Ash.UUID.generate()
+    transaction_id = Ash.UUIDv7.generate()
 
     with {:ok, evidence_digest} <- CanonicalJSON.digest(diagnostics) do
       Enum.reduce_while(targets, :ok, fn target, :ok ->

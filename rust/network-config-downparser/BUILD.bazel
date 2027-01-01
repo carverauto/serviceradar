@@ -1,3 +1,4 @@
+load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:rust_library.bzl", "rust_library")
 load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
@@ -9,6 +10,10 @@ rust_library(
     crate_name = "network_config_downparser",
     crate_root = "src/lib.rs",
     edition = "2024",
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
 )
 
 rust_test(
@@ -22,4 +27,15 @@ rust_test(
     crate_root = "tests/parse_tests.rs",
     edition = "2024",
     deps = [":network_config_downparser"],
+)
+
+rust_test(
+    name = "v2_tests",
+    srcs = ["tests/v2_tests.rs"],
+    crate_root = "tests/v2_tests.rs",
+    edition = "2024",
+    deps = [":network_config_downparser"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
 )

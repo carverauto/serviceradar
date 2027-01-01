@@ -544,7 +544,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents do
   end
 
   def camera_relay_tile_dom_id(tile) do
-    (Map.get(tile, :tile_id) || Ecto.UUID.generate())
+    (Map.get(tile, :tile_id) || Ash.UUIDv7.generate())
     |> to_string()
     |> String.replace(~r/[^a-zA-Z0-9_-]/u, "-")
   end

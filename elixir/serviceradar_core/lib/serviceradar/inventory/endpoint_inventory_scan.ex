@@ -115,7 +115,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryScan do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string do
       public? true

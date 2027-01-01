@@ -264,7 +264,7 @@ defmodule ServiceRadar.Observability.AnomalyAlertLivenessCheck do
 
   defp event(now, device_uid, series_key, state, message) do
     %{
-      id: Ash.UUID.generate(),
+      id: Ash.UUIDv7.generate(),
       time: now,
       severity_id: 4,
       severity: "High",

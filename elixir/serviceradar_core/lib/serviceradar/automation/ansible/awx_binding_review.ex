@@ -480,7 +480,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
       Ash.Changeset.for_create(
         AwxTemplateBinding,
         :create_version,
-        approval_attrs(attrs, ttl, Ash.UUID.generate(), 1),
+        approval_attrs(attrs, ttl, Ash.UUIDv7.generate(), 1),
         actor: @actor
       )
 
@@ -552,7 +552,7 @@ defmodule ServiceRadar.Automation.Ansible.AwxBindingReview do
       "binding_version" => version,
       "current" => true,
       "approval_state" => "approved",
-      "approval_id" => Ash.UUID.generate(),
+      "approval_id" => Ash.UUIDv7.generate(),
       "approval_expires_at" => approval_deadline(now, ttl),
       "reviewed_by_principal_type" => "human",
       "reviewed_by_principal_id" => reviewer_id,

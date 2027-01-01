@@ -26,14 +26,13 @@ LEAF_HOST = "leaf.example.com"
 @cache
 def render(leaf_host="", media_worker=False, enrolled=False, gnmi_collector=False, anomaly_scorer=False, namespace="example"):
     overrides = {
+        "collectors.enrollment.mode": "enrolled" if enrolled else "legacy_static",
         "vantage.enabled": media_worker,
         "gnmiCollector.enabled": gnmi_collector,
         "anomalyScorer.enabled": anomaly_scorer,
     }
     if leaf_host:
         overrides["nats.leafnodes.tls.extraDnsNames"] = [leaf_host]
-    if enrolled:
-        overrides["collectors.enrollment.mode"] = "enrolled"
     scripts = render_document(
         "templates/cert-scripts-configmap.yaml",
         overrides,

@@ -18,6 +18,9 @@ defmodule ServiceRadar.Camera.ConsumerLease do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     custom_indexes do
       index [:ingest_owner_id, :owner_epoch, :expires_at]
       index [:expires_at, :id]
@@ -50,7 +53,7 @@ defmodule ServiceRadar.Camera.ConsumerLease do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :ingest_owner_id, :uuid, allow_nil?: false
     attribute :owner_epoch, :integer, allow_nil?: false, constraints: [min: 1]
 

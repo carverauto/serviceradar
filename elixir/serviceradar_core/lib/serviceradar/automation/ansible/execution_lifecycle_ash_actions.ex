@@ -115,7 +115,7 @@ defmodule ServiceRadar.Automation.Ansible.ExecutionLifecycleAshActions do
   defp maybe_hold_targets(_execution, _targets, %{"mutating?" => false}), do: :ok
 
   defp maybe_hold_targets(execution, targets, diagnostics) do
-    transaction_id = Ash.UUID.generate()
+    transaction_id = Ash.UUIDv7.generate()
 
     reduce_targets(targets, fn target ->
       ensure_hold(execution, target, transaction_id, diagnostics)

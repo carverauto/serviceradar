@@ -34,7 +34,7 @@ defmodule ServiceRadar.WifiMap.Batch do
   end
 
   attributes do
-    uuid_primary_key :id, source: :batch_id
+    uuid_v7_primary_key :id, source: :batch_id
 
     attribute :source_id, :uuid do
       allow_nil? false

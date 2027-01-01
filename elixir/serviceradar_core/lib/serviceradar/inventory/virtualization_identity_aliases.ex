@@ -76,7 +76,7 @@ defmodule ServiceRadar.Inventory.VirtualizationIdentityAliases do
       updated_at
     )
     VALUES (
-      gen_random_uuid(),
+      platform.uuid_generate_v7(),
       $1,
       $2,
       $3,

@@ -159,7 +159,7 @@ defmodule ServiceRadar.Edge.RemoteAccessFileTransfer do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :session_id, :uuid do
       allow_nil? false

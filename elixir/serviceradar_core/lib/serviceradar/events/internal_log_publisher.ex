@@ -56,7 +56,7 @@ defmodule ServiceRadar.Events.InternalLogPublisher do
   defp persist_log(subject, json, opts) do
     durable_publish = Keyword.get(opts, :durable_publish, &DurablePublish.publish/3)
 
-    case durable_publish.(subject, json, msg_id: Ash.UUID.generate()) do
+    case durable_publish.(subject, json, msg_id: Ash.UUIDv7.generate()) do
       :ok ->
         :ok
 

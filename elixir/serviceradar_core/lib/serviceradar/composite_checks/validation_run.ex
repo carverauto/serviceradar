@@ -74,7 +74,7 @@ defmodule ServiceRadar.CompositeChecks.ValidationRun do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :check_slug, :string do
       allow_nil? false

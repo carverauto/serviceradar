@@ -6,7 +6,7 @@ use super::{
     device_hardware_entities, device_hardware_resources, device_sensors, device_sweep_overlap,
     devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
     endpoint_packages, endpoint_vulnerability_assessments, events, field_survey, gateways,
-    graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces,
+    graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces, ncm,
     otel_metric_points, otel_metrics, otel_services, public_endpoints, rum_beacons,
     security_events, services, source_fact_disagreements, sweep_coverage, sweep_executions,
     sweep_groups, sweep_profiles, sweep_results, threat_intel_matches, timeseries_metrics,
@@ -273,6 +273,10 @@ impl QueryEngine {
                 Entity::EndpointVulnerabilityAssessments => {
                     endpoint_vulnerability_assessments::execute(&mut conn, &plan).await?
                 }
+                Entity::NetworkConfigRevisions
+                | Entity::NetworkConfigStanzas
+                | Entity::NetworkConfigCompliance
+                | Entity::NcmExecutions => ncm::execute(&mut conn, &plan).await?,
             }
         };
 

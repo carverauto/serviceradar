@@ -579,7 +579,7 @@ defmodule ServiceRadar.Monitoring.Alert do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :title, :string do
       allow_nil? false

@@ -46,6 +46,9 @@ defmodule ServiceRadar.Camera.RecordingGap do
     schema "platform"
     repo ServiceRadar.Repo
 
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
+
     custom_indexes do
       index [:camera_source_id, :stream_profile_id, :start_us],
         name: "camera_recording_gaps_timeline_index"
@@ -199,7 +202,7 @@ defmodule ServiceRadar.Camera.RecordingGap do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :camera_source_id, :uuid do
       allow_nil? false

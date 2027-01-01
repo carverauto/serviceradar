@@ -112,6 +112,7 @@ bmp-collector
 trapd
 log-collector
 nats-leaf
+ncm
 EOF
 }
 
@@ -134,6 +135,7 @@ manifest_path() {
     trapd) echo "addons/trapd/addon.yaml" ;;
     log-collector) echo "addons/log-collector/addon.yaml" ;;
     nats-leaf) echo "addons/nats-leaf/addon.yaml" ;;
+    ncm) echo "addons/ncm-chasm/addon.yaml" ;;
     *) return 1 ;;
   esac
 }
@@ -298,6 +300,11 @@ path_belongs_to_addon() {
     nats-leaf)
       case "${path}" in
         addons/nats-leaf/*|go/cmd/nats-leaf-addon/*) return 0 ;;
+      esac
+      ;;
+    ncm)
+      case "${path}" in
+        addons/ncm-chasm/*|go/cmd/serviceradar-ncm-chasm/*) return 0 ;;
       esac
       ;;
   esac

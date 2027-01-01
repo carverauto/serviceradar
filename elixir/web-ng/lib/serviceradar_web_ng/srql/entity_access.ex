@@ -151,6 +151,12 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       power_topology
       power_billing_accounts
       power_metrics
+    ),
+    "ncm.configs.view" => ~w(
+      network_config_revisions
+      network_config_stanzas
+      network_config_compliance
+      ncm_executions
     )
   }
 

@@ -1638,7 +1638,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandResultCoordinato
   end
 
   defp claim_processing(attempt, now, opts) do
-    token = Ecto.UUID.generate()
+    token = Ash.UUIDv7.generate()
     lease_expires_at = DateTime.shift(now, second: @processing_lease_seconds)
     claimer = Keyword.get(opts, :processing_claimer, &claim_processing_persisted/4)
 

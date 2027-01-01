@@ -1,0 +1,205 @@
+defmodule ServiceRadar.NetworkConfig.Profile do
+  @moduledoc """
+  SRQL-targeted NCM backup schedule profile managed centrally and dispatched
+  over SSH to the `serviceradar-ncm-chasm` native add-on.
+  """
+
+  use Ash.Resource,
+    domain: ServiceRadar.NetworkConfig,
+    data_layer: AshPostgres.DataLayer,
+    authorizers: [Ash.Policy.Authorizer]
+
+  alias Oban.Cron.Expression
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @view_check {ActorHasPermission, permission: "ncm.configs.view"}
+  @manage_check {ActorHasPermission, permission: "ncm.scripts.execute"}
+
+  postgres do
+    table "network_config_profiles"
+    repo ServiceRadar.Repo
+    schema "platform"
+    migrate? false
+  end
+
+  code_interface do
+    define :create, action: :create
+    define :update, action: :update
+    define :destroy, action: :destroy
+    define :get_by_id, action: :by_id, args: [:id]
+    define :list_enabled, action: :enabled
+  end
+
+  actions do
+    defaults [:read, :destroy]
+
+    read :by_id do
+      argument :id, :uuid, allow_nil?: false
+      get? true
+      filter expr(id == ^arg(:id))
+    end
+
+    read :enabled do
+      filter expr(enabled == true)
+    end
+
+    create :create do
+      accept [
+        :name,
+        :description,
+        :enabled,
+        :target_query,
+        :vendor_syntax,
+        :config_kinds,
+        :schedule_cron,
+        :transport,
+        :port,
+        :addon_agent_id,
+        :addon_instance,
+        :timeout_seconds,
+        :credential_rule_id,
+        :metadata
+      ]
+
+      change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
+      change fn changeset, _ctx -> normalize_config_kinds(changeset) end
+      validate fn changeset, _ctx -> validate_profile(changeset) end
+    end
+
+    update :update do
+      require_atomic? false
+
+      accept [
+        :description,
+        :enabled,
+        :target_query,
+        :vendor_syntax,
+        :config_kinds,
+        :schedule_cron,
+        :transport,
+        :port,
+        :addon_agent_id,
+        :addon_instance,
+        :timeout_seconds,
+        :credential_rule_id,
+        :last_run_at,
+        :metadata
+      ]
+
+      change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
+      change fn changeset, _ctx -> normalize_config_kinds(changeset) end
+      validate fn changeset, _ctx -> validate_profile(changeset) end
+    end
+  end
+
+  defp normalize_vendor_syntax(changeset) do
+    case Ash.Changeset.get_attribute(changeset, :vendor_syntax) do
+      v when is_binary(v) ->
+        Ash.Changeset.force_change_attribute(
+          changeset,
+          :vendor_syntax,
+          ChasmCompiler.normalize_vendor(v)
+        )
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp normalize_config_kinds(changeset) do
+    case Ash.Changeset.get_attribute(changeset, :config_kinds) do
+      list when is_list(list) ->
+        normalized =
+          list
+          |> Enum.map(fn
+            k when is_binary(k) -> k |> String.trim() |> String.downcase()
+            other -> other
+          end)
+          |> Enum.uniq()
+
+        Ash.Changeset.force_change_attribute(changeset, :config_kinds, normalized)
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp validate_profile(changeset) do
+    transport = Ash.Changeset.get_attribute(changeset, :transport)
+    vendor = Ash.Changeset.get_attribute(changeset, :vendor_syntax)
+    kinds = Ash.Changeset.get_attribute(changeset, :config_kinds) || []
+    port = Ash.Changeset.get_attribute(changeset, :port)
+    cron = Ash.Changeset.get_attribute(changeset, :schedule_cron)
+    timeout = Ash.Changeset.get_attribute(changeset, :timeout_seconds)
+
+    cond do
+      transport != "ssh" ->
+        {:error, field: :transport, message: "only ssh transport is supported"}
+
+      not is_integer(port) or port < 1 or port > 65_535 ->
+        {:error, field: :port, message: "port must be between 1 and 65535"}
+
+      not is_integer(timeout) or timeout < 1 ->
+        {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
+
+      not is_binary(cron) or match?({:error, _}, Expression.parse(cron)) ->
+        {:error, field: :schedule_cron, message: "invalid schedule_cron expression"}
+
+      not ChasmCompiler.supported_vendor?(vendor) ->
+        {:error, field: :vendor_syntax, message: "unsupported vendor_syntax '#{vendor}'"}
+
+      kinds == [] or Enum.any?(kinds, &(&1 not in ["running", "startup"])) ->
+        {:error,
+         field: :config_kinds, message: "config_kinds must contain only 'running' or 'startup'"}
+
+      "startup" in kinds and not ChasmCompiler.supports_startup_config?(vendor) ->
+        {:error,
+         field: :config_kinds,
+         message: "startup config_kind is not supported for vendor_syntax '#{vendor}'"}
+
+      true ->
+        :ok
+    end
+  end
+
+  policies do
+    import ServiceRadar.Policies
+
+    system_bypass()
+    action_with_permission([:read, :by_id, :enabled], @view_check)
+    action_with_permission([:create, :update, :destroy], @manage_check)
+  end
+
+  attributes do
+    uuid_primary_key :id
+
+    attribute :name, :string, allow_nil?: false, public?: true
+    attribute :description, :string, allow_nil?: true, public?: true
+    attribute :enabled, :boolean, allow_nil?: false, default: true, public?: true
+    attribute :target_query, :string, allow_nil?: false, public?: true
+    attribute :vendor_syntax, :string, allow_nil?: false, default: "cisco_ios", public?: true
+
+    attribute :config_kinds, {:array, :string},
+      allow_nil?: false,
+      default: ["running"],
+      public?: true
+
+    attribute :schedule_cron, :string, allow_nil?: false, default: "0 */6 * * *", public?: true
+    attribute :transport, :string, allow_nil?: false, default: "ssh", public?: true
+    attribute :port, :integer, allow_nil?: false, default: 22, public?: true
+    attribute :addon_agent_id, :string, allow_nil?: true, public?: true
+    attribute :addon_instance, :string, allow_nil?: true, public?: true
+    attribute :timeout_seconds, :integer, allow_nil?: false, default: 60, public?: true
+    attribute :credential_rule_id, :uuid, allow_nil?: true, public?: true
+    attribute :last_run_at, :utc_datetime_usec, allow_nil?: true, public?: true
+    attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
+
+    create_timestamp :inserted_at, type: :utc_datetime_usec
+    update_timestamp :updated_at, type: :utc_datetime_usec
+  end
+
+  identities do
+    identity :unique_name, [:name]
+  end
+end

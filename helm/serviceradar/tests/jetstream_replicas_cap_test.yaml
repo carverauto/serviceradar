@@ -19,6 +19,9 @@ release:
 # NetFlow requires StarRocks: the flow-collector templates refuse to render
 # without it (serviceradar.requireStarRocksForNetFlow).
 set:
+  collectors:
+    enrollment:
+      mode: legacy_static
   analytics:
     starrocks:
       enabled: true

@@ -8,6 +8,8 @@ templates:
 # from a hardcoded string. See README.md in this directory.
 release:
   namespace: sr-san-test
+set:
+  collectors.enrollment.mode: legacy_static
 tests:
   - it: issues every TLS-serving Service leaf cert with its 4-dot Service FQDN and preserves short names
     template: templates/cert-scripts-configmap.yaml

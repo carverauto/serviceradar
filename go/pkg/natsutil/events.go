@@ -479,6 +479,14 @@ func isStreamMissingErr(err error) bool {
 		errors.Is(err, nats.ErrNoResponders)
 }
 
+func newOCSFEventID() string {
+	if id, err := uuid.NewV7(); err == nil {
+		return id.String()
+	}
+
+	return uuid.NewString()
+}
+
 func buildOCSFEvent(message string, eventTime time.Time, severityID int, severity string) *ocsfEvent {
 	if eventTime.IsZero() {
 		eventTime = time.Now().UTC()
@@ -489,7 +497,7 @@ func buildOCSFEvent(message string, eventTime time.Time, severityID int, severit
 	}
 
 	return &ocsfEvent{
-		ID:           uuid.New().String(),
+		ID:           newOCSFEventID(),
 		Time:         eventTime,
 		ClassUID:     ocsfClassEventLogActivity,
 		CategoryUID:  ocsfCategorySystemActivity,

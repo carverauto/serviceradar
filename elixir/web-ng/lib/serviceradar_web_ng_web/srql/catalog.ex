@@ -2682,6 +2682,76 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       downsample: false
     },
     %{
+      id: "network_config_revisions",
+      label: "Config Revisions",
+      route: "/ncm",
+      supported_shapes: [:rows],
+      default_time: "last_30d",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "device_uid",
+      filter_fields: [
+        "device_uid",
+        "config_kind",
+        "source",
+        "vendor_syntax",
+        "content_hash",
+        "changed",
+        "text"
+      ],
+      array_fields: [],
+      downsample: false
+    },
+    %{
+      id: "network_config_stanzas",
+      label: "Config Stanzas",
+      route: "/ncm",
+      supported_shapes: [:rows],
+      default_time: "last_7d",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "stanza_kind",
+      filter_fields: [
+        "device_uid",
+        "config_kind",
+        "stanza_kind",
+        "parent_stanza_key",
+        "stanza_key",
+        "body_hash",
+        "change_type",
+        "changed",
+        "text"
+      ],
+      array_fields: [],
+      downsample: false
+    },
+    %{
+      id: "network_config_compliance",
+      label: "Config Compliance",
+      route: "/ncm",
+      supported_shapes: [:rows],
+      default_time: "last_30d",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "status",
+      filter_fields: ["device_uid", "status", "pack_name"],
+      array_fields: [],
+      downsample: false
+    },
+    %{
+      id: "ncm_executions",
+      label: "NCM Executions",
+      route: "/ncm",
+      supported_shapes: [:rows],
+      default_time: "last_30d",
+      default_sort_field: "",
+      default_sort_dir: "desc",
+      default_filter_field: "state",
+      filter_fields: ["kind", "state", "vendor_syntax"],
+      array_fields: [],
+      downsample: false
+    },
+    %{
       id: "endpoint_vulnerability_assessments",
       label: "Vulnerability Assessments",
       route: "/inventory/software",

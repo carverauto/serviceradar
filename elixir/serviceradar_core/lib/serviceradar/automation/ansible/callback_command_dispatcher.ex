@@ -501,7 +501,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandDispatcher do
   defp normalize_denial_result(_result), do: {:error, :callback_authority_denial_unconfirmed}
 
   defp claim(attempt, now, opts) do
-    lease_token = Ecto.UUID.generate()
+    lease_token = Ash.UUIDv7.generate()
     lease_expires_at = DateTime.shift(now, second: @lease_seconds)
     claimer = Keyword.get(opts, :claim, &claim_persisted/4)
 

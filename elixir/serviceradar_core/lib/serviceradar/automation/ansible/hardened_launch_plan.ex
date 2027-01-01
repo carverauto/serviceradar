@@ -506,7 +506,7 @@ defmodule ServiceRadar.Automation.Ansible.HardenedLaunchPlan do
   defp dispatch_id(intent) do
     case value(intent, :dispatch_id) do
       nil ->
-        {:ok, Ecto.UUID.generate()}
+        {:ok, Ash.UUIDv7.generate()}
 
       value when is_binary(value) ->
         case Ecto.UUID.cast(value) do

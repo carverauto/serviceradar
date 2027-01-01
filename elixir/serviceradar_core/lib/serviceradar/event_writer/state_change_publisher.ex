@@ -145,7 +145,7 @@ defmodule ServiceRadar.EventWriter.StateChangePublisher do
         "entity_uid" => uid,
         "entity_type" => entity_type
       },
-      "event_identity" => Ecto.UUID.generate(),
+      "event_identity" => Ash.UUIDv7.generate(),
       "event_time" => DateTime.truncate(DateTime.utc_now(), :microsecond),
       # Per-node monotonic marker for intra-run ordering. The engine dedupes on
       # event_identity (at-least-once delivery) and uses event_time for a coarse

@@ -60,10 +60,10 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
   def enqueue_reconcile(opts \\ []) do
     opts =
       opts
-      |> Keyword.put(:meta, %{"request_id" => Ash.UUID.generate()})
+      |> Keyword.put(:meta, %{"request_id" => Ash.UUIDv7.generate()})
       |> Keyword.put(:replace, executing: [:meta], scheduled: [:meta, :scheduled_at])
 
-    %{"mode" => "reconcile", "layout_version" => Ash.UUID.generate()}
+    %{"mode" => "reconcile", "layout_version" => Ash.UUIDv7.generate()}
     |> new(opts)
     |> ensure_reconcile_time()
     |> ObanSupport.safe_insert()
@@ -289,7 +289,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
     # A later source change needs a new version, persisted before another try.
     with {:ok, _job} <-
            Oban.update_job(job.id, %{
-             args: Map.put(job.args, "layout_version", Ash.UUID.generate())
+             args: Map.put(job.args, "layout_version", Ash.UUIDv7.generate())
            }) do
       {:snooze, 5}
     end

@@ -91,7 +91,7 @@ defmodule ServiceRadar.Edge.RemoteAccessRecordingEvent do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :recording_id, :uuid do
       allow_nil? false

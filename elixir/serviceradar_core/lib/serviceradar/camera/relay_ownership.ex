@@ -137,7 +137,7 @@ defmodule ServiceRadar.Camera.RelayOwnership do
            RelaySession.mark_opening(
              session,
              %{
-               command_id: Ecto.UUID.generate(),
+               command_id: Ash.UUIDv7.generate(),
                lease_token: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
                lease_expires_at: lease.lease_expires_at
              },
@@ -207,7 +207,7 @@ defmodule ServiceRadar.Camera.RelayOwnership do
     IngestOwnership.acquire(
       owner.camera_source_id,
       owner.stream_profile_id,
-      Ecto.UUID.generate(),
+      Ash.UUIDv7.generate(),
       @ttl_ms,
       opts
     )

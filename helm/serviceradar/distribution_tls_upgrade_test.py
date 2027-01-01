@@ -22,6 +22,7 @@ class DistributionTlsUpgradeTest(unittest.TestCase):
     def test_cutover_job_orders_after_core_dependent_pre_upgrade_jobs(self):
         docs = render_release(
             {
+                "collectors.enrollment.mode": "legacy_static",
                 "flowCollector.enabled": True,
                 "analytics.starrocks.enabled": True,
                 "analytics.starrocks.catalog.fePasswordSecretName": "synthetic-sr-fe-password",

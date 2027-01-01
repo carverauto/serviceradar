@@ -842,12 +842,22 @@ func renderChartWith(t *testing.T, pki *testPKI, natsValues, otherValues map[str
 	chartDir := filepath.Join(work, "chart")
 	copyChart(t, filepath.Dir(chartYAML), chartDir)
 
-	nats := map[string]any{"replicas": 1}
+	// Default static verify_and_map + legacy_static collector mode for fixtures
+	// that boot nats-server without an auth callout responder and assert static
+	// collector ACL entries; callout tests explicitly pass
+	// certificateAuthorization.enabled = true.
+	nats := map[string]any{
+		"replicas":                 1,
+		"certificateAuthorization": map[string]any{"enabled": false},
+	}
 	for key, value := range natsValues {
 		nats[key] = value
 	}
 
-	set := map[string]any{"nats": nats}
+	set := map[string]any{
+		"nats":       nats,
+		"collectors": map[string]any{"enrollment": map[string]any{"mode": "legacy_static"}},
+	}
 	for key, value := range otherValues {
 		set[key] = value
 	}

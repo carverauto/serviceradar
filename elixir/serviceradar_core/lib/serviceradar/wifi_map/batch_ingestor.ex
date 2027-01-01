@@ -1511,8 +1511,10 @@ defmodule ServiceRadar.WifiMap.BatchIngestor do
     end
   end
 
-  defp uuid_binary_or_generate(nil), do: uuid_binary(Ecto.UUID.generate())
-  defp uuid_binary_or_generate(value), do: uuid_binary(value) || uuid_binary(Ecto.UUID.generate())
+  defp uuid_binary_or_generate(nil), do: uuid_binary(Ash.UUIDv7.generate())
+
+  defp uuid_binary_or_generate(value),
+    do: uuid_binary(value) || uuid_binary(Ash.UUIDv7.generate())
 
   defp uuid_binary(nil), do: nil
   defp uuid_binary(value) when is_binary(value) and byte_size(value) == 16, do: value

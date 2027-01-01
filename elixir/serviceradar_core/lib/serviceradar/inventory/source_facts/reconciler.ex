@@ -465,7 +465,7 @@ defmodule ServiceRadar.Inventory.SourceFacts.Reconciler do
 
     cond do
       is_nil(open) ->
-        id = Ecto.UUID.generate()
+        id = Ash.UUIDv7.generate()
 
         row = %{
           id: Ecto.UUID.dump!(id),

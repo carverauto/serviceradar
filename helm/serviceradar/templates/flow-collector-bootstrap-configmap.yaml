@@ -1,4 +1,4 @@
-{{- if .Values.flowCollector.enabled }}
+{{- if and .Values.flowCollector.enabled (ne "true" (include "serviceradar.collectorEnrollmentEnabled" .)) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

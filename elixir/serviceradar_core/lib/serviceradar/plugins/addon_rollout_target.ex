@@ -92,7 +92,7 @@ defmodule ServiceRadar.Plugins.AddonRolloutTarget do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :artifact_kind, :atom do
       allow_nil? false

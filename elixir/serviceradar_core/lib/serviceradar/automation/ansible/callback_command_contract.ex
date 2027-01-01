@@ -30,7 +30,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandContract do
     stage = Keyword.fetch!(opts, :stage)
     purpose = Keyword.fetch!(opts, :purpose)
     command_type = Keyword.fetch!(opts, :command_type)
-    command_id = Keyword.get_lazy(opts, :command_id, &Ecto.UUID.generate/0)
+    command_id = Keyword.get_lazy(opts, :command_id, &Ash.UUIDv7.generate/0)
     attempt = Keyword.get(opts, :attempt, 1)
 
     attrs = %{

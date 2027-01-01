@@ -347,7 +347,7 @@ pub fn spool_usage_batch(
     addon_version: &str,
 ) -> TelemetryBatch {
     let now_nanos = unix_nanos();
-    let event_id = Uuid::new_v4().to_string();
+    let event_id = Uuid::now_v7().to_string();
     let event = build_spool_usage_event(emit, snap, &event_id, now_nanos);
     let serde_json::Value::Object(payload) = event else {
         unreachable!("locally constructed OCSF record is an object")

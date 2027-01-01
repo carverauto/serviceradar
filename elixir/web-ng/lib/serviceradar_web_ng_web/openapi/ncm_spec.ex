@@ -1,0 +1,311 @@
+defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
+  @moduledoc """
+  OpenAPI 3.0 path and schema definitions for `/api/v1/ncm/...`, merged into
+  `ServiceRadarWebNGWeb.OpenAPI.AdminSpec` (`/api/admin/openapi` and
+  `/api/docs/v1/admin/openapi.json`).
+  """
+
+  def paths do
+    %{
+      "/api/v1/ncm/profiles" => %{
+        "get" => op("List NCM backup profiles", "ncm.configs.view"),
+        "post" => op("Create NCM backup profile", "ncm.scripts.execute", body: "NcmProfileRequest", status: "201")
+      },
+      "/api/v1/ncm/profiles/{id}" => %{
+        "patch" =>
+          op("Update NCM backup profile", "ncm.scripts.execute",
+            params: [id_param()],
+            body: "NcmProfileRequest"
+          )
+      },
+      "/api/v1/ncm/revisions" => %{
+        "get" =>
+          op("List verbatim config revisions", "ncm.configs.view",
+            params: [
+              query_param("device_uid", "Filter by canonical device UID"),
+              query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
+            ]
+          )
+      },
+      "/api/v1/ncm/revisions/{id}" => %{
+        "get" => op("Get verbatim config revision with body", "ncm.configs.view", params: [id_param()])
+      },
+      "/api/v1/ncm/captures" => %{
+        "get" =>
+          op("List chronological config captures", "ncm.configs.view",
+            params: [
+              query_param("device_uid", "Filter by canonical device UID"),
+              query_param("changed", "Set true to return only changed captures", "boolean"),
+              query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
+            ]
+          )
+      },
+      "/api/v1/ncm/stanzas" => %{
+        "get" =>
+          op("List decomposed stanzas for a revision", "ncm.configs.view",
+            params: [
+              query_param("revision_id", "Config revision UUID", "string", required: true, format: "uuid")
+            ]
+          )
+      },
+      "/api/v1/ncm/diff" => %{
+        "get" =>
+          op("Compute line-anchored config or stanza diff", "ncm.configs.view",
+            params: [
+              query_param("from", "Source revision UUID", "string", required: true, format: "uuid"),
+              query_param("to", "Target revision UUID", "string", required: true, format: "uuid"),
+              query_param("context", "Context lines around changes (default 3)", "integer"),
+              query_param("stanza_kind", "Optional stanza kind filter"),
+              query_param("parent_stanza_key", "Optional parent stanza key filter"),
+              query_param("stanza_key", "Optional stanza key filter")
+            ]
+          )
+      },
+      "/api/v1/ncm/search" => %{
+        "get" =>
+          op("Search scrubbed config indexes via BM25/tsvector", "ncm.configs.view",
+            params: [
+              query_param("q", "Search query string"),
+              query_param("target", "Search target (stanzas or revisions)"),
+              query_param("stanza_kind", "Optional stanza kind filter"),
+              query_param("device_uid", "Optional canonical device UID filter"),
+              query_param("limit", "Maximum hits to return (default 50, max 500)", "integer")
+            ]
+          ),
+        "post" => op("Search scrubbed config indexes via BM25/tsvector", "ncm.configs.view", body: "NcmSearchRequest")
+      },
+      "/api/v1/ncm/capture" => %{
+        "post" =>
+          op("Trigger on-demand SSH config capture", "ncm.diagnostics.run", body: "NcmCaptureRequest", status: "202")
+      },
+      "/api/v1/ncm/scripts" => %{
+        "get" => op("List parameterized NCM command scripts", "ncm.configs.view"),
+        "post" =>
+          op(
+            "Create parameterized NCM command script",
+            "ncm.scripts.execute (plus ncm.configs.restore when rollback_on_failure is true)",
+            body: "NcmScriptRequest",
+            status: "201"
+          )
+      },
+      "/api/v1/ncm/diagnostics" => %{
+        "get" => op("List read-only NCM diagnostics", "ncm.configs.view"),
+        "post" =>
+          op("Create read-only NCM diagnostic", "ncm.diagnostics.run", body: "NcmDiagnosticRequest", status: "201")
+      },
+      "/api/v1/ncm/executions" => %{
+        "get" => op("List durable NCM executions", "ncm.configs.view"),
+        "post" =>
+          op(
+            "Launch durable NCM backup, diagnostic, or script execution",
+            "ncm.diagnostics.run / ncm.scripts.execute (plus ncm.configs.restore when rollback_on_failure is true)",
+            body: "NcmExecutionRequest",
+            status: "202"
+          )
+      },
+      "/api/v1/ncm/executions/{id}" => %{
+        "get" => op("Get durable NCM execution and per-target checkpoints", "ncm.configs.view", params: [id_param()])
+      },
+      "/api/v1/ncm/executions/{id}/approve" => %{
+        "post" => op("Approve execution awaiting approval", "ncm.configs.restore", params: [id_param()])
+      },
+      "/api/v1/ncm/executions/{id}/pause" => %{
+        "post" =>
+          op(
+            "Pause running NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
+            params: [id_param()]
+          )
+      },
+      "/api/v1/ncm/executions/{id}/resume" => %{
+        "post" =>
+          op(
+            "Resume paused NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
+            params: [id_param()]
+          )
+      },
+      "/api/v1/ncm/executions/{id}/cancel" => %{
+        "post" =>
+          op(
+            "Cancel NCM execution",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
+            params: [id_param()]
+          )
+      },
+      "/api/v1/ncm/restore" => %{
+        "post" =>
+          op("Launch literal verbatim revision restore", "ncm.configs.restore", body: "NcmRestoreRequest", status: "202")
+      },
+      "/api/v1/ncm/compliance/packs" => %{
+        "get" => op("List compliance policy packs", "ncm.configs.view"),
+        "post" =>
+          op("Create compliance policy pack", "ncm.configs.restore", body: "NcmCompliancePackRequest", status: "201")
+      },
+      "/api/v1/ncm/compliance/results" => %{
+        "get" =>
+          op("List compliance evaluation verdicts", "ncm.configs.view",
+            params: [query_param("device_uid", "Optional canonical device UID filter")]
+          )
+      }
+    }
+  end
+
+  def schemas do
+    %{
+      "NcmProfileRequest" => %{
+        "type" => "object",
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "target_query" => %{"type" => "string"},
+          "vendor_syntax" => %{"type" => "string"},
+          "config_kinds" => %{"type" => "array", "items" => %{"type" => "string"}},
+          "schedule_cron" => %{"type" => "string"},
+          "transport" => %{"type" => "string", "enum" => ["ssh"]},
+          "port" => %{"type" => "integer"},
+          "credential_rule_id" => %{"type" => "string", "format" => "uuid"}
+        }
+      },
+      "NcmSearchRequest" => %{
+        "type" => "object",
+        "properties" => %{
+          "q" => %{"type" => "string"},
+          "target" => %{"type" => "string", "enum" => ["stanzas", "revisions"]},
+          "stanza_kind" => %{"type" => "string"},
+          "device_uid" => %{"type" => "string"},
+          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 500}
+        }
+      },
+      "NcmCaptureRequest" => %{
+        "type" => "object",
+        "required" => ["device_uid"],
+        "properties" => %{
+          "device_uid" => %{"type" => "string"},
+          "config_kind" => %{"type" => "string", "enum" => ["running", "startup"]}
+        }
+      },
+      "NcmScriptRequest" => %{
+        "type" => "object",
+        "required" => ["name", "cli_template"],
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "cli_template" => %{"type" => "string"},
+          "variables" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}},
+          "vendor_syntaxes" => %{"type" => "array", "items" => %{"type" => "string"}}
+        }
+      },
+      "NcmDiagnosticRequest" => %{
+        "type" => "object",
+        "required" => ["name", "cli_template"],
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "cli_template" => %{"type" => "string"},
+          "variables" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}},
+          "vendor_syntaxes" => %{"type" => "array", "items" => %{"type" => "string"}}
+        }
+      },
+      "NcmExecutionRequest" => %{
+        "type" => "object",
+        "required" => ["kind"],
+        "oneOf" => [
+          %{"required" => ["target_query"]},
+          %{"required" => ["devices"]}
+        ],
+        "properties" => %{
+          "kind" => %{"type" => "string", "enum" => ["script", "diagnostic", "backup"]},
+          "script_id" => %{"type" => "string", "format" => "uuid"},
+          "diagnostic_id" => %{"type" => "string", "format" => "uuid"},
+          "target_query" => %{"type" => "string"},
+          "vendor_syntax" => %{"type" => "string"},
+          "config_kind" => %{
+            "type" => "string",
+            "enum" => ["running", "startup"],
+            "description" => "Accepted only for backup executions"
+          },
+          "devices" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}},
+          "variables" => %{"$ref" => "#/components/schemas/AnyObject"},
+          "canary_count" => %{"type" => "integer"},
+          "max_concurrency" => %{"type" => "integer"},
+          "approval_required" => %{
+            "type" => "boolean",
+            "description" => "Accepted for script and backup executions only"
+          },
+          "rollback_on_failure" => %{
+            "type" => "boolean",
+            "description" => "Accepted for script executions only; requires ncm.configs.restore when true"
+          }
+        }
+      },
+      "NcmRestoreRequest" => %{
+        "type" => "object",
+        "required" => ["revision_id", "device_uid"],
+        "properties" => %{
+          "revision_id" => %{"type" => "string", "format" => "uuid"},
+          "device_uid" => %{"type" => "string"}
+        }
+      },
+      "NcmCompliancePackRequest" => %{
+        "type" => "object",
+        "required" => ["name", "rules"],
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "description" => %{"type" => "string"},
+          "vendor_syntaxes" => %{"type" => "array", "items" => %{"type" => "string"}},
+          "rules" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}}
+        }
+      }
+    }
+  end
+
+  defp id_param do
+    %{"$ref" => "#/components/parameters/IdPathParam"}
+  end
+
+  defp query_param(name, description, type \\ "string", opts \\ []) do
+    schema = %{"type" => type}
+
+    schema =
+      case Keyword.get(opts, :format) do
+        nil -> schema
+        fmt -> Map.put(schema, "format", fmt)
+      end
+
+    %{
+      "name" => name,
+      "in" => "query",
+      "required" => Keyword.get(opts, :required, false),
+      "description" => description,
+      "schema" => schema
+    }
+  end
+
+  defp op(summary, permission, opts \\ []) do
+    status = Keyword.get(opts, :status, "200")
+    params = Keyword.get(opts, :params, [])
+    body = Keyword.get(opts, :body)
+
+    base = %{
+      "summary" => summary,
+      "description" => "Requires #{permission}.",
+      "tags" => ["NCM"],
+      "responses" => %{
+        status => %{
+          "description" => "Success",
+          "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/AnyObject"}}}
+        },
+        "403" => %{"description" => "Forbidden"}
+      }
+    }
+
+    base = if params == [], do: base, else: Map.put(base, "parameters", params)
+
+    if body do
+      Map.put(base, "requestBody", %{
+        "required" => true,
+        "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/#{body}"}}}
+      })
+    else
+      base
+    end
+  end
+end

@@ -42,6 +42,8 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
   @oid_basic_constraints {2, 5, 29, 19}
   @oid_key_usage {2, 5, 29, 15}
   @oid_ext_key_usage {2, 5, 29, 37}
+  @oid_subject_alt_name {2, 5, 29, 17}
+  @oid_server_auth {1, 3, 6, 1, 5, 5, 7, 3, 1}
   @oid_client_auth {1, 3, 6, 1, 5, 5, 7, 3, 2}
   @oid_subject_key_id {2, 5, 29, 14}
   @oid_authority_key_id {2, 5, 29, 35}
@@ -103,6 +105,7 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
                collector_type: attested.collector_type,
                deployment_mode: attested.deployment_mode,
                instance_id: instance_id,
+               namespace: attested.namespace,
                ttl_hours: ttl_hours,
                now: now
              },
@@ -158,6 +161,9 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
                collector_type: context.package.collector_type,
                deployment_mode: context.package.deployment_mode,
                instance_id: context.instance.instance_id,
+               namespace:
+                 get_in(context.package.metadata || %{}, ["namespace"]) ||
+                   context.instance.namespace,
                ttl_hours: ttl_hours,
                now: now
              },
@@ -976,14 +982,17 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
     ski = :crypto.hash(:sha, spki_key_bytes(leaf_spki))
     aki = :crypto.hash(:sha, spki_key_bytes(elem(ca_tbs, 7)))
 
-    extensions = [
-      {:Extension, @oid_basic_constraints, true, {:BasicConstraints, false, :asn1_NOVALUE}},
-      {:Extension, @oid_key_usage, true, [:digitalSignature, :keyEncipherment]},
-      {:Extension, @oid_ext_key_usage, false, [@oid_client_auth]},
-      {:Extension, @oid_subject_key_id, false, ski},
-      {:Extension, @oid_authority_key_id, false,
-       {:AuthorityKeyIdentifier, aki, :asn1_NOVALUE, :asn1_NOVALUE}}
-    ]
+    extensions =
+      [
+        {:Extension, @oid_basic_constraints, true, {:BasicConstraints, false, :asn1_NOVALUE}},
+        {:Extension, @oid_key_usage, true, [:digitalSignature, :keyEncipherment]}
+      ] ++
+        usage_and_san_extensions(spec) ++
+        [
+          {:Extension, @oid_subject_key_id, false, ski},
+          {:Extension, @oid_authority_key_id, false,
+           {:AuthorityKeyIdentifier, aki, :asn1_NOVALUE, :asn1_NOVALUE}}
+        ]
 
     tbs =
       {:OTPTBSCertificate, :v3, serial, sig_alg, issuer,
@@ -1049,6 +1058,41 @@ defmodule ServiceRadar.Edge.CollectorAttestation do
 
   defp signing_algorithm({:ed_pri, :ed25519, _, _}),
     do: {:SignatureAlgorithm, @oid_ed25519, :asn1_NOVALUE}
+
+  defp usage_and_san_extensions(%{
+         collector_type: :log_collector,
+         deployment_mode: :kubernetes,
+         namespace: namespace
+       })
+       when is_binary(namespace) do
+    ns = String.trim(namespace)
+
+    if Regex.match?(~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/, ns) do
+      dns_names = [
+        "serviceradar-log-collector",
+        "log-collector",
+        "log-collector.serviceradar",
+        "serviceradar-log-collector.#{ns}.svc.cluster.local",
+        "serviceradar-log-collector-tcp.#{ns}.svc.cluster.local",
+        "serviceradar-otlp.#{ns}.svc.cluster.local",
+        "localhost"
+      ]
+
+      sans =
+        Enum.map(dns_names, &{:dNSName, String.to_charlist(&1)}) ++
+          [{:iPAddress, <<127, 0, 0, 1>>}]
+
+      [
+        {:Extension, @oid_ext_key_usage, false, [@oid_client_auth, @oid_server_auth]},
+        {:Extension, @oid_subject_alt_name, false, sans}
+      ]
+    else
+      [{:Extension, @oid_ext_key_usage, false, [@oid_client_auth]}]
+    end
+  end
+
+  defp usage_and_san_extensions(_spec),
+    do: [{:Extension, @oid_ext_key_usage, false, [@oid_client_auth]}]
 
   defp random_serial do
     <<_top::2, rest::126>> = :crypto.strong_rand_bytes(16)
