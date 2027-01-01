@@ -602,6 +602,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
           FROM platform.bmp_peer_sessions s
           WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
             AND s.peer_ip IS NOT NULL
+            AND s.confidence = 'live'
           ORDER BY
             COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
             CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
