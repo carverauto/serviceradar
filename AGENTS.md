@@ -163,10 +163,14 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   JSON with deterministic RFC 9562 UUIDv7 `"id"` matching
   `rust/telemetry-writer/src/transforms/ids.rs`, or `logs.>`) and be persisted by
   **`rust/telemetry-writer`** (`rust/telemetry-writer/src/worker/routing.rs`).
-  Legacy Elixir `EventWriter` is deprecated for bulk telemetry ingestion — do NOT
-  add new telemetry streams, consumers, or `EventWriter.Processors.*` modules for
-  new metrics, events, or logs (only existing control-plane/edge-record projection
-  seams remain there). CNPG remains the control-plane/current-state store. When
+  Legacy Elixir `EventWriter` ingestion (its Broadway pipelines and supervisor)
+  is retired for bulk telemetry ingestion — do NOT add new telemetry streams,
+  consumers, or `EventWriter.Processors.*` modules for new metrics, events, or
+  logs (only CNPG control-plane state handoffs via `STATE_V1` under
+  `ServiceRadar.TelemetryWriter.StateOwners`, stream/consumer reconcilers
+  `ServiceRadar.EventWriter.ConsumerReconciler` /
+  `ServiceRadar.TelemetryWriter.StateStreamReconciler`, and existing
+  edge-record projection seams remain in Elixir). CNPG remains the control-plane/current-state store. When
   StarRocks is enabled it is the ONLY telemetry store: `rust/telemetry-writer`
   writes telemetry to StarRocks and not to CNPG, and telemetry readers read the
   warehouse, never a CNPG telemetry table (which stops receiving rows); when
@@ -227,6 +231,20 @@ Keep this managed block so 'openspec update' can refresh the instructions.
     `rust/telemetry-writer` preserves a valid incoming UUIDv7 `"id"` verbatim,
     giving both time-ordered locality and idempotent `ON CONFLICT` / warehouse
     deduplication.
+  - **Exceptions & guardrails**:
+    - **Never use UUIDv7 for secrets or security tokens** (bearer, OAuth,
+      session, API, enrollment, or CSRF tokens): its 48-bit timestamp prefix is
+      predictable. Keep CSPRNG tokens (`:crypto.strong_rand_bytes/1`, opaque
+      random tokens, or existing auth-boundary UUIDv4 contracts).
+    - **Keep UUIDv5 / hash-derived IDs** for non-time-ordered deterministic
+      identities (such as content-addressed records or deterministic `sr:<hash>`
+      device IDs) so identity reconciliation stays stable.
+    - **Forward-only on existing tables**: do not rewrite historical UUIDv4
+      rows, and keep composite `(inserted_at, id)` / `(time, id)` keyset
+      cursors on existing mixed-epoch tables; only drop timestamp tie-breakers
+      on newly created tables or TTL'd tables after the retention window rolls
+      over. In raw SQL where `SET search_path TO ''` applies, use
+      `platform.uuid_generate_v7()` or PG 18 `uuidv7()`.
 - **Integration and device credentials use the unified CNPG credential model —
   never Kubernetes/Vault/Helm/env secrets.** Community strings, SNMPv3 users,
   UniFi / Proxmox / NetBox / Armis / plugin tokens, SSH-to-device keys, and
