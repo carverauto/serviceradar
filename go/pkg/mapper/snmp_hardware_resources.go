@@ -222,11 +222,12 @@ func applyVendorModuleEntry(
 		if !found || idx == "" {
 			return
 		}
-		if col == "8" {
+		switch col {
+		case "8":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 				ciscoCPUs[idx] = v
 			}
-		} else if col == "5" {
+		case "5":
 			if _, exists := ciscoCPUs[idx]; !exists {
 				if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 					ciscoCPUs[idx] = v

@@ -160,7 +160,7 @@ func buildSensorJetStreamEnvelopesWithTarget(
 		tags["name"] = s.Name
 		tags["sensor_class"] = s.SensorClass
 		tags["status"] = s.Status
-		tags["source"] = "snmp"
+		tags["source"] = discoveryModeSNMP
 		if targetDeviceIP != "" {
 			tags["target_device_ip"] = targetDeviceIP
 		}
@@ -230,7 +230,7 @@ func buildResourceJetStreamEnvelopesWithTarget(
 		tags["resource_key"] = r.ResourceKey
 		tags["name"] = r.Name
 		tags["category"] = r.Category
-		tags["source"] = "snmp"
+		tags["source"] = discoveryModeSNMP
 		if targetDeviceIP != "" {
 			tags["target_device_ip"] = targetDeviceIP
 		}
@@ -280,7 +280,7 @@ func buildEntityJetStreamEnvelopesWithTarget(
 		tags["name"] = ent.Name
 		tags["entity_class"] = ent.EntityClass
 		tags["is_fru"] = strconv.FormatBool(ent.IsFRU)
-		tags["source"] = "snmp"
+		tags["source"] = discoveryModeSNMP
 		if targetDeviceIP != "" {
 			tags["target_device_ip"] = targetDeviceIP
 		}

@@ -153,7 +153,7 @@ func shouldRunUniFiDiscovery(job *DiscoveryJob) bool {
 	}
 
 	switch mode {
-	case "snmp", "snmp_only", "snmp-only":
+	case discoveryModeSNMP, "snmp_only", "snmp-only":
 		return false
 	default:
 		return true

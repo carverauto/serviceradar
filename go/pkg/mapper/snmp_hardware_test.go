@@ -453,7 +453,7 @@ func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
 	t.Cleanup(func() { _ = failingClient.Conn.Close() })
 
 	failEntries, failTruncated, failErr := walkHardwareTable(failingClient, OIDHrProcessorLoad)
-	assert.Error(t, failErr)
+	require.Error(t, failErr)
 	assert.False(t, failTruncated)
 	assert.Nil(t, failEntries)
 }
