@@ -23,7 +23,8 @@ flowchart TB
   subgraph Core["Core Platform (Kubernetes or Docker Compose)"]
     Ingress["Edge proxy (Ingress/Caddy)"]
     Web["web-ng (Phoenix LiveView)<br/>SRQL embedded (Rustler/NIF)"]
-    CoreSvc["core (serviceradar_core)<br/>control plane + ingestion workers"]
+    CoreSvc["core (serviceradar_core)<br/>control plane + STATE_V1 owners"]
+    Writer["serviceradar-telemetry-writer (Rust)<br/>sole JetStream telemetry writer"]
     GW["agent-gateway (Elixir)"]
 
     NATS["NATS JetStream"]
@@ -47,7 +48,7 @@ flowchart TB
   Web <-->|ERTS/RPC/PubSub| CoreSvc
 
   %% Bulk ingestion
-  NATS --> CoreSvc --> DB
+  NATS --> Writer --> DB
 
   CoreSvc --> DB
   Web --> DB
@@ -86,7 +87,10 @@ Kubernetes transport settings, see the
 
 See [Edge Model](./edge-model.md). Edge records are spooled on the agent's disk,
 verified by `agent-gateway`, stored in JetStream (or permanently rejected
-into the agent's local quarantine) and, from the primary stream, projected once by EventWriter; see [Durable Edge Records](./durable-edge-records.md).
+into the agent's local quarantine) and, from the primary stream, projected once
+by the Rust telemetry writer (`rust/telemetry-writer`) with CNPG control-plane
+state handoffs routed through Core's `STATE_V1` owners (Elixir EventWriter
+ingestion is retired); see [Durable Edge Records](./durable-edge-records.md).
 
 ## Live Media (WebRTC) And The TURN Relay
 
@@ -153,12 +157,17 @@ publish bulk telemetry into JetStream (commonly the `events`, `flows`,
 `ARANCINI_CAUSAL`, and `metrics` streams) using `rust/jetstream-push` on
 single-threaded per-core `LocalSet` publishers. The platform runs:
 
-- `rust/telemetry-writer` pulling from JetStream and writing exclusively to
+- `rust/telemetry-writer` (`serviceradar-telemetry-writer`), the sole live
+  JetStream telemetry writer, pulling from JetStream and writing exclusively to
   StarRocks when enabled, or CNPG when StarRocks is disabled (NetFlow/sFlow/IPFIX
-  require StarRocks)
-- in-process Zen normalization and persistence workers inside `serviceradar_core`
-- EventWriter, whose logs consumer also promotes logs that match an event rule
-  into OCSF events as it stores them
+  and exposure intelligence require StarRocks). Its logs consumer also promotes
+  logs that match an event rule into OCSF events as it stores them. New
+  JetStream telemetry transforms and sinks belong in
+  `rust/telemetry-writer/src/transforms/`.
+- Core (`serviceradar_core`) stream/consumer reconcilers and `STATE_V1` state
+  owners (`ServiceRadar.TelemetryWriter.StateOwners`) for CNPG control-plane
+  state handoffs (inventory, alerts, and the edge-record ledger). Elixir
+  `EventWriter` ingestion (its Broadway pipelines and supervisor) is retired.
 
 For streaming network telemetry (`serviceradar-gnmi-collector`), `core` projects
 desired target assignments into NATS KV (`serviceradar-gnmi-desired`, mirrored

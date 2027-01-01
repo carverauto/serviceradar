@@ -7,7 +7,7 @@ title: Data Pipeline
 ServiceRadar uses two primary data paths:
 
 - Agent ingestion (durable edge records and ephemeral status summaries) via mTLS gRPC to `agent-gateway`
-- Bulk telemetry ingestion via NATS JetStream. The Rust telemetry writer persists logs, events and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow is stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
+- Bulk telemetry ingestion via NATS JetStream. The Rust telemetry writer (`rust/telemetry-writer`, `serviceradar-telemetry-writer`) is the sole live JetStream telemetry writer (Elixir EventWriter ingestion is retired) and persists logs, events, and the other telemetry datasets in CNPG, or in StarRocks when it is enabled. NetFlow and exposure intelligence are stored only in StarRocks; see [NetFlow](./netflow.md#flow-storage-and-delivery).
 
 This page is intentionally high-level. It focuses on the mental model and the moving parts you will see when debugging.
 
@@ -95,8 +95,9 @@ from logs and anomaly findings have no `raw_data`.
 
 Every durable agent data family travels only as edge records: the agent spools
 each record to disk, `agent-gateway` verifies it and stores it in JetStream (or
-rejects it permanently, and the agent quarantines it locally), and EventWriter
-projects each primary-stream record once. The agent status RPCs (`PushStatus`,
+rejects it permanently, and the agent quarantines it locally), and the Rust
+telemetry writer projects each primary-stream record once (handing CNPG
+control-plane state updates off to Core's `STATE_V1` owners). The agent status RPCs (`PushStatus`,
 `StreamStatus`) carry only ephemeral status summaries (see
 [What stays on the status RPCs](./durable-edge-records.md#what-stays-on-the-status-rpcs)),
 and the gateway refuses and counts any durable data an older agent still sends
@@ -256,7 +257,7 @@ as an edge anomaly verdict.
 | Single add-on log | `logs.otel.addon` | OTLP `ExportLogsServiceRequest` |
 | Single plugin log | `logs.otel.plugin` | OTLP `ExportLogsServiceRequest` |
 
-See [EventWriter projection](./durable-edge-records.md#4-eventwriter-projects-the-record)
+See [telemetry writer projection](./durable-edge-records.md#4-eventwriter-projects-the-record)
 for acknowledgment and retry behavior.
 
 Wasm plugin results use the `serviceradar.plugin_results.batch` contract.
