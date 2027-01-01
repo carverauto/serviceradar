@@ -297,7 +297,8 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
          local_disc: parse_opt_int(attrs["local_discriminator"] || attrs["local-discriminator"]),
          remote_disc:
            parse_opt_int(attrs["remote_discriminator"] || attrs["remote-discriminator"]),
-         remote_ip: attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
+         remote_ip:
+           attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
        }}
     else
       _ -> :ignored

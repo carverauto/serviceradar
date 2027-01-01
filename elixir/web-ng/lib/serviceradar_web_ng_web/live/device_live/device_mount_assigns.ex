@@ -273,8 +273,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     )
     |> stream_configure(
       :device_routing_l2vpn,
-      dom_id:
-        &stream_row_dom_id("device-routing-l2vpn", &1, [:id, :service_type, :service_name])
+      dom_id: &stream_row_dom_id("device-routing-l2vpn", &1, [:id, :service_type, :service_name])
     )
     |> stream(:device_l2_vlans, [])
     |> stream(:device_l2_stp_ports, [])

@@ -111,9 +111,10 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
     msg_id = Keyword.get_lazy(opts, :msg_id, fn -> default_msg_id(kind, body_map) end)
     subject = subject(kind)
 
-    with {:ok, encoded} <- Jason.encode(body_map) do
-      do_publish(kind, subject, encoded, msg_id, opts)
-    else
+    case Jason.encode(body_map) do
+      {:ok, encoded} ->
+        do_publish(kind, subject, encoded, msg_id, opts)
+
       {:error, reason} ->
         Logger.warning("routing telemetry encode failed", kind: kind, reason: inspect(reason))
         {:error, reason}

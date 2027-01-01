@@ -228,7 +228,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
              index_fdb_by_mac(fdb_rows),
              routing_rows
            ) do
-      {:ok, [apply_authoritative_counts(track, counts_by_cidr)] |> filter_tracks(search_query)}
+      {:ok, filter_tracks([apply_authoritative_counts(track, counts_by_cidr)], search_query)}
     end
   end
 
@@ -679,7 +679,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         Enum.any?(track.arp_only_hosts, fn h ->
           String.contains?(String.downcase(h.ip_address), needle) or
             (is_binary(hex_needle) and
-               String.contains?(String.replace(String.downcase(h.mac_address), ":", ""), hex_needle))
+               String.contains?(
+                 String.replace(String.downcase(h.mac_address), ":", ""),
+                 hex_needle
+               ))
         end)
     end)
   end

@@ -5,6 +5,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
   alias ServiceRadar.EventWriter.Processors.RoutingTelemetry
   alias ServiceRadar.EventWriter.RoutingTelemetryConsumer
   alias ServiceRadar.Gnmi.Presets
+  alias ServiceRadar.Gnmi.SyncStatusProjector
   alias ServiceRadar.Routing.BgpPeer
   alias ServiceRadar.Routing.BgpPrecedence
   alias ServiceRadar.Routing.Queries
@@ -466,7 +467,10 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:sql_query, igp_sql, igp_params}
       assert igp_sql =~ "EXTRACT(EPOCH FROM"
       assert igp_sql =~ "WHEN EXCLUDED.state NOT IN ('up', 'full')"
-      assert igp_sql =~ "WHERE EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at"
+
+      assert igp_sql =~
+               "WHERE EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at"
+
       assert Enum.at(igp_params, 8) == nil
       assert Enum.at(igp_params, 11) == now
 
@@ -508,7 +512,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             {:ok, %{rows: [["isis", "L2", "Ethernet1/1", "02:00:5e:00:00:02", "up", newer]]}}
 
           sql =~ "FROM platform.routing_bfd_sessions" ->
-            {:ok, %{rows: [["default", "192.0.2.1", "192.0.2.2", "Ethernet1/1", 42, "up", newer]]}}
+            {:ok,
+             %{rows: [["default", "192.0.2.1", "192.0.2.2", "Ethernet1/1", 42, "up", newer]]}}
 
           true ->
             {:ok, %{num_rows: 1, rows: [], columns: []}}
@@ -642,7 +647,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         }
       }
 
-      assert {:ok, parsed_ospf} = ServiceRadar.Gnmi.SyncStatusProjector.parse_routing_event(ospf_event)
+      assert {:ok, parsed_ospf} = SyncStatusProjector.parse_routing_event(ospf_event)
       assert parsed_ospf.event_kind == "ospf_neighbor_state"
       assert parsed_ospf.neighbor_id == "198.51.100.2"
       assert parsed_ospf.level_or_area == "0.0.0.1"
@@ -662,7 +667,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         }
       }
 
-      assert {:ok, parsed_bfd} = ServiceRadar.Gnmi.SyncStatusProjector.parse_routing_event(bfd_event)
+      assert {:ok, parsed_bfd} = SyncStatusProjector.parse_routing_event(bfd_event)
       assert parsed_bfd.event_kind == "bfd_session_state"
       assert parsed_bfd.local_disc == 42
       assert is_nil(parsed_bfd.remote_ip)
@@ -923,7 +928,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         })
 
       assert {:ok, :updated} =
-               ServiceRadar.Gnmi.SyncStatusProjector.project_payload(payload,
+               SyncStatusProjector.project_payload(payload,
                  ingest_routing: fn event, _opts ->
                    send(parent, {:gnmi_routing_event, event})
                    :ok

@@ -192,7 +192,12 @@ defmodule ServiceRadar.Routing.Queries do
     case row do
       [up_1h, down_1h, flaps_1h, up_24h, down_24h, flaps_24h, up_7d, down_7d, flaps_7d] ->
         [
-          %{period: "1h", up: to_count(up_1h), down: to_count(down_1h), flaps: to_count(flaps_1h)},
+          %{
+            period: "1h",
+            up: to_count(up_1h),
+            down: to_count(down_1h),
+            flaps: to_count(flaps_1h)
+          },
           %{
             period: "24h",
             up: to_count(up_24h),

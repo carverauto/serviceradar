@@ -321,7 +321,9 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
             case repo.query(sql, params) do
               {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
-                if old_state != new_state do
+                if old_state == new_state do
+                  {:cont, :ok}
+                else
                   case TelemetryPublisher.publish_igp_transition(
                          %{
                            "device_uid" => device_uid,
@@ -338,8 +340,6 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
                     :ok -> {:cont, :ok}
                     {:error, reason} -> {:halt, {:error, reason}}
                   end
-                else
-                  {:cont, :ok}
                 end
 
               {:ok, _} ->
@@ -404,7 +404,14 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
         remote_disc = get_opt_int(sess, :remote_disc)
 
         {local_ip, remote_ip, if_name} =
-          resolve_bfd_identity(vrf, raw_local_ip, raw_remote_ip, raw_if_name, local_disc, prior_by_disc)
+          resolve_bfd_identity(
+            vrf,
+            raw_local_ip,
+            raw_remote_ip,
+            raw_if_name,
+            local_disc,
+            prior_by_disc
+          )
 
         new_state = normalize_state(get_val(sess, :state))
         source = normalize_igp_source(get_val(sess, :source))
@@ -582,7 +589,11 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
         Enum.reduce(rows, {%{}, %{}}, fn
           [vrf, local_ip, remote_ip, if_name, local_disc, state, obs_at], {by_key, by_disc} ->
             next_key =
-              Map.put(by_key, {vrf, local_ip, remote_ip, if_name}, {state, parse_timestamp(obs_at)})
+              Map.put(
+                by_key,
+                {vrf, local_ip, remote_ip, if_name},
+                {state, parse_timestamp(obs_at)}
+              )
 
             next_disc =
               if is_integer(local_disc) and local_disc > 0 do
@@ -642,7 +653,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
   defp valid_ip?(_), do: false
 
   defp stale_observation?(%DateTime{} = prior, %DateTime{} = incoming) do
-    DateTime.compare(incoming, prior) == :lt
+    DateTime.before?(incoming, prior)
   end
 
   defp stale_observation?(_, _), do: false

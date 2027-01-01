@@ -885,21 +885,19 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
                timestamp: event.timestamp
              },
              now: now
-           ),
-         :ok <-
-           ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(
-             %{
-               "device_uid" => device_uid,
-               "vrf" => vrf,
-               "peer_ip" => event.peer_ip,
-               "remote_asn" => event.peer_asn,
-               "state" => if(event.state == "up", do: "established", else: event.state),
-               "source" => "bmp",
-               "observed_at" => DateTime.to_iso8601(event.timestamp || now)
-             },
-             pub_opts
            ) do
-      :ok
+      ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(
+        %{
+          "device_uid" => device_uid,
+          "vrf" => vrf,
+          "peer_ip" => event.peer_ip,
+          "remote_asn" => event.peer_asn,
+          "state" => if(event.state == "up", do: "established", else: event.state),
+          "source" => "bmp",
+          "observed_at" => DateTime.to_iso8601(event.timestamp || now)
+        },
+        pub_opts
+      )
     end
   end
 

@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   import Phoenix.LiveViewTest
   import Plug.Conn
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.SubnetExplorerController
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
@@ -13,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   defmodule FakeDeviceL2Queries do
+    @moduledoc false
     def list_fdb_entries(%{limit: limit, offset: offset}) do
       1..55
       |> Enum.map(fn n ->
@@ -30,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   end
 
   defmodule FakeDeviceRoutingQueries do
+    @moduledoc false
     def list_bgp_peers(%{limit: limit, offset: offset}) do
       1..52
       |> Enum.map(fn n ->
@@ -213,11 +216,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     }
 
     base_socket =
-      %Phoenix.LiveView.Socket{
-        assigns: %{__changed__: %{}, current_scope: scope},
-        private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
-      }
-      |> DeviceMountAssigns.assign_defaults(default_limit: 50, flows_limit: 50, logs_limit: 50)
+      DeviceMountAssigns.assign_defaults(
+        %Socket{
+          assigns: %{__changed__: %{}, current_scope: scope},
+          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+        },
+        default_limit: 50,
+        flows_limit: 50,
+        logs_limit: 50
+      )
 
     page1 =
       DeviceTabRuntime.load_l2_data(base_socket, "sr:sw-1",
@@ -320,7 +327,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   end
 
   test "SubnetExplorerLive pagination preserves q and cidr query parameters" do
-    socket = %Phoenix.LiveView.Socket{
+    socket = %Socket{
       assigns: %{
         __changed__: %{},
         filter_q: "192.0",
