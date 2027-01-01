@@ -35,7 +35,7 @@ class ModeGuardTest(unittest.TestCase):
         hooks = {}
         data = release if source is None else source
         for native in (False, True):
-            payload = spk.package(data, version, 1, native_agent=native)
+            payload = spk.package(data, version, 1, native_agent=native, private_web=True)
             with tarfile.open(fileobj=io.BytesIO(payload)) as outer:
                 hooks[native] = {
                     name: outer.extractfile("scripts/" + name).read()

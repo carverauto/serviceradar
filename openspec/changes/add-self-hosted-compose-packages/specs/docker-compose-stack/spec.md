@@ -42,7 +42,7 @@ Each stable release SHALL include one default x86_64 ServiceRadar stack SPK for 
 
 #### Scenario: Stable release
 - **WHEN** a stable release is prepared
-- **THEN** the SPK is built from that release's Compose archive with revision 0001, the bundled agent and only loopback web access
+- **THEN** the SPK is built from that release's Compose archive with revision 0001, the bundled agent and a DSM-managed HTTPS portal backed by a loopback-only web listener
 - **AND** the operator can install the verified download without a source checkout or a local build
 
 #### Scenario: Incomplete package publication
@@ -62,9 +62,20 @@ Each stable release SHALL include one default x86_64 ServiceRadar stack SPK for 
 The Synology distribution SHALL install through DSM Package Center and delegate the Compose project lifecycle to Container Manager.
 
 #### Scenario: Fresh manual installation and start after stop
-- **WHEN** an operator installs and starts the default trial SPK on a DSM host with Container Manager and no existing ServiceRadar installation
-- **THEN** DSM manages one project and the web login is reachable through the only published port, bound to host loopback
+- **WHEN** an operator installs and starts the default trial SPK on a DSM host with Container Manager, Web Station and no existing ServiceRadar installation
+- **THEN** DSM manages one project and provides a browser launch link through its HTTPS portal without SSH, a local port forward or a hand-written proxy rule
+- **AND** the web project binds HTTP only to host loopback and exposes no other service by default
 - **AND** stopping the package stops the project and starting it again reuses its private persistent data through service-specific bind mounts
+
+#### Scenario: Browser login from the local network
+- **WHEN** a user opens ServiceRadar from DSM using a NAS address covered by the certificate
+- **THEN** the browser reaches sign-in over HTTPS and can establish a live WebSocket session
+- **AND** no installer step requires a terminal, a public DNS record or an Internet-facing listener
+
+#### Scenario: Portal lifecycle
+- **WHEN** the operator stops or removes a portal-enabled package
+- **THEN** DSM stops routing requests to the application and removes the package registration on uninstall
+- **AND** the package does not alter other portals or silently expose a private installation during an upgrade
 
 #### Scenario: Set the administrator password during installation
 - **WHEN** the operator starts a fresh manual installation

@@ -39,8 +39,8 @@ live configuration or credentials in test artifacts.
 ## Synology Package Center
 
 Build one evaluation SPK from the same Compose archive and version used by the
-stable release. Use the default bundled agent, revision 0001 and loopback-only
-web access. Check the package and its checksum before finalizing the draft.
+stable release. Use the default bundled agent, revision 0001 and a DSM-managed
+HTTPS portal. Check the package and its checksum before finalizing the draft.
 The signed checksum list authenticates the download. It does not grant a DSM
 package signature or imply Synology certification. Keep prerelease publication
 unchanged because DSM package versions require numeric components.
@@ -71,7 +71,29 @@ storage in preuninst. DSM removes temporary storage before postuninst. Fail
 if paths are ambiguous or span filesystems. Do not enumerate Docker volumes,
 touch unrelated folders or silently migrate earlier named-volume trials.
 
-The default trial is local. For an opt-in remote-agent build, take a specific
+### Browser access from DSM
+
+For a fresh default install, register an HTTPS-only Web Station server
+portal on TCP 18443 and a Package Center launch link. Use the NAS address
+and its DSM-managed certificate. Keep the project web listener private to
+the NAS. Pass the browser host, HTTPS scheme and WebSocket upgrades through
+to the app. Check sign-in and a live session, since a successful health
+probe alone does not prove that proxying works. The operator controls
+certificate trust and firewall access. Do not open router ports, disable
+certificate checks, write DSM server configuration directly or request
+administrative credentials. Make the extra dependency and network reach
+clear before installation. Preserve a loopback-only option for custom
+installs and existing private deployments. Keep previous release instructions
+distinct from the new portal flow.
+
+Use the DSM resource lifecycle for registration and removal. Check behavior
+with a conflicting port and on stop, restart and uninstall. Verify the
+packaged project offline and exercise the portal on an authorized DSM host
+without running two stacks.
+
+### Remote agents
+
+For an opt-in remote-agent build, take a specific
 NAS LAN address and one DNS name. Bind only the mTLS agent gateway to that
 address on TCP 50052. DSM terminates trusted HTTPS on 443 and proxies to
 loopback. Use the public hostname for enrollment and the gateway address,

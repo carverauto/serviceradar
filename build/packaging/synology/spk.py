@@ -14,7 +14,7 @@ import tarfile
 
 import yaml
 
-from build.packaging.synology import ingest, wizard
+from build.packaging.synology import ingest, portal, portal_proxy, wizard
 
 
 # Container Manager owns the project. The package account needs no Docker access.
@@ -238,7 +238,8 @@ def agent_access(services, host, lan_ip, native_agent):
     web["environment"] = env + [f"{key}={value}" for key, value in settings.items()]
 
 
-def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners(), native_agent=False):
+def project_files(data, version, *, agent_host=None, lan_ip=None,
+                  listeners=ingest.Listeners(), native_agent=False, use_portal=False):
     files = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for item in archive:
@@ -313,6 +314,8 @@ def project_files(data, version, *, agent_host=None, lan_ip=None, listeners=inge
         install_mdex(files, services["web-ng"])
     wizard.configure_worker(files, services["config-updater"])
     services["caddy"]["ports"] = ["127.0.0.1:18080:80"]
+    if use_portal:
+        portal_proxy.configure_proxy(services, files)
     files["serviceradar/compose.yaml"] = yaml.safe_dump(project, sort_keys=False).encode()
     return files
 
@@ -393,10 +396,13 @@ if [ -e "$data" ] || [ -L "$data" ]; then
 """
 
 
-def package(source, version, revision, *, agent_host=None, lan_ip=None, listeners=ingest.Listeners(), native_agent=False):
+def package(source, version, revision, *, agent_host=None, lan_ip=None,
+            listeners=ingest.Listeners(), native_agent=False, private_web=False):
+    use_portal = not (private_web or native_agent or agent_host or listeners.selected)
     project = project_files(source, version, agent_host=agent_host, lan_ip=lan_ip,
-                            listeners=listeners, native_agent=native_agent)
+                            listeners=listeners, native_agent=native_agent, use_portal=use_portal)
     services = yaml.safe_load(project["serviceradar/compose.yaml"])["services"]
+    web_guard = portal.PORTAL_GUARD if use_portal else portal.PRIVATE_GUARD
     preupgrade_guard = agent_mode_check(native_agent, require_existing=True)
     preinst_guard = agent_mode_check(native_agent)
     postinst_guard = agent_mode_check(native_agent, data_expr='"${SYNOPKG_PKGVAR:?}/data"')
@@ -407,26 +413,28 @@ def package(source, version, revision, *, agent_host=None, lan_ip=None, listener
         "path": "serviceradar",
         "build_params": {"build": False, "force_recreate": True},
     }]}}
+    if use_portal:
+        resource["webservice"] = portal.webservice()
     info = f'''package="ServiceRadar"
 displayname="ServiceRadar"
 version="{version}-{revision:04d}"
 arch="x86_64"
 os_min_ver="7.2.1-69057"
 maintainer="Carver Automation"
-description="ServiceRadar monitoring stack for Container Manager. Access via an SSH tunnel on port 18080."
-install_dep_packages="ContainerManager>=20.10.23-1432"
-startable="yes"
+{portal.WEB_INFO if use_portal else portal.PRIVATE_INFO}startable="yes"
 '''
     members = {
         "INFO": info.encode(),
         "PACKAGE_ICON.PNG": Path(__file__).with_name("PACKAGE_ICON.PNG").read_bytes(),
         "PACKAGE_ICON_256.PNG": Path(__file__).with_name("PACKAGE_ICON_256.PNG").read_bytes(),
-        "WIZARD_UIFILES/install_uifile": wizard.install_ui(),
+        "WIZARD_UIFILES/install_uifile": wizard.install_ui(use_portal=use_portal),
         "WIZARD_UIFILES/uninstall_uifile": wizard.uninstall_ui(),
         "scripts/preuninst": wizard.PREUNINST,
-        "scripts/preupgrade": preupgrade_guard,
-        "scripts/preinst": preinst_guard + wizard.VALIDATE,
-        "scripts/postinst": postinst_guard + wizard.postinst(services, mode=mode),
+        "scripts/preupgrade": preupgrade_guard + web_guard,
+        "scripts/preinst": preinst_guard + web_guard
+                           + (portal.CHECK_BACKEND if use_portal else b"") + wizard.VALIDATE,
+        "scripts/postinst": postinst_guard + web_guard + wizard.postinst(services, mode=mode)
+                            + (portal.MARK_PORTAL if use_portal else b""),
         "package.tgz": payload,
         "conf/resource": json.dumps(resource).encode(),
         "conf/privilege": json.dumps({"defaults": {"run-as": "package"}}).encode(),
@@ -441,6 +449,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--revision", type=int, default=1)
+    parser.add_argument("--private-web", action="store_true",
+                        help="keep web access on loopback without a Web Station portal")
     parser.add_argument("--native-agent", action="store_true",
                         help="use a separately enrolled DSM agent instead of the bundled container on fresh installs")
     parser.add_argument("--agent-host", help="DNS name served by the trusted DSM HTTPS reverse proxy")
@@ -462,7 +472,8 @@ def main():
     listeners = ingest.Listeners(syslog=args.syslog_port, otlp=args.otlp_port, trap=args.trap_port)
     try:
         content = package(data, version, args.revision, agent_host=args.agent_host,
-                          lan_ip=args.lan_ip, listeners=listeners, native_agent=args.native_agent)
+                          lan_ip=args.lan_ip, listeners=listeners, native_agent=args.native_agent,
+                          private_web=args.private_web)
     except ValueError as error:
         parser.error(str(error))
     output.write_bytes(content)

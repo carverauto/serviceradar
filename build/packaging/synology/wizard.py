@@ -10,7 +10,7 @@ WRITER_VOLUME = "cnpg-credentials"
 WRITER_DIR = f"{WRITER_VOLUME}/writer"
 
 
-def install_ui():
+def install_ui(*, use_portal=False):
     def field(key, label):
         return {
             "type": "password",
@@ -27,10 +27,16 @@ def install_ui():
             }],
         }
 
+    access = (
+        "Web Station will serve HTTPS on port 18443. Limit access to trusted networks. "
+        "After startup, choose Open in Package Center and sign in as root@localhost."
+        if use_portal else "Web access stays local to the NAS on port 18080."
+    )
     return json.dumps([{
         "step_title": "ServiceRadar administrator",
         "items": [
             {"desc": "Choose a password for a new root@localhost account. Retained installations keep their previous login."},
+            {"desc": access},
             field("wizard_sr_password", "Password"),
             field("wizard_sr_confirm", "Confirm password"),
         ],
