@@ -67,7 +67,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
       transition :complete, from: [:executing, :post_backup, :verifying], to: :completed
 
       transition :begin_rollback,
-        from: [:executing, :post_backup, :verifying, :failed],
+        from: [:executing, :post_backup, :verifying],
         to: :rolling_back
 
       transition :mark_rolled_back, from: :rolling_back, to: :rolled_back

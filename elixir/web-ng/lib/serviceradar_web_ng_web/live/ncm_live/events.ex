@@ -70,6 +70,10 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     |> assign(:compliance_results, results)
   end
 
+  def apply_loaded(socket, "compliance", {{:error, reason}, _}), do: assign(socket, :error, inspect(reason))
+
+  def apply_loaded(socket, "compliance", {_, {:error, reason}}), do: assign(socket, :error, inspect(reason))
+
   def apply_loaded(socket, _tab, {:error, reason}), do: assign(socket, :error, inspect(reason))
   def apply_loaded(socket, _tab, _), do: socket
 
@@ -91,9 +95,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
         {:error, reason} ->
           {:noreply,
            socket
-           |> assign(:diff_form, to_form(params, as: :diff))
-           |> assign(:diff_result, nil)
-           |> assign(:error, format_diff_error(reason))}
+           |> assign(:search_form, to_form(params, as: :search))
+           |> assign(:search_results, [])
+           |> assign(:error, inspect(reason))}
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized")}

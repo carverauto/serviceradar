@@ -41,36 +41,52 @@ pub(super) fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) ->
 
         let mut end = idx;
         let mut nested_headers: Vec<(usize, usize, String, String)> = Vec::new();
-        let mut cursor = idx + 1;
 
-        while cursor < lines.len() {
-            let child_raw = lines[cursor];
-            let child_trimmed = child_raw.trim();
-
-            if child_trimmed.is_empty() {
-                cursor += 1;
-                continue;
+        if kind == "banner"
+            && let Some((delim, closed_on_header)) = extract_banner_delimiter(trimmed)
+        {
+            if !closed_on_header {
+                let mut cursor = idx + 1;
+                while cursor < lines.len() {
+                    end = cursor;
+                    if banner_line_closes(lines[cursor], delim) {
+                        break;
+                    }
+                    cursor += 1;
+                }
             }
-            if child_trimmed == "!" {
-                if indent_width(child_raw) > base_indent
-                    || (vendor == VendorSyntax::CiscoIosxr && kind == "policy")
-                {
+        } else {
+            let mut cursor = idx + 1;
+
+            while cursor < lines.len() {
+                let child_raw = lines[cursor];
+                let child_trimmed = child_raw.trim();
+
+                if child_trimmed.is_empty() {
                     cursor += 1;
                     continue;
                 }
-                break;
-            }
-
-            let child_indent = indent_width(child_raw);
-            if child_indent > base_indent {
-                end = cursor;
-                if is_nested_header(child_trimmed) {
-                    let (sub_kind, sub_key) = classify_nested_directive(child_trimmed, &kind);
-                    nested_headers.push((cursor, child_indent, sub_kind, sub_key));
+                if child_trimmed == "!" {
+                    if indent_width(child_raw) > base_indent
+                        || (vendor == VendorSyntax::CiscoIosxr && kind == "policy")
+                    {
+                        cursor += 1;
+                        continue;
+                    }
+                    break;
                 }
-                cursor += 1;
-            } else {
-                break;
+
+                let child_indent = indent_width(child_raw);
+                if child_indent > base_indent {
+                    end = cursor;
+                    if is_nested_header(child_trimmed) {
+                        let (sub_kind, sub_key) = classify_nested_directive(child_trimmed, &kind);
+                        nested_headers.push((cursor, child_indent, sub_kind, sub_key));
+                    }
+                    cursor += 1;
+                } else {
+                    break;
+                }
             }
         }
 
@@ -177,6 +193,40 @@ pub(super) fn parse_indentation_stanzas(lines: &[&str], vendor: VendorSyntax) ->
     }
 
     out
+}
+
+fn extract_banner_delimiter(header_trimmed: &str) -> Option<(&str, bool)> {
+    let rest = strip_ignore_case(header_trimmed, "banner ")?.trim_start();
+    let banner_type = rest.split_whitespace().next()?;
+    let after_type = rest[banner_type.len()..].trim_start();
+    if after_type.is_empty() {
+        return None;
+    }
+
+    let delim = if after_type.starts_with("^C") || after_type.starts_with("^c") {
+        &after_type[..2]
+    } else if let Some(first_tok) = after_type.split_whitespace().next()
+        && first_tok.eq_ignore_ascii_case("EOF")
+    {
+        first_tok
+    } else {
+        let first_len = after_type.chars().next()?.len_utf8();
+        &after_type[..first_len]
+    };
+
+    let trailing = &after_type[delim.len()..];
+    let closed_on_header = banner_line_closes(trailing, delim);
+    Some((delim, closed_on_header))
+}
+
+fn banner_line_closes(line: &str, delim: &str) -> bool {
+    if delim.eq_ignore_ascii_case("^C") {
+        line.contains("^C") || line.contains("^c") || line.contains('\x03')
+    } else if delim.eq_ignore_ascii_case("EOF") {
+        line.trim().eq_ignore_ascii_case("EOF")
+    } else {
+        line.contains(delim)
+    }
 }
 
 fn indent_width(line: &str) -> usize {

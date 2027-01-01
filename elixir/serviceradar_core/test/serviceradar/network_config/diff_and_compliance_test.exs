@@ -232,6 +232,52 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
 
     assert {:ok, %{"status" => "compliant"}} =
              Compliance.evaluate(routeros_other_section_ok, ros_ok.stanzas, routeros_pack.rules)
+
+    routeros_telnet_reordered_bad = """
+    /ip service
+    set telnet address=192.0.2.0/24 disabled=no
+    """
+
+    routeros_www_reordered_bad = """
+    /ip service
+    set disabled=no address=192.0.2.0/24 www
+    """
+
+    routeros_services_hardened_ok = """
+    /ip service
+    set telnet disabled=yes
+    set www disabled=yes
+    set www-ssl address=192.0.2.0/24 disabled=no
+    """
+
+    {:ok, ros_telnet_bad} =
+      Downparser.parse_v2(routeros_telnet_reordered_bad, "mikrotik_routeros")
+
+    {:ok, ros_www_bad} = Downparser.parse_v2(routeros_www_reordered_bad, "mikrotik_routeros")
+
+    {:ok, ros_services_ok} =
+      Downparser.parse_v2(routeros_services_hardened_ok, "mikrotik_routeros")
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(
+               routeros_telnet_reordered_bad,
+               ros_telnet_bad.stanzas,
+               routeros_pack.rules
+             )
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(
+               routeros_www_reordered_bad,
+               ros_www_bad.stanzas,
+               routeros_pack.rules
+             )
+
+    assert {:ok, %{"status" => "compliant"}} =
+             Compliance.evaluate(
+               routeros_services_hardened_ok,
+               ros_services_ok.stanzas,
+               routeros_pack.rules
+             )
   end
 
   test "orchestrator deterministic return_id matches independent SHA-256 vector and varies across every identity component" do

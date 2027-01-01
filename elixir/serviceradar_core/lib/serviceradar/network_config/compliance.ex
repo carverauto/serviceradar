@@ -301,8 +301,11 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "stanza_kind" => nil,
             "requirement" => "forbidden",
             "mode" => "any",
-            "match_kind" => "literal",
-            "patterns" => ["set telnet disabled=no", "set www disabled=no"],
+            "match_kind" => "regex",
+            "patterns" => [
+              "^\\s*set\\s+(?:.*(?:\\s|=|\"))?(?:telnet|www)(?:\\s|\"|\\])(?:.*\\s)?disabled=no(?:\\s|$)",
+              "^\\s*set\\s+(?:.*\\s)?disabled=no(?:\\s.*)?(?:\\s|=|\")(?:telnet|www)(?:\\s|\"|\\]|$)"
+            ],
             "remediation" => "Disable telnet and plain HTTP management services."
           },
           %{

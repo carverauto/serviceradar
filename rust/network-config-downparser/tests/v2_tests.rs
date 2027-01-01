@@ -506,18 +506,16 @@ fn volatile_normalization_only_strips_leading_header_and_preserves_banner_conten
         "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n",
         "hostname edge01.example.net\n",
         "banner motd ^C\n",
-        " ! Time: 2026-01-01 scheduled maintenance\n",
-        " Authorized Access Only\n",
+        "! Time: 2026-01-01 scheduled maintenance\n",
+        "Authorized Access Only\n",
         "^C\n",
     );
     let banner_changed = base.replace(
-        " ! Time: 2026-01-01 scheduled maintenance",
-        " ! Time: 2026-02-01 scheduled maintenance",
+        "! Time: 2026-01-01 scheduled maintenance",
+        "! Time: 2026-02-01 scheduled maintenance",
     );
-    let header_only_changed = base.replace(
-        "12:00:00 UTC Mon Jan 1 2026",
-        "18:45:00 UTC Tue Jan 2 2026",
-    );
+    let header_only_changed =
+        base.replace("12:00:00 UTC Mon Jan 1 2026", "18:45:00 UTC Tue Jan 2 2026");
 
     let p_base = parse_v2(base, Some("cisco_ios"));
     let p_header = parse_v2(&header_only_changed, Some("cisco_ios"));
@@ -529,6 +527,12 @@ fn volatile_normalization_only_strips_leading_header_and_preserves_banner_conten
         "banner line starting with '! Time: ' must affect revision content_hash"
     );
 
+    assert_eq!(
+        p_base.stanzas.len(),
+        2,
+        "unindented banner lines and closing delimiter must stay inside the banner stanza: {:?}",
+        p_base.stanzas
+    );
     let base_banner = p_base
         .stanzas
         .iter()
@@ -539,9 +543,11 @@ fn volatile_normalization_only_strips_leading_header_and_preserves_banner_conten
         .iter()
         .find(|s| s.stanza_kind == "banner")
         .expect("changed banner stanza");
+    assert!(base_banner.body.contains("Authorized Access Only"));
+    assert!(base_banner.body.contains("^C"));
     assert_ne!(
         base_banner.body_hash, changed_banner.body_hash,
-        "banner stanza body_hash must change when '! Time: ' inside banner changes"
+        "banner stanza body_hash must change when unindented content or '! Time: ' inside banner changes"
     );
 }
 
@@ -598,18 +604,31 @@ fn diff_preserves_repeated_interior_common_runs_above_myers_bound() {
     let mut new_lines: Vec<String> = Vec::with_capacity(4300);
 
     for i in 0..2100 {
-        old_lines.push(format!("access-list 101 deny ip host 192.0.2.1 host 198.51.100.{i}"));
-        new_lines.push(format!("access-list 101 permit ip host 192.0.2.2 host 198.51.100.{i}"));
+        old_lines.push(format!(
+            "access-list 101 deny ip host 192.0.2.1 host 198.51.100.{i}"
+        ));
+        new_lines.push(format!(
+            "access-list 101 permit ip host 192.0.2.2 host 198.51.100.{i}"
+        ));
     }
     for _ in 0..25 {
-        for line in ["!", "permit tcp any any eq 443", "permit tcp any any eq 22", "!"] {
+        for line in [
+            "!",
+            "permit tcp any any eq 443",
+            "permit tcp any any eq 22",
+            "!",
+        ] {
             old_lines.push(line.to_string());
             new_lines.push(line.to_string());
         }
     }
     for i in 0..2100 {
-        old_lines.push(format!("access-list 102 deny ip host 203.0.113.1 host 198.51.100.{i}"));
-        new_lines.push(format!("access-list 102 permit ip host 203.0.113.2 host 198.51.100.{i}"));
+        old_lines.push(format!(
+            "access-list 102 deny ip host 203.0.113.1 host 198.51.100.{i}"
+        ));
+        new_lines.push(format!(
+            "access-list 102 permit ip host 203.0.113.2 host 198.51.100.{i}"
+        ));
     }
 
     let diff = diff_configs(
@@ -837,7 +856,11 @@ fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_
         .find(|s| s.stanza_kind == "interface" && s.stanza_key == "ge-0/0/0")
         .expect("deactivated ge-0/0/0 stanza");
 
-    assert!(deactivated_stanza.body.contains("deactivate interfaces ge-0/0/0"));
+    assert!(
+        deactivated_stanza
+            .body
+            .contains("deactivate interfaces ge-0/0/0")
+    );
     assert_ne!(active_stanza.body_hash, deactivated_stanza.body_hash);
     assert!(!active.interface_facts[0].shutdown);
     assert!(deactivated.interface_facts[0].shutdown);

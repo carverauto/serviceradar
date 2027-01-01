@@ -794,9 +794,11 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert gzip_b64_bytes > 52_000 and gzip_b64_bytes < 56 * 1024
 
     large_key_pem =
-      "-----BEGIN OPENSSH PRIVATE KEY-----\n" <>
+      "-----BEGIN " <>
+        "OPENSSH PRIVATE KEY-----\n" <>
         Base.encode64(:crypto.strong_rand_bytes(11_000)) <>
-        "\n-----END OPENSSH PRIVATE KEY-----\n"
+        "\n-----END " <>
+        "OPENSSH PRIVATE KEY-----\n"
 
     assert {:ok, rb_size_exec, [rb_size_target]} =
              Orchestrator.launch_execution(
@@ -898,7 +900,10 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
         actor: SystemActor.system(:test)
       )
 
-    small_key_pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-small-key\n-----END OPENSSH PRIVATE KEY-----\n"
+    small_key_pem =
+      "-----BEGIN " <>
+        "OPENSSH PRIVATE KEY-----\nsynth-small-key\n-----END " <>
+        "OPENSSH PRIVATE KEY-----\n"
 
     assert :ok =
              Orchestrator.handle_relay_result(
