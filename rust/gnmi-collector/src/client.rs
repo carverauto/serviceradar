@@ -1865,6 +1865,12 @@ async fn enqueue_batch(
         .buf_pool
         .pop()
         .unwrap_or_else(|| alloc_promoted_buf(guard.buf_cap));
+    // JetStream deduplicates message IDs across the entire metrics stream.
+    let mut dom_id = [0u8; 32];
+    let dom = guard
+        .builder
+        .optical_batch(route, id_gen.next_into(&mut dom_id), emitted_ns)
+        .map_err(anyhow::Error::msg)?;
     let points = guard
         .builder
         .finish_validated(route, msg_id_str, emitted_ns, &mut buf)
@@ -1955,5 +1961,17 @@ async fn enqueue_batch(
         first_enqueued_at: now,
         attempts: 1,
     });
+    if let Some(dom) = dom {
+        let ticket = enqueue_frozen(
+            guard,
+            b"metrics.optical.dom",
+            stream_bytes,
+            &dom_id,
+            &dom,
+            lease_guard,
+        )
+        .await?;
+        guard.publisher.wait_ack(ticket).await?;
+    }
     Ok(())
 }

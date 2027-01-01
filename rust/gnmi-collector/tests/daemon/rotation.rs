@@ -12,7 +12,7 @@ async fn gnmidialout_worker_lifecycle_redeems_credentials_and_recovers_on_rotati
             .js
             .create_stream(stream::Config {
                 name: "metrics".into(),
-                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                subjects: vec!["metrics.v1.*.gnmi.>".into(), "metrics.optical.dom".into()],
                 ..Default::default()
             })
             .await?;

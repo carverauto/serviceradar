@@ -138,6 +138,11 @@ pub(super) fn transform_projected(
     }
     let mut gnmi_route_buf;
     let is_gnmi = gnmi::is_gnmi(msg.subject, header.identity[0]);
+    // The DOM subscription carries a projection of the partitioned gNMI
+    // batch. Only the identity-validated native route owns persistence.
+    if edge.is_none() && msg.subject == "metrics.optical.dom" && is_gnmi {
+        return Ok(TransformOutcome::AckUnstored);
+    }
     if is_gnmi {
         if edge.is_some() {
             return Ok(gnmi::reject_edge_route());

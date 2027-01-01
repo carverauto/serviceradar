@@ -520,6 +520,42 @@ impl BatchBuilder {
         emitted_ns: u64,
         out: &mut BytesMut,
     ) -> Result<usize, &'static str> {
+        self.encode_metrics(route, ingress_id, emitted_ns, &self.metric_bytes, out)?;
+        let count = self.points;
+        self.clear();
+        Ok(count)
+    }
+
+    /// A mixed OpenConfig notification must stay atomic on the writer route.
+    /// Only its transceiver series belong on the DOM subscription.
+    pub(crate) fn optical_batch(
+        &self,
+        route: &Route,
+        ingress_id: &str,
+        emitted_ns: u64,
+    ) -> Result<Option<bytes::Bytes>, &'static str> {
+        let mut sizes = self.metric_bytes;
+        for (idx, size) in sizes.iter_mut().enumerate() {
+            if *size != 0 && !MetricId::ALL[idx].def().name.starts_with("gnmi.transceiver.") {
+                *size = 0;
+            }
+        }
+        if sizes.iter().all(|&size| size == 0) {
+            return Ok(None);
+        }
+        let mut out = BytesMut::with_capacity(self.max_bytes);
+        self.encode_metrics(route, ingress_id, emitted_ns, &sizes, &mut out)?;
+        Ok(Some(out.freeze()))
+    }
+
+    fn encode_metrics(
+        &self,
+        route: &Route,
+        ingress_id: &str,
+        emitted_ns: u64,
+        sizes: &[usize; MetricId::COUNT],
+        out: &mut BytesMut,
+    ) -> Result<(), &'static str> {
         out.clear();
         let count = self.points;
         if count == 0 {
@@ -527,7 +563,7 @@ impl BatchBuilder {
         }
         let received_ns = self.first_received_ns.unwrap_or(0);
         let mut metrics_len = 0usize;
-        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+        for (idx, &bytes) in sizes.iter().enumerate() {
             if bytes > 0 {
                 let metric_len = route.prefixes[idx].len() + bytes;
                 metrics_len += 2 + varint_len(metric_len as u64) + metric_len;
@@ -544,7 +580,7 @@ impl BatchBuilder {
             return Err("gNMI batch exceeds output capacity");
         }
         write_batch_header(out, &route.batch, ingress_id, received_ns, emitted_ns);
-        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+        for (idx, &bytes) in sizes.iter().enumerate() {
             if bytes > 0 {
                 let prefix = &route.prefixes[idx];
                 let metric_len = prefix.len() + bytes;
@@ -562,8 +598,7 @@ impl BatchBuilder {
             }
         }
         debug_assert_eq!(out.len(), batch_len);
-        self.clear();
-        Ok(count)
+        Ok(())
     }
 
     #[inline]

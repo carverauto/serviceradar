@@ -80,7 +80,7 @@ impl Broker {
         let stream = js
             .create_stream(stream::Config {
                 name: "metrics".into(),
-                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                subjects: vec!["metrics.>".into()],
                 ..Default::default()
             })
             .await?;
@@ -1319,6 +1319,104 @@ async fn notification_with_over_256_on_change_events_delivers_all_without_drop()
         assert_eq!(seen[0], "UP-0");
         assert_eq!(seen[256], "UP-256");
         assert_eq!(seen[total - 1], format!("UP-{}", total - 1));
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn live_dom() -> Result<()> {
+    use serviceradar_gnmi_collector::{
+        config::{CompiledProfile, ProfilePreset},
+        gnmi::{
+            Notification, TypedValue, Update, subscribe_response::Response as Body,
+            typed_value::Value,
+        },
+    };
+
+    install_aws_lc();
+    timeout(Duration::from_secs(10), async {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let target = peer::start_scenario(peer::Scenario::PushOnly(std::sync::Arc::new(
+            std::sync::Mutex::new(Some(rx)),
+        )))
+        .await?;
+        let (_broker, publisher, stream) = Broker::start().await?;
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(target.ca.clone().into())?;
+        let profile = CompiledProfile::from_preset(ProfilePreset::OpticsDom, Duration::from_secs(1))?;
+        let route =
+            Route::new("rack.a", "reader+1", "device/events").map_err(anyhow::Error::msg)?;
+        let mut sub = Subscription::open_with_profile(
+            target.addr,
+            "localhost",
+            roots,
+            None,
+            None,
+            route,
+            profile,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .await?;
+
+        let update = [
+            ("input-power", -8.5),
+            ("output-power", -2.0),
+            ("laser-bias-current", 4.25),
+        ]
+        .into_iter()
+        .map(|(leaf, value)| Update {
+            path: Some(peer::path_with(
+                "openconfig",
+                &[
+                    ("components", &[]),
+                    ("component", &[("name", "Ethernet1/1")]),
+                    ("transceiver", &[]),
+                    ("physical-channels", &[]),
+                    ("channel", &[("index", "1")]),
+                    ("state", &[]),
+                    (leaf, &[]),
+                    ("instant", &[]),
+                ],
+            )),
+            val: Some(TypedValue {
+                value: Some(Value::DoubleVal(value)),
+            }),
+            ..Default::default()
+        })
+        .collect();
+        tx.send(Body::Update(Notification {
+            timestamp: 1_800_000_000_000_000_000,
+            update,
+            atomic: true,
+            ..Default::default()
+        }))?;
+        tx.send(Body::SyncResponse(true))?;
+        let Event::Stored {
+            sequence,
+            points: 3,
+        } = sub.step(&publisher, "metrics").await?
+        else {
+            anyhow::bail!("expected a stored optical batch")
+        };
+        let native = stream.get_raw_message(sequence).await?;
+        assert!(native.subject.starts_with("metrics.v1."));
+        let dom = stream
+            .get_last_raw_message_by_subject("metrics.optical.dom")
+            .await?;
+        let dom = MetricBatch::decode(dom.payload)?;
+        assert_eq!(dom.metrics, MetricBatch::decode(native.payload)?.metrics);
+        assert_eq!(dom.metrics.len(), 3);
+        for (name, value) in [
+            ("gnmi.transceiver.rx_power", -8.5),
+            ("gnmi.transceiver.tx_power", -2.0),
+            ("gnmi.transceiver.bias_current", 4.25),
+        ] {
+            let metric = dom.metrics.iter().find(|m| m.name == name).context(name)?;
+            assert_eq!(metric.points[0].raw_value.parse::<f64>()?, value);
+        }
         Ok(())
     })
     .await?

@@ -355,7 +355,7 @@ impl GNmi for Target {
     }
 }
 
-fn path_with(origin: &str, elems: &[(&str, &[(&str, &str)])]) -> Path {
+pub fn path_with(origin: &str, elems: &[(&str, &[(&str, &str)])]) -> Path {
     Path {
         origin: origin.into(),
         elem: elems

@@ -12,7 +12,7 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
             .js
             .create_stream(stream::Config {
                 name: "metrics".into(),
-                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                subjects: vec!["metrics.v1.*.gnmi.>".into(), "metrics.optical.dom".into()],
                 ..Default::default()
             })
             .await?;
@@ -337,6 +337,13 @@ async fn desired_watcher_credential_renewal_revocation_and_ai_fabric_pipeline() 
                     received_at_us: 1_800_000_000_000_000,
                 };
                 let outcome = transform_metrics(&view, &ctx, &mut arena, &mut sinks, &mut outputs)?;
+                if raw.subject.as_str() == "metrics.optical.dom" {
+                    assert_eq!(outcome, TransformOutcome::AckUnstored);
+                    let dom = <serviceradar_metric_proto::MetricBatch as prost::Message>::decode(raw.payload)?;
+                    assert_eq!(dom.metrics.len(), 1);
+                    assert_eq!(dom.metrics[0].name, "gnmi.transceiver.tx_power");
+                    continue;
+                }
                 assert_eq!(outcome, TransformOutcome::Stored);
                 if raw.subject.as_str().contains("ZGV2aWNlL2FpLTE") {
                     saw_ai_fabric = true;
