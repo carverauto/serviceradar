@@ -150,7 +150,9 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
       extract_transceivers(hydrated, all_entities, all_sensors, if_names, touched)
 
     all_resources = extract_resources(hydrated)
-    resources = filter_touched(all_resources, touched.resources, &{&1.device_uid, &1.resource_key})
+
+    resources =
+      filter_touched(all_resources, touched.resources, &{&1.device_uid, &1.resource_key})
 
     %{
       uptimes: extract_uptimes(valid),
@@ -295,7 +297,15 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
             end
 
           String.starts_with?(oid, "gnmi.platform.component.") ->
-            {s_acc, apply_gnmi_component(g_acc, device_uid, oid, raw_string(meta, row[:value]), meta, ts), e_acc}
+            {s_acc,
+             apply_gnmi_component(
+               g_acc,
+               device_uid,
+               oid,
+               raw_string(meta, row[:value]),
+               meta,
+               ts
+             ), e_acc}
 
           true ->
             case match_entity_oid(oid) do
@@ -346,7 +356,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
     gnmi_entities = Map.values(gnmi_acc)
 
-    Enum.uniq_by(snmp_entities ++ gnmi_entities ++ Enum.reverse(env_list), &{&1.device_uid, &1.entity_index})
+    Enum.uniq_by(
+      snmp_entities ++ gnmi_entities ++ Enum.reverse(env_list),
+      &{&1.device_uid, &1.entity_index}
+    )
   end
 
   defp apply_gnmi_component(acc, device_uid, oid, raw_val, meta, ts) do
@@ -401,17 +414,33 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     upper = String.upcase(raw)
 
     cond do
-      String.contains?(upper, "CHASSIS") -> "chassis"
-      String.contains?(upper, "BACKPLANE") -> "backplane"
-      String.contains?(upper, "POWER_SUPPLY") -> "power_supply"
-      String.contains?(upper, "FAN") -> "fan"
-      String.contains?(upper, "SENSOR") -> "sensor"
-      String.contains?(upper, "CPU") -> "cpu"
-      String.contains?(upper, "PORT") -> "port"
+      String.contains?(upper, "CHASSIS") ->
+        "chassis"
+
+      String.contains?(upper, "BACKPLANE") ->
+        "backplane"
+
+      String.contains?(upper, "POWER_SUPPLY") ->
+        "power_supply"
+
+      String.contains?(upper, "FAN") ->
+        "fan"
+
+      String.contains?(upper, "SENSOR") ->
+        "sensor"
+
+      String.contains?(upper, "CPU") ->
+        "cpu"
+
+      String.contains?(upper, "PORT") ->
+        "port"
+
       String.contains?(upper, "TRANSCEIVER") or String.contains?(upper, "LINECARD") or
-          String.contains?(upper, "CONTROLLER") or String.contains?(upper, "FABRIC") ->
+        String.contains?(upper, "CONTROLLER") or String.contains?(upper, "FABRIC") ->
         "module"
-      true -> "other"
+
+      true ->
+        "other"
     end
   end
 
@@ -610,7 +639,9 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
               resolve_cisco_sensor_thresholds(s[:thresholds] || %{}, scale, prec)
 
             base_status = sensor_status_from_code(parse_int(s[:status]))
-            sensor_name = Map.get(entity_names, {s.device_uid, s.sensor_index}) || "sensor-#{s.sensor_index}"
+
+            sensor_name =
+              Map.get(entity_names, {s.device_uid, s.sensor_index}) || "sensor-#{s.sensor_index}"
 
             [
               %{
@@ -637,9 +668,16 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   end
 
   defp gnmi_platform_sensor_spec("gnmi.platform.fan.speed"), do: {"fan", "rpm", "fan"}
-  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.input_voltage"), do: {"voltage", "V", "input_voltage"}
-  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.output_power"), do: {"power", "W", "output_power"}
-  defp gnmi_platform_sensor_spec("gnmi.platform.component.temperature"), do: {"temperature", "Cel", "temperature"}
+
+  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.input_voltage"),
+    do: {"voltage", "V", "input_voltage"}
+
+  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.output_power"),
+    do: {"power", "W", "output_power"}
+
+  defp gnmi_platform_sensor_spec("gnmi.platform.component.temperature"),
+    do: {"temperature", "Cel", "temperature"}
+
   defp gnmi_platform_sensor_spec(_), do: nil
 
   defp build_gnmi_platform_sensor(device_uid, oid, meta, row_val, ts) do
@@ -825,7 +863,14 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
         cond do
           String.starts_with?(oid, "gnmi.transceiver.") and gnmi_transceiver_text_oid?(oid) ->
-            apply_gnmi_transceiver_text(acc, device_uid, oid, raw_string(meta, row[:value]), meta, ts)
+            apply_gnmi_transceiver_text(
+              acc,
+              device_uid,
+              oid,
+              raw_string(meta, row[:value]),
+              meta,
+              ts
+            )
 
           String.starts_with?(oid, "gnmi.transceiver.") and is_number(val) ->
             apply_gnmi_transceiver(acc, device_uid, oid, val, meta, ts)
@@ -1386,15 +1431,17 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         key = {sensor.device_uid, if_name}
 
         base =
-          %{
-            device_uid: sensor.device_uid,
-            if_index: if_idx,
-            if_name: if_name,
-            source: "snmp",
-            lane_updates: %{},
-            last_observed_at: sensor.last_observed_at
-          }
-          |> apply_entity_optic_metadata(module_ent)
+          apply_entity_optic_metadata(
+            %{
+              device_uid: sensor.device_uid,
+              if_index: if_idx,
+              if_name: if_name,
+              source: "snmp",
+              lane_updates: %{},
+              last_observed_at: sensor.last_observed_at
+            },
+            module_ent
+          )
 
         Map.update(tx_acc, key, Map.merge(base, updates), fn cur ->
           cur
@@ -1430,7 +1477,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           |> maybe_put_opt(:rx_low_warn_dbm, optical_power_to_dbm(sensor.low_warn, sensor.unit))
           |> maybe_put_opt(:rx_low_alarm_dbm, optical_power_to_dbm(sensor.low_alarm, sensor.unit))
           |> maybe_put_opt(:rx_high_warn_dbm, optical_power_to_dbm(sensor.high_warn, sensor.unit))
-          |> maybe_put_opt(:rx_high_alarm_dbm, optical_power_to_dbm(sensor.high_alarm, sensor.unit))
+          |> maybe_put_opt(
+            :rx_high_alarm_dbm,
+            optical_power_to_dbm(sensor.high_alarm, sensor.unit)
+          )
         end
 
       is_power? and is_tx? and is_number(sensor.value) ->
@@ -1441,7 +1491,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           |> maybe_put_opt(:tx_low_warn_dbm, optical_power_to_dbm(sensor.low_warn, sensor.unit))
           |> maybe_put_opt(:tx_low_alarm_dbm, optical_power_to_dbm(sensor.low_alarm, sensor.unit))
           |> maybe_put_opt(:tx_high_warn_dbm, optical_power_to_dbm(sensor.high_warn, sensor.unit))
-          |> maybe_put_opt(:tx_high_alarm_dbm, optical_power_to_dbm(sensor.high_alarm, sensor.unit))
+          |> maybe_put_opt(
+            :tx_high_alarm_dbm,
+            optical_power_to_dbm(sensor.high_alarm, sensor.unit)
+          )
         end
 
       is_bias? and is_optical_port? and is_number(sensor.value) ->
@@ -1482,8 +1535,11 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     walk_entity_ancestors(entity_index, dev_entities, MapSet.new(), nil, nil)
   end
 
-  defp walk_entity_ancestors(nil, _entities, _seen, port_name, module_ent), do: {port_name, module_ent}
-  defp walk_entity_ancestors("0", _entities, _seen, port_name, module_ent), do: {port_name, module_ent}
+  defp walk_entity_ancestors(nil, _entities, _seen, port_name, module_ent),
+    do: {port_name, module_ent}
+
+  defp walk_entity_ancestors("0", _entities, _seen, port_name, module_ent),
+    do: {port_name, module_ent}
 
   defp walk_entity_ancestors(idx, entities, seen, port_name, module_ent) do
     if MapSet.member?(seen, idx) do
@@ -1542,7 +1598,20 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     upper = String.upcase(text)
 
     Enum.find(
-      ["QSFP-DD", "QSFP28", "QSFP+", "QSFP", "SFP28", "SFP+", "SFP", "OSFP", "CFP4", "CFP2", "CFP", "XFP"],
+      [
+        "QSFP-DD",
+        "QSFP28",
+        "QSFP+",
+        "QSFP",
+        "SFP28",
+        "SFP+",
+        "SFP",
+        "OSFP",
+        "CFP4",
+        "CFP2",
+        "CFP",
+        "XFP"
+      ],
       &String.contains?(upper, &1)
     )
   end
@@ -1634,7 +1703,11 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                 Map.update(
                   gm_acc,
                   {device_uid, comp},
-                  Map.put(%{device_uid: device_uid, comp: comp, last_observed_at: ts}, field, val),
+                  Map.put(
+                    %{device_uid: device_uid, comp: comp, last_observed_at: ts},
+                    field,
+                    val
+                  ),
                   fn cur ->
                     cur
                     |> Map.put(field, val)
@@ -1677,7 +1750,11 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
               Map.update(
                 st_acc,
                 {device_uid, idx},
-                Map.put(%{device_uid: device_uid, idx: idx, last_observed_at: ts}, field, raw_val),
+                Map.put(
+                  %{device_uid: device_uid, idx: idx, last_observed_at: ts},
+                  field,
+                  raw_val
+                ),
                 fn cur ->
                   cur
                   |> Map.put(field, raw_val)
@@ -1766,8 +1843,8 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           units = parse_float(st[:units]) || 1.0
           size = parse_float(st[:size])
           used = parse_float(st[:used])
-          limit_bytes = if is_number(size) and size > 0, do: size * units, else: nil
-          used_bytes = if is_number(used), do: used * units, else: nil
+          limit_bytes = if is_number(size) and size > 0, do: size * units
+          used_bytes = if is_number(used), do: used * units
 
           [
             %{
@@ -1797,8 +1874,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
         limit_val =
           if is_number(used) and is_number(avail) and used + avail > 0,
-            do: used + avail,
-            else: nil
+            do: used + avail
 
         %{
           device_uid: m.device_uid,
@@ -1815,7 +1891,8 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
       end)
 
     Enum.uniq_by(
-      arista_resources ++ storage_memory_resources ++ gnmi_memory_resources ++ Enum.reverse(direct_list),
+      arista_resources ++
+        storage_memory_resources ++ gnmi_memory_resources ++ Enum.reverse(direct_list),
       &{&1.device_uid, &1.resource_key}
     )
   end
@@ -1887,7 +1964,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           spec = gnmi_platform_sensor_spec(oid) ->
             {_cls, _unit, suffix} = spec
             comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
-            if comp, do: %{acc | sensors: MapSet.put(acc.sensors, {uid, "#{comp}:#{suffix}"})}, else: acc
+
+            if comp,
+              do: %{acc | sensors: MapSet.put(acc.sensors, {uid, "#{comp}:#{suffix}"})},
+              else: acc
 
           String.starts_with?(oid, res_prefix) ->
             m = envelope_meta(meta)
@@ -1896,11 +1976,17 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
           oid == "gnmi.platform.cpu.utilization" ->
             comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
-            if comp, do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_cpu_#{comp}"})}, else: acc
+
+            if comp,
+              do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_cpu_#{comp}"})},
+              else: acc
 
           oid in ["gnmi.platform.memory.used", "gnmi.platform.memory.available"] ->
             comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
-            if comp, do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_memory_#{comp}"})}, else: acc
+
+            if comp,
+              do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_memory_#{comp}"})},
+              else: acc
 
           not is_nil(oid_suffix(oid, @oid_hr_cpu)) ->
             idx = oid_suffix(oid, @oid_hr_cpu)
@@ -1981,33 +2067,31 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
       []
     else
       Repo.within_savepoint("hw_projector_load_facts", fn ->
-        from(f in DeviceSNMPFact,
-          where:
-            f.device_uid in ^device_uids and
-              (like(f.oid, "1.3.6.1.2.1.47.1.1.1.1.%") or
-                 like(f.oid, ".1.3.6.1.2.1.47.1.1.1.1.%") or
-                 like(f.oid, "1.3.6.1.2.1.99.1.1.1.%") or
-                 like(f.oid, ".1.3.6.1.2.1.99.1.1.1.%") or
-                 like(f.oid, "1.3.6.1.4.1.9.9.91.1.%") or
-                 like(f.oid, ".1.3.6.1.4.1.9.9.91.1.%") or
-                 like(f.oid, "1.3.6.1.4.1.30065.3.22.1.1.1.%") or
-                 like(f.oid, ".1.3.6.1.4.1.30065.3.22.1.1.1.%") or
-                 like(f.oid, "1.3.6.1.2.1.25.2.3.1.%") or
-                 like(f.oid, ".1.3.6.1.2.1.25.2.3.1.%")),
-          select: %{
-            device_id: f.device_uid,
-            metric_name: f.oid_name,
-            timestamp: f.collected_at,
-            metadata: %{
-              "oid" => f.oid,
-              "oid_index" => f.oid_index,
-              "oid_name" => f.oid_name,
-              "data_type" => f.data_type,
-              "raw_value" => f.value
+        Repo.all(
+          from(f in DeviceSNMPFact,
+            where:
+              f.device_uid in ^device_uids and
+                (like(f.oid, "1.3.6.1.2.1.47.1.1.1.1.%") or
+                   like(f.oid, ".1.3.6.1.2.1.47.1.1.1.1.%") or
+                   like(f.oid, "1.3.6.1.2.1.99.1.1.1.%") or like(f.oid, ".1.3.6.1.2.1.99.1.1.1.%") or
+                   like(f.oid, "1.3.6.1.4.1.9.9.91.1.%") or like(f.oid, ".1.3.6.1.4.1.9.9.91.1.%") or
+                   like(f.oid, "1.3.6.1.4.1.30065.3.22.1.1.1.%") or
+                   like(f.oid, ".1.3.6.1.4.1.30065.3.22.1.1.1.%") or
+                   like(f.oid, "1.3.6.1.2.1.25.2.3.1.%") or like(f.oid, ".1.3.6.1.2.1.25.2.3.1.%")),
+            select: %{
+              device_id: f.device_uid,
+              metric_name: f.oid_name,
+              timestamp: f.collected_at,
+              metadata: %{
+                "oid" => f.oid,
+                "oid_index" => f.oid_index,
+                "oid_name" => f.oid_name,
+                "data_type" => f.data_type,
+                "raw_value" => f.value
+              }
             }
-          }
+          )
         )
-        |> Repo.all()
       end)
     end
   rescue

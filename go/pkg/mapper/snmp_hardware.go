@@ -19,7 +19,9 @@ package mapper
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,11 +31,15 @@ import (
 )
 
 const (
-	sensorStatusUnknown = "unknown"
-	sensorStatusAlert   = "alert"
-	sensorStatusWarning = "warning"
-	sensorClassFan      = "fan"
-	sensorClassPower    = "power"
+	sensorStatusUnknown    = "unknown"
+	sensorStatusAlert      = "alert"
+	sensorStatusWarning    = "warning"
+	sensorClassFan         = "fan"
+	sensorClassPower       = "power"
+	sensorClassVoltage     = "voltage"
+	sensorClassTemperature = "temperature"
+	sensorClassCurrent     = "current"
+	sensorUnitDBM          = "dBm"
 )
 
 // Canonical SNMP OID prefixes for hardware inventory, environmental sensors,
@@ -933,12 +939,7 @@ func ParseVendorModuleResources(entries []SNMPWalkEntry) []HardwareResourceSampl
 
 	var out []HardwareResourceSample
 
-	ciscoMemKeys := make([]string, 0, len(ciscoMems))
-	for k := range ciscoMems {
-		ciscoMemKeys = append(ciscoMemKeys, k)
-	}
-	sort.Strings(ciscoMemKeys)
-	for _, k := range ciscoMemKeys {
+	for _, k := range slices.Sorted(maps.Keys(ciscoMems)) {
 		r := ciscoMems[k]
 		total := r.used + r.free
 		hasLimit := r.hasUsed && r.hasFree && total > 0
@@ -964,12 +965,7 @@ func ParseVendorModuleResources(entries []SNMPWalkEntry) []HardwareResourceSampl
 		})
 	}
 
-	ciscoCPUKeys := make([]string, 0, len(ciscoCPUs))
-	for k := range ciscoCPUs {
-		ciscoCPUKeys = append(ciscoCPUKeys, k)
-	}
-	sort.Strings(ciscoCPUKeys)
-	for _, k := range ciscoCPUKeys {
+	for _, k := range slices.Sorted(maps.Keys(ciscoCPUs)) {
 		v := ciscoCPUs[k]
 		out = append(out, HardwareResourceSample{
 			ResourceKey:    "cisco_cpu_" + k,
@@ -985,12 +981,7 @@ func ParseVendorModuleResources(entries []SNMPWalkEntry) []HardwareResourceSampl
 		})
 	}
 
-	jnxKeys := make([]string, 0, len(jnxMods))
-	for k := range jnxMods {
-		jnxKeys = append(jnxKeys, k)
-	}
-	sort.Strings(jnxKeys)
-	for _, k := range jnxKeys {
+	for _, k := range slices.Sorted(maps.Keys(jnxMods)) {
 		r := jnxMods[k]
 		label := r.descr
 		if label == "" {
@@ -1060,69 +1051,36 @@ func ExtractOpticalDOMFromEntitySensors(
 		label := strings.ToLower(strings.TrimSpace(sensor.Name + " " + ent.Description))
 		isRx := strings.Contains(label, "rx") || strings.Contains(label, "receive") || strings.Contains(label, "input")
 		isTx := strings.Contains(label, "tx") || strings.Contains(label, "transmit") || strings.Contains(label, "output")
-		isPower := sensor.Unit == "dBm" || sensor.SensorClass == sensorClassPower || strings.Contains(label, "power")
-		isBias := strings.Contains(label, "bias") || sensor.SensorClass == "current"
+		isPower := sensor.Unit == sensorUnitDBM || sensor.SensorClass == sensorClassPower || strings.Contains(label, "power")
+		isBias := strings.Contains(label, "bias") || sensor.SensorClass == sensorClassCurrent
 
 		switch {
-		case isPower && isRx:
-			if dbm, ok := opticalPowerToDBM(sensor.Value, sensor.Unit); ok {
-				s := ensure(sensor.IfIndex, sensor.EntityIndex)
-				s.RxPowerDBM = dbm
-				s.HasRx = true
-				if sensor.HasLowAlarm {
-					if v, ok := opticalPowerToDBM(sensor.LowAlarm, sensor.Unit); ok {
-						s.RxLowAlarmDBM = v
-						s.HasRxLowAlarm = true
-					}
+		case isPower && (isRx || isTx):
+			dbm, ok := opticalPowerToDBM(sensor.Value, sensor.Unit)
+			if !ok {
+				continue
+			}
+			s := ensure(sensor.IfIndex, sensor.EntityIndex)
+			setThreshold := func(value float64, present bool, dst *float64, has *bool) {
+				if !present {
+					return
 				}
-				if sensor.HasLowWarn {
-					if v, ok := opticalPowerToDBM(sensor.LowWarn, sensor.Unit); ok {
-						s.RxLowWarnDBM = v
-						s.HasRxLowWarn = true
-					}
-				}
-				if sensor.HasHighWarn {
-					if v, ok := opticalPowerToDBM(sensor.HighWarn, sensor.Unit); ok {
-						s.RxHighWarnDBM = v
-						s.HasRxHighWarn = true
-					}
-				}
-				if sensor.HasHighAlarm {
-					if v, ok := opticalPowerToDBM(sensor.HighAlarm, sensor.Unit); ok {
-						s.RxHighAlarmDBM = v
-						s.HasRxHighAlarm = true
-					}
+				if v, ok := opticalPowerToDBM(value, sensor.Unit); ok {
+					*dst, *has = v, true
 				}
 			}
-		case isPower && isTx:
-			if dbm, ok := opticalPowerToDBM(sensor.Value, sensor.Unit); ok {
-				s := ensure(sensor.IfIndex, sensor.EntityIndex)
-				s.TxPowerDBM = dbm
-				s.HasTx = true
-				if sensor.HasLowAlarm {
-					if v, ok := opticalPowerToDBM(sensor.LowAlarm, sensor.Unit); ok {
-						s.TxLowAlarmDBM = v
-						s.HasTxLowAlarm = true
-					}
-				}
-				if sensor.HasLowWarn {
-					if v, ok := opticalPowerToDBM(sensor.LowWarn, sensor.Unit); ok {
-						s.TxLowWarnDBM = v
-						s.HasTxLowWarn = true
-					}
-				}
-				if sensor.HasHighWarn {
-					if v, ok := opticalPowerToDBM(sensor.HighWarn, sensor.Unit); ok {
-						s.TxHighWarnDBM = v
-						s.HasTxHighWarn = true
-					}
-				}
-				if sensor.HasHighAlarm {
-					if v, ok := opticalPowerToDBM(sensor.HighAlarm, sensor.Unit); ok {
-						s.TxHighAlarmDBM = v
-						s.HasTxHighAlarm = true
-					}
-				}
+			if isRx {
+				s.RxPowerDBM, s.HasRx = dbm, true
+				setThreshold(sensor.LowAlarm, sensor.HasLowAlarm, &s.RxLowAlarmDBM, &s.HasRxLowAlarm)
+				setThreshold(sensor.LowWarn, sensor.HasLowWarn, &s.RxLowWarnDBM, &s.HasRxLowWarn)
+				setThreshold(sensor.HighWarn, sensor.HasHighWarn, &s.RxHighWarnDBM, &s.HasRxHighWarn)
+				setThreshold(sensor.HighAlarm, sensor.HasHighAlarm, &s.RxHighAlarmDBM, &s.HasRxHighAlarm)
+			} else {
+				s.TxPowerDBM, s.HasTx = dbm, true
+				setThreshold(sensor.LowAlarm, sensor.HasLowAlarm, &s.TxLowAlarmDBM, &s.HasTxLowAlarm)
+				setThreshold(sensor.LowWarn, sensor.HasLowWarn, &s.TxLowWarnDBM, &s.HasTxLowWarn)
+				setThreshold(sensor.HighWarn, sensor.HasHighWarn, &s.TxHighWarnDBM, &s.HasTxHighWarn)
+				setThreshold(sensor.HighAlarm, sensor.HasHighAlarm, &s.TxHighAlarmDBM, &s.HasTxHighAlarm)
 			}
 		case isBias:
 			s := ensure(sensor.IfIndex, sensor.EntityIndex)
@@ -1132,11 +1090,11 @@ func ExtractOpticalDOMFromEntitySensors(
 			}
 			s.BiasMA = val
 			s.HasBias = true
-		case sensor.SensorClass == "temperature":
+		case sensor.SensorClass == sensorClassTemperature:
 			s := ensure(sensor.IfIndex, sensor.EntityIndex)
 			s.TempC = sensor.Value
 			s.HasTemp = true
-		case sensor.SensorClass == "voltage":
+		case sensor.SensorClass == sensorClassVoltage:
 			s := ensure(sensor.IfIndex, sensor.EntityIndex)
 			s.VoltageV = sensor.Value
 			s.HasVoltage = true
@@ -1174,7 +1132,7 @@ func EnrichOpticalDOMFromEntities(
 
 func opticalPowerToDBM(value float64, unit string) (float64, bool) {
 	switch unit {
-	case "dBm", "":
+	case sensorUnitDBM, "":
 		return value, true
 	case "W":
 		if value <= 0 {
@@ -1411,7 +1369,7 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 				Subject:    "metrics.optical.dom",
 				Metric:     "transceiver.rx_power_dbm",
 				Value:      s.RxPowerDBM,
-				Unit:       "dBm",
+				Unit:       sensorUnitDBM,
 				ObservedAt: observedAt,
 				Tags:       baseTags(),
 			})
@@ -1421,7 +1379,7 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 				Subject:    "metrics.optical.dom",
 				Metric:     "transceiver.tx_power_dbm",
 				Value:      s.TxPowerDBM,
-				Unit:       "dBm",
+				Unit:       sensorUnitDBM,
 				ObservedAt: observedAt,
 				Tags:       baseTags(),
 			})
@@ -1494,13 +1452,13 @@ func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSam
 		}
 		metricName := "hardware.sensor.value"
 		switch s.SensorClass {
-		case "temperature":
+		case sensorClassTemperature:
 			metricName = "hardware.sensor.temperature"
 		case sensorClassFan:
 			metricName = "hardware.sensor.fan_rpm"
-		case "voltage":
+		case sensorClassVoltage:
 			metricName = "hardware.sensor.voltage"
-		case "current":
+		case sensorClassCurrent:
 			metricName = "hardware.sensor.current"
 		case sensorClassPower:
 			metricName = "hardware.sensor.power"
@@ -1815,19 +1773,19 @@ func entityClassFromCode(code int) string {
 func sensorClassFromCode(code int) (string, string) {
 	switch code {
 	case 3, 4:
-		return "voltage", "V"
+		return sensorClassVoltage, "V"
 	case 5:
-		return "current", "A"
+		return sensorClassCurrent, "A"
 	case 6:
 		return sensorClassPower, "W"
 	case 8:
-		return "temperature", "Cel"
+		return sensorClassTemperature, "Cel"
 	case 9:
 		return "humidity", "%"
 	case 10:
 		return sensorClassFan, "rpm"
 	case 14:
-		return sensorClassPower, "dBm"
+		return sensorClassPower, sensorUnitDBM
 	default:
 		return "other", ""
 	}

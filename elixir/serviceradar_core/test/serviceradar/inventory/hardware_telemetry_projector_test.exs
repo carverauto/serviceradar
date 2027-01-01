@@ -519,6 +519,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
 
     proj = HardwareTelemetryProjector.build_projections(incoming, persisted_facts: persisted)
     assert proj.entities == []
+
     assert [%{sensor_index: "102", sensor_class: "temperature", value: 32.0, status: "ok"}] =
              proj.sensors
 
@@ -602,7 +603,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
       %{
         device_id: "sr:cisco-01",
         timestamp: @ts,
-        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.100", "raw_value" => "TenGigabitEthernet1/0/1"}
+        metadata: %{
+          "oid" => "1.3.6.1.2.1.47.1.1.1.1.7.100",
+          "raw_value" => "TenGigabitEthernet1/0/1"
+        }
       },
       %{
         device_id: "sr:cisco-01",
@@ -679,8 +683,21 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
     assert tx_by_dev["sr:cisco-01"].serial_number == "SYN-CISCO-99"
     assert_in_delta tx_by_dev["sr:cisco-01"].rx_power_dbm, -7.4, 0.001
 
-    assert Enum.any?(proj.entities, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.entity_class == "fan"))
-    assert Enum.any?(proj.sensors, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.sensor_class == "fan" and &1.value == 6200.0))
-    assert Enum.any?(proj.resources, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.category == "cpu" and &1.utilization_pct == 31.5))
+    assert Enum.any?(
+             proj.entities,
+             &(&1.device_uid == "sr:gnmi-leaf-01" and &1.entity_class == "fan")
+           )
+
+    assert Enum.any?(
+             proj.sensors,
+             &(&1.device_uid == "sr:gnmi-leaf-01" and &1.sensor_class == "fan" and
+                 &1.value == 6200.0)
+           )
+
+    assert Enum.any?(
+             proj.resources,
+             &(&1.device_uid == "sr:gnmi-leaf-01" and &1.category == "cpu" and
+                 &1.utilization_pct == 31.5)
+           )
   end
 end
