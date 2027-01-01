@@ -42,12 +42,18 @@ import (
 // GetNext and GetBulk from a static MIB, so interface discovery exercises the
 // real gosnmp client and the real BulkWalk paging instead of handing PDUs to
 // the parsers directly.
+type fakeSNMPResponse struct {
+	vars     []gosnmp.SnmpPDU
+	err      gosnmp.SNMPError
+	errIndex uint8
+}
+
 type fakeSNMPAgent struct {
-	conn           *net.UDPConn
-	oids           []string
-	mib            map[string]gosnmp.SnmpPDU
-	requests       atomic.Int64
-	errorOnRequest func(reqOID string) gosnmp.SNMPError
+	conn              *net.UDPConn
+	oids              []string
+	mib               map[string]gosnmp.SnmpPDU
+	requests          atomic.Int64
+	overrideOnRequest func(reqOID string) (fakeSNMPResponse, bool)
 }
 
 func compareOIDs(a, b string) int {
@@ -72,11 +78,11 @@ func compareOIDs(a, b string) int {
 
 func startFakeSNMPAgent(t *testing.T, pdus []gosnmp.SnmpPDU) *fakeSNMPAgent {
 	t.Helper()
-	return startFakeSNMPAgentWithError(t, pdus, nil)
+	return startFakeSNMPAgentWithOverride(t, pdus, nil)
 }
 
-func startFakeSNMPAgentWithError(
-	t *testing.T, pdus []gosnmp.SnmpPDU, errFn func(reqOID string) gosnmp.SNMPError,
+func startFakeSNMPAgentWithOverride(
+	t *testing.T, pdus []gosnmp.SnmpPDU, override func(reqOID string) (fakeSNMPResponse, bool),
 ) *fakeSNMPAgent {
 	t.Helper()
 
@@ -84,9 +90,9 @@ func startFakeSNMPAgentWithError(
 	require.NoError(t, err)
 
 	agent := &fakeSNMPAgent{
-		conn:           conn,
-		mib:            make(map[string]gosnmp.SnmpPDU, len(pdus)),
-		errorOnRequest: errFn,
+		conn:              conn,
+		mib:               make(map[string]gosnmp.SnmpPDU, len(pdus)),
+		overrideOnRequest: override,
 	}
 	for _, pdu := range pdus {
 		agent.mib[pdu.Name] = pdu
@@ -145,16 +151,21 @@ func (a *fakeSNMPAgent) serve() {
 		var vars []gosnmp.SnmpPDU
 		var respErr gosnmp.SNMPError
 		var respErrIdx uint8
+		overridden := false
 
-		if a.errorOnRequest != nil && len(req.Variables) > 0 {
-			if status := a.errorOnRequest(req.Variables[0].Name); status != gosnmp.NoError {
-				respErr = status
-				respErrIdx = 1
-				vars = req.Variables
+		if a.overrideOnRequest != nil && len(req.Variables) > 0 {
+			if custom, ok := a.overrideOnRequest(req.Variables[0].Name); ok {
+				vars = custom.vars
+				respErr = custom.err
+				respErrIdx = custom.errIndex
+				if respErr != gosnmp.NoError && len(vars) == 0 {
+					vars = req.Variables
+				}
+				overridden = true
 			}
 		}
 
-		if respErr == gosnmp.NoError {
+		if !overridden {
 			switch req.PDUType {
 			case gosnmp.GetRequest:
 				for _, v := range req.Variables {
@@ -166,7 +177,14 @@ func (a *fakeSNMPAgent) serve() {
 				}
 			case gosnmp.GetNextRequest:
 				for _, v := range req.Variables {
-					vars = append(vars, a.next(v.Name))
+					pdu := a.next(v.Name)
+					if req.Version == gosnmp.Version1 && pdu.Type == gosnmp.EndOfMibView {
+						respErr = gosnmp.NoSuchName
+						respErrIdx = 1
+						vars = req.Variables
+						break
+					}
+					vars = append(vars, pdu)
 				}
 			case gosnmp.GetBulkRequest:
 				cursor := ""

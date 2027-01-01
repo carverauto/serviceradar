@@ -476,12 +476,13 @@ func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
 	_ = closedAgent.conn.Close()
 
 	failingClient := &gosnmp.GoSNMP{
-		Target:    "127.0.0.1",
-		Port:      closedPort,
-		Community: "public",
-		Version:   gosnmp.Version2c,
-		Timeout:   50 * time.Millisecond,
-		Retries:   0,
+		Target:         "127.0.0.1",
+		Port:           closedPort,
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        50 * time.Millisecond,
+		Retries:        0,
+		MaxRepetitions: 10,
 	}
 	require.NoError(t, failingClient.Connect())
 	t.Cleanup(func() { _ = failingClient.Conn.Close() })
@@ -490,6 +491,13 @@ func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
 	require.Error(t, failErr)
 	assert.False(t, failTruncated)
 	assert.Nil(t, failEntries)
+
+	for _, invalidOID := range []string{"", "1.3.6.1.bad", "1.3.6.1.18446744073709551616", "1.3.6.1."} {
+		badEntries, badTruncated, badErr := walkHardwareTable(client, invalidOID)
+		require.Error(t, badErr, "expected invalid root OID %q to fail", invalidOID)
+		assert.False(t, badTruncated)
+		assert.Nil(t, badEntries)
+	}
 }
 
 func TestCollectHardwareEnvelopesSkipsTruncatedMultiColumnTables(t *testing.T) {
@@ -631,43 +639,94 @@ func TestCollectHardwareEnvelopesRejectsThresholdProtocolErrorAfterFirstPage(t *
 		{Name: "." + OIDCiscoEntSensorThresholdEvaluation + ".42.1", Type: gosnmp.Integer, Value: 1},
 	}
 
-	agent := startFakeSNMPAgentWithError(t, pdus, func(reqOID string) gosnmp.SNMPError {
-		// Allow page 1 (root OID), return GenErr on page 2 after severity column.
-		if reqOID == "."+OIDCiscoEntSensorThresholdSeverity+".42.1" {
-			return gosnmp.GenErr
-		}
-		return gosnmp.NoError
-	})
+	thresholdPageTwoReq := "." + OIDCiscoEntSensorThresholdSeverity + ".42.1"
 
-	client := &gosnmp.GoSNMP{
-		Target:         "127.0.0.1",
-		Port:           agent.port(t),
-		Community:      "public",
-		Version:        gosnmp.Version2c,
-		Timeout:        2 * time.Second,
-		Retries:        1,
-		MaxRepetitions: 1,
+	cases := []struct {
+		name     string
+		version  gosnmp.SnmpVersion
+		response fakeSNMPResponse
+	}{
+		{
+			name:     "v2c GenErr after severity column",
+			version:  gosnmp.Version2c,
+			response: fakeSNMPResponse{err: gosnmp.GenErr, errIndex: 1},
+		},
+		{
+			name:     "v2c empty GetBulk response with NoError",
+			version:  gosnmp.Version2c,
+			response: fakeSNMPResponse{},
+		},
+		{
+			name:    "v2c NoSuchObject mid-walk",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.NoSuchObject},
+				},
+			},
+		},
+		{
+			name:    "v2c NoSuchInstance mid-walk",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.NoSuchInstance},
+				},
+			},
+		},
+		{
+			name:    "v2c non-increasing out-of-subtree OID",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+				},
+			},
+		},
+		{
+			name:    "v1 non-increasing out-of-subtree OID",
+			version: gosnmp.Version1,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+				},
+			},
+		},
 	}
-	require.NoError(t, client.Connect())
-	t.Cleanup(func() { _ = client.Conn.Close() })
 
-	engine := &DiscoveryEngine{}
-	envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := startFakeSNMPAgentWithOverride(t, pdus, func(reqOID string) (fakeSNMPResponse, bool) {
+				if reqOID == thresholdPageTwoReq {
+					return tc.response, true
+				}
+				return fakeSNMPResponse{}, false
+			})
 
-	for _, env := range envelopes {
-		assert.NotEqual(t, "metrics.hardware.sensors", env.Subject,
-			"partial threshold table after GenErr must suppress sensor publication instead of clearing active alarm")
+			client := &gosnmp.GoSNMP{
+				Target:         "127.0.0.1",
+				Port:           agent.port(t),
+				Community:      "public",
+				Version:        tc.version,
+				Timeout:        2 * time.Second,
+				Retries:        1,
+				MaxRepetitions: 1,
+			}
+			require.NoError(t, client.Connect())
+			t.Cleanup(func() { _ = client.Conn.Close() })
+
+			engine := &DiscoveryEngine{}
+			envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+
+			for _, env := range envelopes {
+				assert.NotEqual(t, "metrics.hardware.sensors", env.Subject,
+					"incomplete threshold table must suppress sensor publication instead of clearing active alarm")
+			}
+		})
 	}
 
-	// Verify SNMPv1 legitimate end-of-MIB NoSuchName still terminates cleanly without error.
-	v1Agent := startFakeSNMPAgentWithError(t, []gosnmp.SnmpPDU{
-		{Name: "." + OIDEntPhysicalName + ".1", Type: gosnmp.OctetString, Value: "Chassis"},
-	}, func(reqOID string) gosnmp.SNMPError {
-		if reqOID == "."+OIDEntPhysicalName+".1" {
-			return gosnmp.NoSuchName
-		}
-		return gosnmp.NoError
-	})
+	// Verify SNMPv1 complete walk with legitimate NoSuchName end-of-MIB publishes the escalated sensor alarm.
+	v1Agent := startFakeSNMPAgent(t, pdus)
 	v1Client := &gosnmp.GoSNMP{
 		Target:    "127.0.0.1",
 		Port:      v1Agent.port(t),
@@ -679,9 +738,16 @@ func TestCollectHardwareEnvelopesRejectsThresholdProtocolErrorAfterFirstPage(t *
 	require.NoError(t, v1Client.Connect())
 	t.Cleanup(func() { _ = v1Client.Conn.Close() })
 
-	v1Entries, v1Trunc, v1Err := walkHardwareTable(v1Client, oidEntPhysicalTable)
-	require.NoError(t, v1Err)
-	assert.False(t, v1Trunc)
-	require.Len(t, v1Entries, 1)
-	assert.Equal(t, OIDEntPhysicalName+".1", v1Entries[0].OID)
+	v1Engine := &DiscoveryEngine{}
+	v1Envelopes := v1Engine.collectHardwareEnvelopes(v1Client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+	var v1Sensor *HardwareMetricEnvelope
+	for i := range v1Envelopes {
+		if v1Envelopes[i].Subject == "metrics.hardware.sensors" && v1Envelopes[i].Tags["sensor_index"] == "42" {
+			v1Sensor = &v1Envelopes[i]
+			break
+		}
+	}
+	require.NotNil(t, v1Sensor, "expected complete SNMPv1 walk with NoSuchName end-of-MIB to publish sensor 42")
+	assert.Equal(t, "alert", v1Sensor.Tags["status"])
+	assert.Equal(t, "75", v1Sensor.Tags["high_alarm"])
 }

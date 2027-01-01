@@ -18,16 +18,14 @@ package mapper
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
 )
-
-const defaultHardwareWalkMaxRepetitions uint32 = 10
 
 // performHardwareDiscovery walks ENTITY-MIB, ENTITY-SENSOR-MIB, Cisco entity
 // sensors, Juniper DOM, HOST-RESOURCES-MIB CPU, and Arista TCAM tables on a
@@ -215,19 +213,16 @@ func collectOpticalDOMSamples(
 
 func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, bool, error) {
 	if client == nil {
-		return nil, false, errors.New("nil SNMP client")
+		return nil, false, fmt.Errorf("%w: nil SNMP client", ErrSNMPError)
 	}
 
 	root := strings.TrimPrefix(strings.TrimSpace(rootOID), ".")
-	if root == "" {
-		return nil, false, errors.New("empty SNMP root OID")
+	prevParts, ok := parseNumericOID(root)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: invalid SNMP root OID %q", ErrSNMPError, rootOID)
 	}
 	rootPrefix := root + "."
 	reqOID := "." + root
-	maxReps := client.MaxRepetitions
-	if maxReps == 0 {
-		maxReps = defaultHardwareWalkMaxRepetitions
-	}
 
 	entries := make([]SNMPWalkEntry, 0, 64)
 	prevOID := root
@@ -240,35 +235,42 @@ func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, 
 		if client.Version == gosnmp.Version1 {
 			pkt, err = client.GetNext([]string{reqOID})
 		} else {
-			pkt, err = client.GetBulk([]string{reqOID}, 0, maxReps)
+			pkt, err = client.GetBulk([]string{reqOID}, 0, client.MaxRepetitions)
 		}
 		if err != nil {
 			return nil, false, err
 		}
 		if pkt == nil {
-			return nil, false, fmt.Errorf("nil SNMP response walking %s", root)
+			return nil, false, fmt.Errorf("%w: nil SNMP response walking %s", ErrNoSNMPDataReturned, root)
 		}
 		if pkt.Error != gosnmp.NoError {
 			if client.Version == gosnmp.Version1 && pkt.Error == gosnmp.NoSuchName {
 				return entries, false, nil
 			}
-			return nil, false, fmt.Errorf("SNMP protocol error walking %s: %s", root, pkt.Error.String())
+			return nil, false, fmt.Errorf("%w: protocol error walking %s: %s", ErrSNMPError, root, pkt.Error.String())
 		}
 		if len(pkt.Variables) == 0 {
-			return entries, false, nil
+			return nil, false, fmt.Errorf("%w: empty SNMP response walking %s", ErrNoSNMPDataReturned, root)
 		}
 
 		for _, pdu := range pkt.Variables {
-			if pdu.Type == gosnmp.EndOfMibView || pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance {
+			if pdu.Type == gosnmp.EndOfMibView {
 				return entries, false, nil
+			}
+			if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance {
+				return nil, false, fmt.Errorf("%w: unexpected SNMP exception %s walking %s", ErrSNMPError, pdu.Type.String(), root)
 			}
 
 			name := strings.TrimPrefix(strings.TrimSpace(pdu.Name), ".")
-			if name != root && !strings.HasPrefix(name, rootPrefix) {
-				return entries, false, nil
+			nameParts, ok := parseNumericOID(name)
+			if !ok {
+				return nil, false, fmt.Errorf("%w: invalid OID %q walking %s", ErrSNMPError, pdu.Name, root)
 			}
-			if !oidStrictlyGreater(name, prevOID) {
-				return nil, false, fmt.Errorf("non-increasing OID %s after %s walking %s", name, prevOID, root)
+			if slices.Compare(nameParts, prevParts) <= 0 {
+				return nil, false, fmt.Errorf("%w: non-increasing OID %s after %s walking %s", ErrSNMPError, name, prevOID, root)
+			}
+			if !strings.HasPrefix(name, rootPrefix) {
+				return entries, false, nil
 			}
 			if len(entries) >= maxHardwareWalkEntries {
 				return entries, true, nil
@@ -279,33 +281,26 @@ func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, 
 				Value: snmpPDUStringValue(pdu),
 			})
 			prevOID = name
+			prevParts = nameParts
 			reqOID = "." + name
 		}
 	}
 }
 
-func oidStrictlyGreater(a, b string) bool {
-	for a != "" || b != "" {
-		aPart, aRest, _ := strings.Cut(a, ".")
-		bPart, bRest, _ := strings.Cut(b, ".")
-		if aPart == "" {
-			return false
-		}
-		if bPart == "" {
-			return true
-		}
-		ai, aErr := strconv.ParseUint(aPart, 10, 64)
-		bi, bErr := strconv.ParseUint(bPart, 10, 64)
-		if aErr != nil || bErr != nil {
-			if aPart != bPart {
-				return aPart > bPart
-			}
-		} else if ai != bi {
-			return ai > bi
-		}
-		a, b = aRest, bRest
+func parseNumericOID(oid string) ([]uint64, bool) {
+	if oid == "" {
+		return nil, false
 	}
-	return false
+	parts := strings.Split(oid, ".")
+	out := make([]uint64, len(parts))
+	for i, part := range parts {
+		v, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
 }
 
 func snmpPDUStringValue(pdu gosnmp.SnmpPDU) string {
