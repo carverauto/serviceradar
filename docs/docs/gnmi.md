@@ -91,9 +91,9 @@ Key architectural properties:
   with the batch byte limit. The warmed mapping loop decodes borrowed protobuf
   frames without heap allocations.
 - **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
-  JetStream first, pass `rust/telemetry-writer` boundary validation (which
-  derives authoritative `partition`, `collector`, and `device` from the
-  broker-authorized NATS subject), and land in StarRocks when enabled or CNPG
+  JetStream first. For storage, `rust/telemetry-writer` validates the
+  partitioned metric batches against the partition, collector and device
+  in the NATS subject. Telemetry lands in StarRocks when enabled or CNPG
   otherwise. Collectors never write directly to CNPG or StarRocks.
 
 ## Deployment and Enrollment
@@ -237,7 +237,7 @@ site `local-leaf` NATS domain:
      (`$JS.edge_<site_id>.API`, with hyphens removed from the site ID).
      Collectors cannot write desired state.
    - `ManagedComponentNatsPermissions` grants enrolled collectors telemetry
-     publishing on `metrics.v1.*.gnmi.>`, `events.ocsf.gnmi.v1`, and
+     publishing on `metrics.v1.*.gnmi.>`, `metrics.optical.dom`, `events.ocsf.gnmi.v1`, and
      `events.v1.*.ocsf.gnmi`, credential redemption on
      `serviceradar.control.gnmi.credentials.redeem`, and
      [capability probes](#stage-2-active-unary-capabilities-probe) scoped to
@@ -467,10 +467,15 @@ published as binary `serviceradar.metric.v1.MetricBatch` payloads to:
 metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(device)>
 ```
 
+The collector also publishes the `gnmi.transceiver.*` subset of each batch
+to `metrics.optical.dom`. Consumers listening on both subjects see those
+readings twice. The telemetry writer acknowledges the gNMI copy on the DOM
+subject and stores readings only from the validated partitioned batch.
+
 - Counters use OTel `Sum` (cumulative monotonic, `uint64`, exact decimal
   `raw_value` preserved in metadata) and UCUM units (`"By"`, `"1"`).
 - Instantaneous readings use `Gauge` with UCUM units (`"By"`, `"dBm"`,
-  `"Cel"`, `"V"`, `"ns"`, `"1"`).
+  `"Cel"`, `"V"`, `"mA"`, `"ns"`, `"1"`).
 - `rust/telemetry-writer` checks the block in the original NATS subject against
   the decoded device ID. It dead-letters batches on the wrong block
   (`gnmi_block_mismatch`) or on malformed or unversioned gNMI metric subjects
