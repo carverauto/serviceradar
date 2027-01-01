@@ -27,9 +27,9 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   alias ServiceRadar.Accounting.StatementDispatch
   alias ServiceRadar.Accounting.TrafficService
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.SweepJobs.ObanSupport
 
   require Ash.Query
-  require Logger
 
   @doc """
   Enqueues an idempotent period-close job for a traffic or power account.
@@ -60,7 +60,7 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
         ]
       )
 
-    insert_job(job, opts)
+    ObanSupport.safe_insert(job, opts)
   end
 
   @doc """
@@ -85,7 +85,7 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
         ]
       )
 
-    insert_job(job, opts)
+    ObanSupport.safe_insert(job, opts)
   end
 
   @doc """
@@ -117,23 +117,7 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"mode" => "sweep"} = args}) do
-    today = parse_sweep_date(Map.get(args, "date"))
-    actor = SystemActor.system(:accounting_period_close)
-
-    with {:ok, traffic_accounts} <- active_accounts_for_day(BillingAccount, today.day, actor),
-         {:ok, power_accounts} <- active_accounts_for_day(PowerBillingAccount, today.day, actor) do
-      Enum.each(traffic_accounts, fn account ->
-        {start_dt, end_dt} = monthly_window_for_date(today, account.billing_day)
-        _ = enqueue_close("traffic", account.id, start_dt, end_dt)
-      end)
-
-      Enum.each(power_accounts, fn account ->
-        {start_dt, end_dt} = monthly_window_for_date(today, account.billing_day)
-        _ = enqueue_close("power", account.id, start_dt, end_dt)
-      end)
-
-      :ok
-    end
+    run_sweep(args)
   end
 
   def perform(%Oban.Job{
@@ -156,22 +140,18 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
     )
   end
 
-  def perform(%Oban.Job{args: %{"power_billing_account_id" => account_id} = args}) do
-    perform_close(
-      "power",
-      account_id,
-      Map.get(args, "period_start"),
-      Map.get(args, "period_end")
-    )
-  end
+  @doc false
+  def run_sweep(args, opts \\ []) do
+    today = parse_sweep_date(Map.get(args, "date"))
+    actor = Keyword.get(opts, :actor, SystemActor.system(:accounting_period_close))
+    oban_opts = Keyword.take(opts, [:available_fun, :insert_fun])
 
-  def perform(%Oban.Job{args: %{"billing_account_id" => account_id} = args}) do
-    perform_close(
-      "traffic",
-      account_id,
-      Map.get(args, "period_start"),
-      Map.get(args, "period_end")
-    )
+    with {:ok, traffic_accounts} <- active_accounts_for_day(BillingAccount, today.day, actor),
+         {:ok, power_accounts} <- active_accounts_for_day(PowerBillingAccount, today.day, actor),
+         :ok <- enqueue_sweep_accounts("traffic", traffic_accounts, today, oban_opts),
+         :ok <- enqueue_sweep_accounts("power", power_accounts, today, oban_opts) do
+      :ok
+    end
   end
 
   @doc false
@@ -250,6 +230,17 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
     end
   end
 
+  defp enqueue_sweep_accounts(account_type, accounts, today, oban_opts) do
+    Enum.reduce_while(accounts, :ok, fn account, :ok ->
+      {start_dt, end_dt} = monthly_window_for_date(today, account.billing_day)
+
+      case enqueue_close(account_type, account.id, start_dt, end_dt, oban_opts) do
+        {:ok, _job} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   defp active_accounts_for_day(resource, day, actor) do
     resource
     |> Ash.Query.filter(status == "active" and billing_day == ^day)
@@ -264,23 +255,4 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
   end
 
   defp parse_sweep_date(_), do: Date.utc_today()
-
-  defp insert_job(job, opts) do
-    case Keyword.get(opts, :insert_fn) do
-      fun when is_function(fun, 1) ->
-        fun.(job)
-
-      nil ->
-        if oban_running?() do
-          Oban.insert(job)
-        else
-          Logger.debug("Skipping Oban enqueue for accounting period close: Oban not started")
-          {:error, :oban_not_running}
-        end
-    end
-  end
-
-  defp oban_running? do
-    not is_nil(Process.whereis(Oban))
-  end
 end

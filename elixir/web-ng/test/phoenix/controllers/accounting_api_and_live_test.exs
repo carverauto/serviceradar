@@ -74,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
       end
     end
 
-    test "operator with accounting.manage gets 400 on malformed period timestamps before hitting DB" do
+    test "operator with accounting.manage gets 400 on malformed or future period timestamps before hitting DB" do
       scope = operator_scope()
       id = Ecto.UUID.generate()
 
@@ -89,6 +89,37 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
         })
 
       assert conn.status in [400, 422]
+
+      future_start =
+        DateTime.utc_now()
+        |> DateTime.truncate(:second)
+        |> then(fn dt -> DateTime.from_unix!(div(DateTime.to_unix(dt), 300) * 300) end)
+
+      future_end = DateTime.shift(future_start, hour: 1)
+
+      conn_future_traffic =
+        :post
+        |> build_conn("/api/v1/billing/accounts/#{id}/periods/finalize")
+        |> assign(:current_scope, scope)
+        |> AccountingController.finalize_period(%{
+          "id" => id,
+          "period_start" => DateTime.to_iso8601(future_start),
+          "period_end" => DateTime.to_iso8601(future_end)
+        })
+
+      assert conn_future_traffic.status == 400
+
+      conn_future_power =
+        :post
+        |> build_conn("/api/v1/power/billing-accounts/#{id}/periods/finalize")
+        |> assign(:current_scope, scope)
+        |> PowerController.finalize_period(%{
+          "id" => id,
+          "period_start" => DateTime.to_iso8601(future_start),
+          "period_end" => DateTime.to_iso8601(future_end)
+        })
+
+      assert conn_future_power.status == 400
     end
 
     test "analytics endpoints reject malformed start/end timestamps and missing device_uid" do

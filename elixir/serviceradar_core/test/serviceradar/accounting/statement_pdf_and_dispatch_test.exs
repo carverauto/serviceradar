@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Accounting.BillingAccount
   alias ServiceRadar.Accounting.PeriodCloseWorker
   alias ServiceRadar.Accounting.PowerBillingAccount
   alias ServiceRadar.Accounting.PowerService
@@ -295,6 +296,18 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         metric_name: "upsEstimatedChargeRemaining",
         value: 100.0,
         metadata: %{"power_subsystem" => "battery"}
+      },
+      %{
+        metric_name: "rPDU2DeviceStatusEnergy",
+        value: 1200.0,
+        scale: 0.1,
+        unit: "kWh",
+        metadata: %{
+          "power_subsystem" => "output",
+          "power_phase" => "total",
+          "power_unit" => "kWh",
+          "data_type" => "counter"
+        }
       }
     ]
 
@@ -303,7 +316,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
 
     assert length(overview.input_phases) == 1
     assert length(overview.bypass_phases) == 1
-    assert length(overview.output_phases) == 3
+    assert length(overview.output_phases) == 4
     assert overview.rectifier["lgpPwrRectifierState"] == 1.0
     assert overview.inverter["lgpPwrInverterState"] == 1.0
     assert overview.phase_imbalance_pct == 18.182
@@ -314,19 +327,66 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     assert phase_a.apparent_kva == 18.0
     assert phase_a.apparent_va == 18_000.0
 
-    # Backend query failure must propagate, never return empty overview, and uses canonical telemetry_class only
-    assert {:error, :starrocks_unavailable} =
+    total_phase = Enum.find(overview.output_phases, &(&1.phase == "total"))
+    assert total_phase.energy_kwh == 120.0
+
+    # Backend query selects scale, applies counter-only scaling, propagates errors, and uses canonical telemetry_class only
+    assert {:ok, sr_overview} =
              PowerService.device_power_overview("ups-1.example.net",
                backend: :starrocks,
                starrocks_query_fn: fn sql ->
+                 assert sql =~ "COALESCE(scale, 1.0) AS scale"
                  assert sql =~ "get_json_string(metadata, '$.telemetry_class') = 'power'"
                  refute sql =~ "LIKE 'ups%'"
-                 {:error, :starrocks_unavailable}
+
+                 {:ok,
+                  %{
+                    rows: [
+                      [
+                        "rPDU2DeviceStatusEnergy",
+                        1200.0,
+                        "kWh",
+                        %{
+                          "power_subsystem" => "output",
+                          "power_phase" => "total",
+                          "power_unit" => "kWh",
+                          "data_type" => "counter"
+                        },
+                        %{},
+                        "2026-11-01 00:05:00",
+                        0.1
+                      ],
+                      [
+                        "rPDU2DeviceStatusPower",
+                        12.0,
+                        "kW",
+                        %{
+                          "power_subsystem" => "output",
+                          "power_phase" => "total",
+                          "power_unit" => "kW",
+                          "data_type" => "gauge"
+                        },
+                        %{},
+                        "2026-11-01 00:05:00",
+                        0.01
+                      ]
+                    ]
+                  }}
                end
+             )
+
+    sr_total = Enum.find(sr_overview.output_phases, &(&1.phase == "total"))
+    assert sr_total.energy_kwh == 120.0
+    assert sr_total.power_kw == 12.0
+
+    assert {:error, :starrocks_unavailable} =
+             PowerService.device_power_overview("ups-1.example.net",
+               backend: :starrocks,
+               starrocks_query_fn: fn _sql -> {:error, :starrocks_unavailable} end
              )
   end
 
-  test "PowerService.finalize_period rejects reversed or unaligned period windows" do
+  test "PowerService.finalize_period rejects reversed, unaligned, and future period windows" do
     account = %PowerBillingAccount{
       id: Ecto.UUID.generate(),
       name: "Cage-Test",
@@ -342,26 +402,112 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
              PowerService.finalize_period(
                account,
                ~U[2026-11-02 00:00:00Z],
-               ~U[2026-11-01 00:00:00Z]
+               ~U[2026-11-01 00:00:00Z],
+               now: ~U[2026-12-01 00:00:00Z]
              )
 
     assert {:error, :invalid_period_window} =
-             PowerService.finalize_period(account, @base_dt, @base_dt)
+             PowerService.finalize_period(account, @base_dt, @base_dt,
+               now: ~U[2026-12-01 00:00:00Z]
+             )
 
     assert {:error, :unaligned_period_window} =
              PowerService.finalize_period(
                account,
                ~U[2026-11-01 00:01:00Z],
-               ~U[2026-11-01 01:01:00Z]
+               ~U[2026-11-01 01:01:00Z],
+               now: ~U[2026-12-01 00:00:00Z]
+             )
+
+    assert {:error, :future_period_window} =
+             PowerService.finalize_period(
+               account,
+               ~U[2026-11-01 00:00:00Z],
+               ~U[2026-12-01 00:00:00Z],
+               now: ~U[2026-11-15 12:00:00Z]
              )
   end
 
-  test "PeriodCloseWorker computes aligned monthly windows and is registered in CoreCrontab" do
+  test "BillingAccount and PowerBillingAccount enforce billing_day within 1..28" do
+    for bad_day <- [0, 29, 31, -1] do
+      traffic_cs =
+        BillingAccount
+        |> Ash.Changeset.for_create(:create, %{
+          name: "Traffic-Day-#{bad_day}",
+          customer_name: "Example Transit",
+          billing_day: bad_day
+        })
+
+      refute traffic_cs.valid?
+
+      power_cs =
+        PowerBillingAccount
+        |> Ash.Changeset.for_create(:create, %{
+          name: "Power-Day-#{bad_day}",
+          customer_name: "Example Colo",
+          scope_ref: "DC1-A1",
+          billing_day: bad_day
+        })
+
+      refute power_cs.valid?
+    end
+
+    valid_power_cs =
+      PowerBillingAccount
+      |> Ash.Changeset.for_create(:create, %{
+        name: "Power-Day-28",
+        customer_name: "Example Colo",
+        scope_ref: "DC1-A1",
+        billing_day: 28
+      })
+
+    assert valid_power_cs.valid?
+  end
+
+  test "PeriodCloseWorker uses ObanSupport and rejects removed legacy job payloads" do
     assert {~U[2025-12-01 00:00:00Z], ~U[2026-01-01 00:00:00Z]} =
              PeriodCloseWorker.monthly_window_for_date(~D[2026-01-01], 1)
 
     assert {~U[2026-10-15 00:00:00Z], ~U[2026-11-15 00:00:00Z]} =
              PeriodCloseWorker.monthly_window_for_date(~D[2026-11-15], 15)
+
+    assert {:error, :oban_unavailable} =
+             PeriodCloseWorker.enqueue_email_dispatch("traffic", Ecto.UUID.generate(),
+               available_fun: fn -> false end
+             )
+
+    assert {:ok, job} =
+             PeriodCloseWorker.enqueue_close(
+               "traffic",
+               Ecto.UUID.generate(),
+               ~U[2026-10-15 00:00:00Z],
+               ~U[2026-11-15 00:00:00Z],
+               available_fun: fn -> true end,
+               insert_fun: fn changeset -> {:ok, changeset} end
+             )
+
+    assert job.changes.args["mode"] == "close"
+    assert job.changes.args["account_type"] == "traffic"
+
+    assert_raise FunctionClauseError, fn ->
+      PeriodCloseWorker.perform(%Oban.Job{
+        args: %{
+          "billing_account_id" => Ecto.UUID.generate(),
+          "period_start" => "2026-10-15T00:00:00Z",
+          "period_end" => "2026-11-15T00:00:00Z"
+        }
+      })
+    end
+
+    assert_raise FunctionClauseError, fn ->
+      PeriodCloseWorker.perform(%Oban.Job{
+        args: %{
+          "power_billing_account_id" => Ecto.UUID.generate(),
+          "period_start" => "2026-10-15T00:00:00Z",
+          "period_end" => "2026-11-15T00:00:00Z"
+        }
+      })
+    end
 
     entries = CoreCrontab.cron_entries(fn _k, default -> default end)
 

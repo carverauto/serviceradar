@@ -237,11 +237,19 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     assert PercentileCalculator.normalize_metric_name("ifHCOutOctets") == "ifHCOutOctets"
   end
 
-  test "validate_aligned_window enforces positive 5-minute UTC boundaries" do
+  test "validate_aligned_window and validate_finalizable_window enforce positive 5-minute UTC completed boundaries" do
     start_dt = ~U[2026-11-01 00:00:00Z]
     end_dt = ~U[2026-11-01 01:00:00Z]
 
     assert :ok = TrafficService.validate_aligned_window(start_dt, end_dt)
+    assert :ok = TrafficService.validate_finalizable_window(start_dt, end_dt, end_dt)
+
+    assert {:error, :future_period_window} =
+             TrafficService.validate_finalizable_window(
+               start_dt,
+               end_dt,
+               ~U[2026-11-01 00:30:00Z]
+             )
 
     assert {:error, :invalid_period_window} =
              TrafficService.validate_aligned_window(end_dt, start_dt)
@@ -395,6 +403,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
       assert cnpg_sql =~ "split_part(tm.metric_name, '::', 1)"
       assert cnpg_sql =~ "percentile_disc(0.95)"
       assert cnpg_sql =~ "previous_reset_anchor"
+      assert cnpg_sql =~ "fallback_if_index"
+      assert cnpg_sql =~ "NULLIF(TRIM(tm.tags->>'interface_uid'), '') IS NULL"
       assert cnpg_sql =~ "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)"
       refute cnpg_sql =~ "AVG(in_bps)"
       refute cnpg_sql =~ "percentile_cont"
@@ -406,7 +416,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
       assert sr_sql =~ "CEIL(0.95 * bucket_n)"
       assert sr_sql =~ "previous_reset_anchor"
       assert sr_sql =~ "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
-      assert sr_sql =~ "get_json_string(tags, '$.interface_uid') = 'eth2'"
+      assert sr_sql =~ "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '') = 'eth2'"
+      assert sr_sql =~ "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '') IS NULL AND if_index = 7"
       refute sr_sql =~ "if_index = 0"
       refute sr_sql =~ "AVG(in_bps)"
       refute sr_sql =~ "percentile_cont"
@@ -414,7 +425,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     end
   end
 
-  test "finalize_period rejects unaligned window before querying database" do
+  test "finalize_period rejects unaligned and future windows before querying database" do
     account = %BillingAccount{
       id: Ecto.UUID.generate(),
       name: "Unaligned-Test",
@@ -429,7 +440,16 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
              TrafficService.finalize_period(
                account,
                ~U[2026-11-01 00:02:00Z],
-               ~U[2026-11-01 01:02:00Z]
+               ~U[2026-11-01 01:02:00Z],
+               now: ~U[2026-12-01 00:00:00Z]
+             )
+
+    assert {:error, :future_period_window} =
+             TrafficService.finalize_period(
+               account,
+               ~U[2026-11-01 00:00:00Z],
+               ~U[2026-12-01 00:00:00Z],
+               now: ~U[2026-11-15 12:00:00Z]
              )
   end
 

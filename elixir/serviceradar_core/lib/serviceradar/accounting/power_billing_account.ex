@@ -27,6 +27,10 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
       check_constraint :status,
         name: "power_billing_accounts_status_check",
         message: "must be one of active, suspended, or archived"
+
+      check_constraint :billing_day,
+        name: "power_billing_accounts_billing_day_check",
+        message: "must be between 1 and 28"
     end
   end
 
@@ -117,7 +121,13 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
       public?: true
 
     attribute :currency, :string, allow_nil?: false, default: "USD", public?: true
-    attribute :billing_day, :integer, allow_nil?: false, default: 1, public?: true
+
+    attribute :billing_day, :integer do
+      allow_nil? false
+      default 1
+      public? true
+      constraints min: 1, max: 28
+    end
     attribute :recipient_emails, {:array, :string}, allow_nil?: false, default: [], public?: true
     attribute :auto_email_on_close, :boolean, allow_nil?: false, default: false, public?: true
 

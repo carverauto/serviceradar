@@ -426,7 +426,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   """
   @spec cnpg_percentile_sql(calculation_method(), keyword()) :: String.t()
   def cnpg_percentile_sql(method \\ "max_in_out_5m", opts \\ []) when method in @valid_methods do
-    dir_expr = cnpg_direction_expr(method)
+    dir_expr = direction_expr(method)
     cte = cnpg_base_cte(opts)
 
     """
@@ -492,7 +492,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   @spec starrocks_percentile_sql(calculation_method(), keyword()) :: String.t()
   def starrocks_percentile_sql(method \\ "max_in_out_5m", opts \\ [])
       when method in @valid_methods do
-    dir_expr = starrocks_direction_expr(method)
+    dir_expr = direction_expr(method)
     member_ports = Keyword.get(opts, :member_ports, [])
     expected_members = length(member_ports)
     cte = starrocks_base_cte(opts)
@@ -562,7 +562,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
             end)
 
           """
-          active_members AS (
+          active_members_raw AS (
             SELECT device_uid, interface_uid, if_index,
               device_uid || ':' || interface_uid AS port_key
             FROM (VALUES #{values}) AS m(device_uid, interface_uid, if_index)
@@ -571,7 +571,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
 
         _ ->
           """
-          active_members AS (
+          active_members_raw AS (
             SELECT device_uid, interface_uid, if_index,
               device_uid || ':' || interface_uid AS port_key
             FROM platform.billing_port_members
@@ -590,6 +590,20 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
 
     """
     WITH #{member_source},
+    active_members AS (
+      SELECT
+        device_uid,
+        interface_uid,
+        if_index,
+        port_key,
+        CASE
+          WHEN if_index IS NOT NULL
+            AND ROW_NUMBER() OVER (PARTITION BY device_uid, if_index ORDER BY interface_uid ASC) = 1
+          THEN if_index
+          ELSE NULL
+        END AS fallback_if_index
+      FROM active_members_raw
+    ),
     member_count AS (
       SELECT COUNT(*)::int AS expected_members FROM active_members
     ),
@@ -617,8 +631,12 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       JOIN active_members am
         ON tm.device_id = am.device_uid
         AND (
-          tm.tags->>'interface_uid' = am.interface_uid
-          OR (am.if_index IS NOT NULL AND tm.if_index = am.if_index)
+          NULLIF(TRIM(tm.tags->>'interface_uid'), '') = am.interface_uid
+          OR (
+            NULLIF(TRIM(tm.tags->>'interface_uid'), '') IS NULL
+            AND am.fallback_if_index IS NOT NULL
+            AND tm.if_index = am.fallback_if_index
+          )
         )
       WHERE tm.metric_type = 'snmp'
         AND split_part(tm.metric_name, '::', 1) IN (#{all_list})
@@ -827,17 +845,27 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp starrocks_member_clauses([]), do: {"1 = 0", "CAST(NULL AS VARCHAR)"}
 
   defp starrocks_member_clauses(ports) do
+    sorted_ports =
+      Enum.sort_by(ports, fn p ->
+        {
+          to_string(Map.get(p, :device_uid, Map.get(p, "device_uid", ""))),
+          to_string(Map.get(p, :interface_uid, Map.get(p, "interface_uid", "")))
+        }
+      end)
+
+    src_iface = "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '')"
+
     conditions =
-      Enum.map(ports, fn p ->
+      Enum.map(sorted_ports, fn p ->
         dev = escape_sql(Map.get(p, :device_uid, Map.get(p, "device_uid", "")))
         iface = escape_sql(Map.get(p, :interface_uid, Map.get(p, "interface_uid", "")))
         if_idx = Map.get(p, :if_index, Map.get(p, "if_index"))
 
         iface_cond =
           if is_integer(if_idx) do
-            "(get_json_string(tags, '$.interface_uid') = '#{iface}' OR if_index = #{if_idx})"
+            "(#{src_iface} = '#{iface}' OR (#{src_iface} IS NULL AND if_index = #{if_idx}))"
           else
-            "get_json_string(tags, '$.interface_uid') = '#{iface}'"
+            "#{src_iface} = '#{iface}'"
           end
 
         cond_sql = "(device_id = '#{dev}' AND #{iface_cond})"
@@ -860,15 +888,10 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp format_sr_bound(bin, _fallback) when is_binary(bin), do: "'#{escape_sql(bin)}'"
   defp format_sr_bound(nil, fallback), do: fallback
 
-  defp cnpg_direction_expr("max_in_out_5m"), do: "GREATEST(bucket_in_bps, bucket_out_bps)"
-  defp cnpg_direction_expr("combined_5m"), do: "(bucket_in_bps + bucket_out_bps)"
-  defp cnpg_direction_expr("in_only_5m"), do: "bucket_in_bps"
-  defp cnpg_direction_expr("out_only_5m"), do: "bucket_out_bps"
-
-  defp starrocks_direction_expr("max_in_out_5m"), do: "GREATEST(bucket_in_bps, bucket_out_bps)"
-  defp starrocks_direction_expr("combined_5m"), do: "(bucket_in_bps + bucket_out_bps)"
-  defp starrocks_direction_expr("in_only_5m"), do: "bucket_in_bps"
-  defp starrocks_direction_expr("out_only_5m"), do: "bucket_out_bps"
+  defp direction_expr("max_in_out_5m"), do: "GREATEST(bucket_in_bps, bucket_out_bps)"
+  defp direction_expr("combined_5m"), do: "(bucket_in_bps + bucket_out_bps)"
+  defp direction_expr("in_only_5m"), do: "bucket_in_bps"
+  defp direction_expr("out_only_5m"), do: "bucket_out_bps"
 
   defp normalize_and_rate_samples(samples, window_start, window_end) do
     with {:ok, parsed} <- parse_sample_timestamps(samples) do

@@ -966,4 +966,227 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     |> Ash.Changeset.for_create(:create, attrs, actor: actor)
     |> Ash.create!(actor: actor)
   end
+
+  describe "HTML alert inline chart and syslog context enrichment" do
+    test "fetches the latest 60 observations for the exact indexed metric series without interleaving other interfaces",
+         %{actor: actor} do
+      device_uid = "rtr-chart-#{System.unique_integer([:positive])}.example.net"
+      anchor = ~U[2026-11-01 12:00:00Z]
+
+      # Insert 75 samples for ifindex:7 (values 1..75) and an interleaved series for ifindex:8 (9999)
+      for idx <- 1..75 do
+        ts = DateTime.shift(anchor, second: -((75 - idx) * 30))
+
+        Repo.query!(
+          """
+          INSERT INTO platform.timeseries_metrics
+            (timestamp, gateway_id, agent_id, metric_name, metric_type, device_id, value, unit, series_key, metadata)
+          VALUES
+            ($1, 'gw-1', 'agent-1', 'ifHCInOctets::ifindex:7', 'snmp', $2, $3, 'octets', 'sk-if7', '{}'::jsonb),
+            ($1, 'gw-1', 'agent-1', 'ifHCInOctets::ifindex:8', 'snmp', $2, 9999.0, 'octets', 'sk-if8', '{}'::jsonb)
+          """,
+          [ts, device_uid, idx * 1.0]
+        )
+      end
+
+      %{id: id, now: now} =
+        planned_for_html!(
+          actor,
+          %{},
+          %{
+            title: "Interface breach",
+            source_type: :device,
+            device_uid: device_uid,
+            metric_name: "ifHCInOctets::ifindex:7",
+            threshold_value: 70.0,
+            triggered_at: anchor
+          }
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
+
+      assert [request] = StubTransport.requests()
+      html = request.payload["html"]
+
+      assert html =~ "serviceradar-metric-chart"
+      assert html =~ "latest: 75.00"
+      assert html =~ "threshold 70.00"
+      refute html =~ "9999.00"
+      refute html =~ "serviceradar-syslog-context"
+    end
+
+    test "discloses syslog context only for opt-in channels on log/syslog alerts with at least one matching log line",
+         %{actor: actor} do
+      device_uid = "rtr-syslog-#{System.unique_integer([:positive])}.example.net"
+      anchor = ~U[2026-11-01 12:30:00Z]
+
+      Repo.query!(
+        """
+        INSERT INTO platform.logs (timestamp, body, attributes, resource_attributes)
+        VALUES
+          ($1, 'Secret internal auth token debug line', $3, '{}'::jsonb),
+          ($2, 'BGP reset on peer 198.51.100.1', $3, '{}'::jsonb)
+        """,
+        [
+          DateTime.shift(anchor, second: -20),
+          DateTime.shift(anchor, second: -5),
+          %{"device_uid" => device_uid}
+        ]
+      )
+
+      # 1. Default HTML channel on metric alert -> ZERO logs disclosed
+      %{id: id_default, now: now1} =
+        planned_for_html!(
+          actor,
+          %{},
+          %{
+            title: "BGP reset",
+            source_type: :device,
+            device_uid: device_uid,
+            triggered_at: anchor
+          }
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id_default, actor: actor, now: now1, transport: StubTransport)
+
+      [req1] = StubTransport.requests()
+      refute req1.payload["html"] =~ "serviceradar-syslog-context"
+      refute req1.payload["html"] =~ "Secret internal auth"
+
+      # 2. Opt-in channel on device/metric alert -> STILL zero logs disclosed
+      Process.delete(:stub_requests)
+
+      %{id: id_metric_optin, now: now2} =
+        planned_for_html!(
+          actor,
+          %{"include_syslog_context" => true},
+          %{
+            title: "BGP reset",
+            source_type: :device,
+            device_uid: device_uid,
+            triggered_at: anchor
+          }
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id_metric_optin,
+                 actor: actor,
+                 now: now2,
+                 transport: StubTransport
+               )
+
+      [req2] = StubTransport.requests()
+      refute req2.payload["html"] =~ "serviceradar-syslog-context"
+
+      # 3. Opt-in channel on syslog/event alert with NO matching line -> ZERO unrelated logs disclosed
+      Process.delete(:stub_requests)
+
+      %{id: id_unmatched, now: now3} =
+        planned_for_html!(
+          actor,
+          %{"include_syslog_context" => true},
+          %{
+            title: "Unmatched OSPF flap",
+            source_type: :event,
+            device_uid: device_uid,
+            metadata: %{"alert_class" => "syslog"},
+            triggered_at: anchor
+          }
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id_unmatched, actor: actor, now: now3, transport: StubTransport)
+
+      [req3] = StubTransport.requests()
+      refute req3.payload["html"] =~ "serviceradar-syslog-context"
+      refute req3.payload["html"] =~ "Secret internal auth"
+
+      # 4. Opt-in channel on syslog/event alert WITH matching line -> highlighted match context rendered
+      Process.delete(:stub_requests)
+
+      %{id: id_matched, now: now4} =
+        planned_for_html!(
+          actor,
+          %{"include_syslog_context" => true},
+          %{
+            title: "BGP reset",
+            source_type: :event,
+            device_uid: device_uid,
+            metadata: %{"alert_class" => "syslog"},
+            triggered_at: anchor
+          }
+        )
+
+      assert {:ok, :sent} =
+               Dispatcher.deliver(id_matched, actor: actor, now: now4, transport: StubTransport)
+
+      [req4] = StubTransport.requests()
+      assert req4.payload["html"] =~ "serviceradar-syslog-context"
+      assert req4.payload["html"] =~ "BGP reset on peer 198.51.100.1"
+    end
+  end
+
+  defp planned_for_html!(actor, channel_config, alert_attrs) do
+    provider =
+      NotificationProvider
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          provider_key: "email-html-#{System.unique_integer([:positive])}",
+          provider_type: :native,
+          display_name: "Test HTML Email",
+          capabilities: [:send, :test],
+          supported_routes: [:control_plane],
+          payload_formats: [:html],
+          config_schema: %{},
+          implementation_module: "ServiceRadar.Notifications.Transports.Email"
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+      |> Ash.Changeset.for_update(:activate, %{}, actor: actor)
+      |> Ash.update!(actor: actor)
+
+    template =
+      Enum.find(TemplateSeeder.default_templates(), &(&1.payload_format == :html))
+
+    attrs =
+      template
+      |> Map.put(
+        :template_fingerprint,
+        SeedFingerprint.fingerprint(template, TemplateSeeder.managed_fields())
+      )
+      |> Map.put(:provider_key, provider.provider_key)
+
+    NotificationTemplate
+    |> Ash.Changeset.for_create(:create_managed, attrs, actor: actor)
+    |> Ash.create!(actor: actor)
+
+    channel =
+      NotificationChannel
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          name: "html-channel-#{System.unique_integer([:positive])}",
+          provider_id: provider.id,
+          config: channel_config
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+    policy = create_policy!(actor)
+    step = create_step!(actor, policy)
+    attach!(actor, step, channel)
+    create_route!(actor, policy)
+
+    alert = create_alert!(actor, alert_attrs)
+    now = DateTime.shift(alert.triggered_at, second: 1)
+
+    assert {:ok, %{planned: [id]}} = Dispatcher.route(alert.id, :fire, actor: actor, now: now)
+
+    %{id: id, alert: alert, channel: channel, now: now}
+  end
 end

@@ -384,6 +384,13 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
           ADD CONSTRAINT power_billing_accounts_status_check
           CHECK (status IN ('active', 'suspended', 'archived'));
       END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'power_billing_accounts_billing_day_check'
+      ) THEN
+        ALTER TABLE #{@prefix}.power_billing_accounts
+          ADD CONSTRAINT power_billing_accounts_billing_day_check
+          CHECK (billing_day >= 1 AND billing_day <= 28);
+      END IF;
     END $$;
     """)
 

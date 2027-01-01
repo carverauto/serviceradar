@@ -2422,7 +2422,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           list
 
         _ ->
-          fetch_alert_metric_series(device_uid, metric_name, anchor_dt, opts)
+          fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt, opts)
       end
 
     syslog_context =
@@ -2432,7 +2432,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           list
 
         _ ->
-          fetch_alert_syslog_context(device_uid, snapshot, anchor_dt, opts)
+          fetch_alert_syslog_context(device_uid, snapshot, scope.channel, anchor_dt, opts)
       end
 
     chart_opts =
@@ -2463,7 +2463,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     ]
   end
 
-  defp fetch_alert_metric_series(device_uid, metric_name, anchor_dt, opts)
+  defp fetch_alert_metric_series(device_uid, metric_name, snapshot, anchor_dt, opts)
        when is_binary(device_uid) and device_uid != "" and is_binary(metric_name) and
               metric_name != "" do
     window_start = DateTime.shift(anchor_dt, hour: -1)
@@ -2474,56 +2474,139 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         fun.(device_uid, metric_name, window_start, window_end)
 
       nil ->
-        query_alert_metric_series(device_uid, metric_name, window_start, window_end)
+        query_alert_metric_series(device_uid, metric_name, snapshot, window_start, window_end)
     end
   end
 
-  defp fetch_alert_metric_series(_device_uid, _metric_name, _anchor_dt, _opts), do: []
+  defp fetch_alert_metric_series(_device_uid, _metric_name, _snapshot, _anchor_dt, _opts), do: []
 
-  defp query_alert_metric_series(device_uid, metric_name, window_start, window_end) do
+  defp query_alert_metric_series(device_uid, metric_name, snapshot, window_start, window_end) do
+    series_key =
+      snapshot_field(snapshot, "series_key") || get_in(snapshot, ["metadata", "series_key"])
+
+    interface_uid =
+      snapshot_field(snapshot, "interface_uid") || get_in(snapshot, ["metadata", "interface_uid"])
+
+    if_index =
+      parse_int_opt(
+        snapshot_field(snapshot, "if_index") || get_in(snapshot, ["metadata", "if_index"])
+      )
+
+    indexed_metric? = String.contains?(metric_name, "::")
+
     case Readers.backend(:metrics) do
       :starrocks ->
-        dev = String.replace(device_uid, "'", "''")
-        met = String.replace(metric_name, "'", "''")
+        dev = escape_sql_literal(device_uid)
+        met = escape_sql_literal(metric_name)
         start_s = Calendar.strftime(window_start, "%Y-%m-%d %H:%M:%S")
         end_s = Calendar.strftime(window_end, "%Y-%m-%d %H:%M:%S")
+        table = Env.table("timeseries_metrics")
+
+        metric_pred =
+          if indexed_metric? or (is_nil(series_key) and is_nil(interface_uid) and is_nil(if_index)) do
+            "metric_name = '#{met}'"
+          else
+            "(metric_name = '#{met}' OR split_part(metric_name, '::', 1) = '#{met}')"
+          end
+
+        qualifier_pred =
+          cond do
+            is_binary(series_key) and series_key != "" ->
+              " AND series_key = '#{escape_sql_literal(series_key)}'"
+
+            is_binary(interface_uid) and interface_uid != "" ->
+              " AND get_json_string(tags, '$.interface_uid') = '#{escape_sql_literal(interface_uid)}'"
+
+            is_integer(if_index) ->
+              " AND if_index = #{if_index}"
+
+            true ->
+              ""
+          end
 
         sql = """
-        SELECT value
-        FROM #{Env.table("timeseries_metrics")}
-        WHERE device_id = '#{dev}'
-          AND split_part(metric_name, '::', 1) = '#{met}'
-          AND `timestamp` >= '#{start_s}'
-          AND `timestamp` <= '#{end_s}'
-        ORDER BY `timestamp` ASC
+        WITH target_series AS (
+          SELECT COALESCE(series_key, '') AS series_key, metric_name
+          FROM #{table}
+          WHERE device_id = '#{dev}'
+            AND #{metric_pred}#{qualifier_pred}
+            AND `timestamp` >= '#{start_s}'
+            AND `timestamp` <= '#{end_s}'
+          ORDER BY `timestamp` DESC
+          LIMIT 1
+        )
+        SELECT tm.value
+        FROM #{table} tm
+        JOIN target_series ts
+          ON COALESCE(tm.series_key, '') = ts.series_key
+          AND tm.metric_name = ts.metric_name
+        WHERE tm.device_id = '#{dev}'
+          AND tm.`timestamp` >= '#{start_s}'
+          AND tm.`timestamp` <= '#{end_s}'
+        ORDER BY tm.`timestamp` DESC
         LIMIT 60
         """
 
         case Query.execute(sql) do
-          {:ok, %{rows: rows}} -> Enum.map(rows, fn [v] -> %{value: v} end)
+          {:ok, %{rows: rows}} -> rows |> Enum.reverse() |> Enum.map(fn [v] -> %{value: v} end)
           _ -> []
         end
 
       _ ->
+        {metric_pred, extra_pred, extra_params} =
+          cond do
+            indexed_metric? ->
+              {"metric_name = $2", "", []}
+
+            is_binary(series_key) and series_key != "" ->
+              {"(metric_name = $2 OR split_part(metric_name, '::', 1) = $2)",
+               " AND series_key = $5", [series_key]}
+
+            is_binary(interface_uid) and interface_uid != "" ->
+              {"(metric_name = $2 OR split_part(metric_name, '::', 1) = $2)",
+               " AND tags->>'interface_uid' = $5", [interface_uid]}
+
+            is_integer(if_index) ->
+              {"(metric_name = $2 OR split_part(metric_name, '::', 1) = $2)", " AND if_index = $5",
+               [if_index]}
+
+            true ->
+              {"metric_name = $2", "", []}
+          end
+
         sql = """
-        SELECT value
-        FROM platform.timeseries_metrics
-        WHERE device_id = $1
-          AND split_part(metric_name, '::', 1) = $2
-          AND timestamp >= $3
-          AND timestamp <= $4
-        ORDER BY timestamp ASC
+        WITH target_series AS (
+          SELECT series_key, metric_name
+          FROM platform.timeseries_metrics
+          WHERE device_id = $1
+            AND #{metric_pred}#{extra_pred}
+            AND timestamp >= $3
+            AND timestamp <= $4
+          ORDER BY timestamp DESC
+          LIMIT 1
+        )
+        SELECT tm.value
+        FROM platform.timeseries_metrics tm
+        JOIN target_series ts
+          ON tm.series_key IS NOT DISTINCT FROM ts.series_key
+          AND tm.metric_name = ts.metric_name
+        WHERE tm.device_id = $1
+          AND tm.timestamp >= $3
+          AND tm.timestamp <= $4
+        ORDER BY tm.timestamp DESC
         LIMIT 60
         """
 
-        case safe_repo_query(sql, [device_uid, metric_name, window_start, window_end]) do
-          {:ok, %{rows: rows}} -> Enum.map(rows, fn [v] -> %{value: v} end)
+        params = [device_uid, metric_name, window_start, window_end | extra_params]
+
+        case safe_repo_query(sql, params) do
+          {:ok, %{rows: rows}} -> rows |> Enum.reverse() |> Enum.map(fn [v] -> %{value: v} end)
           _ -> []
         end
     end
   end
 
-  defp fetch_alert_syslog_context(device_uid, snapshot, anchor_dt, opts)
+  defp fetch_alert_syslog_context(device_uid, snapshot, channel, anchor_dt, opts)
        when is_binary(device_uid) and device_uid != "" do
     window_start = DateTime.shift(anchor_dt, minute: -5)
     window_end = DateTime.shift(anchor_dt, minute: 1)
@@ -2533,19 +2616,44 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         fun.(device_uid, window_start, window_end)
 
       nil ->
-        query_alert_syslog_context(device_uid, snapshot, window_start, window_end)
+        if include_syslog_context_channel?(channel) and log_context_eligible_alert?(snapshot) do
+          query_alert_syslog_context(device_uid, snapshot, window_start, window_end)
+        else
+          []
+        end
     end
   end
 
-  defp fetch_alert_syslog_context(_device_uid, _snapshot, _anchor_dt, _opts), do: []
+  defp fetch_alert_syslog_context(_device_uid, _snapshot, _channel, _anchor_dt, _opts), do: []
+
+  defp include_syslog_context_channel?(channel) do
+    case field(channel, :config) do
+      config when is_map(config) -> Map.get(config, "include_syslog_context") == true
+      _other -> false
+    end
+  end
+
+  defp log_context_eligible_alert?(snapshot) do
+    source = String.downcase(to_string(snapshot_field(snapshot, "source") || ""))
+    alert_class = String.downcase(to_string(snapshot_field(snapshot, "alert_class") || ""))
+
+    source in ["log", "logs", "syslog", "event", "events"] or
+      alert_class in ["log", "logs", "syslog", "event", "events"]
+  end
 
   defp query_alert_syslog_context(device_uid, snapshot, window_start, window_end) do
-    alert_title = String.downcase(to_string(snapshot_field(snapshot, "title") || ""))
+    match_term =
+      (get_in(snapshot, ["metadata", "match_pattern"]) ||
+         snapshot_field(snapshot, "title") ||
+         snapshot_field(snapshot, "rule_name") || "")
+      |> to_string()
+      |> String.trim()
+      |> String.downcase()
 
     result =
       case Readers.backend(:logs) do
         :starrocks ->
-          dev = String.replace(device_uid, "'", "''")
+          dev = escape_sql_literal(device_uid)
           start_s = Calendar.strftime(window_start, "%Y-%m-%d %H:%M:%S")
           end_s = Calendar.strftime(window_end, "%Y-%m-%d %H:%M:%S")
 
@@ -2579,19 +2687,35 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       end
 
     case result do
-      {:ok, %{rows: rows}} when rows != [] ->
-        rows
-        |> Enum.reverse()
-        |> Enum.map(fn [ts, body] ->
-          msg = to_string(body)
-          matched? = alert_title != "" and String.contains?(String.downcase(msg), alert_title)
-          %{timestamp: iso8601(ts) || "", message: msg, matched: matched?}
-        end)
+      {:ok, %{rows: rows}} when rows != [] and match_term != "" ->
+        entries =
+          rows
+          |> Enum.reverse()
+          |> Enum.map(fn [ts, body] ->
+            msg = to_string(body)
+            matched? = String.contains?(String.downcase(msg), match_term)
+            %{timestamp: iso8601(ts) || "", message: msg, matched: matched?}
+          end)
+
+        if Enum.any?(entries, & &1.matched), do: entries, else: []
 
       _ ->
         []
     end
   end
+
+  defp escape_sql_literal(val), do: String.replace(to_string(val), "'", "''")
+
+  defp parse_int_opt(val) when is_integer(val), do: val
+
+  defp parse_int_opt(val) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {int, ""} -> int
+      _ -> nil
+    end
+  end
+
+  defp parse_int_opt(_), do: nil
 
   defp safe_repo_query(sql, params) do
     if Process.whereis(Repo) do

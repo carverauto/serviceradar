@@ -111,7 +111,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
     with {:ok, actor} <- authorize(conn, "accounting.manage"),
          {:ok, start_dt} <- parse_datetime(Map.get(params, "period_start")),
          {:ok, end_dt} <- parse_datetime(Map.get(params, "period_end")),
-         :ok <- TrafficService.validate_aligned_window(start_dt, end_dt),
+         :ok <- TrafficService.validate_finalizable_window(start_dt, end_dt),
          {:ok, account} <- TrafficService.get_account(id, actor: actor),
          {:ok, period} <- TrafficService.finalize_period(account, start_dt, end_dt, actor: actor) do
       conn
@@ -379,6 +379,18 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
       conn
       |> put_status(:bad_request)
       |> json(%{"error" => "period_start and period_end must align to 5-minute UTC boundaries"})
+
+  defp render_error(conn, {:error, :future_period_window}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "period_end must not be in the future"})
+
+  defp render_error(conn, {:error, :no_active_ports}),
+    do:
+      conn
+      |> put_status(:unprocessable_entity)
+      |> json(%{"error" => "billing account must have at least one active port member"})
+
+  defp render_error(conn, {:error, :oban_unavailable}),
+    do: conn |> put_status(:service_unavailable) |> json(%{"error" => "background job runner unavailable"})
 
   defp render_error(conn, {:error, _reason}),
     do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "request failed"})

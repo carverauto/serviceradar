@@ -23,14 +23,16 @@ export function rxStatusColor(status) {
 function isOpticalRxMetric(row) {
   if (row?.rx_dbm !== undefined && row?.rx_dbm !== null) return true
   const name = String(row?.metric_name || "").toLowerCase()
-  const unit = String(row?.unit || row?.metadata?.unit || "").toLowerCase()
-  return (
-    unit === "dbm" ||
+  const unit = String(row?.unit || row?.metadata?.unit || "").trim().toLowerCase()
+  const hasExplicitRx =
     name.includes("rxpower") ||
     name.includes("rx_power") ||
     name.includes("rx_dbm") ||
-    name.includes("optical")
-  )
+    name.includes("opticalrx") ||
+    name.includes("optical_rx")
+  if (!hasExplicitRx) return false
+  if (name.includes("txpower") || name.includes("tx_power") || name.includes("tx_dbm")) return false
+  return unit === "" || unit === "dbm"
 }
 
 function sampleTimeMs(row) {

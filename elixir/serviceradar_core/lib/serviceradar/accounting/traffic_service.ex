@@ -147,13 +147,17 @@ defmodule ServiceRadar.Accounting.TrafficService do
         %DateTime{} = period_end,
         opts \\ []
       ) do
-    with :ok <- validate_aligned_window(period_start, period_end) do
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+
+    with :ok <- validate_finalizable_window(period_start, period_end, now) do
       case existing_period(account.id, period_start, period_end, opts) do
         {:ok, %BillingPeriod{status: "closed"} = existing} ->
-          {:ok, existing}
+          with :ok <- maybe_enqueue_auto_email(account, existing, opts) do
+            {:ok, existing}
+          end
 
         {:ok, nil} ->
-          do_finalize_period(account, period_start, period_end, opts)
+          do_finalize_period(account, period_start, period_end, Keyword.put(opts, :now, now))
 
         {:error, reason} ->
           {:error, reason}
@@ -257,15 +261,10 @@ defmodule ServiceRadar.Accounting.TrafficService do
   end
 
   defp do_finalize_period(account, period_start, period_end, opts) do
-    members =
-      case account.port_members do
-        list when is_list(list) -> Enum.filter(list, & &1.active)
-        _ -> []
-      end
-
     expected_buckets = expected_bucket_count(period_start, period_end)
 
-    with {:ok, calc} <-
+    with {:ok, members} <- resolve_active_members(account, opts),
+         {:ok, calc} <-
            compute_backend_period_stats(
              account,
              members,
@@ -401,13 +400,19 @@ defmodule ServiceRadar.Accounting.TrafficService do
 
     case tx_result do
       {:ok, period} ->
-        maybe_enqueue_auto_email(account, period, opts)
-        {:ok, period}
+        with :ok <- maybe_enqueue_auto_email(account, period, opts) do
+          {:ok, period}
+        end
 
       {:error, reason} ->
         case existing_period(account.id, period_start, period_end, opts) do
-          {:ok, %BillingPeriod{status: "closed"} = existing} -> {:ok, existing}
-          _ -> {:error, reason}
+          {:ok, %BillingPeriod{status: "closed"} = existing} ->
+            with :ok <- maybe_enqueue_auto_email(account, existing, opts) do
+              {:ok, existing}
+            end
+
+          _ ->
+            {:error, reason}
         end
     end
   end
@@ -415,19 +420,38 @@ defmodule ServiceRadar.Accounting.TrafficService do
   defp maybe_enqueue_auto_email(account, period, opts) do
     if Keyword.get(opts, :enqueue_auto_email, true) and account.auto_email_on_close and
          account.recipient_emails != [] and is_nil(period.email_dispatched_at) do
-      _ = PeriodCloseWorker.enqueue_email_dispatch("traffic", period.id)
-    end
+      oban_opts = Keyword.take(opts, [:available_fun, :insert_fun])
 
-    :ok
+      case PeriodCloseWorker.enqueue_email_dispatch("traffic", period.id, oban_opts) do
+        {:ok, _job} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      :ok
+    end
   end
 
-  defp compute_backend_period_stats(account, [], _start_dt, _end_dt, expected_buckets, _opts) do
-    PercentileCalculator.compute([],
-      calculation_method: account.calculation_method,
-      commitment_bps: account.commitment_bps,
-      member_ports: [],
-      expected_bucket_count: expected_buckets
-    )
+  defp resolve_active_members(account, opts) do
+    loaded_res =
+      case account.port_members do
+        list when is_list(list) -> {:ok, list}
+        _ -> load_account_port_members(account, opts)
+      end
+
+    with {:ok, members} <- loaded_res do
+      case Enum.filter(members, & &1.active) do
+        [] -> {:error, :no_active_ports}
+        active -> {:ok, active}
+      end
+    end
+  end
+
+  defp load_account_port_members(account, opts) do
+    case Ash.load(account, [:port_members], ash_opts(opts)) do
+      {:ok, %{port_members: members}} when is_list(members) -> {:ok, members}
+      {:ok, _} -> {:ok, []}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp compute_backend_period_stats(
@@ -888,6 +912,23 @@ defmodule ServiceRadar.Accounting.TrafficService do
         period_end == ^period_end
     )
     |> Ash.read_one(ash_opts(opts))
+  end
+
+  @doc "Validates that a billing period window is positive, aligned to 5-minute UTC boundaries, and completed (`period_end <= now`)."
+  @spec validate_finalizable_window(DateTime.t(), DateTime.t(), DateTime.t()) ::
+          :ok | {:error, :invalid_period_window | :unaligned_period_window | :future_period_window}
+  def validate_finalizable_window(
+        %DateTime{} = start_dt,
+        %DateTime{} = end_dt,
+        %DateTime{} = now \\ DateTime.utc_now()
+      ) do
+    with :ok <- validate_aligned_window(start_dt, end_dt) do
+      if DateTime.compare(end_dt, now) == :gt do
+        {:error, :future_period_window}
+      else
+        :ok
+      end
+    end
   end
 
   @doc "Validates that a billing period window is positive and aligned to 5-minute UTC boundaries."

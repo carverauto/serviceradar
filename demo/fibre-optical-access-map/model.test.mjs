@@ -35,3 +35,27 @@ test("buildOpticalDistrictFeatures joins access_devices coordinates with latest 
 
   assert.deepEqual(rxStatusColor("critical"), [239, 68, 68, 230])
 })
+
+test("buildOpticalDistrictFeatures ignores optical TX power, generic optical metrics, and incompatible units", () => {
+  const devices = [
+    { uid: "olt-rx.example.net", hostname: "RX Guard OLT", ip: "198.51.100.20", lat: 0.3, lon: 0.4 },
+    { uid: "olt-tx-only.example.net", hostname: "TX Only OLT", ip: "198.51.100.21", lat: 0.35, lon: 0.45 },
+  ]
+  const metrics = [
+    { timestamp: "2026-11-01T12:00:00Z", device_id: "olt-rx.example.net", metric_name: "opticalRxPower", unit: "dBm", value: -30.0 },
+    { timestamp: "2026-11-01T12:05:00Z", device_id: "olt-rx.example.net", metric_name: "opticalTxPower", unit: "dBm", value: 2.0 },
+    { timestamp: "2026-11-01T12:06:00Z", device_id: "olt-rx.example.net", metric_name: "opticalTemperature", unit: "C", value: 42.0 },
+    { timestamp: "2026-11-01T12:07:00Z", device_id: "olt-rx.example.net", metric_name: "opticalRxPower", unit: "mA", value: 12.0 },
+    { timestamp: "2026-11-01T12:05:00Z", device_id: "olt-tx-only.example.net", metric_name: "opticalTxPower", unit: "dBm", value: 1.5 },
+    { timestamp: "2026-11-01T12:06:00Z", device_id: "olt-tx-only.example.net", metric_name: "wifiSignal", unit: "dBm", value: -15.0 },
+  ]
+
+  const features = buildOpticalDistrictFeatures(devices, metrics)
+  const byId = new Map(features.map((f) => [f.properties.id, f]))
+
+  assert.equal(byId.get("olt-rx.example.net").properties.rx_dbm, -30.0)
+  assert.equal(byId.get("olt-rx.example.net").properties.status, "critical")
+
+  assert.equal(byId.get("olt-tx-only.example.net").properties.rx_dbm, null)
+  assert.equal(byId.get("olt-tx-only.example.net").properties.status, "unknown")
+})
