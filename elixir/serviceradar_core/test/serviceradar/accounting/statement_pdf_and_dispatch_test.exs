@@ -256,7 +256,9 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
       }
     ]
 
-    calc_uneven = PowerService.compute_power_period(uneven_energy, 10.0, kwh_rate: 0.15, demand_kw_rate: 10.0)
+    calc_uneven =
+      PowerService.compute_power_period(uneven_energy, 10.0, kwh_rate: 0.15, demand_kw_rate: 10.0)
+
     assert Decimal.equal?(calc_uneven.peak_kw, Decimal.from_float(12.0))
     assert Decimal.equal?(calc_uneven.avg_kw, Decimal.from_float(12.0))
     assert Decimal.equal?(calc_uneven.total_kwh, Decimal.from_float(1.0))
