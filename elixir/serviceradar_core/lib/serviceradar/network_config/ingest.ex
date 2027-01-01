@@ -73,18 +73,45 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         end)
 
       case tx_result do
-        {:ok, {:created, revision}} ->
-          with :ok <- maybe_project(kind, projector, device_uid, revision, parsed.facts) do
+        {:ok, {:created, revision, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   revision,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
             {:ok, :created, revision, parsed.facts}
           end
 
-        {:ok, {:reproject, reconciled}} ->
-          with :ok <- maybe_project(kind, projector, device_uid, reconciled, parsed.facts) do
+        {:ok, {:reproject, reconciled, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   reconciled,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
             {:ok, :reprojected, reconciled, parsed.facts}
           end
 
-        {:ok, {:unchanged, reconciled}} ->
-          with :ok <- maybe_project(kind, projector, device_uid, reconciled, parsed.facts) do
+        {:ok, {:unchanged, reconciled, capture_id}} ->
+          with :ok <-
+                 maybe_project(
+                   kind,
+                   projector,
+                   device_uid,
+                   reconciled,
+                   parsed.facts,
+                   capture_id,
+                   actor
+                 ) do
             {:ok, :unchanged, reconciled}
           end
 
@@ -94,11 +121,23 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp maybe_project(:running, projector, device_uid, revision, facts) do
-    projector.(device_uid, revision, facts)
+  defp maybe_project(:running, projector, device_uid, revision, facts, capture_id, actor) do
+    case Persistence.latest_capture(device_uid, :running, actor) do
+      {:ok, %{id: ^capture_id}} -> projector.(device_uid, revision, facts)
+      {:ok, _other} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  defp maybe_project(_config_kind, _projector, _device_uid, _revision, _facts), do: :ok
+  defp maybe_project(
+         _config_kind,
+         _projector,
+         _device_uid,
+         _revision,
+         _facts,
+         _capture_id,
+         _actor
+       ), do: :ok
 
   @doc """
   What a resubmission of an already-recorded body should do.
@@ -111,8 +150,16 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
   defp run_tx(return_id, attrs, device_uid, kind, body, now, parsed, evaluate_compliance?, actor) do
     case Persistence.existing_capture_for_return(return_id, actor) do
-      {:ok, %Revision{} = existing} ->
-        reconcile_replayed_capture_tx(existing, body, parsed, now, evaluate_compliance?, actor)
+      {:ok, capture, %Revision{} = existing} ->
+        reconcile_replayed_capture_tx(
+          capture,
+          existing,
+          body,
+          parsed,
+          now,
+          evaluate_compliance?,
+          actor
+        )
 
       {:error, reason} ->
         Repo.rollback(reason)
@@ -152,7 +199,15 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp reconcile_replayed_capture_tx(existing, body, parsed, now, evaluate_compliance?, actor) do
+  defp reconcile_replayed_capture_tx(
+         capture,
+         existing,
+         body,
+         parsed,
+         now,
+         evaluate_compliance?,
+         actor
+       ) do
     with {:ok, reconciled, stanzas} <-
            Persistence.reconcile_stanzas(existing, body, parsed, now, actor),
          :ok <-
@@ -173,7 +228,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              action,
              actor
            ) do
-      {action, final_rev}
+      {action, final_rev, capture.id}
     else
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -212,7 +267,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              action,
              actor
            ),
-         :ok <-
+         {:ok, capture} <-
            Persistence.record_capture(
              attrs,
              device_uid,
@@ -225,7 +280,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              0,
              actor
            ) do
-      {action, final_rev}
+      {action, final_rev, capture.id}
     else
       {:error, reason} -> Repo.rollback(reason)
     end
@@ -270,7 +325,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              now,
              actor
            ),
-         :ok <-
+         {:ok, capture} <-
            Persistence.record_capture(
              attrs,
              device_uid,
@@ -283,7 +338,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              lines_removed,
              actor
            ) do
-      {:created, revision}
+      {:created, revision, capture.id}
     else
       {:error, reason} -> Repo.rollback(reason)
     end

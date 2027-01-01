@@ -186,4 +186,69 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
 
     assert bad_restore.status == 422
   end
+
+  test "DiffComponents side-by-side mode aligns paired replacements and renders inline word highlights" do
+    alias ServiceRadarWebNGWeb.NcmLive.DiffComponents
+
+    require Phoenix.LiveViewTest
+
+    diff_result = %{
+      "lines_added" => 1,
+      "lines_removed" => 1,
+      "unified_patch" => "@@ -1,2 +1,2 @@\n-hostname edge01\n+hostname core01\n interface Eth1\n",
+      "hunks" => [
+        %{
+          "old_start" => 1,
+          "old_count" => 2,
+          "new_start" => 1,
+          "new_count" => 2,
+          "lines" => [
+            %{
+              "kind" => "removed",
+              "old_line" => 1,
+              "new_line" => nil,
+              "text" => "hostname edge01",
+              "word_spans" => [
+                %{"kind" => "equal", "text" => "hostname "},
+                %{"kind" => "removed", "text" => "edge01"}
+              ]
+            },
+            %{
+              "kind" => "added",
+              "old_line" => nil,
+              "new_line" => 1,
+              "text" => "hostname core01",
+              "word_spans" => [
+                %{"kind" => "equal", "text" => "hostname "},
+                %{"kind" => "added", "text" => "core01"}
+              ]
+            },
+            %{
+              "kind" => "context",
+              "old_line" => 2,
+              "new_line" => 2,
+              "text" => "interface Eth1",
+              "word_spans" => []
+            }
+          ]
+        }
+      ]
+    }
+
+    rows = DiffComponents.side_by_side_rows(hd(diff_result["hunks"])["lines"])
+    assert [{%{"kind" => "removed"}, %{"kind" => "added"}}, {%{"kind" => "context"}, %{"kind" => "context"}}] = rows
+
+    html =
+      Phoenix.LiveViewTest.render_component(&DiffComponents.compare_panel/1,
+        diff_form: Phoenix.Component.to_form(%{}, as: :diff),
+        revisions: [],
+        diff_result: diff_result,
+        diff_mode: "side_by_side"
+      )
+
+    assert html =~ "bg-red-500/25 font-semibold"
+    assert html =~ "bg-emerald-500/25 font-semibold"
+    assert html =~ "edge01"
+    assert html =~ "core01"
+  end
 end

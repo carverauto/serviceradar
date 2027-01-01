@@ -100,10 +100,14 @@ defmodule ServiceRadar.NetworkConfig.Script do
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
     pre_backup = Ash.Changeset.get_attribute(changeset, :pre_backup)
     rollback? = Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
+    timeout = Ash.Changeset.get_attribute(changeset, :timeout_seconds)
 
     with :ok <- ChasmCompiler.validate_variable_definitions(vars),
          :ok <- ChasmCompiler.validate_template_references(cli_template, vars) do
       cond do
+        not is_integer(timeout) or timeout < 1 ->
+          {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
+
         syntaxes == [] ->
           {:error, field: :vendor_syntaxes, message: "at least one vendor_syntax is required"}
 

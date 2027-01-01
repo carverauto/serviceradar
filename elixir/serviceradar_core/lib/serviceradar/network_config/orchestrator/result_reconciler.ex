@@ -46,43 +46,22 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
       end
 
     if verified? do
-      with {:ok, completed} <-
-             NcmExecutionTarget.complete(
-               target,
-               %{post_revision_id: target.post_revision_id},
-               actor: actor
-             ),
-           :ok <- TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts) do
-        {:ok, completed}
-      end
+      TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+        NcmExecutionTarget.complete(
+          target,
+          %{post_revision_id: target.post_revision_id},
+          actor: actor
+        )
+      end)
     else
-      handle_verification_failure(execution, target, actor, opts)
-    end
-  end
-
-  defp handle_verification_failure(execution, target, actor, opts) do
-    if execution.state == :running and execution.rollback_on_failure and
-         is_binary(target.pre_revision_id) do
-      with :ok <-
-             initiate_rollback(
-               execution,
-               target,
-               "post_backup_verification_failed",
-               actor,
-               opts
-             ) do
-        NcmExecutionTarget.get_by_id(target.id, actor: actor)
-      end
-    else
-      with {:ok, failed} <-
-             NcmExecutionTarget.fail(
-               target,
-               %{last_error: "post_backup_verification_failed"},
-               actor: actor
-             ),
-           :ok <- TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts) do
-        {:ok, failed}
-      end
+      TargetLifecycle.terminate_target_failure(
+        execution,
+        target,
+        "post_backup_verification_failed",
+        nil,
+        actor,
+        opts
+      )
     end
   end
 
@@ -166,14 +145,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         end
 
       target.state == :executing and execution.kind == :diagnostic ->
-        with {:ok, _} <-
-               NcmExecutionTarget.complete(
-                 target,
-                 %{output_body: body, redacted_trace: trace},
-                 actor: actor
-               ) do
-          TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-        end
+        dispatch_ok(
+          TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+            NcmExecutionTarget.complete(
+              target,
+              %{output_body: body, redacted_trace: trace},
+              actor: actor
+            )
+          end)
+        )
 
       target.state == :executing and execution.kind in [:script, :restore] ->
         advance_after_mutation(execution, target, body, trace, actor, opts)
@@ -258,14 +238,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         advance_from_pre_backup(execution, target, rev_id, trace, actor, opts)
 
       :executing ->
-        with {:ok, _} <-
-               NcmExecutionTarget.complete(
-                 target,
-                 %{post_revision_id: rev_id, redacted_trace: trace},
-                 actor: actor
-               ) do
-          TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-        end
+        dispatch_ok(
+          TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+            NcmExecutionTarget.complete(
+              target,
+              %{post_revision_id: rev_id, redacted_trace: trace},
+              actor: actor
+            )
+          end)
+        )
 
       :post_backup ->
         with {:ok, verifying} <-
@@ -279,7 +260,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         end
 
       :rolling_back ->
-        finish_rollback_verification(execution, target, rev_id, trace, actor, opts)
+        finish_rollback_verification(execution, target, rev_id, trace, actor)
     end
   end
 
@@ -330,14 +311,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
           end
 
         {:error, {:rollback_ineligible, reason}} ->
-          with {:ok, _} <-
-                 NcmExecutionTarget.fail(
-                   target,
-                   %{pre_revision_id: rev_id, last_error: inspect(reason), redacted_trace: trace},
-                   actor: actor
-                 ) do
-            TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-          end
+          dispatch_ok(
+            TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+              NcmExecutionTarget.fail(
+                target,
+                %{pre_revision_id: rev_id, last_error: inspect(reason), redacted_trace: trace},
+                actor: actor
+              )
+            end)
+          )
 
         {:error, reason} ->
           {:error, reason}
@@ -345,26 +327,25 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     end
   end
 
-  defp finish_rollback_verification(execution, target, rev_id, trace, actor, opts) do
+  defp finish_rollback_verification(execution, target, rev_id, trace, actor) do
     if get_in(target.metadata || %{}, ["verify_rollback"]) == true do
-      transition =
-        if rev_id == target.pre_revision_id do
-          NcmExecutionTarget.mark_rolled_back(
-            target,
-            %{post_revision_id: rev_id, redacted_trace: trace},
-            actor: actor
-          )
-        else
-          NcmExecutionTarget.mark_rollback_failed(
-            target,
-            %{last_error: "post_restore_verification_mismatch", redacted_trace: trace},
-            actor: actor
-          )
-        end
-
-      with {:ok, _} <- transition do
-        TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-      end
+      dispatch_ok(
+        TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+          if rev_id == target.pre_revision_id do
+            NcmExecutionTarget.mark_rolled_back(
+              target,
+              %{post_revision_id: rev_id, redacted_trace: trace},
+              actor: actor
+            )
+          else
+            NcmExecutionTarget.mark_rollback_failed(
+              target,
+              %{last_error: "post_restore_verification_mismatch", redacted_trace: trace},
+              actor: actor
+            )
+          end
+        end)
+      )
     else
       {:error, :rejected}
     end
@@ -417,74 +398,24 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         end
 
       true ->
-        with {:ok, _} <-
-               NcmExecutionTarget.complete(
-                 target,
-                 %{output_body: body, redacted_trace: trace},
-                 actor: actor
-               ) do
-          TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-        end
+        dispatch_ok(
+          TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+            NcmExecutionTarget.complete(
+              target,
+              %{output_body: body, redacted_trace: trace},
+              actor: actor
+            )
+          end)
+        )
     end
   end
 
   defp handle_failed_phase(execution, target, err, trace, actor, opts) do
     error_msg = err || "execution_failed"
 
-    cond do
-      target.state == :rolling_back ->
-        with {:ok, _} <-
-               NcmExecutionTarget.mark_rollback_failed(
-                 target,
-                 %{last_error: error_msg, redacted_trace: trace},
-                 actor: actor
-               ) do
-          TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-        end
-
-      execution.state == :running and execution.rollback_on_failure and
-        is_binary(target.pre_revision_id) and
-          target.state in [:executing, :post_backup, :verifying] ->
-        initiate_rollback(execution, target, error_msg, actor, opts)
-
-      true ->
-        with {:ok, _} <-
-               NcmExecutionTarget.fail(
-                 target,
-                 %{last_error: error_msg, redacted_trace: trace},
-                 actor: actor
-               ) do
-          TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
-        end
-    end
-  end
-
-  defp initiate_rollback(execution, target, reason, actor, opts) do
-    rb_return =
-      TargetLifecycle.deterministic_return_id(
-        target.execution_id,
-        target.device_uid,
-        :rolling_back,
-        1
-      )
-
-    meta =
-      target |> TargetLifecycle.reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
-
-    with {:ok, rolling} <-
-           NcmExecutionTarget.begin_rollback(
-             target,
-             %{
-               return_id: rb_return,
-               attempt_count: target.attempt_count + 1,
-               last_error: reason,
-               next_run_at: DateTime.utc_now(),
-               metadata: meta
-             },
-             actor: actor
-           ) do
-      dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts))
-    end
+    dispatch_ok(
+      TargetLifecycle.terminate_target_failure(execution, target, error_msg, trace, actor, opts)
+    )
   end
 
   defp dispatch_ok({:ok, _}), do: :ok

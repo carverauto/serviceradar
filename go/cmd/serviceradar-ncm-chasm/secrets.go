@@ -19,7 +19,6 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,7 +26,6 @@ import (
 )
 
 var (
-	errInvalidEnvelopeKeyLength   = errors.New("invalid_envelope_key_length")
 	errMissingSealedSecrets       = errors.New("missing_sealed_secrets")
 	errMissingEnvelopeKey         = errors.New("missing_envelope_key")
 	errInvalidEnvelopeKey         = errors.New("invalid_envelope_key")
@@ -61,40 +59,6 @@ type secretBundle struct {
 func appendEnvelopeAAD(dst []byte, returnID string) []byte {
 	dst = append(dst, aadPrefix...)
 	return append(dst, returnID...)
-}
-
-func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecretsEnvelope, error) {
-	if len(key) != 32 {
-		return nil, errInvalidEnvelopeKeyLength
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	plaintext, err := json.Marshal(bundle)
-	if err != nil {
-		return nil, err
-	}
-	var aadStack [128]byte
-	aad := appendEnvelopeAAD(aadStack[:0], returnID)
-	sealed := gcm.Seal(nil, nonce, plaintext, aad)
-	tagLen := gcm.Overhead()
-	ct := sealed[:len(sealed)-tagLen]
-	tag := sealed[len(sealed)-tagLen:]
-	return &sealedSecretsEnvelope{
-		Alg:           "A256GCM",
-		NonceB64:      base64.StdEncoding.EncodeToString(nonce),
-		CiphertextB64: base64.StdEncoding.EncodeToString(ct),
-		TagB64:        base64.StdEncoding.EncodeToString(tag),
-	}, nil
 }
 
 // compileEnvelopeKeys decodes unique valid 32-byte AES-256-GCM keys once

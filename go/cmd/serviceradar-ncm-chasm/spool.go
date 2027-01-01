@@ -342,15 +342,6 @@ func prepareChunkPayloads(res executionResult, chunkSize int) ([][]byte, error) 
 	return buildChunkPayloads(res, res.Body, totalHash, trace, chunkSize)
 }
 
-func (s *spool) enqueueChunked(res executionResult, chunkSize int) error {
-	payloads, err := prepareChunkPayloads(res, chunkSize)
-	if err != nil {
-		return err
-	}
-	_, err = s.enqueuePrepared(payloads, res.ReturnID, nil)
-	return err
-}
-
 // enqueuePrepared appends pre-encoded frames atomically. When the spool is
 // full it returns (spaceWaitCh, errSpoolFull) captured under s.mu so callers
 // cannot miss an ack wakeup.

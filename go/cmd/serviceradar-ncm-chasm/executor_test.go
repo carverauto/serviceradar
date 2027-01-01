@@ -21,6 +21,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -69,6 +72,49 @@ func testConfigWithKey(t *testing.T) (ncmConfig, []byte) {
 	cfg := defaultConfig()
 	cfg.EnvelopeKeyB64 = keyB64
 	return cfg, key
+}
+
+func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecretsEnvelope, error) {
+	if len(key) != 32 {
+		return nil, errInvalidEnvelopeKey
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	plaintext, err := json.Marshal(bundle)
+	if err != nil {
+		return nil, err
+	}
+	var aadStack [128]byte
+	aad := appendEnvelopeAAD(aadStack[:0], returnID)
+	sealed := gcm.Seal(nil, nonce, plaintext, aad)
+	tagLen := gcm.Overhead()
+	ct := sealed[:len(sealed)-tagLen]
+	tag := sealed[len(sealed)-tagLen:]
+	return &sealedSecretsEnvelope{
+		Alg:           "A256GCM",
+		NonceB64:      base64.StdEncoding.EncodeToString(nonce),
+		CiphertextB64: base64.StdEncoding.EncodeToString(ct),
+		TagB64:        base64.StdEncoding.EncodeToString(tag),
+	}, nil
+}
+
+func enqueueChunkedForTest(s *spool, res executionResult, chunkSize int) error {
+	payloads, err := prepareChunkPayloads(res, chunkSize)
+	if err != nil {
+		return err
+	}
+	_, err = s.enqueuePrepared(payloads, res.ReturnID, nil)
+	return err
 }
 
 func mustSeal(t *testing.T, key []byte, returnID string, bundle secretBundle) *sealedSecretsEnvelope {
@@ -589,7 +635,7 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 	large := strings.Repeat("interface Ethernet1/1\n description synthetic-port\n!\n", 4500)
 	var relayedID string
 	s := newSpool(1, func(rid string) { relayedID = rid })
-	err := s.enqueueChunked(executionResult{
+	err := enqueueChunkedForTest(s, executionResult{
 		ReturnID:     "ret-large-1",
 		Operation:    "backup",
 		DeviceUID:    "sr:core-1",
@@ -599,7 +645,7 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 		Body:         large,
 	}, 64*1024)
 	if err != nil {
-		t.Fatalf("enqueueChunked failed: %v", err)
+		t.Fatalf("enqueueChunkedForTest failed: %v", err)
 	}
 
 	frames, _ := s.after(0)
@@ -815,7 +861,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 	body := strings.Repeat("A", 200*1024)
 	escapedErr := strings.Repeat("\x00", 20*1024) // expands to ~120 KiB in JSON
 	s := newSpool(1, nil)
-	err := s.enqueueChunked(executionResult{
+	err := enqueueChunkedForTest(s, executionResult{
 		ReturnID:     "ret-escaped-1",
 		Operation:    "backup",
 		DeviceUID:    "sr:esc-1",
@@ -854,7 +900,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 	// 2. Heavily JSON-escaped trace is bounded cleanly to maxTraceJSONBytes.
 	hugeTrace := strings.Repeat("\x00", 40*1024) // ~240 KiB escaped
 	sTrace := newSpool(1, nil)
-	if err := sTrace.enqueueChunked(executionResult{
+	if err := enqueueChunkedForTest(sTrace, executionResult{
 		ReturnID:      "ret-trace-esc",
 		Operation:     "backup",
 		DeviceUID:     "sr:esc-2",
@@ -873,7 +919,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 
 	// 3. Result requiring > spoolLimit (2048) chunks fails immediately with errResultTooLarge.
 	sTooMany := newSpool(1, nil)
-	tooManyErr := sTooMany.enqueueChunked(executionResult{
+	tooManyErr := enqueueChunkedForTest(sTooMany, executionResult{
 		ReturnID:     "ret-too-many",
 		Operation:    "backup",
 		DeviceUID:    "sr:big-1",
@@ -886,12 +932,12 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 		t.Fatalf("expected errResultTooLarge for >2048 chunks, got %v", tooManyErr)
 	}
 
-	// 4. enqueueResultBlocking emits a bounded terminal failure record instead of looping forever.
+	// 4. enqueueResultBlockingFor emits a bounded terminal failure record instead of looping forever.
 	dir := t.TempDir()
 	a := newNCMAddonWithStateDir(nil, dir)
 	done := make(chan struct{})
 	go func() {
-		a.enqueueResultBlocking(executionResult{
+		a.enqueueResultBlockingFor(a.journal, executionResult{
 			ReturnID:     "ret-oversized-meta",
 			Operation:    "backup",
 			DeviceUID:    "sr:big-2",
@@ -1535,5 +1581,91 @@ func TestPromptProbeFailsOnVendorCLIErrorBeforePrompt(t *testing.T) {
 	}
 	if !strings.Contains(res.Error, "CLI error during prompt probe") {
 		t.Fatalf("expected prompt probe CLI error message, got %q", res.Error)
+	}
+}
+
+func TestQueuedCommandExpiredWhileWaitingForSessionCapacityDoesNotDial(t *testing.T) {
+	key, keyB64 := testEnvelopeKey()
+	blockDial := make(chan struct{})
+	firstStarted := make(chan struct{})
+	var secondDialed atomic.Int32
+
+	exec := newExecutor(func(_ context.Context, req commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		if req.ReturnID == "ret-q-1" {
+			close(firstStarted)
+			<-blockDial
+			return sessionConn{}, errSSHFailed
+		}
+		secondDialed.Add(1)
+		return sessionConn{}, errShouldNotDial
+	})
+
+	a := newNCMAddonWithStateDir(exec, t.TempDir())
+	cfgBytes, _ := json.Marshal(map[string]any{
+		"envelope_key_b64":        keyB64,
+		"max_concurrent_sessions": 1,
+	})
+	if res, err := a.Configure(context.Background(), cfgBytes); err != nil || !res.Accepted {
+		t.Fatalf("Configure: res=%+v err=%v", res, err)
+	}
+
+	req1 := commandRequest{
+		ReturnID:      "ret-q-1",
+		Operation:     "backup",
+		DeviceUID:     "sr:edge01",
+		Host:          "192.0.2.80",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		ExpiresAtUnix: time.Now().Unix() + 60,
+		SealedSecrets: mustSeal(t, key, "ret-q-1", secretBundle{Username: "netops", Password: "synth-pass-1"}),
+	}
+	req2 := commandRequest{
+		ReturnID:      "ret-q-2",
+		Operation:     "script",
+		DeviceUID:     "sr:edge02",
+		Host:          "192.0.2.81",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		ExpiresAtUnix: time.Now().Unix() + 1,
+		SealedSecrets: mustSeal(t, key, "ret-q-2", secretBundle{Username: "netops", Password: "synth-pass-2"}),
+	}
+	p1, _ := json.Marshal(req1)
+	p2, _ := json.Marshal(req2)
+
+	returns := make(chan *addon.RecordReturnFrame, 2)
+	returns <- &addon.RecordReturnFrame{ReturnId: req1.ReturnID, Payload: p1}
+	returns <- &addon.RecordReturnFrame{ReturnId: req2.ReturnID, Payload: p2}
+	close(returns)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	acks, err := a.StreamRecordReturns(ctx, returns)
+	if err != nil {
+		t.Fatalf("StreamRecordReturns: %v", err)
+	}
+	for range 2 {
+		<-acks
+	}
+	<-firstStarted
+	time.Sleep(1500 * time.Millisecond)
+	close(blockDial)
+	a.wg.Wait()
+
+	if secondDialed.Load() != 0 {
+		t.Fatalf("expected expired queued command not to dial, got %d dials", secondDialed.Load())
+	}
+	frames, _ := a.records.after(0)
+	foundExpired := false
+	for _, f := range frames {
+		var chunk relayChunk
+		if err := json.Unmarshal(f.GetPayload(), &chunk); err == nil && chunk.ReturnID == "ret-q-2" {
+			if chunk.Status != testFailed || chunk.Error != "command_expired" {
+				t.Fatalf("expected ret-q-2 failed/command_expired, got %s/%s", chunk.Status, chunk.Error)
+			}
+			foundExpired = true
+		}
+	}
+	if !foundExpired {
+		t.Fatalf("expected command_expired relay chunk for ret-q-2")
 	}
 }

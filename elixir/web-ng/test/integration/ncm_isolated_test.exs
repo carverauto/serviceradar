@@ -6,10 +6,14 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CompliancePack
+  alias ServiceRadar.NetworkConfig.Diagnostic
   alias ServiceRadar.NetworkConfig.Ingest
+  alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher
   alias ServiceRadar.NetworkConfig.Profile
+  alias ServiceRadar.NetworkConfig.ProfileScheduler
   alias ServiceRadar.NetworkConfig.RelayConsumer
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
   alias ServiceRadar.NetworkConfig.Script
@@ -74,7 +78,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
             "/ip service\nset telnet disabled=no\n/snmp community\nadd name=syntheticsecret\n/interface wireguard\nadd name=wg0 private-key=\"syntheticwgkey\"\n/system identity\nset name=edge.example.net\n"
 
           _ ->
-            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\n"
+            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\n"
         end
 
       attrs = %{device_uid: "device-#{vendor}", vendor_syntax: vendor, source: "chasm", body: body, config_kind: :running}
@@ -107,6 +111,10 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticsecret", target: :stanzas)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticwgkey", target: :revisions)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticwgkey", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticNtpSecret", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticNtpSecret", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticTacacsKey", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticTacacsKey", target: :stanzas)
     assert {:ok, hits} = Ncm.search_configs(reader, "edge.example.net", target: :revisions)
     assert length(hits) == 7
     assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticsecret")))
@@ -132,6 +140,13 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, %{"results" => [newest, oldest]}} = SRQL.query(query, %{scope: reader})
     assert {:ok, %{"results" => []}} = SRQL.query(query <> " text:%syntheticsecret%", %{scope: reader})
     assert {:ok, %{"results" => []}} = SRQL.query("in:network_config_revisions text:%syntheticwgkey%", %{scope: reader})
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_revisions text:%syntheticNtpSecret%", %{scope: reader})
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_revisions text:%syntheticTacacsKey%", %{scope: reader})
+
     assert {:ok, %{"results" => [_ | _]}} = SRQL.query(query <> " text:%edge.example.net%", %{scope: reader})
 
     assert {:ok, %{"results" => srql_stanzas}} =
@@ -188,7 +203,58 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
                  vendor_syntax: "cisco_ios",
                  source: "chasm",
                  body: startup_body,
-                 config_kind: :running
+                 config_kind: :running,
+                 return_id: "ret-proj-a"
+               },
+               projector: projector
+             )
+
+    assert_received {:projected, "device-startup-proj", :running, 1}
+
+    newer_body =
+      "hostname edge.example.net\ninterface GigabitEthernet0/1\n ip address 198.51.100.10 255.255.255.0\n no shutdown\n"
+
+    assert {:ok, :created, _newer_rev, [_fact]} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: newer_body,
+                 config_kind: :running,
+                 return_id: "ret-proj-b"
+               },
+               projector: projector
+             )
+
+    assert_received {:projected, "device-startup-proj", :running, 1}
+
+    # Replaying older capture A after newer capture B must NOT overwrite B's topology projection.
+    assert {:ok, :unchanged, _} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: startup_body,
+                 config_kind: :running,
+                 return_id: "ret-proj-a"
+               },
+               projector: projector
+             )
+
+    refute_received {:projected, "device-startup-proj", _, _}
+
+    # Replaying latest capture B still recovers projection.
+    assert {:ok, :unchanged, _} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: newer_body,
+                 config_kind: :running,
+                 return_id: "ret-proj-b"
                },
                projector: projector
              )
@@ -198,7 +264,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     # Re-ingesting with an added volatile header reuses the stored revision and keeps its original stanza line numbers.
     reused_body =
       "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n" <>
-        "hostname core.example.net\nsnmp-server community syntheticsecret RO\n"
+        "hostname core.example.net\nsnmp-server community syntheticsecret RO\nntp authentication-key 1 md5 syntheticNtpSecret\ntacacs server ISE-1\n key 7 syntheticTacacsKey\n"
 
     assert {:ok, :unchanged, reused} =
              submit_backup(%{
@@ -328,6 +394,169 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert {:error, :forbidden} = Ncm.pause_execution(script_only, rb_exec.id)
     assert {:error, :forbidden} = Ncm.cancel_execution(script_only, rb_exec.id)
+
+    # Zero / negative timeout_seconds rejected on Script and Diagnostic create.
+    assert {:error, _} =
+             Script.create(
+               %{
+                 name: "zero-timeout-script",
+                 cli_template: "hostname r1",
+                 vendor_syntaxes: ["cisco_ios"],
+                 timeout_seconds: 0
+               },
+               actor: Ncm.scope_actor(admin)
+             )
+
+    assert {:error, _} =
+             Diagnostic.create(
+               %{
+                 name: "neg-timeout-diag",
+                 cli_template: "show version",
+                 vendor_syntaxes: ["cisco_ios"],
+                 timeout_seconds: -5
+               },
+               actor: Ncm.scope_actor(operator)
+             )
+
+    # Empty due profile evaluation still advances last_run_at.
+    empty_now = ~U[2026-12-31 14:00:00Z]
+
+    defmodule EmptyTargetResolverStub do
+      @moduledoc false
+      def resolve(_defs, _opts), do: {:ok, [%{rows: []}]}
+    end
+
+    assert {:ok, 0} =
+             ProfileScheduler.run_profile(
+               profile,
+               empty_now,
+               SystemActor.system(:test),
+               srql_resolver: EmptyTargetResolverStub
+             )
+
+    assert {:ok, refreshed_profile} = Profile.get_by_id(profile.id, actor: SystemActor.system(:test))
+    assert DateTime.compare(refreshed_profile.last_run_at, empty_now) == :eq
+
+    # Paused rollback-eligible script failure checkpoints :rolling_back with next_run_at: nil for resume.
+    {:ok, _, rev, facts} =
+      submit_backup(%{
+        device_uid: "junos-1",
+        vendor_syntax: "juniper_junos",
+        source: "chasm",
+        body: "system {\n  host-name junos-1;\n}\n",
+        config_kind: :running
+      })
+
+    {:ok, pre_rev, _} = {:ok, rev, facts}
+    assert {:ok, %{targets: [rb_target]}} = Ncm.get_execution(admin, rb_exec.id)
+
+    {:ok, rb_exec_target} =
+      NcmExecutionTarget.begin_executing(
+        rb_target,
+        %{
+          pre_revision_id: pre_rev.id,
+          return_id: "ncm-paused-rb-fail",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "script", "config_kind" => "running"}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    assert {:ok, %{state: :paused}} = Ncm.pause_execution(admin, rb_exec.id)
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => rb_exec_target.return_id,
+                 "device_uid" => "junos-1",
+                 "operation" => "script",
+                 "vendor_syntax" => "juniper_junos",
+                 "config_kind" => "running",
+                 "status" => "failed",
+                 "error" => "commit_error"
+               },
+               actor: SystemActor.system(:test)
+             )
+
+    assert {:ok, %{state: :rolling_back, next_run_at: nil}} =
+             NcmExecutionTarget.get_by_id(rb_exec_target.id, actor: SystemActor.system(:test))
+
+    # Permanent dispatch failure on the last target atomically finalizes the parent execution.
+    assert {:ok, perm_exec, [perm_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, approval_required: false, target_query: "in:devices", canary_count: 0},
+               [%{device_uid: "perm-fail-1", host: "192.0.2.200", vendor_syntax: "cisco_ios"}],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    assert {:ok, %{state: :failed}} =
+             TargetDispatcher.start_initial_phase(
+               perm_exec,
+               perm_target,
+               actor: SystemActor.system(:test),
+               assignment_resolver: fn _ -> {:error, :no_ncm_addon_assignment} end
+             )
+
+    assert {:ok, %{state: :failed}} = NcmExecution.get_by_id(perm_exec.id, actor: SystemActor.system(:test))
+
+    # Dispatched command expires_at_unix is bounded by attempt_deadline - timeout_seconds.
+    assert {:ok, exp_exec, [exp_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :backup, approval_required: false, target_query: "in:devices", canary_count: 0},
+               [%{device_uid: "exp-bound-1", host: "192.0.2.201", vendor_syntax: "cisco_ios"}],
+               actor: Ncm.scope_actor(operator)
+             )
+
+    test_pid = self()
+
+    assert {:ok, dispatched} =
+             TargetDispatcher.start_initial_phase(
+               exp_exec,
+               exp_target,
+               actor: SystemActor.system(:test),
+               assignment_resolver: fn _ ->
+                 {:ok,
+                  %{
+                    agent_id: "agent-01",
+                    addon_instance: Ecto.UUID.generate(),
+                    envelope_key_b64: Base.encode64(:binary.copy(<<0x44>>, 32))
+                  }}
+               end,
+               rules_loader: fn _ ->
+                 {:ok,
+                  [
+                    %ServiceRadar.Credentials.NetworkCredentialRule{
+                      id: Ecto.UUID.generate(),
+                      enabled: true,
+                      priority: 1,
+                      provider: "ncm",
+                      auth_method: "username_password",
+                      purpose: "ncm_backup",
+                      allowed_ports: [22],
+                      scope_type: :agent,
+                      scope_value: "agent-01",
+                      secret_id: "sec-1",
+                      ssh_host_key_policy: :known_hosts
+                    }
+                  ]}
+               end,
+               target_matcher: fn _, _ -> true end,
+               secret_resolver: fn _, _ ->
+                 {:ok,
+                  %{
+                    secret: %ServiceRadar.Credentials.NetworkCredentialSecret{username: "netops"},
+                    value: Jason.encode!(%{"password" => Ecto.UUID.generate()})
+                  }}
+               end,
+               dispatcher: fn _agent, _inst, cmd, _opts ->
+                 send(test_pid, {:dispatched_cmd, cmd})
+                 :ok
+               end
+             )
+
+    assert_received {:dispatched_cmd, cmd}
+    {:ok, deadline_dt, _} = DateTime.from_iso8601(dispatched.metadata["attempt_deadline_at"])
+    assert cmd.expires_at_unix + cmd.timeout_seconds == DateTime.to_unix(deadline_dt)
   end
 
   test "JetStream stores one copy of a retried backup command", %{dir: dir} do

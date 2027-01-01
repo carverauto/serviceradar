@@ -199,15 +199,58 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
         fun.(rule, target_ctx)
 
       nil ->
-        case NetworkCredentialRulePreview.preview_rule(
-               rule,
-               Keyword.merge([detect_conflicts?: false], Keyword.take(opts, [:resolver]))
-             ) do
-          {:ok, %{scoped_device_uids: uids}} -> MapSet.member?(uids, device_uid)
-          _ -> false
+        if is_binary(device_uid) and device_uid != "" do
+          scoped_rule = %{
+            rule
+            | target_query: scope_target_query_to_device(rule.target_query, device_uid)
+          }
+
+          case NetworkCredentialRulePreview.preview_rule(
+                 scoped_rule,
+                 Keyword.merge([detect_conflicts?: false], Keyword.take(opts, [:resolver]))
+               ) do
+            {:ok, %{scoped_device_uids: uids}} -> MapSet.member?(uids, device_uid)
+            _ -> false
+          end
+        else
+          false
         end
     end
   end
+
+  @doc false
+  def scope_target_query_to_device(target_query, device_uid)
+      when is_binary(target_query) and is_binary(device_uid) and device_uid != "" do
+    trimmed = String.trim(target_query)
+
+    cond do
+      not Regex.match?(~r/\Ain:devices(?:\s|$)/i, trimmed) ->
+        trimmed
+
+      String.contains?(device_uid, ["\n", "\r"]) ->
+        trimmed
+
+      Regex.match?(~r/(?:^|\s)(?:or|\(|limit:|sort:|stats:)/i, trimmed) ->
+        trimmed
+
+      true ->
+        escaped =
+          device_uid
+          |> String.replace("\\", "\\\\")
+          |> String.replace("\"", "\\\"")
+
+        rest = String.trim_leading(binary_part(trimmed, 10, byte_size(trimmed) - 10))
+        limit_clause = if String.contains?(device_uid, "%"), do: "", else: " limit:1"
+
+        if rest == "" do
+          "in:devices uid:\"#{escaped}\"#{limit_clause}"
+        else
+          "in:devices uid:\"#{escaped}\" #{rest}#{limit_clause}"
+        end
+    end
+  end
+
+  def scope_target_query_to_device(target_query, _device_uid), do: target_query
 
   defp resolve_secret(rule, actor, opts) do
     secret_resolver =

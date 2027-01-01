@@ -227,13 +227,6 @@ func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult
 	return false
 }
 
-func (a *ncmAddon) enqueueResultBlocking(res executionResult, chunkSize int) {
-	a.mu.Lock()
-	j := a.journal
-	a.mu.Unlock()
-	a.enqueueResultBlockingFor(j, res, chunkSize)
-}
-
 func (a *ncmAddon) enqueueResultBlockingFor(j *executionJournal, res executionResult, chunkSize int) {
 	cb := journalRelayCallback(j)
 	target := res

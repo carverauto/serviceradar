@@ -89,10 +89,15 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
     cli_template = Ash.Changeset.get_attribute(changeset, :cli_template) || ""
     vars = Ash.Changeset.get_attribute(changeset, :variables) || []
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
+    timeout = Ash.Changeset.get_attribute(changeset, :timeout_seconds)
 
-    case ChasmCompiler.validate_diagnostic_template(cli_template, vars, syntaxes) do
-      :ok -> :ok
-      {:error, errs} -> {:error, field: :cli_template, message: Enum.join(errs, "; ")}
+    if not is_integer(timeout) or timeout < 1 do
+      {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
+    else
+      case ChasmCompiler.validate_diagnostic_template(cli_template, vars, syntaxes) do
+        :ok -> :ok
+        {:error, errs} -> {:error, field: :cli_template, message: Enum.join(errs, "; ")}
+      end
     end
   end
 

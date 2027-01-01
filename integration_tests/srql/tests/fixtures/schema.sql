@@ -1201,46 +1201,45 @@ AS $fn$
                     regexp_replace(
                       regexp_replace(
                         regexp_replace(
-                          input,
-                          '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-                          '<redacted>',
-                          'g'
+                          regexp_replace(
+                            regexp_replace(
+                              input,
+                              '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+                              '<redacted>',
+                              'g'
+                            ),
+                            '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                            '\1<redacted>', 'gin'
+                          ),
+                          '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                          '\1<redacted>', 'gin'
                         ),
-                        '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                        '\1<redacted>',
-                        'gin'
+                        '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
+                        '\1<redacted>', 'gin'
                       ),
-                      '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                      '\1<redacted>',
-                      'gin'
+                      '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                      '\1<redacted>', 'gin'
                     ),
-                    '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
-                    '\1<redacted>',
-                    'gin'
+                    '^([[:blank:]]*ntp[[:blank:]]+authentication-key[[:blank:]]+[0-9]+[[:blank:]]+(?:md5|sha1|sha256|sha512|cmac-aes-128|hmac-sha1|hmac-sha2-256)[[:blank:]]+(?:(?:0|5|6|7|8|9)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+                    '\1<redacted>', 'gin'
                   ),
-                  '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                  '\1<redacted>',
-                  'gin'
+                  '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
+                  '\1<redacted>', 'gin'
                 ),
-                '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
-                '\1<redacted>',
-                'gin'
+                '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\{)',
+                '\1<redacted>', 'gin'
               ),
-              '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\{)',
-              '\1<redacted>',
-              'gin'
+              '(\y(?:encrypted-password|plaintext-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+              '\1<redacted>', 'gin'
             ),
-            '(\y(?:encrypted-password|plaintext-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-            '\1<redacted>',
-            'gin'
+            '(\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+            '\1<redacted>', 'gin'
           ),
-          '(\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-          '\1<redacted>',
-          'gin'
+          '^([[:blank:]]*key[[:blank:]]+(?:(?:0|5|6|7|8|9)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+          '\1<redacted>', 'gin'
         ),
         '(\y(?:password|secret|passphrase|pre-shared-key|preshared-key|private-key|shared-secret|wpa-pre-shared-key|wpa2-pre-shared-key|authentication-password|encryption-password)=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-        '\1<redacted>',
-        'gin'
+        '\1<redacted>', 'gin'
       ) AS s
   )
   SELECT

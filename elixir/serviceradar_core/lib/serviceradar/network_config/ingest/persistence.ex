@@ -23,12 +23,14 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   end
 
   @spec existing_capture_for_return(String.t() | nil, map()) ::
-          {:ok, Revision.t()} | :none | {:error, term()}
+          {:ok, Capture.t(), Revision.t()} | :none | {:error, term()}
   def existing_capture_for_return(return_id, actor)
       when is_binary(return_id) and return_id != "" do
     case Capture.get_by_return_id(return_id, actor: actor) do
-      {:ok, %Capture{revision_id: rev_id}} ->
-        Revision.get_by_id(rev_id, actor: actor)
+      {:ok, %Capture{revision_id: rev_id} = capture} ->
+        with {:ok, %Revision{} = revision} <- Revision.get_by_id(rev_id, actor: actor) do
+          {:ok, capture, revision}
+        end
 
       {:error, %NotFound{}} ->
         :none
@@ -42,6 +44,17 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   end
 
   def existing_capture_for_return(_, _actor), do: :none
+
+  @spec latest_capture(String.t(), atom(), map()) :: {:ok, Capture.t() | nil} | {:error, term()}
+  def latest_capture(device_uid, kind, actor) do
+    case Capture.latest_for_device_and_kind(device_uid, kind, actor: actor) do
+      {:ok, [%Capture{} = capture | _]} -> {:ok, capture}
+      {:ok, []} -> {:ok, nil}
+      {:ok, %Capture{} = capture} -> {:ok, capture}
+      {:ok, nil} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @spec latest_revision(String.t(), atom(), map()) :: {:ok, Revision.t() | nil} | {:error, term()}
   def latest_revision(device_uid, kind, actor) do
@@ -168,7 +181,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
           non_neg_integer(),
           non_neg_integer(),
           map()
-        ) :: :ok | {:error, term()}
+        ) :: {:ok, Capture.t()} | {:error, term()}
   def record_capture(
         attrs,
         device_uid,
@@ -187,27 +200,24 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
         _ -> raise ArgumentError, "network config ingest is missing :source"
       end
 
-    case Capture.create(
-           %{
-             device_uid: device_uid,
-             config_kind: kind,
-             source: source,
-             revision_id: rev_id,
-             previous_revision_id: prev_rev_id,
-             captured_at: now,
-             changed: changed,
-             lines_added: lines_added,
-             lines_removed: lines_removed,
-             return_id: Map.get(attrs, :return_id) || Map.get(attrs, "return_id"),
-             execution_target_id:
-               Map.get(attrs, :execution_target_id) || Map.get(attrs, "execution_target_id"),
-             metadata: Map.get(attrs, :metadata) || Map.get(attrs, "metadata") || %{}
-           },
-           actor: actor
-         ) do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
+    Capture.create(
+      %{
+        device_uid: device_uid,
+        config_kind: kind,
+        source: source,
+        revision_id: rev_id,
+        previous_revision_id: prev_rev_id,
+        captured_at: now,
+        changed: changed,
+        lines_added: lines_added,
+        lines_removed: lines_removed,
+        return_id: Map.get(attrs, :return_id) || Map.get(attrs, "return_id"),
+        execution_target_id:
+          Map.get(attrs, :execution_target_id) || Map.get(attrs, "execution_target_id"),
+        metadata: Map.get(attrs, :metadata) || Map.get(attrs, "metadata") || %{}
+      },
+      actor: actor
+    )
   end
 
   @spec compute_diff_counts(Revision.t() | nil, String.t()) ::

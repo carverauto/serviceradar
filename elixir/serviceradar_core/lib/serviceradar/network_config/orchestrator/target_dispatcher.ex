@@ -147,13 +147,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
          opts
        ) do
     with {:ok, assignment} <- resolve_assignment(fresh_execution, target, opts),
-         {:ok, command} <- build_command(fresh_execution, target, assignment, opts),
-         window_sec =
-           TargetLifecycle.dispatch_window_seconds(
-             Map.get(command, :timeout_seconds) ||
-               TargetLifecycle.effective_timeout_seconds(fresh_execution, target)
-           ),
-         attempt_deadline = DateTime.shift(DateTime.utc_now(), second: window_sec),
+         {:ok, command, attempt_deadline} <-
+           build_command(fresh_execution, target, assignment, opts),
          meta =
            Map.merge(target.metadata || %{}, %{
              "agent_id" => assignment.agent_id,
@@ -318,10 +313,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
          {:ok, sealed} <-
            seal_command_secrets(assignment, return_id, creds, runtime_secrets, opts) do
       timeout_seconds =
-        Map.get(op_payload, :timeout_seconds) ||
+        positive_int_or(
+          Map.get(op_payload, :timeout_seconds),
           TargetLifecycle.effective_timeout_seconds(execution, target)
+        )
 
-      ttl_seconds = max(TargetLifecycle.dispatch_window_seconds(timeout_seconds) + 60, 600)
+      window_sec = TargetLifecycle.dispatch_window_seconds(timeout_seconds)
+      attempt_deadline = DateTime.shift(DateTime.utc_now(), second: window_sec)
+      latest_start_unix = DateTime.to_unix(attempt_deadline) - timeout_seconds
 
       cmd =
         %{
@@ -335,14 +334,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
           vendor_syntax: target.vendor_syntax,
           ssh_host_key_policy: creds.ssh_host_key_policy,
           expected_host_key: creds.expected_host_key,
-          expires_at_unix: DateTime.to_unix(DateTime.utc_now()) + ttl_seconds,
+          expires_at_unix: latest_start_unix,
           variables: runtime_vars,
           sealed_secrets: sealed
         }
         |> Map.merge(op_payload)
         |> maybe_put_timeout(timeout_seconds)
 
-      {:ok, cmd}
+      {:ok, cmd, attempt_deadline}
     end
   end
 
@@ -418,7 +417,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
            name: snap["name"] || default_name,
            cli_template: tpl,
            variables: snap["variables"] || [],
-           timeout_seconds: snap["timeout_seconds"] || default_timeout
+           timeout_seconds: positive_int_or(snap["timeout_seconds"], default_timeout)
          }}
 
       _ ->
@@ -477,4 +476,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     do: Map.put(map, :timeout_seconds, sec)
 
   defp maybe_put_timeout(map, _), do: map
+
+  defp positive_int_or(val, _fallback) when is_integer(val) and val > 0, do: val
+  defp positive_int_or(_val, fallback), do: fallback
 end

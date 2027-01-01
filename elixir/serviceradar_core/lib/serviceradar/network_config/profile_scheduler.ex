@@ -87,20 +87,20 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
     with {:ok, targets} <-
            TargetResolver.resolve_target_query(profile.target_query, profile.vendor_syntax, opts),
          :ok <- validate_targets_and_kinds(targets, kinds) do
-      if targets == [] do
-        {:ok, 0}
-      else
-        case Repo.transaction(fn ->
-               with {:ok, count} <- launch_profile_kinds(profile, kinds, targets, launcher, actor),
-                    {:ok, _updated} <- Profile.update(profile, %{last_run_at: now}, actor: actor) do
-                 count
-               else
-                 {:error, reason} -> Repo.rollback(reason)
-               end
-             end) do
-          {:ok, count} -> {:ok, count}
-          {:error, reason} -> {:error, reason}
-        end
+      case Repo.transaction(fn ->
+             with {:ok, count} <-
+                    if(targets == [],
+                      do: {:ok, 0},
+                      else: launch_profile_kinds(profile, kinds, targets, launcher, actor)
+                    ),
+                  {:ok, _updated} <- Profile.update(profile, %{last_run_at: now}, actor: actor) do
+               count
+             else
+               {:error, reason} -> Repo.rollback(reason)
+             end
+           end) do
+        {:ok, count} -> {:ok, count}
+        {:error, reason} -> {:error, reason}
       end
     end
   end

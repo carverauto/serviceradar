@@ -116,39 +116,31 @@ defmodule ServiceRadarWebNGWeb.NcmLive.DiffComponents do
                     "new_count"
                   ]} @@
                 </div>
-                <div class="grid grid-cols-2 divide-x divide-sr-line">
-                  <div>
-                    <%= for line <- hunk["lines"] || [] do %>
+                <div class="divide-y divide-sr-line/30">
+                  <%= for {left, right} <- side_by_side_rows(hunk["lines"] || []) do %>
+                    <div class="grid grid-cols-2 divide-x divide-sr-line">
                       <div class={[
                         "flex gap-2 px-2 py-0.5 whitespace-pre",
-                        line["kind"] == "removed" && "bg-red-500/10 text-red-800",
-                        line["kind"] == "added" && "text-sr-muted/40"
+                        left && left["kind"] == "removed" && "bg-red-500/10 text-red-800",
+                        is_nil(left) && "text-sr-muted/40"
                       ]}>
-                        <span class="w-8 select-none text-right text-sr-muted">{line["old_line"] ||
-                          ""}</span>
-                        <span class="flex-1">{if(line["kind"] == "added",
-                          do: "",
-                          else: line["text"]
-                        )}</span>
+                        <span class="w-8 select-none text-right text-sr-muted">
+                          {if(left, do: left["old_line"] || "", else: "")}
+                        </span>
+                        <span class="flex-1"><.diff_line_text line={left} /></span>
                       </div>
-                    <% end %>
-                  </div>
-                  <div>
-                    <%= for line <- hunk["lines"] || [] do %>
                       <div class={[
                         "flex gap-2 px-2 py-0.5 whitespace-pre",
-                        line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
-                        line["kind"] == "removed" && "text-sr-muted/40"
+                        right && right["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                        is_nil(right) && "text-sr-muted/40"
                       ]}>
-                        <span class="w-8 select-none text-right text-sr-muted">{line["new_line"] ||
-                          ""}</span>
-                        <span class="flex-1">{if(line["kind"] == "removed",
-                          do: "",
-                          else: line["text"]
-                        )}</span>
+                        <span class="w-8 select-none text-right text-sr-muted">
+                          {if(right, do: right["new_line"] || "", else: "")}
+                        </span>
+                        <span class="flex-1"><.diff_line_text line={right} /></span>
                       </div>
-                    <% end %>
-                  </div>
+                    </div>
+                  <% end %>
                 </div>
               <% end %>
             </div>
@@ -168,19 +160,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.DiffComponents do
                   ]}>
                     <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] || ""}</span>
                     <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] || ""}</span>
-                    <span class="flex-1">
-                      <%= if (line["word_spans"] || []) != [] do %>
-                        <%= for span <- line["word_spans"] do %>
-                          <span class={[
-                            span["kind"] == "added" &&
-                              "rounded bg-emerald-500/25 font-semibold",
-                            span["kind"] == "removed" && "rounded bg-red-500/25 font-semibold"
-                          ]}>{span["text"]}</span>
-                        <% end %>
-                      <% else %>
-                        {line["text"]}
-                      <% end %>
-                    </span>
+                    <span class="flex-1"><.diff_line_text line={line} /></span>
                   </div>
                 <% end %>
               <% end %>
@@ -219,6 +199,47 @@ defmodule ServiceRadarWebNGWeb.NcmLive.DiffComponents do
     </div>
     """
   end
+
+  defp diff_line_text(%{line: nil} = assigns), do: ~H""
+
+  defp diff_line_text(assigns) do
+    ~H"""
+    <%= if (@line["word_spans"] || []) != [] do %>
+      <%= for span <- @line["word_spans"] do %>
+        <span class={[
+          span["kind"] == "added" && "rounded bg-emerald-500/25 font-semibold",
+          span["kind"] == "removed" && "rounded bg-red-500/25 font-semibold"
+        ]}>{span["text"]}</span>
+      <% end %>
+    <% else %>
+      {@line["text"]}
+    <% end %>
+    """
+  end
+
+  @doc false
+  def side_by_side_rows(lines) when is_list(lines), do: pair_diff_lines(lines, [])
+
+  defp pair_diff_lines([], acc), do: Enum.reverse(acc)
+
+  defp pair_diff_lines([%{"kind" => "removed"} | _] = lines, acc) do
+    {removed, rest} = Enum.split_while(lines, &(&1["kind"] == "removed"))
+    {added, tail} = Enum.split_while(rest, &(&1["kind"] == "added"))
+    pair_diff_lines(tail, Enum.reverse(zip_pad(removed, added), acc))
+  end
+
+  defp pair_diff_lines([%{"kind" => "added"} = line | rest], acc) do
+    pair_diff_lines(rest, [{nil, line} | acc])
+  end
+
+  defp pair_diff_lines([line | rest], acc) do
+    pair_diff_lines(rest, [{line, line} | acc])
+  end
+
+  defp zip_pad([], []), do: []
+  defp zip_pad([l | ls], [r | rs]), do: [{l, r} | zip_pad(ls, rs)]
+  defp zip_pad([l | ls], []), do: [{l, nil} | zip_pad(ls, [])]
+  defp zip_pad([], [r | rs]), do: [{nil, r} | zip_pad([], rs)]
 
   defp revision_picker_options(revisions) do
     [

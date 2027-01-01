@@ -144,46 +144,29 @@ func buildJunosOverrideMachine(
 		}
 	}
 
-	states := make([]*chasm.State, 0, 6)
-	if profile.DisablePage != "" {
-		states = append(states,
-			&chasm.State{
-				Name:        "Start",
-				SendInitial: "\n",
-				CaseMode:    chasm.CaseModeAny,
-				Cases: []*chasm.Case{
-					errCase("device reported CLI error during restore"),
-					{Regexp: sp.opRegex, Send: profile.DisablePage + "\n", Goto: "EnterConfig"},
-				},
-			},
-			&chasm.State{
-				Name:     "EnterConfig",
-				CaseMode: chasm.CaseModeAny,
-				Cases: []*chasm.Case{
-					errCase("device reported CLI error before configure"),
-					{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "LoadOverride"},
-				},
-			},
-		)
-	} else {
-		states = append(states, &chasm.State{
+	if profile.DisablePage == "" || profile.EnterConfig == "" || len(profile.ExitConfig) != 1 {
+		return nil, fmt.Errorf("invalid_junos_restore_profile")
+	}
+
+	states := []*chasm.State{
+		{
 			Name:        "Start",
 			SendInitial: "\n",
 			CaseMode:    chasm.CaseModeAny,
 			Cases: []*chasm.Case{
+				errCase("device reported CLI error during restore"),
+				{Regexp: sp.opRegex, Send: profile.DisablePage + "\n", Goto: "EnterConfig"},
+			},
+		},
+		{
+			Name:     "EnterConfig",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
 				errCase("device reported CLI error before configure"),
 				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "LoadOverride"},
 			},
-		})
-	}
-
-	exitCmds := profile.ExitConfig
-	if len(exitCmds) == 0 {
-		exitCmds = []string{"commit and-quit"}
-	}
-
-	states = append(states,
-		&chasm.State{
+		},
+		{
 			Name:     "LoadOverride",
 			CaseMode: chasm.CaseModeAny,
 			Cases: []*chasm.Case{
@@ -195,17 +178,28 @@ func buildJunosOverrideMachine(
 				},
 			},
 		},
-		&chasm.State{
+		{
 			Name:     "WaitLoaded",
 			CaseMode: chasm.CaseModeAny,
 			Cases: []*chasm.Case{
 				errCase("device reported CLI error during load override"),
-				{Regexp: sp.cfgRegex, Send: exitCmds[0] + "\n", Goto: "Commit"},
+				{Regexp: sp.cfgRegex, Send: profile.ExitConfig[0] + "\n", Goto: "Commit"},
 			},
 		},
-	)
-
-	states = append(states, buildCommitStates(exitCmds, postCommitPrompts.opRegex, errCase)...)
+		{
+			Name:     "Commit",
+			CaseMode: chasm.CaseModeAny,
+			Cases: []*chasm.Case{
+				errCase("device reported CLI error during commit"),
+				{
+					Regexp:           postCommitPrompts.opRegex,
+					SetResult:        chasm.ResultSuccess,
+					SetResultMessage: "literal restore completed",
+					Goto:             "End",
+				},
+			},
+		},
+	}
 
 	// Mark RestoreBody Secret: true so config secrets never enter Chasm History.Buffer.
 	vars := chasm.Variables{
@@ -232,49 +226,6 @@ func buildJunosOverrideMachine(
 		return nil, fmt.Errorf("restore_fsm_build_failed: %w", err)
 	}
 	return m, nil
-}
-
-func buildCommitStates(exitCmds []string, opRegex string, errCase func(string) *chasm.Case) []*chasm.State {
-	commitSuccess := &chasm.Case{
-		Regexp:           opRegex,
-		SetResult:        chasm.ResultSuccess,
-		SetResultMessage: "literal restore completed",
-		Goto:             "End",
-	}
-	if len(exitCmds) == 1 {
-		return []*chasm.State{
-			{
-				Name:     "Commit",
-				CaseMode: chasm.CaseModeAny,
-				Cases:    []*chasm.Case{errCase("device reported CLI error during commit"), commitSuccess},
-			},
-		}
-	}
-	out := make([]*chasm.State, 0, len(exitCmds))
-	for i := 1; i < len(exitCmds); i++ {
-		nextName := fmt.Sprintf("Commit%d", i+1)
-		if i == len(exitCmds)-1 {
-			nextName = "CommitDone"
-		}
-		curName := "Commit"
-		if i > 1 {
-			curName = fmt.Sprintf("Commit%d", i)
-		}
-		out = append(out, &chasm.State{
-			Name:     curName,
-			CaseMode: chasm.CaseModeAny,
-			Cases: []*chasm.Case{
-				errCase("device reported CLI error during commit"),
-				{Regexp: opRegex, Send: exitCmds[i] + "\n", Goto: nextName},
-			},
-		})
-	}
-	out = append(out, &chasm.State{
-		Name:     "CommitDone",
-		CaseMode: chasm.CaseModeAny,
-		Cases:    []*chasm.Case{errCase("device reported CLI error during commit"), commitSuccess},
-	})
-	return out
 }
 
 func failedRestoreResult(req commandRequest, hostKey string, err error, trace string, creds resolvedSecrets) executionResult {

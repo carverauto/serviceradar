@@ -452,6 +452,35 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
                %{device_uid: "sr:north-1", agent_id: "agent-north", operation: "backup"},
                opts
              )
+
+    # Without a custom target_matcher, CredentialResolver scopes SRQL queries to the target device_uid.
+    defmodule ScopedQueryStubResolver do
+      @moduledoc false
+      def resolve([%{query: q}], _opts) do
+        send(self(), {:srql_query, q})
+
+        {:ok,
+         [
+           %{
+             entity: "devices",
+             rows: [%{"uid" => "sr:east-1", "agent_id" => "agent-east"}]
+           }
+         ]}
+      end
+    end
+
+    scoped_rule = %{rule_config | target_query: "in:devices partition:lab"}
+
+    assert {:ok, %{rule_id: scoped_id}} =
+             CredentialResolver.resolve_for_target(
+               %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22, operation: "script"},
+               rules_loader: fn _ -> {:ok, [scoped_rule]} end,
+               secret_resolver: Keyword.fetch!(opts, :secret_resolver),
+               resolver: ScopedQueryStubResolver
+             )
+
+    assert scoped_id == scoped_rule.id
+    assert_received {:srql_query, "in:devices uid:\"sr:east-1\" partition:lab limit:1"}
   end
 
   test "ProfileScheduler.due?/2 honors enabled flag and cron window" do

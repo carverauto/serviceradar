@@ -11,7 +11,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher
   alias ServiceRadar.NetworkConfig.Revision
+  alias ServiceRadar.Repo
 
   @terminal_target_states [:completed, :failed, :rolled_back, :rollback_failed]
   @canary_failure_states [:failed, :rolled_back, :rollback_failed]
@@ -219,9 +221,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   def halt_on_canary_failure(execution, targets, current_target, actor) do
-    with :ok <- fail_pending_targets(targets, actor),
-         :ok <- maybe_finalize_execution(execution.id, actor, []) do
-      NcmExecutionTarget.get_by_id(current_target.id, actor: actor)
+    case Repo.transaction(fn ->
+           with :ok <- fail_pending_targets(targets, actor),
+                :ok <- finalize_execution_locked(execution.id, actor),
+                {:ok, reloaded} <- NcmExecutionTarget.get_by_id(current_target.id, actor: actor) do
+             reloaded
+           else
+             {:error, reason} -> Repo.rollback(reason)
+           end
+         end) do
+      {:ok, reloaded} -> {:ok, reloaded}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -263,26 +273,93 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
     NcmExecutionTarget.fail(target, %{last_error: "execution #{exec_state}"}, actor: actor)
   end
 
+  def rollback_eligible?(%NcmExecution{} = execution, %NcmExecutionTarget{} = target) do
+    execution.state in [:running, :paused] and
+      execution.rollback_on_failure == true and
+      is_binary(target.pre_revision_id) and
+      target.state in [:executing, :post_backup, :verifying]
+  end
+
+  def checkpoint_rollback(
+        %NcmExecution{} = execution,
+        %NcmExecutionTarget{} = target,
+        reason,
+        actor
+      ) do
+    rb_return = deterministic_return_id(target.execution_id, target.device_uid, :rolling_back, 1)
+    meta = target |> reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
+    next_run_at = if execution.state == :running, do: DateTime.utc_now()
+
+    NcmExecutionTarget.begin_rollback(
+      target,
+      %{
+        return_id: rb_return,
+        attempt_count: target.attempt_count + 1,
+        last_error: reason,
+        next_run_at: next_run_at,
+        metadata: meta
+      },
+      actor: actor
+    )
+  end
+
+  def settle_and_finalize(execution_id, actor, transition_fn)
+      when is_binary(execution_id) and is_function(transition_fn, 0) do
+    case Repo.transaction(fn ->
+           with {:ok, settled} <- transition_fn.(),
+                :ok <- finalize_execution_locked(execution_id, actor) do
+             settled
+           else
+             {:error, reason} -> Repo.rollback(reason)
+           end
+         end) do
+      {:ok, settled} -> {:ok, settled}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def terminate_target_failure(execution, target, error_msg, trace, actor, opts) do
-    attrs =
-      if is_binary(trace),
-        do: %{last_error: error_msg, redacted_trace: trace},
-        else: %{last_error: error_msg}
-
-    transition =
-      if target.state == :rolling_back do
-        NcmExecutionTarget.mark_rollback_failed(target, attrs, actor: actor)
-      else
-        NcmExecutionTarget.fail(target, attrs, actor: actor)
+    if rollback_eligible?(execution, target) do
+      with {:ok, rolling} <- checkpoint_rollback(execution, target, error_msg, actor) do
+        if execution.state == :running do
+          TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts)
+        else
+          {:ok, rolling}
+        end
       end
+    else
+      attrs =
+        if is_binary(trace),
+          do: %{last_error: error_msg, redacted_trace: trace},
+          else: %{last_error: error_msg}
 
-    with {:ok, failed} <- transition,
-         :ok <- maybe_finalize_execution(execution.id, actor, opts) do
-      {:ok, failed}
+      settle_and_finalize(execution.id, actor, fn ->
+        if target.state == :rolling_back do
+          NcmExecutionTarget.mark_rollback_failed(target, attrs, actor: actor)
+        else
+          NcmExecutionTarget.fail(target, attrs, actor: actor)
+        end
+      end)
     end
   end
 
   def maybe_finalize_execution(execution_id, actor, _opts) do
+    case Repo.transaction(fn ->
+           case finalize_execution_locked(execution_id, actor) do
+             :ok -> :ok
+             {:error, reason} -> Repo.rollback(reason)
+           end
+         end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp finalize_execution_locked(execution_id, actor) do
+    Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+      "ncm_exec:" <> execution_id
+    ])
+
     with {:ok, execution} <- NcmExecution.get_by_id(execution_id, actor: actor) do
       if execution.state in [:running, :paused] do
         finalize_active_execution(execution, actor)
