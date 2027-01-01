@@ -970,12 +970,24 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   describe "HTML alert inline chart and syslog context enrichment" do
     test "fetches the latest 60 observations for the exact indexed metric series without interleaving other interfaces",
          %{actor: actor} do
-      device_uid = "rtr-chart-#{System.unique_integer([:positive])}.example.net"
-      anchor = ~U[2026-11-01 12:00:00Z]
+      device = create_device!(actor, hostname: "rtr-chart.example.net", ip: "192.0.2.41")
+
+      %{id: id, now: now, alert: alert} =
+        planned_for_html!(
+          actor,
+          %{},
+          %{
+            title: "Interface breach",
+            source_type: :device,
+            device_uid: device.uid,
+            metric_name: "ifHCInOctets::ifindex:7",
+            threshold_value: 70.0
+          }
+        )
 
       # Insert 75 samples for ifindex:7 (values 1..75) and an interleaved series for ifindex:8 (9999)
       for idx <- 1..75 do
-        ts = DateTime.shift(anchor, second: -((75 - idx) * 30))
+        ts = DateTime.shift(alert.triggered_at, second: -((75 - idx) * 30))
 
         Repo.query!(
           """
@@ -985,23 +997,9 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
             ($1, 'gw-1', 'agent-1', 'ifHCInOctets::ifindex:7', 'snmp', $2, $3, 'octets', 'sk-if7', '{}'::jsonb),
             ($1, 'gw-1', 'agent-1', 'ifHCInOctets::ifindex:8', 'snmp', $2, 9999.0, 'octets', 'sk-if8', '{}'::jsonb)
           """,
-          [ts, device_uid, idx * 1.0]
+          [ts, device.uid, idx * 1.0]
         )
       end
-
-      %{id: id, now: now} =
-        planned_for_html!(
-          actor,
-          %{},
-          %{
-            title: "Interface breach",
-            source_type: :device,
-            device_uid: device_uid,
-            metric_name: "ifHCInOctets::ifindex:7",
-            threshold_value: 70.0,
-            triggered_at: anchor
-          }
-        )
 
       assert {:ok, :sent} =
                Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
@@ -1016,115 +1014,48 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
       refute html =~ "serviceradar-syslog-context"
     end
 
-    test "discloses syslog context only for opt-in channels on log/syslog alerts with at least one matching log line",
-         %{actor: actor} do
-      device_uid = "rtr-syslog-#{System.unique_integer([:positive])}.example.net"
-      anchor = ~U[2026-11-01 12:30:00Z]
+    for {source, opt_in, title, visible} <- [
+          {:device, false, "BGP reset", false},
+          {:device, true, "BGP reset", false},
+          {:event, true, "Unmatched OSPF flap", false},
+          {:event, true, "BGP reset", true}
+        ] do
+      test "syslog context for #{source} alert #{title} with opt-in #{opt_in}", %{actor: actor} do
+        device = create_device!(actor, hostname: "rtr-syslog.example.net", ip: "192.0.2.42")
+        config = if unquote(opt_in), do: %{"include_syslog_context" => true}, else: %{}
+        metadata = if unquote(source) == :event, do: %{"alert_class" => "syslog"}, else: %{}
 
-      Repo.query!(
-        """
-        INSERT INTO platform.logs (timestamp, body, attributes, resource_attributes)
-        VALUES
-          ($1, 'Secret internal auth token debug line', $3, '{}'::jsonb),
-          ($2, 'BGP reset on peer 198.51.100.1', $3, '{}'::jsonb)
-        """,
-        [
-          DateTime.shift(anchor, second: -20),
-          DateTime.shift(anchor, second: -5),
-          %{"device_uid" => device_uid}
-        ]
-      )
+        %{id: id, now: now, alert: alert} =
+          planned_for_html!(actor, config, %{
+            title: unquote(title),
+            source_type: unquote(source),
+            device_uid: device.uid,
+            metadata: metadata
+          })
 
-      # 1. Default HTML channel on metric alert -> ZERO logs disclosed
-      %{id: id_default, now: now1} =
-        planned_for_html!(
-          actor,
-          %{},
-          %{
-            title: "BGP reset",
-            source_type: :device,
-            device_uid: device_uid,
-            triggered_at: anchor
-          }
+        Repo.query!(
+          """
+          INSERT INTO platform.logs (timestamp, body, attributes, resource_attributes)
+          VALUES
+            ($1, 'Secret internal auth token debug line', $3, '{}'),
+            ($2, 'BGP reset on peer 198.51.100.1', '{}', $3)
+          """,
+          [
+            DateTime.shift(alert.triggered_at, second: -20),
+            DateTime.shift(alert.triggered_at, second: -5),
+            Jason.encode!(%{"device_uid" => device.uid})
+          ]
         )
 
-      assert {:ok, :sent} =
-               Dispatcher.deliver(id_default, actor: actor, now: now1, transport: StubTransport)
+        assert {:ok, :sent} =
+                 Dispatcher.deliver(id, actor: actor, now: now, transport: StubTransport)
 
-      [req1] = StubTransport.requests()
-      refute req1.payload["html"] =~ "serviceradar-syslog-context"
-      refute req1.payload["html"] =~ "Secret internal auth"
-
-      # 2. Opt-in channel on device/metric alert -> STILL zero logs disclosed
-      Process.delete(:stub_requests)
-
-      %{id: id_metric_optin, now: now2} =
-        planned_for_html!(
-          actor,
-          %{"include_syslog_context" => true},
-          %{
-            title: "BGP reset",
-            source_type: :device,
-            device_uid: device_uid,
-            triggered_at: anchor
-          }
-        )
-
-      assert {:ok, :sent} =
-               Dispatcher.deliver(id_metric_optin,
-                 actor: actor,
-                 now: now2,
-                 transport: StubTransport
-               )
-
-      [req2] = StubTransport.requests()
-      refute req2.payload["html"] =~ "serviceradar-syslog-context"
-
-      # 3. Opt-in channel on syslog/event alert with NO matching line -> ZERO unrelated logs disclosed
-      Process.delete(:stub_requests)
-
-      %{id: id_unmatched, now: now3} =
-        planned_for_html!(
-          actor,
-          %{"include_syslog_context" => true},
-          %{
-            title: "Unmatched OSPF flap",
-            source_type: :event,
-            device_uid: device_uid,
-            metadata: %{"alert_class" => "syslog"},
-            triggered_at: anchor
-          }
-        )
-
-      assert {:ok, :sent} =
-               Dispatcher.deliver(id_unmatched, actor: actor, now: now3, transport: StubTransport)
-
-      [req3] = StubTransport.requests()
-      refute req3.payload["html"] =~ "serviceradar-syslog-context"
-      refute req3.payload["html"] =~ "Secret internal auth"
-
-      # 4. Opt-in channel on syslog/event alert WITH matching line -> highlighted match context rendered
-      Process.delete(:stub_requests)
-
-      %{id: id_matched, now: now4} =
-        planned_for_html!(
-          actor,
-          %{"include_syslog_context" => true},
-          %{
-            title: "BGP reset",
-            source_type: :event,
-            device_uid: device_uid,
-            metadata: %{"alert_class" => "syslog"},
-            triggered_at: anchor
-          }
-        )
-
-      assert {:ok, :sent} =
-               Dispatcher.deliver(id_matched, actor: actor, now: now4, transport: StubTransport)
-
-      [req4] = StubTransport.requests()
-      assert req4.payload["html"] =~ "serviceradar-syslog-context"
-      assert req4.payload["html"] =~ "BGP reset on peer 198.51.100.1"
+        assert [request] = StubTransport.requests()
+        html = request.payload["html"]
+        assert html =~ "serviceradar-syslog-context" == unquote(visible)
+        assert html =~ "BGP reset on peer 198.51.100.1" == unquote(visible)
+        assert html =~ "Secret internal auth" == unquote(visible)
+      end
     end
   end
 

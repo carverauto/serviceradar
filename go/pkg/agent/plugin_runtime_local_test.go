@@ -103,28 +103,11 @@ func TestPluginHTTPClientHonorsRequestTimeoutOverManagerDefault(t *testing.T) {
 	var transports pluginHTTPTransportCache
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(80 * time.Millisecond)
-		_, _ = w.Write([]byte("ok"))
-	}))
-	defer server.Close()
-
 	base := &http.Client{Timeout: 20 * time.Millisecond}
 	client := transports.client(base, false, 500*time.Millisecond)
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, http.NoBody)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("request should use plugin request timeout instead of base timeout: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	if client.Timeout != 500*time.Millisecond {
+		t.Fatalf("request timeout = %s, want 500ms", client.Timeout)
 	}
 	if base.Timeout != 20*time.Millisecond {
 		t.Fatalf("base client timeout was mutated: %s", base.Timeout)

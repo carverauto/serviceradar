@@ -2677,7 +2677,10 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           sql = """
           SELECT timestamp, COALESCE(body, '')
           FROM platform.logs
-          WHERE (attributes->>'device_uid' = $1 OR resource_attributes->>'device_uid' = $1)
+          WHERE (
+            CASE WHEN attributes IS JSON OBJECT THEN attributes::jsonb->>'device_uid' END = $1
+            OR CASE WHEN resource_attributes IS JSON OBJECT THEN resource_attributes::jsonb->>'device_uid' END = $1
+          )
             AND timestamp >= $2
             AND timestamp <= $3
           ORDER BY timestamp DESC

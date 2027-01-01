@@ -200,8 +200,9 @@ func (h *harness) testRedeliveryAfterLedgerRollback(t *testing.T) {
 
 	storedSeq := h.requireOneStoredStateEdgePayload(t, fx3.RecordBytes)
 	heldFloor := h.edgeRecordAckFloor(t)
-	held := h.snapshotFixtureRows(t, fx3, spoolID)
-	h.releaseIngestProbe(t, fx3.EventID, probeBeforeCommit, 2)
+	// Release in the same RPC so the open transaction need not survive
+	// another release CLI startup after we have observed the rows.
+	held := h.snapshotFixtureRowsThen(t, fx3, spoolID, releaseProbeExpr(fx3.EventID, probeBeforeCommit, 2))
 
 	if heldFloor >= storedSeq {
 		t.Errorf("durable ack floor %d reached stream sequence %d before any delivery committed; Core's StateConsumer acknowledged a rolled-back message", heldFloor, storedSeq)

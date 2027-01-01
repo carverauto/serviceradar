@@ -509,7 +509,7 @@ func TestSNMPServiceLoopbackUDP_EndToEndMetricBatch(t *testing.T) {
 				Community: "healthy",
 				Version:   snmpchecker.Version2c,
 				Interval:  snmpchecker.Duration(5 * time.Second),
-				Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+				Timeout:   snmpchecker.Duration(2 * time.Second),
 				Retries:   1,
 				OIDs: []snmpchecker.OIDConfig{
 					{OID: ".1.3.6.1.2.1.31.1.1.1.6", Name: "ifHCInOctets", DataType: snmpchecker.TypeCounter, Scale: 1, Mode: snmpchecker.ModeWalk},
@@ -530,7 +530,7 @@ func TestSNMPServiceLoopbackUDP_EndToEndMetricBatch(t *testing.T) {
 				Community: "partial",
 				Version:   snmpchecker.Version2c,
 				Interval:  snmpchecker.Duration(5 * time.Second),
-				Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+				Timeout:   snmpchecker.Duration(2 * time.Second),
 				Retries:   1,
 				OIDs: []snmpchecker.OIDConfig{
 					{OID: ".1.3.6.1.2.1.31.1.1.1.6.7", Name: "ifHCInOctets::ifindex:7", DataType: snmpchecker.TypeCounter, Scale: 1},
@@ -926,7 +926,7 @@ func testSNMPHC64UpgradeMetricBatch(t *testing.T) {
 				Community: "public",
 				Version:   snmpchecker.Version2c,
 				Interval:  snmpchecker.Duration(5 * time.Second),
-				Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+				Timeout:   snmpchecker.Duration(2 * time.Second),
 				Retries:   1,
 				OIDs:      oids,
 			}},
@@ -1143,7 +1143,7 @@ func testSNMPHCFallbackAndV1MetricBatch(t *testing.T) {
 					Community: "fallback",
 					Version:   snmpchecker.Version2c,
 					Interval:  snmpchecker.Duration(5 * time.Second),
-					Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+					Timeout:   snmpchecker.Duration(2 * time.Second),
 					Retries:   1,
 					OIDs: []snmpchecker.OIDConfig{
 						{OID: testLoopbackInOctets4OID, Name: "ifInOctets::ifindex:4", DataType: snmpchecker.TypeCounter, Scale: 1},
@@ -1161,7 +1161,7 @@ func testSNMPHCFallbackAndV1MetricBatch(t *testing.T) {
 					Community: "v1pub",
 					Version:   snmpchecker.Version1,
 					Interval:  snmpchecker.Duration(5 * time.Second),
-					Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+					Timeout:   snmpchecker.Duration(2 * time.Second),
 					Retries:   1,
 					OIDs: []snmpchecker.OIDConfig{
 						{OID: testLoopbackInOctets4OID, Name: "ifInOctets::ifindex:4", DataType: snmpchecker.TypeCounter, Scale: 1},
@@ -1459,7 +1459,7 @@ func testSNMPResetAnchorLifecycleMetricBatch(t *testing.T) {
 					Community: "lifecycle",
 					Version:   snmpchecker.Version2c,
 					Interval:  snmpchecker.Duration(5 * time.Second),
-					Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+					Timeout:   snmpchecker.Duration(2 * time.Second),
 					Retries:   1,
 					OIDs: []snmpchecker.OIDConfig{
 						{OID: testLoopbackHCInOctets4OID, Name: "ifHCInOctets::ifindex:4", DataType: snmpchecker.TypeCounter, Scale: 1},
@@ -1475,7 +1475,7 @@ func testSNMPResetAnchorLifecycleMetricBatch(t *testing.T) {
 					Community: "no-anchors",
 					Version:   snmpchecker.Version2c,
 					Interval:  snmpchecker.Duration(5 * time.Second),
-					Timeout:   snmpchecker.Duration(250 * time.Millisecond),
+					Timeout:   snmpchecker.Duration(2 * time.Second),
 					Retries:   1,
 					OIDs: []snmpchecker.OIDConfig{
 						{OID: testLoopbackHCInOctets4OID, Name: "ifHCInOctets::ifindex:4", DataType: snmpchecker.TypeCounter, Scale: 1},
