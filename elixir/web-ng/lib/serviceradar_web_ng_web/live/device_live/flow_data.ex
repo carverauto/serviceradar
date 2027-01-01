@@ -491,26 +491,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowData do
 
   defp cheap_flow_presence(device_uid) when is_binary(device_uid) and device_uid != "" do
     with {:ok, ips} <- device_flow_ips(device_uid),
-         {:ok, samplers} <- device_flow_samplers(device_uid),
-         {:ok, ip_hit} <- any_present?(ips, &flow_seen_for_ip?/1),
-         {:ok, sampler_hit} <- any_present?(samplers, &flow_seen_for_sampler?/1) do
-      {:ok, ip_hit or sampler_hit}
+         {:ok, samplers} <- device_flow_samplers(device_uid) do
+      flows_seen_for_any?(ips, samplers)
     end
   rescue
     _ -> :error
   end
 
   defp cheap_flow_presence(_device_uid), do: {:ok, false}
-
-  defp any_present?([], _fun), do: {:ok, false}
-
-  defp any_present?([value | rest], fun) do
-    case fun.(value) do
-      {:ok, true} -> {:ok, true}
-      {:ok, false} -> any_present?(rest, fun)
-      :error -> :error
-    end
-  end
 
   defp device_flow_ips(device_uid) do
     case Repo.query(
@@ -555,20 +543,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowData do
   # Flows are warehouse-only: with StarRocks the probe reads the warehouse;
   # without it `Readers` refuses CNPG and the probe reports no flows, matching the
   # empty Flows tab the SRQL `in:flows` fallback renders.
-  defp flow_seen_for_ip?(ip) do
+  defp flows_seen_for_any?([], []), do: {:ok, false}
+
+  defp flows_seen_for_any?(ips, samplers) do
     case Readers.backend(:flows) do
       :starrocks ->
-        ip |> FlowConsumers.seen_for_ip?(flow_probe_since()) |> probe_result()
-
-      {:error, :starrocks_required} ->
-        {:ok, false}
-    end
-  end
-
-  defp flow_seen_for_sampler?(sampler) do
-    case Readers.backend(:flows) do
-      :starrocks ->
-        sampler |> FlowConsumers.seen_for_sampler?(flow_probe_since()) |> probe_result()
+        ips |> FlowConsumers.seen_for_any?(samplers, flow_probe_since()) |> probe_result()
 
       {:error, :starrocks_required} ->
         {:ok, false}

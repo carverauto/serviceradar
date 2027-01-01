@@ -4,12 +4,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData do
   translated SNMP traps for the Device Details `SNMP Traps` tab.
   """
 
+  alias ServiceRadar.Analytics.StarRocks.LogEventConsumers
+  alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Repo
   alias ServiceRadar.SNMP.MibTranslator
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
 
   require Logger
 
   @snmp_services ~w(snmp snmp-trap trapd)
+  @max_srql_list_values 200
 
   @doc "Returns true when a log row represents an SNMP trap."
   @spec snmp_trap_row?(term()) :: boolean()
@@ -90,10 +94,93 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData do
   @doc "Lightweight presence probe for showing the `SNMP Traps` tab."
   @spec has_snmp_traps?(module(), String.t(), term(), [term()]) :: boolean()
   def has_snmp_traps?(srql_module, device_uid, scope, identities \\ []) do
+    case cheap_snmp_trap_presence(device_uid, identities) do
+      {:ok, present} -> present
+      :error -> srql_has_snmp_traps?(srql_module, device_uid, scope, identities)
+    end
+  end
+
+  defp cheap_snmp_trap_presence(device_uid, identities) when is_binary(device_uid) and device_uid != "" do
+    case Readers.backend(:logs) do
+      :starrocks ->
+        with {:ok, {db_ips, hostnames}} <- device_log_identities(device_uid) do
+          extra_ips = identities |> normalize_identities() |> Enum.filter(&ip_identity?/1)
+          ips = Enum.uniq(db_ips ++ extra_ips)
+
+          case LogEventConsumers.snmp_traps_present?(ips, hostnames, snmp_trap_probe_since()) do
+            {:ok, present} when is_boolean(present) -> {:ok, present}
+            {:error, _reason} -> :error
+          end
+        end
+
+      _ ->
+        :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp cheap_snmp_trap_presence(_device_uid, _identities), do: {:ok, false}
+
+  defp device_log_identities(device_uid) do
+    case Repo.query(
+           """
+           SELECT 'ip' AS kind, d.ip AS val
+           FROM platform.ocsf_devices d
+           WHERE (d.uid = $1 OR d.uid_alt = $1) AND d.ip IS NOT NULL AND d.ip <> ''
+           UNION
+           SELECT 'ip', di.identifier_value
+           FROM platform.device_identifiers di
+           WHERE di.device_id = $1
+             AND di.identifier_type = 'ip'
+             AND di.identifier_value IS NOT NULL
+             AND di.identifier_value <> ''
+           UNION
+           SELECT 'ip', unnest(di_if.ip_addresses)
+           FROM platform.discovered_interfaces di_if
+           WHERE di_if.device_id = $1
+           UNION
+           SELECT 'ip', di_if.device_ip
+           FROM platform.discovered_interfaces di_if
+           WHERE di_if.device_id = $1
+             AND di_if.device_ip IS NOT NULL
+             AND di_if.device_ip <> ''
+           UNION
+           SELECT 'hostname', d.hostname
+           FROM platform.ocsf_devices d
+           WHERE (d.uid = $1 OR d.uid_alt = $1) AND d.hostname IS NOT NULL AND d.hostname <> ''
+           UNION
+           SELECT 'hostname', di.identifier_value
+           FROM platform.device_identifiers di
+           WHERE di.device_id = $1
+             AND di.identifier_type = 'hostname'
+             AND di.identifier_value IS NOT NULL
+             AND di.identifier_value <> ''
+           """,
+           [device_uid]
+         ) do
+      {:ok, %{rows: rows}} ->
+        {ips, hostnames} =
+          Enum.reduce(rows, {[], []}, fn
+            ["ip", value], {ip_acc, host_acc} when is_binary(value) -> {[value | ip_acc], host_acc}
+            ["hostname", value], {ip_acc, host_acc} when is_binary(value) -> {ip_acc, [value | host_acc]}
+            _other, acc -> acc
+          end)
+
+        {:ok, {Enum.uniq(ips), Enum.uniq(hostnames)}}
+
+      {:error, _reason} ->
+        :error
+    end
+  end
+
+  defp snmp_trap_probe_since, do: DateTime.shift(DateTime.utc_now(), day: -1)
+
+  defp srql_has_snmp_traps?(srql_module, device_uid, scope, identities) do
     opts = %{scope: scope, limit: 1}
 
     device_uid
-    |> snmp_trap_queries(identities)
+    |> snmp_trap_probe_queries(identities)
     |> Enum.any?(fn query ->
       case query_page(srql_module, query, opts) do
         {:ok, [_ | _], _pagination} -> true
@@ -102,6 +189,27 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData do
     end)
   rescue
     _ -> false
+  end
+
+  defp snmp_trap_probe_queries(device_uid, identities) do
+    ip_queries =
+      identities
+      |> normalize_identities()
+      |> Enum.filter(&ip_identity?/1)
+      |> Enum.chunk_every(@max_srql_list_values)
+      |> Enum.map(fn
+        [ip] ->
+          ~s(in:logs source:snmp source_ip:"#{QueryData.escape_value(ip)}" time:last_24h limit:1)
+
+        ips ->
+          list = Enum.map_join(ips, ",", fn ip -> ~s("#{QueryData.escape_value(ip)}") end)
+          "in:logs source:snmp source_ip:(#{list}) time:last_24h limit:1"
+      end)
+
+    device_query =
+      ~s(in:logs source:snmp device_id:"#{QueryData.escape_value(device_uid)}" time:last_24h limit:1)
+
+    Enum.uniq(ip_queries ++ [device_query])
   end
 
   @doc "Normalizes device IP/hostname/name identities for SRQL log/trap lookups."
