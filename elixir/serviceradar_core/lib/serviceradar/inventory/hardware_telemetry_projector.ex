@@ -485,7 +485,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
             {class, default_unit} = sensor_class_from_code(parse_int(s[:type]))
             unit = blank_to_nil(s[:unit]) || default_unit
             val = scale_entity_sensor(raw, scale, prec)
-            {thresholds, eval_flags} = resolve_cisco_sensor_thresholds(s[:thresholds] || %{}, scale, prec)
+
+            {thresholds, eval_flags} =
+              resolve_cisco_sensor_thresholds(s[:thresholds] || %{}, scale, prec)
+
             base_status = sensor_status_from_code(parse_int(s[:status]))
 
             [

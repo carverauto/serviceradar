@@ -351,12 +351,24 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       assert summary_html =~ "KEV:1"
       assert summary_html =~ "EPSS 85.0%"
       assert summary_html =~ "4"
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Acritical)
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Ahigh)
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Amedium)
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Alow)
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+kev%3Atrue)
-      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+sort%3Aepss_score%3Adesc)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Acritical)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Ahigh)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Amedium)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Alow)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+kev%3Atrue)
+
+      assert summary_html =~
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+sort%3Aepss_score%3Adesc)
 
       unavailable_html =
         render_component(&HardwareHealthComponents.overview_summary_strip/1,

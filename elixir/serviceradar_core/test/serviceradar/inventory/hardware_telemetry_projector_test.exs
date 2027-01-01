@@ -304,8 +304,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
 
   test "projects Cisco entity sensor thresholds and escalates status on both OID and envelope paths" do
     cisco_template =
-      ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors.seeded()
-      |> Enum.find(&(&1.vendor == "Cisco"))
+      Enum.find(
+        ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors.seeded(),
+        &(&1.vendor == "Cisco")
+      )
 
     cisco_oids = Enum.map(cisco_template.oids, & &1.oid)
     assert ".1.3.6.1.4.1.9.9.91.1.2.1.1.2" in cisco_oids
@@ -315,17 +317,61 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
 
     rows = [
       # Direct Cisco SNMP OID walk: 78.5 C with operStatus=1 (ok), high_warn=65.0 C, high_alarm=75.0 C
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.1.201", "raw_value" => "8"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.2.201", "raw_value" => "9"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.3.201", "raw_value" => "1"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.4.201", "raw_value" => "785"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.5.201", "raw_value" => "1"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.1", "raw_value" => "10"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.1", "raw_value" => "4"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.1", "raw_value" => "650"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.2", "raw_value" => "30"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.2", "raw_value" => "4"}},
-      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.2", "raw_value" => "750"}},
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.1.201", "raw_value" => "8"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.2.201", "raw_value" => "9"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.3.201", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.4.201", "raw_value" => "785"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.5.201", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.1", "raw_value" => "10"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.1", "raw_value" => "4"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.1", "raw_value" => "650"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.2", "raw_value" => "30"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.2", "raw_value" => "4"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.2", "raw_value" => "750"}
+      },
       # Mapper envelope path: 68.0 C with oper status "ok" and high_warn=65.0, high_alarm=75.0
       %{
         device_id: "sr:leaf-lon1-01",
