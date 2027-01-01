@@ -492,7 +492,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         AND (
           family(tc.net) = 6
           OR masklen(tc.net) >= 31
-          OR (ip_addr::inet <> network(tc.net)::inet AND ip_addr::inet <> broadcast(tc.net)::inet)
+          OR host(ip_addr::inet) NOT IN (host(network(tc.net)), host(broadcast(tc.net)))
         )
     ),
     iface_ips AS (
@@ -509,7 +509,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
        AND (
          family(tc.net) = 6
          OR masklen(tc.net) >= 31
-         OR (a.ip_address::inet <> network(tc.net)::inet AND a.ip_address::inet <> broadcast(tc.net)::inet)
+         OR host(a.ip_address::inet) NOT IN (host(network(tc.net)), host(broadcast(tc.net)))
        )
     ),
     arp_ips AS (
@@ -535,7 +535,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
        AND (
          family(tc.net) = 6
          OR masklen(tc.net) >= 31
-         OR (r.ip::inet <> network(tc.net)::inet AND r.ip::inet <> broadcast(tc.net)::inet)
+         OR host(r.ip::inet) NOT IN (host(network(tc.net)), host(broadcast(tc.net)))
        )
     ),
     observed_ips AS (
