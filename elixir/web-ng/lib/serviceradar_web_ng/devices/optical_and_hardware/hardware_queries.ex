@@ -213,26 +213,49 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware.HardwareQueries do
     end
   end
 
+  @doc "Resolves `uptime_seconds` and `last_reboot_at` from a device record, falling back to `metadata[\"uptime\"]`."
+  @spec resolve_device_uptime(map()) :: {number() | nil, DateTime.t() | nil}
+  def resolve_device_uptime(device) when is_map(device) do
+    metadata = Map.get(device, :metadata) || %{}
+
+    {uptime_seconds, observed_at} =
+      case Map.get(device, :uptime_seconds) do
+        seconds when is_number(seconds) and seconds >= 0 ->
+          {seconds, Map.get(device, :last_seen_time)}
+
+        _ ->
+          fallback_observed_at =
+            case Support.parse_dt(metadata["discovery_time"] || metadata[:discovery_time]) do
+              {:ok, dt} -> dt
+              :error -> Map.get(device, :last_seen_time)
+            end
+
+          {OpticalHealth.uptime_seconds_from_metadata(metadata), fallback_observed_at}
+      end
+
+    reboot =
+      cond do
+        match?(%DateTime{}, Map.get(device, :last_reboot_at)) ->
+          device.last_reboot_at
+
+        is_number(uptime_seconds) and match?(%DateTime{}, observed_at) ->
+          OpticalHealth.compute_last_reboot_at(uptime_seconds, observed_at)
+
+        true ->
+          nil
+      end
+
+    {uptime_seconds, reboot}
+  end
+
   defp load_device_uptime(scope, device_uid) do
     Device
     |> Ash.Query.filter(uid == ^device_uid)
-    |> Ash.Query.select([:uid, :uptime_seconds, :last_reboot_at, :last_seen_time])
+    |> Ash.Query.select([:uid, :uptime_seconds, :last_reboot_at, :last_seen_time, :metadata])
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, %Device{} = device} ->
-        reboot =
-          cond do
-            device.last_reboot_at ->
-              device.last_reboot_at
-
-            is_number(device.uptime_seconds) and match?(%DateTime{}, device.last_seen_time) ->
-              OpticalHealth.compute_last_reboot_at(device.uptime_seconds, device.last_seen_time)
-
-            true ->
-              nil
-          end
-
-        {device.uptime_seconds, reboot}
+        resolve_device_uptime(device)
 
       _ ->
         {nil, nil}

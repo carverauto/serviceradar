@@ -55,6 +55,60 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
   def compute_last_reboot_at(_, _), do: nil
 
   @doc """
+  Derives `uptime_seconds` from fallback device metadata (`"uptime"` / `:uptime`).
+
+  SNMP mapper records `metadata["uptime"]` as `TimeTicks` (centiseconds = 1/100th
+  second), so values are converted with `div(ticks, 100)`. MikroTik API discovery
+  records seconds directly (`source: "mikrotik-api"` without SNMP identifiers),
+  matching `go/pkg/agent/mapper_service.go`.
+  """
+  @spec uptime_seconds_from_metadata(map() | nil) :: non_neg_integer() | nil
+  def uptime_seconds_from_metadata(metadata) when is_map(metadata) do
+    raw = Map.get(metadata, "uptime") || Map.get(metadata, :uptime)
+
+    case parse_non_neg_integer(raw) do
+      nil ->
+        nil
+
+      value ->
+        if mikrotik_api_seconds?(metadata), do: value, else: div(value, 100)
+    end
+  end
+
+  def uptime_seconds_from_metadata(_), do: nil
+
+  defp mikrotik_api_seconds?(metadata) do
+    source = Map.get(metadata, "source") || Map.get(metadata, :source)
+    sys_object_id = Map.get(metadata, "sys_object_id") || Map.get(metadata, :sys_object_id)
+
+    snmp_fingerprint =
+      Map.get(metadata, "snmp_fingerprint") || Map.get(metadata, :snmp_fingerprint)
+
+    source == "mikrotik-api" and blank_value?(sys_object_id) and
+      empty_map_or_nil?(snmp_fingerprint)
+  end
+
+  defp blank_value?(nil), do: true
+  defp blank_value?(value) when is_binary(value), do: String.trim(value) == ""
+  defp blank_value?(_), do: false
+
+  defp empty_map_or_nil?(nil), do: true
+  defp empty_map_or_nil?(map) when is_map(map), do: map_size(map) == 0
+  defp empty_map_or_nil?(_), do: false
+
+  defp parse_non_neg_integer(v) when is_integer(v) and v >= 0, do: v
+  defp parse_non_neg_integer(v) when is_float(v) and v >= 0, do: trunc(v)
+
+  defp parse_non_neg_integer(v) when is_binary(v) do
+    case Integer.parse(String.trim(v)) do
+      {n, ""} when n >= 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp parse_non_neg_integer(_), do: nil
+
+  @doc """
   Evaluates a single transceiver attribute map (with optional multi-lane
   `lane_readings`) and returns canonical `health`, `rx_margin_db`,
   `tx_margin_db`, independent directional `<3 dB` flags, and per-lane rollups.

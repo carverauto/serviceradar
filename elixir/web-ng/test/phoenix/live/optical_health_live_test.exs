@@ -116,6 +116,51 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       assert summary.max_epss_score == 0.85
       assert summary.high_epss == 1
     end
+
+    test "resolves device uptime with explicit uptime_seconds winning over metadata uptime fallback" do
+      alias ServiceRadarWebNG.Devices.OpticalAndHardware.HardwareQueries
+
+      discovery_time = ~U[2026-12-31 10:00:00Z]
+      last_seen_time = ~U[2026-12-31 12:00:00Z]
+
+      # Explicit uptime_seconds wins and uses last_seen_time for reboot derivation.
+      assert HardwareQueries.resolve_device_uptime(%{
+               uptime_seconds: 3600,
+               last_reboot_at: nil,
+               last_seen_time: last_seen_time,
+               metadata: %{
+                 "uptime" => "15701732",
+                 "discovery_time" => DateTime.to_iso8601(discovery_time)
+               }
+             }) == {3600, ~U[2026-12-31 11:00:00Z]}
+
+      # Fallback converts SNMP timeticks and prefers parseable metadata discovery_time.
+      assert HardwareQueries.resolve_device_uptime(%{
+               uptime_seconds: nil,
+               last_reboot_at: nil,
+               last_seen_time: last_seen_time,
+               metadata: %{
+                 "uptime" => "15701732",
+                 "discovery_time" => DateTime.to_iso8601(discovery_time)
+               }
+             }) == {157_017, DateTime.shift(discovery_time, second: -157_017)}
+
+      # Unparseable discovery_time falls back to last_seen_time.
+      assert HardwareQueries.resolve_device_uptime(%{
+               uptime_seconds: nil,
+               last_reboot_at: nil,
+               last_seen_time: last_seen_time,
+               metadata: %{"uptime" => "9006100", "discovery_time" => "not-a-timestamp"}
+             }) == {90_061, DateTime.shift(last_seen_time, second: -90_061)}
+
+      # Invalid or negative metadata uptime returns {nil, nil}.
+      assert HardwareQueries.resolve_device_uptime(%{
+               uptime_seconds: nil,
+               last_reboot_at: nil,
+               last_seen_time: last_seen_time,
+               metadata: %{"uptime" => "-100"}
+             }) == {nil, nil}
+    end
   end
 
   describe "Availability heatmap preceding transition, pagination, and error propagation" do
