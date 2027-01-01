@@ -374,7 +374,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     phase_attempt = get_in(target.metadata || %{}, ["phase_attempt"]) || 0
     already_dispatched? = get_in(target.metadata || %{}, ["dispatched_return_id"]) == return_id
     now = DateTime.utc_now()
-    active_deadline = if already_dispatched?, do: parse_attempt_deadline(target.metadata), else: nil
+    active_deadline = if already_dispatched?, do: parse_attempt_deadline(target.metadata)
 
     with {:ok, fresh_execution} <- NcmExecution.get_by_id(execution.id, actor: actor) do
       cond do
@@ -394,7 +394,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             opts
           )
 
-        not is_nil(active_deadline) and DateTime.compare(now, active_deadline) == :lt ->
+        not is_nil(active_deadline) and DateTime.before?(now, active_deadline) ->
           reschedule_to_deadline(target, active_deadline, actor)
 
         phase_attempt >= @max_dispatch_attempts ->
@@ -503,7 +503,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
   defp parse_attempt_deadline(_), do: nil
 
-  defp reschedule_to_deadline(%NcmExecutionTarget{next_run_at: next_run_at} = target, deadline, actor) do
+  defp reschedule_to_deadline(
+         %NcmExecutionTarget{next_run_at: next_run_at} = target,
+         deadline,
+         actor
+       ) do
     if not is_nil(next_run_at) and DateTime.compare(next_run_at, deadline) != :lt do
       {:ok, target}
     else

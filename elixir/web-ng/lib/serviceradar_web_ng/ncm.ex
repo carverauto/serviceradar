@@ -507,18 +507,15 @@ defmodule ServiceRadarWebNG.Ncm do
   defp validate_kind_boolean_option(kind, opt, _val, false, _invalid_err),
     do: {:error, {:unsupported_option_for_kind, kind, opt}}
 
-  defp validate_kind_boolean_option(_kind, _opt, val, true, _invalid_err) when is_boolean(val),
-    do: :ok
+  defp validate_kind_boolean_option(_kind, _opt, val, true, _invalid_err) when is_boolean(val), do: :ok
 
-  defp validate_kind_boolean_option(_kind, _opt, _val, true, invalid_err),
-    do: {:error, invalid_err}
+  defp validate_kind_boolean_option(_kind, _opt, _val, true, invalid_err), do: {:error, invalid_err}
 
   defp validate_kind_config_kind(_kind, nil), do: {:ok, nil}
 
   defp validate_kind_config_kind(:backup, v), do: validate_config_kind_param(v)
 
-  defp validate_kind_config_kind(kind, _v),
-    do: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
+  defp validate_kind_config_kind(kind, _v), do: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
 
   defp maybe_put_config_kind_metadata(attrs, nil), do: attrs
 

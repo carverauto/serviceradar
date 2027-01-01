@@ -35,6 +35,8 @@ var (
 
 const (
 	vendorJunos                  = "juniper_junos"
+	vendorRouterOS               = "mikrotik_routeros"
+	vendorVyOS                   = "vyos"
 	restoreModeInlineOverride    = "inline_override"
 	restoreModeStagedFileReplace = "staged_file_replace"
 	restoreModeUnsupported       = "unsupported"
@@ -119,11 +121,11 @@ func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
 
 func promptLineRegexForVendor(vendorSyntax string, p vendorProfile) (*regexp.Regexp, error) {
 	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
-	case "mikrotik_routeros":
+	case vendorRouterOS:
 		return regexp.MustCompile(`^\[[^\]]+\]\s*>\s*$`), nil
 	case vendorJunos:
 		return regexp.MustCompile(`^\S+[>#%]\s*$`), nil
-	case "vyos":
+	case vendorVyOS:
 		return regexp.MustCompile(`^\S+[$#]\s*$`), nil
 	default:
 		if p.PromptRegex != "" {
@@ -141,7 +143,7 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 
 	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
 	switch key {
-	case "mikrotik_routeros":
+	case vendorRouterOS:
 		anchored := `(?m)^` + regexp.QuoteMeta(trimmed) + `\s*$`
 		return sessionPrompts{opRegex: anchored, cfgRegex: anchored}
 	case vendorJunos:
@@ -154,7 +156,7 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 			opRegex:  `(?m)^` + q + `[>#%]\s*$`,
 			cfgRegex: `(?m)^` + q + `#\s*$`,
 		}
-	case "vyos":
+	case vendorVyOS:
 		prefix := strings.TrimRight(trimmed, "$#")
 		if prefix == "" {
 			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
@@ -179,7 +181,7 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 
 func mutationSessionPrompts(vendorSyntax string, p vendorProfile) sessionPrompts {
 	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
-	case "mikrotik_routeros":
+	case vendorRouterOS:
 		const routerosPrompt = `(?m)^\[[^\]]+\]\s*>\s*$`
 		return sessionPrompts{opRegex: routerosPrompt, cfgRegex: routerosPrompt}
 	case vendorJunos:
@@ -187,7 +189,7 @@ func mutationSessionPrompts(vendorSyntax string, p vendorProfile) sessionPrompts
 			opRegex:  `(?m)^[^\s>#%]+[>#%]\s*$`,
 			cfgRegex: `(?m)^[^\s#]+#\s*$`,
 		}
-	case "vyos":
+	case vendorVyOS:
 		return sessionPrompts{
 			opRegex:  `(?m)^[^\s$#]+[$#]\s*$`,
 			cfgRegex: `(?m)^[^\s#]+#\s*$`,

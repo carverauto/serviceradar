@@ -66,7 +66,9 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   def supported_vendors, do: @supported_vendors
 
   @spec normalize_vendor(term()) :: String.t() | term()
-  def normalize_vendor(vendor) when is_binary(vendor), do: vendor |> String.trim() |> String.downcase()
+  def normalize_vendor(vendor) when is_binary(vendor),
+    do: vendor |> String.trim() |> String.downcase()
+
   def normalize_vendor(other), do: other
 
   @spec normalize_vendor_list(term()) :: list() | term()

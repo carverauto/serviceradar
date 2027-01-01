@@ -52,6 +52,7 @@ var (
 
 const (
 	testDisablePaging = "terminal length 0"
+	testEndCommand    = "end"
 	testShowRunning   = "show running-config"
 	testSucceeded     = "succeeded"
 	testFailed        = "failed"
@@ -342,7 +343,7 @@ func TestCommandScriptCSequenceAndTraceBodyRedaction(t *testing.T) {
 				_, _ = io.WriteString(out, "rtr01(config-if)#\n")
 			case "description Uplink-synth-bgp-md5":
 				_, _ = io.WriteString(out, "Applied synth-bgp-md5\nrtr01(config-if)#\n")
-			case "end":
+			case testEndCommand:
 				_, _ = io.WriteString(out, "rtr01#\n")
 			}
 		}), nil
@@ -368,7 +369,7 @@ func TestCommandScriptCSequenceAndTraceBodyRedaction(t *testing.T) {
 	if res.Status != testSucceeded {
 		t.Fatalf("script failed: %s", res.Error)
 	}
-	if len(seen) != 4 || seen[1] != "interface GigabitEthernet0/1" || seen[3] != "end" {
+	if len(seen) != 4 || seen[1] != "interface GigabitEthernet0/1" || seen[3] != testEndCommand {
 		t.Fatalf("unexpected C_SEQUENCE command order: %v", seen)
 	}
 	if strings.Contains(res.TraceRedacted, "synth-bgp-md5") || strings.Contains(res.Body, "synth-bgp-md5") {
@@ -1347,7 +1348,7 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"(config)#\n")
 			case trimmed == "interface Loopback0":
 				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"(config-if)#\n")
-			case trimmed == "end":
+			case trimmed == testEndCommand:
 				inConfig = false
 				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"#\n")
 			}

@@ -486,7 +486,11 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
       metadata: %{"timeout_seconds" => 600, "template_snapshot" => %{"timeout_seconds" => 600}}
     }
 
-    script_target = %NcmExecutionTarget{state: :executing, metadata: %{"expected_operation" => "script"}}
+    script_target = %NcmExecutionTarget{
+      state: :executing,
+      metadata: %{"expected_operation" => "script"}
+    }
+
     assert Orchestrator.effective_timeout_seconds(script_exec, script_target) == 600
     assert Orchestrator.dispatch_window_seconds(600) == 660
     assert Orchestrator.dispatch_window_seconds(30) == 120
@@ -499,6 +503,9 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
            ]
 
     assert ExecutionKindPermission.required_permissions(:backup, false) == ["ncm.diagnostics.run"]
-    assert ExecutionKindPermission.required_permissions(:restore, false) == ["ncm.configs.restore"]
+
+    assert ExecutionKindPermission.required_permissions(:restore, false) == [
+             "ncm.configs.restore"
+           ]
   end
 end
