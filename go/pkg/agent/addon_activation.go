@@ -964,9 +964,11 @@ func isGzipArtifact(data []byte) bool {
 
 // extractAddonTarball extracts a gzip tarball pushed-artifact into versionDir. Every
 // entry MUST be a regular file named as a single safe path segment (no directories,
-// symlinks, hardlinks, or "../" traversal); the add-on binary (binName) is written
-// executable, all other files 0644. The binary must be present. Entry count and sizes
-// are bounded to guard against a decompression bomb in a malformed/hostile artifact.
+// symlinks, hardlinks, or "../" traversal); the add-on binary (binName) and any entry
+// with executable bits set in its tar header are written 0755 (stripping setuid,
+// setgid, sticky, and world-writable bits), all other files 0644. The binary must be
+// present. Entry count and sizes are bounded to guard against a decompression bomb in
+// a malformed/hostile artifact.
 func extractAddonTarball(versionDir string, data []byte, binName string) error {
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
@@ -1022,6 +1024,8 @@ func extractAddonTarball(versionDir string, data []byte, binName string) error {
 		if hdr.Name == binName {
 			mode = addonBinaryMode
 			sawBinary = true
+		} else if hdr.Mode&0o111 != 0 {
+			mode = addonBinaryMode
 		}
 		if err := writeAddonFileAtomic(filepath.Join(versionDir, hdr.Name), content, mode); err != nil {
 			return err

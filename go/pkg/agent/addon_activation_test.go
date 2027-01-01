@@ -1079,6 +1079,60 @@ func TestStageAddonArtifactTarballRejectsTooManyEntries(t *testing.T) {
 	}
 }
 
+func TestExtractAddonTarballPreservesExecutableMode(t *testing.T) {
+	type entry struct {
+		name     string
+		tarMode  int64
+		wantMode os.FileMode
+		body     []byte
+	}
+	entries := []entry{
+		{name: "serviceradar-example-addon", tarMode: 0o644, wantMode: addonBinaryMode, body: []byte("#!/bin/sh\n")},
+		{name: "helper-exec", tarMode: 0o755, wantMode: addonBinaryMode, body: []byte("#!/bin/sh\n")},
+		{name: "helper-special-bits", tarMode: 0o4777, wantMode: addonBinaryMode, body: []byte("#!/bin/sh\n")},
+		{name: "addon.yaml", tarMode: 0o644, wantMode: addonManifestMode, body: []byte("id: example\n")},
+		{name: "config.json", tarMode: 0o4666, wantMode: addonManifestMode, body: []byte("{}\n")},
+	}
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		if err := tw.WriteHeader(&tar.Header{
+			Name:     e.name,
+			Mode:     e.tarMode,
+			Size:     int64(len(e.body)),
+			Typeflag: tar.TypeReg,
+		}); err != nil {
+			t.Fatalf("tar header %s: %v", e.name, err)
+		}
+		if _, err := tw.Write(e.body); err != nil {
+			t.Fatalf("tar write %s: %v", e.name, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := extractAddonTarball(dir, buf.Bytes(), "serviceradar-example-addon"); err != nil {
+		t.Fatalf("extractAddonTarball: %v", err)
+	}
+
+	for _, e := range entries {
+		info, err := os.Stat(filepath.Join(dir, e.name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", e.name, err)
+		}
+		if info.Mode() != e.wantMode {
+			t.Errorf("%s (tar mode %#o): got mode %#o, want %#o", e.name, e.tarMode, info.Mode(), e.wantMode)
+		}
+	}
+}
+
 // TestStageAddonArtifactViaGatewayHTTP verifies that, with a gateway download_url, the
 // artifact is fetched over HTTP (presenting the download token) and still passes sha256
 // + ed25519 verification before staging - all WITHOUT an object store (the external-agent
