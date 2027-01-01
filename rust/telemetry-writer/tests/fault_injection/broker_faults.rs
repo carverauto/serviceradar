@@ -496,3 +496,109 @@ async fn unobserved_delivery_keeps_ordered_handoff_closed() {
     replacement.resume_handoff(&returned);
     assert!(replacement.pull(2, 1 << 20).await.unwrap().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn optical_metrics_delivery() {
+    use serviceradar_telemetry_writer::worker::{WorkerPool, WriterConfig};
+    let nats = start_nats().await;
+    let sr = start_fake_starrocks(|_, _, _| FakeResponse::Success).await;
+    let mut cfg = WriterConfig::default_with_nats(&nats.url);
+    cfg.worker_count = 1;
+    cfg.pin_cores = false;
+    cfg.require_cutover_marker = false;
+    cfg.ordered_block_ids = vec![0];
+    cfg.enabled_datasets = vec![DatasetId::Metrics];
+    cfg.starrocks_fe_url = Some(sr.url.clone());
+    cfg.initial_settings.default_flush_max_rows = 1;
+    let durable = "serviceradar-event-writer-metrics-b000";
+    nats.js.create_key_value(async_nats::jetstream::kv::Config {
+        bucket: jetstream_pull::DEFAULT_LEASE_BUCKET.into(),
+        ..Default::default()
+    }).await.unwrap();
+    let stream = create_stream_and_durable(
+        &nats.js, "metrics", "metrics.>", durable, Duration::from_secs(60),
+    ).await;
+    nats.js.create_stream(stream::Config {
+        name: "STATE_V1".into(),
+        subjects: vec!["state.v1.>".into()],
+        ..Default::default()
+    }).await.unwrap();
+    // Exercise the writer's manifest watcher and lease acquisition on an empty broker.
+    let bucket = cfg.snapshot_manifest_bucket.clone();
+    let snapshots = nats.js.create_key_value(async_nats::jetstream::kv::Config {
+        bucket: bucket.clone(),
+        ..Default::default()
+    }).await.unwrap();
+    for name in snapshot_client::required_snapshots_for_dataset("metrics") {
+        let key = format!("payload.{}", name.as_str());
+        snapshots.put(&key, "{}".into()).await.unwrap();
+        let manifest = snapshot_client::SnapshotManifest {
+            name: name.as_str().into(),
+            version: 1,
+            sha256: snapshot_client::sha256_hex(b"{}"),
+            published_at_ns: 1_800_000_000_000_000_000,
+            storage: snapshot_client::SnapshotStorage::Kv { bucket: bucket.clone(), key },
+        };
+        let bytes = serde_json::to_vec(&manifest).unwrap();
+        snapshots.put(name.manifest_key(), bytes.into()).await.unwrap();
+    }
+    let pool = std::sync::Arc::new(WorkerPool::new(cfg));
+    let worker = crate::harness::launch(pool, stream, durable.into());
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !worker.pool.health_state().is_ready() {
+        let health = worker.pool.health_state().worker_snapshots();
+        assert!(Instant::now() < deadline, "writer unready: {health:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let samples = [
+        ("metrics.optical.dom", "transceiver.rx_power_dbm", -8.25),
+        ("metrics.hardware.sensors", "hardware.sensor.temperature", 31.5),
+        ("metrics.hardware.resources", "hardware.resource.utilization_pct", 92.5),
+    ];
+    for (subject, name, value) in samples {
+        publish_and_ack(&nats.js, subject, hardware_batch(subject, name, value)).await;
+    }
+    wait_until_drained(&nats.client, &worker.stream, durable, Duration::from_secs(10)).await;
+
+    // The same stream carries writer self-metrics. Match the synthetic device's
+    // Stream Load columns, including the interface used to retrieve RX history.
+    let bodies = sr.stored_bodies.lock().unwrap();
+    let rows: Vec<_> = bodies.iter()
+        .flat_map(|body| body.split('\x1e'))
+        .map(|row| row.split('\x1f').collect::<Vec<_>>())
+        .filter(|cols| cols.get(6) == Some(&"sr:device-1"))
+        .collect();
+    assert_eq!(rows.len(), samples.len());
+    for (_, name, value) in samples {
+        let row = rows.iter().find(|cols| cols[4] == name).expect(name);
+        assert_eq!(row[7].parse::<f64>().unwrap(), value);
+        assert_eq!(row[9], "17");
+    }
+}
+
+#[allow(dead_code)]
+#[path = "../../fixtures/wire.rs"]
+mod wire;
+
+fn hardware_batch(subject: &str, name: &str, value: f64) -> Vec<u8> {
+    use wire::*;
+    let mut point = Vec::new();
+    encode_f64_field(1, value, &mut point);
+    encode_str_field(2, &value.to_string(), &mut point);
+    encode_varint_field(4, 1_800_000_000_000_000_000, &mut point);
+    encode_varint_field(7, 17, &mut point);
+    let mut metric = Vec::new();
+    encode_str_field(1, name, &mut metric);
+    encode_str_field(2, "snmp", &mut metric);
+    encode_bytes_field(31, &encode_string_map_entry("oid", &format!("{subject}:{name}")), &mut metric);
+    encode_bytes_field(20, &point, &mut metric);
+    let mut resource = Vec::new();
+    encode_str_field(1, "agent-1", &mut resource);
+    encode_str_field(3, "default", &mut resource);
+    encode_str_field(9, "sr:device-1", &mut resource);
+    let mut batch = Vec::new();
+    encode_str_field(1, "serviceradar.metric.v1", &mut batch);
+    encode_bytes_field(2, &resource, &mut batch);
+    encode_bytes_field(20, &metric, &mut batch);
+    batch
+}

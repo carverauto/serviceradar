@@ -265,7 +265,7 @@ rust_test(
 rust_test(
     name = "fault_injection_test",
     size = "medium",
-    srcs = glob(["tests/fault_injection/**/*.rs"]) + ["src/test_nats.rs"],
+    srcs = glob(["tests/fault_injection/**/*.rs"]) + ["src/test_nats.rs", "fixtures/wire.rs"],
     crate_root = "tests/fault_injection/main.rs",
     data = ["@nats_server_linux_amd64//:nats_server"],
     env = {
