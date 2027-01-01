@@ -62,6 +62,57 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SnmpTrapComponentsTest do
              ~s(in:logs source:snmp device_id:"#{@device_uid}" time:last_24h sort:timestamp:desc)
   end
 
+  test "has_snmp_traps? fallback collapses IPs into an unsorted limit:1 query and probes them before device_id" do
+    defmodule RecordingMissSRQL do
+      @moduledoc false
+      def query(query, opts) do
+        send(Process.get(:snmp_trap_test_pid), {:snmp_probe, query, opts})
+        {:ok, %{"results" => [], "pagination" => %{}}}
+      end
+    end
+
+    defmodule RecordingHitSRQL do
+      @moduledoc false
+      def query(query, opts) do
+        send(Process.get(:snmp_trap_test_pid), {:snmp_probe, query, opts})
+        {:ok, %{"results" => [%{"id" => "hit"}], "pagination" => %{}}}
+      end
+    end
+
+    Process.put(:snmp_trap_test_pid, self())
+
+    refute SnmpTrapData.has_snmp_traps?(
+             RecordingMissSRQL,
+             @device_uid,
+             :scope,
+             ["192.0.2.10", "2001:db8::1", "not-an-ip", "192.0.2.10"]
+           )
+
+    assert_receive {:snmp_probe, ip_query, %{scope: :scope, limit: 1}}
+
+    assert ip_query ==
+             ~s|in:logs source:snmp source_ip:("192.0.2.10","2001:db8::1") time:last_24h limit:1|
+
+    refute ip_query =~ "sort:"
+
+    assert_receive {:snmp_probe, device_query, %{scope: :scope, limit: 1}}
+    assert device_query == ~s(in:logs source:snmp device_id:"#{@device_uid}" time:last_24h limit:1)
+    refute device_query =~ "sort:"
+
+    refute_receive {:snmp_probe, _, _}
+
+    assert SnmpTrapData.has_snmp_traps?(
+             RecordingHitSRQL,
+             @device_uid,
+             :scope,
+             ["192.0.2.10"]
+           )
+
+    assert_receive {:snmp_probe, hit_query, %{scope: :scope, limit: 1}}
+    assert hit_query == ~s(in:logs source:snmp source_ip:"192.0.2.10" time:last_24h limit:1)
+    refute_receive {:snmp_probe, _, _}
+  end
+
   test "renders SNMP Traps tab with translated trap, severity, clean message, and Observability SNMP link" do
     query = SnmpTrapData.observability_snmp_query(@device_uid, @device_ip)
 

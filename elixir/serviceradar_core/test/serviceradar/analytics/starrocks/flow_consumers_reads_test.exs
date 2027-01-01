@@ -171,6 +171,81 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersReadsTest do
     end
   end
 
+  test "seen_for_any? checks deduplicated valid IPs and samplers in one unsorted LIMIT 1 query" do
+    assert {:ok, true} =
+             FlowConsumers.seen_for_any?(
+               ["192.0.2.10", "192.0.2.10", "not-an-ip", "2001:db8::1"],
+               ["198.51.100.1", "198.51.100.1", "bad' OR '1'='1"],
+               @cutoff,
+               query: recording([[1]])
+             )
+
+    assert_received {:sql, sql}
+
+    assert sql ==
+             "SELECT 1 FROM serviceradar.ocsf_network_activity " <>
+               "WHERE `time` >= '2025-01-01T00:00:00Z' " <>
+               "AND (src_endpoint_ip IN ('192.0.2.10', '2001:db8::1') " <>
+               "OR dst_endpoint_ip IN ('192.0.2.10', '2001:db8::1') " <>
+               "OR sampler_address IN ('198.51.100.1')) LIMIT 1"
+
+    refute_received {:sql, _}
+  end
+
+  test "seen_for_any? omits empty clauses and skips querying when nothing valid remains" do
+    assert {:ok, false} =
+             FlowConsumers.seen_for_any?(["192.0.2.10"], [], @cutoff, query: recording([]))
+
+    assert_received {:sql, ip_only_sql}
+
+    assert ip_only_sql =~
+             "(src_endpoint_ip IN ('192.0.2.10') OR dst_endpoint_ip IN ('192.0.2.10'))"
+
+    refute ip_only_sql =~ "sampler_address"
+
+    assert {:ok, false} =
+             FlowConsumers.seen_for_any?([], ["198.51.100.1"], @cutoff, query: recording([]))
+
+    assert_received {:sql, sampler_only_sql}
+    assert sampler_only_sql =~ "AND sampler_address IN ('198.51.100.1') LIMIT 1"
+    refute sampler_only_sql =~ "src_endpoint_ip"
+
+    never = fn _sql -> flunk("expected no warehouse query when no valid addresses remain") end
+    assert {:ok, false} = FlowConsumers.seen_for_any?([], [], @cutoff, query: never)
+
+    assert {:ok, false} =
+             FlowConsumers.seen_for_any?(["bad", nil], ["fe80::1%eth0"], @cutoff, query: never)
+  end
+
+  test "seen_for_any? chunks lists over 200 addresses and stops on the first matching chunk" do
+    valid_ips = for n <- 0..204, do: "2001:db8::#{Integer.to_string(n, 16)}"
+
+    parent = self()
+
+    first_chunk_hits = fn sql ->
+      send(parent, {:sql, sql})
+      {:ok, %{rows: [[1]]}}
+    end
+
+    assert {:ok, true} =
+             FlowConsumers.seen_for_any?(valid_ips, ["198.51.100.1"], @cutoff,
+               query: first_chunk_hits
+             )
+
+    assert_received {:sql, _first}
+    refute_received {:sql, _second}
+
+    assert {:ok, false} =
+             FlowConsumers.seen_for_any?(valid_ips, ["198.51.100.1"], @cutoff,
+               query: recording([])
+             )
+
+    assert_received {:sql, _c1}
+    assert_received {:sql, _c2}
+    assert_received {:sql, _c3}
+    refute_received {:sql, _c4}
+  end
+
   test "a warehouse error is returned, not swallowed" do
     failing = fn _sql -> {:error, :starrocks_mysql_not_started} end
 
@@ -179,5 +254,8 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersReadsTest do
 
     assert {:error, :starrocks_mysql_not_started} =
              FlowConsumers.seen_for_ip?("192.0.2.10", @cutoff, query: failing)
+
+    assert {:error, :starrocks_mysql_not_started} =
+             FlowConsumers.seen_for_any?(["192.0.2.10"], [], @cutoff, query: failing)
   end
 end

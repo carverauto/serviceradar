@@ -30,6 +30,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
 
   @hour 3_600
+  @max_in_values 200
 
   # What the hourly rollup stores, so a sparkline read from the raw table and
   # one read from the rollup are the same quantity: the sampling-weighted total
@@ -113,6 +114,73 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
     case Literal.address(sampler) do
       {:ok, literal} -> exists?(opts, since, "sampler_address = #{literal}")
       :error -> {:ok, false}
+    end
+  end
+
+  @doc """
+  Whether any flow at or after `since` matches any address in `ips` (as source
+  or destination) or any address in `samplers` (as exporter).
+
+  Values that are not plain IP addresses are dropped before querying, and
+  duplicate addresses are removed. When nothing valid remains, `{:ok, false}`
+  is returned without querying the warehouse.
+  """
+  @spec seen_for_any?([term()], [term()], DateTime.t(), keyword()) ::
+          {:ok, boolean()} | {:error, term()}
+  def seen_for_any?(ips, samplers, %DateTime{} = since, opts \\ [])
+      when is_list(ips) and is_list(samplers) do
+    ip_literals = address_literals(ips)
+    sampler_literals = address_literals(samplers)
+
+    ip_literals
+    |> any_predicate_batches(sampler_literals)
+    |> any_exists?(opts, since)
+  end
+
+  defp address_literals(values) do
+    values
+    |> Enum.flat_map(fn value ->
+      case Literal.address(value) do
+        {:ok, literal} -> [literal]
+        :error -> []
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp any_predicate_batches(ip_literals, sampler_literals) do
+    ip_chunks = Enum.chunk_every(ip_literals, @max_in_values)
+    sampler_chunks = Enum.chunk_every(sampler_literals, @max_in_values)
+
+    case {ip_chunks, sampler_chunks} do
+      {[], []} ->
+        []
+
+      {[ips], [samplers]} ->
+        ["(#{ip_in_predicate(ips)} OR #{sampler_in_predicate(samplers)})"]
+
+      {ip_groups, sampler_groups} ->
+        Enum.map(ip_groups, &"(#{ip_in_predicate(&1)})") ++
+          Enum.map(sampler_groups, &sampler_in_predicate/1)
+    end
+  end
+
+  defp ip_in_predicate(literals) do
+    in_list = Enum.join(literals, ", ")
+    "src_endpoint_ip IN (#{in_list}) OR dst_endpoint_ip IN (#{in_list})"
+  end
+
+  defp sampler_in_predicate(literals) do
+    "sampler_address IN (#{Enum.join(literals, ", ")})"
+  end
+
+  defp any_exists?([], _opts, _since), do: {:ok, false}
+
+  defp any_exists?([predicate | rest], opts, since) do
+    case exists?(opts, since, predicate) do
+      {:ok, true} -> {:ok, true}
+      {:ok, false} -> any_exists?(rest, opts, since)
+      {:error, reason} -> {:error, reason}
     end
   end
 

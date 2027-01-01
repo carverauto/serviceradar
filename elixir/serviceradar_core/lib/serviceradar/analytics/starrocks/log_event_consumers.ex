@@ -9,9 +9,12 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumers do
   """
 
   alias ServiceRadar.Analytics.StarRocks.Env
+  alias ServiceRadar.Analytics.StarRocks.Literal
   alias ServiceRadar.Analytics.StarRocks.Query
   alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
+
+  @max_in_values 200
 
   @spec fetch(atom(), keyword()) :: term()
   def fetch(dataset, opts) when dataset in [:logs, :events] and is_list(opts) do
@@ -144,9 +147,89 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumers do
     end
   end
 
+  @doc """
+  Whether any SNMP trap log at or after `since` matches any address in
+  `source_ips` (`source_ip`) or any hostname in `hostnames` (`service_name` or
+  `resource_attributes['host.name']`).
+
+  Invalid addresses and blank hostnames are dropped, duplicates are removed, and
+  empty inputs return `{:ok, false}` without querying the warehouse.
+  """
+  @spec snmp_traps_present?([term()], [term()], DateTime.t(), keyword()) ::
+          {:ok, boolean()} | {:error, term()}
+  def snmp_traps_present?(source_ips, hostnames, since, opts \\ [])
+      when is_list(source_ips) and is_list(hostnames) and is_struct(since, DateTime) do
+    ip_literals =
+      source_ips
+      |> Enum.flat_map(fn value ->
+        case Literal.address(value) do
+          {:ok, literal} -> [literal]
+          :error -> []
+        end
+      end)
+      |> Enum.uniq()
+
+    hostname_literals =
+      hostnames
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+      |> Enum.map(&Literal.string/1)
+
+    ip_literals
+    |> snmp_trap_predicate_batches(hostname_literals)
+    |> any_snmp_trap_present?(since, opts)
+  end
+
+  defp snmp_trap_predicate_batches(ip_literals, hostname_literals) do
+    ip_chunks = Enum.chunk_every(ip_literals, @max_in_values)
+    hostname_chunks = Enum.chunk_every(hostname_literals, @max_in_values)
+
+    case {ip_chunks, hostname_chunks} do
+      {[], []} ->
+        []
+
+      {[ips], [hosts]} ->
+        ["(#{snmp_ip_predicate(ips)} OR #{snmp_hostname_predicate(hosts)})"]
+
+      {ip_groups, host_groups} ->
+        Enum.map(ip_groups, &snmp_ip_predicate/1) ++
+          Enum.map(host_groups, &"(#{snmp_hostname_predicate(&1)})")
+    end
+  end
+
+  defp snmp_ip_predicate(literals), do: "source_ip IN (#{Enum.join(literals, ", ")})"
+
+  defp snmp_hostname_predicate(literals) do
+    in_list = Enum.join(literals, ", ")
+
+    ~s|service_name IN (#{in_list}) OR get_json_string(resource_attributes, '$."host.name"') IN (#{in_list})|
+  end
+
+  defp any_snmp_trap_present?([], _since, _opts), do: {:ok, false}
+
+  defp any_snmp_trap_present?([predicate | rest], since, opts) do
+    sql =
+      "SELECT 1 FROM #{Env.table("logs")} " <>
+        "WHERE `timestamp` >= '#{iso_utc(since)}' AND source = 'snmp' " <>
+        "AND #{predicate} LIMIT 1"
+
+    case query(opts).(sql) do
+      {:ok, %{num_rows: n}} when is_integer(n) and n > 0 -> {:ok, true}
+      {:ok, %{num_rows: 0}} -> any_snmp_trap_present?(rest, since, opts)
+      {:ok, %{rows: [_ | _]}} -> {:ok, true}
+      {:ok, %{rows: []}} -> any_snmp_trap_present?(rest, since, opts)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp query(opts), do: Keyword.get(opts, :query, &Query.execute/1)
 
   defp iso(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+
+  defp iso_utc(%DateTime{} = dt),
+    do: dt |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_iso8601()
 
   defp normalize_window_row([bucket, severity, count]) do
     case to_datetime(bucket) do
