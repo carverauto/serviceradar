@@ -107,6 +107,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
                 neighbor_id: get_val(event, :neighbor_id) || "",
                 neighbor_ip: get_val(event, :neighbor_ip),
                 state: get_val(event, :state),
+                uptime_seconds: get_val(event, :uptime_seconds),
                 source: "gnmi"
               }
             ]
@@ -127,6 +128,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
                 neighbor_id: get_val(event, :neighbor_id) || "",
                 neighbor_ip: get_val(event, :neighbor_ip),
                 state: get_val(event, :state),
+                uptime_seconds: get_val(event, :uptime_seconds),
                 source: "gnmi"
               }
             ]
@@ -232,7 +234,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
     )
     VALUES (
       gen_random_uuid(), $1, $2, $3, $4, $5,
-      $6, $7, $8, $9, $10, $11,
+      $6, $7, $8, COALESCE($9::bigint, 0), $10, $11,
       $12, $13, $14::jsonb, $15, $15
     )
     ON CONFLICT (device_uid, protocol, level_or_area, interface_name, neighbor_id) DO UPDATE SET
@@ -240,8 +242,28 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       neighbor_system_name = COALESCE(EXCLUDED.neighbor_system_name, platform.routing_igp_adjacencies.neighbor_system_name),
       state = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
         THEN EXCLUDED.state ELSE platform.routing_igp_adjacencies.state END,
-      uptime_seconds = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
-        THEN EXCLUDED.uptime_seconds ELSE platform.routing_igp_adjacencies.uptime_seconds END,
+      uptime_seconds = CASE
+        WHEN EXCLUDED.observed_at < platform.routing_igp_adjacencies.observed_at
+          THEN platform.routing_igp_adjacencies.uptime_seconds
+        WHEN $9::bigint IS NOT NULL
+          THEN $9::bigint
+        WHEN EXCLUDED.state <> platform.routing_igp_adjacencies.state
+          THEN 0
+        WHEN EXCLUDED.state IN ('up', 'full')
+          THEN GREATEST(
+            platform.routing_igp_adjacencies.uptime_seconds,
+            GREATEST(
+              0,
+              EXTRACT(EPOCH FROM (
+                EXCLUDED.observed_at - COALESCE(
+                  platform.routing_igp_adjacencies.last_transition_at,
+                  platform.routing_igp_adjacencies.inserted_at
+                )
+              ))::bigint
+            )
+          )
+        ELSE 0
+      END,
       metric = COALESCE(EXCLUDED.metric, platform.routing_igp_adjacencies.metric),
       source = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
         THEN EXCLUDED.source ELSE platform.routing_igp_adjacencies.source END,
@@ -266,7 +288,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       if neighbor_id == "" do
         {:cont, :ok}
       else
-        transition_at = if old_state == new_state, do: nil, else: observed_at
+        observed_uptime = get_opt_int(adj, :uptime_seconds)
 
         params = [
           device_uid,
@@ -277,10 +299,10 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
           get_val(adj, :neighbor_ip),
           get_val(adj, :neighbor_system_name),
           new_state,
-          get_int(adj, :uptime_seconds, 0),
+          observed_uptime,
           get_val(adj, :metric),
           source,
-          transition_at,
+          observed_at,
           observed_at,
           get_map(adj, :metadata),
           now
@@ -575,6 +597,13 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
     case get_val(map, key) do
       m when is_map(m) -> m
       _ -> %{}
+    end
+  end
+
+  defp get_opt_int(map, key) do
+    case get_val(map, key) do
+      v when is_integer(v) and v >= 0 -> v
+      _ -> nil
     end
   end
 

@@ -30,8 +30,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   is supplied, fleet `unique_mac_count` reflects distinct MAC addresses across
   all switches rather than summing overlapping per-switch counts.
   """
-  @spec build_vlan_matrix([map()], map() | [map()]) :: [map()]
-  def build_vlan_matrix(vlan_rows, distinct_source \\ %{}) when is_list(vlan_rows) do
+  @spec build_vlan_matrix([map()], map() | [map()] | nil) :: [map()]
+  def build_vlan_matrix(vlan_rows, distinct_source \\ nil) when is_list(vlan_rows) do
+    has_distinct_source? = is_map(distinct_source) or is_list(distinct_source)
     distinct_counts = normalize_distinct_mac_counts(distinct_source)
 
     vlan_rows
@@ -46,14 +47,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
         |> Enum.sort()
 
       unique_macs =
-        case Map.fetch(distinct_counts, vlan_id) do
-          {:ok, count} ->
-            count
-
-          :error ->
-            entries
-            |> Enum.map(&(&1.unique_mac_count || 0))
-            |> Enum.max(fn -> 0 end)
+        if has_distinct_source? do
+          Map.get(distinct_counts, vlan_id, 0)
+        else
+          entries
+          |> Enum.map(&(&1.unique_mac_count || 0))
+          |> Enum.max(fn -> 0 end)
         end
 
       %{
@@ -133,7 +132,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(v in DeviceVlan,
-        order_by: [asc: v.vlan_id, asc: v.device_uid],
+        order_by: [asc: v.vlan_id, asc: v.device_uid, asc: v.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -151,7 +150,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(s in DeviceStpPort,
-        order_by: [asc: s.device_uid, asc: s.instance_id, asc: s.if_name],
+        order_by: [asc: s.device_uid, asc: s.instance_id, asc: s.if_name, asc: s.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -170,7 +169,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(a in DeviceArpEntry,
-        order_by: [asc: a.device_uid, asc: a.ip_address],
+        order_by: [asc: a.device_uid, asc: a.vrf, asc: a.ip_address, asc: a.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -190,7 +189,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(f in DeviceFdbEntry,
-        order_by: [asc: f.device_uid, asc: f.vlan_id, asc: f.if_name, asc: f.mac_address],
+        order_by: [asc: f.device_uid, asc: f.vlan_id, asc: f.if_name, asc: f.mac_address, asc: f.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -210,7 +209,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(m in InterfaceLagMember,
-        order_by: [asc: m.device_uid, asc: m.lag_if_name, asc: m.member_if_name],
+        order_by: [asc: m.device_uid, asc: m.lag_if_name, asc: m.member_if_name, asc: m.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -255,19 +254,21 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   defp fetch_distinct_fdb_mac_counts(repo, vlan_ids, device_uid) do
     base =
       from(f in DeviceFdbEntry,
-        where: f.vlan_id in ^vlan_ids,
+        where: f.vlan_id in ^vlan_ids and f.entry_status == "learned",
         group_by: f.vlan_id,
         select: {f.vlan_id, count(f.mac_address, :distinct)}
       )
 
     query = maybe_eq(base, :device_uid, device_uid)
-    query |> repo.all() |> Map.new()
+    zeros = Map.new(vlan_ids, &{&1, 0})
+    Map.merge(zeros, query |> repo.all() |> Map.new())
   end
 
   defp normalize_distinct_mac_counts(map) when is_map(map), do: map
 
   defp normalize_distinct_mac_counts(fdb_rows) when is_list(fdb_rows) do
     fdb_rows
+    |> Enum.filter(&learned_fdb_row?/1)
     |> Enum.group_by(&(&1[:vlan_id] || &1["vlan_id"]))
     |> Map.new(fn {vlan_id, rows} ->
       count =
@@ -282,6 +283,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   end
 
   defp normalize_distinct_mac_counts(_), do: %{}
+
+  defp learned_fdb_row?(row) when is_map(row) do
+    status = row[:entry_status] || row["entry_status"] || ""
+    status |> to_string() |> String.trim() |> String.downcase() == "learned"
+  end
+
+  defp learned_fdb_row?(_), do: false
 
   defp vlan_to_map(v) do
     %{

@@ -60,6 +60,7 @@ const (
 	oidISISAdjState      = ".1.3.6.1.2.1.138.1.6.1.1.2"
 	oidISISAdjNeighSysID = ".1.3.6.1.2.1.138.1.6.1.1.6"
 	oidISISAdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.7"
+	oidISISAdjLastUpTime = ".1.3.6.1.2.1.138.1.6.1.1.13"
 
 	// RFC 4750 OSPF-MIB interface and neighbor table columns.
 	oidOSPFIfAreaID  = ".1.3.6.1.2.1.14.7.1.3"
@@ -124,6 +125,7 @@ type IGPAdjacencySnapshot struct {
 	NeighborID    string `json:"neighbor_id"`
 	NeighborIP    string `json:"neighbor_ip,omitempty"`
 	State         string `json:"state"`
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty"`
 	Source        string `json:"source"`
 }
 
@@ -239,7 +241,7 @@ func ospfNbrStateName(state int32) string {
 func bfdSessStateName(state int32) string {
 	switch state {
 	case 1:
-		return "adminDown"
+		return "admindown"
 	case 2:
 		return snmpStateDown
 	case 3:
@@ -634,7 +636,10 @@ func mergeBGPPeerSnapshots(sets ...[]BGPPeerSnapshot) []BGPPeerSnapshot {
 }
 
 // parseISISAdjacenciesFromPDUs converts ISIS-MIB PDUs into normalized adjacency snapshots.
-func parseISISAdjacenciesFromPDUs(statePDUs, sysIDPDUs, usagePDUs []gosnmp.SnmpPDU) []IGPAdjacencySnapshot {
+func parseISISAdjacenciesFromPDUs(
+	statePDUs, sysIDPDUs, usagePDUs, lastUpTimePDUs []gosnmp.SnmpPDU,
+	sysUpTimeTicks int64,
+) []IGPAdjacencySnapshot {
 	suffix := func(oid, base string) string {
 		if strings.HasPrefix(oid, base+".") {
 			return strings.TrimPrefix(oid, base+".")
@@ -682,6 +687,16 @@ func parseISISAdjacenciesFromPDUs(statePDUs, sysIDPDUs, usagePDUs []gosnmp.SnmpP
 					ensure(idx).LevelOrArea = "L2"
 				case 3:
 					ensure(idx).LevelOrArea = "L1/L2"
+				}
+			}
+		}
+	}
+	if sysUpTimeTicks > 0 {
+		for _, pdu := range lastUpTimePDUs {
+			if idx := suffix(pdu.Name, oidISISAdjLastUpTime); idx != "" {
+				if lastUp, ok := pduToInt64(pdu); ok && lastUp > 0 && sysUpTimeTicks >= lastUp {
+					secs := (sysUpTimeTicks - lastUp) / 100
+					ensure(idx).UptimeSeconds = &secs
 				}
 			}
 		}
@@ -982,10 +997,19 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 	)
 	bgpPeers := mergeBGPPeerSnapshots(stdBGP, ciscoBGP, juniperBGP, aristaBGP)
 
+	var sysUpTimeTicks int64
+	if pkt, getErr := client.Get([]string{oidSysUptime}); getErr == nil && pkt != nil && len(pkt.Variables) > 0 {
+		if ticks, ok := pduToInt64(pkt.Variables[0]); ok && ticks > 0 {
+			sysUpTimeTicks = ticks
+		}
+	}
+
 	igp := parseISISAdjacenciesFromPDUs(
 		collectFDBPDUs(client, oidISISAdjState),
 		collectFDBPDUs(client, oidISISAdjNeighSysID),
 		collectFDBPDUs(client, oidISISAdjUsage),
+		collectFDBPDUs(client, oidISISAdjLastUpTime),
+		sysUpTimeTicks,
 	)
 	igp = append(igp, parseOSPFNeighborsWithContext(
 		collectFDBPDUs(client, oidOSPFNbrIPAddr),

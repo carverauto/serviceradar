@@ -29,6 +29,8 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
      |> assign(:trace_result, nil)
      |> assign(:trace_error, nil)
      |> assign(:explore_error, nil)
+     |> assign(:filter_q, nil)
+     |> assign(:filter_cidr, nil)
      |> assign(:page, 1)
      |> assign(:has_next_page, false)
      |> assign(:track_count, 0)
@@ -41,13 +43,20 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
   def handle_params(params, _uri, socket) do
     page = parse_page(params["page"])
     offset = (page - 1) * @page_size
+    filter_q = blank_to_nil(params["q"])
+    filter_cidr = blank_to_nil(params["cidr"])
+
+    socket =
+      socket
+      |> assign(:filter_q, filter_q)
+      |> assign(:filter_cidr, filter_cidr)
 
     socket =
       if connected?(socket) and socket.assigns.authorized? do
         query_params =
           %{limit: @page_size + 1, offset: offset}
-          |> maybe_put(:cidr, params["cidr"])
-          |> maybe_put(:q, params["q"])
+          |> maybe_put(:cidr, filter_cidr)
+          |> maybe_put(:q, filter_q)
 
         case SubnetExplorer.explore(query_params) do
           {:ok, tracks} ->
@@ -130,8 +139,25 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
   end
 
   def handle_event("paginate", %{"page" => raw_page}, socket) do
-    {:noreply, push_patch(socket, to: ~p"/subnets?page=#{parse_page(raw_page)}")}
+    query_params =
+      [{"page", Integer.to_string(parse_page(raw_page))}]
+      |> maybe_append_query("q", socket.assigns.filter_q)
+      |> maybe_append_query("cidr", socket.assigns.filter_cidr)
+
+    {:noreply, push_patch(socket, to: "/subnets?" <> URI.encode_query(query_params))}
   end
+
+  defp blank_to_nil(val) when is_binary(val) do
+    case String.trim(val) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_), do: nil
+
+  defp maybe_append_query(params, _key, nil), do: params
+  defp maybe_append_query(params, key, val), do: params ++ [{key, val}]
 
   defp calculate_default(cidr) do
     case SubnetExplorer.calculate_cidr(cidr) do

@@ -156,7 +156,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   defp state_badge_class(state) when state in ["established", "up", "full"],
     do: "bg-emerald-500/15 text-emerald-700 border-emerald-500/30"
 
-  defp state_badge_class(state) when state in ["down", "failed", "adminDown"],
+  defp state_badge_class(state) when state in ["down", "failed", "admindown", "failing"],
     do: "bg-rose-500/15 text-rose-700 border-rose-500/30"
 
   defp state_badge_class(_), do: "bg-amber-500/15 text-amber-700 border-amber-500/30"

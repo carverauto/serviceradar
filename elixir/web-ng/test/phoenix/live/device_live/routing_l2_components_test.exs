@@ -180,4 +180,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert decoded["error"] == "invalid_cidr"
     refute decoded["error"] =~ ":"
   end
+
+  test "SRQL catalog routes all 9 routing/L2 entities to /explore and advertises canonical BFD admindown state" do
+    entities =
+      ~w(bgp_peers igp_adjacencies bfd_sessions l2vpn_services vlans stp_ports arp_entries fdb_entries subnets)
+
+    for id <- entities do
+      entry = ServiceRadarWebNGWeb.SRQL.Catalog.entity(id)
+      assert entry.route == "/explore", "expected #{id} to route to /explore, got #{inspect(entry.route)}"
+    end
+
+    bfd = ServiceRadarWebNGWeb.SRQL.Catalog.entity("bfd_sessions")
+    assert "admindown" in bfd.known_values["state"]
+    refute "adminDown" in bfd.known_values["state"]
+  end
+
+  test "SubnetExplorerLive pagination preserves q and cidr query parameters" do
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: %{},
+        filter_q: "192.0",
+        filter_cidr: "192.0.2.0/24"
+      }
+    }
+
+    {:noreply, patched} =
+      ServiceRadarWebNGWeb.SubnetExplorerLive.Index.handle_event("paginate", %{"page" => "2"}, socket)
+
+    assert {:live, :patch, %{to: to}} = patched.redirected
+    uri = URI.parse(to)
+    assert uri.path == "/subnets"
+    assert URI.decode_query(uri.query) == %{"page" => "2", "q" => "192.0", "cidr" => "192.0.2.0/24"}
+  end
 end

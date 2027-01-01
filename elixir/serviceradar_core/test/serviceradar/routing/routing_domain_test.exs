@@ -19,6 +19,26 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
     end
   end
 
+  defmodule FailingHistoryRepo do
+    def query(sql, _params) do
+      if String.contains?(sql, "SELECT metadata->'transition_timestamps'") do
+        {:error, :db_timeout}
+      else
+        {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end
+    end
+  end
+
+  defmodule MissingRowUpdateRepo do
+    def query(sql, _params) do
+      if String.contains?(sql, "UPDATE platform.routing_bfd_sessions") do
+        {:ok, %{num_rows: 0, rows: [], columns: []}}
+      else
+        {:ok, %{num_rows: 1, rows: [[["2026-12-31T11:55:00Z"]]], columns: ["transition_timestamps"]}}
+      end
+    end
+  end
+
   describe "BgpPrecedence" do
     test "merges BMP, gNMI, and SNMP with bmp > gnmi > snmp precedence and handles counter resets symmetrically" do
       t1 = ~U[2026-12-31 10:00:00Z]
@@ -284,14 +304,124 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:cnpg_events, [%{class_uid: 4001, severity_id: 4}]}
     end
 
-    test "gNMI routing_control_plane preset subscribes to every mapped path" do
-      preset = Presets.for_preset(:routing_control_plane)
-      sub_paths = MapSet.new(preset.subscriptions, & &1["path"])
+    test "propagates BFD history read failures and missing-row updates as batch errors" do
+      now = ~U[2026-12-31 12:00:00Z]
 
-      for mapping <- preset.metric_mappings do
-        assert MapSet.member?(sub_paths, mapping["gnmi_path_pattern"]),
-               "missing subscription for mapped path #{mapping["gnmi_path_pattern"]}"
+      bfd_msg = %{
+        data:
+          Jason.encode!(%{
+            "event_type" => "bfd_session_transition",
+            "device_uid" => "sr:edge-1",
+            "vrf" => "default",
+            "local_ip" => "192.0.2.1",
+            "remote_ip" => "192.0.2.2",
+            "interface_name" => "Ethernet1/1",
+            "old_state" => "up",
+            "new_state" => "down",
+            "observed_at" => DateTime.to_iso8601(now)
+          })
+      }
+
+      assert {:error, {:bfd_history_read_failed, :db_timeout}} =
+               RoutingTelemetry.process_batch([bfd_msg],
+                 backend: :cnpg,
+                 repo: FailingHistoryRepo,
+                 now: now,
+                 insert_cnpg_metrics: fn _ -> flunk("must not write metrics after history read error") end,
+                 insert_cnpg_events: fn _ -> flunk("must not write events after history read error") end
+               )
+
+      assert {:error, :bfd_session_not_found} =
+               RoutingTelemetry.process_batch([bfd_msg],
+                 backend: :cnpg,
+                 repo: MissingRowUpdateRepo,
+                 now: now,
+                 insert_cnpg_metrics: fn _ -> flunk("must not write metrics after missing session update") end,
+                 insert_cnpg_events: fn _ -> flunk("must not write events after missing session update") end
+               )
+    end
+
+    test "gNMI routing_control_plane preset defines required BGP, IS-IS, OSPF, and BFD subscriptions and mappings" do
+      preset = Presets.for_preset(:routing_control_plane)
+
+      subs_by_path = Map.new(preset.subscriptions, &{&1["path"], &1})
+      mappings_by_path = Map.new(preset.metric_mappings, &{&1["gnmi_path_pattern"], &1})
+
+      expected_metrics = [
+        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/received",
+         "gnmi.routing.bgp.prefixes_received"},
+        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/afi-safis/afi-safi/state/prefixes/sent",
+         "gnmi.routing.bgp.prefixes_sent"},
+        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/received/UPDATE",
+         "gnmi.routing.bgp.updates_received"},
+        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/messages/sent/UPDATE",
+         "gnmi.routing.bgp.updates_sent"},
+        {"/network-instances/network-instance/protocols/protocol/isis/interfaces/interface/levels/level/adjacencies/adjacency/state/count",
+         "gnmi.routing.isis.adjacency_count"},
+        {"/network-instances/network-instance/protocols/protocol/ospfv2/areas/area/interfaces/interface/neighbors/neighbor/state/count",
+         "gnmi.routing.ospf.neighbor_count"},
+        {"/bfd/interfaces/interface/peers/peer/state/session-up", "gnmi.routing.bfd.session_up"}
+      ]
+
+      for {path, metric_name} <- expected_metrics do
+        assert %{"mode" => "SAMPLE", "sample_interval_ns" => ns} = Map.get(subs_by_path, path)
+        assert ns > 0
+
+        assert %{"signal" => "metric", "metric_name" => ^metric_name} =
+                 Map.get(mappings_by_path, path)
       end
+
+      expected_events = [
+        {"/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state",
+         "bgp_session_state"},
+        {"/network-instances/network-instance/protocols/protocol/isis/interfaces/interface/levels/level/adjacencies/adjacency/state/adjacency-state",
+         "isis_adjacency_state"},
+        {"/network-instances/network-instance/protocols/protocol/ospfv2/areas/area/interfaces/interface/neighbors/neighbor/state/adjacency-state",
+         "ospf_neighbor_state"},
+        {"/bfd/interfaces/interface/peers/peer/state/session-state", "bfd_session_state"}
+      ]
+
+      for {path, event_kind} <- expected_events do
+        assert %{"mode" => "ON_CHANGE", "sample_interval_ns" => 0} = Map.get(subs_by_path, path)
+
+        assert %{"signal" => "ocsf_event", "event_kind" => ^event_kind} =
+                 Map.get(mappings_by_path, path)
+      end
+    end
+
+    test "backfill_from_bmp_sessions deduplicates unified keys deterministically and IGP upsert derives uptime" do
+      Process.put(:fake_routing_repo_pid, self())
+      now = ~U[2026-12-31 12:00:00Z]
+
+      assert {:ok, 1} = BgpPrecedence.backfill_from_bmp_sessions(repo: FakeRepo, now: now)
+      assert_receive {:sql_query, backfill_sql, [^now]}
+      assert backfill_sql =~ "SELECT DISTINCT ON"
+      assert backfill_sql =~ "s.id DESC"
+
+      assert :ok =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "observed_at" => DateTime.to_iso8601(now),
+                   "igp_adjacencies" => [
+                     %{
+                       "protocol" => "ospf",
+                       "level_or_area" => "0.0.0.0",
+                       "interface_name" => "Ethernet1/1",
+                       "neighbor_id" => "192.0.2.2",
+                       "state" => "full"
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn _, _, _ -> :ok end
+               )
+
+      assert_receive {:sql_query, _prior_sql, ["sr:edge-1"]}
+      assert_receive {:sql_query, igp_sql, igp_params}
+      assert igp_sql =~ "EXTRACT(EPOCH FROM"
+      assert Enum.at(igp_params, 8) == nil
+      assert Enum.at(igp_params, 11) == now
     end
 
     test "SyncStatusProjector routes gNMI 4001 BGP transition events to SnapshotIngestor" do

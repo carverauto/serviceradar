@@ -107,13 +107,8 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
     repo = Keyword.get(opts, :repo, Repo)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    {metrics, events, last_flap} =
-      Enum.reduce(payloads, {[], [], nil}, fn payload, {m_acc, e_acc, flap_acc} ->
-        {m_rows, e_rows, flap_summary} = classify_payload(payload, repo, now, opts)
-        {m_acc ++ m_rows, e_acc ++ e_rows, flap_summary || flap_acc}
-      end)
-
-    with {:ok, metrics_written} <- persist_metrics(metrics, backend, repo, opts),
+    with {:ok, {metrics, events, last_flap}} <- classify_all(payloads, repo, now, opts),
+         {:ok, metrics_written} <- persist_metrics(metrics, backend, repo, opts),
          {:ok, events_written} <- persist_events(events, backend, repo, opts) do
       {:ok,
        %{
@@ -127,13 +122,26 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
     end
   end
 
+  defp classify_all(payloads, repo, now, opts) do
+    Enum.reduce_while(payloads, {:ok, {[], [], nil}}, fn payload,
+                                                         {:ok, {m_acc, e_acc, flap_acc}} ->
+      case classify_payload(payload, repo, now, opts) do
+        {:ok, {m_rows, e_rows, flap_summary}} ->
+          {:cont, {:ok, {m_acc ++ m_rows, e_acc ++ e_rows, flap_summary || flap_acc}}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
+      end
+    end)
+  end
+
   defp classify_payload(payload, repo, now, opts) do
     event_type = to_string(fetch(payload, :event_type) || "")
     observed_at = parse_timestamp(fetch(payload, :observed_at)) || now
 
     case event_type do
       "bgp_peer_sample" ->
-        {build_bgp_metric_rows(payload, observed_at), [], nil}
+        {:ok, {build_bgp_metric_rows(payload, observed_at), [], nil}}
 
       "igp_adjacency_transition" ->
         new_state = normalize_state(fetch(payload, :new_state))
@@ -147,34 +155,34 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
             []
           end
 
-        {metrics, events, nil}
+        {:ok, {metrics, events, nil}}
 
       "bfd_session_transition" ->
-        {flap_summary, effective_payload} =
-          update_bfd_flap_state(payload, repo, observed_at, opts)
+        with {:ok, {flap_summary, effective_payload}} <-
+               update_bfd_flap_state(payload, repo, observed_at, opts) do
+          new_state = normalize_state(fetch(effective_payload, :new_state))
+          metrics = build_bfd_metric_rows(effective_payload, new_state, flap_summary, observed_at)
 
-        new_state = normalize_state(fetch(effective_payload, :new_state))
-        metrics = build_bfd_metric_rows(effective_payload, new_state, flap_summary, observed_at)
+          events =
+            if flap_summary.is_flapping or new_state in ["down", "failing"] do
+              [
+                TelemetryPublisher.build_ocsf_routing_event(
+                  Map.merge(effective_payload, %{
+                    "protocol" => "bfd",
+                    "flaps_1h" => flap_summary.flaps_1h,
+                    "is_flapping" => flap_summary.is_flapping
+                  })
+                )
+              ]
+            else
+              []
+            end
 
-        events =
-          if flap_summary.is_flapping or new_state in ["down", "failing"] do
-            [
-              TelemetryPublisher.build_ocsf_routing_event(
-                Map.merge(effective_payload, %{
-                  "protocol" => "bfd",
-                  "flaps_1h" => flap_summary.flaps_1h,
-                  "is_flapping" => flap_summary.is_flapping
-                })
-              )
-            ]
-          else
-            []
-          end
-
-        {metrics, events, flap_summary}
+          {:ok, {metrics, events, flap_summary}}
+        end
 
       _ ->
-        {[], [], nil}
+        {:ok, {[], [], nil}}
     end
   end
 
@@ -193,75 +201,115 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
         _ -> old_state != new_state
       end
 
-    prior_timestamps =
-      case fetch(payload, :transition_timestamps) do
-        list when is_list(list) ->
-          Enum.flat_map(list, fn ts ->
-            case parse_timestamp(ts) do
-              %DateTime{} = dt -> [dt]
-              _ -> []
-            end
-          end)
+    with {:ok, prior_timestamps} <-
+           resolve_bfd_transition_history(
+             payload,
+             repo,
+             device_uid,
+             vrf,
+             local_ip,
+             remote_ip,
+             if_name,
+             opts
+           ) do
+      cutoff_24h = DateTime.shift(observed_at, second: -@twenty_four_hours_seconds)
 
-        _ ->
-          load_bfd_transition_history(repo, device_uid, vrf, local_ip, remote_ip, if_name, opts)
+      updated_timestamps =
+        prior_timestamps
+        |> then(fn list -> if transitioned?, do: [observed_at | list], else: list end)
+        |> Enum.filter(&(DateTime.compare(&1, cutoff_24h) != :lt))
+        |> Enum.uniq_by(&DateTime.to_unix(&1, :microsecond))
+        |> Enum.sort({:desc, DateTime})
+        |> Enum.take(256)
+
+      flap_summary = evaluate_bfd_flaps(updated_timestamps, observed_at, opts)
+
+      with :ok <-
+             persist_bfd_flap_summary(
+               repo,
+               device_uid,
+               vrf,
+               local_ip,
+               remote_ip,
+               if_name,
+               flap_summary,
+               updated_timestamps,
+               observed_at,
+               opts
+             ) do
+        {:ok,
+         {flap_summary,
+          payload
+          |> Map.put("flaps_1h", flap_summary.flaps_1h)
+          |> Map.put("flaps_24h", flap_summary.flaps_24h)
+          |> Map.put("is_flapping", flap_summary.is_flapping)}}
       end
+    end
+  end
 
-    cutoff_24h = DateTime.shift(observed_at, second: -@twenty_four_hours_seconds)
+  defp resolve_bfd_transition_history(
+         payload,
+         repo,
+         device_uid,
+         vrf,
+         local_ip,
+         remote_ip,
+         if_name,
+         opts
+       ) do
+    case fetch(payload, :transition_timestamps) do
+      list when is_list(list) ->
+        {:ok,
+         Enum.flat_map(list, fn ts ->
+           case parse_timestamp(ts) do
+             %DateTime{} = dt -> [dt]
+             _ -> []
+           end
+         end)}
 
-    updated_timestamps =
-      prior_timestamps
-      |> then(fn list -> if transitioned?, do: [observed_at | list], else: list end)
-      |> Enum.filter(&(DateTime.compare(&1, cutoff_24h) != :lt))
-      |> Enum.uniq_by(&DateTime.to_unix(&1, :microsecond))
-      |> Enum.sort({:desc, DateTime})
-      |> Enum.take(256)
-
-    flap_summary = evaluate_bfd_flaps(updated_timestamps, observed_at, opts)
-
-    persist_bfd_flap_summary(
-      repo,
-      device_uid,
-      vrf,
-      local_ip,
-      remote_ip,
-      if_name,
-      flap_summary,
-      updated_timestamps,
-      observed_at,
-      opts
-    )
-
-    {flap_summary,
-     payload
-     |> Map.put("flaps_1h", flap_summary.flaps_1h)
-     |> Map.put("flaps_24h", flap_summary.flaps_24h)
-     |> Map.put("is_flapping", flap_summary.is_flapping)}
+      _ ->
+        load_bfd_transition_history(repo, device_uid, vrf, local_ip, remote_ip, if_name, opts)
+    end
   end
 
   defp load_bfd_transition_history(repo, device_uid, vrf, local_ip, remote_ip, if_name, opts) do
-    if Keyword.get(opts, :persist_bfd_state, true) and device_uid != "" and remote_ip != "" do
-      sql = """
-      SELECT metadata->'transition_timestamps'
-      FROM platform.routing_bfd_sessions
-      WHERE device_uid = $1 AND vrf = $2 AND local_ip = $3 AND remote_ip = $4 AND interface_name = $5
-      LIMIT 1
-      """
+    cond do
+      not Keyword.get(opts, :persist_bfd_state, true) ->
+        {:ok, []}
 
-      case safe_repo_query(repo, sql, [device_uid, vrf, local_ip, remote_ip, if_name]) do
-        {:ok, %{rows: [[list]]}} when is_list(list) ->
-          Enum.flat_map(list, fn raw ->
-            case parse_timestamp(raw) do
-              %DateTime{} = dt -> [dt]
-              _ -> []
-            end
-          end)
+      device_uid == "" or remote_ip == "" ->
+        {:error, :missing_bfd_session_key}
 
-        _ ->
-          []
-      end
-    else
-      []
+      true ->
+        sql = """
+        SELECT metadata->'transition_timestamps'
+        FROM platform.routing_bfd_sessions
+        WHERE device_uid = $1 AND vrf = $2 AND local_ip = $3 AND remote_ip = $4 AND interface_name = $5
+        LIMIT 1
+        """
+
+        case safe_repo_query(repo, sql, [device_uid, vrf, local_ip, remote_ip, if_name]) do
+          {:ok, %{rows: [[list]]}} when is_list(list) ->
+            {:ok,
+             Enum.flat_map(list, fn raw ->
+               case parse_timestamp(raw) do
+                 %DateTime{} = dt -> [dt]
+                 _ -> []
+               end
+             end)}
+
+          {:ok, %{rows: [[nil]]}} ->
+            {:ok, []}
+
+          {:ok, %{rows: []}} ->
+            {:error, :bfd_session_not_found}
+
+          {:ok, _other} ->
+            {:ok, []}
+
+          {:error, reason} ->
+            {:error, {:bfd_history_read_failed, reason}}
+        end
     end
   end
 
@@ -277,36 +325,47 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
          observed_at,
          opts
        ) do
-    if Keyword.get(opts, :persist_bfd_state, true) and device_uid != "" and remote_ip != "" do
-      iso_list = Enum.map(timestamps, &DateTime.to_iso8601/1)
+    cond do
+      not Keyword.get(opts, :persist_bfd_state, true) ->
+        :ok
 
-      sql = """
-      UPDATE platform.routing_bfd_sessions
-      SET flaps_1h = $6,
-          flaps_24h = $7,
-          is_flapping = $8,
-          metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{transition_timestamps}', $9::jsonb, true),
-          updated_at = $10
-      WHERE device_uid = $1 AND vrf = $2 AND local_ip = $3 AND remote_ip = $4 AND interface_name = $5
-      """
+      device_uid == "" or remote_ip == "" ->
+        {:error, :missing_bfd_session_key}
 
-      _ =
-        safe_repo_query(repo, sql, [
-          device_uid,
-          vrf,
-          local_ip,
-          remote_ip,
-          if_name,
-          flap_summary.flaps_1h,
-          flap_summary.flaps_24h,
-          flap_summary.is_flapping,
-          iso_list,
-          observed_at
-        ])
+      true ->
+        iso_list = Enum.map(timestamps, &DateTime.to_iso8601/1)
 
-      :ok
-    else
-      :ok
+        sql = """
+        UPDATE platform.routing_bfd_sessions
+        SET flaps_1h = $6,
+            flaps_24h = $7,
+            is_flapping = $8,
+            metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{transition_timestamps}', $9::jsonb, true),
+            updated_at = $10
+        WHERE device_uid = $1 AND vrf = $2 AND local_ip = $3 AND remote_ip = $4 AND interface_name = $5
+        """
+
+        case safe_repo_query(repo, sql, [
+               device_uid,
+               vrf,
+               local_ip,
+               remote_ip,
+               if_name,
+               flap_summary.flaps_1h,
+               flap_summary.flaps_24h,
+               flap_summary.is_flapping,
+               iso_list,
+               observed_at
+             ]) do
+          {:ok, %{num_rows: n}} when is_integer(n) and n > 0 ->
+            :ok
+
+          {:ok, %{num_rows: 0}} ->
+            {:error, :bfd_session_not_found}
+
+          {:error, reason} ->
+            {:error, {:bfd_state_write_failed, reason}}
+        end
     end
   end
 

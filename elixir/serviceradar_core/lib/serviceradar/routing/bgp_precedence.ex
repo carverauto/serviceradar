@@ -140,28 +140,58 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     )
     SELECT
       gen_random_uuid(),
-      COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
-      CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
-           THEN s.peer_distinguisher ELSE 'default' END,
-      s.peer_ip,
-      s.router_ip,
-      s.local_asn,
-      s.peer_asn,
-      s.peer_bgp_id,
-      CASE WHEN lower(s.state) = 'up' THEN 'established' ELSE lower(s.state) END,
+      ranked.device_uid,
+      ranked.vrf,
+      ranked.peer_ip,
+      ranked.router_ip,
+      ranked.local_asn,
+      ranked.peer_asn,
+      ranked.peer_bgp_id,
+      CASE WHEN lower(ranked.state) = 'up' THEN 'established' ELSE lower(ranked.state) END,
       'enabled',
       'bmp',
       '{}'::jsonb,
       0, 0, 0, 0, 0, 0,
-      s.last_reason,
-      s.last_transition_at,
-      COALESCE(s.last_transition_at, s.updated_at, $1),
-      jsonb_strip_nulls(jsonb_build_object('bmp_connection_id', s.connection_id, 'bmp_peer_type', s.peer_type)),
+      ranked.last_reason,
+      ranked.last_transition_at,
+      COALESCE(ranked.last_transition_at, ranked.updated_at, $1),
+      jsonb_strip_nulls(jsonb_build_object('bmp_connection_id', ranked.connection_id, 'bmp_peer_type', ranked.peer_type)),
       $1,
       $1
-    FROM platform.bmp_peer_sessions s
-    WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
-      AND s.peer_ip IS NOT NULL
+    FROM (
+      SELECT DISTINCT ON (
+        COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
+        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
+             THEN s.peer_distinguisher ELSE 'default' END,
+        s.peer_ip
+      )
+        COALESCE(NULLIF(s.device_uid, ''), s.router_ip) AS device_uid,
+        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
+             THEN s.peer_distinguisher ELSE 'default' END AS vrf,
+        s.peer_ip,
+        s.router_ip,
+        s.local_asn,
+        s.peer_asn,
+        s.peer_bgp_id,
+        s.state,
+        s.last_reason,
+        s.last_transition_at,
+        s.updated_at,
+        s.connection_id,
+        s.peer_type
+      FROM platform.bmp_peer_sessions s
+      WHERE COALESCE(NULLIF(s.device_uid, ''), s.router_ip) IS NOT NULL
+        AND s.peer_ip IS NOT NULL
+      ORDER BY
+        COALESCE(NULLIF(s.device_uid, ''), s.router_ip),
+        CASE WHEN s.peer_distinguisher IS NOT NULL AND s.peer_distinguisher NOT IN ('', '0:0')
+             THEN s.peer_distinguisher ELSE 'default' END,
+        s.peer_ip,
+        COALESCE(s.last_transition_at, s.updated_at) DESC NULLS LAST,
+        CASE WHEN lower(s.state) = 'up' THEN 1 ELSE 0 END DESC,
+        s.updated_at DESC NULLS LAST,
+        s.id DESC
+    ) ranked
     ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
       #{on_conflict_set_sql()}
     """

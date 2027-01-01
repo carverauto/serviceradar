@@ -25,7 +25,7 @@ defmodule ServiceRadar.Routing.Queries do
 
     query =
       from(p in BgpPeer,
-        order_by: [asc: p.device_uid, asc: p.vrf, asc: p.peer_ip],
+        order_by: [asc: p.device_uid, asc: p.vrf, asc: p.peer_ip, asc: p.id],
         limit: ^limit,
         offset: ^offset
       )
@@ -46,7 +46,14 @@ defmodule ServiceRadar.Routing.Queries do
 
     query =
       from(a in IgpAdjacency,
-        order_by: [asc: a.device_uid, asc: a.protocol, asc: a.interface_name, asc: a.neighbor_id],
+        order_by: [
+          asc: a.device_uid,
+          asc: a.protocol,
+          asc: a.level_or_area,
+          asc: a.interface_name,
+          asc: a.neighbor_id,
+          asc: a.id
+        ],
         limit: ^limit,
         offset: ^offset
       )
@@ -65,7 +72,15 @@ defmodule ServiceRadar.Routing.Queries do
 
     query =
       from(s in BfdSession,
-        order_by: [desc: s.is_flapping, desc: s.flaps_1h, asc: s.device_uid, asc: s.remote_ip],
+        order_by: [
+          desc: s.is_flapping,
+          desc: s.flaps_1h,
+          asc: s.device_uid,
+          asc: s.vrf,
+          asc: s.remote_ip,
+          asc: s.interface_name,
+          asc: s.id
+        ],
         limit: ^limit,
         offset: ^offset
       )
@@ -87,7 +102,7 @@ defmodule ServiceRadar.Routing.Queries do
 
     query =
       from(s in L2vpnService,
-        order_by: [asc: s.device_uid, asc: s.service_type, asc: s.service_name],
+        order_by: [asc: s.device_uid, asc: s.service_type, asc: s.service_name, asc: s.id],
         limit: ^limit,
         offset: ^offset
       )

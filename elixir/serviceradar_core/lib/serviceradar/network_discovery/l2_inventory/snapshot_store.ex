@@ -128,13 +128,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
     }
 
     completed_tables =
-      if snapshot_complete? do
-        Enum.filter(@all_tables, fn t ->
-          not Map.get(truncated, t, false) and not Map.get(failed_tables, t, false)
-        end)
-      else
-        []
-      end
+      resolve_completed_tables(snapshot, snapshot_complete?, truncated, failed_tables)
 
     with :ok <- upsert_vlans(repo, device_uid, generation, observed_at, now, vlans),
          :ok <- upsert_stp_ports(repo, device_uid, generation, observed_at, now, stp_ports),
@@ -146,7 +140,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
          device_uid: device_uid,
          generation: generation,
          observed_at: observed_at,
-         complete: snapshot_complete? and length(completed_tables) == length(@all_tables),
+         complete: length(completed_tables) == length(@all_tables),
          completed_tables: completed_tables,
          counts: %{
            vlans: length(vlans),
@@ -538,6 +532,42 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore do
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
+  end
+
+  defp resolve_completed_tables(snapshot, snapshot_complete?, truncated, failed_tables) do
+    candidates =
+      case get_val(snapshot, :completed_tables, :absent) do
+        list when is_list(list) ->
+          normalize_table_list(list)
+
+        _ ->
+          if snapshot_complete?, do: @all_tables, else: []
+      end
+
+    Enum.filter(candidates, fn t ->
+      not Map.get(truncated, t, false) and not Map.get(failed_tables, t, false)
+    end)
+  end
+
+  defp normalize_table_list(list) do
+    allowed = Map.new(@all_tables, &{Atom.to_string(&1), &1})
+
+    list
+    |> Enum.reduce([], fn
+      atom, acc when atom in @all_tables ->
+        [atom | acc]
+
+      str, acc when is_binary(str) ->
+        case Map.fetch(allowed, String.trim(str)) do
+          {:ok, key} -> [key | acc]
+          :error -> acc
+        end
+
+      _, acc ->
+        acc
+    end)
+    |> Enum.reverse()
+    |> Enum.uniq()
   end
 
   defp normalize_table_flags(map) when is_map(map) do

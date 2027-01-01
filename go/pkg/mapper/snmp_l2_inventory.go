@@ -133,18 +133,19 @@ type LAGMemberEntry struct {
 // for one polled device. When Truncated or FailedTables flags any table (or
 // Complete is false), downstream TTL pruning MUST skip evicting rows for that table.
 type L2InventorySnapshot struct {
-	DeviceUID    string           `json:"device_uid"`
-	TargetIP     string           `json:"target_ip"`
-	Generation   int64            `json:"generation"`
-	ObservedAt   time.Time        `json:"observed_at"`
-	Complete     bool             `json:"complete"`
-	Truncated    map[string]bool  `json:"truncated,omitempty"`
-	FailedTables map[string]bool  `json:"failed_tables,omitempty"`
-	VLANs        []VLANEntry      `json:"vlans"`
-	STPPorts     []STPPortEntry   `json:"stp_ports"`
-	ARPEntries   []ARPEntry       `json:"arp_entries"`
-	FDBEntries   []FDBEntry       `json:"fdb_entries"`
-	LAGMembers   []LAGMemberEntry `json:"lag_members"`
+	DeviceUID       string           `json:"device_uid"`
+	TargetIP        string           `json:"target_ip"`
+	Generation      int64            `json:"generation"`
+	ObservedAt      time.Time        `json:"observed_at"`
+	Complete        bool             `json:"complete"`
+	CompletedTables []string         `json:"completed_tables,omitempty"`
+	Truncated       map[string]bool  `json:"truncated,omitempty"`
+	FailedTables    map[string]bool  `json:"failed_tables,omitempty"`
+	VLANs           []VLANEntry      `json:"vlans"`
+	STPPorts        []STPPortEntry   `json:"stp_ports"`
+	ARPEntries      []ARPEntry       `json:"arp_entries"`
+	FDBEntries      []FDBEntry       `json:"fdb_entries"`
+	LAGMembers      []LAGMemberEntry `json:"lag_members"`
 }
 
 // L2InventoryPublisher is an optional Publisher extension for persisting
@@ -652,25 +653,46 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 		truncated["lag_members"] = true
 	}
 
+	var ctxErr error
+	if job.ctx != nil {
+		ctxErr = job.ctx.Err()
+	}
+	completedTables, allComplete := buildL2CompletedTables(ctxErr, truncated, failedTables)
+
 	snapshot := &L2InventorySnapshot{
-		DeviceUID:    deviceUID,
-		TargetIP:     targetIP,
-		Generation:   time.Now().UnixNano(),
-		ObservedAt:   time.Now().UTC(),
-		Complete:     len(truncated) == 0 && len(failedTables) == 0,
-		Truncated:    truncated,
-		FailedTables: failedTables,
-		VLANs:        vlans,
-		STPPorts:     stpPorts,
-		ARPEntries:   arpEntries,
-		FDBEntries:   fdbEntries,
-		LAGMembers:   lagMembers,
+		DeviceUID:       deviceUID,
+		TargetIP:        targetIP,
+		Generation:      time.Now().UnixNano(),
+		ObservedAt:      time.Now().UTC(),
+		Complete:        allComplete,
+		CompletedTables: completedTables,
+		Truncated:       truncated,
+		FailedTables:    failedTables,
+		VLANs:           vlans,
+		STPPorts:        stpPorts,
+		ARPEntries:      arpEntries,
+		FDBEntries:      fdbEntries,
+		LAGMembers:      lagMembers,
 	}
 
 	if err := pub.PublishL2Inventory(job.ctx, snapshot); err != nil {
 		e.logger.Debug().Str("job_id", job.ID).Str("target_ip", targetIP).Err(err).
 			Msg("Failed to publish L2 inventory snapshot")
 	}
+}
+
+func buildL2CompletedTables(ctxErr error, truncated, failedTables map[string]bool) ([]string, bool) {
+	if ctxErr != nil {
+		return []string{}, false
+	}
+	allTables := []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}
+	completed := make([]string, 0, len(allTables))
+	for _, t := range allTables {
+		if !truncated[t] && !failedTables[t] {
+			completed = append(completed, t)
+		}
+	}
+	return completed, len(completed) == len(allTables)
 }
 
 func collectFDBStatuses(client *gosnmp.GoSNMP) map[string]string {
@@ -728,16 +750,16 @@ func (e *DiscoveryEngine) collectL2FDB(
 			return errWalkCapReached
 		}
 		seenFDB[dedupKey] = struct{}{}
-		if vlanID > 0 {
-			if vlanMACSets[vlanID] == nil {
-				vlanMACSets[vlanID] = make(map[string]struct{})
-			}
-			vlanMACSets[vlanID][mac] = struct{}{}
-		}
 		statusKey := strconv.Itoa(int(vlanID)) + "|" + mac
 		entryStatus := fdbStatusByKey[statusKey]
 		if entryStatus == "" {
 			entryStatus = snmpStateUnknown
+		}
+		if vlanID > 0 && entryStatus == "learned" {
+			if vlanMACSets[vlanID] == nil {
+				vlanMACSets[vlanID] = make(map[string]struct{})
+			}
+			vlanMACSets[vlanID][mac] = struct{}{}
 		}
 		fdbEntries = append(fdbEntries, FDBEntry{
 			VLANID:      vlanID,

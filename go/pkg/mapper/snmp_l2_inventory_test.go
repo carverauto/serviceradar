@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"context"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -128,4 +129,18 @@ func TestFDBVLANAndARPEntryStatusNames(t *testing.T) {
 	assert.Equal(t, "dynamic", arpEntryTypeName(3))
 	assert.Equal(t, "static", arpEntryTypeName(4))
 	assert.Equal(t, "unknown", arpEntryTypeName(9))
+}
+
+func TestBuildL2CompletedTablesPreservesPerTableCompletionAndRespectsInterruption(t *testing.T) {
+	completed, allDone := buildL2CompletedTables(nil, map[string]bool{"fdb_entries": true}, map[string]bool{})
+	assert.False(t, allDone)
+	assert.Equal(t, []string{"vlans", "stp_ports", "arp_entries", "lag_members"}, completed)
+
+	interrupted, allInterrupted := buildL2CompletedTables(context.Canceled, map[string]bool{}, map[string]bool{})
+	assert.False(t, allInterrupted)
+	assert.Empty(t, interrupted)
+
+	clean, allClean := buildL2CompletedTables(nil, map[string]bool{}, map[string]bool{})
+	assert.True(t, allClean)
+	assert.Equal(t, []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}, clean)
 }

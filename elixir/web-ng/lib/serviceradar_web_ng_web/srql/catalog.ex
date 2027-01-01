@@ -1348,7 +1348,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "bgp_peers",
       label: "BGP Peers",
-      route: "/routing",
+      route: "/explore",
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -1375,7 +1375,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "igp_adjacencies",
       label: "IGP Adjacencies",
-      route: "/routing",
+      route: "/explore",
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -1401,7 +1401,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "bfd_sessions",
       label: "BFD Sessions",
-      route: "/routing",
+      route: "/explore",
       default_time: "",
       default_sort_field: "flaps_1h",
       default_sort_dir: "desc",
@@ -1421,7 +1421,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       numeric_fields: ["flaps_1h", "flaps_24h", "min_tx_ms", "min_rx_ms"],
       exact_fields: ["device_uid", "state", "is_flapping", "source"],
       known_values: %{
-        "state" => ["up", "down", "init", "adminDown", "failing"],
+        "state" => ["up", "down", "init", "admindown", "failing"],
         "is_flapping" => ["true", "false"]
       },
       downsample: false
@@ -1429,7 +1429,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "l2vpn_services",
       label: "L2VPN & VRF Services",
-      route: "/routing",
+      route: "/explore",
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -1452,7 +1452,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "vlans",
       label: "VLAN Inventory",
-      route: "/vlans",
+      route: "/explore",
       default_time: "",
       default_sort_field: "vlan_id",
       default_sort_dir: "asc",
@@ -1465,7 +1465,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "stp_ports",
       label: "STP Ports",
-      route: "/vlans",
+      route: "/explore",
       default_time: "",
       default_sort_field: "if_name",
       default_sort_dir: "asc",
@@ -1486,7 +1486,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "arp_entries",
       label: "ARP/NDP Entries",
-      route: "/subnets",
+      route: "/explore",
       default_time: "",
       default_sort_field: "ip_address",
       default_sort_dir: "asc",
@@ -1507,7 +1507,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "fdb_entries",
       label: "FDB MAC Table",
-      route: "/vlans",
+      route: "/explore",
       default_time: "",
       default_sort_field: "observed_at",
       default_sort_dir: "desc",
@@ -1520,7 +1520,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
     %{
       id: "subnets",
       label: "Observed Subnets",
-      route: "/subnets",
+      route: "/explore",
       default_time: "",
       default_sort_field: "device_uid",
       default_sort_dir: "asc",

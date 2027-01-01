@@ -41,7 +41,6 @@ struct EntitySpec {
     bool_fields: &'static [&'static str],
     mac_fields: &'static [&'static str],
     sort_fields: &'static [&'static str],
-    extra_where: Option<&'static str>,
 }
 
 const CURRENT_SUBNETS_FROM_SQL: &str = "(SELECT f.id, f.device_uid, f.if_name, \
@@ -100,7 +99,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "uptime_seconds",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::IgpAdjacencies => Ok(EntitySpec {
             name: "igp_adjacencies",
@@ -135,7 +133,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "uptime_seconds",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::BfdSessions => Ok(EntitySpec {
             name: "bfd_sessions",
@@ -177,7 +174,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "is_flapping",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::L2vpnServices => Ok(EntitySpec {
             name: "l2vpn_services",
@@ -209,7 +205,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "mac_fdb_count",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::Vlans => Ok(EntitySpec {
             name: "vlans",
@@ -231,7 +226,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "unique_mac_count",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::StpPorts => Ok(EntitySpec {
             name: "stp_ports",
@@ -268,7 +262,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "path_cost",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::ArpEntries => Ok(EntitySpec {
             name: "arp_entries",
@@ -290,7 +283,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "vlan_id",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::FdbEntries => Ok(EntitySpec {
             name: "fdb_entries",
@@ -311,7 +303,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "if_name",
                 "observed_at",
             ],
-            extra_where: None,
         }),
         Entity::Subnets => Ok(EntitySpec {
             name: "subnets",
@@ -332,7 +323,6 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
             bool_fields: &["shutdown"],
             mac_fields: &[],
             sort_fields: &["device_uid", "if_name", "cidr", "vlan", "vrf", "updated_at"],
-            extra_where: None,
         }),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by routing_l2 query".into(),
@@ -362,10 +352,6 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
 
     let mut binds = Vec::new();
     let mut conditions = Vec::new();
-
-    if let Some(extra) = spec.extra_where {
-        conditions.push(extra.to_string());
-    }
 
     if let Some(range) = &plan.time_range {
         conditions.push(format!(

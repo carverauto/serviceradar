@@ -94,11 +94,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       refute_receive {:sql_query, _, _}
 
-      # Truncated FDB table skips DELETE for fdb_entries while still allowing other completed tables
+      # Mapper wire shape: Complete=false with explicit completed_tables when FDB is truncated & ARP failed
       partial_snapshot = %{
         "device_uid" => "sr:sw-1",
         "generation" => 12,
-        "complete" => true,
+        "complete" => false,
+        "completed_tables" => ["vlans", "stp_ports", "lag_members"],
         "truncated" => %{"fdb_entries" => true},
         "failed_tables" => %{"arp_entries" => true}
       }
@@ -116,6 +117,21 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       refute Enum.any?(deleted_tables, &(&1 =~ "device_fdb_entries"))
       refute Enum.any?(deleted_tables, &(&1 =~ "device_arp_entries"))
+      refute_receive {:sql_query, _, _}
+
+      # Interrupted poll emits complete=false with empty completed_tables -> zero DELETEs
+      interrupted_snapshot = %{
+        "device_uid" => "sr:sw-1",
+        "generation" => 13,
+        "complete" => false,
+        "completed_tables" => []
+      }
+
+      assert :ok =
+               SnapshotStore.ingest_status(%{message: Jason.encode!(interrupted_snapshot)},
+                 repo: FakeRepo
+               )
+
       refute_receive {:sql_query, _, _}
     end
 
@@ -177,24 +193,40 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
           untagged_ports: ["Ethernet1/2"],
           unique_mac_count: 2,
           observed_at: now
+        },
+        %{
+          device_uid: "sr:sw-1",
+          vlan_id: 200,
+          name: "MGMT_ONLY",
+          status: "active",
+          tagged_ports: [],
+          untagged_ports: ["Ethernet1/10"],
+          unique_mac_count: 5,
+          observed_at: now
         }
       ]
 
-      # MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2; independent distinct total is 3 (not 2+2=4).
+      # MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2; self/mgmt rows must be excluded.
+      # Independent learned total for VLAN 100 is 3; VLAN 200 has only a self MAC so learned count is 0.
       fdb_rows = [
-        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:01"},
-        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:02"},
-        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02-00-5E-00-00-02"},
-        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02:00:5e:00:00:03"}
+        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:01", entry_status: "learned"},
+        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:02", entry_status: "learned"},
+        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02-00-5E-00-00-02", entry_status: "learned"},
+        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02:00:5e:00:00:03", entry_status: "learned"},
+        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:ff", entry_status: "mgmt"},
+        %{device_uid: "sr:sw-1", vlan_id: 200, mac_address: "02:00:5e:00:00:fe", entry_status: "self"}
       ]
 
-      [v100] = Queries.build_vlan_matrix(vlan_rows, fdb_rows)
+      [v100, v200] = Queries.build_vlan_matrix(vlan_rows, fdb_rows)
 
       assert v100.vlan_id == 100
       assert v100.name_variation == true
       assert v100.switch_count == 2
       assert v100.unique_mac_count == 3
       assert v100.names == ["CORP-DATA", "CORP_DATA"]
+
+      assert v200.vlan_id == 200
+      assert v200.unique_mac_count == 0
     end
   end
 end
