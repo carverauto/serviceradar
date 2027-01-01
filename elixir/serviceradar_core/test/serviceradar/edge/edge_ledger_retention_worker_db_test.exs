@@ -335,6 +335,50 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorkerDbTest do
            }
   end
 
+  test "advances past protected expired rows across batches including same-timestamp ties" do
+    now = DateTime.utc_now()
+    horizon = EdgeLedgerRetentionWorker.retention_horizon_seconds()
+    protected_at = DateTime.shift(now, second: -(horizon + 7_200))
+    later_expired_at = DateTime.shift(protected_at, minute: 1)
+
+    open_execution_id =
+      lease_slot!(DateTime.shift(now, minute: -5), DateTime.shift(now, hour: 1), protected_at)
+
+    protected_1 =
+      insert_record_bundle!(execution_id: open_execution_id, inserted_at: protected_at)
+
+    protected_2 =
+      insert_record_bundle!(execution_id: open_execution_id, inserted_at: protected_at)
+
+    unprotected_same_ts = insert_record_bundle!(inserted_at: protected_at)
+    later_1 = insert_record_bundle!(inserted_at: later_expired_at)
+    later_2 = insert_record_bundle!(inserted_at: later_expired_at)
+    later_3 = insert_record_bundle!(inserted_at: later_expired_at)
+
+    # Batch 1 hits the two protected rows; subsequent batches must advance using (inserted_at, ctid)
+    # and keep advancing even after a full-delete batch until later_3 is removed.
+    assert :ok =
+             EdgeLedgerRetentionWorker.perform(%Oban.Job{
+               args: %{"batch_size" => 2, "max_batches" => 4}
+             })
+
+    for bundle <- [protected_1, protected_2] do
+      assert bundle_exists?(bundle) == %{
+               event_ledger: true,
+               edge_delivery_slots: true,
+               edge_sweep_batch_slots: true
+             }
+    end
+
+    for bundle <- [unprotected_same_ts, later_1, later_2, later_3] do
+      assert bundle_exists?(bundle) == %{
+               event_ledger: false,
+               edge_delivery_slots: false,
+               edge_sweep_batch_slots: false
+             }
+    end
+  end
+
   defp coverage do
     %{rows: [[complete_since]]} =
       Repo.query!("SELECT complete_since FROM platform.edge_ledger_coverage WHERE id = 1")

@@ -72,9 +72,8 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
   @ns_per_second 1_000_000_000
 
   @delete_sweep_batch_slots_sql """
-  DELETE FROM platform.edge_sweep_batch_slots AS target
-  WHERE target.ctid IN (
-    SELECT candidate.ctid
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.execution_id
     FROM platform.edge_sweep_batch_slots AS candidate
     WHERE candidate.inserted_at < $1
       AND NOT EXISTS (
@@ -85,21 +84,86 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
           AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
           AND candidate.inserted_at <= epoch.draining_since + ($3 * INTERVAL '1 second')
       )
-      AND NOT EXISTS (
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $4
+  ),
+  deleted AS (
+    DELETE FROM platform.edge_sweep_batch_slots AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
         SELECT 1
         FROM platform.sweep_execution_slots AS slot
         WHERE slot.id = candidate.execution_id
           AND slot.state = 'scheduled'
           AND slot.collection_expires > $2
       )
-    LIMIT $4
+    )
+    RETURNING 1
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
   )
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
+  """
+
+  @delete_sweep_batch_slots_from_cursor_sql """
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.execution_id
+    FROM platform.edge_sweep_batch_slots AS candidate
+    WHERE candidate.inserted_at < $1
+      AND candidate.inserted_at >= $5
+      AND (candidate.inserted_at > $5 OR candidate.ctid > $6::tid)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_contract_registry_epochs AS epoch
+        WHERE epoch.state = 'draining'
+          AND epoch.draining_since IS NOT NULL
+          AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
+          AND candidate.inserted_at <= epoch.draining_since + ($3 * INTERVAL '1 second')
+      )
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $4
+  ),
+  deleted AS (
+    DELETE FROM platform.edge_sweep_batch_slots AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM platform.sweep_execution_slots AS slot
+        WHERE slot.id = candidate.execution_id
+          AND slot.state = 'scheduled'
+          AND slot.collection_expires > $2
+      )
+    )
+    RETURNING 1
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
+  )
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
   """
 
   @delete_delivery_slots_sql """
-  DELETE FROM platform.edge_delivery_slots AS target
-  WHERE target.ctid IN (
-    SELECT candidate.ctid
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.network_scope_id, candidate.event_id
     FROM platform.edge_delivery_slots AS candidate
     WHERE candidate.inserted_at < $1
       AND NOT EXISTS (
@@ -110,21 +174,84 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
           AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
           AND candidate.inserted_at <= epoch.draining_since + ($2 * INTERVAL '1 second')
       )
-      AND NOT EXISTS (
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $3
+  ),
+  deleted AS (
+    DELETE FROM platform.edge_delivery_slots AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
         SELECT 1
         FROM platform.edge_sweep_batch_slots AS batch
         WHERE batch.network_scope_id = candidate.network_scope_id
           AND batch.event_id = candidate.event_id
       )
-    LIMIT $3
+    )
+    RETURNING 1
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
   )
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
+  """
+
+  @delete_delivery_slots_from_cursor_sql """
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.network_scope_id, candidate.event_id
+    FROM platform.edge_delivery_slots AS candidate
+    WHERE candidate.inserted_at < $1
+      AND candidate.inserted_at >= $4
+      AND (candidate.inserted_at > $4 OR candidate.ctid > $5::tid)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_contract_registry_epochs AS epoch
+        WHERE epoch.state = 'draining'
+          AND epoch.draining_since IS NOT NULL
+          AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
+          AND candidate.inserted_at <= epoch.draining_since + ($2 * INTERVAL '1 second')
+      )
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $3
+  ),
+  deleted AS (
+    DELETE FROM platform.edge_delivery_slots AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_sweep_batch_slots AS batch
+        WHERE batch.network_scope_id = candidate.network_scope_id
+          AND batch.event_id = candidate.event_id
+      )
+    )
+    RETURNING 1
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
+  )
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
   """
 
   @delete_event_ledger_sql """
-  WITH deleted AS (
-  DELETE FROM platform.event_ledger AS target
-  WHERE target.ctid IN (
-    SELECT candidate.ctid
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.network_scope_id, candidate.event_id
     FROM platform.event_ledger AS candidate
     WHERE candidate.inserted_at < $1
       AND NOT EXISTS (
@@ -135,7 +262,15 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
           AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
           AND candidate.inserted_at <= epoch.draining_since + ($2 * INTERVAL '1 second')
       )
-      AND NOT EXISTS (
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $3
+  ),
+  deleted AS (
+    DELETE FROM platform.event_ledger AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
         SELECT 1
         FROM platform.edge_sweep_batch_slots AS batch
         WHERE batch.network_scope_id = candidate.network_scope_id
@@ -147,9 +282,8 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
         WHERE slot.network_scope_id = candidate.network_scope_id
           AND slot.event_id = candidate.event_id
       )
-    LIMIT $3
-  )
-  RETURNING 1
+    )
+    RETURNING 1
   ),
   advanced AS (
     INSERT INTO platform.edge_ledger_coverage (id, complete_since, updated_at)
@@ -159,8 +293,78 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
       SET complete_since =
             GREATEST(platform.edge_ledger_coverage.complete_since, EXCLUDED.complete_since),
           updated_at = EXCLUDED.updated_at
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
   )
-  SELECT count(*) AS deleted FROM deleted
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
+  """
+
+  @delete_event_ledger_from_cursor_sql """
+  WITH candidates AS MATERIALIZED (
+    SELECT candidate.ctid, candidate.inserted_at, candidate.network_scope_id, candidate.event_id
+    FROM platform.event_ledger AS candidate
+    WHERE candidate.inserted_at < $1
+      AND candidate.inserted_at >= $4
+      AND (candidate.inserted_at > $4 OR candidate.ctid > $5::tid)
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_contract_registry_epochs AS epoch
+        WHERE epoch.state = 'draining'
+          AND epoch.draining_since IS NOT NULL
+          AND candidate.inserted_at >= COALESCE(epoch.activated_at, epoch.created_at) - INTERVAL '300 seconds'
+          AND candidate.inserted_at <= epoch.draining_since + ($2 * INTERVAL '1 second')
+      )
+    ORDER BY candidate.inserted_at ASC, candidate.ctid ASC
+    LIMIT $3
+  ),
+  deleted AS (
+    DELETE FROM platform.event_ledger AS target
+    WHERE target.ctid IN (
+      SELECT candidate.ctid
+      FROM candidates AS candidate
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_sweep_batch_slots AS batch
+        WHERE batch.network_scope_id = candidate.network_scope_id
+          AND batch.event_id = candidate.event_id
+      )
+      AND NOT EXISTS (
+        SELECT 1
+        FROM platform.edge_delivery_slots AS slot
+        WHERE slot.network_scope_id = candidate.network_scope_id
+          AND slot.event_id = candidate.event_id
+      )
+    )
+    RETURNING 1
+  ),
+  advanced AS (
+    INSERT INTO platform.edge_ledger_coverage (id, complete_since, updated_at)
+    SELECT 1, $1::timestamp AT TIME ZONE 'UTC', now()
+    WHERE EXISTS (SELECT 1 FROM deleted)
+    ON CONFLICT (id) DO UPDATE
+      SET complete_since =
+            GREATEST(platform.edge_ledger_coverage.complete_since, EXCLUDED.complete_since),
+          updated_at = EXCLUDED.updated_at
+  ),
+  last_candidate AS (
+    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    FROM candidates AS candidate
+    ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
+    LIMIT 1
+  )
+  SELECT
+    (SELECT count(*) FROM candidates) AS scanned,
+    (SELECT count(*) FROM deleted) AS deleted,
+    (SELECT inserted_at FROM last_candidate) AS cursor_ts,
+    (SELECT ctid FROM last_candidate) AS cursor_ctid
   """
 
   @delete_authority_history_sql """
@@ -259,29 +463,46 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
            DateTime.shift(now, second: -late_admission_window_seconds(late_age_seconds)),
          {:ok, deleted_batch_slots} <-
            delete_in_batches(
-             @delete_sweep_batch_slots_sql,
-             fn limit -> [cutoff, now, margin, limit] end,
+             fn
+               limit, nil ->
+                 {@delete_sweep_batch_slots_sql, [cutoff, now, margin, limit]}
+
+               limit, {cursor_ts, cursor_ctid} ->
+                 {@delete_sweep_batch_slots_from_cursor_sql,
+                  [cutoff, now, margin, limit, cursor_ts, cursor_ctid]}
+             end,
              batch_size,
              max_batches
            ),
          {:ok, deleted_delivery_slots} <-
            delete_in_batches(
-             @delete_delivery_slots_sql,
-             fn limit -> [cutoff, margin, limit] end,
+             fn
+               limit, nil ->
+                 {@delete_delivery_slots_sql, [cutoff, margin, limit]}
+
+               limit, {cursor_ts, cursor_ctid} ->
+                 {@delete_delivery_slots_from_cursor_sql,
+                  [cutoff, margin, limit, cursor_ts, cursor_ctid]}
+             end,
              batch_size,
              max_batches
            ),
          {:ok, deleted_ledger_rows} <-
            delete_in_batches(
-             @delete_event_ledger_sql,
-             fn limit -> [cutoff, margin, limit] end,
+             fn
+               limit, nil ->
+                 {@delete_event_ledger_sql, [cutoff, margin, limit]}
+
+               limit, {cursor_ts, cursor_ctid} ->
+                 {@delete_event_ledger_from_cursor_sql,
+                  [cutoff, margin, limit, cursor_ts, cursor_ctid]}
+             end,
              batch_size,
              max_batches
            ),
          {:ok, deleted_history_intervals} <-
            delete_in_batches(
-             @delete_authority_history_sql,
-             fn limit -> [history_cutoff, limit] end,
+             fn limit, _cursor -> {@delete_authority_history_sql, [history_cutoff, limit]} end,
              batch_size,
              max_batches
            ) do
@@ -342,31 +563,40 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     end
   end
 
-  defp delete_in_batches(sql, params_fun, batch_size, max_batches) do
-    delete_batches_loop(sql, params_fun, batch_size, max_batches, 0, 0)
+  defp delete_in_batches(query_fun, batch_size, max_batches) do
+    delete_batches_loop(query_fun, batch_size, max_batches, 0, nil, 0)
   end
 
-  defp delete_batches_loop(_sql, _params_fun, _batch_size, max_batches, batches, deleted_acc)
+  defp delete_batches_loop(_query_fun, _batch_size, max_batches, batches, _cursor, deleted_acc)
        when batches >= max_batches do
     {:ok, deleted_acc}
   end
 
-  defp delete_batches_loop(sql, params_fun, batch_size, max_batches, batches, deleted_acc) do
-    case Repo.query(sql, params_fun.(batch_size)) do
-      {:ok, result} ->
-        deleted = deleted_rows(result)
+  defp delete_batches_loop(query_fun, batch_size, max_batches, batches, cursor, deleted_acc) do
+    {sql, params} = query_fun.(batch_size, cursor)
 
-        if deleted < batch_size do
-          {:ok, deleted_acc + deleted}
+    case Repo.query(sql, params) do
+      {:ok, result} ->
+        {scanned, deleted, cursor_ts, cursor_ctid} = batch_result(result)
+        next_deleted = deleted_acc + deleted
+
+        if scanned < batch_size do
+          {:ok, next_deleted}
         else
-          delete_batches_loop(
-            sql,
-            params_fun,
-            batch_size,
-            max_batches,
-            batches + 1,
-            deleted_acc + deleted
-          )
+          case next_cursor(cursor, batch_size, deleted, cursor_ts, cursor_ctid) do
+            :stop ->
+              {:ok, next_deleted}
+
+            next ->
+              delete_batches_loop(
+                query_fun,
+                batch_size,
+                max_batches,
+                batches + 1,
+                next,
+                next_deleted
+              )
+          end
         end
 
       {:error, reason} ->
@@ -374,8 +604,21 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     end
   end
 
-  # The ledger statement reports its count as a column (its last step is a SELECT); the
-  # others are plain DELETEs.
-  defp deleted_rows(%{columns: ["deleted"], rows: [[deleted]]}), do: deleted
-  defp deleted_rows(%{num_rows: deleted}), do: deleted
+  defp next_cursor(nil, batch_size, batch_size, _cursor_ts, _cursor_ctid), do: nil
+  defp next_cursor(_cursor, _batch_size, _deleted, nil, _cursor_ctid), do: :stop
+  defp next_cursor(_cursor, _batch_size, _deleted, _cursor_ts, nil), do: :stop
+
+  defp next_cursor(_cursor, _batch_size, _deleted, cursor_ts, cursor_ctid),
+    do: {cursor_ts, cursor_ctid}
+
+  # Candidate-bounded statements return scan/delete counts plus the last scanned row cursor;
+  # authority history is a plain DELETE.
+  defp batch_result(%{
+         columns: ["scanned", "deleted", "cursor_ts", "cursor_ctid"],
+         rows: [[scanned, deleted, cursor_ts, cursor_ctid]]
+       }) do
+    {scanned, deleted, cursor_ts, cursor_ctid}
+  end
+
+  defp batch_result(%{num_rows: deleted}), do: {deleted, deleted, nil, nil}
 end
