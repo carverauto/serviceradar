@@ -177,7 +177,11 @@ func applyEntitySensorEntry(raw map[string]*rawEntitySensor, oid, value string) 
 	case "3":
 		ensureEntitySensor(raw, idx).precision = parseIntDefault(value, 0)
 	case "4":
-		setRawSensorValue(ensureEntitySensor(raw, idx), value)
+		if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+			s := ensureEntitySensor(raw, idx)
+			s.rawValue = v
+			s.hasValue = true
+		}
 	case "5":
 		ensureEntitySensor(raw, idx).status = sensorStatusFromCode(parseIntDefault(value, 0))
 	case "6":
@@ -191,13 +195,6 @@ func applyEntitySensorEntry(raw map[string]*rawEntitySensor, oid, value string) 
 	return true
 }
 
-func setRawSensorValue(s *rawEntitySensor, value string) {
-	if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
-		s.rawValue = v
-		s.hasValue = true
-	}
-}
-
 func applyEntityThresholdEntry(raw map[string]*rawEntitySensor, oid, value string) {
 	rest, ok := cutOIDPrefix(oid, oidCiscoEntSensorThresholdTable)
 	if !ok {
@@ -207,22 +204,26 @@ func applyEntityThresholdEntry(raw map[string]*rawEntitySensor, oid, value strin
 	if !found || suffix == "" {
 		return
 	}
-	t := ensureEntityThreshold(raw, suffix)
-	if t == nil {
-		return
-	}
 	switch col {
 	case "2":
-		t.severity = parseIntDefault(value, 0)
+		if t := ensureEntityThreshold(raw, suffix); t != nil {
+			t.severity = parseIntDefault(value, 0)
+		}
 	case "3":
-		t.relation = parseIntDefault(value, 0)
+		if t := ensureEntityThreshold(raw, suffix); t != nil {
+			t.relation = parseIntDefault(value, 0)
+		}
 	case "4":
 		if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
-			t.rawValue = v
-			t.hasValue = true
+			if t := ensureEntityThreshold(raw, suffix); t != nil {
+				t.rawValue = v
+				t.hasValue = true
+			}
 		}
 	case "5":
-		t.evaluation = parseIntDefault(value, 0)
+		if t := ensureEntityThreshold(raw, suffix); t != nil {
+			t.evaluation = parseIntDefault(value, 0)
+		}
 	}
 }
 

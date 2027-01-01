@@ -17,8 +17,11 @@
 package mapper
 
 import (
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -345,4 +348,172 @@ func TestHostResourcesMemoryAndVendorModuleResources(t *testing.T) {
 	assert.Equal(t, "cpu", byKey["jnx_cpu_9.1.0.0"].Category)
 	assert.Equal(t, "memory", byKey["jnx_mem_9.1.0.0"].Category)
 	assert.InDelta(t, 52.0, byKey["jnx_mem_9.1.0.0"].UtilizationPct, 0.01)
+}
+
+func TestUnsupportedColumnsDoNotCreatePhantomSamplesOrSuppressFallback(t *testing.T) {
+	domSamples := ParseJuniperDOMTable([]SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.1.512", Value: "1"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.2.512", Value: "42"},
+	})
+	assert.Empty(t, domSamples)
+
+	entities := ParseEntityPhysicalTable([]SNMPWalkEntry{
+		{OID: OIDEntPhysicalName + ".100", Value: "TenGigabitEthernet1/0/1"},
+		{OID: OIDEntPhysicalClass + ".100", Value: "10"},
+		{OID: OIDEntPhysicalName + ".101", Value: "Te1/0/1 RX Power"},
+		{OID: OIDEntPhysicalContainedIn + ".101", Value: "100"},
+		{OID: OIDEntPhysicalClass + ".101", Value: "8"},
+	})
+	sensors := ParseEntitySensorTable([]SNMPWalkEntry{
+		{OID: OIDCiscoEntSensorType + ".101", Value: "14"},
+		{OID: OIDCiscoEntSensorScale + ".101", Value: "9"},
+		{OID: OIDCiscoEntSensorPrecision + ".101", Value: "1"},
+		{OID: OIDCiscoEntSensorValue + ".101", Value: "-62"},
+		{OID: OIDCiscoEntSensorStatus + ".101", Value: "1"},
+	}, entities, map[string]int{"100": 512})
+
+	fallback := collectOpticalDOMSamples(
+		func(root string) []SNMPWalkEntry {
+			if root == oidJnxDomCurrentTable {
+				return []SNMPWalkEntry{{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.1.512", Value: "1"}}
+			}
+			return nil
+		},
+		sensors,
+		entities,
+		map[int]string{512: "TenGigabitEthernet1/0/1"},
+		map[string]int{"100": 512},
+	)
+	require.Len(t, fallback, 1)
+	assert.Equal(t, 512, fallback[0].IfIndex)
+	assert.True(t, fallback[0].HasRx)
+	assert.InDelta(t, -6.2, fallback[0].RxPowerDBM, 0.001)
+
+	vendorRes := ParseVendorModuleResources([]SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.9.9.48.1.1.1.1.1", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.48.1.1.1.4.2", Value: "1"},
+		{OID: OIDCiscoMemoryPoolUsed + ".3", Value: "invalid"},
+		{OID: OIDCiscoMemoryPoolFree + ".4", Value: "not-a-number"},
+		{OID: "1.3.6.1.4.1.2636.3.1.13.1.1.9.1.0.0", Value: "9"},
+		{OID: OIDJnxOperatingCPU + ".9.1.0.0", Value: "bad"},
+	})
+	assert.Empty(t, vendorRes)
+
+	sensorSamples := ParseEntitySensorTable([]SNMPWalkEntry{
+		{OID: OIDCiscoEntSensorValue + ".301", Value: "not-a-number"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.1.302.1", Value: "1"},
+		{OID: OIDCiscoEntSensorThresholdValue + ".302.1", Value: "bad"},
+	}, nil, nil)
+	assert.Empty(t, sensorSamples)
+}
+
+func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
+	const totalPDUs = maxHardwareWalkEntries + 2000
+	pdus := make([]gosnmp.SnmpPDU, 0, totalPDUs)
+	for i := 1; i <= totalPDUs; i++ {
+		pdus = append(pdus, gosnmp.SnmpPDU{
+			Name:  fmt.Sprintf(".%s.%d", OIDHrProcessorLoad, i),
+			Type:  gosnmp.Integer,
+			Value: i % 100,
+		})
+	}
+	agent := startFakeSNMPAgent(t, pdus)
+
+	client := &gosnmp.GoSNMP{
+		Target:         "127.0.0.1",
+		Port:           agent.port(t),
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        2 * time.Second,
+		Retries:        1,
+		MaxRepetitions: 25,
+	}
+	require.NoError(t, client.Connect())
+	t.Cleanup(func() { _ = client.Conn.Close() })
+
+	entries, truncated, err := walkHardwareTable(client, OIDHrProcessorLoad)
+	require.NoError(t, err)
+	assert.True(t, truncated)
+	assert.Len(t, entries, maxHardwareWalkEntries)
+	assert.Less(t, agent.requests.Load(), int64(totalPDUs/25))
+
+	closedAgent := startFakeSNMPAgent(t, nil)
+	closedPort := closedAgent.port(t)
+	_ = closedAgent.conn.Close()
+
+	failingClient := &gosnmp.GoSNMP{
+		Target:    "127.0.0.1",
+		Port:      closedPort,
+		Community: "public",
+		Version:   gosnmp.Version2c,
+		Timeout:   50 * time.Millisecond,
+		Retries:   0,
+	}
+	require.NoError(t, failingClient.Connect())
+	t.Cleanup(func() { _ = failingClient.Conn.Close() })
+
+	failEntries, failTruncated, failErr := walkHardwareTable(failingClient, OIDHrProcessorLoad)
+	assert.Error(t, failErr)
+	assert.False(t, failTruncated)
+	assert.Nil(t, failEntries)
+}
+
+func TestCollectHardwareEnvelopesSkipsTruncatedMultiColumnTables(t *testing.T) {
+	// 512 physical entities x 10 columns = 5120 PDUs (> 4096): columns 11..16 (serial, vendor, model, isFRU)
+	// fall past maxHardwareWalkEntries, so publishing would overwrite inventory with is_fru=false and blanks.
+	const entityCount = 512
+	pdus := make([]gosnmp.SnmpPDU, 0, entityCount*10+6)
+	cols := []struct {
+		oid   string
+		val   any
+		ptype gosnmp.Asn1BER
+	}{
+		{OIDEntPhysicalDescr, "Synthetic Module", gosnmp.OctetString},
+		{OIDEntPhysicalContainedIn, 1, gosnmp.Integer},
+		{OIDEntPhysicalClass, 9, gosnmp.Integer},
+		{OIDEntPhysicalName, "Module", gosnmp.OctetString},
+		{OIDEntPhysicalHardwareRev, "1.0", gosnmp.OctetString},
+		{OIDEntPhysicalFirmwareRev, "1.0", gosnmp.OctetString},
+		{OIDEntPhysicalSoftwareRev, "1.0", gosnmp.OctetString},
+		{OIDEntPhysicalSerialNum, "SYN-SER-1", gosnmp.OctetString},
+		{OIDEntPhysicalMfgName, "SyntheticVendor", gosnmp.OctetString},
+		{OIDEntPhysicalIsFRU, 1, gosnmp.Integer},
+	}
+	for _, c := range cols {
+		for i := 1; i <= entityCount; i++ {
+			pdus = append(pdus, gosnmp.SnmpPDU{
+				Name:  fmt.Sprintf(".%s.%d", c.oid, i),
+				Type:  c.ptype,
+				Value: c.val,
+			})
+		}
+	}
+	// Also include a complete Juniper DOM row to confirm unrelated complete tables still publish.
+	pdus = append(pdus,
+		gosnmp.SnmpPDU{Name: "." + OIDJnxDomRxPower + ".512", Type: gosnmp.Integer, Value: -650},
+		gosnmp.SnmpPDU{Name: "." + OIDJnxDomRxLowAlarm + ".512", Type: gosnmp.Integer, Value: -2100},
+	)
+
+	agent := startFakeSNMPAgent(t, pdus)
+	client := &gosnmp.GoSNMP{
+		Target:         "127.0.0.1",
+		Port:           agent.port(t),
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        2 * time.Second,
+		Retries:        1,
+		MaxRepetitions: 25,
+	}
+	require.NoError(t, client.Connect())
+	t.Cleanup(func() { _ = client.Conn.Close() })
+
+	engine := &DiscoveryEngine{}
+	envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+
+	for _, env := range envelopes {
+		assert.NotEqual(t, "hardware.entity.present", env.Metric)
+	}
+	require.Len(t, envelopes, 1)
+	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
+	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
 }

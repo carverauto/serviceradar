@@ -28,14 +28,6 @@ import (
 // using a single table-prefix strip (zero heap allocations for prefix matching).
 func ParseJuniperDOMTable(entries []SNMPWalkEntry) []OpticalDOMSample {
 	byIf := make(map[int]*OpticalDOMSample)
-	ensure := func(ifIdx int) *OpticalDOMSample {
-		s, ok := byIf[ifIdx]
-		if !ok {
-			s = &OpticalDOMSample{IfIndex: ifIdx, Source: "snmp"}
-			byIf[ifIdx] = s
-		}
-		return s
-	}
 
 	for _, e := range entries {
 		oid := strings.TrimPrefix(strings.TrimSpace(e.OID), ".")
@@ -55,39 +47,61 @@ func ParseJuniperDOMTable(entries []SNMPWalkEntry) []OpticalDOMSample {
 		if err != nil {
 			continue
 		}
-		applyJnxDomColumn(ensure(ifIdx), col, v)
+		applyJnxDomColumn(byIf, ifIdx, col, v)
 	}
 
 	return sortedDOMSamples(byIf)
 }
 
-func applyJnxDomColumn(s *OpticalDOMSample, col string, v float64) {
+func ensureDOMSample(byIf map[int]*OpticalDOMSample, ifIdx int) *OpticalDOMSample {
+	s, ok := byIf[ifIdx]
+	if !ok {
+		s = &OpticalDOMSample{IfIndex: ifIdx, Source: "snmp"}
+		byIf[ifIdx] = s
+	}
+	return s
+}
+
+func applyJnxDomColumn(byIf map[int]*OpticalDOMSample, ifIdx int, col string, v float64) {
 	switch col {
 	case "5":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.RxPowerDBM, s.HasRx = v*0.01, true
 	case "6":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.BiasMA, s.HasBias = v*0.001, true
 	case "7":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TxPowerDBM, s.HasTx = v*0.01, true
 	case "8":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TempC, s.HasTemp = v, true
 	case "9":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.RxHighAlarmDBM, s.HasRxHighAlarm = v*0.01, true
 	case "10":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.RxLowAlarmDBM, s.HasRxLowAlarm = v*0.01, true
 	case "11":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.RxHighWarnDBM, s.HasRxHighWarn = v*0.01, true
 	case "12":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.RxLowWarnDBM, s.HasRxLowWarn = v*0.01, true
 	case "13":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TxHighAlarmDBM, s.HasTxHighAlarm = v*0.01, true
 	case "14":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TxLowAlarmDBM, s.HasTxLowAlarm = v*0.01, true
 	case "15":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TxHighWarnDBM, s.HasTxHighWarn = v*0.01, true
 	case "16":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.TxLowWarnDBM, s.HasTxLowWarn = v*0.01, true
 	case "25":
+		s := ensureDOMSample(byIf, ifIdx)
 		s.VoltageV, s.HasVoltage = v*0.001, true
 	}
 }

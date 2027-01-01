@@ -172,6 +172,24 @@ func ParseVendorModuleResources(entries []SNMPWalkEntry) []HardwareResourceSampl
 	return collectVendorModuleSamples(ciscoMems, ciscoCPUs, jnxMods)
 }
 
+func ensureCiscoMemRow(ciscoMems map[string]*ciscoMemRow, idx string) *ciscoMemRow {
+	r, exists := ciscoMems[idx]
+	if !exists {
+		r = &ciscoMemRow{}
+		ciscoMems[idx] = r
+	}
+	return r
+}
+
+func ensureJnxModRow(jnxMods map[string]*jnxModRow, idx string) *jnxModRow {
+	r, exists := jnxMods[idx]
+	if !exists {
+		r = &jnxModRow{}
+		jnxMods[idx] = r
+	}
+	return r
+}
+
 func applyVendorModuleEntry(
 	oid, value string,
 	ciscoMems map[string]*ciscoMemRow,
@@ -183,20 +201,17 @@ func applyVendorModuleEntry(
 		if !found || idx == "" {
 			return
 		}
-		r, exists := ciscoMems[idx]
-		if !exists {
-			r = &ciscoMemRow{}
-			ciscoMems[idx] = r
-		}
 		switch col {
 		case "2":
-			r.name = strings.TrimSpace(value)
+			ensureCiscoMemRow(ciscoMems, idx).name = strings.TrimSpace(value)
 		case "5":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				r := ensureCiscoMemRow(ciscoMems, idx)
 				r.used, r.hasUsed = v, true
 			}
 		case "6":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				r := ensureCiscoMemRow(ciscoMems, idx)
 				r.free, r.hasFree = v, true
 			}
 		}
@@ -225,20 +240,17 @@ func applyVendorModuleEntry(
 		if !found || idx == "" {
 			return
 		}
-		r, exists := jnxMods[idx]
-		if !exists {
-			r = &jnxModRow{}
-			jnxMods[idx] = r
-		}
 		switch col {
 		case "5":
-			r.descr = strings.TrimSpace(value)
+			ensureJnxModRow(jnxMods, idx).descr = strings.TrimSpace(value)
 		case "8":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				r := ensureJnxModRow(jnxMods, idx)
 				r.cpu, r.hasCPU = v, true
 			}
 		case "11":
 			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				r := ensureJnxModRow(jnxMods, idx)
 				r.buf, r.hasBuf = v, true
 			}
 		}

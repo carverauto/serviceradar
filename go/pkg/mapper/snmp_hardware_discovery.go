@@ -18,6 +18,7 @@ package mapper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/gosnmp/gosnmp"
 )
+
+var errHardwareWalkLimitReached = errors.New("hardware SNMP walk entry limit reached")
 
 // performHardwareDiscovery walks ENTITY-MIB, ENTITY-SENSOR-MIB, Cisco entity
 // sensors, Juniper DOM, HOST-RESOURCES-MIB CPU, and Arista TCAM tables on a
@@ -65,27 +68,81 @@ func (e *DiscoveryEngine) performHardwareDiscovery(
 func (e *DiscoveryEngine) collectHardwareEnvelopes(
 	client *gosnmp.GoSNMP, deviceID, snmpTargetIP string, job *DiscoveryJob,
 ) []HardwareMetricEnvelope {
-	walk := func(root string) []SNMPWalkEntry {
-		return walkHardwareTable(client, root)
+	walkComplete := func(root string) ([]SNMPWalkEntry, bool) {
+		entries, truncated, err := walkHardwareTable(client, root)
+		if err != nil {
+			return nil, false
+		}
+		if truncated {
+			if e.logger != nil {
+				e.logger.Warn().
+					Str("target_ip", snmpTargetIP).
+					Str("root_oid", root).
+					Int("limit", maxHardwareWalkEntries).
+					Msg("Skipping truncated hardware SNMP table walk to avoid publishing incomplete state")
+			}
+			return nil, true
+		}
+		return entries, false
 	}
 
-	entities := ParseEntityPhysicalTable(walk(oidEntPhysicalTable))
+	entEntries, entTruncated := walkComplete(oidEntPhysicalTable)
+	entities := ParseEntityPhysicalTable(entEntries)
 	ifNamesByIdx, entityToIfIndex := mapEntitiesToInterfaces(entities, deviceID, snmpTargetIP, job)
 
-	sensorEntries := walk(oidEntPhySensorTable)
-	sensorEntries = append(sensorEntries, walk(oidCiscoEntSensorTable)...)
-	sensorEntries = append(sensorEntries, walk(oidCiscoEntSensorThresholdTable)...)
-	sensors := ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
+	var sensors []HardwareSensorSample
+	if !entTruncated {
+		stdSensorEntries, _ := walkComplete(oidEntPhySensorTable)
+		ciscoSensorEntries, ciscoSensorTrunc := walkComplete(oidCiscoEntSensorTable)
+		ciscoThrEntries, ciscoThrTrunc := walkComplete(oidCiscoEntSensorThresholdTable)
 
-	domSamples := collectOpticalDOMSamples(walk, sensors, entities, ifNamesByIdx, entityToIfIndex)
+		var sensorEntries []SNMPWalkEntry
+		if !ciscoThrTrunc {
+			sensorEntries = append(sensorEntries, stdSensorEntries...)
+			if !ciscoSensorTrunc {
+				sensorEntries = append(sensorEntries, ciscoSensorEntries...)
+				sensorEntries = append(sensorEntries, ciscoThrEntries...)
+			}
+		}
+		sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
+	}
 
-	resources := ParseHostResourcesCPU(walk(OIDHrProcessorLoad))
-	resources = append(resources, ParseHostResourcesMemory(walk(oidHrStorageTable))...)
-	vendorResEntries := walk(oidCiscoMemoryPoolTable)
-	vendorResEntries = append(vendorResEntries, walk(oidCiscoCPUTotalTable)...)
-	vendorResEntries = append(vendorResEntries, walk(oidJnxOperatingTable)...)
+	domSamples := collectOpticalDOMSamples(
+		func(root string) []SNMPWalkEntry {
+			entries, _ := walkComplete(root)
+			return entries
+		},
+		sensors, entities, ifNamesByIdx, entityToIfIndex,
+	)
+
+	var resources []HardwareResourceSample
+	if cpuEntries, cpuTrunc, cpuErr := walkHardwareTable(client, OIDHrProcessorLoad); cpuErr == nil {
+		if cpuTrunc && e.logger != nil {
+			e.logger.Warn().
+				Str("target_ip", snmpTargetIP).
+				Str("root_oid", OIDHrProcessorLoad).
+				Int("limit", maxHardwareWalkEntries).
+				Msg("Truncated single-column CPU load walk at entry limit")
+		}
+		resources = ParseHostResourcesCPU(cpuEntries)
+	}
+	if hrStorageEntries, _ := walkComplete(oidHrStorageTable); len(hrStorageEntries) > 0 {
+		resources = append(resources, ParseHostResourcesMemory(hrStorageEntries)...)
+	}
+	var vendorResEntries []SNMPWalkEntry
+	if entries, _ := walkComplete(oidCiscoMemoryPoolTable); len(entries) > 0 {
+		vendorResEntries = append(vendorResEntries, entries...)
+	}
+	if entries, _ := walkComplete(oidCiscoCPUTotalTable); len(entries) > 0 {
+		vendorResEntries = append(vendorResEntries, entries...)
+	}
+	if entries, _ := walkComplete(oidJnxOperatingTable); len(entries) > 0 {
+		vendorResEntries = append(vendorResEntries, entries...)
+	}
 	resources = append(resources, ParseVendorModuleResources(vendorResEntries)...)
-	resources = append(resources, ParseAristaHardwareUtilTable(walk(oidAristaHWUtilTable))...)
+	if aristaEntries, _ := walkComplete(oidAristaHWUtilTable); len(aristaEntries) > 0 {
+		resources = append(resources, ParseAristaHardwareUtilTable(aristaEntries)...)
+	}
 
 	observedAt := time.Now().UTC()
 	out := buildEntityJetStreamEnvelopesWithTarget(deviceID, snmpTargetIP, entities, observedAt)
@@ -158,29 +215,35 @@ func collectOpticalDOMSamples(
 	return domSamples
 }
 
-func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) []SNMPWalkEntry {
-	var pdus []gosnmp.SnmpPDU
-	var err error
-	if client.Version == gosnmp.Version1 {
-		pdus, err = client.WalkAll(rootOID)
-	} else {
-		pdus, err = client.BulkWalkAll(rootOID)
-	}
-	if err != nil || len(pdus) == 0 {
-		return nil
-	}
-	limit := min(len(pdus), maxHardwareWalkEntries)
-	entries := make([]SNMPWalkEntry, 0, limit)
-	for _, pdu := range pdus[:limit] {
+func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, bool, error) {
+	entries := make([]SNMPWalkEntry, 0, 64)
+	walkFn := func(pdu gosnmp.SnmpPDU) error {
 		if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance || pdu.Type == gosnmp.EndOfMibView {
-			continue
+			return nil
+		}
+		if len(entries) >= maxHardwareWalkEntries {
+			return errHardwareWalkLimitReached
 		}
 		entries = append(entries, SNMPWalkEntry{
 			OID:   strings.TrimPrefix(strings.TrimSpace(pdu.Name), "."),
 			Value: snmpPDUStringValue(pdu),
 		})
+		return nil
 	}
-	return entries
+
+	var err error
+	if client.Version == gosnmp.Version1 {
+		err = client.Walk(rootOID, walkFn)
+	} else {
+		err = client.BulkWalk(rootOID, walkFn)
+	}
+	if errors.Is(err, errHardwareWalkLimitReached) {
+		return entries, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return entries, false, nil
 }
 
 func snmpPDUStringValue(pdu gosnmp.SnmpPDU) string {

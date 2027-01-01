@@ -164,7 +164,7 @@ type HardwareSensorSample struct {
 }
 
 // OpticalDOMSample models a transceiver optical reading destined for NATS JetStream.
-// Fields ordered pointer-bearing first, then 8B -> 1B scalars (160 B / 24 B ptrdata vs 248 B / 240 B).
+// Fields ordered pointer-bearing first, then 8B -> 1B scalars (224 B / 88 B ptrdata vs 312 B / 304 B).
 type OpticalDOMSample struct {
 	IfName         string  `json:"if_name,omitempty"`
 	FormFactor     string  `json:"form_factor,omitempty"`
