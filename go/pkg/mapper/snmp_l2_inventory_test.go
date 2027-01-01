@@ -18,7 +18,6 @@ package mapper
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/gosnmp/gosnmp"
@@ -149,7 +148,7 @@ func TestBuildL2CompletedTablesPreservesPerTableCompletionAndRespectsInterruptio
 	// must exclude that table from completedTables so TTL pruning cannot drop unchecked entries.
 	partialTrunc := map[string]bool{}
 	partialFail := map[string]bool{}
-	walkErr := errors.New("snmp timeout")
+	walkErr := context.DeadlineExceeded
 	recordL2TableStatus("arp_entries", partialTrunc, partialFail, l2WalkStatus{err: walkErr}, l2WalkStatus{})
 	recordL2TableStatus("lag_members", partialTrunc, partialFail, l2WalkStatus{}, l2WalkStatus{err: walkErr})
 	recordL2TableStatus("fdb_entries", partialTrunc, partialFail, l2WalkStatus{}, l2WalkStatus{err: walkErr})

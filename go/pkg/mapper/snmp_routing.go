@@ -359,7 +359,7 @@ func decodeVendorBGPPeerIndex(flavor vendorBGPFlavor, oid, base string) (string,
 			vrf = "vrf-" + prefix[0]
 		}
 	case vendorBGPCisco:
-		if len(prefix) > 0 && !(len(prefix) == 1 && prefix[0] == "0") {
+		if len(prefix) > 0 && (len(prefix) > 1 || prefix[0] != "0") {
 			vrf = "vrf-" + strings.Join(prefix, ".")
 		}
 	}
