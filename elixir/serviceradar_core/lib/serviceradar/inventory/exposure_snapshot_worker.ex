@@ -151,7 +151,7 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotWorker do
     timeout = Application.get_env(:serviceradar_core, :exposure_snapshot_timeout_ms, 300_000)
     timeout = min(max(timeout, 1_000), 900_000)
     deadline = System.system_time(:millisecond) + timeout
-    owner = Ecto.UUID.generate()
+    owner = Ash.UUIDv7.generate()
 
     with :ok <- ExposureRecovery.ensure_stream() do
       # Set defaults before BEGIN: pg_current_snapshot is the first statement

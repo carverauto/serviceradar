@@ -360,7 +360,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Show.Edits do
 
   defp update_or_create_group(groups, nil, _group_id, group_name, metrics) do
     new_group = %{
-      "id" => Ecto.UUID.generate(),
+      "id" => Ash.UUIDv7.generate(),
       "name" => group_name,
       "metrics" => metrics
     }

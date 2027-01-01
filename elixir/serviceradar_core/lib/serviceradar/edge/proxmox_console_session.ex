@@ -167,7 +167,7 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSession do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :ticket_hash, :string do
       allow_nil? false

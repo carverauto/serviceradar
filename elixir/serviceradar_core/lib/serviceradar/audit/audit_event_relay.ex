@@ -117,7 +117,7 @@ defmodule ServiceRadar.Audit.AuditEventRelay do
 
     %{
       "schema_version" => 1,
-      "purge_id" => Ecto.UUID.generate(),
+      "purge_id" => Ash.UUIDv7.generate(),
       "source_table" => source_table,
       "purged_count" => purged_count,
       "cutoff_timestamp" => cutoff_iso,

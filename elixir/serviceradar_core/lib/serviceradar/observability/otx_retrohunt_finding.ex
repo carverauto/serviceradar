@@ -36,7 +36,7 @@ defmodule ServiceRadar.Observability.OTXRetrohuntFinding do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :run_id, :uuid do
       public? true

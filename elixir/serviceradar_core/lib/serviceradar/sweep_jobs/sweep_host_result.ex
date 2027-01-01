@@ -142,7 +142,7 @@ defmodule ServiceRadar.SweepJobs.SweepHostResult do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :ip, :string do
       allow_nil? false

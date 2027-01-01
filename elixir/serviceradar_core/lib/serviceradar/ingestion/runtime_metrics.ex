@@ -482,7 +482,7 @@ defmodule ServiceRadar.Ingestion.RuntimeMetrics do
       |> Enum.reject(fn {{kind, _lane, _name}, _value} -> kind == :gauge end)
       |> Map.new(fn {{kind, lane, name}, value} -> {{kind, lane, name}, value} end)
 
-    {body, Ecto.UUID.generate(), counters, now}
+    {body, Ash.UUIDv7.generate(), counters, now}
   end
 
   defp delta(value, :gauge, _lane, _name, _reported), do: value

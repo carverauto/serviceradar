@@ -403,7 +403,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
       tile_id:
         if(is_map(relay_session) and is_binary(Map.get(relay_session, :id)),
           do: relay_session.id,
-          else: "tile-" <> Ecto.UUID.generate()
+          else: "tile-" <> Ash.UUIDv7.generate()
         ),
       camera_source_id: Map.get(tile, :camera_source_id),
       relay_session: relay_session,

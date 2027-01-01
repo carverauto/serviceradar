@@ -55,7 +55,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   @spec enqueue([map()], keyword()) :: {:ok, String.t(), Oban.Job.t()} | {:error, term()}
   def enqueue(devices, opts \\ []) when is_list(devices) do
     if ObanSupport.available?() do
-      import_id = Keyword.get(opts, :import_id) || Ecto.UUID.generate()
+      import_id = Keyword.get(opts, :import_id) || Ash.UUIDv7.generate()
       args = build_job_args(import_id, devices, opts)
 
       case args |> new() |> ObanSupport.safe_insert() do
@@ -92,7 +92,7 @@ defmodule ServiceRadarWebNG.Devices.BulkDeviceImportWorker do
   @doc false
   @spec perform_args(map(), keyword()) :: :ok | {:error, term()} | {:cancel, term()}
   def perform_args(args, opts \\ []) when is_map(args) do
-    import_id = Map.get(args, "import_id") || Ecto.UUID.generate()
+    import_id = Map.get(args, "import_id") || Ash.UUIDv7.generate()
     broadcast_fn = Keyword.get(opts, :broadcast_fn, &default_broadcast/2)
 
     case requesting_scope(args, opts) do

@@ -1621,7 +1621,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     # `:dispatching` and cannot contact the provider while this attempt owns it.
     # Agent commands additionally preallocate their durable command id, so a
     # crash after bytes leave core can still be reconciled to the exact command.
-    command_id = if agent_routed?(channel, provider), do: Ash.UUID.generate()
+    command_id = if agent_routed?(channel, provider), do: Ash.UUIDv7.generate()
     request = %{request | command_id: command_id}
 
     case mark_dispatching(delivery, channel, command_id, actor) do

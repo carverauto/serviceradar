@@ -106,7 +106,7 @@ defmodule ServiceRadar.Observability.Log do
     attribute :id, :uuid do
       primary_key? true
       allow_nil? false
-      default &Ash.UUID.generate/0
+      default &Ash.UUIDv7.generate/0
       public? true
       description "Unique log entry ID (part of composite PK)"
     end

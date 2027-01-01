@@ -8,6 +8,9 @@ defmodule ServiceRadar.Edge.RecoveryRetryIntent do
   postgres do
     table "edge_recovery_retry_intents"
     repo ServiceRadar.Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
 
     custom_indexes do
@@ -39,7 +42,7 @@ defmodule ServiceRadar.Edge.RecoveryRetryIntent do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :network_scope_id, :uuid, allow_nil?: false
     attribute :agent_id, :string, allow_nil?: false, constraints: [min_length: 1, max_length: 256]
     attribute :recovery_id, :uuid, allow_nil?: false

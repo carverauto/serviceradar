@@ -1159,7 +1159,7 @@ defmodule ServiceRadar.Inventory.Remediation.AwxProxmoxUnmerge do
   end
 
   defp unmerge_unit(merges, state, run) do
-    token = Ecto.UUID.generate()
+    token = Ash.UUIDv7.generate()
     event_ids = Enum.map(merges, & &1.event_id)
 
     preflight =
@@ -1424,7 +1424,7 @@ defmodule ServiceRadar.Inventory.Remediation.AwxProxmoxUnmerge do
   end
 
   defp clean_device_macs(uid, decision, target, rows, state, run) do
-    token = Ecto.UUID.generate()
+    token = Ash.UUIDv7.generate()
     ids = Enum.map(rows, & &1.id)
 
     preflight =

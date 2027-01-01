@@ -558,7 +558,7 @@ defmodule ServiceRadar.CompositeChecks.Evaluation do
         changed_at = if changed?, do: evaluated_at, else: prior.changed_at
 
         record = %{
-          id: Ash.UUID.generate(),
+          id: Ash.UUIDv7.generate(),
           device_uid: row.device_uid,
           check_id: check.id,
           verdict: row.verdict,

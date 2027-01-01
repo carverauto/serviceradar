@@ -1723,7 +1723,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
   defp build_host_record(result, execution_id, ip, status, device_id, {agent_id, sweep_group_id}) do
     # DB connection's search_path determines the schema
     %{
-      id: Ash.UUID.generate(),
+      id: Ash.UUIDv7.generate(),
       execution_id: execution_id,
       ip: ip,
       hostname: result["hostname"],
@@ -2752,7 +2752,7 @@ defmodule ServiceRadar.SweepJobs.SweepResultsIngestor do
       now = utc_now_usec()
 
       %{
-        id: Ash.UUID.generate(),
+        id: Ash.UUIDv7.generate(),
         device_uid: device_uid,
         agent_id: reporter_context.reporter_agent_id,
         agent_name: agent_name,

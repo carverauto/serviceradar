@@ -8,6 +8,9 @@ defmodule ServiceRadar.Edge.RecoveryLossTransition do
   postgres do
     table "edge_recovery_loss_transitions"
     repo ServiceRadar.Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
   end
 
@@ -29,7 +32,7 @@ defmodule ServiceRadar.Edge.RecoveryLossTransition do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :outcome, :atom,
       allow_nil?: false,

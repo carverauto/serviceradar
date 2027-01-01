@@ -954,7 +954,7 @@ defmodule ServiceRadar.Edge.ProxmoxConsoleSessions do
     |> maybe_put("target", target_metadata)
     |> maybe_put("credential_rule", credential_rule_binding(rule, assignment))
     |> maybe_put("authorization", %{
-      "decision_id" => Ecto.UUID.generate(),
+      "decision_id" => Ash.UUIDv7.generate(),
       "actor_id" => requested_by,
       "evaluated_at" => DateTime.to_iso8601(evaluated_at),
       "permissions" => @console_permissions

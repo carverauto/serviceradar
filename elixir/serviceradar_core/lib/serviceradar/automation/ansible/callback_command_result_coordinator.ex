@@ -480,7 +480,7 @@ defmodule ServiceRadar.Automation.Ansible.CallbackCommandResultCoordinator do
   defp attempt_state(%Attempt{}), do: :active
 
   defp claim_processing(attempt, now, opts) do
-    lease_token = Ecto.UUID.generate()
+    lease_token = Ash.UUIDv7.generate()
     lease_expires_at = DateTime.shift(now, second: @processing_lease_seconds)
     claimer = Keyword.get(opts, :processing_claimer, &claim_processing_persisted/4)
 

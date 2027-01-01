@@ -39,7 +39,7 @@ defmodule ServiceRadar.Integrations.IntegrationUpdateRunTarget do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :integration_update_run_id, :uuid, allow_nil?: false, public?: true
     attribute :collection_id, :string, allow_nil?: false, public?: true
     attribute :source_object_id, :string, allow_nil?: false, public?: true

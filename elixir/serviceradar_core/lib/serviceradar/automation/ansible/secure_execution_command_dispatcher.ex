@@ -409,7 +409,7 @@ defmodule ServiceRadar.Automation.Ansible.SecureExecutionCommandDispatcher do
   end
 
   defp claim(attempt, now, lease_expires_at, opts) do
-    lease_token = Ecto.UUID.generate()
+    lease_token = Ash.UUIDv7.generate()
     claimer = Keyword.get(opts, :claim, &claim_persisted/4)
 
     case claimer.(attempt, lease_token, lease_expires_at, now) do

@@ -187,7 +187,7 @@ defmodule ServiceRadarWebNG.Devices.DeletedStillSeen.Decisions do
       mac = reports |> Enum.flat_map(&Mac.normalize_mac_list(&1.mac)) |> Enum.find(&(&1 not in own_macs))
 
       attrs = %{
-        uid: "sr:" <> Ecto.UUID.generate(),
+        uid: "sr:" <> Ash.UUIDv7.generate(),
         ip: address,
         partition: deleted.partition,
         name: hostname || address,

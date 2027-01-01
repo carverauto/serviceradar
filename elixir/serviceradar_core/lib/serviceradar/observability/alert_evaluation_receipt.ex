@@ -25,6 +25,9 @@ defmodule ServiceRadar.Observability.AlertEvaluationReceipt do
   postgres do
     table "alert_evaluation_receipts"
     repo Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
 
     custom_indexes do
@@ -47,7 +50,7 @@ defmodule ServiceRadar.Observability.AlertEvaluationReceipt do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :rule_id, :uuid, allow_nil?: false
     attribute :source_key, :string, allow_nil?: false, constraints: [max_length: 256]
     attribute :position, :integer, allow_nil?: false, constraints: [min: 1]

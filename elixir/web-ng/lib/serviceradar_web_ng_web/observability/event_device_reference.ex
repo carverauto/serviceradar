@@ -29,8 +29,9 @@ defmodule ServiceRadarWebNGWeb.Observability.EventDeviceReference do
 
   require Logger
 
-  # Canonical device uids are `sr:` + a v4 UUID. `@uid_scan` finds one embedded
-  # in a larger key; `@uid_exact` validates a standalone structured value.
+  # Canonical device uids are `sr:` + a UUID (v4 historical/deterministic, v7
+  # newly generated). `@uid_scan` finds one embedded in a larger key;
+  # `@uid_exact` validates a standalone structured value.
   @uid_body "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
   @uid_scan Regex.compile!("sr:" <> @uid_body)
   @uid_exact Regex.compile!("\\Asr:" <> @uid_body <> "\\z")

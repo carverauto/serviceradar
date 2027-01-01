@@ -9,6 +9,9 @@ defmodule ServiceRadar.Edge.RecoveryReceivedPage do
   postgres do
     table "edge_recovery_received_pages"
     repo ServiceRadar.Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
   end
 
@@ -30,7 +33,7 @@ defmodule ServiceRadar.Edge.RecoveryReceivedPage do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :network_scope_id, :uuid, allow_nil?: false
     attribute :agent_id, :string, allow_nil?: false, constraints: [min_length: 1, max_length: 256]
     attribute :recovery_id, :uuid, allow_nil?: false

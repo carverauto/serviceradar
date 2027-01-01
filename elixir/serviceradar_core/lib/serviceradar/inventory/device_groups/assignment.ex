@@ -116,7 +116,7 @@ defmodule ServiceRadar.Inventory.DeviceGroups.Assignment do
 
     rows =
       for uid <- device_uids, group_id <- group_ids do
-        %{id: Ash.UUID.generate(), device_uid: uid, device_group_id: group_id, inserted_at: now}
+        %{id: Ash.UUIDv7.generate(), device_uid: uid, device_group_id: group_id, inserted_at: now}
       end
 
     rows

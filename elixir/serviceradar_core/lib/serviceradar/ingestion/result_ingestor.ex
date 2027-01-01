@@ -251,7 +251,7 @@ defmodule ServiceRadar.Ingestion.ResultIngestor do
         deterministic_id
 
       true ->
-        Ash.UUID.generate()
+        Ash.UUIDv7.generate()
     end
   end
 

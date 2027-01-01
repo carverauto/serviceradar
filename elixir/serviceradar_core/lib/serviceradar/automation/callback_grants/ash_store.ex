@@ -761,7 +761,7 @@ defmodule ServiceRadar.Automation.CallbackGrants.AshStore do
     attrs = %{
       grant_id: grant.id,
       use_id: use_id,
-      event_key: Ash.UUID.generate(),
+      event_key: Ash.UUIDv7.generate(),
       event_type: Keyword.fetch!(opts, :event_type),
       outcome: Keyword.fetch!(opts, :outcome),
       tenant_id: grant.tenant_id,

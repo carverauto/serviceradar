@@ -59,7 +59,7 @@ defmodule ServiceRadar.Inventory.EndpointInventoryArtifactContent do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :artifact_hash, :string do
       allow_nil? false

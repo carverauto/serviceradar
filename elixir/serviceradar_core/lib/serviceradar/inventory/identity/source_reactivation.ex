@@ -711,7 +711,7 @@ defmodule ServiceRadar.Inventory.Identity.SourceReactivation do
           existing_uids(options, actor) ++ BatchResolver.purged_merged_ids(options, actor)
       )
 
-    {:ok, Enum.find(options, &(not MapSet.member?(taken, &1))) || "sr:" <> Ecto.UUID.generate()}
+    {:ok, Enum.find(options, &(not MapSet.member?(taken, &1))) || "sr:" <> Ash.UUIDv7.generate()}
   rescue
     e -> {:error, e}
   end

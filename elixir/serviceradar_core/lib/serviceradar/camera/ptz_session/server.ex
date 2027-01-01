@@ -52,7 +52,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
 
   @impl true
   def init(args) do
-    session_id = Ecto.UUID.generate()
+    session_id = Ash.UUIDv7.generate()
     :ok = PtzPubSub.subscribe_session(session_id)
 
     {:ok,

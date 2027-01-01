@@ -45,7 +45,7 @@ defmodule ServiceRadar.Inventory.DeviceSourceObservation do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_id, :string, allow_nil?: false, public?: true
     attribute :partition, :string, allow_nil?: false, default: "default", public?: true

@@ -52,7 +52,7 @@ defmodule ServiceRadar.NetworkChanges.Change do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :external_id, :string do
       allow_nil? false

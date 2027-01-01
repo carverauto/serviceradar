@@ -109,7 +109,7 @@ defmodule ServiceRadar.Inventory.MergeAudit do
   end
 
   attributes do
-    uuid_primary_key :event_id
+    uuid_v7_primary_key :event_id
 
     attribute :from_device_id, :string do
       allow_nil? false

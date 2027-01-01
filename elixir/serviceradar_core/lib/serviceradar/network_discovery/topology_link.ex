@@ -55,7 +55,7 @@ defmodule ServiceRadar.NetworkDiscovery.TopologyLink do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :timestamp, :utc_datetime do
       allow_nil? false

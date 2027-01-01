@@ -51,7 +51,7 @@ defmodule ServiceRadar.Inventory.SourceFactDisagreement do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string, allow_nil?: false, public?: true
     attribute :fact_key, :string, allow_nil?: false, public?: true

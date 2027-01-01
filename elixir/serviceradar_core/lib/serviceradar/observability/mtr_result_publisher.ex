@@ -56,7 +56,7 @@ defmodule ServiceRadar.Observability.MtrResultPublisher do
     payload
     |> results()
     |> Enum.reduce_while(:ok, fn result, :ok ->
-      trace_uuid = Ecto.UUID.generate()
+      trace_uuid = Ash.UUIDv7.generate()
       result = result |> Map.put("trace_uuid", trace_uuid) |> stamp_time()
       envelope = envelope(result, status, opts)
 

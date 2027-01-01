@@ -8,6 +8,9 @@ defmodule ServiceRadar.Edge.RecoveryAssignmentResolution do
   postgres do
     table "edge_recovery_assignment_resolutions"
     repo ServiceRadar.Repo
+
+    # Preserve the committed SQL column default; Ash generates UUIDv7 in Elixir on :create.
+    migration_defaults id: ~s[fragment("gen_random_uuid()")]
     schema "platform"
 
     custom_indexes do
@@ -33,7 +36,7 @@ defmodule ServiceRadar.Edge.RecoveryAssignmentResolution do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
     attribute :resolver_epoch, :integer, allow_nil?: false, constraints: [min: 0]
     attribute :candidate_generation, :integer, allow_nil?: false, constraints: [min: 0]
 

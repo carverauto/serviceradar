@@ -335,7 +335,7 @@ defmodule ServiceRadar.SweepJobs.SweepCoverageRollupWorker do
       last_status, last_response_time_ms, inserted_at, updated_at
     )
     SELECT
-      gen_random_uuid(), $1::date,
+      platform.uuid_generate_v7(), $1::date,
       NULLIF(s.device_uid, ''),
       s.ip,
       NULLIF(s.sweep_group_id, '00000000-0000-0000-0000-000000000000'::uuid),

@@ -1604,7 +1604,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
     }
 
     pack_rec = %{
-      id: (existing_pack && field_val(existing_pack, :id)) || Ecto.UUID.generate(),
+      id: (existing_pack && field_val(existing_pack, :id)) || Ash.UUIDv7.generate(),
       pack_id: manifest["id"],
       slug: manifest["slug"],
       name: manifest["name"],

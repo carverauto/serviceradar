@@ -44,7 +44,7 @@ defmodule ServiceRadar.WifiMap.SiteSnapshot do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :source_id, :uuid, allow_nil?: false, public?: true
     attribute :batch_id, :uuid, public?: true
