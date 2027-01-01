@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents do
 
   attr :executions, :list, required: true
   attr :selected_execution, :any, required: true
-  attr :selected_execution_targets, :list, required: true
+  attr :selected_execution_targets, :any, required: true
   attr :can_run_diag, :boolean, required: true
   attr :can_exec_script, :boolean, required: true
   attr :can_restore, :boolean, required: true
@@ -107,25 +107,23 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents do
                 <th>Output / Error</th>
               </tr>
             </thead>
-            <tbody>
-              <%= for t <- @selected_execution_targets do %>
-                <tr>
-                  <td class="font-mono text-xs">{t.device_uid}</td>
-                  <td class="font-mono text-xs">{t.host}</td>
-                  <td>{if(t.is_canary, do: "Yes", else: "No")}</td>
-                  <td>{t.state}</td>
-                  <td>{t.attempt_count}</td>
-                  <td class="font-mono text-xs">{t.return_id || "-"}</td>
-                  <td class="max-w-md">
-                    <%= if t.last_error do %>
-                      <div class="text-xs text-red-600">{t.last_error}</div>
-                    <% end %>
-                    <%= if t.output_body && t.output_body != "" do %>
-                      <pre class="max-h-32 overflow-auto rounded border border-sr-line bg-sr-canvas p-1.5 font-mono text-[11px]">{t.output_body}</pre>
-                    <% end %>
-                  </td>
-                </tr>
-              <% end %>
+            <tbody id="ncm-execution-targets" phx-update="stream">
+              <tr :for={{dom_id, t} <- @selected_execution_targets} id={dom_id}>
+                <td class="font-mono text-xs">{t.device_uid}</td>
+                <td class="font-mono text-xs">{t.host}</td>
+                <td>{if(t.is_canary, do: "Yes", else: "No")}</td>
+                <td>{t.state}</td>
+                <td>{t.attempt_count}</td>
+                <td class="font-mono text-xs">{t.return_id || "-"}</td>
+                <td class="max-w-md">
+                  <%= if t.last_error do %>
+                    <div class="text-xs text-red-600">{t.last_error}</div>
+                  <% end %>
+                  <%= if t.output_body && t.output_body != "" do %>
+                    <pre class="max-h-32 overflow-auto rounded border border-sr-line bg-sr-canvas p-1.5 font-mono text-[11px]">{t.output_body}</pre>
+                  <% end %>
+                </td>
+              </tr>
             </tbody>
           </table>
         </div>

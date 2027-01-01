@@ -1183,105 +1183,6 @@ DROP TABLE IF EXISTS public.network_config_compliance_results CASCADE;
 DROP TABLE IF EXISTS public.network_config_revisions CASCADE;
 DROP TABLE IF EXISTS public.ncm_executions CASCADE;
 
-CREATE OR REPLACE FUNCTION public.ncm_scrub_searchable(input TEXT)
-RETURNS TEXT
-LANGUAGE sql
-IMMUTABLE
-STRICT
-AS $fn$
-  WITH base AS (
-    SELECT
-      regexp_replace(
-        regexp_replace(
-          regexp_replace(
-            regexp_replace(
-              regexp_replace(
-                regexp_replace(
-                  regexp_replace(
-                    regexp_replace(
-                      regexp_replace(
-                        regexp_replace(
-                          regexp_replace(
-                            regexp_replace(
-                              regexp_replace(
-                                input,
-                                '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-                                '<redacted>',
-                                'g'
-                              ),
-                              '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                              '\1<redacted>', 'gin'
-                            ),
-                            '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                            '\1<redacted>', 'gin'
-                          ),
-                          '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
-                          '\1<redacted>', 'gin'
-                        ),
-                        '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-                        '\1<redacted>', 'gin'
-                      ),
-                      '(\y(?:ntp[[:blank:]]+authentication-key|message-digest-key)[[:blank:]]+[0-9]+[[:blank:]]+(?:md5|sha1|sha-1|sha256|sha-256|sha512|sha-512|hmac-md5|hmac-sha-1|hmac-sha-256|hmac-sha1|hmac-sha2-256|cmac-aes-128)[[:blank:]]+(?:(?:0|5|6|7|8|9)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-                      '\1<redacted>', 'gin'
-                    ),
-                    '(\yauthentication[[:blank:]]+text[[:blank:]]+(?:(?:0|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-                    '\1<redacted>', 'gin'
-                  ),
-                  '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
-                  '\1<redacted>', 'gin'
-                ),
-                '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\{)',
-                '\1<redacted>', 'gin'
-              ),
-              '(\y(?:encrypted-password|plaintext-password|area-password|domain-password|hello-password|lsp-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-              '\1<redacted>', 'gin'
-            ),
-            '(\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-            '\1<redacted>', 'gin'
-          ),
-          '^([[:blank:]]*key[[:blank:]]+(?:(?:0|5|6|7|8|9)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
-          '\1<redacted>', 'gin'
-        ),
-        '(\y(?:password|secret|passphrase|pre-shared-key|preshared-key|private-key|shared-secret|wpa-pre-shared-key|wpa2-pre-shared-key|authentication-password|encryption-password)=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-        '\1<redacted>', 'gin'
-      ) AS s
-  )
-  SELECT
-    CASE
-      WHEN base.s ~* ('(?:^|' || chr(10) || ')[[:blank:]]*/snmp[[:blank:]]+community(?:[[:space:]]|$)') THEN
-        COALESCE(
-          (
-            WITH lines AS (
-              SELECT
-                ordinality AS ln,
-                line,
-                max(CASE WHEN line ~ '^[[:blank:]]*/' THEN ordinality END) OVER (ORDER BY ordinality) AS sec_ln
-              FROM unnest(string_to_array(base.s, chr(10))) WITH ORDINALITY AS t(line, ordinality)
-            ),
-            sections AS (
-              SELECT
-                ln,
-                line,
-                first_value(line) OVER (PARTITION BY sec_ln ORDER BY ln) AS sec_hdr
-              FROM lines
-            )
-            SELECT string_agg(
-              CASE
-                WHEN sec_hdr ~* '^[[:blank:]]*/snmp[[:blank:]]+community(?:[[:space:]]|$)' THEN
-                  regexp_replace(line, '(\yname=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)', '\1<redacted>', 'gi')
-                ELSE line
-              END,
-              chr(10) ORDER BY ln
-            )
-            FROM sections
-          ),
-          ''
-        )
-      ELSE base.s
-    END
-  FROM base;
-$fn$;
-
 CREATE TABLE public.network_config_revisions (
     id               UUID PRIMARY KEY,
     device_uid       TEXT NOT NULL,
@@ -1291,7 +1192,7 @@ CREATE TABLE public.network_config_revisions (
     last_verified_at TIMESTAMPTZ,
     content_hash     TEXT NOT NULL,
     body             TEXT NOT NULL,
-    body_searchable  TEXT GENERATED ALWAYS AS (public.ncm_scrub_searchable(body)) STORED,
+    body_searchable  TEXT NOT NULL,
     parser_version   TEXT NOT NULL DEFAULT 'network_config_v2',
     vendor_syntax    TEXT NOT NULL DEFAULT 'cisco_ios',
     stanza_count     INTEGER NOT NULL DEFAULT 0
@@ -1324,7 +1225,7 @@ CREATE TABLE public.network_config_stanzas (
     line_end          INTEGER NOT NULL,
     body_hash         TEXT NOT NULL,
     body              TEXT NOT NULL,
-    body_searchable   TEXT GENERATED ALWAYS AS (public.ncm_scrub_searchable(body)) STORED,
+    body_searchable   TEXT NOT NULL,
     facts             JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE OR REPLACE VIEW platform.network_config_stanzas AS SELECT * FROM public.network_config_stanzas;

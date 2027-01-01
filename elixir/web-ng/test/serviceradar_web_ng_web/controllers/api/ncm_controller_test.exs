@@ -251,4 +251,107 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
     assert html =~ "edge01"
     assert html =~ "core01"
   end
+
+  test "NCM LiveView components render unbounded collections via LiveView stream containers" do
+    alias ServiceRadarWebNGWeb.NcmLive.BackupsComponents
+    alias ServiceRadarWebNGWeb.NcmLive.ComplianceComponents
+    alias ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents
+    alias ServiceRadarWebNGWeb.NcmLive.ScriptsComponents
+
+    require Phoenix.LiveViewTest
+
+    stanza = %{
+      id: "st-1",
+      stanza_kind: "address_family",
+      stanza_key: "ipv4 unicast",
+      parent_stanza_key: "router_bgp:64496",
+      line_start: 2,
+      line_end: 4,
+      body: "address-family ipv4 unicast"
+    }
+
+    backups_html =
+      Phoenix.LiveViewTest.render_component(&BackupsComponents.backups_panel/1,
+        revisions: [],
+        selected_revision: %{id: "rev-1"},
+        stanzas: [{"stanzas-st-1", stanza}],
+        can_restore: false
+      )
+
+    assert backups_html =~ ~s(id="ncm-stanzas")
+    assert backups_html =~ ~s(phx-update="stream")
+    assert backups_html =~ ~s(id="stanzas-st-1")
+
+    target = %{
+      id: "tgt-1",
+      device_uid: "sr:edge-1",
+      host: "192.0.2.1",
+      is_canary: true,
+      state: :completed,
+      attempt_count: 1,
+      return_id: "ncm-ret-1",
+      last_error: nil,
+      output_body: "ok"
+    }
+
+    exec_html =
+      Phoenix.LiveViewTest.render_component(&ExecutionsComponents.executions_panel/1,
+        executions: [],
+        selected_execution: %{id: "exec-1", kind: :script, state: :running},
+        selected_execution_targets: [{"selected_execution_targets-tgt-1", target}],
+        can_run_diag: true,
+        can_exec_script: true,
+        can_restore: false
+      )
+
+    assert exec_html =~ ~s(id="ncm-execution-targets")
+    assert exec_html =~ ~s(phx-update="stream")
+    assert exec_html =~ ~s(id="selected_execution_targets-tgt-1")
+
+    script = %{id: "scr-1", name: "ntp-sync", cli_template: "ntp server 192.0.2.123"}
+
+    scripts_html =
+      Phoenix.LiveViewTest.render_component(&ScriptsComponents.scripts_panel/1,
+        scripts: [{"scripts-scr-1", script}],
+        script_options: [{"ntp-sync", "scr-1"}],
+        vendor_options: [{"cisco_ios", "cisco_ios"}],
+        can_exec_script: true,
+        script_form: Phoenix.Component.to_form(%{}, as: :script),
+        launch_script_form: Phoenix.Component.to_form(%{}, as: :launch_script)
+      )
+
+    assert scripts_html =~ ~s(id="ncm-scripts-list")
+    assert scripts_html =~ ~s(phx-update="stream")
+    assert scripts_html =~ ~s(id="scripts-scr-1")
+    assert scripts_html =~ ~s(id="ncm-launch-script-form")
+
+    diag = %{id: "diag-1", name: "bgp-summary", cli_template: "show bgp summary"}
+
+    diags_html =
+      Phoenix.LiveViewTest.render_component(&ScriptsComponents.diagnostics_panel/1,
+        diagnostics: [{"diagnostics-diag-1", diag}],
+        diagnostic_options: [{"bgp-summary", "diag-1"}],
+        vendor_options: [{"cisco_ios", "cisco_ios"}],
+        can_run_diag: true,
+        diagnostic_form: Phoenix.Component.to_form(%{}, as: :diagnostic),
+        launch_diagnostic_form: Phoenix.Component.to_form(%{}, as: :launch_diagnostic)
+      )
+
+    assert diags_html =~ ~s(id="ncm-diagnostics-list")
+    assert diags_html =~ ~s(phx-update="stream")
+    assert diags_html =~ ~s(id="diagnostics-diag-1")
+    assert diags_html =~ ~s(id="ncm-launch-diagnostic-form")
+
+    pack = %{id: "pack-1", name: "baseline", description: "Baseline hardening"}
+
+    compliance_html =
+      Phoenix.LiveViewTest.render_component(&ComplianceComponents.compliance_panel/1,
+        compliance_packs: [{"compliance_packs-pack-1", pack}],
+        compliance_results: []
+      )
+
+    assert compliance_html =~ ~s(id="ncm-compliance-packs")
+    assert compliance_html =~ ~s(phx-update="stream")
+    assert compliance_html =~ ~s(id="compliance_packs-pack-1")
+  end
 end

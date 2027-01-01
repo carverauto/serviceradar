@@ -83,7 +83,12 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
       handler: handler,
       assignment_verifier: assignment_verifier,
       conn: nil,
-      inbox: nil
+      conn_ref: nil,
+      conn_gen: 0,
+      inbox: nil,
+      poll_timer: nil,
+      progress_timer: nil,
+      reconnect_timer: nil
     }
 
     if Keyword.get(opts, :connect_on_boot, true) do
@@ -95,27 +100,56 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
   @impl true
   def handle_continue(:connect, state) do
+    state = cancel_timers(state)
+    gen = state.conn_gen + 1
     _ = Task.start(fn -> ServiceRadar.NetworkConfig.Search.ensure_bm25_indexes() end)
     inbox = "_INBOX.ncm_records." <> Ecto.UUID.generate()
 
     with {:ok, conn} <- Connection.get(),
          {:ok, _} <- JetstreamConsumer.ensure_durable(conn, durable_options()),
          {:ok, _} <- Gnat.sub(conn, self(), inbox) do
-      Process.monitor(conn)
-      send(self(), :poll)
-      Process.send_after(self(), :progress, @progress_interval_ms)
-      {:noreply, %{state | conn: conn, inbox: inbox}}
+      conn_ref = Process.monitor(conn)
+      poll_timer = Process.send_after(self(), {:poll, gen}, 0)
+      progress_timer = Process.send_after(self(), {:progress, gen}, @progress_interval_ms)
+
+      {:noreply,
+       %{
+         state
+         | conn: conn,
+           conn_ref: conn_ref,
+           conn_gen: gen,
+           inbox: inbox,
+           poll_timer: poll_timer,
+           progress_timer: progress_timer,
+           reconnect_timer: nil
+       }}
     else
       _ ->
-        Process.send_after(self(), :reconnect, 5_000)
-        {:noreply, state}
+        reconnect_timer = Process.send_after(self(), :reconnect, 5_000)
+
+        {:noreply,
+         %{
+           state
+           | conn: nil,
+             conn_ref: nil,
+             conn_gen: gen,
+             inbox: nil,
+             poll_timer: nil,
+             progress_timer: nil,
+             reconnect_timer: reconnect_timer
+         }}
     end
   end
 
   @impl true
-  def handle_info(:reconnect, state), do: {:noreply, state, {:continue, :connect}}
+  def handle_info(:reconnect, %{conn: nil} = state) do
+    {:noreply, %{state | reconnect_timer: nil}, {:continue, :connect}}
+  end
 
-  def handle_info(:poll, %{conn: conn, inbox: inbox} = state) when not is_nil(conn) do
+  def handle_info(:reconnect, state), do: {:noreply, %{state | reconnect_timer: nil}}
+
+  def handle_info({:poll, gen}, %{conn: conn, inbox: inbox, conn_gen: gen} = state)
+      when not is_nil(conn) do
     {chunks, stale_handles} = RelayReassembler.evict_stale(state.chunks)
     if stale_handles != [], do: ack_all(conn, stale_handles, "-NAK")
 
@@ -140,13 +174,13 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
         )
     end
 
-    Process.send_after(self(), :poll, 1_000)
-    {:noreply, %{state | chunks: chunks}}
+    poll_timer = Process.send_after(self(), {:poll, gen}, 1_000)
+    {:noreply, %{state | chunks: chunks, poll_timer: poll_timer}}
   end
 
-  def handle_info(:poll, state), do: {:noreply, state}
+  def handle_info({:poll, _stale_gen}, state), do: {:noreply, state}
 
-  def handle_info(:progress, %{conn: conn} = state) when not is_nil(conn) do
+  def handle_info({:progress, gen}, %{conn: conn, conn_gen: gen} = state) when not is_nil(conn) do
     {chunks, stale_handles} = RelayReassembler.evict_stale(state.chunks)
     if stale_handles != [], do: ack_all(conn, stale_handles, "-NAK")
 
@@ -157,11 +191,11 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     end)
     |> then(&ack_all(conn, &1, "+WPI"))
 
-    Process.send_after(self(), :progress, @progress_interval_ms)
-    {:noreply, %{state | chunks: chunks}}
+    progress_timer = Process.send_after(self(), {:progress, gen}, @progress_interval_ms)
+    {:noreply, %{state | chunks: chunks, progress_timer: progress_timer}}
   end
 
-  def handle_info(:progress, state), do: {:noreply, state}
+  def handle_info({:progress, _stale_gen}, state), do: {:noreply, state}
 
   def handle_info({:msg, %{body: body, reply_to: reply_to} = msg}, state) do
     headers = Map.get(msg, :headers) || []
@@ -212,10 +246,38 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     {:noreply, next_state}
   end
 
-  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state) do
-    Process.send_after(self(), :reconnect, 5_000)
-    {:noreply, %{state | conn: nil, inbox: nil}}
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{conn_ref: ref} = state) do
+    state = cancel_timers(state)
+    reconnect_timer = Process.send_after(self(), :reconnect, 5_000)
+
+    {:noreply,
+     %{
+       state
+       | conn: nil,
+         conn_ref: nil,
+         conn_gen: state.conn_gen + 1,
+         inbox: nil,
+         poll_timer: nil,
+         progress_timer: nil,
+         reconnect_timer: reconnect_timer
+     }}
   end
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
+
+  defp cancel_timers(state) do
+    cancel_timer(state.poll_timer)
+    cancel_timer(state.progress_timer)
+    cancel_timer(state.reconnect_timer)
+    %{state | poll_timer: nil, progress_timer: nil, reconnect_timer: nil}
+  end
+
+  defp cancel_timer(ref) when is_reference(ref) do
+    Process.cancel_timer(ref)
+    :ok
+  end
+
+  defp cancel_timer(_), do: :ok
 
   defp handle_completed_relay(conn, handler, result, handles) do
     case safe_handle(handler, result) do

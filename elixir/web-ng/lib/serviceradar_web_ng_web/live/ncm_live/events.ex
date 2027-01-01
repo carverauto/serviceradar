@@ -5,7 +5,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   """
 
   import Phoenix.Component, only: [assign: 3, to_form: 2]
-  import Phoenix.LiveView, only: [put_flash: 3, start_async: 3]
+  import Phoenix.LiveView, only: [put_flash: 3, start_async: 3, stream: 4]
 
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNG.RBAC
@@ -49,13 +49,24 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   def apply_loaded(socket, "backups", {:ok, rows}), do: assign(socket, :revisions, rows)
   def apply_loaded(socket, "compare", {:ok, rows}), do: assign(socket, :revisions, rows)
   def apply_loaded(socket, "changes", {:ok, rows}), do: assign(socket, :captures, rows)
-  def apply_loaded(socket, "scripts", {:ok, rows}), do: assign(socket, :scripts, rows)
-  def apply_loaded(socket, "diagnostics", {:ok, rows}), do: assign(socket, :diagnostics, rows)
+
+  def apply_loaded(socket, "scripts", {:ok, rows}) do
+    socket
+    |> assign(:script_options, Enum.map(rows, &{&1.name, &1.id}))
+    |> stream(:scripts, rows, reset: true)
+  end
+
+  def apply_loaded(socket, "diagnostics", {:ok, rows}) do
+    socket
+    |> assign(:diagnostic_options, Enum.map(rows, &{&1.name, &1.id}))
+    |> stream(:diagnostics, rows, reset: true)
+  end
+
   def apply_loaded(socket, "executions", {:ok, rows}), do: assign(socket, :executions, rows)
 
   def apply_loaded(socket, "compliance", {{:ok, packs}, {:ok, results}}) do
     socket
-    |> assign(:compliance_packs, packs)
+    |> stream(:compliance_packs, packs, reset: true)
     |> assign(:compliance_results, results)
   end
 
@@ -78,7 +89,11 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
            |> assign(:error, nil)}
 
         {:error, reason} ->
-          {:noreply, assign(socket, :error, inspect(reason))}
+          {:noreply,
+           socket
+           |> assign(:diff_form, to_form(params, as: :diff))
+           |> assign(:diff_result, nil)
+           |> assign(:error, format_diff_error(reason))}
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized")}
@@ -104,7 +119,11 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
            |> assign(:error, nil)}
 
         {:error, reason} ->
-          {:noreply, assign(socket, :error, inspect(reason))}
+          {:noreply,
+           socket
+           |> assign(:diff_form, to_form(params, as: :diff))
+           |> assign(:diff_result, nil)
+           |> assign(:error, format_diff_error(reason))}
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized")}
@@ -273,7 +292,10 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     if RBAC.can?(scope, "ncm.configs.view") do
       with {:ok, rev} <- Ncm.get_revision(scope, rev_id),
            {:ok, stanzas} <- Ncm.list_stanzas(scope, rev_id) do
-        {:noreply, socket |> assign(:selected_revision, rev) |> assign(:stanzas, stanzas)}
+        {:noreply,
+         socket
+         |> assign(:selected_revision, rev)
+         |> stream(:stanzas, stanzas, reset: true)}
       else
         _ -> {:noreply, put_flash(socket, :error, "Unable to load revision")}
       end
@@ -291,7 +313,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
           {:noreply,
            socket
            |> assign(:selected_execution, exec)
-           |> assign(:selected_execution_targets, targets)}
+           |> stream(:selected_execution_targets, targets, reset: true)}
 
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, Forms.format_error(reason))}
@@ -324,7 +346,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
         {:ok, %{execution: exec, targets: targets}} ->
           socket
           |> assign(:selected_execution, exec)
-          |> assign(:selected_execution_targets, targets)
+          |> stream(:selected_execution_targets, targets, reset: true)
 
         _ ->
           socket
@@ -335,4 +357,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   end
 
   defp maybe_refresh_selected_execution(socket, _id), do: socket
+
+  defp format_diff_error(:stanza_not_found), do: "Requested stanza was not found in either revision"
+  defp format_diff_error(reason), do: inspect(reason)
 end

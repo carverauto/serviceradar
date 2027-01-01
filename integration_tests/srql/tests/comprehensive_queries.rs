@@ -1170,6 +1170,32 @@ async fn ncm_capture_chronology_stanza_drift_and_pagination() {
         assert_eq!(r2_64497["changed"], true);
         assert!(r2_64497["body_hash"].is_null());
         assert_eq!(r2_64497["previous_body_hash"], "af-r2-old");
+
+        for (query, expected_len) in [
+            ("in:network_config_revisions text:%modified%", 1usize),
+            ("in:network_config_revisions text:%synth-raw-only-rev%", 0usize),
+            ("in:network_config_stanzas text:%updated%", 1usize),
+            ("in:network_config_stanzas text:%synth-raw-only-stanza%", 0usize),
+        ] {
+            let response = harness
+                .query(QueryRequest {
+                    query: query.to_string(),
+                    limit: Some(10),
+                    cursor: None,
+                    direction: QueryDirection::Next,
+                    mode: None,
+                    permitted_signals: None,
+                })
+                .await;
+            let (status, body) = read_json(response).await;
+            assert_eq!(status, http::StatusCode::OK, "text query failed: {query} -> {body}");
+            let rows = body["results"].as_array().expect("results array");
+            assert_eq!(
+                rows.len(),
+                expected_len,
+                "unexpected row count for {query}: {body}"
+            );
+        }
     })
     .await;
 }

@@ -7,7 +7,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ComplianceComponents do
 
   import ServiceRadarWebNGWeb.UIComponents, only: [ui_table_class: 1]
 
-  attr :compliance_packs, :list, required: true
+  attr :compliance_packs, :any, required: true
   attr :compliance_results, :list, required: true
 
   def compliance_panel(assigns) do
@@ -15,13 +15,16 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ComplianceComponents do
     <div class="grid gap-4 lg:grid-cols-2">
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
         <h2 class="mb-3 text-sm font-semibold text-sr-ink">Policy Packs</h2>
-        <div class="space-y-2">
-          <%= for p <- @compliance_packs do %>
-            <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-              <div class="font-medium text-sr-ink">{p.name}</div>
-              <p class="text-xs text-sr-muted">{p.description}</p>
-            </div>
-          <% end %>
+        <div id="ncm-compliance-packs" phx-update="stream" class="space-y-2">
+          <div class="hidden only:block text-sm text-sr-muted">No policy packs configured.</div>
+          <div
+            :for={{dom_id, p} <- @compliance_packs}
+            id={dom_id}
+            class="rounded-sr-control border border-sr-line bg-sr-canvas p-3"
+          >
+            <div class="font-medium text-sr-ink">{p.name}</div>
+            <p class="text-xs text-sr-muted">{p.description}</p>
+          </div>
         </div>
       </div>
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">

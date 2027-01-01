@@ -8,11 +8,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   alias Ash.Error.Invalid
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher
-  alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.Repo
 
   @terminal_target_states [:completed, :failed, :rolled_back, :rollback_failed]
@@ -425,24 +423,34 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   def validate_pre_backup_for_rollback(
-        %NcmExecution{kind: :script, rollback_on_failure: true},
-        target,
+        %NcmExecution{kind: :script, rollback_on_failure: true} = execution,
+        %NcmExecutionTarget{} = target,
         rev_id,
-        actor
+        opts
       ) do
-    case Revision.get_by_id(rev_id, actor: actor) do
-      {:ok, %Revision{body: body}} ->
-        case ChasmCompiler.validate_restore(target.vendor_syntax, body) do
-          :ok -> :ok
-          {:error, reason} -> {:error, {:rollback_ineligible, reason}}
-        end
+    rb_return = deterministic_return_id(execution.id, target.device_uid, :rolling_back, 1)
+    meta = target |> reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
+
+    rb_target = %{
+      target
+      | state: :rolling_back,
+        pre_revision_id: rev_id,
+        return_id: rb_return,
+        metadata: meta
+    }
+
+    case TargetDispatcher.preview_command(execution, rb_target, opts) do
+      {:ok, _cmd} ->
+        :ok
 
       {:error, reason} ->
-        {:error, reason}
+        if permanent_dispatch_error?(reason),
+          do: {:error, {:rollback_ineligible, reason}},
+          else: {:error, reason}
     end
   end
 
-  def validate_pre_backup_for_rollback(_execution, _target, _rev_id, _actor), do: :ok
+  def validate_pre_backup_for_rollback(_execution, _target, _rev_id, _opts), do: :ok
 
   defp requeue_paused_return(%NcmExecutionTarget{state: state} = target, actor)
        when state in @dispatch_states do

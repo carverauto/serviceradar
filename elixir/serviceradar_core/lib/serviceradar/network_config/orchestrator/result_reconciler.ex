@@ -282,7 +282,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         :ok
       end
     else
-      case TargetLifecycle.validate_pre_backup_for_rollback(execution, target, rev_id, actor) do
+      case TargetLifecycle.validate_pre_backup_for_rollback(
+             execution,
+             target,
+             rev_id,
+             Keyword.put(opts, :actor, actor)
+           ) do
         :ok ->
           next_return =
             TargetLifecycle.deterministic_return_id(

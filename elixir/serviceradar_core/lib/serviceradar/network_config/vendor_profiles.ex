@@ -5,6 +5,8 @@ defmodule ServiceRadar.NetworkConfig.VendorProfiles do
   validation shared by `ChasmCompiler`, `Profile`, `Ingest`, and `Orchestrator`.
   """
 
+  alias ServiceRadar.NetworkConfig.ReturnDispatcher
+
   @vendors_json_path Path.expand(
                        "../../../../../go/cmd/serviceradar-ncm-chasm/vendors.json",
                        __DIR__
@@ -110,7 +112,6 @@ defmodule ServiceRadar.NetworkConfig.VendorProfiles do
   end
 
   @max_restore_body_bytes 4 * 1024 * 1024
-  @max_restore_gzip_b64_bytes 56 * 1024
 
   @spec validate_restore_vendor(term()) :: :ok | {:error, term()}
   def validate_restore_vendor(vendor) when is_binary(vendor) do
@@ -145,7 +146,8 @@ defmodule ServiceRadar.NetworkConfig.VendorProfiles do
         byte_size(body) > @max_restore_body_bytes ->
           {:error, {:restore_body_too_large, byte_size(body)}}
 
-        body |> :zlib.gzip() |> Base.encode64() |> byte_size() > @max_restore_gzip_b64_bytes ->
+        body |> :zlib.gzip() |> Base.encode64() |> byte_size() >=
+            ReturnDispatcher.max_payload_bytes() ->
           {:error, {:restore_payload_too_large, byte_size(body)}}
 
         true ->

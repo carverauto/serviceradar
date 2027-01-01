@@ -172,7 +172,6 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
           existing,
           body,
           parsed,
-          now,
           evaluate_compliance?,
           actor
         )
@@ -215,23 +214,17 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp reconcile_replayed_capture_tx(
-         capture,
-         existing,
-         body,
-         parsed,
-         now,
-         evaluate_compliance?,
-         actor
-       ) do
+  defp reconcile_replayed_capture_tx(capture, existing, body, parsed, evaluate_compliance?, actor) do
+    verified_at = existing.last_verified_at || capture.captured_at
+
     with {:ok, reconciled, stanzas} <-
-           Persistence.reconcile_stanzas(existing, body, parsed, now, actor),
+           Persistence.reconcile_stanzas(existing, body, parsed, verified_at, actor),
          :ok <-
            Persistence.maybe_evaluate_compliance(
              evaluate_compliance?,
              reconciled,
              stanzas,
-             now,
+             capture.captured_at,
              actor
            ),
          {:ok, stored_facts} <- InterfaceFact.by_revision(reconciled.id, actor: actor),

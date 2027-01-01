@@ -52,17 +52,19 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> assign(:error, nil)
      |> assign(:revisions, [])
      |> assign(:captures, [])
-     |> assign(:stanzas, [])
+     |> stream(:stanzas, [])
      |> assign(:selected_revision, nil)
      |> assign(:diff_result, nil)
      |> assign(:diff_mode, "unified")
      |> assign(:search_results, [])
-     |> assign(:scripts, [])
-     |> assign(:diagnostics, [])
+     |> stream(:scripts, [])
+     |> assign(:script_options, [])
+     |> stream(:diagnostics, [])
+     |> assign(:diagnostic_options, [])
      |> assign(:executions, [])
      |> assign(:selected_execution, nil)
-     |> assign(:selected_execution_targets, [])
-     |> assign(:compliance_packs, [])
+     |> stream(:selected_execution_targets, [])
+     |> stream(:compliance_packs, [])
      |> assign(:compliance_results, [])
      |> assign(:can_run_diag, false)
      |> assign(:can_exec_script, false)
@@ -243,7 +245,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             <BackupsComponents.backups_panel
               revisions={@revisions}
               selected_revision={@selected_revision}
-              stanzas={@stanzas}
+              stanzas={@streams.stanzas}
               can_restore={@can_restore}
             />
           <% "changes" -> %>
@@ -262,7 +264,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             />
           <% "scripts" -> %>
             <ScriptsComponents.scripts_panel
-              scripts={@scripts}
+              scripts={@streams.scripts}
+              script_options={@script_options}
               vendor_options={@vendor_options}
               can_exec_script={@can_exec_script}
               script_form={@script_form}
@@ -270,7 +273,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             />
           <% "diagnostics" -> %>
             <ScriptsComponents.diagnostics_panel
-              diagnostics={@diagnostics}
+              diagnostics={@streams.diagnostics}
+              diagnostic_options={@diagnostic_options}
               vendor_options={@vendor_options}
               can_run_diag={@can_run_diag}
               diagnostic_form={@diagnostic_form}
@@ -280,14 +284,14 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             <ExecutionsComponents.executions_panel
               executions={@executions}
               selected_execution={@selected_execution}
-              selected_execution_targets={@selected_execution_targets}
+              selected_execution_targets={@streams.selected_execution_targets}
               can_run_diag={@can_run_diag}
               can_exec_script={@can_exec_script}
               can_restore={@can_restore}
             />
           <% "compliance" -> %>
             <ComplianceComponents.compliance_panel
-              compliance_packs={@compliance_packs}
+              compliance_packs={@streams.compliance_packs}
               compliance_results={@compliance_results}
             />
         <% end %>

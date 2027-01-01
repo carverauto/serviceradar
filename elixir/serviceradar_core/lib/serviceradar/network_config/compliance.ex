@@ -52,7 +52,7 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
 
     builtin_packs()
     |> Enum.reduce_while({:ok, []}, fn attrs, {:ok, acc} ->
-      case CompliancePack.create(attrs, actor: actor) do
+      case CompliancePack.seed(attrs, actor: actor) do
         {:ok, pack} -> {:cont, {:ok, [pack | acc]}}
         {:error, reason} -> {:halt, {:error, reason}}
       end
@@ -74,7 +74,9 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_compliance))
     now = Keyword.get(opts, :evaluated_at, DateTime.utc_now())
 
-    with {:ok, packs} <- load_enabled_packs(actor) do
+    with {:ok, packs} <- load_enabled_packs(actor),
+         {:ok, existing_results} <- ComplianceResult.list_for_revision(revision.id, actor: actor) do
+      existing_by_pack = Map.new(existing_results, &{&1.pack_id, &1})
       rev_vendor = ChasmCompiler.normalize_vendor(revision.vendor_syntax)
 
       applicable =
@@ -85,6 +87,15 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
 
       applicable
       |> Enum.reduce_while({:ok, []}, fn pack, {:ok, acc} ->
+        evaluated_at =
+          case Map.get(existing_by_pack, pack.id) do
+            %{evaluated_at: prev} when not is_nil(prev) ->
+              if DateTime.after?(prev, now), do: prev, else: now
+
+            _ ->
+              now
+          end
+
         with {:ok, eval} <- evaluate(revision.body, stanzas, pack.rules),
              {:ok, result} <-
                ComplianceResult.record(
@@ -98,7 +109,7 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
                    passed_count: eval["passed_count"] || 0,
                    failed_count: eval["failed_count"] || 0,
                    findings: eval["findings"] || [],
-                   evaluated_at: now
+                   evaluated_at: evaluated_at
                  },
                  actor: actor
                ) do

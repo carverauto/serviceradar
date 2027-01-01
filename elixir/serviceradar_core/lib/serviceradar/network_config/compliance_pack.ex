@@ -21,10 +21,13 @@ defmodule ServiceRadar.NetworkConfig.CompliancePack do
     repo ServiceRadar.Repo
     schema "platform"
     migrate? false
+
+    identity_index_names unique_name: "network_config_compliance_packs_name_uidx"
   end
 
   code_interface do
     define :create, action: :create
+    define :seed, action: :seed
     define :update, action: :update
     define :get_by_id, action: :by_id, args: [:id]
     define :list_enabled, action: :enabled
@@ -44,10 +47,16 @@ defmodule ServiceRadar.NetworkConfig.CompliancePack do
     end
 
     create :create do
+      accept [:name, :description, :vendor_syntaxes, :rules, :enabled]
+      change fn changeset, _ctx -> normalize_vendor_syntaxes(changeset) end
+      validate fn changeset, _ctx -> validate_pack(changeset) end
+    end
+
+    create :seed do
       accept [:name, :description, :vendor_syntaxes, :rules, :enabled, :builtin]
       upsert? true
       upsert_identity :unique_name
-      upsert_fields [:description, :vendor_syntaxes, :rules, :enabled]
+      upsert_fields [:description, :vendor_syntaxes, :rules, :enabled, :builtin]
       change fn changeset, _ctx -> normalize_vendor_syntaxes(changeset) end
       validate fn changeset, _ctx -> validate_pack(changeset) end
     end

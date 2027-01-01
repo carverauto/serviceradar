@@ -279,6 +279,10 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     conn |> put_status(:forbidden) |> json(%{"error" => "forbidden"})
   end
 
+  defp handle_error(conn, {:error, :stanza_not_found}) do
+    conn |> put_status(:not_found) |> json(%{"error" => "stanza_not_found"})
+  end
+
   defp handle_error(conn, {:error, reason}) do
     conn |> put_status(:unprocessable_entity) |> json(%{"error" => inspect(reason)})
   end

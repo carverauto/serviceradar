@@ -20,6 +20,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
   @max_dispatch_attempts 3
 
+  def preview_command(%NcmExecution{} = execution, %NcmExecutionTarget{} = target, opts) do
+    with {:ok, assignment} <- resolve_assignment(execution, target, opts),
+         {:ok, command, _deadline} <- build_command(execution, target, assignment, opts) do
+      {:ok, command}
+    end
+  end
+
   def start_initial_phase(%NcmExecution{} = execution, %NcmExecutionTarget{} = target, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
     first_phase = TargetLifecycle.initial_phase_for(execution)
@@ -240,11 +247,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
          deadline,
          actor
        ) do
-    if not is_nil(next_run_at) and DateTime.compare(next_run_at, deadline) != :lt do
-      {:ok, target}
-    else
-      NcmExecutionTarget.record_dispatch(target, %{next_run_at: deadline}, actor: actor)
-    end
+    if not is_nil(next_run_at) and DateTime.compare(next_run_at, deadline) != :lt,
+      do: {:ok, target},
+      else: NcmExecutionTarget.record_dispatch(target, %{next_run_at: deadline}, actor: actor)
   end
 
   defp record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor) do
@@ -344,7 +349,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
         |> Map.merge(op_payload)
         |> maybe_put_timeout(timeout_seconds)
 
-      {:ok, cmd, attempt_deadline}
+      with :ok <- ReturnDispatcher.validate_payload_size(cmd) do
+        {:ok, cmd, attempt_deadline}
+      end
     end
   end
 

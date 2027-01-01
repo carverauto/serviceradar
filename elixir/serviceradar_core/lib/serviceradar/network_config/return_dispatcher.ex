@@ -35,6 +35,13 @@ defmodule ServiceRadar.NetworkConfig.ReturnDispatcher do
   @spec max_payload_bytes() :: pos_integer()
   def max_payload_bytes, do: @max_payload_bytes
 
+  @spec validate_payload_size(map()) :: :ok | {:error, :payload_too_large}
+  def validate_payload_size(command) when is_map(command) do
+    if byte_size(Jason.encode!(command)) > @max_payload_bytes,
+      do: {:error, :payload_too_large},
+      else: :ok
+  end
+
   @doc """
   Seal collector credentials and `secret: true` runtime variables into an
   AES-256-GCM envelope bound to `return_id` (`AAD = "ncm-return:" <> return_id`)

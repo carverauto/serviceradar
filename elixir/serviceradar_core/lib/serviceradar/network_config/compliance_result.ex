@@ -24,6 +24,7 @@ defmodule ServiceRadar.NetworkConfig.ComplianceResult do
   code_interface do
     define :record, action: :record
     define :list_for_device, action: :for_device, args: [:device_uid]
+    define :list_for_revision, action: :for_revision, args: [:revision_id]
   end
 
   actions do
@@ -52,13 +53,18 @@ defmodule ServiceRadar.NetworkConfig.ComplianceResult do
       filter expr(device_uid == ^arg(:device_uid))
       prepare build(sort: [evaluated_at: :desc], limit: 100)
     end
+
+    read :for_revision do
+      argument :revision_id, :uuid, allow_nil?: false
+      filter expr(revision_id == ^arg(:revision_id))
+    end
   end
 
   policies do
     import ServiceRadar.Policies
 
     system_bypass()
-    action_with_permission([:read, :for_device], @view_check)
+    action_with_permission([:read, :for_device, :for_revision], @view_check)
   end
 
   attributes do

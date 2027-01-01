@@ -11,7 +11,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
 
   attr :revisions, :list, required: true
   attr :selected_revision, :any, required: true
-  attr :stanzas, :list, required: true
+  attr :stanzas, :any, required: true
   attr :can_restore, :boolean, required: true
 
   def backups_panel(assigns) do
@@ -70,21 +70,26 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
       <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
         <h2 class="mb-3 text-sm font-semibold text-sr-ink">Stanza Explorer</h2>
         <%= if @selected_revision do %>
-          <div class="space-y-2 text-xs">
-            <%= for stanza <- @stanzas do %>
-              <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-2">
-                <div class="flex items-center justify-between font-medium text-sr-ink">
-                  <span>
-                    {stanza.stanza_kind}: {stanza.stanza_key}
-                    <%= if stanza.parent_stanza_key do %>
-                      <span class="text-sr-muted">({stanza.parent_stanza_key})</span>
-                    <% end %>
-                  </span>
-                  <span class="text-sr-muted">L{stanza.line_start}-{stanza.line_end}</span>
-                </div>
-                <pre class="mt-1 overflow-x-auto font-mono text-[11px] text-sr-muted">{stanza.body}</pre>
+          <div id="ncm-stanzas" phx-update="stream" class="space-y-2 text-xs">
+            <div class="hidden only:block text-sm text-sr-muted">
+              No stanzas parsed for this revision.
+            </div>
+            <div
+              :for={{dom_id, stanza} <- @stanzas}
+              id={dom_id}
+              class="rounded-sr-control border border-sr-line bg-sr-canvas p-2"
+            >
+              <div class="flex items-center justify-between font-medium text-sr-ink">
+                <span>
+                  {stanza.stanza_kind}: {stanza.stanza_key}
+                  <%= if stanza.parent_stanza_key do %>
+                    <span class="text-sr-muted">({stanza.parent_stanza_key})</span>
+                  <% end %>
+                </span>
+                <span class="text-sr-muted">L{stanza.line_start}-{stanza.line_end}</span>
               </div>
-            <% end %>
+              <pre class="mt-1 overflow-x-auto font-mono text-[11px] text-sr-muted">{stanza.body}</pre>
+            </div>
           </div>
         <% else %>
           <p class="text-sm text-sr-muted">Select a revision to inspect verbatim stanzas.</p>

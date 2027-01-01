@@ -2388,12 +2388,12 @@ TRUNCATE public.network_config_stanzas, public.network_config_captures, public.n
 -- Synthetic NCM capture history with tied timestamps and identical stanza keys
 -- ("ipv4 unicast") under distinct parent stanzas (router_bgp:64496 vs router_bgp:64497).
 INSERT INTO public.network_config_revisions
-    (id, device_uid, source, config_kind, retrieved_at, last_verified_at, content_hash, body, parser_version, vendor_syntax, stanza_count)
+    (id, device_uid, source, config_kind, retrieved_at, last_verified_at, content_hash, body, body_searchable, parser_version, vendor_syntax, stanza_count)
 VALUES
-    ('10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r1-v1', 'router bgp 64496', 'network_config_v2', 'cisco_iosxr', 2),
-    ('10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r1-v2', 'router bgp 64496 modified', 'network_config_v2', 'cisco_iosxr', 2),
-    ('10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r2-v1', 'router bgp 64497', 'network_config_v2', 'cisco_iosxr', 1),
-    ('10000000-0000-4000-8000-000000000004', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r2-v2', 'hostname r2', 'network_config_v2', 'cisco_iosxr', 0);
+    ('10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r1-v1', 'router bgp 64496' || E'\n' || 'snmp-server community synth-raw-only-rev RO', 'router bgp 64496' || E'\n' || 'snmp-server community <redacted> RO', 'network_config_v2', 'cisco_iosxr', 2),
+    ('10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r1-v2', 'router bgp 64496 modified' || E'\n' || 'snmp-server community synth-raw-only-rev RO', 'router bgp 64496 modified' || E'\n' || 'snmp-server community <redacted> RO', 'network_config_v2', 'cisco_iosxr', 2),
+    ('10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', 'hash-r2-v1', 'router bgp 64497', 'router bgp 64497', 'network_config_v2', 'cisco_iosxr', 1),
+    ('10000000-0000-4000-8000-000000000004', 'sr:ncm-r2', 'ncm-chasm', 'running', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'hash-r2-v2', 'hostname r2', 'hostname r2', 'network_config_v2', 'cisco_iosxr', 0);
 
 INSERT INTO public.network_config_captures
     (id, device_uid, config_kind, source, revision_id, previous_revision_id, captured_at, changed, lines_added, lines_removed)
@@ -2402,13 +2402,13 @@ VALUES
     ('20000000-0000-4000-8000-000000000002', 'sr:ncm-r2', 'running', 'ncm-chasm', '10000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000003', '2026-06-01T12:00:00Z', TRUE, 1, 3);
 
 INSERT INTO public.network_config_stanzas
-    (id, revision_id, device_uid, stanza_kind, stanza_key, parent_stanza_key, ordinal, line_start, line_end, body_hash, body, facts)
+    (id, revision_id, device_uid, stanza_kind, stanza_key, parent_stanza_key, ordinal, line_start, line_end, body_hash, body, body_searchable, facts)
 VALUES
-    ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 4, 'af-64496-old', 'address-family ipv4 unicast', '{}'::jsonb),
-    ('30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 6, 8, 'af-64497-same', 'address-family ipv4 unicast', '{}'::jsonb),
-    ('30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 5, 'af-64496-new', 'address-family ipv4 unicast updated', '{}'::jsonb),
-    ('30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 7, 9, 'af-64497-same', 'address-family ipv4 unicast', '{}'::jsonb),
-    ('30000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 0, 2, 4, 'af-r2-old', 'address-family ipv4 unicast', '{}'::jsonb);
+    ('30000000-0000-4000-8000-000000000001', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 4, 'af-64496-old', 'address-family ipv4 unicast', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000002', '10000000-0000-4000-8000-000000000001', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 6, 8, 'af-64497-same', 'address-family ipv4 unicast', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000003', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64496', 0, 2, 5, 'af-64496-new', 'address-family ipv4 unicast updated' || E'\n' || ' neighbor 192.0.2.1 password synth-raw-only-stanza', 'address-family ipv4 unicast updated' || E'\n' || ' neighbor 192.0.2.1 password <redacted>', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000004', '10000000-0000-4000-8000-000000000002', 'sr:ncm-r1', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 1, 7, 9, 'af-64497-same', 'address-family ipv4 unicast', 'address-family ipv4 unicast', '{}'::jsonb),
+    ('30000000-0000-4000-8000-000000000005', '10000000-0000-4000-8000-000000000003', 'sr:ncm-r2', 'address_family', 'ipv4 unicast', 'router_bgp:64497', 0, 2, 4, 'af-r2-old', 'address-family ipv4 unicast', 'address-family ipv4 unicast', '{}'::jsonb);
 
 INSERT INTO public.network_config_compliance_results
     (id, pack_id, pack_name, device_uid, revision_id, status, passed_count, failed_count, findings, evaluated_at)

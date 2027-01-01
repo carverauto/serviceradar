@@ -193,9 +193,14 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
       true ->
         identity = {stanza_kind, parent_key, stanza_key}
 
-        with {:ok, from_body} <- stanza_body_for(scope, from_rev.id, identity),
-             {:ok, to_body} <- stanza_body_for(scope, to_rev.id, identity) do
-          {:ok, from_body, to_body}
+        with {:ok, from_res} <- stanza_body_for(scope, from_rev.id, identity),
+             {:ok, to_res} <- stanza_body_for(scope, to_rev.id, identity) do
+          case {from_res, to_res} do
+            {:not_found, :not_found} -> {:error, :stanza_not_found}
+            {:not_found, {:found, to_body}} -> {:ok, "", to_body}
+            {{:found, from_body}, :not_found} -> {:ok, from_body, ""}
+            {{:found, from_body}, {:found, to_body}} -> {:ok, from_body, to_body}
+          end
         end
     end
   end
@@ -209,7 +214,7 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
             s.stanza_key == stanza_key
         end)
 
-      {:ok, if(match, do: match.body, else: "")}
+      {:ok, if(match, do: {:found, match.body}, else: :not_found)}
     end
   end
 

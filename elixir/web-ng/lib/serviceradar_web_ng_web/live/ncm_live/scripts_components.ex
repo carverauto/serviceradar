@@ -8,7 +8,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
 
   import ServiceRadarWebNGWeb.CoreComponents, only: [input: 1]
 
-  attr :scripts, :list, required: true
+  attr :scripts, :any, required: true
+  attr :script_options, :list, required: true
   attr :vendor_options, :list, required: true
   attr :can_exec_script, :boolean, required: true
   attr :script_form, :any, required: true
@@ -20,16 +21,19 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
       <div class="space-y-4">
         <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
           <h2 class="mb-3 text-sm font-semibold text-sr-ink">Command Scripts (C_SEQUENCE)</h2>
-          <div class="space-y-2">
-            <%= for s <- @scripts do %>
-              <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-                <div class="font-medium text-sr-ink">{s.name}</div>
-                <pre class="mt-1 font-mono text-xs text-sr-muted">{s.cli_template}</pre>
-              </div>
-            <% end %>
+          <div id="ncm-scripts-list" phx-update="stream" class="space-y-2">
+            <div class="hidden only:block text-sm text-sr-muted">No command scripts yet.</div>
+            <div
+              :for={{dom_id, s} <- @scripts}
+              id={dom_id}
+              class="rounded-sr-control border border-sr-line bg-sr-canvas p-3"
+            >
+              <div class="font-medium text-sr-ink">{s.name}</div>
+              <pre class="mt-1 font-mono text-xs text-sr-muted">{s.cli_template}</pre>
+            </div>
           </div>
         </div>
-        <%= if @can_exec_script && @scripts != [] do %>
+        <%= if @can_exec_script && @script_options != [] do %>
           <.form
             for={@launch_script_form}
             id="ncm-launch-script-form"
@@ -41,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
               field={@launch_script_form[:script_id]}
               type="select"
               label="Script"
-              options={Enum.map(@scripts, &{&1.name, &1.id})}
+              options={@script_options}
             />
             <.input
               field={@launch_script_form[:target_query]}
@@ -112,7 +116,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
     """
   end
 
-  attr :diagnostics, :list, required: true
+  attr :diagnostics, :any, required: true
+  attr :diagnostic_options, :list, required: true
   attr :vendor_options, :list, required: true
   attr :can_run_diag, :boolean, required: true
   attr :diagnostic_form, :any, required: true
@@ -124,16 +129,19 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
       <div class="space-y-4">
         <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
           <h2 class="mb-3 text-sm font-semibold text-sr-ink">Read-Only Diagnostics</h2>
-          <div class="space-y-2">
-            <%= for d <- @diagnostics do %>
-              <div class="rounded-sr-control border border-sr-line bg-sr-canvas p-3">
-                <div class="font-medium text-sr-ink">{d.name}</div>
-                <pre class="mt-1 font-mono text-xs text-sr-muted">{d.cli_template}</pre>
-              </div>
-            <% end %>
+          <div id="ncm-diagnostics-list" phx-update="stream" class="space-y-2">
+            <div class="hidden only:block text-sm text-sr-muted">No diagnostics yet.</div>
+            <div
+              :for={{dom_id, d} <- @diagnostics}
+              id={dom_id}
+              class="rounded-sr-control border border-sr-line bg-sr-canvas p-3"
+            >
+              <div class="font-medium text-sr-ink">{d.name}</div>
+              <pre class="mt-1 font-mono text-xs text-sr-muted">{d.cli_template}</pre>
+            </div>
           </div>
         </div>
-        <%= if @can_run_diag && @diagnostics != [] do %>
+        <%= if @can_run_diag && @diagnostic_options != [] do %>
           <.form
             for={@launch_diagnostic_form}
             id="ncm-launch-diagnostic-form"
@@ -145,7 +153,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ScriptsComponents do
               field={@launch_diagnostic_form[:diagnostic_id]}
               type="select"
               label="Diagnostic"
-              options={Enum.map(@diagnostics, &{&1.name, &1.id})}
+              options={@diagnostic_options}
             />
             <.input
               field={@launch_diagnostic_form[:target_query]}

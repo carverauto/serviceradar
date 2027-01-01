@@ -208,7 +208,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     refute_received {:projected, "device-startup-proj", _, _}
 
-    assert {:ok, :created, _running_rev, [_fact]} =
+    assert {:ok, :created, running_rev, [_fact]} =
              Ingest.submit(
                %{
                  device_uid: "device-startup-proj",
@@ -226,7 +226,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     newer_body =
       "hostname edge.example.net\ninterface GigabitEthernet0/1\n ip address 198.51.100.10 255.255.255.0\n no shutdown\n"
 
-    assert {:ok, :created, _newer_rev, [_fact]} =
+    assert {:ok, :created, newer_rev, [_fact]} =
              Ingest.submit(
                %{
                  device_uid: "device-startup-proj",
@@ -241,7 +241,13 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert_received {:projected, "device-startup-proj", :running, 1}
 
-    # Replaying older capture A after newer capture B must NOT overwrite B's topology projection.
+    assert {:ok, [latest_comp_before, older_comp_before | _]} =
+             Ncm.list_compliance_results(reader, device_uid: "device-startup-proj")
+
+    assert latest_comp_before.revision_id == newer_rev.id
+    assert older_comp_before.revision_id == running_rev.id
+
+    # Replaying older capture A after newer capture B must NOT overwrite B's topology or compliance ordering.
     assert {:ok, :unchanged, _} =
              Ingest.submit(
                %{
@@ -256,6 +262,88 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
              )
 
     refute_received {:projected, "device-startup-proj", _, _}
+
+    assert {:ok, [latest_comp_after, older_comp_after | _]} =
+             Ncm.list_compliance_results(reader, device_uid: "device-startup-proj")
+
+    assert latest_comp_after.revision_id == newer_rev.id
+    assert older_comp_after.revision_id == running_rev.id
+    assert DateTime.compare(older_comp_after.evaluated_at, older_comp_before.evaluated_at) == :eq
+
+    assert {:ok, %{"results" => [srql_latest_comp | _]}} =
+             SRQL.query("in:network_config_compliance device_uid:device-startup-proj", %{scope: reader})
+
+    assert srql_latest_comp["revision_id"] == newer_rev.id
+
+    # Stanza diff rejects a two-sided miss while keeping one-sided additions/removals and valid parent keys.
+    xr_v1 = "router bgp 64496\n address-family ipv4 unicast\n  network 192.0.2.0/24\n !\n!\n"
+
+    xr_v2 =
+      "router bgp 64496\n address-family ipv4 unicast\n  network 198.51.100.0/24\n !\n!\ninterface Loopback0\n ipv4 address 192.0.2.1/32\n!\n"
+
+    assert {:ok, :created, xr_rev1, _} =
+             submit_backup(%{
+               device_uid: "device-xr-stanza-diff",
+               vendor_syntax: "cisco_iosxr",
+               source: "chasm",
+               body: xr_v1,
+               config_kind: :running
+             })
+
+    assert {:ok, :created, xr_rev2, _} =
+             submit_backup(%{
+               device_uid: "device-xr-stanza-diff",
+               vendor_syntax: "cisco_iosxr",
+               source: "chasm",
+               body: xr_v2,
+               config_kind: :running
+             })
+
+    assert {:error, :stanza_not_found} =
+             Ncm.diff_revisions(reader, xr_rev1.id, xr_rev2.id,
+               stanza_kind: "address_family",
+               stanza_key: "ipv4 unicast"
+             )
+
+    miss_conn =
+      Phoenix.ConnTest.build_conn()
+      |> Plug.Conn.assign(:current_scope, reader)
+      |> NcmController.diff(%{
+        "from" => xr_rev1.id,
+        "to" => xr_rev2.id,
+        "stanza_kind" => "address_family",
+        "stanza_key" => "ipv4 unicast"
+      })
+
+    assert miss_conn.status == 404
+
+    assert {:ok, nested_diff} =
+             Ncm.diff_revisions(reader, xr_rev1.id, xr_rev2.id,
+               stanza_kind: "address_family",
+               parent_stanza_key: "router_bgp:64496",
+               stanza_key: "ipv4 unicast"
+             )
+
+    assert nested_diff["lines_added"] > 0
+    assert nested_diff["lines_removed"] > 0
+
+    assert {:ok, added_diff} =
+             Ncm.diff_revisions(reader, xr_rev1.id, xr_rev2.id,
+               stanza_kind: "interface",
+               stanza_key: "Loopback0"
+             )
+
+    assert added_diff["lines_added"] > 0
+    assert added_diff["lines_removed"] == 0
+
+    assert {:ok, removed_diff} =
+             Ncm.diff_revisions(reader, xr_rev2.id, xr_rev1.id,
+               stanza_kind: "interface",
+               stanza_key: "Loopback0"
+             )
+
+    assert removed_diff["lines_added"] == 0
+    assert removed_diff["lines_removed"] > 0
 
     # Replaying latest capture B still recovers projection.
     assert {:ok, :unchanged, _} =
@@ -357,6 +445,39 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
              )
 
     assert pack.vendor_syntaxes == ["cisco_ios"]
+
+    assert {:error, _} =
+             Ncm.create_compliance_pack(approver, %{
+               name: "cisco-eos-mgmt-hardening",
+               vendor_syntaxes: ["cisco_ios"],
+               rules: [],
+               enabled: false
+             })
+
+    dup_pack_conn =
+      Phoenix.ConnTest.build_conn()
+      |> Plug.Conn.assign(:current_scope, approver)
+      |> NcmController.create_compliance_pack(%{
+        "name" => "cisco-eos-mgmt-hardening",
+        "vendor_syntaxes" => ["cisco_ios"],
+        "rules" => [],
+        "enabled" => false
+      })
+
+    assert dup_pack_conn.status == 422
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             CompliancePack.seed(
+               %{name: "cisco-eos-mgmt-hardening", vendor_syntaxes: ["cisco_ios"], rules: []},
+               actor: Ncm.scope_actor(approver)
+             )
+
+    assert {:ok, packs_after} = Ncm.list_compliance_packs(approver)
+    builtin_pack = Enum.find(packs_after, &(&1.name == "cisco-eos-mgmt-hardening"))
+    assert builtin_pack.enabled == true
+    assert builtin_pack.builtin == true
+    assert builtin_pack.rules != []
+    assert {:ok, _} = Compliance.seed_builtin_packs()
 
     assert {:error, _} =
              Script.create(
@@ -634,6 +755,149 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert {:ok, %{state: :failed}} = NcmExecution.get_by_id(pre_pub_exec.id, actor: SystemActor.system(:test))
 
+    # Rollback preflight checks the full serialized rollback command including sealed SSH key material.
+    near_limit_junos =
+      "system {\n  host-name junos-1;\n  /* " <>
+        Base.encode64(:crypto.strong_rand_bytes(40_500)) <>
+        " */\n}\n"
+
+    gzip_b64_bytes = near_limit_junos |> :zlib.gzip() |> Base.encode64() |> byte_size()
+    assert gzip_b64_bytes > 52_000 and gzip_b64_bytes < 56 * 1024
+
+    large_key_pem =
+      "-----BEGIN OPENSSH PRIVATE KEY-----\n" <>
+        Base.encode64(:crypto.strong_rand_bytes(11_000)) <>
+        "\n-----END OPENSSH PRIVATE KEY-----\n"
+
+    assert {:ok, rb_size_exec, [rb_size_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, rb_size_pre} =
+      NcmExecutionTarget.begin_pre_backup(
+        rb_size_target,
+        %{
+          return_id: "ncm-rb-preflight-large-key",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "backup", "config_kind" => "running"}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    preflight_base_opts = [
+      actor: SystemActor.system(:test),
+      projector: fn _uid, _rev, _facts -> :ok end,
+      assignment_resolver: fn _ ->
+        {:ok,
+         %{
+           agent_id: "agent-01",
+           addon_instance: Ecto.UUID.generate(),
+           envelope_key_b64: Base.encode64(:binary.copy(<<0x55>>, 32))
+         }}
+      end,
+      rules_loader: fn _ ->
+        {:ok,
+         [
+           %NetworkCredentialRule{
+             id: Ecto.UUID.generate(),
+             enabled: true,
+             priority: 1,
+             provider: "ncm",
+             auth_method: "ssh_private_key",
+             purpose: "ncm_config",
+             allowed_ports: [22],
+             scope_type: :agent,
+             scope_value: "agent-01",
+             secret_id: "sec-key-1",
+             ssh_host_key_policy: :known_hosts
+           }
+         ]}
+      end,
+      target_matcher: fn _, _ -> true end,
+      dispatcher: fn _agent, _inst, cmd, _opts ->
+        send(test_pid, {:preflight_dispatched, cmd.operation})
+        :ok
+      end
+    ]
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => rb_size_pre.return_id,
+                 "device_uid" => "junos-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "juniper_junos",
+                 "config_kind" => "running",
+                 "status" => "succeeded",
+                 "body" => near_limit_junos
+               },
+               Keyword.put(preflight_base_opts, :secret_resolver, fn _, _ ->
+                 {:ok,
+                  %{
+                    secret: %NetworkCredentialSecret{username: "netops"},
+                    value: Jason.encode!(%{"private_key_pem" => large_key_pem})
+                  }}
+               end)
+             )
+
+    refute_received {:preflight_dispatched, _}
+
+    assert {:ok, %{state: :failed, last_error: ":payload_too_large", pre_revision_id: pre_id}} =
+             NcmExecutionTarget.get_by_id(rb_size_pre.id, actor: SystemActor.system(:test))
+
+    assert is_binary(pre_id)
+    assert {:ok, %{state: :failed}} = NcmExecution.get_by_id(rb_size_exec.id, actor: SystemActor.system(:test))
+
+    assert {:ok, rb_fit_exec, [rb_fit_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, rb_fit_pre} =
+      NcmExecutionTarget.begin_pre_backup(
+        rb_fit_target,
+        %{
+          return_id: "ncm-rb-preflight-small-key",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "backup", "config_kind" => "running"}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    small_key_pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-small-key\n-----END OPENSSH PRIVATE KEY-----\n"
+
+    assert :ok =
+             Orchestrator.handle_relay_result(
+               %{
+                 "return_id" => rb_fit_pre.return_id,
+                 "device_uid" => "junos-1",
+                 "operation" => "backup",
+                 "vendor_syntax" => "juniper_junos",
+                 "config_kind" => "running",
+                 "status" => "succeeded",
+                 "body" => near_limit_junos
+               },
+               Keyword.put(preflight_base_opts, :secret_resolver, fn _, _ ->
+                 {:ok,
+                  %{
+                    secret: %NetworkCredentialSecret{username: "netops"},
+                    value: Jason.encode!(%{"private_key_pem" => small_key_pem})
+                  }}
+               end)
+             )
+
+    assert_received {:preflight_dispatched, "script"}
+
+    assert {:ok, %{state: :executing}} =
+             NcmExecutionTarget.get_by_id(rb_fit_pre.id, actor: SystemActor.system(:test))
+
+    assert {:ok, %{state: :running}} = NcmExecution.get_by_id(rb_fit_exec.id, actor: SystemActor.system(:test))
+
     # Empty successful backup body settles as a failed phase (:ok for +ACK), while empty diagnostic still completes.
     assert {:ok, empty_bk_exec, [empty_bk_target]} =
              Orchestrator.launch_execution(
@@ -749,6 +1013,44 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       assert_receive {:msg, %{topic: ^ack0_d2, body: "-NAK"}}, 500
       assert_receive {:msg, %{topic: ^ack1_d1, body: "-NAK"}}, 500
       refute_receive {:msg, %{topic: ^ack0_d1, body: "+ACK"}}, 50
+
+      # Connection drop + reconnect invalidates prior progress timer generation so stale timers cannot multiply loops.
+      ack_progress = "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.1.44.103.1700000062.1"
+      send(pid, {:msg, %{body: chunk0_json, reply_to: ack_progress, headers: headers}})
+      st1 = :sys.get_state(pid)
+      assert is_reference(st1.progress_timer)
+      assert is_reference(st1.conn_ref)
+
+      send(pid, {:DOWN, st1.conn_ref, :process, st1.conn, :closed})
+      st_down = :sys.get_state(pid)
+      assert is_nil(st_down.conn)
+      assert is_nil(st_down.progress_timer)
+      assert st_down.conn_gen > st1.conn_gen
+
+      send(pid, :reconnect)
+
+      st2 =
+        Enum.reduce_while(1..40, nil, fn _, _ ->
+          s = :sys.get_state(pid)
+
+          if is_nil(s.conn) do
+            Process.sleep(25)
+            {:cont, nil}
+          else
+            {:halt, s}
+          end
+        end)
+
+      assert st2.conn_gen > st_down.conn_gen
+      timer_before_stale = st2.progress_timer
+
+      send(pid, {:progress, st1.conn_gen})
+      assert :sys.get_state(pid).progress_timer == timer_before_stale
+      refute_receive {:msg, %{topic: ^ack_progress, body: "+WPI"}}, 100
+
+      send(pid, {:progress, st2.conn_gen})
+      assert_receive {:msg, %{topic: ^ack_progress, body: "+WPI"}}, 500
+      assert :sys.get_state(pid).progress_timer != timer_before_stale
       :ok = Gnat.unsub(conn, sub)
     end)
   end
