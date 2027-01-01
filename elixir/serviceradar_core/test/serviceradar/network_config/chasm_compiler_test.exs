@@ -119,7 +119,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
       "regex" => "^[0-9]+$"
     }
 
-    assert :ok = ChasmCompiler.validate_variable_definitions([Map.put(numeric_var, "default", "42")])
+    assert :ok =
+             ChasmCompiler.validate_variable_definitions([Map.put(numeric_var, "default", "42")])
 
     assert {:error, bad_default_errs} =
              ChasmCompiler.validate_variable_definitions([Map.put(numeric_var, "default", "abc")])

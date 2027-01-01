@@ -127,7 +127,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
             reason,
             nil,
             actor,
-            Keyword.put(opts, :allow_rollback?, target.state != :executing or possibly_dispatched?)
+            Keyword.put(
+              opts,
+              :allow_rollback?,
+              target.state != :executing or possibly_dispatched?
+            )
           )
 
         true ->
@@ -179,7 +183,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       record_dispatched_if_unchanged(persisted, return_id, meta, deadline, actor)
     else
       {:error, :pre, reason} ->
-        handle_dispatch_error(exec, target, attempt, reason, prior_possibly_dispatched?, actor, opts)
+        handle_dispatch_error(
+          exec,
+          target,
+          attempt,
+          reason,
+          prior_possibly_dispatched?,
+          actor,
+          opts
+        )
 
       {:error, {:pub, persisted}, reason} ->
         possibly_published? = prior_possibly_dispatched? or not definite_unpublish_error?(reason)
@@ -259,7 +271,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
   defp record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor) do
     attrs = %{
-      metadata: meta |> Map.delete("maybe_dispatched_return_id") |> Map.put("dispatched_return_id", return_id),
+      metadata:
+        meta
+        |> Map.delete("maybe_dispatched_return_id")
+        |> Map.put("dispatched_return_id", return_id),
       next_run_at: attempt_deadline
     }
 

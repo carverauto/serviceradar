@@ -551,7 +551,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		t.Fatalf("expected Junos load override terminal + verbatim brace body + EOF + commit and-quit, got: %q", sentText)
 	}
 
-	// 4. Junos restore Start state must use C_SEQUENCE, and CLI errors during load must abort before commit.
+	// 4. Junos restore Start state must use C_SEQUENCE.
 	junosProfile := loadVendorCatalog()[vendorJunos]
 	restoreMachine, err := buildJunosOverrideMachine(
 		junosProfile,
@@ -568,6 +568,12 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 	if len(restoreMachine.States) == 0 || restoreMachine.States[0].CaseMode != chasm.CaseModeSequence {
 		t.Fatalf("expected Junos restore Start state to use CaseModeSequence, got %+v", restoreMachine.States[0].CaseMode)
 	}
+
+	assertJunosRestoreCLIErrors(t, cfg, jReq.ReturnID, jPayload)
+}
+
+func assertJunosRestoreCLIErrors(t *testing.T, cfg ncmConfig, returnID string, payload []byte) {
+	t.Helper()
 
 	var loadErrSent bytes.Buffer
 	loadErrExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
@@ -597,7 +603,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		}()
 		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
 	})
-	loadErrRes := loadErrExec.runReturn(context.Background(), jReq.ReturnID, jPayload, cfg, func(_, _, _, _ string) error { return nil })
+	loadErrRes := loadErrExec.runReturn(context.Background(), returnID, payload, cfg, func(_, _, _, _ string) error { return nil })
 	if loadErrRes.Status != testFailed {
 		t.Fatalf("expected load override CLI error to fail restore, got status=%s", loadErrRes.Status)
 	}
@@ -631,7 +637,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		}()
 		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
 	})
-	commitErrRes := commitErrExec.runReturn(context.Background(), jReq.ReturnID, jPayload, cfg, func(_, _, _, _ string) error { return nil })
+	commitErrRes := commitErrExec.runReturn(context.Background(), returnID, payload, cfg, func(_, _, _, _ string) error { return nil })
 	if commitErrRes.Status != testFailed {
 		t.Fatalf("expected commit CLI error to fail restore, got status=%s", commitErrRes.Status)
 	}

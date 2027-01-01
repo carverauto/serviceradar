@@ -177,8 +177,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmVariables do
   defp validate_single_def(_, _seen), do: {:error, "variable definition must be an object"}
 
   defp validate_def_regex_and_default(name, regex_val, _default)
-       when regex_val in [:missing, nil],
-       do: {:ok, name}
+       when regex_val in [:missing, nil], do: {:ok, name}
 
   defp validate_def_regex_and_default(name, regex_val, _default) when not is_binary(regex_val) do
     {:error, "variable '#{name}' regex must be a string"}
