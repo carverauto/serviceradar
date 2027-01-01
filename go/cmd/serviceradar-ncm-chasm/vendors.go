@@ -23,7 +23,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/google/chasm/go/chasm"
@@ -76,7 +76,7 @@ type sessionPrompts struct {
 	cfgRegex string
 }
 
-var loadVendorCatalog = sync.OnceValue(func() map[string]vendorProfile {
+func loadVendorCatalog() map[string]vendorProfile {
 	var catalog vendorCatalogFile
 	if err := json.Unmarshal(embeddedVendorsJSON, &catalog); err != nil {
 		panic(fmt.Sprintf("invalid embedded vendors.json: %v", err))
@@ -97,15 +97,11 @@ var loadVendorCatalog = sync.OnceValue(func() map[string]vendorProfile {
 		catalog.Vendors[k] = v
 	}
 	return catalog.Vendors
-})
-
-func vendorProfiles() map[string]vendorProfile {
-	return loadVendorCatalog()
 }
 
-func lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
+func (e *executor) lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
 	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
-	p, ok := vendorProfiles()[key]
+	p, ok := e.vendorProfiles()[key]
 	if !ok {
 		return vendorProfile{}, fmt.Errorf("%w: %s", errUnsupportedVendorSyntax, vendorSyntax)
 	}
@@ -139,21 +135,21 @@ func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
 	}
 }
 
-func promptCaptureRegexForVendor(vendorSyntax string, p vendorProfile) (string, error) {
+func promptCaptureRegexForVendor(vendorSyntax string, p vendorProfile) string {
 	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
 	case vendorRouterOS:
-		return `(?m)^[ \t]*(?P<ObservedPrompt>\[[^\]]+\]\s*>)[ \t]*\r?$`, nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>\[[^\]]+\]\s*>)[ \t]*\r?$`
 	case vendorJunos:
-		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#%]+[>#%])[ \t]*\r?$`, nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#%]+[>#%])[ \t]*\r?$`
 	case vendorVyOS:
-		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n$#]+[$#])[ \t]*\r?$`, nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n$#]+[$#])[ \t]*\r?$`
 	default:
 		tail := p.PromptRegex
 		if tail == "" {
 			tail = `[>#]\s*$`
 		}
 		tail = strings.TrimSuffix(tail, `\s*$`)
-		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#]+` + tail + `)[ \t]*\r?$`, nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#]+` + tail + `)[ \t]*\r?$`
 	}
 }
 

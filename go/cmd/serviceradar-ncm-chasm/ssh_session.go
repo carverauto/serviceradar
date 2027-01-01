@@ -73,10 +73,7 @@ func probeSessionPrompt(
 	clock chasm.Clock,
 	timeoutSeconds int,
 ) (sessionPrompts, error) {
-	captureRE, err := promptCaptureRegexForVendor(vendorSyntax, profile)
-	if err != nil {
-		return sessionPrompts{}, err
-	}
+	captureRE := promptCaptureRegexForVendor(vendorSyntax, profile)
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = 15
 	}

@@ -311,6 +311,7 @@ func TestJournalRejectsMismatchedCompletedSidecarAndInlineResult(t *testing.T) {
 }
 
 func TestFitTraceForJSONMatchesStdlibMarshalBudget(t *testing.T) {
+	sizer := newTraceSizer()
 	cases := []string{
 		"",
 		"plain ascii trace",
@@ -321,7 +322,7 @@ func TestFitTraceForJSONMatchesStdlibMarshalBudget(t *testing.T) {
 	}
 	for _, tc := range cases {
 		for _, budget := range []int{2, 8, 16, 64, 128, 1024, maxTraceJSONBytes} {
-			got := fitTraceForJSON(tc, budget)
+			got := sizer.fitTraceForJSON(tc, budget)
 			enc, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("json.Marshal failed: %v", err)
@@ -347,7 +348,7 @@ func TestFitTraceForJSONMatchesStdlibMarshalBudget(t *testing.T) {
 		}
 	}
 	short := "hello <world> & \"friends\"\b\f\n"
-	if got := fitTraceForJSON(short, maxTraceJSONBytes); got != short {
+	if got := sizer.fitTraceForJSON(short, maxTraceJSONBytes); got != short {
 		t.Fatalf("expected intact short trace, got %q", got)
 	}
 }
@@ -365,13 +366,14 @@ func BenchmarkBuildChunkPayloads(b *testing.B) {
 		Body:          body,
 		TraceRedacted: strings.Repeat("show running-config\n", 1000),
 	}
-	hash := sha256HexString(res.Body)
-	trace := fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
+	s := newSpool(1, nil)
+	hash := s.sha256HexString(res.Body)
+	trace := s.traceSizer.fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
 	b.ReportAllocs()
 	b.SetBytes(int64(len(body)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		payloads, err := buildChunkPayloads(res, res.Body, hash, trace, defaultRawChunkBytes)
+		payloads, err := s.buildChunkPayloads(res, res.Body, hash, trace, defaultRawChunkBytes)
 		if err != nil || len(payloads) == 0 || len(payloads[0]) > addon.MaxAddonRecordPayloadBytes {
 			b.Fatalf("buildChunkPayloads failed: n=%d err=%v", len(payloads), err)
 		}
@@ -379,12 +381,13 @@ func BenchmarkBuildChunkPayloads(b *testing.B) {
 }
 
 func BenchmarkFitTraceForJSON(b *testing.B) {
+	sizer := newTraceSizer()
 	trace := strings.Repeat("ok <cfg> & line \"1\"\x00\n", 200_000) // ~4.4 MiB
 	b.ReportAllocs()
 	b.SetBytes(int64(len(trace)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		got := fitTraceForJSON(trace, maxTraceJSONBytes)
+		got := sizer.fitTraceForJSON(trace, maxTraceJSONBytes)
 		if got == "" {
 			b.Fatal("unexpected empty trace")
 		}

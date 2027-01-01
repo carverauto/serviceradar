@@ -33,10 +33,11 @@ import (
 )
 
 var (
-	errMissingRestoreBody        = errors.New("missing_restore_body")
-	errMissingRestoreBodySHA256  = errors.New("missing_restore_body_sha256")
-	errRestoreBodyTooLarge       = errors.New("restore_body_too_large")
-	errRestoreBodySHA256Mismatch = errors.New("restore_body_sha256_mismatch")
+	errInvalidJunosRestoreProfile = errors.New("invalid_junos_restore_profile")
+	errMissingRestoreBody         = errors.New("missing_restore_body")
+	errMissingRestoreBodySHA256   = errors.New("missing_restore_body_sha256")
+	errRestoreBodyTooLarge        = errors.New("restore_body_too_large")
+	errRestoreBodySHA256Mismatch  = errors.New("restore_body_sha256_mismatch")
 )
 
 func (e *executor) runLiteralRestore(
@@ -145,7 +146,7 @@ func buildJunosOverrideMachine(
 	}
 
 	if profile.DisablePage == "" || profile.EnterConfig == "" || len(profile.ExitConfig) != 1 {
-		return nil, fmt.Errorf("invalid_junos_restore_profile")
+		return nil, errInvalidJunosRestoreProfile
 	}
 
 	states := []*chasm.State{

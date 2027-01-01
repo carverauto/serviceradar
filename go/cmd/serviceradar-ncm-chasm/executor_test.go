@@ -114,7 +114,7 @@ func sealSecrets(key []byte, returnID string, bundle secretBundle) (*sealedSecre
 }
 
 func enqueueChunkedForTest(s *spool, res executionResult, chunkSize int) error {
-	payloads, err := prepareChunkPayloads(res, chunkSize)
+	payloads, err := s.prepareChunkPayloads(res, chunkSize)
 	if err != nil {
 		return err
 	}
@@ -704,7 +704,7 @@ func TestHostKeyPolicyRejectsMismatch(t *testing.T) {
 }
 
 func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
-	profiles := vendorProfiles()
+	profiles := loadVendorCatalog()
 	if len(profiles) != 7 {
 		t.Fatalf("expected exactly 7 canonical vendor profiles, got %d", len(profiles))
 	}
@@ -1144,8 +1144,9 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 	cfg, key := testConfigWithKey(t)
 
+	catalog := newExecutor(nil)
 	for _, vendor := range []string{"cisco_ios", "cisco_nxos", "arista_eos"} {
-		p, err := lookupVendorProfile(vendor)
+		p, err := catalog.lookupVendorProfile(vendor)
 		if err != nil {
 			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
 		}
@@ -1193,7 +1194,7 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 	})
 	for _, vendor := range []string{"cisco_iosxr", "juniper_junos", "vyos", "mikrotik_routeros"} {
 		want := "unsupported_config_kind_for_vendor: " + vendor + ":startup"
-		p, err := lookupVendorProfile(vendor)
+		p, err := catalog.lookupVendorProfile(vendor)
 		if err != nil {
 			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
 		}
@@ -1550,7 +1551,7 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 	}
 
 	// 3. Built-in backup machine uses the requested profile timeout instead of hardcoded 30s/60s.
-	p, err := lookupVendorProfile("cisco_ios")
+	p, err := restoreExec.lookupVendorProfile("cisco_ios")
 	if err != nil {
 		t.Fatalf("lookupVendorProfile: %v", err)
 	}

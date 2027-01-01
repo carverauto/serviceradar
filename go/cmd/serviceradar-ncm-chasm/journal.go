@@ -71,6 +71,7 @@ type journalFile struct {
 // Collector credentials and secret runtime variables are NEVER stored.
 type executionJournal struct {
 	entries    map[string]*journalEntry
+	traceSizer traceSizer
 	path       string
 	resultsDir string
 	mu         sync.Mutex
@@ -97,6 +98,7 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 		return nil, nil, err
 	}
 	j := &executionJournal{
+		traceSizer: newTraceSizer(),
 		entries:    map[string]*journalEntry{},
 		path:       filepath.Join(stateDir, "returns-journal.json"),
 		resultsDir: resultsDir,
@@ -178,7 +180,8 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 		case journalStateCompleted:
 			name := j.sidecarName(entry.ReturnID)
 			sidecar := filepath.Join(j.resultsDir, name)
-			if sRaw, err := os.ReadFile(sidecar); err == nil {
+			switch sRaw, err := os.ReadFile(sidecar); {
+			case err == nil:
 				var res executionResult
 				if err := json.Unmarshal(sRaw, &res); err != nil {
 					return nil, nil, fmt.Errorf("%w: corrupt sidecar for %q: %w", errJournalCorrupt, entry.ReturnID, err)
@@ -188,7 +191,7 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 				}
 				activeSidecars[name] = struct{}{}
 				toRelay = append(toRelay, res)
-			} else if entry.Result != nil {
+			case entry.Result != nil:
 				if !sidecarMatchesEntry(entry, *entry.Result) {
 					return nil, nil, fmt.Errorf("%w: mismatched inline result for %q", errJournalCorrupt, entry.ReturnID)
 				}
@@ -200,7 +203,7 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 				toRelay = append(toRelay, *entry.Result)
 				entry.Result = nil
 				dirty = true
-			} else if os.IsNotExist(err) {
+			case os.IsNotExist(err):
 				toRelay = append(toRelay, executionResult{
 					ReturnID:     entry.ReturnID,
 					Operation:    entry.Operation,
@@ -210,7 +213,7 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 					Status:       "failed",
 					Error:        "journal_result_sidecar_missing",
 				})
-			} else {
+			default:
 				return nil, nil, err
 			}
 		}
@@ -302,7 +305,7 @@ func (j *executionJournal) unadmit(returnID string) error {
 func (j *executionJournal) markCompleted(res executionResult) error {
 	// Bound trace size and persist the full result body to its own sidecar
 	// outside j.mu so concurrent workers and gRPC streams are never blocked.
-	res.TraceRedacted = fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
+	res.TraceRedacted = j.traceSizer.fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
 	sidecar := j.sidecarPath(res.ReturnID)
 	if err := atomicWriteJSON(sidecar, res); err != nil {
 		return err

@@ -45,18 +45,20 @@ var (
 	errSpoolFull      = errors.New("spool_full")
 	errResultTooLarge = errors.New("result_too_large")
 	errEncodingFailed = errors.New("encoding_failed")
-
-	hashBufPool = sync.Pool{New: func() any { return new([32768]byte) }}
-	rawBufPool  = sync.Pool{New: func() any { return new([maxRawChunkBytes]byte) }}
-
-	invalidUTF8JSONBytes = func() int {
-		b, err := json.Marshal("\xff")
-		if err != nil || len(b) < 2 {
-			return 6
-		}
-		return len(b) - 2
-	}()
 )
+
+// Measure how the active JSON encoder escapes an invalid UTF-8 byte once per owner.
+type traceSizer struct {
+	invalidUTF8JSONBytes int
+}
+
+func newTraceSizer() traceSizer {
+	b, err := json.Marshal("\xff")
+	if err != nil {
+		panic(err)
+	}
+	return traceSizer{invalidUTF8JSONBytes: len(b) - 2}
+}
 
 type relayChunk struct {
 	Schema        string `json:"schema"`
@@ -98,12 +100,14 @@ type spoolEntry struct {
 }
 
 type spool struct {
-	wake      chan struct{}
-	spaceCh   chan struct{}
-	onRelayed func(returnID string)
-	pending   []spoolEntry
-	mu        sync.Mutex
-	nextSeq   uint64
+	buffers    sync.Pool
+	traceSizer traceSizer
+	wake       chan struct{}
+	spaceCh    chan struct{}
+	onRelayed  func(returnID string)
+	pending    []spoolEntry
+	mu         sync.Mutex
+	nextSeq    uint64
 }
 
 func newSpool(firstSeq uint64, onRelayed func(returnID string)) *spool {
@@ -111,10 +115,12 @@ func newSpool(firstSeq uint64, onRelayed func(returnID string)) *spool {
 		firstSeq = 1
 	}
 	return &spool{
-		nextSeq:   firstSeq,
-		wake:      make(chan struct{}),
-		spaceCh:   make(chan struct{}),
-		onRelayed: onRelayed,
+		buffers:    sync.Pool{New: func() any { return new([maxRawChunkBytes]byte) }},
+		traceSizer: newTraceSizer(),
+		nextSeq:    firstSeq,
+		wake:       make(chan struct{}),
+		spaceCh:    make(chan struct{}),
+		onRelayed:  onRelayed,
 	}
 }
 
@@ -133,15 +139,15 @@ func terminalFailureResult(res executionResult, errCode string) executionResult 
 	}
 }
 
-func sha256HexString(s string) string {
+func (sp *spool) sha256HexString(s string) string {
 	h := sha256.New()
-	bp := hashBufPool.Get().(*[32768]byte)
+	bp := sp.buffers.Get().(*[maxRawChunkBytes]byte)
 	for off := 0; off < len(s); {
 		n := copy(bp[:], s[off:])
 		_, _ = h.Write(bp[:n])
 		off += n
 	}
-	hashBufPool.Put(bp)
+	sp.buffers.Put(bp)
 	var sum [sha256.Size]byte
 	return hex.EncodeToString(h.Sum(sum[:0]))
 }
@@ -150,7 +156,7 @@ func sha256HexString(s string) string {
 // encoding/json representation (with default escapeHTML=true) fits within
 // maxJSONBytes, scanning backwards in O(min(len(trace), maxJSONBytes)) with
 // zero allocations.
-func fitTraceForJSON(trace string, maxJSONBytes int) string {
+func (s traceSizer) fitTraceForJSON(trace string, maxJSONBytes int) string {
 	if trace == "" || maxJSONBytes <= 2 {
 		return ""
 	}
@@ -161,7 +167,7 @@ func fitTraceForJSON(trace string, maxJSONBytes int) string {
 		r, size := utf8.DecodeLastRuneInString(trace[:i])
 		var step int
 		if r == utf8.RuneError && size == 1 {
-			step = invalidUTF8JSONBytes
+			step = s.invalidUTF8JSONBytes
 		} else {
 			switch r {
 			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
@@ -194,7 +200,7 @@ const (
 	chunkFixedJSONLen = len(chunkIdxKey) + len(totalChunkKey) + len(dataB64Key) + len(dataB64Close)
 )
 
-func buildChunkPayloads(res executionResult, body string, totalHash string, trace string, chunkSize int) ([][]byte, error) {
+func (s *spool) buildChunkPayloads(res executionResult, body string, totalHash string, trace string, chunkSize int) ([][]byte, error) {
 	hdrBytes, err := json.Marshal(relayChunkHeader{
 		Schema:        recordSchema,
 		ReturnID:      res.ReturnID,
@@ -269,8 +275,8 @@ func buildChunkPayloads(res executionResult, body string, totalHash string, trac
 		return nil, errResultTooLarge
 	}
 
-	scratch := rawBufPool.Get().(*[maxRawChunkBytes]byte)
-	defer rawBufPool.Put(scratch)
+	scratch := s.buffers.Get().(*[maxRawChunkBytes]byte)
+	defer s.buffers.Put(scratch)
 
 	payloads := make([][]byte, 0, totalChunks)
 	offset := 0
@@ -330,16 +336,16 @@ func encodeSingleChunkFrame(headerPrefix, traceSuffix []byte, includeTrace bool,
 	return out
 }
 
-func prepareChunkPayloads(res executionResult, chunkSize int) ([][]byte, error) {
+func (s *spool) prepareChunkPayloads(res executionResult, chunkSize int) ([][]byte, error) {
 	if chunkSize <= 0 || chunkSize > maxRawChunkBytes {
 		chunkSize = defaultRawChunkBytes
 	}
 	if len(res.Body) > maxTotalResultBytes {
 		return nil, errResultTooLarge
 	}
-	totalHash := sha256HexString(res.Body)
-	trace := fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
-	return buildChunkPayloads(res, res.Body, totalHash, trace, chunkSize)
+	totalHash := s.sha256HexString(res.Body)
+	trace := s.traceSizer.fitTraceForJSON(res.TraceRedacted, maxTraceJSONBytes)
+	return s.buildChunkPayloads(res, res.Body, totalHash, trace, chunkSize)
 }
 
 // enqueuePrepared appends pre-encoded frames atomically. When the spool is

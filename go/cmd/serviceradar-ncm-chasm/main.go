@@ -185,7 +185,7 @@ func (a *ncmAddon) enqueueRecovered(j *executionJournal, pendingResults []execut
 // true only when transient spool capacity pressure requires a later retry.
 func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult, chunkSize int) bool {
 	cb := journalRelayCallback(j)
-	payloads, err := prepareChunkPayloads(res, chunkSize)
+	payloads, err := a.records.prepareChunkPayloads(res, chunkSize)
 	if err == nil {
 		_, err = a.records.enqueuePrepared(payloads, res.ReturnID, cb)
 		if err == nil {
@@ -200,7 +200,7 @@ func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult
 	failRes := terminalFailureResult(res, code)
 	persistCompletionTo(j, failRes)
 
-	payloads, err = prepareChunkPayloads(failRes, chunkSize)
+	payloads, err = a.records.prepareChunkPayloads(failRes, chunkSize)
 	if err == nil {
 		_, err = a.records.enqueuePrepared(payloads, failRes.ReturnID, cb)
 		if err == nil {
@@ -211,7 +211,7 @@ func (a *ncmAddon) tryEnqueueOrTerminal(j *executionJournal, res executionResult
 		}
 	}
 	minRes := executionResult{ReturnID: res.ReturnID, Status: "failed", Error: code}
-	payloads, err = prepareChunkPayloads(minRes, chunkSize)
+	payloads, err = a.records.prepareChunkPayloads(minRes, chunkSize)
 	if err == nil {
 		_, err = a.records.enqueuePrepared(payloads, minRes.ReturnID, cb)
 		if err == nil {
@@ -231,7 +231,7 @@ func (a *ncmAddon) enqueueResultBlockingFor(j *executionJournal, res executionRe
 	cb := journalRelayCallback(j)
 	target := res
 	for {
-		payloads, err := prepareChunkPayloads(target, chunkSize)
+		payloads, err := a.records.prepareChunkPayloads(target, chunkSize)
 		if err == nil {
 			for {
 				waitCh, enqErr := a.records.enqueuePrepared(payloads, target.ReturnID, cb)

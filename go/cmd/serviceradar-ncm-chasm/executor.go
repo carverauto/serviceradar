@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -89,15 +90,16 @@ type executionResult struct {
 }
 
 type executor struct {
-	dial  dialerFunc
-	clock chasm.Clock
+	vendorProfiles func() map[string]vendorProfile
+	dial           dialerFunc
+	clock          chasm.Clock
 }
 
 func newExecutor(dial dialerFunc) *executor {
 	if dial == nil {
 		dial = defaultDial
 	}
-	return &executor{dial: dial}
+	return &executor{dial: dial, vendorProfiles: sync.OnceValue(loadVendorCatalog)}
 }
 
 func validateOperation(op string) bool {
@@ -127,6 +129,40 @@ func failedExecutionResult(req commandRequest, errMsg, hostKey, trace string) ex
 	}
 }
 
+func (req *commandRequest) validateAndSetDefaults() string {
+	// Reject unsealed credential fields in wire payloads.
+	if req.hasPlaintextSecrets() {
+		return "plaintext_secrets_rejected"
+	}
+
+	if req.ExpiresAtUnix > 0 && time.Now().Unix() > req.ExpiresAtUnix {
+		return "command_expired"
+	}
+
+	if err := validateNoReservedVariableNames(req.Variables); err != nil {
+		return err.Error()
+	}
+
+	if !validateOperation(req.Operation) {
+		return fmt.Sprintf("unsupported_operation: %s", req.Operation)
+	}
+
+	if req.Transport == "" {
+		req.Transport = "ssh"
+	}
+	if req.Transport != "ssh" {
+		return fmt.Sprintf("unsupported_transport: %s", req.Transport)
+	}
+	if req.Port <= 0 {
+		req.Port = 22
+	}
+	if req.ConfigKind == "" {
+		req.ConfigKind = "running"
+	}
+
+	return ""
+}
+
 func (e *executor) runReturn(
 	parent context.Context,
 	envelopeReturnID string,
@@ -153,37 +189,11 @@ func (e *executor) runReturn(
 		}
 	}
 
-	// Reject unsealed credential fields in wire payloads.
-	if req.hasPlaintextSecrets() {
-		return failedExecutionResult(req, "plaintext_secrets_rejected", "", "")
+	if reason := req.validateAndSetDefaults(); reason != "" {
+		return failedExecutionResult(req, reason, "", "")
 	}
 
-	if req.ExpiresAtUnix > 0 && time.Now().Unix() > req.ExpiresAtUnix {
-		return failedExecutionResult(req, "command_expired", "", "")
-	}
-
-	if err := validateNoReservedVariableNames(req.Variables); err != nil {
-		return failedExecutionResult(req, err.Error(), "", "")
-	}
-
-	if !validateOperation(req.Operation) {
-		return failedExecutionResult(req, fmt.Sprintf("unsupported_operation: %s", req.Operation), "", "")
-	}
-
-	if req.Transport == "" {
-		req.Transport = "ssh"
-	}
-	if req.Transport != "ssh" {
-		return failedExecutionResult(req, fmt.Sprintf("unsupported_transport: %s", req.Transport), "", "")
-	}
-	if req.Port <= 0 {
-		req.Port = 22
-	}
-	if req.ConfigKind == "" {
-		req.ConfigKind = "running"
-	}
-
-	profile, err := lookupVendorProfile(req.VendorSyntax)
+	profile, err := e.lookupVendorProfile(req.VendorSyntax)
 	if err != nil {
 		return failedExecutionResult(req, err.Error(), "", "")
 	}
