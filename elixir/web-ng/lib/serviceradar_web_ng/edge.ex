@@ -18,7 +18,13 @@ defmodule ServiceRadarWebNG.Edge do
 
   use Boundary,
     top_level?: true,
-    deps: [ServiceRadarWebNG, ServiceRadarWebNG.Web],
+    deps: [
+      ServiceRadarWebNG,
+      ServiceRadarWebNG.Accounts,
+      ServiceRadarWebNG.Plugins,
+      ServiceRadarWebNG.RBAC,
+      ServiceRadarWebNG.Web
+    ],
     exports: :all
 
   alias ServiceRadarWebNG.Edge.ComponentTemplates

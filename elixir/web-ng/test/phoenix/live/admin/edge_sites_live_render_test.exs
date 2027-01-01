@@ -349,4 +349,135 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLiveRenderTest do
     assert card_text =~ "0 B"
     assert card_text =~ "0.1.1"
   end
+
+  test "show renders 1-click nats-leaf add-on deployment controls and package states" do
+    site = %EdgeSite{
+      id: "00000000-0000-4000-8000-000000000025",
+      name: "Edge Site Gamma",
+      slug: "edge-site-gamma",
+      status: :active,
+      deployment_status: "installed",
+      managed_component: %ManagedComponent{
+        component_type: "nats-leaf",
+        host_agent_id: "agent-gamma-02"
+      },
+      inserted_at: ~U[2026-01-01 00:00:00Z],
+      nats_leaf_server: %NatsLeafServer{
+        status: :provisioned,
+        upstream_url: "tls://nats-hub.example.test:7422"
+      }
+    }
+
+    package = %{id: "00000000-0000-4000-8000-000000000555", version: "0.3.0"}
+
+    agents = [
+      %{uid: "agent-gamma-01", name: "Gamma Node 1"},
+      %{uid: "agent-gamma-02", name: "Gamma Node 2"}
+    ]
+
+    base_assigns = [
+      flash: %{},
+      current_scope: %{
+        user: %{email: "operator@example.com", role: :admin, timezone: "Etc/UTC"}
+      },
+      settings_active_view: nil,
+      settings_active_category: nil,
+      settings_breadcrumbs: [],
+      settings_nav_tree: %{categories: [], groups: []},
+      settings_palette: [],
+      settings_stats: [],
+      site: site,
+      leaf_server: site.nats_leaf_server,
+      nats_leaf_addon: nil,
+      collectors: [],
+      collectors_enabled: true
+    ]
+
+    # Authorized with approved package and available agents (even when no status reported yet)
+    ready_doc =
+      (&Show.render/1)
+      |> render_component(
+        Keyword.merge(base_assigns,
+          can_deploy_addon: true,
+          nats_leaf_package: package,
+          available_agents: agents,
+          deploy_agent_uid: "agent-gamma-02"
+        )
+      )
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.query(ready_doc, "#nats-leaf-addon-status-card") != []
+    assert LazyHTML.query(ready_doc, "#nats-leaf-addon-deploy-form") != []
+    assert LazyHTML.text(LazyHTML.query(ready_doc, "#nats-leaf-addon-approved-package")) =~ "v0.3.0"
+
+    selected_option = LazyHTML.query(ready_doc, "#nats-leaf-addon-agent-select option[selected]")
+    assert LazyHTML.attribute(selected_option, "value") == ["agent-gamma-02"]
+    assert LazyHTML.attribute(LazyHTML.query(ready_doc, "#deploy-nats-leaf-addon-btn"), "disabled") == []
+
+    # No agents falls back to manual text input
+    no_agents_doc =
+      (&Show.render/1)
+      |> render_component(
+        Keyword.merge(base_assigns,
+          can_deploy_addon: true,
+          nats_leaf_package: package,
+          available_agents: [],
+          deploy_agent_uid: "agent-gamma-02"
+        )
+      )
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.query(no_agents_doc, "#nats-leaf-addon-agent-input") != []
+
+    # No approved package shows clear guidance and omits the deploy form
+    no_pkg_doc =
+      (&Show.render/1)
+      |> render_component(
+        Keyword.merge(base_assigns,
+          can_deploy_addon: true,
+          nats_leaf_package: nil,
+          available_agents: agents,
+          deploy_agent_uid: "agent-gamma-02"
+        )
+      )
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.query(no_pkg_doc, "#nats-leaf-addon-no-package") != []
+    assert Enum.to_list(LazyHTML.query(no_pkg_doc, "#nats-leaf-addon-deploy-form")) == []
+    assert LazyHTML.text(LazyHTML.query(no_pkg_doc, "#nats-leaf-addon-deploy-section")) =~ "Add-on Packages"
+
+    # Leaf server not provisioned disables the deploy button
+    pending_doc =
+      (&Show.render/1)
+      |> render_component(
+        Keyword.merge(base_assigns,
+          leaf_server: nil,
+          can_deploy_addon: true,
+          nats_leaf_package: package,
+          available_agents: agents,
+          deploy_agent_uid: "agent-gamma-02"
+        )
+      )
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.attribute(LazyHTML.query(pending_doc, "#deploy-nats-leaf-addon-btn"), "disabled") != []
+
+    # Missing required RBAC hides the deploy form
+    denied_doc =
+      (&Show.render/1)
+      |> render_component(
+        Keyword.merge(base_assigns,
+          can_deploy_addon: false,
+          nats_leaf_package: package,
+          available_agents: agents,
+          deploy_agent_uid: "agent-gamma-02"
+        )
+      )
+      |> LazyHTML.from_fragment()
+
+    assert Enum.to_list(LazyHTML.query(denied_doc, "#nats-leaf-addon-deploy-form")) == []
+
+    assert LazyHTML.text(LazyHTML.query(denied_doc, "#nats-leaf-addon-deploy-section")) =~
+             "settings.plugins.manage"
+  end
 end

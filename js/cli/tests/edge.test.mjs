@@ -439,7 +439,7 @@ test("edge site list, show, and install leaf report deployment status for manage
       assert.match(show.stdout, /leaf status:\s+installed/)
       assert.doesNotMatch(show.stdout, /pending|provisioned/)
 
-      const install = await runCli(["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "site-1", "--version", "1.4.81", ...DRY], {env: TOKEN_ENV})
+      const install = await runCli(["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--agent", "agent-edge-1", ...DRY], {env: TOKEN_ENV})
       assert.equal(install.code, 0, install.stderr)
       assert.match(install.stdout, /leaf status: installed/)
     },
@@ -467,7 +467,7 @@ test("edge site list, show, and install leaf keep the leaf record status for unm
       assert.match(show.stdout, /status:\s+pending/)
       assert.match(show.stdout, /leaf status:\s+provisioned/)
 
-      const install = await runCli(["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "site-1", "--version", "1.4.81", ...DRY], {env: TOKEN_ENV})
+      const install = await runCli(["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--agent", "agent-edge-1", ...DRY], {env: TOKEN_ENV})
       assert.equal(install.code, 0, install.stderr)
       assert.match(install.stdout, /leaf status: provisioned/)
     },
@@ -751,44 +751,76 @@ function latestRelease(names) {
 }
 
 const LATEST_PACKAGES = [
-  "serviceradar-nats-9.9.9-1.x86_64.rpm",
-  "serviceradar-nats-9.9.9-1.aarch64.rpm",
-  "serviceradar-nats_9.9.9_amd64.deb",
   "serviceradar-flow-collector-9.9.9-1.x86_64.rpm",
   "serviceradar-log-collector-9.9.9-1.x86_64.rpm",
   "serviceradar-trapd-9.9.9-1.x86_64.rpm",
   "serviceradar-agent-9.9.9-1.x86_64.rpm",
 ]
 
-test("edge install leaf without --version downloads the latest serviceradar-nats asset", async () => {
+test("edge install leaf deploys the nats-leaf native add-on via API without touching retired OS packages", async () => {
   await withServer(
     (req, res) => {
       if (managedBootstrap(req, res)) return
-      if (req.path === "/api/admin/edge-sites/site-1") return json(res, 200, {data: SITE})
-      if (req.path === "/github/releases/latest") return json(res, 200, latestRelease(LATEST_PACKAGES))
+      if (req.method === "GET" && req.path === "/api/admin/edge-sites/site-1") return json(res, 200, {data: SITE})
+      if (req.method === "POST" && req.path === "/api/admin/edge-sites/site-1/nats-leaf-addon") {
+        return json(res, 200, {
+          data: {
+            edge_site_id: "site-1",
+            agent_uid: req.body.agent_uid,
+            assignment: {id: "assign-1", addon_id: "nats-leaf", enabled: true},
+            package: {id: "pkg-leaf-1", addon_id: "nats-leaf", version: "0.2.0"},
+          },
+        })
+      }
       return json(res, 404, {})
     },
     async (instance, requests) => {
-      const ok = await runCli(
-        ["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "site-1", "--release-api-url", `${instance}/github/releases/latest`, ...DRY],
+      // Dry run without --agent prints the native add-on plan and never downloads serviceradar-nats.
+      const dry = await runCli(
+        ["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--release-api-url", `${instance}/github/releases/latest`, ...DRY],
         {env: TOKEN_ENV},
       )
-      assert.equal(ok.code, 0, ok.stderr)
-      assert.match(ok.stdout, /download https:\/\/github\.com\/carverauto\/serviceradar\/releases\/download\/v9\.9\.9\/serviceradar-nats-9\.9\.9-1\.x86_64\.rpm/)
-      assert.equal(ok.stdout.includes("serviceradar-agent-9.9.9"), false)
-      assert.equal(ok.stdout.includes("serviceradar-nats_9.9.9_amd64.deb"), false)
-      const configure = ok.stdout.indexOf("install managed TLS")
-      const activate = ok.stdout.indexOf("request agent-generated keys")
-      assert.ok(configure !== -1 && activate > configure, ok.stdout)
-      assert.equal(ok.stdout.includes("setup.sh"), false)
-      assert.ok(requests.some((request) => request.path === "/github/releases/latest"))
+      assert.equal(dry.code, 0, dry.stderr)
+      assert.match(dry.stdout, /nats-leaf native add-on/)
+      assert.match(dry.stdout, /POST .*\/api\/admin\/edge-sites\/site-1\/nats-leaf-addon/)
+      assert.match(dry.stdout, /\/admin\/edge-sites\/site-1/)
+      assert.equal(dry.stdout.includes("serviceradar-nats"), false)
+      assert.equal(dry.stdout.includes("setup.sh"), false)
+      assert.equal(requests.some((request) => request.path === "/github/releases/latest"), false)
 
-      const missing = await runCli(
-        ["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "site-1", "--release-api-url", `${instance}/github/releases/latest`, "--dry-run", "--format", "deb", "--arch", "arm64"],
+      // Live run without --agent fails with clear native add-on guidance.
+      const missingAgent = await runCli(
+        ["edge", "install", "leaf", "--instance", instance, "--site", "site-1"],
         {env: TOKEN_ENV},
       )
-      assert.notEqual(missing.code, 0)
-      assert.match(missing.stderr, /no serviceradar-nats deb package for arm64/)
+      assert.notEqual(missingAgent.code, 0)
+      assert.match(missingAgent.stderr, /nats-leaf native add-on/)
+      assert.match(missingAgent.stderr, /--agent <agent-uid>/)
+      assert.match(missingAgent.stderr, /\/admin\/edge-sites\/site-1/)
+
+      // Live run with --agent POSTs to the deployment endpoint with optional overrides.
+      const deployed = await runCli(
+        ["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--agent", "agent-edge-1", "--store-dir", "/var/lib/serviceradar/addons/nats-leaf/jetstream", "--jetstream-max-file", "4G"],
+        {env: TOKEN_ENV},
+      )
+      assert.equal(deployed.code, 0, deployed.stderr)
+      assert.match(deployed.stdout, /Deployed nats-leaf native add-on v0\.2\.0 to agent agent-edge-1 \(assignment assign-1\)/)
+      assert.equal(deployed.stdout.includes("serviceradar-nats"), false)
+      const post = requests.find((request) => request.method === "POST")
+      assert.equal(post.path, "/api/admin/edge-sites/site-1/nats-leaf-addon")
+      assert.deepEqual(post.body, {
+        agent_uid: "agent-edge-1",
+        store_dir: "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+        jetstream_max_file: "4G",
+      })
+
+      // --json prints the API response payload.
+      const asJson = await runCli(
+        ["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--agent", "agent-edge-1", "--json"],
+        {env: TOKEN_ENV},
+      )
+      assert.equal(asJson.code, 0, asJson.stderr)
+      assert.equal(JSON.parse(asJson.stdout).assignment.id, "assign-1")
     },
   )
 })
@@ -1177,7 +1209,8 @@ test("edge install leaf proceeds when all 6 checks pass even with empty or parti
   await withServer(bootstrap({total: 0, adopted: 0, legacy_certificates: 0, not_adopted: [], unlisted: []}), async (instance) => {
     const ok = await runCli([...leaf, "--instance", instance], {env: TOKEN_ENV})
     assert.equal(ok.code, 0, ok.stderr)
-    assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
+    assert.match(ok.stdout, /nats-leaf native add-on/)
+    assert.equal(ok.stdout.includes("serviceradar-nats"), false)
   })
 
   await withServer(
@@ -1186,7 +1219,8 @@ test("edge install leaf proceeds when all 6 checks pass even with empty or parti
       const ok = await runCli([...leaf, "--instance", instance], {env: TOKEN_ENV})
       assert.equal(ok.code, 0, ok.stderr)
       assert.match(ok.stdout, /1 chart identity is not adopted yet \(advisory/)
-      assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
+      assert.match(ok.stdout, /nats-leaf native add-on/)
+      assert.equal(ok.stdout.includes("serviceradar-nats"), false)
     },
   )
 
@@ -1205,21 +1239,24 @@ test("edge install leaf proceeds when all 6 checks pass even with empty or parti
       const ok = await runCli([...leaf, "--instance", instance], {env: TOKEN_ENV})
       assert.equal(ok.code, 0, ok.stderr)
       assert.match(ok.stdout, /2 chart identities are not adopted yet \(advisory/)
-      assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
+      assert.match(ok.stdout, /nats-leaf native add-on/)
+      assert.equal(ok.stdout.includes("serviceradar-nats"), false)
     },
   )
 
   await withServer(bootstrap(undefined), async (instance) => {
     const ok = await runCli([...leaf, "--instance", instance], {env: TOKEN_ENV})
     assert.equal(ok.code, 0, ok.stderr)
-    assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
+    assert.match(ok.stdout, /nats-leaf native add-on/)
+    assert.equal(ok.stdout.includes("serviceradar-nats"), false)
   })
 
   await withServer(bootstrap({identities: []}), async (instance) => {
     const ok = await runCli([...leaf, "--instance", instance], {env: TOKEN_ENV})
     assert.equal(ok.code, 0, ok.stderr)
     assert.match(ok.stdout, /chart identity coverage could not be read \(advisory/)
-    assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
+    assert.match(ok.stdout, /nats-leaf native add-on/)
+    assert.equal(ok.stdout.includes("serviceradar-nats"), false)
   })
 })
 
@@ -1274,7 +1311,7 @@ test("help output documents edge hub status", async () => {
   assert.match(edgeHelp.stdout, /serviceradar-cli edge hub status/)
 })
 
-test("edge install leaf --dry-run checks the site exists and plans managed NATS onboarding", async () => {
+test("edge install leaf --dry-run checks the site exists and plans nats-leaf native add-on deployment", async () => {
   await withServer(
     (req, res) => {
       if (managedBootstrap(req, res)) return
@@ -1282,15 +1319,16 @@ test("edge install leaf --dry-run checks the site exists and plans managed NATS 
       return json(res, 404, {errors: {detail: "Not Found"}})
     },
     async (instance, requests) => {
-      const ok = await runCli(["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "site-1", "--version", "1.4.81", ...DRY], {env: TOKEN_ENV})
+      const ok = await runCli(["edge", "install", "leaf", "--instance", instance, "--site", "site-1", "--agent", "agent-edge-1", ...DRY], {env: TOKEN_ENV})
       assert.equal(ok.code, 0, ok.stderr)
       assert.match(ok.stdout, /leaf status: ready/)
       assert.match(ok.stdout, /NATS certificate authorization: static mTLS account EDGE/)
-      assert.match(ok.stdout, /serviceradar-nats-1\.4\.81-1\.x86_64\.rpm/)
-      assert.match(ok.stdout, /register nats-leaf for the enrolled host agent/)
+      assert.match(ok.stdout, /POST .*\/api\/admin\/edge-sites\/site-1\/nats-leaf-addon/)
+      assert.match(ok.stdout, /agent-edge-1/)
+      assert.equal(ok.stdout.includes("serviceradar-nats"), false)
       assert.deepEqual(requests.map((r) => `${r.method} ${r.path}`), ["GET /api/admin/edge-sites/site-1", "GET /api/admin/managed-components/bootstrap"])
 
-      const missing = await runCli(["edge", "install", "leaf", "--advertise-url", "tls://leaf.example:4222", "--instance", instance, "--site", "nope", "--version", "1.4.81", ...DRY], {env: TOKEN_ENV})
+      const missing = await runCli(["edge", "install", "leaf", "--instance", instance, "--site", "nope", "--agent", "agent-edge-1", ...DRY], {env: TOKEN_ENV})
       assert.notEqual(missing.code, 0)
       assert.match(missing.stderr, /HTTP 404/)
     },

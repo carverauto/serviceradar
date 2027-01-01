@@ -164,6 +164,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{^/api/admin/edge-sites/[^/]+$}},
       {"DELETE", ~r{^/api/admin/edge-sites/[^/]+$}},
       {"POST", ~r{^/api/admin/edge-sites/[^/]+/bundle$}},
+      {"POST", ~r{^/api/admin/edge-sites/[^/]+/nats-leaf-addon$}},
       {"GET", ~r{^/api/admin/agents$}},
       {"GET", ~r{^/api/admin/agents/edge-pipeline-readiness$}},
       {"GET", ~r{^/api/admin/version$}}

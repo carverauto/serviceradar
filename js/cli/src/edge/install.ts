@@ -11,15 +11,15 @@ import {execFile, spawn} from "node:child_process"
 import {promisify} from "node:util"
 import {existsSync, mkdtempSync} from "node:fs"
 import {writeFile} from "node:fs/promises"
-import {lookup} from "node:dns/promises"
-import {hostname, networkInterfaces, tmpdir} from "node:os"
+import {tmpdir} from "node:os"
 import {join} from "node:path"
 
 import {fetchCollector} from "./collectors.js"
 import {extractBootstrapHub, parseHubReadiness, tryParseChartIdentities} from "./hub.js"
 import {encodeId, edgeRequest, rawRequest, requireEdgeSession, requireInstance, type EdgeSession} from "./http.js"
 import {leafStatus, positiveNumber} from "./sites.js"
-import {decodePolicyPublicKey, installManagedConfiguration, installPolicyPublicKey, MANAGED_SERVICES, managedConfigurationFiles, POLICY_KEY_PATH, readEnrolledAgent, readManagedConfiguration, selectLeafAdvertiseURL, waitForManagedActivation, type ManagedComponent} from "./managed.js"
+import {printJson, wantsJson} from "./output.js"
+import {decodePolicyPublicKey, installManagedConfiguration, installPolicyPublicKey, MANAGED_SERVICES, managedConfigurationFiles, POLICY_KEY_PATH, readEnrolledAgent, readManagedConfiguration, waitForManagedActivation, type ManagedComponent} from "./managed.js"
 
 export const DEFAULT_RELEASE_BASE_URL = "https://github.com/carverauto/serviceradar/releases/download"
 export const DEFAULT_RELEASE_API_URL = "https://api.github.com/repos/carverauto/serviceradar/releases/latest"
@@ -150,23 +150,79 @@ async function installLeaf(options: Record<string, any>): Promise<void> {
   const siteId = String(options.site || "").trim()
   if (!siteId) throw new Error("--site is required (the edge site id from `edge site create`)")
   const session = requireEdgeSession(options, "apiToken")
-  const ctx = installContext(options, false)
+  const instanceURL = new URL(session.instance)
+  if (instanceURL.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(instanceURL.hostname)) {
+    throw new Error("managed leaf add-on deployment requires HTTPS (HTTP is permitted only for a loopback development instance)")
+  }
+  const dryRun = options.dryRun === true
+  const jsonOutput = !dryRun && wantsJson(options)
+  const log = jsonOutput ? () => {} : console.log
+  const agentUid = String(options.agent || "").trim()
+  const sitePath = `/api/admin/edge-sites/${encodeId(siteId)}`
+  const deployPath = `${sitePath}/nats-leaf-addon`
+  const uiUrl = `${session.instance}/admin/edge-sites/${encodeId(siteId)}`
 
-  // Fail before touching the host if the site does not exist or the token
-  // cannot read it.
-  const sitePayload = await edgeRequest(session, "GET", `/api/admin/edge-sites/${encodeId(siteId)}`)
+  // Fail before deploying if the site does not exist or the token cannot read it.
+  const sitePayload = await edgeRequest(session, "GET", sitePath)
   const site = sitePayload?.data || sitePayload
-  console.log(`Edge site ${site?.name || siteId} (${site?.slug || siteId}); leaf status: ${leafStatus(site) || "pending"}`)
+  log(`Edge site ${site?.name || siteId} (${site?.slug || siteId}); leaf status: ${leafStatus(site) || "pending"}`)
 
-  const host = hostname()
-  const addresses = Object.values(networkInterfaces()).flatMap((addresses) => addresses || []).filter((address) => !address.internal).map((address) => address.address)
-  const resolved = !options.advertiseUrl && host.includes(".") ? await lookup(host, {all: true}).catch(() => []) : []
-  const advertiseUrl = selectLeafAdvertiseURL(options.advertiseUrl, site?.nats_leaf_url, host, addresses, resolved.map((address) => address.address))
-  console.log(`Collector-facing leaf URL: ${advertiseUrl}`)
+  const bootstrapPayload = await edgeRequest(session, "GET", "/api/admin/managed-components/bootstrap")
+  const bootstrap = bootstrapPayload?.data || bootstrapPayload
+  const rawHub = extractBootstrapHub(bootstrapPayload)
+  assertHubReadyForLeaf(rawHub)
+  logLeafChartIdentityAdvisory(rawHub, log)
+  acceptLocalOnboarding(bootstrap?.nats, log)
 
-  await installManaged(ctx, session, options, {
-    service: "nats-leaf", source: {edge_site_id: siteId, advertise_url: advertiseUrl}, packageName: "serviceradar-nats", allowLocalLeaf: false,
-  })
+  const body = buildLeafAddonPayload(agentUid || undefined, options)
+  if (dryRun) {
+    console.log(`Deploying the nats-leaf native add-on for edge site ${siteId}`)
+    console.log("  Note: the standalone OS package is retired; edge leaves are deployed as the nats-leaf native add-on supervised by serviceradar-agent.")
+    console.log(`  [dry-run] 1. POST ${session.instance}${deployPath} (${JSON.stringify({...body, agent_uid: agentUid || "<agent-uid>"})})`)
+    console.log(`  [dry-run] 2. or deploy via the Edge Site UI: ${uiUrl}`)
+    console.log("Dry run: nothing was changed.")
+    return
+  }
+
+  if (!agentUid) {
+    throw new Error(
+      "edge leaves are deployed as the nats-leaf native add-on (the standalone OS package is retired)\n" +
+        `→ re-run with --agent <agent-uid>: serviceradar-cli edge install leaf --instance ${session.instance} --site ${siteId} --agent <agent-uid>\n` +
+        `→ or deploy from the Edge Site UI: ${uiUrl}`,
+    )
+  }
+
+  const response = await edgeRequest(session, "POST", deployPath, body)
+  const result = response?.data || response
+  if (wantsJson(options)) {
+    printJson(result)
+    return
+  }
+  const version = result?.package?.version || "latest"
+  const assignmentId = result?.assignment?.id || "(unknown)"
+  console.log(`✓ Deployed nats-leaf native add-on v${version} to agent ${result?.agent_uid || agentUid} (assignment ${assignmentId})`)
+  console.log(`  Monitor status in the Edge Site UI: ${uiUrl}`)
+}
+
+function buildLeafAddonPayload(agentUid: string | undefined, options: Record<string, any>): Record<string, unknown> {
+  const payload: Record<string, unknown> = {}
+  if (agentUid) payload.agent_uid = agentUid
+  const stringFields: Array<[string, unknown]> = [
+    ["addon_package_id", options.addonPackageId],
+    ["managed_component_id", options.managedComponentId],
+    ["local_listen", options.localListen],
+    ["monitor_listen", options.monitorListen],
+    ["store_dir", options.storeDir],
+    ["jetstream_max_memory", options.jetstreamMaxMemory],
+    ["jetstream_max_file", options.jetstreamMaxFile],
+    ["upstream_url", options.upstreamUrl],
+    ["account", options.account],
+    ["local_auth_file", options.localAuthFile],
+  ]
+  for (const [key, raw] of stringFields) {
+    if (typeof raw === "string" && raw.trim() !== "") payload[key] = raw.trim()
+  }
+  return payload
 }
 
 export function assertHubReadyForLeaf(rawHub: unknown): void {
@@ -209,17 +265,17 @@ export function assertHubReadyForLeaf(rawHub: unknown): void {
   }
 }
 
-function logLeafChartIdentityAdvisory(rawHub: unknown): void {
+function logLeafChartIdentityAdvisory(rawHub: unknown, log: (...args: unknown[]) => void = console.log): void {
   const rawIdentities = (rawHub as Record<string, any>)?.chart_identities
   if (rawIdentities === undefined || rawIdentities === null) return
   const identities = tryParseChartIdentities(rawIdentities)
   if (!identities) {
-    console.log("Note: chart identity coverage could not be read (advisory; run `serviceradar-cli edge hub status` for details)")
+    log("Note: chart identity coverage could not be read (advisory; run `serviceradar-cli edge hub status` for details)")
     return
   }
   const uncovered = identities.not_adopted.length
   if (uncovered > 0) {
-    console.log(
+    log(
       `Note: ${uncovered} chart identit${uncovered === 1 ? "y is" : "ies are"} not adopted yet (advisory; run \`serviceradar-cli edge hub status\` for details)`,
     )
   }
@@ -235,7 +291,7 @@ const HUB_AUTHORIZER_DISCONNECTED = new Set([
   "core_unavailable",
 ])
 
-function acceptLocalOnboarding(nats: any): void {
+function acceptLocalOnboarding(nats: any, log: (...args: unknown[]) => void = console.log): void {
   const mode = nats?.auth_mode
   const reason = typeof nats?.reason === "string" ? nats.reason : ""
   const presented = typeof mode === "string" && mode && mode !== "static_mtls" ? mode : (reason || "no authentication mode")
@@ -248,18 +304,18 @@ function acceptLocalOnboarding(nats: any): void {
     const account = nats?.account_name
     if (typeof account !== "string" || !/^[A-Za-z0-9_-]+$/.test(account)) throw new Error("NATS managed certificate onboarding requires the deployment account name")
     if (nats?.ready === true) {
-      console.log(`NATS certificate authorization: static mTLS account ${account}`)
+      log(`NATS certificate authorization: static mTLS account ${account}`)
       return
     }
     if (disconnected) {
-      console.log(`NATS certificate authorization: hub enforcement is not connected (${reason || "readiness not confirmed"}); local onboarding continues and hub enforcement stays unconfirmed`)
+      log(`NATS certificate authorization: hub enforcement is not connected (${reason || "readiness not confirmed"}); local onboarding continues and hub enforcement stays unconfirmed`)
       return
     }
     throw new Error(`NATS managed certificate authorization is not ready: ${reason || "readiness not confirmed"}`)
   }
   if (nats?.ready === true) throw new Error("NATS managed certificate onboarding requires static mTLS; got no authentication mode")
   if (!disconnected) throw new Error(`NATS managed certificate authorization is not ready: ${reason || "readiness not confirmed"}`)
-  console.log("NATS certificate authorization: hub enforcement is not configured; local onboarding continues and hub enforcement stays unconfirmed")
+  log("NATS certificate authorization: hub enforcement is not configured; local onboarding continues and hub enforcement stays unconfirmed")
 }
 
 // ---------------------------------------------------------------- collector

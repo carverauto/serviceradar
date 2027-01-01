@@ -187,7 +187,8 @@ Edge onboarding subcommands (run \`serviceradar-cli edge help\` for every flag):
   serviceradar-cli collector list|show|revoke|download
   serviceradar-cli nats account status   --instance <url>
   serviceradar-cli edge install agent --version <release> [--dry-run]   (as root; version required)
-  serviceradar-cli edge install leaf|collector [--version <release>] [--dry-run]   (latest GitHub package when omitted)
+  serviceradar-cli edge install leaf  --site <id> --agent <uid> [--dry-run]   (deploys nats-leaf native add-on via API)
+  serviceradar-cli edge install collector [--version <release>] [--dry-run]   (latest GitHub package when omitted)
 
 Auth subcommands:
   serviceradar-cli auth login   --instance <url> [--scope "<scopes>"] [--no-browser] [--ca-file <pem>] [--token <existing-token>]

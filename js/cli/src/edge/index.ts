@@ -55,16 +55,19 @@ export function printEdgeHelp(): void {
   Hub certificate authorization readiness:
     serviceradar-cli edge hub status  --instance <url> [--json]
 
-  Edge host install helpers (run as root on the edge host; --dry-run prints the plan):
+  Edge host install helpers (--dry-run prints the plan):
     serviceradar-cli edge install agent     --instance <url> --package <id> --token <onboarding-token> --token-public-key <key> --version <release>
-    serviceradar-cli edge install leaf      --instance <url> --site <id> [--advertise-url tls://<host>:4222] [--version <release>]
+    serviceradar-cli edge install leaf      --instance <url> --site <id> --agent <agent-uid> [--addon-package-id <id>] [--store-dir <path>] [--local-listen <addr>] [--monitor-listen <addr>] [--jetstream-max-memory <size>] [--jetstream-max-file <size>] [--upstream-url <url>] [--account <name>] [--json] [--dry-run]
     serviceradar-cli edge install collector --instance <url> --id <id> [--version <release>]
       common: [--format rpm|deb] [--arch x86_64|aarch64] [--release-base-url <url>] [--release-api-url <url>] [--server-hosts <dns,ip,...>] [--dry-run]
 
 Every command except \`package download\`, \`install agent\` and \`collector download\`
 needs a CLI token carrying the edge.manage scope (\`serviceradar-cli auth login\`
-requests it by default). Managed leaf and collector install helpers take an
-explicit operator bearer through --api-token. Agent installation uses --token
+requests it by default). \`edge install leaf\` deploys the \`nats-leaf\` native
+add-on through the control plane API (no root or OS package install required;
+the standalone OS package is retired) and requires an operator bearer carrying
+settings.edge.manage and settings.plugins.manage. Collector install helpers take
+an explicit operator bearer through --api-token. Agent installation uses --token
 for its onboarding token. --server-hosts declares DNS names or IP addresses
 that the deployment authority must approve for the component server certificate.
 
@@ -72,17 +75,13 @@ that the deployment authority must approve for the component server certificate.
 used by \`edge install agent\`. Use one or the other.
 
 --instance can also come from SERVICERADAR_INSTANCE. --version pins a GitHub
-release (e.g. 1.4.81). It is required for \`edge install agent\`. Leaf and
-collector installs omit it to download the matching package from the latest
-release. Leaf and collector installation requires an enrolled, running host
-agent and an operator CLI login. The agent generates private keys locally,
-installs certificates, and activates the service. Installation is reported
-separately from receiver enforcement. One component owns each fixed host service;
-log protocols share log-collector, and flow protocols share flow-collector.
-Existing ingestion settings are preserved; TOML comments may be reformatted.
-Leaf enrollment retains an existing advertised URL or discovers an unambiguous
-host address. Use --advertise-url when collectors reach a different DNS name,
-load balancer, or address. The authority binds that address to the leaf certificate.
-A collector assigned to a managed local leaf keeps ingesting with its last
-verified policy during a WAN outage; the policy is reported as stale.`)
+release (e.g. 1.4.81). It is required for \`edge install agent\`. Collector
+installs omit it to download the matching package from the latest release.
+Collector installation requires an enrolled, running host agent and an operator
+CLI login. The agent generates private keys locally, installs certificates, and
+activates the service. One component owns each fixed host service; log protocols
+share log-collector, and flow protocols share flow-collector. Existing ingestion
+settings are preserved; TOML comments may be reformatted. A collector assigned
+to a managed local leaf keeps ingesting with its last verified policy during a
+WAN outage; the policy is reported as stale.`)
 }

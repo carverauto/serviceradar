@@ -26,6 +26,7 @@ defmodule ServiceRadarWebNG.Plugins.AddonPackages do
     AddonPackage
     |> Ash.Query.for_read(:read)
     |> maybe_filter_status(filters)
+    |> maybe_filter_addon_id(filters)
     |> Ash.Query.limit(limit)
     |> Ash.Query.sort(inserted_at: :desc)
     |> read(scope)
@@ -251,6 +252,16 @@ defmodule ServiceRadarWebNG.Plugins.AddonPackages do
     case status_atom(Map.get(filters, :status) || Map.get(filters, "status")) do
       nil -> query
       status -> Ash.Query.filter(query, status == ^status)
+    end
+  end
+
+  defp maybe_filter_addon_id(query, filters) do
+    case Map.get(filters, :addon_id) || Map.get(filters, "addon_id") do
+      addon_id when is_binary(addon_id) and addon_id != "" ->
+        Ash.Query.filter(query, addon_id == ^addon_id)
+
+      _ ->
+        query
     end
   end
 
