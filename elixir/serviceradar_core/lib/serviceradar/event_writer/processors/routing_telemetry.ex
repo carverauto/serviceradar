@@ -158,13 +158,13 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
         {:ok, {metrics, events, nil}}
 
       "bfd_session_transition" ->
-        with {:ok, {flap_summary, effective_payload}} <-
+        with {:ok, {flap_summary, effective_payload, transitioned?}} <-
                update_bfd_flap_state(payload, repo, observed_at, opts) do
           new_state = normalize_state(fetch(effective_payload, :new_state))
           metrics = build_bfd_metric_rows(effective_payload, new_state, flap_summary, observed_at)
 
           events =
-            if flap_summary.is_flapping or new_state in ["down", "failing"] do
+            if transitioned? and (flap_summary.is_flapping or new_state in ["down", "failing"]) do
               [
                 TelemetryPublisher.build_ocsf_routing_event(
                   Map.merge(effective_payload, %{
@@ -237,12 +237,13 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
                observed_at,
                opts
              ) do
-        {:ok,
-         {flap_summary,
+        effective_payload =
           payload
           |> Map.put("flaps_1h", flap_summary.flaps_1h)
           |> Map.put("flaps_24h", flap_summary.flaps_24h)
-          |> Map.put("is_flapping", flap_summary.is_flapping)}}
+          |> Map.put("is_flapping", flap_summary.is_flapping)
+
+        {:ok, {flap_summary, effective_payload, transitioned?}}
       end
     end
   end

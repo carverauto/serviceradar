@@ -587,7 +587,7 @@ fields; using a field that the entity does not support returns an
 | `bgp_peers` | | [Unified BGP peers](./bgp-routing.md#routing-control-plane) across BMP, gNMI and SNMP. Requires `observability.events.view`. |
 | `igp_adjacencies` | | IS-IS and OSPF neighbors. Requires `observability.events.view`. |
 | `bfd_sessions` | | BFD session state and flap counts. Requires `observability.events.view`. |
-| `l2vpn_services` | | Current L2VPN service inventory. Requires `observability.events.view`. |
+| `l2vpn_services` | | Current L2VPN service inventory. `mac_fdb_utilization_pct` is capped at 100% and returns `null` for a missing or nonpositive limit. Requires `observability.events.view`. |
 | `vlans` | | Per-device VLANs and distinct learned MAC counts. Requires `devices.view`. |
 | `stp_ports` | | Spanning tree port state. Requires `devices.view`. |
 | `arp_entries` | | IPv4 ARP and IPv6 neighbor mappings. Requires `devices.view`. |

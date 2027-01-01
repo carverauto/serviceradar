@@ -286,6 +286,29 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert ocsf_event.unmapped["is_flapping"] == true
     end
 
+    test "a repeated BFD down sample records state without announcing another transition" do
+      sample = %{
+        "event_type" => "bfd_session_transition",
+        "device_uid" => "sr:edge-1",
+        "remote_ip" => "192.0.2.2",
+        "old_state" => "down",
+        "new_state" => "down",
+        "transitioned" => false
+      }
+
+      assert {:ok, result} =
+               RoutingTelemetry.process_message(sample,
+                 backend: :cnpg,
+                 persist_bfd_state: false,
+                 insert_cnpg_metrics: fn rows -> {:ok, length(rows)} end,
+                 insert_cnpg_events: fn _ -> flunk("unchanged state is not a transition") end
+               )
+
+      assert result.events == []
+      assert result.flap_summary.flaps_1h == 0
+      assert Enum.any?(result.metrics, &(&1.metric_name == "routing.bfd.session_up" and &1.value == 0))
+    end
+
     test "writes strictly to CNPG when StarRocks is disabled" do
       parent = self()
       now = ~U[2026-12-31 12:00:00Z]

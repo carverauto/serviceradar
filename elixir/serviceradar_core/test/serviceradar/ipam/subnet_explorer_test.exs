@@ -108,11 +108,11 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
 
     assert_receive {:subnet_sql, iface_sql, ["192.0.2.0/24"]}
     assert iface_sql =~ "platform.discovered_interfaces"
-    assert iface_sql =~ "<<= $1::cidr"
+    assert iface_sql =~ "<<= $1::text::cidr"
 
     assert_receive {:subnet_sql, arp_sql, ["192.0.2.0/24"]}
     assert arp_sql =~ "platform.device_arp_entries"
-    assert arp_sql =~ "<<= $1::cidr"
+    assert arp_sql =~ "<<= $1::text::cidr"
 
     assert_receive {:subnet_sql, routing_sql, [["192.0.2.0/24"]]}
     assert routing_sql =~ "platform.routing_bgp_peers"

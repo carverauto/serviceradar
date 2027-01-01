@@ -4,11 +4,12 @@ title: BGP Routing Visibility
 
 # BGP Routing Visibility
 
-ServiceRadar provides comprehensive BGP routing visibility by extracting AS path and community information from NetFlow/IPFIX exports. This enables network operators to understand traffic routing decisions, identify transit patterns, and analyze AS-level traffic flows.
+Use the [routing control plane](#routing-control-plane) to check BGP peer
+state. Use NetFlow/IPFIX exports to analyze traffic by AS path and community.
 
 ## Overview
 
-BGP (Border Gateway Protocol) information is collected from network devices exporting NetFlow v9 or IPFIX with BGP-specific information elements. ServiceRadar processes these fields to provide:
+When devices export BGP (Border Gateway Protocol) fields in NetFlow v9 or IPFIX, ServiceRadar uses them for:
 
 - **AS Path Analysis**: Visualize the autonomous systems that traffic traverses
 - **Community Tracking**: Monitor BGP communities for traffic engineering and policy enforcement
@@ -27,6 +28,12 @@ Within a source, the latest observation wins. Check `source` and `observed_at`
 to see which report supplied the state. For example, use
 `in:bgp_peers remote_asn:64496` to find peers in that AS. For BMP connection
 confidence and session identifiers, use [BMP sessions](./srql-language-reference.md#bmp_peer_sessions).
+
+The BGP monitor and `GET /api/v1/routing/bgp` also look up gNMI measurements
+from the last 24 hours for the same device, VRF and peer IP. They can show
+additional address families and supplement missing or zero received and
+advertised prefix counts and inbound and outbound UPDATE counters. SRQL
+returns the stored peer row without this lookup.
 
 ## Architecture
 

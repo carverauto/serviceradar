@@ -361,7 +361,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
          FROM platform.discovered_interfaces di,
               LATERAL unnest(COALESCE(di.ip_addresses, ARRAY[]::text[])) AS ip_addr
          WHERE ip_addr ~ '^[0-9a-fA-F:.]+$'
-           AND ip_addr::inet <<= $1::cidr
+           AND ip_addr::inet <<= $1::text::cidr
          ORDER BY di.device_id, COALESCE(di.if_name, di.if_descr, ''), ip_addr, di.timestamp DESC
          LIMIT 5000
          """, [target_cidr]}
@@ -390,7 +390,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     SELECT device_uid, ip_address, mac_address, if_name, vlan_id
     FROM platform.device_arp_entries
     WHERE ip_address ~ '^[0-9a-fA-F:.]+$'
-      AND ip_address::inet <<= $1::cidr
+      AND ip_address::inet <<= $1::text::cidr
     ORDER BY observed_at DESC
     LIMIT 10000
     """

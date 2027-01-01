@@ -49,8 +49,10 @@ a completed poll of that table and an entry older than the default 24-hour TTL.
 
 Open `/subnets` to explore IPv4 and IPv6 prefixes from the latest device
 configurations. Utilization compares addresses observed on interfaces, in
-ARP/NDP tables or on routing peers with the usable host count. An unobserved
-address may still be in use. Trace an IP or MAC to see matching neighbor
+ARP/NDP tables or on routing peers with the usable host count. IPv4 network
+and broadcast addresses are excluded for prefixes through `/30`. All addresses
+count as usable for IPv4 `/31` and `/32` and for IPv6. An unobserved address
+may still be in use. Trace an IP or MAC to see matching neighbor
 records and the VLANs and switchports listed for that MAC in the FDB.
 
 ### Polling a Mapper job
