@@ -15,8 +15,10 @@ for permissions, time windows, and frame limits.
 
 - Groups georeferenced devices by site code. Devices without a code are
   grouped by site name or shown individually if both labels are missing.
-  Each card shows CPU %, memory %, uptime, availability, active alert counts,
-  and per-member drilldown links.
+  Cards show the active alert count or, when zero, the site health.
+  They show average CPU and memory use and the shortest uptime among
+  devices reporting each metric. Live CPU
+  usage averages the latest sample from each core before averaging devices.
 - Renders speed-scaled directional links (`1G`, `10G`, `40G`, `100G`, `400G`)
   colored by utilization band (`idle`, `<20%`, `20-39%`, `40-59%`, `60-79%`,
   `>=80%`) in both deck.gl and SVG fallback modes.
@@ -25,8 +27,8 @@ for permissions, time windows, and frame limits.
 - Choose **Replay** to view the selected snapshot, even when only one is
   available. With multiple snapshots, drag the slider or choose **Play**.
   Replay uses only recorded data. Choose **Live** to return to current data.
-- Canonical RBAC-protected drilldown links (`/devices/:uid`,
-  `/devices/:device_uid/interfaces/:interface_uid`).
+- Device and interface drilldowns require the dashboard host to approve
+  `navigation.open`. The destination still checks the viewer's permissions.
 - Token-free SVG fallback basemap when no Mapbox token is configured.
 
 ## Verification

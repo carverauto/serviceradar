@@ -253,8 +253,8 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceController do
   @doc """
   Removes a single fact key from a device's metadata and its provenance entry.
 
-  The caller may only remove a fact it wrote itself (matching provenance
-  source). Removing a key not present in provenance is a no-op.
+  See `ServiceRadar.Inventory.Changes.RemoveDeviceFacts` for key restrictions
+  and ownership checks.
   """
   def delete_metadata(conn, %{"uid" => uid, "key" => key} = _params) do
     scope = get_scope(conn)
