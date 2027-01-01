@@ -1669,7 +1669,8 @@ func TestQueuedCommandExpiredWhileWaitingForSessionCapacityDoesNotDial(t *testin
 		<-acks
 	}
 	<-firstStarted
-	time.Sleep(1500 * time.Millisecond)
+	// Expiry is inclusive at Unix-second precision. Release in the first expired second.
+	time.Sleep(time.Until(time.Unix(req2.ExpiresAtUnix+1, 0)))
 	close(blockDial)
 	a.wg.Wait()
 

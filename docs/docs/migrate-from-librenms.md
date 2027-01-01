@@ -1,6 +1,6 @@
 ---
 title: Migrate from LibreNMS to ServiceRadar
-description: Technical migration guide for teams moving from LibreNMS to ServiceRadar, covering concept mapping, honest gaps such as Oxidized and PHP alert templates, deployment commands, device import, SNMP/MIB parity, and SRQL verification.
+description: Technical migration guide for teams moving from LibreNMS to ServiceRadar, covering concept mapping, limitations on importing Oxidized history and using PHP alert templates, deployment commands, device import, SNMP/MIB parity, and SRQL verification.
 ---
 
 # Migrate from LibreNMS to ServiceRadar

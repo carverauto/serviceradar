@@ -16,6 +16,13 @@ embedding `github.com/google/chasm/go` with zero Python dependencies.
 Approve the `ncm` add-on assignment for the Linux agent that reaches the device
 over SSH. In Credentials, bind an SSH credential to the target using an NCM
 credential rule. Core configures the add-on through the agent.
+Use `ncm_backup` for backups and diagnostics only. Scripts
+and restores require `ncm_config`, which also permits read-only operations.
+
+The default `known_hosts` policy requires the device's SSH host key fingerprint
+in OpenSSH SHA256 format. Set `expected_host_key` in the rule metadata or
+provide a matching entry in the add-on's `known_hosts` map. The rule takes
+precedence. A missing or mismatched fingerprint stops the connection.
 
 Grant `ncm.configs.view` only to operators trusted with device secrets.
 Backups retain those secrets verbatim for rollback fidelity, so revision views
