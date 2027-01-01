@@ -12,10 +12,6 @@ defmodule ServiceRadar.Accounting.TrafficService.Telemetry do
   @bucket_seconds PercentileCalculator.bucket_seconds()
   @lookback_seconds PercentileCalculator.lookback_seconds()
 
-  @doc """
-  Computes aggregated backbone capacity series (per-link and combined) and
-  `Now/Avg/Max/95th/Total` summary table for a backbone group on the active backend.
-  """
   @spec backbone_group_series(String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def backbone_group_series(group_id, %DateTime{} = start_dt, %DateTime{} = end_dt, opts \\ []) do
@@ -43,11 +39,6 @@ defmodule ServiceRadar.Accounting.TrafficService.Telemetry do
     end
   end
 
-  @doc """
-  Returns dual-axis interface traffic (bps) paired with packet errors and
-  discards (err/s) derived from cumulative SNMP counters for a single
-  `(device_uid, interface_uid)` pair.
-  """
   @spec dual_axis_interface_series(String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
   def dual_axis_interface_series(

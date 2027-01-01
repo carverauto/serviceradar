@@ -18,11 +18,6 @@ defmodule ServiceRadar.Accounting.PowerService.Periods do
   @bucket_seconds PercentileCalculator.bucket_seconds()
   @energy_lookback_hours 24
 
-  @doc """
-  Finalizes a power billing period into an immutable `platform.power_billing_periods`
-  snapshot and persists its deterministic vector-chart PDF statement atomically
-  in one transaction. Idempotent for an already-closed window.
-  """
   @spec finalize_period(PowerBillingAccount.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, PowerBillingPeriod.t()} | {:error, term()}
   def finalize_period(

@@ -8,7 +8,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
 
   require Ash.Query
 
-  @doc "Lists all power topology edges."
   @spec list_topology_edges(keyword()) :: {:ok, [PowerTopologyEdge.t()]} | {:error, term()}
   def list_topology_edges(opts \\ []) do
     PowerTopologyEdge
@@ -16,7 +15,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.read(Support.ash_opts(opts))
   end
 
-  @doc "Fetches a power topology edge by ID."
   @spec get_topology_edge(String.t(), keyword()) ::
           {:ok, PowerTopologyEdge.t()} | {:error, term()}
   def get_topology_edge(id, opts \\ []) do
@@ -30,7 +28,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     end
   end
 
-  @doc "Creates a power topology edge."
   @spec create_topology_edge(map(), keyword()) ::
           {:ok, PowerTopologyEdge.t()} | {:error, term()}
   def create_topology_edge(attrs, opts \\ []) do
@@ -39,7 +36,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.create(Support.ash_opts(opts))
   end
 
-  @doc "Updates a power topology edge."
   @spec update_topology_edge(PowerTopologyEdge.t(), map(), keyword()) ::
           {:ok, PowerTopologyEdge.t()} | {:error, term()}
   def update_topology_edge(edge, attrs, opts \\ []) do
@@ -48,7 +44,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.update(Support.ash_opts(opts))
   end
 
-  @doc "Deletes a power topology edge by ID."
   @spec delete_topology_edge(String.t(), keyword()) :: :ok | {:error, term()}
   def delete_topology_edge(id, opts \\ []) do
     with {:ok, edge} <- get_topology_edge(id, opts) do
@@ -56,7 +51,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     end
   end
 
-  @doc "Builds a nodes + edges graph structure for the Datacentre Power NetMap."
   @spec topology_graph(keyword()) :: {:ok, map()} | {:error, term()}
   def topology_graph(opts \\ []) do
     with {:ok, edges} <- list_topology_edges(opts) do
@@ -93,7 +87,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     end
   end
 
-  @doc "Lists all power billing accounts."
   @spec list_billing_accounts(keyword()) :: {:ok, [PowerBillingAccount.t()]} | {:error, term()}
   def list_billing_accounts(opts \\ []) do
     PowerBillingAccount
@@ -101,7 +94,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.read(Support.ash_opts(opts))
   end
 
-  @doc "Fetches a power billing account by ID."
   @spec get_billing_account(String.t(), keyword()) ::
           {:ok, PowerBillingAccount.t()} | {:error, term()}
   def get_billing_account(id, opts \\ []) do
@@ -115,7 +107,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     end
   end
 
-  @doc "Creates a power billing account."
   @spec create_billing_account(map(), keyword()) ::
           {:ok, PowerBillingAccount.t()} | {:error, term()}
   def create_billing_account(attrs, opts \\ []) do
@@ -124,7 +115,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.create(Support.ash_opts(opts))
   end
 
-  @doc "Updates a power billing account."
   @spec update_billing_account(PowerBillingAccount.t(), map(), keyword()) ::
           {:ok, PowerBillingAccount.t()} | {:error, term()}
   def update_billing_account(account, attrs, opts \\ []) do
@@ -133,7 +123,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.update(Support.ash_opts(opts))
   end
 
-  @doc "Lists power billing periods for an account."
   @spec list_periods(String.t(), keyword()) :: {:ok, [PowerBillingPeriod.t()]} | {:error, term()}
   def list_periods(account_id, opts \\ []) do
     limit = opts |> Keyword.get(:limit, 13) |> min(120) |> max(1)
@@ -144,7 +133,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.read(Support.ash_opts(opts))
   end
 
-  @doc "Lists up to `limit` power periods strictly preceding `before_start`."
   @spec list_prior_periods(String.t(), DateTime.t(), keyword()) ::
           {:ok, [PowerBillingPeriod.t()]} | {:error, term()}
   def list_prior_periods(account_id, %DateTime{} = before_start, opts \\ []) do
@@ -157,7 +145,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     |> Ash.read(Support.ash_opts(opts))
   end
 
-  @doc "Lists current + 12 prior power billing periods comparison payload."
   @spec twelve_period_comparison(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def twelve_period_comparison(account_id, opts \\ []) do
     with {:ok, periods} <- list_periods(account_id, Keyword.put(opts, :limit, 13)) do
@@ -187,7 +174,6 @@ defmodule ServiceRadar.Accounting.PowerService.TopologyAndAccounts do
     end
   end
 
-  @doc "Fetches a power billing period by ID."
   @spec get_period(String.t(), keyword()) :: {:ok, PowerBillingPeriod.t()} | {:error, term()}
   def get_period(id, opts \\ []) do
     PowerBillingPeriod

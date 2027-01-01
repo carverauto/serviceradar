@@ -7,10 +7,6 @@ defmodule ServiceRadar.Accounting.PowerService.DeviceOverview do
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Repo
 
-  @doc """
-  Returns structured 3-phase UPS/PDU power overview for `device_uid` read from
-  the active telemetry backend (StarRocks when enabled, CNPG otherwise).
-  """
   @spec device_power_overview(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def device_power_overview(device_uid, opts \\ []) when is_binary(device_uid) do
     with {:ok, readings} <- fetch_latest_power_readings(device_uid, opts) do

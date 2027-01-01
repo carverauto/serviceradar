@@ -103,7 +103,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   @doc """
   Computes 3-phase current/power imbalance percentage:
   `max(|phase - mean|) / mean * 100`.
-  Returns `0.0` when fewer than 2 positive phase values are supplied.
+  Returns `0.0` for fewer than two numeric values or a nonpositive mean.
   """
   @spec phase_imbalance_pct([number()]) :: float()
   def phase_imbalance_pct(phase_values) when is_list(phase_values) do
@@ -126,12 +126,77 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
     end
   end
 
+  @doc """
+  Exact discrete nearest-rank 95th percentile at 1-based index `ceil(0.95 * N)`.
+  Returns `0` for an empty list.
+  """
   defdelegate exact_p95(values), to: Buckets
+
+  @doc """
+  Derives per-second rate from two consecutive cumulative counter observations
+  using elapsed time, counter width, wrap plausibility, and reset suppression.
+  Returns `nil` on counter reset, reset anchor discontinuity, or invalid elapsed duration.
+  """
   defdelegate counter_rate(current, previous, elapsed_seconds, opts \\ []), to: CounterRate
+
+  @doc """
+  Computes exact 95th-percentile billing totals over port samples.
+
+  Supports pre-computed rates (`:in_bps`/`:out_bps`), delta octets
+  (`:in_octets_delta`/`:out_octets_delta`), and cumulative counters
+  (`:in_octets`/`:out_octets` with elapsed time and wrap/reset handling).
+  Inbound and outbound samples are averaged independently so opposite-direction
+  rows never inject artificial zeros.
+  """
   defdelegate compute(samples, opts \\ []), to: Buckets
+
+  @doc """
+  Computes per-link (including per-link time series for stacked charts) and
+  combined `Now`, `Avg`, `Max`, `95th`, and `Total` summary metrics for a
+  backbone capacity group.
+  """
   defdelegate aggregate_backbone(samples, opts \\ []), to: Backbone
+
+  @doc """
+  Generates the canonical CNPG SQL statement computing exact discrete
+  nearest-rank 95th percentile (`percentile_disc(0.95)`) over
+  `platform.timeseries_metrics`. A nonempty `:member_ports` list supplies
+  members inline. Otherwise the query reads active members from
+  `platform.billing_port_members`.
+
+  The query binds the following parameters.
+
+    * `$1` - lookback start (`period_start - 15 minutes`)
+    * `$2` - `period_start`
+    * `$3` - `period_end`
+    * `$4` - `billing_account_id` (UUID), only when reading stored members
+  """
   defdelegate cnpg_percentile_sql(method \\ "max_in_out_5m", opts \\ []), to: SQL
+
+  @doc """
+  Generates the companion CNPG SQL returning per-bucket per-port mean rates
+  using the exact same counter-rate CTE as `cnpg_percentile_sql/2`.
+  """
   defdelegate cnpg_port_bucket_series_sql(opts \\ []), to: SQL
+
+  @doc """
+  Generates the canonical StarRocks SQL statement computing exact discrete
+  nearest-rank 95th percentile using `ROW_NUMBER()` at `CEIL(0.95 * bucket_n)`
+  over the selected member ports.
+
+  The query accepts the following options.
+
+    * `:table` - StarRocks table name (default `StarRocksEnv.table("timeseries_metrics")`)
+    * `:member_ports` - list of `%{device_uid: _, interface_uid: _, if_index: _}` maps
+    * `:lookback_start` - ISO UTC string or `DateTime.t()`
+    * `:period_start` - ISO UTC string or `DateTime.t()`
+    * `:period_end` - ISO UTC string or `DateTime.t()`
+  """
   defdelegate starrocks_percentile_sql(method \\ "max_in_out_5m", opts \\ []), to: SQL
+
+  @doc """
+  Generates the companion StarRocks SQL returning per-bucket per-port mean rates
+  using the exact same counter-rate CTE as `starrocks_percentile_sql/2`.
+  """
   defdelegate starrocks_port_bucket_series_sql(opts \\ []), to: SQL
 end

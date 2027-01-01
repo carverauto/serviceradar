@@ -15,15 +15,6 @@ defmodule ServiceRadar.Accounting.TrafficService.PeriodFinalization do
 
   @lookback_seconds PercentileCalculator.lookback_seconds()
 
-  @doc """
-  Computes exact 95th-percentile billing stats on the active telemetry backend
-  (CNPG `percentile_disc` or StarRocks `ROW_NUMBER + CEIL`), renders and
-  persists the immutable vector-chart PDF statement artifact and closed
-  `platform.billing_periods` row inside one database transaction.
-
-  Idempotent for an already-closed `(billing_account_id, period_start, period_end)`
-  window: returns the existing closed period unchanged.
-  """
   @spec finalize_period(BillingAccount.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, BillingPeriod.t()} | {:error, term()}
   def finalize_period(

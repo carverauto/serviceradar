@@ -6,7 +6,6 @@ defmodule ServiceRadar.Accounting.TrafficService.Support do
 
   @bucket_seconds PercentileCalculator.bucket_seconds()
 
-  @doc "Validates that a billing period window is positive, aligned to 5-minute UTC boundaries, and completed (`period_end <= now`)."
   @spec validate_finalizable_window(DateTime.t(), DateTime.t(), DateTime.t()) ::
           :ok
           | {:error, :invalid_period_window | :unaligned_period_window | :future_period_window}
@@ -24,7 +23,6 @@ defmodule ServiceRadar.Accounting.TrafficService.Support do
     end
   end
 
-  @doc "Validates that a billing period window is positive and aligned to 5-minute UTC boundaries."
   @spec validate_aligned_window(DateTime.t(), DateTime.t()) ::
           :ok | {:error, :invalid_period_window | :unaligned_period_window}
   def validate_aligned_window(%DateTime{} = start_dt, %DateTime{} = end_dt) do

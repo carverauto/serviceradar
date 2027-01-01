@@ -6,17 +6,6 @@ defmodule ServiceRadar.Accounting.PowerService.Aggregation do
 
   @bucket_seconds PercentileCalculator.bucket_seconds()
 
-  @doc """
-  Aggregates kWh energy, peak kW demand, and phase imbalance from 5-minute
-  power samples.
-
-  Within each bucket, demand derived from cumulative energy readings is
-  weighted by the seconds each interval covers. This keeps short intervals
-  from skewing peak demand when polls are unevenly spaced. Direct kW polls
-  use the arithmetic mean per meter. The bucket sums demand across meters
-  and uses each meter's energy deltas when available, otherwise estimating
-  energy from its mean demand over five minutes.
-  """
   @spec compute_power_period([map()], Decimal.t() | number(), keyword()) :: map()
   def compute_power_period(samples, commitment_kw, opts \\ []) when is_list(samples) do
     kwh_rate = Support.to_decimal(Keyword.get(opts, :kwh_rate, 0))
