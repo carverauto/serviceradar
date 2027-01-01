@@ -209,12 +209,42 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       # MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2; self/mgmt rows must be excluded.
       # Independent learned total for VLAN 100 is 3; VLAN 200 has only a self MAC so learned count is 0.
       fdb_rows = [
-        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:01", entry_status: "learned"},
-        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:02", entry_status: "learned"},
-        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02-00-5E-00-00-02", entry_status: "learned"},
-        %{device_uid: "sr:sw-2", vlan_id: 100, mac_address: "02:00:5e:00:00:03", entry_status: "learned"},
-        %{device_uid: "sr:sw-1", vlan_id: 100, mac_address: "02:00:5e:00:00:ff", entry_status: "mgmt"},
-        %{device_uid: "sr:sw-1", vlan_id: 200, mac_address: "02:00:5e:00:00:fe", entry_status: "self"}
+        %{
+          device_uid: "sr:sw-1",
+          vlan_id: 100,
+          mac_address: "02:00:5e:00:00:01",
+          entry_status: "learned"
+        },
+        %{
+          device_uid: "sr:sw-1",
+          vlan_id: 100,
+          mac_address: "02:00:5e:00:00:02",
+          entry_status: "learned"
+        },
+        %{
+          device_uid: "sr:sw-2",
+          vlan_id: 100,
+          mac_address: "02-00-5E-00-00-02",
+          entry_status: "learned"
+        },
+        %{
+          device_uid: "sr:sw-2",
+          vlan_id: 100,
+          mac_address: "02:00:5e:00:00:03",
+          entry_status: "learned"
+        },
+        %{
+          device_uid: "sr:sw-1",
+          vlan_id: 100,
+          mac_address: "02:00:5e:00:00:ff",
+          entry_status: "mgmt"
+        },
+        %{
+          device_uid: "sr:sw-1",
+          vlan_id: 200,
+          mac_address: "02:00:5e:00:00:fe",
+          entry_status: "self"
+        }
       ]
 
       [v100, v200] = Queries.build_vlan_matrix(vlan_rows, fdb_rows)

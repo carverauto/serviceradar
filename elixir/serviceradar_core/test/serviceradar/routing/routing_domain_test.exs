@@ -34,7 +34,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       if String.contains?(sql, "UPDATE platform.routing_bfd_sessions") do
         {:ok, %{num_rows: 0, rows: [], columns: []}}
       else
-        {:ok, %{num_rows: 1, rows: [[["2026-12-31T11:55:00Z"]]], columns: ["transition_timestamps"]}}
+        {:ok,
+         %{num_rows: 1, rows: [[["2026-12-31T11:55:00Z"]]], columns: ["transition_timestamps"]}}
       end
     end
   end
@@ -327,8 +328,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  backend: :cnpg,
                  repo: FailingHistoryRepo,
                  now: now,
-                 insert_cnpg_metrics: fn _ -> flunk("must not write metrics after history read error") end,
-                 insert_cnpg_events: fn _ -> flunk("must not write events after history read error") end
+                 insert_cnpg_metrics: fn _ ->
+                   flunk("must not write metrics after history read error")
+                 end,
+                 insert_cnpg_events: fn _ ->
+                   flunk("must not write events after history read error")
+                 end
                )
 
       assert {:error, :bfd_session_not_found} =
@@ -336,8 +341,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  backend: :cnpg,
                  repo: MissingRowUpdateRepo,
                  now: now,
-                 insert_cnpg_metrics: fn _ -> flunk("must not write metrics after missing session update") end,
-                 insert_cnpg_events: fn _ -> flunk("must not write events after missing session update") end
+                 insert_cnpg_metrics: fn _ ->
+                   flunk("must not write metrics after missing session update")
+                 end,
+                 insert_cnpg_events: fn _ ->
+                   flunk("must not write events after missing session update")
+                 end
                )
     end
 

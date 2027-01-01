@@ -189,7 +189,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
 
     query =
       from(f in DeviceFdbEntry,
-        order_by: [asc: f.device_uid, asc: f.vlan_id, asc: f.if_name, asc: f.mac_address, asc: f.id],
+        order_by: [
+          asc: f.device_uid,
+          asc: f.vlan_id,
+          asc: f.if_name,
+          asc: f.mac_address,
+          asc: f.id
+        ],
         limit: ^limit,
         offset: ^offset
       )

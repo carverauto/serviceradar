@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
   alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
+  alias ServiceRadarWebNGWeb.SRQL.Catalog
 
   @moduletag :db_free
 
@@ -186,11 +187,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
       ~w(bgp_peers igp_adjacencies bfd_sessions l2vpn_services vlans stp_ports arp_entries fdb_entries subnets)
 
     for id <- entities do
-      entry = ServiceRadarWebNGWeb.SRQL.Catalog.entity(id)
+      entry = Catalog.entity(id)
       assert entry.route == "/explore", "expected #{id} to route to /explore, got #{inspect(entry.route)}"
     end
 
-    bfd = ServiceRadarWebNGWeb.SRQL.Catalog.entity("bfd_sessions")
+    bfd = Catalog.entity("bfd_sessions")
     assert "admindown" in bfd.known_values["state"]
     refute "adminDown" in bfd.known_values["state"]
   end
