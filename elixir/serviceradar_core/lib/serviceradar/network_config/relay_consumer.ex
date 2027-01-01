@@ -116,7 +116,19 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
   def handle_info(:reconnect, state), do: {:noreply, state, {:continue, :connect}}
 
   def handle_info(:poll, %{conn: conn, inbox: inbox} = state) when not is_nil(conn) do
-    buffered = RelayReassembler.buffered_frame_count(state.chunks)
+    {chunks, stale_handles} = RelayReassembler.evict_stale(state.chunks)
+    if stale_handles != [], do: ack_all(conn, stale_handles, "-NAK")
+
+    {chunks, room_handles} =
+      if RelayReassembler.buffered_frame_count(chunks) >= RelayReassembler.max_buffered_frames() do
+        RelayReassembler.evict_for_poll_room(chunks, 64)
+      else
+        {chunks, []}
+      end
+
+    if room_handles != [], do: ack_all(conn, room_handles, "-NAK")
+
+    buffered = RelayReassembler.buffered_frame_count(chunks)
     room = max(RelayReassembler.max_buffered_frames() - buffered, 0)
 
     if room > 0 do
@@ -129,19 +141,22 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
     end
 
     Process.send_after(self(), :poll, 1_000)
-    {:noreply, state}
+    {:noreply, %{state | chunks: chunks}}
   end
 
   def handle_info(:poll, state), do: {:noreply, state}
 
   def handle_info(:progress, %{conn: conn} = state) when not is_nil(conn) do
-    state.chunks
+    {chunks, stale_handles} = RelayReassembler.evict_stale(state.chunks)
+    if stale_handles != [], do: ack_all(conn, stale_handles, "-NAK")
+
+    chunks
     |> Map.values()
     |> Enum.flat_map(fn entry -> Map.values(entry.handles) end)
     |> then(&ack_all(conn, &1, "+WPI"))
 
     Process.send_after(self(), :progress, @progress_interval_ms)
-    {:noreply, state}
+    {:noreply, %{state | chunks: chunks}}
   end
 
   def handle_info(:progress, state), do: {:noreply, state}
@@ -151,7 +166,8 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
     next_state =
       with {:ok, origin} <- verify_origin(headers, assignment_verifier: state.assignment_verifier),
-           {:ok, decoded} when is_map(decoded) <- Jason.decode(body) do
+           {:ok, decoded} when is_map(decoded) <- Jason.decode(body),
+           :ok <- RelayReassembler.validate_chunk(decoded) do
         {chunks, evicted_handles} =
           RelayReassembler.maybe_evict_for_budget(state.chunks, decoded, origin)
 

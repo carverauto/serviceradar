@@ -63,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       },
       "/api/v1/ncm/search" => %{
         "get" =>
-          op("Search verbatim configs via BM25/tsvector", "ncm.configs.view",
+          op("Search scrubbed config indexes via BM25/tsvector", "ncm.configs.view",
             params: [
               query_param("q", "Search query string"),
               query_param("target", "Search target (stanzas or revisions)"),
@@ -72,7 +72,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
               query_param("limit", "Maximum hits to return (default 50, max 500)", "integer")
             ]
           ),
-        "post" => op("Search verbatim configs via BM25/tsvector", "ncm.configs.view", body: "NcmSearchRequest")
+        "post" => op("Search scrubbed config indexes via BM25/tsvector", "ncm.configs.view", body: "NcmSearchRequest")
       },
       "/api/v1/ncm/capture" => %{
         "post" =>
@@ -173,7 +173,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           "target" => %{"type" => "string", "enum" => ["stanzas", "revisions"]},
           "stanza_kind" => %{"type" => "string"},
           "device_uid" => %{"type" => "string"},
-          "limit" => %{"type" => "integer"}
+          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 500}
         }
       },
       "NcmCaptureRequest" => %{

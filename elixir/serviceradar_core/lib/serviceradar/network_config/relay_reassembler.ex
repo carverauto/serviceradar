@@ -9,9 +9,23 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
   @max_buffered_frames 12_288
   @max_total_chunks 2048
   @max_total_bytes 64 * 1024 * 1024
+  @stale_assembly_ms 120_000
+  @max_assembly_lifetime_ms 300_000
   @sha256_regex ~r/\A[0-9a-f]{64}\z/
 
   def max_buffered_frames, do: @max_buffered_frames
+  def stale_assembly_ms, do: @stale_assembly_ms
+  def max_assembly_lifetime_ms, do: @max_assembly_lifetime_ms
+
+  @spec validate_chunk(map()) :: :ok | {:error, atom()}
+  def validate_chunk(%{"schema" => @schema} = chunk) do
+    with :ok <- validate_chunk_frame(chunk),
+         {:ok, _bytes} <- decode_chunk_bytes(chunk) do
+      :ok
+    end
+  end
+
+  def validate_chunk(_), do: {:error, :unsupported_schema}
 
   @spec ingest_chunk(map(), map(), keyword()) ::
           {:pending, map()}
@@ -82,14 +96,61 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
     end)
   end
 
+  @spec evict_stale(map(), integer()) :: {map(), [term()]}
+  def evict_stale(chunks, now_mono \\ System.monotonic_time(:millisecond)) when is_map(chunks) do
+    Enum.reduce(chunks, {%{}, []}, fn {key, entry}, {acc, evicted} ->
+      last_activity = Map.get(entry, :last_activity_mono, entry.inserted_mono)
+      idle_ms = now_mono - last_activity
+      age_ms = now_mono - entry.inserted_mono
+
+      if idle_ms >= @stale_assembly_ms or age_ms >= @max_assembly_lifetime_ms do
+        handles = ordered_handles(entry.handles, entry.released_handles)
+        {acc, evicted ++ handles}
+      else
+        {Map.put(acc, key, entry), evicted}
+      end
+    end)
+  end
+
+  @spec evict_for_poll_room(map(), pos_integer()) :: {map(), [term()]}
+  def evict_for_poll_room(chunks, min_room \\ 64) when is_map(chunks) and min_room > 0 do
+    target = max(@max_buffered_frames - min_room, 0)
+    do_evict_to_target(chunks, target, [])
+  end
+
+  defp do_evict_to_target(chunks, target, acc) do
+    if buffered_frame_count(chunks) <= target or map_size(chunks) == 0 do
+      {chunks, acc}
+    else
+      {oldest_key, oldest_entry} =
+        Enum.min_by(chunks, fn {_k, entry} ->
+          {Map.get(entry, :last_activity_mono, entry.inserted_mono), entry.inserted_mono}
+        end)
+
+      evicted = ordered_handles(oldest_entry.handles, oldest_entry.released_handles)
+      do_evict_to_target(Map.delete(chunks, oldest_key), target, acc ++ evicted)
+    end
+  end
+
   @spec maybe_evict_for_budget(map(), map(), map() | nil) :: {map(), [term()]}
   def maybe_evict_for_budget(chunks, chunk, origin) do
     key = chunk_key(chunk, origin)
 
-    if Map.has_key?(chunks, key) or buffered_frame_count(chunks) < @max_buffered_frames do
+    if buffered_frame_count(chunks) < @max_buffered_frames do
       {chunks, []}
     else
-      case Enum.min_by(chunks, fn {_k, entry} -> entry.inserted_mono end, fn -> nil end) do
+      candidates =
+        if Map.has_key?(chunks, key) and map_size(chunks) > 1,
+          do: Map.delete(chunks, key),
+          else: chunks
+
+      case Enum.min_by(
+             candidates,
+             fn {_k, entry} ->
+               {Map.get(entry, :last_activity_mono, entry.inserted_mono), entry.inserted_mono}
+             end,
+             fn -> nil end
+           ) do
         nil ->
           {chunks, []}
 
@@ -177,6 +238,8 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
        ) do
     handles = if is_nil(ack_handle), do: %{}, else: %{index => ack_handle}
 
+    now_mono = System.monotonic_time(:millisecond)
+
     {:ok,
      %{
        meta: chunk,
@@ -187,7 +250,8 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
        chunks: %{index => raw_bytes},
        handles: handles,
        released_handles: [],
-       inserted_mono: System.monotonic_time(:millisecond)
+       inserted_mono: now_mono,
+       last_activity_mono: now_mono
      }}
   end
 
@@ -238,7 +302,8 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
          | meta: meta,
            chunks: Map.put(entry.chunks, index, raw_bytes),
            handles: handles,
-           released_handles: released_handles
+           released_handles: released_handles,
+           last_activity_mono: System.monotonic_time(:millisecond)
        }}
     else
       {:error, :inconsistent_chunk_metadata, ordered_handles(handles, released_handles)}
@@ -295,12 +360,24 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
   end
 
   defp chunk_key(chunk, origin) do
+    sha =
+      case Map.get(chunk, "total_sha256") do
+        v when is_binary(v) -> String.downcase(v)
+        _ -> ""
+      end
+
     {
       origin && origin.agent_id,
       origin && origin.addon_instance,
-      Map.get(chunk, "return_id") || "",
-      Map.get(chunk, "device_uid") || "",
-      String.downcase(Map.get(chunk, "total_sha256") || "")
+      case Map.get(chunk, "return_id") do
+        v when is_binary(v) -> v
+        _ -> ""
+      end,
+      case Map.get(chunk, "device_uid") do
+        v when is_binary(v) -> v
+        _ -> ""
+      end,
+      sha
     }
   end
 

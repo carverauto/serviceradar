@@ -48,6 +48,14 @@ var (
 
 	hashBufPool = sync.Pool{New: func() any { return new([32768]byte) }}
 	rawBufPool  = sync.Pool{New: func() any { return new([maxRawChunkBytes]byte) }}
+
+	invalidUTF8JSONBytes = func() int {
+		b, err := json.Marshal("\xff")
+		if err != nil || len(b) < 2 {
+			return 6
+		}
+		return len(b) - 2
+	}()
 )
 
 type relayChunk struct {
@@ -153,10 +161,10 @@ func fitTraceForJSON(trace string, maxJSONBytes int) string {
 		r, size := utf8.DecodeLastRuneInString(trace[:i])
 		var step int
 		if r == utf8.RuneError && size == 1 {
-			step = 3 // UTF-8 U+FFFD replacement
+			step = invalidUTF8JSONBytes
 		} else {
 			switch r {
-			case '"', '\\', '\n', '\r', '\t':
+			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
 				step = 2
 			case '<', '>', '&', '\u2028', '\u2029':
 				step = 6

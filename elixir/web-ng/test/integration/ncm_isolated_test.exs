@@ -3,6 +3,7 @@ ExUnit.start()
 defmodule ServiceRadarWebNG.NcmIsolatedTest do
   use ExUnit.Case
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.Ingest
@@ -89,24 +90,48 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       assert Enum.any?(results, &(&1.revision_id == first.id and &1.status == :non_compliant))
     end
 
-    # Four IOS-family devices have two revisions each containing the synthetic community.
-    assert {:ok, hits} = Ncm.search_configs(reader, "syntheticsecret", target: :revisions)
-    assert length(hits) == 8
+    # Embedded secrets stay verbatim in revisions but are scrubbed from search indexes and snippets.
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticsecret", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticsecret", target: :stanzas)
+    assert {:ok, hits} = Ncm.search_configs(reader, "edge.example.net", target: :revisions)
+    assert length(hits) == 7
+    assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticsecret")))
+    assert Enum.any?(hits, &String.contains?(&1.snippet, "<redacted>"))
     denied = scope("viewer", ["devices.view"])
-    assert {:error, :forbidden} = Ncm.search_configs(denied, "syntheticsecret")
+    assert {:error, :forbidden} = Ncm.search_configs(denied, "edge.example.net")
 
-    assert %{"data" => rows} = Phoenix.ConnTest.json_response(search(reader), 200)
-    assert length(rows) == 8
-    assert Enum.all?(rows, &String.contains?(&1["snippet"], "syntheticsecret"))
-    assert %{"error" => "forbidden"} = Phoenix.ConnTest.json_response(search(denied), 403)
+    assert %{"data" => []} = Phoenix.ConnTest.json_response(search(reader, "syntheticsecret"), 200)
+    assert %{"data" => rows} = Phoenix.ConnTest.json_response(search(reader, "edge.example.net"), 200)
+    assert rows != []
+    assert Enum.all?(rows, &(not String.contains?(&1["snippet"], "syntheticsecret")))
+    assert %{"error" => "forbidden"} = Phoenix.ConnTest.json_response(search(denied, "edge.example.net"), 403)
 
     query = "in:network_config_revisions device_uid:device-cisco_ios"
     assert {:ok, %{"results" => [newest, oldest]}} = SRQL.query(query, %{scope: reader})
+    assert {:ok, %{"results" => []}} = SRQL.query(query <> " text:%syntheticsecret%", %{scope: reader})
+    assert {:ok, %{"results" => [_ | _]}} = SRQL.query(query <> " text:%edge.example.net%", %{scope: reader})
     assert {:ok, %{"results" => [asc_first]}} = SRQL.query(query <> " sort:captured_at:asc limit:1", %{scope: reader})
     assert asc_first["id"] == oldest["id"]
     assert asc_first["id"] != newest["id"]
     assert {:error, _} = SRQL.query(query <> " stats:count()", %{scope: reader})
     assert {:error, :forbidden} = SRQL.query(query, %{scope: denied})
+
+    # Re-ingesting with an added volatile header reuses the stored revision and keeps its original stanza line numbers.
+    reused_body =
+      "! Last configuration change at 12:00:00 UTC Mon Jan 1 2026\n" <>
+        "hostname core.example.net\nsnmp-server community syntheticsecret RO\n"
+
+    assert {:ok, :unchanged, reused} =
+             submit_backup(%{
+               device_uid: "device-cisco_ios",
+               vendor_syntax: "cisco_ios",
+               source: "chasm",
+               body: reused_body,
+               config_kind: :running
+             })
+
+    assert {:ok, stanzas_after} = Ncm.list_stanzas(reader, reused.id)
+    assert Enum.any?(stanzas_after, &(&1.line_start == 1 and String.contains?(&1.body, "core.example.net")))
   end
 
   test "backup canary requires approval, preserves started_at across resume, and enforces cron/vendor/rollback rules" do
@@ -126,11 +151,20 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert {:ok, executing_target} =
              NcmExecutionTarget.begin_executing(canary, %{return_id: "ncm-started-at-check", attempt_count: 1},
-               actor: ServiceRadar.Actors.SystemActor.system(:test)
+               actor: SystemActor.system(:test)
              )
 
     assert %DateTime{} = executing_target.started_at
     assert {:ok, %{state: :paused}} = Ncm.pause_execution(operator, exec.id)
+    assert :reject = Orchestrator.return_deliverable?("ncm-started-at-check")
+
+    {:ok, rotated_target} =
+      NcmExecutionTarget.get_by_id(executing_target.id,
+        actor: SystemActor.system(:test)
+      )
+
+    assert rotated_target.return_id != "ncm-started-at-check"
+    assert is_nil(rotated_target.next_run_at)
     Process.sleep(10)
     assert {:ok, %{state: :running, started_at: resumed_started_at}} = Ncm.resume_execution(operator, exec.id)
     assert DateTime.compare(resumed_started_at, initial_started_at) == :eq
@@ -150,12 +184,14 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
                  name: "mixed-case-vendor",
                  target_query: "in:devices",
                  vendor_syntax: "CISCO_IOS",
+                 config_kinds: ["running", "running"],
                  schedule_cron: "0 */6 * * *"
                },
                actor: Ncm.scope_actor(script_only)
              )
 
     assert profile.vendor_syntax == "cisco_ios"
+    assert profile.config_kinds == ["running"]
 
     assert {:ok, pack} =
              CompliancePack.create(
@@ -165,24 +201,49 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert pack.vendor_syntaxes == ["cisco_ios"]
 
+    assert {:error, _} =
+             Script.create(
+               %{
+                 name: "invalid-ios-rollback",
+                 cli_template: "hostname edge01",
+                 vendor_syntaxes: ["cisco_ios"],
+                 rollback_on_failure: true
+               },
+               actor: Ncm.scope_actor(admin)
+             )
+
+    assert {:error, _} =
+             Script.create(
+               %{
+                 name: "invalid-no-prebackup-rollback",
+                 cli_template: "set system host-name edge01",
+                 vendor_syntaxes: ["juniper_junos"],
+                 pre_backup: false,
+                 rollback_on_failure: true
+               },
+               actor: Ncm.scope_actor(admin)
+             )
+
     assert {:ok, rb_script} =
              Script.create(
                %{
                  name: "rollback-script",
-                 cli_template: "hostname edge01",
-                 vendor_syntaxes: ["CISCO_IOS"],
+                 cli_template: "set system host-name edge01",
+                 vendor_syntaxes: ["JUNIPER_JUNOS"],
                  rollback_on_failure: true,
                  approval_required: false
                },
                actor: Ncm.scope_actor(admin)
              )
 
-    assert rb_script.vendor_syntaxes == ["cisco_ios"]
+    assert rb_script.vendor_syntaxes == ["juniper_junos"]
+
+    junos_dev = %{device_uid: "junos-1", host: "192.0.2.99", vendor_syntax: "juniper_junos"}
 
     assert {:ok, rb_exec, _} =
              Orchestrator.launch_execution(
                %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
-               [hd(devices)],
+               [junos_dev],
                actor: Ncm.scope_actor(admin)
              )
 
@@ -216,10 +277,10 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     }
   end
 
-  defp search(scope) do
+  defp search(scope, query) do
     Phoenix.ConnTest.build_conn()
     |> Plug.Conn.assign(:current_scope, scope)
-    |> NcmController.search(%{"q" => "syntheticsecret", "target" => "stanzas"})
+    |> NcmController.search(%{"q" => query, "target" => "stanzas"})
   end
 
   # The Linux executor runs as root. PostgreSQL requires an unprivileged user.

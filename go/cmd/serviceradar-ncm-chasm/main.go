@@ -48,7 +48,6 @@ type ncmConfig struct {
 	retainedEnvelopeKeys   []string
 	EnvelopeKeyB64         string `json:"envelope_key_b64"`
 	PreviousEnvelopeKeyB64 string `json:"previous_envelope_key_b64"`
-	StateDir               string `json:"state_dir"`
 	DefaultTimeoutSeconds  int    `json:"default_timeout_seconds"`
 	MaxConcurrentSessions  int    `json:"max_concurrent_sessions"`
 	ChunkSizeBytes         int    `json:"chunk_size_bytes"`
@@ -66,17 +65,19 @@ func (c ncmConfig) candidateEnvelopeKeys() []string {
 	return keys
 }
 
-func defaultConfig() ncmConfig {
-	stateDir := os.Getenv("STATE_DIRECTORY")
-	if stateDir == "" {
-		stateDir = defaultStateDir
+func defaultStateDirPath() string {
+	if stateDir := os.Getenv("STATE_DIRECTORY"); stateDir != "" {
+		return stateDir
 	}
+	return defaultStateDir
+}
+
+func defaultConfig() ncmConfig {
 	return ncmConfig{
 		DefaultTimeoutSeconds: 60,
 		MaxConcurrentSessions: 4,
 		ChunkSizeBytes:        defaultRawChunkBytes,
 		KnownHosts:            map[string]string{},
-		StateDir:              stateDir,
 	}
 }
 
@@ -96,6 +97,7 @@ type ncmAddon struct {
 	tofuStore  *tofuHostStore
 	tofuErr    error
 	workQueue  chan queuedWork
+	stateDir   string
 	cfg        atomic.Pointer[ncmConfig]
 	mu         sync.Mutex
 	wg         sync.WaitGroup
@@ -107,8 +109,8 @@ func newNCMAddon(exec *executor) *ncmAddon {
 
 func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 	cfg := defaultConfig()
-	if stateDir != "" {
-		cfg.StateDir = stateDir
+	if stateDir == "" {
+		stateDir = defaultStateDirPath()
 	}
 	if exec == nil {
 		exec = newExecutor(nil)
@@ -117,6 +119,7 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 		executor:  exec,
 		limiter:   newSessionLimiter(cfg.MaxConcurrentSessions),
 		workQueue: make(chan queuedWork, workQueueSize),
+		stateDir:  stateDir,
 	}
 	a.cfg.Store(&cfg)
 	a.records = newSpool(uint64(time.Now().UnixMicro()), func(returnID string) {
@@ -129,18 +132,18 @@ func newNCMAddonWithStateDir(exec *executor, stateDir string) *ncmAddon {
 			}
 		}
 	})
-	j, pendingResults, err := openExecutionJournal(cfg.StateDir)
+	j, pendingResults, err := openExecutionJournal(a.stateDir)
 	if err != nil {
 		a.journalErr = err
-		log.Printf("ncm-chasm: durable journal unavailable at %q: %v", cfg.StateDir, err)
+		log.Printf("ncm-chasm: durable journal unavailable at %q: %v", a.stateDir, err)
 	} else {
 		a.journal = j
 		a.enqueueRecovered(j, pendingResults, cfg.ChunkSizeBytes)
 	}
-	ts, tErr := openTofuHostStore(cfg.StateDir)
+	ts, tErr := openTofuHostStore(a.stateDir)
 	if tErr != nil {
 		a.tofuErr = tErr
-		log.Printf("ncm-chasm: durable TOFU host store unavailable at %q: %v", cfg.StateDir, tErr)
+		log.Printf("ncm-chasm: durable TOFU host store unavailable at %q: %v", a.stateDir, tErr)
 	} else {
 		a.tofuStore = ts
 	}

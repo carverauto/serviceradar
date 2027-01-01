@@ -9,6 +9,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   alias ServiceRadar.NetworkConfig.Capture
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.Diff
+  alias ServiceRadar.NetworkConfig.Downparser
   alias ServiceRadar.NetworkConfig.InterfaceFact
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Stanza
@@ -53,39 +54,85 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
     end
   end
 
-  @spec reconcile_stanzas(Revision.t(), map(), DateTime.t(), map()) ::
-          {:ok, Revision.t()} | {:error, term()}
-  def reconcile_stanzas(%Revision{} = revision, %{stanzas: []}, _now, _actor), do: {:ok, revision}
-
-  def reconcile_stanzas(%Revision{} = revision, parsed, now, actor) do
+  @spec reconcile_stanzas(Revision.t(), String.t(), map(), DateTime.t(), map()) ::
+          {:ok, Revision.t(), [Stanza.t()]} | {:error, term()}
+  def reconcile_stanzas(%Revision{} = revision, incoming_body, parsed, now, actor) do
     with {:ok, stored_stanzas} <- Stanza.list_by_revision(revision.id, actor: actor) do
-      existing_keys =
-        MapSet.new(stored_stanzas, fn s ->
-          {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
-        end)
+      cond do
+        stored_stanzas != [] and revision.stanza_count == length(stored_stanzas) ->
+          {:ok, revision, stored_stanzas}
 
-      missing =
-        Enum.reject(parsed.stanzas, fn s ->
-          key = {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
-          MapSet.member?(existing_keys, key)
-        end)
+        parsed.stanzas == [] and stored_stanzas == [] ->
+          {:ok, revision, []}
 
-      if missing != [] or revision.stanza_count != length(parsed.stanzas) do
-        with :ok <- persist_stanzas(revision, missing, actor) do
-          Revision.reconcile_v2(
-            revision,
-            %{
-              last_verified_at: now,
-              stanza_count: length(parsed.stanzas),
-              vendor_syntax: parsed.vendor_syntax,
-              parser_version: parsed.parser_version
-            },
-            actor: actor
-          )
-        end
-      else
-        {:ok, revision}
+        true ->
+          with {:ok, source} <- canonical_stanzas_for_revision(revision, incoming_body, parsed) do
+            persist_and_reload_stanzas(revision, stored_stanzas, source, now, actor)
+          end
       end
+    end
+  end
+
+  defp canonical_stanzas_for_revision(%Revision{body: body}, incoming_body, parsed)
+       when body == incoming_body do
+    {:ok, parsed}
+  end
+
+  defp canonical_stanzas_for_revision(
+         %Revision{body: body, vendor_syntax: vendor},
+         _incoming,
+         parsed
+       ) do
+    if parsed.stanzas == [] do
+      {:ok, parsed}
+    else
+      hint = if is_binary(vendor) and vendor != "unknown", do: vendor
+
+      case Downparser.parse_v2(body, hint) do
+        {:ok, out} ->
+          {:ok,
+           %{
+             stanzas: out.stanzas,
+             vendor_syntax: out.vendor_syntax,
+             parser_version: out.parser_version
+           }}
+
+        {:error, reason} ->
+          {:error, {:parse_failed, reason}}
+      end
+    end
+  end
+
+  defp persist_and_reload_stanzas(revision, stored_stanzas, source, now, actor) do
+    existing_keys =
+      MapSet.new(stored_stanzas, fn s ->
+        {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
+      end)
+
+    missing =
+      Enum.reject(source.stanzas, fn s ->
+        key = {s.stanza_kind, s.parent_stanza_key || "", s.stanza_key}
+        MapSet.member?(existing_keys, key)
+      end)
+
+    if missing != [] or revision.stanza_count != length(source.stanzas) do
+      with :ok <- persist_stanzas(revision, missing, actor),
+           {:ok, updated_rev} <-
+             Revision.reconcile_v2(
+               revision,
+               %{
+                 last_verified_at: now,
+                 stanza_count: length(source.stanzas),
+                 vendor_syntax: source.vendor_syntax,
+                 parser_version: source.parser_version
+               },
+               actor: actor
+             ),
+           {:ok, final_stanzas} <- Stanza.list_by_revision(updated_rev.id, actor: actor) do
+        {:ok, updated_rev, final_stanzas}
+      end
+    else
+      {:ok, revision, stored_stanzas}
     end
   end
 

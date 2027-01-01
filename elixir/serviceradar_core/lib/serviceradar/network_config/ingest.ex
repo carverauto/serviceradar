@@ -106,7 +106,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   defp run_tx(return_id, attrs, device_uid, kind, body, now, parsed, evaluate_compliance?, actor) do
     case Persistence.existing_capture_for_return(return_id, actor) do
       {:ok, %Revision{} = existing} ->
-        reconcile_replayed_capture_tx(existing, parsed, now, evaluate_compliance?, actor)
+        reconcile_replayed_capture_tx(existing, body, parsed, now, evaluate_compliance?, actor)
 
       {:error, reason} ->
         Repo.rollback(reason)
@@ -120,6 +120,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
                 attrs,
                 device_uid,
                 kind,
+                body,
                 now,
                 parsed,
                 evaluate_compliance?,
@@ -145,13 +146,14 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp reconcile_replayed_capture_tx(existing, parsed, now, evaluate_compliance?, actor) do
-    with {:ok, reconciled} <- Persistence.reconcile_stanzas(existing, parsed, now, actor),
+  defp reconcile_replayed_capture_tx(existing, body, parsed, now, evaluate_compliance?, actor) do
+    with {:ok, reconciled, stanzas} <-
+           Persistence.reconcile_stanzas(existing, body, parsed, now, actor),
          :ok <-
            Persistence.maybe_evaluate_compliance(
              evaluate_compliance?,
              reconciled,
-             parsed.stanzas,
+             stanzas,
              now,
              actor
            ),
@@ -176,6 +178,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          attrs,
          device_uid,
          kind,
+         body,
          now,
          parsed,
          evaluate_compliance?,
@@ -183,12 +186,13 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
        ) do
     with {:ok, verified} <-
            Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
-         {:ok, reconciled} <- Persistence.reconcile_stanzas(verified, parsed, now, actor),
+         {:ok, reconciled, stanzas} <-
+           Persistence.reconcile_stanzas(verified, body, parsed, now, actor),
          :ok <-
            Persistence.maybe_evaluate_compliance(
              evaluate_compliance?,
              reconciled,
-             parsed.stanzas,
+             stanzas,
              now,
              actor
            ),
@@ -250,12 +254,13 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          action = resume_action(stored_facts, parsed.facts),
          {:ok, revision} <-
            Persistence.persist_missing_facts(revision, stored_facts, parsed.facts, action, actor),
-         {:ok, revision} <- Persistence.reconcile_stanzas(revision, parsed, now, actor),
+         {:ok, revision, stanzas} <-
+           Persistence.reconcile_stanzas(revision, body, parsed, now, actor),
          :ok <-
            Persistence.maybe_evaluate_compliance(
              evaluate_compliance?,
              revision,
-             parsed.stanzas,
+             stanzas,
              now,
              actor
            ),

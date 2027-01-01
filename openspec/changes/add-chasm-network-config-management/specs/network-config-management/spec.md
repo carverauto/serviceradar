@@ -79,7 +79,7 @@ Core SHALL compare the union of `(stanza_kind, parent_stanza_key, stanza_key)` i
 - **THEN** the missing identity is marked `removed` and its previous hash remains available
 
 ### Requirement: RBAC-Gated Verbatim Configuration Access and Fleet Search
-All NCM configuration reads, diffs, restores, diagnostics, script executions, and `pg_textsearch` BM25 fleet searches SHALL enforce explicit RBAC permissions (`ncm.configs.view`, `ncm.diagnostics.run`, `ncm.scripts.execute`, `ncm.configs.restore`) rather than scrubbing stored backup bodies.
+All NCM configuration reads, diffs, restores, diagnostics, script executions, and `pg_textsearch` BM25 fleet searches SHALL enforce explicit RBAC permissions (`ncm.configs.view`, `ncm.diagnostics.run`, `ncm.scripts.execute`, `ncm.configs.restore`) while preserving stored verbatim `body` columns and applying secret scrubbing exclusively to the searchable index projection (`body_searchable` / `body_tsv`) and execution traces.
 Raw `body` MUST remain marked `sensitive? true` so `inspect/1` and AshAdmin redact it from logs and debug output.
 
 #### Scenario: Unauthorized caller cannot read or search verbatim backups

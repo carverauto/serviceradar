@@ -1,11 +1,12 @@
 defmodule ServiceRadar.NetworkConfig.Search do
   @moduledoc """
-  RBAC-gated fleet configuration search over verbatim `body` columns in
-  `platform.network_config_revisions` and `platform.network_config_stanzas`.
+  RBAC-gated fleet configuration search over secret-scrubbed `body_searchable`
+  projections in `platform.network_config_revisions` and
+  `platform.network_config_stanzas` (while stored `body` remains verbatim).
 
   Uses `pg_textsearch` BM25 (`text_config = 'simple'`) when preloaded and
-  automatically falls back to `ts_rank_cd` over generated `tsvector('simple', body)`
-  GIN indexes plus `pg_trgm` substring matching. Callers MUST hold
+  automatically falls back to `ts_rank_cd` over generated `tsvector` GIN
+  indexes plus `pg_trgm` substring matching. Callers MUST hold
   `ncm.configs.view` (enforced by `authorize_view/1`).
   """
 
@@ -16,6 +17,7 @@ defmodule ServiceRadar.NetworkConfig.Search do
 
   @rev_bm25_index "network_config_revisions_body_bm25"
   @stanza_bm25_index "network_config_stanzas_body_bm25"
+  @max_limit 500
   @preloaded "current_setting('pg_textsearch.library_version', true) IS NOT NULL"
 
   @ensure_sql """
@@ -29,9 +31,9 @@ defmodule ServiceRadar.NetworkConfig.Search do
 
     IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_textsearch') THEN
       CREATE INDEX IF NOT EXISTS #{@rev_bm25_index}
-        ON platform.network_config_revisions USING bm25 (body) WITH (text_config = 'simple');
+        ON platform.network_config_revisions USING bm25 (body_searchable) WITH (text_config = 'simple');
       CREATE INDEX IF NOT EXISTS #{@stanza_bm25_index}
-        ON platform.network_config_stanzas USING bm25 (body) WITH (text_config = 'simple');
+        ON platform.network_config_stanzas USING bm25 (body_searchable) WITH (text_config = 'simple');
     END IF;
   EXCEPTION
     WHEN OTHERS THEN
@@ -79,7 +81,7 @@ defmodule ServiceRadar.NetworkConfig.Search do
         {:ok, []}
       else
         scope = Keyword.get(opts, :target, :stanzas)
-        limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(200)
+        limit = opts |> Keyword.get(:limit, 50) |> max(1) |> min(@max_limit)
         stanza_kind = Keyword.get(opts, :stanza_kind)
         device_uid = Keyword.get(opts, :device_uid)
 
@@ -112,11 +114,11 @@ defmodule ServiceRadar.NetworkConfig.Search do
       :bm25 ->
         sql = """
         SELECT id::text, device_uid, config_kind, vendor_syntax, content_hash,
-               retrieved_at, (body <@> to_bm25query($1, 'platform.#{@rev_bm25_index}'))::float8 AS score,
-               left(body, 2000) AS snippet
+               retrieved_at, (body_searchable <@> to_bm25query($1, 'platform.#{@rev_bm25_index}'))::float8 AS score,
+               left(body_searchable, 2000) AS snippet
         FROM platform.network_config_revisions
         WHERE ($2::text IS NULL OR device_uid = $2)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $3 ESCAPE '\\')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body_searchable ILIKE $3 ESCAPE '\\')
         ORDER BY score ASC, retrieved_at DESC
         LIMIT $4
         """
@@ -127,10 +129,10 @@ defmodule ServiceRadar.NetworkConfig.Search do
         sql = """
         SELECT id::text, device_uid, config_kind, vendor_syntax, content_hash,
                retrieved_at, ts_rank_cd(body_tsv, plainto_tsquery('simple', $1))::float8 AS score,
-               left(body, 2000) AS snippet
+               left(body_searchable, 2000) AS snippet
         FROM platform.network_config_revisions
         WHERE ($2::text IS NULL OR device_uid = $2)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $3 ESCAPE '\\')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body_searchable ILIKE $3 ESCAPE '\\')
         ORDER BY score DESC, retrieved_at DESC
         LIMIT $4
         """
@@ -147,12 +149,12 @@ defmodule ServiceRadar.NetworkConfig.Search do
         sql = """
         SELECT id::text, revision_id::text, device_uid, stanza_kind, stanza_key,
                parent_stanza_key, line_start, line_end, body_hash,
-               (body <@> to_bm25query($1, 'platform.#{@stanza_bm25_index}'))::float8 AS score,
-               left(body, 2000) AS snippet
+               (body_searchable <@> to_bm25query($1, 'platform.#{@stanza_bm25_index}'))::float8 AS score,
+               left(body_searchable, 2000) AS snippet
         FROM platform.network_config_stanzas
         WHERE ($2::text IS NULL OR stanza_kind = $2)
           AND ($3::text IS NULL OR device_uid = $3)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $4 ESCAPE '\\')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body_searchable ILIKE $4 ESCAPE '\\')
         ORDER BY score ASC, device_uid ASC
         LIMIT $5
         """
@@ -164,11 +166,11 @@ defmodule ServiceRadar.NetworkConfig.Search do
         SELECT id::text, revision_id::text, device_uid, stanza_kind, stanza_key,
                parent_stanza_key, line_start, line_end, body_hash,
                ts_rank_cd(body_tsv, plainto_tsquery('simple', $1))::float8 AS score,
-               left(body, 2000) AS snippet
+               left(body_searchable, 2000) AS snippet
         FROM platform.network_config_stanzas
         WHERE ($2::text IS NULL OR stanza_kind = $2)
           AND ($3::text IS NULL OR device_uid = $3)
-          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body ILIKE $4 ESCAPE '\\')
+          AND (body_tsv @@ plainto_tsquery('simple', $1) OR body_searchable ILIKE $4 ESCAPE '\\')
         ORDER BY score DESC, device_uid ASC
         LIMIT $5
         """

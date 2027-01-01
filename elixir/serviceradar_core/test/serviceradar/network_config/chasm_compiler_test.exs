@@ -145,6 +145,62 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
                %{}
              )
 
+    for bad_ios <- [
+          "show version | bash id",
+          "show version | tee flash:out",
+          "show version | format raw",
+          "show version && reload",
+          "show running-config | "
+        ] do
+      assert {:error, _} = ChasmCompiler.compile_diagnostic(bad_ios, [], "cisco_ios", %{})
+    end
+
+    assert {:ok, _} =
+             ChasmCompiler.compile_diagnostic(
+               "show running-config | include hostname",
+               [],
+               "cisco_ios",
+               %{}
+             )
+
+    assert {:ok, _} =
+             ChasmCompiler.compile_diagnostic(
+               "show configuration | display set | no-more",
+               [],
+               "juniper_junos",
+               %{}
+             )
+
+    assert {:error, _} =
+             ChasmCompiler.compile_diagnostic(
+               "show configuration | save /var/tmp/out",
+               [],
+               "juniper_junos",
+               %{}
+             )
+
+    assert {:ok, _} =
+             ChasmCompiler.compile_diagnostic(
+               "/ip address print detail where disabled=no",
+               [],
+               "mikrotik_routeros",
+               %{}
+             )
+
+    assert {:ok, _} =
+             ChasmCompiler.compile_diagnostic("/export compact", [], "mikrotik_routeros", %{})
+
+    for bad_ros <- [
+          "/system script run print",
+          "/interface ethernet disable ether1 print",
+          "/ip address print file=dump",
+          "/ip address print [ /system reboot ]",
+          "/export file=backup"
+        ] do
+      assert {:error, _} =
+               ChasmCompiler.compile_diagnostic(bad_ros, [], "mikrotik_routeros", %{})
+    end
+
     assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "nokia_srl", %{})
     assert {:error, _} = ChasmCompiler.compile_script("hostname r1", [], "unknown_vendor", %{})
   end
@@ -204,5 +260,11 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
                "mikrotik_routeros",
                "/system identity set name=edge01\n"
              )
+
+    oversized_junos =
+      "system {\n" <> Base.encode64(:crypto.strong_rand_bytes(60_000)) <> "\n}\n"
+
+    assert {:error, {:restore_payload_too_large, _}} =
+             ChasmCompiler.validate_restore("juniper_junos", oversized_junos)
   end
 end

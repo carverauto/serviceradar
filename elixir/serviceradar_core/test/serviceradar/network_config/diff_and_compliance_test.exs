@@ -451,7 +451,14 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert next_prev == curr
     assert next_curr != curr
 
-    configured = EnvelopeKey.configure_params("agent-01", "inst-01", %{}, t0)
+    configured =
+      EnvelopeKey.configure_params(
+        "agent-01",
+        "inst-01",
+        %{"envelope_key_b64" => Base.encode64(:binary.copy(<<0xAA>>, 32))},
+        t0
+      )
+
     assert configured["envelope_key_b64"] == curr
     assert configured["previous_envelope_key_b64"] == prev
   end

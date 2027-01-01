@@ -3,6 +3,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
   alias ServiceRadar.Edge.AddonReturn
   alias ServiceRadar.NetworkConfig.RelayConsumer
+  alias ServiceRadar.NetworkConfig.RelayReassembler
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
 
   test "reassembles chunked relay frames, preserves ack handles until final chunk, and verifies SHA-256 and byte length" do
@@ -71,6 +72,57 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
              RelayConsumer.ingest_chunk(%{}, Map.put(base, "total_chunks", 2049),
                ack_handle: "r4"
              )
+
+    assert {:error, :invalid_total_sha256} =
+             RelayReassembler.validate_chunk(Map.put(base, "total_sha256", 12_345))
+
+    assert {%{}, []} =
+             RelayReassembler.maybe_evict_for_budget(
+               %{},
+               Map.put(base, "total_sha256", 12_345),
+               nil
+             )
+  end
+
+  test "relay reassembler evicts stale assemblies and reclaims poll headroom at full buffer" do
+    now = System.monotonic_time(:millisecond)
+    stale_mono = now - RelayReassembler.stale_assembly_ms() - 1_000
+
+    stale_entry = %{
+      handles: %{0 => "stale-0", 1 => "stale-1"},
+      released_handles: [],
+      inserted_mono: stale_mono,
+      last_activity_mono: stale_mono
+    }
+
+    fresh_entry = %{
+      handles: %{0 => "fresh-0"},
+      released_handles: [],
+      inserted_mono: now,
+      last_activity_mono: now
+    }
+
+    chunks = %{"stale" => stale_entry, "fresh" => fresh_entry}
+    assert {kept, ["stale-0", "stale-1"]} = RelayReassembler.evict_stale(chunks, now)
+    assert Map.keys(kept) == ["fresh"]
+
+    full_handles = Map.new(0..(RelayReassembler.max_buffered_frames() - 1), &{&1, "h-#{&1}"})
+
+    full_chunks = %{
+      "full" => %{
+        handles: full_handles,
+        released_handles: [],
+        inserted_mono: now,
+        last_activity_mono: now
+      }
+    }
+
+    assert {after_evict, evicted} = RelayReassembler.evict_for_poll_room(full_chunks, 64)
+
+    assert RelayReassembler.buffered_frame_count(after_evict) <=
+             RelayReassembler.max_buffered_frames() - 64
+
+    assert length(evicted) == RelayReassembler.max_buffered_frames()
   end
 
   test "relay consumer window supports concurrent large results and releases superseded duplicate ack handles" do

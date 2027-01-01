@@ -65,33 +65,20 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 	if cfg.KnownHosts == nil {
 		cfg.KnownHosts = map[string]string{}
 	}
-	if cfg.StateDir == "" {
-		cfg.StateDir = defaultConfig().StateDir
-	}
 
 	var recovered []executionResult
 	var recoveredJournal *executionJournal
 	a.mu.Lock()
 	prevCfg := a.cfg.Load()
-	prevDir := prevCfg.StateDir
 	priorEnvelope := prevCfg.EnvelopeKeyB64
 	prevRetained := prevCfg.retainedEnvelopeKeys
 
-	if a.journal != nil && cfg.StateDir != prevDir {
-		a.mu.Unlock()
-		return addon.ConfigureResult{
-			ConfigHash: hash,
-			Accepted:   false,
-			Error:      "state_dir_immutable_after_journal_open",
-		}, nil
-	}
-
 	if a.journal == nil || a.journalErr != nil {
-		j, pendingResults, err := openExecutionJournal(cfg.StateDir)
+		j, pendingResults, err := openExecutionJournal(a.stateDir)
 		if err != nil {
 			a.journalErr = err
 			a.mu.Unlock()
-			log.Printf("ncm-chasm: configure rejected; durable journal error at %q: %v", cfg.StateDir, err)
+			log.Printf("ncm-chasm: configure rejected; durable journal error at %q: %v", a.stateDir, err)
 			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
 		}
 		a.journal = j
@@ -101,11 +88,11 @@ func (a *ncmAddon) Configure(_ context.Context, configJSON []byte) (addon.Config
 	}
 
 	if a.tofuStore == nil || a.tofuErr != nil {
-		ts, err := openTofuHostStore(cfg.StateDir)
+		ts, err := openTofuHostStore(a.stateDir)
 		if err != nil {
 			a.tofuErr = err
 			a.mu.Unlock()
-			log.Printf("ncm-chasm: configure rejected; durable TOFU store error at %q: %v", cfg.StateDir, err)
+			log.Printf("ncm-chasm: configure rejected; durable TOFU store error at %q: %v", a.stateDir, err)
 			return addon.ConfigureResult{ConfigHash: hash, Accepted: false, Error: err.Error()}, nil
 		}
 		a.tofuStore = ts

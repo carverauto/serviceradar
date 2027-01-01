@@ -37,11 +37,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
     changeset
     |> Ash.Changeset.force_change_attribute(:next_run_at, next_at)
-    |> Ash.Changeset.after_action(fn _cs, target ->
-      case drive_target(target) do
-        {:ok, updated} -> {:ok, updated}
-        {:error, _reason} -> {:ok, target}
-      end
+    |> Ash.Changeset.after_transaction(fn
+      _cs, {:ok, target} ->
+        case drive_target(target) do
+          {:ok, updated} -> {:ok, updated}
+          {:error, _reason} -> {:ok, target}
+        end
+
+      _cs, {:error, reason} ->
+        {:error, reason}
     end)
   end
 

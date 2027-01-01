@@ -18,7 +18,9 @@ over SSH. In Credentials, bind an SSH credential to the target using an NCM
 credential rule. Core configures the add-on through the agent.
 
 Grant `ncm.configs.view` only to operators trusted with device secrets.
-Backups retain those secrets verbatim, so searches and diffs can expose them.
+Backups retain those secrets verbatim for rollback fidelity, so revision views
+and diffs can expose them, while searchable indexes and search snippets scrub
+embedded secrets.
 To request a capture, grant `ncm.diagnostics.run` and select **Backup Now** on
 the device's Configs page.
 

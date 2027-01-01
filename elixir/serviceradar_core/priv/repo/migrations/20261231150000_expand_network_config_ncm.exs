@@ -7,13 +7,77 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
 
   Stored configuration bodies stay 100% verbatim in both
   `platform.network_config_revisions.body` and
-  `platform.network_config_stanzas.body` (no scrubbed `body_searchable` column).
-  Access is enforced via explicit RBAC permissions.
+  `platform.network_config_stanzas.body` so rollbacks preserve full fidelity.
+  Secret scrubbing is applied exclusively to the generated `body_searchable`
+  and `body_tsv` search projections. Access is enforced via explicit RBAC
+  permissions.
   """
   use Ecto.Migration
 
   def up do
     schema = prefix() || "platform"
+
+    execute("""
+    CREATE OR REPLACE FUNCTION #{schema}.ncm_scrub_searchable(input text)
+    RETURNS text
+    LANGUAGE sql
+    IMMUTABLE
+    STRICT
+    AS $fn$
+      SELECT
+        regexp_replace(
+          regexp_replace(
+            regexp_replace(
+              regexp_replace(
+                regexp_replace(
+                  regexp_replace(
+                    regexp_replace(
+                      regexp_replace(
+                        regexp_replace(
+                          regexp_replace(
+                            input,
+                            '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+                            '<redacted>',
+                            'g'
+                          ),
+                          '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                          '\\1<redacted>',
+                          'gin'
+                        ),
+                        '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                        '\\1<redacted>',
+                        'gin'
+                      ),
+                      '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
+                      '\\1<redacted>',
+                      'gin'
+                    ),
+                    '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                    '\\1<redacted>',
+                    'gin'
+                  ),
+                  '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
+                  '\\1<redacted>',
+                  'gin'
+                ),
+                '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\\{)',
+                '\\1<redacted>',
+                'gin'
+              ),
+              '(\\y(?:encrypted-password|plaintext-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+              '\\1<redacted>',
+              'gin'
+            ),
+            '(\\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+            '\\1<redacted>',
+            'gin'
+          ),
+          '(\\y(?:password|secret|passphrase|pre-shared-key|wpa-pre-shared-key|wpa2-pre-shared-key|authentication-password|encryption-password)=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+          '\\1<redacted>',
+          'gin'
+        );
+    $fn$;
+    """)
 
     execute("DROP INDEX IF EXISTS #{schema}.network_config_revisions_device_hash_uidx")
 
@@ -31,10 +95,20 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = '#{schema}'
           AND table_name = 'network_config_revisions'
+          AND column_name = 'body_searchable'
+      ) THEN
+        ALTER TABLE #{schema}.network_config_revisions
+          ADD COLUMN body_searchable text GENERATED ALWAYS AS (#{schema}.ncm_scrub_searchable(body)) STORED;
+      END IF;
+
+      IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = '#{schema}'
+          AND table_name = 'network_config_revisions'
           AND column_name = 'body_tsv'
       ) THEN
         ALTER TABLE #{schema}.network_config_revisions
-          ADD COLUMN body_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(body, 262144))) STORED;
+          ADD COLUMN body_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(#{schema}.ncm_scrub_searchable(body), 262144))) STORED;
       END IF;
     END
     $$;
@@ -97,7 +171,8 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
       line_end           integer NOT NULL,
       body_hash          text NOT NULL,
       body               text NOT NULL,
-      body_tsv           tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(body, 262144))) STORED,
+      body_searchable    text GENERATED ALWAYS AS (#{schema}.ncm_scrub_searchable(body)) STORED,
+      body_tsv           tsvector GENERATED ALWAYS AS (to_tsvector('simple', left(#{schema}.ncm_scrub_searchable(body), 262144))) STORED,
       facts              jsonb NOT NULL DEFAULT '{}'::jsonb,
       inserted_at        timestamptz NOT NULL DEFAULT now(),
       updated_at         timestamptz NOT NULL DEFAULT now()
@@ -332,12 +407,12 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
 
       IF trgm_schema IS NOT NULL THEN
         EXECUTE format(
-          'CREATE INDEX IF NOT EXISTS network_config_revisions_body_trgm_idx ON %I.network_config_revisions USING gin (body %I.gin_trgm_ops)',
+          'CREATE INDEX IF NOT EXISTS network_config_revisions_body_trgm_idx ON %I.network_config_revisions USING gin (body_searchable %I.gin_trgm_ops)',
           '#{schema}',
           trgm_schema
         );
         EXECUTE format(
-          'CREATE INDEX IF NOT EXISTS network_config_stanzas_body_trgm_idx ON %I.network_config_stanzas USING gin (body %I.gin_trgm_ops)',
+          'CREATE INDEX IF NOT EXISTS network_config_stanzas_body_trgm_idx ON %I.network_config_stanzas USING gin (body_searchable %I.gin_trgm_ops)',
           '#{schema}',
           trgm_schema
         );
@@ -357,9 +432,9 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
 
       IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_textsearch') THEN
         CREATE INDEX IF NOT EXISTS network_config_revisions_body_bm25
-          ON #{schema}.network_config_revisions USING bm25 (body) WITH (text_config = 'simple');
+          ON #{schema}.network_config_revisions USING bm25 (body_searchable) WITH (text_config = 'simple');
         CREATE INDEX IF NOT EXISTS network_config_stanzas_body_bm25
-          ON #{schema}.network_config_stanzas USING bm25 (body) WITH (text_config = 'simple');
+          ON #{schema}.network_config_stanzas USING bm25 (body_searchable) WITH (text_config = 'simple');
       END IF;
     EXCEPTION
       WHEN OTHERS THEN

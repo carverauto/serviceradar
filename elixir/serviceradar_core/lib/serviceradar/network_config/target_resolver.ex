@@ -163,14 +163,10 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
   defp assignment_payload(%AddonAssignment{} = assignment) do
     instance_id = to_string(assignment.id)
 
-    envelope_key_b64 =
-      non_blank(get_in(assignment.params || %{}, ["envelope_key_b64"])) ||
-        EnvelopeKey.current_key_b64(assignment.agent_uid, instance_id)
-
     %{
       agent_id: assignment.agent_uid,
       addon_instance: instance_id,
-      envelope_key_b64: envelope_key_b64
+      envelope_key_b64: EnvelopeKey.current_key_b64(assignment.agent_uid, instance_id)
     }
   end
 

@@ -36,21 +36,6 @@
         "type": "string"
       },
       "default": {}
-    },
-    "envelope_key_b64": {
-      "type": "string",
-      "title": "Ephemeral return-envelope key (base64)",
-      "description": "Base64-encoded 32-byte AES-256-GCM key delivered over Configure RPC for in-memory unsealing of scoped record-return secrets."
-    },
-    "previous_envelope_key_b64": {
-      "type": "string",
-      "title": "Previous return-envelope key (base64)",
-      "description": "Base64-encoded 32-byte AES-256-GCM key retained across key rotation to unseal in-flight record-return commands."
-    },
-    "state_dir": {
-      "type": "string",
-      "title": "Durable admission journal directory",
-      "description": "Local directory for non-secret return_id deduplication and relay recovery state."
     }
   }
 }

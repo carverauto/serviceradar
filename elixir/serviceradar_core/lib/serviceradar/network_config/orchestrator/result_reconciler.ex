@@ -205,14 +205,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
           1
         )
 
-      meta =
-        target.metadata
-        |> Kernel.||(%{})
-        |> Map.delete("dispatched_return_id")
-        |> Map.delete("attempt_deadline_at")
-        |> Map.put("expected_operation", "backup")
-        |> Map.put("verify_rollback", true)
-        |> Map.put("phase_attempt", 0)
+      meta = TargetLifecycle.reset_phase_metadata(target, "backup", %{"verify_rollback" => true})
 
       with {:ok, updated} <-
              NcmExecutionTarget.begin_rollback_verify(
@@ -295,44 +288,59 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
       with {:ok, _} <-
              NcmExecutionTarget.fail(
                target,
-               %{last_error: "execution #{execution.state}", redacted_trace: trace},
+               %{
+                 pre_revision_id: rev_id,
+                 last_error: "execution #{execution.state}",
+                 redacted_trace: trace
+               },
                actor: actor
              ) do
         :ok
       end
     else
-      next_return =
-        TargetLifecycle.deterministic_return_id(
-          target.execution_id,
-          target.device_uid,
-          :executing,
-          1
-        )
+      case TargetLifecycle.validate_pre_backup_for_rollback(execution, target, rev_id, actor) do
+        :ok ->
+          next_return =
+            TargetLifecycle.deterministic_return_id(
+              target.execution_id,
+              target.device_uid,
+              :executing,
+              1
+            )
 
-      meta =
-        target.metadata
-        |> Kernel.||(%{})
-        |> Map.delete("dispatched_return_id")
-        |> Map.delete("attempt_deadline_at")
-        |> Map.put(
-          "expected_operation",
-          TargetLifecycle.expected_operation_for(execution.kind, :executing)
-        )
-        |> Map.put("phase_attempt", 0)
+          meta =
+            TargetLifecycle.reset_phase_metadata(
+              target,
+              TargetLifecycle.expected_operation_for(execution.kind, :executing)
+            )
 
-      with {:ok, updated} <-
-             NcmExecutionTarget.begin_executing(
-               target,
-               %{
-                 pre_revision_id: rev_id,
-                 return_id: next_return,
-                 attempt_count: target.attempt_count + 1,
-                 next_run_at: DateTime.utc_now(),
-                 metadata: meta
-               },
-               actor: actor
-             ) do
-        dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
+          with {:ok, updated} <-
+                 NcmExecutionTarget.begin_executing(
+                   target,
+                   %{
+                     pre_revision_id: rev_id,
+                     return_id: next_return,
+                     attempt_count: target.attempt_count + 1,
+                     next_run_at: DateTime.utc_now(),
+                     metadata: meta
+                   },
+                   actor: actor
+                 ) do
+            dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
+          end
+
+        {:error, {:rollback_ineligible, reason}} ->
+          with {:ok, _} <-
+                 NcmExecutionTarget.fail(
+                   target,
+                   %{pre_revision_id: rev_id, last_error: inspect(reason), redacted_trace: trace},
+                   actor: actor
+                 ) do
+            TargetLifecycle.maybe_finalize_execution(execution.id, actor, opts)
+          end
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
@@ -390,13 +398,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
             1
           )
 
-        meta =
-          target.metadata
-          |> Kernel.||(%{})
-          |> Map.delete("dispatched_return_id")
-          |> Map.delete("attempt_deadline_at")
-          |> Map.put("expected_operation", "backup")
-          |> Map.put("phase_attempt", 0)
+        meta = TargetLifecycle.reset_phase_metadata(target, "backup")
 
         with {:ok, updated} <-
                NcmExecutionTarget.begin_post_backup(
@@ -467,13 +469,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
       )
 
     meta =
-      target.metadata
-      |> Kernel.||(%{})
-      |> Map.delete("dispatched_return_id")
-      |> Map.delete("attempt_deadline_at")
-      |> Map.delete("verify_rollback")
-      |> Map.put("expected_operation", "rollback")
-      |> Map.put("phase_attempt", 0)
+      target |> TargetLifecycle.reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
 
     with {:ok, rolling} <-
            NcmExecutionTarget.begin_rollback(

@@ -8,13 +8,39 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   alias Ash.Error.Invalid
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Revision
 
   @terminal_target_states [:completed, :failed, :rolled_back, :rollback_failed]
   @canary_failure_states [:failed, :rolled_back, :rollback_failed]
   @in_flight_states [:pre_backup, :executing, :post_backup, :verifying, :rolling_back]
+  @dispatch_states [:pre_backup, :executing, :post_backup, :rolling_back]
   @dispatch_grace_seconds 60
+
+  @permanent_atom_errors MapSet.new(~w(
+                           no_ncm_addon_assignment missing_target_agent no_matching_credential_rule
+                           credential_rule_disabled credential_rule_scope_mismatch
+                           credential_rule_target_mismatch credential_rule_not_found
+                           missing_credential_username missing_credential_password
+                           missing_credential_private_key invalid_envelope_key payload_too_large
+                           plaintext_secrets_forbidden missing_address missing_return_id
+                           missing_template_snapshot invalid_secret_variables_json
+                           missing_restore_revision_id missing_script_id missing_diagnostic_id
+                           rollback_requires_pre_backup
+                         )a)
+
+  @permanent_tuple_tags MapSet.new(~w(
+                          secret_variables_decrypt_failed revision_device_mismatch
+                          revision_vendor_mismatch unexpected_stream unsupported_vendor_syntax
+                          unsupported_config_kind_for_vendor unsupported_restore_vendor
+                          restore_requires_staged_replace unsupported_restore_format
+                          restore_body_too_large restore_payload_too_large
+                          unsupported_auth_method unsupported_credential_provider
+                          credential_rule_purpose_mismatch credential_rule_port_not_allowed
+                          invalid_config_kind
+                        )a)
 
   def terminal_target_states, do: @terminal_target_states
   def canary_failure_states, do: @canary_failure_states
@@ -68,8 +94,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
 
       {:ok, %NcmExecutionTarget{} = target} ->
         case NcmExecution.get_by_id(target.execution_id, actor: actor) do
-          {:ok, %NcmExecution{state: :running}} when target.state in @in_flight_states ->
+          {:ok, %NcmExecution{state: :running}} when target.state in @dispatch_states ->
             :ok
+
+          {:ok, %NcmExecution{state: :running}} ->
+            :reject
 
           {:ok, %NcmExecution{state: exec_state}}
           when exec_state in [:cancelled, :failed, :completed] ->
@@ -77,7 +106,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
 
           {:ok, %NcmExecution{state: exec_state}}
           when exec_state in [:paused, :awaiting_approval, :pending] ->
-            :retry
+            requeue_paused_return(target, actor)
 
           {:error, %NotFound{}} ->
             :reject
@@ -294,6 +323,99 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
       end
     end
   end
+
+  def permanent_dispatch_error?(reason) when is_atom(reason),
+    do: MapSet.member?(@permanent_atom_errors, reason)
+
+  def permanent_dispatch_error?(reason) when is_tuple(reason) and tuple_size(reason) >= 2,
+    do: MapSet.member?(@permanent_tuple_tags, elem(reason, 0))
+
+  def permanent_dispatch_error?(errs) when is_list(errs), do: true
+  def permanent_dispatch_error?(_), do: false
+
+  def reset_phase_metadata(target, expected_op, extra \\ %{}) do
+    target.metadata
+    |> Kernel.||(%{})
+    |> Map.delete("dispatched_return_id")
+    |> Map.delete("attempt_deadline_at")
+    |> Map.merge(Map.merge(%{"expected_operation" => expected_op, "phase_attempt" => 0}, extra))
+  end
+
+  def validate_pre_backup_for_rollback(
+        %NcmExecution{kind: :script, rollback_on_failure: true},
+        target,
+        rev_id,
+        actor
+      ) do
+    case Revision.get_by_id(rev_id, actor: actor) do
+      {:ok, %Revision{body: body}} ->
+        case ChasmCompiler.validate_restore(target.vendor_syntax, body) do
+          :ok -> :ok
+          {:error, reason} -> {:error, {:rollback_ineligible, reason}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def validate_pre_backup_for_rollback(_execution, _target, _rev_id, _actor), do: :ok
+
+  def phase_for_return_id(%NcmExecutionTarget{
+        state: :rolling_back,
+        metadata: %{"verify_rollback" => true}
+      }),
+      do: :rollback_verify
+
+  def phase_for_return_id(%NcmExecutionTarget{state: state}), do: state
+
+  defp requeue_paused_return(%NcmExecutionTarget{state: state} = target, actor)
+       when state in @dispatch_states do
+    next_attempt = target.attempt_count + 1
+    phase = phase_for_return_id(target)
+
+    next_return_id =
+      deterministic_return_id(target.execution_id, target.device_uid, phase, next_attempt)
+
+    meta =
+      target.metadata
+      |> Kernel.||(%{})
+      |> Map.delete("dispatched_return_id")
+      |> Map.delete("attempt_deadline_at")
+      |> Map.put("phase_attempt", 0)
+
+    case NcmExecutionTarget.record_dispatch(
+           target,
+           %{
+             return_id: next_return_id,
+             attempt_count: next_attempt,
+             metadata: meta,
+             next_run_at: nil
+           },
+           actor: actor
+         ) do
+      {:ok, updated} ->
+        case NcmExecution.get_by_id(target.execution_id, actor: actor) do
+          {:ok, %NcmExecution{state: :running}} ->
+            _ =
+              NcmExecutionTarget.record_dispatch(
+                updated,
+                %{next_run_at: DateTime.utc_now()},
+                actor: actor
+              )
+
+          _ ->
+            :ok
+        end
+
+        :reject
+
+      {:error, _reason} ->
+        :retry
+    end
+  end
+
+  defp requeue_paused_return(_target, _actor), do: :reject
 
   defp wrap_ok({:ok, _}), do: :ok
   defp wrap_ok({:error, reason}), do: {:error, reason}

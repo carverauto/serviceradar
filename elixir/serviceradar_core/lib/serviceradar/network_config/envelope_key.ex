@@ -52,17 +52,11 @@ defmodule ServiceRadar.NetworkConfig.EnvelopeKey do
         unix_seconds \\ System.system_time(:second)
       )
       when is_binary(agent_id) and is_binary(assignment_id) and is_map(params) do
-    case non_blank(Map.get(params, "envelope_key_b64")) do
-      nil ->
-        {current, previous} = active_keys_b64(agent_id, assignment_id, unix_seconds)
+    {current, previous} = active_keys_b64(agent_id, assignment_id, unix_seconds)
 
-        params
-        |> Map.put("envelope_key_b64", current)
-        |> Map.put("previous_envelope_key_b64", previous)
-
-      _explicit ->
-        params
-    end
+    params
+    |> Map.put("envelope_key_b64", current)
+    |> Map.put("previous_envelope_key_b64", previous)
   end
 
   defp master_key_bytes do

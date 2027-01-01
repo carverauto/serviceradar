@@ -87,7 +87,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
       upsert? true
       upsert_identity :device_kind_content_hash
-      upsert_fields [:last_verified_at, :stanza_count, :vendor_syntax, :parser_version]
+      upsert_fields [:last_verified_at]
     end
 
     update :touch_verified do

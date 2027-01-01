@@ -176,14 +176,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
              command,
              Keyword.take(opts, [:publisher, :request, :timeout])
            ) do
-      NcmExecutionTarget.record_dispatch(
-        persisted,
-        %{
-          metadata: Map.put(meta, "dispatched_return_id", return_id),
-          next_run_at: attempt_deadline
-        },
-        actor: actor
-      )
+      record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor)
     else
       {:error, reason} ->
         handle_dispatch_error(fresh_execution, target, next_phase_attempt, reason, actor, opts)
@@ -198,7 +191,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       reason: inspect(reason)
     )
 
-    if permanent_dispatch_error?(reason) or next_phase_attempt >= @max_dispatch_attempts do
+    if TargetLifecycle.permanent_dispatch_error?(reason) or
+         next_phase_attempt >= @max_dispatch_attempts do
       TargetLifecycle.terminate_target_failure(
         fresh_execution,
         target,
@@ -255,44 +249,22 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     end
   end
 
-  defp permanent_dispatch_error?(reason) do
-    case reason do
-      :no_ncm_addon_assignment -> true
-      :missing_target_agent -> true
-      :no_matching_credential_rule -> true
-      :credential_rule_disabled -> true
-      :credential_rule_scope_mismatch -> true
-      :credential_rule_target_mismatch -> true
-      :credential_rule_not_found -> true
-      :missing_credential_username -> true
-      :missing_credential_password -> true
-      :missing_credential_private_key -> true
-      :invalid_envelope_key -> true
-      :payload_too_large -> true
-      :plaintext_secrets_forbidden -> true
-      :missing_address -> true
-      :missing_return_id -> true
-      :missing_template_snapshot -> true
-      :invalid_secret_variables_json -> true
-      :missing_restore_revision_id -> true
-      :missing_script_id -> true
-      :missing_diagnostic_id -> true
-      {:secret_variables_decrypt_failed, _} -> true
-      {:revision_device_mismatch, _, _} -> true
-      {:revision_vendor_mismatch, _, _} -> true
-      {:unexpected_stream, _} -> true
-      {:unsupported_vendor_syntax, _} -> true
-      {:unsupported_config_kind_for_vendor, _, _} -> true
-      {:unsupported_restore_vendor, _} -> true
-      {:restore_requires_staged_replace, _} -> true
-      {:unsupported_restore_format, _, _} -> true
-      {:unsupported_auth_method, _} -> true
-      {:unsupported_credential_provider, _} -> true
-      {:credential_rule_purpose_mismatch, _} -> true
-      {:credential_rule_port_not_allowed, _} -> true
-      {:invalid_config_kind, _} -> true
-      errs when is_list(errs) -> true
-      _ -> false
+  defp record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor) do
+    attrs = %{
+      metadata: Map.put(meta, "dispatched_return_id", return_id),
+      next_run_at: attempt_deadline
+    }
+
+    case NcmExecutionTarget.get_by_id(persisted.id, actor: actor) do
+      {:ok, %NcmExecutionTarget{return_id: ^return_id, state: state} = current}
+      when state == persisted.state ->
+        NcmExecutionTarget.record_dispatch(current, attrs, actor: actor)
+
+      {:ok, current} ->
+        {:ok, current}
+
+      {:error, _} ->
+        NcmExecutionTarget.record_dispatch(persisted, attrs, actor: actor)
     end
   end
 

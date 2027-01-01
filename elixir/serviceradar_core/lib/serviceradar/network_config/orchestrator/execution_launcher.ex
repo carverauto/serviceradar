@@ -200,27 +200,29 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
           _ -> script.rollback_on_failure
         end
 
-      normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
+      with :ok <- validate_script_rollback(rollback?, script, devices) do
+        normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
 
-      {:ok,
-       %{
-         variables: split.variables,
-         secret_variables: split.secret_variables,
-         approval_required?: approval?,
-         rollback_on_failure?: rollback?,
-         metadata: %{
-           "pre_backup" => script.pre_backup,
-           "post_backup" => script.post_backup,
-           "timeout_seconds" => script.timeout_seconds,
-           "template_snapshot" => %{
-             "name" => script.name,
-             "cli_template" => script.cli_template,
-             "variables" => script.variables,
-             "vendor_syntaxes" => normalized_syntaxes,
-             "timeout_seconds" => script.timeout_seconds
+        {:ok,
+         %{
+           variables: split.variables,
+           secret_variables: split.secret_variables,
+           approval_required?: approval?,
+           rollback_on_failure?: rollback?,
+           metadata: %{
+             "pre_backup" => script.pre_backup,
+             "post_backup" => script.post_backup,
+             "timeout_seconds" => script.timeout_seconds,
+             "template_snapshot" => %{
+               "name" => script.name,
+               "cli_template" => script.cli_template,
+               "variables" => script.variables,
+               "vendor_syntaxes" => normalized_syntaxes,
+               "timeout_seconds" => script.timeout_seconds
+             }
            }
-         }
-       }}
+         }}
+      end
     else
       false -> {:error, :missing_script_id}
       {:error, reason} -> {:error, reason}
@@ -297,6 +299,20 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
 
         true ->
           {:cont, :ok}
+      end
+    end)
+  end
+
+  defp validate_script_rollback(false, _script, _devices), do: :ok
+
+  defp validate_script_rollback(true, %Script{pre_backup: false}, _devices),
+    do: {:error, :rollback_requires_pre_backup}
+
+  defp validate_script_rollback(true, %Script{pre_backup: true}, devices) do
+    Enum.reduce_while(devices, :ok, fn dev, :ok ->
+      case ChasmCompiler.validate_restore_vendor(dev.vendor_syntax) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
   end

@@ -166,13 +166,13 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
 
         if let Some(rest) = cmd.strip_prefix("set interfaces ") {
             if let Some(idx) = rest.find(" description ") {
-                let val = rest[idx + " description ".len()..].trim().trim_matches('"');
+                let val = unquote_vendor_value(&rest[idx + " description ".len()..]);
                 if !val.is_empty() {
                     fact.description = Some(val.to_string());
                 }
             }
             if let Some(idx) = rest.find(" address ") {
-                let addr = rest[idx + " address ".len()..].trim();
+                let addr = first_unquoted_token(&rest[idx + " address ".len()..]);
                 if addr.contains(':') && fact.ipv6_prefix.is_none() {
                     fact.ipv6_prefix = parse_ipv6_prefix(addr);
                 } else if fact.ipv4_prefix.is_none() {
@@ -180,7 +180,7 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
                 }
             }
             if let Some(idx) = rest.find(" vlan-id ") {
-                fact.vlan = parse_vlan(rest[idx + " vlan-id ".len()..].trim());
+                fact.vlan = parse_vlan(first_unquoted_token(&rest[idx + " vlan-id ".len()..]));
             }
             if rest.ends_with(" disable") {
                 fact.shutdown = true;
@@ -204,7 +204,7 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
         } else if effective_cmd.eq_ignore_ascii_case("no shutdown") {
             fact.shutdown = false;
         } else if let Some(rest) = strip_ignore_case(effective_cmd, "description ") {
-            let desc = rest.trim().trim_matches('"');
+            let desc = unquote_vendor_value(rest);
             if !desc.is_empty() {
                 fact.description = Some(desc.to_string());
             }
@@ -235,7 +235,7 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             && (vendor == VendorSyntax::Vyos || in_inet || in_inet6)
             && let Some(rest) = strip_ignore_case(effective_cmd, "address ")
         {
-            let addr = rest.trim().trim_matches('"');
+            let addr = first_unquoted_token(rest);
             if in_inet6 || addr.contains(':') {
                 if fact.ipv6_prefix.is_none() {
                     fact.ipv6_prefix = parse_ipv6_prefix(addr);
@@ -247,7 +247,7 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             .or_else(|| strip_ignore_case(effective_cmd, "encapsulation dot1q "))
             .or_else(|| strip_ignore_case(effective_cmd, "vlan-id "))
         {
-            fact.vlan = parse_vlan(rest.trim());
+            fact.vlan = parse_vlan(first_unquoted_token(rest));
         }
 
         if opens_block {
@@ -256,4 +256,23 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
     }
 
     Some(fact)
+}
+
+fn unquote_vendor_value(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('\'') && trimmed.ends_with('\''))
+            || (trimmed.starts_with('"') && trimmed.ends_with('"')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    }
+}
+
+fn first_unquoted_token(raw: &str) -> &str {
+    raw.split_whitespace()
+        .next()
+        .map(unquote_vendor_value)
+        .unwrap_or("")
 }

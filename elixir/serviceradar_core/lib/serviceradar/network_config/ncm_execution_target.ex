@@ -178,7 +178,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     end
 
     update :record_dispatch do
-      accept [:metadata, :next_run_at]
+      accept [:return_id, :attempt_count, :metadata, :next_run_at]
     end
 
     update :begin_rollback_verify do
@@ -243,7 +243,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :fail do
       require_atomic? false
-      accept [:last_error, :redacted_trace, :metadata]
+      accept [:pre_revision_id, :last_error, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:failed)

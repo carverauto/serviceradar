@@ -68,7 +68,6 @@ func testConfigWithKey(t *testing.T) (ncmConfig, []byte) {
 	key, keyB64 := testEnvelopeKey()
 	cfg := defaultConfig()
 	cfg.EnvelopeKeyB64 = keyB64
-	cfg.StateDir = t.TempDir()
 	return cfg, key
 }
 
@@ -520,7 +519,7 @@ func TestDurableAdmissionDeduplicatesRedeliveryAndRecoversInterruptedAttempt(t *
 	})
 
 	a := newNCMAddonWithStateDir(exec, stateDir)
-	cfgBytes, _ := json.Marshal(map[string]any{"envelope_key_b64": keyB64, "state_dir": stateDir})
+	cfgBytes, _ := json.Marshal(map[string]any{"envelope_key_b64": keyB64})
 	_, _ = a.Configure(context.Background(), cfgBytes)
 
 	req := commandRequest{
@@ -737,7 +736,7 @@ func TestJournalFailsClosedAndBlocksAckOnPersistFailure(t *testing.T) {
 			if err != nil || h.Status != addon.HealthUnhealthy {
 				t.Fatalf("expected unhealthy on %s, got %+v err=%v", tc.name, h, err)
 			}
-			cfgBytes, _ := json.Marshal(map[string]any{"state_dir": dir})
+			cfgBytes, _ := json.Marshal(map[string]any{})
 			cr, err := a.Configure(context.Background(), cfgBytes)
 			if err != nil || cr.Accepted {
 				t.Fatalf("expected Configure rejected on %s, got %+v err=%v", tc.name, cr, err)
@@ -1017,7 +1016,6 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 	a := newNCMAddonWithStateDir(exec, dir)
 	cfg2, _ := json.Marshal(map[string]any{
 		"envelope_key_b64":        keyB64,
-		"state_dir":               dir,
 		"max_concurrent_sessions": 2,
 	})
 	if res, err := a.Configure(context.Background(), cfg2); err != nil || !res.Accepted {
@@ -1057,7 +1055,6 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 	// Lower concurrency limit to 1 while 2 sessions are already active.
 	cfg1, _ := json.Marshal(map[string]any{
 		"envelope_key_b64":        keyB64,
-		"state_dir":               dir,
 		"max_concurrent_sessions": 1,
 	})
 	if res, err := a.Configure(context.Background(), cfg1); err != nil || !res.Accepted {
@@ -1095,24 +1092,62 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 
 func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 	cfg, key := testConfigWithKey(t)
-	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
-		return sessionConn{}, errShouldNotDialOnUnsupportedKind
-	})
 
 	for _, vendor := range []string{"cisco_ios", "cisco_nxos", "arista_eos"} {
-		fsm, err := builtinVendorFSM(vendor, "startup")
+		p, err := lookupVendorProfile(vendor)
 		if err != nil {
-			t.Fatalf("expected %s startup to succeed, got %v", vendor, err)
+			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
 		}
-		if !strings.Contains(fsm, "show startup-config") {
-			t.Fatalf("expected %s startup FSM to run show startup-config", vendor)
+		m, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60)
+		if err != nil {
+			t.Fatalf("expected %s startup machine to succeed, got %v", vendor, err)
+		}
+		if err := m.Build(); err != nil {
+			t.Fatalf("expected %s startup machine Build() to succeed, got %v", vendor, err)
+		}
+
+		var sawStartup atomic.Bool
+		exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+			return newFakeDevice(t, "", func(cmd string, out io.Writer) {
+				switch strings.TrimSpace(cmd) {
+				case "":
+					_, _ = io.WriteString(out, "sw01#\n")
+				case testDisablePaging:
+					_, _ = io.WriteString(out, "terminal length 0\nsw01#\n")
+				case "show startup-config":
+					sawStartup.Store(true)
+					_, _ = io.WriteString(out, "show startup-config\nhostname sw01\nsw01#\n")
+				}
+			}), nil
+		})
+		req := commandRequest{
+			ReturnID:      "ret-startup-ok-" + vendor,
+			Operation:     "backup",
+			DeviceUID:     "sr:1",
+			Host:          "192.0.2.50",
+			ConfigKind:    "startup",
+			VendorSyntax:  vendor,
+			SealedSecrets: mustSeal(t, key, "ret-startup-ok-"+vendor, secretBundle{Username: "u", Password: "p"}),
+		}
+		payload, _ := json.Marshal(req)
+		res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+		if res.Status != testSucceeded || !sawStartup.Load() {
+			t.Fatalf("runReturn(%s, startup): expected succeeded via show startup-config, got status=%s err=%q sawStartup=%v",
+				vendor, res.Status, res.Error, sawStartup.Load())
 		}
 	}
 
+	noDialExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		return sessionConn{}, errShouldNotDialOnUnsupportedKind
+	})
 	for _, vendor := range []string{"cisco_iosxr", "juniper_junos", "vyos", "mikrotik_routeros"} {
 		want := "unsupported_config_kind_for_vendor: " + vendor + ":startup"
-		if _, err := builtinVendorFSM(vendor, "startup"); err == nil || err.Error() != want {
-			t.Fatalf("builtinVendorFSM(%s, startup): expected %q, got %v", vendor, want, err)
+		p, err := lookupVendorProfile(vendor)
+		if err != nil {
+			t.Fatalf("lookupVendorProfile(%s): %v", vendor, err)
+		}
+		if _, err := buildBuiltinBackupMachine(vendor, p, "startup", p.PromptRegex, 60); err == nil || err.Error() != want {
+			t.Fatalf("buildBuiltinBackupMachine(%s, startup): expected %q, got %v", vendor, want, err)
 		}
 		req := commandRequest{
 			ReturnID:      "ret-startup-" + vendor,
@@ -1124,7 +1159,7 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 			SealedSecrets: mustSeal(t, key, "ret-startup-"+vendor, secretBundle{Username: "u", Password: "p"}),
 		}
 		payload, _ := json.Marshal(req)
-		res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+		res := noDialExec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
 		if res.Status != testFailed || res.Error != want {
 			t.Fatalf("runReturn(%s, startup): expected failed %q, got status=%s err=%q", vendor, want, res.Status, res.Error)
 		}
@@ -1179,7 +1214,6 @@ func TestDurableTofuPinsSurviveRestartAndKnownHostsMatchesHostOnly(t *testing.T)
 	dir := t.TempDir()
 	a1 := newNCMAddonWithStateDir(nil, dir)
 	cfgBytes, _ := json.Marshal(map[string]any{
-		"state_dir": dir,
 		"known_hosts": map[string]string{
 			"192.0.2.40": "SHA256:hostOnlyPin",
 		},
@@ -1209,7 +1243,6 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	oldKey := bytes.Repeat([]byte{0x11}, 32)
 	newKey := bytes.Repeat([]byte{0x22}, 32)
 	cfg := defaultConfig()
-	cfg.StateDir = t.TempDir()
 	cfg.EnvelopeKeyB64 = base64.StdEncoding.EncodeToString(newKey)
 	cfg.PreviousEnvelopeKeyB64 = base64.StdEncoding.EncodeToString(oldKey)
 
@@ -1261,15 +1294,18 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	}
 }
 
-func TestJournalRejectsLiveStateDirSwapAndRetainsRecentRelayedEntries(t *testing.T) {
+func TestJournalKeepsServiceStateDirAndRetainsRecentRelayedEntries(t *testing.T) {
 	dir1 := t.TempDir()
 	dir2 := t.TempDir()
 	a := newNCMAddonWithStateDir(nil, dir1)
 
-	swapCfg, _ := json.Marshal(map[string]any{"state_dir": dir2})
-	cr, err := a.Configure(context.Background(), swapCfg)
-	if err != nil || cr.Accepted {
-		t.Fatalf("expected live state_dir swap rejected, got %+v err=%v", cr, err)
+	cfgJSON, _ := json.Marshal(map[string]any{"state_dir": dir2})
+	cr, err := a.Configure(context.Background(), cfgJSON)
+	if err != nil || !cr.Accepted {
+		t.Fatalf("expected Configure to succeed while keeping service state dir, got %+v err=%v", cr, err)
+	}
+	if a.stateDir != dir1 || a.journal.path != filepath.Join(dir1, "returns-journal.json") {
+		t.Fatalf("expected service-owned stateDir %q to remain unchanged, got %q / %q", dir1, a.stateDir, a.journal.path)
 	}
 
 	// Journal must retain relayed entries inside the 25h replay window even above maxRelayedRetained.
@@ -1443,34 +1479,20 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 		t.Fatalf("expected hostname-changing junos restore to succeed, got %s (%s)", rRes.Status, rRes.Error)
 	}
 
-	// 3. Built-in backup FSM uses the requested profile timeout instead of hardcoded 30s/60s.
+	// 3. Built-in backup machine uses the requested profile timeout instead of hardcoded 30s/60s.
 	p, err := lookupVendorProfile("cisco_ios")
 	if err != nil {
 		t.Fatalf("lookupVendorProfile: %v", err)
 	}
-	fsmJSON, err := builtinVendorFSMWithPrompt("cisco_ios", p, "running", p.PromptRegex, 180)
+	m, err := buildBuiltinBackupMachine("cisco_ios", p, "running", p.PromptRegex, 180)
 	if err != nil {
-		t.Fatalf("builtinVendorFSMWithPrompt: %v", err)
+		t.Fatalf("buildBuiltinBackupMachine: %v", err)
 	}
-	var parsed struct {
-		Parameters struct {
-			DefaultTimeoutMs int `json:"default_timeout_ms"`
-			GlobalTimeoutMs  int `json:"global_timeout_ms"`
-		} `json:"parameters"`
+	if err := m.Build(); err != nil {
+		t.Fatalf("buildBuiltinBackupMachine Build(): %v", err)
 	}
-	if err := json.Unmarshal([]byte(fsmJSON), &parsed); err != nil {
-		t.Fatalf("unmarshal fsm: %v", err)
+	if m.Parameters.GlobalTimeout != 180*time.Second || m.Parameters.DefaultTimeout != 90*time.Second {
+		t.Fatalf("expected 90s/180s machine timeouts, got default=%v global=%v",
+			m.Parameters.DefaultTimeout, m.Parameters.GlobalTimeout)
 	}
-	if parsed.Parameters.GlobalTimeoutMs != 180000 || parsed.Parameters.DefaultTimeoutMs != 90000 {
-		t.Fatalf("expected 90000ms/180000ms FSM timeouts, got default=%d global=%d",
-			parsed.Parameters.DefaultTimeoutMs, parsed.Parameters.GlobalTimeoutMs)
-	}
-}
-
-func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
-	p, err := lookupVendorProfile(vendorSyntax)
-	if err != nil {
-		return "", err
-	}
-	return builtinVendorFSMWithPrompt(vendorSyntax, p, configKind, p.PromptRegex, 60)
 }

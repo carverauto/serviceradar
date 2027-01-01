@@ -133,24 +133,48 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 	for _, entry := range j.entries {
 		switch entry.State {
 		case journalStateAdmitted:
-			res := executionResult{
-				ReturnID:     entry.ReturnID,
-				Operation:    entry.Operation,
-				DeviceUID:    entry.DeviceUID,
-				ConfigKind:   entry.ConfigKind,
-				VendorSyntax: entry.VendorSyntax,
-				Status:       "failed",
-				Error:        "interrupted_during_execution_ambiguous_outcome",
-			}
-			if err := atomicWriteJSON(j.sidecarPath(entry.ReturnID), res); err != nil {
+			name := j.sidecarName(entry.ReturnID)
+			sidecar := filepath.Join(j.resultsDir, name)
+			if sRaw, err := os.ReadFile(sidecar); err == nil {
+				var res executionResult
+				if err := json.Unmarshal(sRaw, &res); err != nil {
+					return nil, nil, fmt.Errorf("%w: corrupt sidecar for %q: %w", errJournalCorrupt, entry.ReturnID, err)
+				}
+				if !sidecarMatchesEntry(entry, res) {
+					return nil, nil, fmt.Errorf("%w: mismatched sidecar for %q", errJournalCorrupt, entry.ReturnID)
+				}
+				activeSidecars[name] = struct{}{}
+				entry.Operation = res.Operation
+				entry.DeviceUID = res.DeviceUID
+				entry.ConfigKind = res.ConfigKind
+				entry.VendorSyntax = res.VendorSyntax
+				entry.State = journalStateCompleted
+				entry.UpdatedAt = now
+				entry.Result = nil
+				toRelay = append(toRelay, res)
+				dirty = true
+			} else if os.IsNotExist(err) {
+				res := executionResult{
+					ReturnID:     entry.ReturnID,
+					Operation:    entry.Operation,
+					DeviceUID:    entry.DeviceUID,
+					ConfigKind:   entry.ConfigKind,
+					VendorSyntax: entry.VendorSyntax,
+					Status:       "failed",
+					Error:        "interrupted_during_execution_ambiguous_outcome",
+				}
+				if err := atomicWriteJSON(sidecar, res); err != nil {
+					return nil, nil, err
+				}
+				activeSidecars[name] = struct{}{}
+				entry.State = journalStateCompleted
+				entry.UpdatedAt = now
+				entry.Result = nil
+				toRelay = append(toRelay, res)
+				dirty = true
+			} else {
 				return nil, nil, err
 			}
-			activeSidecars[j.sidecarName(entry.ReturnID)] = struct{}{}
-			entry.State = journalStateCompleted
-			entry.UpdatedAt = now
-			entry.Result = nil
-			toRelay = append(toRelay, res)
-			dirty = true
 		case journalStateCompleted:
 			name := j.sidecarName(entry.ReturnID)
 			sidecar := filepath.Join(j.resultsDir, name)
@@ -193,6 +217,28 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 	}
 	cleanupOrphanSidecars(j.resultsDir, activeSidecars)
 	return j, toRelay, nil
+}
+
+func sidecarMatchesEntry(entry *journalEntry, res executionResult) bool {
+	if res.ReturnID != entry.ReturnID {
+		return false
+	}
+	if res.Status != "succeeded" && res.Status != "failed" {
+		return false
+	}
+	if entry.Operation != "" && res.Operation != entry.Operation {
+		return false
+	}
+	if entry.DeviceUID != "" && res.DeviceUID != entry.DeviceUID {
+		return false
+	}
+	if entry.ConfigKind != "" && res.ConfigKind != entry.ConfigKind {
+		return false
+	}
+	if entry.VendorSyntax != "" && res.VendorSyntax != entry.VendorSyntax {
+		return false
+	}
+	return true
 }
 
 func cleanupOrphanSidecars(resultsDir string, active map[string]struct{}) {
@@ -282,7 +328,7 @@ func (j *executionJournal) markCompleted(res executionResult) error {
 		}
 	}
 	j.mu.Unlock()
-	if err != nil && (!ok || prev.State != journalStateCompleted) {
+	if err != nil && !ok {
 		_ = os.Remove(sidecar)
 	}
 	return err

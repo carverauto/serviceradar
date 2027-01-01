@@ -98,6 +98,8 @@ defmodule ServiceRadar.NetworkConfig.Script do
     cli_template = Ash.Changeset.get_attribute(changeset, :cli_template) || ""
     vars = Ash.Changeset.get_attribute(changeset, :variables) || []
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
+    pre_backup = Ash.Changeset.get_attribute(changeset, :pre_backup)
+    rollback? = Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
 
     with :ok <- ChasmCompiler.validate_variable_definitions(vars),
          :ok <- ChasmCompiler.validate_template_references(cli_template, vars) do
@@ -107,6 +109,19 @@ defmodule ServiceRadar.NetworkConfig.Script do
 
         bad = Enum.find(syntaxes, &(not ChasmCompiler.supported_vendor?(&1))) ->
           {:error, field: :vendor_syntaxes, message: "unsupported vendor_syntax '#{bad}'"}
+
+        rollback? and pre_backup != true ->
+          {:error,
+           field: :rollback_on_failure,
+           message: "rollback_on_failure requires pre_backup to be enabled"}
+
+        rollback? and
+            Enum.any?(syntaxes, &(ChasmCompiler.validate_restore_vendor(&1) != :ok)) ->
+          bad_rb = Enum.find(syntaxes, &(ChasmCompiler.validate_restore_vendor(&1) != :ok))
+
+          {:error,
+           field: :rollback_on_failure,
+           message: "rollback_on_failure is not supported for vendor_syntax '#{bad_rb}'"}
 
         true ->
           :ok

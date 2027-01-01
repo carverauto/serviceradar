@@ -395,7 +395,13 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
       line_end: Map.get(stanza, :line_end) || Map.get(stanza, "line_end") || 1,
       body_hash: Map.get(stanza, :body_hash) || Map.get(stanza, "body_hash") || "",
       body: Map.get(stanza, :body) || Map.get(stanza, "body") || "",
-      facts_json: Map.get(stanza, :facts_json) || Map.get(stanza, "facts_json") || "{}"
+      facts_json:
+        Map.get(stanza, :facts_json) ||
+          Map.get(stanza, "facts_json") ||
+          case Map.get(stanza, :facts) || Map.get(stanza, "facts") do
+            m when is_map(m) -> Jason.encode!(m)
+            _ -> "{}"
+          end
     }
   end
 

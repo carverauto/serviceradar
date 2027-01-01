@@ -620,3 +620,52 @@ fn diff_preserves_repeated_interior_common_runs_above_myers_bound() {
     assert_eq!(diff.lines_removed, 4200);
     assert_eq!(diff.lines_added, 4200);
 }
+
+#[test]
+fn vyos_and_junos_quoted_values_parse_into_facts_while_preserving_verbatim_stanzas() {
+    let vyos_set = concat!(
+        "set interfaces ethernet eth0 address '192.0.2.1/24'\n",
+        "set interfaces ethernet eth0 address '2001:db8:10::1/64'\n",
+        "set interfaces ethernet eth0 description 'Transit uplink'\n",
+        "set interfaces ethernet eth0 vlan-id '120'\n",
+    );
+    let parsed_set = parse_v2(vyos_set, Some("vyos"));
+    assert_eq!(parsed_set.interface_facts.len(), 1);
+    let set_fact = &parsed_set.interface_facts[0];
+    assert_eq!(set_fact.if_name, "ethernet eth0");
+    assert_eq!(set_fact.ipv4_prefix.as_deref(), Some("192.0.2.0/24"));
+    assert_eq!(set_fact.ipv6_prefix.as_deref(), Some("2001:db8:10::/64"));
+    assert_eq!(set_fact.description.as_deref(), Some("Transit uplink"));
+    assert_eq!(set_fact.vlan, Some(120));
+    let set_stanza = parsed_set
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "interface" && s.stanza_key == "ethernet eth0")
+        .expect("vyos set interface stanza");
+    assert!(set_stanza.body.contains("'192.0.2.1/24'"));
+
+    let vyos_brace = concat!(
+        "interfaces {\n",
+        "    ethernet eth1 {\n",
+        "        address '198.51.100.5/24'\n",
+        "        address '2001:db8:20::1/64'\n",
+        "        description 'Core link'\n",
+        "        vlan-id '240'\n",
+        "    }\n",
+        "}\n",
+    );
+    let parsed_brace = parse_v2(vyos_brace, Some("vyos"));
+    assert_eq!(parsed_brace.interface_facts.len(), 1);
+    let brace_fact = &parsed_brace.interface_facts[0];
+    assert_eq!(brace_fact.if_name, "ethernet eth1");
+    assert_eq!(brace_fact.ipv4_prefix.as_deref(), Some("198.51.100.0/24"));
+    assert_eq!(brace_fact.ipv6_prefix.as_deref(), Some("2001:db8:20::/64"));
+    assert_eq!(brace_fact.description.as_deref(), Some("Core link"));
+    assert_eq!(brace_fact.vlan, Some(240));
+    let brace_stanza = parsed_brace
+        .stanzas
+        .iter()
+        .find(|s| s.stanza_kind == "interface" && s.stanza_key == "ethernet eth1")
+        .expect("vyos brace interface stanza");
+    assert!(brace_stanza.body.contains("'198.51.100.5/24'"));
+}

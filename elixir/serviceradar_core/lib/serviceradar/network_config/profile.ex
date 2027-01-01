@@ -63,6 +63,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
       ]
 
       change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
+      change fn changeset, _ctx -> normalize_config_kinds(changeset) end
       validate fn changeset, _ctx -> validate_profile(changeset) end
     end
 
@@ -87,6 +88,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
       ]
 
       change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
+      change fn changeset, _ctx -> normalize_config_kinds(changeset) end
       validate fn changeset, _ctx -> validate_profile(changeset) end
     end
   end
@@ -99,6 +101,24 @@ defmodule ServiceRadar.NetworkConfig.Profile do
           :vendor_syntax,
           ChasmCompiler.normalize_vendor(v)
         )
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp normalize_config_kinds(changeset) do
+    case Ash.Changeset.get_attribute(changeset, :config_kinds) do
+      list when is_list(list) ->
+        normalized =
+          list
+          |> Enum.map(fn
+            k when is_binary(k) -> k |> String.trim() |> String.downcase()
+            other -> other
+          end)
+          |> Enum.uniq()
+
+        Ash.Changeset.force_change_attribute(changeset, :config_kinds, normalized)
 
       _ ->
         changeset

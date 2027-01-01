@@ -26,6 +26,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/carverauto/serviceradar/go/pkg/addon"
 )
@@ -192,30 +193,93 @@ func TestJournalSidecarPersistsRecoversTruncatesTraceAndUnlinksOnRelay(t *testin
 	}
 }
 
+func TestJournalRecoversValidSidecarAcrossMetadataPersistCrash(t *testing.T) {
+	dir := t.TempDir()
+	j1, _, err := openExecutionJournal(dir)
+	if err != nil {
+		t.Fatalf("openExecutionJournal: %v", err)
+	}
+	if dup, err := j1.admit(commandRequest{
+		ReturnID:     "ret-crash-1",
+		Operation:    "script",
+		DeviceUID:    "sr:edge-2",
+		ConfigKind:   "running",
+		VendorSyntax: "juniper_junos",
+	}); err != nil || dup {
+		t.Fatalf("admit: dup=%v err=%v", dup, err)
+	}
+
+	// Block returns-journal.json metadata persistence so markCompleted writes
+	// the valid sidecar and fails before updating returns-journal.json.
+	blocker := filepath.Join(dir, "returns-journal.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatalf("mkdir blocker: %v", err)
+	}
+	expected := executionResult{
+		ReturnID:      "ret-crash-1",
+		Operation:     "script",
+		DeviceUID:     "sr:edge-2",
+		ConfigKind:    "running",
+		VendorSyntax:  "juniper_junos",
+		Status:        testSucceeded,
+		Body:          "commit complete\n",
+		TraceRedacted: "configure\ncommit and-quit\n",
+	}
+	if err := j1.markCompleted(expected); err == nil {
+		t.Fatal("expected markCompleted to fail while journal metadata persistence is blocked")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatalf("remove blocker: %v", err)
+	}
+
+	// Reopening must recover the succeeded sidecar rather than overwriting it
+	// with interrupted_during_execution_ambiguous_outcome.
+	_, recovered, err := openExecutionJournal(dir)
+	if err != nil {
+		t.Fatalf("reopen journal: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0].Status != testSucceeded || recovered[0].Body != expected.Body {
+		t.Fatalf("expected valid succeeded sidecar recovered, got %+v", recovered)
+	}
+}
+
 func TestFitTraceForJSONMatchesStdlibMarshalBudget(t *testing.T) {
 	cases := []string{
 		"",
 		"plain ascii trace",
 		strings.Repeat("a\"b\\c\nd\re\tf<g>h&i\x00\x08\x0c\x1f\u2028\u2029é🚀", 500),
+		strings.Repeat("\b\f", 128),
 		strings.Repeat("\xff\xfeinvalid", 2000),
+		strings.Repeat("\xff\xfe\xfd", 200),
 	}
 	for _, tc := range cases {
-		for _, budget := range []int{2, 16, 128, 1024, maxTraceJSONBytes} {
+		for _, budget := range []int{2, 8, 16, 64, 128, 1024, maxTraceJSONBytes} {
 			got := fitTraceForJSON(tc, budget)
 			enc, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("json.Marshal failed: %v", err)
 			}
 			if len(enc) > budget {
-				t.Fatalf("budget=%d exceeded: len(enc)=%d", budget, len(enc))
+				t.Fatalf("budget=%d exceeded: len(enc)=%d got=%q", budget, len(enc), got)
 			}
 			if !strings.HasSuffix(tc, got) {
 				t.Fatalf("fitTraceForJSON did not return a suffix for budget=%d", budget)
 			}
+			if len(got) < len(tc) {
+				prefixLen := len(tc) - len(got)
+				_, prevSize := utf8.DecodeLastRuneInString(tc[:prefixLen])
+				extended := tc[prefixLen-prevSize:]
+				extEnc, err := json.Marshal(extended)
+				if err != nil {
+					t.Fatalf("json.Marshal(extended) failed: %v", err)
+				}
+				if len(extEnc) <= budget {
+					t.Fatalf("budget=%d underutilized: extended len(enc)=%d <= %d (got=%q)", budget, len(extEnc), budget, got)
+				}
+			}
 		}
 	}
-	// Verify full short string is returned intact.
-	short := "hello <world> & \"friends\"\n"
+	short := "hello <world> & \"friends\"\b\f\n"
 	if got := fitTraceForJSON(short, maxTraceJSONBytes); got != short {
 		t.Fatalf("expected intact short trace, got %q", got)
 	}

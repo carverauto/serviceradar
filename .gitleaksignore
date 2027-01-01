@@ -96,5 +96,3 @@ c357a82cca991df3ad81b3e0366c6717c34bcb38:elixir/web-ng/test/app_domain/plugins/s
 # A synthetic DSM wizard input in the Compose archive test is now generated
 # at runtime. This one historical test literal remains in the PR scan range.
 c1960d8df5ffeb5b0d472311122bb8177cf9cec1:build/packaging/synology/spk_test.py:generic-api-key:189
-# Configure reads a.cfg.EnvelopeKeyB64 into prevKey. No key literal is present.
-085799bc34c2b68108feac22a7cc2ef18a42d8fb:go/cmd/serviceradar-ncm-chasm/main.go:generic-api-key:375

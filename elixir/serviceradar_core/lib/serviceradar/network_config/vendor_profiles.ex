@@ -109,8 +109,11 @@ defmodule ServiceRadar.NetworkConfig.VendorProfiles do
     {:error, ["unsupported vendor syntax '#{inspect(other)}'"]}
   end
 
-  @spec validate_restore(term(), term()) :: :ok | {:error, term()}
-  def validate_restore(vendor, body) when is_binary(vendor) and is_binary(body) do
+  @max_restore_body_bytes 4 * 1024 * 1024
+  @max_restore_gzip_b64_bytes 56 * 1024
+
+  @spec validate_restore_vendor(term()) :: :ok | {:error, term()}
+  def validate_restore_vendor(vendor) when is_binary(vendor) do
     norm = normalize_vendor(vendor)
 
     cond do
@@ -123,11 +126,31 @@ defmodule ServiceRadar.NetworkConfig.VendorProfiles do
       norm not in @inline_restore_vendors ->
         {:error, {:unsupported_restore_vendor, norm}}
 
-      junos_set_format?(body) ->
-        {:error, {:unsupported_restore_format, norm, "set"}}
-
       true ->
         :ok
+    end
+  end
+
+  def validate_restore_vendor(vendor), do: {:error, {:unsupported_restore_vendor, vendor}}
+
+  @spec validate_restore(term(), term()) :: :ok | {:error, term()}
+  def validate_restore(vendor, body) when is_binary(vendor) and is_binary(body) do
+    with :ok <- validate_restore_vendor(vendor) do
+      norm = normalize_vendor(vendor)
+
+      cond do
+        junos_set_format?(body) ->
+          {:error, {:unsupported_restore_format, norm, "set"}}
+
+        byte_size(body) > @max_restore_body_bytes ->
+          {:error, {:restore_body_too_large, byte_size(body)}}
+
+        body |> :zlib.gzip() |> Base.encode64() |> byte_size() > @max_restore_gzip_b64_bytes ->
+          {:error, {:restore_payload_too_large, byte_size(body)}}
+
+        true ->
+          :ok
+      end
     end
   end
 

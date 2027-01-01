@@ -131,7 +131,7 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
                 curr.line_start AS line_start, \
                 curr.line_end AS line_end, \
                 COALESCE(curr.facts, prev.facts, '{{}}'::jsonb) AS facts, \
-                COALESCE(curr.body, prev.body, '') AS body, \
+                COALESCE(curr.body_searchable, prev.body_searchable, '') AS body_searchable, \
                 CASE \
                     WHEN prev.id IS NULL THEN 'added' \
                     WHEN curr.id IS NULL THEN 'removed' \
@@ -286,7 +286,7 @@ fn revision_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String
         "vendor_syntax" => text_condition("r.vendor_syntax", filter, binds, false),
         "content_hash" => text_condition("r.content_hash", filter, binds, false),
         "changed" => bool_condition("c.changed", filter, binds),
-        "text" => text_condition("r.body", filter, binds, false),
+        "text" => text_condition("r.body_searchable", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported filter field for network_config_revisions: '{other}'"
         ))),
@@ -303,7 +303,7 @@ fn stanza_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> 
         "body_hash" => text_condition("d.body_hash", filter, binds, false),
         "change_type" => text_condition("d.change_type", filter, binds, false),
         "changed" => bool_condition("d.changed", filter, binds),
-        "text" => text_condition("d.body", filter, binds, false),
+        "text" => text_condition("d.body_searchable", filter, binds, false),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported filter field for network_config_stanzas: '{other}'"
         ))),

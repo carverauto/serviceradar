@@ -80,3 +80,20 @@ fn rejects_removed_entity_and_filter_aliases() {
         );
     }
 }
+
+#[test]
+fn text_filter_targets_scrubbed_searchable_column_with_wildcard_like() {
+    let (rev_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions text:%edge.example.net%",
+    ))
+    .expect("revision text filter compiles");
+    assert!(rev_sql.contains("r.body_searchable ILIKE"));
+    assert!(!rev_sql.contains("r.body ILIKE"));
+
+    let (stanza_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_stanzas text:%edge.example.net%",
+    ))
+    .expect("stanza text filter compiles");
+    assert!(stanza_sql.contains("d.body_searchable ILIKE"));
+    assert!(!stanza_sql.contains("d.body ILIKE"));
+}
