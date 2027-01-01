@@ -200,6 +200,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
                 </thead>
                 <tbody>
                   <%= for site <- @sites do %>
+                    <% addon_status = Map.get(assigns[:nats_leaf_addon_statuses] || %{}, site.id) %>
                     <tr id={"edge-site-#{site.id}"} class="hover:bg-sr-subtle/30">
                       <td>
                         <div class="font-medium">{site.name}</div>
@@ -209,13 +210,13 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
                         <.deployment_badge record={site} />
                       </td>
                       <td>
-                        <.leaf_status
-                          site={site}
-                          addon_status={Map.get(assigns[:nats_leaf_addon_statuses] || %{}, site.id)}
-                        />
+                        <.leaf_status site={site} addon_status={addon_status} />
                       </td>
-                      <td class="text-xs text-sr-muted">
-                        {format_relative_time(last_update(site))}
+                      <td
+                        id={"edge-site-#{site.id}-last-update"}
+                        class="text-xs text-sr-muted"
+                      >
+                        {format_relative_time(effective_last_update(site, addon_status))}
                       </td>
                       <td class="text-xs text-sr-muted">
                         <.user_time
@@ -351,6 +352,12 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
       <div id={"edge-site-#{@site.id}-addon-status"} class="flex flex-col gap-1">
         <.ui_badge variant={@addon_variant} size="xs">{@addon_label}</.ui_badge>
         <div class="flex flex-wrap gap-2 text-[11px] text-sr-muted">
+          <span :if={is_binary(@addon.version) && @addon.version != ""} class="font-mono">
+            Add-on v{@addon.version}
+          </span>
+          <span :if={not (is_binary(@addon.version) && @addon.version != "")}>
+            Add-on
+          </span>
           <span :if={is_boolean(@addon.jetstream_ready)}>
             JS: {if @addon.jetstream_ready, do: "ready", else: "not ready"}
           </span>
@@ -459,6 +466,19 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index do
     case socket.assigns[:current_scope] do
       %{user: user} when not is_nil(user) -> user
       _ -> nil
+    end
+  end
+
+  defp effective_last_update(site, addon_status) do
+    [
+      last_update(site),
+      addon_status && addon_status[:reported_at],
+      addon_status && addon_status[:last_health_at]
+    ]
+    |> Enum.filter(&match?(%DateTime{}, &1))
+    |> case do
+      [] -> nil
+      timestamps -> Enum.max(timestamps, DateTime)
     end
   end
 

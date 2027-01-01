@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLiveRenderTest do
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadar.Edge.ManagedComponent
   alias ServiceRadar.Edge.NatsLeafServer
+  alias ServiceRadar.Plugins.AddonStatus
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Index
   alias ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show
 
@@ -190,6 +192,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLiveRenderTest do
       )
 
     assert index_html =~ "Running (Upstream Disconnected)"
+    assert index_html =~ "Add-on v0.1.0"
     assert index_html =~ "JS: ready"
     assert index_html =~ "5.0 MiB"
     refute index_html =~ "\"jetstream_ready\""
@@ -230,5 +233,120 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLiveRenderTest do
     assert show_html =~ "/var/lib/serviceradar/addons/nats-leaf/jetstream"
     assert show_html =~ "port 4222 already in use by legacy serviceradar-nats"
     refute show_html =~ "\"file_store_bytes\""
+  end
+
+  test "index uses fresh add-on heartbeat for Last Update and renders string-encoded details" do
+    now = DateTime.utc_now()
+    stale = DateTime.shift(now, day: -40)
+    fresh = DateTime.shift(now, second: -5)
+
+    site = %EdgeSite{
+      id: "00000000-0000-4000-8000-000000000024",
+      name: "Edge Site Beta",
+      slug: "edge-site-beta",
+      status: :active,
+      deployment_status: "installed",
+      managed_component: nil,
+      inserted_at: stale,
+      last_seen_at: stale,
+      nats_leaf_server: %NatsLeafServer{
+        status: :connected,
+        upstream_url: "tls://nats-hub.example.test:7422"
+      }
+    }
+
+    projected =
+      NatsLeafAddonStatus.project(%AddonStatus{
+        agent_uid: "agent-edge-beta",
+        addon_id: "nats-leaf",
+        state: "running",
+        active: true,
+        version: "0.1.1",
+        arch: "amd64",
+        restart_count: 0,
+        details: %{
+          "jetstream_ready" => "true",
+          "upstream_connected" => "true",
+          "store_dir" => "/var/lib/serviceradar/addons/nats-leaf/jetstream",
+          "file_store_bytes" => "10485760",
+          "store_dir_bytes" => "12582912",
+          "memory_store_bytes" => "0",
+          "leaf_remotes" => "1"
+        },
+        last_health_at: fresh,
+        reported_at: fresh
+      })
+
+    index_doc =
+      (&Index.render/1)
+      |> render_component(
+        flash: %{},
+        current_scope: %{
+          user: %{email: "operator@example.com", role: :admin, timezone: "Etc/UTC"}
+        },
+        settings_active_view: nil,
+        settings_active_category: nil,
+        settings_breadcrumbs: [],
+        settings_nav_tree: %{categories: [], groups: []},
+        settings_palette: [],
+        settings_stats: [],
+        sites: [site],
+        nats_leaf_addon_statuses: %{site.id => projected},
+        filter_status: nil,
+        show_create_modal: false
+      )
+      |> LazyHTML.from_fragment()
+
+    last_update_text =
+      index_doc
+      |> LazyHTML.query("#edge-site-#{site.id}-last-update")
+      |> LazyHTML.text()
+      |> String.trim()
+
+    assert last_update_text =~ ~r/\A\d+s ago\z/
+    refute last_update_text == "40d ago"
+
+    addon_text =
+      index_doc
+      |> LazyHTML.query("#edge-site-#{site.id}-addon-status")
+      |> LazyHTML.text()
+
+    assert addon_text =~ "Running"
+    assert addon_text =~ "Add-on v0.1.1"
+    assert addon_text =~ "JS: ready"
+    assert addon_text =~ "12.0 MiB"
+
+    show_doc =
+      (&Show.render/1)
+      |> render_component(
+        flash: %{},
+        current_scope: %{
+          user: %{email: "operator@example.com", role: :admin, timezone: "Etc/UTC"}
+        },
+        settings_active_view: nil,
+        settings_active_category: nil,
+        settings_breadcrumbs: [],
+        settings_nav_tree: %{categories: [], groups: []},
+        settings_palette: [],
+        settings_stats: [],
+        site: site,
+        leaf_server: site.nats_leaf_server,
+        nats_leaf_addon: projected,
+        collectors: [],
+        collectors_enabled: true
+      )
+      |> LazyHTML.from_fragment()
+
+    card_text =
+      show_doc
+      |> LazyHTML.query("#nats-leaf-addon-status-card")
+      |> LazyHTML.text()
+
+    assert card_text =~ "Running"
+    assert card_text =~ "Ready"
+    assert card_text =~ "Connected"
+    assert card_text =~ "12.0 MiB"
+    assert card_text =~ "0 B"
+    assert card_text =~ "0.1.1"
   end
 end

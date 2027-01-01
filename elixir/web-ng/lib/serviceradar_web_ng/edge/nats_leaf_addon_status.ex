@@ -15,13 +15,16 @@ defmodule ServiceRadarWebNG.Edge.NatsLeafAddonStatus do
   require Ash.Query
 
   @addon_id "nats-leaf"
+  @max_int_detail_bytes 20
 
   @doc """
   Loads observed `nats-leaf` `AddonStatus` rows keyed by `edge_site.id`.
 
   Resolves the host agent UID from each site's loaded `managed_component`
   first, then falls back to enabled `nats-leaf` `AddonAssignment` records for
-  any remaining sites. Fails closed to `%{}` if lookups error.
+  any site with no managed agent or whose managed agent has no `AddonStatus`
+  row (for example, after agent re-enrollment). Fails closed to `%{}` if
+  lookups error.
   """
   @spec load_by_site([map()], keyword()) :: %{String.t() => AddonStatus.t()}
   def load_by_site(sites, opts \\ [])
@@ -37,20 +40,43 @@ defmodule ServiceRadarWebNG.Edge.NatsLeafAddonStatus do
         end
       end)
 
+    managed_uids = managed_agents |> Map.values() |> Enum.uniq()
+    managed_statuses = fetch_statuses(managed_uids, opts)
+
+    resolved_from_managed =
+      Enum.reduce(managed_agents, %{}, fn {site_id, agent_uid}, acc ->
+        case Map.get(managed_statuses, agent_uid) do
+          %AddonStatus{} = status -> Map.put(acc, site_id, status)
+          _ -> acc
+        end
+      end)
+
     missing_site_ids =
       sites
       |> Enum.map(& &1.id)
-      |> Enum.reject(&Map.has_key?(managed_agents, &1))
+      |> Enum.reject(&Map.has_key?(resolved_from_managed, &1))
 
-    site_to_agent = Map.merge(assignment_agents(missing_site_ids, opts), managed_agents)
-    agent_uids = site_to_agent |> Map.values() |> Enum.uniq()
+    fallback_agents = assignment_agents(missing_site_ids, opts)
+    queried_uids = MapSet.new(managed_uids)
 
-    (%{} = by_agent) = fetch_statuses(agent_uids, opts)
+    fallback_uids =
+      fallback_agents
+      |> Map.values()
+      |> List.flatten()
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(queried_uids, &1))
 
-    Enum.reduce(site_to_agent, %{}, fn {site_id, agent_uid}, acc ->
-      case Map.get(by_agent, agent_uid) do
+    by_agent =
+      if fallback_uids == [] do
+        managed_statuses
+      else
+        Map.merge(managed_statuses, fetch_statuses(fallback_uids, opts))
+      end
+
+    Enum.reduce(fallback_agents, resolved_from_managed, fn {site_id, agent_uids}, acc ->
+      case newest_status_for_agents(agent_uids, by_agent) do
         %AddonStatus{} = status -> Map.put(acc, site_id, status)
-        _ -> acc
+        nil -> acc
       end
     end)
   end
@@ -147,7 +173,9 @@ defmodule ServiceRadarWebNG.Edge.NatsLeafAddonStatus do
       {:ok, assignments} ->
         Enum.reduce(assignments, %{}, fn assignment, acc ->
           if is_binary(assignment.edge_site_id) and is_binary(assignment.agent_uid) do
-            Map.put_new(acc, assignment.edge_site_id, assignment.agent_uid)
+            Map.update(acc, assignment.edge_site_id, [assignment.agent_uid], fn uids ->
+              [assignment.agent_uid | uids]
+            end)
           else
             acc
           end
@@ -157,6 +185,24 @@ defmodule ServiceRadarWebNG.Edge.NatsLeafAddonStatus do
         %{}
     end
   end
+
+  defp newest_status_for_agents(agent_uids, by_agent) do
+    agent_uids
+    |> Enum.uniq()
+    |> Enum.flat_map(fn uid ->
+      case Map.get(by_agent, uid) do
+        %AddonStatus{} = status -> [status]
+        _ -> []
+      end
+    end)
+    |> Enum.max_by(&status_sort_key/1, fn -> nil end)
+  end
+
+  defp status_sort_key(%AddonStatus{reported_at: %DateTime{} = dt}), do: {1, DateTime.to_unix(dt, :microsecond)}
+
+  defp status_sort_key(%AddonStatus{last_health_at: %DateTime{} = dt}), do: {1, DateTime.to_unix(dt, :microsecond)}
+
+  defp status_sort_key(_), do: {0, 0}
 
   defp fetch_statuses([], _opts), do: %{}
 
@@ -174,15 +220,38 @@ defmodule ServiceRadarWebNG.Edge.NatsLeafAddonStatus do
 
   defp bool_detail(details, key) do
     case Map.get(details, key) do
-      value when is_boolean(value) -> value
-      _ -> nil
+      value when is_boolean(value) ->
+        value
+
+      value when is_binary(value) ->
+        case value |> String.trim() |> String.downcase() do
+          "true" -> true
+          "false" -> false
+          _ -> nil
+        end
+
+      _ ->
+        nil
     end
   end
 
   defp non_neg_int_detail(details, key) do
     case Map.get(details, key) do
-      value when is_integer(value) and value >= 0 -> value
-      _ -> nil
+      value when is_integer(value) and value >= 0 ->
+        value
+
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+
+        if byte_size(trimmed) > 0 and byte_size(trimmed) <= @max_int_detail_bytes do
+          case Integer.parse(trimmed) do
+            {n, ""} when n >= 0 -> n
+            _ -> nil
+          end
+        end
+
+      _ ->
+        nil
     end
   end
 
