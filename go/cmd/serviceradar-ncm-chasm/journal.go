@@ -27,6 +27,18 @@ import (
 	"time"
 )
 
+var (
+	errJournalStateDirRequired         = errors.New("journal_state_dir_required")
+	errJournalCorruptEmptyFile         = errors.New("journal_corrupt: empty file")
+	errJournalCorruptMissingEntriesMap = errors.New("journal_corrupt: missing entries map")
+	errTOFUStateDirRequired            = errors.New("tofu_state_dir_required")
+	errTOFUStoreCorruptEmptyFile       = errors.New("tofu_store_corrupt: empty file")
+	errTOFUStoreCorruptMissingHostsMap = errors.New("tofu_store_corrupt: missing hosts map")
+	errTOFUStoreUnavailable            = errors.New("tofu_store_unavailable")
+	errStatePathNotConfigured          = errors.New("state_path_not_configured")
+	errJournalCorrupt                  = errors.New("journal_corrupt")
+)
+
 const (
 	journalStateAdmitted  = "admitted"
 	journalStateCompleted = "completed"
@@ -62,7 +74,7 @@ type executionJournal struct {
 
 func openExecutionJournal(stateDir string) (*executionJournal, []executionResult, error) {
 	if stateDir == "" {
-		return nil, nil, errors.New("journal_state_dir_required")
+		return nil, nil, errJournalStateDirRequired
 	}
 	j := &executionJournal{
 		entries: map[string]*journalEntry{},
@@ -78,18 +90,18 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 		}
 	} else {
 		if len(raw) == 0 {
-			return nil, nil, errors.New("journal_corrupt: empty file")
+			return nil, nil, errJournalCorruptEmptyFile
 		}
 		var jf journalFile
 		if err := json.Unmarshal(raw, &jf); err != nil {
 			return nil, nil, fmt.Errorf("journal_corrupt: %w", err)
 		}
 		if jf.Entries == nil {
-			return nil, nil, errors.New("journal_corrupt: missing entries map")
+			return nil, nil, errJournalCorruptMissingEntriesMap
 		}
 		for id, entry := range jf.Entries {
 			if entry == nil {
-				return nil, nil, fmt.Errorf("journal_corrupt: nil entry for %q", id)
+				return nil, nil, fmt.Errorf("%w: nil entry for %q", errJournalCorrupt, id)
 			}
 		}
 		j.entries = jf.Entries
@@ -253,7 +265,7 @@ type tofuHostStore struct {
 
 func openTofuHostStore(stateDir string) (*tofuHostStore, error) {
 	if stateDir == "" {
-		return nil, errors.New("tofu_state_dir_required")
+		return nil, errTOFUStateDirRequired
 	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
@@ -270,14 +282,14 @@ func openTofuHostStore(stateDir string) (*tofuHostStore, error) {
 		return s, nil
 	}
 	if len(raw) == 0 {
-		return nil, errors.New("tofu_store_corrupt: empty file")
+		return nil, errTOFUStoreCorruptEmptyFile
 	}
 	var tf tofuHostsFile
 	if err := json.Unmarshal(raw, &tf); err != nil {
 		return nil, fmt.Errorf("tofu_store_corrupt: %w", err)
 	}
 	if tf.Hosts == nil {
-		return nil, errors.New("tofu_store_corrupt: missing hosts map")
+		return nil, errTOFUStoreCorruptMissingHostsMap
 	}
 	s.hosts = tf.Hosts
 	return s, nil
@@ -285,7 +297,7 @@ func openTofuHostStore(stateDir string) (*tofuHostStore, error) {
 
 func (s *tofuHostStore) verifyOrPin(addr, expected, presented string) error {
 	if s == nil {
-		return errors.New("tofu_store_unavailable")
+		return errTOFUStoreUnavailable
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -309,7 +321,7 @@ func (s *tofuHostStore) verifyOrPin(addr, expected, presented string) error {
 
 func atomicWriteJSON(path string, v any) error {
 	if path == "" {
-		return errors.New("state_path_not_configured")
+		return errStatePathNotConfigured
 	}
 	encoded, err := json.Marshal(v)
 	if err != nil {

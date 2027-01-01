@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -39,6 +40,21 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/addon"
 	"github.com/google/chasm/go/chasm"
 	"github.com/google/chasm/go/chasm/chasmtest"
+)
+
+var (
+	errSSHFailed                      = errors.New("ssh failed")
+	errShouldNotDial                  = errors.New("should_not_dial")
+	errShouldNotRun                   = errors.New("should_not_run")
+	errDone                           = errors.New("done")
+	errShouldNotDialOnUnsupportedKind = errors.New("should_not_dial_on_unsupported_kind")
+)
+
+const (
+	testDisablePaging = "terminal length 0"
+	testShowRunning   = "show running-config"
+	testSucceeded     = "succeeded"
+	testFailed        = "failed"
 )
 
 func testEnvelopeKey() ([]byte, string) {
@@ -70,7 +86,7 @@ func newFakeDevice(t *testing.T, banner string, handler func(cmd string, out io.
 	addonInR, devOutW := io.Pipe()
 
 	go func() {
-		defer devOutW.Close()
+		defer func() { _ = devOutW.Close() }()
 		if banner != "" {
 			_, _ = io.WriteString(devOutW, banner)
 		}
@@ -110,9 +126,9 @@ func TestBuiltinBackupExtractsExactVerbatimConfigAndRedactsCollectorCreds(t *tes
 			switch strings.TrimSpace(cmd) {
 			case "":
 				_, _ = io.WriteString(out, "leaf01#\n")
-			case "terminal length 0":
+			case testDisablePaging:
 				_, _ = io.WriteString(out, "terminal length 0\nleaf01#\n")
-			case "show running-config":
+			case testShowRunning:
 				_, _ = io.WriteString(out, "show running-config\n"+syntheticConfig+"leaf01#\n")
 			}
 		}), nil
@@ -140,7 +156,7 @@ func TestBuiltinBackupExtractsExactVerbatimConfigAndRedactsCollectorCreds(t *tes
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error {
 		return nil
 	})
-	if res.Status != "succeeded" {
+	if res.Status != testSucceeded {
 		t.Fatalf("expected succeeded, got %s (%s)", res.Status, res.Error)
 	}
 	if res.Body != syntheticConfig {
@@ -160,9 +176,9 @@ func TestBackupRejectsCLIErrorOutput(t *testing.T) {
 			switch strings.TrimSpace(cmd) {
 			case "":
 				_, _ = io.WriteString(out, "rtr01#\n")
-			case "terminal length 0":
+			case testDisablePaging:
 				_, _ = io.WriteString(out, "rtr01#\n")
-			case "show running-config":
+			case testShowRunning:
 				_, _ = io.WriteString(out, "% Invalid input detected at '^' marker.\nrtr01#\n")
 			}
 		}), nil
@@ -181,7 +197,7 @@ func TestBackupRejectsCLIErrorOutput(t *testing.T) {
 	}
 	payload, _ := json.Marshal(req)
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "failed" {
+	if res.Status != testFailed {
 		t.Fatalf("expected CLI error to fail backup, got status=%s body=%q", res.Status, res.Body)
 	}
 }
@@ -189,7 +205,7 @@ func TestBackupRejectsCLIErrorOutput(t *testing.T) {
 func TestDialErrorRedactsCollectorCredentials(t *testing.T) {
 	cfg, key := testConfigWithKey(t)
 	exec := newExecutor(func(_ context.Context, _ commandRequest, creds resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
-		return sessionConn{}, errors.New("ssh failed for " + creds.Username + ":" + creds.Password)
+		return sessionConn{}, fmt.Errorf("%w for %s:%s", errSSHFailed, creds.Username, creds.Password)
 	})
 	req := commandRequest{
 		ReturnID:     "ret-err-redact",
@@ -205,7 +221,7 @@ func TestDialErrorRedactsCollectorCredentials(t *testing.T) {
 	}
 	payload, _ := json.Marshal(req)
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "failed" {
+	if res.Status != testFailed {
 		t.Fatalf("expected failed")
 	}
 	if strings.Contains(res.Error, "secret-login-user") || strings.Contains(res.Error, "secret-login-pass") {
@@ -283,7 +299,7 @@ func TestRejectsPlaintextSecretsTelnetAndUnknownVendorOrOperation(t *testing.T) 
 	for _, tc := range cases {
 		payload, _ := json.Marshal(tc.req)
 		res := exec.runReturn(context.Background(), tc.req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-		if res.Status != "failed" || !strings.Contains(res.Error, tc.want) {
+		if res.Status != testFailed || !strings.Contains(res.Error, tc.want) {
 			t.Fatalf("%s: expected failed containing %q, got status=%s err=%q", tc.name, tc.want, res.Status, res.Error)
 		}
 	}
@@ -349,7 +365,7 @@ func TestCommandScriptCSequenceAndTraceBodyRedaction(t *testing.T) {
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error {
 		return nil
 	})
-	if res.Status != "succeeded" {
+	if res.Status != testSucceeded {
 		t.Fatalf("script failed: %s", res.Error)
 	}
 	if len(seen) != 4 || seen[1] != "interface GigabitEthernet0/1" || seen[3] != "end" {
@@ -377,7 +393,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 	var dialed atomic.Int32
 	rejectExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 		dialed.Add(1)
-		return sessionConn{}, errors.New("should_not_dial")
+		return sessionConn{}, errShouldNotDial
 	})
 	iosB64, iosSHA := encodeBody("hostname edge01.example.net\nenable secret 9 $9$syntheticSecretValue\nend\n")
 	for _, tc := range []struct {
@@ -403,7 +419,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		}
 		payload, _ := json.Marshal(req)
 		res := rejectExec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-		if res.Status != "failed" || res.Error != tc.want {
+		if res.Status != testFailed || res.Error != tc.want {
 			t.Fatalf("%s: expected failed %q, got status=%s err=%q", tc.vendor, tc.want, res.Status, res.Error)
 		}
 	}
@@ -422,7 +438,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 	}
 	jSetPayload, _ := json.Marshal(jSetReq)
 	jSetRes := rejectExec.runReturn(context.Background(), jSetReq.ReturnID, jSetPayload, cfg, func(_, _, _, _ string) error { return nil })
-	if jSetRes.Status != "failed" || jSetRes.Error != "unsupported_restore_format: juniper_junos:set" {
+	if jSetRes.Status != testFailed || jSetRes.Error != "unsupported_restore_format: juniper_junos:set" {
 		t.Fatalf("junos set restore: expected failed unsupported_restore_format, got status=%s err=%q", jSetRes.Status, jSetRes.Error)
 	}
 	if dialed.Load() != 0 {
@@ -436,7 +452,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		devInR, addonOutW := io.Pipe()
 		addonInR, devOutW := io.Pipe()
 		go func() {
-			defer devOutW.Close()
+			defer func() { _ = devOutW.Close() }()
 			buf := make([]byte, 4096)
 			for {
 				n, err := devInR.Read(buf)
@@ -473,7 +489,7 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 	}
 	jPayload, _ := json.Marshal(jReq)
 	jRes := junosExec.runReturn(context.Background(), jReq.ReturnID, jPayload, cfg, func(_, _, _, _ string) error { return nil })
-	if jRes.Status != "succeeded" {
+	if jRes.Status != testSucceeded {
 		t.Fatalf("junos brace restore failed: %s", jRes.Error)
 	}
 	sentText := junosRaw.String()
@@ -494,9 +510,9 @@ func TestDurableAdmissionDeduplicatesRedeliveryAndRecoversInterruptedAttempt(t *
 		runs.Add(1)
 		return newFakeDevice(t, "", func(cmd string, out io.Writer) {
 			switch strings.TrimSpace(cmd) {
-			case "", "terminal length 0":
+			case "", testDisablePaging:
 				_, _ = io.WriteString(out, "sw01#\n")
-			case "show running-config":
+			case testShowRunning:
 				_, _ = io.WriteString(out, "hostname sw01\nsw01#\n")
 			}
 		}), nil
@@ -560,7 +576,7 @@ func TestDurableAdmissionDeduplicatesRedeliveryAndRecoversInterruptedAttempt(t *
 	if err != nil {
 		t.Fatalf("reopen journal: %v", err)
 	}
-	if len(recovered) != 1 || recovered[0].ReturnID != "ret-crashed" || recovered[0].Status != "failed" {
+	if len(recovered) != 1 || recovered[0].ReturnID != "ret-crashed" || recovered[0].Status != testFailed {
 		t.Fatalf("expected interrupted return recovered as failed, got %+v", recovered)
 	}
 	dupAfter, _ := j2.admit(commandRequest{ReturnID: "ret-crashed"})
@@ -579,7 +595,7 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 		DeviceUID:    "sr:core-1",
 		ConfigKind:   "running",
 		VendorSyntax: "arista_eos",
-		Status:       "succeeded",
+		Status:       testSucceeded,
 		Body:         large,
 	}, 64*1024)
 	if err != nil {
@@ -591,7 +607,7 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 		t.Fatalf("expected multiple chunks, got %d", len(frames))
 	}
 
-	var reassembled []byte
+	reassembled := make([]byte, 0, len(large))
 	var wantHash string
 	for idx, frame := range frames {
 		if len(frame.GetPayload()) > addon.MaxAddonRecordPayloadBytes {
@@ -625,28 +641,29 @@ func TestSpoolChunksStayWithinRelayLimitAndReassembleExactSHA256(t *testing.T) {
 
 func TestHostKeyPolicyRejectsMismatch(t *testing.T) {
 	a := newNCMAddonWithStateDir(nil, t.TempDir())
-	if err := a.verifyOrPinHostKey(hostKeyPolicyKnownHosts, "192.0.2.27:22", "SHA256:expected", "SHA256:wrong"); err != errHostKeyMismatch {
+	if err := a.verifyOrPinHostKey(hostKeyPolicyKnownHosts, "192.0.2.27:22", "SHA256:expected", "SHA256:wrong"); !errors.Is(err, errHostKeyMismatch) {
 		t.Fatalf("expected ssh_host_key_mismatch, got %v", err)
 	}
 	if err := a.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.28:22", "", "SHA256:first"); err != nil {
 		t.Fatalf("expected TOFU first pin to succeed, got %v", err)
 	}
-	if err := a.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.28:22", "", "SHA256:changed"); err != errHostKeyMismatch {
+	if err := a.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.28:22", "", "SHA256:changed"); !errors.Is(err, errHostKeyMismatch) {
 		t.Fatalf("expected TOFU change to fail, got %v", err)
 	}
 }
 
 func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
-	if len(vendorProfiles) != 7 {
-		t.Fatalf("expected exactly 7 canonical vendor profiles, got %d", len(vendorProfiles))
+	profiles := vendorProfiles()
+	if len(profiles) != 7 {
+		t.Fatalf("expected exactly 7 canonical vendor profiles, got %d", len(profiles))
 	}
-	for vendor := range vendorProfiles {
+	for vendor, profile := range profiles {
 		req := commandRequest{
 			Operation:    "backup",
 			VendorSyntax: vendor,
 			ConfigKind:   "running",
 		}
-		if _, err := buildMachine(req, resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0))); err != nil {
+		if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0))); err != nil {
 			t.Fatalf("built-in FSM for %s failed to compile: %v", vendor, err)
 		}
 	}
@@ -666,9 +683,9 @@ func TestBackupPreservesMixedLineEndingsVerbatim(t *testing.T) {
 			switch strings.TrimSpace(cmd) {
 			case "":
 				_, _ = io.WriteString(out, "leaf01#\r\n")
-			case "terminal length 0":
+			case testDisablePaging:
 				_, _ = io.WriteString(out, "terminal length 0\r\nleaf01#\r\n")
-			case "show running-config":
+			case testShowRunning:
 				_, _ = io.WriteString(out, "show running-config\r\n"+mixedConfig+"leaf01#\r\n")
 			}
 		}), nil
@@ -685,7 +702,7 @@ func TestBackupPreservesMixedLineEndingsVerbatim(t *testing.T) {
 	}
 	payload, _ := json.Marshal(req)
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "succeeded" {
+	if res.Status != testSucceeded {
 		t.Fatalf("expected succeeded, got %s (%s)", res.Status, res.Error)
 	}
 	if res.Body != mixedConfig {
@@ -712,7 +729,7 @@ func TestJournalFailsClosedAndBlocksAckOnPersistFailure(t *testing.T) {
 			var runs atomic.Int32
 			exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 				runs.Add(1)
-				return sessionConn{}, errors.New("should_not_run")
+				return sessionConn{}, errShouldNotRun
 			})
 			a := newNCMAddonWithStateDir(exec, dir)
 			h, err := a.Health(context.Background())
@@ -750,7 +767,7 @@ func TestJournalFailsClosedAndBlocksAckOnPersistFailure(t *testing.T) {
 		var runs atomic.Int32
 		exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 			runs.Add(1)
-			return sessionConn{}, errors.New("should_not_run")
+			return sessionConn{}, errShouldNotRun
 		})
 		a := newNCMAddonWithStateDir(exec, dir)
 		h, _ := a.Health(context.Background())
@@ -804,7 +821,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 		DeviceUID:    "sr:esc-1",
 		ConfigKind:   "running",
 		VendorSyntax: "cisco_ios",
-		Status:       "succeeded",
+		Status:       testSucceeded,
 		Error:        escapedErr,
 		Body:         body,
 	}, maxRawChunkBytes)
@@ -815,7 +832,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 	if len(frames) < 2 {
 		t.Fatalf("expected >= 2 chunks after shrinking chunk 0, got %d", len(frames))
 	}
-	var reassembled []byte
+	reassembled := make([]byte, 0, len(body))
 	for idx, frame := range frames {
 		if len(frame.GetPayload()) > addon.MaxAddonRecordPayloadBytes {
 			t.Fatalf("chunk %d exceeded 256 KiB: %d", idx, len(frame.GetPayload()))
@@ -843,7 +860,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 		DeviceUID:     "sr:esc-2",
 		ConfigKind:    "running",
 		VendorSyntax:  "cisco_ios",
-		Status:        "succeeded",
+		Status:        testSucceeded,
 		Body:          "hostname r1\n",
 		TraceRedacted: hugeTrace,
 	}, defaultRawChunkBytes); err != nil {
@@ -862,7 +879,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 		DeviceUID:    "sr:big-1",
 		ConfigKind:   "running",
 		VendorSyntax: "cisco_ios",
-		Status:       "succeeded",
+		Status:       testSucceeded,
 		Body:         strings.Repeat("B", (spoolLimit+10)*100),
 	}, 100)
 	if !errors.Is(tooManyErr, errResultTooLarge) {
@@ -880,7 +897,7 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 			DeviceUID:    "sr:big-2",
 			ConfigKind:   "running",
 			VendorSyntax: "cisco_ios",
-			Status:       "succeeded",
+			Status:       testSucceeded,
 			Error:        strings.Repeat("E", 300*1024),
 			Body:         "hostname r1\n",
 		}, defaultRawChunkBytes)
@@ -899,17 +916,17 @@ func TestSpoolJSONEscapeBudgetAndTerminalFailureForOversizedResults(t *testing.T
 	if err := json.Unmarshal(failFrames[0].GetPayload(), &failChunk); err != nil {
 		t.Fatalf("unmarshal terminal failure frame: %v", err)
 	}
-	if failChunk.Status != "failed" || failChunk.Error != "result_too_large" || failChunk.DataB64 != "" {
+	if failChunk.Status != testFailed || failChunk.Error != "result_too_large" || failChunk.DataB64 != "" {
 		t.Fatalf("unexpected terminal failure chunk: %+v", failChunk)
 	}
 }
 
 func TestSSHHandshakeCancellationClosesStalledConn(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 
 	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
 	port, _ := strconv.Atoi(portStr)
@@ -922,7 +939,7 @@ func TestSSHHandshakeCancellationClosesStalledConn(t *testing.T) {
 				return
 			}
 			go func(conn net.Conn) {
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				buf := make([]byte, 64)
 				for {
 					if _, err := conn.Read(buf); err != nil {
@@ -993,7 +1010,7 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 	exec := newExecutor(func(_ context.Context, req commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 		started <- req.ReturnID
 		<-releases[req.ReturnID]
-		return sessionConn{}, errors.New("done")
+		return sessionConn{}, errDone
 	})
 
 	a := newNCMAddonWithStateDir(exec, dir)
@@ -1078,7 +1095,7 @@ func TestConfigureLoweringConcurrencyLimitCountsActiveSessions(t *testing.T) {
 func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 	cfg, key := testConfigWithKey(t)
 	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
-		return sessionConn{}, errors.New("should_not_dial_on_unsupported_kind")
+		return sessionConn{}, errShouldNotDialOnUnsupportedKind
 	})
 
 	for _, vendor := range []string{"cisco_ios", "cisco_nxos", "arista_eos"} {
@@ -1107,7 +1124,7 @@ func TestStartupConfigKindRestrictedToSupportedVendors(t *testing.T) {
 		}
 		payload, _ := json.Marshal(req)
 		res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-		if res.Status != "failed" || res.Error != want {
+		if res.Status != testFailed || res.Error != want {
 			t.Fatalf("runReturn(%s, startup): expected failed %q, got status=%s err=%q", vendor, want, res.Status, res.Error)
 		}
 	}
@@ -1127,9 +1144,9 @@ func TestBannerEndingWithPromptCharDoesNotTruncateBackup(t *testing.T) {
 			switch strings.TrimSpace(cmd) {
 			case "":
 				_, _ = io.WriteString(out, "leaf01#\n")
-			case "terminal length 0":
+			case testDisablePaging:
 				_, _ = io.WriteString(out, "terminal length 0\nleaf01#\n")
-			case "show running-config":
+			case testShowRunning:
 				// Emit banner line ending in '#' as its own write boundary before the rest of the config.
 				_, _ = io.WriteString(out, "show running-config\nhostname leaf01.example.net\nbanner motd ^C\nAuthorized access only #\n")
 				time.Sleep(30 * time.Millisecond)
@@ -1149,7 +1166,7 @@ func TestBannerEndingWithPromptCharDoesNotTruncateBackup(t *testing.T) {
 	}
 	payload, _ := json.Marshal(req)
 	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "succeeded" {
+	if res.Status != testSucceeded {
 		t.Fatalf("expected succeeded, got %s (%s)", res.Status, res.Error)
 	}
 	if res.Body != cfgWithBanner {
@@ -1182,7 +1199,7 @@ func TestDurableTofuPinsSurviveRestartAndKnownHostsMatchesHostOnly(t *testing.T)
 	if err := a2.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:initialPin"); err != nil {
 		t.Fatalf("expected persisted TOFU pin to match after restart, got %v", err)
 	}
-	if err := a2.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:differentPin"); err != errHostKeyMismatch {
+	if err := a2.verifyOrPinHostKey(hostKeyPolicyTOFU, "192.0.2.41:22", "", "SHA256:differentPin"); !errors.Is(err, errHostKeyMismatch) {
 		t.Fatalf("expected persisted TOFU pin to reject changed key after restart, got %v", err)
 	}
 }
@@ -1209,7 +1226,7 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	var dialed atomic.Int32
 	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
 		dialed.Add(1)
-		return sessionConn{}, errors.New("should_not_dial")
+		return sessionConn{}, errShouldNotDial
 	})
 	expiredReq := commandRequest{
 		ReturnID:      "ret-expired",
@@ -1222,7 +1239,7 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	}
 	payload, _ := json.Marshal(expiredReq)
 	res := exec.runReturn(context.Background(), expiredReq.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
-	if res.Status != "failed" || res.Error != "command_expired" || dialed.Load() != 0 {
+	if res.Status != testFailed || res.Error != "command_expired" || dialed.Load() != 0 {
 		t.Fatalf("expected expired command rejected without dial, got %+v dialed=%d", res, dialed.Load())
 	}
 
@@ -1238,7 +1255,7 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 	}
 	rPayload, _ := json.Marshal(reservedReq)
 	rRes := exec.runReturn(context.Background(), reservedReq.ReturnID, rPayload, cfg, func(_, _, _, _ string) error { return nil })
-	if rRes.Status != "failed" || !strings.Contains(rRes.Error, "reserved_variable_name") || dialed.Load() != 0 {
+	if rRes.Status != testFailed || !strings.Contains(rRes.Error, "reserved_variable_name") || dialed.Load() != 0 {
 		t.Fatalf("expected reserved variable rejected without dial, got %+v dialed=%d", rRes, dialed.Load())
 	}
 }
@@ -1274,4 +1291,12 @@ func TestJournalRejectsLiveStateDirSwapAndRetainsRecentRelayedEntries(t *testing
 	if hasOld {
 		t.Fatalf("expected expired relayed entry (>25h) to be pruned")
 	}
+}
+
+func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
+	p, err := lookupVendorProfile(vendorSyntax)
+	if err != nil {
+		return "", err
+	}
+	return builtinVendorFSMWithPrompt(vendorSyntax, p, configKind, p.PromptRegex)
 }

@@ -19,12 +19,22 @@ package main
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 )
 
+var (
+	errUnsupportedVendorSyntax        = errors.New("unsupported_vendor_syntax")
+	errUnsupportedConfigKindForVendor = errors.New("unsupported_config_kind_for_vendor")
+	errUnsupportedConfigKind          = errors.New("unsupported_config_kind")
+	errRestoreRequiresStagedReplace   = errors.New("restore_requires_staged_replace")
+	errUnsupportedRestoreVendor       = errors.New("unsupported_restore_vendor")
+)
+
 const (
+	vendorJunos                  = "juniper_junos"
 	restoreModeInlineOverride    = "inline_override"
 	restoreModeStagedFileReplace = "staged_file_replace"
 	restoreModeUnsupported       = "unsupported"
@@ -57,31 +67,25 @@ type sessionPrompts struct {
 	cfgRegex string
 }
 
-var (
-	commonCLIErrorRegex string
-	vendorProfiles      map[string]vendorProfile
-)
-
-func init() {
+func vendorProfiles() map[string]vendorProfile {
 	var catalog vendorCatalogFile
 	if err := json.Unmarshal(embeddedVendorsJSON, &catalog); err != nil {
 		panic(fmt.Sprintf("invalid embedded vendors.json: %v", err))
 	}
-	commonCLIErrorRegex = catalog.CLIErrorRegex
-	vendorProfiles = make(map[string]vendorProfile, len(catalog.Vendors))
 	for k, v := range catalog.Vendors {
 		if v.ErrorRegex == "" {
-			v.ErrorRegex = commonCLIErrorRegex
+			v.ErrorRegex = catalog.CLIErrorRegex
+			catalog.Vendors[k] = v
 		}
-		vendorProfiles[k] = v
 	}
+	return catalog.Vendors
 }
 
 func lookupVendorProfile(vendorSyntax string) (vendorProfile, error) {
 	key := strings.ToLower(strings.TrimSpace(vendorSyntax))
-	p, ok := vendorProfiles[key]
+	p, ok := vendorProfiles()[key]
 	if !ok {
-		return vendorProfile{}, fmt.Errorf("unsupported_vendor_syntax: %s", vendorSyntax)
+		return vendorProfile{}, fmt.Errorf("%w: %s", errUnsupportedVendorSyntax, vendorSyntax)
 	}
 	return p, nil
 }
@@ -93,11 +97,11 @@ func showCommandFor(vendorSyntax string, p vendorProfile, configKind string) (st
 		return p.ShowRunning, nil
 	case "startup":
 		if !p.SupportsStartup || p.ShowStartup == "" {
-			return "", fmt.Errorf("unsupported_config_kind_for_vendor: %s:startup", key)
+			return "", fmt.Errorf("%w: %s:startup", errUnsupportedConfigKindForVendor, key)
 		}
 		return p.ShowStartup, nil
 	default:
-		return "", fmt.Errorf("unsupported_config_kind: %s", configKind)
+		return "", fmt.Errorf("%w: %s", errUnsupportedConfigKind, configKind)
 	}
 }
 
@@ -107,25 +111,25 @@ func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
 	case restoreModeInlineOverride:
 		return nil
 	case restoreModeStagedFileReplace:
-		return fmt.Errorf("restore_requires_staged_replace: %s", key)
+		return fmt.Errorf("%w: %s", errRestoreRequiresStagedReplace, key)
 	default:
-		return fmt.Errorf("unsupported_restore_vendor: %s", key)
+		return fmt.Errorf("%w: %s", errUnsupportedRestoreVendor, key)
 	}
 }
 
 func promptLineRegexForVendor(vendorSyntax string, p vendorProfile) (*regexp.Regexp, error) {
 	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
 	case "mikrotik_routeros":
-		return regexp.Compile(`^\[[^\]]+\]\s*>\s*$`)
-	case "juniper_junos":
-		return regexp.Compile(`^\S+[>#%]\s*$`)
+		return regexp.MustCompile(`^\[[^\]]+\]\s*>\s*$`), nil
+	case vendorJunos:
+		return regexp.MustCompile(`^\S+[>#%]\s*$`), nil
 	case "vyos":
-		return regexp.Compile(`^\S+[$#]\s*$`)
+		return regexp.MustCompile(`^\S+[$#]\s*$`), nil
 	default:
 		if p.PromptRegex != "" {
 			return regexp.Compile(`^\S+` + p.PromptRegex)
 		}
-		return regexp.Compile(`^\S+[>#]\s*$`)
+		return regexp.MustCompile(`^\S+[>#]\s*$`), nil
 	}
 }
 
@@ -140,7 +144,7 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 	case "mikrotik_routeros":
 		anchored := `(?m)^` + regexp.QuoteMeta(trimmed) + `\s*$`
 		return sessionPrompts{opRegex: anchored, cfgRegex: anchored}
-	case "juniper_junos":
+	case vendorJunos:
 		prefix := strings.TrimRight(trimmed, ">#%")
 		if prefix == "" {
 			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
@@ -173,15 +177,7 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 	}
 }
 
-func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
-	return builtinVendorFSMWithPrompt(vendorSyntax, configKind, "")
-}
-
-func builtinVendorFSMWithPrompt(vendorSyntax, configKind, promptRegex string) (string, error) {
-	p, err := lookupVendorProfile(vendorSyntax)
-	if err != nil {
-		return "", err
-	}
+func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind, promptRegex string) (string, error) {
 	showCmd, err := showCommandFor(vendorSyntax, p, configKind)
 	if err != nil {
 		return "", err

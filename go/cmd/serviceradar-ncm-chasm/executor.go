@@ -40,13 +40,23 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
+var (
+	errHostKeyMismatch           = errors.New("ssh_host_key_mismatch")
+	errMissingRestoreBody        = errors.New("missing_restore_body")
+	errMissingRestoreBodySHA256  = errors.New("missing_restore_body_sha256")
+	errRestoreBodyTooLarge       = errors.New("restore_body_too_large")
+	errRestoreBodySHA256Mismatch = errors.New("restore_body_sha256_mismatch")
+	errMissingFSMJSON            = errors.New("missing_fsm_json")
+	errCLIError                  = errors.New("cli_error")
+	errReservedVariableName      = errors.New("reserved_variable_name")
+)
+
 const (
+	operationBackup         = "backup"
 	hostKeyPolicyKnownHosts = "known_hosts"
 	hostKeyPolicyTOFU       = "trust_on_first_use"
 	hostKeyPolicySkipVerify = "skip_verify"
 )
-
-var errHostKeyMismatch = errors.New("ssh_host_key_mismatch")
 
 type commandRequest struct {
 	ReturnID           string                 `json:"return_id"`
@@ -118,11 +128,15 @@ func newExecutor(dial dialerFunc) *executor {
 
 func validateOperation(op string) bool {
 	switch op {
-	case "backup", "diagnostic", "script", "rollback":
+	case operationBackup, "diagnostic", "script", "rollback":
 		return true
 	default:
 		return false
 	}
+}
+
+func (req commandRequest) hasPlaintextSecrets() bool {
+	return req.Password != "" || req.PrivateKeyPEM != "" || len(req.SecretVariables) > 0 || req.Username != ""
 }
 
 func (e *executor) runReturn(
@@ -152,7 +166,7 @@ func (e *executor) runReturn(
 	}
 
 	// Reject unsealed credential fields in wire payloads.
-	if req.Password != "" || req.PrivateKeyPEM != "" || len(req.SecretVariables) > 0 || req.Username != "" {
+	if req.hasPlaintextSecrets() {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -269,12 +283,7 @@ func (e *executor) runReturn(
 			Error:        err.Error(),
 		}
 	}
-	creds := resolvedSecrets{
-		Username:        bundle.Username,
-		Password:        bundle.Password,
-		PrivateKeyPEM:   bundle.PrivateKeyPEM,
-		SecretVariables: bundle.SecretVariables,
-	}
+	creds := resolvedSecrets(bundle)
 
 	timeoutSec := req.TimeoutSeconds
 	if timeoutSec <= 0 {
@@ -288,7 +297,7 @@ func (e *executor) runReturn(
 	}
 
 	// Pre-validate FSM before dialing so invalid definitions fail without opening SSH.
-	if _, err := buildMachine(req, creds, e.clock); err != nil {
+	if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(req.VendorSyntax, profile, ""), creds, e.clock); err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -410,7 +419,7 @@ func (e *executor) runReturn(
 
 	// Keep backup body 100% verbatim; redact collector creds and secret runtime
 	// variables from diagnostic and script output bodies so echoed secrets never leak.
-	if req.Operation != "backup" {
+	if req.Operation != operationBackup {
 		body = redactAllSecrets(body, creds)
 	}
 
@@ -452,7 +461,7 @@ func (e *executor) runLiteralRestore(
 	}
 
 	vendorKey := strings.ToLower(strings.TrimSpace(req.VendorSyntax))
-	if vendorKey == "juniper_junos" && isSetFormat(body) {
+	if vendorKey == vendorJunos && isSetFormat(body) {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -519,7 +528,7 @@ func (e *executor) runLiteralRestore(
 			return err
 		}
 		if cliErr := detectCLIError(out, profile); cliErr != "" {
-			return fmt.Errorf("cli_error: %s", cliErr)
+			return fmt.Errorf("%w: %s", errCLIError, cliErr)
 		}
 		return nil
 	}
@@ -531,7 +540,7 @@ func (e *executor) runLiteralRestore(
 	}
 
 	switch vendorKey {
-	case "juniper_junos":
+	case vendorJunos:
 		if err := sendAndWait(profile.EnterConfig+"\n", cfgPromptRE); err != nil {
 			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
 		}
@@ -555,7 +564,7 @@ func (e *executor) runLiteralRestore(
 			}
 		}
 	default:
-		return failedRestoreResult(req, conn.hostKeySHA256, fmt.Errorf("unsupported_restore_vendor: %s", vendorKey), traceBuf.String(), creds)
+		return failedRestoreResult(req, conn.hostKeySHA256, fmt.Errorf("%w: %s", errUnsupportedRestoreVendor, vendorKey), traceBuf.String(), creds)
 	}
 
 	return executionResult{
@@ -586,10 +595,10 @@ func failedRestoreResult(req commandRequest, hostKey string, err error, trace st
 
 func decodeRestoreBody(gzipB64, expectedSHA string) (string, error) {
 	if strings.TrimSpace(gzipB64) == "" {
-		return "", errors.New("missing_restore_body")
+		return "", errMissingRestoreBody
 	}
 	if len(expectedSHA) != 64 {
-		return "", errors.New("missing_restore_body_sha256")
+		return "", errMissingRestoreBodySHA256
 	}
 	compressed, err := base64.StdEncoding.DecodeString(gzipB64)
 	if err != nil {
@@ -599,20 +608,22 @@ func decodeRestoreBody(gzipB64, expectedSHA string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("invalid_restore_body_gzip: %w", err)
 	}
-	defer gr.Close()
 
 	const maxRestoreBytes = 4 * 1024 * 1024
 	raw, err := io.ReadAll(io.LimitReader(gr, maxRestoreBytes+1))
+	if closeErr := gr.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		return "", fmt.Errorf("restore_body_gunzip_failed: %w", err)
 	}
 	if len(raw) > maxRestoreBytes {
-		return "", errors.New("restore_body_too_large")
+		return "", errRestoreBodyTooLarge
 	}
 	sum := sha256.Sum256(raw)
 	actual := hex.EncodeToString(sum[:])
 	if !strings.EqualFold(actual, expectedSHA) {
-		return "", errors.New("restore_body_sha256_mismatch")
+		return "", errRestoreBodySHA256Mismatch
 	}
 	return string(raw), nil
 }
@@ -668,7 +679,7 @@ func validateNoReservedVariableNames(vars map[string]string) error {
 	for k := range vars {
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "username", "password", "privatekey":
-			return fmt.Errorf("reserved_variable_name: %s", k)
+			return fmt.Errorf("%w: %s", errReservedVariableName, k)
 		}
 	}
 	return nil
@@ -746,22 +757,14 @@ func extractLastPromptLine(text string, lineRE *regexp.Regexp) (string, bool) {
 	return "", false
 }
 
-func buildMachine(req commandRequest, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
-	p, err := lookupVendorProfile(req.VendorSyntax)
-	if err != nil {
-		return nil, err
-	}
-	return buildMachineWithPrompts(req, p, sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}, creds, clock)
-}
-
 func buildMachineWithPrompts(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
 	fsmText := req.FSMJSON
 	if strings.TrimSpace(fsmText) == "" {
-		if req.Operation != "backup" {
-			return nil, errors.New("missing_fsm_json")
+		if req.Operation != operationBackup {
+			return nil, errMissingFSMJSON
 		}
 		var err error
-		fsmText, err = builtinVendorFSMWithPrompt(req.VendorSyntax, req.ConfigKind, sp.opRegex)
+		fsmText, err = builtinVendorFSMWithPrompt(req.VendorSyntax, p, req.ConfigKind, sp.opRegex)
 		if err != nil {
 			return nil, err
 		}
@@ -896,7 +899,7 @@ func extractOperationBody(req commandRequest, p vendorProfile, sp sessionPrompts
 	promptRE, _ := regexp.Compile(opPattern)
 	cfgPromptRE, _ := regexp.Compile(cfgPattern)
 
-	if req.Operation == "backup" {
+	if req.Operation == operationBackup {
 		showCmd, err := showCommandFor(req.VendorSyntax, p, req.ConfigKind)
 		if err != nil {
 			return "", err.Error()

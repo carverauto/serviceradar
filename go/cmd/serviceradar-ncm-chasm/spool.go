@@ -155,13 +155,13 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 	if len(raw) == 0 {
 		encoded, err := marshalChunk(0, 1, nil, true, trace)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 		}
 		if len(encoded) > addon.MaxAddonRecordPayloadBytes {
 			if trace != "" {
 				encoded, err = marshalChunk(0, 1, nil, false, "")
 				if err != nil {
-					return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+					return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 				}
 			}
 			if len(encoded) > addon.MaxAddonRecordPayloadBytes {
@@ -175,13 +175,13 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 	reserveTotal := spoolLimit
 	emptyChunk0, err := marshalChunk(reserveTotal, reserveTotal, nil, trace != "", trace)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+		return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 	}
 	if len(emptyChunk0) >= addon.MaxAddonRecordPayloadBytes && trace != "" {
 		trace = ""
 		emptyChunk0, err = marshalChunk(reserveTotal, reserveTotal, nil, false, "")
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 		}
 	}
 	if len(emptyChunk0) >= addon.MaxAddonRecordPayloadBytes {
@@ -189,7 +189,7 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 	}
 	emptyLater, err := marshalChunk(reserveTotal, reserveTotal, nil, false, "")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+		return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 	}
 	if len(emptyLater) >= addon.MaxAddonRecordPayloadBytes {
 		return nil, errResultTooLarge
@@ -214,19 +214,13 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 		}
 		availB64 := addon.MaxAddonRecordPayloadBytes - emptyLen
 		maxRawForFrame := (availB64 / 4) * 3
-		take := chunkSize
-		if maxRawForFrame < take {
-			take = maxRawForFrame
-		}
-		if remaining := len(raw) - offset; take > remaining {
-			take = remaining
-		}
+		take := min(chunkSize, maxRawForFrame, len(raw)-offset)
 		var fitted []byte
 		for take > 0 {
 			candidate := raw[offset : offset+take]
 			encoded, err := marshalChunk(reserveTotal, reserveTotal, candidate, includeTrace, curTrace)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+				return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 			}
 			if len(encoded) <= addon.MaxAddonRecordPayloadBytes {
 				fitted = candidate
@@ -235,7 +229,7 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 			excess := len(encoded) - addon.MaxAddonRecordPayloadBytes
 			shrink := (excess*3)/4 + 3
 			if shrink >= take {
-				take = take / 2
+				take /= 2
 			} else {
 				take -= shrink
 			}
@@ -257,7 +251,7 @@ func buildChunkPayloads(res executionResult, raw []byte, totalHash string, trace
 	for i, piece := range pieces {
 		encoded, err := marshalChunk(i, totalChunks, piece, i == 0 && trace != "", trace)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", errEncodingFailed, err)
+			return nil, fmt.Errorf("%w: %w", errEncodingFailed, err)
 		}
 		if len(encoded) > addon.MaxAddonRecordPayloadBytes {
 			return nil, errResultTooLarge
