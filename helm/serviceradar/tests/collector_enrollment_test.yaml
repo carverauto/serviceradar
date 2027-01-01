@@ -236,7 +236,7 @@ tests:
           path: spec.template.spec.containers[0].ports
           content:
             containerPort: 4004
-            name: collector-enroll
+            name: collector-tls
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -292,7 +292,7 @@ tests:
                 - key: root-key.pem
                   path: root-key.pem
 
-  - it: exposes collector-enroll port 4004 on web-ng Service when enrolled
+  - it: exposes collector-tls port 4004 on web-ng Service when enrolled
     template: templates/web.yaml
     documentIndex: 2
     asserts:
@@ -304,11 +304,11 @@ tests:
       - contains:
           path: spec.ports
           content:
-            name: collector-enroll
+            name: collector-tls
             port: 4004
-            targetPort: collector-enroll
+            targetPort: collector-tls
 
-  - it: admits collector-enroll port 4004 in NetworkPolicy when allowedPorts is restricted
+  - it: admits collector-tls port 4004 in NetworkPolicy when allowedPorts is restricted
     template: templates/network-policy.yaml
     documentSelector:
       path: metadata.name

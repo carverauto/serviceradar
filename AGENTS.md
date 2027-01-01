@@ -243,8 +243,8 @@ Keep this managed block so 'openspec update' can refresh the instructions.
       rows, and keep composite `(inserted_at, id)` / `(time, id)` keyset
       cursors on existing mixed-epoch tables; only drop timestamp tie-breakers
       on newly created tables or TTL'd tables after the retention window rolls
-      over. In raw SQL where `SET search_path TO ''` applies, use
-      `platform.uuid_generate_v7()` or PG 18 `uuidv7()`.
+      over. In raw SQL (including when `SET search_path TO ''` applies), use
+      native PostgreSQL 18 `uuidv7()` (`pg_catalog.uuidv7()`).
 - **Integration and device credentials use the unified CNPG credential model —
   never Kubernetes/Vault/Helm/env secrets.** Community strings, SNMPv3 users,
   UniFi / Proxmox / NetBox / Armis / plugin tokens, SSH-to-device keys, and
