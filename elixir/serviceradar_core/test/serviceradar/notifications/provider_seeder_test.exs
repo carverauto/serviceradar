@@ -81,7 +81,8 @@ defmodule ServiceRadar.Notifications.ProviderSeederTest do
          "to" => ["noc@example.com", "oncall@example.com"],
          "cc" => ["records@example.com"],
          "from" => "serviceradar@example.com",
-         "subject_prefix" => "[ServiceRadar] "
+         "subject_prefix" => "[ServiceRadar] ",
+         "include_syslog_context" => true
        }},
       {"stream", Stream, %{"topic" => "noc", "include_payload" => true}},
       {"stream", Stream, %{}}
@@ -312,6 +313,15 @@ defmodule ServiceRadar.Notifications.ProviderSeederTest do
       for key <- ~w(adapter relay port hostname username password api_key ssl tls auth) do
         refute Map.has_key?(email.config_schema["properties"], key)
       end
+
+      normalized =
+        ConfigSchema.normalize_params(email.config_schema, %{
+          "to" => ["noc@example.net"],
+          "include_syslog_context" => true
+        })
+
+      assert normalized["include_syslog_context"] == true
+      assert ConfigSchema.validate_params(email.config_schema, normalized) == :ok
     end
   end
 

@@ -608,6 +608,69 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
     assert Decimal.equal?(energy_period.peak_kw, Decimal.from_float(12.0))
     assert_in_delta Decimal.to_float(energy_period.total_kwh), 10.1667, 0.001
 
+    # Uneven energy intervals within a single 5-minute bucket (100 -> 101 -> 101 kWh at 00:00, 00:01, 00:05)
+    # must duration-weight to 12.0 kW average/peak, not the 30.0 kW unweighted mean of 60 kW and 0 kW.
+    {:ok, uneven_account} =
+      PowerService.create_billing_account(
+        %{
+          name: "Colo-Uneven-Energy-#{System.unique_integer([:positive])}",
+          customer_name: "Example Uneven Colo",
+          scope_kind: "rack",
+          scope_ref: "DC1-R9",
+          target_device_uids: ["pdu-uneven-1.example.net"],
+          commitment_kw: Decimal.new("10.0"),
+          kwh_rate: Decimal.new("0.15"),
+          demand_kw_rate: Decimal.new("10.0")
+        },
+        actor: actor
+      )
+
+    insert_power_row(
+      @base_dt,
+      "pdu-uneven-1.example.net",
+      "rPDU2DeviceStatusEnergy",
+      1000.0,
+      "kWh",
+      0.1,
+      energy_meta
+    )
+
+    insert_power_row(
+      DateTime.shift(@base_dt, minute: 1),
+      "pdu-uneven-1.example.net",
+      "rPDU2DeviceStatusEnergy",
+      1010.0,
+      "kWh",
+      0.1,
+      energy_meta
+    )
+
+    insert_power_row(
+      DateTime.shift(@base_dt, minute: 5),
+      "pdu-uneven-1.example.net",
+      "rPDU2DeviceStatusEnergy",
+      1010.0,
+      "kWh",
+      0.1,
+      energy_meta
+    )
+
+    five_min_end = DateTime.shift(@base_dt, minute: 5)
+
+    assert {:ok, uneven_period} =
+             PowerService.finalize_period(uneven_account, @base_dt, five_min_end,
+               actor: actor,
+               backend: :cnpg,
+               now: DateTime.shift(five_min_end, minute: 5),
+               enqueue_auto_email: false
+             )
+
+    assert uneven_period.observed_bucket_count == 1
+    assert Decimal.equal?(uneven_period.total_kwh, Decimal.from_float(1.0))
+    assert Decimal.equal?(uneven_period.peak_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(uneven_period.avg_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(uneven_period.overage_kw, Decimal.from_float(2.0))
+
     # Idempotent re-finalization returns the same closed period
     assert {:ok, again} =
              PowerService.finalize_period(account, @base_dt, period_end,

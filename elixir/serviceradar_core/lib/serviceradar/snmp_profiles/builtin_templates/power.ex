@@ -56,8 +56,29 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             delta: false
           },
           %{
+            oid: ".1.3.6.1.2.1.33.1.2.6.0",
+            name: "upsBatteryCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          },
+          %{
             oid: ".1.3.6.1.2.1.33.1.2.7.0",
             name: "upsBatteryTemperature",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.2.1.33.1.3.1.0",
+            name: "upsInputLineBads",
+            data_type: "counter",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.2.1.33.1.3.2.0",
+            name: "upsInputNumLines",
             data_type: "gauge",
             scale: 1.0,
             delta: false
@@ -163,11 +184,144 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
         id: @apc_ups_pdu_id,
         name: "APC PowerNet UPS / Rack PDU",
         description:
-          "APC enterprise PowerNet-MIB phase current, active power, apparent power, power factor, " <>
-            "and cumulative kWh energy telemetry.",
+          "APC enterprise PowerNet-MIB UPS rectifier, DC bus, inverter, battery, 3-phase input/output, " <>
+            "and rack PDU phase current, active/apparent power, power factor, and cumulative kWh telemetry.",
         vendor: "Power",
         category: "Power",
         oids: [
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.2.2.1.0",
+            name: "upsAdvBatteryCapacity",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.2.2.2.0",
+            name: "upsAdvBatteryTemperature",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.2.2.3.0",
+            name: "upsAdvBatteryRunTimeRemaining",
+            data_type: "gauge",
+            scale: 0.01,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.2.2.8.0",
+            name: "upsAdvBatteryActualVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.3.2.1.0",
+            name: "upsAdvInputLineVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.3.2.4.0",
+            name: "upsAdvInputFrequency",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.3.2.5.0",
+            name: "upsAdvInputLineFailCause",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.1.1.0",
+            name: "upsBasicOutputStatus",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.2.1.0",
+            name: "upsAdvOutputVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.2.2.0",
+            name: "upsAdvOutputFrequency",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.2.3.0",
+            name: "upsAdvOutputLoad",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.2.4.0",
+            name: "upsAdvOutputCurrent",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.318.1.1.1.4.2.8.0",
+            name: "upsAdvOutputActivePower",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.2.3.1.3",
+            name: "upsPhaseInputVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.2.3.1.6",
+            name: "upsPhaseInputCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.3.3.1.3",
+            name: "upsPhaseOutputVoltage",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.3.3.1.4",
+            name: "upsPhaseOutputCurrent",
+            data_type: "gauge",
+            scale: 0.1,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.3.3.1.7",
+            name: "upsPhaseOutputPercentLoad",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.1.9.3.3.1.13",
+            name: "upsPhaseOutputPower",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
           walk(%{
             oid: ".1.3.6.1.4.1.318.1.1.12.2.3.1.1.2",
             name: "rPDULoadStatusLoad",
@@ -249,8 +403,22 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             delta: false
           },
           %{
+            oid: ".1.3.6.1.4.1.534.1.2.3.0",
+            name: "xupsBatCurrent",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
             oid: ".1.3.6.1.4.1.534.1.2.4.0",
             name: "xupsBatCapacity",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.534.1.2.5.0",
+            name: "xupsBatteryAbmStatus",
             data_type: "gauge",
             scale: 1.0,
             delta: false
@@ -274,6 +442,20 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             name: "xupsInputFrequency",
             data_type: "gauge",
             scale: 0.1,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.534.1.3.2.0",
+            name: "xupsInputLineBads",
+            data_type: "counter",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.534.1.3.5.0",
+            name: "xupsInputSource",
+            data_type: "gauge",
+            scale: 1.0,
             delta: false
           },
           %{

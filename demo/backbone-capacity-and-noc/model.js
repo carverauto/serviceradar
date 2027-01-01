@@ -1,4 +1,14 @@
-const BUCKET_SECONDS = 300
+const EMPTY_SUMMARY = {
+  nowInBps: 0,
+  nowOutBps: 0,
+  avgInBps: 0,
+  avgOutBps: 0,
+  maxInBps: 0,
+  maxOutBps: 0,
+  p95BillableBps: 0,
+  totalInBytes: 0,
+  totalOutBytes: 0,
+}
 
 export function gaugeArcPath(percent, radius = 40) {
   const clamped = Math.max(0, Math.min(100, Number(percent) || 0))
@@ -34,44 +44,26 @@ function parseTimeMs(raw) {
   return 0
 }
 
-function exactP95(values) {
-  if (!Array.isArray(values) || values.length === 0) return 0
-  const sorted = [...values].map((v) => Math.max(0, Number(v) || 0)).sort((a, b) => a - b)
-  const rank = Math.ceil(0.95 * sorted.length)
-  const idx = Math.max(0, Math.min(sorted.length - 1, rank - 1))
-  return Math.round(sorted[idx])
-}
-
 function interfaceIdentityKey(row) {
-  const dev = String(row?.device_id || row?.device_uid || row?.uid || "").trim()
+  const dev = String(row?.device_uid || row?.device_id || row?.uid || "").trim()
   const iface = String(row?.interface_uid || "").trim()
   if (dev && iface) return `${dev}:${iface}`
-  if (row?.port_key) return String(row.port_key).trim()
   return ""
 }
 
 function selectCurrentPeriods(accounts, periods) {
   const activeIds = new Set(accounts.map((a) => a?.id).filter(Boolean))
-  const activeNames = new Set(accounts.map((a) => a?.name).filter(Boolean))
-  const filterByAccounts = activeIds.size > 0 || activeNames.size > 0
+  if (activeIds.size === 0) return []
 
   const latestByAccount = new Map()
   for (const period of periods) {
     const accountId = period?.billing_account_id
-    const accountName = period?.account_name
-    const key = accountId || accountName
-    if (!key) continue
-
-    if (filterByAccounts) {
-      const matchesId = accountId && activeIds.has(accountId)
-      const matchesName = accountName && activeNames.has(accountName)
-      if (!matchesId && !matchesName) continue
-    }
+    if (!accountId || !activeIds.has(accountId)) continue
 
     const periodTs = Math.max(parseTimeMs(period?.period_end), parseTimeMs(period?.period_start))
-    const prev = latestByAccount.get(key)
+    const prev = latestByAccount.get(accountId)
     if (!prev || periodTs > prev.ts) {
-      latestByAccount.set(key, { ts: periodTs, period })
+      latestByAccount.set(accountId, { ts: periodTs, period })
     }
   }
 
@@ -84,206 +76,208 @@ function selectCurrentPeriods(accounts, periods) {
     )
 }
 
-export function buildBackboneRollup(backboneInput) {
-  if (
-    backboneInput &&
-    !Array.isArray(backboneInput) &&
-    Array.isArray(backboneInput.links) &&
-    backboneInput.combined
-  ) {
-    const links = backboneInput.links.map((link) => ({
-      portKey: String(link.port_key || link.portKey || ""),
-      nowInBps: Math.max(0, Number(link.now_in_bps ?? link.nowInBps ?? 0)),
-      nowOutBps: Math.max(0, Number(link.now_out_bps ?? link.nowOutBps ?? 0)),
-      avgInBps: Math.max(0, Number(link.avg_in_bps ?? link.avgInBps ?? 0)),
-      avgOutBps: Math.max(0, Number(link.avg_out_bps ?? link.avgOutBps ?? 0)),
-      maxInBps: Math.max(0, Number(link.max_in_bps ?? link.maxInBps ?? 0)),
-      maxOutBps: Math.max(0, Number(link.max_out_bps ?? link.maxOutBps ?? 0)),
-      p95BillableBps: Math.max(0, Number(link.p95_billable_bps ?? link.p95BillableBps ?? 0)),
-      totalInBytes: Math.max(0, Number(link.total_in_bytes ?? link.totalInBytes ?? 0)),
-      totalOutBytes: Math.max(0, Number(link.total_out_bytes ?? link.totalOutBytes ?? 0)),
-      series: Array.isArray(link.series) ? link.series : [],
+function normalizeSummary(summary) {
+  if (!summary || typeof summary !== "object") {
+    return { ...EMPTY_SUMMARY }
+  }
+  return {
+    nowInBps: Math.max(0, Number(summary.now_in_bps || 0)),
+    nowOutBps: Math.max(0, Number(summary.now_out_bps || 0)),
+    avgInBps: Math.max(0, Number(summary.avg_in_bps || 0)),
+    avgOutBps: Math.max(0, Number(summary.avg_out_bps || 0)),
+    maxInBps: Math.max(0, Number(summary.max_in_bps || 0)),
+    maxOutBps: Math.max(0, Number(summary.max_out_bps || 0)),
+    p95BillableBps: Math.max(0, Number(summary.p95_billable_bps || 0)),
+    totalInBytes: Math.max(0, Number(summary.total_in_bytes || 0)),
+    totalOutBytes: Math.max(0, Number(summary.total_out_bytes || 0)),
+  }
+}
+
+function normalizeBucketSeries(series) {
+  if (!Array.isArray(series)) return []
+  return series
+    .filter((p) => p && typeof p.bucket_start === "number" && Number.isFinite(p.bucket_start))
+    .map((p) => ({
+      bucket_start: p.bucket_start,
+      timestamp: p.timestamp || new Date(p.bucket_start * 1000).toISOString(),
+      in_bps: Math.max(0, Number(p.in_bps || 0)),
+      out_bps: Math.max(0, Number(p.out_bps || 0)),
     }))
-    const c = backboneInput.combined
-    return {
-      links,
-      series: Array.isArray(backboneInput.series) ? backboneInput.series : [],
-      dualAxisPoints: Array.isArray(backboneInput.dual_axis_points) ? backboneInput.dual_axis_points : [],
-      combined: {
-        nowInBps: Math.max(0, Number(c.now_in_bps ?? c.nowInBps ?? 0)),
-        nowOutBps: Math.max(0, Number(c.now_out_bps ?? c.nowOutBps ?? 0)),
-        avgInBps: Math.max(0, Number(c.avg_in_bps ?? c.avgInBps ?? 0)),
-        avgOutBps: Math.max(0, Number(c.avg_out_bps ?? c.avgOutBps ?? 0)),
-        maxInBps: Math.max(0, Number(c.max_in_bps ?? c.maxInBps ?? 0)),
-        maxOutBps: Math.max(0, Number(c.max_out_bps ?? c.maxOutBps ?? 0)),
-        p95BillableBps: Math.max(0, Number(c.p95_billable_bps ?? c.p95BillableBps ?? 0)),
-        totalInBytes: Math.max(0, Number(c.total_in_bytes ?? c.totalInBytes ?? 0)),
-        totalOutBytes: Math.max(0, Number(c.total_out_bytes ?? c.totalOutBytes ?? 0)),
-      },
-    }
-  }
+    .sort((a, b) => a.bucket_start - b.bucket_start)
+}
 
-  const rows = Array.isArray(backboneInput) ? backboneInput : []
-  const byBucketAndPort = new Map()
-  const dualByBucket = new Map()
-  const portKeys = new Set()
-
-  for (const row of rows) {
-    const portKey = interfaceIdentityKey(row)
-    const tsMs = parseTimeMs(row?.timestamp ?? row?.time)
-    if (!portKey || tsMs <= 0) continue
-
-    const bucketSec = Math.floor(tsMs / 1000 / BUCKET_SECONDS) * BUCKET_SECONDS
-    portKeys.add(portKey)
-
-    const key = `${bucketSec}|${portKey}`
-    const acc = byBucketAndPort.get(key) || {
-      bucketSec,
-      portKey,
-      inSum: 0,
-      inCount: 0,
-      outSum: 0,
-      outCount: 0,
-    }
-
-    const inBps = row?.in_bps
-    const outBps = row?.out_bps
-    if (typeof inBps === "number" && Number.isFinite(inBps)) {
-      acc.inSum += Math.max(0, inBps)
-      acc.inCount += 1
-    }
-    if (typeof outBps === "number" && Number.isFinite(outBps)) {
-      acc.outSum += Math.max(0, outBps)
-      acc.outCount += 1
-    }
-
-    const metricName = String(row?.metric_name || "").split("::")[0]
-    const metricVal = Number(row?.value)
-    if (Number.isFinite(metricVal) && metricVal >= 0) {
-      if (metricName === "ifHCInOctets" || metricName === "ifInOctets") {
-        acc.inSum += metricVal * 8
-        acc.inCount += 1
-      } else if (metricName === "ifHCOutOctets" || metricName === "ifOutOctets") {
-        acc.outSum += metricVal * 8
-        acc.outCount += 1
+export function decodeBackboneGroupsResponse(payload) {
+  const rows = Array.isArray(payload?.data) ? payload.data : []
+  return rows
+    .filter((g) => g && typeof g.id === "string" && g.id.trim() !== "")
+    .map((g) => {
+      const ports = Array.isArray(g.members?.ports)
+        ? g.members.ports
+            .map((p) => ({
+              device_uid: String(p?.device_uid || "").trim(),
+              interface_uid: String(p?.interface_uid || "").trim(),
+            }))
+            .filter((p) => p.device_uid !== "" && p.interface_uid !== "")
+        : []
+      return {
+        id: g.id,
+        name: String(g.name || g.id),
+        description: g.description ? String(g.description) : "",
+        ports,
       }
-    }
+    })
+}
 
-    byBucketAndPort.set(key, acc)
-
-    const dualAcc = dualByBucket.get(bucketSec) || {
-      bucketSec,
-      errorsPerSec: 0,
-      discardsPerSec: 0,
-    }
-    dualAcc.errorsPerSec +=
-      Math.max(0, Number(row?.in_errors_per_sec || 0)) +
-      Math.max(0, Number(row?.out_errors_per_sec || 0))
-    dualAcc.discardsPerSec +=
-      Math.max(0, Number(row?.in_discards_per_sec || 0)) +
-      Math.max(0, Number(row?.out_discards_per_sec || 0))
-
-    if (Number.isFinite(metricVal) && metricVal >= 0) {
-      if (metricName === "ifInErrors" || metricName === "ifOutErrors") {
-        dualAcc.errorsPerSec += metricVal
-      } else if (metricName === "ifInDiscards" || metricName === "ifOutDiscards") {
-        dualAcc.discardsPerSec += metricVal
-      }
-    }
-    dualByBucket.set(bucketSec, dualAcc)
-  }
-
-  const bucketSet = new Set([...byBucketAndPort.values()].map((e) => e.bucketSec))
-  const sortedBuckets = [...bucketSet].sort((a, b) => a - b)
-  const latestBucket = sortedBuckets.length > 0 ? sortedBuckets[sortedBuckets.length - 1] : null
-  const sortedPorts = [...portKeys].sort()
-
-  const perLinkSeries = new Map(sortedPorts.map((p) => [p, []]))
-  const combinedSeries = []
-  const dualAxisPoints = []
-
-  for (const bucketSec of sortedBuckets) {
-    let sumIn = 0
-    let sumOut = 0
-    let observed = 0
-    const iso = new Date(bucketSec * 1000).toISOString()
-
-    for (const portKey of sortedPorts) {
-      const entry = byBucketAndPort.get(`${bucketSec}|${portKey}`)
-      if (entry && (entry.inCount > 0 || entry.outCount > 0)) {
-        const meanIn = entry.inCount > 0 ? entry.inSum / entry.inCount : 0
-        const meanOut = entry.outCount > 0 ? entry.outSum / entry.outCount : 0
-        sumIn += meanIn
-        sumOut += meanOut
-        observed += 1
-        perLinkSeries.get(portKey).push({
-          bucket_start: bucketSec,
-          timestamp: iso,
-          in_bps: Math.round(meanIn),
-          out_bps: Math.round(meanOut),
-        })
-      }
-    }
-
-    if (observed > 0) {
-      const roundedIn = Math.round(sumIn)
-      const roundedOut = Math.round(sumOut)
-      combinedSeries.push({
-        bucket_start: bucketSec,
-        timestamp: iso,
-        in_bps: roundedIn,
-        out_bps: roundedOut,
-        selected_bps: Math.max(roundedIn, roundedOut),
-      })
-
-      const dual = dualByBucket.get(bucketSec) || { errorsPerSec: 0, discardsPerSec: 0 }
-      dualAxisPoints.push({
-        bucket_start: bucketSec,
-        timestamp: iso,
-        inBps: roundedIn,
-        outBps: roundedOut,
-        errorsPerSec: Number(dual.errorsPerSec.toFixed(4)),
-        discardsPerSec: Number(dual.discardsPerSec.toFixed(4)),
-      })
-    }
-  }
-
-  const summarizeSeries = (series, alignToBucket) => {
-    const inVals = series.map((p) => p.in_bps)
-    const outVals = series.map((p) => p.out_bps)
-    const selVals = series.map((p) => Math.max(p.in_bps, p.out_bps))
-    const latestPoint = alignToBucket !== null ? series.find((p) => p.bucket_start === alignToBucket) : null
-    const avg = (vals) => (vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0)
-    const totalBytes = (vals) => Math.round(vals.reduce((sum, bps) => sum + (bps * BUCKET_SECONDS) / 8, 0))
-
+export function decodeBackboneGroupSeriesResponse(payload) {
+  const data = payload?.data
+  if (!data || typeof data !== "object") {
     return {
-      nowInBps: latestPoint ? latestPoint.in_bps : 0,
-      nowOutBps: latestPoint ? latestPoint.out_bps : 0,
-      avgInBps: avg(inVals),
-      avgOutBps: avg(outVals),
-      maxInBps: inVals.length > 0 ? Math.max(...inVals) : 0,
-      maxOutBps: outVals.length > 0 ? Math.max(...outVals) : 0,
-      p95BillableBps: exactP95(selVals),
-      totalInBytes: totalBytes(inVals),
-      totalOutBytes: totalBytes(outVals),
+      groupId: null,
+      groupName: "",
+      series: [],
+      links: [],
+      combined: { ...EMPTY_SUMMARY },
     }
   }
 
-  const links = sortedPorts.map((portKey) => {
-    const series = perLinkSeries.get(portKey) || []
-    return {
-      portKey,
-      ...summarizeSeries(series, latestBucket),
-      series,
-    }
-  })
+  const links = Array.isArray(data.links)
+    ? data.links
+        .filter((link) => link && typeof link.port_key === "string" && link.port_key.trim() !== "")
+        .map((link) => ({
+          portKey: link.port_key.trim(),
+          ...normalizeSummary(link),
+          series: normalizeBucketSeries(link.series),
+        }))
+    : []
 
   return {
+    groupId: data.group_id || null,
+    groupName: String(data.group_name || ""),
+    series: normalizeBucketSeries(data.series),
     links,
-    series: combinedSeries,
-    dualAxisPoints,
-    combined: summarizeSeries(combinedSeries, latestBucket),
+    combined: normalizeSummary(data.combined),
   }
+}
+
+export function decodeDualAxisResponse(payload) {
+  const data = payload?.data
+  if (!data || typeof data !== "object" || !Array.isArray(data.points)) {
+    return {
+      deviceUid: null,
+      interfaceUid: null,
+      points: [],
+    }
+  }
+
+  const points = data.points
+    .filter((p) => p && parseTimeMs(p.timestamp) > 0)
+    .map((p) => ({
+      timestamp: String(p.timestamp),
+      inBps: Math.max(0, Number(p.in_bps || 0)),
+      outBps: Math.max(0, Number(p.out_bps || 0)),
+      errorsPerSec: Number(
+        (
+          Math.max(0, Number(p.in_errors_per_sec || 0)) +
+          Math.max(0, Number(p.out_errors_per_sec || 0))
+        ).toFixed(4),
+      ),
+      discardsPerSec: Number(
+        (
+          Math.max(0, Number(p.in_discards_per_sec || 0)) +
+          Math.max(0, Number(p.out_discards_per_sec || 0))
+        ).toFixed(4),
+      ),
+    }))
+    .sort((a, b) => parseTimeMs(a.timestamp) - parseTimeMs(b.timestamp))
+
+  return {
+    deviceUid: data.device_uid ? String(data.device_uid) : null,
+    interfaceUid: data.interface_uid ? String(data.interface_uid) : null,
+    points,
+  }
+}
+
+export function selectPrimaryGroupPort(group, interfaces = []) {
+  if (group && Array.isArray(group.ports) && group.ports.length > 0) {
+    return group.ports[0]
+  }
+  const safeInterfaces = Array.isArray(interfaces) ? interfaces : []
+  const candidate = safeInterfaces.find(isInterfaceUp) || safeInterfaces[0]
+  if (!candidate) return null
+  const deviceUid = String(candidate.device_uid || candidate.device_id || candidate.uid || "").trim()
+  const interfaceUid = String(candidate.interface_uid || "").trim()
+  if (!deviceUid || !interfaceUid) return null
+  return { device_uid: deviceUid, interface_uid: interfaceUid }
+}
+
+export function buildStackedSeriesGeometry(backbone, dims = {}) {
+  const width = dims.width ?? 640
+  const height = dims.height ?? 200
+  const padX = dims.padX ?? 24
+  const padY = dims.padY ?? 16
+  const plotW = width - padX * 2
+  const halfH = (height - padY * 2) / 2
+  const midY = padY + halfH
+
+  const buckets = (backbone?.series || []).map((p) => p.bucket_start)
+  if (buckets.length === 0) {
+    return { width, height, midY, maxBps: 0, inboundPolygons: [], outboundPolygons: [] }
+  }
+
+  const maxBps = Math.max(
+    1,
+    ...backbone.series.map((p) => Math.max(p.in_bps || 0, p.out_bps || 0)),
+  )
+  const count = Math.max(buckets.length - 1, 1)
+
+  const linkMaps = (backbone.links || []).map((link) => ({
+    portKey: link.portKey,
+    byBucket: new Map((link.series || []).map((p) => [p.bucket_start, p])),
+  }))
+
+  const inBase = new Array(buckets.length).fill(0)
+  const inboundPolygons = linkMaps.map((link) => {
+    const topVals = buckets.map((b, i) => inBase[i] + (link.byBucket.get(b)?.in_bps || 0))
+    const upperPts = topVals.map((val, i) => {
+      const x = padX + (plotW * i) / count
+      const y = midY - (val / maxBps) * halfH
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    const lowerPts = inBase
+      .map((val, i) => {
+        const x = padX + (plotW * i) / count
+        const y = midY - (val / maxBps) * halfH
+        return `${x.toFixed(1)},${y.toFixed(1)}`
+      })
+      .reverse()
+    for (let i = 0; i < buckets.length; i += 1) {
+      inBase[i] = topVals[i]
+    }
+    return { portKey: link.portKey, direction: "in", points: [...upperPts, ...lowerPts].join(" ") }
+  })
+
+  const outBase = new Array(buckets.length).fill(0)
+  const outboundPolygons = linkMaps.map((link) => {
+    const bottomVals = buckets.map((b, i) => outBase[i] + (link.byBucket.get(b)?.out_bps || 0))
+    const lowerPts = bottomVals.map((val, i) => {
+      const x = padX + (plotW * i) / count
+      const y = midY + (val / maxBps) * halfH
+      return `${x.toFixed(1)},${y.toFixed(1)}`
+    })
+    const upperPts = outBase
+      .map((val, i) => {
+        const x = padX + (plotW * i) / count
+        const y = midY + (val / maxBps) * halfH
+        return `${x.toFixed(1)},${y.toFixed(1)}`
+      })
+      .reverse()
+    for (let i = 0; i < buckets.length; i += 1) {
+      outBase[i] = bottomVals[i]
+    }
+    return { portKey: link.portKey, direction: "out", points: [...upperPts, ...lowerPts].join(" ") }
+  })
+
+  return { width, height, midY, maxBps, inboundPolygons, outboundPolygons }
 }
 
 export function buildSensorTiles(sensorRows) {
@@ -296,7 +290,7 @@ export function buildSensorTiles(sensorRows) {
     const value = Number(row?.value)
     if (!deviceId || !metricName || !Number.isFinite(value)) continue
 
-    const phase = String(row?.metadata?.power_phase || row?.phase || "total").trim()
+    const phase = String(row?.metadata?.power_phase || "total").trim()
     const unit = String(row?.metadata?.power_unit || row?.unit || "").trim()
     const key = `${deviceId}|${metricName}|${phase}`
     const ts = parseTimeMs(row?.timestamp ?? row?.time)
@@ -340,13 +334,15 @@ function classifySensorStatus(metricName, unit, value) {
   return "ok"
 }
 
-export function buildWallboardViewModel(
-  accounts,
-  billingPeriods,
-  interfaces,
-  backboneInput = [],
+export function buildWallboardViewModel({
+  accounts = [],
+  billingPeriods = [],
+  interfaces = [],
+  backboneGroup = null,
+  backboneGroupSeries = null,
+  dualAxisSeries = null,
   sensorRows = [],
-) {
+} = {}) {
   const safeAccounts = Array.isArray(accounts) ? accounts : []
   const safePeriods = Array.isArray(billingPeriods) ? billingPeriods : []
   const safeInterfaces = Array.isArray(interfaces) ? interfaces : []
@@ -372,13 +368,25 @@ export function buildWallboardViewModel(
     0,
   )
 
-  const backbone = buildBackboneRollup(backboneInput)
+  const backbone = backboneGroupSeries || {
+    groupId: backboneGroup?.id || null,
+    groupName: backboneGroup?.name || "",
+    series: [],
+    links: [],
+    combined: { ...EMPTY_SUMMARY },
+  }
+  const dualAxis = dualAxisSeries || { deviceUid: null, interfaceUid: null, points: [] }
   const sensorTiles = buildSensorTiles(sensorRows)
 
-  const displayedLinkKeys = new Set(backbone.links.map((l) => l.portKey).filter(Boolean))
+  const memberPortKeys = new Set(
+    Array.isArray(backboneGroup?.ports) && backboneGroup.ports.length > 0
+      ? backboneGroup.ports.map((p) => `${p.device_uid}:${p.interface_uid}`)
+      : backbone.links.map((l) => l.portKey).filter(Boolean),
+  )
+
   const scopedInterfaces =
-    displayedLinkKeys.size > 0
-      ? safeInterfaces.filter((i) => displayedLinkKeys.has(interfaceIdentityKey(i)))
+    memberPortKeys.size > 0
+      ? safeInterfaces.filter((i) => memberPortKeys.has(interfaceIdentityKey(i)))
       : safeInterfaces
 
   const totalInterfaceCapacityBps = scopedInterfaces.reduce(
@@ -392,7 +400,7 @@ export function buildWallboardViewModel(
     cdrDenominator > 0 ? Math.min(100, (totalBillableP95Bps / cdrDenominator) * 100) : 0
 
   const capacityDemandBps =
-    displayedLinkKeys.size > 0 ? backbone.combined.p95BillableBps : totalBillableP95Bps
+    memberPortKeys.size > 0 ? backbone.combined.p95BillableBps : totalBillableP95Bps
   const capacityUtilizationPct =
     totalInterfaceCapacityBps > 0
       ? Math.min(100, (capacityDemandBps / totalInterfaceCapacityBps) * 100)
@@ -431,6 +439,7 @@ export function buildWallboardViewModel(
     currentCdrBars: currentPeriods.map(toBar),
     overageBars: overageHistory.map(toBar),
     backbone,
+    dualAxis,
     sensorTiles,
   }
 }

@@ -236,14 +236,41 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     assert Decimal.equal?(calc_two.peak_kw, Decimal.from_float(24.0))
     assert Decimal.equal?(calc_two.total_kwh, Decimal.from_float(2.0))
     assert Decimal.equal?(calc_two.overage_kw, Decimal.from_float(4.0))
+
+    uneven_energy = [
+      %{
+        timestamp: @base_dt,
+        device_id: "pdu-uneven.example.net",
+        meter_key: "pdu-uneven:default",
+        kw: 60.0,
+        kwh_delta: 1.0,
+        duration_seconds: 60.0
+      },
+      %{
+        timestamp: @base_dt,
+        device_id: "pdu-uneven.example.net",
+        meter_key: "pdu-uneven:default",
+        kw: 0.0,
+        kwh_delta: 0.0,
+        duration_seconds: 240.0
+      }
+    ]
+
+    calc_uneven = PowerService.compute_power_period(uneven_energy, 10.0, kwh_rate: 0.15, demand_kw_rate: 10.0)
+    assert Decimal.equal?(calc_uneven.peak_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(calc_uneven.avg_kw, Decimal.from_float(12.0))
+    assert Decimal.equal?(calc_uneven.total_kwh, Decimal.from_float(1.0))
+    assert Decimal.equal?(calc_uneven.overage_kw, Decimal.from_float(2.0))
   end
 
-  test "PowerService device_power_overview consumes APC pdu_phase, Vertiv kW/kVA units, rectifier/inverter/bypass, and propagates backend errors" do
+  test "PowerService device_power_overview consumes template-emitted UPS-MIB, Eaton XUPS, and APC subsystem metrics and propagates backend errors" do
+    templates = ServiceRadar.SNMPProfiles.BuiltinTemplates.Power.all()
+    template_names = templates |> Enum.flat_map(& &1.oids) |> MapSet.new(& &1.name)
     ts = ~U[2026-11-01 00:05:00Z]
 
     cnpg_rows = [
       [
-        "lgpPwrInputVoltage",
+        "upsInputVoltage",
         208.0,
         "V",
         %{"power_subsystem" => "input", "power_phase" => "A", "power_unit" => "V"},
@@ -252,25 +279,52 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         1.0
       ],
       [
-        "lgpPwrRectifierState",
-        1.0,
-        "",
+        "upsInputLineBads",
+        0.0,
+        "count",
         %{"power_subsystem" => "rectifier"},
         %{},
         ts,
         1.0
       ],
       [
-        "lgpPwrInverterState",
-        1.0,
-        "",
+        "upsInputNumLines",
+        3.0,
+        "count",
+        %{"power_subsystem" => "rectifier"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "upsBatteryVoltage",
+        240.5,
+        "V",
+        %{"power_subsystem" => "dc_bus", "power_unit" => "V"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "upsBatteryCurrent",
+        2.5,
+        "A",
+        %{"power_subsystem" => "dc_bus", "power_unit" => "A"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "upsOutputSource",
+        3.0,
+        "enum",
         %{"power_subsystem" => "inverter"},
         %{},
         ts,
         1.0
       ],
       [
-        "lgpPwrBypassVoltage",
+        "upsBypassVoltage",
         207.5,
         "V",
         %{"power_subsystem" => "bypass", "power_phase" => "A", "power_unit" => "V"},
@@ -306,19 +360,19 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         1.0
       ],
       [
-        "lgpPwrOutputActivePowerKw",
+        "rPDU2PhaseStatusPower",
         16.2,
         "kW",
-        %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kW"},
+        %{"power_subsystem" => "pdu_phase", "power_phase" => "A", "power_unit" => "kW"},
         %{},
         ts,
         1.0
       ],
       [
-        "lgpPwrOutputApparentPowerKva",
+        "rPDU2PhaseStatusApparentPower",
         18.0,
         "kVA",
-        %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kVA"},
+        %{"power_subsystem" => "pdu_phase", "power_phase" => "A", "power_unit" => "kVA"},
         %{},
         ts,
         1.0
@@ -327,6 +381,15 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
         "upsEstimatedChargeRemaining",
         100.0,
         "%",
+        %{"power_subsystem" => "battery"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "upsEstimatedMinutesRemaining",
+        42.0,
+        "min",
         %{"power_subsystem" => "battery"},
         %{},
         ts,
@@ -348,6 +411,25 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
       ]
     ]
 
+    for [metric_name | _] <- cnpg_rows do
+      assert MapSet.member?(template_names, metric_name),
+             "expected #{metric_name} to be declared in BuiltinTemplates.Power"
+    end
+
+    for required_name <- [
+          "xupsBatteryAbmStatus",
+          "xupsInputSource",
+          "xupsBatVoltage",
+          "xupsBatCurrent",
+          "xupsOutputSource",
+          "upsAdvInputLineFailCause",
+          "upsAdvBatteryActualVoltage",
+          "upsBasicOutputStatus"
+        ] do
+      assert MapSet.member?(template_names, required_name),
+             "expected #{required_name} to be declared in BuiltinTemplates.Power"
+    end
+
     assert {:ok, overview} =
              PowerService.device_power_overview("ups-1.example.net",
                backend: :cnpg,
@@ -361,8 +443,12 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     assert length(overview.input_phases) == 1
     assert length(overview.bypass_phases) == 1
     assert length(overview.output_phases) == 4
-    assert overview.rectifier["lgpPwrRectifierState"] == 1.0
-    assert overview.inverter["lgpPwrInverterState"] == 1.0
+    assert overview.rectifier["upsInputLineBads"] == 0.0
+    assert overview.rectifier["upsInputNumLines"] == 3.0
+    assert overview.dc_bus["upsBatteryVoltage"] == 240.5
+    assert overview.dc_bus["upsBatteryCurrent"] == 2.5
+    assert overview.inverter["upsOutputSource"] == 3.0
+    assert overview.battery["upsEstimatedMinutesRemaining"] == 42.0
     assert overview.phase_imbalance_pct == 18.182
 
     phase_a = Enum.find(overview.output_phases, &(&1.phase == "A"))

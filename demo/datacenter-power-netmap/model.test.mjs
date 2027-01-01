@@ -142,3 +142,61 @@ test("buildPowerNetMap selects canonical UPS output subsystem instead of summing
   assert.equal(graph.edges[0].utilizationPct, 50)
   assert.equal(graph.edges[0].state, "ok")
 })
+
+test("buildPowerNetMap preserves joint phase and feed attribution and marks edges unknown when joint telemetry is absent", () => {
+  const edges = [
+    { source_uid: "ups-a", source_kind: "ups", target_uid: "pdu-joint", target_kind: "pdu", phase: "A", feed: "A", rated_kw: 10 },
+    { source_uid: "ups-b", source_kind: "ups", target_uid: "pdu-joint", target_kind: "pdu", phase: "A", feed: "B", rated_kw: 10 },
+    { source_uid: "ups-a", source_kind: "ups", target_uid: "pdu-unfed", target_kind: "pdu", phase: "A", feed: "A", rated_kw: 10 },
+    { source_uid: "ups-b", source_kind: "ups", target_uid: "pdu-unfed", target_kind: "pdu", phase: "A", feed: "B", rated_kw: 10 },
+  ]
+
+  const metrics = [
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "pdu-joint",
+      metric_name: "rPDU2PhaseStatusPower",
+      unit: "kW",
+      value: 2.0,
+      metadata: { power_phase: "A", power_feed: "A", power_unit: "kW" },
+    },
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "pdu-joint",
+      metric_name: "rPDU2PhaseStatusPower",
+      unit: "kW",
+      value: 6.0,
+      metadata: { power_phase: "A", power_feed: "B", power_unit: "kW" },
+    },
+    {
+      timestamp: "2026-11-01T12:00:00Z",
+      device_id: "pdu-unfed",
+      metric_name: "rPDU2PhaseStatusPower",
+      unit: "kW",
+      value: 8.0,
+      metadata: { power_phase: "A", power_unit: "kW" },
+    },
+  ]
+
+  const graph = buildPowerNetMap(edges, metrics)
+
+  const jointNode = graph.nodes.find((n) => n.uid === "pdu-joint")
+  assert.equal(jointNode.loadKw, 8)
+
+  const edgeFeedA = graph.edges.find((e) => e.target_uid === "pdu-joint" && e.feed === "A")
+  const edgeFeedB = graph.edges.find((e) => e.target_uid === "pdu-joint" && e.feed === "B")
+  assert.equal(edgeFeedA.loadKw, 2)
+  assert.equal(edgeFeedA.utilizationPct, 20)
+  assert.equal(edgeFeedA.state, "ok")
+  assert.equal(edgeFeedB.loadKw, 6)
+  assert.equal(edgeFeedB.utilizationPct, 60)
+  assert.equal(edgeFeedB.state, "ok")
+
+  for (const feed of ["A", "B"]) {
+    const edge = graph.edges.find((e) => e.target_uid === "pdu-unfed" && e.feed === feed)
+    assert.equal(edge.hasTelemetry, false)
+    assert.equal(edge.loadKw, null)
+    assert.equal(edge.utilizationPct, null)
+    assert.equal(edge.state, "unknown")
+  }
+})

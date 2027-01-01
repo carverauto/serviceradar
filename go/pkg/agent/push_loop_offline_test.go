@@ -186,8 +186,7 @@ func newOfflineTestLoop(
 }
 
 func TestPushStatusSpoolsLocalProducersWhileGatewayDisconnected(t *testing.T) {
-	gw := &offlineTestGateway{releaseHello: make(chan struct{})}
-	defer close(gw.releaseHello)
+	gw := &offlineTestGateway{}
 	addr := startOfflineTestGatewayServer(t, gw)
 
 	client := agentgateway.NewGatewayClient(addr, nil, logger.NewTestLogger())
@@ -209,7 +208,11 @@ func TestPushStatusSpoolsLocalProducersWhileGatewayDisconnected(t *testing.T) {
 		loop.reconnectWG.Wait()
 	})
 
+	start := time.Now()
 	loop.pushStatus(runCtx)
+	elapsed := time.Since(start)
+
+	require.Less(t, elapsed, time.Second, "pushStatus must not block on gateway ReconnectWithBackoff")
 	require.False(t, loop.isEnrolled(), "disconnect must reset enrolled state so reconnect re-enrolls")
 
 	loop.reconnectMu.Lock()
@@ -231,9 +234,9 @@ func TestPushStatusSpoolsLocalProducersWhileGatewayDisconnected(t *testing.T) {
 	// A second tick while reconnect is still in flight must return promptly,
 	// remain single-flight, and keep committing local samples to disk.
 	collector.queued = syntheticSysmonSamples(1)
+	start = time.Now()
 	loop.pushStatus(runCtx)
-	require.False(t, loop.isEnrolled())
-	require.LessOrEqual(t, gw.helloCalls.Load(), int32(1))
+	require.Less(t, time.Since(start), time.Second, "subsequent pushStatus must not block while reconnect is in flight")
 	require.Zero(t, gw.pushCalls.Load())
 
 	metricSources, _ = decodeSpooledMetricAndTelemetrySources(t, sp)

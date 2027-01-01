@@ -36,6 +36,7 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   alias ServiceRadar.Notifications.NotificationProvider
   alias ServiceRadar.Notifications.NotificationRoute
   alias ServiceRadar.Notifications.NotificationTemplate
+  alias ServiceRadar.Notifications.ProviderSeeder
   alias ServiceRadar.Notifications.RateLimiter
   alias ServiceRadar.Notifications.SeedFingerprint
   alias ServiceRadar.Notifications.TemplateSeeder
@@ -1060,6 +1061,9 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
   end
 
   defp planned_for_html!(actor, channel_config, alert_attrs) do
+    shipped_email =
+      Enum.find(ProviderSeeder.default_providers(), &(&1.provider_key == "email"))
+
     provider =
       NotificationProvider
       |> Ash.Changeset.for_create(
@@ -1071,7 +1075,7 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
           capabilities: [:send, :test],
           supported_routes: [:control_plane],
           payload_formats: [:html],
-          config_schema: %{},
+          config_schema: shipped_email.config_schema,
           implementation_module: "ServiceRadar.Notifications.Transports.Email"
         },
         actor: actor
@@ -1095,6 +1099,8 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
     |> Ash.Changeset.for_create(:create_managed, attrs, actor: actor)
     |> Ash.create!(actor: actor)
 
+    effective_config = Map.merge(%{"to" => ["noc@example.net"]}, channel_config)
+
     channel =
       NotificationChannel
       |> Ash.Changeset.for_create(
@@ -1102,7 +1108,7 @@ defmodule ServiceRadar.Notifications.DispatcherDeliveryTest do
         %{
           name: "html-channel-#{System.unique_integer([:positive])}",
           provider_id: provider.id,
-          config: channel_config
+          config: effective_config
         },
         actor: actor
       )

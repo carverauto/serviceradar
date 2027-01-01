@@ -105,11 +105,6 @@ type fixtureRowSnapshot struct {
 // holds a delivery inside its CNPG transaction can snapshot while it holds.
 func (h *harness) snapshotFixtureRows(t *testing.T, fx *FixtureRecord, spoolID []byte) fixtureRowSnapshot {
 	t.Helper()
-	return h.snapshotFixtureRowsThen(t, fx, spoolID, "")
-}
-
-func (h *harness) snapshotFixtureRowsThen(t *testing.T, fx *FixtureRecord, spoolID []byte, afterSnapshot string) fixtureRowSnapshot {
-	t.Helper()
 	expr := fmt.Sprintf(
 		`[%q, %q, %q, %q, %q] |> Enum.map(fn sql -> %%Postgrex.Result{rows: [[n]]} = ServiceRadar.Repo.query!(sql, []); n end) |> Enum.join(",") |> IO.puts()`,
 		eventLedgerExistsSQL(fx.NetworkScopeID, fx.EventID),
@@ -124,7 +119,7 @@ func (h *harness) snapshotFixtureRowsThen(t *testing.T, fx *FixtureRecord, spool
 		fmt.Sprintf("SELECT count(*) FROM platform.sweep_group_executions WHERE id = %s", uuidLiteral(fx.ExecutionID)),
 		fmt.Sprintf("SELECT count(*) FROM platform.sweep_host_results WHERE execution_id = %s", uuidLiteral(fx.ExecutionID)),
 	)
-	out, err := h.coreProc.RPC(t.Context(), expr+"\n"+afterSnapshot, rpcTimeout)
+	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil {
 		t.Fatalf("rpc fixture row snapshot: %v", err)
 	}

@@ -117,11 +117,11 @@ held =
 
 case held do
   nil ->
-    raise "missing ingest probe"
+    IO.puts("missing")
 
   o ->
     send(o.pid, {:vslice_release, id, o.point, o.n})
-    :ok
+    IO.puts("released")
 end
 `
 
@@ -157,15 +157,11 @@ func (h *harness) armIngestProbe(t *testing.T, eventID []byte, point string, n i
 	}
 }
 
-func releaseProbeExpr(eventID []byte, point string, n int) string {
-	return strings.NewReplacer(
-		"__EVENT_ID__", hex.EncodeToString(eventID), "__POINT__", point, "__N__", strconv.Itoa(n),
-	).Replace(ingestProbeReleaseExpr)
-}
-
 func (h *harness) releaseIngestProbe(t *testing.T, eventID []byte, point string, n int) {
 	t.Helper()
-	expr := releaseProbeExpr(eventID, point, n) + "\nIO.puts(\"released\")"
+	expr := strings.NewReplacer(
+		"__EVENT_ID__", hex.EncodeToString(eventID), "__POINT__", point, "__N__", strconv.Itoa(n),
+	).Replace(ingestProbeReleaseExpr)
 	out, err := h.coreProc.RPC(t.Context(), expr, rpcTimeout)
 	if err != nil || out != "released" {
 		t.Fatalf("release ingest probe (%s call %d): output %q, err %v", point, n, out, err)

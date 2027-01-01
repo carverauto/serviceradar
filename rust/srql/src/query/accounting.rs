@@ -305,7 +305,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     }
 
     if let (Some(col), Some(range)) = (spec.time_column, &plan.time_range) {
-        where_parts.push(format!("{col} >= ? AND {col} <= ?"));
+        where_parts.push(format!("{col} >= ? AND {col} < ?"));
         binds.push(BindParam::timestamptz(range.start));
         binds.push(BindParam::timestamptz(range.end));
     }
@@ -505,6 +505,11 @@ mod tests {
             assert!(list_resp.sql.contains("telemetry_class"));
             assert!(!list_resp.sql.contains("LIKE 'ups%'"));
             assert!(list_resp.sql.to_uppercase().contains("ORDER BY"));
+            if mode.is_none() {
+                assert!(list_resp.sql.contains("tm.timestamp >= $1 AND tm.timestamp < $2"));
+            } else {
+                assert!(!list_resp.sql.contains("<= '"));
+            }
 
             let ds_req = QueryRequest {
                 query: "in:power_metrics time:last_1h bucket:5m agg:avg sort:timestamp:desc limit:20"

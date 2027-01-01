@@ -296,6 +296,13 @@ defmodule ServiceRadar.Accounting.PowerService do
 
         {kw_sum, total_bucket_kwh} =
           Enum.reduce(meter_groups, {0.0, 0.0}, fn {_meter, meter_rows}, {acc_kw, acc_kwh} ->
+            weighted_rows =
+              Enum.filter(meter_rows, fn r ->
+                is_number(Map.get(r, :kw)) and
+                  is_number(Map.get(r, :duration_seconds)) and
+                  to_float(Map.get(r, :duration_seconds)) > 0.0
+              end)
+
             kw_vals =
               meter_rows
               |> Enum.filter(&is_number(Map.get(&1, :kw)))
@@ -308,6 +315,16 @@ defmodule ServiceRadar.Accounting.PowerService do
 
             meter_kw =
               cond do
+                weighted_rows != [] ->
+                  {weighted_sum, total_dur} =
+                    Enum.reduce(weighted_rows, {0.0, 0.0}, fn r, {acc_w, acc_d} ->
+                      dur = to_float(Map.get(r, :duration_seconds))
+                      kw = max(to_float(Map.get(r, :kw)), 0.0)
+                      {acc_w + kw * dur, acc_d + dur}
+                    end)
+
+                  if total_dur > 0.0, do: weighted_sum / total_dur, else: 0.0
+
                 kw_vals != [] ->
                   Enum.sum(kw_vals) / length(kw_vals)
 
@@ -841,7 +858,8 @@ defmodule ServiceRadar.Accounting.PowerService do
                     meter_scope: cur.meter_scope,
                     meter_key: cur.meter_key,
                     kw: avg_kw,
-                    kwh_delta: delta_kwh * (overlap_us / elapsed_us)
+                    kwh_delta: delta_kwh * (overlap_us / elapsed_us),
+                    duration_seconds: overlap_us / 1_000_000.0
                   }
                 ]
               else

@@ -1,6 +1,19 @@
-import React from "react"
-import { mountReactDashboard, useFrameRows } from "@carverauto/serviceradar-dashboard-sdk/react"
-import { buildWallboardViewModel, formatBps, formatBytes } from "../model.js"
+import React, { useEffect, useMemo, useState } from "react"
+import {
+  mountReactDashboard,
+  useDashboardApi,
+  useFrameRows,
+} from "@carverauto/serviceradar-dashboard-sdk/react"
+import {
+  buildStackedSeriesGeometry,
+  buildWallboardViewModel,
+  decodeBackboneGroupSeriesResponse,
+  decodeBackboneGroupsResponse,
+  decodeDualAxisResponse,
+  formatBps,
+  formatBytes,
+  selectPrimaryGroupPort,
+} from "../model.js"
 
 const STACK_COLORS = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#06b6d4", "#ec4899"]
 
@@ -36,83 +49,85 @@ function ArcGauge({ label, subtitle, gauge, color }) {
   )
 }
 
-function BackboneStackedChart({ backbone }) {
-  const buckets = backbone.series.map((p) => p.bucket_start)
-  const maxBps = Math.max(
-    1,
-    ...backbone.series.map((p) => Math.max(p.in_bps || 0, p.out_bps || 0)),
-  )
-  const width = 640
-  const height = 170
-  const padX = 24
-  const padY = 16
-  const plotW = width - padX * 2
-  const plotH = height - padY * 2
-  const count = Math.max(buckets.length - 1, 1)
-
-  const linkMaps = backbone.links.map((link) => {
-    const byBucket = new Map(link.series.map((p) => [p.bucket_start, p]))
-    return { portKey: link.portKey, byBucket }
-  })
-
-  const cumulativeBase = new Array(buckets.length).fill(0)
-  const polygons = linkMaps.map((link, idx) => {
-    const topVals = buckets.map((b, i) => cumulativeBase[i] + (link.byBucket.get(b)?.in_bps || 0))
-    const upperPts = topVals.map((val, i) => {
-      const x = padX + (plotW * i) / count
-      const y = padY + plotH - (val / maxBps) * plotH
-      return `${x.toFixed(1)},${y.toFixed(1)}`
-    })
-    const lowerPts = [...cumulativeBase]
-      .map((val, i) => {
-        const x = padX + (plotW * i) / count
-        const y = padY + plotH - (val / maxBps) * plotH
-        return `${x.toFixed(1)},${y.toFixed(1)}`
-      })
-      .reverse()
-    for (let i = 0; i < buckets.length; i += 1) {
-      cumulativeBase[i] = topVals[i]
-    }
-    return {
-      portKey: link.portKey,
-      color: STACK_COLORS[idx % STACK_COLORS.length],
-      points: [...upperPts, ...lowerPts].join(" "),
-    }
-  })
-
-  const outLine = backbone.series
-    .map((p, i) => {
-      const x = padX + (plotW * i) / count
-      const y = padY + plotH - ((p.out_bps || 0) / maxBps) * plotH
-      return `${x.toFixed(1)},${y.toFixed(1)}`
-    })
-    .join(" ")
+function BackboneStackedChart({ backbone, groups, selectedGroupId, onSelectGroup }) {
+  const geom = buildStackedSeriesGeometry(backbone)
 
   return React.createElement(
     "div",
     { className: "rounded-lg border border-slate-800 bg-slate-900 p-4 space-y-4" },
-    React.createElement("h2", { className: "text-xs font-semibold uppercase tracking-wide text-slate-400" }, "Aggregated Backbone Capacity (Stacked Inbound & Combined Outbound)"),
-    buckets.length === 0
-      ? React.createElement("p", { className: "text-sm text-slate-400" }, "No backbone link series in current window.")
+    React.createElement(
+      "div",
+      { className: "flex items-center justify-between flex-wrap gap-2" },
+      React.createElement(
+        "h2",
+        { className: "text-xs font-semibold uppercase tracking-wide text-slate-400" },
+        backbone.groupName
+          ? `Aggregated Backbone Capacity · ${backbone.groupName} (Stacked Inbound ↑ & Outbound ↓)`
+          : "Aggregated Backbone Capacity (Stacked Inbound ↑ & Outbound ↓)",
+      ),
+      groups.length > 1 &&
+        React.createElement(
+          "div",
+          { className: "flex gap-2" },
+          groups.map((g) =>
+            React.createElement(
+              "button",
+              {
+                key: g.id,
+                type: "button",
+                onClick: () => onSelectGroup(g.id),
+                className:
+                  g.id === selectedGroupId
+                    ? "rounded border border-blue-500 bg-blue-600/20 px-2 py-0.5 text-xs text-blue-200"
+                    : "rounded border border-slate-700 px-2 py-0.5 text-xs text-slate-300",
+              },
+              g.name,
+            ),
+          ),
+        ),
+    ),
+    geom.inboundPolygons.length === 0
+      ? React.createElement("p", { className: "text-sm text-slate-400" }, "No backbone group series in current window.")
       : React.createElement(
           "svg",
-          { viewBox: `0 0 ${width} ${height}`, className: "h-44 w-full", role: "img", "aria-label": "Aggregated backbone stacked chart" },
-          polygons.map((poly) =>
+          {
+            viewBox: `0 0 ${geom.width} ${geom.height}`,
+            className: "h-48 w-full",
+            role: "img",
+            "aria-label": "Aggregated backbone stacked inbound and outbound chart",
+          },
+          geom.inboundPolygons.map((poly, idx) =>
             React.createElement("polygon", {
-              key: poly.portKey,
+              key: `in-${poly.portKey}`,
+              "data-direction": "in",
+              "data-link-stack": poly.portKey,
               points: poly.points,
-              fill: poly.color,
-              fillOpacity: 0.45,
-              stroke: poly.color,
+              fill: STACK_COLORS[idx % STACK_COLORS.length],
+              fillOpacity: 0.5,
+              stroke: STACK_COLORS[idx % STACK_COLORS.length],
               strokeWidth: 1.2,
             }),
           ),
-          React.createElement("polyline", {
-            points: outLine,
-            fill: "none",
-            stroke: "#f8fafc",
-            strokeWidth: 1.8,
-            strokeDasharray: "4 3",
+          geom.outboundPolygons.map((poly, idx) =>
+            React.createElement("polygon", {
+              key: `out-${poly.portKey}`,
+              "data-direction": "out",
+              "data-link-stack": poly.portKey,
+              points: poly.points,
+              fill: STACK_COLORS[idx % STACK_COLORS.length],
+              fillOpacity: 0.25,
+              stroke: STACK_COLORS[idx % STACK_COLORS.length],
+              strokeWidth: 1.1,
+              strokeDasharray: "3 2",
+            }),
+          ),
+          React.createElement("line", {
+            x1: 24,
+            y1: geom.midY,
+            x2: geom.width - 24,
+            y2: geom.midY,
+            stroke: "#475569",
+            strokeWidth: 1,
           }),
         ),
     backbone.links.length > 0 &&
@@ -167,7 +182,8 @@ function BackboneStackedChart({ backbone }) {
   )
 }
 
-function DualAxisTrafficErrorsChart({ points }) {
+function DualAxisTrafficErrorsChart({ dualAxis }) {
+  const points = dualAxis.points || []
   const width = 640
   const height = 150
   const padX = 24
@@ -187,10 +203,19 @@ function DualAxisTrafficErrorsChart({ points }) {
       })
       .join(" ")
 
+  const targetLabel =
+    dualAxis.deviceUid && dualAxis.interfaceUid
+      ? ` · ${dualAxis.deviceUid}:${dualAxis.interfaceUid}`
+      : ""
+
   return React.createElement(
     "div",
     { className: "rounded-lg border border-slate-800 bg-slate-900 p-4" },
-    React.createElement("h2", { className: "text-xs font-semibold uppercase tracking-wide text-slate-400" }, "Dual-Axis Traffic (bps) & Packet Errors / Discards (err/s)"),
+    React.createElement(
+      "h2",
+      { className: "text-xs font-semibold uppercase tracking-wide text-slate-400" },
+      `Dual-Axis Traffic (bps) & Packet Errors / Discards (err/s)${targetLabel}`,
+    ),
     points.length === 0
       ? React.createElement("p", { className: "mt-3 text-sm text-slate-400" }, "No dual-axis traffic/error samples in window.")
       : React.createElement(
@@ -299,12 +324,106 @@ function SensorTilesPanel({ tiles }) {
 }
 
 function Wallboard() {
+  const api = useDashboardApi()
   const accounts = useFrameRows("billing_accounts", { decode: "auto" })
   const periods = useFrameRows("billing_periods", { decode: "auto" })
   const interfaces = useFrameRows("interfaces", { decode: "auto" })
-  const backboneSeries = useFrameRows("backbone_series", { decode: "auto" })
   const sensorMetrics = useFrameRows("sensor_metrics", { decode: "auto" })
-  const vm = buildWallboardViewModel(accounts, periods, interfaces, backboneSeries, sensorMetrics)
+
+  const [groups, setGroups] = useState([])
+  const [selectedGroupId, setSelectedGroupId] = useState(null)
+  const [backboneGroupSeries, setBackboneGroupSeries] = useState(null)
+  const [dualAxisSeries, setDualAxisSeries] = useState(null)
+
+  const selectedGroup = useMemo(
+    () => groups.find((g) => g.id === selectedGroupId) || groups[0] || null,
+    [groups, selectedGroupId],
+  )
+  const primaryPort = useMemo(
+    () => selectPrimaryGroupPort(selectedGroup, interfaces),
+    [selectedGroup, interfaces],
+  )
+
+  useEffect(() => {
+    const transport = typeof api?.fetch === "function" ? api.fetch : (typeof fetch === "function" ? fetch : null)
+    if (!transport) return undefined
+
+    let active = true
+    transport("/api/v1/accounting/backbone-groups", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    })
+      .then((res) => (res && res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!active || !payload) return
+        const decoded = decodeBackboneGroupsResponse(payload)
+        setGroups(decoded)
+        if (decoded.length > 0) {
+          setSelectedGroupId((prev) => prev || decoded[0].id)
+        }
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api])
+
+  useEffect(() => {
+    if (!selectedGroup) return undefined
+    const transport = typeof api?.fetch === "function" ? api.fetch : (typeof fetch === "function" ? fetch : null)
+    if (!transport) return undefined
+
+    let active = true
+    transport(`/api/v1/accounting/backbone-groups/${encodeURIComponent(selectedGroup.id)}/series`, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    })
+      .then((res) => (res && res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!active || !payload) return
+        setBackboneGroupSeries(decodeBackboneGroupSeriesResponse(payload))
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api, selectedGroup])
+
+  useEffect(() => {
+    if (!primaryPort) return undefined
+    const transport = typeof api?.fetch === "function" ? api.fetch : (typeof fetch === "function" ? fetch : null)
+    if (!transport) return undefined
+
+    let active = true
+    const url = `/api/v1/accounting/interfaces/${encodeURIComponent(primaryPort.interface_uid)}/dual-axis?device_uid=${encodeURIComponent(primaryPort.device_uid)}`
+    transport(url, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    })
+      .then((res) => (res && res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!active || !payload) return
+        setDualAxisSeries(decodeDualAxisResponse(payload))
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [api, primaryPort])
+
+  const vm = useMemo(
+    () =>
+      buildWallboardViewModel({
+        accounts,
+        billingPeriods: periods,
+        interfaces,
+        backboneGroup: selectedGroup,
+        backboneGroupSeries,
+        dualAxisSeries,
+        sensorRows: sensorMetrics,
+      }),
+    [accounts, periods, interfaces, selectedGroup, backboneGroupSeries, dualAxisSeries, sensorMetrics],
+  )
 
   return React.createElement(
     "div",
@@ -364,8 +483,13 @@ function Wallboard() {
         color: "#10b981",
       }),
     ),
-    React.createElement(BackboneStackedChart, { backbone: vm.backbone }),
-    React.createElement(DualAxisTrafficErrorsChart, { points: vm.backbone.dualAxisPoints }),
+    React.createElement(BackboneStackedChart, {
+      backbone: vm.backbone,
+      groups,
+      selectedGroupId: selectedGroup?.id || null,
+      onSelectGroup: setSelectedGroupId,
+    }),
+    React.createElement(DualAxisTrafficErrorsChart, { dualAxis: vm.dualAxis }),
     React.createElement(CdrBarChart, {
       bars: vm.currentCdrBars,
       title: "Current Period 95th-Percentile vs CDR Commitment",

@@ -131,6 +131,7 @@ export function buildPowerNetMap(edges, metrics) {
 
   const demandByDevicePhase = new Map()
   const demandByDeviceFeed = new Map()
+  const demandByDevicePhaseFeed = new Map()
 
   for (const [dev, candidates] of demandCandidatesByDevice.entries()) {
     const minTier = Math.min(...candidates.map((c) => c.tier))
@@ -171,6 +172,19 @@ export function buildPowerNetMap(edges, metrics) {
         curFeed.kw += kw
         curFeed.count += 1
         byFeed.set(feed, curFeed)
+
+        if (phase !== "total") {
+          let byPhaseFeed = demandByDevicePhaseFeed.get(dev)
+          if (!byPhaseFeed) {
+            byPhaseFeed = new Map()
+            demandByDevicePhaseFeed.set(dev, byPhaseFeed)
+          }
+          const jointKey = `${phase}|${feed}`
+          const curJoint = byPhaseFeed.get(jointKey) || { kw: 0, count: 0 }
+          curJoint.kw += kw
+          curJoint.count += 1
+          byPhaseFeed.set(jointKey, curJoint)
+        }
       }
     }
   }
@@ -247,9 +261,15 @@ export function buildPowerNetMap(edges, metrics) {
     const edgeFeed = normalizeFeed(e.feed)
     const targetByPhase = demandByDevicePhase.get(e.target_uid)
     const targetByFeed = demandByDeviceFeed.get(e.target_uid)
+    const targetByPhaseFeed = demandByDevicePhaseFeed.get(e.target_uid)
 
     let edgeLoad = null
-    if (edgePhase !== "total") {
+    if (edgePhase !== "total" && edgeFeed) {
+      const jointEntry = targetByPhaseFeed?.get(`${edgePhase}|${edgeFeed}`)
+      if (jointEntry) {
+        edgeLoad = Number(jointEntry.kw.toFixed(2))
+      }
+    } else if (edgePhase !== "total") {
       if (targetByPhase?.has(edgePhase)) {
         edgeLoad = Number(targetByPhase.get(edgePhase).kw.toFixed(2))
       } else if (incomingCount === 1 && targetNode?.hasTelemetry) {

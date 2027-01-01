@@ -29,12 +29,6 @@ export default defineDashboardConfig({
         required: true,
       },
       {
-        id: "backbone_series",
-        query: "in:snmp_metrics time:last_1h sort:timestamp:asc",
-        encoding: "json_rows",
-        required: false,
-      },
-      {
         id: "sensor_metrics",
         query: "in:power_metrics time:last_1h sort:timestamp:desc",
         encoding: "json_rows",
