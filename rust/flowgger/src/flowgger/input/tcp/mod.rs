@@ -1,4 +1,5 @@
 use crate::flowgger::config::Config;
+use crate::flowgger::splitter::parse_max_message_bytes;
 
 pub mod tcp_input;
 #[cfg(feature = "coroutines")]
@@ -15,6 +16,7 @@ const DEFAULT_TIMEOUT: u64 = 3600;
 #[derive(Clone)]
 pub struct TcpConfig {
     pub(crate) framing: String,
+    pub(crate) max_message_bytes: usize,
     #[allow(dead_code)]
     pub(crate) threads: usize,
 }
@@ -61,6 +63,11 @@ pub fn config_parse(config: &Config) -> (TcpConfig, String, u64) {
                 .expect(r#"input.framing must be a string set to "line", "nul" or "syslen""#)
         })
         .to_owned();
-    let tcp_config = TcpConfig { framing, threads };
+    let max_message_bytes = parse_max_message_bytes(config);
+    let tcp_config = TcpConfig {
+        framing,
+        max_message_bytes,
+        threads,
+    };
     (tcp_config, listen, timeout)
 }

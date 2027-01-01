@@ -10,6 +10,9 @@ use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::flowgger::decoder::Decoder;
 use crate::flowgger::encoder::Encoder;
+use crate::flowgger::splitter::{
+    DEFAULT_MAX_MESSAGE_BYTES, HandleError, handle_line, log_preview, push_capped,
+};
 
 pub struct FileWorker {
     path: PathBuf,
@@ -48,6 +51,7 @@ impl FileWorker {
         let fr = FollowReader::new(&self.path, from_tail);
         let mut reader = BufReader::new(fr);
         let mut buffer = Vec::new();
+        let mut discarding_long_line = false;
 
         let (decoder, encoder): (Box<dyn Decoder>, Box<dyn Encoder>) =
             (self.decoder.clone_boxed(), self.encoder.clone_boxed());
@@ -55,25 +59,81 @@ impl FileWorker {
         while !finish {
             match rx.recv() {
                 Ok(_) => loop {
-                    let r = reader.read_until(10, &mut buffer);
-                    match r {
-                        Ok(bytes_read) => {
-                            if bytes_read == 0 {
-                                break;
-                            }
-                        }
+                    let available = match reader.fill_buf() {
+                        Ok([]) => break,
+                        Ok(available) => available,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => {
                             finish = true;
                             break;
                         }
-                    }
-                    if buffer[buffer.len() - 1] == 10 {
-                        buffer.pop();
-                        let line = String::from_utf8(buffer.clone()).unwrap();
-                        buffer.truncate(0);
-                        if let Err(e) = handle_record(&line, &self.tx, &decoder, &encoder) {
-                            let _ = writeln!(stderr(), "{}: [{}]", e, line.trim());
+                    };
+                    if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+                        if discarding_long_line {
+                            reader.consume(pos + 1);
+                            discarding_long_line = false;
+                            continue;
                         }
+                        let chunk = &available[..pos];
+                        if chunk.len() > DEFAULT_MAX_MESSAGE_BYTES.saturating_sub(buffer.len()) {
+                            let _ = writeln!(
+                                stderr(),
+                                "File line exceeded {DEFAULT_MAX_MESSAGE_BYTES} bytes; discarding line"
+                            );
+                            buffer.clear();
+                            reader.consume(pos + 1);
+                            continue;
+                        }
+                        push_capped(&mut buffer, chunk, DEFAULT_MAX_MESSAGE_BYTES);
+                        reader.consume(pos + 1);
+                        if buffer.ends_with(b"\r") {
+                            buffer.pop();
+                        }
+                        match std::str::from_utf8(&buffer) {
+                            Ok(line) => {
+                                match handle_line(
+                                    line,
+                                    &self.tx,
+                                    decoder.as_ref(),
+                                    encoder.as_ref(),
+                                ) {
+                                    Ok(()) => {}
+                                    Err(HandleError::Message(e)) => {
+                                        let _ = writeln!(
+                                            stderr(),
+                                            "{e}: [{}]",
+                                            log_preview(line.trim())
+                                        );
+                                    }
+                                    Err(HandleError::ChannelClosed) => {
+                                        finish = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                let _ = writeln!(stderr(), "Invalid UTF-8 input");
+                            }
+                        }
+                        buffer.clear();
+                    } else if discarding_long_line {
+                        let len = available.len();
+                        reader.consume(len);
+                    } else if available.len()
+                        > DEFAULT_MAX_MESSAGE_BYTES.saturating_sub(buffer.len())
+                    {
+                        let _ = writeln!(
+                            stderr(),
+                            "File line exceeded {DEFAULT_MAX_MESSAGE_BYTES} bytes; discarding line"
+                        );
+                        buffer.clear();
+                        let len = available.len();
+                        reader.consume(len);
+                        discarding_long_line = true;
+                    } else {
+                        let len = available.len();
+                        push_capped(&mut buffer, available, DEFAULT_MAX_MESSAGE_BYTES);
+                        reader.consume(len);
                     }
                 },
                 Err(_) => {}
@@ -109,16 +169,4 @@ impl Read for FollowReader {
             Err(std::io::Error::new(std::io::ErrorKind::Other, ""))
         }
     }
-}
-
-fn handle_record(
-    line: &str,
-    tx: &SyncSender<Vec<u8>>,
-    decoder: &Box<dyn Decoder>,
-    encoder: &Box<dyn Encoder>,
-) -> Result<(), &'static str> {
-    let decoded = decoder.decode(line)?;
-    let reencoded = encoder.encode(decoded)?;
-    tx.send(reencoded).unwrap();
-    Ok(())
 }

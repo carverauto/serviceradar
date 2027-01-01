@@ -153,20 +153,18 @@ nats_batch_max_age_ms = 600000
             arx: Arc::new(Mutex::new(rx)),
         };
 
-        // "a" waits in the open batch; the oversized record then fails the
-        // output long before the batch's age would publish it.
+        // Trigger a genuine fatal publish error (invalid ruleset header) on the
+        // first batch while "a" sits in the open batch (different ruleset closes
+        // the first batch and stages it, keeping "a" open). Keep `tx` alive so
+        // only the fatal error—not queue closure—can flush "a".
+        tx.send(record_frame("bad\nruleset", "trigger")).unwrap();
         tx.send(record_frame("sha256:one", "a")).unwrap();
-        tx.send(record_frame("sha256:one", &"x".repeat(200)))
-            .unwrap();
-        drop(tx);
         let error = timeout(Duration::from_secs(5), worker.run())
             .await
             .expect("a failing publisher must exit within its drain")
             .unwrap_err();
-        assert!(
-            error.contains("exceeding output.nats_max_inflight_bytes=128"),
-            "{error}"
-        );
+        assert!(error.contains("invalid input"), "{error}");
+        drop(tx);
 
         let mut stream = stream.clone();
         assert_eq!(stream.info().await.unwrap().state.messages, 1);

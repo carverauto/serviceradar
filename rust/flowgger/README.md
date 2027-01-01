@@ -37,14 +37,21 @@ A TCP listener logs a failed `accept` or a failed connection-handler thread
 start to stderr and retries after 100 ms; it ends only when the listening socket
 itself is unusable.
 
+Configure `input.max_message_bytes` (default `262144`, or 256 KiB; must be a
+positive integer) to bound the maximum ingress frame size for `tcp`, `tls`, and
+`stdin` inputs. Connections sending a frame larger than this limit are logged
+to stderr and closed without buffering the excess payload.
+
 ## JetStream publish window
 
 The NATS output pipelines acknowledgments on each worker's connection. Configure
 `output.nats_max_inflight` (default `32`) and
 `output.nats_max_inflight_bytes` (default `8388608`, or 8 MiB) to bound pending
 messages and their encoded payload bytes. Set the count to `1` for serial
-publishing. Both values must be positive integers. A record larger than the byte
-budget fails the output explicitly rather than waiting forever or being dropped.
+publishing. Both values must be positive integers. A single record larger than
+`output.nats_max_inflight_bytes` (or a malformed internal frame) is dropped
+with a stderr warning, leaving any open batch intact so the collector keeps
+serving healthy traffic.
 
 These limits apply **per `nats_threads` worker**, including batches waiting for
 retry. Each worker opens two NATS connections. The control connection checks

@@ -5,7 +5,7 @@ use {
     super::Output,
     crate::flowgger::normalized::{
         self,
-        batch::{Batch, Batcher, Limits},
+        batch::{Batch, Batcher, Limits, PushError as BatchPushError},
     },
     crate::flowgger::{config::Config, merger::Merger},
     async_nats::{
@@ -226,9 +226,16 @@ impl NATSWorker {
                 }
                 record = records.recv(), if fatal.is_none() && !closed && staged.is_none() && pending.len() < self.cfg.max_inflight => {
                     match record {
-                        Some(Ok(bytes)) => match batcher.push_bounded(&bytes, tokio::time::Instant::now(),self.cfg.max_inflight_bytes) {
+                        Some(Ok(bytes)) => match batcher.push_bounded(&bytes, tokio::time::Instant::now(), self.cfg.max_inflight_bytes) {
                             Ok(message) => staged = message,
-                            Err(error) => failure = Some(error),
+                            Err(BatchPushError::Oversized { bytes, max_inflight_bytes }) => {
+                                eprintln!(
+                                    "Dropping oversized NATS record: {bytes} bytes exceeds output.nats_max_inflight_bytes={max_inflight_bytes}"
+                                );
+                            }
+                            Err(BatchPushError::MalformedFrame(reason)) => {
+                                eprintln!("Dropping malformed NATS record frame: {reason}");
+                            }
                         },
                         Some(Err(err)) => failure = Some(err),
                         None => closed = true,

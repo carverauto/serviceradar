@@ -1,4 +1,4 @@
-use super::Splitter;
+use super::{DEFAULT_MAX_MESSAGE_BYTES, Splitter};
 use crate::flowgger::decoder::Decoder;
 use crate::flowgger::encoder::Encoder;
 use crate::flowgger::record::{FACILITY_MAX, Record, SDValue, SEVERITY_MAX, StructuredData};
@@ -10,41 +10,62 @@ use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::Duration;
 
-pub struct CapnpSplitter;
+pub struct CapnpSplitter {
+    max_message_bytes: usize,
+}
+
+impl CapnpSplitter {
+    pub fn new(max_message_bytes: usize) -> Self {
+        assert!(max_message_bytes > 0, "max_message_bytes must be positive");
+        Self { max_message_bytes }
+    }
+}
+
+impl Default for CapnpSplitter {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_MESSAGE_BYTES)
+    }
+}
 
 impl<T: Read> Splitter<T> for CapnpSplitter {
     fn run(
         &self,
-        buf_reader: BufReader<T>,
+        mut buf_reader: BufReader<T>,
         tx: SyncSender<Vec<u8>>,
         _decoder: Box<dyn Decoder>,
         encoder: Box<dyn Encoder>,
     ) {
-        let mut buf_reader = buf_reader;
+        let traversal_limit_words = self.max_message_bytes.div_ceil(8).max(1);
+        let options = *ReaderOptions::new().traversal_limit_in_words(Some(traversal_limit_words));
         loop {
-            let message_reader =
-                match capnp::serialize::read_message(&mut buf_reader, ReaderOptions::new()) {
-                    Err(e) => match e.kind {
-                        capnp::ErrorKind::Failed | capnp::ErrorKind::Unimplemented => {
-                            let _ = writeln!(stderr(), "Capnp decoding error: {}", e.description);
-                            return;
-                        }
-                        capnp::ErrorKind::Overloaded => {
-                            thread::sleep(Duration::from_millis(250));
-                            continue;
-                        }
-                        capnp::ErrorKind::Disconnected => {
-                            let _ = writeln!(
-                                stderr(),
-                                "Client hasn't sent any data for a while - Closing \
-                                 idle connection"
-                            );
-                            return;
-                        }
-                    },
-                    Ok(message_reader) => message_reader,
-                };
-            let message: record_capnp::record::Reader = message_reader.get_root().unwrap();
+            let message_reader = match capnp::serialize::read_message(&mut buf_reader, options) {
+                Err(e) => match e.kind {
+                    capnp::ErrorKind::Failed | capnp::ErrorKind::Unimplemented => {
+                        let _ = writeln!(stderr(), "Capnp decoding error: {}", e.description);
+                        return;
+                    }
+                    capnp::ErrorKind::Overloaded => {
+                        thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                    capnp::ErrorKind::Disconnected => {
+                        let _ = writeln!(
+                            stderr(),
+                            "Client hasn't sent any data for a while - Closing \
+                             idle connection"
+                        );
+                        return;
+                    }
+                },
+                Ok(message_reader) => message_reader,
+            };
+            let message: record_capnp::record::Reader = match message_reader.get_root() {
+                Ok(message) => message,
+                Err(e) => {
+                    let _ = writeln!(stderr(), "Capnp root error: {}", e.description);
+                    return;
+                }
+            };
             let record = match handle_message(message) {
                 Err(e) => {
                     let _ = writeln!(stderr(), "{}", e);
@@ -56,7 +77,11 @@ impl<T: Read> Splitter<T> for CapnpSplitter {
                 Err(e) => {
                     let _ = writeln!(stderr(), "{}", e);
                 }
-                Ok(reencoded) => tx.send(reencoded).unwrap(),
+                Ok(reencoded) => {
+                    if tx.send(reencoded).is_err() {
+                        return;
+                    }
+                }
             };
         }
     }

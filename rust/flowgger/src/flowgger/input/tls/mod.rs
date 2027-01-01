@@ -1,4 +1,5 @@
 use crate::flowgger::config::Config;
+use crate::flowgger::splitter::parse_max_message_bytes;
 use crate::flowgger::tls_utils::{load_certs, load_private_key, load_root_store, provider};
 use rustls::ServerConfig;
 use rustls::server::WebPkiClientVerifier;
@@ -23,6 +24,7 @@ const DEFAULT_VERIFY_PEER: bool = false;
 #[derive(Clone)]
 pub struct TlsConfig {
     pub(crate) framing: String,
+    pub(crate) max_message_bytes: usize,
     #[allow(dead_code)]
     pub(crate) threads: usize,
     pub(crate) server_config: Arc<ServerConfig>,
@@ -96,6 +98,8 @@ pub fn config_parse(config: &Config) -> (TlsConfig, String, u64) {
         })
         .to_owned();
 
+    let max_message_bytes = parse_max_message_bytes(config);
+
     let certs = load_certs(Path::new(&cert));
     let key = load_private_key(Path::new(&key));
     let provider = provider();
@@ -119,8 +123,27 @@ pub fn config_parse(config: &Config) -> (TlsConfig, String, u64) {
 
     let tls_config = TlsConfig {
         framing,
+        max_message_bytes,
         threads,
         server_config: Arc::new(server_config),
     };
     (tls_config, listen, timeout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tls_config_rejects_non_positive_max_message_bytes() {
+        for value in ["0", "-1", "\"64\""] {
+            let cfg =
+                Config::from_string(&format!("[input]\nmax_message_bytes = {value}\n")).unwrap();
+            let result = std::panic::catch_unwind(|| config_parse(&cfg));
+            assert!(
+                result.is_err(),
+                "expected panic for input.max_message_bytes = {value}"
+            );
+        }
+    }
 }

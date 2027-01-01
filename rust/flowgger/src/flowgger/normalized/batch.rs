@@ -16,6 +16,30 @@ pub(crate) struct Limits {
     pub age: Duration,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PushError {
+    Oversized {
+        bytes: usize,
+        max_inflight_bytes: usize,
+    },
+    MalformedFrame(String),
+}
+
+impl std::fmt::Display for PushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Oversized {
+                bytes,
+                max_inflight_bytes,
+            } => write!(
+                f,
+                "NATS encoded record has {bytes} bytes, exceeding output.nats_max_inflight_bytes={max_inflight_bytes}"
+            ),
+            Self::MalformedFrame(reason) => f.write_str(reason),
+        }
+    }
+}
+
 /// A closed batch: a serialized `ExportLogsServiceRequest` and the digest of
 /// the ruleset that normalized every record in it.
 #[derive(Debug, PartialEq, Eq)]
@@ -39,7 +63,7 @@ impl Batcher {
     /// if any: the open batch when the record does not belong in it, or the
     /// batch the record completed.
     #[cfg(test)]
-    pub(crate) fn push(&mut self, record: &[u8], now: Instant) -> Result<Option<Batch>, String> {
+    pub(crate) fn push(&mut self, record: &[u8], now: Instant) -> Result<Option<Batch>, PushError> {
         self.push_bounded(record, now, usize::MAX)
     }
 
@@ -48,13 +72,14 @@ impl Batcher {
         record: &[u8],
         now: Instant,
         max_inflight_bytes: usize,
-    ) -> Result<Option<Batch>, String> {
-        let (ruleset, request) = frame::decode(record)?;
+    ) -> Result<Option<Batch>, PushError> {
+        let (ruleset, request) =
+            frame::decode(record).map_err(|err| PushError::MalformedFrame(err.to_owned()))?;
         if request.len() > max_inflight_bytes {
-            return Err(format!(
-                "NATS encoded record has {} bytes, exceeding output.nats_max_inflight_bytes={max_inflight_bytes}",
-                request.len()
-            ));
+            return Err(PushError::Oversized {
+                bytes: request.len(),
+                max_inflight_bytes,
+            });
         }
         let limits = self.limits;
         let belongs = self.open.as_ref().is_none_or(|(open, _)| {
