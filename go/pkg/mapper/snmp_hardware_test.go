@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -107,6 +108,39 @@ func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
 	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
 	assert.Equal(t, "2", envelopes[0].Tags["rx_high_alarm_dbm"])
 	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
+}
+
+func TestBuildOpticalJetStreamEnvelopesNilWhenEmpty(t *testing.T) {
+	cases := []struct {
+		name    string
+		samples []OpticalDOMSample
+	}{
+		{name: "nil input", samples: nil},
+		{name: "empty slice", samples: []OpticalDOMSample{}},
+		{
+			name: "threshold-only sample",
+			samples: []OpticalDOMSample{
+				{
+					IfIndex:        512,
+					Source:         "snmp",
+					RxLowAlarmDBM:  -21.0,
+					HasRxLowAlarm:  true,
+					RxHighAlarmDBM: 2.0,
+					HasRxHighAlarm: true,
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			envelopes := BuildOpticalJetStreamEnvelopes("sr:leaf-lon1-01", tc.samples)
+			assert.Nil(t, envelopes)
+			raw, err := json.Marshal(envelopes)
+			require.NoError(t, err)
+			assert.Equal(t, "null", string(raw))
+		})
+	}
 }
 
 func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
@@ -442,12 +476,13 @@ func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
 	_ = closedAgent.conn.Close()
 
 	failingClient := &gosnmp.GoSNMP{
-		Target:    "127.0.0.1",
-		Port:      closedPort,
-		Community: "public",
-		Version:   gosnmp.Version2c,
-		Timeout:   50 * time.Millisecond,
-		Retries:   0,
+		Target:         "127.0.0.1",
+		Port:           closedPort,
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        50 * time.Millisecond,
+		Retries:        0,
+		MaxRepetitions: 10,
 	}
 	require.NoError(t, failingClient.Connect())
 	t.Cleanup(func() { _ = failingClient.Conn.Close() })
@@ -456,6 +491,13 @@ func TestWalkHardwareTableStreamingBoundAndErrorDistinction(t *testing.T) {
 	require.Error(t, failErr)
 	assert.False(t, failTruncated)
 	assert.Nil(t, failEntries)
+
+	for _, invalidOID := range []string{"", "1.3.6.1.bad", "1.3.6.1.18446744073709551616", "1.3.6.1."} {
+		badEntries, badTruncated, badErr := walkHardwareTable(client, invalidOID)
+		require.Error(t, badErr, "expected invalid root OID %q to fail", invalidOID)
+		assert.False(t, badTruncated)
+		assert.Nil(t, badEntries)
+	}
 }
 
 func TestCollectHardwareEnvelopesSkipsTruncatedMultiColumnTables(t *testing.T) {
@@ -516,4 +558,196 @@ func TestCollectHardwareEnvelopesSkipsTruncatedMultiColumnTables(t *testing.T) {
 	require.Len(t, envelopes, 1)
 	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
 	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
+}
+
+func TestCollectHardwareEnvelopesPreservesThresholdsOnMixedTableTruncation(t *testing.T) {
+	// Standard ENTITY-SENSOR-MIB walk completes with a 78.5 C reading (operStatus=ok),
+	// Cisco entSensorValueTable exceeds maxHardwareWalkEntries (truncated), and
+	// Cisco entSensorThresholdTable completes with a 75.0 C high-alarm threshold.
+	// Standard sensor readings MUST still correlate with complete Cisco thresholds so
+	// real hardware alarms are never silently cleared.
+	const ciscoRows = 1500 // 1500 * 3 columns = 4500 > maxHardwareWalkEntries (4096)
+	pdus := make([]gosnmp.SnmpPDU, 0, ciscoRows*3+16)
+	pdus = append(pdus,
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhysicalName + ".42", Type: gosnmp.OctetString, Value: "Outlet Temp"},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhysicalClass + ".42", Type: gosnmp.Integer, Value: 8},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorType + ".42", Type: gosnmp.Integer, Value: 8},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorScale + ".42", Type: gosnmp.Integer, Value: 9},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorPrecision + ".42", Type: gosnmp.Integer, Value: 1},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorOperStatus + ".42", Type: gosnmp.Integer, Value: 1},
+		// Complete Cisco threshold table for sensor 42: major alarm (20) when >= (4) 75.0 C (750)
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdSeverity + ".42.1", Type: gosnmp.Integer, Value: 20},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdRelation + ".42.1", Type: gosnmp.Integer, Value: 4},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.Integer, Value: 750},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdEvaluation + ".42.1", Type: gosnmp.Integer, Value: 1},
+	)
+	for i := 1000; i < 1000+ciscoRows; i++ {
+		pdus = append(pdus,
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorType, i), Type: gosnmp.Integer, Value: 8},
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorScale, i), Type: gosnmp.Integer, Value: 9},
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorValue, i), Type: gosnmp.Integer, Value: 300},
+		)
+	}
+
+	agent := startFakeSNMPAgent(t, pdus)
+	client := &gosnmp.GoSNMP{
+		Target:         "127.0.0.1",
+		Port:           agent.port(t),
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        2 * time.Second,
+		Retries:        1,
+		MaxRepetitions: 25,
+	}
+	require.NoError(t, client.Connect())
+	t.Cleanup(func() { _ = client.Conn.Close() })
+
+	engine := &DiscoveryEngine{}
+	envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+
+	var sensorEnv *HardwareMetricEnvelope
+	for i := range envelopes {
+		if envelopes[i].Subject == "metrics.hardware.sensors" && envelopes[i].Tags["sensor_index"] == "42" {
+			sensorEnv = &envelopes[i]
+			break
+		}
+	}
+	require.NotNil(t, sensorEnv, "expected standard sensor 42 envelope to be preserved")
+	assert.InDelta(t, 78.5, sensorEnv.Value, 0.01)
+	assert.Equal(t, "alert", sensorEnv.Tags["status"])
+	assert.Equal(t, "75", sensorEnv.Tags["high_alarm"])
+}
+
+func TestCollectHardwareEnvelopesRejectsThresholdProtocolErrorAfterFirstPage(t *testing.T) {
+	// Page 1 of Cisco entSensorThresholdTable returns the severity column,
+	// then the SNMP agent returns GenErr on the subsequent GetBulk page before
+	// threshold values/evaluations are returned. gosnmp.BulkWalk swallows
+	// protocol errors and returns nil; walkHardwareTable MUST detect response
+	// error statuses so partial threshold data never clears an active alarm.
+	pdus := []gosnmp.SnmpPDU{
+		{Name: "." + OIDEntPhysicalName + ".42", Type: gosnmp.OctetString, Value: "Outlet Temp"},
+		{Name: "." + OIDEntPhysicalClass + ".42", Type: gosnmp.Integer, Value: 8},
+		{Name: "." + OIDEntPhySensorType + ".42", Type: gosnmp.Integer, Value: 8},
+		{Name: "." + OIDEntPhySensorScale + ".42", Type: gosnmp.Integer, Value: 9},
+		{Name: "." + OIDEntPhySensorPrecision + ".42", Type: gosnmp.Integer, Value: 1},
+		{Name: "." + OIDEntPhySensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+		{Name: "." + OIDEntPhySensorOperStatus + ".42", Type: gosnmp.Integer, Value: 1},
+		{Name: "." + OIDCiscoEntSensorThresholdSeverity + ".42.1", Type: gosnmp.Integer, Value: 20},
+		{Name: "." + OIDCiscoEntSensorThresholdRelation + ".42.1", Type: gosnmp.Integer, Value: 4},
+		{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.Integer, Value: 750},
+		{Name: "." + OIDCiscoEntSensorThresholdEvaluation + ".42.1", Type: gosnmp.Integer, Value: 1},
+	}
+
+	thresholdPageTwoReq := "." + OIDCiscoEntSensorThresholdSeverity + ".42.1"
+
+	cases := []struct {
+		name     string
+		version  gosnmp.SnmpVersion
+		response fakeSNMPResponse
+	}{
+		{
+			name:     "v2c GenErr after severity column",
+			version:  gosnmp.Version2c,
+			response: fakeSNMPResponse{err: gosnmp.GenErr, errIndex: 1},
+		},
+		{
+			name:     "v2c empty GetBulk response with NoError",
+			version:  gosnmp.Version2c,
+			response: fakeSNMPResponse{},
+		},
+		{
+			name:    "v2c NoSuchObject mid-walk",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.NoSuchObject},
+				},
+			},
+		},
+		{
+			name:    "v2c NoSuchInstance mid-walk",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.NoSuchInstance},
+				},
+			},
+		},
+		{
+			name:    "v2c non-increasing out-of-subtree OID",
+			version: gosnmp.Version2c,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+				},
+			},
+		},
+		{
+			name:    "v1 non-increasing out-of-subtree OID",
+			version: gosnmp.Version1,
+			response: fakeSNMPResponse{
+				vars: []gosnmp.SnmpPDU{
+					{Name: "." + OIDCiscoEntSensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := startFakeSNMPAgentWithOverride(t, pdus, func(reqOID string) (fakeSNMPResponse, bool) {
+				if reqOID == thresholdPageTwoReq {
+					return tc.response, true
+				}
+				return fakeSNMPResponse{}, false
+			})
+
+			client := &gosnmp.GoSNMP{
+				Target:         "127.0.0.1",
+				Port:           agent.port(t),
+				Community:      "public",
+				Version:        tc.version,
+				Timeout:        2 * time.Second,
+				Retries:        1,
+				MaxRepetitions: 1,
+			}
+			require.NoError(t, client.Connect())
+			t.Cleanup(func() { _ = client.Conn.Close() })
+
+			engine := &DiscoveryEngine{}
+			envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+
+			for _, env := range envelopes {
+				assert.NotEqual(t, "metrics.hardware.sensors", env.Subject,
+					"incomplete threshold table must suppress sensor publication instead of clearing active alarm")
+			}
+		})
+	}
+
+	// Verify SNMPv1 complete walk with legitimate NoSuchName end-of-MIB publishes the escalated sensor alarm.
+	v1Agent := startFakeSNMPAgent(t, pdus)
+	v1Client := &gosnmp.GoSNMP{
+		Target:    "127.0.0.1",
+		Port:      v1Agent.port(t),
+		Community: "public",
+		Version:   gosnmp.Version1,
+		Timeout:   2 * time.Second,
+		Retries:   1,
+	}
+	require.NoError(t, v1Client.Connect())
+	t.Cleanup(func() { _ = v1Client.Conn.Close() })
+
+	v1Engine := &DiscoveryEngine{}
+	v1Envelopes := v1Engine.collectHardwareEnvelopes(v1Client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+	var v1Sensor *HardwareMetricEnvelope
+	for i := range v1Envelopes {
+		if v1Envelopes[i].Subject == "metrics.hardware.sensors" && v1Envelopes[i].Tags["sensor_index"] == "42" {
+			v1Sensor = &v1Envelopes[i]
+			break
+		}
+	}
+	require.NotNil(t, v1Sensor, "expected complete SNMPv1 walk with NoSuchName end-of-MIB to publish sensor 42")
+	assert.Equal(t, "alert", v1Sensor.Tags["status"])
+	assert.Equal(t, "75", v1Sensor.Tags["high_alarm"])
 }

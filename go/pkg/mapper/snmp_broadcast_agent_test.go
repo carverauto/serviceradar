@@ -42,11 +42,18 @@ import (
 // GetNext and GetBulk from a static MIB, so interface discovery exercises the
 // real gosnmp client and the real BulkWalk paging instead of handing PDUs to
 // the parsers directly.
+type fakeSNMPResponse struct {
+	vars     []gosnmp.SnmpPDU
+	err      gosnmp.SNMPError
+	errIndex uint8
+}
+
 type fakeSNMPAgent struct {
-	conn     *net.UDPConn
-	oids     []string
-	mib      map[string]gosnmp.SnmpPDU
-	requests atomic.Int64
+	conn              *net.UDPConn
+	oids              []string
+	mib               map[string]gosnmp.SnmpPDU
+	requests          atomic.Int64
+	overrideOnRequest func(reqOID string) (fakeSNMPResponse, bool)
 }
 
 func compareOIDs(a, b string) int {
@@ -71,11 +78,22 @@ func compareOIDs(a, b string) int {
 
 func startFakeSNMPAgent(t *testing.T, pdus []gosnmp.SnmpPDU) *fakeSNMPAgent {
 	t.Helper()
+	return startFakeSNMPAgentWithOverride(t, pdus, nil)
+}
+
+func startFakeSNMPAgentWithOverride(
+	t *testing.T, pdus []gosnmp.SnmpPDU, override func(reqOID string) (fakeSNMPResponse, bool),
+) *fakeSNMPAgent {
+	t.Helper()
 
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	agent := &fakeSNMPAgent{conn: conn, mib: make(map[string]gosnmp.SnmpPDU, len(pdus))}
+	agent := &fakeSNMPAgent{
+		conn:              conn,
+		mib:               make(map[string]gosnmp.SnmpPDU, len(pdus)),
+		overrideOnRequest: override,
+	}
 	for _, pdu := range pdus {
 		agent.mib[pdu.Name] = pdu
 		agent.oids = append(agent.oids, pdu.Name)
@@ -131,49 +149,75 @@ func (a *fakeSNMPAgent) serve() {
 		a.requests.Add(1)
 
 		var vars []gosnmp.SnmpPDU
+		var respErr gosnmp.SNMPError
+		var respErrIdx uint8
+		overridden := false
 
-		switch req.PDUType {
-		case gosnmp.GetRequest:
-			for _, v := range req.Variables {
-				if pdu, ok := a.mib[v.Name]; ok {
+		if a.overrideOnRequest != nil && len(req.Variables) > 0 {
+			if custom, ok := a.overrideOnRequest(req.Variables[0].Name); ok {
+				vars = custom.vars
+				respErr = custom.err
+				respErrIdx = custom.errIndex
+				if respErr != gosnmp.NoError && len(vars) == 0 {
+					vars = req.Variables
+				}
+				overridden = true
+			}
+		}
+
+		if !overridden {
+			switch req.PDUType {
+			case gosnmp.GetRequest:
+				for _, v := range req.Variables {
+					if pdu, ok := a.mib[v.Name]; ok {
+						vars = append(vars, pdu)
+					} else {
+						vars = append(vars, gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject})
+					}
+				}
+			case gosnmp.GetNextRequest:
+				for _, v := range req.Variables {
+					pdu := a.next(v.Name)
+					if req.Version == gosnmp.Version1 && pdu.Type == gosnmp.EndOfMibView {
+						respErr = gosnmp.NoSuchName
+						respErrIdx = 1
+						vars = req.Variables
+						break
+					}
 					vars = append(vars, pdu)
-				} else {
-					vars = append(vars, gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject})
 				}
-			}
-		case gosnmp.GetNextRequest:
-			for _, v := range req.Variables {
-				vars = append(vars, a.next(v.Name))
-			}
-		case gosnmp.GetBulkRequest:
-			cursor := ""
-			if len(req.Variables) > 0 {
-				cursor = req.Variables[0].Name
-			}
-
-			for i := uint32(0); i < req.MaxRepetitions; i++ {
-				pdu := a.next(cursor)
-				vars = append(vars, pdu)
-
-				if pdu.Type == gosnmp.EndOfMibView {
-					break
+			case gosnmp.GetBulkRequest:
+				cursor := ""
+				if len(req.Variables) > 0 {
+					cursor = req.Variables[0].Name
 				}
 
-				cursor = pdu.Name
+				for i := uint32(0); i < req.MaxRepetitions; i++ {
+					pdu := a.next(cursor)
+					vars = append(vars, pdu)
+
+					if pdu.Type == gosnmp.EndOfMibView {
+						break
+					}
+
+					cursor = pdu.Name
+				}
+			case gosnmp.Sequence, gosnmp.GetResponse, gosnmp.SetRequest,
+				gosnmp.Trap, gosnmp.InformRequest, gosnmp.SNMPv2Trap, gosnmp.Report:
+				continue
+			default:
+				continue
 			}
-		case gosnmp.Sequence, gosnmp.GetResponse, gosnmp.SetRequest,
-			gosnmp.Trap, gosnmp.InformRequest, gosnmp.SNMPv2Trap, gosnmp.Report:
-			continue
-		default:
-			continue
 		}
 
 		resp := &gosnmp.SnmpPacket{
-			Version:   gosnmp.Version2c,
-			Community: req.Community,
-			PDUType:   gosnmp.GetResponse,
-			RequestID: req.RequestID,
-			Variables: vars,
+			Version:    req.Version,
+			Community:  req.Community,
+			PDUType:    gosnmp.GetResponse,
+			RequestID:  req.RequestID,
+			Error:      respErr,
+			ErrorIndex: respErrIdx,
+			Variables:  vars,
 		}
 
 		out, err := resp.MarshalMsg()

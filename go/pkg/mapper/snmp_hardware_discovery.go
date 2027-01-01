@@ -18,16 +18,14 @@ package mapper
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gosnmp/gosnmp"
 )
-
-var errHardwareWalkLimitReached = errors.New("hardware SNMP walk entry limit reached")
 
 // performHardwareDiscovery walks ENTITY-MIB, ENTITY-SENSOR-MIB, Cisco entity
 // sensors, Juniper DOM, HOST-RESOURCES-MIB CPU, and Arista TCAM tables on a
@@ -71,7 +69,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 	walkComplete := func(root string) ([]SNMPWalkEntry, bool) {
 		entries, truncated, err := walkHardwareTable(client, root)
 		if err != nil {
-			return nil, false
+			return nil, true
 		}
 		if truncated {
 			if e.logger != nil {
@@ -86,25 +84,23 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 		return entries, false
 	}
 
-	entEntries, entTruncated := walkComplete(oidEntPhysicalTable)
+	entEntries, entIncomplete := walkComplete(oidEntPhysicalTable)
 	entities := ParseEntityPhysicalTable(entEntries)
 	ifNamesByIdx, entityToIfIndex := mapEntitiesToInterfaces(entities, deviceID, snmpTargetIP, job)
 
 	var sensors []HardwareSensorSample
-	if !entTruncated {
+	if !entIncomplete {
 		stdSensorEntries, _ := walkComplete(oidEntPhySensorTable)
-		ciscoSensorEntries, ciscoSensorTrunc := walkComplete(oidCiscoEntSensorTable)
-		ciscoThrEntries, ciscoThrTrunc := walkComplete(oidCiscoEntSensorThresholdTable)
+		ciscoSensorEntries, _ := walkComplete(oidCiscoEntSensorTable)
+		ciscoThrEntries, ciscoThrIncomplete := walkComplete(oidCiscoEntSensorThresholdTable)
 
-		var sensorEntries []SNMPWalkEntry
-		if !ciscoThrTrunc {
+		if !ciscoThrIncomplete {
+			sensorEntries := make([]SNMPWalkEntry, 0, len(stdSensorEntries)+len(ciscoSensorEntries)+len(ciscoThrEntries))
 			sensorEntries = append(sensorEntries, stdSensorEntries...)
-			if !ciscoSensorTrunc {
-				sensorEntries = append(sensorEntries, ciscoSensorEntries...)
-				sensorEntries = append(sensorEntries, ciscoThrEntries...)
-			}
+			sensorEntries = append(sensorEntries, ciscoSensorEntries...)
+			sensorEntries = append(sensorEntries, ciscoThrEntries...)
+			sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 		}
-		sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 	}
 
 	domSamples := collectOpticalDOMSamples(
@@ -216,34 +212,95 @@ func collectOpticalDOMSamples(
 }
 
 func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, bool, error) {
-	entries := make([]SNMPWalkEntry, 0, 64)
-	walkFn := func(pdu gosnmp.SnmpPDU) error {
-		if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance || pdu.Type == gosnmp.EndOfMibView {
-			return nil
-		}
-		if len(entries) >= maxHardwareWalkEntries {
-			return errHardwareWalkLimitReached
-		}
-		entries = append(entries, SNMPWalkEntry{
-			OID:   strings.TrimPrefix(strings.TrimSpace(pdu.Name), "."),
-			Value: snmpPDUStringValue(pdu),
-		})
-		return nil
+	if client == nil {
+		return nil, false, fmt.Errorf("%w: nil SNMP client", ErrSNMPError)
 	}
 
-	var err error
-	if client.Version == gosnmp.Version1 {
-		err = client.Walk(rootOID, walkFn)
-	} else {
-		err = client.BulkWalk(rootOID, walkFn)
+	root := strings.TrimPrefix(strings.TrimSpace(rootOID), ".")
+	prevParts, ok := parseNumericOID(root)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: invalid SNMP root OID %q", ErrSNMPError, rootOID)
 	}
-	if errors.Is(err, errHardwareWalkLimitReached) {
-		return entries, true, nil
+	rootPrefix := root + "."
+	reqOID := "." + root
+
+	entries := make([]SNMPWalkEntry, 0, 64)
+	prevOID := root
+
+	for {
+		var (
+			pkt *gosnmp.SnmpPacket
+			err error
+		)
+		if client.Version == gosnmp.Version1 {
+			pkt, err = client.GetNext([]string{reqOID})
+		} else {
+			pkt, err = client.GetBulk([]string{reqOID}, 0, client.MaxRepetitions)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if pkt == nil {
+			return nil, false, fmt.Errorf("%w: nil SNMP response walking %s", ErrNoSNMPDataReturned, root)
+		}
+		if pkt.Error != gosnmp.NoError {
+			if client.Version == gosnmp.Version1 && pkt.Error == gosnmp.NoSuchName {
+				return entries, false, nil
+			}
+			return nil, false, fmt.Errorf("%w: protocol error walking %s: %s", ErrSNMPError, root, pkt.Error.String())
+		}
+		if len(pkt.Variables) == 0 {
+			return nil, false, fmt.Errorf("%w: empty SNMP response walking %s", ErrNoSNMPDataReturned, root)
+		}
+
+		for _, pdu := range pkt.Variables {
+			if pdu.Type == gosnmp.EndOfMibView {
+				return entries, false, nil
+			}
+			if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance {
+				return nil, false, fmt.Errorf("%w: unexpected SNMP exception %s walking %s", ErrSNMPError, pdu.Type.String(), root)
+			}
+
+			name := strings.TrimPrefix(strings.TrimSpace(pdu.Name), ".")
+			nameParts, ok := parseNumericOID(name)
+			if !ok {
+				return nil, false, fmt.Errorf("%w: invalid OID %q walking %s", ErrSNMPError, pdu.Name, root)
+			}
+			if slices.Compare(nameParts, prevParts) <= 0 {
+				return nil, false, fmt.Errorf("%w: non-increasing OID %s after %s walking %s", ErrSNMPError, name, prevOID, root)
+			}
+			if !strings.HasPrefix(name, rootPrefix) {
+				return entries, false, nil
+			}
+			if len(entries) >= maxHardwareWalkEntries {
+				return entries, true, nil
+			}
+
+			entries = append(entries, SNMPWalkEntry{
+				OID:   name,
+				Value: snmpPDUStringValue(pdu),
+			})
+			prevOID = name
+			prevParts = nameParts
+			reqOID = "." + name
+		}
 	}
-	if err != nil {
-		return nil, false, err
+}
+
+func parseNumericOID(oid string) ([]uint64, bool) {
+	if oid == "" {
+		return nil, false
 	}
-	return entries, false, nil
+	parts := strings.Split(oid, ".")
+	out := make([]uint64, len(parts))
+	for i, part := range parts {
+		v, err := strconv.ParseUint(part, 10, 64)
+		if err != nil {
+			return nil, false
+		}
+		out[i] = v
+	}
+	return out, true
 }
 
 func snmpPDUStringValue(pdu gosnmp.SnmpPDU) string {

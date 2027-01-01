@@ -25,6 +25,8 @@ import (
 
 // BuildOpticalJetStreamEnvelopes converts optical DOM samples to canonical
 // JetStream telemetry envelopes (never direct DB writes).
+// When no readings are present, it returns nil to preserve the JSON null
+// representation, including for samples that contain only thresholds.
 func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample) []HardwareMetricEnvelope {
 	return buildOpticalJetStreamEnvelopesWithTarget(deviceUID, "", samples, time.Now().UTC())
 }
@@ -34,8 +36,14 @@ func buildOpticalJetStreamEnvelopesWithTarget(
 	samples []OpticalDOMSample,
 	observedAt time.Time,
 ) []HardwareMetricEnvelope {
+	if len(samples) == 0 {
+		return nil
+	}
 	out := make([]HardwareMetricEnvelope, 0, len(samples)*5)
 	for _, s := range samples {
+		if !s.HasRx && !s.HasTx && !s.HasBias && !s.HasTemp && !s.HasVoltage {
+			continue
+		}
 		base := opticalEnvelopeBaseTags(deviceUID, targetDeviceIP, s)
 		if s.HasRx {
 			out = append(out, HardwareMetricEnvelope{
@@ -87,6 +95,9 @@ func buildOpticalJetStreamEnvelopesWithTarget(
 				Tags:       maps.Clone(base),
 			})
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
