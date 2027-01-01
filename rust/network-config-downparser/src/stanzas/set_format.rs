@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use super::{ConfigStanza, push_stanza};
+use super::{ConfigStanza, is_secret_keyword, push_stanza};
 use crate::normalize::VendorSyntax;
 
 pub(super) fn parse_set_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza> {
@@ -134,13 +134,32 @@ fn classify_set_tokens(tokens: &[&str]) -> (String, String, Option<String>) {
             Some("system:system".to_string()),
         ),
         ["system", ..] => ("system".to_string(), "system".to_string(), None),
+        ["service", "ntp", ..] => (
+            "ntp".to_string(),
+            "ntp".to_string(),
+            Some("service:service".to_string()),
+        ),
+        ["service", "snmp", ..] => (
+            "snmp".to_string(),
+            "snmp".to_string(),
+            Some("service:service".to_string()),
+        ),
         ["snmp", ..] => ("snmp".to_string(), "snmp".to_string(), None),
         ["firewall", ..] => ("firewall".to_string(), "firewall".to_string(), None),
         ["policy-options", ..] => ("policy".to_string(), "policy-options".to_string(), None),
-        _ => (
+        [first, second, ..]
+            if !is_secret_keyword(first)
+                && !is_secret_keyword(second)
+                && !first.contains('=')
+                && !second.contains('=') =>
+        {
+            ("other".to_string(), format!("{first} {second}"), None)
+        }
+        [first, ..] => (
             "other".to_string(),
-            tokens.iter().take(2).copied().collect::<Vec<_>>().join(" "),
+            first.split_once('=').map_or(*first, |(lhs, _)| lhs).to_string(),
             None,
         ),
+        [] => ("other".to_string(), "line".to_string(), None),
     }
 }

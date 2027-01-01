@@ -152,7 +152,9 @@ defmodule ServiceRadar.NetworkConfig.RelayConsumer do
 
     chunks
     |> Map.values()
-    |> Enum.flat_map(fn entry -> Map.values(entry.handles) end)
+    |> Enum.flat_map(fn entry ->
+      Map.values(entry.handles) ++ Map.get(entry, :dup_handles, [])
+    end)
     |> then(&ack_all(conn, &1, "+WPI"))
 
     Process.send_after(self(), :progress, @progress_interval_ms)

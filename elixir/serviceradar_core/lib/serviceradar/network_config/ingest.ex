@@ -74,17 +74,17 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
 
       case tx_result do
         {:ok, {:created, revision}} ->
-          with :ok <- projector.(device_uid, revision, parsed.facts) do
+          with :ok <- maybe_project(kind, projector, device_uid, revision, parsed.facts) do
             {:ok, :created, revision, parsed.facts}
           end
 
         {:ok, {:reproject, reconciled}} ->
-          with :ok <- projector.(device_uid, reconciled, parsed.facts) do
+          with :ok <- maybe_project(kind, projector, device_uid, reconciled, parsed.facts) do
             {:ok, :reprojected, reconciled, parsed.facts}
           end
 
         {:ok, {:unchanged, reconciled}} ->
-          with :ok <- projector.(device_uid, reconciled, parsed.facts) do
+          with :ok <- maybe_project(kind, projector, device_uid, reconciled, parsed.facts) do
             {:ok, :unchanged, reconciled}
           end
 
@@ -93,6 +93,12 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
       end
     end
   end
+
+  defp maybe_project(:running, projector, device_uid, revision, facts) do
+    projector.(device_uid, revision, facts)
+  end
+
+  defp maybe_project(_config_kind, _projector, _device_uid, _revision, _facts), do: :ok
 
   @doc """
   What a resubmission of an already-recorded body should do.

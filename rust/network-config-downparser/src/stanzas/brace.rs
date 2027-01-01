@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-use super::{ConfigStanza, classify_directive, push_stanza};
+use super::{ConfigStanza, classify_directive, is_secret_keyword, push_stanza};
 use crate::normalize::VendorSyntax;
 
 pub(super) fn parse_brace_stanzas(lines: &[&str], vendor: VendorSyntax) -> Vec<ConfigStanza> {
@@ -165,12 +165,19 @@ fn classify_brace_header(header: &str) -> (String, String) {
         "firewall" => ("firewall".to_string(), "firewall".to_string()),
         "policy-options" => ("policy".to_string(), "policy-options".to_string()),
         "system" => ("system".to_string(), "system".to_string()),
+        "ntp" => ("ntp".to_string(), "ntp".to_string()),
         "snmp" => ("snmp".to_string(), "snmp".to_string()),
         "vlans" => ("vlan".to_string(), "vlans".to_string()),
         "routing-instances" => ("vrf".to_string(), "routing-instances".to_string()),
+        _ if is_secret_keyword(&head) => (head.clone(), head),
         _ => (
             head,
-            tokens.get(1).copied().unwrap_or(tokens[0]).to_string(),
+            tokens
+                .get(1)
+                .filter(|t| !is_secret_keyword(t) && !t.contains('=') && !t.starts_with('$'))
+                .copied()
+                .unwrap_or(tokens[0])
+                .to_string(),
         ),
     }
 }

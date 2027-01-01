@@ -81,6 +81,21 @@ func probeSessionPrompt(
 		timeoutSeconds = 15
 	}
 	stateTimeout := time.Duration(timeoutSeconds) * time.Second
+	cases := make([]*chasm.Case, 0, 2)
+	if profile.ErrorRegex != "" {
+		cases = append(cases, &chasm.Case{
+			Regexp:           profile.ErrorRegex,
+			SetResult:        chasm.ResultFailure,
+			SetResultMessage: "device reported CLI error during prompt probe",
+			Goto:             "End",
+		})
+	}
+	cases = append(cases, &chasm.Case{
+		Regexp:           captureRE,
+		SetResult:        chasm.ResultSuccess,
+		SetResultMessage: "prompt captured",
+		Goto:             "End",
+	})
 	m := &chasm.Machine{
 		Name:        "probe-session-prompt",
 		Description: "Native Chasm prompt-capture FSM",
@@ -96,14 +111,7 @@ func probeSessionPrompt(
 				Name:        "Start",
 				SendInitial: "\n",
 				CaseMode:    chasm.CaseModeAny,
-				Cases: []*chasm.Case{
-					{
-						Regexp:           captureRE,
-						SetResult:        chasm.ResultSuccess,
-						SetResultMessage: "prompt captured",
-						Goto:             "End",
-					},
-				},
+				Cases:       cases,
 			},
 		},
 		Clock: clock,

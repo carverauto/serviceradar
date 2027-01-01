@@ -63,27 +63,46 @@ pub(super) fn parse_routeros_stanzas(lines: &[&str]) -> Vec<ConfigStanza> {
     out
 }
 
-fn classify_routeros_section(section: &str) -> (String, String) {
-    let lower = section.to_ascii_lowercase();
-    if lower.starts_with("/interface") {
-        ("interface".to_string(), section.to_string())
-    } else if lower.starts_with("/routing bgp") {
-        ("router_bgp".to_string(), section.to_string())
-    } else if lower.starts_with("/routing ospf") {
-        ("router_ospf".to_string(), section.to_string())
-    } else if lower.starts_with("/ip firewall") || lower.starts_with("/ipv6 firewall") {
-        ("firewall".to_string(), section.to_string())
-    } else if lower.starts_with("/snmp") {
-        ("snmp".to_string(), section.to_string())
-    } else if lower.starts_with("/system ntp") {
-        ("ntp".to_string(), section.to_string())
-    } else if lower.starts_with("/system logging") {
-        ("syslog".to_string(), section.to_string())
-    } else if lower.starts_with("/system") {
-        ("system".to_string(), section.to_string())
-    } else if lower.starts_with("/ip address") {
-        ("interface".to_string(), section.to_string())
+fn section_key(section: &str) -> String {
+    let mut kept = Vec::new();
+    for tok in section.split_whitespace() {
+        if tok.contains('=')
+            || tok.eq_ignore_ascii_case("add")
+            || tok.eq_ignore_ascii_case("set")
+        {
+            break;
+        }
+        kept.push(tok);
+    }
+    if kept.is_empty() {
+        "/".to_string()
     } else {
-        ("other".to_string(), section.to_string())
+        kept.join(" ")
+    }
+}
+
+fn classify_routeros_section(section: &str) -> (String, String) {
+    let key = section_key(section);
+    let lower = key.to_ascii_lowercase();
+    if lower.starts_with("/interface") {
+        ("interface".to_string(), key)
+    } else if lower.starts_with("/routing bgp") {
+        ("router_bgp".to_string(), key)
+    } else if lower.starts_with("/routing ospf") {
+        ("router_ospf".to_string(), key)
+    } else if lower.starts_with("/ip firewall") || lower.starts_with("/ipv6 firewall") {
+        ("firewall".to_string(), key)
+    } else if lower.starts_with("/snmp") {
+        ("snmp".to_string(), key)
+    } else if lower.starts_with("/system ntp") {
+        ("ntp".to_string(), key)
+    } else if lower.starts_with("/system logging") {
+        ("syslog".to_string(), key)
+    } else if lower.starts_with("/system") {
+        ("system".to_string(), key)
+    } else if lower.starts_with("/ip address") {
+        ("interface".to_string(), key)
+    } else {
+        ("other".to_string(), key)
     }
 }

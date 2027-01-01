@@ -5,6 +5,8 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
   relay chunks.
   """
 
+  alias ServiceRadar.EventWriter.JetStreamAck
+
   @schema "serviceradar.ncm_record.v1"
   @max_buffered_frames 12_288
   @max_total_chunks 2048
@@ -83,7 +85,9 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
 
   @spec buffered_frame_count(map()) :: non_neg_integer()
   def buffered_frame_count(chunks) when is_map(chunks) do
-    Enum.reduce(chunks, 0, fn {_k, entry}, acc -> acc + map_size(entry.handles) end)
+    Enum.reduce(chunks, 0, fn {_k, entry}, acc ->
+      acc + map_size(entry.handles) + length(Map.get(entry, :dup_handles, []))
+    end)
   end
 
   @spec drain_released_handles(map()) :: {map(), [term()]}
@@ -104,7 +108,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
       age_ms = now_mono - entry.inserted_mono
 
       if idle_ms >= @stale_assembly_ms or age_ms >= @max_assembly_lifetime_ms do
-        handles = ordered_handles(entry.handles, entry.released_handles)
+        handles = ordered_entry_handles(entry)
         {acc, evicted ++ handles}
       else
         {Map.put(acc, key, entry), evicted}
@@ -127,7 +131,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
           {Map.get(entry, :last_activity_mono, entry.inserted_mono), entry.inserted_mono}
         end)
 
-      evicted = ordered_handles(oldest_entry.handles, oldest_entry.released_handles)
+      evicted = ordered_entry_handles(oldest_entry)
       do_evict_to_target(Map.delete(chunks, oldest_key), target, acc ++ evicted)
     end
   end
@@ -155,7 +159,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
           {chunks, []}
 
         {oldest_key, oldest_entry} ->
-          evicted = ordered_handles(oldest_entry.handles, oldest_entry.released_handles)
+          evicted = ordered_entry_handles(oldest_entry)
           {Map.delete(chunks, oldest_key), evicted}
       end
     end
@@ -249,6 +253,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
        total_sha: total_sha,
        chunks: %{index => raw_bytes},
        handles: handles,
+       dup_handles: [],
        released_handles: [],
        inserted_mono: now_mono,
        last_activity_mono: now_mono
@@ -266,21 +271,7 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
          raw_bytes,
          ack_handle
        ) do
-    {handles, released_handles} =
-      cond do
-        is_nil(ack_handle) ->
-          {entry.handles, entry.released_handles}
-
-        Map.get(entry.handles, index) == ack_handle ->
-          {entry.handles, entry.released_handles}
-
-        Map.has_key?(entry.handles, index) ->
-          old_handle = Map.fetch!(entry.handles, index)
-          {Map.put(entry.handles, index, ack_handle), [old_handle | entry.released_handles]}
-
-        true ->
-          {Map.put(entry.handles, index, ack_handle), entry.released_handles}
-      end
+    {handles, dup_handles, released_handles} = merge_ack_handle(entry, index, ack_handle)
 
     consistent? =
       entry.total == total and
@@ -302,17 +293,52 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
          | meta: meta,
            chunks: Map.put(entry.chunks, index, raw_bytes),
            handles: handles,
+           dup_handles: dup_handles,
            released_handles: released_handles,
            last_activity_mono: System.monotonic_time(:millisecond)
        }}
     else
-      {:error, :inconsistent_chunk_metadata, ordered_handles(handles, released_handles)}
+      {:error, :inconsistent_chunk_metadata,
+       ordered_handles(handles, dup_handles ++ released_handles)}
+    end
+  end
+
+  defp merge_ack_handle(entry, _index, nil) do
+    {entry.handles, Map.get(entry, :dup_handles, []), entry.released_handles}
+  end
+
+  defp merge_ack_handle(entry, index, ack_handle) do
+    dup_handles = Map.get(entry, :dup_handles, [])
+
+    case Map.fetch(entry.handles, index) do
+      {:ok, ^ack_handle} ->
+        {entry.handles, dup_handles, entry.released_handles}
+
+      {:ok, old_handle} ->
+        case {JetStreamAck.parse(old_handle), JetStreamAck.parse(ack_handle)} do
+          {%{stream: s, stream_sequence: seq, delivery_count: old_d},
+           %{stream: s, stream_sequence: seq, delivery_count: new_d}} ->
+            kept = if new_d >= old_d, do: ack_handle, else: old_handle
+            {Map.put(entry.handles, index, kept), dup_handles, entry.released_handles}
+
+          {%{stream: s, stream_sequence: old_seq}, %{stream: s, stream_sequence: new_seq}}
+          when old_seq != new_seq ->
+            {Map.put(entry.handles, index, ack_handle), dup_handles,
+             [old_handle | entry.released_handles]}
+
+          _ ->
+            {Map.put(entry.handles, index, ack_handle), [old_handle | dup_handles],
+             entry.released_handles}
+        end
+
+      :error ->
+        {Map.put(entry.handles, index, ack_handle), dup_handles, entry.released_handles}
     end
   end
 
   defp finalize_reassembly(buffer, key, entry) do
     next_buffer = Map.delete(buffer, key)
-    handles = ordered_handles(entry.handles, entry.released_handles)
+    handles = ordered_entry_handles(entry)
 
     reassembled =
       0..(entry.total - 1)
@@ -348,6 +374,13 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
 
         {:ok, result, next_buffer, handles}
     end
+  end
+
+  defp ordered_entry_handles(entry) do
+    ordered_handles(
+      entry.handles,
+      Map.get(entry, :dup_handles, []) ++ Map.get(entry, :released_handles, [])
+    )
   end
 
   defp ordered_handles(handles_map, dup_handles) do

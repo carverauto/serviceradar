@@ -125,7 +125,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
     assert length(evicted) == RelayReassembler.max_buffered_frames()
   end
 
-  test "relay consumer window supports concurrent large results and releases superseded duplicate ack handles" do
+  test "relay consumer window distinguishes same-sequence redelivery from distinct-sequence duplicate publishes" do
     assert Keyword.fetch!(RelayConsumer.durable_options(), :max_ack_pending) >= 16_384
 
     origin = %{agent_id: "agent-01", addon_instance: Ecto.UUID.generate()}
@@ -148,37 +148,70 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
       "data_b64" => Base.encode64(chunk_bytes)
     }
 
-    # Feed chunks 0..total-2 with a duplicate redelivery of chunk 0 using a new reply_to handle.
+    js_ack = fn delivered, stream_seq, consumer_seq ->
+      "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.#{delivered}.#{stream_seq}.#{consumer_seq}.1700000000.0"
+    end
+
     buf =
       Enum.reduce(0..(total - 2), %{}, fn idx, acc ->
         {:pending, next} =
           RelayConsumer.ingest_chunk(acc, Map.put(base, "chunk_index", idx),
             origin: origin,
-            ack_handle: "reply-#{idx}"
+            ack_handle: js_ack.(1, idx + 1, idx + 1)
           )
 
         next
       end)
 
+    # Same stream sequence (1) redelivered (delivery_count 2) replaces handle without premature release.
+    redelivered_0 = js_ack.(2, 1, 500)
+
     assert {:pending, buf} =
              RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", 0),
                origin: origin,
-               ack_handle: "reply-0-redelivered"
+               ack_handle: redelivered_0
              )
 
     [{_k, entry}] = Map.to_list(buf)
-    assert entry.handles[0] == "reply-0-redelivered"
-    assert entry.released_handles == ["reply-0"]
+    assert entry.handles[0] == redelivered_0
+    assert entry.released_handles == []
+    assert entry.dup_handles == []
+
+    # Distinct stream sequence (999) for chunk 0 releases only the older distinct sequence (1).
+    republished_0 = js_ack.(1, 999, 501)
+
+    assert {:pending, buf} =
+             RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", 0),
+               origin: origin,
+               ack_handle: republished_0
+             )
+
+    {buf, released} = RelayReassembler.drain_released_handles(buf)
+    assert released == [redelivered_0]
+
+    # Opaque non-JetStream duplicate handle fails closed: retained in dup_handles until finalization.
+    assert {:pending, buf} =
+             RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", 1),
+               origin: origin,
+               ack_handle: "opaque-dup-1"
+             )
+
+    {buf, released_opaque} = RelayReassembler.drain_released_handles(buf)
+    assert released_opaque == []
+
+    final_handle = js_ack.(1, total, total)
 
     assert {:ok, result, %{}, handles} =
              RelayConsumer.ingest_chunk(buf, Map.put(base, "chunk_index", total - 1),
                origin: origin,
-               ack_handle: "reply-#{total - 1}"
+               ack_handle: final_handle
              )
 
     assert result["body"] == full_body
-    assert "reply-0-redelivered" in handles
-    assert "reply-0" in handles
+    assert republished_0 in handles
+    assert "opaque-dup-1" in handles
+    assert js_ack.(1, 2, 2) in handles
+    refute redelivered_0 in handles
   end
 
   test "return dispatcher sets Nats-Msg-Id compatible with AddonReturn.decode, awaits PubAck, and forbids plaintext secrets" do

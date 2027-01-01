@@ -361,22 +361,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
 
   def validate_pre_backup_for_rollback(_execution, _target, _rev_id, _actor), do: :ok
 
-  def phase_for_return_id(%NcmExecutionTarget{
-        state: :rolling_back,
-        metadata: %{"verify_rollback" => true}
-      }),
-      do: :rollback_verify
-
-  def phase_for_return_id(%NcmExecutionTarget{state: state}), do: state
-
   defp requeue_paused_return(%NcmExecutionTarget{state: state} = target, actor)
        when state in @dispatch_states do
-    next_attempt = target.attempt_count + 1
-    phase = phase_for_return_id(target)
-
-    next_return_id =
-      deterministic_return_id(target.execution_id, target.device_uid, phase, next_attempt)
-
     meta =
       target.metadata
       |> Kernel.||(%{})
@@ -386,12 +372,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
 
     case NcmExecutionTarget.record_dispatch(
            target,
-           %{
-             return_id: next_return_id,
-             attempt_count: next_attempt,
-             metadata: meta,
-             next_run_at: nil
-           },
+           %{metadata: meta, next_run_at: nil},
            actor: actor
          ) do
       {:ok, updated} ->

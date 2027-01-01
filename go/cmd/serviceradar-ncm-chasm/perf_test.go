@@ -243,6 +243,73 @@ func TestJournalRecoversValidSidecarAcrossMetadataPersistCrash(t *testing.T) {
 	}
 }
 
+func TestJournalRejectsMismatchedCompletedSidecarAndInlineResult(t *testing.T) {
+	dir := t.TempDir()
+	j1, _, err := openExecutionJournal(dir)
+	if err != nil {
+		t.Fatalf("openExecutionJournal: %v", err)
+	}
+	if dup, err := j1.admit(commandRequest{
+		ReturnID:     "ret-comp-a",
+		Operation:    "backup",
+		DeviceUID:    "sr:edge-a",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+	}); err != nil || dup {
+		t.Fatalf("admit: dup=%v err=%v", dup, err)
+	}
+	if err := j1.markCompleted(executionResult{
+		ReturnID:     "ret-comp-a",
+		Operation:    "backup",
+		DeviceUID:    "sr:edge-a",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+		Status:       testSucceeded,
+		Body:         "hostname edge-a\n",
+	}); err != nil {
+		t.Fatalf("markCompleted: %v", err)
+	}
+
+	// Overwrite sidecar with valid JSON belonging to a different return identity.
+	wrong := executionResult{
+		ReturnID:     "ret-comp-other",
+		Operation:    "backup",
+		DeviceUID:    "sr:edge-other",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+		Status:       testSucceeded,
+		Body:         "hostname other\n",
+	}
+	if err := atomicWriteJSON(j1.sidecarPath("ret-comp-a"), wrong); err != nil {
+		t.Fatalf("write wrong sidecar: %v", err)
+	}
+	if _, _, err := openExecutionJournal(dir); !errors.Is(err, errJournalCorrupt) {
+		t.Fatalf("expected errJournalCorrupt for mismatched completed sidecar, got %v", err)
+	}
+
+	// Legacy inline Result with mismatched ReturnID must also fail closed.
+	dir2 := t.TempDir()
+	legacy := journalFile{
+		Entries: map[string]*journalEntry{
+			"ret-inline-a": {
+				ReturnID:     "ret-inline-a",
+				Operation:    "backup",
+				DeviceUID:    "sr:edge-a",
+				ConfigKind:   "running",
+				VendorSyntax: "cisco_ios",
+				State:        journalStateCompleted,
+				Result:       &wrong,
+			},
+		},
+	}
+	if err := atomicWriteJSON(filepath.Join(dir2, "returns-journal.json"), legacy); err != nil {
+		t.Fatalf("write legacy journal: %v", err)
+	}
+	if _, _, err := openExecutionJournal(dir2); !errors.Is(err, errJournalCorrupt) {
+		t.Fatalf("expected errJournalCorrupt for mismatched inline result, got %v", err)
+	}
+}
+
 func TestFitTraceForJSONMatchesStdlibMarshalBudget(t *testing.T) {
 	cases := []string{
 		"",

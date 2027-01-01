@@ -1496,3 +1496,44 @@ func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testin
 			m.Parameters.DefaultTimeout, m.Parameters.GlobalTimeout)
 	}
 }
+
+func TestPromptProbeFailsOnVendorCLIErrorBeforePrompt(t *testing.T) {
+	key := bytes.Repeat([]byte{0x61}, 32)
+	cfg := defaultConfig()
+	cfg.EnvelopeKeyB64 = base64.StdEncoding.EncodeToString(key)
+
+	errExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		devInR, addonOutW := io.Pipe()
+		addonInR, devOutW := io.Pipe()
+		go func() {
+			defer func() { _ = devOutW.Close() }()
+			r := bufio.NewReader(devInR)
+			if _, err := r.ReadString('\n'); err != nil {
+				return
+			}
+			_, _ = io.WriteString(devOutW, "% Authorization failed.\nedge01#\n")
+		}()
+		return sessionConn{
+			ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW},
+			hostKeySHA256:   "SHA256:syntheticHostKeyFingerprintForTests000",
+		}, nil
+	})
+
+	req := commandRequest{
+		ReturnID:      "ret-probe-cli-error",
+		Operation:     "backup",
+		DeviceUID:     "sr:edge01",
+		Host:          "192.0.2.72",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		SealedSecrets: mustSeal(t, key, "ret-probe-cli-error", secretBundle{Username: "netops", Password: "synth-pass-99"}),
+	}
+	payload, _ := json.Marshal(req)
+	res := errExec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+	if res.Status != "failed" {
+		t.Fatalf("expected prompt probe CLI error to fail execution, got status=%s err=%q", res.Status, res.Error)
+	}
+	if !strings.Contains(res.Error, "CLI error during prompt probe") {
+		t.Fatalf("expected prompt probe CLI error message, got %q", res.Error)
+	}
+}

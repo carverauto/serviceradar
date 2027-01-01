@@ -178,7 +178,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     end
 
     update :record_dispatch do
-      accept [:return_id, :attempt_count, :metadata, :next_run_at]
+      accept [:metadata, :next_run_at]
     end
 
     update :begin_rollback_verify do

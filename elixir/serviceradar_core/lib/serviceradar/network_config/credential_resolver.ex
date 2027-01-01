@@ -6,12 +6,14 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
   Resolution order:
   1. Explicit `credential_rule_id` (from profile or execution metadata) if bound.
-  2. Enabled `NetworkCredentialRule` rows for SSH (`provider in ["ncm", "ssh"]`,
+  2. Enabled `NetworkCredentialRule` rows for NCM (`provider == "ncm"`,
      `auth_method in ["ssh_private_key", "username_password"]`), ordered by
      `(priority ASC, inserted_at ASC)`.
 
   Every rule selection (explicit or automatic) enforces canonical eligibility:
-  enabled flag, provider, persisted string `auth_method`, `purpose`, edge scope,
+  enabled flag, provider, persisted string `auth_method`, operation-scoped
+  `purpose` (`ncm_backup` for read-only backups/diagnostics; `ncm_config` for
+  all operations including scripts/restores/rollbacks), edge scope,
   `allowed_ports`, and SRQL `target_query` membership. Fails closed when no
   matching rule exists or secret resolution fails.
   """
@@ -23,9 +25,11 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
   require Ash.Query
 
-  @allowed_providers ["ncm", "ssh"]
+  @allowed_providers ["ncm"]
   @allowed_auth_methods ["ssh_private_key", "username_password"]
-  @allowed_purposes ["ncm", "ncm_config", "ncm_backup", "ssh", "config_management"]
+  @read_only_purposes ["ncm_backup", "ncm_config"]
+  @mutation_purposes ["ncm_config"]
+  @allowed_purposes ["ncm_config", "ncm_backup"]
 
   @type resolved_ssh :: %{
           rule_id: String.t(),
@@ -118,14 +122,25 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   end
 
   defp rule_matches_purpose?(%NetworkCredentialRule{purpose: purpose}, target_ctx) do
+    allowed = allowed_purposes_for_operation(Map.get(target_ctx, :operation))
+
     case Map.get(target_ctx, :purpose) do
       expected when is_binary(expected) and expected != "" ->
-        purpose == expected
+        purpose == expected and purpose in allowed
 
       _ ->
-        purpose in @allowed_purposes
+        purpose in allowed
     end
   end
+
+  defp allowed_purposes_for_operation(op) when op in ["backup", "diagnostic"],
+    do: @read_only_purposes
+
+  defp allowed_purposes_for_operation(op) when op in ["script", "rollback"],
+    do: @mutation_purposes
+
+  defp allowed_purposes_for_operation(nil), do: @mutation_purposes
+  defp allowed_purposes_for_operation(_unknown), do: []
 
   @doc false
   def rule_matches_scope?(%NetworkCredentialRule{} = rule, target_ctx) do

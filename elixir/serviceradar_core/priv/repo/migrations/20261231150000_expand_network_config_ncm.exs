@@ -24,8 +24,8 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
     IMMUTABLE
     STRICT
     AS $fn$
-      SELECT
-        regexp_replace(
+      WITH base AS (
+        SELECT
           regexp_replace(
             regexp_replace(
               regexp_replace(
@@ -35,47 +35,83 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
                       regexp_replace(
                         regexp_replace(
                           regexp_replace(
-                            input,
-                            '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
-                            '<redacted>',
-                            'g'
+                            regexp_replace(
+                              input,
+                              '-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----',
+                              '<redacted>',
+                              'g'
+                            ),
+                            '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                            '\\1<redacted>',
+                            'gin'
                           ),
-                          '^([[:blank:]]*snmp-server[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                          '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
                           '\\1<redacted>',
                           'gin'
                         ),
-                        '^([[:blank:]]*snmp-server[[:blank:]]+host[[:blank:]]+[^[:space:]]+(?:[[:blank:]]+vrf[[:blank:]]+[^[:space:]]+)?(?:[[:blank:]]+(?:traps|informs))?(?:[[:blank:]]+version[[:blank:]]+(?:1|2c))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                        '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
                         '\\1<redacted>',
                         'gin'
                       ),
-                      '^([[:blank:]]*enable[[:blank:]]+(?:secret|password)(?:[[:blank:]]+(?:level[[:blank:]]+[0-9]+|0|5|7|8|9|md5|sha256|sha512|scrypt))*[[:blank:]]+).*$',
+                      '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
                       '\\1<redacted>',
                       'gin'
                     ),
-                    '^([[:blank:]]*username[[:blank:]]+[^[:space:]]+.*?\\y(?:secret|password)(?:[[:blank:]]+(?:0|5|7|8|9|md5|sha256|sha512|scrypt))?[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
+                    '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
                     '\\1<redacted>',
                     'gin'
                   ),
-                  '^([[:blank:]]*(?:set[[:blank:]]+)?(?:service[[:blank:]]+)?snmp[[:blank:]]+community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)',
+                  '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\\{)',
                   '\\1<redacted>',
                   'gin'
                 ),
-                '^([[:blank:]]*community[[:blank:]]+)(?:"[^"]*"|''[^'']*''|[^[:space:]{;]+)(?=[[:blank:]]*\\{)',
+                '(\\y(?:encrypted-password|plaintext-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
                 '\\1<redacted>',
                 'gin'
               ),
-              '(\\y(?:encrypted-password|plaintext-password|pre-shared-key|shared-secret|authentication-key|key-string|passphrase|password|secret)[[:blank:]]+(?:(?:0|5|6|7|8|9|md5|sha256|sha512|scrypt)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+              '(\\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
               '\\1<redacted>',
               'gin'
             ),
-            '(\\y(?:tacacs-server|radius-server|server|ntp|authentication|host|peer).*?\\ykey[[:blank:]]+(?:(?:0|6|7)[[:blank:]]+)?)(?:"[^"]*"|''[^'']*''|[^[:space:];]+)',
+            '(\\y(?:password|secret|passphrase|pre-shared-key|preshared-key|private-key|shared-secret|wpa-pre-shared-key|wpa2-pre-shared-key|authentication-password|encryption-password)=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
             '\\1<redacted>',
             'gin'
-          ),
-          '(\\y(?:password|secret|passphrase|pre-shared-key|wpa-pre-shared-key|wpa2-pre-shared-key|authentication-password|encryption-password)=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)',
-          '\\1<redacted>',
-          'gin'
-        );
+          ) AS s
+      )
+      SELECT
+        CASE
+          WHEN base.s ~* ('(?:^|' || chr(10) || ')[[:blank:]]*/snmp[[:blank:]]+community(?:[[:space:]]|$)') THEN
+            COALESCE(
+              (
+                WITH lines AS (
+                  SELECT
+                    ordinality AS ln,
+                    line,
+                    max(CASE WHEN line ~ '^[[:blank:]]*/' THEN ordinality END) OVER (ORDER BY ordinality) AS sec_ln
+                  FROM unnest(string_to_array(base.s, chr(10))) WITH ORDINALITY AS t(line, ordinality)
+                ),
+                sections AS (
+                  SELECT
+                    ln,
+                    line,
+                    first_value(line) OVER (PARTITION BY sec_ln ORDER BY ln) AS sec_hdr
+                  FROM lines
+                )
+                SELECT string_agg(
+                  CASE
+                    WHEN sec_hdr ~* '^[[:blank:]]*/snmp[[:blank:]]+community(?:[[:space:]]|$)' THEN
+                      regexp_replace(line, '(\\yname=)(?:"[^"]*"|''[^'']*''|[^[:space:]]+)', '\\1<redacted>', 'gi')
+                    ELSE line
+                  END,
+                  chr(10) ORDER BY ln
+                )
+                FROM sections
+              ),
+              ''
+            )
+          ELSE base.s
+        END
+      FROM base;
     $fn$;
     """)
 

@@ -183,9 +183,15 @@ func openExecutionJournal(stateDir string) (*executionJournal, []executionResult
 				if err := json.Unmarshal(sRaw, &res); err != nil {
 					return nil, nil, fmt.Errorf("%w: corrupt sidecar for %q: %w", errJournalCorrupt, entry.ReturnID, err)
 				}
+				if !sidecarMatchesEntry(entry, res) {
+					return nil, nil, fmt.Errorf("%w: mismatched sidecar for %q", errJournalCorrupt, entry.ReturnID)
+				}
 				activeSidecars[name] = struct{}{}
 				toRelay = append(toRelay, res)
 			} else if entry.Result != nil {
+				if !sidecarMatchesEntry(entry, *entry.Result) {
+					return nil, nil, fmt.Errorf("%w: mismatched inline result for %q", errJournalCorrupt, entry.ReturnID)
+				}
 				// Migrate legacy inline result to sidecar on restart.
 				if wErr := atomicWriteJSON(sidecar, *entry.Result); wErr != nil {
 					return nil, nil, wErr

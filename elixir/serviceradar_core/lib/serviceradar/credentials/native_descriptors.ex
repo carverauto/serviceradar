@@ -40,7 +40,6 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
   @snmp_provider "snmp"
   @gnmi_provider "gnmi"
   @ncm_provider "ncm"
-  @ssh_provider "ssh"
   @vulnerability_service_provider "vulnerability-service"
 
   @doc "Every native descriptor, keyed by provider."
@@ -51,7 +50,6 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
       @snmp_provider => snmp(),
       @gnmi_provider => gnmi(),
       @ncm_provider => ncm(),
-      @ssh_provider => ssh(),
       "github-webhook" => github_webhook(),
       "unifi" => unifi(),
       @vulnerability_service_provider => vulnerability_service(),
@@ -404,33 +402,7 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
       "plugin_id" => "ncm",
       "plugin_version" => "native",
       "supports_rules" => true,
-      "purposes" => ["ncm", "ncm_config", "ncm_backup", "config_management"],
-      "scope_types" => ["agent", "gateway", "partition", "device", "pool"],
-      "rule_controls" => %{"target_query" => true, "allowed_ports" => true},
-      "rule_defaults" => %{
-        "target_query" => "in:devices",
-        "allowed_ports" => [22],
-        "ssh_host_key_policy" => "known_hosts"
-      },
-      "auth_methods" => ssh_auth_methods(),
-      "provisioning" => %{"mode" => "credential_only"}
-    }
-  end
-
-  @doc """
-  The generic SSH device credential descriptor accepted by NCM and SSH device workflows.
-  """
-  @spec ssh() :: map()
-  def ssh do
-    %{
-      "provider" => @ssh_provider,
-      "label" => "SSH Device Access",
-      "description" =>
-        "Reusable SSH username/password or private-key credentials for managed network devices.",
-      "plugin_id" => "ssh",
-      "plugin_version" => "native",
-      "supports_rules" => true,
-      "purposes" => ["ssh", "ncm", "ncm_config", "ncm_backup", "config_management"],
+      "purposes" => ["ncm_config", "ncm_backup"],
       "scope_types" => ["agent", "gateway", "partition", "device", "pool"],
       "rule_controls" => %{"target_query" => true, "allowed_ports" => true},
       "rule_defaults" => %{

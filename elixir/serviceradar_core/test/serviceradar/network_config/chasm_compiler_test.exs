@@ -150,7 +150,11 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
           "show version | tee flash:out",
           "show version | format raw",
           "show version && reload",
-          "show running-config | "
+          "show running-config | ",
+          "show running-config | i hostname",
+          "show running-config | e password",
+          "show running-config | b interface",
+          "show running-config | s router"
         ] do
       assert {:error, _} = ChasmCompiler.compile_diagnostic(bad_ios, [], "cisco_ios", %{})
     end

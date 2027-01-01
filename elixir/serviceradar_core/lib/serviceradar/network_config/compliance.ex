@@ -252,7 +252,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "match_kind" => "regex",
             "patterns" => [
               "^\\s*set\\s+system\\s+ntp\\s+server\\s+\\S+",
-              "^\\s*server\\s+[^;\\s]+\\s*;"
+              "^\\s*set\\s+service\\s+ntp\\s+server\\s+\\S+",
+              "^\\s*server\\s+['\"]?[^;\\s'\"]+['\"]?\\s*(?:;|\\{|$)"
             ],
             "remediation" => "Configure at least one NTP server."
           },
@@ -266,8 +267,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "mode" => "any",
             "match_kind" => "regex",
             "patterns" => [
-              "^\\s*set\\s+snmp\\s+community\\s+(?:public|private)(?:\\s|$)",
-              "^\\s*community\\s+(?:public|private)\\s*\\{"
+              "^\\s*set\\s+(?:service\\s+)?snmp\\s+community\\s+['\"]?(?:public|private)['\"]?(?:\\s|$)",
+              "^\\s*community\\s+['\"]?(?:public|private)['\"]?\\s*\\{"
             ],
             "remediation" =>
               "Remove default 'public'/'private' SNMP communities and migrate to SNMPv3."

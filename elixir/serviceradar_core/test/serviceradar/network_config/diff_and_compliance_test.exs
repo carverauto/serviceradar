@@ -276,28 +276,28 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert [] = Orchestrator.eligible_targets(failed_canary, exec)
   end
 
-  test "CredentialResolver enforces string auth_method, broker JSON payload, and explicit-rule eligibility" do
-    rule_a = %NetworkCredentialRule{
+  test "CredentialResolver enforces canonical ncm provider, purpose-to-operation policy, and explicit-rule eligibility" do
+    rule_backup = %NetworkCredentialRule{
+      id: Ecto.UUID.generate(),
+      enabled: true,
+      priority: 5,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_backup",
+      allowed_ports: [22],
+      scope_type: :agent,
+      scope_value: "agent-east",
+      secret_id: "sec-backup",
+      ssh_host_key_policy: :known_hosts
+    }
+
+    rule_config = %NetworkCredentialRule{
       id: Ecto.UUID.generate(),
       enabled: true,
       priority: 10,
       provider: "ncm",
-      auth_method: "username_password",
-      purpose: "ncm_config",
-      allowed_ports: [22],
-      scope_type: :agent,
-      scope_value: "agent-west",
-      secret_id: "sec-west",
-      ssh_host_key_policy: :known_hosts
-    }
-
-    rule_b = %NetworkCredentialRule{
-      id: Ecto.UUID.generate(),
-      enabled: true,
-      priority: 10,
-      provider: "ssh",
       auth_method: "ssh_private_key",
-      purpose: "ssh",
+      purpose: "ncm_config",
       allowed_ports: [22],
       scope_type: :agent,
       scope_value: "agent-east",
@@ -305,8 +305,22 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
       ssh_host_key_policy: :known_hosts
     }
 
+    legacy_ssh_rule = %NetworkCredentialRule{
+      id: Ecto.UUID.generate(),
+      enabled: true,
+      priority: 1,
+      provider: "ssh",
+      auth_method: "username_password",
+      purpose: "ssh",
+      allowed_ports: [22],
+      scope_type: :agent,
+      scope_value: "agent-east",
+      secret_id: "sec-ssh",
+      ssh_host_key_policy: :known_hosts
+    }
+
     opts = [
-      rules_loader: fn _actor -> {:ok, [rule_a, rule_b]} end,
+      rules_loader: fn _actor -> {:ok, [legacy_ssh_rule, rule_backup, rule_config]} end,
       target_matcher: fn _rule, _ctx -> true end,
       secret_resolver: fn
         "sec-east", _opts ->
@@ -329,20 +343,70 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
       end
     ]
 
-    assert {:ok,
-            %{
-              rule_id: id_b,
-              username: "netops-east",
-              password: "",
-              private_key_pem: pem
-            }} =
+    # Read-only operations may select the higher-priority ncm_backup rule (ignoring non-canonical provider "ssh").
+    assert {:ok, %{rule_id: backup_id, username: "user-sec-backup"}} =
              CredentialResolver.resolve_for_target(
-               %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22},
+               %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22, operation: "backup"},
                opts
              )
 
-    assert id_b == rule_b.id
-    assert pem =~ "BEGIN OPENSSH PRIVATE KEY"
+    assert backup_id == rule_backup.id
+
+    assert {:ok, %{rule_id: ^backup_id}} =
+             CredentialResolver.resolve_for_target(
+               %{
+                 device_uid: "sr:east-1",
+                 agent_id: "agent-east",
+                 port: 22,
+                 operation: "diagnostic"
+               },
+               opts
+             )
+
+    # Mutating operations (script, rollback, or omitted operation) skip ncm_backup and require ncm_config.
+    for op <- ["script", "rollback", nil] do
+      assert {:ok,
+              %{
+                rule_id: id_cfg,
+                username: "netops-east",
+                password: "",
+                private_key_pem: pem
+              }} =
+               CredentialResolver.resolve_for_target(
+                 %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22, operation: op},
+                 opts
+               )
+
+      assert id_cfg == rule_config.id
+      assert pem =~ "BEGIN OPENSSH PRIVATE KEY"
+    end
+
+    # Explicit ncm_backup rule or purpose cannot authorize script or rollback mutations.
+    for op <- ["script", "rollback"] do
+      assert {:error, {:credential_rule_purpose_mismatch, "ncm_backup"}} =
+               CredentialResolver.resolve_for_target(
+                 %{
+                   device_uid: "sr:east-1",
+                   agent_id: "agent-east",
+                   port: 22,
+                   operation: op,
+                   credential_rule_id: rule_backup.id
+                 },
+                 Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, rule_backup} end)
+               )
+
+      assert {:error, :no_matching_credential_rule} =
+               CredentialResolver.resolve_for_target(
+                 %{
+                   device_uid: "sr:east-1",
+                   agent_id: "agent-east",
+                   port: 22,
+                   operation: op,
+                   purpose: "ncm_backup"
+                 },
+                 opts
+               )
+    end
 
     # Explicit rule still enforces provider, target_query, purpose, and allowed_ports.
     assert {:error, {:credential_rule_port_not_allowed, 2222}} =
@@ -351,9 +415,10 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
                  device_uid: "sr:east-1",
                  agent_id: "agent-east",
                  port: 2222,
-                 credential_rule_id: rule_b.id
+                 operation: "script",
+                 credential_rule_id: rule_config.id
                },
-               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, rule_b} end)
+               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, rule_config} end)
              )
 
     assert {:error, :credential_rule_target_mismatch} =
@@ -362,29 +427,29 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
                  device_uid: "sr:east-1",
                  agent_id: "agent-east",
                  port: 22,
-                 credential_rule_id: rule_b.id
+                 operation: "script",
+                 credential_rule_id: rule_config.id
                },
                opts
-               |> Keyword.put(:rule_loader, fn _id, _opts -> {:ok, rule_b} end)
+               |> Keyword.put(:rule_loader, fn _id, _opts -> {:ok, rule_config} end)
                |> Keyword.put(:target_matcher, fn _r, _c -> false end)
              )
 
-    wrong_provider = %{rule_b | provider: "snmp"}
-
-    assert {:error, {:unsupported_credential_provider, "snmp"}} =
+    assert {:error, {:unsupported_credential_provider, "ssh"}} =
              CredentialResolver.resolve_for_target(
                %{
                  device_uid: "sr:east-1",
                  agent_id: "agent-east",
                  port: 22,
-                 credential_rule_id: wrong_provider.id
+                 operation: "backup",
+                 credential_rule_id: legacy_ssh_rule.id
                },
-               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, wrong_provider} end)
+               Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, legacy_ssh_rule} end)
              )
 
     assert {:error, :no_matching_credential_rule} =
              CredentialResolver.resolve_for_target(
-               %{device_uid: "sr:north-1", agent_id: "agent-north"},
+               %{device_uid: "sr:north-1", agent_id: "agent-north", operation: "backup"},
                opts
              )
   end
@@ -430,14 +495,14 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert Search.escape_like("EDGE_A%100\\x") == "EDGE\\_A\\%100\\\\x"
   end
 
-  test "NativeDescriptors publishes ncm and ssh descriptors and EnvelopeKey rotates across epochs" do
-    for provider <- ["ncm", "ssh"] do
-      assert {:ok, descriptor} = NativeDescriptors.fetch(provider)
-      assert descriptor["supports_rules"] == true
-      method_ids = Enum.map(descriptor["auth_methods"], & &1["id"])
-      assert "username_password" in method_ids
-      assert "ssh_private_key" in method_ids
-    end
+  test "NativeDescriptors publishes canonical ncm descriptor only and EnvelopeKey rotates across epochs" do
+    assert {:ok, descriptor} = NativeDescriptors.fetch("ncm")
+    assert descriptor["supports_rules"] == true
+    assert descriptor["purposes"] == ["ncm_config", "ncm_backup"]
+    method_ids = Enum.map(descriptor["auth_methods"], & &1["id"])
+    assert "username_password" in method_ids
+    assert "ssh_private_key" in method_ids
+    assert :error = NativeDescriptors.fetch("ssh")
 
     t0 = 1_800_000_000
     {curr, prev} = EnvelopeKey.active_keys_b64("agent-01", "inst-01", t0)
@@ -461,6 +526,52 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
 
     assert configured["envelope_key_b64"] == curr
     assert configured["previous_envelope_key_b64"] == prev
+  end
+
+  if System.get_env("SERVICERADAR_SKIP_NIF_COMPILATION") == "1" do
+    @tag skip: "network_config_nif compilation is disabled"
+  end
+
+  test "junos-vyos-mgmt-hardening matches VyOS service ntp and snmp rules in set and brace syntax" do
+    pack = Enum.find(Compliance.builtin_packs(), &(&1.name == "junos-vyos-mgmt-hardening"))
+    assert pack
+
+    vyos_set = """
+    set service ntp server '192.0.2.123'
+    set service snmp community 'public' authorization ro
+    """
+
+    {:ok, parsed_set} = Downparser.parse_v2(vyos_set, "vyos")
+
+    assert {:ok, eval_set} =
+             Compliance.evaluate(vyos_set, parsed_set.stanzas, pack.rules)
+
+    set_by_id = Map.new(eval_set["findings"], &{&1["rule_id"], &1["passed"]})
+    assert set_by_id["junos-ntp-present"] == true
+    assert set_by_id["junos-forbid-default-snmp-community"] == false
+
+    vyos_brace = """
+    service {
+        ntp {
+            server 192.0.2.123 {
+            }
+        }
+        snmp {
+            community 'private' {
+                authorization ro
+            }
+        }
+    }
+    """
+
+    {:ok, parsed_brace} = Downparser.parse_v2(vyos_brace, "vyos")
+
+    assert {:ok, eval_brace} =
+             Compliance.evaluate(vyos_brace, parsed_brace.stanzas, pack.rules)
+
+    brace_by_id = Map.new(eval_brace["findings"], &{&1["rule_id"], &1["passed"]})
+    assert brace_by_id["junos-ntp-present"] == true
+    assert brace_by_id["junos-forbid-default-snmp-community"] == false
   end
 
   test "TargetResolver normalizes vendor_syntax and pool_id identically and rejects invalid rows or unassigned agents" do

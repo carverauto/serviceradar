@@ -194,28 +194,28 @@ pub(super) fn classify_directive(trimmed: &str) -> (String, String) {
         return ("policy".to_string(), rest.trim().to_string());
     }
     if let Some(rest) = strip_ignore_case(trimmed, "ntp ") {
-        return ("ntp".to_string(), rest.trim().to_string());
+        return ("ntp".to_string(), classify_ntp_key(rest));
     }
     if let Some(rest) = strip_ignore_case(trimmed, "snmp-server ") {
-        return ("snmp".to_string(), rest.trim().to_string());
+        return ("snmp".to_string(), classify_snmp_key(rest));
     }
     if let Some(rest) = strip_ignore_case(trimmed, "aaa ") {
-        return ("aaa".to_string(), rest.trim().to_string());
+        return ("aaa".to_string(), safe_key_prefix(rest, 3, "aaa"));
     }
-    if let Some(rest) = strip_ignore_case(trimmed, "tacacs") {
+    if strip_ignore_case(trimmed, "tacacs").is_some() {
         return (
             "tacacs".to_string(),
-            format!("tacacs{rest}").trim().to_string(),
+            classify_auth_server_key("tacacs", trimmed),
         );
     }
-    if let Some(rest) = strip_ignore_case(trimmed, "radius") {
+    if strip_ignore_case(trimmed, "radius").is_some() {
         return (
             "radius".to_string(),
-            format!("radius{rest}").trim().to_string(),
+            classify_auth_server_key("radius", trimmed),
         );
     }
     if let Some(rest) = strip_ignore_case(trimmed, "logging ") {
-        return ("syslog".to_string(), rest.trim().to_string());
+        return ("syslog".to_string(), safe_key_prefix(rest, 2, "logging"));
     }
     if let Some(rest) = strip_ignore_case(trimmed, "line ") {
         return ("line".to_string(), rest.trim().to_string());
@@ -236,13 +236,147 @@ pub(super) fn classify_directive(trimmed: &str) -> (String, String) {
         let key = rest.split_whitespace().next().unwrap_or("banner");
         return ("banner".to_string(), key.to_string());
     }
-    let key = trimmed.trim().to_string();
-    (
-        "other".to_string(),
-        if key.is_empty() {
-            "line".to_string()
-        } else {
-            key
-        },
+    ("other".to_string(), safe_other_key(trimmed))
+}
+
+pub(super) fn is_secret_keyword(token: &str) -> bool {
+    let lower = token
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == ';')
+        .to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "community"
+            | "password"
+            | "secret"
+            | "passphrase"
+            | "key"
+            | "key-string"
+            | "pre-shared-key"
+            | "preshared-key"
+            | "shared-secret"
+            | "authentication-key"
+            | "private-key"
+            | "encrypted-password"
+            | "plaintext-password"
+            | "authentication-password"
+            | "encryption-password"
+            | "wpa-pre-shared-key"
+            | "wpa2-pre-shared-key"
     )
+}
+
+fn sanitize_key_token(token: &str) -> &str {
+    match token.split_once('=') {
+        Some((lhs, _)) => lhs,
+        None => token,
+    }
+}
+
+fn classify_ntp_key(rest: &str) -> String {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    match tokens.as_slice() {
+        [sub, arg, ..]
+            if sub.eq_ignore_ascii_case("server")
+                || sub.eq_ignore_ascii_case("peer")
+                || sub.eq_ignore_ascii_case("authentication-key")
+                || sub.eq_ignore_ascii_case("trusted-key") =>
+        {
+            format!("{} {}", sanitize_key_token(sub), sanitize_key_token(arg))
+        }
+        [first, ..] => sanitize_key_token(first).to_string(),
+        [] => "ntp".to_string(),
+    }
+}
+
+fn classify_snmp_key(rest: &str) -> String {
+    let tokens: Vec<&str> = rest.split_whitespace().collect();
+    match tokens.as_slice() {
+        [sub, ..] if sub.eq_ignore_ascii_case("community") => "community".to_string(),
+        [sub, arg, ..]
+            if sub.eq_ignore_ascii_case("host")
+                || sub.eq_ignore_ascii_case("user")
+                || sub.eq_ignore_ascii_case("group")
+                || sub.eq_ignore_ascii_case("view") =>
+        {
+            format!("{} {}", sanitize_key_token(sub), sanitize_key_token(arg))
+        }
+        [first, ..] => sanitize_key_token(first).to_string(),
+        [] => "snmp".to_string(),
+    }
+}
+
+fn classify_auth_server_key(kind: &str, trimmed: &str) -> String {
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    match tokens.as_slice() {
+        [_, sub, name, ..]
+            if sub.eq_ignore_ascii_case("server")
+                || sub.eq_ignore_ascii_case("host")
+                || sub.eq_ignore_ascii_case("group") =>
+        {
+            format!("{} {}", sanitize_key_token(sub), sanitize_key_token(name))
+        }
+        [_, sub, ..] => sanitize_key_token(sub).to_string(),
+        _ => kind.to_string(),
+    }
+}
+
+fn safe_key_prefix(rest: &str, max_tokens: usize, fallback: &str) -> String {
+    let mut kept = Vec::new();
+    for tok in rest.split_whitespace().take(max_tokens) {
+        if tok.contains('=') || is_secret_keyword(tok) || tok.starts_with('$') {
+            if kept.is_empty() {
+                kept.push(sanitize_key_token(tok));
+            }
+            break;
+        }
+        kept.push(tok);
+    }
+    if kept.is_empty() {
+        fallback.to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+fn safe_other_key(trimmed: &str) -> String {
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    match tokens.as_slice() {
+        [] => "line".to_string(),
+        [first, second, ..]
+            if first.eq_ignore_ascii_case("enable")
+                && (second.eq_ignore_ascii_case("secret")
+                    || second.eq_ignore_ascii_case("password")) =>
+        {
+            format!("enable {}", second.to_ascii_lowercase())
+        }
+        [first, user, ..] if first.eq_ignore_ascii_case("username") => {
+            format!("username {}", sanitize_key_token(user))
+        }
+        [first, second, third, ..]
+            if first.eq_ignore_ascii_case("no")
+                && !is_secret_keyword(second)
+                && !second.contains('=')
+                && !is_secret_keyword(third)
+                && !third.contains('=') =>
+        {
+            format!("{first} {second} {third}")
+        }
+        [first, second, ..]
+            if !first.contains('=')
+                && !is_secret_keyword(first)
+                && !second.contains('=')
+                && !is_secret_keyword(second)
+                && !second.starts_with('$') =>
+        {
+            format!("{first} {second}")
+        }
+        [first, ..] => {
+            let clean = sanitize_key_token(first);
+            if clean.is_empty() {
+                "line".to_string()
+            } else {
+                clean.to_string()
+            }
+        }
+    }
 }

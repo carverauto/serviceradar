@@ -325,7 +325,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
 
           {v, op, [_ | _]}
           when v in @cisco_eos_vendors and
-                 op in ["include", "i", "exclude", "e", "begin", "b", "section", "s"] ->
+                 op in ["include", "exclude", "begin", "section"] ->
             Enum.all?(rest, &Regex.match?(@safe_filter_token, &1))
 
           {"juniper_junos", op, []} when op in ["no-more", "count"] ->

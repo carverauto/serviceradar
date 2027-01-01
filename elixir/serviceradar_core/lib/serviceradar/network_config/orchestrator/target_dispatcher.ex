@@ -255,10 +255,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       next_run_at: attempt_deadline
     }
 
+    expected_deadline = Map.get(meta, "attempt_deadline_at")
+
     case NcmExecutionTarget.get_by_id(persisted.id, actor: actor) do
-      {:ok, %NcmExecutionTarget{return_id: ^return_id, state: state} = current}
+      {:ok,
+       %NcmExecutionTarget{return_id: ^return_id, state: state, metadata: cur_meta} = current}
       when state == persisted.state ->
-        NcmExecutionTarget.record_dispatch(current, attrs, actor: actor)
+        if Map.get(cur_meta || %{}, "attempt_deadline_at") == expected_deadline do
+          NcmExecutionTarget.record_dispatch(current, attrs, actor: actor)
+        else
+          {:ok, current}
+        end
 
       {:ok, current} ->
         {:ok, current}
@@ -299,6 +306,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       partition: get_in(target.metadata || %{}, ["partition"]),
       pool_id: get_in(target.metadata || %{}, ["pool_id"]),
       port: get_in(execution.metadata || %{}, ["port"]) || 22,
+      operation: op,
       purpose: get_in(execution.metadata || %{}, ["credential_purpose"]),
       credential_rule_id: get_in(execution.metadata || %{}, ["credential_rule_id"])
     }

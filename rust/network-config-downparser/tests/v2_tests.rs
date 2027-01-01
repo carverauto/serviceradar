@@ -669,3 +669,137 @@ fn vyos_and_junos_quoted_values_parse_into_facts_while_preserving_verbatim_stanz
         .expect("vyos brace interface stanza");
     assert!(brace_stanza.body.contains("'198.51.100.5/24'"));
 }
+
+#[test]
+fn stanza_keys_exclude_secrets_across_vendors_while_bodies_stay_verbatim() {
+    let ios = concat!(
+        "hostname edge01.example.net\n",
+        "enable secret 9 $9$syntheticEnableSecret\n",
+        "username netops secret 9 $9$syntheticUserSecret\n",
+        "snmp-server community syntheticSnmpComm RO\n",
+        "snmp-server host 192.0.2.50 version 2c syntheticTrapComm\n",
+        "ntp authentication-key 1 md5 syntheticNtpKey\n",
+        "tacacs-server host 192.0.2.10 key syntheticTacacsKey\n",
+        "radius-server host 192.0.2.11 key syntheticRadiusKey\n",
+        "crypto isakmp key syntheticIkeKey address 192.0.2.20\n",
+    );
+    let ios_parsed = parse_v2(ios, Some("cisco_ios"));
+    let ios_secrets = [
+        "syntheticEnableSecret",
+        "syntheticUserSecret",
+        "syntheticSnmpComm",
+        "syntheticTrapComm",
+        "syntheticNtpKey",
+        "syntheticTacacsKey",
+        "syntheticRadiusKey",
+        "syntheticIkeKey",
+    ];
+    for s in &ios_parsed.stanzas {
+        for secret in ios_secrets {
+            assert!(
+                !s.stanza_key.contains(secret),
+                "stanza_key leaked secret {secret}: {:?}",
+                s.stanza_key
+            );
+            if let Some(parent) = &s.parent_stanza_key {
+                assert!(
+                    !parent.contains(secret),
+                    "parent_stanza_key leaked secret {secret}: {parent:?}"
+                );
+            }
+        }
+    }
+    for secret in ios_secrets {
+        assert!(
+            ios_parsed.stanzas.iter().any(|s| s.body.contains(secret)),
+            "verbatim stanza body must retain {secret}"
+        );
+    }
+
+    let junos = concat!(
+        "snmp {\n",
+        "    community syntheticJunosComm {\n",
+        "        authorization read-only;\n",
+        "    }\n",
+        "}\n",
+    );
+    let junos_parsed = parse_v2(junos, Some("juniper_junos"));
+    for s in &junos_parsed.stanzas {
+        assert!(!s.stanza_key.contains("syntheticJunosComm"));
+        if let Some(parent) = &s.parent_stanza_key {
+            assert!(!parent.contains("syntheticJunosComm"));
+        }
+    }
+    assert!(
+        junos_parsed
+            .stanzas
+            .iter()
+            .any(|s| s.body.contains("syntheticJunosComm"))
+    );
+
+    let ros = "/snmp community add name=syntheticRosComm\n/system identity\nset name=edge01\n";
+    let ros_parsed = parse_v2(ros, Some("mikrotik_routeros"));
+    for s in &ros_parsed.stanzas {
+        assert!(!s.stanza_key.contains("syntheticRosComm"));
+    }
+    assert!(
+        ros_parsed
+            .stanzas
+            .iter()
+            .any(|s| s.body.contains("syntheticRosComm"))
+    );
+}
+
+#[test]
+fn vyos_service_ntp_and_snmp_classify_in_set_and_brace_formats() {
+    let vyos_set = concat!(
+        "set service ntp server '192.0.2.123'\n",
+        "set service snmp community 'public' authorization ro\n",
+    );
+    let parsed_set = parse_v2(vyos_set, Some("vyos"));
+    assert!(
+        parsed_set
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "ntp" && s.body.contains("'192.0.2.123'"))
+    );
+    assert!(
+        parsed_set
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "snmp" && s.body.contains("'public'"))
+    );
+
+    let vyos_brace = concat!(
+        "service {\n",
+        "    ntp {\n",
+        "        server 192.0.2.123 {\n",
+        "        }\n",
+        "    }\n",
+        "    snmp {\n",
+        "        community 'public' {\n",
+        "            authorization ro\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    let parsed_brace = parse_v2(vyos_brace, Some("vyos"));
+    assert!(
+        parsed_brace
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "ntp" && s.body.contains("192.0.2.123"))
+    );
+    assert!(
+        parsed_brace
+            .stanzas
+            .iter()
+            .any(|s| s.stanza_kind == "snmp" && s.body.contains("'public'"))
+    );
+    assert!(
+        parsed_brace
+            .stanzas
+            .iter()
+            .all(|s| !s.stanza_key.contains("public"))
+    );
+}

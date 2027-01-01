@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
   alias ServiceRadar.NetworkConfig.Profile
+  alias ServiceRadar.NetworkConfig.RelayConsumer
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
   alias ServiceRadar.NetworkConfig.Script
   alias ServiceRadar.Repo
@@ -66,9 +67,14 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     for vendor <- ~w(cisco_ios cisco_nxos cisco_iosxr arista_eos juniper_junos vyos mikrotik_routeros) do
       body =
         case vendor do
-          name when name in ["juniper_junos", "vyos"] -> "set system host-name edge.example.net\n"
-          "mikrotik_routeros" -> "/ip service\nset telnet disabled=no\n/system identity\nset name=edge.example.net\n"
-          _ -> "hostname edge.example.net\nsnmp-server community syntheticsecret RO\n"
+          name when name in ["juniper_junos", "vyos"] ->
+            "set system host-name edge.example.net\nset service snmp community syntheticsecret\n"
+
+          "mikrotik_routeros" ->
+            "/ip service\nset telnet disabled=no\n/snmp community\nadd name=syntheticsecret\n/interface wireguard\nadd name=wg0 private-key=\"syntheticwgkey\"\n/system identity\nset name=edge.example.net\n"
+
+          _ ->
+            "hostname edge.example.net\nsnmp-server community syntheticsecret RO\n"
         end
 
       attrs = %{device_uid: "device-#{vendor}", vendor_syntax: vendor, source: "chasm", body: body, config_kind: :running}
@@ -77,44 +83,117 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       assert {:ok, stanzas} = Ncm.list_stanzas(reader, first.id)
       assert Enum.any?(stanzas, &String.contains?(&1.body, "edge.example.net"))
 
+      assert Enum.all?(stanzas, fn s ->
+               not String.contains?(s.stanza_key || "", "syntheticsecret") and
+                 not String.contains?(s.parent_stanza_key || "", "syntheticsecret") and
+                 not String.contains?(s.stanza_key || "", "syntheticwgkey")
+             end)
+
       assert {:ok, :created, second, _} = submit_backup(%{attrs | body: String.replace(body, "edge.", "core.")})
       assert {:ok, diff} = Ncm.diff_revisions(reader, first.id, second.id)
       assert diff["lines_added"] == 1
       assert diff["lines_removed"] == 1
       assert diff["unified_patch"] =~ "core.example.net"
       assert [%{"lines" => lines}] = diff["hunks"]
-      line = if vendor == "mikrotik_routeros", do: 4, else: 1
+      line = if vendor == "mikrotik_routeros", do: 8, else: 1
       assert Enum.any?(lines, &(&1["new_line"] == line and &1["text"] =~ "core.example.net"))
 
       assert {:ok, results} = Ncm.list_compliance_results(reader, device_uid: attrs.device_uid)
       assert Enum.any?(results, &(&1.revision_id == first.id and &1.status == :non_compliant))
     end
 
-    # Embedded secrets stay verbatim in revisions but are scrubbed from search indexes and snippets.
+    # Embedded secrets stay verbatim in revisions but are scrubbed from search indexes, snippets, and stanza keys.
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticsecret", target: :revisions)
     assert {:ok, []} = Ncm.search_configs(reader, "syntheticsecret", target: :stanzas)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticwgkey", target: :revisions)
+    assert {:ok, []} = Ncm.search_configs(reader, "syntheticwgkey", target: :stanzas)
     assert {:ok, hits} = Ncm.search_configs(reader, "edge.example.net", target: :revisions)
     assert length(hits) == 7
     assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticsecret")))
+    assert Enum.all?(hits, &(not String.contains?(&1.snippet, "syntheticwgkey")))
     assert Enum.any?(hits, &String.contains?(&1.snippet, "<redacted>"))
     denied = scope("viewer", ["devices.view"])
     assert {:error, :forbidden} = Ncm.search_configs(denied, "edge.example.net")
 
     assert %{"data" => []} = Phoenix.ConnTest.json_response(search(reader, "syntheticsecret"), 200)
+    assert %{"data" => []} = Phoenix.ConnTest.json_response(search(reader, "syntheticwgkey"), 200)
     assert %{"data" => rows} = Phoenix.ConnTest.json_response(search(reader, "edge.example.net"), 200)
     assert rows != []
-    assert Enum.all?(rows, &(not String.contains?(&1["snippet"], "syntheticsecret")))
+
+    assert Enum.all?(rows, fn row ->
+             not String.contains?(row["snippet"] || "", "syntheticsecret") and
+               not String.contains?(row["stanza_key"] || "", "syntheticsecret") and
+               not String.contains?(row["parent_stanza_key"] || "", "syntheticsecret")
+           end)
+
     assert %{"error" => "forbidden"} = Phoenix.ConnTest.json_response(search(denied, "edge.example.net"), 403)
 
     query = "in:network_config_revisions device_uid:device-cisco_ios"
     assert {:ok, %{"results" => [newest, oldest]}} = SRQL.query(query, %{scope: reader})
     assert {:ok, %{"results" => []}} = SRQL.query(query <> " text:%syntheticsecret%", %{scope: reader})
+    assert {:ok, %{"results" => []}} = SRQL.query("in:network_config_revisions text:%syntheticwgkey%", %{scope: reader})
     assert {:ok, %{"results" => [_ | _]}} = SRQL.query(query <> " text:%edge.example.net%", %{scope: reader})
+
+    assert {:ok, %{"results" => srql_stanzas}} =
+             SRQL.query("in:network_config_stanzas device_uid:device-cisco_ios", %{scope: reader})
+
+    assert srql_stanzas != []
+
+    assert Enum.all?(srql_stanzas, fn row ->
+             not String.contains?(row["stanza_key"] || "", "syntheticsecret") and
+               not String.contains?(row["parent_stanza_key"] || "", "syntheticsecret")
+           end)
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_stanzas text:%syntheticsecret%", %{scope: reader})
+
+    assert {:ok, %{"results" => []}} =
+             SRQL.query("in:network_config_stanzas text:%syntheticwgkey%", %{scope: reader})
+
     assert {:ok, %{"results" => [asc_first]}} = SRQL.query(query <> " sort:captured_at:asc limit:1", %{scope: reader})
     assert asc_first["id"] == oldest["id"]
     assert asc_first["id"] != newest["id"]
     assert {:error, _} = SRQL.query(query <> " stats:count()", %{scope: reader})
     assert {:error, :forbidden} = SRQL.query(query, %{scope: denied})
+
+    # Startup captures persist facts on their revision without invoking live topology projection.
+    parent = self()
+
+    projector = fn uid, rev, facts ->
+      send(parent, {:projected, uid, rev.config_kind, length(facts)})
+      :ok
+    end
+
+    startup_body =
+      "hostname edge.example.net\ninterface GigabitEthernet0/1\n ip address 192.0.2.10 255.255.255.0\n no shutdown\n"
+
+    assert {:ok, :created, _startup_rev, [_fact]} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: startup_body,
+                 config_kind: :startup
+               },
+               projector: projector
+             )
+
+    refute_received {:projected, "device-startup-proj", _, _}
+
+    assert {:ok, :created, _running_rev, [_fact]} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: startup_body,
+                 config_kind: :running
+               },
+               projector: projector
+             )
+
+    assert_received {:projected, "device-startup-proj", :running, 1}
 
     # Re-ingesting with an added volatile header reuses the stored revision and keeps its original stanza line numbers.
     reused_body =
@@ -158,13 +237,13 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert {:ok, %{state: :paused}} = Ncm.pause_execution(operator, exec.id)
     assert :reject = Orchestrator.return_deliverable?("ncm-started-at-check")
 
-    {:ok, rotated_target} =
+    {:ok, paused_target} =
       NcmExecutionTarget.get_by_id(executing_target.id,
         actor: SystemActor.system(:test)
       )
 
-    assert rotated_target.return_id != "ncm-started-at-check"
-    assert is_nil(rotated_target.next_run_at)
+    assert paused_target.return_id == "ncm-started-at-check"
+    assert is_nil(paused_target.next_run_at)
     Process.sleep(10)
     assert {:ok, %{state: :running, started_at: resumed_started_at}} = Ncm.resume_execution(operator, exec.id)
     assert DateTime.compare(resumed_started_at, initial_started_at) == :eq
@@ -262,6 +341,74 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       end
 
       assert %{"state" => %{"messages" => 1}} = ExposureBroker.request(conn, "$JS.API.STREAM.INFO.ADDON_RETURNS", %{})
+
+      # Verify RelayConsumer never prematurely +ACKs a same-sequence redelivery and -NAKs on handler failure.
+      rec_stream = %{name: "ADDON_RECORDS", subjects: ["addons.records.>"], storage: "memory"}
+      assert %{"config" => _} = ExposureBroker.request(conn, "$JS.API.STREAM.CREATE.ADDON_RECORDS", rec_stream)
+      {:ok, sub} = Gnat.sub(conn, self(), "$JS.ACK.ADDON_RECORDS.>")
+
+      consumer_name = :"ncm_relay_test_#{System.unique_integer([:positive])}"
+
+      pid =
+        start_supervised!(
+          {RelayConsumer,
+           name: consumer_name,
+           assignment_verifier: fn "agent-01", "inst-01" -> :ok end,
+           handler: fn _result -> {:error, :transient_db_failure} end}
+        )
+
+      # Wait until RelayConsumer finishes :connect so state.conn is populated.
+      Enum.reduce_while(1..40, nil, fn _, _ ->
+        case :sys.get_state(pid).conn do
+          nil ->
+            Process.sleep(25)
+            {:cont, nil}
+
+          _conn ->
+            {:halt, :ok}
+        end
+      end)
+
+      body = "hostname edge01\ninterface Eth1\n"
+      part0 = binary_part(body, 0, 16)
+      part1 = binary_part(body, 16, byte_size(body) - 16)
+      sha = :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+
+      base_frame = %{
+        "schema" => "serviceradar.ncm_record.v1",
+        "return_id" => "ncm-redeliv-1",
+        "operation" => "backup",
+        "device_uid" => "sr:edge01",
+        "config_kind" => "running",
+        "vendor_syntax" => "cisco_ios",
+        "status" => "succeeded",
+        "total_chunks" => 2,
+        "total_bytes" => byte_size(body),
+        "total_sha256" => sha
+      }
+
+      headers = [{"sr-agent-id", "agent-01"}, {"sr-addon-instance", "inst-01"}]
+      ack0_d1 = "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.1.42.100.1700000000.1"
+      ack0_d2 = "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.2.42.101.1700000060.1"
+      ack1_d1 = "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.1.43.102.1700000061.0"
+
+      chunk0_json = Jason.encode!(Map.merge(base_frame, %{"chunk_index" => 0, "data_b64" => Base.encode64(part0)}))
+      chunk1_json = Jason.encode!(Map.merge(base_frame, %{"chunk_index" => 1, "data_b64" => Base.encode64(part1)}))
+
+      send(pid, {:msg, %{body: chunk0_json, reply_to: ack0_d1, headers: headers}})
+      send(pid, {:msg, %{body: chunk0_json, reply_to: ack0_d2, headers: headers}})
+      _ = :sys.get_state(pid)
+
+      refute_receive {:msg, %{topic: ^ack0_d1, body: "+ACK"}}, 150
+      refute_receive {:msg, %{topic: ^ack0_d2, body: "+ACK"}}, 50
+
+      send(pid, {:msg, %{body: chunk1_json, reply_to: ack1_d1, headers: headers}})
+      _ = :sys.get_state(pid)
+
+      assert_receive {:msg, %{topic: ^ack0_d2, body: "-NAK"}}, 500
+      assert_receive {:msg, %{topic: ^ack1_d1, body: "-NAK"}}, 500
+      refute_receive {:msg, %{topic: ^ack0_d1, body: "+ACK"}}, 50
+      :ok = Gnat.unsub(conn, sub)
     end)
   end
 
