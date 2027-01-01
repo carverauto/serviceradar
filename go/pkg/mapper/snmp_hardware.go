@@ -93,6 +93,18 @@ const (
 	OIDJnxDomTxLowWarn   = "1.3.6.1.4.1.2636.3.60.1.1.1.1.16"
 	OIDJnxDomModuleVolt  = "1.3.6.1.4.1.2636.3.60.1.1.1.1.25"
 
+	// CISCO-MEMORY-POOL-MIB & CISCO-PROCESS-MIB
+	OIDCiscoMemoryPoolName  = "1.3.6.1.4.1.9.9.48.1.1.1.2"
+	OIDCiscoMemoryPoolUsed  = "1.3.6.1.4.1.9.9.48.1.1.1.5"
+	OIDCiscoMemoryPoolFree  = "1.3.6.1.4.1.9.9.48.1.1.1.6"
+	OIDCiscoCPUTotal5min    = "1.3.6.1.4.1.9.9.109.1.1.1.1.5"
+	OIDCiscoCPUTotal5minRev = "1.3.6.1.4.1.9.9.109.1.1.1.1.8"
+
+	// JUNIPER-MIB (jnxOperatingTable)
+	OIDJnxOperatingDescr  = "1.3.6.1.4.1.2636.3.1.13.1.5"
+	OIDJnxOperatingCPU    = "1.3.6.1.4.1.2636.3.1.13.1.8"
+	OIDJnxOperatingBuffer = "1.3.6.1.4.1.2636.3.1.13.1.11"
+
 	// ARISTA-HARDWARE-UTILIZATION-MIB (aristaHardwareUtilizationEntry columns 1..7)
 	OIDAristaHWUtilResource          = "1.3.6.1.4.1.30065.3.22.1.1.1.1"
 	OIDAristaHWUtilFeature           = "1.3.6.1.4.1.30065.3.22.1.1.1.2"
@@ -143,6 +155,10 @@ type HardwareSensorSample struct {
 type OpticalDOMSample struct {
 	IfIndex        int     `json:"if_index"`
 	IfName         string  `json:"if_name,omitempty"`
+	FormFactor     string  `json:"form_factor,omitempty"`
+	Vendor         string  `json:"vendor,omitempty"`
+	PartNumber     string  `json:"part_number,omitempty"`
+	SerialNumber   string  `json:"serial_number,omitempty"`
 	RxPowerDBM     float64 `json:"rx_power_dbm"`
 	HasRx          bool    `json:"has_rx"`
 	TxPowerDBM     float64 `json:"tx_power_dbm"`
@@ -743,6 +759,496 @@ func ParseHostResourcesCPU(entries []SNMPWalkEntry) []HardwareResourceSample {
 	return out
 }
 
+// ParseHostResourcesMemory parses HOST-RESOURCES-MIB hrStorageTable entries for
+// RAM, buffers, cached, and swap memory pools into HardwareResourceSample values.
+func ParseHostResourcesMemory(entries []SNMPWalkEntry) []HardwareResourceSample {
+	type storageRow struct {
+		descr string
+		units float64
+		size  float64
+		used  float64
+		hasU  bool
+		hasS  bool
+		hasUs bool
+	}
+
+	byIdx := make(map[string]*storageRow)
+	ensure := func(idx string) *storageRow {
+		r, ok := byIdx[idx]
+		if !ok {
+			r = &storageRow{units: 1}
+			byIdx[idx] = r
+		}
+		return r
+	}
+
+	for _, e := range entries {
+		oid := strings.TrimPrefix(strings.TrimSpace(e.OID), ".")
+		switch {
+		case hasOIDPrefix(oid, OIDHrStorageDescr):
+			ensure(oidSuffix(oid, OIDHrStorageDescr)).descr = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDHrStorageAllocationUnits):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil && v > 0 {
+				r := ensure(oidSuffix(oid, OIDHrStorageAllocationUnits))
+				r.units = v
+				r.hasU = true
+			}
+		case hasOIDPrefix(oid, OIDHrStorageSize):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensure(oidSuffix(oid, OIDHrStorageSize))
+				r.size = v
+				r.hasS = true
+			}
+		case hasOIDPrefix(oid, OIDHrStorageUsed):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensure(oidSuffix(oid, OIDHrStorageUsed))
+				r.used = v
+				r.hasUs = true
+			}
+		}
+	}
+
+	keys := make([]string, 0, len(byIdx))
+	for k := range byIdx {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var out []HardwareResourceSample
+	for _, k := range keys {
+		r := byIdx[k]
+		lower := strings.ToLower(r.descr)
+		if !strings.Contains(lower, "memory") && !strings.Contains(lower, "ram") &&
+			!strings.Contains(lower, "swap") && !strings.Contains(lower, "buffer") &&
+			!strings.Contains(lower, "cache") {
+			continue
+		}
+		limitBytes := r.size * r.units
+		usedBytes := r.used * r.units
+		hasLimit := r.hasS && limitBytes > 0
+		hasUtil := r.hasUs && hasLimit
+		var pct float64
+		if hasUtil {
+			pct = math.Round((usedBytes/limitBytes)*10000) / 100
+		}
+		out = append(out, HardwareResourceSample{
+			ResourceKey:    "hr_memory_" + k,
+			Name:           r.descr,
+			Category:       "memory",
+			Used:           usedBytes,
+			HasUsed:        r.hasUs,
+			Limit:          limitBytes,
+			HasLimit:       hasLimit,
+			UtilizationPct: pct,
+			HasUtilization: hasUtil,
+			Unit:           "By",
+		})
+	}
+	return out
+}
+
+// ParseVendorModuleResources parses per-module CPU and memory resources from
+// CISCO-MEMORY-POOL-MIB, CISCO-PROCESS-MIB, and JUNIPER-MIB jnxOperatingTable.
+func ParseVendorModuleResources(entries []SNMPWalkEntry) []HardwareResourceSample {
+	type ciscoMem struct {
+		name    string
+		used    float64
+		free    float64
+		hasUsed bool
+		hasFree bool
+	}
+	type jnxMod struct {
+		descr  string
+		cpu    float64
+		hasCPU bool
+		buf    float64
+		hasBuf bool
+	}
+
+	ciscoMems := make(map[string]*ciscoMem)
+	ciscoCPUs := make(map[string]float64)
+	jnxMods := make(map[string]*jnxMod)
+
+	ensureCiscoMem := func(idx string) *ciscoMem {
+		r, ok := ciscoMems[idx]
+		if !ok {
+			r = &ciscoMem{}
+			ciscoMems[idx] = r
+		}
+		return r
+	}
+	ensureJnxMod := func(idx string) *jnxMod {
+		r, ok := jnxMods[idx]
+		if !ok {
+			r = &jnxMod{}
+			jnxMods[idx] = r
+		}
+		return r
+	}
+
+	for _, e := range entries {
+		oid := strings.TrimPrefix(strings.TrimSpace(e.OID), ".")
+		switch {
+		case hasOIDPrefix(oid, OIDCiscoMemoryPoolName):
+			ensureCiscoMem(oidSuffix(oid, OIDCiscoMemoryPoolName)).name = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDCiscoMemoryPoolUsed):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensureCiscoMem(oidSuffix(oid, OIDCiscoMemoryPoolUsed))
+				r.used = v
+				r.hasUsed = true
+			}
+		case hasOIDPrefix(oid, OIDCiscoMemoryPoolFree):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensureCiscoMem(oidSuffix(oid, OIDCiscoMemoryPoolFree))
+				r.free = v
+				r.hasFree = true
+			}
+		case hasOIDPrefix(oid, OIDCiscoCPUTotal5minRev):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				ciscoCPUs[oidSuffix(oid, OIDCiscoCPUTotal5minRev)] = v
+			}
+		case hasOIDPrefix(oid, OIDCiscoCPUTotal5min):
+			idx := oidSuffix(oid, OIDCiscoCPUTotal5min)
+			if _, exists := ciscoCPUs[idx]; !exists {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+					ciscoCPUs[idx] = v
+				}
+			}
+		case hasOIDPrefix(oid, OIDJnxOperatingDescr):
+			ensureJnxMod(oidSuffix(oid, OIDJnxOperatingDescr)).descr = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDJnxOperatingCPU):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensureJnxMod(oidSuffix(oid, OIDJnxOperatingCPU))
+				r.cpu = v
+				r.hasCPU = true
+			}
+		case hasOIDPrefix(oid, OIDJnxOperatingBuffer):
+			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+				r := ensureJnxMod(oidSuffix(oid, OIDJnxOperatingBuffer))
+				r.buf = v
+				r.hasBuf = true
+			}
+		}
+	}
+
+	var out []HardwareResourceSample
+
+	ciscoMemKeys := make([]string, 0, len(ciscoMems))
+	for k := range ciscoMems {
+		ciscoMemKeys = append(ciscoMemKeys, k)
+	}
+	sort.Strings(ciscoMemKeys)
+	for _, k := range ciscoMemKeys {
+		r := ciscoMems[k]
+		total := r.used + r.free
+		hasLimit := r.hasUsed && r.hasFree && total > 0
+		var pct float64
+		if hasLimit {
+			pct = math.Round((r.used/total)*10000) / 100
+		}
+		name := r.name
+		if name == "" {
+			name = "Memory Pool " + k
+		}
+		out = append(out, HardwareResourceSample{
+			ResourceKey:    "cisco_mem_" + k,
+			Name:           name,
+			Category:       "memory",
+			Used:           r.used,
+			HasUsed:        r.hasUsed,
+			Limit:          total,
+			HasLimit:       hasLimit,
+			UtilizationPct: pct,
+			HasUtilization: hasLimit,
+			Unit:           "By",
+		})
+	}
+
+	ciscoCPUKeys := make([]string, 0, len(ciscoCPUs))
+	for k := range ciscoCPUs {
+		ciscoCPUKeys = append(ciscoCPUKeys, k)
+	}
+	sort.Strings(ciscoCPUKeys)
+	for _, k := range ciscoCPUKeys {
+		v := ciscoCPUs[k]
+		out = append(out, HardwareResourceSample{
+			ResourceKey:    "cisco_cpu_" + k,
+			Name:           "CPU Module " + k,
+			Category:       "cpu",
+			Used:           v,
+			HasUsed:        true,
+			Limit:          100,
+			HasLimit:       true,
+			UtilizationPct: v,
+			HasUtilization: true,
+			Unit:           "%",
+		})
+	}
+
+	jnxKeys := make([]string, 0, len(jnxMods))
+	for k := range jnxMods {
+		jnxKeys = append(jnxKeys, k)
+	}
+	sort.Strings(jnxKeys)
+	for _, k := range jnxKeys {
+		r := jnxMods[k]
+		label := r.descr
+		if label == "" {
+			label = "Module " + k
+		}
+		if r.hasCPU {
+			out = append(out, HardwareResourceSample{
+				ResourceKey:    "jnx_cpu_" + k,
+				Name:           label + " CPU",
+				Category:       "cpu",
+				Used:           r.cpu,
+				HasUsed:        true,
+				Limit:          100,
+				HasLimit:       true,
+				UtilizationPct: r.cpu,
+				HasUtilization: true,
+				Unit:           "%",
+			})
+		}
+		if r.hasBuf {
+			out = append(out, HardwareResourceSample{
+				ResourceKey:    "jnx_mem_" + k,
+				Name:           label + " Memory",
+				Category:       "memory",
+				Used:           r.buf,
+				HasUsed:        true,
+				Limit:          100,
+				HasLimit:       true,
+				UtilizationPct: r.buf,
+				HasUtilization: true,
+				Unit:           "%",
+			})
+		}
+	}
+
+	return out
+}
+
+// ExtractOpticalDOMFromEntitySensors correlates Cisco / ENTITY-SENSOR-MIB
+// optical transceiver sensors (RX/TX power, bias current, temperature, voltage)
+// to their interface and optic identity metadata from ENTITY-MIB.
+func ExtractOpticalDOMFromEntitySensors(
+	sensors []HardwareSensorSample,
+	entities map[string]HardwareEntitySnapshot,
+	ifNamesByIdx map[int]string,
+) []OpticalDOMSample {
+	byIf := make(map[int]*OpticalDOMSample)
+	ensure := func(ifIdx int, entIdx string) *OpticalDOMSample {
+		s, ok := byIf[ifIdx]
+		if !ok {
+			ifName := ""
+			if ifNamesByIdx != nil {
+				ifName = ifNamesByIdx[ifIdx]
+			}
+			s = &OpticalDOMSample{IfIndex: ifIdx, IfName: ifName, Source: "snmp"}
+			byIf[ifIdx] = s
+		}
+		applyEntityOpticIdentity(s, entIdx, entities)
+		return s
+	}
+
+	for _, sensor := range sensors {
+		if sensor.IfIndex <= 0 {
+			continue
+		}
+		ent := entities[sensor.EntityIndex]
+		label := strings.ToLower(strings.TrimSpace(sensor.Name + " " + ent.Description))
+		isRx := strings.Contains(label, "rx") || strings.Contains(label, "receive") || strings.Contains(label, "input")
+		isTx := strings.Contains(label, "tx") || strings.Contains(label, "transmit") || strings.Contains(label, "output")
+		isPower := sensor.Unit == "dBm" || sensor.SensorClass == sensorClassPower || strings.Contains(label, "power")
+		isBias := strings.Contains(label, "bias") || sensor.SensorClass == "current"
+
+		switch {
+		case isPower && isRx:
+			if dbm, ok := opticalPowerToDBM(sensor.Value, sensor.Unit); ok {
+				s := ensure(sensor.IfIndex, sensor.EntityIndex)
+				s.RxPowerDBM = dbm
+				s.HasRx = true
+				if sensor.HasLowAlarm {
+					if v, ok := opticalPowerToDBM(sensor.LowAlarm, sensor.Unit); ok {
+						s.RxLowAlarmDBM = v
+						s.HasRxLowAlarm = true
+					}
+				}
+				if sensor.HasLowWarn {
+					if v, ok := opticalPowerToDBM(sensor.LowWarn, sensor.Unit); ok {
+						s.RxLowWarnDBM = v
+						s.HasRxLowWarn = true
+					}
+				}
+				if sensor.HasHighWarn {
+					if v, ok := opticalPowerToDBM(sensor.HighWarn, sensor.Unit); ok {
+						s.RxHighWarnDBM = v
+						s.HasRxHighWarn = true
+					}
+				}
+				if sensor.HasHighAlarm {
+					if v, ok := opticalPowerToDBM(sensor.HighAlarm, sensor.Unit); ok {
+						s.RxHighAlarmDBM = v
+						s.HasRxHighAlarm = true
+					}
+				}
+			}
+		case isPower && isTx:
+			if dbm, ok := opticalPowerToDBM(sensor.Value, sensor.Unit); ok {
+				s := ensure(sensor.IfIndex, sensor.EntityIndex)
+				s.TxPowerDBM = dbm
+				s.HasTx = true
+				if sensor.HasLowAlarm {
+					if v, ok := opticalPowerToDBM(sensor.LowAlarm, sensor.Unit); ok {
+						s.TxLowAlarmDBM = v
+						s.HasTxLowAlarm = true
+					}
+				}
+				if sensor.HasLowWarn {
+					if v, ok := opticalPowerToDBM(sensor.LowWarn, sensor.Unit); ok {
+						s.TxLowWarnDBM = v
+						s.HasTxLowWarn = true
+					}
+				}
+				if sensor.HasHighWarn {
+					if v, ok := opticalPowerToDBM(sensor.HighWarn, sensor.Unit); ok {
+						s.TxHighWarnDBM = v
+						s.HasTxHighWarn = true
+					}
+				}
+				if sensor.HasHighAlarm {
+					if v, ok := opticalPowerToDBM(sensor.HighAlarm, sensor.Unit); ok {
+						s.TxHighAlarmDBM = v
+						s.HasTxHighAlarm = true
+					}
+				}
+			}
+		case isBias:
+			s := ensure(sensor.IfIndex, sensor.EntityIndex)
+			val := sensor.Value
+			if sensor.Unit == "A" {
+				val *= 1000.0
+			}
+			s.BiasMA = val
+			s.HasBias = true
+		case sensor.SensorClass == "temperature":
+			s := ensure(sensor.IfIndex, sensor.EntityIndex)
+			s.TempC = sensor.Value
+			s.HasTemp = true
+		case sensor.SensorClass == "voltage":
+			s := ensure(sensor.IfIndex, sensor.EntityIndex)
+			s.VoltageV = sensor.Value
+			s.HasVoltage = true
+		}
+	}
+
+	return sortedDOMSamples(byIf)
+}
+
+// EnrichOpticalDOMFromEntities populates form_factor, vendor, part_number, and
+// serial_number on optical samples from correlated ENTITY-MIB transceiver entries.
+func EnrichOpticalDOMFromEntities(
+	samples []OpticalDOMSample,
+	entities map[string]HardwareEntitySnapshot,
+	entityToIfIndex map[string]int,
+) {
+	if len(samples) == 0 || len(entities) == 0 {
+		return
+	}
+	opticByIf := make(map[int]HardwareEntitySnapshot)
+	for idx, ent := range entities {
+		if !isTransceiverEntity(ent) {
+			continue
+		}
+		if ifIdx, ok := ResolveEntityInterfaceIndex(idx, entities, entityToIfIndex); ok && ifIdx > 0 {
+			opticByIf[ifIdx] = ent
+		}
+	}
+	for i := range samples {
+		if ent, ok := opticByIf[samples[i].IfIndex]; ok {
+			copyOpticEntityFields(&samples[i], ent)
+		}
+	}
+}
+
+func opticalPowerToDBM(value float64, unit string) (float64, bool) {
+	switch unit {
+	case "dBm", "":
+		return value, true
+	case "W":
+		if value <= 0 {
+			return 0, false
+		}
+		return math.Round(10.0*math.Log10(value*1000.0)*10000) / 10000, true
+	case "mW":
+		if value <= 0 {
+			return 0, false
+		}
+		return math.Round(10.0*math.Log10(value)*10000) / 10000, true
+	default:
+		return value, true
+	}
+}
+
+func applyEntityOpticIdentity(sample *OpticalDOMSample, entityIndex string, entities map[string]HardwareEntitySnapshot) {
+	if len(entities) == 0 {
+		return
+	}
+	seen := make(map[string]struct{}, 8)
+	cur := entityIndex
+	for cur != "" && cur != "0" {
+		if _, dup := seen[cur]; dup {
+			return
+		}
+		seen[cur] = struct{}{}
+		ent, ok := entities[cur]
+		if !ok {
+			return
+		}
+		if isTransceiverEntity(ent) {
+			copyOpticEntityFields(sample, ent)
+			return
+		}
+		cur = ent.ParentIndex
+	}
+}
+
+func isTransceiverEntity(ent HardwareEntitySnapshot) bool {
+	text := strings.ToUpper(strings.TrimSpace(ent.Name + " " + ent.ModelName + " " + ent.Description))
+	return ent.EntityClass == "module" &&
+		(inferFormFactor(text) != "" || strings.Contains(text, "TRANSCEIVER") || strings.Contains(text, "OPTIC"))
+}
+
+func copyOpticEntityFields(sample *OpticalDOMSample, ent HardwareEntitySnapshot) {
+	if sample.Vendor == "" && ent.Vendor != "" {
+		sample.Vendor = ent.Vendor
+	}
+	if sample.PartNumber == "" {
+		if ent.ModelName != "" {
+			sample.PartNumber = ent.ModelName
+		} else if ent.Name != "" {
+			sample.PartNumber = ent.Name
+		}
+	}
+	if sample.SerialNumber == "" && ent.SerialNum != "" {
+		sample.SerialNumber = ent.SerialNum
+	}
+	if sample.FormFactor == "" {
+		sample.FormFactor = inferFormFactor(ent.ModelName + " " + ent.Name + " " + ent.Description)
+	}
+}
+
+func inferFormFactor(text string) string {
+	upper := strings.ToUpper(text)
+	for _, ff := range []string{"QSFP-DD", "QSFP28", "QSFP+", "QSFP", "SFP28", "SFP+", "SFP", "OSFP", "CFP4", "CFP2", "CFP", "XFP"} {
+		if strings.Contains(upper, ff) {
+			return ff
+		}
+	}
+	return ""
+}
+
 // ParseAristaHardwareUtilTable parses ARISTA-HARDWARE-UTILIZATION-MIB entries.
 func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSample {
 	type aristaRow struct {
@@ -861,6 +1367,18 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 			}
 			if s.IfName != "" {
 				tags["if_name"] = s.IfName
+			}
+			if s.FormFactor != "" {
+				tags["form_factor"] = s.FormFactor
+			}
+			if s.Vendor != "" {
+				tags["vendor"] = s.Vendor
+			}
+			if s.PartNumber != "" {
+				tags["part_number"] = s.PartNumber
+			}
+			if s.SerialNumber != "" {
+				tags["serial_number"] = s.SerialNumber
 			}
 			if s.HasRxLowAlarm {
 				tags["rx_low_alarm_dbm"] = strconv.FormatFloat(s.RxLowAlarmDBM, 'f', -1, 64)
@@ -1170,8 +1688,27 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 			domSamples[i].IfName = name
 		}
 	}
+	EnrichOpticalDOMFromEntities(domSamples, entities, entityToIfIndex)
+	if len(domSamples) == 0 {
+		domSamples = ExtractOpticalDOMFromEntitySensors(sensors, entities, ifNamesByIdx)
+	} else {
+		seenIf := make(map[int]struct{}, len(domSamples))
+		for _, s := range domSamples {
+			seenIf[s.IfIndex] = struct{}{}
+		}
+		for _, s := range ExtractOpticalDOMFromEntitySensors(sensors, entities, ifNamesByIdx) {
+			if _, exists := seenIf[s.IfIndex]; !exists {
+				domSamples = append(domSamples, s)
+			}
+		}
+	}
 
 	resources := ParseHostResourcesCPU(walk(OIDHrProcessorLoad))
+	resources = append(resources, ParseHostResourcesMemory(walk("1.3.6.1.2.1.25.2.3.1"))...)
+	vendorResEntries := walk("1.3.6.1.4.1.9.9.48.1.1.1")
+	vendorResEntries = append(vendorResEntries, walk("1.3.6.1.4.1.9.9.109.1.1.1.1")...)
+	vendorResEntries = append(vendorResEntries, walk("1.3.6.1.4.1.2636.3.1.13.1")...)
+	resources = append(resources, ParseVendorModuleResources(vendorResEntries)...)
 	resources = append(resources, ParseAristaHardwareUtilTable(walk("1.3.6.1.4.1.30065.3.22.1.1.1"))...)
 
 	observedAt := time.Now().UTC()

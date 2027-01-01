@@ -252,3 +252,97 @@ func TestCiscoEntitySensorThresholdsAndStatusEscalation(t *testing.T) {
 	assert.Equal(t, "75", envelopes[0].Tags["high_alarm"])
 	assert.Equal(t, "alert", envelopes[0].Tags["status"])
 }
+
+func TestCiscoOpticalSensorCorrelationAndEntityOpticEnrichment(t *testing.T) {
+	entityEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhysicalName + ".100", Value: "TenGigabitEthernet1/0/1"},
+		{OID: OIDEntPhysicalClass + ".100", Value: "10"},
+		{OID: OIDEntPhysicalName + ".101", Value: "SFP-10G-LR"},
+		{OID: OIDEntPhysicalContainedIn + ".101", Value: "100"},
+		{OID: OIDEntPhysicalClass + ".101", Value: "9"},
+		{OID: OIDEntPhysicalMfgName + ".101", Value: "SyntheticOptics"},
+		{OID: OIDEntPhysicalModelName + ".101", Value: "SFP+-10G-LR"},
+		{OID: OIDEntPhysicalSerialNum + ".101", Value: "SYN-CISCO-001"},
+		{OID: OIDEntPhysicalName + ".102", Value: "Te1/0/1 Receive Power Sensor"},
+		{OID: OIDEntPhysicalContainedIn + ".102", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".102", Value: "8"},
+		{OID: OIDEntPhysicalName + ".103", Value: "Te1/0/1 Transmit Power Sensor"},
+		{OID: OIDEntPhysicalContainedIn + ".103", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".103", Value: "8"},
+	}
+	entities := ParseEntityPhysicalTable(entityEntries)
+
+	sensorEntries := []SNMPWalkEntry{
+		{OID: OIDCiscoEntSensorType + ".102", Value: "14"},
+		{OID: OIDCiscoEntSensorScale + ".102", Value: "9"},
+		{OID: OIDCiscoEntSensorPrecision + ".102", Value: "1"},
+		{OID: OIDCiscoEntSensorValue + ".102", Value: "-62"},
+		{OID: OIDCiscoEntSensorStatus + ".102", Value: "1"},
+		{OID: OIDCiscoEntSensorThresholdSeverity + ".102.1", Value: "30"},
+		{OID: OIDCiscoEntSensorThresholdRelation + ".102.1", Value: "2"},
+		{OID: OIDCiscoEntSensorThresholdValue + ".102.1", Value: "-210"},
+		{OID: OIDCiscoEntSensorType + ".103", Value: "14"},
+		{OID: OIDCiscoEntSensorScale + ".103", Value: "9"},
+		{OID: OIDCiscoEntSensorPrecision + ".103", Value: "1"},
+		{OID: OIDCiscoEntSensorValue + ".103", Value: "-24"},
+		{OID: OIDCiscoEntSensorStatus + ".103", Value: "1"},
+	}
+
+	sensors := ParseEntitySensorTable(sensorEntries, entities, map[string]int{"100": 10})
+	domSamples := ExtractOpticalDOMFromEntitySensors(sensors, entities, map[int]string{10: "TenGigabitEthernet1/0/1"})
+	require.Len(t, domSamples, 1)
+	assert.Equal(t, "TenGigabitEthernet1/0/1", domSamples[0].IfName)
+	assert.Equal(t, "SFP+", domSamples[0].FormFactor)
+	assert.Equal(t, "SyntheticOptics", domSamples[0].Vendor)
+	assert.Equal(t, "SFP+-10G-LR", domSamples[0].PartNumber)
+	assert.Equal(t, "SYN-CISCO-001", domSamples[0].SerialNumber)
+	assert.InDelta(t, -6.2, domSamples[0].RxPowerDBM, 0.001)
+	assert.InDelta(t, -2.4, domSamples[0].TxPowerDBM, 0.001)
+	assert.True(t, domSamples[0].HasRxLowAlarm)
+	assert.InDelta(t, -21.0, domSamples[0].RxLowAlarmDBM, 0.001)
+
+	envelopes := BuildOpticalJetStreamEnvelopes("sr:edge-cisco-01", domSamples)
+	require.Len(t, envelopes, 2)
+	assert.Equal(t, "SFP+", envelopes[0].Tags["form_factor"])
+	assert.Equal(t, "SyntheticOptics", envelopes[0].Tags["vendor"])
+	assert.Equal(t, "SFP+-10G-LR", envelopes[0].Tags["part_number"])
+	assert.Equal(t, "SYN-CISCO-001", envelopes[0].Tags["serial_number"])
+}
+
+func TestHostResourcesMemoryAndVendorModuleResources(t *testing.T) {
+	hrMem := ParseHostResourcesMemory([]SNMPWalkEntry{
+		{OID: OIDHrStorageDescr + ".1", Value: "Physical memory"},
+		{OID: OIDHrStorageAllocationUnits + ".1", Value: "4096"},
+		{OID: OIDHrStorageSize + ".1", Value: "1000"},
+		{OID: OIDHrStorageUsed + ".1", Value: "450"},
+		{OID: OIDHrStorageDescr + ".2", Value: "/var"},
+		{OID: OIDHrStorageAllocationUnits + ".2", Value: "4096"},
+		{OID: OIDHrStorageSize + ".2", Value: "5000"},
+		{OID: OIDHrStorageUsed + ".2", Value: "1000"},
+	})
+	require.Len(t, hrMem, 1)
+	assert.Equal(t, "memory", hrMem[0].Category)
+	assert.InDelta(t, 45.0, hrMem[0].UtilizationPct, 0.01)
+
+	vendorRes := ParseVendorModuleResources([]SNMPWalkEntry{
+		{OID: OIDCiscoMemoryPoolName + ".1", Value: "Processor"},
+		{OID: OIDCiscoMemoryPoolUsed + ".1", Value: "600"},
+		{OID: OIDCiscoMemoryPoolFree + ".1", Value: "400"},
+		{OID: OIDCiscoCPUTotal5min + ".1", Value: "28"},
+		{OID: OIDJnxOperatingDescr + ".9.1.0.0", Value: "Routing Engine 0"},
+		{OID: OIDJnxOperatingCPU + ".9.1.0.0", Value: "14"},
+		{OID: OIDJnxOperatingBuffer + ".9.1.0.0", Value: "52"},
+	})
+	require.Len(t, vendorRes, 4)
+	byKey := make(map[string]HardwareResourceSample, len(vendorRes))
+	for _, r := range vendorRes {
+		byKey[r.ResourceKey] = r
+	}
+	assert.Equal(t, "memory", byKey["cisco_mem_1"].Category)
+	assert.InDelta(t, 60.0, byKey["cisco_mem_1"].UtilizationPct, 0.01)
+	assert.Equal(t, "cpu", byKey["cisco_cpu_1"].Category)
+	assert.InDelta(t, 28.0, byKey["cisco_cpu_1"].UtilizationPct, 0.01)
+	assert.Equal(t, "cpu", byKey["jnx_cpu_9.1.0.0"].Category)
+	assert.Equal(t, "memory", byKey["jnx_mem_9.1.0.0"].Category)
+	assert.InDelta(t, 52.0, byKey["jnx_mem_9.1.0.0"].UtilizationPct, 0.01)
+}

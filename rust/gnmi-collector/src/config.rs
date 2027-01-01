@@ -59,6 +59,23 @@ pub enum MetricId {
     CollectorDroppedPoints = 30,
     CollectorGapEvents = 31,
     CollectorPubackLatencyNs = 32,
+    TransceiverFormFactor = 33,
+    TransceiverVendor = 34,
+    TransceiverPartNumber = 35,
+    TransceiverSerialNumber = 36,
+    PlatformComponentType = 37,
+    PlatformComponentPartNo = 38,
+    PlatformComponentSerialNo = 39,
+    PlatformComponentMfgName = 40,
+    PlatformComponentDescription = 41,
+    PlatformComponentParent = 42,
+    PlatformComponentTemperature = 43,
+    PlatformFanSpeed = 44,
+    PlatformPowerSupplyInputVoltage = 45,
+    PlatformPowerSupplyOutputPower = 46,
+    PlatformCpuUtilization = 47,
+    PlatformMemoryUsed = 48,
+    PlatformMemoryAvailable = 49,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +84,7 @@ pub enum ValueTypeSpec {
     Uint16,
     Double,
     NonNegDouble,
+    Text,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +105,7 @@ pub struct MetricDef {
 }
 
 impl MetricId {
-    pub const COUNT: usize = 33;
+    pub const COUNT: usize = 50;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::InterfaceInOctets,
@@ -123,6 +141,23 @@ impl MetricId {
         Self::CollectorDroppedPoints,
         Self::CollectorGapEvents,
         Self::CollectorPubackLatencyNs,
+        Self::TransceiverFormFactor,
+        Self::TransceiverVendor,
+        Self::TransceiverPartNumber,
+        Self::TransceiverSerialNumber,
+        Self::PlatformComponentType,
+        Self::PlatformComponentPartNo,
+        Self::PlatformComponentSerialNo,
+        Self::PlatformComponentMfgName,
+        Self::PlatformComponentDescription,
+        Self::PlatformComponentParent,
+        Self::PlatformComponentTemperature,
+        Self::PlatformFanSpeed,
+        Self::PlatformPowerSupplyInputVoltage,
+        Self::PlatformPowerSupplyOutputPower,
+        Self::PlatformCpuUtilization,
+        Self::PlatformMemoryUsed,
+        Self::PlatformMemoryAvailable,
     ];
 
     #[inline]
@@ -396,6 +431,142 @@ impl MetricId {
                 unit: "ns",
                 value_spec: ValueTypeSpec::Uint64,
                 required_attr: RequiredAttr::Optional,
+            },
+            Self::TransceiverFormFactor => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.form_factor",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverVendor => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.vendor",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverPartNumber => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.part_number",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::TransceiverSerialNumber => MetricDef {
+                id: self,
+                name: "gnmi.transceiver.serial_number",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentType => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.type",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentPartNo => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.part_no",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentSerialNo => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.serial_no",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentMfgName => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.mfg_name",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentDescription => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.description",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentParent => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.parent",
+                is_counter: false,
+                unit: "",
+                value_spec: ValueTypeSpec::Text,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformComponentTemperature => MetricDef {
+                id: self,
+                name: "gnmi.platform.component.temperature",
+                is_counter: false,
+                unit: "Cel",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformFanSpeed => MetricDef {
+                id: self,
+                name: "gnmi.platform.fan.speed",
+                is_counter: false,
+                unit: "rpm",
+                value_spec: ValueTypeSpec::NonNegDouble,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformPowerSupplyInputVoltage => MetricDef {
+                id: self,
+                name: "gnmi.platform.power_supply.input_voltage",
+                is_counter: false,
+                unit: "V",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformPowerSupplyOutputPower => MetricDef {
+                id: self,
+                name: "gnmi.platform.power_supply.output_power",
+                is_counter: false,
+                unit: "W",
+                value_spec: ValueTypeSpec::Double,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformCpuUtilization => MetricDef {
+                id: self,
+                name: "gnmi.platform.cpu.utilization",
+                is_counter: false,
+                unit: "%",
+                value_spec: ValueTypeSpec::NonNegDouble,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformMemoryUsed => MetricDef {
+                id: self,
+                name: "gnmi.platform.memory.used",
+                is_counter: false,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::ComponentOrInterface,
+            },
+            Self::PlatformMemoryAvailable => MetricDef {
+                id: self,
+                name: "gnmi.platform.memory.available",
+                is_counter: false,
+                unit: "By",
+                value_spec: ValueTypeSpec::Uint64,
+                required_attr: RequiredAttr::ComponentOrInterface,
             },
         }
     }
@@ -1188,6 +1359,70 @@ fn extend_preset(
                 (
                     "/components/component[name=*]/transceiver/thresholds/threshold[severity=*]/state/module-temperature-upper",
                     "gnmi.transceiver.temp_threshold_high",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/form-factor",
+                    "gnmi.transceiver.form_factor",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/vendor",
+                    "gnmi.transceiver.vendor",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/vendor-part",
+                    "gnmi.transceiver.part_number",
+                ),
+                (
+                    "/components/component[name=*]/transceiver/state/serial-no",
+                    "gnmi.transceiver.serial_number",
+                ),
+                (
+                    "/components/component[name=*]/state/type",
+                    "gnmi.platform.component.type",
+                ),
+                (
+                    "/components/component[name=*]/state/part-no",
+                    "gnmi.platform.component.part_no",
+                ),
+                (
+                    "/components/component[name=*]/state/serial-no",
+                    "gnmi.platform.component.serial_no",
+                ),
+                (
+                    "/components/component[name=*]/state/mfg-name",
+                    "gnmi.platform.component.mfg_name",
+                ),
+                (
+                    "/components/component[name=*]/state/description",
+                    "gnmi.platform.component.description",
+                ),
+                (
+                    "/components/component[name=*]/state/parent",
+                    "gnmi.platform.component.parent",
+                ),
+                (
+                    "/components/component[name=*]/fan/state/speed",
+                    "gnmi.platform.fan.speed",
+                ),
+                (
+                    "/components/component[name=*]/power-supply/state/input-voltage",
+                    "gnmi.platform.power_supply.input_voltage",
+                ),
+                (
+                    "/components/component[name=*]/power-supply/state/output-power",
+                    "gnmi.platform.power_supply.output_power",
+                ),
+                (
+                    "/components/component[name=*]/cpu/utilization/state/instant",
+                    "gnmi.platform.cpu.utilization",
+                ),
+                (
+                    "/components/component[name=*]/state/memory/utilized",
+                    "gnmi.platform.memory.used",
+                ),
+                (
+                    "/components/component[name=*]/state/memory/available",
+                    "gnmi.platform.memory.available",
                 ),
             ] {
                 add_sample(path, metric, subs, maps);

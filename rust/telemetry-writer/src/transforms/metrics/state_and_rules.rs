@@ -87,37 +87,45 @@ pub(super) fn emit_metric_state_inputs(
     let device_block = u32::from(block_for_key(device_uid));
 
     if !device_uid.is_empty() && !snmp_meta.oid.is_empty() {
-        let bucket = msg.received_at_us.div_euclid(SNMP_FACT_DEDUP_WINDOW_US);
-        let mut seen_buf = wire::StackStr::<256>::new();
-        let seen_fits = seen_buf.push_str("snmp_fact_seen:")
-            && seen_buf.push_str(device_uid)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_str(snmp_meta.oid)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_str(snmp_meta.oid_index)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_str(raw_value)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_str(snmp_meta.snmp_profile_id)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_str(snmp_meta.plugin_package_id)
-            && seen_buf.push_byte(KEY_SEP)
-            && seen_buf.push_i64(bucket);
-        let seen_ready = seen_fits
-            || wire::write_digest_key(
-                &mut seen_buf,
-                "snmp_fact_seen:",
-                &[
-                    device_uid.as_bytes(),
-                    snmp_meta.oid.as_bytes(),
-                    snmp_meta.oid_index.as_bytes(),
-                    raw_value.as_bytes(),
-                    snmp_meta.snmp_profile_id.as_bytes(),
-                    snmp_meta.plugin_package_id.as_bytes(),
-                    &bucket.to_be_bytes(),
-                ],
-            );
-        if !seen_ready || wire::mark_state_input_seen(seen_buf.as_str(), outputs) {
+        let is_gnmi_state = matches!(snmp_meta.data_type, "gnmi_transceiver" | "gnmi_platform");
+        let is_hardware_envelope = snmp_meta.oid.starts_with("metrics.optical.")
+            || snmp_meta.oid.starts_with("metrics.hardware.");
+        let should_emit = if is_gnmi_state || is_hardware_envelope {
+            true
+        } else {
+            let bucket = msg.received_at_us.div_euclid(SNMP_FACT_DEDUP_WINDOW_US);
+            let mut seen_buf = wire::StackStr::<256>::new();
+            let seen_fits = seen_buf.push_str("snmp_fact_seen:")
+                && seen_buf.push_str(device_uid)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_str(snmp_meta.oid)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_str(snmp_meta.oid_index)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_str(raw_value)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_str(snmp_meta.snmp_profile_id)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_str(snmp_meta.plugin_package_id)
+                && seen_buf.push_byte(KEY_SEP)
+                && seen_buf.push_i64(bucket);
+            let seen_ready = seen_fits
+                || wire::write_digest_key(
+                    &mut seen_buf,
+                    "snmp_fact_seen:",
+                    &[
+                        device_uid.as_bytes(),
+                        snmp_meta.oid.as_bytes(),
+                        snmp_meta.oid_index.as_bytes(),
+                        raw_value.as_bytes(),
+                        snmp_meta.snmp_profile_id.as_bytes(),
+                        snmp_meta.plugin_package_id.as_bytes(),
+                        &bucket.to_be_bytes(),
+                    ],
+                );
+            !seen_ready || wire::mark_state_input_seen(seen_buf.as_str(), outputs)
+        };
+        if should_emit {
             let oid_name = if snmp_meta.oid_name.is_empty() {
                 metric_name
             } else {
@@ -172,7 +180,7 @@ pub(super) fn emit_metric_state_inputs(
                 facts.push_str(",\"target_device_ip\":");
                 wire::push_json_str(facts, host_ip);
             }
-            if data_type == "gnmi_transceiver" {
+            if is_gnmi_state {
                 facts.push_str(",\"source\":\"gnmi\"");
                 for key in ["component", "interface", "channel", "severity"] {
                     let v = tags.get(key);
@@ -183,9 +191,7 @@ pub(super) fn emit_metric_state_inputs(
                         wire::push_json_str(facts, v);
                     }
                 }
-            } else if snmp_meta.oid.starts_with("metrics.optical.")
-                || snmp_meta.oid.starts_with("metrics.hardware.")
-            {
+            } else if is_hardware_envelope {
                 facts.push_str(",\"meta\":{");
                 let mut first_meta = true;
                 for &(k, v) in metadata.as_slice() {

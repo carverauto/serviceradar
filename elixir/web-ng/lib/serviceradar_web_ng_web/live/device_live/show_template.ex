@@ -255,6 +255,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
                 }
                 cores={@hardware_health_summary[:cpu_trends]}
               />
+              <.per_module_memory_grid
+                :if={
+                  is_map(@hardware_health_summary) and
+                    is_list(@hardware_health_summary[:memory_trends]) and
+                    @hardware_health_summary[:memory_trends] != []
+                }
+                modules={@hardware_health_summary[:memory_trends]}
+              />
               <.stacked_memory_bar
                 :if={
                   is_map(@hardware_health_summary) and

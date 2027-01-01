@@ -238,11 +238,20 @@ func (p *PushLoop) buildSNMPDrainedResults(
 			}
 			pointMetric := metricName
 			pointUnit := ""
+			pointValue := point.Value
+			pointRawValue := point.RawValue
 			ifIndex := ifIndexForSNMPPoint(pointOID)
-			if domMetric, domUnit, domIfIdx, ok := normalizeJuniperDOMPoint(pointOID); ok {
+			if domMetric, domUnit, domScale, domIfIdx, ok := normalizeJuniperDOMPoint(pointOID); ok {
 				if domMetric != "" {
 					pointMetric = domMetric
 					pointUnit = domUnit
+					if domScale != 1.0 && (pointScale == 0 || pointScale == 1.0) {
+						if fv, num := numericMetricValue(pointValue); num {
+							pointValue = fv * domScale
+						}
+					}
+					pointRawValue = nil
+					pointScale = 1.0
 				}
 				if ifIndex == nil {
 					ifIndex = domIfIdx
@@ -256,8 +265,8 @@ func (p *PushLoop) buildSNMPDrainedResults(
 				Metric:                     pointMetric,
 				OID:                        pointOID,
 				OIDIndex:                   point.OIDIndex,
-				Value:                      point.Value,
-				RawValue:                   point.RawValue,
+				Value:                      pointValue,
+				RawValue:                   pointRawValue,
 				Timestamp:                  point.Timestamp,
 				DataType:                   pointDataType,
 				Scale:                      pointScale,
@@ -351,36 +360,36 @@ func ifIndexForSNMPPoint(instance string) *int {
 	return &idx
 }
 
-func normalizeJuniperDOMPoint(instance string) (string, string, *int, bool) {
+func normalizeJuniperDOMPoint(instance string) (string, string, float64, *int, bool) {
 	const jnxDomEntry = "1.3.6.1.4.1.2636.3.60.1.1.1.1."
 	oid := strings.TrimPrefix(strings.TrimSpace(instance), ".")
 	suffix, ok := strings.CutPrefix(oid, jnxDomEntry)
 	if !ok {
-		return "", "", nil, false
+		return "", "", 1.0, nil, false
 	}
 	column, index, found := strings.Cut(suffix, ".")
 	if !found {
-		return "", "", nil, false
+		return "", "", 1.0, nil, false
 	}
 	value, err := strconv.ParseUint(index, 10, 31)
 	if err != nil || value == 0 {
-		return "", "", nil, false
+		return "", "", 1.0, nil, false
 	}
 	idx := int(value)
 	switch column {
 	case "5":
-		return "transceiver.rx_power_dbm", "dBm", &idx, true
+		return "transceiver.rx_power_dbm", "dBm", 0.01, &idx, true
 	case "6":
-		return "transceiver.bias_ma", "mA", &idx, true
+		return "transceiver.bias_ma", "mA", 0.001, &idx, true
 	case "7":
-		return "transceiver.tx_power_dbm", "dBm", &idx, true
+		return "transceiver.tx_power_dbm", "dBm", 0.01, &idx, true
 	case "8":
-		return "transceiver.temp_c", "Cel", &idx, true
+		return "transceiver.temp_c", "Cel", 1.0, &idx, true
 	case "25":
-		return "transceiver.voltage_v", "V", &idx, true
+		return "transceiver.voltage_v", "V", 0.001, &idx, true
 	case "9", "10", "11", "12", "13", "14", "15", "16":
-		return "", "", &idx, true
+		return "", "", 0.01, &idx, true
 	default:
-		return "", "", nil, false
+		return "", "", 1.0, nil, false
 	}
 }

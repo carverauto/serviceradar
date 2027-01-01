@@ -488,6 +488,7 @@ impl BatchBuilder {
             SampleValue::Double(v) => {
                 format_f64(v, &mut float_buf).map_err(BatchPushError::Invalid)?
             }
+            SampleValue::Text(s) => s.as_bytes(),
         };
         let point_len = mapped_point_size(sample, raw_bytes.len());
         let entry_len = 2 + varint_len(point_len as u64) + point_len;
@@ -673,6 +674,11 @@ fn validate_mapped_sample(sample: &MappedSample<'_>) -> Result<(), &'static str>
         (ValueTypeSpec::Double, SampleValue::Double(v)) if v.is_finite() => {}
         (ValueTypeSpec::NonNegDouble, SampleValue::Double(v))
             if v.is_finite() && !v.is_sign_negative() => {}
+        (ValueTypeSpec::Text, SampleValue::Text(s))
+            if !s.is_empty()
+                && s.len() <= crate::projection::MAX_INTERFACE_BYTES
+                && s.trim() == s
+                && !s.chars().any(char::is_control) => {}
         _ => return Err("invalid gNMI value"),
     }
     let mut has_iface = false;

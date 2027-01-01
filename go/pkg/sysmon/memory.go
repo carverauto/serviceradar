@@ -31,8 +31,12 @@ func CollectMemory(ctx context.Context) (*MemoryMetric, error) {
 	}
 
 	metric := &MemoryMetric{
-		UsedBytes:  vmStats.Used,
-		TotalBytes: vmStats.Total,
+		UsedBytes:      vmStats.Used,
+		TotalBytes:     vmStats.Total,
+		BufferedBytes:  vmStats.Buffers,
+		CachedBytes:    vmStats.Cached,
+		FreeBytes:      vmStats.Free,
+		AvailableBytes: vmStats.Available,
 	}
 
 	// Get swap statistics

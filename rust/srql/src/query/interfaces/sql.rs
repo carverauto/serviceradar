@@ -124,7 +124,7 @@ fn interface_transceiver_join(alias: &str) -> String {
           FROM device_transceivers dt \
           WHERE dt.device_uid = {alias}.device_id \
             AND (dt.if_name = {alias}.if_name OR (dt.if_index IS NOT NULL AND dt.if_index = {alias}.if_index)) \
-          ORDER BY (dt.if_name = {alias}.if_name) DESC, dt.updated_at DESC \
+          ORDER BY COALESCE(dt.last_observed_at, dt.updated_at) DESC, (dt.if_name = {alias}.if_name) DESC \
           LIMIT 1 \
         ) dt_tx ON true"
     )

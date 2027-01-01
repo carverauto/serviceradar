@@ -18,6 +18,7 @@ const KIND_SUM: u64 = 2;
 const TEMPORALITY_CUMULATIVE: u64 = 2;
 const VALUE_TYPE_DOUBLE: u64 = 1;
 const VALUE_TYPE_UINT64: u64 = 3;
+const VALUE_TYPE_STRING: u64 = 5;
 
 const fn err(reason: &'static str, detail: &'static str) -> GnmiError {
     GnmiError(reason, detail)
@@ -387,6 +388,7 @@ enum ValueSpec {
     Uint16,
     Double,
     NonNegDouble,
+    Text,
 }
 
 #[derive(Clone, Copy)]
@@ -424,7 +426,7 @@ const fn gauge(unit: &'static str, value_spec: ValueSpec, required_attr: Require
 
 fn lookup_profile(name: &str) -> Option<Profile> {
     use RequiredAttr::{ComponentOrInterface, Interface, Optional};
-    use ValueSpec::{Double, NonNegDouble, Uint16, Uint64};
+    use ValueSpec::{Double, NonNegDouble, Text, Uint16, Uint64};
     Some(match name {
         // Interface metrics
         "gnmi.interface.in_octets" | "gnmi.interface.out_octets" => counter("By", Interface),
@@ -458,6 +460,24 @@ fn lookup_profile(name: &str) -> Option<Profile> {
         "gnmi.transceiver.bias_current" => gauge("mA", NonNegDouble, ComponentOrInterface),
         "gnmi.transceiver.pre_fec_ber" => gauge("1", NonNegDouble, ComponentOrInterface),
         "gnmi.transceiver.post_fec_uncorrectable" => counter("1", ComponentOrInterface),
+        "gnmi.transceiver.form_factor"
+        | "gnmi.transceiver.vendor"
+        | "gnmi.transceiver.part_number"
+        | "gnmi.transceiver.serial_number"
+        | "gnmi.platform.component.type"
+        | "gnmi.platform.component.part_no"
+        | "gnmi.platform.component.serial_no"
+        | "gnmi.platform.component.mfg_name"
+        | "gnmi.platform.component.description"
+        | "gnmi.platform.component.parent" => gauge("", Text, ComponentOrInterface),
+        "gnmi.platform.component.temperature" => gauge("Cel", Double, ComponentOrInterface),
+        "gnmi.platform.fan.speed" => gauge("rpm", NonNegDouble, ComponentOrInterface),
+        "gnmi.platform.power_supply.input_voltage" => gauge("V", Double, ComponentOrInterface),
+        "gnmi.platform.power_supply.output_power" => gauge("W", Double, ComponentOrInterface),
+        "gnmi.platform.cpu.utilization" => gauge("%", NonNegDouble, ComponentOrInterface),
+        "gnmi.platform.memory.used" | "gnmi.platform.memory.available" => {
+            gauge("By", Uint64, ComponentOrInterface)
+        }
         // Collector self-telemetry
         "gnmi.collector.active_sessions" | "gnmi.collector.publish_queue_depth" => {
             gauge("1", Uint64, Optional)
@@ -703,6 +723,14 @@ fn validate_point(bytes: &[u8], profile: Profile) -> Result<(), GnmiError> {
                     && parsed.is_sign_negative())
             {
                 return Err(err("invalid_gnmi_value", "value does not match raw_value"));
+            }
+        }
+        ValueSpec::Text => {
+            if raw_type != VALUE_TYPE_STRING {
+                return Err(err("invalid_gnmi_value", "expected string raw_value_type"));
+            }
+            if value != 0.0 || !is_valid_text(raw) {
+                return Err(err("invalid_gnmi_value", "invalid string metric value"));
             }
         }
     }

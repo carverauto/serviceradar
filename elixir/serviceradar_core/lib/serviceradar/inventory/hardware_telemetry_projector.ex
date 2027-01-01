@@ -15,8 +15,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.DeviceSensor
+  alias ServiceRadar.Inventory.DeviceSNMPFact
   alias ServiceRadar.Inventory.HardwareEntity
   alias ServiceRadar.Inventory.HardwareResource
+  alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Inventory.OpticalHealth
   alias ServiceRadar.Inventory.Transceiver
   alias ServiceRadar.Repo
@@ -82,11 +84,15 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
   # HOST-RESOURCES-MIB
   @oid_hr_cpu "1.3.6.1.2.1.25.3.3.1.2"
+  @oid_hr_storage_descr "1.3.6.1.2.1.25.2.3.1.3"
+  @oid_hr_storage_units "1.3.6.1.2.1.25.2.3.1.4"
+  @oid_hr_storage_size "1.3.6.1.2.1.25.2.3.1.5"
+  @oid_hr_storage_used "1.3.6.1.2.1.25.2.3.1.6"
 
   @doc """
   Returns `true` when `row` is a synthetic telemetry-projection state input
-  (gNMI transceiver or optical/hardware JetStream envelope) that should NOT be
-  inserted into `platform.device_snmp_facts`.
+  (gNMI transceiver/platform or optical/hardware JetStream envelope) that should
+  NOT be inserted into `platform.device_snmp_facts`.
   """
   @spec synthetic_telemetry_row?(map()) :: boolean()
   def synthetic_telemetry_row?(row) when is_map(row) do
@@ -94,11 +100,12 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     oid = meta |> Map.get("oid") |> to_string() |> String.trim()
     data_type = meta |> Map.get("data_type") |> to_string() |> String.trim()
 
-    data_type == "gnmi_transceiver" or
+    data_type in ["gnmi_transceiver", "gnmi_platform"] or
       String.starts_with?(oid, OpticalMetrics.optical_subject_prefix() <> ":") or
       String.starts_with?(oid, OpticalMetrics.sensor_subject_prefix() <> ":") or
       String.starts_with?(oid, OpticalMetrics.resource_subject_prefix() <> ":") or
-      String.starts_with?(oid, "gnmi.transceiver.")
+      String.starts_with?(oid, "gnmi.transceiver.") or
+      String.starts_with?(oid, "gnmi.platform.")
   end
 
   def synthetic_telemetry_row?(_), do: false
@@ -106,26 +113,51 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   @doc """
   Extracts pure current-state projection batches from a list of telemetry/SNMP
   fact rows without touching the database.
+
+  Optional `opts`:
+    * `:persisted_facts` - list of previously persisted SNMP fact rows used to
+      reconstruct multi-column SNMP rows when unchanged OIDs were deduplicated
+    * `:if_names` - map of `{device_uid, if_index} => if_name` for resolving
+      canonical port names on SNMP DOM rows
   """
-  @spec build_projections([map()]) :: %{
+  @spec build_projections([map()], keyword()) :: %{
           uptimes: [map()],
           entities: [map()],
           sensors: [map()],
           transceivers: [map()],
           resources: [map()]
         }
-  def build_projections(rows) when is_list(rows) do
+  def build_projections(rows, opts \\ [])
+
+  def build_projections(rows, opts) when is_list(rows) do
     valid =
       Enum.filter(rows, fn row ->
         is_map(row) and is_binary(row[:device_id]) and row[:device_id] != ""
       end)
 
+    persisted_facts = Keyword.get(opts, :persisted_facts, [])
+    if_names = Keyword.get(opts, :if_names, %{})
+    touched = collect_touched_identities(valid)
+    hydrated = merge_persisted_and_incoming_rows(persisted_facts, valid)
+
+    all_entities = extract_entities(hydrated)
+    entities = filter_touched(all_entities, touched.entities, &{&1.device_uid, &1.entity_index})
+
+    all_sensors = extract_sensors(hydrated, all_entities)
+    sensors = filter_touched(all_sensors, touched.sensors, &{&1.device_uid, &1.sensor_index})
+
+    transceivers =
+      extract_transceivers(hydrated, all_entities, all_sensors, if_names, touched)
+
+    all_resources = extract_resources(hydrated)
+    resources = filter_touched(all_resources, touched.resources, &{&1.device_uid, &1.resource_key})
+
     %{
       uptimes: extract_uptimes(valid),
-      entities: extract_entities(valid),
-      sensors: extract_sensors(valid),
-      transceivers: extract_transceivers(valid),
-      resources: extract_resources(valid)
+      entities: entities,
+      sensors: sensors,
+      transceivers: transceivers,
+      resources: resources
     }
   end
 
@@ -138,7 +170,14 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   def project_rows([]), do: :ok
 
   def project_rows(rows) when is_list(rows) do
-    projections = build_projections(rows)
+    valid =
+      Enum.filter(rows, fn row ->
+        is_map(row) and is_binary(row[:device_id]) and row[:device_id] != ""
+      end)
+
+    persisted_facts = load_persisted_snmp_facts(valid)
+    if_names = load_interface_names(valid)
+    projections = build_projections(valid, persisted_facts: persisted_facts, if_names: if_names)
     actor = SystemActor.system(:hardware_telemetry_projector)
 
     persist_uptimes(projections.uptimes)
@@ -219,73 +258,78 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   # ---------------------------------------------------------------------------
 
   defp extract_entities(rows) do
-    {snmp_acc, env_list} =
-      Enum.reduce(rows, {%{}, []}, fn row, {s_acc, e_acc} ->
+    {snmp_acc, gnmi_acc, env_list} =
+      Enum.reduce(rows, {%{}, %{}, []}, fn row, {s_acc, g_acc, e_acc} ->
         meta = row[:metadata] || %{}
         oid = meta |> Map.get("oid") |> normalize_oid()
         device_uid = row[:device_id]
         ts = row[:timestamp] || DateTime.utc_now()
 
-        if oid == OpticalMetrics.resource_subject_prefix() <> ":hardware.entity.present" do
-          m = envelope_meta(meta)
-          idx = m["entity_index"] || meta["oid_index"]
+        cond do
+          oid == OpticalMetrics.resource_subject_prefix() <> ":hardware.entity.present" ->
+            m = envelope_meta(meta)
+            idx = m["entity_index"] || meta["oid_index"]
 
-          if is_binary(idx) and idx != "" do
-            ent = %{
-              device_uid: device_uid,
-              entity_index: idx,
-              parent_index: blank_to_nil(m["parent_index"]),
-              name: blank_to_nil(m["name"]) || "entity-#{idx}",
-              description: blank_to_nil(m["description"]),
-              entity_class: blank_to_nil(m["entity_class"]) || "other",
-              vendor: blank_to_nil(m["vendor"]),
-              model_name: blank_to_nil(m["model_name"]),
-              serial_number: blank_to_nil(m["serial_number"]),
-              hardware_rev: blank_to_nil(m["hardware_rev"]),
-              firmware_rev: blank_to_nil(m["firmware_rev"]),
-              software_rev: blank_to_nil(m["software_rev"]),
-              is_fru: m["is_fru"] in [true, "true", "1"],
-              status: "ok",
-              last_observed_at: ts
-            }
+            if is_binary(idx) and idx != "" do
+              ent = %{
+                device_uid: device_uid,
+                entity_index: idx,
+                parent_index: blank_to_nil(m["parent_index"]),
+                name: blank_to_nil(m["name"]) || "entity-#{idx}",
+                description: blank_to_nil(m["description"]),
+                entity_class: blank_to_nil(m["entity_class"]) || "other",
+                vendor: blank_to_nil(m["vendor"]),
+                model_name: blank_to_nil(m["model_name"]),
+                serial_number: blank_to_nil(m["serial_number"]),
+                hardware_rev: blank_to_nil(m["hardware_rev"]),
+                firmware_rev: blank_to_nil(m["firmware_rev"]),
+                software_rev: blank_to_nil(m["software_rev"]),
+                is_fru: m["is_fru"] in [true, "true", "1"],
+                status: "ok",
+                last_observed_at: ts
+              }
 
-            {s_acc, [ent | e_acc]}
-          else
-            {s_acc, e_acc}
-          end
-        else
-          case match_entity_oid(oid) do
-            {field, idx} ->
-              val = raw_string(meta, row[:value])
+              {s_acc, g_acc, [ent | e_acc]}
+            else
+              {s_acc, g_acc, e_acc}
+            end
 
-              updated =
-                Map.update(
-                  s_acc,
-                  {device_uid, idx},
-                  apply_entity_field(
-                    %{
-                      device_uid: device_uid,
-                      entity_index: idx,
-                      entity_class: "other",
-                      is_fru: false,
-                      status: "ok",
-                      last_observed_at: ts
-                    },
-                    field,
-                    val
-                  ),
-                  fn existing ->
-                    existing
-                    |> apply_entity_field(field, val)
-                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
-                  end
-                )
+          String.starts_with?(oid, "gnmi.platform.component.") ->
+            {s_acc, apply_gnmi_component(g_acc, device_uid, oid, raw_string(meta, row[:value]), meta, ts), e_acc}
 
-              {updated, e_acc}
+          true ->
+            case match_entity_oid(oid) do
+              {field, idx} ->
+                val = raw_string(meta, row[:value])
 
-            nil ->
-              {s_acc, e_acc}
-          end
+                updated =
+                  Map.update(
+                    s_acc,
+                    {device_uid, idx},
+                    apply_entity_field(
+                      %{
+                        device_uid: device_uid,
+                        entity_index: idx,
+                        entity_class: "other",
+                        is_fru: false,
+                        status: "ok",
+                        last_observed_at: ts
+                      },
+                      field,
+                      val
+                    ),
+                    fn existing ->
+                      existing
+                      |> apply_entity_field(field, val)
+                      |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                    end
+                  )
+
+                {updated, g_acc, e_acc}
+
+              nil ->
+                {s_acc, g_acc, e_acc}
+            end
         end
       end)
 
@@ -300,8 +344,78 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         Map.put(ent, :name, name)
       end)
 
-    Enum.uniq_by(snmp_entities ++ Enum.reverse(env_list), &{&1.device_uid, &1.entity_index})
+    gnmi_entities = Map.values(gnmi_acc)
+
+    Enum.uniq_by(snmp_entities ++ gnmi_entities ++ Enum.reverse(env_list), &{&1.device_uid, &1.entity_index})
   end
+
+  defp apply_gnmi_component(acc, device_uid, oid, raw_val, meta, ts) do
+    component = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+    val = blank_to_nil(raw_val)
+
+    field =
+      case oid do
+        "gnmi.platform.component.type" -> :entity_class
+        "gnmi.platform.component.part_no" -> :model_name
+        "gnmi.platform.component.serial_no" -> :serial_number
+        "gnmi.platform.component.mfg_name" -> :vendor
+        "gnmi.platform.component.description" -> :description
+        "gnmi.platform.component.parent" -> :parent_index
+        _ -> nil
+      end
+
+    if is_nil(component) or is_nil(field) or is_nil(val) do
+      acc
+    else
+      base = %{
+        device_uid: device_uid,
+        entity_index: component,
+        name: component,
+        entity_class: "other",
+        is_fru: false,
+        status: "ok",
+        last_observed_at: ts
+      }
+
+      apply_fn = fn ent ->
+        case field do
+          :entity_class ->
+            class = openconfig_component_class(val)
+            is_fru = class in ["chassis", "power_supply", "fan", "module"]
+            ent |> Map.put(:entity_class, class) |> Map.put(:is_fru, is_fru)
+
+          other ->
+            Map.put(ent, other, val)
+        end
+      end
+
+      Map.update(acc, {device_uid, component}, apply_fn.(base), fn existing ->
+        existing
+        |> apply_fn.()
+        |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+      end)
+    end
+  end
+
+  defp openconfig_component_class(raw) when is_binary(raw) do
+    upper = String.upcase(raw)
+
+    cond do
+      String.contains?(upper, "CHASSIS") -> "chassis"
+      String.contains?(upper, "BACKPLANE") -> "backplane"
+      String.contains?(upper, "POWER_SUPPLY") -> "power_supply"
+      String.contains?(upper, "FAN") -> "fan"
+      String.contains?(upper, "SENSOR") -> "sensor"
+      String.contains?(upper, "CPU") -> "cpu"
+      String.contains?(upper, "PORT") -> "port"
+      String.contains?(upper, "TRANSCEIVER") or String.contains?(upper, "LINECARD") or
+          String.contains?(upper, "CONTROLLER") or String.contains?(upper, "FABRIC") ->
+        "module"
+      true -> "other"
+    end
+  end
+
+  defp openconfig_component_class(_), do: "other"
 
   defp match_entity_oid(oid) do
     Enum.find_value(
@@ -357,8 +471,9 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   # Sensor extraction (ENTITY-SENSOR-MIB, Cisco, metrics.hardware.sensors)
   # ---------------------------------------------------------------------------
 
-  defp extract_sensors(rows) do
+  defp extract_sensors(rows, entities) do
     sensor_prefix = OpticalMetrics.sensor_subject_prefix() <> ":"
+    entity_names = Map.new(entities, fn e -> {{e.device_uid, e.entity_index}, e.name} end)
 
     {snmp_acc, env_list} =
       Enum.reduce(rows, {%{}, []}, fn row, {s_acc, e_acc} ->
@@ -367,107 +482,112 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         device_uid = row[:device_id]
         ts = row[:timestamp] || DateTime.utc_now()
 
-        if String.starts_with?(oid, sensor_prefix) do
-          m = envelope_meta(meta)
-          idx = m["sensor_index"] || meta["oid_index"]
-          val = parse_float(meta["raw_value"]) || parse_float(row[:value])
+        cond do
+          String.starts_with?(oid, sensor_prefix) ->
+            m = envelope_meta(meta)
+            idx = m["sensor_index"] || meta["oid_index"]
+            val = parse_float(meta["raw_value"]) || parse_float(row[:value])
 
-          if is_binary(idx) and idx != "" and is_number(val) do
-            thresholds = %{
-              low_warn: parse_float(m["low_warn"]),
-              low_alarm: parse_float(m["low_alarm"]),
-              high_warn: parse_float(m["high_warn"]),
-              high_alarm: parse_float(m["high_alarm"])
-            }
+            if is_binary(idx) and idx != "" and is_number(val) do
+              thresholds = %{
+                low_warn: parse_float(m["low_warn"]),
+                low_alarm: parse_float(m["low_alarm"]),
+                high_warn: parse_float(m["high_warn"]),
+                high_alarm: parse_float(m["high_alarm"])
+              }
 
-            sensor = %{
-              device_uid: device_uid,
-              sensor_index: idx,
-              entity_index: blank_to_nil(m["entity_index"]),
-              name: blank_to_nil(m["name"]) || "sensor-#{idx}",
-              sensor_class: blank_to_nil(m["sensor_class"]) || "other",
-              value: val,
-              unit: blank_to_nil(m["unit"]),
-              status:
-                evaluate_sensor_status(
-                  normalize_sensor_status(m["status"]),
-                  val,
-                  thresholds,
-                  {false, false}
-                ),
-              low_warn: thresholds.low_warn,
-              low_alarm: thresholds.low_alarm,
-              high_warn: thresholds.high_warn,
-              high_alarm: thresholds.high_alarm,
-              source: blank_to_nil(m["source"]) || "snmp",
-              last_observed_at: ts
-            }
-
-            {s_acc, [sensor | e_acc]}
-          else
-            {s_acc, e_acc}
-          end
-        else
-          case match_sensor_oid(oid) do
-            {:threshold, field, sensor_idx, thr_idx} ->
-              raw_val = raw_string(meta, row[:value])
-
-              base_sensor = %{
+              sensor = %{
                 device_uid: device_uid,
-                sensor_index: sensor_idx,
-                scale: 9,
-                precision: 0,
-                status: "unknown",
-                thresholds: %{},
+                sensor_index: idx,
+                entity_index: blank_to_nil(m["entity_index"]),
+                name: blank_to_nil(m["name"]) || "sensor-#{idx}",
+                sensor_class: blank_to_nil(m["sensor_class"]) || "other",
+                value: val,
+                unit: blank_to_nil(m["unit"]),
+                status:
+                  evaluate_sensor_status(
+                    normalize_sensor_status(m["status"]),
+                    val,
+                    thresholds,
+                    {false, false}
+                  ),
+                low_warn: thresholds.low_warn,
+                low_alarm: thresholds.low_alarm,
+                high_warn: thresholds.high_warn,
+                high_alarm: thresholds.high_alarm,
+                source: blank_to_nil(m["source"]) || "snmp",
                 last_observed_at: ts
               }
 
-              updated =
-                Map.update(
-                  s_acc,
-                  {device_uid, sensor_idx},
-                  put_sensor_threshold_field(base_sensor, thr_idx, field, raw_val),
-                  fn existing ->
-                    existing
-                    |> put_sensor_threshold_field(thr_idx, field, raw_val)
-                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
-                  end
-                )
-
-              {updated, e_acc}
-
-            {field, idx} ->
-              raw_val = raw_string(meta, row[:value])
-
-              updated =
-                Map.update(
-                  s_acc,
-                  {device_uid, idx},
-                  Map.put(
-                    %{
-                      device_uid: device_uid,
-                      sensor_index: idx,
-                      scale: 9,
-                      precision: 0,
-                      status: "unknown",
-                      thresholds: %{},
-                      last_observed_at: ts
-                    },
-                    field,
-                    raw_val
-                  ),
-                  fn existing ->
-                    existing
-                    |> Map.put(field, raw_val)
-                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
-                  end
-                )
-
-              {updated, e_acc}
-
-            nil ->
+              {s_acc, [sensor | e_acc]}
+            else
               {s_acc, e_acc}
-          end
+            end
+
+          gnmi_sensor = build_gnmi_platform_sensor(device_uid, oid, meta, row[:value], ts) ->
+            {s_acc, [gnmi_sensor | e_acc]}
+
+          true ->
+            case match_sensor_oid(oid) do
+              {:threshold, field, sensor_idx, thr_idx} ->
+                raw_val = raw_string(meta, row[:value])
+
+                base_sensor = %{
+                  device_uid: device_uid,
+                  sensor_index: sensor_idx,
+                  scale: 9,
+                  precision: 0,
+                  status: "unknown",
+                  thresholds: %{},
+                  last_observed_at: ts
+                }
+
+                updated =
+                  Map.update(
+                    s_acc,
+                    {device_uid, sensor_idx},
+                    put_sensor_threshold_field(base_sensor, thr_idx, field, raw_val),
+                    fn existing ->
+                      existing
+                      |> put_sensor_threshold_field(thr_idx, field, raw_val)
+                      |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                    end
+                  )
+
+                {updated, e_acc}
+
+              {field, idx} ->
+                raw_val = raw_string(meta, row[:value])
+
+                updated =
+                  Map.update(
+                    s_acc,
+                    {device_uid, idx},
+                    Map.put(
+                      %{
+                        device_uid: device_uid,
+                        sensor_index: idx,
+                        scale: 9,
+                        precision: 0,
+                        status: "unknown",
+                        thresholds: %{},
+                        last_observed_at: ts
+                      },
+                      field,
+                      raw_val
+                    ),
+                    fn existing ->
+                      existing
+                      |> Map.put(field, raw_val)
+                      |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                    end
+                  )
+
+                {updated, e_acc}
+
+              nil ->
+                {s_acc, e_acc}
+            end
         end
       end)
 
@@ -490,13 +610,14 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
               resolve_cisco_sensor_thresholds(s[:thresholds] || %{}, scale, prec)
 
             base_status = sensor_status_from_code(parse_int(s[:status]))
+            sensor_name = Map.get(entity_names, {s.device_uid, s.sensor_index}) || "sensor-#{s.sensor_index}"
 
             [
               %{
                 device_uid: s.device_uid,
                 sensor_index: s.sensor_index,
                 entity_index: s.sensor_index,
-                name: "sensor-#{s.sensor_index}",
+                name: sensor_name,
                 sensor_class: class,
                 value: val,
                 unit: blank_to_nil(unit),
@@ -513,6 +634,41 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
       end)
 
     Enum.uniq_by(snmp_sensors ++ Enum.reverse(env_list), &{&1.device_uid, &1.sensor_index})
+  end
+
+  defp gnmi_platform_sensor_spec("gnmi.platform.fan.speed"), do: {"fan", "rpm", "fan"}
+  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.input_voltage"), do: {"voltage", "V", "input_voltage"}
+  defp gnmi_platform_sensor_spec("gnmi.platform.power_supply.output_power"), do: {"power", "W", "output_power"}
+  defp gnmi_platform_sensor_spec("gnmi.platform.component.temperature"), do: {"temperature", "Cel", "temperature"}
+  defp gnmi_platform_sensor_spec(_), do: nil
+
+  defp build_gnmi_platform_sensor(device_uid, oid, meta, row_val, ts) do
+    spec = gnmi_platform_sensor_spec(oid)
+    component = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+    val = parse_float(meta["raw_value"]) || parse_float(row_val)
+
+    case {spec, component, val} do
+      {{sensor_class, unit, suffix}, comp, num} when is_binary(comp) and is_number(num) ->
+        %{
+          device_uid: device_uid,
+          sensor_index: "#{comp}:#{suffix}",
+          entity_index: comp,
+          name: "#{comp} #{suffix}",
+          sensor_class: sensor_class,
+          value: num,
+          unit: unit,
+          status: "ok",
+          low_warn: nil,
+          low_alarm: nil,
+          high_warn: nil,
+          high_alarm: nil,
+          source: "gnmi",
+          last_observed_at: ts
+        }
+
+      _ ->
+        nil
+    end
   end
 
   defp put_sensor_threshold_field(sensor, thr_idx, field, raw_val) do
@@ -656,33 +812,88 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   # Transceiver extraction (Juniper DOM, metrics.optical.dom, gnmi.transceiver.*)
   # ---------------------------------------------------------------------------
 
-  defp extract_transceivers(rows) do
+  defp extract_transceivers(rows, entities, sensors, if_names, touched) do
     optical_prefix = OpticalMetrics.optical_subject_prefix() <> ":"
 
-    rows
-    |> Enum.reduce(%{}, fn row, acc ->
-      meta = row[:metadata] || %{}
-      oid = meta |> Map.get("oid") |> normalize_oid()
-      device_uid = row[:device_id]
-      ts = row[:timestamp] || DateTime.utc_now()
-      val = parse_float(meta["raw_value"]) || parse_float(row[:value])
+    acc =
+      Enum.reduce(rows, %{}, fn row, acc ->
+        meta = row[:metadata] || %{}
+        oid = meta |> Map.get("oid") |> normalize_oid()
+        device_uid = row[:device_id]
+        ts = row[:timestamp] || DateTime.utc_now()
+        val = parse_float(meta["raw_value"]) || parse_float(row[:value])
 
-      cond do
-        String.starts_with?(oid, "gnmi.transceiver.") and is_number(val) ->
-          apply_gnmi_transceiver(acc, device_uid, oid, val, meta, ts)
+        cond do
+          String.starts_with?(oid, "gnmi.transceiver.") and gnmi_transceiver_text_oid?(oid) ->
+            apply_gnmi_transceiver_text(acc, device_uid, oid, raw_string(meta, row[:value]), meta, ts)
 
-        String.starts_with?(oid, optical_prefix) and is_number(val) ->
-          metric = String.trim_leading(oid, optical_prefix)
-          apply_optical_envelope(acc, device_uid, metric, val, meta, ts)
+          String.starts_with?(oid, "gnmi.transceiver.") and is_number(val) ->
+            apply_gnmi_transceiver(acc, device_uid, oid, val, meta, ts)
 
-        is_number(val) ->
-          apply_juniper_dom_oid(acc, device_uid, oid, val, ts)
+          String.starts_with?(oid, optical_prefix) and is_number(val) ->
+            metric = String.trim_leading(oid, optical_prefix)
+            apply_optical_envelope(acc, device_uid, metric, val, meta, ts, if_names)
 
-        true ->
-          acc
-      end
-    end)
+          is_number(val) ->
+            oid_name = blank_to_nil(row[:metric_name]) || blank_to_nil(meta["oid_name"])
+            apply_juniper_dom_oid(acc, device_uid, oid, oid_name, val, ts, if_names)
+
+          true ->
+            acc
+        end
+      end)
+
+    acc = correlate_cisco_optical_sensors(acc, entities, sensors, if_names, touched)
+
+    acc
     |> Map.values()
+    |> coalesce_transceivers_by_if_index()
+  end
+
+  defp gnmi_transceiver_text_oid?(oid) do
+    oid in [
+      "gnmi.transceiver.form_factor",
+      "gnmi.transceiver.vendor",
+      "gnmi.transceiver.part_number",
+      "gnmi.transceiver.serial_number"
+    ]
+  end
+
+  defp apply_gnmi_transceiver_text(acc, device_uid, metric, raw_val, meta, ts) do
+    component = blank_to_nil(meta["component"])
+    if_name = blank_to_nil(meta["interface"]) || component || blank_to_nil(meta["oid_index"])
+    text_val = blank_to_nil(raw_val)
+
+    field =
+      case metric do
+        "gnmi.transceiver.form_factor" -> :form_factor
+        "gnmi.transceiver.vendor" -> :vendor
+        "gnmi.transceiver.part_number" -> :part_number
+        "gnmi.transceiver.serial_number" -> :serial_number
+        _ -> nil
+      end
+
+    if is_nil(if_name) or is_nil(field) or is_nil(text_val) do
+      acc
+    else
+      key = {device_uid, if_name}
+
+      base = %{
+        device_uid: device_uid,
+        if_name: if_name,
+        component_name: component,
+        source: "gnmi",
+        lane_updates: %{},
+        last_observed_at: ts
+      }
+
+      Map.update(acc, key, Map.put(base, field, text_val), fn cur ->
+        cur
+        |> Map.put(:last_observed_at, later_dt(cur.last_observed_at, ts))
+        |> maybe_put_if_nil(:component_name, component)
+        |> Map.put(field, text_val)
+      end)
+    end
   end
 
   defp apply_gnmi_transceiver(acc, device_uid, metric, val, meta, ts) do
@@ -788,10 +999,14 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     Map.put(tx, :lane_updates, Map.put(lanes, lane, lane_map))
   end
 
-  defp apply_optical_envelope(acc, device_uid, metric, val, meta, ts) do
+  defp apply_optical_envelope(acc, device_uid, metric, val, meta, ts, if_names) do
     m = envelope_meta(meta)
     if_idx = parse_int(m["if_index"] || meta["oid_index"])
-    if_name = blank_to_nil(m["if_name"]) || (if_idx && "ifindex:#{if_idx}")
+
+    if_name =
+      blank_to_nil(m["if_name"]) ||
+        (if_idx && Map.get(if_names, {device_uid, if_idx})) ||
+        (if_idx && "ifindex:#{if_idx}")
 
     if is_nil(if_name) do
       acc
@@ -811,6 +1026,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         tx
         |> apply_optical_metric_field(metric, val)
         |> apply_optional_thresholds(m)
+        |> apply_optional_optic_identity(m)
       end
 
       Map.update(acc, key, apply_fn.(base), fn cur ->
@@ -819,6 +1035,24 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         |> apply_fn.()
       end)
     end
+  end
+
+  defp apply_optional_optic_identity(tx, m) do
+    Enum.reduce(
+      [
+        {:form_factor, "form_factor"},
+        {:vendor, "vendor"},
+        {:part_number, "part_number"},
+        {:serial_number, "serial_number"}
+      ],
+      tx,
+      fn {atom_key, str_key}, acc ->
+        case blank_to_nil(m[str_key]) do
+          nil -> acc
+          v -> Map.put(acc, atom_key, v)
+        end
+      end
+    )
   end
 
   defp apply_optical_metric_field(tx, "transceiver.rx_power_dbm", val),
@@ -857,7 +1091,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     )
   end
 
-  defp apply_juniper_dom_oid(acc, device_uid, oid, val, ts) do
+  defp apply_juniper_dom_oid(acc, device_uid, oid, oid_name, val, ts, if_names) do
     mapping = [
       {@oid_jnx_rx_power, :rx_power_dbm, 0.01},
       {@oid_jnx_tx_bias, :bias_ma, 0.001},
@@ -881,9 +1115,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
            end
          end) do
       {field, scale, if_idx} when is_integer(if_idx) and if_idx > 0 ->
-        if_name = "ifindex:#{if_idx}"
+        if_name = Map.get(if_names, {device_uid, if_idx}) || "ifindex:#{if_idx}"
         key = {device_uid, if_name}
-        scaled = val * scale
+        already_scaled? = is_binary(oid_name) and String.starts_with?(oid_name, "transceiver.")
+        scaled = if already_scaled?, do: val * 1.0, else: val * scale
 
         base = %{
           device_uid: device_uid,
@@ -908,11 +1143,25 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   defp persist_transceivers(transceivers, actor) do
     Enum.each(transceivers, fn incoming ->
       Repo.within_savepoint("hw_transceiver_upsert", fn ->
-        merged = merge_with_existing_transceiver(incoming, actor)
+        {merged, synthetic_to_delete} = merge_with_existing_transceiver(incoming, actor)
 
-        Transceiver
-        |> Ash.Changeset.for_create(:upsert, merged, actor: actor)
-        |> Ash.create(actor: actor)
+        case Transceiver
+             |> Ash.Changeset.for_create(:upsert, merged, actor: actor)
+             |> Ash.create(actor: actor) do
+          {:ok, _} ->
+            if is_binary(synthetic_to_delete) do
+              Repo.delete_all(
+                from(t in Transceiver,
+                  where: t.device_uid == ^merged.device_uid and t.if_name == ^synthetic_to_delete
+                )
+              )
+            end
+
+            :ok
+
+          other ->
+            other
+        end
       end)
     end)
   rescue
@@ -923,15 +1172,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
 
   defp merge_with_existing_transceiver(incoming, actor) do
     {lane_updates, attrs} = Map.pop(incoming, :lane_updates, %{})
-
-    existing =
-      Transceiver
-      |> Ash.Query.filter(device_uid == ^attrs.device_uid and if_name == ^attrs.if_name)
-      |> Ash.read_one(actor: actor)
-      |> case do
-        {:ok, %Transceiver{} = t} -> t
-        _ -> nil
-      end
+    {attrs, existing, synthetic_to_delete} = resolve_existing_transceiver(attrs, actor)
 
     existing_lanes =
       case existing do
@@ -983,10 +1224,333 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         %{}
       end
 
-    base
-    |> Map.merge(attrs)
-    |> Map.put(:lane_readings, %{"lanes" => merged_lanes})
+    merged =
+      base
+      |> Map.merge(attrs, fn _k, prev, next -> if is_nil(next), do: prev, else: next end)
+      |> Map.put(:lane_readings, %{"lanes" => merged_lanes})
+
+    {merged, synthetic_to_delete}
   end
+
+  defp resolve_existing_transceiver(attrs, actor) do
+    if_index = attrs[:if_index]
+
+    cond do
+      is_integer(if_index) and synthetic_if_name?(attrs.if_name) ->
+        by_idx =
+          Transceiver
+          |> Ash.Query.filter(device_uid == ^attrs.device_uid and if_index == ^if_index)
+          |> Ash.read(actor: actor)
+          |> case do
+            {:ok, list} when is_list(list) -> list
+            _ -> []
+          end
+
+        named = Enum.find(by_idx, &(not synthetic_if_name?(&1.if_name)))
+        synthetic = Enum.find(by_idx, &(&1.if_name == attrs.if_name))
+
+        case {named, synthetic} do
+          {%Transceiver{} = existing, _} ->
+            {Map.put(attrs, :if_name, existing.if_name), existing, nil}
+
+          {nil, %Transceiver{} = existing} ->
+            {attrs, existing, nil}
+
+          {nil, nil} ->
+            {attrs, nil, nil}
+        end
+
+      is_integer(if_index) ->
+        synthetic_name = "ifindex:#{if_index}"
+
+        exact =
+          Transceiver
+          |> Ash.Query.filter(device_uid == ^attrs.device_uid and if_name == ^attrs.if_name)
+          |> Ash.read_one(actor: actor)
+          |> case do
+            {:ok, %Transceiver{} = t} -> t
+            _ -> nil
+          end
+
+        synthetic =
+          Transceiver
+          |> Ash.Query.filter(device_uid == ^attrs.device_uid and if_name == ^synthetic_name)
+          |> Ash.read_one(actor: actor)
+          |> case do
+            {:ok, %Transceiver{} = t} -> t
+            _ -> nil
+          end
+
+        case {exact, synthetic} do
+          {%Transceiver{} = cur, %Transceiver{}} -> {attrs, cur, synthetic_name}
+          {%Transceiver{} = cur, nil} -> {attrs, cur, nil}
+          {nil, %Transceiver{} = syn} -> {attrs, syn, synthetic_name}
+          {nil, nil} -> {attrs, nil, nil}
+        end
+
+      true ->
+        exact =
+          Transceiver
+          |> Ash.Query.filter(device_uid == ^attrs.device_uid and if_name == ^attrs.if_name)
+          |> Ash.read_one(actor: actor)
+          |> case do
+            {:ok, %Transceiver{} = t} -> t
+            _ -> nil
+          end
+
+        {attrs, exact, nil}
+    end
+  end
+
+  defp synthetic_if_name?("ifindex:" <> _), do: true
+  defp synthetic_if_name?(_), do: false
+
+  defp coalesce_transceivers_by_if_index(list) do
+    {with_idx, without_idx} = Enum.split_with(list, &is_integer(&1[:if_index]))
+
+    merged_with_idx =
+      with_idx
+      |> Enum.group_by(&{&1.device_uid, &1.if_index})
+      |> Enum.map(fn {_key, group} ->
+        preferred =
+          Enum.find(group, &(not synthetic_if_name?(&1.if_name))) || hd(group)
+
+        Enum.reduce(group, preferred, fn item, acc ->
+          lanes =
+            Map.merge(
+              acc[:lane_updates] || %{},
+              item[:lane_updates] || %{},
+              fn _k, a, b -> Map.merge(a, b) end
+            )
+
+          acc
+          |> Map.merge(item, fn
+            :if_name, a, b ->
+              if synthetic_if_name?(a) and not synthetic_if_name?(b), do: b, else: a
+
+            :last_observed_at, a, b ->
+              later_dt(a, b)
+
+            _k, a, b ->
+              if is_nil(b), do: a, else: b
+          end)
+          |> Map.put(:lane_updates, lanes)
+        end)
+      end)
+
+    merged_with_idx ++ without_idx
+  end
+
+  defp correlate_cisco_optical_sensors(acc, entities, sensors, if_names, touched) do
+    entities_by_dev =
+      entities
+      |> Enum.group_by(& &1.device_uid)
+      |> Map.new(fn {uid, list} -> {uid, Map.new(list, &{&1.entity_index, &1})} end)
+
+    if_idx_by_name =
+      Map.new(if_names, fn {{uid, idx}, name} -> {{uid, name}, idx} end)
+
+    Enum.reduce(sensors, acc, fn sensor, tx_acc ->
+      if MapSet.member?(touched.sensors, {sensor.device_uid, sensor.sensor_index}) and
+           sensor.source == "snmp" do
+        dev_entities = Map.get(entities_by_dev, sensor.device_uid, %{})
+        apply_cisco_optical_sensor(tx_acc, sensor, dev_entities, if_idx_by_name)
+      else
+        tx_acc
+      end
+    end)
+  end
+
+  defp apply_cisco_optical_sensor(tx_acc, sensor, dev_entities, if_idx_by_name) do
+    ent = Map.get(dev_entities, sensor.entity_index)
+
+    label =
+      [sensor.name, ent && ent[:description]]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+      |> String.downcase()
+
+    {port_name, module_ent} = resolve_optical_entity_context(sensor.entity_index, dev_entities)
+    is_optical_port? = not is_nil(port_name) or not is_nil(module_ent)
+    metric_update = classify_optical_sensor(sensor, label, is_optical_port?)
+
+    case {metric_update, port_name || (module_ent && module_ent[:name])} do
+      {nil, _} ->
+        tx_acc
+
+      {_, nil} ->
+        tx_acc
+
+      {updates, if_name} ->
+        if_idx = Map.get(if_idx_by_name, {sensor.device_uid, if_name})
+        key = {sensor.device_uid, if_name}
+
+        base =
+          %{
+            device_uid: sensor.device_uid,
+            if_index: if_idx,
+            if_name: if_name,
+            source: "snmp",
+            lane_updates: %{},
+            last_observed_at: sensor.last_observed_at
+          }
+          |> apply_entity_optic_metadata(module_ent)
+
+        Map.update(tx_acc, key, Map.merge(base, updates), fn cur ->
+          cur
+          |> Map.put(:last_observed_at, later_dt(cur.last_observed_at, sensor.last_observed_at))
+          |> maybe_put_if_nil(:if_index, if_idx)
+          |> apply_entity_optic_metadata(module_ent)
+          |> Map.merge(updates)
+        end)
+    end
+  end
+
+  defp classify_optical_sensor(sensor, label, is_optical_port?) do
+    is_rx? =
+      String.contains?(label, "rx") or String.contains?(label, "receive") or
+        String.contains?(label, "input")
+
+    is_tx? =
+      String.contains?(label, "tx") or String.contains?(label, "transmit") or
+        String.contains?(label, "output")
+
+    is_power? =
+      sensor.unit == "dBm" or sensor.sensor_class == "power" or String.contains?(label, "power")
+
+    is_bias? =
+      String.contains?(label, "bias") or (is_optical_port? and sensor.sensor_class == "current")
+
+    cond do
+      is_power? and is_rx? and is_number(sensor.value) ->
+        dbm = optical_power_to_dbm(sensor.value, sensor.unit)
+
+        if is_number(dbm) do
+          %{rx_power_dbm: dbm}
+          |> maybe_put_opt(:rx_low_warn_dbm, optical_power_to_dbm(sensor.low_warn, sensor.unit))
+          |> maybe_put_opt(:rx_low_alarm_dbm, optical_power_to_dbm(sensor.low_alarm, sensor.unit))
+          |> maybe_put_opt(:rx_high_warn_dbm, optical_power_to_dbm(sensor.high_warn, sensor.unit))
+          |> maybe_put_opt(:rx_high_alarm_dbm, optical_power_to_dbm(sensor.high_alarm, sensor.unit))
+        end
+
+      is_power? and is_tx? and is_number(sensor.value) ->
+        dbm = optical_power_to_dbm(sensor.value, sensor.unit)
+
+        if is_number(dbm) do
+          %{tx_power_dbm: dbm}
+          |> maybe_put_opt(:tx_low_warn_dbm, optical_power_to_dbm(sensor.low_warn, sensor.unit))
+          |> maybe_put_opt(:tx_low_alarm_dbm, optical_power_to_dbm(sensor.low_alarm, sensor.unit))
+          |> maybe_put_opt(:tx_high_warn_dbm, optical_power_to_dbm(sensor.high_warn, sensor.unit))
+          |> maybe_put_opt(:tx_high_alarm_dbm, optical_power_to_dbm(sensor.high_alarm, sensor.unit))
+        end
+
+      is_bias? and is_optical_port? and is_number(sensor.value) ->
+        bias_ma = if sensor.unit == "A", do: sensor.value * 1000.0, else: sensor.value
+        %{bias_ma: bias_ma}
+
+      is_optical_port? and sensor.sensor_class == "temperature" and is_number(sensor.value) ->
+        %{temp_c: sensor.value}
+        |> maybe_put_opt(:temp_high_warn_c, sensor.high_warn)
+        |> maybe_put_opt(:temp_high_alarm_c, sensor.high_alarm)
+
+      is_optical_port? and sensor.sensor_class == "voltage" and is_number(sensor.value) ->
+        %{voltage_v: sensor.value}
+
+      true ->
+        nil
+    end
+  end
+
+  defp optical_power_to_dbm(nil, _unit), do: nil
+  defp optical_power_to_dbm(val, "dBm") when is_number(val), do: val * 1.0
+
+  defp optical_power_to_dbm(val, "W") when is_number(val) and val > 0 do
+    Float.round(10.0 * :math.log10(val * 1000.0), 4)
+  end
+
+  defp optical_power_to_dbm(_val, "W"), do: nil
+
+  defp optical_power_to_dbm(val, "mW") when is_number(val) and val > 0 do
+    Float.round(10.0 * :math.log10(val * 1.0), 4)
+  end
+
+  defp optical_power_to_dbm(_val, "mW"), do: nil
+  defp optical_power_to_dbm(val, _unit) when is_number(val), do: val * 1.0
+  defp optical_power_to_dbm(_, _), do: nil
+
+  defp resolve_optical_entity_context(entity_index, dev_entities) do
+    walk_entity_ancestors(entity_index, dev_entities, MapSet.new(), nil, nil)
+  end
+
+  defp walk_entity_ancestors(nil, _entities, _seen, port_name, module_ent), do: {port_name, module_ent}
+  defp walk_entity_ancestors("0", _entities, _seen, port_name, module_ent), do: {port_name, module_ent}
+
+  defp walk_entity_ancestors(idx, entities, seen, port_name, module_ent) do
+    if MapSet.member?(seen, idx) do
+      {port_name, module_ent}
+    else
+      case Map.get(entities, idx) do
+        nil ->
+          {port_name, module_ent}
+
+        ent ->
+          next_port =
+            if is_nil(port_name) and ent.entity_class == "port", do: ent.name, else: port_name
+
+          next_mod =
+            if is_nil(module_ent) and transceiver_entity?(ent), do: ent, else: module_ent
+
+          walk_entity_ancestors(
+            ent[:parent_index],
+            entities,
+            MapSet.put(seen, idx),
+            next_port,
+            next_mod
+          )
+      end
+    end
+  end
+
+  defp transceiver_entity?(ent) do
+    text =
+      [ent[:name], ent[:model_name], ent[:description]]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+      |> String.upcase()
+
+    ent[:entity_class] == "module" and
+      (not is_nil(infer_form_factor(text)) or String.contains?(text, "TRANSCEIVER") or
+         String.contains?(text, "OPTIC"))
+  end
+
+  defp apply_entity_optic_metadata(tx, nil), do: tx
+
+  defp apply_entity_optic_metadata(tx, ent) do
+    text =
+      [ent[:model_name], ent[:name], ent[:description]]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" ")
+
+    tx
+    |> maybe_put_if_nil(:vendor, blank_to_nil(ent[:vendor]))
+    |> maybe_put_if_nil(:part_number, blank_to_nil(ent[:model_name]) || blank_to_nil(ent[:name]))
+    |> maybe_put_if_nil(:serial_number, blank_to_nil(ent[:serial_number]))
+    |> maybe_put_if_nil(:form_factor, infer_form_factor(text))
+  end
+
+  defp infer_form_factor(text) when is_binary(text) do
+    upper = String.upcase(text)
+
+    Enum.find(
+      ["QSFP-DD", "QSFP28", "QSFP+", "QSFP", "SFP28", "SFP+", "SFP", "OSFP", "CFP4", "CFP2", "CFP", "XFP"],
+      &String.contains?(upper, &1)
+    )
+  end
+
+  defp infer_form_factor(_), do: nil
+
+  defp maybe_put_opt(map, _key, nil), do: map
+  defp maybe_put_opt(map, key, val), do: Map.put(map, key, val)
 
   # ---------------------------------------------------------------------------
   # Hardware resource extraction (Arista TCAM cols 1..7, Host CPU, envelopes)
@@ -995,8 +1559,8 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   defp extract_resources(rows) do
     res_prefix = OpticalMetrics.resource_subject_prefix() <> ":"
 
-    {arista_acc, direct_list} =
-      Enum.reduce(rows, {%{}, []}, fn row, {a_acc, d_acc} ->
+    {arista_acc, storage_acc, gnmi_mem_acc, direct_list} =
+      Enum.reduce(rows, {%{}, %{}, %{}, []}, fn row, {a_acc, st_acc, gm_acc, d_acc} ->
         meta = row[:metadata] || %{}
         oid = meta |> Map.get("oid") |> normalize_oid()
         device_uid = row[:device_id]
@@ -1031,15 +1595,62 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                 last_observed_at: ts
               }
 
-              {a_acc, [res | d_acc]}
+              {a_acc, st_acc, gm_acc, [res | d_acc]}
             else
-              {a_acc, d_acc}
+              {a_acc, st_acc, gm_acc, d_acc}
+            end
+
+          oid == "gnmi.platform.cpu.utilization" ->
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+            val = parse_float(meta["raw_value"]) || parse_float(row[:value])
+
+            if is_binary(comp) and is_number(val) do
+              res = %{
+                device_uid: device_uid,
+                resource_key: "gnmi_cpu_#{comp}",
+                name: "#{comp} CPU",
+                category: "cpu",
+                used: val,
+                limit_value: 100.0,
+                utilization_pct: val,
+                unit: "%",
+                source: "gnmi",
+                last_observed_at: ts
+              }
+
+              {a_acc, st_acc, gm_acc, [res | d_acc]}
+            else
+              {a_acc, st_acc, gm_acc, d_acc}
+            end
+
+          oid in ["gnmi.platform.memory.used", "gnmi.platform.memory.available"] ->
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+            val = parse_float(meta["raw_value"]) || parse_float(row[:value])
+
+            if is_binary(comp) and is_number(val) do
+              field = if oid == "gnmi.platform.memory.used", do: :used, else: :available
+
+              updated =
+                Map.update(
+                  gm_acc,
+                  {device_uid, comp},
+                  Map.put(%{device_uid: device_uid, comp: comp, last_observed_at: ts}, field, val),
+                  fn cur ->
+                    cur
+                    |> Map.put(field, val)
+                    |> Map.put(:last_observed_at, later_dt(cur.last_observed_at, ts))
+                  end
+                )
+
+              {a_acc, st_acc, updated, d_acc}
+            else
+              {a_acc, st_acc, gm_acc, d_acc}
             end
 
           idx = oid_suffix(oid, @oid_hr_cpu) ->
             case parse_float(meta["raw_value"]) || parse_float(row[:value]) do
               nil ->
-                {a_acc, d_acc}
+                {a_acc, st_acc, gm_acc, d_acc}
 
               val ->
                 res = %{
@@ -1055,8 +1666,26 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                   last_observed_at: ts
                 }
 
-                {a_acc, [res | d_acc]}
+                {a_acc, st_acc, gm_acc, [res | d_acc]}
             end
+
+          match_storage = match_hr_storage_oid(oid) ->
+            {field, idx} = match_storage
+            raw_val = raw_string(meta, row[:value])
+
+            updated =
+              Map.update(
+                st_acc,
+                {device_uid, idx},
+                Map.put(%{device_uid: device_uid, idx: idx, last_observed_at: ts}, field, raw_val),
+                fn cur ->
+                  cur
+                  |> Map.put(field, raw_val)
+                  |> Map.put(:last_observed_at, later_dt(cur.last_observed_at, ts))
+                end
+              )
+
+            {a_acc, updated, gm_acc, d_acc}
 
           true ->
             case match_arista_oid(oid) do
@@ -1079,10 +1708,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                     end
                   )
 
-                {updated, d_acc}
+                {updated, st_acc, gm_acc, d_acc}
 
               nil ->
-                {a_acc, d_acc}
+                {a_acc, st_acc, gm_acc, d_acc}
             end
         end
       end)
@@ -1126,7 +1755,287 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         }
       end)
 
-    Enum.uniq_by(arista_resources ++ Enum.reverse(direct_list), &{&1.device_uid, &1.resource_key})
+    storage_memory_resources =
+      storage_acc
+      |> Map.values()
+      |> Enum.flat_map(fn st ->
+        descr = blank_to_nil(st[:descr]) || ""
+        lower = String.downcase(descr)
+
+        if memory_storage_descr?(lower) do
+          units = parse_float(st[:units]) || 1.0
+          size = parse_float(st[:size])
+          used = parse_float(st[:used])
+          limit_bytes = if is_number(size) and size > 0, do: size * units, else: nil
+          used_bytes = if is_number(used), do: used * units, else: nil
+
+          [
+            %{
+              device_uid: st.device_uid,
+              resource_key: "hr_memory_#{st.idx}",
+              name: descr,
+              category: "memory",
+              used: used_bytes,
+              limit_value: limit_bytes,
+              utilization_pct: nil,
+              unit: "By",
+              source: "snmp",
+              last_observed_at: st.last_observed_at
+            }
+          ]
+        else
+          []
+        end
+      end)
+
+    gnmi_memory_resources =
+      gnmi_mem_acc
+      |> Map.values()
+      |> Enum.map(fn m ->
+        used = m[:used]
+        avail = m[:available]
+
+        limit_val =
+          if is_number(used) and is_number(avail) and used + avail > 0,
+            do: used + avail,
+            else: nil
+
+        %{
+          device_uid: m.device_uid,
+          resource_key: "gnmi_memory_#{m.comp}",
+          name: "#{m.comp} Memory",
+          category: "memory",
+          used: used,
+          limit_value: limit_val,
+          utilization_pct: nil,
+          unit: "By",
+          source: "gnmi",
+          last_observed_at: m.last_observed_at
+        }
+      end)
+
+    Enum.uniq_by(
+      arista_resources ++ storage_memory_resources ++ gnmi_memory_resources ++ Enum.reverse(direct_list),
+      &{&1.device_uid, &1.resource_key}
+    )
+  end
+
+  defp match_hr_storage_oid(oid) do
+    Enum.find_value(
+      [
+        {@oid_hr_storage_descr, :descr},
+        {@oid_hr_storage_units, :units},
+        {@oid_hr_storage_size, :size},
+        {@oid_hr_storage_used, :used}
+      ],
+      fn {prefix, field} ->
+        case oid_suffix(oid, prefix) do
+          nil -> nil
+          idx -> {field, idx}
+        end
+      end
+    )
+  end
+
+  defp memory_storage_descr?(lower) do
+    String.contains?(lower, "memory") or String.contains?(lower, "ram") or
+      String.contains?(lower, "swap") or String.contains?(lower, "buffer") or
+      String.contains?(lower, "cache")
+  end
+
+  # ---------------------------------------------------------------------------
+  # SNMP fact hydration & interface name resolution
+  # ---------------------------------------------------------------------------
+
+  defp collect_touched_identities(rows) do
+    sensor_prefix = OpticalMetrics.sensor_subject_prefix() <> ":"
+    res_prefix = OpticalMetrics.resource_subject_prefix() <> ":"
+
+    Enum.reduce(
+      rows,
+      %{entities: MapSet.new(), sensors: MapSet.new(), resources: MapSet.new()},
+      fn row, acc ->
+        meta = row[:metadata] || %{}
+        oid = meta |> Map.get("oid") |> normalize_oid()
+        uid = row[:device_id]
+
+        cond do
+          oid == res_prefix <> "hardware.entity.present" ->
+            m = envelope_meta(meta)
+            idx = blank_to_nil(m["entity_index"] || meta["oid_index"])
+            if idx, do: %{acc | entities: MapSet.put(acc.entities, {uid, idx})}, else: acc
+
+          String.starts_with?(oid, "gnmi.platform.component.") ->
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+
+            cond do
+              oid == "gnmi.platform.component.temperature" and is_binary(comp) ->
+                %{acc | sensors: MapSet.put(acc.sensors, {uid, "#{comp}:temperature"})}
+
+              is_binary(comp) ->
+                %{acc | entities: MapSet.put(acc.entities, {uid, comp})}
+
+              true ->
+                acc
+            end
+
+          String.starts_with?(oid, sensor_prefix) ->
+            m = envelope_meta(meta)
+            idx = blank_to_nil(m["sensor_index"] || meta["oid_index"])
+            if idx, do: %{acc | sensors: MapSet.put(acc.sensors, {uid, idx})}, else: acc
+
+          spec = gnmi_platform_sensor_spec(oid) ->
+            {_cls, _unit, suffix} = spec
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+            if comp, do: %{acc | sensors: MapSet.put(acc.sensors, {uid, "#{comp}:#{suffix}"})}, else: acc
+
+          String.starts_with?(oid, res_prefix) ->
+            m = envelope_meta(meta)
+            rkey = blank_to_nil(m["resource_key"] || meta["oid_index"])
+            if rkey, do: %{acc | resources: MapSet.put(acc.resources, {uid, rkey})}, else: acc
+
+          oid == "gnmi.platform.cpu.utilization" ->
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+            if comp, do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_cpu_#{comp}"})}, else: acc
+
+          oid in ["gnmi.platform.memory.used", "gnmi.platform.memory.available"] ->
+            comp = blank_to_nil(meta["component"]) || blank_to_nil(meta["oid_index"])
+            if comp, do: %{acc | resources: MapSet.put(acc.resources, {uid, "gnmi_memory_#{comp}"})}, else: acc
+
+          not is_nil(oid_suffix(oid, @oid_hr_cpu)) ->
+            idx = oid_suffix(oid, @oid_hr_cpu)
+            %{acc | resources: MapSet.put(acc.resources, {uid, "cpu_core_#{idx}"})}
+
+          match_ent = match_entity_oid(oid) ->
+            {_field, idx} = match_ent
+            %{acc | entities: MapSet.put(acc.entities, {uid, idx})}
+
+          match_sen = match_sensor_oid(oid) ->
+            sensor_idx =
+              case match_sen do
+                {:threshold, _field, s_idx, _t_idx} -> s_idx
+                {_field, s_idx} -> s_idx
+              end
+
+            %{acc | sensors: MapSet.put(acc.sensors, {uid, sensor_idx})}
+
+          match_ar = match_arista_oid(oid) ->
+            {_field, idx} = match_ar
+            %{acc | resources: MapSet.put(acc.resources, {uid, "arista_hw_#{idx}"})}
+
+          match_st = match_hr_storage_oid(oid) ->
+            {_field, idx} = match_st
+            %{acc | resources: MapSet.put(acc.resources, {uid, "hr_memory_#{idx}"})}
+
+          true ->
+            acc
+        end
+      end
+    )
+  end
+
+  defp filter_touched(items, touched_set, key_fn) do
+    if MapSet.size(touched_set) == 0 do
+      []
+    else
+      Enum.filter(items, &MapSet.member?(touched_set, key_fn.(&1)))
+    end
+  end
+
+  defp merge_persisted_and_incoming_rows([], incoming), do: incoming
+
+  defp merge_persisted_and_incoming_rows(persisted, incoming) do
+    incoming_keys =
+      incoming
+      |> Enum.reject(&synthetic_telemetry_row?/1)
+      |> MapSet.new(fn row ->
+        oid = row |> Map.get(:metadata, %{}) |> Map.get("oid") |> normalize_oid()
+        {row[:device_id], oid}
+      end)
+
+    filtered_persisted =
+      Enum.reject(persisted, fn row ->
+        oid = row |> Map.get(:metadata, %{}) |> Map.get("oid") |> normalize_oid()
+        MapSet.member?(incoming_keys, {row[:device_id], oid})
+      end)
+
+    filtered_persisted ++ incoming
+  end
+
+  defp load_persisted_snmp_facts(rows) do
+    device_uids =
+      rows
+      |> Enum.reject(&synthetic_telemetry_row?/1)
+      |> Enum.filter(fn row ->
+        oid = row |> Map.get(:metadata, %{}) |> Map.get("oid") |> normalize_oid()
+
+        not is_nil(match_entity_oid(oid)) or
+          not is_nil(match_sensor_oid(oid)) or
+          not is_nil(match_arista_oid(oid)) or
+          not is_nil(match_hr_storage_oid(oid))
+      end)
+      |> Enum.map(& &1[:device_id])
+      |> Enum.uniq()
+
+    if device_uids == [] do
+      []
+    else
+      Repo.within_savepoint("hw_projector_load_facts", fn ->
+        from(f in DeviceSNMPFact,
+          where:
+            f.device_uid in ^device_uids and
+              (like(f.oid, "1.3.6.1.2.1.47.1.1.1.1.%") or
+                 like(f.oid, ".1.3.6.1.2.1.47.1.1.1.1.%") or
+                 like(f.oid, "1.3.6.1.2.1.99.1.1.1.%") or
+                 like(f.oid, ".1.3.6.1.2.1.99.1.1.1.%") or
+                 like(f.oid, "1.3.6.1.4.1.9.9.91.1.%") or
+                 like(f.oid, ".1.3.6.1.4.1.9.9.91.1.%") or
+                 like(f.oid, "1.3.6.1.4.1.30065.3.22.1.1.1.%") or
+                 like(f.oid, ".1.3.6.1.4.1.30065.3.22.1.1.1.%") or
+                 like(f.oid, "1.3.6.1.2.1.25.2.3.1.%") or
+                 like(f.oid, ".1.3.6.1.2.1.25.2.3.1.%")),
+          select: %{
+            device_id: f.device_uid,
+            metric_name: f.oid_name,
+            timestamp: f.collected_at,
+            metadata: %{
+              "oid" => f.oid,
+              "oid_index" => f.oid_index,
+              "oid_name" => f.oid_name,
+              "data_type" => f.data_type,
+              "raw_value" => f.value
+            }
+          }
+        )
+        |> Repo.all()
+      end)
+    end
+  rescue
+    _ -> []
+  end
+
+  defp load_interface_names(rows) do
+    device_uids =
+      rows
+      |> Enum.map(& &1[:device_id])
+      |> Enum.uniq()
+
+    if device_uids == [] do
+      %{}
+    else
+      Repo.within_savepoint("hw_projector_load_if_names", fn ->
+        from(i in Interface,
+          where:
+            i.device_id in ^device_uids and not is_nil(i.if_index) and not is_nil(i.if_name) and
+              i.if_name != "",
+          select: {i.device_id, i.if_index, i.if_name}
+        )
+        |> Repo.all()
+        |> Map.new(fn {uid, idx, name} -> {{uid, idx}, name} end)
+      end)
+    end
+  rescue
+    _ -> %{}
   end
 
   defp match_arista_oid(oid) do

@@ -406,4 +406,281 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
     assert_in_delta by_idx["202"].high_alarm, 75.0, 0.001
     assert by_idx["202"].status == "warning"
   end
+
+  test "does not double-scale normalized periodic Juniper DOM gauges and resolves canonical if_name" do
+    rows = [
+      %{
+        device_id: "sr:jnx-leaf-01",
+        metric_name: "transceiver.rx_power_dbm",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.512", "raw_value" => "-6.5"}
+      },
+      %{
+        device_id: "sr:jnx-leaf-01",
+        metric_name: "transceiver.bias_ma",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.6.512", "raw_value" => "15"}
+      },
+      %{
+        device_id: "sr:jnx-leaf-01",
+        metric_name: "transceiver.tx_power_dbm",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.7.512", "raw_value" => "-2.1"}
+      },
+      %{
+        device_id: "sr:jnx-leaf-01",
+        metric_name: "transceiver.voltage_v",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.2636.3.60.1.1.1.1.25.512", "raw_value" => "3.31"}
+      }
+    ]
+
+    proj =
+      HardwareTelemetryProjector.build_projections(rows,
+        if_names: %{{"sr:jnx-leaf-01", 512} => "xe-0/0/1"}
+      )
+
+    assert [tx] = proj.transceivers
+    assert tx.if_name == "xe-0/0/1"
+    assert tx.if_index == 512
+    assert_in_delta tx.rx_power_dbm, -6.5, 0.001
+    assert_in_delta tx.bias_ma, 15.0, 0.001
+    assert_in_delta tx.tx_power_dbm, -2.1, 0.001
+    assert_in_delta tx.voltage_v, 3.31, 0.001
+  end
+
+  test "reconstructs partial periodic SNMP sensor, entity, and Arista updates from persisted facts" do
+    persisted = [
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.1", "raw_value" => "Chassis"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.5.1", "raw_value" => "3"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.16.1", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.1.102", "raw_value" => "8"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.2.102", "raw_value" => "9"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.3.102", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.4.102", "raw_value" => "315"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.5.102", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", "raw_value" => "TCAM"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: ~U[2026-12-31 11:55:00Z],
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", "raw_value" => "10000"}
+      }
+    ]
+
+    # Only changed OIDs arrive in the partial poll
+    incoming = [
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.99.1.1.1.4.102", "raw_value" => "320"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.4.1", "raw_value" => "250"}
+      }
+    ]
+
+    proj = HardwareTelemetryProjector.build_projections(incoming, persisted_facts: persisted)
+    assert proj.entities == []
+    assert [%{sensor_index: "102", sensor_class: "temperature", value: 32.0, status: "ok"}] =
+             proj.sensors
+
+    assert [%{resource_key: "arista_hw_1", name: "TCAM", used: 250.0, limit_value: 10_000.0}] =
+             proj.resources
+  end
+
+  test "projects gNMI transceiver metadata, OpenConfig platform telemetry, and Cisco periodic optical DOM" do
+    rows = [
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.form_factor",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "raw_value" => "QSFP28"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.vendor",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "raw_value" => "SyntheticOptics"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.part_number",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "raw_value" => "QSFP-100G-LR4"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.transceiver.serial_number",
+          "data_type" => "gnmi_transceiver",
+          "component" => "Ethernet1/1",
+          "raw_value" => "SYN-GNMI-001"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.platform.component.type",
+          "data_type" => "gnmi_platform",
+          "component" => "FanTray1",
+          "raw_value" => "OPENCONFIG_HARDWARE_COMPONENT:FAN"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.platform.fan.speed",
+          "data_type" => "gnmi_platform",
+          "component" => "FanTray1",
+          "raw_value" => "6200"
+        }
+      },
+      %{
+        device_id: "sr:gnmi-leaf-01",
+        timestamp: @ts,
+        metadata: %{
+          "oid" => "gnmi.platform.cpu.utilization",
+          "data_type" => "gnmi_platform",
+          "component" => "Supervisor0",
+          "raw_value" => "31.5"
+        }
+      },
+      # Periodic Cisco optical sensor correlated via ENTITY-MIB
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.100", "raw_value" => "TenGigabitEthernet1/0/1"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.5.100", "raw_value" => "10"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.101", "raw_value" => "SFP+-10G-LR"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.4.101", "raw_value" => "100"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.5.101", "raw_value" => "9"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.11.101", "raw_value" => "SYN-CISCO-99"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.7.102", "raw_value" => "Te1/0/1 RX Power"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.2.1.47.1.1.1.1.4.102", "raw_value" => "101"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.1.102", "raw_value" => "14"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.2.102", "raw_value" => "9"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.3.102", "raw_value" => "1"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.4.102", "raw_value" => "-74"}
+      },
+      %{
+        device_id: "sr:cisco-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.5.102", "raw_value" => "1"}
+      }
+    ]
+
+    proj = HardwareTelemetryProjector.build_projections(rows)
+    tx_by_dev = Map.new(proj.transceivers, &{&1.device_uid, &1})
+
+    assert tx_by_dev["sr:gnmi-leaf-01"].form_factor == "QSFP28"
+    assert tx_by_dev["sr:gnmi-leaf-01"].vendor == "SyntheticOptics"
+    assert tx_by_dev["sr:gnmi-leaf-01"].part_number == "QSFP-100G-LR4"
+    assert tx_by_dev["sr:gnmi-leaf-01"].serial_number == "SYN-GNMI-001"
+
+    assert tx_by_dev["sr:cisco-01"].if_name == "TenGigabitEthernet1/0/1"
+    assert tx_by_dev["sr:cisco-01"].form_factor == "SFP+"
+    assert tx_by_dev["sr:cisco-01"].serial_number == "SYN-CISCO-99"
+    assert_in_delta tx_by_dev["sr:cisco-01"].rx_power_dbm, -7.4, 0.001
+
+    assert Enum.any?(proj.entities, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.entity_class == "fan"))
+    assert Enum.any?(proj.sensors, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.sensor_class == "fan" and &1.value == 6200.0))
+    assert Enum.any?(proj.resources, &(&1.device_uid == "sr:gnmi-leaf-01" and &1.category == "cpu" and &1.utilization_pct == 31.5))
+  end
 end

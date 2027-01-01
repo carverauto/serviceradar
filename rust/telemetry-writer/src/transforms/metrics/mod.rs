@@ -509,7 +509,9 @@ fn emit_metrics(
                     .unwrap_or(0);
             }
             let opt_if_index = (if_index > 0).then_some(if_index);
-            let text = !point_meta.as_slice().is_empty() && point_meta.get("non_numeric") == "true";
+            let text = (!point_meta.as_slice().is_empty()
+                && point_meta.get("non_numeric") == "true")
+                || (env.is_gnmi && raw_type == 5);
             let interface = !text
                 && host
                 && metric_name == "network.bytes_recv"
@@ -534,7 +536,10 @@ fn emit_metrics(
                 .all(|s| s.is_empty());
             let gnmi_transceiver =
                 env.is_gnmi && !device.is_empty() && metric_name.starts_with("gnmi.transceiver.");
-            if (!env.is_gnmi && (interface || !snmp_meta.oid.is_empty())) || gnmi_transceiver {
+            let gnmi_platform =
+                env.is_gnmi && !device.is_empty() && metric_name.starts_with("gnmi.platform.");
+            let gnmi_state = gnmi_transceiver || gnmi_platform;
+            if (!env.is_gnmi && (interface || !snmp_meta.oid.is_empty())) || gnmi_state {
                 let before = outputs.state_inputs.len();
                 let mut number = wire::StackStr::<384>::new();
                 let raw = if raw_value.is_empty() && !text {
@@ -544,7 +549,7 @@ fn emit_metrics(
                 } else {
                     raw_value
                 };
-                let effective_snmp_meta = if gnmi_transceiver {
+                let effective_snmp_meta = if gnmi_state {
                     let comp = merged.get("component");
                     let iface_attr = merged.get("interface");
                     let idx = if !iface_attr.is_empty() {
@@ -556,7 +561,11 @@ fn emit_metrics(
                         oid: metric_name,
                         oid_index: idx,
                         oid_name: metric_name,
-                        data_type: "gnmi_transceiver",
+                        data_type: if gnmi_transceiver {
+                            "gnmi_transceiver"
+                        } else {
+                            "gnmi_platform"
+                        },
                         snmp_profile_id: "",
                         plugin_package_id: "",
                     }

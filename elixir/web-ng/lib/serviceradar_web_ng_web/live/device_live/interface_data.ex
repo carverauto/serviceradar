@@ -102,14 +102,23 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
             iface
           else
             tx =
-              Map.get(by_name, Map.get(iface, "if_name")) ||
+              pick_fresher_transceiver(
+                Map.get(by_name, Map.get(iface, "if_name")),
                 Map.get(by_index, Map.get(iface, "if_index"))
+              )
 
             if is_map(tx), do: Map.put(iface, "transceiver", tx), else: iface
           end
         end)
       end
     end
+  end
+
+  defp pick_fresher_transceiver(nil, b), do: b
+  defp pick_fresher_transceiver(a, nil), do: a
+
+  defp pick_fresher_transceiver(a, b) do
+    if (b["last_observed_at"] || "") > (a["last_observed_at"] || ""), do: b, else: a
   end
 
   def has_interfaces?(srql_module, device_uid, scope) do

@@ -1726,19 +1726,19 @@ func TestBuildSNMPDrainedResultsNormalizesJuniperDOMReadings(t *testing.T) {
 	observedAt := time.Date(2026, 12, 31, 18, 0, 0, 0, time.UTC)
 	metrics := map[string][]snmpchecker.DataPoint{
 		"juniper-leaf|jnxDomCurrentRxLaserPower::index:512": {
-			{OIDName: "jnxDomCurrentRxLaserPower::index:512", OIDIndex: "512", Value: -6.5, RawValue: int64(-650), Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.01},
+			{OIDName: "jnxDomCurrentRxLaserPower::index:512", OIDIndex: "512", Value: -6.5, RawValue: nil, Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.01},
 		},
 		"juniper-leaf|jnxDomCurrentTxLaserBiasCurrent::index:512": {
-			{OIDName: "jnxDomCurrentTxLaserBiasCurrent::index:512", OIDIndex: "512", Value: 15.0, RawValue: int64(15000), Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.001},
+			{OIDName: "jnxDomCurrentTxLaserBiasCurrent::index:512", OIDIndex: "512", Value: 15.0, RawValue: nil, Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.001},
 		},
 		"juniper-leaf|jnxDomCurrentTxLaserOutputPower::index:512": {
-			{OIDName: "jnxDomCurrentTxLaserOutputPower::index:512", OIDIndex: "512", Value: -2.1, RawValue: int64(-210), Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.01},
+			{OIDName: "jnxDomCurrentTxLaserOutputPower::index:512", OIDIndex: "512", Value: -2.1, RawValue: nil, Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.01},
 		},
 		"juniper-leaf|jnxDomCurrentModuleTemperature::index:512": {
-			{OIDName: "jnxDomCurrentModuleTemperature::index:512", OIDIndex: "512", Value: 34.0, RawValue: int64(34), Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 1.0},
+			{OIDName: "jnxDomCurrentModuleTemperature::index:512", OIDIndex: "512", Value: 34.0, RawValue: nil, Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 1.0},
 		},
 		"juniper-leaf|jnxDomCurrentModuleVoltage::index:512": {
-			{OIDName: "jnxDomCurrentModuleVoltage::index:512", OIDIndex: "512", Value: 3.31, RawValue: int64(3310), Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.001},
+			{OIDName: "jnxDomCurrentModuleVoltage::index:512", OIDIndex: "512", Value: 3.31, RawValue: nil, Timestamp: observedAt, DataType: snmpchecker.TypeGauge, Scale: 0.001},
 		},
 	}
 
@@ -1753,6 +1753,9 @@ func TestBuildSNMPDrainedResultsNormalizesJuniperDOMReadings(t *testing.T) {
 	rx, ok := byMetric["transceiver.rx_power_dbm"]
 	require.True(t, ok, "expected canonical transceiver.rx_power_dbm metric")
 	require.Equal(t, "dBm", rx.Unit)
+	require.InDelta(t, -6.5, rx.Value, 0.0001)
+	require.Equal(t, 1.0, rx.Scale)
+	require.Nil(t, rx.RawValue)
 	require.NotNil(t, rx.IfIndex)
 	require.Equal(t, 512, *rx.IfIndex)
 	require.Equal(t, "ifindex:512", rx.InterfaceUID)
@@ -1760,8 +1763,23 @@ func TestBuildSNMPDrainedResultsNormalizesJuniperDOMReadings(t *testing.T) {
 
 	require.Contains(t, byMetric, "transceiver.bias_ma")
 	require.Equal(t, "mA", byMetric["transceiver.bias_ma"].Unit)
+	require.InDelta(t, 15.0, byMetric["transceiver.bias_ma"].Value, 0.0001)
+	require.Equal(t, 1.0, byMetric["transceiver.bias_ma"].Scale)
 	require.Contains(t, byMetric, "transceiver.tx_power_dbm")
+	require.InDelta(t, -2.1, byMetric["transceiver.tx_power_dbm"].Value, 0.0001)
 	require.Contains(t, byMetric, "transceiver.temp_c")
 	require.Contains(t, byMetric, "transceiver.voltage_v")
 	require.Equal(t, "V", byMetric["transceiver.voltage_v"].Unit)
+	require.InDelta(t, 3.31, byMetric["transceiver.voltage_v"].Value, 0.0001)
+
+	batch, err := buildSNMPMetricBatch(results, metricEnvelopeContext{AgentID: "agent-1", Partition: "default"})
+	require.NoError(t, err)
+	rawByName := make(map[string]string, len(batch.Metrics))
+	for _, m := range batch.Metrics {
+		rawByName[m.Name] = m.Points[0].RawValue
+	}
+	require.Equal(t, "-6.5", rawByName["transceiver.rx_power_dbm"])
+	require.Equal(t, "15", rawByName["transceiver.bias_ma"])
+	require.Equal(t, "-2.1", rawByName["transceiver.tx_power_dbm"])
+	require.Equal(t, "3.31", rawByName["transceiver.voltage_v"])
 }

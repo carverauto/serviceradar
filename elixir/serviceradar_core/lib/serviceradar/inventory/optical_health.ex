@@ -246,19 +246,14 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
         nil
 
       _ ->
-        with_margins = Enum.filter(candidates, &is_number(&1[margin_key]))
+        Enum.min_by(candidates, fn lane ->
+          rank = -Map.get(@health_rank, lane[health_key], 0)
 
-        case with_margins do
-          [_ | _] ->
-            Enum.min_by(with_margins, fn lane ->
-              {lane[margin_key], -Map.get(@health_rank, lane[health_key], 0)}
-            end)
-
-          [] ->
-            Enum.min_by(candidates, fn lane ->
-              {-Map.get(@health_rank, lane[health_key], 0), lane[power_key]}
-            end)
-        end
+          case lane[margin_key] do
+            margin when is_number(margin) -> {rank, 0, margin, lane[power_key]}
+            _ -> {rank, 1, lane[power_key], lane[power_key]}
+          end
+        end)
     end
   end
 
@@ -294,11 +289,17 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
       end
 
     margin =
-      case {low_margin, high_margin} do
-        {nil, nil} -> nil
-        {l, nil} -> l
-        {nil, h} -> h
-        {l, h} -> min(l, h)
+      cond do
+        low_alarm_hit? and high_alarm_hit? -> min(low_margin, high_margin)
+        low_alarm_hit? -> low_margin
+        high_alarm_hit? -> high_margin
+        low_warn_hit? and high_warn_hit? -> min(low_margin, high_margin)
+        low_warn_hit? -> low_margin
+        high_warn_hit? -> high_margin
+        is_number(low_margin) and is_number(high_margin) -> min(low_margin, high_margin)
+        is_number(low_margin) -> low_margin
+        is_number(high_margin) -> high_margin
+        true -> nil
       end
 
     low_flag =

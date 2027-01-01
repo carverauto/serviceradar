@@ -700,6 +700,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       |> preserve_virtualization_guests(supplemental_assigns, refresh?)
       |> then(&preserve_loaded_interfaces(socket, &1, refresh?))
       |> then(&preserve_loaded_flows(socket, &1, refresh?))
+      |> then(&preserve_loaded_hardware(socket, &1, refresh?))
 
     socket =
       socket
@@ -800,6 +801,32 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     supplemental_assigns
   end
 
+  defp preserve_loaded_hardware(socket, supplemental_assigns, true = _refresh?) do
+    supplemental_assigns =
+      if Map.get(socket.assigns, :has_hardware_health, false) and
+           not Map.get(supplemental_assigns, :has_hardware_health, false) do
+        supplemental_assigns
+        |> Map.put(:has_hardware_health, true)
+        |> Map.put(:hardware_sensors, Map.get(socket.assigns, :hardware_sensors, []))
+        |> Map.put(:hardware_resources, Map.get(socket.assigns, :hardware_resources, []))
+      else
+        supplemental_assigns
+      end
+
+    if Map.get(socket.assigns, :has_hardware_inventory, false) and
+         not Map.get(supplemental_assigns, :has_hardware_inventory, false) do
+      supplemental_assigns
+      |> Map.put(:has_hardware_inventory, true)
+      |> Map.put(:hardware_entities, Map.get(socket.assigns, :hardware_entities, []))
+    else
+      supplemental_assigns
+    end
+  end
+
+  defp preserve_loaded_hardware(_socket, supplemental_assigns, false = _refresh?) do
+    supplemental_assigns
+  end
+
   defp pop_details_meta(assigns) do
     requested_tab = Map.get(assigns, :__requested_tab__, "details")
     device_row = Map.get(assigns, :__device_row__)
@@ -839,7 +866,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
         Map.get(supp, :has_logs, false),
         Map.get(supp, :has_mtr, false),
         Map.get(supp, :has_virtualization_guests, false),
-        Map.get(supp, :has_snmp_traps, false)
+        Map.get(supp, :has_snmp_traps, false),
+        supp
       )
       |> DeviceTabRuntime.authorize_active_tab(device_row, scope)
 

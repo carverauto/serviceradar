@@ -447,6 +447,42 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       assert health_html =~ "Unavailable (--/10000 entries)"
       assert health_html =~ "bg-sr-muted/40"
       assert health_html =~ "Inlet Temp"
+
+      mem_grid_html =
+        render_component(&HardwareHealthComponents.per_module_memory_grid/1,
+          modules: [
+            %{label: "Routing Engine 0 Memory", current_pct: 52.0, series: [48.0, 50.0, 52.0]}
+          ]
+        )
+
+      assert mem_grid_html =~ "Routing Engine 0 Memory"
+      assert mem_grid_html =~ "52.0%"
+      assert mem_grid_html =~ "<polyline"
+    end
+  end
+
+  describe "DeviceTabRuntime hardware tab resolution" do
+    test "retains health and hardware_inventory tabs when supplemental flags are supplied" do
+      alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
+
+      supp = %{has_hardware_health: true, has_hardware_inventory: true}
+
+      assert DeviceTabRuntime.resolve_active_tab("health", false, false, false, false, false, false, supp) ==
+               "health"
+
+      assert DeviceTabRuntime.resolve_active_tab(
+               "hardware_inventory",
+               false,
+               false,
+               false,
+               false,
+               false,
+               false,
+               supp
+             ) == "hardware_inventory"
+
+      assert DeviceTabRuntime.resolve_active_tab("health", false, false, false, false, false, false, %{}) ==
+               "details"
     end
   end
 end

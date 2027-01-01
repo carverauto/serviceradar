@@ -180,6 +180,38 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
     """
   end
 
+  attr(:modules, :list, default: [])
+
+  def per_module_memory_grid(assigns) do
+    ~H"""
+    <div
+      :if={@modules != []}
+      id="device-per-module-memory-grid"
+      class="rounded-sr-panel border border-sr-line bg-sr-surface p-4 space-y-3"
+    >
+      <h3 class="text-sm font-semibold text-sr-ink">Per-Module Memory Utilization</h3>
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+        <div
+          :for={mod <- @modules}
+          class="rounded border border-sr-line bg-sr-canvas p-2 space-y-1"
+        >
+          <div class="flex items-center justify-between gap-2 text-[10px] font-mono">
+            <span class="truncate text-sr-muted" title={mod.label}>{mod.label}</span>
+            <span class="text-sr-ink">{mod.current_pct}%</span>
+          </div>
+          <OpticalComponents.sparkline
+            points={mod.series}
+            width={72}
+            height={20}
+            stroke_class="stroke-amber-400"
+            label={"Memory sparkline for #{mod.label}"}
+          />
+        </div>
+      </div>
+    </div>
+    """
+  end
+
   attr(:used_pct, :any, default: 0)
   attr(:buffers_pct, :any, default: 0)
   attr(:cached_pct, :any, default: 0)

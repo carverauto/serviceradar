@@ -108,7 +108,7 @@ fn draw_finite_double(tc: &TestCase, non_neg: bool) -> f64 {
     }
 }
 
-fn draw_sample_value(tc: &TestCase, spec: ValueTypeSpec) -> SampleValue {
+fn draw_sample_value(tc: &TestCase, spec: ValueTypeSpec) -> SampleValue<'static> {
     match spec {
         ValueTypeSpec::Uint64 => match tc.draw(gs::integers::<u8>().max_value(3)) {
             0 => SampleValue::Uint64(0),
@@ -122,6 +122,12 @@ fn draw_sample_value(tc: &TestCase, spec: ValueTypeSpec) -> SampleValue {
             let v = draw_finite_double(tc, true);
             SampleValue::Double(if v == 0.0 { 0.0 } else { v })
         }
+        ValueTypeSpec::Text => match tc.draw(gs::integers::<u8>().max_value(3)) {
+            0 => SampleValue::Text("QSFP28"),
+            1 => SampleValue::Text("SyntheticOptics"),
+            2 => SampleValue::Text("QSFP-100G-LR4"),
+            _ => SampleValue::Text("SYN-GNMI-001"),
+        },
     }
 }
 
@@ -130,7 +136,7 @@ fn build_valid_batch(
     collector: &str,
     device: &str,
     id: MetricId,
-    val: SampleValue,
+    val: SampleValue<'_>,
     ts_ns: u64,
 ) -> (String, Vec<u8>) {
     let route = Route::new(partition, collector, device).expect("valid route");
@@ -191,7 +197,8 @@ fn accepts_every_valid_gnmi_collector_batch_across_all_27_metric_ids(tc: TestCas
         "valid batch rejected for {:?} (val={val:?}): {outcome:?}",
         id
     );
-    assert_eq!(row_count, 1);
+    let expected_rows = usize::from(id.def().value_spec != ValueTypeSpec::Text);
+    assert_eq!(row_count, expected_rows);
 }
 
 #[hegel::test]
@@ -238,7 +245,11 @@ fn all_27_metric_ids_round_trip_in_one_batch(tc: TestCase) {
     assert_eq!(n, MetricId::COUNT);
     let (outcome, row_count) = run_writer(route.subject(), &out);
     assert_eq!(outcome, TransformOutcome::Stored);
-    assert_eq!(row_count, MetricId::COUNT);
+    let expected_numeric = MetricId::ALL
+        .iter()
+        .filter(|id| id.def().value_spec != ValueTypeSpec::Text)
+        .count();
+    assert_eq!(row_count, expected_numeric);
 }
 
 fn valid_mtu_batch() -> MetricBatch {

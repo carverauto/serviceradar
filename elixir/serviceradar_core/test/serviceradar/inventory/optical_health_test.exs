@@ -123,6 +123,26 @@ defmodule ServiceRadar.Inventory.OpticalHealthTest do
       assert eval.tx_high_margin == true
     end
 
+    test "ranks severity before margin when selecting worst RX and TX lanes" do
+      eval =
+        @thresholds
+        |> Map.merge(%{
+          lane_readings: [
+            # RX warn=-18, alarm=-21: -20.9 is warning (-2.9 dB), -21.1 is alert (-0.1 dB)
+            # TX warn=-6, alarm=-8: -7.9 is warning (-1.9 dB), -8.1 is alert (-0.1 dB)
+            %{lane: 1, rx_power_dbm: -20.9, tx_power_dbm: -7.9},
+            %{lane: 2, rx_power_dbm: -21.1, tx_power_dbm: -8.1}
+          ]
+        })
+        |> OpticalHealth.evaluate()
+
+      assert eval.health == "alert"
+      assert_in_delta eval.rx_power_dbm, -21.1, 0.0001
+      assert_in_delta eval.rx_margin_db, -0.1, 0.0001
+      assert_in_delta eval.tx_power_dbm, -8.1, 0.0001
+      assert_in_delta eval.tx_margin_db, -0.1, 0.0001
+    end
+
     test "preserves float precision before strict <3 dB comparison" do
       below_3 =
         @thresholds
