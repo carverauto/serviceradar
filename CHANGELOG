@@ -1,3 +1,43 @@
+# ServiceRadar v1.16.13
+
+This patch release fixes the Kubernetes Service/Container port name length for
+the `web-ng` collector enrollment mTLS listener (`collector-tls`, <= 15 chars)
+so enrolled Kubernetes collectors roll cleanly, switches runtime SQL UUIDv7
+generation to native PostgreSQL 18 `uuidv7()`, derives `uptime_seconds` and
+`last_reboot_at` from SNMP mapper `metadata["uptime"]` timeticks, evicts stale
+bare `mdns-service-*` classification metadata on routers and mDNS reflectors,
+prevents incomplete SNMP walks from clearing hardware alarms, and adds Chasm
+Network Configuration Management v2 plus accounting/NOC performance refactors.
+
+## Highlights since v1.16.12
+
+- **Kubernetes collector enrollment port name and native PG 18 `uuidv7()`:**
+  Rename the `web-ng` internal mTLS enrollment port from `collector-enroll`
+  (16 chars, exceeding Kubernetes' 15-char `IANA_SVC_NAME` limit) to
+  `collector-tls` (13 chars), and replace 4 runtime SQL `platform.uuid_generate_v7()`
+  calls with built-in PostgreSQL 18 `uuidv7()` (`pg_catalog.uuidv7()`) (#8385).
+- **SNMP metadata uptime and last-reboot fallback:** Add
+  `OpticalHealth.uptime_seconds_from_metadata/1` (handling SNMP `TimeTicks`
+  centiseconds while preserving seconds for `mikrotik-api`) and wire fallback
+  into `Sync.Normalize` and `HardwareQueries.load_device_uptime/2` so the
+  Device `UPTIME & LAST REBOOT` card populates for all SNMP-mapped devices
+  (#8387).
+- **Self-healing eviction of stale bare mDNS classifications:** Evict stale
+  `mdns-service-*` `device_class`, `classification_chain`, `classification_evidence`,
+  and `classification_pack_version` metadata in both `Sync.Enrichment` and
+  `DeviceWrites` `ON CONFLICT` upserts whenever a device is an infrastructure
+  device (`Router`, `Switch`, `Firewall`, `Access Point`) or mDNS reflector,
+  preserving genuine non-reflector printers (#8386).
+- **SNMP hardware alarm preservation:** Prevent incomplete SNMP walks from
+  clearing existing hardware alarms (#8375).
+- **Chasm Network Configuration Management v2 and accounting/NOC refactors:**
+  Ship Chasm NCM v2 (#8365) and modularized accounting/NOC power performance
+  improvements (#8381).
+- **Telemetry writer and UUIDv7 engineering docs:** Mandate
+  `rust/telemetry-writer` and RFC 9562 UUIDv7 (including security/token and
+  mixed-epoch cursor guardrails) in `AGENTS.md`, skills, and architecture/data
+  pipeline docs (#8377, #8378).
+
 # ServiceRadar v1.16.12
 
 This patch release enables attested Kubernetes collector enrollment by default
