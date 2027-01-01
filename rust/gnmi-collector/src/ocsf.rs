@@ -6,7 +6,7 @@
 //! Emits:
 //! - Class `6007` (`category_uid: 6`) for unary `Capabilities` probe results
 //! - Class `1008` (`category_uid: 1`) for collector lifecycle, gap/fault events, and WJH hardware drops
-//! - Class `4001` (`category_uid: 4`) for `ON_CHANGE` link (`oper-status`) and BGP (`session-state`) transitions.
+//! - Class `4001` (`category_uid: 4`) for `ON_CHANGE` link and routing transitions.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

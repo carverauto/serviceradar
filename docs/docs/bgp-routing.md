@@ -43,11 +43,9 @@ Network Devices     Flow Collector         NATS JetStream       EventWriter     
      v9/IPFIX)                                                                       └─ bgp_routing_info (CNPG)
 ```
 
-The BGP data model is **protocol-agnostic**. BGP data is collected from:
-- NetFlow v9 (Cisco, Juniper)
-- IPFIX (RFC 7012)
-- sFlow
-- BMP (BGP Monitoring Protocol) — see [BMP Ingest](#bmp-ingest) below
+Flow records can carry BGP attributes in NetFlow v9, IPFIX and sFlow.
+For peer state sources and selection, see [Routing control plane](#routing-control-plane).
+For the BMP collector's delivery path, see [BMP Ingest](#bmp-ingest).
 
 ## BMP Ingest
 
