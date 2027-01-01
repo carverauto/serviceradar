@@ -55,7 +55,14 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     Repo.query!("CREATE SCHEMA platform")
 
-    versions = [20_260_506_143_000, 20_260_919_130_000, 20_260_919_130_100, 20_261_226_010_000, 20_261_231_150_000]
+    versions = [
+      20_260_123_205_147,
+      20_260_506_143_000,
+      20_260_919_130_000,
+      20_260_919_130_100,
+      20_261_226_010_000,
+      20_261_231_150_000
+    ]
 
     for version <- versions do
       [path] = Path.wildcard("../serviceradar_core/priv/repo/migrations/#{version}_*.exs")
@@ -389,10 +396,30 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert {:ok, exec, targets} = Orchestrator.launch_execution(attrs, devices, actor: Ncm.scope_actor(operator))
     assert exec.state == :awaiting_approval
+
+    {:ok, _} = Application.ensure_all_started(:oban)
+
+    start_supervised!(
+      {Oban, repo: Repo, prefix: "platform", queues: false, plugins: false, peer: false, notifier: Oban.Notifiers.PG}
+    )
+
+    # A cron tick has no caller. It must still find the due canary and park it until approval.
+    trigger = AshOban.Info.oban_trigger(NcmExecutionTarget, :advance_due_ncm_targets)
+    assert :ok = trigger.scheduler.perform(%Oban.Job{args: %{}})
+    assert %{failure: 0} = Oban.drain_queue(queue: :edge, with_safety: false)
+
+    for target <- targets do
+      assert %DateTime{} = target.next_run_at
+
+      assert {:ok, %{state: :pending, next_run_at: nil}} =
+               NcmExecutionTarget.get_by_id(target.id, actor: SystemActor.system(:test))
+    end
+
     assert {:error, :forbidden} = Ncm.approve_execution(operator, exec.id)
     assert {:ok, active} = Ncm.approve_execution(approver, exec.id)
     assert %DateTime{} = initial_started_at = active.started_at
-    assert [%{is_canary: true} = canary] = Orchestrator.eligible_targets(targets, active)
+    assert {:ok, awakened} = NcmExecutionTarget.list_for_execution(exec.id, actor: SystemActor.system(:test))
+    assert [%{is_canary: true, next_run_at: %DateTime{}} = canary] = Orchestrator.eligible_targets(awakened, active)
 
     assert {:ok, executing_target} =
              NcmExecutionTarget.begin_executing(canary, %{return_id: "ncm-started-at-check", attempt_count: 1},
@@ -443,6 +470,8 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
                %{name: "mixed-case-pack", vendor_syntaxes: ["CISCO_IOS"], rules: []},
                actor: Ncm.scope_actor(approver)
              )
+
+    on_exit(fn -> Ash.destroy!(pack, actor: SystemActor.system(:test)) end)
 
     assert pack.vendor_syntaxes == ["cisco_ios"]
 

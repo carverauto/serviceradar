@@ -17,8 +17,10 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     extensions: [AshStateMachine, AshOban],
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
+  @resume_actor SystemActor.system(:ncm_orchestrator)
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
 
   @summary_fields [
@@ -81,6 +83,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     triggers do
       trigger :advance_due_ncm_targets do
         queue :edge
+        default_actor @resume_actor
         scheduler_priority 0
         worker_priority 0
         extra_args &ServiceRadar.Oban.AshObanQueueResolver.job_meta/1

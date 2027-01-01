@@ -41,5 +41,10 @@ requires `ncm.configs.restore`.
 Restores require `ncm.configs.restore`. Only Junos brace-format configurations
 support full replacement with `load override terminal`. Junos `set` exports,
 vendors requiring staged file replacement, and RouterOS cannot be restored
-through this add-on. The compressed, encoded backup and command metadata
-must fit together in one return message.
+through this add-on.
+
+The uncompressed backup can be at most 4 MiB. The compressed, Base64-encoded
+backup, sealed credentials, and command metadata must fit together in one
+return message. With rollback on failure enabled, Core checks the complete
+rollback command after the pre-change backup. If it exceeds the message
+limit, Core stops the script for that device before applying any changes.
