@@ -44,9 +44,11 @@ flowchart LR
 ```
 
 Core keeps current routing and switching inventory in CNPG and tracks BFD flap
-windows during snapshot ingest. Routing metrics flow as `MetricBatch` protobufs
-on `metrics.routing.{bgp,igp,bfd}`, and routing state-change OCSF events flow as
-JSON on `events.ocsf.routing.v1`; the Rust telemetry writer persists both to
+windows during snapshot ingest. Core publishes `MetricBatch` protobufs on
+`metrics.routing.{bgp,igp,bfd}`. The `routing.bgp.updates_in` and
+`routing.bgp.updates_out` metrics are cumulative monotonic 64-bit sums.
+Core publishes routing state changes as OCSF class 4001 JSON on
+`events.ocsf.routing.v1`. The Rust telemetry writer persists both to
 StarRocks when enabled or CNPG otherwise.
 
 Syslog arrives as OTLP protobuf. Trapd sends zstd-compressed OTLP protobuf

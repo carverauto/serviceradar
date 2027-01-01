@@ -502,11 +502,14 @@ sessions. The top-level `summary` still covers the fleet. Its `totals` and
 samples and `flaps` counts recorded state transitions over the last hour,
 24 hours and seven days. One session can contribute many samples.
 Each session in `data` includes a `timeline` with the same counters for
-that session over `1h`, `24h` and `7d`.
+that session over `1h`, `24h` and `7d`. Sessions are identified by
+`device_uid`, `vrf`, `local_ip`, `remote_ip` and `interface_name`.
 
 Both [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer)
 paths accept `cidr` for a single prefix. Without `cidr`, `limit` and `offset`
-page through distinct networks after normalization. Host details are bounded,
+page through distinct networks after normalization. In either mode, `q`
+matches the network CIDR or an IP or MAC in its ARP/NDP entries before
+pagination, including entries for assigned addresses. Host details are bounded,
 so the utilization counts can exceed the number of hosts listed.
 Routing peers contribute to utilization and `routing_count` even when
 `routing_entries` is empty. Viewing peer details also requires the routing

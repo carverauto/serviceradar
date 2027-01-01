@@ -592,7 +592,7 @@ fields; using a field that the entity does not support returns an
 | `stp_ports` | | Spanning tree port state. Requires `devices.view`. |
 | `arp_entries` | | IPv4 ARP and IPv6 neighbor mappings. Requires `devices.view`. |
 | `fdb_entries` | | MAC forwarding entries by VLAN and port. Requires `devices.view`. |
-| `subnets` | | Interface prefixes from each device's latest configuration revision. For utilization, see [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer). Requires `devices.view`. |
+| `subnets` | | One row per distinct nonempty prefix on each interface in the device's latest configuration revision. A dual-stack interface has separate IPv4 and IPv6 `cidr` rows. For utilization, see [Subnet Explorer](./discovery.md#switching-inventory-and-subnet-explorer). Requires `devices.view`. |
 | `horizon_outages` | | Horizon internet outages (`serviceradar.horizon_outages`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_bgp` | | Horizon BGP anomalies and watchlist events (`serviceradar.horizon_bgp_events`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |
 | `horizon_zombies` | | Horizon BGP zombie route episodes (`serviceradar.horizon_bgp_zombies`). StarRocks-only (`:starrocks_required` when StarRocks is disabled). Row listing only. Requires `observability.events.view`. |

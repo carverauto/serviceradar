@@ -419,8 +419,8 @@ plus jitter.
 The **Routing Control Plane** preset (`routing_control_plane`) subscribes to
 OpenConfig `ON_CHANGE` state transitions for BGP (`session-state`), IS-IS
 (`adjacency-state`), OSPFv2 (`adjacency-state`), and BFD (`session-state`),
-alongside sampled `gnmi.routing.bgp.*` prefix (`prefixes_received`,
-`prefixes_sent`) and UPDATE (`updates_received`, `updates_sent`) counters.
+alongside sampled `gnmi.routing.bgp.*` prefix gauges (`prefixes_received`,
+`prefixes_sent`) and cumulative UPDATE counters (`updates_received`, `updates_sent`).
 
 Built-in presets cover **NVIDIA Spectrum-X / Cumulus Linux / NVOS**,
 **Arista EOS**, **Nokia SR Linux**, and **SONiC**, supporting mixed `SAMPLE`
@@ -472,7 +472,7 @@ operational events while aligning both with OpenTelemetry and OCSF v1.7.0:
 
 ### OTel-Aligned Binary `MetricBatch`
 
-The collector publishes interface, RoCEv2 QoS, optical, platform and
+The collector publishes interface, RoCEv2 QoS, optical, platform, BGP and
 self-telemetry samples as binary `serviceradar.metric.v1.MetricBatch` payloads to:
 
 ```text
