@@ -70,6 +70,25 @@ func run(args []string) error {
 	switch {
 	case opts.ManagedCertificates != "":
 		return agent.RunManagedCertificateUpdater(ctx, opts.ManagedCertificates, os.Stdin, os.Stdout)
+	case opts.AddonSystemdInstall != "" && opts.AddonSidecarInstall:
+		return fmt.Errorf("%w: --%s and --%s are mutually exclusive", errInvalidUsage, updaterflags.AddonSystemdInstall, updaterflags.AddonSidecarInstall)
+	case opts.AddonSidecarInstall:
+		privileged, err := agent.PrivilegedRootForSetuidInstall(opts.PrivilegedRoot, opts.RuntimeRoot)
+		if err != nil {
+			return err
+		}
+
+		return agent.InstallAddonSidecar(ctx, agent.AddonSidecarInstallRequest{
+			RuntimeRoot:    opts.RuntimeRoot,
+			PrivilegedRoot: privileged,
+			AddonID:        opts.AddonID,
+			Version:        opts.AddonVersion,
+			BinaryName:     opts.AddonBinary,
+			ArtifactPath:   opts.AddonArtifact,
+			ArtifactSHA256: opts.AddonSHA256,
+			Signature:      opts.AddonSignature,
+			Capabilities:   splitCommaList(opts.AddonCapabilities),
+		})
 	case opts.AddonSystemdInstall != "":
 		resources, err := parseAddonResources(opts.AddonSystemdResources)
 		if err != nil {

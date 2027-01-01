@@ -38,11 +38,13 @@ var errSystemdAddonHostUnavailable = errors.New("systemd add-on host unavailable
 
 // systemdAddonHost holds the host paths and operations used by add-on reconciliation.
 type systemdAddonHost struct {
-	runtimeRoot string
-	unitDir     string
-	install     installUnitsFn
-	uninstall   func(context.Context, []string) error
-	activeState func(string) (string, error)
+	runtimeRoot    string
+	privilegedRoot string
+	unitDir        string
+	install        installUnitsFn
+	installSidecar installSidecarFn
+	uninstall      func(context.Context, []string) error
+	activeState    func(string) (string, error)
 	// requireSigned allows only compiled_in, os_package, or pushed_artifact
 	// assignments with both an artifact and a signature, whatever their
 	// supervision model. It is set on every system other than Linux.
@@ -709,6 +711,24 @@ func (p *PushLoop) buildSidecarAddonSpec(
 ) (agentaddon.Spec, bool, addonDeliveryDisposition) {
 	freshlyStaged := delivery == addonDeliveryPushedArtifact && a.GetArtifactObjectKey() != ""
 
+	var requestedCaps []string
+	if freshlyStaged && len(a.GetOsCapabilities()) > 0 {
+		normalized, err := normalizeAddonCapabilities(a.GetOsCapabilities())
+		switch {
+		case errors.Is(err, ErrAddonCapabilityNone):
+			// Treat blank-only entries identically to os_capabilities: [].
+		case err != nil:
+			return p.fallbackSidecarSpec(a, err, addonDeliveryPermanentFailure, now,
+				"Sidecar add-on declares disallowed OS capabilities; not applied")
+		default:
+			requestedCaps = normalized
+			if strings.TrimSpace(a.GetArtifactSignature()) == "" {
+				return p.fallbackSidecarSpec(a, ErrAddonSignatureRequired, addonDeliveryPermanentFailure, now,
+					"Capability-bearing sidecar add-on artifact is unsigned; refusing activation")
+			}
+		}
+	}
+
 	binaryPath, disposition, err := p.deliverAddonArtifact(ctx, a, delivery, now)
 	if err != nil {
 		// Delivery failed or is in backoff. Keep the last-known-good binary and
@@ -738,6 +758,15 @@ func (p *PushLoop) buildSidecarAddonSpec(
 		return agentaddon.Spec{}, false, addonDeliverySucceeded
 	}
 
+	if len(requestedCaps) > 0 {
+		privBinary, privDisposition, privErr := p.ensurePrivilegedSidecarBinary(ctx, a, requestedCaps, now)
+		if privErr != nil {
+			return p.fallbackSidecarSpec(a, privErr, privDisposition, now,
+				"Failed to materialize capability-bearing sidecar add-on via agent-updater")
+		}
+		binaryPath = privBinary
+	}
+
 	spec := agentaddon.Spec{
 		AssignmentID:   a.GetAddonId(),
 		RecordInstance: a.GetAssignmentId(),
@@ -759,6 +788,76 @@ func (p *PushLoop) buildSidecarAddonSpec(
 	}
 
 	return spec, true, addonDeliverySucceeded
+}
+
+func (p *PushLoop) fallbackSidecarSpec(
+	a *proto.AddonAssignmentConfig,
+	err error,
+	disposition addonDeliveryDisposition,
+	now time.Time,
+	msg string,
+) (agentaddon.Spec, bool, addonDeliveryDisposition) {
+	if disposition == addonDeliveryPermanentFailure {
+		if !p.addonDeliveryInBackoff(a, now) {
+			p.recordAddonDeliveryFailure(a, err, now)
+		}
+	} else {
+		p.recordTransientAddonApplyFailure(a, err, now)
+	}
+
+	cached, hit := p.lastGoodAddonSpec(a.GetAddonId())
+	if !hit {
+		p.logSidecarDeliveryFailure(a, err, disposition, msg)
+		return agentaddon.Spec{}, false, disposition
+	}
+
+	p.logSidecarDeliveryFailure(a, err, disposition, msg+"; keeping last-known-good assignment")
+	cached.Capabilities = agentaddon.LimitRecordRelay(cached.Capabilities, a.GetCapabilities())
+	return cached, true, disposition
+}
+
+func (p *PushLoop) ensurePrivilegedSidecarBinary(
+	ctx context.Context,
+	a *proto.AddonAssignmentConfig,
+	normalizedCaps []string,
+	_ time.Time,
+) (string, addonDeliveryDisposition, error) {
+	wantSHA := strings.ToLower(strings.TrimSpace(a.GetArtifactSha256()))
+	version := addonStagedVersion(a, wantSHA)
+	binName := addonBinaryName(a)
+	signature := strings.TrimSpace(a.GetArtifactSignature())
+	privRoot := resolvePrivilegedAddonRoot(p.addonHost.privilegedRoot, p.addonHost.runtimeRoot)
+
+	if resolved, ok := sidecarPrivilegedBinaryCurrent(
+		privRoot, a.GetAddonId(), version, binName, wantSHA, signature, normalizedCaps,
+	); ok {
+		return resolved, addonDeliverySucceeded, nil
+	}
+
+	versionDir := filepath.Join(resolveAddonArtifactRoot(p.addonHost.runtimeRoot), a.GetAddonId(), addonVersionsDir, version)
+	req := AddonSidecarInstallRequest{
+		RuntimeRoot:    p.addonHost.runtimeRoot,
+		PrivilegedRoot: p.addonHost.privilegedRoot,
+		AddonID:        a.GetAddonId(),
+		Version:        version,
+		BinaryName:     binName,
+		ArtifactPath:   StagedAddonArtifactPath(versionDir),
+		ArtifactSHA256: wantSHA,
+		Signature:      signature,
+		Capabilities:   normalizedCaps,
+	}
+
+	install := p.addonHost.installSidecar
+	if install == nil {
+		install = installStagedAddonSidecarViaUpdater
+	}
+
+	resolved, err := install(ctx, req)
+	if err != nil {
+		return "", classifyAddonDeliveryError(err), err
+	}
+
+	return resolved, addonDeliverySucceeded, nil
 }
 
 // addonResourcesFromProto maps the manifest-declared resource limits delivered on

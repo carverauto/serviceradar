@@ -46,6 +46,7 @@ const (
 	AddonSystemdUninstall   = "addon-systemd-uninstall"
 	AddonSystemdResources   = "addon-systemd-resources"
 	AddonSystemdRunTimerNow = "addon-systemd-run-timer-now"
+	AddonSidecarInstall     = "addon-sidecar-install"
 	AddonStateSnapshot      = "addon-state-snapshot"
 
 	AddonVersion        = "addon-version"
@@ -86,6 +87,7 @@ type Options struct {
 	AddonSystemdUninstall   string
 	AddonSystemdResources   string
 	AddonSystemdRunTimerNow bool
+	AddonSidecarInstall     bool
 	AddonStateSnapshot      string
 
 	AddonVersion        string
@@ -108,8 +110,9 @@ func Register(fs *flag.FlagSet) *Options {
 	fs.DurationVar(&o.RollbackDeadline, RollbackDeadline, DefaultRollbackDeadline, "Rollback deadline after activation")
 
 	// Add-on file capabilities are applied only while installing a signature-verified
-	// systemd unit, and only to the root-owned binary that install materializes.
-	fs.StringVar(&o.AddonID, AddonID, "", "Add-on id (systemd install mode)")
+	// systemd unit or privileged agent-sidecar add-on, and only to the root-owned
+	// binary that install materializes.
+	fs.StringVar(&o.AddonID, AddonID, "", "Add-on id (systemd or privileged sidecar install mode)")
 	fs.StringVar(&o.AddonBinary, AddonBinary, "", "Add-on binary filename inside the verified artifact")
 	fs.StringVar(&o.AddonCapabilities, AddonCapabilities, "", "Comma-separated Linux file capabilities to apply to the verified privileged binary (e.g. cap_net_raw,cap_bpf)")
 	fs.StringVar(&o.AddonDevices, AddonDevices, "", "Comma-separated allowlisted devices granted to the enabled unit through a drop-in (e.g. /dev/tpmrm0)")
@@ -121,6 +124,7 @@ func Register(fs *flag.FlagSet) *Options {
 	fs.StringVar(&o.AddonSystemdUninstall, AddonSystemdUninstall, "", "Comma-separated installed unit files to disable + remove")
 	fs.StringVar(&o.AddonSystemdResources, AddonSystemdResources, "", "JSON resource limits applied via a drop-in to the enabled service, or to the service an enabled timer starts (cpu_max_percent, memory_max_bytes, ...)")
 	fs.BoolVar(&o.AddonSystemdRunTimerNow, AddonSystemdRunTimerNow, false, "Reset the prior timer service failure and queue a fresh run of the staged candidate")
+	fs.BoolVar(&o.AddonSidecarInstall, AddonSidecarInstall, false, "Verify, materialize, and apply file capabilities to a pushed-artifact agent-sidecar add-on binary under the privileged root")
 	fs.StringVar(&o.AddonStateSnapshot, AddonStateSnapshot, "", "Previous add-on state snapshot restored before re-enabling the prior unit")
 
 	// Privileged add-on materialization flags (harden-native-addon-privilege-boundary tasks 1.2, 1.3).

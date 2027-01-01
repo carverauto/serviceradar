@@ -107,7 +107,15 @@ func classifyAddonDeliveryError(err error) addonDeliveryDisposition {
 		errors.Is(err, ErrAddonTarballUnsafe),
 		errors.Is(err, ErrAddonTarballTooLarge),
 		errors.Is(err, ErrAddonTarballBinaryMissing),
-		errors.Is(err, ErrAddonRuntimeConfigAmbiguous):
+		errors.Is(err, ErrAddonRuntimeConfigAmbiguous),
+		errors.Is(err, ErrAddonSignatureRequired),
+		errors.Is(err, ErrAddonCapabilityUnsafe),
+		errors.Is(err, ErrAddonCapabilityNone),
+		errors.Is(err, ErrAddonCapabilityBinaryEscape),
+		errors.Is(err, ErrAddonBinaryNotRegular),
+		errors.Is(err, ErrAddonPrivilegedRootUnsafe),
+		errors.Is(err, ErrAgentUpdaterPermanentRefusal),
+		errors.Is(err, errReleaseUpdaterFlagUnsupported):
 		return addonDeliveryPermanentFailure
 	case errors.Is(err, ErrAddonObjectStoreUnavailable):
 		return addonDeliveryTransientFailure
@@ -202,8 +210,23 @@ func addonDeliveryAttemptKey(a *proto.AddonAssignmentConfig) string {
 		addonAssignmentDelivery(a),
 		addonAssignmentConfigSHA256(a.GetConfigJson()),
 		strings.TrimSpace(a.GetSupervision()),
+		addonCapabilitiesKey(a.GetOsCapabilities()),
 		addonDevicesKey(a.GetDevices()),
 	}, "|")
+}
+
+// addonCapabilitiesKey encodes declared OS capabilities canonically so a
+// capability change resets permanent delivery backoff immediately.
+func addonCapabilitiesKey(caps []string) string {
+	normalized := make([]string, 0, len(caps))
+	for _, c := range caps {
+		if trimmed := strings.ToLower(strings.TrimSpace(c)); trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
+	sort.Strings(normalized)
+	encoded, _ := json.Marshal(normalized)
+	return string(encoded)
 }
 
 // addonDevicesKey encodes the declared devices with unambiguous element

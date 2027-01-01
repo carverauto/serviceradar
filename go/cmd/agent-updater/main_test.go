@@ -130,11 +130,79 @@ func TestAgentUpdaterExitsPermanentRefusalCodeForUnusableCommandLines(t *testing
 		"invalid flag value":     {"--" + updaterflags.Version, "1.0.0", "--" + updaterflags.RollbackDeadline, "bogus"},
 		"no operation requested": {},
 		"unit outside add-ons":   {"--" + updaterflags.AddonSystemdUninstall, "example.service"},
+		"conflicting install modes": {
+			"--" + updaterflags.AddonSystemdInstall, "serviceradar-synthetic-scanner.service",
+			"--" + updaterflags.AddonSidecarInstall,
+		},
 	}
 	for name, args := range cases {
 		t.Run(name, func(t *testing.T) {
 			if code, out := runUpdaterSubprocess(t, args...); code != wantPermanentExit {
 				t.Fatalf("exit code = %d, want %d; output: %s", code, wantPermanentExit, out)
+			}
+		})
+	}
+}
+
+func TestAgentUpdaterSidecarInstallExitCodes(t *testing.T) {
+	dir := t.TempDir()
+	artPath := filepath.Join(dir, "sidecar.tar.gz")
+	payload := []byte("synthetic-sidecar-bytes")
+	if err := os.WriteFile(artPath, payload, 0o644); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	for name, tc := range map[string]struct {
+		args []string
+		want int
+	}{
+		"forged signature": {
+			args: []string{
+				"--" + updaterflags.AddonSidecarInstall,
+				"--" + updaterflags.PrivilegedRoot, filepath.Join(dir, "priv"),
+				"--" + updaterflags.AddonID, "trapd",
+				"--" + updaterflags.AddonVersion, "0.1.1",
+				"--" + updaterflags.AddonBinary, "serviceradar-trapd-addon",
+				"--" + updaterflags.AddonSHA256, shaHex,
+				"--" + updaterflags.AddonSignature, "Zm9yZ2VkLXNpZ25hdHVyZQ==",
+				"--" + updaterflags.AddonArtifact, artPath,
+				"--" + updaterflags.AddonCapabilities, "cap_net_bind_service",
+			},
+			want: wantPermanentExit,
+		},
+		"empty capabilities": {
+			args: []string{
+				"--" + updaterflags.AddonSidecarInstall,
+				"--" + updaterflags.PrivilegedRoot, filepath.Join(dir, "priv"),
+				"--" + updaterflags.AddonID, "trapd",
+				"--" + updaterflags.AddonVersion, "0.1.1",
+				"--" + updaterflags.AddonBinary, "serviceradar-trapd-addon",
+				"--" + updaterflags.AddonSHA256, shaHex,
+				"--" + updaterflags.AddonSignature, "Zm9yZ2VkLXNpZ25hdHVyZQ==",
+				"--" + updaterflags.AddonArtifact, artPath,
+			},
+			want: wantPermanentExit,
+		},
+		"missing artifact": {
+			args: []string{
+				"--" + updaterflags.AddonSidecarInstall,
+				"--" + updaterflags.PrivilegedRoot, filepath.Join(dir, "priv"),
+				"--" + updaterflags.AddonID, "trapd",
+				"--" + updaterflags.AddonVersion, "0.1.1",
+				"--" + updaterflags.AddonBinary, "serviceradar-trapd-addon",
+				"--" + updaterflags.AddonSHA256, shaHex,
+				"--" + updaterflags.AddonSignature, "Zm9yZ2VkLXNpZ25hdHVyZQ==",
+				"--" + updaterflags.AddonArtifact, filepath.Join(dir, "absent.tar.gz"),
+				"--" + updaterflags.AddonCapabilities, "cap_net_bind_service",
+			},
+			want: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if code, out := runUpdaterSubprocess(t, tc.args...); code != tc.want {
+				t.Fatalf("exit code = %d, want %d; output: %s", code, tc.want, out)
 			}
 		})
 	}

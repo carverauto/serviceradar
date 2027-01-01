@@ -7,7 +7,7 @@
 # id/version/capabilities match rust/trapd-addon/src/config.rs.
 id: trapd
 name: SNMP Trap Receiver
-version: 0.1.0
+version: 0.1.1
 description: >-
   SNMP trap and inform receiver for edge sites. Ingests batched UDP traps,
   spools batches to disk on transient backpressure, publishes compressed OTLP
@@ -25,7 +25,7 @@ capabilities:
 requires:
   base_agent: ">=1.2.0"
   platforms: [linux]
-  os_capabilities: []
+  os_capabilities: [CAP_NET_BIND_SERVICE]
   run_as: serviceradar
 
 plugin:

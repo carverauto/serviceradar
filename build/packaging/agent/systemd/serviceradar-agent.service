@@ -32,12 +32,15 @@ Environment="KV_CA_FILE=/etc/serviceradar/certs/ca-chain.pem"
 EnvironmentFile=-/etc/serviceradar/kv-overrides.env
 AmbientCapabilities=CAP_NET_RAW
 # The agent process only receives CAP_NET_RAW above. The broader bounding set is
-# for the constrained setuid-root agent-updater child process, which applies
+# for the constrained setuid-root agent-updater child process (which applies
 # add-on file capabilities, installs systemd units, and relabels staged add-on
-# binaries. CAP_MAC_ADMIN is required for chcon (var_lib_t -> bin_t); without
-# it systemd exec of those binaries fails with status=203/EXEC on Enforcing
-# hosts. systemd inherits this bounding set to the updater child.
-CapabilityBoundingSet=CAP_NET_RAW CAP_SETFCAP CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_MAC_ADMIN
+# binaries) and for capability-granted agent-sidecar add-on binaries materialized
+# and setcap'd by the updater (e.g. CAP_NET_BIND_SERVICE so log-collector and
+# trapd can bind UDP 514/162 without granting it to the agent itself).
+# CAP_MAC_ADMIN is required for chcon (var_lib_t -> bin_t); without it systemd
+# exec of those binaries fails with status=203/EXEC on Enforcing hosts.
+# systemd inherits this bounding set to child processes.
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETFCAP CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN CAP_MAC_ADMIN
 Restart=always
 RestartSec=10
 RestartPreventExitStatus=77 78
