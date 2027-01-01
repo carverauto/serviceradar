@@ -48,7 +48,13 @@ to the dedicated `SNMP_TRAPS` work queue. The Rust telemetry writer reads
 both streams and writes logs to StarRocks when enabled or to CNPG otherwise.
 [Flows](./netflow.md#flow-storage-and-delivery) always require StarRocks.
 The writer evaluates log promotion rules once per record using a stable
-identity derived from the JetStream message.
+identity derived from the JetStream message. Event and telemetry row IDs use
+RFC 9562 UUIDv7 (time-ordered 48-bit millisecond timestamp prefix plus a
+deterministic SHA-256 seed suffix in `rust/telemetry-writer/src/transforms/ids.rs`)
+so JetStream redeliveries produce the same ID for idempotent deduplication while
+preserving time-ordered storage locality in CNPG and StarRocks. Producers that
+already emit a valid UUIDv7 `"id"` on OCSF events have that ID preserved
+verbatim by the Rust telemetry writer.
 
 PostgreSQL text and jsonb cannot hold a NUL character (U+0000). The field
 determines what to search for in stored text and JSON.

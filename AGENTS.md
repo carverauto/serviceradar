@@ -204,6 +204,29 @@ Keep this managed block so 'openspec update' can refresh the instructions.
   straight in a hypertable is invisible to every real-time consumer (anomaly
   detection, the causal engine) until it is queried back out. Keeping all metrics
   on JetStream first makes every stream subscribable.
+- **Use RFC 9562 UUIDv7 for new primary keys and time-ordered or idempotent
+  event IDs — never UUIDv4 for new tables or retryable events.** Time-ordered
+  UUIDv7 preserves B-tree and partition locality in CNPG and StarRocks while
+  remaining globally unique, and deterministic UUIDv7 deduplicates JetStream
+  redeliveries across both backends:
+  - **Elixir / Ash**: declare `uuid_v7_primary_key :id` on new Ash resources and
+    use `Ash.UUIDv7.generate()` / `Ash.UUIDv7.bingenerate()` instead of
+    `Ecto.UUID.generate()`. In PostgreSQL 18 migrations that need a DB default,
+    use `fragment("uuidv7()")` instead of `gen_random_uuid()`.
+  - **Rust**: use `deterministic_uuid_v7` / `deterministic_uuid_v7_bytes` in
+    `rust/telemetry-writer/src/transforms/ids.rs` for idempotent telemetry/event
+    identities, or `uuid::Uuid::now_v7()` when non-deterministic time-ordered
+    IDs are needed.
+  - **Go**: use `github.com/google/uuid` `uuid.NewV7()` for new time-ordered
+    IDs, or deterministic RFC 9562 UUIDv7 for retryable event identities.
+  - **Deterministic RFC 9562 UUIDv7 layout** (canonical across Elixir, Rust, and
+    Go for retryable/redeliverable OCSF events and records): 48-bit big-endian
+    Unix `timestamp_ms` in bytes `0..6` followed by the first 10 bytes of
+    `SHA-256(seed)` in bytes `6..16`, with version nibble `7`
+    (`(b6 & 0x0f) | 0x70`) and RFC 9562 variant `10xx` (`(b8 & 0x3f) | 0x80`).
+    `rust/telemetry-writer` preserves a valid incoming UUIDv7 `"id"` verbatim,
+    giving both time-ordered locality and idempotent `ON CONFLICT` / warehouse
+    deduplication.
 - **Integration and device credentials use the unified CNPG credential model —
   never Kubernetes/Vault/Helm/env secrets.** Community strings, SNMPv3 users,
   UniFi / Proxmox / NetBox / Armis / plugin tokens, SSH-to-device keys, and
