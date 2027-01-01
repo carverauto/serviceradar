@@ -297,7 +297,8 @@ func (e *executor) runReturn(
 	}
 
 	// Pre-validate FSM before dialing so invalid definitions fail without opening SSH.
-	if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(req.VendorSyntax, profile, ""), creds, e.clock); err != nil {
+	prePrompts := sessionPromptsForOperation(req.Operation, req.VendorSyntax, profile, deriveSessionPrompts(req.VendorSyntax, profile, ""))
+	if _, err := buildMachineWithPrompts(req, profile, prePrompts, creds, e.clock, timeoutSec); err != nil {
 		return executionResult{
 			ReturnID:     req.ReturnID,
 			Operation:    req.Operation,
@@ -343,7 +344,8 @@ func (e *executor) runReturn(
 		}
 	}
 
-	machine, err := buildMachineWithPrompts(req, profile, sp, creds, e.clock)
+	activePrompts := sessionPromptsForOperation(req.Operation, req.VendorSyntax, profile, sp)
+	machine, err := buildMachineWithPrompts(req, profile, activePrompts, creds, e.clock, timeoutSec)
 	if err != nil {
 		return executionResult{
 			ReturnID:      req.ReturnID,
@@ -402,7 +404,7 @@ func (e *executor) runReturn(
 		}
 	}
 
-	body, cliErr := extractOperationBody(req, profile, sp, capture)
+	body, cliErr := extractOperationBody(req, profile, activePrompts, capture)
 	if cliErr != "" {
 		return executionResult{
 			ReturnID:      req.ReturnID,
@@ -516,6 +518,19 @@ func (e *executor) runLiteralRestore(
 			HostKeySHA256: conn.hostKeySHA256,
 		}
 	}
+	postCommitPromptRE, err := regexp.Compile(mutationSessionPrompts(req.VendorSyntax, profile).opRegex)
+	if err != nil {
+		return executionResult{
+			ReturnID:      req.ReturnID,
+			Operation:     req.Operation,
+			DeviceUID:     req.DeviceUID,
+			ConfigKind:    req.ConfigKind,
+			VendorSyntax:  req.VendorSyntax,
+			Status:        "failed",
+			Error:         "invalid_prompt_regex",
+			HostKeySHA256: conn.hostKeySHA256,
+		}
+	}
 
 	var traceBuf bytes.Buffer
 	sendAndWait := func(cmd string, waitRE *regexp.Regexp) error {
@@ -559,7 +574,7 @@ func (e *executor) runLiteralRestore(
 			return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
 		}
 		for _, exitCmd := range profile.ExitConfig {
-			if err := sendAndWait(exitCmd+"\n", promptRE); err != nil {
+			if err := sendAndWait(exitCmd+"\n", postCommitPromptRE); err != nil {
 				return failedRestoreResult(req, conn.hostKeySHA256, err, traceBuf.String(), creds)
 			}
 		}
@@ -757,14 +772,21 @@ func extractLastPromptLine(text string, lineRE *regexp.Regexp) (string, bool) {
 	return "", false
 }
 
-func buildMachineWithPrompts(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock) (*chasm.Machine, error) {
+func sessionPromptsForOperation(operation, vendorSyntax string, p vendorProfile, observed sessionPrompts) sessionPrompts {
+	if operation == "script" {
+		return mutationSessionPrompts(vendorSyntax, p)
+	}
+	return observed
+}
+
+func buildMachineWithPrompts(req commandRequest, p vendorProfile, sp sessionPrompts, creds resolvedSecrets, clock chasm.Clock, timeoutSeconds int) (*chasm.Machine, error) {
 	fsmText := req.FSMJSON
 	if strings.TrimSpace(fsmText) == "" {
 		if req.Operation != operationBackup {
 			return nil, errMissingFSMJSON
 		}
 		var err error
-		fsmText, err = builtinVendorFSMWithPrompt(req.VendorSyntax, p, req.ConfigKind, sp.opRegex)
+		fsmText, err = builtinVendorFSMWithPrompt(req.VendorSyntax, p, req.ConfigKind, sp.opRegex, timeoutSeconds)
 		if err != nil {
 			return nil, err
 		}

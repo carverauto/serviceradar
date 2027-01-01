@@ -55,6 +55,7 @@ defmodule ServiceRadar.NetworkConfig.Script do
         :metadata
       ]
 
+      change fn changeset, _ctx -> normalize_vendor_syntaxes(changeset) end
       validate fn changeset, _ctx -> validate_script(changeset) end
     end
 
@@ -74,7 +75,22 @@ defmodule ServiceRadar.NetworkConfig.Script do
         :metadata
       ]
 
+      change fn changeset, _ctx -> normalize_vendor_syntaxes(changeset) end
       validate fn changeset, _ctx -> validate_script(changeset) end
+    end
+  end
+
+  defp normalize_vendor_syntaxes(changeset) do
+    case Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) do
+      list when is_list(list) ->
+        Ash.Changeset.force_change_attribute(
+          changeset,
+          :vendor_syntaxes,
+          ChasmCompiler.normalize_vendor_list(list)
+        )
+
+      _ ->
+        changeset
     end
   end
 

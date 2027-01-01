@@ -9,6 +9,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias Oban.Cron.Expression
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -61,6 +62,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :metadata
       ]
 
+      change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
       validate fn changeset, _ctx -> validate_profile(changeset) end
     end
 
@@ -84,7 +86,22 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :metadata
       ]
 
+      change fn changeset, _ctx -> normalize_vendor_syntax(changeset) end
       validate fn changeset, _ctx -> validate_profile(changeset) end
+    end
+  end
+
+  defp normalize_vendor_syntax(changeset) do
+    case Ash.Changeset.get_attribute(changeset, :vendor_syntax) do
+      v when is_binary(v) ->
+        Ash.Changeset.force_change_attribute(
+          changeset,
+          :vendor_syntax,
+          ChasmCompiler.normalize_vendor(v)
+        )
+
+      _ ->
+        changeset
     end
   end
 
@@ -93,6 +110,8 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     vendor = Ash.Changeset.get_attribute(changeset, :vendor_syntax)
     kinds = Ash.Changeset.get_attribute(changeset, :config_kinds) || []
     port = Ash.Changeset.get_attribute(changeset, :port)
+    cron = Ash.Changeset.get_attribute(changeset, :schedule_cron)
+    timeout = Ash.Changeset.get_attribute(changeset, :timeout_seconds)
 
     cond do
       transport != "ssh" ->
@@ -100,6 +119,12 @@ defmodule ServiceRadar.NetworkConfig.Profile do
 
       not is_integer(port) or port < 1 or port > 65_535 ->
         {:error, field: :port, message: "port must be between 1 and 65535"}
+
+      not is_integer(timeout) or timeout < 1 ->
+        {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
+
+      not is_binary(cron) or match?({:error, _}, Expression.parse(cron)) ->
+        {:error, field: :schedule_cron, message: "invalid schedule_cron expression"}
 
       not ChasmCompiler.supported_vendor?(vendor) ->
         {:error, field: :vendor_syntax, message: "unsupported vendor_syntax '#{vendor}'"}

@@ -10,10 +10,10 @@ use super::advisory::{
     BuiltSql, bool_condition, execute_json, reject_downsample_and_rollup, text_condition,
     time_clause, to_sql_and_params as finish_sql,
 };
-use super::{BindParam, QueryPlan};
+use super::{BindParam, QueryPlan, reject_stats};
 use crate::{
     error::{Result, ServiceError},
-    parser::{Entity, Filter},
+    parser::{Entity, Filter, OrderClause, OrderDirection},
 };
 use diesel_async::AsyncPgConnection;
 use serde_json::Value;
@@ -39,6 +39,7 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
 }
 
 fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
+    reject_stats(plan, "network_config_revisions")?;
     reject_downsample_and_rollup(plan, "network_config_revisions")?;
     let mut where_parts = Vec::new();
     let mut binds = Vec::new();
@@ -50,6 +51,13 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         where_parts.push(revision_filter(f, &mut binds)?);
     }
     let where_sql = join_where(&where_parts);
+    let order_sql = ncm_order_sql(
+        &plan.order,
+        "c.captured_at DESC, c.id ASC",
+        "c.id ASC",
+        revision_order_column,
+        "network_config_revisions",
+    )?;
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
@@ -74,14 +82,15 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
          ) AS payload \
          FROM network_config_captures c \
          INNER JOIN network_config_revisions r ON r.id = c.revision_id\
-         {where_sql} \
-         ORDER BY c.captured_at DESC, c.id ASC \
+         {where_sql}\
+         {order_sql} \
          LIMIT ? OFFSET ?"
     );
     Ok(BuiltSql { sql, binds })
 }
 
 fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
+    reject_stats(plan, "network_config_stanzas")?;
     reject_downsample_and_rollup(plan, "network_config_stanzas")?;
     let mut where_parts = Vec::new();
     let mut binds = Vec::new();
@@ -93,6 +102,13 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         where_parts.push(stanza_filter(f, &mut binds)?);
     }
     let where_sql = join_where(&where_parts);
+    let order_sql = ncm_order_sql(
+        &plan.order,
+        "d.captured_at DESC, d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC",
+        "d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC",
+        stanza_order_column,
+        "network_config_stanzas",
+    )?;
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
@@ -165,14 +181,15 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'captured_at', d.captured_at\
         ) AS payload \
         FROM drift d\
-        {where_sql} \
-        ORDER BY d.captured_at DESC, d.capture_id ASC, d.device_uid ASC, d.stanza_kind ASC, COALESCE(d.parent_stanza_key, '') ASC, d.stanza_key ASC \
+        {where_sql}\
+        {order_sql} \
         LIMIT ? OFFSET ?"
     );
     Ok(BuiltSql { sql, binds })
 }
 
 fn build_compliance_sql(plan: &QueryPlan) -> Result<BuiltSql> {
+    reject_stats(plan, "network_config_compliance")?;
     reject_downsample_and_rollup(plan, "network_config_compliance")?;
     let mut where_parts = Vec::new();
     let mut binds = Vec::new();
@@ -184,6 +201,13 @@ fn build_compliance_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         where_parts.push(compliance_filter(f, &mut binds)?);
     }
     let where_sql = join_where(&where_parts);
+    let order_sql = ncm_order_sql(
+        &plan.order,
+        "r.evaluated_at DESC, r.id ASC",
+        "r.id ASC",
+        compliance_order_column,
+        "network_config_compliance",
+    )?;
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
@@ -201,14 +225,15 @@ fn build_compliance_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'evaluated_at', r.evaluated_at\
          ) AS payload \
          FROM network_config_compliance_results r\
-         {where_sql} \
-         ORDER BY r.evaluated_at DESC, r.id ASC \
+         {where_sql}\
+         {order_sql} \
          LIMIT ? OFFSET ?"
     );
     Ok(BuiltSql { sql, binds })
 }
 
 fn build_executions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
+    reject_stats(plan, "ncm_executions")?;
     reject_downsample_and_rollup(plan, "ncm_executions")?;
     let mut where_parts = Vec::new();
     let mut binds = Vec::new();
@@ -220,6 +245,13 @@ fn build_executions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         where_parts.push(execution_filter(f, &mut binds)?);
     }
     let where_sql = join_where(&where_parts);
+    let order_sql = ncm_order_sql(
+        &plan.order,
+        "e.inserted_at DESC, e.id ASC",
+        "e.id ASC",
+        execution_order_column,
+        "ncm_executions",
+    )?;
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
@@ -239,8 +271,8 @@ fn build_executions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'inserted_at', e.inserted_at\
          ) AS payload \
          FROM ncm_executions e\
-         {where_sql} \
-         ORDER BY e.inserted_at DESC, e.id ASC \
+         {where_sql}\
+         {order_sql} \
          LIMIT ? OFFSET ?"
     );
     Ok(BuiltSql { sql, binds })
@@ -300,6 +332,93 @@ fn execution_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<Strin
     }
 }
 
+fn ncm_order_sql(
+    order: &[OrderClause],
+    default_sql: &str,
+    tie_breaker_sql: &str,
+    resolve: impl Fn(&str) -> Option<&'static str>,
+    entity: &str,
+) -> Result<String> {
+    if order.is_empty() {
+        return Ok(format!(" ORDER BY {default_sql}"));
+    }
+    let mut clauses = order
+        .iter()
+        .map(|clause| {
+            let column = resolve(clause.field.as_str()).ok_or_else(|| {
+                ServiceError::InvalidRequest(format!(
+                    "unsupported sort field for {entity}: '{}'",
+                    clause.field
+                ))
+            })?;
+            let dir = match clause.direction {
+                OrderDirection::Asc => "ASC",
+                OrderDirection::Desc => "DESC",
+            };
+            Ok(format!("{column} {dir} NULLS LAST"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    clauses.push(tie_breaker_sql.to_string());
+    Ok(format!(" ORDER BY {}", clauses.join(", ")))
+}
+
+fn revision_order_column(field: &str) -> Option<&'static str> {
+    match field {
+        "captured_at" => Some("c.captured_at"),
+        "retrieved_at" => Some("r.retrieved_at"),
+        "last_verified_at" => Some("r.last_verified_at"),
+        "device_uid" => Some("r.device_uid"),
+        "config_kind" => Some("r.config_kind"),
+        "vendor_syntax" => Some("r.vendor_syntax"),
+        "stanza_count" => Some("r.stanza_count"),
+        "changed" => Some("c.changed"),
+        "id" => Some("r.id"),
+        "capture_id" => Some("c.id"),
+        _ => None,
+    }
+}
+
+fn stanza_order_column(field: &str) -> Option<&'static str> {
+    match field {
+        "captured_at" => Some("d.captured_at"),
+        "device_uid" => Some("d.device_uid"),
+        "config_kind" => Some("d.config_kind"),
+        "stanza_kind" => Some("d.stanza_kind"),
+        "parent_stanza_key" => Some("COALESCE(d.parent_stanza_key, '')"),
+        "stanza_key" => Some("d.stanza_key"),
+        "change_type" => Some("d.change_type"),
+        "changed" => Some("d.changed"),
+        "line_start" => Some("d.line_start"),
+        _ => None,
+    }
+}
+
+fn compliance_order_column(field: &str) -> Option<&'static str> {
+    match field {
+        "evaluated_at" => Some("r.evaluated_at"),
+        "device_uid" => Some("r.device_uid"),
+        "pack_name" => Some("r.pack_name"),
+        "status" => Some("r.status"),
+        "passed_count" => Some("r.passed_count"),
+        "failed_count" => Some("r.failed_count"),
+        "id" => Some("r.id"),
+        _ => None,
+    }
+}
+
+fn execution_order_column(field: &str) -> Option<&'static str> {
+    match field {
+        "inserted_at" => Some("e.inserted_at"),
+        "started_at" => Some("e.started_at"),
+        "completed_at" => Some("e.completed_at"),
+        "kind" => Some("e.kind"),
+        "state" => Some("e.state"),
+        "vendor_syntax" => Some("e.vendor_syntax"),
+        "id" => Some("e.id"),
+        _ => None,
+    }
+}
+
 fn join_where(parts: &[String]) -> String {
     if parts.is_empty() {
         String::new()
@@ -325,6 +444,37 @@ mod tests {
             assert!(
                 to_sql_and_params(&plan_for_query(query)).is_err(),
                 "expected unsupported aggregation/downsample query {query} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_stats_and_unsupported_sort_on_ncm_entities() {
+        for query in [
+            "in:network_config_revisions stats:count()",
+            "in:network_config_stanzas stats:count() by device_uid",
+            "in:network_config_compliance stats:count()",
+            "in:ncm_executions stats:count()",
+            "in:network_config_revisions sort:bogus_col:asc",
+            "in:network_config_stanzas sort:bogus_col:desc",
+            "in:network_config_compliance sort:bogus_col:asc",
+            "in:ncm_executions sort:bogus_col:desc",
+        ] {
+            assert!(
+                to_sql_and_params(&plan_for_query(query)).is_err(),
+                "expected unsupported stats/sort query {query} to be rejected"
+            );
+        }
+
+        for supported in [
+            "in:network_config_revisions sort:captured_at:asc limit:1",
+            "in:network_config_stanzas sort:stanza_key:desc",
+            "in:network_config_compliance sort:evaluated_at:asc",
+            "in:ncm_executions sort:started_at:desc",
+        ] {
+            assert!(
+                to_sql_and_params(&plan_for_query(supported)).is_ok(),
+                "expected supported sort query {supported} to succeed"
             );
         }
     }

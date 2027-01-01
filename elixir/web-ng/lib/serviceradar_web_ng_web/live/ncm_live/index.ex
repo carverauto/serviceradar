@@ -1284,11 +1284,20 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   end
 
   defp can_control_execution?(assigns, execution) do
-    case ExecutionKindPermission.permission_for_kind(execution.kind) do
-      "ncm.diagnostics.run" -> assigns.can_run_diag
-      "ncm.scripts.execute" -> assigns.can_exec_script
-      "ncm.configs.restore" -> assigns.can_restore
-      _ -> false
+    case ExecutionKindPermission.required_permissions(
+           execution.kind,
+           execution.rollback_on_failure == true
+         ) do
+      perms when is_list(perms) ->
+        Enum.all?(perms, fn
+          "ncm.diagnostics.run" -> assigns.can_run_diag
+          "ncm.scripts.execute" -> assigns.can_exec_script
+          "ncm.configs.restore" -> assigns.can_restore
+          _ -> false
+        end)
+
+      _ ->
+        false
     end
   end
 
@@ -1357,7 +1366,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   defp parse_syntaxes(raw) when is_binary(raw) do
     raw
     |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
+    |> Enum.map(&ChasmCompiler.normalize_vendor/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
   end
 
   defp parse_syntaxes(_), do: []

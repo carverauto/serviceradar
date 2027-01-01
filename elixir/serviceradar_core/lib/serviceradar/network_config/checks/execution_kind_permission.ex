@@ -21,35 +21,36 @@ defmodule ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission do
   def match?(%{role: :system}, _context, _opts), do: true
 
   def match?(actor, %{changeset: %Ash.Changeset{resource: Script} = changeset}, _opts) do
-    if RBAC.has_permission?(actor, "ncm.scripts.execute") do
-      rollback? = Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
-      not rollback? or RBAC.has_permission?(actor, "ncm.configs.restore")
-    else
-      false
-    end
+    rollback? = Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
+    actor_has_all_permissions?(actor, required_permissions(:script, rollback?))
   end
 
   def match?(actor, %{changeset: %Ash.Changeset{} = changeset}, _opts) do
     kind = Ash.Changeset.get_attribute(changeset, :kind)
-
-    case permission_for_kind(kind) do
-      nil ->
-        false
-
-      perm ->
-        if RBAC.has_permission?(actor, perm) do
-          rollback? =
-            kind == :script and
-              Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
-
-          not rollback? or RBAC.has_permission?(actor, "ncm.configs.restore")
-        else
-          false
-        end
-    end
+    rollback? = Ash.Changeset.get_attribute(changeset, :rollback_on_failure) == true
+    actor_has_all_permissions?(actor, required_permissions(kind, rollback?))
   end
 
   def match?(_actor, _context, _opts), do: false
+
+  @spec required_permissions(atom() | String.t() | nil, boolean()) :: [String.t()] | nil
+  def required_permissions(kind, rollback_on_failure \\ false)
+
+  def required_permissions(kind, true) when kind in [:script, "script"],
+    do: ["ncm.scripts.execute", "ncm.configs.restore"]
+
+  def required_permissions(kind, _rollback) do
+    case permission_for_kind(kind) do
+      nil -> nil
+      perm -> [perm]
+    end
+  end
+
+  defp actor_has_all_permissions?(_actor, nil), do: false
+
+  defp actor_has_all_permissions?(actor, perms) when is_list(perms) do
+    Enum.all?(perms, &RBAC.has_permission?(actor, &1))
+  end
 
   @spec permission_for_kind(atom() | String.t() | nil) :: String.t() | nil
   def permission_for_kind(kind) when kind in [:backup, "backup", :diagnostic, "diagnostic"],

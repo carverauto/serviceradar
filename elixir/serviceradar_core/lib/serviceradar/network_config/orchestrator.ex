@@ -46,6 +46,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   @canary_failure_states [:failed, :rolled_back, :rollback_failed]
   @in_flight_states [:pre_backup, :executing, :post_backup, :verifying, :rolling_back]
   @max_dispatch_attempts 3
+  @dispatch_grace_seconds 60
 
   @spec deterministic_return_id(String.t(), String.t(), atom() | String.t(), non_neg_integer()) ::
           String.t()
@@ -53,6 +54,35 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     raw = "#{execution_id}:#{target_id}:#{phase}:#{attempt}"
     digest = :sha256 |> :crypto.hash(raw) |> Base.encode16(case: :lower) |> binary_part(0, 24)
     "ncm-#{digest}"
+  end
+
+  @spec effective_timeout_seconds(NcmExecution.t(), NcmExecutionTarget.t()) :: pos_integer()
+  def effective_timeout_seconds(%NcmExecution{} = execution, %NcmExecutionTarget{} = target) do
+    op =
+      get_in(target.metadata || %{}, ["expected_operation"]) ||
+        expected_operation_for(execution.kind, target.state, target.metadata || %{})
+
+    raw =
+      case op do
+        op when op in ["script", "diagnostic"] ->
+          get_in(execution.metadata || %{}, ["template_snapshot", "timeout_seconds"]) ||
+            get_in(execution.metadata || %{}, ["timeout_seconds"])
+
+        _ ->
+          get_in(execution.metadata || %{}, ["timeout_seconds"])
+      end
+
+    cond do
+      is_integer(raw) and raw > 0 -> raw
+      op == "script" -> 90
+      true -> 60
+    end
+  end
+
+  @spec dispatch_window_seconds(pos_integer()) :: pos_integer()
+  def dispatch_window_seconds(timeout_seconds)
+      when is_integer(timeout_seconds) and timeout_seconds > 0 do
+    max(timeout_seconds + @dispatch_grace_seconds, 120)
   end
 
   @doc "Check whether a queued NCM `return_id` is still deliverable for an active execution target."
@@ -141,9 +171,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
       create_attrs =
         attrs
-        |> Map.drop([:approval_required, :variables])
+        |> Map.drop([:approval_required, :variables, :config_kind])
         |> Map.put(:kind, kind)
         |> Map.put(:state, initial_state)
+        |> maybe_normalize_vendor_attr()
         |> Map.put(:runtime_variables, validated.variables)
         |> Map.put(:secret_variables, encrypted_json)
         |> Map.put(:canary_count, canary_count)
@@ -290,18 +321,25 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     first_phase = initial_phase_for(execution)
     attempt = target.attempt_count + 1
     return_id = deterministic_return_id(execution.id, target.device_uid, first_phase, 1)
-    next_at = DateTime.shift(DateTime.utc_now(), minute: 2)
     op = expected_operation_for(execution.kind, first_phase)
 
     meta =
       target.metadata
       |> Kernel.||(%{})
       |> Map.delete("dispatched_return_id")
+      |> Map.delete("attempt_deadline_at")
       |> Map.merge(%{
         "expected_operation" => op,
         "config_kind" => config_kind_for(execution, target),
         "phase_attempt" => 0
       })
+
+    window_sec =
+      dispatch_window_seconds(
+        effective_timeout_seconds(execution, %{target | state: first_phase, metadata: meta})
+      )
+
+    next_at = DateTime.shift(DateTime.utc_now(), second: window_sec)
 
     transition_res =
       case first_phase do
@@ -335,6 +373,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     return_id = target.return_id
     phase_attempt = get_in(target.metadata || %{}, ["phase_attempt"]) || 0
     already_dispatched? = get_in(target.metadata || %{}, ["dispatched_return_id"]) == return_id
+    now = DateTime.utc_now()
+    active_deadline = if already_dispatched?, do: parse_attempt_deadline(target.metadata), else: nil
 
     with {:ok, fresh_execution} <- NcmExecution.get_by_id(execution.id, actor: actor) do
       cond do
@@ -354,6 +394,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             opts
           )
 
+        not is_nil(active_deadline) and DateTime.compare(now, active_deadline) == :lt ->
+          reschedule_to_deadline(target, active_deadline, actor)
+
         phase_attempt >= @max_dispatch_attempts ->
           reason =
             if already_dispatched?,
@@ -367,18 +410,25 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
 
           with {:ok, assignment} <- resolve_assignment(fresh_execution, target, opts),
                {:ok, command} <- build_command(fresh_execution, target, assignment, opts),
+               window_sec =
+                 dispatch_window_seconds(
+                   Map.get(command, :timeout_seconds) ||
+                     effective_timeout_seconds(fresh_execution, target)
+                 ),
+               attempt_deadline = DateTime.shift(DateTime.utc_now(), second: window_sec),
                meta =
                  Map.merge(target.metadata || %{}, %{
                    "agent_id" => assignment.agent_id,
                    "addon_instance" => assignment.addon_instance,
                    "expected_operation" => command.operation,
                    "config_kind" => command.config_kind,
-                   "phase_attempt" => next_phase_attempt
+                   "phase_attempt" => next_phase_attempt,
+                   "attempt_deadline_at" => DateTime.to_iso8601(attempt_deadline)
                  }),
                {:ok, persisted} <-
                  NcmExecutionTarget.record_dispatch(
                    target,
-                   %{metadata: meta, next_run_at: DateTime.shift(DateTime.utc_now(), minute: 2)},
+                   %{metadata: meta, next_run_at: attempt_deadline},
                    actor: actor
                  ),
                :ok <-
@@ -392,7 +442,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
               persisted,
               %{
                 metadata: Map.put(meta, "dispatched_return_id", return_id),
-                next_run_at: DateTime.shift(DateTime.utc_now(), minute: 2)
+                next_run_at: attempt_deadline
               },
               actor: actor
             )
@@ -415,12 +465,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
                   opts
                 )
               else
+                retry_meta =
+                  target.metadata
+                  |> Kernel.||(%{})
+                  |> Map.delete("attempt_deadline_at")
+                  |> Map.put("phase_attempt", next_phase_attempt)
+
                 _ =
                   NcmExecutionTarget.record_dispatch(
                     target,
                     %{
-                      metadata:
-                        Map.put(target.metadata || %{}, "phase_attempt", next_phase_attempt),
+                      metadata: retry_meta,
                       next_run_at: DateTime.shift(DateTime.utc_now(), second: 30)
                     },
                     actor: actor
@@ -430,6 +485,29 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
               end
           end
       end
+    end
+  end
+
+  defp parse_attempt_deadline(metadata) when is_map(metadata) do
+    case Map.get(metadata, "attempt_deadline_at") do
+      raw when is_binary(raw) ->
+        case DateTime.from_iso8601(raw) do
+          {:ok, dt, _offset} -> dt
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp parse_attempt_deadline(_), do: nil
+
+  defp reschedule_to_deadline(%NcmExecutionTarget{next_run_at: next_run_at} = target, deadline, actor) do
+    if not is_nil(next_run_at) and DateTime.compare(next_run_at, deadline) != :lt do
+      {:ok, target}
+    else
+      NcmExecutionTarget.record_dispatch(target, %{next_run_at: deadline}, actor: actor)
     end
   end
 
@@ -602,6 +680,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             target.metadata
             |> Kernel.||(%{})
             |> Map.delete("dispatched_return_id")
+            |> Map.delete("attempt_deadline_at")
             |> Map.put("expected_operation", "backup")
             |> Map.put("verify_rollback", true)
             |> Map.put("phase_attempt", 0)
@@ -683,6 +762,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
             target.metadata
             |> Kernel.||(%{})
             |> Map.delete("dispatched_return_id")
+            |> Map.delete("attempt_deadline_at")
             |> Map.put("expected_operation", expected_operation_for(execution.kind, :executing))
             |> Map.put("phase_attempt", 0)
 
@@ -785,6 +865,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
           target.metadata
           |> Kernel.||(%{})
           |> Map.delete("dispatched_return_id")
+          |> Map.delete("attempt_deadline_at")
           |> Map.put("expected_operation", "backup")
           |> Map.put("phase_attempt", 0)
 
@@ -913,6 +994,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
       target.metadata
       |> Kernel.||(%{})
       |> Map.delete("dispatched_return_id")
+      |> Map.delete("attempt_deadline_at")
       |> Map.delete("verify_rollback")
       |> Map.put("expected_operation", "rollback")
       |> Map.put("phase_attempt", 0)
@@ -1049,6 +1131,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   defp expected_operation_for(:script, :executing, _meta), do: "script"
   defp expected_operation_for(:restore, :executing, _meta), do: "rollback"
 
+  defp config_kind_for(%NcmExecution{kind: kind}, _target) when kind in [:script, :diagnostic],
+    do: "running"
+
   defp config_kind_for(execution, target) do
     get_in(target.metadata || %{}, ["config_kind"]) ||
       get_in(execution.metadata || %{}, ["config_kind"]) || "running"
@@ -1093,8 +1178,10 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
            build_operation_payload(execution, target, op, secret_vars, actor),
          {:ok, sealed} <-
            seal_command_secrets(assignment, return_id, creds, runtime_secrets, opts) do
-      timeout_seconds = get_in(execution.metadata || %{}, ["timeout_seconds"])
-      ttl_seconds = max((timeout_seconds || 60) + 180, 600)
+      timeout_seconds =
+        Map.get(op_payload, :timeout_seconds) || effective_timeout_seconds(execution, target)
+
+      ttl_seconds = max(dispatch_window_seconds(timeout_seconds) + 60, 600)
       expires_at_unix = DateTime.to_unix(DateTime.utc_now()) + ttl_seconds
 
       cmd =
@@ -1309,7 +1396,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   defp validate_kind_and_variables(:backup, attrs, devices, _actor) do
     cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
 
-    with :ok <- validate_targets_config_kind(devices, cfg_kind) do
+    with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :backup),
+         :ok <- validate_targets_config_kind(devices, cfg_kind) do
       {:ok,
        %{
          variables: %{},
@@ -1325,7 +1413,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     rev_id = Map.get(attrs, :restore_revision_id)
     cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
 
-    with true <- is_binary(rev_id) and rev_id != "",
+    with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :restore),
+         true <- is_binary(rev_id) and rev_id != "",
          :ok <- validate_targets_config_kind(devices, cfg_kind),
          {:ok, %Revision{body: body, device_uid: rev_device_uid, vendor_syntax: rev_vendor}} <-
            Revision.get_by_id(rev_id, actor: actor),
@@ -1349,7 +1438,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     script_id = Map.get(attrs, :script_id)
     inputs = Map.get(attrs, :variables) || %{}
 
-    with true <- is_binary(script_id) and script_id != "",
+    with :ok <- reject_config_kind_if_present(attrs, :script),
+         true <- is_binary(script_id) and script_id != "",
          {:ok, %Script{} = script} <- Script.get_by_id(script_id, actor: actor),
          :ok <- validate_targets_match_syntaxes(devices, script.vendor_syntaxes),
          :ok <- ChasmCompiler.validate_template_references(script.cli_template, script.variables),
@@ -1361,6 +1451,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
           {:ok, val} when is_boolean(val) -> val
           _ -> script.rollback_on_failure
         end
+
+      normalized_syntaxes = ChasmCompiler.normalize_vendor_list(script.vendor_syntaxes || [])
 
       {:ok,
        %{
@@ -1376,7 +1468,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
              "name" => script.name,
              "cli_template" => script.cli_template,
              "variables" => script.variables,
-             "vendor_syntaxes" => script.vendor_syntaxes,
+             "vendor_syntaxes" => normalized_syntaxes,
              "timeout_seconds" => script.timeout_seconds
            }
          }
@@ -1391,12 +1483,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     diag_id = Map.get(attrs, :diagnostic_id)
     inputs = Map.get(attrs, :variables) || %{}
 
-    with true <- is_binary(diag_id) and diag_id != "",
+    with :ok <- reject_config_kind_if_present(attrs, :diagnostic),
+         :ok <- reject_option_if_present(attrs, :approval_required, :diagnostic),
+         :ok <- reject_option_if_present(attrs, :rollback_on_failure, :diagnostic),
+         true <- is_binary(diag_id) and diag_id != "",
          {:ok, %Diagnostic{} = diag} <- Diagnostic.get_by_id(diag_id, actor: actor),
          :ok <- validate_targets_match_syntaxes(devices, diag.vendor_syntaxes),
          :ok <- ChasmCompiler.validate_template_references(diag.cli_template, diag.variables),
          {:ok, split} <- ChasmCompiler.validate_and_split_variables(diag.variables, inputs),
          :ok <- validate_diagnostic_for_devices(diag, devices, inputs) do
+      normalized_syntaxes = ChasmCompiler.normalize_vendor_list(diag.vendor_syntaxes || [])
+
       {:ok,
        %{
          variables: split.variables,
@@ -1409,7 +1506,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
              "name" => diag.name,
              "cli_template" => diag.cli_template,
              "variables" => diag.variables,
-             "vendor_syntaxes" => diag.vendor_syntaxes,
+             "vendor_syntaxes" => normalized_syntaxes,
              "timeout_seconds" => diag.timeout_seconds
            }
          }
@@ -1417,6 +1514,27 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
     else
       false -> {:error, :missing_diagnostic_id}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp reject_config_kind_if_present(attrs, kind) do
+    raw = Map.get(attrs, :config_kind) || get_in(attrs, [:metadata, "config_kind"])
+
+    if is_nil(raw),
+      do: :ok,
+      else: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
+  end
+
+  defp reject_option_if_present(attrs, key, kind) do
+    if is_nil(Map.get(attrs, key)),
+      do: :ok,
+      else: {:error, {:unsupported_option_for_kind, kind, key}}
+  end
+
+  defp maybe_normalize_vendor_attr(attrs) do
+    case Map.get(attrs, :vendor_syntax) do
+      v when is_binary(v) -> Map.put(attrs, :vendor_syntax, ChasmCompiler.normalize_vendor(v))
+      _ -> attrs
     end
   end
 
@@ -1454,7 +1572,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
   end
 
   defp validate_targets_match_syntaxes(devices, allowed_syntaxes) do
-    case Enum.find(devices, &(&1.vendor_syntax not in allowed_syntaxes)) do
+    normalized = ChasmCompiler.normalize_vendor_list(allowed_syntaxes || [])
+
+    case Enum.find(devices, &(&1.vendor_syntax not in normalized)) do
       nil -> :ok
       bad -> {:error, {:vendor_not_supported_by_template, bad.vendor_syntax}}
     end

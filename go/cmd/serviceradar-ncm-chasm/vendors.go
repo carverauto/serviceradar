@@ -177,13 +177,50 @@ func deriveSessionPrompts(vendorSyntax string, p vendorProfile, observedPrompt s
 	}
 }
 
-func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind, promptRegex string) (string, error) {
+func mutationSessionPrompts(vendorSyntax string, p vendorProfile) sessionPrompts {
+	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
+	case "mikrotik_routeros":
+		const routerosPrompt = `(?m)^\[[^\]]+\]\s*>\s*$`
+		return sessionPrompts{opRegex: routerosPrompt, cfgRegex: routerosPrompt}
+	case vendorJunos:
+		return sessionPrompts{
+			opRegex:  `(?m)^[^\s>#%]+[>#%]\s*$`,
+			cfgRegex: `(?m)^[^\s#]+#\s*$`,
+		}
+	case "vyos":
+		return sessionPrompts{
+			opRegex:  `(?m)^[^\s$#]+[$#]\s*$`,
+			cfgRegex: `(?m)^[^\s#]+#\s*$`,
+		}
+	default:
+		if p.PromptRegex == "" || p.ConfigPromptRegex == "" {
+			return sessionPrompts{opRegex: p.PromptRegex, cfgRegex: p.ConfigPromptRegex}
+		}
+		return sessionPrompts{
+			opRegex:  `(?m)^[^\s>#()]+[>#]\s*$`,
+			cfgRegex: `(?m)^[^\s>#()]+\(config[^)]*\)#\s*$`,
+		}
+	}
+}
+
+func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind, promptRegex string, timeoutSeconds int) (string, error) {
 	showCmd, err := showCommandFor(vendorSyntax, p, configKind)
 	if err != nil {
 		return "", err
 	}
 	if promptRegex == "" {
 		promptRegex = p.PromptRegex
+	}
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 60
+	}
+	globalMs := timeoutSeconds * 1000
+	defaultMs := globalMs / 2
+	if defaultMs <= 0 {
+		defaultMs = 500
+	}
+	if defaultMs >= globalMs {
+		globalMs = defaultMs + 1000
 	}
 
 	seqCases := []map[string]any{}
@@ -208,8 +245,8 @@ func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind
 		"name":        p.Name,
 		"description": "Built-in read-only configuration backup FSM",
 		"parameters": map[string]any{
-			"default_timeout_ms": 30000,
-			"global_timeout_ms":  60000,
+			"default_timeout_ms": defaultMs,
+			"global_timeout_ms":  globalMs,
 		},
 		"state": []map[string]any{
 			{

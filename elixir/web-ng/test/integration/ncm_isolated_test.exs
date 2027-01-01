@@ -4,9 +4,13 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
   use ExUnit.Case
 
   alias ServiceRadar.NetworkConfig.Compliance
+  alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.Ingest
+  alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
+  alias ServiceRadar.NetworkConfig.Profile
   alias ServiceRadar.NetworkConfig.ReturnDispatcher
+  alias ServiceRadar.NetworkConfig.Script
   alias ServiceRadar.Repo
   alias ServiceRadar.TestSupport.ExposureBroker
   alias ServiceRadarWebNG.Accounts.Scope
@@ -97,13 +101,19 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert %{"error" => "forbidden"} = Phoenix.ConnTest.json_response(search(denied), 403)
 
     query = "in:network_config_revisions device_uid:device-cisco_ios"
-    assert {:ok, %{"results" => [_, _]}} = SRQL.query(query, %{scope: reader})
+    assert {:ok, %{"results" => [newest, oldest]}} = SRQL.query(query, %{scope: reader})
+    assert {:ok, %{"results" => [asc_first]}} = SRQL.query(query <> " sort:captured_at:asc limit:1", %{scope: reader})
+    assert asc_first["id"] == oldest["id"]
+    assert asc_first["id"] != newest["id"]
+    assert {:error, _} = SRQL.query(query <> " stats:count()", %{scope: reader})
     assert {:error, :forbidden} = SRQL.query(query, %{scope: denied})
   end
 
-  test "backup canary requires approval and persists operator transitions" do
+  test "backup canary requires approval, preserves started_at across resume, and enforces cron/vendor/rollback rules" do
     operator = scope("operator", ["ncm.configs.view", "ncm.diagnostics.run"])
+    script_only = scope("scripter", ["ncm.configs.view", "ncm.scripts.execute"])
     approver = scope("approver", ["ncm.configs.view", "ncm.configs.restore"])
+    admin = scope("admin", ["ncm.configs.view", "ncm.scripts.execute", "ncm.configs.restore"])
     devices = for i <- 1..2, do: %{device_uid: "router-#{i}", host: "192.0.2.#{i}", vendor_syntax: "cisco_ios"}
     attrs = %{kind: :backup, approval_required: true, target_query: "in:devices", canary_count: 1}
 
@@ -111,12 +121,73 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
     assert exec.state == :awaiting_approval
     assert {:error, :forbidden} = Ncm.approve_execution(operator, exec.id)
     assert {:ok, active} = Ncm.approve_execution(approver, exec.id)
-    assert [%{is_canary: true}] = Orchestrator.eligible_targets(targets, active)
+    assert %DateTime{} = initial_started_at = active.started_at
+    assert [%{is_canary: true} = canary] = Orchestrator.eligible_targets(targets, active)
+
+    assert {:ok, executing_target} =
+             NcmExecutionTarget.begin_executing(canary, %{return_id: "ncm-started-at-check", attempt_count: 1},
+               actor: ServiceRadar.Actors.SystemActor.system(:test)
+             )
+
+    assert %DateTime{} = executing_target.started_at
     assert {:ok, %{state: :paused}} = Ncm.pause_execution(operator, exec.id)
-    assert {:ok, %{state: :running}} = Ncm.resume_execution(operator, exec.id)
+    Process.sleep(10)
+    assert {:ok, %{state: :running, started_at: resumed_started_at}} = Ncm.resume_execution(operator, exec.id)
+    assert DateTime.compare(resumed_started_at, initial_started_at) == :eq
     assert {:ok, %{state: :cancelled}} = Ncm.cancel_execution(operator, exec.id)
     assert {:ok, %{execution: %{state: :cancelled}, targets: settled}} = Ncm.get_execution(operator, exec.id)
     assert [%{state: :failed}, %{state: :failed}] = settled
+
+    assert {:error, _} =
+             Profile.create(
+               %{name: "bad-cron", target_query: "in:devices", vendor_syntax: "cisco_ios", schedule_cron: "invalid"},
+               actor: Ncm.scope_actor(script_only)
+             )
+
+    assert {:ok, profile} =
+             Profile.create(
+               %{
+                 name: "mixed-case-vendor",
+                 target_query: "in:devices",
+                 vendor_syntax: "CISCO_IOS",
+                 schedule_cron: "0 */6 * * *"
+               },
+               actor: Ncm.scope_actor(script_only)
+             )
+
+    assert profile.vendor_syntax == "cisco_ios"
+
+    assert {:ok, pack} =
+             CompliancePack.create(
+               %{name: "mixed-case-pack", vendor_syntaxes: ["CISCO_IOS"], rules: []},
+               actor: Ncm.scope_actor(approver)
+             )
+
+    assert pack.vendor_syntaxes == ["cisco_ios"]
+
+    assert {:ok, rb_script} =
+             Script.create(
+               %{
+                 name: "rollback-script",
+                 cli_template: "hostname edge01",
+                 vendor_syntaxes: ["CISCO_IOS"],
+                 rollback_on_failure: true,
+                 approval_required: false
+               },
+               actor: Ncm.scope_actor(admin)
+             )
+
+    assert rb_script.vendor_syntaxes == ["cisco_ios"]
+
+    assert {:ok, rb_exec, _} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [hd(devices)],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    assert {:error, :forbidden} = Ncm.pause_execution(script_only, rb_exec.id)
+    assert {:error, :forbidden} = Ncm.cancel_execution(script_only, rb_exec.id)
   end
 
   test "JetStream stores one copy of a retried backup command", %{dir: dir} do

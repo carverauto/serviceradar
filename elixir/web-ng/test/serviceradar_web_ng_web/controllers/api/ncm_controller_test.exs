@@ -151,7 +151,11 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
           %{"kind" => "script", "script_id" => "not-a-uuid"},
           %{"kind" => "backup", "approval_required" => "yes"},
           %{"kind" => "script", "rollback_on_failure" => "yes"},
-          %{"kind" => "backup", "config_kind" => "bogus"}
+          %{"kind" => "backup", "config_kind" => "bogus"},
+          %{"kind" => "script", "config_kind" => "startup"},
+          %{"kind" => "diagnostic", "config_kind" => "running"},
+          %{"kind" => "diagnostic", "approval_required" => true},
+          %{"kind" => "backup", "rollback_on_failure" => true}
         ] do
       conn =
         build_conn()

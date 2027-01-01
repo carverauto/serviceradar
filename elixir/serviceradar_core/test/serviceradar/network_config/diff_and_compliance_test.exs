@@ -5,6 +5,7 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.CredentialResolver
   alias ServiceRadar.NetworkConfig.Diff
@@ -477,5 +478,27 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
              TargetResolver.normalize_inventory_row(%{"uid" => "sr:edge-10"}, "cisco_ios")
 
     assert {:error, :missing_target_agent} = TargetResolver.resolve_addon_assignment(%{})
+  end
+
+  test "Orchestrator scales dispatch windows with effective timeout and ExecutionKindPermission gates rollback scripts" do
+    script_exec = %NcmExecution{
+      kind: :script,
+      metadata: %{"timeout_seconds" => 600, "template_snapshot" => %{"timeout_seconds" => 600}}
+    }
+
+    script_target = %NcmExecutionTarget{state: :executing, metadata: %{"expected_operation" => "script"}}
+    assert Orchestrator.effective_timeout_seconds(script_exec, script_target) == 600
+    assert Orchestrator.dispatch_window_seconds(600) == 660
+    assert Orchestrator.dispatch_window_seconds(30) == 120
+
+    assert ExecutionKindPermission.required_permissions(:script, false) == ["ncm.scripts.execute"]
+
+    assert ExecutionKindPermission.required_permissions(:script, true) == [
+             "ncm.scripts.execute",
+             "ncm.configs.restore"
+           ]
+
+    assert ExecutionKindPermission.required_permissions(:backup, false) == ["ncm.diagnostics.run"]
+    assert ExecutionKindPermission.required_permissions(:restore, false) == ["ncm.configs.restore"]
   end
 end

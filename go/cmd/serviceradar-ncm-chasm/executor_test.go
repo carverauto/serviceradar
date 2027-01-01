@@ -663,7 +663,7 @@ func TestVendorFSMsAllCompileWithChasm(t *testing.T) {
 			VendorSyntax: vendor,
 			ConfigKind:   "running",
 		}
-		if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0))); err != nil {
+		if _, err := buildMachineWithPrompts(req, profile, deriveSessionPrompts(vendor, profile, ""), resolvedSecrets{}, chasmtest.NewFakeClock(time.Unix(0, 0)), 60); err != nil {
 			t.Fatalf("built-in FSM for %s failed to compile: %v", vendor, err)
 		}
 	}
@@ -1293,10 +1293,183 @@ func TestJournalRejectsLiveStateDirSwapAndRetainsRecentRelayedEntries(t *testing
 	}
 }
 
+func TestHostnameTransitionDuringScriptAndJunosRestoreAndBackupTimeout(t *testing.T) {
+	cfg, key := testConfigWithKey(t)
+
+	// 1. IOS script that renames hostname from edge01 to edge02 mid-sequence succeeds.
+	scriptFSM := `{
+		"name": "rename-host",
+		"parameters": {"default_timeout_ms": 5000, "global_timeout_ms": 15000},
+		"state": [
+			{
+				"name": "Start",
+				"send_first": "\n",
+				"mode": "C_SEQUENCE",
+				"case": [
+					{"regexp": "[>#]\\s*$", "send": "terminal length 0\n"},
+					{"regexp": "[>#]\\s*$", "send": "configure terminal\n"},
+					{"regexp": "\\(config[^)]*\\)#\\s*$", "send": "hostname edge02\n"},
+					{"regexp": "\\(config[^)]*\\)#\\s*$", "send": "interface Loopback0\n"},
+					{"regexp": "\\(config[^)]*\\)#\\s*$", "send": "end\n"},
+					{"regexp": "[>#]\\s*$", "goto": "Verify"}
+				]
+			},
+			{
+				"name": "Verify",
+				"send_first": "\n",
+				"mode": "C_ANY",
+				"case": [
+					{"regexp": "[>#]\\s*$", "result": "R_SUCCESS", "result_message": "ok", "goto": "End"}
+				]
+			}
+		]
+	}`
+
+	hostName := "edge01"
+	inConfig := false
+	scriptExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		return newFakeDevice(t, "", func(cmd string, out io.Writer) {
+			trimmed := strings.TrimSpace(cmd)
+			switch {
+			case trimmed == "":
+				if inConfig {
+					_, _ = io.WriteString(out, hostName+"(config)#\n")
+				} else {
+					_, _ = io.WriteString(out, hostName+"#\n")
+				}
+			case trimmed == testDisablePaging:
+				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"#\n")
+			case trimmed == "configure terminal":
+				inConfig = true
+				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"(config)#\n")
+			case strings.HasPrefix(trimmed, "hostname "):
+				hostName = strings.TrimSpace(strings.TrimPrefix(trimmed, "hostname "))
+				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"(config)#\n")
+			case trimmed == "interface Loopback0":
+				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"(config-if)#\n")
+			case trimmed == "end":
+				inConfig = false
+				_, _ = io.WriteString(out, trimmed+"\n"+hostName+"#\n")
+			}
+		}), nil
+	})
+	scriptExec.clock = nil
+
+	scriptReq := commandRequest{
+		ReturnID:      "ret-script-rename",
+		Operation:     "script",
+		DeviceUID:     "sr:edge01",
+		Host:          "192.0.2.70",
+		ConfigKind:    "running",
+		VendorSyntax:  "cisco_ios",
+		FSMJSON:       scriptFSM,
+		SealedSecrets: mustSeal(t, key, "ret-script-rename", secretBundle{Username: "u", Password: "p"}),
+	}
+	sPayload, _ := json.Marshal(scriptReq)
+	sRes := scriptExec.runReturn(context.Background(), scriptReq.ReturnID, sPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if sRes.Status != testSucceeded {
+		t.Fatalf("expected hostname-changing script to succeed, got %s (%s)", sRes.Status, sRes.Error)
+	}
+
+	// 2. Junos literal restore changing host-name from junos01 to junos02 succeeds after commit.
+	junosBody := "system {\n  host-name junos02;\n}\n"
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	_, _ = gw.Write([]byte(junosBody))
+	_ = gw.Close()
+	sum := sha256.Sum256([]byte(junosBody))
+
+	restoreExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		devInR, addonOutW := io.Pipe()
+		addonInR, devOutW := io.Pipe()
+		go func() {
+			defer func() { _ = devOutW.Close() }()
+			r := bufio.NewReader(devInR)
+			jHost := "junos01"
+			loading := false
+			for {
+				if loading {
+					b, err := r.ReadByte()
+					if err != nil {
+						return
+					}
+					if b == 0x04 {
+						loading = false
+						_, _ = io.WriteString(devOutW, "load complete\n[edit]\nnetops@"+jHost+"#\n")
+					}
+					continue
+				}
+				line, err := r.ReadString('\n')
+				if err != nil {
+					return
+				}
+				trimmed := strings.TrimSpace(line)
+				switch trimmed {
+				case "":
+					_, _ = io.WriteString(devOutW, "netops@"+jHost+">\n")
+				case "set cli screen-length 0":
+					_, _ = io.WriteString(devOutW, "Screen length set to 0\nnetops@"+jHost+">\n")
+				case "configure":
+					_, _ = io.WriteString(devOutW, "Entering configuration mode\n[edit]\nnetops@"+jHost+"#\n")
+				case "load override terminal":
+					loading = true
+				case "commit and-quit":
+					jHost = "junos02"
+					_, _ = io.WriteString(devOutW, "commit complete\nExiting configuration mode\nnetops@"+jHost+">\n")
+				}
+			}
+		}()
+		return sessionConn{
+			ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW},
+			hostKeySHA256:   "SHA256:syntheticHostKeyFingerprintForTests000",
+		}, nil
+	})
+
+	restoreReq := commandRequest{
+		ReturnID:           "ret-junos-restore-rename",
+		Operation:          "rollback",
+		DeviceUID:          "sr:junos01",
+		Host:               "192.0.2.71",
+		ConfigKind:         "running",
+		VendorSyntax:       vendorJunos,
+		RestoreBodyGzipB64: base64.StdEncoding.EncodeToString(gzBuf.Bytes()),
+		RestoreBodySHA256:  hex.EncodeToString(sum[:]),
+		SealedSecrets:      mustSeal(t, key, "ret-junos-restore-rename", secretBundle{Username: "u", Password: "p"}),
+	}
+	rPayload, _ := json.Marshal(restoreReq)
+	rRes := restoreExec.runReturn(context.Background(), restoreReq.ReturnID, rPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if rRes.Status != testSucceeded {
+		t.Fatalf("expected hostname-changing junos restore to succeed, got %s (%s)", rRes.Status, rRes.Error)
+	}
+
+	// 3. Built-in backup FSM uses the requested profile timeout instead of hardcoded 30s/60s.
+	p, err := lookupVendorProfile("cisco_ios")
+	if err != nil {
+		t.Fatalf("lookupVendorProfile: %v", err)
+	}
+	fsmJSON, err := builtinVendorFSMWithPrompt("cisco_ios", p, "running", p.PromptRegex, 180)
+	if err != nil {
+		t.Fatalf("builtinVendorFSMWithPrompt: %v", err)
+	}
+	var parsed struct {
+		Parameters struct {
+			DefaultTimeoutMs int `json:"default_timeout_ms"`
+			GlobalTimeoutMs  int `json:"global_timeout_ms"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal([]byte(fsmJSON), &parsed); err != nil {
+		t.Fatalf("unmarshal fsm: %v", err)
+	}
+	if parsed.Parameters.GlobalTimeoutMs != 180000 || parsed.Parameters.DefaultTimeoutMs != 90000 {
+		t.Fatalf("expected 90000ms/180000ms FSM timeouts, got default=%d global=%d",
+			parsed.Parameters.DefaultTimeoutMs, parsed.Parameters.GlobalTimeoutMs)
+	}
+}
+
 func builtinVendorFSM(vendorSyntax, configKind string) (string, error) {
 	p, err := lookupVendorProfile(vendorSyntax)
 	if err != nil {
 		return "", err
 	}
-	return builtinVendorFSMWithPrompt(vendorSyntax, p, configKind, p.PromptRegex)
+	return builtinVendorFSMWithPrompt(vendorSyntax, p, configKind, p.PromptRegex, 60)
 }

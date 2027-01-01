@@ -16,6 +16,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.Capture
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.Diff
   alias ServiceRadar.NetworkConfig.Downparser
@@ -306,7 +307,11 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         {:ok,
          %{
            content_hash: content_hash(body),
-           vendor_syntax: vendor_hint || "unknown",
+           vendor_syntax:
+             if(is_binary(vendor_hint) and String.trim(vendor_hint) != "",
+               do: ChasmCompiler.normalize_vendor(vendor_hint),
+               else: "unknown"
+             ),
            parser_version: Downparser.parser_version(),
            facts: facts,
            stanzas: []

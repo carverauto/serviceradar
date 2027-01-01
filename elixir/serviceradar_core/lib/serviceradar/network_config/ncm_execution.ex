@@ -144,13 +144,13 @@ defmodule ServiceRadar.NetworkConfig.NcmExecution do
       require_atomic? false
       accept [:approved_by_actor_id]
       change set_attribute(:approved_at, &DateTime.utc_now/0)
-      change set_attribute(:started_at, &DateTime.utc_now/0)
+      change fn changeset, _ctx -> set_started_at_once(changeset) end
       change transition_state(:running)
     end
 
     update :start do
       require_atomic? false
-      change set_attribute(:started_at, &DateTime.utc_now/0)
+      change fn changeset, _ctx -> set_started_at_once(changeset) end
       change transition_state(:running)
     end
 
@@ -178,6 +178,14 @@ defmodule ServiceRadar.NetworkConfig.NcmExecution do
       accept [:error_summary]
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:cancelled)
+    end
+  end
+
+  defp set_started_at_once(changeset) do
+    if is_nil(Ash.Changeset.get_attribute(changeset, :started_at)) do
+      Ash.Changeset.force_change_attribute(changeset, :started_at, DateTime.utc_now())
+    else
+      changeset
     end
   end
 

@@ -81,7 +81,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       "/api/v1/ncm/scripts" => %{
         "get" => op("List parameterized NCM command scripts", "ncm.configs.view"),
         "post" =>
-          op("Create parameterized NCM command script", "ncm.scripts.execute", body: "NcmScriptRequest", status: "201")
+          op(
+            "Create parameterized NCM command script",
+            "ncm.scripts.execute (plus ncm.configs.restore when rollback_on_failure is true)",
+            body: "NcmScriptRequest",
+            status: "201"
+          )
       },
       "/api/v1/ncm/diagnostics" => %{
         "get" => op("List read-only NCM diagnostics", "ncm.configs.view"),
@@ -91,7 +96,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       "/api/v1/ncm/executions" => %{
         "get" => op("List durable NCM executions", "ncm.configs.view"),
         "post" =>
-          op("Launch durable NCM backup, diagnostic, or script execution", "ncm.diagnostics.run / ncm.scripts.execute",
+          op(
+            "Launch durable NCM backup, diagnostic, or script execution",
+            "ncm.diagnostics.run / ncm.scripts.execute (plus ncm.configs.restore when rollback_on_failure is true)",
             body: "NcmExecutionRequest",
             status: "202"
           )
@@ -106,7 +113,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "post" =>
           op(
             "Pause running NCM execution",
-            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
             params: [id_param()]
           )
       },
@@ -114,7 +121,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "post" =>
           op(
             "Resume paused NCM execution",
-            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
             params: [id_param()]
           )
       },
@@ -122,7 +129,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         "post" =>
           op(
             "Cancel NCM execution",
-            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind)",
+            "ncm.diagnostics.run / ncm.scripts.execute / ncm.configs.restore (matching execution kind; scripts with rollback_on_failure also require ncm.configs.restore)",
             params: [id_param()]
           )
       },
@@ -210,13 +217,23 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           "diagnostic_id" => %{"type" => "string", "format" => "uuid"},
           "target_query" => %{"type" => "string"},
           "vendor_syntax" => %{"type" => "string"},
-          "config_kind" => %{"type" => "string", "enum" => ["running", "startup"]},
+          "config_kind" => %{
+            "type" => "string",
+            "enum" => ["running", "startup"],
+            "description" => "Accepted only for backup executions"
+          },
           "devices" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}},
           "variables" => %{"$ref" => "#/components/schemas/AnyObject"},
           "canary_count" => %{"type" => "integer"},
           "max_concurrency" => %{"type" => "integer"},
-          "approval_required" => %{"type" => "boolean"},
-          "rollback_on_failure" => %{"type" => "boolean"}
+          "approval_required" => %{
+            "type" => "boolean",
+            "description" => "Accepted for script and backup executions only"
+          },
+          "rollback_on_failure" => %{
+            "type" => "boolean",
+            "description" => "Accepted for script executions only; requires ncm.configs.restore when true"
+          }
         }
       },
       "NcmRestoreRequest" => %{

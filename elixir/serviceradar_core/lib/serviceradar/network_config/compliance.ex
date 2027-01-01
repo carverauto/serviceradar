@@ -6,6 +6,7 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.ComplianceResult
   alias ServiceRadar.NetworkConfig.Native
@@ -74,9 +75,12 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     now = Keyword.get(opts, :evaluated_at, DateTime.utc_now())
 
     with {:ok, packs} <- load_enabled_packs(actor) do
+      rev_vendor = ChasmCompiler.normalize_vendor(revision.vendor_syntax)
+
       applicable =
         Enum.filter(packs, fn pack ->
-          pack.vendor_syntaxes == [] or revision.vendor_syntax in pack.vendor_syntaxes
+          normalized = ChasmCompiler.normalize_vendor_list(pack.vendor_syntaxes || [])
+          normalized == [] or rev_vendor in normalized
         end)
 
       applicable

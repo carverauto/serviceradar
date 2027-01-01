@@ -188,13 +188,14 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     update :begin_pre_backup do
       require_atomic? false
       accept [:return_id, :attempt_count, :next_run_at, :metadata]
-      change set_attribute(:started_at, &DateTime.utc_now/0)
+      change fn changeset, _ctx -> set_started_at_once(changeset) end
       change transition_state(:pre_backup)
     end
 
     update :begin_executing do
       require_atomic? false
       accept [:return_id, :pre_revision_id, :attempt_count, :next_run_at, :metadata]
+      change fn changeset, _ctx -> set_started_at_once(changeset) end
       change transition_state(:executing)
     end
 
@@ -246,6 +247,14 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:failed)
+    end
+  end
+
+  defp set_started_at_once(changeset) do
+    if is_nil(Ash.Changeset.get_attribute(changeset, :started_at)) do
+      Ash.Changeset.force_change_attribute(changeset, :started_at, DateTime.utc_now())
+    else
+      changeset
     end
   end
 

@@ -65,9 +65,22 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   @spec supported_vendors() :: [String.t()]
   def supported_vendors, do: @supported_vendors
 
+  @spec normalize_vendor(term()) :: String.t() | term()
+  def normalize_vendor(vendor) when is_binary(vendor), do: vendor |> String.trim() |> String.downcase()
+  def normalize_vendor(other), do: other
+
+  @spec normalize_vendor_list(term()) :: list() | term()
+  def normalize_vendor_list(list) when is_list(list) do
+    list
+    |> Enum.map(&normalize_vendor/1)
+    |> Enum.uniq()
+  end
+
+  def normalize_vendor_list(other), do: other
+
   @spec supported_vendor?(term()) :: boolean()
   def supported_vendor?(vendor) when is_binary(vendor) do
-    Map.has_key?(@vendor_profiles, String.downcase(String.trim(vendor)))
+    Map.has_key?(@vendor_profiles, normalize_vendor(vendor))
   end
 
   def supported_vendor?(_), do: false
@@ -309,8 +322,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
           "name" => name,
           "description" => "Compiled NCM Command Script (C_SEQUENCE)",
           "parameters" => %{
-            "default_timeout_ms" => min(timeout_ms, 30_000),
-            "global_timeout_ms" => timeout_ms,
+            "default_timeout_ms" => max(div(timeout_ms, 2), 500),
+            "global_timeout_ms" => max(timeout_ms, max(div(timeout_ms, 2), 500) + 1_000),
             "variable" =>
               Enum.map(Map.keys(split.variables), fn k ->
                 %{"name" => k, "value" => Map.fetch!(split.variables, k), "secret" => false}
@@ -396,8 +409,8 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
           "name" => name,
           "description" => "Compiled NCM read-only diagnostic",
           "parameters" => %{
-            "default_timeout_ms" => min(timeout_ms, 30_000),
-            "global_timeout_ms" => timeout_ms,
+            "default_timeout_ms" => max(div(timeout_ms, 2), 500),
+            "global_timeout_ms" => max(timeout_ms, max(div(timeout_ms, 2), 500) + 1_000),
             "variable" =>
               Enum.map(Map.keys(split.variables), fn k ->
                 %{"name" => k, "value" => Map.fetch!(split.variables, k), "secret" => false}

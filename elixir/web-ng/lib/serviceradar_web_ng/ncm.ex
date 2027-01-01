@@ -198,8 +198,13 @@ defmodule ServiceRadarWebNG.Ncm do
     kind = Map.get(attrs, :kind) || Map.get(attrs, "kind")
 
     with {:ok, normalized_kind} <- normalize_kind(kind),
-         :ok <- authorize(scope, ExecutionKindPermission.permission_for_kind(normalized_kind)),
-         {:ok, validated_attrs} <- validate_execution_attrs(attrs),
+         {:ok, validated_attrs} <- validate_execution_attrs(attrs, normalized_kind),
+         rollback? = Map.get(validated_attrs, :rollback_on_failure) == true,
+         :ok <-
+           authorize_all(
+             scope,
+             ExecutionKindPermission.required_permissions(normalized_kind, rollback?)
+           ),
          {:ok, resolved_devices, effective_target_query} <-
            resolve_execution_devices(devices, validated_attrs, scope) do
       exec_attrs =
@@ -227,7 +232,11 @@ defmodule ServiceRadarWebNG.Ncm do
   def pause_execution(scope, id) do
     with :ok <- authorize(scope, @perm_view),
          {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
-         :ok <- authorize(scope, ExecutionKindPermission.permission_for_kind(exec.kind)) do
+         :ok <-
+           authorize_all(
+             scope,
+             ExecutionKindPermission.required_permissions(exec.kind, exec.rollback_on_failure == true)
+           ) do
       NcmExecution.pause(exec, %{}, scope: scope)
     end
   end
@@ -235,7 +244,11 @@ defmodule ServiceRadarWebNG.Ncm do
   def resume_execution(scope, id) do
     with :ok <- authorize(scope, @perm_view),
          {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
-         :ok <- authorize(scope, ExecutionKindPermission.permission_for_kind(exec.kind)),
+         :ok <-
+           authorize_all(
+             scope,
+             ExecutionKindPermission.required_permissions(exec.kind, exec.rollback_on_failure == true)
+           ),
          {:ok, resumed} <- NcmExecution.start_execution(exec, %{}, scope: scope) do
       Orchestrator.wake_pending_targets(resumed.id)
       {:ok, resumed}
@@ -245,7 +258,11 @@ defmodule ServiceRadarWebNG.Ncm do
   def cancel_execution(scope, id) do
     with :ok <- authorize(scope, @perm_view),
          {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
-         :ok <- authorize(scope, ExecutionKindPermission.permission_for_kind(exec.kind)),
+         :ok <-
+           authorize_all(
+             scope,
+             ExecutionKindPermission.required_permissions(exec.kind, exec.rollback_on_failure == true)
+           ),
          {:ok, cancelled} <-
            NcmExecution.cancel(exec, %{error_summary: "cancelled by operator"}, scope: scope) do
       Orchestrator.cancel_execution_targets(cancelled.id)
@@ -323,6 +340,17 @@ defmodule ServiceRadarWebNG.Ncm do
   end
 
   def authorize(_, _), do: {:error, :forbidden}
+
+  defp authorize_all(_scope, nil), do: {:error, :forbidden}
+
+  defp authorize_all(scope, permissions) when is_list(permissions) do
+    Enum.reduce_while(permissions, :ok, fn perm, :ok ->
+      case authorize(scope, perm) do
+        :ok -> {:cont, :ok}
+        {:error, :forbidden} -> {:halt, {:error, :forbidden}}
+      end
+    end)
+  end
 
   @doc false
   def scope_actor(%{user: user, permissions: %MapSet{} = perms}) when not is_nil(user) do
@@ -442,20 +470,29 @@ defmodule ServiceRadarWebNG.Ncm do
     "in:devices uid:(#{Enum.join(uids, ",")})"
   end
 
-  defp validate_execution_attrs(attrs) do
+  defp validate_execution_attrs(attrs, kind) do
     with :ok <- validate_optional_string(Map.get(attrs, :target_query), :invalid_target_query),
          :ok <- validate_optional_string(Map.get(attrs, :vendor_syntax), :invalid_vendor_syntax),
          :ok <- validate_optional_uuid(Map.get(attrs, :script_id), :invalid_script_id),
          :ok <- validate_optional_uuid(Map.get(attrs, :diagnostic_id), :invalid_diagnostic_id),
          :ok <- validate_optional_map(Map.get(attrs, :variables), :invalid_variables),
          :ok <-
-           validate_optional_boolean(Map.get(attrs, :approval_required), :invalid_approval_required),
+           validate_kind_boolean_option(
+             kind,
+             :approval_required,
+             Map.get(attrs, :approval_required),
+             kind != :diagnostic,
+             :invalid_approval_required
+           ),
          :ok <-
-           validate_optional_boolean(
+           validate_kind_boolean_option(
+             kind,
+             :rollback_on_failure,
              Map.get(attrs, :rollback_on_failure),
+             kind == :script,
              :invalid_rollback_on_failure
            ),
-         {:ok, cfg_kind} <- validate_optional_config_kind(Map.get(attrs, :config_kind)) do
+         {:ok, cfg_kind} <- validate_kind_config_kind(kind, Map.get(attrs, :config_kind)) do
       cleaned =
         attrs
         |> Map.delete(:config_kind)
@@ -464,6 +501,24 @@ defmodule ServiceRadarWebNG.Ncm do
       {:ok, cleaned}
     end
   end
+
+  defp validate_kind_boolean_option(_kind, _opt, nil, _allowed?, _invalid_err), do: :ok
+
+  defp validate_kind_boolean_option(kind, opt, _val, false, _invalid_err),
+    do: {:error, {:unsupported_option_for_kind, kind, opt}}
+
+  defp validate_kind_boolean_option(_kind, _opt, val, true, _invalid_err) when is_boolean(val),
+    do: :ok
+
+  defp validate_kind_boolean_option(_kind, _opt, _val, true, invalid_err),
+    do: {:error, invalid_err}
+
+  defp validate_kind_config_kind(_kind, nil), do: {:ok, nil}
+
+  defp validate_kind_config_kind(:backup, v), do: validate_config_kind_param(v)
+
+  defp validate_kind_config_kind(kind, _v),
+    do: {:error, {:unsupported_option_for_kind, kind, :config_kind}}
 
   defp maybe_put_config_kind_metadata(attrs, nil), do: attrs
 
@@ -490,10 +545,6 @@ defmodule ServiceRadarWebNG.Ncm do
   defp validate_optional_map(v, _err) when is_map(v), do: :ok
   defp validate_optional_map(_, err), do: {:error, err}
 
-  defp validate_optional_boolean(nil, _err), do: :ok
-  defp validate_optional_boolean(v, _err) when is_boolean(v), do: :ok
-  defp validate_optional_boolean(_, err), do: {:error, err}
-
   defp validate_optional_uuid(nil, _err), do: :ok
   defp validate_optional_uuid("", _err), do: :ok
 
@@ -512,9 +563,6 @@ defmodule ServiceRadarWebNG.Ncm do
   end
 
   defp validate_uuid_param(_, err), do: {:error, err}
-
-  defp validate_optional_config_kind(nil), do: {:ok, nil}
-  defp validate_optional_config_kind(v), do: validate_config_kind_param(v)
 
   defp validate_config_kind_param(v) when v in ["running", :running], do: {:ok, "running"}
   defp validate_config_kind_param(v) when v in ["startup", :startup], do: {:ok, "startup"}
