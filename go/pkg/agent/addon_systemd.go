@@ -196,6 +196,7 @@ func IsPermanentAddonInstallError(err error) bool {
 		errors.Is(err, ErrAddonSystemdSliceUnsafe),
 		errors.Is(err, ErrAddonPrivilegedRootUnsafe),
 		errors.Is(err, ErrAddonCapabilityUnsafe),
+		errors.Is(err, ErrAddonCapabilityNone),
 		errors.Is(err, ErrAddonDeviceNotAllowed),
 		errors.Is(err, ErrAddonDeviceGroupMissing),
 		errors.Is(err, ErrAddonDevicesNeedSystemd),
