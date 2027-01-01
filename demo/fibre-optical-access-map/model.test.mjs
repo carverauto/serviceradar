@@ -12,10 +12,10 @@ test("classifyRxPower maps optical RX dBm thresholds and missing values", () => 
 })
 
 test("buildOpticalDistrictFeatures joins access_devices coordinates with latest optical SNMP readings", () => {
-  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
+  const frames = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
   const features = buildOpticalDistrictFeatures(
-    fixture.access_devices.rows,
-    fixture.optical_metrics.rows,
+    frames.find((frame) => frame.id === "access_devices").results,
+    frames.find((frame) => frame.id === "optical_metrics").results,
   )
 
   assert.equal(features.length, 4)

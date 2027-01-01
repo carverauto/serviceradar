@@ -1,6 +1,7 @@
-{
-  "billing_accounts": {
-    "rows": [
+[
+  {
+    "id": "billing_accounts",
+    "results": [
       {
         "id": "00000000-0000-4000-8000-000000000101",
         "name": "Transit-Customer-A",
@@ -19,8 +20,9 @@
       }
     ]
   },
-  "billing_periods": {
-    "rows": [
+  {
+    "id": "billing_periods",
+    "results": [
       {
         "billing_account_id": "00000000-0000-4000-8000-000000000101",
         "account_name": "Transit-Customer-A",
@@ -56,8 +58,9 @@
       }
     ]
   },
-  "interfaces": {
-    "rows": [
+  {
+    "id": "interfaces",
+    "results": [
       {
         "device_id": "core-1.example.net",
         "interface_uid": "et-0/0/0",
@@ -78,8 +81,9 @@
       }
     ]
   },
-  "backbone_series": {
-    "rows": [
+  {
+    "id": "backbone_series",
+    "results": [
       {
         "timestamp": "2026-11-01T12:00:00Z",
         "device_id": "core-1.example.net",
@@ -126,8 +130,9 @@
       }
     ]
   },
-  "sensor_metrics": {
-    "rows": [
+  {
+    "id": "sensor_metrics",
+    "results": [
       {
         "timestamp": "2026-11-01T12:05:00Z",
         "device_id": "core-1.example.net",
@@ -147,4 +152,4 @@
       }
     ]
   }
-}
+]

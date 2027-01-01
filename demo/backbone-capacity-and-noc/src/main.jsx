@@ -1,6 +1,5 @@
 import React from "react"
-import { createRoot } from "react-dom/client"
-import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { mountReactDashboard, useFrameRows } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { buildWallboardViewModel, formatBps, formatBytes } from "../model.js"
 
 const STACK_COLORS = ["#3b82f6", "#10b981", "#8b5cf6", "#f59e0b", "#06b6d4", "#ec4899"]
@@ -300,17 +299,35 @@ function SensorTilesPanel({ tiles }) {
 }
 
 function Wallboard() {
-  const frames = useDashboardHost().package.frames
-  const accounts = frames.find((frame) => frame.id === "billing_accounts")?.results || []
-  const periods = frames.find((frame) => frame.id === "billing_periods")?.results || []
-  const interfaces = frames.find((frame) => frame.id === "interfaces")?.results || []
-  const backboneSeries = frames.find((frame) => frame.id === "backbone_series")?.results || []
-  const sensorMetrics = frames.find((frame) => frame.id === "sensor_metrics")?.results || []
+  const accounts = useFrameRows("billing_accounts", { decode: "auto" })
+  const periods = useFrameRows("billing_periods", { decode: "auto" })
+  const interfaces = useFrameRows("interfaces", { decode: "auto" })
+  const backboneSeries = useFrameRows("backbone_series", { decode: "auto" })
+  const sensorMetrics = useFrameRows("sensor_metrics", { decode: "auto" })
   const vm = buildWallboardViewModel(accounts, periods, interfaces, backboneSeries, sensorMetrics)
 
   return React.createElement(
     "div",
-    { className: "min-h-screen bg-slate-950 p-6 text-slate-100 space-y-6" },
+    { className: "noc-wallboard min-h-screen bg-slate-950 p-6 text-slate-100 space-y-6" },
+    React.createElement("style", null, `
+      .noc-wallboard { min-height: 100vh; background: #020617; color: #f1f5f9; padding: 20px; font-size: 13px; }
+      .noc-wallboard > * + * { margin-top: 14px; }
+      .noc-wallboard .flex { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+      .noc-wallboard .rounded-lg { padding: 14px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; }
+      .noc-wallboard h1 { margin: 0; font-size: 21px; }
+      .noc-wallboard h2 { margin: 0 0 8px; font-size: 13px; color: #cbd5e1; }
+      .noc-wallboard .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(235px, 1fr)); gap: 12px; }
+      .noc-wallboard .grid svg { width: 96px; height: 56px; }
+      .noc-wallboard .grid .font-semibold { font-weight: 600; font-size: 18px; }
+      .noc-wallboard .grid .rounded-md { padding: 10px; border: 1px solid currentColor; border-radius: 6px; }
+      .noc-wallboard .text-emerald-300 { color: #6ee7b7; }
+      .noc-wallboard .text-amber-300 { color: #fcd34d; }
+      .noc-wallboard .text-red-300 { color: #fca5a5; }
+      .noc-wallboard svg.w-full { width: 100%; height: 150px; }
+      .noc-wallboard table { width: 100%; text-align: left; font-size: 12px; }
+      .noc-wallboard td, .noc-wallboard th { padding: 5px; }
+      .noc-wallboard .overflow-x-auto { overflow-x: auto; }
+    `),
     React.createElement(
       "div",
       { className: "flex items-center justify-between border-b border-slate-800 pb-4" },
@@ -358,8 +375,4 @@ function Wallboard() {
   )
 }
 
-export function mountDashboard(container, host, api) {
-  const root = createRoot(container)
-  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(Wallboard)))
-  return () => root.unmount()
-}
+export const mountDashboard = mountReactDashboard(Wallboard)

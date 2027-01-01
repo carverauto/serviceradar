@@ -1,6 +1,5 @@
 import React from "react"
-import { createRoot } from "react-dom/client"
-import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { mountReactDashboard, useFrameRows } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { buildPowerNetMap } from "../model.js"
 
 const STATE_STROKE = {
@@ -11,9 +10,8 @@ const STATE_STROKE = {
 }
 
 function PowerNetMap() {
-  const frames = useDashboardHost().package.frames
-  const topology = frames.find((frame) => frame.id === "power_topology")?.results || []
-  const metrics = frames.find((frame) => frame.id === "power_metrics")?.results || []
+  const topology = useFrameRows("power_topology", { decode: "auto" })
+  const metrics = useFrameRows("power_metrics", { decode: "auto" })
   const graph = buildPowerNetMap(topology, metrics)
 
   const maxX = Math.max(640, ...graph.nodes.map((n) => n.x + 190))
@@ -21,7 +19,15 @@ function PowerNetMap() {
 
   return React.createElement(
     "div",
-    { className: "min-h-screen bg-slate-950 p-6 text-slate-100 space-y-4" },
+    { className: "power-netmap min-h-screen bg-slate-950 p-6 text-slate-100 space-y-4" },
+    React.createElement("style", null, `
+      .power-netmap { min-height: 100vh; background: #020617; color: #f1f5f9; padding: 20px; font-size: 13px; }
+      .power-netmap > * + * { margin-top: 14px; }
+      .power-netmap .flex { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+      .power-netmap .rounded-lg { padding: 14px; background: #0f172a; border: 1px solid #1e293b; border-radius: 8px; }
+      .power-netmap h1 { margin: 0; font-size: 21px; }
+      .power-netmap svg { width: 100%; min-height: 260px; }
+    `),
     React.createElement(
       "div",
       { className: "flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3" },
@@ -111,8 +117,4 @@ function PowerNetMap() {
   )
 }
 
-export function mountDashboard(container, host, api) {
-  const root = createRoot(container)
-  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(PowerNetMap)))
-  return () => root.unmount()
-}
+export const mountDashboard = mountReactDashboard(PowerNetMap)

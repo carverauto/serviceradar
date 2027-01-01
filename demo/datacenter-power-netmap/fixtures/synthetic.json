@@ -1,6 +1,7 @@
-{
-  "power_topology": {
-    "rows": [
+[
+  {
+    "id": "power_topology",
+    "results": [
       {
         "source_uid": "meter-dc1-a",
         "source_kind": "utility_meter",
@@ -23,8 +24,9 @@
       }
     ]
   },
-  "power_metrics": {
-    "rows": [
+  {
+    "id": "power_metrics",
+    "results": [
       {
         "timestamp": "2026-11-01T12:00:00Z",
         "device_id": "ups-dc1-a1",
@@ -55,4 +57,4 @@
       }
     ]
   }
-}
+]

@@ -10,13 +10,13 @@ import {
 } from "./model.js"
 
 test("buildWallboardViewModel separates current periods from historical overages, scopes backbone capacity, and parses numeric if_oper_status", () => {
-  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
+  const frames = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
   const vm = buildWallboardViewModel(
-    fixture.billing_accounts.rows,
-    fixture.billing_periods.rows,
-    fixture.interfaces.rows,
-    fixture.backbone_series.rows,
-    fixture.sensor_metrics.rows,
+    frames.find((frame) => frame.id === "billing_accounts").results,
+    frames.find((frame) => frame.id === "billing_periods").results,
+    frames.find((frame) => frame.id === "interfaces").results,
+    frames.find((frame) => frame.id === "backbone_series").results,
+    frames.find((frame) => frame.id === "sensor_metrics").results,
   )
 
   assert.equal(vm.activeAccounts, 2)

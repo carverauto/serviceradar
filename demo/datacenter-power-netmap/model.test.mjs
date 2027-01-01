@@ -4,8 +4,11 @@ import fs from "node:fs"
 import { buildPowerNetMap } from "./model.js"
 
 test("buildPowerNetMap uses latest normalized demand, excludes kWh counters, and distinguishes missing telemetry", () => {
-  const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
-  const graph = buildPowerNetMap(fixture.power_topology.rows, fixture.power_metrics.rows)
+  const frames = JSON.parse(fs.readFileSync(new URL("./fixtures/synthetic.json", import.meta.url), "utf8"))
+  const graph = buildPowerNetMap(
+    frames.find((frame) => frame.id === "power_topology").results,
+    frames.find((frame) => frame.id === "power_metrics").results,
+  )
 
   assert.equal(graph.nodes.length, 3)
   assert.equal(graph.edges.length, 2)

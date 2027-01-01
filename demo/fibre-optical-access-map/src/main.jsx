@@ -1,16 +1,14 @@
 import React, { useMemo } from "react"
-import { createRoot } from "react-dom/client"
-import { DashboardProvider, useDashboardHost } from "@carverauto/serviceradar-dashboard-sdk/react"
+import { mountReactDashboard, useFrameRows } from "@carverauto/serviceradar-dashboard-sdk/react"
 import { scatter, useDeckLayers, useDeckMap } from "@carverauto/serviceradar-dashboard-sdk/map"
 import { buildOpticalDistrictFeatures, rxStatusColor } from "../model.js"
 
 function OpticalAccessMap() {
-  const frames = useDashboardHost().package.frames
-  const devices = frames.find((frame) => frame.id === "access_devices")?.results || []
-  const optical = frames.find((frame) => frame.id === "optical_metrics")?.results || []
+  const devices = useFrameRows("access_devices", { decode: "auto" })
+  const optical = useFrameRows("optical_metrics", { decode: "auto" })
 
   const features = useMemo(() => buildOpticalDistrictFeatures(devices, optical), [devices, optical])
-  const map = useDeckMap({ initialViewState: { center: [0, 0], zoom: 4, bearing: 0, pitch: 0 } })
+  const map = useDeckMap({ initialViewState: { center: [0, 0], zoom: 9, bearing: 0, pitch: 0 } })
 
   const counts = useMemo(() => {
     const out = { ok: 0, warning: 0, critical: 0, unknown: 0 }
@@ -42,11 +40,11 @@ function OpticalAccessMap() {
 
   return React.createElement(
     "div",
-    { className: "relative h-screen w-full bg-slate-950 text-slate-100" },
-    React.createElement("div", { ref: map.containerRef, className: "h-full w-full" }),
+    { style: { position: "relative", height: "100vh", background: "#0f172a" }, className: "relative h-screen w-full bg-slate-950 text-slate-100" },
+    React.createElement("div", { ref: map.containerRef, style: { position: "absolute", inset: 0 }, className: "h-full w-full" }),
     React.createElement(
       "div",
-      { className: "absolute left-4 top-4 w-72 rounded-lg border border-slate-700 bg-slate-900/95 p-4 text-xs space-y-2 shadow-xl" },
+      { style: { position: "absolute", top: 16, left: 16, padding: 16, color: "#f1f5f9", background: "#0f172af2", borderRadius: 8 }, className: "absolute left-4 top-4 w-72 rounded-lg border border-slate-700 bg-slate-900/95 p-4 text-xs space-y-2 shadow-xl" },
       React.createElement("div", { className: "text-sm font-semibold text-slate-100" }, "Fibre Access Optical RX Map"),
       React.createElement(
         "div",
@@ -61,8 +59,4 @@ function OpticalAccessMap() {
   )
 }
 
-export function mountDashboard(container, host, api) {
-  const root = createRoot(container)
-  root.render(React.createElement(DashboardProvider, { host, api }, React.createElement(OpticalAccessMap)))
-  return () => root.unmount()
-}
+export const mountDashboard = mountReactDashboard(OpticalAccessMap)
