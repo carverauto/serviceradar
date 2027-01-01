@@ -93,18 +93,16 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 	var sensors []HardwareSensorSample
 	if !entIncomplete {
 		stdSensorEntries, _ := walkComplete(oidEntPhySensorTable)
-		ciscoSensorEntries, ciscoSensorIncomplete := walkComplete(oidCiscoEntSensorTable)
+		ciscoSensorEntries, _ := walkComplete(oidCiscoEntSensorTable)
 		ciscoThrEntries, ciscoThrIncomplete := walkComplete(oidCiscoEntSensorThresholdTable)
 
-		var sensorEntries []SNMPWalkEntry
 		if !ciscoThrIncomplete {
+			var sensorEntries []SNMPWalkEntry
 			sensorEntries = append(sensorEntries, stdSensorEntries...)
-			if !ciscoSensorIncomplete {
-				sensorEntries = append(sensorEntries, ciscoSensorEntries...)
-			}
+			sensorEntries = append(sensorEntries, ciscoSensorEntries...)
 			sensorEntries = append(sensorEntries, ciscoThrEntries...)
+			sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 		}
-		sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 	}
 
 	domSamples := collectOpticalDOMSamples(

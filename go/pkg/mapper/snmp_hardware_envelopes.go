@@ -34,8 +34,14 @@ func buildOpticalJetStreamEnvelopesWithTarget(
 	samples []OpticalDOMSample,
 	observedAt time.Time,
 ) []HardwareMetricEnvelope {
+	if len(samples) == 0 {
+		return nil
+	}
 	out := make([]HardwareMetricEnvelope, 0, len(samples)*5)
 	for _, s := range samples {
+		if !s.HasRx && !s.HasTx && !s.HasBias && !s.HasTemp && !s.HasVoltage {
+			continue
+		}
 		base := opticalEnvelopeBaseTags(deviceUID, targetDeviceIP, s)
 		if s.HasRx {
 			out = append(out, HardwareMetricEnvelope{
@@ -87,6 +93,9 @@ func buildOpticalJetStreamEnvelopesWithTarget(
 				Tags:       maps.Clone(base),
 			})
 		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

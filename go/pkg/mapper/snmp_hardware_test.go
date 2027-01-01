@@ -17,6 +17,7 @@
 package mapper
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -107,6 +108,39 @@ func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
 	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
 	assert.Equal(t, "2", envelopes[0].Tags["rx_high_alarm_dbm"])
 	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
+}
+
+func TestBuildOpticalJetStreamEnvelopesNilWhenEmpty(t *testing.T) {
+	cases := []struct {
+		name    string
+		samples []OpticalDOMSample
+	}{
+		{name: "nil input", samples: nil},
+		{name: "empty slice", samples: []OpticalDOMSample{}},
+		{
+			name: "threshold-only sample",
+			samples: []OpticalDOMSample{
+				{
+					IfIndex:        512,
+					Source:         "snmp",
+					RxLowAlarmDBM:  -21.0,
+					HasRxLowAlarm:  true,
+					RxHighAlarmDBM: 2.0,
+					HasRxHighAlarm: true,
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			envelopes := BuildOpticalJetStreamEnvelopes("sr:leaf-lon1-01", tc.samples)
+			assert.Nil(t, envelopes)
+			raw, err := json.Marshal(envelopes)
+			require.NoError(t, err)
+			assert.Equal(t, "null", string(raw))
+		})
+	}
 }
 
 func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
