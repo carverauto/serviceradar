@@ -401,17 +401,28 @@ finalization, or `accounting.statements.send` for manual email).
 
 - **Traffic** - Create an account with `POST /api/v1/billing/accounts`.
   Add each member port with `POST /api/v1/billing/accounts/:id/ports` using
-  `device_uid` and `interface_uid`. For capacity monitoring, use
-  `GET /api/v1/accounting/backbone-groups/:id/series` or compare traffic
-  with errors and discards at `GET /api/v1/accounting/interfaces/:uid/dual-axis?device_uid=<uid>`.
-- **Power** - Check [SNMP polling](./snmp.md#build-polling-plans) with
-  `GET /api/v1/devices/:uid/power`. Manage connections with
+  `device_uid` and `interface_uid`. Enable SNMP polling of inbound and
+  outbound octet counters on each port.
+- **Capacity** - Create a group with `POST /api/v1/accounting/backbone-groups`
+  and read its per-link and combined rates with
+  `GET /api/v1/accounting/backbone-groups/:id/series`. Each link's **Now**
+  value uses the latest group bucket and reads zero if the link did not report.
+  To compare traffic with errors and discards, use
+  `GET /api/v1/accounting/interfaces/:uid/dual-axis?device_uid=<uid>`.
+  Both queries default to the last 24 hours. Supply ISO 8601 timestamps
+  with time zone offsets in `start` and `end` to select another range.
+- **Power** - Check [SNMP polling](./snmp.md#build-polling-plans) from the
+  device's **Power** tab or with `GET /api/v1/devices/:uid/power`. You can
+  inspect readings before adding the device to the topology. Manage connections with
   `GET/POST /api/v1/power/topology/edges` and
   `PATCH/DELETE /api/v1/power/topology/edges/:id`, and inspect
   `GET /api/v1/power/topology`.
   Create an account with `POST /api/v1/power/billing-accounts`. Set
   `scope_kind` to `rack`, `suite`, `cage`, or `colocation_feed` and supply
-  `scope_ref`. Use `target_device_uids` to select meters explicitly.
+  `scope_ref`. By default, both endpoints of each edge whose feed, endpoint
+  UID, or endpoint label matches `scope_ref` contribute to the account.
+  Set `target_device_uids` to a nonempty list to select meters explicitly
+  and avoid counting the same load at multiple points.
   The estimate adds energy in kWh times `kwh_rate` to peak demand in kW
   times `demand_kw_rate`.
 
