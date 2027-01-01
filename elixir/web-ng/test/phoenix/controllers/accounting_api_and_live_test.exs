@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
   use ExUnit.Case, async: true
 
   import Phoenix.ConnTest
+  import Phoenix.LiveViewTest
   import Plug.Conn
 
   alias Phoenix.LiveView.Socket
@@ -57,6 +58,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
             {AccountingController, :send_statement, %{"id" => id, "recipients" => ["a@example.net"]}},
             {PowerController, :device_power, %{"uid" => "ups-1.example.net"}},
             {PowerController, :topology, %{}},
+            {PowerController, :update_edge, %{"id" => id, "rated_kw" => "25.0"}},
             {PowerController, :list_accounts, %{}},
             {PowerController, :download_statement_pdf, %{"id" => id}},
             {PowerController, :send_statement, %{"id" => id, "recipients" => ["a@example.net"]}}
@@ -88,6 +90,74 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
 
       assert conn.status in [400, 422]
     end
+
+    test "analytics endpoints reject malformed start/end timestamps and missing device_uid" do
+      scope = operator_scope()
+      id = Ecto.UUID.generate()
+
+      conn_bb =
+        :get
+        |> build_conn("/api/v1/accounting/backbone-groups/#{id}/series")
+        |> assign(:current_scope, scope)
+        |> AccountingController.backbone_group_series(%{"id" => id, "start" => "not-a-date"})
+
+      assert conn_bb.status == 400
+
+      conn_da_bad_end =
+        :get
+        |> build_conn("/api/v1/accounting/interfaces/ifindex:7/dual-axis")
+        |> assign(:current_scope, scope)
+        |> AccountingController.interface_dual_axis(%{
+          "uid" => "ifindex:7",
+          "device_uid" => "rtr-1.example.net",
+          "end" => "not-a-date"
+        })
+
+      assert conn_da_bad_end.status == 400
+
+      conn_da_missing_dev =
+        :get
+        |> build_conn("/api/v1/accounting/interfaces/ifindex:7/dual-axis")
+        |> assign(:current_scope, scope)
+        |> AccountingController.interface_dual_axis(%{"uid" => "ifindex:7"})
+
+      assert conn_da_missing_dev.status == 400
+    end
+
+    test "statement send endpoints reject non-string notes and invalid recipient entries with 400" do
+      scope = operator_scope()
+      id = Ecto.UUID.generate()
+
+      for {mod, path} <- [
+            {AccountingController, "/api/v1/billing/periods/#{id}/send"},
+            {AccountingController, "/api/v1/accounting/billing-periods/#{id}/email-statement"},
+            {PowerController, "/api/v1/power/billing-periods/#{id}/send"}
+          ] do
+        conn_bad_notes =
+          :post
+          |> build_conn(path)
+          |> assign(:current_scope, scope)
+          |> mod.send_statement(%{
+            "id" => id,
+            "recipients" => ["billing@example.net"],
+            "notes" => %{"unexpected" => true}
+          })
+
+        assert conn_bad_notes.status == 400
+
+        conn_bad_recipient =
+          :post
+          |> build_conn(path)
+          |> assign(:current_scope, scope)
+          |> mod.send_statement(%{
+            "id" => id,
+            "recipients" => ["billing@example.net", 42],
+            "notes" => "ok"
+          })
+
+        assert conn_bad_recipient.status == 400
+      end
+    end
   end
 
   describe "LiveView RBAC mount and authorization boundaries" do
@@ -117,6 +187,100 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
       {:ok, pwr_op} = PowerLive.Index.mount(%{}, %{}, operator_socket)
       assert pwr_op.assigns.can_view?
       assert pwr_op.assigns.can_send?
+    end
+
+    test "PowerLive.Index selects arbitrary device UID via handle_params independently of topology" do
+      operator_socket = %Socket{
+        assigns: %{__changed__: %{}, current_scope: operator_scope(), flash: %{}}
+      }
+
+      {:ok, mounted} = PowerLive.Index.mount(%{}, %{}, operator_socket)
+
+      {:noreply, updated} =
+        PowerLive.Index.handle_params(
+          %{"uid" => "standalone-ups.example.net"},
+          "https://example.net/devices/standalone-ups.example.net/power",
+          mounted
+        )
+
+      assert updated.assigns.selected_device_uid == "standalone-ups.example.net"
+      html = render_component(&PowerLive.Index.render/1, updated.assigns)
+      assert html =~ "device-power-inspector-form"
+      assert html =~ "standalone-ups.example.net"
+    end
+
+    test "AccountingLive.Index renders stacked per-link SVG polygons and combined summary row" do
+      operator_socket = %Socket{
+        assigns: %{__changed__: %{}, current_scope: operator_scope(), flash: %{}}
+      }
+
+      {:ok, mounted} = AccountingLive.Index.mount(%{}, %{}, operator_socket)
+
+      backbone_series = %{
+        series: [
+          %{bucket_start: 1_735_689_600, in_bps: 3_000_000, out_bps: 1_500_000},
+          %{bucket_start: 1_735_689_900, in_bps: 4_000_000, out_bps: 2_000_000}
+        ],
+        links: [
+          %{
+            port_key: "core-a:et0",
+            now_in_bps: 2_500_000,
+            now_out_bps: 1_200_000,
+            avg_in_bps: 2_000_000,
+            avg_out_bps: 1_000_000,
+            max_in_bps: 2_500_000,
+            max_out_bps: 1_200_000,
+            p95_billable_bps: 2_500_000,
+            total_in_bytes: 150_000_000,
+            total_out_bytes: 75_000_000,
+            series: [
+              %{bucket_start: 1_735_689_600, in_bps: 1_500_000, out_bps: 800_000},
+              %{bucket_start: 1_735_689_900, in_bps: 2_500_000, out_bps: 1_200_000}
+            ]
+          },
+          %{
+            port_key: "core-b:et0",
+            now_in_bps: 1_500_000,
+            now_out_bps: 800_000,
+            avg_in_bps: 1_500_000,
+            avg_out_bps: 750_000,
+            max_in_bps: 1_500_000,
+            max_out_bps: 800_000,
+            p95_billable_bps: 1_500_000,
+            total_in_bytes: 112_500_000,
+            total_out_bytes: 56_250_000,
+            series: [
+              %{bucket_start: 1_735_689_600, in_bps: 1_500_000, out_bps: 700_000},
+              %{bucket_start: 1_735_689_900, in_bps: 1_500_000, out_bps: 800_000}
+            ]
+          }
+        ],
+        combined: %{
+          now_in_bps: 4_000_000,
+          now_out_bps: 2_000_000,
+          avg_in_bps: 3_500_000,
+          avg_out_bps: 1_750_000,
+          max_in_bps: 4_000_000,
+          max_out_bps: 2_000_000,
+          p95_billable_bps: 4_000_000,
+          total_in_bytes: 262_500_000,
+          total_out_bytes: 131_250_000
+        }
+      }
+
+      assigns =
+        mounted.assigns
+        |> Map.put(:backbone_groups, [%{id: "grp-1", name: "Core Uplinks"}])
+        |> Map.put(:selected_group, %{id: "grp-1", name: "Core Uplinks"})
+        |> Map.put(:backbone_series, backbone_series)
+
+      html = render_component(&AccountingLive.Index.render/1, assigns)
+      assert html =~ ~s(data-link-stack="core-a:et0")
+      assert html =~ ~s(data-link-stack="core-b:et0")
+      assert html =~ "backbone-combined-row"
+      assert html =~ "Combined Avg (In / Out)"
+      assert html =~ "Combined Max (In / Out)"
+      assert html =~ "Combined Total Transfer"
     end
   end
 end

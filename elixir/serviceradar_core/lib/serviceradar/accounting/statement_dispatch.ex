@@ -46,15 +46,14 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
           {:ok, map()} | {:error, term()}
   def send_statement_email(period, recipients, opts \\ []) do
     actor = Keyword.get(opts, :actor)
-    notes = opts |> Keyword.get(:notes, "") |> to_string() |> String.trim()
     mailer_fn = Keyword.get(opts, :mailer_fn, &default_send/1)
     record_dispatch_fn = Keyword.get(opts, :record_dispatch_fn, &default_record_dispatch/3)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
     with {:ok, clean_recipients} <- validate_recipients(recipients),
+         {:ok, notes} <- validate_notes(Keyword.get(opts, :notes)),
          {:ok, pdf_bytes, filename} <- fetch_statement_pdf(period, opts),
-         email = build_email(period, clean_recipients, filename, pdf_bytes, notes),
-         {:ok, _meta} <- mailer_fn.(email),
+         :ok <- deliver_to_recipients(period, clean_recipients, filename, pdf_bytes, notes, mailer_fn),
          :ok <- record_dispatch_fn.(period, now, actor) do
       audit = %{
         period_id: period.id,
@@ -81,32 +80,53 @@ defmodule ServiceRadar.Accounting.StatementDispatch do
     end
   end
 
-  @doc "Validates email recipients and rejects header injection."
+  @doc "Validates optional statement email notes (must be nil or a UTF-8 string)."
+  @spec validate_notes(term()) :: {:ok, String.t()} | {:error, :invalid_notes}
+  def validate_notes(nil), do: {:ok, ""}
+  def validate_notes(notes) when is_binary(notes), do: {:ok, String.trim(notes)}
+  def validate_notes(_), do: {:error, :invalid_notes}
+
+  @doc "Validates every email recipient strictly and rejects non-strings or header injection."
   @spec validate_recipients([term()] | term()) :: {:ok, [String.t()]} | {:error, term()}
   def validate_recipients(recipients) when is_list(recipients) do
-    cleaned =
-      recipients
-      |> Enum.filter(&is_binary/1)
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq()
-
     cond do
-      cleaned == [] ->
+      recipients == [] ->
         {:error, :missing_recipients}
 
-      length(cleaned) > @max_recipients ->
-        {:error, :too_many_recipients}
-
-      Enum.any?(cleaned, &invalid_email?/1) ->
+      not Enum.all?(recipients, &is_binary/1) ->
         {:error, :invalid_recipient_email}
 
       true ->
-        {:ok, cleaned}
+        trimmed = Enum.map(recipients, &String.trim/1)
+
+        cond do
+          Enum.any?(trimmed, &(&1 == "" or invalid_email?(&1))) ->
+            {:error, :invalid_recipient_email}
+
+          true ->
+            cleaned = Enum.uniq(trimmed)
+
+            if length(cleaned) > @max_recipients do
+              {:error, :too_many_recipients}
+            else
+              {:ok, cleaned}
+            end
+        end
     end
   end
 
   def validate_recipients(_), do: {:error, :missing_recipients}
+
+  defp deliver_to_recipients(period, recipients, filename, pdf_bytes, notes, mailer_fn) do
+    Enum.reduce_while(recipients, :ok, fn recipient, :ok ->
+      email = build_email(period, [recipient], filename, pdf_bytes, notes)
+
+      case mailer_fn.(email) do
+        {:ok, _meta} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
   defp invalid_email?(addr) do
     String.contains?(addr, ["\r", "\n", "\0"]) or

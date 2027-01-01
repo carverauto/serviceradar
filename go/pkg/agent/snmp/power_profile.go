@@ -77,10 +77,10 @@ func ClassifyPowerOID(oid string) (PowerReadingMetadata, bool) {
 		{prefix: "1.3.6.1.4.1.318.1.1.12.2.3.1.1.2", vendor: "apc", subsystem: "pdu_phase", unit: "A", scale: 0.1, phased: true},
 		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.5", vendor: "apc", subsystem: "pdu_phase", unit: "A", scale: 0.1, phased: true},
 		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.6", vendor: "apc", subsystem: "pdu_phase", unit: "V", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.7", vendor: "apc", subsystem: "pdu_phase", unit: "W", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.8", vendor: "apc", subsystem: "pdu_phase", unit: "VA", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.7", vendor: "apc", subsystem: "pdu_phase", unit: "kW", scale: 0.01, phased: true},
+		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.8", vendor: "apc", subsystem: "pdu_phase", unit: "kVA", scale: 0.01, phased: true},
 		{prefix: "1.3.6.1.4.1.318.1.1.26.6.3.1.9", vendor: "apc", subsystem: "pdu_phase", unit: "pf", scale: 0.01, phased: true},
-		{prefix: "1.3.6.1.4.1.318.1.1.26.4.3.1.5", vendor: "apc", subsystem: "output", unit: "W", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.318.1.1.26.4.3.1.5", vendor: "apc", subsystem: "output", unit: "kW", scale: 0.01},
 		{prefix: "1.3.6.1.4.1.318.1.1.26.4.3.1.9", vendor: "apc", subsystem: "output", unit: "kWh", scale: 0.1},
 
 		// Eaton XUPS-MIB
@@ -90,35 +90,35 @@ func ClassifyPowerOID(oid string) (PowerReadingMetadata, bool) {
 		{prefix: "1.3.6.1.4.1.534.1.3.1", vendor: "eaton", subsystem: "rectifier", unit: "Hz", scale: 0.1},
 		{prefix: "1.3.6.1.4.1.534.1.3.2", vendor: "eaton", subsystem: "rectifier", unit: "count", scale: 1.0},
 		{prefix: "1.3.6.1.4.1.534.1.3.4.1.2", vendor: "eaton", subsystem: "input", unit: "V", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.534.1.3.4.1.3", vendor: "eaton", subsystem: "input", unit: "A", scale: 0.1, phased: true},
+		{prefix: "1.3.6.1.4.1.534.1.3.4.1.3", vendor: "eaton", subsystem: "input", unit: "A", scale: 1.0, phased: true},
 		{prefix: "1.3.6.1.4.1.534.1.4.1", vendor: "eaton", subsystem: "output", unit: "pct", scale: 1.0},
 		{prefix: "1.3.6.1.4.1.534.1.4.2", vendor: "eaton", subsystem: "output", unit: "Hz", scale: 0.1},
 		{prefix: "1.3.6.1.4.1.534.1.4.5", vendor: "eaton", subsystem: "inverter", unit: "enum", scale: 1.0},
 		{prefix: "1.3.6.1.4.1.534.1.4.4.1.2", vendor: "eaton", subsystem: "output", unit: "V", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.534.1.4.4.1.3", vendor: "eaton", subsystem: "output", unit: "A", scale: 0.1, phased: true},
+		{prefix: "1.3.6.1.4.1.534.1.4.4.1.3", vendor: "eaton", subsystem: "output", unit: "A", scale: 1.0, phased: true},
 		{prefix: "1.3.6.1.4.1.534.1.4.4.1.4", vendor: "eaton", subsystem: "output", unit: "W", scale: 1.0, phased: true},
 		{prefix: "1.3.6.1.4.1.534.1.5.3.1.2", vendor: "eaton", subsystem: "bypass", unit: "V", scale: 1.0, phased: true},
 
 		// Vertiv / Liebert GP-POWER-MIB
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.1.1", vendor: "vertiv", subsystem: "battery", unit: "pct", scale: 1.0},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.2", vendor: "vertiv", subsystem: "input", unit: "V", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.3", vendor: "vertiv", subsystem: "input", unit: "A", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.5", vendor: "vertiv", subsystem: "rectifier", unit: "enum", scale: 1.0},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.6", vendor: "vertiv", subsystem: "dc_bus", unit: "V", scale: 0.1},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.1.1", vendor: "vertiv", subsystem: "inverter", unit: "enum", scale: 1.0},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.2.1.2", vendor: "vertiv", subsystem: "output", unit: "V", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.2.1.3", vendor: "vertiv", subsystem: "output", unit: "A", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.2.1.5", vendor: "vertiv", subsystem: "output", unit: "kW", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.2.1.7", vendor: "vertiv", subsystem: "output", unit: "kVA", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.3.2.1.8", vendor: "vertiv", subsystem: "output", unit: "pct", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.4.2.1.2", vendor: "vertiv", subsystem: "bypass", unit: "V", scale: 0.1, phased: true},
-		{prefix: "1.3.6.1.4.1.476.1.42.3.5.4.2.1.3", vendor: "vertiv", subsystem: "bypass", unit: "A", scale: 0.1, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.1.18", vendor: "vertiv", subsystem: "battery", unit: "min", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.1.19", vendor: "vertiv", subsystem: "battery", unit: "pct", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.1.26", vendor: "vertiv", subsystem: "battery", unit: "enum", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.6", vendor: "vertiv", subsystem: "output", unit: "Hz", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.7", vendor: "vertiv", subsystem: "output", unit: "VA", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.8", vendor: "vertiv", subsystem: "output", unit: "W", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.9", vendor: "vertiv", subsystem: "output", unit: "pf", scale: 0.01},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.2.1.10", vendor: "vertiv", subsystem: "output", unit: "Wh", scale: 1.0},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.4", vendor: "vertiv", subsystem: "output", unit: "V", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.5", vendor: "vertiv", subsystem: "output", unit: "V", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.6", vendor: "vertiv", subsystem: "output", unit: "A", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.7", vendor: "vertiv", subsystem: "output", unit: "pct", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.8", vendor: "vertiv", subsystem: "output", unit: "VA", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.3.1.9", vendor: "vertiv", subsystem: "output", unit: "W", scale: 1.0, phased: true},
+		{prefix: "1.3.6.1.4.1.476.1.42.3.5.2.4.1.4", vendor: "vertiv", subsystem: "dc_bus", unit: "V", scale: 1.0},
+	}
 
-		// Raritan PDU2-MIB
-		{prefix: "1.3.6.1.4.1.13742.6.5.2.3.1.3", vendor: "raritan", subsystem: "input", unit: "A", scale: 0.001, phased: true},
-		{prefix: "1.3.6.1.4.1.13742.6.5.2.3.1.4", vendor: "raritan", subsystem: "input", unit: "W", scale: 1.0, phased: true},
-		{prefix: "1.3.6.1.4.1.13742.6.5.2.3.1.6", vendor: "raritan", subsystem: "input", unit: "kWh", scale: 0.001, phased: true},
-		{prefix: "1.3.6.1.4.1.13742.6.5.2.3.1.7", vendor: "raritan", subsystem: "input", unit: "pf", scale: 0.01, phased: true},
+	if meta, ok := classifyRaritanPDU2OID(normalized); ok {
+		return meta, true
 	}
 
 	for _, rule := range powerOIDRules {
@@ -139,6 +139,75 @@ func ClassifyPowerOID(oid string) (PowerReadingMetadata, bool) {
 	}
 
 	return PowerReadingMetadata{}, false
+}
+
+const (
+	raritanInletSensorValuePrefix     = "1.3.6.1.4.1.13742.6.5.2.3.1.4."
+	raritanInletPoleSensorValuePrefix = "1.3.6.1.4.1.13742.6.5.2.4.1.4."
+)
+
+func classifyRaritanPDU2OID(normalized string) (PowerReadingMetadata, bool) {
+	switch {
+	case strings.HasPrefix(normalized, raritanInletSensorValuePrefix):
+		parts := strings.Split(strings.TrimPrefix(normalized, raritanInletSensorValuePrefix), ".")
+		if len(parts) != 3 {
+			return PowerReadingMetadata{}, false
+		}
+		unit, ok := raritanSensorTypeUnit(parts[2])
+		if !ok {
+			return PowerReadingMetadata{}, false
+		}
+		return PowerReadingMetadata{
+			Vendor:    "raritan",
+			Subsystem: "input",
+			Phase:     totalPhase,
+			Unit:      unit,
+			Scale:     1.0,
+		}, true
+
+	case strings.HasPrefix(normalized, raritanInletPoleSensorValuePrefix):
+		parts := strings.Split(strings.TrimPrefix(normalized, raritanInletPoleSensorValuePrefix), ".")
+		if len(parts) != 4 {
+			return PowerReadingMetadata{}, false
+		}
+		unit, ok := raritanSensorTypeUnit(parts[3])
+		if !ok {
+			return PowerReadingMetadata{}, false
+		}
+		return PowerReadingMetadata{
+			Vendor:    "raritan",
+			Subsystem: "input",
+			Phase:     phaseLabelFromIndex(parts[2]),
+			Unit:      unit,
+			Scale:     1.0,
+		}, true
+
+	default:
+		return PowerReadingMetadata{}, false
+	}
+}
+
+func raritanSensorTypeUnit(raw string) (string, bool) {
+	sensorType, err := strconv.Atoi(raw)
+	if err != nil {
+		return "", false
+	}
+	switch sensorType {
+	case 1:
+		return "A", true
+	case 4:
+		return "V", true
+	case 5:
+		return "W", true
+	case 6:
+		return "VA", true
+	case 7:
+		return "pf", true
+	case 8:
+		return "Wh", true
+	default:
+		return "", false
+	}
 }
 
 func phaseLabelFromIndex(suffix string) string {

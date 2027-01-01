@@ -366,6 +366,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
         {"POST", "/api/v1/accounting/backbone-groups"},
         {"POST", "/api/v1/accounting/billing-periods/#{id}/email-statement"},
         {"POST", "/api/v1/power/topology/edges"},
+        {"PATCH", "/api/v1/power/topology/edges/#{id}"},
         {"DELETE", "/api/v1/power/topology/edges/#{id}"},
         {"POST", "/api/v1/power/accounts"},
         {"POST", "/api/v1/power/billing-accounts"},

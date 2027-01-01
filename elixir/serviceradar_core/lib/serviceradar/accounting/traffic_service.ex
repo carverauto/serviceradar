@@ -213,13 +213,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
       ports = Map.get(group.members || %{}, "ports", [])
       member_keys = Enum.map(ports, &port_key_from_map/1)
 
-      samples_res =
-        case Keyword.fetch(opts, :samples) do
-          {:ok, injected} -> {:ok, injected}
-          :error -> fetch_port_bucket_samples(ports, start_dt, end_dt, opts)
-        end
-
-      with {:ok, samples} <- samples_res do
+      with {:ok, samples} <- fetch_port_bucket_samples(ports, start_dt, end_dt, opts) do
         agg = PercentileCalculator.aggregate_backbone(samples, member_ports: member_keys)
 
         {:ok,
@@ -235,7 +229,8 @@ defmodule ServiceRadar.Accounting.TrafficService do
 
   @doc """
   Returns dual-axis interface traffic (bps) paired with packet errors and
-  discards (err/s) derived from cumulative SNMP counters for a single interface UID.
+  discards (err/s) derived from cumulative SNMP counters for a single
+  `(device_uid, interface_uid)` pair.
   """
   @spec dual_axis_interface_series(String.t(), DateTime.t(), DateTime.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -246,22 +241,17 @@ defmodule ServiceRadar.Accounting.TrafficService do
         opts \\ []
       )
       when is_binary(interface_uid) do
-    with :ok <- validate_positive_window(start_dt, end_dt) do
-      points_res =
-        case Keyword.fetch(opts, :points) do
-          {:ok, injected} -> {:ok, injected}
-          :error -> fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts)
-        end
-
-      with {:ok, points} <- points_res do
-        {:ok,
-         %{
-           interface_uid: interface_uid,
-           window_start: DateTime.to_iso8601(start_dt),
-           window_end: DateTime.to_iso8601(end_dt),
-           points: points
-         }}
-      end
+    with :ok <- validate_positive_window(start_dt, end_dt),
+         {:ok, device_uid} <- require_device_uid(Keyword.get(opts, :device_uid)),
+         {:ok, points} <- fetch_dual_axis_points(device_uid, interface_uid, start_dt, end_dt, opts) do
+      {:ok,
+       %{
+         device_uid: device_uid,
+         interface_uid: interface_uid,
+         window_start: DateTime.to_iso8601(start_dt),
+         window_end: DateTime.to_iso8601(end_dt),
+         points: points
+       }}
     end
   end
 
@@ -272,10 +262,10 @@ defmodule ServiceRadar.Accounting.TrafficService do
         _ -> []
       end
 
-    expected_buckets = expected_bucket_count(period_start, period_end, opts)
+    expected_buckets = expected_bucket_count(period_start, period_end)
 
     with {:ok, calc} <-
-           compute_period_stats(
+           compute_backend_period_stats(
              account,
              members,
              period_start,
@@ -396,7 +386,6 @@ defmodule ServiceRadar.Accounting.TrafficService do
       Repo.transaction(fn ->
         with {:ok, _stored} <-
                StatementStore.put(artifact_ref, pdf_bytes,
-                 put_fn: Keyword.get(opts, :put_fn),
                  metadata: %{"billing_account_id" => account.id, "period_label" => period_label}
                ),
              {:ok, period} <-
@@ -429,32 +418,6 @@ defmodule ServiceRadar.Accounting.TrafficService do
     end
 
     :ok
-  end
-
-  defp compute_period_stats(account, members, period_start, period_end, expected_buckets, opts) do
-    member_keys = Enum.map(members, &"#{&1.device_uid}:#{&1.interface_uid}")
-
-    case Keyword.fetch(opts, :samples) do
-      {:ok, injected_samples} ->
-        PercentileCalculator.compute(injected_samples,
-          calculation_method: account.calculation_method,
-          commitment_bps: account.commitment_bps,
-          member_ports: member_keys,
-          expected_bucket_count: expected_buckets,
-          window_start: period_start,
-          window_end: period_end
-        )
-
-      :error ->
-        compute_backend_period_stats(
-          account,
-          members,
-          period_start,
-          period_end,
-          expected_buckets,
-          opts
-        )
-    end
   end
 
   defp compute_backend_period_stats(account, [], _start_dt, _end_dt, expected_buckets, _opts) do
@@ -657,7 +620,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
     end
   end
 
-  defp fetch_dual_axis_points(interface_uid, start_dt, end_dt, opts) do
+  defp fetch_dual_axis_points(device_uid, interface_uid, start_dt, end_dt, opts) do
     lookback_start = DateTime.shift(start_dt, second: -@lookback_seconds)
 
     metrics_sql =
@@ -670,29 +633,63 @@ defmodule ServiceRadar.Accounting.TrafficService do
           rate_expr = MetricConsumers.counter_rate_sql(elapsed)
 
           sql = """
-          WITH ordered AS (
+          WITH matched_raw AS (
             SELECT
               `timestamp`,
+              gateway_id,
+              COALESCE(agent_id, '') AS agent_id,
+              series_key,
+              device_id,
+              metric_name,
               split_part(metric_name, '::', 1) AS base_metric,
               value,
               COALESCE(scale, 1.0) AS scale,
               COALESCE(is_delta, false) AS is_delta,
               counter_width,
-              CAST(get_json_string(metadata, '$.max_counter_rate_per_second') AS DOUBLE) AS max_rate_per_second,
-              LAG(value) OVER (
-                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
-                ORDER BY `timestamp` ASC
-              ) AS previous_value,
-              LAG(`timestamp`) OVER (
-                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
-                ORDER BY `timestamp` ASC
-              ) AS previous_timestamp
+              NULLIF(get_json_string(metadata, '$.reset_anchor'), '') AS reset_anchor,
+              CAST(get_json_string(metadata, '$.max_counter_rate_per_second') AS DOUBLE) AS max_rate_per_second
             FROM #{StarRocksEnv.table("timeseries_metrics")}
             WHERE metric_type = 'snmp'
               AND split_part(metric_name, '::', 1) IN (#{metrics_sql})
+              AND device_id = '#{escape_sql(device_uid)}'
               AND get_json_string(tags, '$.interface_uid') = '#{escape_sql(interface_uid)}'
               AND `timestamp` >= '#{iso_utc(lookback_start)}'
               AND `timestamp` < '#{iso_utc(end_dt)}'
+          ),
+          ordered AS (
+            SELECT
+              *,
+              LAG(value) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+              ) AS previous_value,
+              LAG(`timestamp`) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+              ) AS previous_timestamp,
+              SUM(CASE WHEN reset_anchor IS NOT NULL THEN 1 ELSE 0 END) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+              ) AS anchor_grp
+            FROM matched_raw
+          ),
+          anchored AS (
+            SELECT
+              *,
+              MAX(reset_anchor) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name, anchor_grp
+              ) AS known_reset_anchor
+            FROM ordered
+          ),
+          with_prev_anchor AS (
+            SELECT
+              *,
+              LAG(known_reset_anchor) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY `timestamp` ASC
+              ) AS previous_reset_anchor
+            FROM anchored
           ),
           rated AS (
             SELECT
@@ -704,11 +701,15 @@ defmodule ServiceRadar.Accounting.TrafficService do
                     WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0)
                     ELSE NULL
                   END
+                WHEN reset_anchor IS NOT NULL AND (
+                  LOWER(reset_anchor) IN ('reconnect', 'gap', 'reset', 'true', '1')
+                  OR (previous_reset_anchor IS NOT NULL AND reset_anchor <> previous_reset_anchor)
+                ) THEN NULL
                 WHEN previous_value IS NOT NULL AND `timestamp` > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
                   (#{rate_expr}) * scale
                 ELSE NULL
               END AS rate_per_sec
-            FROM ordered
+            FROM with_prev_anchor
             WHERE `timestamp` >= '#{iso_utc(start_dt)}' AND `timestamp` < '#{iso_utc(end_dt)}'
           )
           SELECT bucket_ts, base_metric, AVG(rate_per_sec) AS avg_rate
@@ -722,37 +723,71 @@ defmodule ServiceRadar.Accounting.TrafficService do
           query_fn.(sql)
 
         :cnpg ->
-          elapsed = "EXTRACT(EPOCH FROM (timestamp - previous_timestamp))"
+          elapsed = "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
           rate_expr = MetricConsumers.counter_rate_sql(elapsed)
 
           sql = """
-          WITH ordered AS (
+          WITH matched_raw AS (
             SELECT
               timestamp,
+              gateway_id,
+              COALESCE(agent_id, '') AS agent_id,
+              series_key,
+              device_id,
+              metric_name,
               split_part(metric_name, '::', 1) AS base_metric,
               value,
               COALESCE(scale, 1.0) AS scale,
               COALESCE(is_delta, false) AS is_delta,
               counter_width,
+              NULLIF(metadata->>'reset_anchor', '') AS reset_anchor,
               CASE
                 WHEN (metadata->>'max_counter_rate_per_second') ~ '^[0-9]+(\\.[0-9]+)?$'
                   THEN (metadata->>'max_counter_rate_per_second')::double precision
                 ELSE NULL
-              END AS max_rate_per_second,
-              LAG(value) OVER (
-                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
-                ORDER BY timestamp ASC
-              ) AS previous_value,
-              LAG(timestamp) OVER (
-                PARTITION BY gateway_id, COALESCE(agent_id, ''), series_key, device_id, metric_name
-                ORDER BY timestamp ASC
-              ) AS previous_timestamp
+              END AS max_rate_per_second
             FROM platform.timeseries_metrics
             WHERE metric_type = 'snmp'
               AND split_part(metric_name, '::', 1) IN (#{metrics_sql})
-              AND tags->>'interface_uid' = $1
-              AND timestamp >= $2
-              AND timestamp < $4
+              AND device_id = $1
+              AND tags->>'interface_uid' = $2
+              AND timestamp >= $3
+              AND timestamp < $5
+          ),
+          ordered AS (
+            SELECT
+              *,
+              LAG(value) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+              ) AS previous_value,
+              LAG(timestamp) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+              ) AS previous_timestamp,
+              SUM(CASE WHEN reset_anchor IS NOT NULL THEN 1 ELSE 0 END) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+                ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+              ) AS anchor_grp
+            FROM matched_raw
+          ),
+          anchored AS (
+            SELECT
+              *,
+              MAX(reset_anchor) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name, anchor_grp
+              ) AS known_reset_anchor
+            FROM ordered
+          ),
+          with_prev_anchor AS (
+            SELECT
+              *,
+              LAG(known_reset_anchor) OVER (
+                PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+                ORDER BY timestamp ASC
+              ) AS previous_reset_anchor
+            FROM anchored
           ),
           rated AS (
             SELECT
@@ -764,12 +799,16 @@ defmodule ServiceRadar.Accounting.TrafficService do
                     WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0)
                     ELSE NULL
                   END
+                WHEN reset_anchor IS NOT NULL AND (
+                  LOWER(reset_anchor) IN ('reconnect', 'gap', 'reset', 'true', '1')
+                  OR (previous_reset_anchor IS NOT NULL AND reset_anchor <> previous_reset_anchor)
+                ) THEN NULL
                 WHEN previous_value IS NOT NULL AND timestamp > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
                   (#{rate_expr}) * scale
                 ELSE NULL
               END AS rate_per_sec
-            FROM ordered
-            WHERE timestamp >= $3 AND timestamp < $4
+            FROM with_prev_anchor
+            WHERE timestamp >= $4 AND timestamp < $5
           )
           SELECT bucket_ts, base_metric, AVG(rate_per_sec) AS avg_rate
           FROM rated
@@ -779,7 +818,7 @@ defmodule ServiceRadar.Accounting.TrafficService do
           """
 
           query_fn = Keyword.get(opts, :cnpg_query_fn, &Repo.query/2)
-          query_fn.(sql, [interface_uid, lookback_start, start_dt, end_dt])
+          query_fn.(sql, [device_uid, interface_uid, lookback_start, start_dt, end_dt])
       end
 
     with {:ok, %{rows: rows}} <- res do
@@ -875,15 +914,18 @@ defmodule ServiceRadar.Accounting.TrafficService do
     end
   end
 
-  defp expected_bucket_count(start_dt, end_dt, opts) do
-    case Keyword.get(opts, :expected_bucket_count) do
-      n when is_integer(n) and n > 0 ->
-        n
+  defp expected_bucket_count(start_dt, end_dt) do
+    div(DateTime.diff(end_dt, start_dt, :second), @bucket_seconds)
+  end
 
-      _ ->
-        div(DateTime.diff(end_dt, start_dt, :second), @bucket_seconds)
+  defp require_device_uid(uid) when is_binary(uid) do
+    case String.trim(uid) do
+      "" -> {:error, :missing_device_uid}
+      trimmed -> {:ok, trimmed}
     end
   end
+
+  defp require_device_uid(_), do: {:error, :missing_device_uid}
 
   defp port_key_from_map(p) do
     dev = Map.get(p, :device_uid, Map.get(p, "device_uid", ""))

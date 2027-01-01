@@ -403,10 +403,12 @@ finalization, or `accounting.statements.send` for manual email).
   Add each member port with `POST /api/v1/billing/accounts/:id/ports` using
   `device_uid` and `interface_uid`. For capacity monitoring, use
   `GET /api/v1/accounting/backbone-groups/:id/series` or compare traffic
-  with errors and discards at `GET /api/v1/accounting/interfaces/:uid/dual-axis`.
+  with errors and discards at `GET /api/v1/accounting/interfaces/:uid/dual-axis?device_uid=<uid>`.
 - **Power** - Check [SNMP polling](./snmp.md#build-polling-plans) with
-  `GET /api/v1/devices/:uid/power`. Add connections with
-  `POST /api/v1/power/topology/edges` and inspect `GET /api/v1/power/topology`.
+  `GET /api/v1/devices/:uid/power`. Manage connections with
+  `GET/POST /api/v1/power/topology/edges` and
+  `PATCH/DELETE /api/v1/power/topology/edges/:id`, and inspect
+  `GET /api/v1/power/topology`.
   Create an account with `POST /api/v1/power/billing-accounts`. Set
   `scope_kind` to `rack`, `suite`, `cage`, or `colocation_feed` and supply
   `scope_ref`. Use `target_device_uids` to select meters explicitly.

@@ -173,12 +173,7 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
     }
 
     if matches!(plan.entity, Entity::PowerMetrics) {
-        clauses.push(
-            "(metric_name LIKE 'ups%' OR metric_name LIKE 'rPDU%' OR metric_name LIKE 'xups%' \
-             OR metric_name LIKE 'lgpPwr%' OR metric_name LIKE 'raritan%' \
-             OR metadata->>'telemetry_class' = 'power')"
-                .to_string(),
-        );
+        clauses.push("metadata->>'telemetry_class' = 'power'".to_string());
     }
 
     for filter in &plan.filters {

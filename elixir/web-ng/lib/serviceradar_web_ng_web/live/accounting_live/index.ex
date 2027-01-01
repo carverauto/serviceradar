@@ -35,7 +35,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
       |> assign(:backbone_groups, [])
       |> assign(:selected_group, nil)
       |> assign(:backbone_series, nil)
-      |> assign(:selected_interface_uid, nil)
+      |> assign(:selected_interface, nil)
       |> assign(:dual_axis, nil)
       |> assign(:load_error, nil)
       |> assign(:telemetry_error, nil)
@@ -94,9 +94,9 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   end
 
   @impl true
-  def handle_event("select_interface", %{"uid" => uid}, socket) do
+  def handle_event("select_interface", %{"device_uid" => device_uid, "uid" => uid}, socket) do
     if socket.assigns.can_view? do
-      {:noreply, load_dual_axis(socket, uid)}
+      {:noreply, load_dual_axis(socket, device_uid, uid)}
     else
       {:noreply, put_flash(socket, :error, "Not authorized to view interface analytics.")}
     end
@@ -422,25 +422,43 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
               </p>
             <% else %>
               <%= if @backbone_series do %>
-                <div class="grid grid-cols-1 gap-4 md:grid-cols-4">
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-3 lg:grid-cols-6">
                   <div class="rounded-md border border-sr-line p-3">
                     <div class="text-xs uppercase text-sr-muted">Combined Now (In / Out)</div>
-                    <div class="mt-1 text-base font-semibold text-sr-ink">
+                    <div class="mt-1 text-sm font-semibold text-sr-ink">
                       {format_bps(@backbone_series.combined.now_in_bps)} / {format_bps(
                         @backbone_series.combined.now_out_bps
                       )}
                     </div>
                   </div>
                   <div class="rounded-md border border-sr-line p-3">
+                    <div class="text-xs uppercase text-sr-muted">Combined Avg (In / Out)</div>
+                    <div class="mt-1 text-sm font-semibold text-sr-ink">
+                      {format_bps(@backbone_series.combined.avg_in_bps)} / {format_bps(
+                        @backbone_series.combined.avg_out_bps
+                      )}
+                    </div>
+                  </div>
+                  <div class="rounded-md border border-sr-line p-3">
+                    <div class="text-xs uppercase text-sr-muted">Combined Max (In / Out)</div>
+                    <div class="mt-1 text-sm font-semibold text-sr-ink">
+                      {format_bps(@backbone_series.combined.max_in_bps)} / {format_bps(
+                        @backbone_series.combined.max_out_bps
+                      )}
+                    </div>
+                  </div>
+                  <div class="rounded-md border border-sr-line p-3">
                     <div class="text-xs uppercase text-sr-muted">Combined 95th Billable</div>
-                    <div class="mt-1 text-base font-semibold text-sr-ink">
+                    <div class="mt-1 text-sm font-semibold text-sr-ink">
                       {format_bps(@backbone_series.combined.p95_billable_bps)}
                     </div>
                   </div>
                   <div class="rounded-md border border-sr-line p-3">
-                    <div class="text-xs uppercase text-sr-muted">Combined Max (In)</div>
-                    <div class="mt-1 text-base font-semibold text-sr-ink">
-                      {format_bps(@backbone_series.combined.max_in_bps)}
+                    <div class="text-xs uppercase text-sr-muted">Combined Total Transfer</div>
+                    <div class="mt-1 text-sm font-semibold text-sr-ink">
+                      {format_bytes(@backbone_series.combined.total_in_bytes)} / {format_bytes(
+                        @backbone_series.combined.total_out_bytes
+                      )}
                     </div>
                   </div>
                   <div
@@ -449,7 +467,7 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   >
                     <div>
                       <div class="text-xs uppercase text-sr-muted">95th / Peak Ratio</div>
-                      <div class="mt-1 text-base font-semibold text-sr-ink">
+                      <div class="mt-1 text-sm font-semibold text-sr-ink">
                         {backbone_utilization_pct(@backbone_series)}%
                       </div>
                     </div>
@@ -481,36 +499,68 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   id="backbone-stacked-chart"
                   class="rounded-md border border-sr-line bg-sr-surface-alt/40 p-3"
                 >
-                  <div class="mb-2 text-xs font-medium text-sr-muted">
-                    Aggregated Throughput Trend (Inbound &amp; Outbound bps)
+                  <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sr-muted">
+                    <span class="font-medium">
+                      Stacked Per-Link Throughput (Inbound above / Outbound below baseline)
+                    </span>
+                    <div class="flex flex-wrap items-center gap-3">
+                      <%= for layer <- stacked_link_layers(@backbone_series) do %>
+                        <span class="inline-flex items-center gap-1 font-mono text-[11px]">
+                          <span
+                            class="inline-block h-2.5 w-2.5 rounded-sm"
+                            style={"background-color:#{layer.in_color}"}
+                          />
+                          <span
+                            class="inline-block h-2.5 w-2.5 rounded-sm"
+                            style={"background-color:#{layer.out_color}"}
+                          />
+                          {layer.port_key}
+                        </span>
+                      <% end %>
+                    </div>
                   </div>
                   <svg
-                    viewBox="0 0 640 160"
-                    class="h-40 w-full"
+                    viewBox="0 0 640 170"
+                    class="h-44 w-full"
                     role="img"
-                    aria-label="Aggregated backbone throughput chart"
+                    aria-label="Stacked per-link backbone throughput chart"
                   >
                     <rect
                       x="20"
                       y="10"
                       width="600"
-                      height="130"
+                      height="150"
                       fill="none"
                       stroke="#cbd5e1"
                       stroke-width="0.75"
                     />
-                    <%= if @backbone_series.series != [] do %>
-                      <polyline
-                        fill="none"
-                        stroke="#2563eb"
-                        stroke-width="2"
-                        points={series_polyline(@backbone_series.series, :in_bps, 600, 130, 20, 10)}
+                    <line
+                      x1="20"
+                      y1="85"
+                      x2="620"
+                      y2="85"
+                      stroke="#94a3b8"
+                      stroke-width="0.75"
+                      stroke-dasharray="3 3"
+                    />
+                    <%= for layer <- stacked_link_layers(@backbone_series) do %>
+                      <polygon
+                        data-link-stack={layer.port_key}
+                        data-direction="in"
+                        fill={layer.in_color}
+                        fill-opacity="0.7"
+                        stroke={layer.in_color}
+                        stroke-width="1"
+                        points={layer.in_points}
                       />
-                      <polyline
-                        fill="none"
-                        stroke="#10b981"
-                        stroke-width="1.8"
-                        points={series_polyline(@backbone_series.series, :out_bps, 600, 130, 20, 10)}
+                      <polygon
+                        data-link-stack={layer.port_key}
+                        data-direction="out"
+                        fill={layer.out_color}
+                        fill-opacity="0.7"
+                        stroke={layer.out_color}
+                        stroke-width="1"
+                        points={layer.out_points}
                       />
                     <% end %>
                   </svg>
@@ -548,6 +598,35 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                         </tr>
                       <% end %>
                     </tbody>
+                    <tfoot class="border-t-2 border-sr-line font-semibold text-sr-ink">
+                      <tr id="backbone-combined-row">
+                        <td class="py-2 pr-3">Combined</td>
+                        <td class="py-2 pr-3">
+                          {format_bps(@backbone_series.combined.now_in_bps)} / {format_bps(
+                            @backbone_series.combined.now_out_bps
+                          )}
+                        </td>
+                        <td class="py-2 pr-3">
+                          {format_bps(@backbone_series.combined.avg_in_bps)} / {format_bps(
+                            @backbone_series.combined.avg_out_bps
+                          )}
+                        </td>
+                        <td class="py-2 pr-3">
+                          {format_bps(@backbone_series.combined.max_in_bps)} / {format_bps(
+                            @backbone_series.combined.max_out_bps
+                          )}
+                        </td>
+                        <td class="py-2 pr-3">
+                          {format_bps(@backbone_series.combined.p95_billable_bps)}
+                        </td>
+                        <td class="py-2">
+                          {format_bytes(
+                            @backbone_series.combined.total_in_bytes +
+                              @backbone_series.combined.total_out_bytes
+                          )}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               <% end %>
@@ -567,16 +646,17 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
                   <button
                     type="button"
                     phx-click="select_interface"
-                    phx-value-uid={iface}
+                    phx-value-device_uid={iface.device_uid}
+                    phx-value-uid={iface.interface_uid}
                     class={[
                       "rounded-md border px-2 py-0.5 font-mono text-xs",
-                      if(@selected_interface_uid == iface,
+                      if(@selected_interface == iface,
                         do: "border-sr-brand bg-sr-brand/10 text-sr-ink",
                         else: "border-sr-line text-sr-muted hover:border-sr-brand/50"
                       )
                     ]}
                   >
-                    {iface}
+                    {iface.device_uid}:{iface.interface_uid}
                   </button>
                 <% end %>
               </div>
@@ -770,31 +850,40 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   defp maybe_load_first_interface(socket, account) do
     first_iface =
       case account.port_members do
-        [%{interface_uid: uid} | _] when is_binary(uid) -> uid
-        _ -> nil
+        [%{device_uid: dev, interface_uid: uid} | _]
+        when is_binary(dev) and dev != "" and is_binary(uid) and uid != "" ->
+          {dev, uid}
+
+        _ ->
+          nil
       end
 
-    if first_iface do
-      load_dual_axis(socket, first_iface)
-    else
-      socket |> assign(:selected_interface_uid, nil) |> assign(:dual_axis, nil)
+    case first_iface do
+      {dev, uid} ->
+        load_dual_axis(socket, dev, uid)
+
+      nil ->
+        socket |> assign(:selected_interface, nil) |> assign(:dual_axis, nil)
     end
   end
 
-  defp load_dual_axis(socket, interface_uid) do
+  defp load_dual_axis(socket, device_uid, interface_uid) do
     end_dt = DateTime.utc_now()
     start_dt = DateTime.shift(end_dt, day: -1)
+    selected = %{device_uid: device_uid, interface_uid: interface_uid}
 
-    case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt) do
+    case TrafficService.dual_axis_interface_series(interface_uid, start_dt, end_dt,
+           device_uid: device_uid
+         ) do
       {:ok, dual} ->
         socket
-        |> assign(:selected_interface_uid, interface_uid)
+        |> assign(:selected_interface, selected)
         |> assign(:dual_axis, dual)
         |> assign(:telemetry_error, nil)
 
       {:error, reason} ->
         socket
-        |> assign(:selected_interface_uid, interface_uid)
+        |> assign(:selected_interface, selected)
         |> assign(:dual_axis, nil)
         |> assign(:telemetry_error, "Interface telemetry unavailable: #{inspect(reason)}")
     end
@@ -803,22 +892,103 @@ defmodule ServiceRadarWebNGWeb.AccountingLive.Index do
   defp selectable_interfaces(account, group) do
     account_ifaces =
       case account do
-        %{port_members: list} when is_list(list) -> Enum.map(list, & &1.interface_uid)
-        _ -> []
+        %{port_members: list} when is_list(list) ->
+          Enum.map(list, &%{device_uid: &1.device_uid, interface_uid: &1.interface_uid})
+
+        _ ->
+          []
       end
 
     group_ifaces =
       case group do
         %{members: %{"ports" => ports}} when is_list(ports) ->
-          Enum.map(ports, &Map.get(&1, "interface_uid", Map.get(&1, :interface_uid)))
+          Enum.map(ports, fn p ->
+            %{
+              device_uid: Map.get(p, "device_uid", Map.get(p, :device_uid)),
+              interface_uid: Map.get(p, "interface_uid", Map.get(p, :interface_uid))
+            }
+          end)
 
         _ ->
           []
       end
 
     (account_ifaces ++ group_ifaces)
-    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.filter(fn %{device_uid: dev, interface_uid: iface} ->
+      is_binary(dev) and dev != "" and is_binary(iface) and iface != ""
+    end)
     |> Enum.uniq()
+  end
+
+  @in_stack_palette ["#2563eb", "#3b82f6", "#0284c7", "#6366f1", "#0ea5e9", "#1d4ed8"]
+  @out_stack_palette ["#059669", "#10b981", "#14b8a6", "#16a34a", "#0d9488", "#047857"]
+
+  defp stacked_link_layers(%{series: [], links: _}), do: []
+
+  defp stacked_link_layers(%{series: combined_series, links: links})
+       when is_list(combined_series) and is_list(links) do
+    buckets = Enum.map(combined_series, & &1.bucket_start)
+    count = length(buckets)
+
+    max_in = combined_series |> Enum.map(& &1.in_bps) |> Enum.max(fn -> 1 end)
+    max_out = combined_series |> Enum.map(& &1.out_bps) |> Enum.max(fn -> 1 end)
+    scale_max = max(max(max_in, max_out), 1)
+
+    xs =
+      case count do
+        1 ->
+          [20.0, 620.0]
+
+        n ->
+          Enum.map(0..(n - 1), fn idx -> Float.round(20.0 + 600.0 * idx / (n - 1), 1) end)
+      end
+
+    zero_vec = List.duplicate(0.0, length(xs))
+
+    {layers, _in_acc, _out_acc} =
+      links
+      |> Enum.with_index()
+      |> Enum.reduce({[], zero_vec, zero_vec}, fn {link, idx}, {acc, base_in, base_out} ->
+        by_bucket = Map.new(link.series || [], &{&1.bucket_start, &1})
+
+        raw_in = Enum.map(buckets, fn b -> Map.get(by_bucket, b, %{in_bps: 0}).in_bps * 1.0 end)
+        raw_out = Enum.map(buckets, fn b -> Map.get(by_bucket, b, %{out_bps: 0}).out_bps * 1.0 end)
+
+        vals_in = if count == 1, do: [hd(raw_in), hd(raw_in)], else: raw_in
+        vals_out = if count == 1, do: [hd(raw_out), hd(raw_out)], else: raw_out
+
+        top_in = Enum.zip_with(base_in, vals_in, &(&1 + &2))
+        top_out = Enum.zip_with(base_out, vals_out, &(&1 + &2))
+
+        in_points = build_stack_polygon(xs, base_in, top_in, scale_max, :up)
+        out_points = build_stack_polygon(xs, base_out, top_out, scale_max, :down)
+
+        layer = %{
+          port_key: link.port_key,
+          in_color: Enum.at(@in_stack_palette, rem(idx, length(@in_stack_palette))),
+          out_color: Enum.at(@out_stack_palette, rem(idx, length(@out_stack_palette))),
+          in_points: in_points,
+          out_points: out_points
+        }
+
+        {[layer | acc], top_in, top_out}
+      end)
+
+    Enum.reverse(layers)
+  end
+
+  defp stacked_link_layers(_), do: []
+
+  defp build_stack_polygon(xs, base_vals, top_vals, scale_max, direction) do
+    y_fn =
+      case direction do
+        :up -> fn v -> Float.round(85.0 - v / scale_max * 70.0, 1) end
+        :down -> fn v -> Float.round(85.0 + v / scale_max * 70.0, 1) end
+      end
+
+    top_coords = Enum.zip_with(xs, top_vals, fn x, v -> "#{x},#{y_fn.(v)}" end)
+    base_coords = xs |> Enum.zip_with(base_vals, fn x, v -> "#{x},#{y_fn.(v)}" end) |> Enum.reverse()
+    Enum.join(top_coords ++ base_coords, " ")
   end
 
   defp period_bars(periods) do

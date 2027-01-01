@@ -39,7 +39,7 @@ defmodule ServiceRadar.Notifications.Renderers.InlineChartTest do
       "severity" => "critical",
       "metric_name" => "opticalRxPower",
       "unit" => "dBm",
-      "threshold" => -22.0,
+      "threshold_value" => -22.0,
       "metric_series" => [%{value: -18.5}, %{value: -21.0}, %{value: -25.4}],
       "syslog_context" => [
         %{

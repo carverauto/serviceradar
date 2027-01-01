@@ -72,6 +72,7 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       get("/power/topology", PowerController, :topology)
       get("/power/topology/edges", PowerController, :list_edges)
       post("/power/topology/edges", PowerController, :create_edge)
+      patch("/power/topology/edges/:id", PowerController, :update_edge)
       delete("/power/topology/edges/:id", PowerController, :delete_edge)
       get("/power/accounts", PowerController, :list_accounts)
       post("/power/accounts", PowerController, :create_account)

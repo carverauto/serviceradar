@@ -54,6 +54,17 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
     end
   end
 
+  @doc "PATCH /api/v1/power/topology/edges/:id"
+  def update_edge(conn, %{"id" => id} = params) do
+    with {:ok, actor} <- authorize(conn, "accounting.manage"),
+         {:ok, edge} <- PowerService.get_topology_edge(id, actor: actor),
+         {:ok, updated} <- PowerService.update_topology_edge(edge, Map.delete(params, "id"), actor: actor) do
+      json(conn, %{"data" => serialize_edge(updated)})
+    else
+      error -> render_error(conn, error)
+    end
+  end
+
   @doc "DELETE /api/v1/power/topology/edges/:id"
   def delete_edge(conn, %{"id" => id}) do
     with {:ok, actor} <- authorize(conn, "accounting.manage"),
@@ -129,14 +140,19 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
 
   @doc "POST /api/v1/power/billing-periods/:id/send"
   def send_statement(conn, %{"id" => id} = params) do
+    recipients = Map.get(params, "recipients", [])
+    notes = Map.get(params, "notes")
+
     with {:ok, actor} <- authorize(conn, "accounting.statements.send"),
+         {:ok, _clean_recipients} <- StatementDispatch.validate_recipients(recipients),
+         {:ok, _clean_notes} <- StatementDispatch.validate_notes(notes),
          {:ok, period} <- PowerService.get_period(id, actor: actor),
          {:ok, audit} <-
            StatementDispatch.send_statement_email(
              period,
-             Map.get(params, "recipients", []),
+             recipients,
              actor: actor,
-             notes: Map.get(params, "notes", "")
+             notes: notes
            ) do
       json(conn, %{"data" => audit})
     else
@@ -242,8 +258,26 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
 
   defp render_error(conn, {:error, :not_found}), do: conn |> put_status(:not_found) |> json(%{"error" => "not_found"})
 
+  defp render_error(conn, {:error, :period_not_closed}),
+    do: conn |> put_status(:conflict) |> json(%{"error" => "billing period is not finalized"})
+
   defp render_error(conn, {:error, :digest_mismatch}),
     do: conn |> put_status(:conflict) |> json(%{"error" => "statement digest verification failed"})
+
+  defp render_error(conn, {:error, :statement_not_available}),
+    do: conn |> put_status(:not_found) |> json(%{"error" => "statement PDF not available"})
+
+  defp render_error(conn, {:error, :missing_recipients}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "at least one recipient email is required"})
+
+  defp render_error(conn, {:error, :too_many_recipients}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "too many recipient email addresses"})
+
+  defp render_error(conn, {:error, :invalid_recipient_email}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid recipient email address"})
+
+  defp render_error(conn, {:error, :invalid_notes}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "notes must be a string"})
 
   defp render_error(conn, {:error, {:invalid, reason}}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => reason})

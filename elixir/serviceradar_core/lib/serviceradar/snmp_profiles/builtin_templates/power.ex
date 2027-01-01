@@ -191,16 +191,16 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
           }),
           walk(%{
             oid: ".1.3.6.1.4.1.318.1.1.26.6.3.1.7",
-            name: "rPDU2PhaseStatusActivePower",
+            name: "rPDU2PhaseStatusPower",
             data_type: "gauge",
-            scale: 1.0,
+            scale: 0.01,
             delta: false
           }),
           walk(%{
             oid: ".1.3.6.1.4.1.318.1.1.26.6.3.1.8",
             name: "rPDU2PhaseStatusApparentPower",
             data_type: "gauge",
-            scale: 1.0,
+            scale: 0.01,
             delta: false
           }),
           walk(%{
@@ -212,14 +212,14 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
           }),
           walk(%{
             oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.5",
-            name: "rPDU2DeviceStatusPowerWatts",
+            name: "rPDU2DeviceStatusPower",
             data_type: "gauge",
-            scale: 1.0,
+            scale: 0.01,
             delta: false
           }),
           walk(%{
             oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.9",
-            name: "rPDU2DeviceStatusEnergyKWh",
+            name: "rPDU2DeviceStatusEnergy",
             data_type: "counter",
             scale: 0.1,
             delta: true
@@ -294,7 +294,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             oid: ".1.3.6.1.4.1.534.1.3.4.1.3",
             name: "xupsInputCurrent",
             data_type: "gauge",
-            scale: 0.1,
+            scale: 1.0,
             delta: false
           }),
           walk(%{
@@ -308,7 +308,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             oid: ".1.3.6.1.4.1.534.1.4.4.1.3",
             name: "xupsOutputCurrent",
             data_type: "gauge",
-            scale: 0.1,
+            scale: 1.0,
             delta: false
           }),
           walk(%{
@@ -331,99 +331,113 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
         id: @vertiv_ups_id,
         name: "Vertiv / Liebert 3-Phase UPS",
         description:
-          "Vertiv / Liebert GP-POWER-MIB input, rectifier, DC bus, inverter, bypass, and 3-phase output power measurements.",
+          "Vertiv / Liebert GP-POWER-MIB battery, measurement point, per-phase line measurement, and DC measurement point telemetry.",
         vendor: "Power",
         category: "Power",
         oids: [
           %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.1.1.0",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.1.18.0",
+            name: "lgpPwrBatteryTimeRemaining",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          },
+          %{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.1.19.0",
             name: "lgpPwrBatteryCapacity",
             data_type: "gauge",
             scale: 1.0,
             delta: false
           },
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.5",
-            name: "lgpPwrRectifierState",
-            data_type: "gauge",
-            scale: 1.0,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.6",
-            name: "lgpPwrDcBusVoltage",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
           %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.1.1.0",
-            name: "lgpPwrInverterState",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.1.26.0",
+            name: "lgpPwrBatteryCapacityStatus",
             data_type: "gauge",
             scale: 1.0,
             delta: false
           },
           walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.2",
-            name: "lgpPwrInputVoltage",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.3",
-            name: "lgpPwrInputCurrent",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.2",
-            name: "lgpPwrOutputVoltage",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.3",
-            name: "lgpPwrOutputCurrent",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.5",
-            name: "lgpPwrOutputActivePowerKw",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.7",
-            name: "lgpPwrOutputApparentPowerKva",
-            data_type: "gauge",
-            scale: 0.1,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.3.2.1.8",
-            name: "lgpPwrOutputPercentLoad",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.6",
+            name: "lgpPwrMeasurementPointFrequency",
             data_type: "gauge",
             scale: 1.0,
             delta: false
           }),
           walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.4.2.1.2",
-            name: "lgpPwrBypassVoltage",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.7",
+            name: "lgpPwrMeasurementPointApparentPower",
             data_type: "gauge",
-            scale: 0.1,
+            scale: 1.0,
             delta: false
           }),
           walk(%{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.4.2.1.3",
-            name: "lgpPwrBypassCurrent",
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.8",
+            name: "lgpPwrMeasurementPointTruePower",
             data_type: "gauge",
-            scale: 0.1,
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.9",
+            name: "lgpPwrMeasurementPointPowerFactor",
+            data_type: "gauge",
+            scale: 0.01,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.10",
+            name: "lgpPwrMeasurementPointWattHours",
+            data_type: "counter",
+            scale: 1.0,
+            delta: true
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.4",
+            name: "lgpPwrLineMeasurementVoltsLL",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.5",
+            name: "lgpPwrLineMeasurementVoltsLN",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.6",
+            name: "lgpPwrLineMeasurementCurrent",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.7",
+            name: "lgpPwrLineMeasurementCapacity",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.8",
+            name: "lgpPwrLineMeasurementVA",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.9",
+            name: "lgpPwrLineMeasurementTruePower",
+            data_type: "gauge",
+            scale: 1.0,
+            delta: false
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.4.1.4",
+            name: "lgpPwrDcMeasurementPointVolts",
+            data_type: "gauge",
+            scale: 1.0,
             delta: false
           })
         ]
@@ -432,36 +446,22 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
         id: @raritan_pdu2_id,
         name: "Raritan PDU2 3-Phase Metering",
         description:
-          "Raritan PDU2-MIB inlet active power, apparent power, power factor, and active energy (kWh).",
+          "Raritan PDU2-MIB inlet and per-pole sensor measurements (current, voltage, active/apparent power, power factor, and active energy).",
         vendor: "Power",
         category: "Power",
         oids: [
           walk(%{
             oid: ".1.3.6.1.4.1.13742.6.5.2.3.1.4",
-            name: "raritanInletActivePowerWatts",
+            name: "measurementsInletSensorValue",
             data_type: "gauge",
             scale: 1.0,
             delta: false
           }),
           walk(%{
-            oid: ".1.3.6.1.4.1.13742.6.5.2.3.1.3",
-            name: "raritanInletRmsCurrent",
+            oid: ".1.3.6.1.4.1.13742.6.5.2.4.1.4",
+            name: "measurementsInletPoleSensorValue",
             data_type: "gauge",
-            scale: 0.001,
-            delta: false
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.13742.6.5.2.3.1.6",
-            name: "raritanInletActiveEnergyWh",
-            data_type: "counter",
-            scale: 0.001,
-            delta: true
-          }),
-          walk(%{
-            oid: ".1.3.6.1.4.1.13742.6.5.2.3.1.7",
-            name: "raritanInletPowerFactor",
-            data_type: "gauge",
-            scale: 0.01,
+            scale: 1.0,
             delta: false
           })
         ]

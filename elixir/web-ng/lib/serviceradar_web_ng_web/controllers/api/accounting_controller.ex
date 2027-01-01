@@ -140,9 +140,11 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
   @doc "POST /api/v1/billing/periods/:id/send and /api/v1/accounting/billing-periods/:id/email-statement"
   def send_statement(conn, %{"id" => id} = params) do
     recipients = Map.get(params, "recipients", [])
-    notes = Map.get(params, "notes", "")
+    notes = Map.get(params, "notes")
 
     with {:ok, actor} <- authorize(conn, "accounting.statements.send"),
+         {:ok, _clean_recipients} <- StatementDispatch.validate_recipients(recipients),
+         {:ok, _clean_notes} <- StatementDispatch.validate_notes(notes),
          {:ok, period} <- TrafficService.get_period(id, actor: actor),
          {:ok, audit} <-
            StatementDispatch.send_statement_email(period, recipients,
@@ -180,7 +182,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
   @doc "GET /api/v1/accounting/backbone-groups/:id/series"
   def backbone_group_series(conn, %{"id" => id} = params) do
     with {:ok, actor} <- authorize(conn, "accounting.view"),
-         {start_dt, end_dt} <- parse_window(params),
+         {:ok, start_dt, end_dt} <- parse_window(params),
          {:ok, data} <- TrafficService.backbone_group_series(id, start_dt, end_dt, actor: actor) do
       json(conn, %{"data" => data})
     else
@@ -190,9 +192,14 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
 
   @doc "GET /api/v1/accounting/interfaces/:uid/dual-axis"
   def interface_dual_axis(conn, %{"uid" => uid} = params) do
+    device_uid = Map.get(params, "device_uid")
+
     with {:ok, _actor} <- authorize(conn, "accounting.view"),
-         {start_dt, end_dt} <- parse_window(params),
-         {:ok, data} <- TrafficService.dual_axis_interface_series(uid, start_dt, end_dt) do
+         {:ok, start_dt, end_dt} <- parse_window(params),
+         {:ok, data} <-
+           TrafficService.dual_axis_interface_series(uid, start_dt, end_dt,
+             device_uid: device_uid
+           ) do
       json(conn, %{"data" => data})
     else
       error -> render_error(conn, error)
@@ -314,20 +321,24 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
     now = DateTime.utc_now()
     default_start = DateTime.shift(now, day: -1)
 
-    start_dt =
-      case parse_datetime(Map.get(params, "start")) do
-        {:ok, dt} -> dt
-        _ -> default_start
-      end
-
-    end_dt =
-      case parse_datetime(Map.get(params, "end")) do
-        {:ok, dt} -> dt
-        _ -> now
-      end
-
-    {start_dt, end_dt}
+    with {:ok, start_dt} <- parse_optional_datetime(Map.get(params, "start"), default_start, "start"),
+         {:ok, end_dt} <- parse_optional_datetime(Map.get(params, "end"), now, "end") do
+      {:ok, start_dt, end_dt}
+    end
   end
+
+  defp parse_optional_datetime(nil, default, _field), do: {:ok, default}
+  defp parse_optional_datetime("", default, _field), do: {:ok, default}
+
+  defp parse_optional_datetime(raw, _default, field) when is_binary(raw) do
+    case DateTime.from_iso8601(raw) do
+      {:ok, dt, _} -> {:ok, dt}
+      _ -> {:error, {:invalid, "invalid #{field} ISO-8601 timestamp"}}
+    end
+  end
+
+  defp parse_optional_datetime(_raw, _default, field),
+    do: {:error, {:invalid, "invalid #{field} ISO-8601 timestamp"}}
 
   defp render_error(conn, {:error, :unauthorized}),
     do: conn |> put_status(:unauthorized) |> json(%{"error" => "unauthorized"})
@@ -348,8 +359,17 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingController do
   defp render_error(conn, {:error, :missing_recipients}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => "at least one recipient email is required"})
 
+  defp render_error(conn, {:error, :too_many_recipients}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "too many recipient email addresses"})
+
   defp render_error(conn, {:error, :invalid_recipient_email}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid recipient email address"})
+
+  defp render_error(conn, {:error, :invalid_notes}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "notes must be a string"})
+
+  defp render_error(conn, {:error, :missing_device_uid}),
+    do: conn |> put_status(:bad_request) |> json(%{"error" => "device_uid query parameter is required"})
 
   defp render_error(conn, {:error, {:invalid, reason}}),
     do: conn |> put_status(:bad_request) |> json(%{"error" => reason})

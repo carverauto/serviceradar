@@ -124,12 +124,16 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   @doc """
   Derives per-second rate from two consecutive cumulative counter observations
   using elapsed time, counter width, wrap plausibility, and reset suppression.
-  Returns `nil` on counter reset or invalid elapsed duration.
+  Returns `nil` on counter reset, reset anchor discontinuity, or invalid elapsed duration.
   """
   @spec counter_rate(number(), number(), number(), keyword()) :: float() | nil
   def counter_rate(current, previous, elapsed_seconds, opts \\ [])
       when is_number(current) and is_number(previous) and is_number(elapsed_seconds) do
-    if elapsed_seconds <= 0 or current < 0 or previous < 0 do
+    prev_anchor = Keyword.get(opts, :previous_reset_anchor)
+    cur_anchor = Keyword.get(opts, :reset_anchor)
+
+    if elapsed_seconds <= 0 or current < 0 or previous < 0 or
+         reset_anchor_changed?(prev_anchor, cur_anchor) do
       nil
     else
       width = Keyword.get(opts, :counter_width)
@@ -139,6 +143,27 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       if is_number(rate), do: rate * scale
     end
   end
+
+  defp reset_anchor_changed?(prev_anchor, cur_anchor) do
+    cur = normalize_anchor(cur_anchor)
+    prev = normalize_anchor(prev_anchor)
+
+    cond do
+      is_nil(cur) -> false
+      String.downcase(cur) in ["reconnect", "gap", "reset", "true", "1"] -> true
+      not is_nil(prev) and cur != prev -> true
+      true -> false
+    end
+  end
+
+  defp normalize_anchor(val) when is_binary(val) do
+    case String.trim(val) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_anchor(_), do: nil
 
   defp derive_unscaled_rate(cur, prev, elapsed, width, max_rate) do
     cond do
@@ -301,19 +326,25 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
     member_ports = opts |> Keyword.get(:member_ports, []) |> Enum.uniq()
 
     {:ok, combined} = compute(samples, calculation_method: method, member_ports: member_ports)
+    last_combined = List.last(combined.series)
+    latest_bucket_ts = last_combined && last_combined.bucket_start
 
     by_port =
       samples
       |> Enum.group_by(& &1.port_key)
       |> Map.new(fn {port_key, port_samples} ->
         {:ok, stats} = compute(port_samples, calculation_method: method, member_ports: [port_key])
-        last = List.last(stats.series)
+
+        latest_entry =
+          if latest_bucket_ts do
+            Enum.find(stats.series, &(&1.bucket_start == latest_bucket_ts))
+          end
 
         {port_key,
          %{
            port_key: port_key,
-           now_in_bps: if(last, do: last.in_bps, else: 0),
-           now_out_bps: if(last, do: last.out_bps, else: 0),
+           now_in_bps: if(latest_entry, do: latest_entry.in_bps, else: 0),
+           now_out_bps: if(latest_entry, do: latest_entry.out_bps, else: 0),
            avg_in_bps: stats.avg_in_bps,
            avg_out_bps: stats.avg_out_bps,
            max_in_bps: stats.max_in_bps,
@@ -326,8 +357,6 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
            series: stats.series
          }}
       end)
-
-    last_combined = List.last(combined.series)
 
     %{
       calculation_method: method,
@@ -551,7 +580,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
           """
       end
 
-    elapsed = "EXTRACT(EPOCH FROM (timestamp - previous_timestamp))"
+    elapsed = "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)::double precision / 1000.0"
     rate_expr = MetricConsumers.counter_rate_sql(elapsed)
     in_list = Enum.map_join(@in_octet_metrics, ", ", &"'#{&1}'")
     out_list = Enum.map_join(@out_octet_metrics, ", ", &"'#{&1}'")
@@ -575,6 +604,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
         COALESCE(tm.scale, 1.0) AS scale,
         COALESCE(tm.is_delta, false) AS is_delta,
         tm.counter_width,
+        NULLIF(tm.metadata->>'reset_anchor', '') AS reset_anchor,
         CASE
           WHEN (tm.metadata->>'max_counter_rate_per_second') ~ '^[0-9]+(\\.[0-9]+)?$'
             THEN (tm.metadata->>'max_counter_rate_per_second')::double precision
@@ -603,8 +633,30 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
         LAG(timestamp) OVER (
           PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
           ORDER BY timestamp ASC
-        ) AS previous_timestamp
+        ) AS previous_timestamp,
+        SUM(CASE WHEN reset_anchor IS NOT NULL THEN 1 ELSE 0 END) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY timestamp ASC
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS anchor_grp
       FROM matched_raw
+    ),
+    anchored AS (
+      SELECT
+        *,
+        MAX(reset_anchor) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name, anchor_grp
+        ) AS known_reset_anchor
+      FROM ordered
+    ),
+    with_prev_anchor AS (
+      SELECT
+        *,
+        LAG(known_reset_anchor) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY timestamp ASC
+        ) AS previous_reset_anchor
+      FROM anchored
     ),
     rated AS (
       SELECT
@@ -617,11 +669,15 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
               WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0) * 8.0
               ELSE NULL
             END
+          WHEN reset_anchor IS NOT NULL AND (
+            LOWER(reset_anchor) IN ('reconnect', 'gap', 'reset', 'true', '1')
+            OR (previous_reset_anchor IS NOT NULL AND reset_anchor <> previous_reset_anchor)
+          ) THEN NULL
           WHEN previous_value IS NOT NULL AND timestamp > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
             (#{rate_expr}) * scale * 8.0
           ELSE NULL
         END AS rate_bps
-      FROM ordered
+      FROM with_prev_anchor
       WHERE timestamp >= $2 AND timestamp < $3
     ),
     port_buckets AS (
@@ -676,6 +732,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
         COALESCE(scale, 1.0) AS scale,
         COALESCE(is_delta, false) AS is_delta,
         counter_width,
+        NULLIF(get_json_string(metadata, '$.reset_anchor'), '') AS reset_anchor,
         CAST(get_json_string(metadata, '$.max_counter_rate_per_second') AS DOUBLE) AS max_rate_per_second,
         #{port_key_case} AS port_key
       FROM #{table}
@@ -695,9 +752,31 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
         LAG(`timestamp`) OVER (
           PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
           ORDER BY `timestamp` ASC
-        ) AS previous_timestamp
+        ) AS previous_timestamp,
+        SUM(CASE WHEN reset_anchor IS NOT NULL THEN 1 ELSE 0 END) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY `timestamp` ASC
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS anchor_grp
       FROM matched_raw
       WHERE port_key IS NOT NULL
+    ),
+    anchored AS (
+      SELECT
+        *,
+        MAX(reset_anchor) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name, anchor_grp
+        ) AS known_reset_anchor
+      FROM ordered
+    ),
+    with_prev_anchor AS (
+      SELECT
+        *,
+        LAG(known_reset_anchor) OVER (
+          PARTITION BY gateway_id, agent_id, series_key, device_id, metric_name
+          ORDER BY `timestamp` ASC
+        ) AS previous_reset_anchor
+      FROM anchored
     ),
     rated AS (
       SELECT
@@ -710,11 +789,15 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
               WHEN value >= 0 THEN (value * scale) / COALESCE(NULLIF(#{elapsed}, 0), 300.0) * 8.0
               ELSE NULL
             END
+          WHEN reset_anchor IS NOT NULL AND (
+            LOWER(reset_anchor) IN ('reconnect', 'gap', 'reset', 'true', '1')
+            OR (previous_reset_anchor IS NOT NULL AND reset_anchor <> previous_reset_anchor)
+          ) THEN NULL
           WHEN previous_value IS NOT NULL AND `timestamp` > previous_timestamp AND value >= 0 AND previous_value >= 0 THEN
             (#{rate_expr}) * scale * 8.0
           ELSE NULL
         END AS rate_bps
-      FROM ordered
+      FROM with_prev_anchor
       WHERE `timestamp` >= #{p_start} AND `timestamp` < #{p_end}
     ),
     port_buckets AS (
@@ -803,9 +886,21 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp parse_sample_timestamps(samples) do
     samples
     |> Enum.reduce_while({:ok, []}, fn sample, {:ok, acc} ->
-      case to_unix_seconds(Map.get(sample, :timestamp)) do
-        {:ok, unix} -> {:cont, {:ok, [Map.put(sample, :_unix, unix) | acc]}}
-        {:error, reason} -> {:halt, {:error, reason}}
+      case to_unix_microseconds(Map.get(sample, :timestamp)) do
+        {:ok, unix_us} ->
+          unix = Integer.floor_div(unix_us, 1_000_000)
+
+          {:cont,
+           {:ok,
+            [
+              sample
+              |> Map.put(:_unix, unix)
+              |> Map.put(:_unix_us, unix_us)
+              | acc
+            ]}}
+
+        {:error, reason} ->
+          {:halt, {:error, reason}}
       end
     end)
     |> case do
@@ -834,31 +929,62 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
     rows
     |> Enum.group_by(& &1.port_key)
     |> Enum.flat_map(fn {_port_key, port_rows} ->
-      port_rows
-      |> Enum.sort_by(& &1._unix)
-      |> Enum.chunk_every(2, 1, :discard)
-      |> Enum.flat_map(fn [prev, cur] ->
-        elapsed = cur._unix - prev._unix
+      sorted = Enum.sort_by(port_rows, & &1._unix_us)
 
-        case counter_rate(Map.get(cur, counter_key), Map.get(prev, counter_key), elapsed,
-               counter_width: Map.get(cur, :counter_width),
-               scale: Map.get(cur, :scale),
-               max_rate_per_second: Map.get(cur, :max_rate_per_second)
-             ) do
-          nil ->
-            []
+      {rated, _prev, _known_anchor} =
+        Enum.reduce(sorted, {[], nil, nil}, fn cur, {acc, prev, prev_known_anchor} ->
+          cur_anchor = sample_reset_anchor(cur)
+          next_known_anchor = cur_anchor || prev_known_anchor
 
-          octets_per_sec ->
-            [
-              Map.put(
-                %{timestamp: cur.timestamp, _unix: cur._unix, port_key: cur.port_key},
-                rate_key,
-                octets_per_sec * 8.0
-              )
-            ]
-        end
-      end)
+          next_acc =
+            if prev do
+              elapsed_ms = div(cur._unix_us - prev._unix_us, 1_000)
+              elapsed = elapsed_ms / 1000.0
+
+              case counter_rate(Map.get(cur, counter_key), Map.get(prev, counter_key), elapsed,
+                     counter_width: Map.get(cur, :counter_width),
+                     scale: Map.get(cur, :scale),
+                     max_rate_per_second: Map.get(cur, :max_rate_per_second),
+                     reset_anchor: cur_anchor,
+                     previous_reset_anchor: prev_known_anchor
+                   ) do
+                nil ->
+                  acc
+
+                octets_per_sec ->
+                  [
+                    Map.put(
+                      %{
+                        timestamp: cur.timestamp,
+                        _unix: cur._unix,
+                        _unix_us: cur._unix_us,
+                        port_key: cur.port_key
+                      },
+                      rate_key,
+                      octets_per_sec * 8.0
+                    )
+                    | acc
+                  ]
+              end
+            else
+              acc
+            end
+
+          {next_acc, cur, next_known_anchor}
+        end)
+
+      Enum.reverse(rated)
     end)
+  end
+
+  defp sample_reset_anchor(sample) do
+    normalize_anchor(
+      Map.get(sample, :reset_anchor) ||
+        case Map.get(sample, :metadata) do
+          %{} = meta -> Map.get(meta, "reset_anchor") || Map.get(meta, :reset_anchor)
+          _ -> nil
+        end
+    )
   end
 
   defp filter_window(samples, nil, nil), do: samples
@@ -927,21 +1053,21 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
     end
   end
 
-  defp to_unix_seconds(%DateTime{} = dt), do: {:ok, DateTime.to_unix(dt, :second)}
+  defp to_unix_microseconds(%DateTime{} = dt), do: {:ok, DateTime.to_unix(dt, :microsecond)}
 
-  defp to_unix_seconds(%NaiveDateTime{} = ndt),
-    do: {:ok, ndt |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:second)}
+  defp to_unix_microseconds(%NaiveDateTime{} = ndt),
+    do: {:ok, ndt |> DateTime.from_naive!("Etc/UTC") |> DateTime.to_unix(:microsecond)}
 
-  defp to_unix_seconds(unix) when is_integer(unix), do: {:ok, unix}
+  defp to_unix_microseconds(unix) when is_integer(unix), do: {:ok, unix * 1_000_000}
 
-  defp to_unix_seconds(bin) when is_binary(bin) do
+  defp to_unix_microseconds(bin) when is_binary(bin) do
     case DateTime.from_iso8601(bin) do
-      {:ok, dt, _} -> {:ok, DateTime.to_unix(dt, :second)}
+      {:ok, dt, _} -> {:ok, DateTime.to_unix(dt, :microsecond)}
       _ -> {:error, {:invalid_timestamp, bin}}
     end
   end
 
-  defp to_unix_seconds(other), do: {:error, {:invalid_timestamp, other}}
+  defp to_unix_microseconds(other), do: {:error, {:invalid_timestamp, other}}
 
   defp select_direction(in_bps, out_bps, "max_in_out_5m"), do: max(in_bps, out_bps)
   defp select_direction(in_bps, out_bps, "combined_5m"), do: in_bps + out_bps

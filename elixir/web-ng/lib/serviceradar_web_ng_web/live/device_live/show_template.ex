@@ -231,6 +231,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             has_mtr={@has_mtr}
             has_hardware_health={@has_hardware_health}
             has_hardware_inventory={@has_hardware_inventory}
+            power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
           />
 
           <div :if={@active_tab == "details"}>

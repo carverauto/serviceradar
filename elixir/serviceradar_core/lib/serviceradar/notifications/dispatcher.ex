@@ -2448,7 +2448,12 @@ defmodule ServiceRadar.Notifications.Dispatcher do
       )
       |> maybe_put_opt(
         :threshold,
-        parse_numeric_opt(snapshot["threshold"] || get_in(snapshot, ["metadata", "threshold"]))
+        parse_numeric_opt(
+          snapshot_field(snapshot, "threshold_value") ||
+            get_in(snapshot, ["metadata", "threshold_value"]) ||
+            snapshot_field(snapshot, "threshold") ||
+            get_in(snapshot, ["metadata", "threshold"])
+        )
       )
 
     [

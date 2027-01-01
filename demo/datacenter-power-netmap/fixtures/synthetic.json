@@ -28,28 +28,28 @@
       {
         "timestamp": "2026-11-01T12:00:00Z",
         "device_id": "ups-dc1-a1",
-        "metric_name": "lgpPwrOutputActivePowerKw",
-        "unit": "kW",
-        "value": 150.0
+        "metric_name": "lgpPwrMeasurementPointTruePower",
+        "unit": "W",
+        "value": 150000
       },
       {
         "timestamp": "2026-11-01T12:05:00Z",
         "device_id": "ups-dc1-a1",
-        "metric_name": "lgpPwrOutputActivePowerKw",
-        "unit": "kW",
-        "value": 162.5
-      },
-      {
-        "timestamp": "2026-11-01T12:05:00Z",
-        "device_id": "pdu-dc1-r01",
-        "metric_name": "rPDU2DeviceStatusPowerWatts",
+        "metric_name": "lgpPwrMeasurementPointTruePower",
         "unit": "W",
-        "value": 18400
+        "value": 162500
       },
       {
         "timestamp": "2026-11-01T12:05:00Z",
         "device_id": "pdu-dc1-r01",
-        "metric_name": "rPDU2DeviceStatusEnergyKWh",
+        "metric_name": "rPDU2DeviceStatusPower",
+        "unit": "kW",
+        "value": 18.4
+      },
+      {
+        "timestamp": "2026-11-01T12:05:00Z",
+        "device_id": "pdu-dc1-r01",
+        "metric_name": "rPDU2DeviceStatusEnergy",
         "unit": "kWh",
         "value": 9421.5
       }

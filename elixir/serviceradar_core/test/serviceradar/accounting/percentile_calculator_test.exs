@@ -124,6 +124,71 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
 
     # Counter reset without plausible wrap returns nil
     assert PercentileCalculator.counter_rate(100, 5_000_000_000, 60, counter_width: 64) == nil
+
+    # 32-bit counter drop across an explicit reset_anchor change MUST be suppressed (even though wrap looks plausible)
+    assert PercentileCalculator.counter_rate(10_000, 4_000_000_000, 60,
+             counter_width: 32,
+             previous_reset_anchor: "boot-1",
+             reset_anchor: "boot-2"
+           ) == nil
+
+    # Same 32-bit wrap with unchanged reset_anchor is salvaged
+    assert is_float(
+             PercentileCalculator.counter_rate(10_000, 4_000_000_000, 60,
+               counter_width: 32,
+               previous_reset_anchor: "boot-1",
+               reset_anchor: "boot-1"
+             )
+           )
+
+    # In-memory counter path suppresses reset_anchor change even across a missed-probe gap (nil anchor in between)
+    reboot_samples = [
+      %{
+        timestamp: @base_unix - 300,
+        port_key: "rtr-1:et0",
+        in_octets: 3_900_000_000,
+        counter_width: 32,
+        reset_anchor: "boot-1"
+      },
+      %{
+        timestamp: @base_unix,
+        port_key: "rtr-1:et0",
+        in_octets: 4_000_000_000,
+        counter_width: 32,
+        reset_anchor: nil
+      },
+      %{
+        timestamp: @base_unix + 300,
+        port_key: "rtr-1:et0",
+        in_octets: 10_000,
+        counter_width: 32,
+        reset_anchor: "boot-2"
+      }
+    ]
+
+    assert {:ok, reboot_res} =
+             PercentileCalculator.compute(reboot_samples,
+               window_start: @base_dt,
+               window_end: DateTime.shift(@base_dt, minute: 10)
+             )
+
+    assert reboot_res.observed_bucket_count == 1
+    assert reboot_res.p95_in_bps == round(100_000_000 * 8 / 300)
+  end
+
+  test "fractional-second intervals follow one shared millisecond-truncated elapsed contract" do
+    # 60.0005s elapsed truncates to 60.000s (matching StarRocks TIMESTAMPDIFF(MILLISECOND, ...) / 1000.0
+    # and CNPG FLOOR(EXTRACT(EPOCH FROM ...) * 1000) / 1000.0): 7_500_000 octets / 60.0s * 8 = 1_000_000 bps.
+    t0 = ~U[2026-11-01 00:00:00.000000Z]
+    t1 = ~U[2026-11-01 00:01:00.000500Z]
+
+    samples = [
+      %{timestamp: t0, port_key: "rtr-1:et0", in_octets: 1_000, counter_width: 64},
+      %{timestamp: t1, port_key: "rtr-1:et0", in_octets: 7_501_000, counter_width: 64}
+    ]
+
+    assert {:ok, res} = PercentileCalculator.compute(samples)
+    assert res.p95_in_bps == 1_000_000
   end
 
   test "preserves fractional rates across buckets before rounding total transfer bytes" do
@@ -191,18 +256,36 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
              TrafficService.validate_aligned_window(~U[2026-11-01 00:00:00.123456Z], end_dt)
   end
 
-  test "dual_axis_interface_series propagates backend query errors and rejects malformed timestamps" do
+  test "dual_axis_interface_series requires device_uid, propagates errors, and rejects malformed timestamps" do
     start_dt = ~U[2026-11-01 00:00:00Z]
     end_dt = ~U[2026-11-01 01:00:00Z]
 
+    assert {:error, :missing_device_uid} =
+             TrafficService.dual_axis_interface_series("ifindex:7", start_dt, end_dt)
+
+    assert {:error, :missing_device_uid} =
+             TrafficService.dual_axis_interface_series("ifindex:7", start_dt, end_dt,
+               device_uid: "   "
+             )
+
     assert {:error, :db_timeout} =
              TrafficService.dual_axis_interface_series("eth0", start_dt, end_dt,
+               device_uid: "rtr-1.example.net",
                backend: :cnpg,
-               cnpg_query_fn: fn _sql, _params -> {:error, :db_timeout} end
+               cnpg_query_fn: fn sql, params ->
+                 assert sql =~ "device_id = $1"
+                 assert sql =~ "tags->>'interface_uid' = $2"
+                 assert sql =~ "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)"
+                 assert sql =~ "previous_reset_anchor"
+                 assert Enum.at(params, 0) == "rtr-1.example.net"
+                 assert Enum.at(params, 1) == "eth0"
+                 {:error, :db_timeout}
+               end
              )
 
     assert {:error, {:invalid_timestamp, "bad-ts"}} =
              TrafficService.dual_axis_interface_series("eth0", start_dt, end_dt,
+               device_uid: "rtr-1.example.net",
                backend: :starrocks,
                starrocks_query_fn: fn _sql ->
                  {:ok, %{rows: [["bad-ts", "ifHCInOctets::ifindex:1", 100.0]]}}
@@ -211,10 +294,12 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
 
     assert {:ok, result} =
              TrafficService.dual_axis_interface_series("eth0", start_dt, end_dt,
+               device_uid: "rtr-1.example.net",
                backend: :starrocks,
                starrocks_query_fn: fn sql ->
-                 # Verify StarRocks uses exact JSON interface match, not substring LIKE
+                 assert sql =~ "device_id = 'rtr-1.example.net'"
                  assert sql =~ "get_json_string(tags, '$.interface_uid') = 'eth0'"
+                 assert sql =~ "previous_reset_anchor"
                  refute sql =~ "LIKE '%eth0%'"
 
                  {:ok,
@@ -227,7 +312,28 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
                end
              )
 
+    assert result.device_uid == "rtr-1.example.net"
     assert [%{in_bps: 1_000_000, in_errors_per_sec: 0.5}] = result.points
+  end
+
+  test "aggregate_backbone aligns per-link Now to the latest common bucket" do
+    samples = [
+      %{timestamp: @base_unix, port_key: "core-a:et1", in_bps: 1_000_000_000, out_bps: 200_000_000},
+      %{timestamp: @base_unix + 300, port_key: "core-b:et1", in_bps: 2_000_000_000, out_bps: 400_000_000}
+    ]
+
+    agg =
+      PercentileCalculator.aggregate_backbone(samples, member_ports: ["core-a:et1", "core-b:et1"])
+
+    link_a = Enum.find(agg.links, &(&1.port_key == "core-a:et1"))
+    link_b = Enum.find(agg.links, &(&1.port_key == "core-b:et1"))
+
+    assert link_a.now_in_bps == 0
+    assert link_a.now_out_bps == 0
+    assert link_b.now_in_bps == 2_000_000_000
+    assert link_b.now_out_bps == 400_000_000
+    assert agg.combined.now_in_bps == link_a.now_in_bps + link_b.now_in_bps
+    assert agg.combined.now_out_bps == link_a.now_out_bps + link_b.now_out_bps
   end
 
   test "aggregate_backbone returns per-link time series for stacked charts alongside combined summary" do
@@ -275,6 +381,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
       assert cnpg_sql =~ "platform.billing_port_members"
       assert cnpg_sql =~ "split_part(tm.metric_name, '::', 1)"
       assert cnpg_sql =~ "percentile_disc(0.95)"
+      assert cnpg_sql =~ "previous_reset_anchor"
+      assert cnpg_sql =~ "FLOOR(EXTRACT(EPOCH FROM (timestamp - previous_timestamp)) * 1000)"
       refute cnpg_sql =~ "AVG(in_bps)"
       refute cnpg_sql =~ "percentile_cont"
       refute cnpg_sql =~ "percentile_approx"
@@ -283,6 +391,8 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
       assert sr_sql =~ "split_part(metric_name, '::', 1)"
       assert sr_sql =~ "ROW_NUMBER()"
       assert sr_sql =~ "CEIL(0.95 * bucket_n)"
+      assert sr_sql =~ "previous_reset_anchor"
+      assert sr_sql =~ "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
       assert sr_sql =~ "get_json_string(tags, '$.interface_uid') = 'eth2'"
       refute sr_sql =~ "if_index = 0"
       refute sr_sql =~ "AVG(in_bps)"

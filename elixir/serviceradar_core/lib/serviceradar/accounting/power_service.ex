@@ -31,6 +31,20 @@ defmodule ServiceRadar.Accounting.PowerService do
     |> Ash.read(ash_opts(opts))
   end
 
+  @doc "Fetches a power topology edge by ID."
+  @spec get_topology_edge(String.t(), keyword()) ::
+          {:ok, PowerTopologyEdge.t()} | {:error, term()}
+  def get_topology_edge(id, opts \\ []) do
+    PowerTopologyEdge
+    |> Ash.Query.for_read(:by_id, %{id: id})
+    |> Ash.read_one(ash_opts(opts))
+    |> case do
+      {:ok, nil} -> {:error, :not_found}
+      {:ok, edge} -> {:ok, edge}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @doc "Creates a power topology edge."
   @spec create_topology_edge(map(), keyword()) ::
           {:ok, PowerTopologyEdge.t()} | {:error, term()}
@@ -40,16 +54,20 @@ defmodule ServiceRadar.Accounting.PowerService do
     |> Ash.create(ash_opts(opts))
   end
 
+  @doc "Updates a power topology edge."
+  @spec update_topology_edge(PowerTopologyEdge.t(), map(), keyword()) ::
+          {:ok, PowerTopologyEdge.t()} | {:error, term()}
+  def update_topology_edge(edge, attrs, opts \\ []) do
+    edge
+    |> Ash.Changeset.for_update(:update, attrs)
+    |> Ash.update(ash_opts(opts))
+  end
+
   @doc "Deletes a power topology edge by ID."
   @spec delete_topology_edge(String.t(), keyword()) :: :ok | {:error, term()}
   def delete_topology_edge(id, opts \\ []) do
-    PowerTopologyEdge
-    |> Ash.Query.for_read(:by_id, %{id: id})
-    |> Ash.read_one(ash_opts(opts))
-    |> case do
-      {:ok, nil} -> {:error, :not_found}
-      {:ok, edge} -> Ash.destroy(edge, ash_opts(opts))
-      {:error, reason} -> {:error, reason}
+    with {:ok, edge} <- get_topology_edge(id, opts) do
+      Ash.destroy(edge, ash_opts(opts))
     end
   end
 
@@ -372,11 +390,7 @@ defmodule ServiceRadar.Accounting.PowerService do
   end
 
   defp do_finalize_period(account, period_start, period_end, opts) do
-    expected =
-      case Keyword.get(opts, :expected_bucket_count) do
-        n when is_integer(n) and n > 0 -> n
-        _ -> div(DateTime.diff(period_end, period_start, :second), @bucket_seconds)
-      end
+    expected = div(DateTime.diff(period_end, period_start, :second), @bucket_seconds)
 
     with {:ok, samples, phase_currents} <-
            resolve_power_billing_inputs(account, period_start, period_end, opts),
@@ -450,7 +464,6 @@ defmodule ServiceRadar.Accounting.PowerService do
         Repo.transaction(fn ->
           with {:ok, _stored} <-
                  StatementStore.put(artifact_ref, pdf_bytes,
-                   put_fn: Keyword.get(opts, :put_fn),
                    metadata: %{
                      "power_billing_account_id" => account.id,
                      "period_label" => period_label
@@ -490,16 +503,8 @@ defmodule ServiceRadar.Accounting.PowerService do
   end
 
   defp resolve_power_billing_inputs(account, period_start, period_end, opts) do
-    case Keyword.fetch(opts, :samples) do
-      {:ok, injected} ->
-        {:ok, injected, Keyword.get(opts, :phase_currents, [])}
-
-      :error ->
-        with {:ok, device_uids} <- resolve_target_devices(account, opts),
-             {:ok, samples, phase_currents} <-
-               fetch_power_billing_telemetry(device_uids, period_start, period_end, opts) do
-          {:ok, samples, Keyword.get(opts, :phase_currents, phase_currents)}
-        end
+    with {:ok, device_uids} <- resolve_target_devices(account, opts) do
+      fetch_power_billing_telemetry(device_uids, period_start, period_end, opts)
     end
   end
 
@@ -536,14 +541,7 @@ defmodule ServiceRadar.Accounting.PowerService do
           FROM #{StarRocksEnv.table("timeseries_metrics")}
           WHERE metric_type = 'snmp'
             AND device_id IN (#{quoted})
-            AND (
-              metric_name LIKE 'ups%'
-              OR metric_name LIKE 'rPDU%'
-              OR metric_name LIKE 'xups%'
-              OR metric_name LIKE 'lgpPwr%'
-              OR metric_name LIKE 'raritan%'
-              OR get_json_string(metadata, '$.telemetry_class') = 'power'
-            )
+            AND get_json_string(metadata, '$.telemetry_class') = 'power'
             AND `timestamp` >= '#{iso_utc(start_dt)}'
             AND `timestamp` < '#{iso_utc(end_dt)}'
           ORDER BY `timestamp` ASC
@@ -558,14 +556,7 @@ defmodule ServiceRadar.Accounting.PowerService do
           FROM platform.timeseries_metrics
           WHERE metric_type = 'snmp'
             AND device_id = ANY($1)
-            AND (
-              metric_name LIKE 'ups%'
-              OR metric_name LIKE 'rPDU%'
-              OR metric_name LIKE 'xups%'
-              OR metric_name LIKE 'lgpPwr%'
-              OR metric_name LIKE 'raritan%'
-              OR metadata->>'telemetry_class' = 'power'
-            )
+            AND metadata->>'telemetry_class' = 'power'
             AND timestamp >= $2
             AND timestamp < $3
           ORDER BY timestamp ASC
@@ -589,7 +580,8 @@ defmodule ServiceRadar.Accounting.PowerService do
       case parse_telemetry_datetime(ts) do
         {:ok, dt} ->
           meta = merge_meta(meta_raw, tags_raw)
-          scaled_val = to_float(val) * to_float(scale)
+          is_counter? = String.downcase(to_string(Map.get(meta, "data_type", ""))) == "counter"
+          scaled_val = if is_counter?, do: to_float(val) * to_float(scale), else: to_float(val)
           norm_name = String.downcase(PercentileCalculator.normalize_metric_name(metric_name))
           norm_unit = String.downcase(to_string(Map.get(meta, "power_unit") || unit || ""))
           phase = Map.get(meta, "power_phase") || "total"
@@ -698,14 +690,7 @@ defmodule ServiceRadar.Accounting.PowerService do
           FROM #{StarRocksEnv.table("timeseries_metrics")}
           WHERE metric_type = 'snmp'
             AND device_id = '#{escape_sql(device_uid)}'
-            AND (
-              metric_name LIKE 'ups%'
-              OR metric_name LIKE 'rPDU%'
-              OR metric_name LIKE 'xups%'
-              OR metric_name LIKE 'lgpPwr%'
-              OR metric_name LIKE 'raritan%'
-              OR get_json_string(metadata, '$.telemetry_class') = 'power'
-            )
+            AND get_json_string(metadata, '$.telemetry_class') = 'power'
           ORDER BY `timestamp` DESC
           LIMIT 250
           """
@@ -719,14 +704,7 @@ defmodule ServiceRadar.Accounting.PowerService do
           FROM platform.timeseries_metrics
           WHERE metric_type = 'snmp'
             AND device_id = $1
-            AND (
-              metric_name LIKE 'ups%'
-              OR metric_name LIKE 'rPDU%'
-              OR metric_name LIKE 'xups%'
-              OR metric_name LIKE 'lgpPwr%'
-              OR metric_name LIKE 'raritan%'
-              OR metadata->>'telemetry_class' = 'power'
-            )
+            AND metadata->>'telemetry_class' = 'power'
           ORDER BY timestamp DESC
           LIMIT 250
           """

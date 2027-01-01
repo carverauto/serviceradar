@@ -56,3 +56,40 @@ test("buildPowerNetMap flags fault telemetry even when load is low", () => {
   assert.equal(ups.state, "critical")
   assert.equal(graph.edges[0].state, "critical")
 })
+
+test("buildPowerNetMap preserves per-phase demand on 3-phase edges and avoids attributing combined total to redundant feeds", () => {
+  const edges = [
+    { source_uid: "ups-1", source_kind: "ups", target_uid: "pdu-3p", target_kind: "pdu", phase: "A", rated_kw: 10 },
+    { source_uid: "ups-1", source_kind: "ups", target_uid: "pdu-3p", target_kind: "pdu", phase: "B", rated_kw: 10 },
+    { source_uid: "ups-1", source_kind: "ups", target_uid: "pdu-3p", target_kind: "pdu", phase: "C", rated_kw: 10 },
+    { source_uid: "ups-a", source_kind: "ups", target_uid: "ats-1", target_kind: "ats", feed: "A", rated_kw: 20 },
+    { source_uid: "ups-b", source_kind: "ups", target_uid: "ats-1", target_kind: "ats", feed: "B", rated_kw: 20 },
+  ]
+
+  const metrics = [
+    { timestamp: "2026-11-01T12:00:00Z", device_id: "pdu-3p", metric_name: "rPDU2PhaseStatusPower", unit: "kW", value: 4.0, metadata: { power_phase: "A", power_unit: "kW" } },
+    { timestamp: "2026-11-01T12:00:00Z", device_id: "pdu-3p", metric_name: "rPDU2PhaseStatusPower", unit: "kW", value: 4.0, metadata: { power_phase: "B", power_unit: "kW" } },
+    { timestamp: "2026-11-01T12:00:00Z", device_id: "pdu-3p", metric_name: "rPDU2PhaseStatusPower", unit: "kW", value: 4.0, metadata: { power_phase: "C", power_unit: "kW" } },
+    { timestamp: "2026-11-01T12:00:00Z", device_id: "ats-1", metric_name: "rPDU2DeviceStatusPower", unit: "kW", value: 18.0, metadata: { power_phase: "total", power_unit: "kW" } },
+  ]
+
+  const graph = buildPowerNetMap(edges, metrics)
+
+  const pduNode = graph.nodes.find((n) => n.uid === "pdu-3p")
+  assert.equal(pduNode.loadKw, 12)
+
+  for (const phase of ["A", "B", "C"]) {
+    const edge = graph.edges.find((e) => e.target_uid === "pdu-3p" && e.phase === phase)
+    assert.equal(edge.loadKw, 4)
+    assert.equal(edge.utilizationPct, 40)
+    assert.equal(edge.state, "ok")
+  }
+
+  for (const feed of ["A", "B"]) {
+    const edge = graph.edges.find((e) => e.target_uid === "ats-1" && e.feed === feed)
+    assert.equal(edge.hasTelemetry, false)
+    assert.equal(edge.loadKw, null)
+    assert.equal(edge.utilizationPct, null)
+    assert.equal(edge.state, "unknown")
+  }
+})

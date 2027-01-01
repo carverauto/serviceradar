@@ -253,6 +253,16 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
       )
     end
 
+    # Unrelated metric matching "ups%" without telemetry_class = 'power' must be excluded
+    Repo.query!(
+      """
+      INSERT INTO platform.timeseries_metrics
+        (timestamp, gateway_id, agent_id, metric_name, metric_type, device_id, value, unit, scale, metadata, series_key)
+      VALUES ($1, 'gw-1', 'agent-1', 'upstreamPower', 'snmp', $2, 999000.0, 'W', 1.0, '{}'::jsonb, 'non-power-series')
+      """,
+      [@base_dt, "pdu-db-1.example.net"]
+    )
+
     period_end = DateTime.shift(@base_dt, minute: 5)
 
     assert {:ok, period} =
@@ -287,6 +297,30 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
         [Ecto.UUID.dump!(account.id), period_end, @base_dt]
       )
     end
+
+    # Verify PowerTopologyEdge update CRUD round-trip
+    {:ok, edge} =
+      PowerService.create_topology_edge(
+        %{
+          source_uid: "ups-db-#{System.unique_integer([:positive])}",
+          source_kind: "ups",
+          target_uid: "pdu-db-#{System.unique_integer([:positive])}",
+          target_kind: "pdu",
+          phase: "A",
+          rated_kw: Decimal.new("15.0")
+        },
+        actor: actor
+      )
+
+    assert {:ok, updated_edge} =
+             PowerService.update_topology_edge(
+               edge,
+               %{rated_kw: Decimal.new("25.0"), feed: "Feed-A"},
+               actor: actor
+             )
+
+    assert Decimal.equal?(updated_edge.rated_kw, Decimal.new("25.0"))
+    assert updated_edge.feed == "Feed-A"
   end
 
   defp insert_counter_row(ts, device_id, if_index, interface_uid, metric_name, value) do

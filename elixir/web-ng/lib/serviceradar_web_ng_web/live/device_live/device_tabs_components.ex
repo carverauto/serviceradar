@@ -21,6 +21,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:has_mtr, :boolean, default: false)
   attr(:has_hardware_health, :boolean, default: false)
   attr(:has_hardware_inventory, :boolean, default: false)
+  attr(:power_tab_visible, :boolean, default: false)
 
   def device_tabs(assigns) do
     ~H"""
@@ -36,6 +37,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
       >
         <.icon name="hero-document-text" class="size-4 mr-1.5" /> Details
       </button>
+      <.link
+        :if={@power_tab_visible and is_binary(Map.get(@device_row, "uid"))}
+        navigate={~p"/devices/#{@device_row["uid"]}/power"}
+        class="sr-ui-tab"
+      >
+        <.icon name="hero-bolt" class="size-4 mr-1.5" /> Power
+      </.link>
       <button
         :if={@software_tab_visible}
         type="button"

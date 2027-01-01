@@ -30,34 +30,25 @@ defmodule ServiceRadar.Accounting.StatementStore do
     sha = StatementPdf.sha256(pdf_bytes)
     size = byte_size(pdf_bytes)
     metadata = Keyword.get(opts, :metadata, %{})
+    now = DateTime.utc_now()
 
-    case Keyword.get(opts, :put_fn) do
-      fun when is_function(fun, 3) ->
-        with :ok <- fun.(artifact_ref, pdf_bytes, sha) do
-          {:ok, %{artifact_ref: artifact_ref, sha256: sha, byte_size: size}}
-        end
+    entry = %{
+      artifact_ref: artifact_ref,
+      content_type: "application/pdf",
+      sha256: sha,
+      byte_size: size,
+      bytes: pdf_bytes,
+      metadata: metadata,
+      inserted_at: now
+    }
 
-      nil ->
-        now = DateTime.utc_now()
-
-        entry = %{
-          artifact_ref: artifact_ref,
-          content_type: "application/pdf",
-          sha256: sha,
-          byte_size: size,
-          bytes: pdf_bytes,
-          metadata: metadata,
-          inserted_at: now
-        }
-
-        case Repo.insert_all("statement_artifacts", [entry],
-               prefix: "platform",
-               on_conflict: :nothing,
-               conflict_target: [:artifact_ref]
-             ) do
-          {count, _} when count >= 0 ->
-            verify_or_return(artifact_ref, sha, size)
-        end
+    case Repo.insert_all("statement_artifacts", [entry],
+           prefix: "platform",
+           on_conflict: :nothing,
+           conflict_target: [:artifact_ref]
+         ) do
+      {count, _} when count >= 0 ->
+        verify_or_return(artifact_ref, sha, size)
     end
   end
 

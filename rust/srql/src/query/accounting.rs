@@ -340,12 +340,7 @@ fn spec_for(entity: &Entity) -> Result<(&'static EntitySpec, Option<&'static str
         Entity::PowerBillingAccounts => Ok((&POWER_BILLING_ACCOUNTS_SPEC, None)),
         Entity::PowerMetrics => Ok((
             &POWER_METRICS_SPEC,
-            Some(
-                "tm.metric_type = 'snmp' AND (tm.metric_name LIKE 'ups%' \
-                 OR tm.metric_name LIKE 'rPDU%' OR tm.metric_name LIKE 'xups%' \
-                 OR tm.metric_name LIKE 'lgpPwr%' OR tm.metric_name LIKE 'raritan%' \
-                 OR tm.metadata->>'telemetry_class' = 'power')",
-            ),
+            Some("tm.metric_type = 'snmp' AND tm.metadata->>'telemetry_class' = 'power'"),
         )),
         _ => Err(ServiceError::InvalidRequest(
             "entity not supported by accounting query".into(),
@@ -507,6 +502,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("power_metrics list failed for mode {mode:?}: {e}"));
             assert!(list_resp.sql.contains("timeseries_metrics"));
             assert!(list_resp.sql.contains("telemetry_class"));
+            assert!(!list_resp.sql.contains("LIKE 'ups%'"));
             assert!(list_resp.sql.to_uppercase().contains("ORDER BY"));
 
             let ds_req = QueryRequest {
@@ -523,6 +519,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("power_metrics downsample failed for mode {mode:?}: {e}"));
             assert!(ds_resp.sql.contains("timeseries_metrics"));
             assert!(ds_resp.sql.contains("telemetry_class"));
+            assert!(!ds_resp.sql.contains("LIKE 'ups%'"));
         }
     }
 

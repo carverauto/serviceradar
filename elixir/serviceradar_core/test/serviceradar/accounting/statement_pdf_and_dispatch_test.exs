@@ -171,16 +171,46 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
 
     assert audit.statement_sha256 == sha
     assert audit.recipients == ["billing@example.net", "noc@example.net"]
-    assert_receive {:sent_email, email}
-    assert email.subject == "ServiceRadar Usage Statement - 2026-11-01 to 2026-12-01"
-    assert length(email.attachments) == 1
-    assert hd(email.attachments).data == pdf_bytes
+
+    assert_receive {:sent_email, email1}
+    assert_receive {:sent_email, email2}
+    assert email1.to == [{"", "billing@example.net"}]
+    assert email2.to == [{"", "noc@example.net"}]
+    assert email1.subject == "ServiceRadar Usage Statement - 2026-11-01 to 2026-12-01"
+    assert email2.subject == "ServiceRadar Usage Statement - 2026-11-01 to 2026-12-01"
+    assert length(email1.attachments) == 1
+    assert hd(email1.attachments).data == pdf_bytes
     assert_receive {:recorded_dispatch, "00000000-0000-4000-8000-000000000001", ^fixed_now}
   end
 
-  test "validate_recipients rejects CRLF header injection" do
+  test "validate_recipients and validate_notes reject CRLF injection, non-strings, blanks, and object notes" do
     assert {:error, :invalid_recipient_email} =
              StatementDispatch.validate_recipients(["ok@example.net\r\nBcc: evil@example.net"])
+
+    assert {:error, :invalid_recipient_email} =
+             StatementDispatch.validate_recipients(["ok@example.net", 123])
+
+    assert {:error, :invalid_recipient_email} =
+             StatementDispatch.validate_recipients(["ok@example.net", "   "])
+
+    assert {:error, :invalid_notes} = StatementDispatch.validate_notes(%{"unexpected" => "object"})
+    assert {:error, :invalid_notes} = StatementDispatch.validate_notes(["list"])
+    assert {:ok, ""} = StatementDispatch.validate_notes(nil)
+    assert {:ok, "ok"} = StatementDispatch.validate_notes("  ok  ")
+
+    period = %{
+      id: "00000000-0000-4000-8000-000000000002",
+      period_start: @base_dt,
+      period_end: DateTime.shift(@base_dt, day: 30),
+      status: "closed",
+      statement_artifact_ref: "accounting/traffic/acct-1/2026-11.pdf",
+      statement_sha256: "abc"
+    }
+
+    assert {:error, :invalid_notes} =
+             StatementDispatch.send_statement_email(period, ["ok@example.net"],
+               notes: %{"bad" => 1}
+             )
   end
 
   test "PowerService averages repeated polls of one meter per bucket and sums distinct meters" do
@@ -282,12 +312,13 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     assert phase_a.apparent_kva == 18.0
     assert phase_a.apparent_va == 18_000.0
 
-    # Backend query failure must propagate, never return empty overview
+    # Backend query failure must propagate, never return empty overview, and uses canonical telemetry_class only
     assert {:error, :starrocks_unavailable} =
              PowerService.device_power_overview("ups-1.example.net",
                backend: :starrocks,
                starrocks_query_fn: fn sql ->
-                 assert sql =~ "metadata"
+                 assert sql =~ "get_json_string(metadata, '$.telemetry_class') = 'power'"
+                 refute sql =~ "LIKE 'ups%'"
                  {:error, :starrocks_unavailable}
                end
              )

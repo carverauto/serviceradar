@@ -129,6 +129,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"GET", ~r{\A/api/v1/power/topology\z}},
       {"GET", ~r{\A/api/v1/power/topology/edges\z}},
       {"POST", ~r{\A/api/v1/power/topology/edges\z}},
+      {"PATCH", ~r{\A/api/v1/power/topology/edges/#{@uuid_segment}\z}},
       {"DELETE", ~r{\A/api/v1/power/topology/edges/#{@uuid_segment}\z}},
       {"GET", ~r{\A/api/v1/power/accounts\z}},
       {"POST", ~r{\A/api/v1/power/accounts\z}},

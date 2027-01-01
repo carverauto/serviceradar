@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
       |> assign(:periods, [])
       |> assign(:selected_device_uid, nil)
       |> assign(:device_power, nil)
+      |> assign(:inspect_device_form, to_form(%{"uid" => ""}, as: :device_power))
       |> assign(:load_error, nil)
       |> assign(:telemetry_error, nil)
       |> assign(:email_modal_period, nil)
@@ -46,6 +47,33 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
       end
 
     {:ok, socket}
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    requested_uid =
+      params
+      |> Map.get("uid", Map.get(params, "device_uid"))
+      |> normalize_uid()
+
+    socket =
+      cond do
+        is_nil(requested_uid) ->
+          socket
+
+        not socket.assigns.can_view? ->
+          assign(socket, :selected_device_uid, requested_uid)
+
+        connected?(socket) ->
+          load_device_power(socket, requested_uid)
+
+        true ->
+          socket
+          |> assign(:selected_device_uid, requested_uid)
+          |> assign(:inspect_device_form, to_form(%{"uid" => requested_uid}, as: :device_power))
+      end
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -74,24 +102,21 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
   @impl true
   def handle_event("inspect_device", %{"uid" => uid}, socket) do
     if socket.assigns.can_view? do
-      case PowerService.device_power_overview(uid) do
-        {:ok, overview} ->
-          {:noreply,
-           socket
-           |> assign(:selected_device_uid, uid)
-           |> assign(:device_power, overview)
-           |> assign(:telemetry_error, nil)}
+      case normalize_uid(uid) do
+        nil ->
+          {:noreply, put_flash(socket, :error, "Enter a device UID to inspect.")}
 
-        {:error, reason} ->
-          {:noreply,
-           socket
-           |> assign(:selected_device_uid, uid)
-           |> assign(:device_power, nil)
-           |> assign(:telemetry_error, "Power telemetry unavailable for #{uid}: #{inspect(reason)}")}
+        clean_uid ->
+          {:noreply, load_device_power(socket, clean_uid)}
       end
     else
       {:noreply, put_flash(socket, :error, "Not authorized to inspect power telemetry.")}
     end
+  end
+
+  @impl true
+  def handle_event("inspect_device_form", %{"device_power" => %{"uid" => uid}}, socket) do
+    handle_event("inspect_device", %{"uid" => uid}, socket)
   end
 
   @impl true
@@ -227,10 +252,18 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                         <button
                           type="button"
                           phx-click="inspect_device"
+                          phx-value-uid={edge.source_uid}
+                          class="rounded border border-sr-line px-2 py-0.5 text-sr-ink hover:border-sr-brand"
+                        >
+                          Source
+                        </button>
+                        <button
+                          type="button"
+                          phx-click="inspect_device"
                           phx-value-uid={edge.target_uid}
                           class="rounded border border-sr-line px-2 py-0.5 text-sr-ink hover:border-sr-brand"
                         >
-                          3-Phase View
+                          Target
                         </button>
                       </div>
                     </li>
@@ -384,6 +417,57 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                     <% end %>
                   </tbody>
                 </table>
+              </div>
+            <% end %>
+          </section>
+
+          <section
+            id="device-power-selector"
+            class="rounded-lg border border-sr-line bg-sr-surface p-4 space-y-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h2 class="text-sm font-semibold uppercase tracking-wide text-sr-muted">
+                Device Power Inspector (Any Monitored UPS / PDU UID)
+              </h2>
+              <.form
+                for={@inspect_device_form}
+                id="device-power-inspector-form"
+                phx-submit="inspect_device_form"
+                class="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  name="device_power[uid]"
+                  value={@selected_device_uid || ""}
+                  placeholder="ups-1.example.net"
+                  class="rounded-sr-control border border-sr-line bg-sr-surface px-2.5 py-1 font-mono text-xs text-sr-ink"
+                />
+                <button
+                  type="submit"
+                  class="rounded-sr-control bg-sr-brand px-3 py-1 text-xs font-medium text-white hover:opacity-90"
+                >
+                  Inspect Device
+                </button>
+              </.form>
+            </div>
+            <%= if inspectable_device_uids(@edges, @accounts) != [] do %>
+              <div class="flex flex-wrap gap-2">
+                <%= for uid <- inspectable_device_uids(@edges, @accounts) do %>
+                  <button
+                    type="button"
+                    phx-click="inspect_device"
+                    phx-value-uid={uid}
+                    class={[
+                      "rounded-md border px-2 py-0.5 font-mono text-xs",
+                      if(@selected_device_uid == uid,
+                        do: "border-sr-brand bg-sr-brand/10 text-sr-ink",
+                        else: "border-sr-line text-sr-muted hover:border-sr-brand/50"
+                      )
+                    ]}
+                  >
+                    {uid}
+                  </button>
+                <% end %>
               </div>
             <% end %>
           </section>
@@ -616,6 +700,50 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
         |> assign(:load_error, "Unable to load power billing periods: #{inspect(reason)}")
     end
   end
+
+  defp load_device_power(socket, uid) do
+    socket =
+      socket
+      |> assign(:selected_device_uid, uid)
+      |> assign(:inspect_device_form, to_form(%{"uid" => uid}, as: :device_power))
+
+    case PowerService.device_power_overview(uid) do
+      {:ok, overview} ->
+        socket
+        |> assign(:device_power, overview)
+        |> assign(:telemetry_error, nil)
+
+      {:error, reason} ->
+        socket
+        |> assign(:device_power, nil)
+        |> assign(:telemetry_error, "Power telemetry unavailable for #{uid}: #{inspect(reason)}")
+    end
+  end
+
+  defp inspectable_device_uids(edges, accounts) do
+    edge_uids = Enum.flat_map(edges, &[&1.source_uid, &1.target_uid])
+
+    account_uids =
+      Enum.flat_map(accounts, fn acct ->
+        case acct.target_device_uids do
+          list when is_list(list) -> list
+          _ -> []
+        end
+      end)
+
+    (edge_uids ++ account_uids)
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  defp normalize_uid(uid) when is_binary(uid) do
+    case String.trim(uid) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_uid(_), do: nil
 
   defp parse_recipients(raw) do
     raw

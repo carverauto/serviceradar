@@ -604,6 +604,8 @@ defmodule ServiceRadar.Notifications.Renderer do
 
     threshold =
       Keyword.get(explicit, :threshold) ||
+        numeric_value(lookup_nested(alert_snapshot, ["threshold_value"])) ||
+        numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold_value"])) ||
         numeric_value(lookup_nested(alert_snapshot, ["threshold"])) ||
         numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold"]))
 

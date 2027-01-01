@@ -49,6 +49,19 @@ function normalizeKw(value, name, unit) {
   return value / 1000
 }
 
+function normalizePhase(raw) {
+  const val = String(raw || "").trim().toUpperCase()
+  if (val === "A" || val === "L1" || val === "1") return "A"
+  if (val === "B" || val === "L2" || val === "2") return "B"
+  if (val === "C" || val === "L3" || val === "3") return "C"
+  return "total"
+}
+
+function normalizeFeed(raw) {
+  const val = String(raw || "").trim()
+  return val ? val.toLowerCase() : null
+}
+
 function sampleTimeMs(row) {
   const raw = row?.timestamp ?? row?.time ?? 0
   if (typeof raw === "number") return raw
@@ -60,23 +73,24 @@ export function buildPowerNetMap(edges, metrics) {
   const safeEdges = Array.isArray(edges) ? edges : []
   const safeMetrics = Array.isArray(metrics) ? metrics : []
 
-  // Keep only the latest reading per (device_id, metric_name, phase) so repeated polls never inflate demand.
   const latestBySeries = new Map()
   for (const row of safeMetrics) {
     if (!row?.device_id || !row?.metric_name) continue
-    const phase = row?.metadata?.power_phase || "total"
-    const seriesKey = `${row.device_id}|${row.metric_name}|${phase}`
+    const phase = normalizePhase(row?.metadata?.power_phase ?? row?.phase)
+    const feed = normalizeFeed(row?.metadata?.power_feed ?? row?.feed) || ""
+    const seriesKey = `${row.device_id}|${row.metric_name}|${phase}|${feed}`
     const ts = sampleTimeMs(row)
     const prev = latestBySeries.get(seriesKey)
     if (!prev || ts >= prev.ts) {
-      latestBySeries.set(seriesKey, { ts, row })
+      latestBySeries.set(seriesKey, { ts, row, phase, feed: feed || null })
     }
   }
 
-  const demandByDevice = new Map()
+  const demandByDevicePhase = new Map()
+  const demandByDeviceFeed = new Map()
   const faultByDevice = new Map()
 
-  for (const { row } of latestBySeries.values()) {
+  for (const { row, phase, feed } of latestBySeries.values()) {
     const dev = row.device_id
     const name = String(row.metric_name || "").toLowerCase()
     const unit = String(row.metadata?.power_unit || row.unit || "").toLowerCase()
@@ -90,10 +104,42 @@ export function buildPowerNetMap(edges, metrics) {
 
     if (isDemandMetric(name, unit)) {
       const kw = Math.max(0, normalizeKw(val, name, unit))
-      const cur = demandByDevice.get(dev) || { kw: 0, count: 0 }
-      cur.kw += kw
-      cur.count += 1
-      demandByDevice.set(dev, cur)
+      let byPhase = demandByDevicePhase.get(dev)
+      if (!byPhase) {
+        byPhase = new Map()
+        demandByDevicePhase.set(dev, byPhase)
+      }
+      const curPhase = byPhase.get(phase) || { kw: 0, count: 0 }
+      curPhase.kw += kw
+      curPhase.count += 1
+      byPhase.set(phase, curPhase)
+
+      if (feed) {
+        let byFeed = demandByDeviceFeed.get(dev)
+        if (!byFeed) {
+          byFeed = new Map()
+          demandByDeviceFeed.set(dev, byFeed)
+        }
+        const curFeed = byFeed.get(feed) || { kw: 0, count: 0 }
+        curFeed.kw += kw
+        curFeed.count += 1
+        byFeed.set(feed, curFeed)
+      }
+    }
+  }
+
+  const demandByDevice = new Map()
+  for (const [dev, byPhase] of demandByDevicePhase.entries()) {
+    const phasedEntries = ["A", "B", "C"]
+      .map((p) => byPhase.get(p))
+      .filter((entry) => entry && entry.count > 0)
+
+    if (phasedEntries.length > 0) {
+      const kw = phasedEntries.reduce((sum, entry) => sum + entry.kw, 0)
+      const count = phasedEntries.reduce((sum, entry) => sum + entry.count, 0)
+      demandByDevice.set(dev, { kw, count })
+    } else if (byPhase.has("total")) {
+      demandByDevice.set(dev, byPhase.get("total"))
     }
   }
 
@@ -126,7 +172,6 @@ export function buildPowerNetMap(edges, metrics) {
     (a, b) => a.layer - b.layer || a.uid.localeCompare(b.uid),
   )
 
-  // Assign deterministic layered (x, y) layout coordinates for SVG rendering.
   const layersPresent = [...new Set(sortedNodes.map((n) => n.layer))].sort((a, b) => a - b)
   const layerColIndex = new Map(layersPresent.map((layer, idx) => [layer, idx]))
   const rowCounter = new Map()
@@ -142,15 +187,37 @@ export function buildPowerNetMap(edges, metrics) {
   })
 
   const posByUid = new Map(positionedNodes.map((n) => [n.uid, n]))
+  const incomingCountByTarget = new Map()
+  for (const e of safeEdges) {
+    incomingCountByTarget.set(e.target_uid, (incomingCountByTarget.get(e.target_uid) || 0) + 1)
+  }
 
   const enrichedEdges = safeEdges.map((e) => {
     const targetNode = posByUid.get(e.target_uid)
     const sourceNode = posByUid.get(e.source_uid)
-    const hasTelemetry = Boolean(targetNode?.hasTelemetry)
-    const targetLoad = hasTelemetry ? targetNode.loadKw : null
+    const incomingCount = incomingCountByTarget.get(e.target_uid) || 0
+    const edgePhase = normalizePhase(e.phase)
+    const edgeFeed = normalizeFeed(e.feed)
+    const targetByPhase = demandByDevicePhase.get(e.target_uid)
+    const targetByFeed = demandByDeviceFeed.get(e.target_uid)
+
+    let edgeLoad = null
+    if (edgePhase !== "total") {
+      if (targetByPhase?.has(edgePhase)) {
+        edgeLoad = Number(targetByPhase.get(edgePhase).kw.toFixed(2))
+      } else if (incomingCount === 1 && targetNode?.hasTelemetry) {
+        edgeLoad = targetNode.loadKw
+      }
+    } else if (edgeFeed && targetByFeed?.has(edgeFeed)) {
+      edgeLoad = Number(targetByFeed.get(edgeFeed).kw.toFixed(2))
+    } else if (incomingCount === 1 && targetNode?.hasTelemetry) {
+      edgeLoad = targetNode.loadKw
+    }
+
+    const hasTelemetry = edgeLoad !== null
     const rated = Number(e.rated_kw || 0)
     const utilizationPct =
-      hasTelemetry && rated > 0 ? Number(Math.min(100, (targetLoad / rated) * 100).toFixed(1)) : null
+      hasTelemetry && rated > 0 ? Number(Math.min(100, (edgeLoad / rated) * 100).toFixed(1)) : null
     const fault = Boolean(targetNode?.fault || sourceNode?.fault)
 
     let state = "unknown"
@@ -168,7 +235,7 @@ export function buildPowerNetMap(edges, metrics) {
     return {
       ...e,
       hasTelemetry,
-      loadKw: targetLoad,
+      loadKw: edgeLoad,
       utilizationPct,
       state,
       x1: (sourceNode?.x || 0) + 150,
