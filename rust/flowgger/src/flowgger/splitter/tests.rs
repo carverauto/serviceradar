@@ -94,7 +94,7 @@ fn nul_splitter_forwards_bounded_frames_and_stops_on_oversized_stream() {
     input.extend_from_slice(&exact);
     input.push(0);
     input.extend_from_slice(b"short\0");
-    input.extend_from_slice(&vec![b'y'; 17]);
+    input.extend_from_slice(&[b'y'; 17]);
     input.push(0);
     input.extend_from_slice(b"never-reached\0");
     let out = run_splitter(&splitter, Cursor::new(input));
