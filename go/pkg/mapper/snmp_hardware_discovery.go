@@ -97,7 +97,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 		ciscoThrEntries, ciscoThrIncomplete := walkComplete(oidCiscoEntSensorThresholdTable)
 
 		if !ciscoThrIncomplete {
-			var sensorEntries []SNMPWalkEntry
+			sensorEntries := make([]SNMPWalkEntry, 0, len(stdSensorEntries)+len(ciscoSensorEntries)+len(ciscoThrEntries))
 			sensorEntries = append(sensorEntries, stdSensorEntries...)
 			sensorEntries = append(sensorEntries, ciscoSensorEntries...)
 			sensorEntries = append(sensorEntries, ciscoThrEntries...)
