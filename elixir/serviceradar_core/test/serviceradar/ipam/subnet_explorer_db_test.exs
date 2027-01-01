@@ -76,6 +76,14 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
 
     assert {:ok, []} =
              SubnetExplorer.explore(%{cidr: "192.0.2.0/24", q: "02:00:5e:99:99:99"})
+
+    # Tracing an expanded IPv6 spelling must match a stored compressed IPv6 NDP entry and its FDB switchport.
+    insert_arp!(dev_a, "2001:db8::1", "02:00:5e:00:06:01", "Vlan100", 100, now, 6)
+    insert_fdb!(dev_a, 100, "02:00:5e:00:06:01", "Ethernet1/42", now)
+
+    assert {:ok, trace} = SubnetExplorer.trace_endpoint("2001:0db8:0:0:0:0:0:1")
+    assert Enum.any?(trace.arp_entries, &(&1["ip_address"] == "2001:db8::1"))
+    assert Enum.any?(trace.switchports, &(&1["if_name"] == "Ethernet1/42"))
   end
 
   defp insert_device!(device_uid, ip, ts) do
@@ -92,7 +100,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
   end
 
   defp insert_config_revision!(device_uid, retrieved_at) do
-    id = Ecto.UUID.generate()
+    id = Ash.UUIDv7.generate()
     {:ok, bin_id} = Ecto.UUID.dump(id)
 
     Repo.query!(
@@ -116,7 +124,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
       INSERT INTO platform.network_config_interface_facts (
         id, revision_id, device_uid, if_name, ipv4_prefix, shutdown, inserted_at, updated_at
       )
-      VALUES (gen_random_uuid(), $1, $2, $3, $4, false, $5, $5)
+      VALUES (uuidv7(), $1, $2, $3, $4, false, $5, $5)
       """,
       [revision_id, device_uid, if_name, ipv4_prefix, now]
     )
@@ -134,16 +142,29 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
     )
   end
 
-  defp insert_arp!(device_uid, ip, mac, if_name, vlan_id, ts) do
+  defp insert_arp!(device_uid, ip, mac, if_name, vlan_id, ts, ip_version \\ 4) do
     Repo.query!(
       """
       INSERT INTO platform.device_arp_entries (
         id, device_uid, vrf, ip_address, ip_version, mac_address, if_name, vlan_id,
         entry_type, last_seen_generation, observed_at, metadata, inserted_at, updated_at
       )
-      VALUES (gen_random_uuid(), $1, 'default', $2, 4, $3, $4, $5, 'dynamic', 1, $6, '{}'::jsonb, $6, $6)
+      VALUES (uuidv7(), $1, 'default', $2, $7, $3, $4, $5, 'dynamic', 1, $6, '{}'::jsonb, $6, $6)
       """,
-      [device_uid, ip, mac, if_name, vlan_id, ts]
+      [device_uid, ip, mac, if_name, vlan_id, ts, ip_version]
+    )
+  end
+
+  defp insert_fdb!(device_uid, vlan_id, mac, if_name, ts) do
+    Repo.query!(
+      """
+      INSERT INTO platform.device_fdb_entries (
+        id, device_uid, vlan_id, mac_address, if_name, entry_status,
+        last_seen_generation, observed_at, metadata, inserted_at, updated_at
+      )
+      VALUES (uuidv7(), $1, $2, $3, $4, 'learned', 1, $5, '{}'::jsonb, $5, $5)
+      """,
+      [device_uid, vlan_id, mac, if_name, ts]
     )
   end
 
@@ -154,7 +175,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
         id, device_uid, vrf, peer_ip, remote_asn, state, source,
         address_families, observed_at, metadata, inserted_at, updated_at
       )
-      VALUES (gen_random_uuid(), $1, 'default', $2, 64500, 'established', 'snmp', '{}'::jsonb, $3, '{}'::jsonb, $3, $3)
+      VALUES (uuidv7(), $1, 'default', $2, 64500, 'established', 'snmp', '{}'::jsonb, $3, '{}'::jsonb, $3, $3)
       """,
       [device_uid, peer_ip, ts]
     )

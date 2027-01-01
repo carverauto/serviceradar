@@ -42,10 +42,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         end)
         |> Enum.uniq_by(
           &{&1[:device_uid] || &1["device_uid"], &1[:if_name] || &1["if_name"],
-           &1[:ip_address] || &1["ip_address"]}
+           canonical_ip_key(&1[:ip_address] || &1["ip_address"])}
         )
 
-      iface_ips = MapSet.new(in_iface, &(&1[:ip_address] || &1["ip_address"]))
+      iface_ips = MapSet.new(in_iface, &canonical_ip_key(&1[:ip_address] || &1["ip_address"]))
 
       fdb_by_mac =
         if is_map(fdb_rows_or_index),
@@ -61,15 +61,15 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       arp_only_hosts =
         in_arp
         |> Enum.reject(fn row ->
-          MapSet.member?(iface_ips, row[:ip_address] || row["ip_address"])
+          MapSet.member?(iface_ips, canonical_ip_key(row[:ip_address] || row["ip_address"]))
         end)
-        |> Enum.uniq_by(&(&1[:ip_address] || &1["ip_address"]))
+        |> Enum.uniq_by(&canonical_ip_key(&1[:ip_address] || &1["ip_address"]))
         |> Enum.map(fn row ->
           mac = Mac.canonicalize(row[:mac_address] || row["mac_address"] || "")
           switchports = Map.get(fdb_by_mac, mac, [])
 
           %{
-            ip_address: row[:ip_address] || row["ip_address"],
+            ip_address: canonical_ip_key(row[:ip_address] || row["ip_address"]),
             mac_address: mac,
             device_uid: row[:device_uid] || row["device_uid"],
             if_name: row[:if_name] || row["if_name"],
@@ -94,15 +94,19 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         end)
         |> Enum.uniq_by(
           &{&1[:protocol] || &1["protocol"], &1[:device_uid] || &1["device_uid"],
-           &1[:peer_ip] || &1["peer_ip"] || &1[:neighbor_ip] || &1["neighbor_ip"]}
+           canonical_ip_key(
+             &1[:peer_ip] || &1["peer_ip"] || &1[:neighbor_ip] || &1["neighbor_ip"]
+           )}
         )
 
       observed_ips =
         iface_ips
-        |> MapSet.union(MapSet.new(in_arp, &(&1[:ip_address] || &1["ip_address"])))
+        |> MapSet.union(
+          MapSet.new(in_arp, &canonical_ip_key(&1[:ip_address] || &1["ip_address"]))
+        )
         |> MapSet.union(
           MapSet.new(in_routing, fn r ->
-            r[:peer_ip] || r["peer_ip"] || r[:neighbor_ip] || r["neighbor_ip"]
+            canonical_ip_key(r[:peer_ip] || r["peer_ip"] || r[:neighbor_ip] || r["neighbor_ip"])
           end)
         )
 
@@ -157,14 +161,19 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   def trace_endpoint(query, opts \\ []) when is_binary(query) do
     repo = Keyword.get(opts, :repo, Repo)
     trimmed = String.trim(query)
-    ip_needle = String.downcase(trimmed)
+    canonical_ip = Cidr.canonical_ip(trimmed)
+    ip_needle = canonical_ip || String.downcase(trimmed)
     mac_needle = Mac.canonicalize(trimmed)
 
     sql_arp = """
     SELECT a.device_uid, d.hostname, a.vrf, a.ip_address, a.mac_address, a.if_name, a.vlan_id, a.observed_at
     FROM platform.device_arp_entries a
     LEFT JOIN platform.ocsf_devices d ON d.uid = a.device_uid
-    WHERE lower(a.ip_address) = $1 OR lower(a.mac_address) = $2
+    WHERE lower(a.ip_address) = $1
+       OR lower(a.mac_address) = $2
+       OR (CASE WHEN $3::text IS NOT NULL AND a.ip_address ~ '^[0-9a-fA-F:.]+$'
+                THEN a.ip_address::inet = $3::text::inet
+                ELSE false END)
     ORDER BY a.observed_at DESC
     LIMIT 100
     """
@@ -176,14 +185,19 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     LEFT JOIN platform.device_vlans v ON v.device_uid = f.device_uid AND v.vlan_id = f.vlan_id
     WHERE lower(f.mac_address) = $2
        OR lower(f.mac_address) IN (
-         SELECT lower(mac_address) FROM platform.device_arp_entries WHERE lower(ip_address) = $1
+         SELECT lower(mac_address)
+         FROM platform.device_arp_entries
+         WHERE lower(ip_address) = $1
+            OR (CASE WHEN $3::text IS NOT NULL AND ip_address ~ '^[0-9a-fA-F:.]+$'
+                     THEN ip_address::inet = $3::text::inet
+                     ELSE false END)
        )
     ORDER BY f.observed_at DESC
     LIMIT 100
     """
 
-    with {:ok, arp_res} <- repo.query(sql_arp, [ip_needle, mac_needle]),
-         {:ok, fdb_res} <- repo.query(sql_fdb, [ip_needle, mac_needle]) do
+    with {:ok, arp_res} <- repo.query(sql_arp, [ip_needle, mac_needle, canonical_ip]),
+         {:ok, fdb_res} <- repo.query(sql_fdb, [ip_needle, mac_needle, canonical_ip]) do
       {:ok,
        %{
          query: trimmed,
@@ -278,6 +292,12 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         |> Map.put(:utilization_pct, utilization_pct)
     end
   end
+
+  defp canonical_ip_key(ip) when is_binary(ip) do
+    Cidr.canonical_ip(ip) || String.downcase(String.trim(ip))
+  end
+
+  defp canonical_ip_key(_), do: ""
 
   defp index_fdb_by_mac(fdb_rows) when is_list(fdb_rows) do
     Enum.group_by(fdb_rows, fn row ->

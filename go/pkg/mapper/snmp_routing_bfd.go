@@ -80,12 +80,14 @@ func collectBFDSessions(
 		remoteDiscPDUs,
 		ifIdxPDUs,
 		ifNames,
+		ifIdxStatus.err != nil,
 	)
 }
 
 func parseBFDSessionsFromPDUs(
 	statePDUs, diagPDUs, srcAddrPDUs, dstAddrPDUs, localDiscPDUs, remoteDiscPDUs, ifIdxPDUs []gosnmp.SnmpPDU,
 	ifNames map[int32]string,
+	ifIdxWalkFailed bool,
 ) []BFDSessionSnapshot {
 	raw := make([]BFDSessionSnapshot, 0, len(statePDUs))
 	idxByKey := make(map[string]int, len(statePDUs))
@@ -158,13 +160,48 @@ func parseBFDSessionsFromPDUs(
 		}
 	}
 
-	return sortedBFDSessionsWithRemoteIP(raw)
+	return sortedBFDSessionsWithIdentity(raw, ifIdxWalkFailed)
 }
 
-func sortedBFDSessionsWithRemoteIP(raw []BFDSessionSnapshot) []BFDSessionSnapshot {
+type bfdIdentityKey struct {
+	vrf           string
+	localIP       string
+	remoteIP      string
+	interfaceName string
+}
+
+func sortedBFDSessionsWithIdentity(raw []BFDSessionSnapshot, ifIdxWalkFailed bool) []BFDSessionSnapshot {
+	counts := make(map[bfdIdentityKey]int, len(raw))
+	for _, s := range raw {
+		if s.LocalIP == "" || s.RemoteIP == "" {
+			continue
+		}
+		if ifIdxWalkFailed && s.InterfaceName == "" {
+			continue
+		}
+		counts[bfdIdentityKey{
+			vrf:           s.VRF,
+			localIP:       s.LocalIP,
+			remoteIP:      s.RemoteIP,
+			interfaceName: s.InterfaceName,
+		}]++
+	}
+
 	out := make([]BFDSessionSnapshot, 0, len(raw))
 	for _, s := range raw {
-		if s.RemoteIP == "" {
+		if s.LocalIP == "" || s.RemoteIP == "" {
+			continue
+		}
+		if ifIdxWalkFailed && s.InterfaceName == "" {
+			continue
+		}
+		key := bfdIdentityKey{
+			vrf:           s.VRF,
+			localIP:       s.LocalIP,
+			remoteIP:      s.RemoteIP,
+			interfaceName: s.InterfaceName,
+		}
+		if counts[key] != 1 {
 			continue
 		}
 		out = append(out, s)

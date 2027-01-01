@@ -279,4 +279,45 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
     assert {:error, :invalid_cidr} = SubnetExplorer.calculate_cidr("not-a-cidr")
     assert {:error, :invalid_cidr} = SubnetExplorer.calculate_cidr("192.0.2.1/33")
   end
+
+  test "classify_subnet canonicalizes equivalent IPv6 spellings across interfaces, NDP, and routing" do
+    {:ok, track} =
+      SubnetExplorer.classify_subnet(
+        "2001:db8::/64",
+        [
+          %{device_uid: "sr:gw-1", if_name: "Eth1/1", ip_address: "2001:db8::1"},
+          %{device_uid: "sr:gw-1", if_name: "Eth1/1", ip_address: "2001:0db8:0:0:0:0:0:1"}
+        ],
+        [
+          %{
+            device_uid: "sr:gw-1",
+            ip_address: "2001:0DB8:0000:0000:0000:0000:0000:0001",
+            mac_address: "02:00:5e:00:06:01",
+            if_name: "Eth1/1",
+            vlan_id: 100
+          },
+          %{
+            device_uid: "sr:gw-1",
+            ip_address: "2001:0db8::0002",
+            mac_address: "02:00:5e:00:06:02",
+            if_name: "Eth1/1",
+            vlan_id: 100
+          }
+        ],
+        [],
+        [
+          %{
+            protocol: "bgp",
+            device_uid: "sr:gw-1",
+            peer_ip: "2001:0db8:0:0:0:0:0:1",
+            state: "established"
+          }
+        ]
+      )
+
+    assert track.interface_count == 1
+    assert track.arp_only_count == 1
+    assert Enum.map(track.arp_only_hosts, & &1.ip_address) == ["2001:db8::2"]
+    assert track.observed_count == 2
+  end
 end

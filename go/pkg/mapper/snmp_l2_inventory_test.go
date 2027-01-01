@@ -27,8 +27,11 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
-func TestDecodePortBitmap(t *testing.T) {
-	ports := decodePortBitmap([]byte{0xA0, 0x01})
+func TestWalkPortBitmap(t *testing.T) {
+	var ports []int32
+	walkPortBitmap([]byte{0xA0, 0x01}, func(port int32) {
+		ports = append(ports, port)
+	})
 	assert.Equal(t, []int32{1, 3, 16}, ports)
 }
 
@@ -237,4 +240,48 @@ func TestCollectL2FDBMarksIncompleteWhenVlanFdbMappingMissing(t *testing.T) {
 	assert.True(t, failBP["fdb_entries"])
 	assert.True(t, failBP["vlans"])
 	assert.True(t, failBP["stp_ports"])
+}
+
+func TestCollectL2ARPEntriesPreservesLinkLocalNeighborsPerInterface(t *testing.T) {
+	// Independent RFC 4293 IP-MIB OIDs: ipNetToPhysicalPhysAddress and ipNetToPhysicalType.
+	const (
+		rfc4293PhysAddr = ".1.3.6.1.2.1.4.35.1.4"
+		rfc4293PhysType = ".1.3.6.1.2.1.4.35.1.6"
+	)
+
+	// Two neighbors sharing fe80::1 on separate interfaces (ifIndex 10 vs 11) with distinct MACs and types.
+	fe80Suffix := ".2.16.254.128.0.0.0.0.0.0.0.0.0.0.0.0.0.1"
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: rfc4293PhysAddr + ".10" + fe80Suffix, Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x10, 0x01}},
+		{Name: rfc4293PhysAddr + ".11" + fe80Suffix, Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x11, 0x01}},
+		{Name: rfc4293PhysType + ".10" + fe80Suffix, Type: gosnmp.Integer, Value: 3},
+		{Name: rfc4293PhysType + ".11" + fe80Suffix, Type: gosnmp.Integer, Value: 4},
+	})
+	client := connectFakeSNMPClient(t, agent)
+
+	ifNames := map[int32]string{10: "Ethernet1/10", 11: "Ethernet1/11"}
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	entries := collectL2ARPEntries(client, ifNames, truncated, failed)
+
+	assert.Empty(t, truncated)
+	assert.Empty(t, failed)
+	require.Len(t, entries, 2)
+
+	byIf := map[string]ARPEntry{}
+	for _, entry := range entries {
+		byIf[entry.IfName] = entry
+	}
+
+	e10 := byIf["Ethernet1/10"]
+	assert.Equal(t, "fe80::1", e10.IPAddress)
+	assert.Equal(t, "02:00:5e:00:10:01", e10.MACAddress)
+	assert.Equal(t, "dynamic", e10.EntryType)
+	assert.Equal(t, 6, e10.IPVersion)
+
+	e11 := byIf["Ethernet1/11"]
+	assert.Equal(t, "fe80::1", e11.IPAddress)
+	assert.Equal(t, "02:00:5e:00:11:01", e11.MACAddress)
+	assert.Equal(t, "static", e11.EntryType)
+	assert.Equal(t, 6, e11.IPVersion)
 }

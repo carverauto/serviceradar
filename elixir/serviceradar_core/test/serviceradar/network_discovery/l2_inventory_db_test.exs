@@ -260,4 +260,53 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryDbTest do
     [v_b] = Queries.list_vlan_matrix(%{vlan_id: vid_b})
     assert v_b.unique_mac_count == 0
   end
+
+  test "persists link-local IPv6 NDP neighbors separately per interface with RFC 9562 UUIDv7 primary keys" do
+    dev = "sr:ndp-ll-#{System.unique_integer([:positive])}"
+    now = DateTime.utc_now()
+
+    assert :ok =
+             SnapshotStore.ingest_payload(
+               Jason.encode!(%{
+                 "device_uid" => dev,
+                 "generation" => 1,
+                 "observed_at" => DateTime.to_iso8601(now),
+                 "complete" => true,
+                 "arp_entries" => [
+                   %{
+                     "vrf" => "default",
+                     "ip_address" => "fe80::1",
+                     "ip_version" => 6,
+                     "mac_address" => "02:00:5e:00:10:01",
+                     "if_index" => 10,
+                     "if_name" => "Ethernet1/10",
+                     "entry_type" => "dynamic"
+                   },
+                   %{
+                     "vrf" => "default",
+                     "ip_address" => "fe80::1",
+                     "ip_version" => 6,
+                     "mac_address" => "02:00:5e:00:11:01",
+                     "if_index" => 11,
+                     "if_name" => "Ethernet1/11",
+                     "entry_type" => "static"
+                   }
+                 ]
+               }),
+               now: now
+             )
+
+    entries = Queries.list_arp_entries(%{device_uid: dev})
+    assert length(entries) == 2
+
+    by_if = Map.new(entries, &{&1.if_name, &1})
+    assert by_if["Ethernet1/10"].mac_address == "02:00:5e:00:10:01"
+    assert by_if["Ethernet1/10"].entry_type == "dynamic"
+    assert by_if["Ethernet1/11"].mac_address == "02:00:5e:00:11:01"
+    assert by_if["Ethernet1/11"].entry_type == "static"
+
+    for entry <- entries do
+      assert String.at(entry.id, 14) == "7"
+    end
+  end
 end

@@ -46,7 +46,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceStpPort do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string, allow_nil?: false, public?: true
     attribute :instance_id, :integer, allow_nil?: false, default: 0, public?: true

@@ -99,10 +99,6 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     else
       rows = fetch_bfd_session_timeline_rows(device_uids, opts)
       key_set = MapSet.new(keys)
-
-      by_dev_if =
-        Enum.group_by(keys, fn {dev, _vrf, _local, _remote, if_name} -> {dev, if_name} end)
-
       acc_init = Map.new(keys, fn k -> {k, zero_period_counts()} end)
 
       counts_by_key =
@@ -112,21 +108,11 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
               {to_string(dev || ""), Helpers.normalize_vrf(vrf), to_string(local_ip || ""),
                to_string(remote_ip || ""), to_string(if_name || "")}
 
-            matched_keys =
-              cond do
-                MapSet.member?(key_set, exact_key) ->
-                  [exact_key]
-
-                to_string(remote_ip || "") == "" ->
-                  Map.get(by_dev_if, {to_string(dev || ""), to_string(if_name || "")}, [])
-
-                true ->
-                  []
-              end
-
-            Enum.reduce(matched_keys, acc, fn k, inner_acc ->
-              Map.update(inner_acc, k, zero_period_counts(), &add_period_counts(&1, period_vals))
-            end)
+            if MapSet.member?(key_set, exact_key) do
+              Map.update(acc, exact_key, zero_period_counts(), &add_period_counts(&1, period_vals))
+            else
+              acc
+            end
 
           _, acc ->
             acc
@@ -294,18 +280,9 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
         FROM #{BfdFlapTracker.live_sessions_from_sql("$1")}
         WHERE s.device_uid = m.device_id
           AND COALESCE(NULLIF(m.tags->>'vrf', ''), 'default') = s.vrf
-          AND (
-            COALESCE(NULLIF(m.tags->>'local_ip', ''), '') = ''
-            OR COALESCE(NULLIF(m.tags->>'local_ip', ''), '') = s.local_ip
-          )
-          AND (
-            COALESCE(NULLIF(m.tags->>'remote_ip', ''), m.target_device_ip, '') = ''
-            OR COALESCE(NULLIF(m.tags->>'remote_ip', ''), m.target_device_ip, '') = s.remote_ip
-          )
-          AND (
-            COALESCE(NULLIF(m.tags->>'interface_name', ''), NULLIF(m.tags->>'interface', ''), '') = ''
-            OR COALESCE(NULLIF(m.tags->>'interface_name', ''), NULLIF(m.tags->>'interface', ''), '') = s.interface_name
-          )
+          AND COALESCE(NULLIF(m.tags->>'local_ip', ''), '') = s.local_ip
+          AND COALESCE(NULLIF(m.tags->>'remote_ip', ''), m.target_device_ip, '') = s.remote_ip
+          AND COALESCE(NULLIF(m.tags->>'interface_name', ''), NULLIF(m.tags->>'interface', ''), '') = s.interface_name
           #{sub_filter}
       )
     """

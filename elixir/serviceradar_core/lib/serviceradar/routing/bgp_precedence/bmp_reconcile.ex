@@ -121,7 +121,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence.BmpReconcile do
       last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
     )
     VALUES (
-      gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
+      uuidv7(), $1, $2, $3, $4, $5, $6, $7,
       $8, 'enabled', 'bmp', '{}'::jsonb,
       0, 0, 0, 0, 0, 0,
       $9, $10, $11, $12::jsonb, $13, $13

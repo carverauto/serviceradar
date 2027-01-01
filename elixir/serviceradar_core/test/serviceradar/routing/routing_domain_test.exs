@@ -319,7 +319,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                TelemetryPublisher.publish_bfd_transition(
                  %{
                    "device_uid" => "sr:edge-1",
+                   "local_ip" => "192.0.2.1",
                    "remote_ip" => "192.0.2.2",
+                   "interface_name" => "Ethernet1/1",
                    "old_state" => "up",
                    "new_state" => "down",
                    "transitioned" => true,
@@ -353,7 +355,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                TelemetryPublisher.publish_bfd_transition(
                  %{
                    "device_uid" => "sr:edge-1",
+                   "local_ip" => "192.0.2.1",
                    "remote_ip" => "192.0.2.2",
+                   "interface_name" => "Ethernet1/1",
                    "old_state" => "down",
                    "new_state" => "down",
                    "transitioned" => false,
@@ -367,6 +371,24 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       assert_receive {:repeat_pub, "metrics.routing.bfd"}
       refute_receive {:repeat_pub, "events.ocsf.routing.v1"}
+
+      # Incomplete BFD identity (missing local_ip) must be rejected without publishing
+      assert {:error, :incomplete_bfd_identity} =
+               TelemetryPublisher.publish_bfd_transition(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "remote_ip" => "192.0.2.2",
+                   "old_state" => "up",
+                   "new_state" => "down",
+                   "observed_at" => DateTime.to_iso8601(now)
+                 },
+                 publish: fn subject, _body, _opts ->
+                   send(parent, {:unexpected_incomplete_pub, subject})
+                   :ok
+                 end
+               )
+
+      refute_receive {:unexpected_incomplete_pub, _}
     end
 
     test "publishes IGP adjacency metric and OCSF event on down transition" do
@@ -769,7 +791,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       Process.put(:fake_routing_all_fn, fn _query ->
         [
           %BgpPeer{
-            id: Ecto.UUID.generate(),
+            id: Ash.UUIDv7.generate(),
             device_uid: "sr:edge-1",
             vrf: "64500:10",
             peer_ip: "198.51.100.2",
@@ -1217,6 +1239,90 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       refute_received {:inserted, _, _}
       refute_received {:published, _}
+    after
+      Process.delete(:fake_routing_query_fn)
+    end
+
+    test "SnapshotIngestor rejects incomplete BFD rows missing local_ip and bfd_session_timelines refuses blank-identity fanout" do
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        cond do
+          sql =~ "INSERT INTO platform.routing_bfd_sessions" ->
+            send(parent, {:bfd_inserted, params})
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+
+          sql =~ "GROUP BY 1, 2, 3, 4, 5" ->
+            {:ok,
+             %{
+               rows: [
+                 [
+                   "sr:edge-1",
+                   "default",
+                   "",
+                   "",
+                   "Ethernet1/1",
+                   99,
+                   88,
+                   77,
+                   99,
+                   88,
+                   77,
+                   99,
+                   88,
+                   77
+                 ]
+               ]
+             }}
+
+          true ->
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      assert :ok =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   device_uid: "sr:edge-1",
+                   observed_at: ~U[2026-12-31 12:00:00Z],
+                   bfd_sessions: [
+                     %{
+                       vrf: "default",
+                       local_ip: "",
+                       remote_ip: "192.0.2.2",
+                       interface_name: "Ethernet1/1",
+                       state: "down"
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn subject, _body, _opts ->
+                   send(parent, {:bfd_pub, subject})
+                   :ok
+                 end
+               )
+
+      refute_received {:bfd_inserted, _}
+      refute_received {:bfd_pub, _}
+
+      sessions = [
+        %{
+          device_uid: "sr:edge-1",
+          vrf: "default",
+          local_ip: "192.0.2.1",
+          remote_ip: "192.0.2.2",
+          interface_name: "Ethernet1/1"
+        }
+      ]
+
+      timelines = Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+
+      assert Map.fetch!(timelines, {"sr:edge-1", "default", "192.0.2.1", "192.0.2.2", "Ethernet1/1"}) ==
+               [
+                 %{period: "1h", up: 0, down: 0, flaps: 0},
+                 %{period: "24h", up: 0, down: 0, flaps: 0},
+                 %{period: "7d", up: 0, down: 0, flaps: 0}
+               ]
     after
       Process.delete(:fake_routing_query_fn)
     end

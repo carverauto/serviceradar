@@ -46,7 +46,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry do
   end
 
   attributes do
-    uuid_primary_key :id
+    uuid_v7_primary_key :id
 
     attribute :device_uid, :string, allow_nil?: false, public?: true
 
@@ -67,7 +67,14 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry do
 
     attribute :mac_address, :string, allow_nil?: false, public?: true
     attribute :if_index, :integer, public?: true
-    attribute :if_name, :string, public?: true
+
+    attribute :if_name, :string do
+      allow_nil? false
+      default ""
+      constraints allow_empty?: true, trim?: false
+      public? true
+    end
+
     attribute :vlan_id, :integer, public?: true
 
     attribute :entry_type, :string do
@@ -85,6 +92,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.DeviceArpEntry do
   end
 
   identities do
-    identity :arp_identity, [:device_uid, :vrf, :ip_address]
+    identity :arp_identity, [:device_uid, :vrf, :ip_address, :if_name]
   end
 end

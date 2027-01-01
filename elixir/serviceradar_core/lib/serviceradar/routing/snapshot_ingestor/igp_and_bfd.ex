@@ -19,7 +19,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
         last_transition_at, observed_at, metadata, inserted_at, updated_at
       )
       VALUES (
-        gen_random_uuid(), $1, $2, $3, $4, $5,
+        uuidv7(), $1, $2, $3, $4, $5,
         $6, $7, $8, CASE WHEN $8 IN ('up', 'full') THEN COALESCE($9::bigint, 0) ELSE 0 END, $10, $11,
         $12, $13, $14::jsonb, $15, $15
       )
@@ -158,7 +158,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
         last_transition_at, observed_at, metadata, inserted_at, updated_at
       )
       VALUES (
-        gen_random_uuid(), $1, $2, $3, $4, $5,
+        uuidv7(), $1, $2, $3, $4, $5,
         $6, $7, $8, $9,
         $10, $11, $12,
         0, 0, false, $13,
@@ -208,7 +208,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
         {old_state, prior_observed_at} = Map.get(prior_by_key, key, {nil, nil})
 
         cond do
-          not Normalize.valid_ip?(remote_ip) ->
+          not Normalize.valid_ip?(local_ip) or not Normalize.valid_ip?(remote_ip) ->
             {:cont, :ok}
 
           Normalize.stale_observation?(prior_observed_at, observed_at) ->
@@ -324,8 +324,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
                 identity = {local_ip, remote_ip, if_name}
 
                 by_disc
-                |> Map.put({vrf, if_name, local_disc}, identity)
-                |> Map.put_new({vrf, local_disc}, identity)
+                |> put_unambiguous_disc({vrf, if_name, local_disc}, identity)
+                |> put_unambiguous_disc({vrf, local_disc}, identity)
               else
                 by_disc
               end
@@ -344,21 +344,35 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
     end
   end
 
-  defp resolve_bfd_identity(_vrf, local_ip, remote_ip, if_name, _local_disc, _prior_by_disc)
-       when remote_ip != "" do
-    {local_ip, remote_ip, if_name}
+  defp put_unambiguous_disc(map, key, identity) do
+    case Map.fetch(map, key) do
+      :error -> Map.put(map, key, identity)
+      {:ok, ^identity} -> map
+      {:ok, _other} -> Map.put(map, key, :ambiguous)
+    end
   end
 
-  defp resolve_bfd_identity(vrf, local_ip, "", if_name, local_disc, prior_by_disc)
-       when is_integer(local_disc) and local_disc > 0 do
-    case Map.get(prior_by_disc, {vrf, if_name, local_disc}) ||
-           Map.get(prior_by_disc, {vrf, local_disc}) do
+  defp resolve_bfd_identity(vrf, local_ip, remote_ip, if_name, local_disc, prior_by_disc)
+       when (local_ip == "" or remote_ip == "") and is_integer(local_disc) and local_disc > 0 do
+    candidate =
+      case Map.get(prior_by_disc, {vrf, if_name, local_disc}) do
+        {_, _, _} = hit -> hit
+        :ambiguous -> nil
+        nil ->
+          case Map.get(prior_by_disc, {vrf, local_disc}) do
+            {_, _, _} = hit -> hit
+            _ -> nil
+          end
+      end
+
+    case candidate do
       {resolved_local, resolved_remote, resolved_if} ->
-        {if(local_ip == "", do: resolved_local, else: local_ip), resolved_remote,
+        {if(local_ip == "", do: resolved_local, else: local_ip),
+         if(remote_ip == "", do: resolved_remote, else: remote_ip),
          if(if_name == "", do: resolved_if, else: if_name)}
 
       nil ->
-        {local_ip, "", if_name}
+        {local_ip, remote_ip, if_name}
     end
   end
 

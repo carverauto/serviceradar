@@ -135,11 +135,10 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
         "last_seen_generation, observed_at, metadata, inserted_at, updated_at"
 
     conflict = """
-    ON CONFLICT (device_uid, vrf, ip_address) DO UPDATE SET
+    ON CONFLICT (device_uid, vrf, ip_address, if_name) DO UPDATE SET
       ip_version = EXCLUDED.ip_version,
       mac_address = EXCLUDED.mac_address,
       if_index = EXCLUDED.if_index,
-      if_name = EXCLUDED.if_name,
       vlan_id = EXCLUDED.vlan_id,
       entry_type = EXCLUDED.entry_type,
       last_seen_generation = EXCLUDED.last_seen_generation,
@@ -154,7 +153,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
     deduped =
       Enum.uniq_by(rows, fn r ->
         {to_string(get_val(r, :vrf, "default") || "default"),
-         to_string(get_val(r, :ip_address, "") || "")}
+         to_string(get_val(r, :ip_address, "") || ""),
+         to_string(get_val(r, :if_name, "") || "")}
       end)
 
     exec_chunked_insert(
@@ -174,7 +174,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
           get_val(r, :ip_version, ip_version) || ip_version,
           Mac.canonicalize(get_val(r, :mac_address, "")),
           get_val(r, :if_index),
-          get_val(r, :if_name),
+          to_string(get_val(r, :if_name, "") || ""),
           get_val(r, :vlan_id),
           to_string(get_val(r, :entry_type, "unknown") || "unknown"),
           generation,
@@ -320,7 +320,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore.Upserts do
                 else: "$#{param_num}"
             end)
 
-          tuple = "(gen_random_uuid(), #{placeholders})"
+          tuple = "(uuidv7(), #{placeholders})"
           {[tuple | sql_acc], p_acc ++ row_params, next_idx + arity}
         end)
 

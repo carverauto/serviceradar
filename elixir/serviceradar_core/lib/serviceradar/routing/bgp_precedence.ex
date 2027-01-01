@@ -157,7 +157,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
     )
     VALUES (
-      gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
+      uuidv7(), $1, $2, $3, $4, $5, $6, $7,
       $8, $9, $10, $11::jsonb,
       COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0),
       COALESCE($15::bigint, 0), COALESCE($16::bigint, 0), COALESCE($17::bigint, 0),

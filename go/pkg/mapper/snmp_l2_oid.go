@@ -162,19 +162,6 @@ func walkPortBitmap(raw []byte, fn func(port int32)) {
 	}
 }
 
-// decodePortBitmap returns 1-indexed bridge port numbers set in a Q-BRIDGE-MIB
-// PortList OCTET STRING (MSB of byte 0 is port 1).
-func decodePortBitmap(raw []byte) []int32 {
-	if len(raw) == 0 {
-		return nil
-	}
-	ports := make([]int32, 0, len(raw)*2)
-	walkPortBitmap(raw, func(port int32) {
-		ports = append(ports, port)
-	})
-	return ports
-}
-
 func parseMAC6Bytes(s string) ([6]byte, string, bool) {
 	var mac [6]byte
 	rest := s

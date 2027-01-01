@@ -106,7 +106,12 @@ defmodule ServiceRadar.IPAM.SubnetExplorer.Store do
 
   defp search_filters(search_query) do
     trimmed = if is_binary(search_query), do: String.trim(search_query), else: ""
-    q_filter = if trimmed != "", do: "%#{String.downcase(trimmed)}%"
+
+    q_filter =
+      if trimmed != "" do
+        normalized = Cidr.canonical_ip(trimmed) || String.downcase(trimmed)
+        "%#{normalized}%"
+      end
 
     mac_filter =
       case Cidr.mac_search_hex(trimmed) do

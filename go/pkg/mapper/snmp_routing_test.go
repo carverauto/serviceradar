@@ -377,6 +377,27 @@ func TestCollectBFDSessionsMatchesRFC7331AndSeparatesParallelLocalIPs(t *testing
 	assert.Equal(t, "Ethernet1/10", bfd[1].InterfaceName)
 	assert.Equal(t, "down", bfd[1].State)
 	assert.Equal(t, "code_1", bfd[1].Diagnostic)
+
+	// Sessions missing local_ip (e.g. partial/failed bfdSessSrcAddr walk) must be rejected
+	// rather than colliding on an empty local_ip, while complete sessions are preserved.
+	incompleteAgent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: rfc7331State + ".101", Type: gosnmp.Integer, Value: 4},
+		{Name: rfc7331State + ".102", Type: gosnmp.Integer, Value: 2},
+		{Name: rfc7331State + ".103", Type: gosnmp.Integer, Value: 4},
+		{Name: rfc7331Interface + ".101", Type: gosnmp.Integer, Value: 10},
+		{Name: rfc7331Interface + ".102", Type: gosnmp.Integer, Value: 10},
+		{Name: rfc7331Interface + ".103", Type: gosnmp.Integer, Value: 10},
+		{Name: rfc7331SrcAddr + ".103", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 1}},
+		{Name: rfc7331DstAddr + ".101", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
+		{Name: rfc7331DstAddr + ".102", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
+		{Name: rfc7331DstAddr + ".103", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
+	})
+	incompleteClient := connectFakeSNMPClient(t, incompleteAgent)
+
+	bfdPartial := collectBFDSessions(incompleteClient, map[int32]string{10: "Ethernet1/10"}, map[string]bool{}, map[string]bool{})
+	require.Len(t, bfdPartial, 1)
+	assert.Equal(t, "192.0.2.1", bfdPartial[0].LocalIP)
+	assert.Equal(t, "192.0.2.2", bfdPartial[0].RemoteIP)
 }
 
 func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {

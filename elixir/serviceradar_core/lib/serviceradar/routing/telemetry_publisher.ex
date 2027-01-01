@@ -78,24 +78,32 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
   """
   @spec publish_bfd_transition(map(), keyword()) :: :ok | {:error, term()}
   def publish_bfd_transition(transition, opts \\ []) when is_map(transition) do
-    batch = build_bfd_metric_batch(transition)
+    device_uid = to_string(fetch(transition, :device_uid) || "")
+    local_ip = to_string(fetch(transition, :local_ip) || "")
+    remote_ip = to_string(fetch(transition, :remote_ip) || "")
 
-    with :ok <- publish_metric_batch("bfd", batch, transition, opts) do
-      old_state = normalize_state(fetch(transition, :old_state))
-      new_state = normalize_state(fetch(transition, :new_state))
-      is_flapping = fetch(transition, :is_flapping) == true
+    if device_uid == "" or not valid_ip?(local_ip) or not valid_ip?(remote_ip) do
+      {:error, :incomplete_bfd_identity}
+    else
+      batch = build_bfd_metric_batch(transition)
 
-      transitioned? =
-        case fetch(transition, :transitioned) do
-          bool when is_boolean(bool) -> bool
-          _ -> old_state != new_state
+      with :ok <- publish_metric_batch("bfd", batch, transition, opts) do
+        old_state = normalize_state(fetch(transition, :old_state))
+        new_state = normalize_state(fetch(transition, :new_state))
+        is_flapping = fetch(transition, :is_flapping) == true
+
+        transitioned? =
+          case fetch(transition, :transitioned) do
+            bool when is_boolean(bool) -> bool
+            _ -> old_state != new_state
+          end
+
+        if transitioned? and (is_flapping or new_state in ["down", "failing"]) do
+          event_attrs = Map.put_new(transition, "protocol", "bfd")
+          publish_ocsf_event("bfd", build_ocsf_routing_event(event_attrs), transition, opts)
+        else
+          :ok
         end
-
-      if transitioned? and (is_flapping or new_state in ["down", "failing"]) do
-        event_attrs = Map.put_new(transition, "protocol", "bfd")
-        publish_ocsf_event("bfd", build_ocsf_routing_event(event_attrs), transition, opts)
-      else
-        :ok
       end
     end
   end
@@ -468,6 +476,15 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
   defp severity_label(2), do: "Low"
   defp severity_label(1), do: "Informational"
   defp severity_label(_), do: "Unknown"
+
+  defp valid_ip?(ip) when is_binary(ip) do
+    trimmed = String.trim(ip)
+
+    trimmed != "" and
+      match?({:ok, _}, :inet.parse_address(String.to_charlist(trimmed)))
+  end
+
+  defp valid_ip?(_), do: false
 
   defp normalize_state(val) when is_binary(val), do: val |> String.trim() |> String.downcase()
   defp normalize_state(_), do: "unknown"

@@ -24,6 +24,11 @@ import (
 	"github.com/gosnmp/gosnmp"
 )
 
+type arpEntryKey struct {
+	ip      string
+	ifIndex int32
+}
+
 type lagMemberKey struct {
 	lagName    string
 	memberName string
@@ -32,14 +37,14 @@ type lagMemberKey struct {
 func collectL2ARPEntries(
 	client *gosnmp.GoSNMP, ifNames map[int32]string, truncated, failedTables map[string]bool,
 ) []ARPEntry {
-	arpTypeByKey := make(map[string]string)
+	arpTypeByKey := make(map[arpEntryKey]string)
 	mediaTypeTrunc, mediaTypeErr := boundedBulkWalk(client, oidIPToMediaType, func(pdu gosnmp.SnmpPDU) error {
 		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
 			return errWalkCapReached
 		}
-		if _, ip, ok := parseIPToMediaSuffixWithBase(pdu.Name, oidIPToMediaType); ok && ip != "" {
+		if ifIdx, ip, ok := parseIPToMediaSuffixWithBase(pdu.Name, oidIPToMediaType); ok && ip != "" {
 			if st, ok := pduToInt32(pdu); ok {
-				arpTypeByKey[ip] = arpEntryTypeName(st)
+				arpTypeByKey[arpEntryKey{ip: ip, ifIndex: ifIdx}] = arpEntryTypeName(st)
 			}
 		}
 		return nil
@@ -48,16 +53,16 @@ func collectL2ARPEntries(
 		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
 			return errWalkCapReached
 		}
-		if _, ip, _, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalType); ok && ip != "" {
+		if ifIdx, ip, _, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalType); ok && ip != "" {
 			if st, ok := pduToInt32(pdu); ok {
-				arpTypeByKey[ip] = arpEntryTypeName(st)
+				arpTypeByKey[arpEntryKey{ip: ip, ifIndex: ifIdx}] = arpEntryTypeName(st)
 			}
 		}
 		return nil
 	})
 
 	arpEntries := make([]ARPEntry, 0)
-	seenARP := make(map[string]struct{})
+	seenARP := make(map[arpEntryKey]struct{})
 	appendARP := func(ifIdx int32, ip string, ipVersion int, rawMAC []byte) error {
 		if ip == "" || len(rawMAC) == 0 {
 			return nil
@@ -73,22 +78,27 @@ func collectL2ARPEntries(
 		if mac == "" {
 			return nil
 		}
-		if _, exists := seenARP[ip]; exists {
+		key := arpEntryKey{ip: ip, ifIndex: ifIdx}
+		if _, exists := seenARP[key]; exists {
 			return nil
 		}
 		if len(arpEntries) >= defaultMaxL2ARPEntries {
 			return errWalkCapReached
 		}
-		seenARP[ip] = struct{}{}
-		entryType := arpTypeByKey[ip]
+		seenARP[key] = struct{}{}
+		entryType := arpTypeByKey[key]
 		if entryType == "" {
 			entryType = snmpStateUnknown
+		}
+		ifName := ifNames[ifIdx]
+		if ifName == "" && ifIdx > 0 {
+			ifName = "ifIndex-" + strconv.Itoa(int(ifIdx))
 		}
 		arpEntries = append(arpEntries, ARPEntry{
 			VRF:        "default",
 			IPAddress:  ip,
 			MACAddress: mac,
-			IfName:     ifNames[ifIdx],
+			IfName:     ifName,
 			EntryType:  entryType,
 			IPVersion:  ipVersion,
 			IfIndex:    ifIdx,

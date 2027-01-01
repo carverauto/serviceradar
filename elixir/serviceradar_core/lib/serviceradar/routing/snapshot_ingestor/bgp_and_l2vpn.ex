@@ -79,7 +79,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
       inserted_at, updated_at
     )
     VALUES (
-      gen_random_uuid(), $1, $2, $3, $4, $5,
+      uuidv7(), $1, $2, $3, $4, $5,
       $6, $7, $8, $9,
       $10, $11, $12, $13, $14::jsonb,
       $15, $15

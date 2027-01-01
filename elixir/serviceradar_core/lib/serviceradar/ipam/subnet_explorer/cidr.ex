@@ -61,6 +61,16 @@ defmodule ServiceRadar.IPAM.SubnetExplorer.Cidr do
 
   def ip_in_cidr?(_, _), do: false
 
+  @spec canonical_ip(term()) :: String.t() | nil
+  def canonical_ip(ip_str) when is_binary(ip_str) do
+    case :inet.parse_address(String.to_charlist(String.trim(ip_str))) do
+      {:ok, tuple} -> tuple |> :inet.ntoa() |> List.to_string()
+      _ -> nil
+    end
+  end
+
+  def canonical_ip(_), do: nil
+
   def usable_host_address?(ip, %{
         family: 4,
         prefix_len: len,
@@ -69,7 +79,10 @@ defmodule ServiceRadar.IPAM.SubnetExplorer.Cidr do
         cidr: cidr
       })
       when is_binary(ip) and len < 31 do
-    ip != net and ip != bcast and ip_in_cidr?(ip, cidr)
+    case canonical_ip(ip) do
+      nil -> false
+      canon -> canon != net and canon != bcast and ip_in_cidr?(canon, cidr)
+    end
   end
 
   def usable_host_address?(ip, %{cidr: cidr}) when is_binary(ip), do: ip_in_cidr?(ip, cidr)
