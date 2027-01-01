@@ -1,0 +1,184 @@
+ExUnit.start()
+
+defmodule ServiceRadarWebNG.NcmIsolatedTest do
+  use ExUnit.Case
+
+  alias ServiceRadar.NetworkConfig.Compliance
+  alias ServiceRadar.NetworkConfig.Ingest
+  alias ServiceRadar.NetworkConfig.Orchestrator
+  alias ServiceRadar.NetworkConfig.ReturnDispatcher
+  alias ServiceRadar.Repo
+  alias ServiceRadar.TestSupport.ExposureBroker
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Ncm
+  alias ServiceRadarWebNG.SRQL
+  alias ServiceRadarWebNGWeb.Api.NcmController
+
+  unless System.get_env("TEST_TARGET") do
+    @moduletag skip: "requires the isolated Bazel service runfiles"
+  end
+
+  setup_all do
+    dir = String.trim(run("mktemp", ["-d"]))
+    on_exit(fn -> run("rm", ["-rf", "--", dir]) end)
+    start_postgres(dir)
+
+    for app <- [:postgrex, :ecto_sql, :ash_postgres] do
+      {:ok, _} = Application.ensure_all_started(app)
+    end
+
+    Application.put_env(:serviceradar_core, :cloak_key, Base.encode64(:crypto.strong_rand_bytes(32)))
+    start_supervised!(ServiceRadar.Vault)
+
+    start_supervised!(
+      {Repo,
+       socket_dir: dir,
+       username: "postgres",
+       database: "postgres",
+       port: 5432,
+       ssl: false,
+       pool: DBConnection.ConnectionPool,
+       log: false}
+    )
+
+    Repo.query!("CREATE SCHEMA platform")
+
+    for version <- [20260506143000, 20260919130000, 20260919130100, 20261226010000, 20261231150000] do
+      [path] = Path.wildcard("../serviceradar_core/priv/repo/migrations/#{version}_*.exs")
+      [{module, _}] = Code.require_file(path)
+      :ok = Ecto.Migrator.up(Repo, version, module, prefix: "platform", log: false)
+    end
+
+    {:ok, _} = Compliance.seed_builtin_packs()
+    {:ok, dir: dir}
+  end
+
+  test "seven vendors retain verbatim backups, stanzas, drift and compliance behind read access" do
+    reader = scope("reader", ["ncm.configs.view"])
+
+    for vendor <- ~w(cisco_ios cisco_nxos cisco_iosxr arista_eos juniper_junos vyos mikrotik_routeros) do
+      body =
+        case vendor do
+          name when name in ["juniper_junos", "vyos"] -> "set system host-name edge.example.net\n"
+          "mikrotik_routeros" -> "/ip service\nset telnet disabled=no\n/system identity\nset name=edge.example.net\n"
+          _ -> "hostname edge.example.net\nsnmp-server community syntheticsecret RO\n"
+        end
+
+      attrs = %{device_uid: "device-#{vendor}", vendor_syntax: vendor, source: "chasm", body: body, config_kind: :running}
+      assert {:ok, :created, first, _} = submit_backup(attrs)
+      assert {:ok, %{body: ^body}} = Ncm.get_revision(reader, first.id)
+      assert {:ok, stanzas} = Ncm.list_stanzas(reader, first.id)
+      assert Enum.any?(stanzas, &String.contains?(&1.body, "edge.example.net"))
+
+      assert {:ok, :created, second, _} = submit_backup(%{attrs | body: String.replace(body, "edge.", "core.")})
+      assert {:ok, diff} = Ncm.diff_revisions(reader, first.id, second.id)
+      assert diff["lines_added"] == 1
+      assert diff["lines_removed"] == 1
+      assert diff["unified_patch"] =~ "core.example.net"
+      assert [%{"lines" => lines}] = diff["hunks"]
+      line = if vendor == "mikrotik_routeros", do: 4, else: 1
+      assert Enum.any?(lines, &(&1["new_line"] == line and &1["text"] =~ "core.example.net"))
+
+      assert {:ok, results} = Ncm.list_compliance_results(reader, device_uid: attrs.device_uid)
+      assert Enum.any?(results, &(&1.revision_id == first.id and &1.status == :non_compliant))
+    end
+
+    # Four IOS-family devices have two revisions each containing the synthetic community.
+    assert {:ok, hits} = Ncm.search_configs(reader, "syntheticsecret", target: :revisions)
+    assert length(hits) == 8
+    denied = scope("viewer", ["devices.view"])
+    assert {:error, :forbidden} = Ncm.search_configs(denied, "syntheticsecret")
+
+    assert %{"data" => rows} = Phoenix.ConnTest.json_response(search(reader), 200)
+    assert length(rows) == 8
+    assert Enum.all?(rows, &String.contains?(&1["snippet"], "syntheticsecret"))
+    assert %{"error" => "forbidden"} = Phoenix.ConnTest.json_response(search(denied), 403)
+
+    query = "in:network_config_revisions device_uid:device-cisco_ios"
+    assert {:ok, %{"results" => [_, _]}} = SRQL.query(query, %{scope: reader})
+    assert {:error, :forbidden} = SRQL.query(query, %{scope: denied})
+  end
+
+  test "backup canary requires approval and persists operator transitions" do
+    operator = scope("operator", ["ncm.configs.view", "ncm.diagnostics.run"])
+    approver = scope("approver", ["ncm.configs.view", "ncm.configs.restore"])
+    devices = for i <- 1..2, do: %{device_uid: "router-#{i}", host: "192.0.2.#{i}", vendor_syntax: "cisco_ios"}
+    attrs = %{kind: :backup, approval_required: true, target_query: "in:devices", canary_count: 1}
+
+    assert {:ok, exec, targets} = Orchestrator.launch_execution(attrs, devices, actor: Ncm.scope_actor(operator))
+    assert exec.state == :awaiting_approval
+    assert {:error, :forbidden} = Ncm.approve_execution(operator, exec.id)
+    assert {:ok, active} = Ncm.approve_execution(approver, exec.id)
+    assert [%{is_canary: true}] = Orchestrator.eligible_targets(targets, active)
+    assert {:ok, %{state: :paused}} = Ncm.pause_execution(operator, exec.id)
+    assert {:ok, %{state: :running}} = Ncm.resume_execution(operator, exec.id)
+    assert {:ok, %{state: :cancelled}} = Ncm.cancel_execution(operator, exec.id)
+    assert {:ok, %{execution: %{state: :cancelled}, targets: settled}} = Ncm.get_execution(operator, exec.id)
+    assert [%{state: :failed}, %{state: :failed}] = settled
+  end
+
+  test "JetStream stores one copy of a retried backup command", %{dir: dir} do
+    ExposureBroker.with_broker(dir <> "/broker", fn conn, _ ->
+      stream = %{name: "ADDON_RETURNS", subjects: ["addons.returns.>"], storage: "memory"}
+      assert %{"config" => _} = ExposureBroker.request(conn, "$JS.API.STREAM.CREATE.ADDON_RETURNS", stream)
+      id = Orchestrator.deterministic_return_id(Ecto.UUID.generate(), "router-1", :pre_backup)
+
+      for _ <- 1..2 do
+        assert :ok = ReturnDispatcher.dispatch("agent-01", "ncm-01", %{return_id: id, kind: "backup"})
+      end
+
+      assert %{"state" => %{"messages" => 1}} = ExposureBroker.request(conn, "$JS.API.STREAM.INFO.ADDON_RETURNS", %{})
+    end)
+  end
+
+  # These backups have no interface facts to project into Dgraph.
+  defp submit_backup(attrs) do
+    Ingest.submit(attrs, projector: fn _uid, _revision, [] -> :ok end)
+  end
+
+  defp scope(name, permissions) do
+    %Scope{
+      user: %{id: Ecto.UUID.generate(), role: :viewer, email: "#{name}@example.net"},
+      permissions: MapSet.new(permissions)
+    }
+  end
+
+  defp search(scope) do
+    Phoenix.ConnTest.build_conn()
+    |> Plug.Conn.assign(:current_scope, scope)
+    |> NcmController.search(%{"q" => "syntheticsecret", "target" => "stanzas"})
+  end
+
+  # The Linux executor runs as root. PostgreSQL requires an unprivileged user.
+  # Use a private Unix socket and the pinned CNPG image's non-glibc dependencies.
+  defp start_postgres(dir) do
+    run("tar", ["-xf", "../../docker/images/cnpg_postgresql_18_rootfs.tar", "-C", dir, "--no-same-owner"])
+    run("chown", ["nobody", dir])
+    File.mkdir!(dir <> "/deps")
+
+    for path <- Path.wildcard(dir <> "/usr/lib/x86_64-linux-gnu/lib{uring*,icu*,ldap*,lber*,pq*,xml*,xslt*,ssl*,crypto*}.so*") do
+      File.ln_s!(path, dir <> "/deps/" <> Path.basename(path))
+    end
+
+    pg = fn tool, args ->
+      run("setpriv", [
+        "--reuid=nobody",
+        "--regid=nogroup",
+        "--clear-groups",
+        "env",
+        "LD_LIBRARY_PATH=" <> dir <> "/deps",
+        dir <> "/usr/lib/postgresql/18/bin/" <> tool | args
+      ])
+    end
+
+    pg.("initdb", ["-D", dir <> "/data", "-U", "postgres", "--locale=C", "-E", "UTF8"])
+    pg.("pg_ctl", ["-D", dir <> "/data", "-l", dir <> "/log", "-o", "-k #{dir} -h ''", "-w", "start"])
+    on_exit(fn -> pg.("pg_ctl", ["-D", dir <> "/data", "-m", "immediate", "-w", "stop"]) end)
+  end
+
+  defp run(cmd, args) do
+    {out, status} = System.cmd(cmd, args, stderr_to_stdout: true)
+    assert status == 0, "#{cmd} failed (#{status}) #{out}"
+    out
+  end
+end

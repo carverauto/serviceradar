@@ -373,3 +373,18 @@ def web_ng_integration_tests():
         target_compatible_with = ["@platforms//os:linux"],
         deps = [":erlang_app"],
     )
+
+    ex_unit_test(
+        name = "ncm_isolated_test",
+        srcs = ["test/integration/ncm_isolated_test.exs"],
+        data = native.glob(["config/**"]) + [
+            "//build:elixir_test_config_loader.exs",
+            "//docker/images:cnpg_postgresql_18_rootfs_tar",
+            "//elixir/serviceradar_core:migrations",
+            "@nats_server_linux_amd64//:nats_server",
+        ],
+        elixir_opts = ["-r", "../../build/elixir_test_config_loader.exs"],
+        tags = ["integration_test", "manual"],
+        target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+        deps = [":erlang_app"],
+    )
