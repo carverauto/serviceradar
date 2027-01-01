@@ -10,6 +10,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   alias ServiceRadar.Inventory.DpiPayload
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.IntegrationIdentity
+  alias ServiceRadar.Inventory.OpticalHealth
   alias ServiceRadar.Inventory.PassiveFingerprintPayload
   alias ServiceRadar.Inventory.Sync.FieldAliases
 
@@ -116,25 +117,34 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   def parse_timestamp(_timestamp), do: nil
 
   defp parse_uptime_seconds(update, metadata) do
-    raw =
+    explicit =
       get_value(update, ["uptime_seconds", :uptime_seconds]) ||
         get_value(metadata, ["uptime_seconds", :uptime_seconds])
 
-    case raw do
-      v when is_integer(v) and v >= 0 ->
-        v
+    case explicit do
+      nil ->
+        OpticalHealth.uptime_seconds_from_metadata(metadata)
 
-      v when is_float(v) and v >= 0 ->
-        trunc(v)
+      "" ->
+        OpticalHealth.uptime_seconds_from_metadata(metadata)
 
-      v when is_binary(v) ->
-        case Integer.parse(String.trim(v)) do
-          {n, ""} when n >= 0 -> n
-          _ -> nil
+      raw ->
+        case raw do
+          v when is_integer(v) and v >= 0 ->
+            v
+
+          v when is_float(v) and v >= 0 ->
+            trunc(v)
+
+          v when is_binary(v) ->
+            case Integer.parse(String.trim(v)) do
+              {n, ""} when n >= 0 -> n
+              _ -> nil
+            end
+
+          _ ->
+            nil
         end
-
-      _ ->
-        nil
     end
   end
 

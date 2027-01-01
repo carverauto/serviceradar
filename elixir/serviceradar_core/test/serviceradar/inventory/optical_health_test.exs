@@ -191,5 +191,29 @@ defmodule ServiceRadar.Inventory.OpticalHealthTest do
       assert OpticalHealth.compute_last_reboot_at(3600, now) == ~U[2026-12-31 11:00:00Z]
       assert OpticalHealth.compute_last_reboot_at(nil, now) == nil
     end
+
+    test "derives uptime_seconds from metadata uptime timeticks and respects mikrotik-api seconds" do
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => "15701732"}) == 157_017
+      assert OpticalHealth.uptime_seconds_from_metadata(%{uptime: 15_701_732}) == 157_017
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => " 9006100 "}) == 90_061
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => "0"}) == 0
+
+      assert OpticalHealth.uptime_seconds_from_metadata(%{
+               "source" => "mikrotik-api",
+               "uptime" => "90061"
+             }) == 90_061
+
+      assert OpticalHealth.uptime_seconds_from_metadata(%{
+               "source" => "mikrotik-api",
+               "sys_object_id" => "1.3.6.1.4.1.14988.1",
+               "uptime" => "15701732"
+             }) == 157_017
+
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => "-100"}) == nil
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => "1d 2h"}) == nil
+      assert OpticalHealth.uptime_seconds_from_metadata(%{"uptime" => ""}) == nil
+      assert OpticalHealth.uptime_seconds_from_metadata(%{}) == nil
+      assert OpticalHealth.uptime_seconds_from_metadata(nil) == nil
+    end
   end
 end
