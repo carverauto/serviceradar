@@ -69,6 +69,10 @@ device metadata card.
 
 - NetBox 3.5+ with API access enabled.
 - A service account token scoped to read DCIM device objects.
+- For [device location](./device-configuration.md#geo-location), grant read
+  access to DCIM sites too. When device records omit the site slug or coordinates,
+  the plugin reads `/api/dcim/sites/` and caches the results for that sync.
+  Device discovery continues if the lookup fails.
 - Outbound HTTPS connectivity from the assigned ServiceRadar agent to your
   NetBox deployment.
 

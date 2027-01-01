@@ -360,13 +360,14 @@ func TestPrimaryIPTakesIPv4OnlyWhenUsable(t *testing.T) {
 
 func TestInventorySyncHonorsPageSizeAndInsecure(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://netbox.example.com/api/dcim/devices/?limit=25": {
-			body: pageJSON(1, "", deviceJSON(1, "sw-1", "10.0.0.1/24")),
+		"https://netbox.example.net/api/dcim/devices/?limit=25": {
+			body: pageJSON(1, "", deviceJSON(1, "sw-1.example.net", "192.0.2.1/24")),
 		},
 	}}
 	swapHTTP(t, fake)
 
 	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
 	src.PageSize = 25
 	src.InsecureSkipVerify = true
 
@@ -375,11 +376,16 @@ func TestInventorySyncHonorsPageSizeAndInsecure(t *testing.T) {
 	if result.Status != sdk.StatusOK {
 		t.Fatalf("expected OK, got %v: %s", result.Status, result.Summary)
 	}
-	if len(fake.requests) != 1 {
-		t.Fatalf("expected one request, got %d", len(fake.requests))
+	if len(fake.requests) != 2 {
+		t.Fatalf("expected device + cached site request, got %d", len(fake.requests))
 	}
-	if !fake.requests[0].InsecureSkipVerify {
-		t.Fatalf("expected insecure_skip_verify to pass through to the host request")
+	if fake.requests[1].URL != "https://netbox.example.net/api/dcim/sites/?limit=25" {
+		t.Fatalf("expected site lookup to honor page_size, got %q", fake.requests[1].URL)
+	}
+	for i, req := range fake.requests {
+		if !req.InsecureSkipVerify {
+			t.Fatalf("request %d: expected insecure_skip_verify to pass through to the host request", i)
+		}
 	}
 }
 
@@ -553,18 +559,18 @@ func TestSnapshotHashIsOrderStableBareHex(t *testing.T) {
 
 func TestInventorySyncBasePathPagination(t *testing.T) {
 	fake := &fakeHTTP{responses: map[string]fakeResponse{
-		"https://tools.example.com/netbox/api/dcim/devices/?limit=100": {
-			body: pageJSON(2, "https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1",
-				deviceJSON(1, "sw-1", "10.0.0.1/24")),
+		"https://tools.example.net/netbox/api/dcim/devices/?limit=100": {
+			body: pageJSON(2, "https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1",
+				deviceJSON(1, "sw-1.example.net", "192.0.2.1/24")),
 		},
-		"https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1": {
-			body: pageJSON(2, "", deviceJSON(2, "sw-2", "10.0.0.2/24")),
+		"https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1": {
+			body: pageJSON(2, "", deviceJSON(2, "sw-2.example.net", "192.0.2.2/24")),
 		},
 	}}
 	swapHTTP(t, fake)
 
 	src := testSource()
-	src.BaseURL = "https://tools.example.com/netbox"
+	src.BaseURL = "https://tools.example.net/netbox"
 
 	result := runInventorySyncSource(src)
 
@@ -574,11 +580,14 @@ func TestInventorySyncBasePathPagination(t *testing.T) {
 	if len(result.DeviceDiscovery[0].Devices) != 2 {
 		t.Fatalf("expected 2 devices across subpath pages, got %d", len(result.DeviceDiscovery[0].Devices))
 	}
-	if len(fake.requests) != 2 {
-		t.Fatalf("expected 2 requests, got %d", len(fake.requests))
+	if len(fake.requests) != 3 {
+		t.Fatalf("expected 2 device requests + 1 site request, got %d", len(fake.requests))
 	}
-	if fake.requests[1].URL != "https://tools.example.com/netbox/api/dcim/devices/?limit=100&offset=1" {
+	if fake.requests[1].URL != "https://tools.example.net/netbox/api/dcim/devices/?limit=100&offset=1" {
 		t.Fatalf("page-2 URL must not double the base path, got %q", fake.requests[1].URL)
+	}
+	if fake.requests[2].URL != "https://tools.example.net/netbox/api/dcim/sites/?limit=100" {
+		t.Fatalf("site lookup URL must preserve base path, got %q", fake.requests[2].URL)
 	}
 }
 
@@ -657,5 +666,268 @@ func TestDiscoveryEnvelopeMarshals(t *testing.T) {
 	}
 	if !strings.Contains(string(payload), "serviceradar.device_discovery.v1") {
 		t.Fatalf("expected v1 schema marker in payload")
+	}
+}
+
+func deviceWithSiteJSON(id int, name, ip4, siteJSON string) string {
+	return fmt.Sprintf(`{
+		"id": %d,
+		"name": %q,
+		"device_type": {"id": 1, "manufacturer": {"id": 1, "name": "ExampleNet"}, "model": "SW-1"},
+		"role": {"id": 2, "name": "leaf-switch"},
+		"site": %s,
+		"status": {"value": "active", "label": "Active"},
+		"primary_ip4": {"id": %d, "address": %q},
+		"primary_ip6": null
+	}`, id, name, siteJSON, id+1000, ip4)
+}
+
+func TestInventorySyncCachesSiteCoordinatesAcrossDevices(t *testing.T) {
+	fake := &fakeHTTP{responses: map[string]fakeResponse{
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
+			body: pageJSON(6, "",
+				deviceWithSiteJSON(1, "leaf-lon1-01.example.net", "192.0.2.10/24", `{"id": 10, "name": "lon1"}`),
+				deviceWithSiteJSON(2, "leaf-lon1-02.example.net", "192.0.2.11/24", `{"id": 10, "name": "lon1"}`),
+				deviceWithSiteJSON(3, "leaf-eq1-01.example.net", "192.0.2.12/24", `{"id": 11, "name": "eq1"}`),
+				deviceWithSiteJSON(4, "leaf-pm1-01.example.net", "192.0.2.13/24", `{"id": 12, "name": "pm1"}`),
+				deviceWithSiteJSON(5, "leaf-null-01.example.net", "192.0.2.14/24", `{"id": 13, "name": "null-island"}`),
+				deviceWithSiteJSON(6, "leaf-oob-01.example.net", "192.0.2.15/24", `{"id": 14, "name": "out-of-bounds"}`),
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(5, "https://netbox.example.net/api/dcim/sites/?limit=100&offset=2",
+				`{"id": 10, "name": "lon1", "slug": "lon-1", "latitude": 51.5117, "longitude": -0.0021}`,
+				`{"id": 11, "name": "eq1", "slug": "eq-1", "latitude": "0.000000", "longitude": "30.125000"}`,
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100&offset=2": {
+			body: pageJSON(5, "",
+				`{"id": 12, "name": "pm1", "slug": "pm-1", "latitude": 51.5, "longitude": 0}`,
+				`{"id": 13, "name": "null-island", "slug": "null-1", "latitude": 0, "longitude": 0}`,
+				`{"id": 14, "name": "out-of-bounds", "slug": "oob-1", "latitude": 91.0, "longitude": -10.0}`,
+			),
+		},
+	}}
+	swapHTTP(t, fake)
+
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
+	}
+
+	siteRequests := 0
+	for _, req := range fake.requests {
+		if strings.Contains(req.URL, sitesPath) {
+			siteRequests++
+		}
+	}
+	if siteRequests != 2 {
+		t.Fatalf("expected one cached paginated /api/dcim/sites/ pass (2 pages across 6 devices), got %d requests", siteRequests)
+	}
+
+	devices := result.DeviceDiscovery[0].Devices
+	if len(devices) != 6 {
+		t.Fatalf("expected 6 devices, got %d", len(devices))
+	}
+
+	byHost := make(map[string]sdk.DiscoveredDevice, len(devices))
+	for _, d := range devices {
+		byHost[d.Hostname] = d
+	}
+
+	for _, tc := range []struct {
+		host      string
+		siteCode  string
+		siteName  string
+		hasCoords bool
+		lat       float64
+		lon       float64
+	}{
+		{"leaf-lon1-01.example.net", "lon-1", "lon1", true, 51.5117, -0.0021},
+		{"leaf-lon1-02.example.net", "lon-1", "lon1", true, 51.5117, -0.0021},
+		{"leaf-eq1-01.example.net", "eq-1", "eq1", true, 0, 30.125},
+		{"leaf-pm1-01.example.net", "pm-1", "pm1", true, 51.5, 0},
+		{"leaf-null-01.example.net", "null-1", "null-island", false, 0, 0},
+		{"leaf-oob-01.example.net", "oob-1", "out-of-bounds", false, 0, 0},
+	} {
+		d := byHost[tc.host]
+		if d.Location == nil {
+			t.Fatalf("%s: expected non-nil location", tc.host)
+		}
+		if d.Location.SiteCode != tc.siteCode || d.Location.SiteName != tc.siteName {
+			t.Fatalf("%s: location site = (%q, %q), want (%q, %q)",
+				tc.host, d.Location.SiteCode, d.Location.SiteName, tc.siteCode, tc.siteName)
+		}
+		if d.Metadata["site_code"] != tc.siteCode || d.Metadata["site_name"] != tc.siteName {
+			t.Fatalf("%s: metadata site = (%v, %v), want (%q, %q)",
+				tc.host, d.Metadata["site_code"], d.Metadata["site_name"], tc.siteCode, tc.siteName)
+		}
+		if tc.hasCoords {
+			if d.Location.Latitude != tc.lat || d.Location.Longitude != tc.lon {
+				t.Fatalf("%s: location coords = (%v, %v), want (%v, %v)",
+					tc.host, d.Location.Latitude, d.Location.Longitude, tc.lat, tc.lon)
+			}
+			if d.Metadata["location_source"] != "netbox" {
+				t.Fatalf("%s: expected location_source=netbox, got %v", tc.host, d.Metadata["location_source"])
+			}
+			if d.Metadata["latitude"] != tc.lat || d.Metadata["longitude"] != tc.lon {
+				t.Fatalf("%s: metadata coords = (%v, %v), want (%v, %v)",
+					tc.host, d.Metadata["latitude"], d.Metadata["longitude"], tc.lat, tc.lon)
+			}
+		} else {
+			if d.Location.Latitude != 0 || d.Location.Longitude != 0 {
+				t.Fatalf("%s: expected omitted location coords, got (%v, %v)",
+					tc.host, d.Location.Latitude, d.Location.Longitude)
+			}
+			if _, ok := d.Metadata["latitude"]; ok {
+				t.Fatalf("%s: expected metadata latitude omitted, got %v", tc.host, d.Metadata["latitude"])
+			}
+			if _, ok := d.Metadata["longitude"]; ok {
+				t.Fatalf("%s: expected metadata longitude omitted, got %v", tc.host, d.Metadata["longitude"])
+			}
+			if _, ok := d.Metadata["location_source"]; ok {
+				t.Fatalf("%s: expected metadata location_source omitted, got %v", tc.host, d.Metadata["location_source"])
+			}
+		}
+	}
+
+	// Verify zero coordinates survive JSON serialization via metadata.
+	raw, err := json.Marshal(byHost["leaf-eq1-01.example.net"].Metadata)
+	if err != nil {
+		t.Fatalf("marshal equator metadata: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal equator metadata: %v", err)
+	}
+	latVal, ok := decoded["latitude"].(float64)
+	if !ok || latVal != 0 {
+		t.Fatalf("equator latitude must survive JSON round-trip as 0, got %#v", decoded["latitude"])
+	}
+}
+
+func TestInventorySyncInlineSiteCoordinatesSkipSitesFetch(t *testing.T) {
+	fake := &fakeHTTP{responses: map[string]fakeResponse{
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
+			body: pageJSON(1, "",
+				deviceWithSiteJSON(1, "edge-inline-01.example.net", "198.51.100.20/24",
+					`{"id": 9, "name": "inline-site", "slug": "inline-1", "latitude": 48.8566, "longitude": 2.3522}`),
+			),
+		},
+	}}
+	swapHTTP(t, fake)
+
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
+	}
+	for _, req := range fake.requests {
+		if strings.Contains(req.URL, sitesPath) {
+			t.Fatalf("did not expect site cache request when inline coordinates are present: %s", req.URL)
+		}
+	}
+
+	d := result.DeviceDiscovery[0].Devices[0]
+	if d.Location == nil || d.Location.Latitude != 48.8566 || d.Location.Longitude != 2.3522 {
+		t.Fatalf("expected inline coords, got %+v", d.Location)
+	}
+	if d.Metadata["location_source"] != "netbox" || d.Metadata["site_code"] != "inline-1" {
+		t.Fatalf("unexpected metadata: %+v", d.Metadata)
+	}
+}
+
+func TestInventorySyncPartialSiteFetchFailureIsNonFatal(t *testing.T) {
+	fake := &fakeHTTP{responses: map[string]fakeResponse{
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
+			body: pageJSON(2, "",
+				deviceWithSiteJSON(1, "leaf-p1.example.net", "203.0.113.10/24", `{"id": 1, "name": "site-1"}`),
+				deviceWithSiteJSON(2, "leaf-p2.example.net", "203.0.113.11/24", `{"id": 2, "name": "site-2"}`),
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(2, "https://netbox.example.net/api/dcim/sites/?limit=100&offset=1",
+				`{"id": 1, "name": "site-1", "slug": "s1", "latitude": 35.6762, "longitude": 139.6503}`,
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100&offset=1": {
+			status: 500,
+			body:   "upstream error",
+		},
+	}}
+	swapHTTP(t, fake)
+
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("site fetch failure must not fail device sync, got %v: %s", result.Status, result.Summary)
+	}
+	devices := result.DeviceDiscovery[0].Devices
+	if len(devices) != 2 {
+		t.Fatalf("expected both devices emitted, got %d", len(devices))
+	}
+	if devices[0].Location == nil || devices[0].Location.Latitude != 35.6762 {
+		t.Fatalf("expected page-1 site coords retained, got %+v", devices[0].Location)
+	}
+	if _, ok := devices[1].Metadata["latitude"]; ok {
+		t.Fatalf("expected missing site-2 coords omitted, got %+v", devices[1].Metadata)
+	}
+}
+
+func TestInventorySyncSiteIDMissDoesNotFallbackToNameOrSlug(t *testing.T) {
+	fake := &fakeHTTP{responses: map[string]fakeResponse{
+		"https://netbox.example.net/api/dcim/devices/?limit=100": {
+			body: pageJSON(3, "",
+				deviceWithSiteJSON(1, "leaf-missing-id.example.net", "192.0.2.30/24",
+					`{"id": 99, "name": "shared-site", "slug": "shared"}`),
+				deviceWithSiteJSON(2, "leaf-matching-id.example.net", "192.0.2.31/24",
+					`{"id": 10, "name": "shared-site", "slug": "shared"}`),
+				deviceWithSiteJSON(3, "leaf-no-id.example.net", "192.0.2.32/24",
+					`{"name": "shared-site"}`),
+			),
+		},
+		"https://netbox.example.net/api/dcim/sites/?limit=100": {
+			body: pageJSON(1, "",
+				`{"id": 10, "name": "shared-site", "slug": "shared", "latitude": 51.5, "longitude": -0.1}`,
+			),
+		},
+	}}
+	swapHTTP(t, fake)
+
+	src := testSource()
+	src.BaseURL = "https://netbox.example.net"
+	result := runInventorySyncSource(src)
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("expected OK result, got %v: %s", result.Status, result.Summary)
+	}
+
+	byHost := make(map[string]sdk.DiscoveredDevice)
+	for _, d := range result.DeviceDiscovery[0].Devices {
+		byHost[d.Hostname] = d
+	}
+
+	missed := byHost["leaf-missing-id.example.net"]
+	if _, ok := missed.Metadata["latitude"]; ok {
+		t.Fatalf("explicit site ID 99 miss must not inherit site 10 coordinates, got %+v", missed.Metadata)
+	}
+	if _, ok := missed.Metadata["longitude"]; ok {
+		t.Fatalf("explicit site ID 99 miss must not inherit site 10 longitude, got %+v", missed.Metadata)
+	}
+	if missed.Location != nil && (missed.Location.Latitude != 0 || missed.Location.Longitude != 0) {
+		t.Fatalf("explicit site ID 99 miss must omit location coordinates, got %+v", missed.Location)
+	}
+
+	matched := byHost["leaf-matching-id.example.net"]
+	if matched.Location == nil || matched.Location.Latitude != 51.5 || matched.Location.Longitude != -0.1 {
+		t.Fatalf("matching site ID 10 must receive site coordinates, got %+v", matched.Location)
+	}
+
+	byName := byHost["leaf-no-id.example.net"]
+	if byName.Location == nil || byName.Location.Latitude != 51.5 || byName.Location.Longitude != -0.1 {
+		t.Fatalf("site without explicit ID may still resolve by name, got %+v", byName.Location)
 	}
 }

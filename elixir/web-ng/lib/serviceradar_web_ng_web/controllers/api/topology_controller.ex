@@ -6,10 +6,66 @@ defmodule ServiceRadarWebNGWeb.Api.TopologyController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.NetworkDiscovery.RouteAnalyzer
+  alias ServiceRadar.NetworkDiscovery.TopologyReplay
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.Topology.GodViewStream
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
+
+  @doc """
+  GET /api/v1/topology/replay
+
+  Query params:
+    - start (ISO8601 timestamp, optional; defaults to 24 hours before end)
+    - end (ISO8601 timestamp, optional; defaults to now)
+    - limit (positive integer, optional; defaults to 120, capped at 240)
+  """
+  def replay(conn, params) do
+    scope = conn.assigns[:current_scope]
+
+    with :ok <- require_authenticated_scope(scope),
+         {:ok, payload} <- replay_service().list_frames(scope, params) do
+      json(conn, %{"data" => attach_live_frame(payload)})
+    else
+      {:error, {:invalid_request, message}} ->
+        conn
+        |> put_status(:bad_request)
+        |> json(%{"error" => "invalid_request", "message" => message})
+
+      {:error, :unauthorized} ->
+        conn
+        |> put_status(:unauthorized)
+        |> json(%{"error" => "unauthorized"})
+
+      {:error, :forbidden} ->
+        conn
+        |> put_status(:forbidden)
+        |> json(%{"error" => "forbidden"})
+    end
+  end
+
+  defp require_authenticated_scope(%Scope{user: user}) when not is_nil(user), do: :ok
+  defp require_authenticated_scope(_), do: {:error, :unauthorized}
+
+  defp replay_service do
+    Application.get_env(:serviceradar_web_ng, :topology_replay_service, TopologyReplay)
+  end
+
+  defp attach_live_frame(payload) when is_map(payload) do
+    if Map.has_key?(payload, :live) or Map.has_key?(payload, "live") do
+      payload
+    else
+      live_provider =
+        Application.get_env(
+          :serviceradar_web_ng,
+          :topology_replay_live_provider,
+          &GodViewStream.live_replay_frame/0
+        )
+
+      Map.put(payload, :live, live_provider.())
+    end
+  end
 
   @doc """
   POST /api/admin/topology/route-analysis

@@ -39,6 +39,8 @@ defmodule ServiceRadarWebNGWeb.MobileQueryContract.Rows do
         "is_active" => true,
         "tags" => %{"site" => "SITE01"},
         "metadata" => %{"snmp_location" => "SITE01 Hall A"},
+        "has_location" => false,
+        "location_pinned" => false,
         "partition" => "default"
       },
       %{
@@ -49,6 +51,8 @@ defmodule ServiceRadarWebNGWeb.MobileQueryContract.Rows do
         "modified_time" => ~U[2026-06-11 10:00:00.000000Z],
         "availability_state" => "unknown",
         "availability_conflict" => false,
+        "has_location" => false,
+        "location_pinned" => false,
         "partition" => "default"
       }
     ]

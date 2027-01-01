@@ -177,6 +177,27 @@ defmodule ServiceRadar.Inventory.DeviceFactsTest do
     refute Map.has_key?(reread.metadata || %{}, "armis_device_id")
   end
 
+  test "rejects the device location keys", %{device: device} do
+    for {key, value} <- [
+          {"latitude", 51.5117},
+          {"longitude", -0.0021},
+          {"location_pinned", true},
+          {"location_source", "manual"},
+          {"site_code", "LON1"},
+          {"site_name", "London POP"}
+        ] do
+      assert {:error, error} = write(device, %{key => value})
+      assert Exception.message(error) =~ "#{key} is reserved"
+    end
+
+    assert {:ok, reread} = Device.get_by_uid(device.uid, false, actor: actor())
+    metadata = reread.metadata || %{}
+
+    for key <- ~w(latitude longitude location_pinned location_source site_code site_name) do
+      refute Map.has_key?(metadata, key)
+    end
+  end
+
   test "rejects writing the provenance key directly", %{device: device} do
     assert {:error, error} = write(device, %{DeviceMetadata.provenance_key() => true})
     assert Exception.message(error) =~ "reserved"

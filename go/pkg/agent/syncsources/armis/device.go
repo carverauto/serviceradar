@@ -19,6 +19,7 @@ package armis
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net"
 	"net/netip"
 	"sort"
@@ -573,4 +574,134 @@ func compactJSONValue(value interface{}) string {
 		return ""
 	}
 	return string(data)
+}
+
+type siteLocation struct {
+	SiteCode  string
+	SiteName  string
+	Latitude  float64
+	Longitude float64
+	HasCoords bool
+}
+
+func (d device) siteLocation() siteLocation {
+	if len(d.Site) == 0 {
+		return siteLocation{}
+	}
+
+	nested, _ := d.Site["location"].(map[string]interface{})
+
+	loc := siteLocation{
+		SiteCode: firstNonEmpty(
+			mapString(d.Site, "site_code", "siteCode", "code"),
+			mapString(nested, "site_code", "siteCode", "code"),
+		),
+		SiteName: firstNonEmpty(
+			mapString(d.Site, "site_name", "siteName", "name"),
+			mapString(nested, "site_name", "siteName", "name"),
+		),
+	}
+
+	lat, latOK := mapCoord(d.Site, "latitude", "lat")
+	lon, lonOK := mapCoord(d.Site, "longitude", "lon", "lng")
+	if (!latOK || !lonOK) && len(nested) > 0 {
+		if !latOK {
+			lat, latOK = mapCoord(nested, "latitude", "lat")
+		}
+		if !lonOK {
+			lon, lonOK = mapCoord(nested, "longitude", "lon", "lng")
+		}
+	}
+
+	if latOK && lonOK && validCoordinates(lat, lon) {
+		if lat == 0 {
+			lat = 0
+		}
+		if lon == 0 {
+			lon = 0
+		}
+		loc.Latitude = lat
+		loc.Longitude = lon
+		loc.HasCoords = true
+	}
+
+	return loc
+}
+
+func mapString(m map[string]interface{}, keys ...string) string {
+	for _, key := range keys {
+		if raw, ok := m[key]; ok {
+			if value, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(value); trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func mapCoord(m map[string]interface{}, keys ...string) (float64, bool) {
+	for _, key := range keys {
+		raw, ok := m[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if value, ok := parseCoordValue(raw); ok {
+			return value, true
+		}
+	}
+	return 0, false
+}
+
+func parseCoordValue(raw interface{}) (float64, bool) {
+	var value float64
+	switch v := raw.(type) {
+	case float64:
+		value = v
+	case float32:
+		value = float64(v)
+	case int:
+		value = float64(v)
+	case int64:
+		value = float64(v)
+	case uint:
+		value = float64(v)
+	case uint64:
+		value = float64(v)
+	case json.Number:
+		parsed, err := v.Float64()
+		if err != nil {
+			return 0, false
+		}
+		value = parsed
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return 0, false
+		}
+		parsed, err := strconv.ParseFloat(trimmed, 64)
+		if err != nil {
+			return 0, false
+		}
+		value = parsed
+	default:
+		return 0, false
+	}
+
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+
+	return value, true
+}
+
+func validCoordinates(lat, lon float64) bool {
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || math.IsNaN(lon) || math.IsInf(lon, 0) {
+		return false
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return false
+	}
+	return !(lat == 0 && lon == 0)
 }

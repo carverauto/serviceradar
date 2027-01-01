@@ -19,6 +19,9 @@ ServiceRadar ingests Armis device intelligence to enrich inventory, surface unma
 3. Confirm imported devices in the registry via `srql`:
    `in:devices source:armis sort:risk_score:desc limit:20`.
 
+When Armis supplies site data, sync imports the site code, name and valid
+coordinates for [device location](./device-configuration.md#geo-location).
+
 In the metadata summary of an imported device, select **Device ID** to open the
 device in Armis. The ID stays plain text if it is `.` or `..`, if the sync
 service ID does not match an Armis integration you can read, or if the endpoint

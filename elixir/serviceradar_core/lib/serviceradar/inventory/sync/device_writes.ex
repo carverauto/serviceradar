@@ -2654,7 +2654,34 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
                  - CASE WHEN 'mapper' = ANY(COALESCE(EXCLUDED.discovery_sources, ARRAY[]::text[]))
                      THEN ARRAY[]::text[]
                      ELSE ARRAY(SELECT k FROM jsonb_object_keys(COALESCE(?, '{}'::jsonb)) AS k
-                                WHERE k IN ('proxmox_candidate', 'proxmox_tls_sans_recorded', 'proxmox_tls_san_ips')) END)
+                                WHERE k IN ('proxmox_candidate', 'proxmox_tls_sans_recorded', 'proxmox_tls_san_ips')) END
+                 - (SELECT CASE
+                     WHEN lower(btrim(COALESCE(?->>'location_pinned', ''))) = 'true'
+                       THEN ARRAY['latitude', 'longitude', 'location_source', 'location_pinned', 'site_code', 'site_name']
+                     WHEN EXCLUDED.metadata IS NULL
+                          OR NOT (
+                            jsonb_exists(EXCLUDED.metadata, 'latitude')
+                            OR jsonb_exists(EXCLUDED.metadata, 'longitude')
+                          )
+                       THEN ARRAY['location_pinned']
+                     WHEN p.lat IS NOT NULL AND p.lon IS NOT NULL
+                          AND p.lat BETWEEN -90 AND 90
+                          AND p.lon BETWEEN -180 AND 180
+                          AND NOT (p.lat = 0 AND p.lon = 0)
+                       THEN ARRAY['location_pinned']
+                     ELSE ARRAY['latitude', 'longitude', 'location_source', 'location_pinned']
+                   END
+                   FROM (
+                     SELECT
+                       CASE WHEN jsonb_typeof(EXCLUDED.metadata->'latitude') IN ('number', 'string')
+                             AND pg_input_is_valid(btrim(EXCLUDED.metadata->>'latitude'), 'double precision')
+                            THEN CAST(btrim(EXCLUDED.metadata->>'latitude') AS double precision)
+                       END AS lat,
+                       CASE WHEN jsonb_typeof(EXCLUDED.metadata->'longitude') IN ('number', 'string')
+                             AND pg_input_is_valid(btrim(EXCLUDED.metadata->>'longitude'), 'double precision')
+                            THEN CAST(btrim(EXCLUDED.metadata->>'longitude') AS double precision)
+                       END AS lon
+                   ) AS p))
               ||
               jsonb_build_object('type_manually_set',
                 CASE
@@ -2821,6 +2848,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
               d.metadata,
               # incoming side: owned keys
               d.metadata,
+              d.metadata,
+              # incoming side: location pin precedence & coordinate validation
               d.metadata,
               # type_manually_set
               d.metadata,

@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
   import Phoenix.Component, only: [assign: 3, to_form: 2]
 
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.MtrRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
 
@@ -182,6 +183,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:alerts_error, nil)
     |> assign(:alerts_request_ref, nil)
     |> SoftwareRuntime.assign_defaults()
+    |> DeviceLocationRuntime.assign_defaults()
   end
 
   defp default_srql do

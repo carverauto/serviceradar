@@ -946,6 +946,136 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
     end
   end
 
+  describe "georeferenced in:devices dashboard frame projection" do
+    defmodule TranslatedDeviceGeoSRQL do
+      @moduledoc false
+
+      alias ServiceRadarSRQL.Native
+      alias ServiceRadarWebNG.SRQL.Results
+
+      @columns [
+        "uid",
+        "hostname",
+        "ip",
+        "is_available",
+        "location",
+        "latitude",
+        "longitude",
+        "site_code",
+        "site_name",
+        "location_source",
+        "location_pinned",
+        "has_location"
+      ]
+
+      @rows [
+        [
+          "sr:bb-eq-1",
+          "bb-eq-1.example.net",
+          "192.0.2.10",
+          true,
+          %{"type" => "Point", "coordinates" => [30.125, 0.0]},
+          0.0,
+          30.125,
+          "EQ1",
+          "Equatorial POP",
+          "manual",
+          true,
+          true
+        ]
+      ]
+
+      def query(query_text, _opts) do
+        {:ok, json} = Native.translate(query_text, 500, nil, nil, nil)
+        translation = json |> Jason.decode!() |> Map.put("_redact", false)
+        result = %Postgrex.Result{columns: @columns, rows: @rows, num_rows: 1}
+        Results.build_response(translation, result)
+      end
+
+      def query_arrow(query_text, _opts) do
+        {:ok, json} = Native.translate(query_text, 500, nil, nil, nil)
+        translation = Jason.decode!(json)
+        result = %Postgrex.Result{columns: @columns, rows: @rows, num_rows: 1}
+
+        with {:ok, payload} <- Results.encode_result_arrow(result, query_text, & &1) do
+          {:ok,
+           %{
+             payload: payload,
+             schema: %{"columns" => @columns},
+             pagination: Map.get(translation, "pagination", %{})
+           }}
+        end
+      end
+    end
+
+    test "translated in:devices SQL projects geo columns for both JSON dashboard frames and Arrow IPC" do
+      query = "in:devices has_location:true limit:500"
+      assert {:ok, translated_json} = ServiceRadarSRQL.Native.translate(query, 500, nil, nil, nil)
+      assert %{"sql" => sql} = Jason.decode!(translated_json)
+
+      for alias_name <- ~w(location latitude longitude site_code site_name location_source location_pinned has_location) do
+        assert sql =~ ~s(AS "#{alias_name}")
+      end
+
+      fields = ~w(uid hostname ip is_available site_code site_name latitude longitude location_source location_pinned)
+
+      [json_frame] =
+        FrameRunner.run(
+          [
+            %{
+              "id" => "devices",
+              "query" => query,
+              "encoding" => "json_rows",
+              "limit" => 500,
+              "fields" => fields
+            }
+          ],
+          :scope,
+          srql_module: TranslatedDeviceGeoSRQL
+        )
+
+      assert json_frame["status"] == "ok"
+
+      assert json_frame["results"] == [
+               %{
+                 "uid" => "sr:bb-eq-1",
+                 "hostname" => "bb-eq-1.example.net",
+                 "ip" => "192.0.2.10",
+                 "is_available" => true,
+                 "site_code" => "EQ1",
+                 "site_name" => "Equatorial POP",
+                 "latitude" => 0.0,
+                 "longitude" => 30.125,
+                 "location_source" => "manual",
+                 "location_pinned" => true
+               }
+             ]
+
+      [arrow_frame] =
+        FrameRunner.run(
+          [
+            %{
+              "id" => "devices",
+              "query" => query,
+              "encoding" => "arrow_ipc",
+              "limit" => 500
+            }
+          ],
+          :scope,
+          srql_module: TranslatedDeviceGeoSRQL
+        )
+
+      assert arrow_frame["status"] == "ok"
+      assert arrow_frame["encoding"] == "arrow_ipc"
+      assert <<"ARROW1", _::binary>> = Base.decode64!(arrow_frame["payload"])
+
+      assert Enum.all?(
+               ~w(location latitude longitude site_code site_name location_source location_pinned has_location),
+               &(&1 in arrow_frame["schema"]["columns"])
+             )
+    end
+  end
+
   defp project(fields, srql_module \\ __MODULE__.NestedRowSRQL) do
     frames = [%{"id" => "devices", "query" => "in:devices", "limit" => 1, "fields" => fields}]
     [frame] = FrameRunner.run(frames, :scope, srql_module: srql_module)

@@ -211,6 +211,7 @@ func (d *Driver) Sync(ctx context.Context, run syncsources.RunContext) (int, err
 					)
 					continue
 				}
+				applySiteLocationMetadata(update, item)
 
 				armisID := armisIDFromUpdate(update)
 				if armisID == "" {
@@ -524,4 +525,32 @@ func configuredQueries(queries []models.QueryConfig) []models.QueryConfig {
 func normalizeQuery(query string) string {
 	query = strings.TrimSpace(query)
 	return strings.ReplaceAll(query, `\"`, `"`)
+}
+
+// applySiteLocationMetadata copies validated site code, site name, and WGS84
+// coordinates from Armis device.site onto the emitted update metadata so
+// DeviceDiscoveryIngestor/DeviceWrites can persist PostGIS locations without
+// altering update.go.
+func applySiteLocationMetadata(update map[string]interface{}, item device) {
+	loc := item.siteLocation()
+	if loc.SiteCode == "" && loc.SiteName == "" && !loc.HasCoords {
+		return
+	}
+
+	metadata, ok := update["metadata"].(map[string]string)
+	if !ok {
+		return
+	}
+
+	if loc.SiteCode != "" {
+		metadata["site_code"] = loc.SiteCode
+	}
+	if loc.SiteName != "" {
+		metadata["site_name"] = loc.SiteName
+	}
+	if loc.HasCoords {
+		metadata["latitude"] = strconv.FormatFloat(loc.Latitude, 'f', -1, 64)
+		metadata["longitude"] = strconv.FormatFloat(loc.Longitude, 'f', -1, 64)
+		metadata["location_source"] = SourceType
+	}
 }

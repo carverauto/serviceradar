@@ -574,6 +574,22 @@ vitest_bin.vitest_test(
     tags = ["unit_test"],
 )
 
+vitest_bin.vitest_test(
+    name = "mapbox_location_picker_test",
+    args = [
+        "run",
+        "js/hooks/MapboxLocationPicker.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/hooks/MapboxLocationPicker.js",
+        "js/hooks/MapboxLocationPicker.test.js",
+        "js/utils/wheel_zoom_gate.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
 # Loads hooks through the vendored LiveView client's own ViewHook class.
 vitest_bin.vitest_test(
     name = "lazy_hook_test",

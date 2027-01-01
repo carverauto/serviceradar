@@ -76,6 +76,10 @@ login.
   A fact at one of these keys would read as identity or routing evidence
   that no source reported. To report a device's switch port or VLAN, use the
   [Device Source Facts API](./device-source-facts.md).
+- You cannot write or remove `latitude`, `longitude`, `location_pinned`,
+  `location_source`, `site_code` or `site_name` as facts, even if you wrote
+  them previously. Use the [device location API](./api-reference.md#device-location-and-topology-replay)
+  to update or clear coordinates.
 
 If any fact in a request is invalid, the whole request is rejected and
 nothing is written. A partial write would leave the caller believing

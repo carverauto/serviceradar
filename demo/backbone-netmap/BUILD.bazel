@@ -1,0 +1,27 @@
+# gazelle:ignore
+#
+# Reference Backbone NetMap package built on @carverauto/serviceradar-dashboard-sdk.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+sh_test(
+    name = "netmap_tests",
+    srcs = ["bazel_test.sh"],
+    data = [
+        "dashboard.config.mjs",
+        "fixtures/backbone-degraded.json",
+        "fixtures/backbone-steady.json",
+        "src/main.jsx",
+        "src/netmap.js",
+        ":bazel_test.sh",
+        ":netmap.test.mjs",
+        ":package.json",
+    ],
+    local = True,
+    tags = [
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+)

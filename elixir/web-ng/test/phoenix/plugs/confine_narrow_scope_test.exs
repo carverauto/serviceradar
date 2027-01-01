@@ -152,6 +152,31 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       end
     end
 
+    test "devices.location reaches only /api/v1/devices/:uid/location" do
+      for {method, path} <- [
+            {"GET", "/api/v1/devices/sr:router-1/location"},
+            {"PATCH", "/api/v1/devices/sr:router-1/location"},
+            {"DELETE", "/api/v1/devices/sr:router-1/location"},
+            {"GET", "/api/v1/devices/sr%3Arouter-1/location"}
+          ] do
+        refute run(method, path, "devices.location").halted,
+               "expected #{method} #{path} to pass for devices.location"
+
+        assert run(method, path, "topology.read").status == 403
+      end
+
+      assert run("POST", "/api/v1/devices/sr:router-1/location", "devices.location").status == 403
+      assert run("GET", "/api/v1/devices/sr:router-1/visibility", "devices.location").status == 403
+      assert run("GET", "/api/v1/topology/replay", "devices.location").status == 403
+    end
+
+    test "topology.read reaches only GET /api/v1/topology/replay" do
+      refute run("GET", "/api/v1/topology/replay", "topology.read").halted
+      assert run("POST", "/api/v1/topology/replay", "topology.read").status == 403
+      assert run("GET", "/api/v1/devices/sr:router-1/location", "topology.read").status == 403
+      assert run("GET", "/api/v1/topology/replay", "plugin.publish").status == 403
+    end
+
     test "a gnmi.manage token reaches gNMI profile, assignment, device collection, probe, and credential routes" do
       id = Ecto.UUID.generate()
       uid = "sr%3Asynth-core-01"

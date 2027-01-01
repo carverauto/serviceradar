@@ -259,6 +259,29 @@ impl DeviceRow {
                 _ => serde_json::json!([]),
             };
 
+        let geo_coords = parse_valid_geo_coords(&metadata_json);
+        let (location, latitude, longitude, has_location) = match geo_coords {
+            Some((lat, lon)) => (
+                serde_json::json!({
+                    "type": "Point",
+                    "coordinates": [lon, lat],
+                }),
+                serde_json::json!(lat),
+                serde_json::json!(lon),
+                true,
+            ),
+            None => (
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                serde_json::Value::Null,
+                false,
+            ),
+        };
+        let site_code = parse_meta_string(&metadata_json, "site_code");
+        let site_name = parse_meta_string(&metadata_json, "site_name");
+        let location_source = parse_meta_string(&metadata_json, "location_source");
+        let location_pinned = parse_meta_bool(&metadata_json, "location_pinned");
+
         serde_json::json!({
             // OCSF Core Identity
             "uid": self.uid,
@@ -279,6 +302,16 @@ impl DeviceRow {
             "subnet_uid": self.subnet_uid,
             "vlan_uid": self.vlan_uid,
             "region": self.region,
+
+            // Geographic location projection (consistent with platform.ocsf_devices.location)
+            "location": location,
+            "latitude": latitude,
+            "longitude": longitude,
+            "site_code": site_code,
+            "site_name": site_name,
+            "location_source": location_source,
+            "location_pinned": location_pinned,
+            "has_location": has_location,
 
             // Passive asset classification projection (OCSF + Purdue)
             "device_class": device_class,
@@ -345,6 +378,47 @@ impl DeviceRow {
             "partition": self.partition,
             "switch_port_attachment": self.switch_port_attachment.map(serde_json::Value::from),
         })
+    }
+}
+
+fn parse_finite_f64(value: &serde_json::Value) -> Option<f64> {
+    match value {
+        serde_json::Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+fn parse_valid_geo_coords(metadata: &serde_json::Value) -> Option<(f64, f64)> {
+    let lat = parse_finite_f64(metadata.get("latitude")?)?;
+    let lon = parse_finite_f64(metadata.get("longitude")?)?;
+    if !(-90.0..=90.0).contains(&lat)
+        || !(-180.0..=180.0).contains(&lon)
+        || (lat == 0.0 && lon == 0.0)
+    {
+        return None;
+    }
+    let lat = if lat == 0.0 { 0.0 } else { lat };
+    let lon = if lon == 0.0 { 0.0 } else { lon };
+    Some((lat, lon))
+}
+
+fn parse_meta_string(metadata: &serde_json::Value, key: &str) -> serde_json::Value {
+    metadata
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(serde_json::Value::Null, |s| {
+            serde_json::Value::String(s.to_string())
+        })
+}
+
+fn parse_meta_bool(metadata: &serde_json::Value, key: &str) -> bool {
+    match metadata.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::String(s)) => s.trim().eq_ignore_ascii_case("true"),
+        _ => false,
     }
 }
 

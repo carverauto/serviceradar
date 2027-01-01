@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData
@@ -1597,6 +1598,30 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   def handle_event("toggle_edit", _params, socket) do
     {:noreply, DeviceActionRuntime.toggle_edit(socket)}
+  end
+
+  def handle_event("open_location_modal", _params, socket) do
+    {:noreply, DeviceLocationRuntime.open_modal(socket)}
+  end
+
+  def handle_event("close_location_modal", _params, socket) do
+    {:noreply, DeviceLocationRuntime.close_modal(socket)}
+  end
+
+  def handle_event("device_location_map_pick", params, socket) do
+    {:noreply, DeviceLocationRuntime.handle_map_pick(socket, params)}
+  end
+
+  def handle_event("location_form_change", %{"location" => params}, socket) do
+    {:noreply, DeviceLocationRuntime.handle_form_change(socket, params)}
+  end
+
+  def handle_event("save_device_location", %{"location" => params}, socket) do
+    {:noreply, DeviceLocationRuntime.save(socket, params)}
+  end
+
+  def handle_event("clear_device_location", _params, socket) do
+    {:noreply, DeviceLocationRuntime.clear(socket)}
   end
 
   def handle_event("delete_device", _params, socket) do

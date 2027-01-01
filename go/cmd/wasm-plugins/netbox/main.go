@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/netip"
@@ -37,6 +38,7 @@ const (
 	sourceType = "netbox"
 
 	devicesPath = "/api/dcim/devices/"
+	sitesPath   = "/api/dcim/sites/"
 
 	defaultPageSize  = 100
 	maxPageSize      = 1000
@@ -48,6 +50,9 @@ const (
 	// leaves headroom for the envelope, labels, and multi-source results.
 	// Larger instances fail loudly on the first page rather than truncating.
 	maxDevices = 2000
+
+	// maxSites bounds the per-cycle site coordinate cache walk.
+	maxSites = 2000
 )
 
 // netboxHTTP is package-level so tests can swap it for a fake.
@@ -250,6 +255,7 @@ func runInventorySyncSource(src SourceConfig) *sdk.Result {
 
 	complete := true
 	skippedNoIP := 0
+	var sites *siteCache
 
 	for _, row := range rows {
 		item := gjson.ParseBytes(row)
@@ -271,7 +277,11 @@ func runInventorySyncSource(src SourceConfig) *sdk.Result {
 			continue
 		}
 
-		discovery.AddDevice(buildDiscoveredDevice(sourceID, item, id, ip))
+		if sites == nil && deviceNeedsSiteLookup(item) {
+			sites = fetchSiteCache(src, origin, basePath, sourceID)
+		}
+
+		discovery.AddDevice(buildDiscoveredDevice(sourceID, item, id, ip, sites))
 	}
 
 	// reference_hash is the snapshot content hash the observation ingestor
@@ -321,10 +331,116 @@ func splitBaseURL(baseURL string) (origin, basePath string, err error) {
 	return parsed.Scheme + "://" + parsed.Host, strings.TrimRight(parsed.Path, "/"), nil
 }
 
+type netboxSite struct {
+	ID        int64
+	Name      string
+	Slug      string
+	Latitude  float64
+	Longitude float64
+	HasCoords bool
+}
+
+type siteCache struct {
+	byID   map[int64]netboxSite
+	bySlug map[string]netboxSite
+	byName map[string]netboxSite
+}
+
+func (c *siteCache) lookup(id int64, slug, name string) (netboxSite, bool) {
+	if c == nil {
+		return netboxSite{}, false
+	}
+	if id > 0 {
+		site, ok := c.byID[id]
+		return site, ok
+	}
+	if key := strings.ToLower(strings.TrimSpace(slug)); key != "" {
+		if site, ok := c.bySlug[key]; ok {
+			return site, true
+		}
+	}
+	if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+		if site, ok := c.byName[key]; ok {
+			return site, true
+		}
+	}
+	return netboxSite{}, false
+}
+
+func (c *siteCache) add(site netboxSite) {
+	if site.ID > 0 {
+		c.byID[site.ID] = site
+	}
+	if key := strings.ToLower(strings.TrimSpace(site.Slug)); key != "" {
+		c.bySlug[key] = site
+	}
+	if key := strings.ToLower(strings.TrimSpace(site.Name)); key != "" {
+		c.byName[key] = site
+	}
+}
+
+func deviceNeedsSiteLookup(item gjson.Result) bool {
+	if item.Get("site.id").Int() <= 0 &&
+		strings.TrimSpace(item.Get("site.slug").String()) == "" &&
+		strings.TrimSpace(item.Get("site.name").String()) == "" {
+		return false
+	}
+	if strings.TrimSpace(item.Get("site.slug").String()) == "" {
+		return true
+	}
+	return !hasNonNullField(item.Get("site.latitude")) || !hasNonNullField(item.Get("site.longitude"))
+}
+
+func hasNonNullField(r gjson.Result) bool {
+	return r.Exists() && r.Type != gjson.Null
+}
+
+// fetchSiteCache performs one paginated /api/dcim/sites/ catalog pass per sync
+// cycle and caches results in memory across all devices (never per-device HTTP
+// requests). Failures and partial pagination errors log a warning and keep
+// whatever sites were fetched so device discovery still succeeds.
+func fetchSiteCache(src SourceConfig, origin, basePath, sourceID string) *siteCache {
+	cache := &siteCache{
+		byID:   make(map[int64]netboxSite),
+		bySlug: make(map[string]netboxSite),
+		byName: make(map[string]netboxSite),
+	}
+
+	rows, err := listPaginated(src, origin, basePath, sitesPath, maxSites, "site", true)
+	if err != nil {
+		sdk.Log.Warn("NetBox source " + sourceID + " site lookup failed: " + err.Error())
+	}
+
+	for _, row := range rows {
+		item := gjson.ParseBytes(row)
+		lat, lon, hasCoords := parseCoordinates(item.Get("latitude"), item.Get("longitude"))
+		cache.add(netboxSite{
+			ID:        item.Get("id").Int(),
+			Name:      strings.TrimSpace(item.Get("name").String()),
+			Slug:      strings.TrimSpace(item.Get("slug").String()),
+			Latitude:  lat,
+			Longitude: lon,
+			HasCoords: hasCoords,
+		})
+	}
+
+	return cache
+}
+
 // listDevices walks the DRF-paginated device listing, returning every result
 // row. Any transport, status, decode, or consistency failure aborts the walk;
 // the caller treats that as "emit nothing".
 func listDevices(src SourceConfig, origin, basePath string) ([]json.RawMessage, error) {
+	return listPaginated(src, origin, basePath, devicesPath, maxDevices, "device", false)
+}
+
+func listPaginated(
+	src SourceConfig,
+	origin, basePath, resourcePath string,
+	maxItems int,
+	label string,
+	keepPartial bool,
+) ([]json.RawMessage, error) {
 	size := src.PageSize
 	if size <= 0 {
 		size = defaultPageSize
@@ -333,52 +449,59 @@ func listDevices(src SourceConfig, origin, basePath string) ([]json.RawMessage, 
 		size = maxPageSize
 	}
 
-	// Bound pages proportionally to the device bound so small page sizes
+	// Bound pages proportionally to the item bound so small page sizes
 	// cannot starve legitimate inventories, while a hostile server that
 	// keeps returning next links still terminates.
-	pageBound := maxDevices/size + 2
+	pageBound := maxItems/size + 2
 
 	var (
 		all   []json.RawMessage
 		total int64
 	)
 
-	next := basePath + devicesPath + "?limit=" + strconv.Itoa(size)
+	next := basePath + resourcePath + "?limit=" + strconv.Itoa(size)
 	pagesWalked := 0
+
+	partial := func(err error) ([]json.RawMessage, error) {
+		if keepPartial {
+			return all, err
+		}
+		return nil, err
+	}
 
 	for next != "" {
 		if pagesWalked >= pageBound {
-			return nil, fmt.Errorf("pagination exceeded %d pages", pageBound)
+			return partial(fmt.Errorf("pagination exceeded %d pages", pageBound))
 		}
 
 		body, err := getJSON(src, origin+next)
 		if err != nil {
-			return nil, err
+			return partial(err)
 		}
 
 		page := gjson.ParseBytes(body)
 		if !page.Get("results").Exists() {
-			return nil, errors.New("device listing response has no results field")
+			return partial(errors.New(label + " listing response has no results field"))
 		}
 
 		count := page.Get("count").Int()
 		if pagesWalked == 0 {
 			total = count
-			if total > maxDevices {
-				return nil, fmt.Errorf("device count %d exceeds bound %d", total, maxDevices)
+			if total > int64(maxItems) {
+				return partial(fmt.Errorf("%s count %d exceeds bound %d", label, total, maxItems))
 			}
 		} else if count != total {
-			return nil, errors.New("device count changed during pagination")
+			return partial(errors.New(label + " count changed during pagination"))
 		}
 
 		results := page.Get("results").Array()
 		if int64(len(all)+len(results)) > total {
-			return nil, errors.New("device results exceed the reported count")
+			return partial(errors.New(label + " results exceed the reported count"))
 		}
 
 		rawNext := page.Get("next").String()
 		if len(results) == 0 && rawNext != "" {
-			return nil, errors.New("empty non-terminal device page")
+			return partial(errors.New("empty non-terminal " + label + " page"))
 		}
 
 		for _, row := range results {
@@ -392,15 +515,67 @@ func listDevices(src SourceConfig, origin, basePath string) ([]json.RawMessage, 
 		// any BASE_PATH prefix.
 		next = relativizePath(rawNext)
 		if rawNext != "" && next == "" {
-			return nil, errors.New("invalid pagination link")
+			return partial(errors.New("invalid pagination link"))
 		}
 	}
 
 	if int64(len(all)) != total {
-		return nil, fmt.Errorf("pagination returned %d of %d devices", len(all), total)
+		return partial(fmt.Errorf("pagination returned %d of %d %ss", len(all), total, label))
 	}
 
 	return all, nil
+}
+
+func parseCoordinates(latResult, lonResult gjson.Result) (lat, lon float64, ok bool) {
+	lat, latOK := parseCoord(latResult)
+	lon, lonOK := parseCoord(lonResult)
+	if !latOK || !lonOK {
+		return 0, 0, false
+	}
+	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+		return 0, 0, false
+	}
+	if lat == 0 && lon == 0 {
+		return 0, 0, false
+	}
+	// Normalize negative zero so serialized metadata is always "0".
+	if lat == 0 {
+		lat = 0
+	}
+	if lon == 0 {
+		lon = 0
+	}
+	return lat, lon, true
+}
+
+func parseCoord(r gjson.Result) (float64, bool) {
+	if !hasNonNullField(r) {
+		return 0, false
+	}
+
+	var value float64
+	switch r.Type {
+	case gjson.Number:
+		value = r.Float()
+	case gjson.String:
+		raw := strings.TrimSpace(r.String())
+		if raw == "" {
+			return 0, false
+		}
+		parsed, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return 0, false
+		}
+		value = parsed
+	default:
+		return 0, false
+	}
+
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, false
+	}
+
+	return value, true
 }
 
 func getJSON(src SourceConfig, requestURL string) ([]byte, error) {
@@ -577,11 +752,38 @@ func ipBlacklisted(ip string, blacklist []netip.Prefix) bool {
 // armis_device_id over-merge class). integration_id carries the required
 // "netbox:" source prefix for snapshot activation; the bare metadata keys
 // (role, site, status) feed the device UI provenance card.
-func buildDiscoveredDevice(sourceID string, item gjson.Result, id int64, ip string) sdk.DiscoveredDevice {
+func buildDiscoveredDevice(
+	sourceID string,
+	item gjson.Result,
+	id int64,
+	ip string,
+	sites *siteCache,
+) sdk.DiscoveredDevice {
 	netboxID := strconv.FormatInt(id, 10)
 	deviceID := fmt.Sprintf("netbox:%s:device:%s", sourceID, netboxID)
 	role := firstString(item, "role.name", "device_role.name")
-	site := item.Get("site.name").String()
+	siteID := item.Get("site.id").Int()
+	siteName := strings.TrimSpace(item.Get("site.name").String())
+	siteCode := strings.TrimSpace(item.Get("site.slug").String())
+	inlineLat := item.Get("site.latitude")
+	inlineLon := item.Get("site.longitude")
+	inlineCoordsPresent := hasNonNullField(inlineLat) && hasNonNullField(inlineLon)
+	lat, lon, hasCoords := parseCoordinates(inlineLat, inlineLon)
+
+	if sites != nil {
+		if cached, ok := sites.lookup(siteID, siteCode, siteName); ok {
+			if siteName == "" {
+				siteName = cached.Name
+			}
+			if siteCode == "" {
+				siteCode = cached.Slug
+			}
+			if !inlineCoordsPresent && cached.HasCoords {
+				lat, lon, hasCoords = cached.Latitude, cached.Longitude, true
+			}
+		}
+	}
+
 	status := item.Get("status.value").String()
 	manufacturer := item.Get("device_type.manufacturer.name").String()
 	model := item.Get("device_type.model").String()
@@ -592,7 +794,17 @@ func buildDiscoveredDevice(sourceID string, item gjson.Result, id int64, ip stri
 		"netbox_device_id": sourceID + ":" + netboxID,
 	}
 	putNonEmpty(metadata, "role", role)
-	putNonEmpty(metadata, "site", site)
+	putNonEmpty(metadata, "site", siteName)
+	putNonEmpty(metadata, "site_name", siteName)
+	putNonEmpty(metadata, "site_code", siteCode)
+	if hasCoords {
+		// Mirror valid coordinates into metadata as well because the SDK's
+		// DeviceLocation fields carry json:",omitempty", which would otherwise
+		// drop 0 on the equator (0, lon) or prime meridian (lat, 0).
+		metadata["latitude"] = lat
+		metadata["longitude"] = lon
+		metadata["location_source"] = sourceType
+	}
 	putNonEmpty(metadata, "status", status)
 	putNonEmpty(metadata, "manufacturer", manufacturer)
 	putNonEmpty(metadata, "model", model)
@@ -616,8 +828,16 @@ func buildDiscoveredDevice(sourceID string, item gjson.Result, id int64, ip stri
 		Metadata: metadata,
 	}
 
-	if site != "" {
-		device.Location = &sdk.DeviceLocation{SiteName: site}
+	if siteName != "" || siteCode != "" || hasCoords {
+		loc := &sdk.DeviceLocation{
+			SiteCode: siteCode,
+			SiteName: siteName,
+		}
+		if hasCoords {
+			loc.Latitude = lat
+			loc.Longitude = lon
+		}
+		device.Location = loc
 	}
 
 	return device

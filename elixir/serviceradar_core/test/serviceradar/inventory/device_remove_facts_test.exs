@@ -178,4 +178,52 @@ defmodule ServiceRadar.Inventory.DeviceRemoveFactsTest do
     assert stored.metadata["example_fact"] == true
     assert stored.hostname == device.hostname
   end
+
+  test "rejects removing device location keys even when provenance exists", %{device: device} do
+    {:ok, device} = write(device, %{"example_fact" => true})
+    source = device.metadata[DeviceMetadata.provenance_key()]["example_fact"]["source"]
+
+    location_keys = ~w(latitude longitude location_pinned location_source site_code site_name)
+
+    provenance_patch =
+      Map.new(location_keys, fn key -> {key, %{"source" => source}} end)
+
+    location_values = %{
+      "latitude" => 51.5117,
+      "longitude" => -0.0021,
+      "location_pinned" => true,
+      "location_source" => "manual",
+      "site_code" => "LON1",
+      "site_name" => "London POP"
+    }
+
+    Repo.query!(
+      """
+      UPDATE platform.ocsf_devices
+      SET metadata = metadata
+        || CAST($2 AS jsonb)
+        || jsonb_build_object(
+             CAST($3 AS text),
+             (metadata -> CAST($3 AS text)) || CAST($4 AS jsonb)
+           )
+      WHERE uid = $1
+      """,
+      [device.uid, location_values, DeviceMetadata.provenance_key(), provenance_patch]
+    )
+
+    {:ok, device} = Device.get_by_uid(device.uid, false, actor: actor())
+
+    for key <- location_keys do
+      assert {:error, error} = remove(device, [key])
+      assert Exception.message(error) =~ "#{key} is reserved"
+    end
+
+    {:ok, stored} = Device.get_by_uid(device.uid, false, actor: actor())
+    assert stored.metadata["latitude"] == 51.5117
+    assert stored.metadata["longitude"] == -0.0021
+    assert stored.metadata["location_pinned"] == true
+    assert stored.metadata["location_source"] == "manual"
+    assert stored.metadata["site_code"] == "LON1"
+    assert stored.metadata["site_name"] == "London POP"
+  end
 end

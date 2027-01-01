@@ -307,6 +307,12 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "type_id",
         "type",
         "vendor_name",
+        "site_code",
+        "site_name",
+        "location_source",
+        "location_pinned",
+        "has_location",
+        "near",
         "device_class",
         "purdue_level",
         "firmware_version",
@@ -341,6 +347,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "is_managed",
         "is_compliant",
         "is_trusted",
+        "location_pinned",
+        "has_location",
         # Derived predicate: device is in an AWX inventory / ansible-capable
         # (backed by `metadata.awx.host_id`/`controller_id`, falling back to the
         # `awx`/`ansible` discovery source). More discoverable than
@@ -355,6 +363,19 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "source_retired",
         "kev"
       ],
+      exact_fields: ["near"],
+      read_options: %{
+        "result_fields" => ~w(
+          location
+          latitude
+          longitude
+          site_code
+          site_name
+          location_source
+          location_pinned
+          has_location
+        )
+      },
       # Fields backed by array columns - builder will always use list syntax for these
       array_fields: ["discovery_sources", "tags", "observed_protocols"],
       # Low-cardinality fields with a stable, curated value set. Editors offer
@@ -381,6 +402,9 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         # Derived boolean filter (see boolean_fields): editors offer the two
         # truth values after `awx_managed:` so the completion is self-documenting.
         "awx_managed" => ["true", "false"],
+        "location_pinned" => ["true", "false"],
+        "has_location" => ["true", "false"],
+        "location_source" => ["manual", "netbox", "armis", "starlink", "snmp"],
         "unclassified" => ["true", "false"],
         "dpi_protocol" => [
           "http1",

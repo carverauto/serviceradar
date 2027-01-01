@@ -33,6 +33,15 @@ defmodule ServiceRadar.Inventory.Changes.MergeDeviceFacts do
 
   @key_pattern ~r/^[a-z][a-z0-9_]{0,63}$/
 
+  @location_reserved_keys ~w(
+    latitude
+    longitude
+    location_pinned
+    location_source
+    site_code
+    site_name
+  )
+
   # Keys the platform writes from its own enrichment and from source evidence. A caller's fact
   # at one of them would read as evidence no source reported: the identity state and source
   # mark a provisional topology sighting, a source id, integration id, MAC, address or hostname
@@ -52,7 +61,7 @@ defmodule ServiceRadar.Inventory.Changes.MergeDeviceFacts do
     agent_id
     source_agent_id
     discovered_by_agent_id
-  )
+  ) ++ @location_reserved_keys
   @max_facts 32
 
   # `{:ok, change(...)}`, not a bare `:ok`: the change registers an after_action
@@ -181,4 +190,7 @@ defmodule ServiceRadar.Inventory.Changes.MergeDeviceFacts do
 
   @doc false
   def reserved_keys, do: @reserved_keys
+
+  @doc false
+  def location_reserved_keys, do: @location_reserved_keys
 end

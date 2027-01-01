@@ -10,8 +10,9 @@ defmodule ServiceRadar.Inventory.Changes.RemoveDeviceFacts do
   - The caller may only remove facts whose provenance source matches the
     caller's own source identity; attempting to remove another caller's
     fact is rejected with a validation error.
-  - The `__fact_provenance` key itself is reserved and is always rejected.
-  - Removing a key that is not in provenance is a no-op (idempotent).
+  - Reject `__fact_provenance` and the location keys reserved by
+    `MergeDeviceFacts` even if a previous writer recorded provenance.
+  - Removing a valid fact key absent from provenance is a no-op (idempotent).
 
   Atomicity guarantee: both the value key and its provenance entry are
   removed in one SQL statement inside the action's transaction, matching
@@ -21,6 +22,7 @@ defmodule ServiceRadar.Inventory.Changes.RemoveDeviceFacts do
   use Ash.Resource.Change
 
   alias ServiceRadar.CompositeChecks.Resolvers.DeviceMetadata
+  alias ServiceRadar.Inventory.Changes.MergeDeviceFacts
   alias ServiceRadar.Repo
 
   @key_pattern ~r/^[a-z][a-z0-9_]{0,63}$/
@@ -57,6 +59,9 @@ defmodule ServiceRadar.Inventory.Changes.RemoveDeviceFacts do
 
       cond do
         key_str == DeviceMetadata.provenance_key() ->
+          {:halt, {:error, "#{key_str} is reserved and cannot be removed"}}
+
+        key_str in MergeDeviceFacts.location_reserved_keys() ->
           {:halt, {:error, "#{key_str} is reserved and cannot be removed"}}
 
         not Regex.match?(@key_pattern, key_str) ->
