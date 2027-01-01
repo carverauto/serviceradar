@@ -407,7 +407,7 @@ spec:
         {{- end }}
         {{- if $collectorEnrollmentEnabled }}
         - containerPort: {{ $collectorEnrollmentTlsPort }}
-          name: collector-enroll
+          name: collector-tls
         {{- end }}
         - containerPort: 9100
           name: dist
@@ -1250,9 +1250,9 @@ spec:
     port: 4000
     targetPort: http
   {{- if $collectorEnrollmentEnabled }}
-  - name: collector-enroll
+  - name: collector-tls
     port: {{ $collectorEnrollmentTlsPort }}
-    targetPort: collector-enroll
+    targetPort: collector-tls
   {{- end }}
   - name: metrics
     port: {{ default 9090 $webNg.metricsPort }}

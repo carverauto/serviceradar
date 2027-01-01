@@ -784,7 +784,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           updated_at
         )
         VALUES (
-          platform.uuid_generate_v7(),
+          uuidv7(),
           $1, $2, $3, $4, $5, $6, $7, $8, 'live',
           $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $19
         )
