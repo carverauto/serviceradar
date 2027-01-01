@@ -52,7 +52,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_routing_bgp_peers do
     create table(:routing_bgp_peers, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:vrf, :text, null: false, default: "default")
       add(:peer_ip, :text, null: false)
@@ -116,7 +116,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_routing_igp_adjacencies do
     create table(:routing_igp_adjacencies, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:protocol, :text, null: false)
       add(:level_or_area, :text, null: false, default: "")
@@ -175,7 +175,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_routing_bfd_sessions do
     create table(:routing_bfd_sessions, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:vrf, :text, null: false, default: "default")
       add(:local_ip, :text, null: false, default: "")
@@ -232,7 +232,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_routing_l2vpn_services do
     create table(:routing_l2vpn_services, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:service_type, :text, null: false)
       add(:service_name, :text, null: false)
@@ -289,7 +289,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_device_vlans do
     create table(:device_vlans, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:vlan_id, :integer, null: false)
       add(:name, :text, null: false, default: "")
@@ -342,7 +342,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_device_stp_ports do
     create table(:device_stp_ports, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:instance_id, :integer, null: false, default: 0)
       add(:if_index, :integer)
@@ -386,14 +386,14 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_device_arp_entries do
     create table(:device_arp_entries, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:vrf, :text, null: false, default: "default")
       add(:ip_address, :text, null: false)
       add(:ip_version, :integer, null: false, default: 4)
       add(:mac_address, :text, null: false)
       add(:if_index, :integer)
-      add(:if_name, :text)
+      add(:if_name, :text, null: false, default: "")
       add(:vlan_id, :integer)
       add(:entry_type, :text, null: false, default: "dynamic")
       add(:last_seen_generation, :bigint, null: false, default: 0)
@@ -404,7 +404,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
     end
 
     create(
-      unique_index(:device_arp_entries, [:device_uid, :vrf, :ip_address],
+      unique_index(:device_arp_entries, [:device_uid, :vrf, :ip_address, :if_name],
         name: :device_arp_entries_identity_uidx,
         prefix: "platform"
       )
@@ -448,7 +448,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_device_fdb_entries do
     create table(:device_fdb_entries, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:vlan_id, :integer, null: false, default: 0)
       add(:mac_address, :text, null: false)
@@ -501,7 +501,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
 
   defp create_interface_lag_members do
     create table(:interface_lag_members, primary_key: false, prefix: "platform") do
-      add(:id, :uuid, primary_key: true, default: fragment("gen_random_uuid()"))
+      add(:id, :uuid, primary_key: true, default: fragment("uuidv7()"))
       add(:device_uid, :text, null: false)
       add(:lag_if_index, :integer)
       add(:lag_if_name, :text, null: false)
@@ -559,7 +559,7 @@ defmodule ServiceRadar.Repo.Migrations.CreateRoutingAndL2InventoryTables do
           last_error, last_transition_at, observed_at, metadata, inserted_at, updated_at
         )
         SELECT
-          gen_random_uuid(),
+          uuidv7(),
           ranked.device_uid,
           ranked.vrf,
           ranked.peer_ip,
