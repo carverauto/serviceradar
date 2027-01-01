@@ -5,11 +5,16 @@ exports_files(["vendors.json"])
 go_library(
     name = "serviceradar-ncm-chasm_lib",
     srcs = [
+        "addon_service.go",
         "executor.go",
         "journal.go",
         "main.go",
+        "output_clean.go",
+        "restore.go",
         "secrets.go",
+        "session_limiter.go",
         "spool.go",
+        "ssh_session.go",
         "vendors.go",
     ],
     embedsrcs = ["vendors.json"],

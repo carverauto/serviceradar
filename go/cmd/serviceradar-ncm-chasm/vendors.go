@@ -119,19 +119,21 @@ func validateRestoreSupport(vendorSyntax string, p vendorProfile) error {
 	}
 }
 
-func promptLineRegexForVendor(vendorSyntax string, p vendorProfile) (*regexp.Regexp, error) {
+func promptCaptureRegexForVendor(vendorSyntax string, p vendorProfile) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
 	case vendorRouterOS:
-		return regexp.MustCompile(`^\[[^\]]+\]\s*>\s*$`), nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>\[[^\]]+\]\s*>)[ \t]*\r?$`, nil
 	case vendorJunos:
-		return regexp.MustCompile(`^\S+[>#%]\s*$`), nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#%]+[>#%])[ \t]*\r?$`, nil
 	case vendorVyOS:
-		return regexp.MustCompile(`^\S+[$#]\s*$`), nil
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n$#]+[$#])[ \t]*\r?$`, nil
 	default:
-		if p.PromptRegex != "" {
-			return regexp.Compile(`^\S+` + p.PromptRegex)
+		tail := p.PromptRegex
+		if tail == "" {
+			tail = `[>#]\s*$`
 		}
-		return regexp.MustCompile(`^\S+[>#]\s*$`), nil
+		tail = strings.TrimSuffix(tail, `\s*$`)
+		return `(?m)^[ \t]*(?P<ObservedPrompt>[^\s\r\n>#]+` + tail + `)[ \t]*\r?$`, nil
 	}
 }
 
@@ -241,6 +243,14 @@ func builtinVendorFSMWithPrompt(vendorSyntax string, p vendorProfile, configKind
 	startMode := "C_SEQUENCE"
 	if len(seqCases) < 2 {
 		startMode = "C_ANY"
+		seqCases = append([]map[string]any{
+			{
+				"regexp":         p.ErrorRegex,
+				"result":         "R_FAILURE",
+				"result_message": "device reported CLI error before backup",
+				"goto":           "End",
+			},
+		}, seqCases...)
 	}
 
 	def := map[string]any{

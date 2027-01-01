@@ -1,0 +1,310 @@
+defmodule ServiceRadar.NetworkConfig.RelayReassembler do
+  @moduledoc """
+  Frame validation, bounded buffering, duplicate ack-handle tracking, and
+  SHA-256 / byte-length verified reassembly for `serviceradar.ncm_record.v1`
+  relay chunks.
+  """
+
+  @schema "serviceradar.ncm_record.v1"
+  @max_buffered_frames 12_288
+  @max_total_chunks 2048
+  @max_total_bytes 64 * 1024 * 1024
+  @sha256_regex ~r/\A[0-9a-f]{64}\z/
+
+  def max_buffered_frames, do: @max_buffered_frames
+
+  @spec ingest_chunk(map(), map(), keyword()) ::
+          {:pending, map()}
+          | {:ok, map(), map(), [term()]}
+          | {:error, term(), map(), [term()]}
+  def ingest_chunk(buffer, chunk, opts \\ [])
+
+  def ingest_chunk(buffer, %{"schema" => @schema} = chunk, opts) when is_map(buffer) do
+    origin = Keyword.get(opts, :origin)
+    ack_handle = Keyword.get(opts, :ack_handle)
+
+    with :ok <- validate_chunk_frame(chunk),
+         {:ok, raw_bytes} <- decode_chunk_bytes(chunk) do
+      key = chunk_key(chunk, origin)
+      index = chunk["chunk_index"]
+      total = chunk["total_chunks"]
+      total_bytes = chunk["total_bytes"]
+      total_sha = String.downcase(chunk["total_sha256"])
+
+      existing = Map.get(buffer, key)
+
+      case merge_entry(
+             existing,
+             chunk,
+             origin,
+             total,
+             total_bytes,
+             total_sha,
+             index,
+             raw_bytes,
+             ack_handle
+           ) do
+        {:error, reason, dropped_handles} ->
+          {:error, reason, Map.delete(buffer, key), dropped_handles}
+
+        {:ok, entry} ->
+          if map_size(entry.chunks) == total do
+            finalize_reassembly(buffer, key, entry)
+          else
+            {:pending, Map.put(buffer, key, entry)}
+          end
+      end
+    else
+      {:error, reason} ->
+        handles = if is_nil(ack_handle), do: [], else: [ack_handle]
+        {:error, reason, buffer, handles}
+    end
+  end
+
+  def ingest_chunk(buffer, _chunk, opts) do
+    ack_handle = Keyword.get(opts, :ack_handle)
+    handles = if is_nil(ack_handle), do: [], else: [ack_handle]
+    {:error, :unsupported_schema, buffer, handles}
+  end
+
+  @spec buffered_frame_count(map()) :: non_neg_integer()
+  def buffered_frame_count(chunks) when is_map(chunks) do
+    Enum.reduce(chunks, 0, fn {_k, entry}, acc -> acc + map_size(entry.handles) end)
+  end
+
+  @spec drain_released_handles(map()) :: {map(), [term()]}
+  def drain_released_handles(chunks) when is_map(chunks) do
+    Enum.reduce(chunks, {%{}, []}, fn {key, entry}, {acc, released} ->
+      case Map.get(entry, :released_handles, []) do
+        [] -> {Map.put(acc, key, entry), released}
+        list -> {Map.put(acc, key, %{entry | released_handles: []}), Enum.reverse(list, released)}
+      end
+    end)
+  end
+
+  @spec maybe_evict_for_budget(map(), map(), map() | nil) :: {map(), [term()]}
+  def maybe_evict_for_budget(chunks, chunk, origin) do
+    key = chunk_key(chunk, origin)
+
+    if Map.has_key?(chunks, key) or buffered_frame_count(chunks) < @max_buffered_frames do
+      {chunks, []}
+    else
+      case Enum.min_by(chunks, fn {_k, entry} -> entry.inserted_mono end, fn -> nil end) do
+        nil ->
+          {chunks, []}
+
+        {oldest_key, oldest_entry} ->
+          evicted = ordered_handles(oldest_entry.handles, oldest_entry.released_handles)
+          {Map.delete(chunks, oldest_key), evicted}
+      end
+    end
+  end
+
+  defp validate_chunk_frame(chunk) do
+    index = Map.get(chunk, "chunk_index")
+    total = Map.get(chunk, "total_chunks")
+    total_bytes = Map.get(chunk, "total_bytes")
+    total_sha = Map.get(chunk, "total_sha256")
+    device_uid = Map.get(chunk, "device_uid")
+    operation = Map.get(chunk, "operation")
+    config_kind = Map.get(chunk, "config_kind")
+    vendor_syntax = Map.get(chunk, "vendor_syntax")
+    status = Map.get(chunk, "status")
+    return_id = Map.get(chunk, "return_id")
+
+    cond do
+      not is_integer(total) or total < 1 or total > @max_total_chunks ->
+        {:error, :invalid_total_chunks}
+
+      not is_integer(index) or index < 0 or index >= total ->
+        {:error, :invalid_chunk_index}
+
+      not is_integer(total_bytes) or total_bytes < 0 or total_bytes > @max_total_bytes ->
+        {:error, :invalid_total_bytes}
+
+      not is_binary(total_sha) or not Regex.match?(@sha256_regex, String.downcase(total_sha)) ->
+        {:error, :invalid_total_sha256}
+
+      not non_empty_string?(device_uid) ->
+        {:error, :missing_device_uid}
+
+      not non_empty_string?(operation) ->
+        {:error, :missing_operation}
+
+      not non_empty_string?(config_kind) ->
+        {:error, :missing_config_kind}
+
+      not non_empty_string?(vendor_syntax) ->
+        {:error, :missing_vendor_syntax}
+
+      status not in ["succeeded", "failed"] ->
+        {:error, :invalid_status}
+
+      not optional_string?(return_id) or
+        not optional_string?(Map.get(chunk, "error")) or
+        not optional_string?(Map.get(chunk, "host_key_sha256")) or
+          not optional_string?(Map.get(chunk, "trace_redacted")) ->
+        {:error, :invalid_field_type}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp decode_chunk_bytes(chunk) do
+    case Map.get(chunk, "data_b64") do
+      b64 when is_binary(b64) ->
+        case Base.decode64(b64) do
+          {:ok, bytes} -> {:ok, bytes}
+          :error -> {:error, :invalid_base64}
+        end
+
+      _ ->
+        {:error, :invalid_base64}
+    end
+  end
+
+  defp merge_entry(
+         nil,
+         chunk,
+         origin,
+         total,
+         total_bytes,
+         total_sha,
+         index,
+         raw_bytes,
+         ack_handle
+       ) do
+    handles = if is_nil(ack_handle), do: %{}, else: %{index => ack_handle}
+
+    {:ok,
+     %{
+       meta: chunk,
+       origin: origin,
+       total: total,
+       total_bytes: total_bytes,
+       total_sha: total_sha,
+       chunks: %{index => raw_bytes},
+       handles: handles,
+       released_handles: [],
+       inserted_mono: System.monotonic_time(:millisecond)
+     }}
+  end
+
+  defp merge_entry(
+         entry,
+         chunk,
+         origin,
+         total,
+         total_bytes,
+         total_sha,
+         index,
+         raw_bytes,
+         ack_handle
+       ) do
+    {handles, released_handles} =
+      cond do
+        is_nil(ack_handle) ->
+          {entry.handles, entry.released_handles}
+
+        Map.get(entry.handles, index) == ack_handle ->
+          {entry.handles, entry.released_handles}
+
+        Map.has_key?(entry.handles, index) ->
+          old_handle = Map.fetch!(entry.handles, index)
+          {Map.put(entry.handles, index, ack_handle), [old_handle | entry.released_handles]}
+
+        true ->
+          {Map.put(entry.handles, index, ack_handle), entry.released_handles}
+      end
+
+    consistent? =
+      entry.total == total and
+        entry.total_bytes == total_bytes and
+        entry.total_sha == total_sha and
+        entry.origin == origin and
+        entry.meta["device_uid"] == chunk["device_uid"] and
+        entry.meta["operation"] == chunk["operation"] and
+        entry.meta["config_kind"] == chunk["config_kind"] and
+        entry.meta["vendor_syntax"] == chunk["vendor_syntax"] and
+        entry.meta["status"] == chunk["status"]
+
+    if consistent? do
+      meta = if index == 0, do: chunk, else: entry.meta
+
+      {:ok,
+       %{
+         entry
+         | meta: meta,
+           chunks: Map.put(entry.chunks, index, raw_bytes),
+           handles: handles,
+           released_handles: released_handles
+       }}
+    else
+      {:error, :inconsistent_chunk_metadata, ordered_handles(handles, released_handles)}
+    end
+  end
+
+  defp finalize_reassembly(buffer, key, entry) do
+    next_buffer = Map.delete(buffer, key)
+    handles = ordered_handles(entry.handles, entry.released_handles)
+
+    reassembled =
+      0..(entry.total - 1)
+      |> Enum.map(&Map.fetch!(entry.chunks, &1))
+      |> IO.iodata_to_binary()
+
+    actual_hash = :sha256 |> :crypto.hash(reassembled) |> Base.encode16(case: :lower)
+
+    cond do
+      byte_size(reassembled) != entry.total_bytes ->
+        {:error, :total_bytes_mismatch, next_buffer, handles}
+
+      actual_hash != entry.total_sha ->
+        {:error, :sha256_mismatch, next_buffer, handles}
+
+      true ->
+        meta = entry.meta
+
+        result = %{
+          "return_id" => Map.get(meta, "return_id"),
+          "operation" => Map.get(meta, "operation"),
+          "device_uid" => Map.get(meta, "device_uid"),
+          "config_kind" => Map.get(meta, "config_kind"),
+          "vendor_syntax" => Map.get(meta, "vendor_syntax"),
+          "status" => Map.get(meta, "status"),
+          "error" => Map.get(meta, "error"),
+          "host_key_sha256" => Map.get(meta, "host_key_sha256"),
+          "trace_redacted" => Map.get(meta, "trace_redacted") || "",
+          "body" => reassembled,
+          "attested_agent_id" => entry.origin && entry.origin.agent_id,
+          "attested_addon_instance" => entry.origin && entry.origin.addon_instance
+        }
+
+        {:ok, result, next_buffer, handles}
+    end
+  end
+
+  defp ordered_handles(handles_map, dup_handles) do
+    primary =
+      handles_map
+      |> Enum.sort_by(fn {idx, _handle} -> idx end)
+      |> Enum.map(fn {_idx, handle} -> handle end)
+
+    primary ++ Enum.reverse(dup_handles)
+  end
+
+  defp chunk_key(chunk, origin) do
+    {
+      origin && origin.agent_id,
+      origin && origin.addon_instance,
+      Map.get(chunk, "return_id") || "",
+      Map.get(chunk, "device_uid") || "",
+      String.downcase(Map.get(chunk, "total_sha256") || "")
+    }
+  end
+
+  defp non_empty_string?(v), do: is_binary(v) and String.trim(v) != ""
+  defp optional_string?(nil), do: true
+  defp optional_string?(v), do: is_binary(v)
+end

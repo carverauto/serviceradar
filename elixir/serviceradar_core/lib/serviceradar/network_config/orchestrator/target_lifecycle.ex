@@ -1,0 +1,300 @@
+defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
+  @moduledoc """
+  Shared lifecycle constants, deterministic `return_id` derivation, canary &
+  concurrency eligibility, deadline calculation, and parent-execution
+  finalization for NCM durable executions.
+  """
+
+  alias Ash.Error.Invalid
+  alias Ash.Error.Query.NotFound
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.NetworkConfig.NcmExecution
+  alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+
+  @terminal_target_states [:completed, :failed, :rolled_back, :rollback_failed]
+  @canary_failure_states [:failed, :rolled_back, :rollback_failed]
+  @in_flight_states [:pre_backup, :executing, :post_backup, :verifying, :rolling_back]
+  @dispatch_grace_seconds 60
+
+  def terminal_target_states, do: @terminal_target_states
+  def canary_failure_states, do: @canary_failure_states
+  def in_flight_states, do: @in_flight_states
+
+  @spec deterministic_return_id(String.t(), String.t(), atom() | String.t(), non_neg_integer()) ::
+          String.t()
+  def deterministic_return_id(execution_id, target_id, phase, attempt \\ 1) do
+    raw = "#{execution_id}:#{target_id}:#{phase}:#{attempt}"
+    digest = :sha256 |> :crypto.hash(raw) |> Base.encode16(case: :lower) |> binary_part(0, 24)
+    "ncm-#{digest}"
+  end
+
+  @spec effective_timeout_seconds(NcmExecution.t(), NcmExecutionTarget.t()) :: pos_integer()
+  def effective_timeout_seconds(%NcmExecution{} = execution, %NcmExecutionTarget{} = target) do
+    op =
+      get_in(target.metadata || %{}, ["expected_operation"]) ||
+        expected_operation_for(execution.kind, target.state, target.metadata || %{})
+
+    raw =
+      case op do
+        op when op in ["script", "diagnostic"] ->
+          get_in(execution.metadata || %{}, ["template_snapshot", "timeout_seconds"]) ||
+            get_in(execution.metadata || %{}, ["timeout_seconds"])
+
+        _ ->
+          get_in(execution.metadata || %{}, ["timeout_seconds"])
+      end
+
+    cond do
+      is_integer(raw) and raw > 0 -> raw
+      op == "script" -> 90
+      true -> 60
+    end
+  end
+
+  @spec dispatch_window_seconds(pos_integer()) :: pos_integer()
+  def dispatch_window_seconds(timeout_seconds)
+      when is_integer(timeout_seconds) and timeout_seconds > 0 do
+    max(timeout_seconds + @dispatch_grace_seconds, 120)
+  end
+
+  @doc "Check whether a queued NCM `return_id` is still deliverable for an active execution target."
+  @spec return_deliverable?(String.t(), keyword()) :: :ok | :reject | :retry
+  def return_deliverable?(return_id, opts \\ []) when is_binary(return_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+
+    case NcmExecutionTarget.get_by_return_id(return_id, actor: actor) do
+      {:ok, %NcmExecutionTarget{state: state}} when state in @terminal_target_states ->
+        :reject
+
+      {:ok, %NcmExecutionTarget{} = target} ->
+        case NcmExecution.get_by_id(target.execution_id, actor: actor) do
+          {:ok, %NcmExecution{state: :running}} when target.state in @in_flight_states ->
+            :ok
+
+          {:ok, %NcmExecution{state: exec_state}}
+          when exec_state in [:cancelled, :failed, :completed] ->
+            :reject
+
+          {:ok, %NcmExecution{state: exec_state}}
+          when exec_state in [:paused, :awaiting_approval, :pending] ->
+            :retry
+
+          {:error, %NotFound{}} ->
+            :reject
+
+          {:error, %Invalid{errors: [%NotFound{}]}} ->
+            :reject
+
+          _ ->
+            :retry
+        end
+
+      {:error, %NotFound{}} ->
+        :reject
+
+      {:error, %Invalid{errors: [%NotFound{}]}} ->
+        :reject
+
+      _ ->
+        :retry
+    end
+  end
+
+  @doc "Select eligible next targets respecting canary gating and bounded concurrency."
+  @spec eligible_targets([NcmExecutionTarget.t()], NcmExecution.t()) :: [NcmExecutionTarget.t()]
+  def eligible_targets(targets, %NcmExecution{} = execution) do
+    if canary_failed?(targets) do
+      []
+    else
+      in_flight = Enum.count(targets, &(&1.state in @in_flight_states))
+      slots = max(execution.max_concurrency - in_flight, 0)
+      canaries = Enum.filter(targets, & &1.is_canary)
+      canaries_passed? = canaries == [] or Enum.all?(canaries, &(&1.state == :completed))
+
+      pending =
+        targets
+        |> Enum.filter(&(&1.state == :pending))
+        |> Enum.filter(fn t -> canaries_passed? or t.is_canary end)
+
+      Enum.take(pending, slots)
+    end
+  end
+
+  @doc "Wake non-terminal targets immediately after an execution is approved or resumed."
+  @spec wake_pending_targets(String.t(), keyword()) :: :ok
+  def wake_pending_targets(execution_id, opts \\ []) when is_binary(execution_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+    now = DateTime.utc_now()
+
+    case NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
+      {:ok, targets} ->
+        targets
+        |> Enum.reject(&(&1.state in @terminal_target_states))
+        |> Enum.each(fn target ->
+          _ = NcmExecutionTarget.record_dispatch(target, %{next_run_at: now}, actor: actor)
+        end)
+
+      _ ->
+        :ok
+    end
+
+    :ok
+  end
+
+  @doc "Settle all non-terminal targets when a parent execution is cancelled."
+  @spec cancel_execution_targets(String.t(), keyword()) :: :ok
+  def cancel_execution_targets(execution_id, opts \\ []) when is_binary(execution_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+
+    case NcmExecutionTarget.list_summary_for_execution(execution_id, actor: actor) do
+      {:ok, targets} ->
+        Enum.each(targets, fn target ->
+          _ = settle_interrupted_target(target, :cancelled, actor)
+        end)
+
+      _ ->
+        :ok
+    end
+
+    :ok
+  end
+
+  def canary_failed?(targets) do
+    Enum.any?(targets, &(&1.is_canary and &1.state in @canary_failure_states))
+  end
+
+  def initial_phase_for(%NcmExecution{kind: :backup}), do: :executing
+  def initial_phase_for(%NcmExecution{kind: :diagnostic}), do: :executing
+  def initial_phase_for(%NcmExecution{kind: :restore}), do: :pre_backup
+
+  def initial_phase_for(%NcmExecution{kind: :script, metadata: meta}) do
+    if get_in(meta || %{}, ["pre_backup"]) == false, do: :executing, else: :pre_backup
+  end
+
+  def expected_operation_for(kind, state, metadata \\ %{})
+  def expected_operation_for(_kind, :pre_backup, _meta), do: "backup"
+  def expected_operation_for(_kind, :post_backup, _meta), do: "backup"
+  def expected_operation_for(_kind, :rolling_back, %{"verify_rollback" => true}), do: "backup"
+  def expected_operation_for(_kind, :rolling_back, _meta), do: "rollback"
+  def expected_operation_for(:backup, :executing, _meta), do: "backup"
+  def expected_operation_for(:diagnostic, :executing, _meta), do: "diagnostic"
+  def expected_operation_for(:script, :executing, _meta), do: "script"
+  def expected_operation_for(:restore, :executing, _meta), do: "rollback"
+
+  def config_kind_for(%NcmExecution{kind: kind}, _target) when kind in [:script, :diagnostic],
+    do: "running"
+
+  def config_kind_for(execution, target) do
+    get_in(target.metadata || %{}, ["config_kind"]) ||
+      get_in(execution.metadata || %{}, ["config_kind"]) || "running"
+  end
+
+  def halt_on_canary_failure(execution, targets, current_target, actor) do
+    with :ok <- fail_pending_targets(targets, actor),
+         :ok <- maybe_finalize_execution(execution.id, actor, []) do
+      NcmExecutionTarget.get_by_id(current_target.id, actor: actor)
+    end
+  end
+
+  def fail_pending_targets(targets, actor) do
+    targets
+    |> Enum.filter(&(&1.state == :pending))
+    |> Enum.reduce_while(:ok, fn t, :ok ->
+      case NcmExecutionTarget.fail(t, %{last_error: "aborted: canary failed"}, actor: actor) do
+        {:ok, _} -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  def unschedule_target(%NcmExecutionTarget{next_run_at: nil} = target, _actor), do: {:ok, target}
+
+  def unschedule_target(%NcmExecutionTarget{} = target, actor) do
+    NcmExecutionTarget.record_dispatch(target, %{next_run_at: nil}, actor: actor)
+  end
+
+  def settle_interrupted_target(%NcmExecutionTarget{state: state} = target, _exec_state, actor)
+      when state in @terminal_target_states do
+    unschedule_target(target, actor)
+  end
+
+  def settle_interrupted_target(
+        %NcmExecutionTarget{state: :rolling_back} = target,
+        exec_state,
+        actor
+      ) do
+    NcmExecutionTarget.mark_rollback_failed(
+      target,
+      %{last_error: "execution #{exec_state}"},
+      actor: actor
+    )
+  end
+
+  def settle_interrupted_target(%NcmExecutionTarget{} = target, exec_state, actor) do
+    NcmExecutionTarget.fail(target, %{last_error: "execution #{exec_state}"}, actor: actor)
+  end
+
+  def terminate_target_failure(execution, target, error_msg, trace, actor, opts) do
+    attrs =
+      if is_binary(trace),
+        do: %{last_error: error_msg, redacted_trace: trace},
+        else: %{last_error: error_msg}
+
+    transition =
+      if target.state == :rolling_back do
+        NcmExecutionTarget.mark_rollback_failed(target, attrs, actor: actor)
+      else
+        NcmExecutionTarget.fail(target, attrs, actor: actor)
+      end
+
+    with {:ok, failed} <- transition,
+         :ok <- maybe_finalize_execution(execution.id, actor, opts) do
+      {:ok, failed}
+    end
+  end
+
+  def maybe_finalize_execution(execution_id, actor, _opts) do
+    with {:ok, execution} <- NcmExecution.get_by_id(execution_id, actor: actor) do
+      if execution.state in [:running, :paused] do
+        finalize_active_execution(execution, actor)
+      else
+        :ok
+      end
+    end
+  end
+
+  defp finalize_active_execution(execution, actor) do
+    with {:ok, targets} <-
+           NcmExecutionTarget.list_summary_for_execution(execution.id, actor: actor),
+         :ok <-
+           if(canary_failed?(targets), do: fail_pending_targets(targets, actor), else: :ok),
+         {:ok, targets} <-
+           if(canary_failed?(targets),
+             do: NcmExecutionTarget.list_summary_for_execution(execution.id, actor: actor),
+             else: {:ok, targets}
+           ) do
+      cond do
+        targets == [] or not Enum.all?(targets, &(&1.state in @terminal_target_states)) ->
+          :ok
+
+        canary_failed?(targets) ->
+          wrap_ok(
+            NcmExecution.fail(execution, %{error_summary: "canary target failed"}, actor: actor)
+          )
+
+        Enum.any?(targets, &(&1.state in @canary_failure_states)) ->
+          wrap_ok(
+            NcmExecution.fail(execution, %{error_summary: "one or more targets failed"},
+              actor: actor
+            )
+          )
+
+        true ->
+          wrap_ok(NcmExecution.complete(execution, %{}, actor: actor))
+      end
+    end
+  end
+
+  defp wrap_ok({:ok, _}), do: :ok
+  defp wrap_ok({:error, reason}), do: {:error, reason}
+end
