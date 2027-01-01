@@ -103,7 +103,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     RETURNING 1
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
@@ -149,7 +149,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     RETURNING 1
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
@@ -192,7 +192,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     RETURNING 1
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
@@ -237,7 +237,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
     RETURNING 1
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
@@ -295,7 +295,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
           updated_at = EXCLUDED.updated_at
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
@@ -355,7 +355,7 @@ defmodule ServiceRadar.Edge.EdgeLedgerRetentionWorker do
           updated_at = EXCLUDED.updated_at
   ),
   last_candidate AS (
-    SELECT candidate.inserted_at, candidate.ctid::text AS ctid
+    SELECT candidate.inserted_at, candidate.ctid
     FROM candidates AS candidate
     ORDER BY candidate.inserted_at DESC, candidate.ctid DESC
     LIMIT 1
