@@ -543,7 +543,8 @@ defmodule ServiceRadar.Inventory.Device do
       description """
       Remove one or more fact keys from metadata, along with their provenance
       entries. Only keys the caller itself wrote (matching provenance source)
-      may be removed. Removing a key not in provenance is a no-op.
+      may be removed. Reserved keys fail validation. Removing a valid fact
+      key without provenance is a no-op.
       """
 
       accept []
