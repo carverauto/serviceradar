@@ -17,7 +17,6 @@
 package mapper
 
 import (
-	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -122,6 +121,9 @@ func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
 	})
 	require.Len(t, arista, 1)
 	assert.Equal(t, "TCAM / IPv6 LPM / Jericho0", arista[0].Name)
+	assert.True(t, arista[0].HasUsed)
+	assert.True(t, arista[0].HasLimit)
+	assert.True(t, arista[0].HasUtilization)
 	assert.InDelta(t, 100.0, arista[0].Used, 0.001)
 	assert.InDelta(t, 10000.0, arista[0].Limit, 0.001)
 	assert.InDelta(t, 1.0, arista[0].UtilizationPct, 0.01)
@@ -130,6 +132,10 @@ func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
 	require.Len(t, resEnvelopes, 1)
 	assert.Equal(t, "metrics.hardware.resources", resEnvelopes[0].Subject)
 	assert.Equal(t, "hardware.resource.utilization_pct", resEnvelopes[0].Metric)
+	assert.False(t, resEnvelopes[0].ValueMissing)
+	assert.False(t, resEnvelopes[0].ObservedAt.IsZero())
+	assert.Equal(t, "entries", resEnvelopes[0].Tags["unit"])
+	assert.Equal(t, "%", resEnvelopes[0].Unit)
 	assert.InDelta(t, 1.0, resEnvelopes[0].Value, 0.01)
 
 	cpus := ParseHostResourcesCPU([]SNMPWalkEntry{
@@ -139,10 +145,52 @@ func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
 	require.Len(t, cpus, 2)
 	assert.Equal(t, "cpu_core_1", cpus[0].ResourceKey)
 	assert.InDelta(t, 42.0, cpus[1].UtilizationPct, 0.01)
+}
 
-	dbm, ok := MWToDBM(1.0)
-	assert.True(t, ok)
-	assert.Less(t, math.Abs(dbm), 0.0001)
-	_, ok = MWToDBM(0)
-	assert.False(t, ok)
+func TestAristaIncompleteRowPreservesMissingMeasurements(t *testing.T) {
+	rows := ParseAristaHardwareUtilTable([]SNMPWalkEntry{
+		// Row 1: missing in-use entries (col 4), has max (col 7)
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", Value: "TCAM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", Value: "10000"},
+		// Row 2: has in-use (col 4), zero capacity (col 7 = 0)
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.2", Value: "LOU"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.2", Value: "25"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.2", Value: "0"},
+		// Row 3: legitimate zero in-use with positive capacity
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.3", Value: "RACL"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.3", Value: "0"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.3", Value: "4096"},
+	})
+	require.Len(t, rows, 3)
+
+	assert.False(t, rows[0].HasUsed)
+	assert.True(t, rows[0].HasLimit)
+	assert.False(t, rows[0].HasUtilization)
+
+	assert.True(t, rows[1].HasUsed)
+	assert.False(t, rows[1].HasLimit)
+	assert.False(t, rows[1].HasUtilization)
+
+	assert.True(t, rows[2].HasUsed)
+	assert.True(t, rows[2].HasLimit)
+	assert.True(t, rows[2].HasUtilization)
+	assert.InDelta(t, 0.0, rows[2].UtilizationPct, 0.001)
+
+	envelopes := BuildResourceJetStreamEnvelopes("sr:leaf-lon1-01", rows)
+	require.Len(t, envelopes, 3)
+
+	assert.True(t, envelopes[0].ValueMissing)
+	_, hasUsedTag := envelopes[0].Tags["used"]
+	assert.False(t, hasUsedTag)
+	assert.Equal(t, "10000", envelopes[0].Tags["limit_value"])
+	assert.Equal(t, "false", envelopes[0].Tags["utilization_known"])
+
+	assert.True(t, envelopes[1].ValueMissing)
+	assert.Equal(t, "25", envelopes[1].Tags["used"])
+	_, hasLimitTag := envelopes[1].Tags["limit_value"]
+	assert.False(t, hasLimitTag)
+
+	assert.False(t, envelopes[2].ValueMissing)
+	assert.Equal(t, "0", envelopes[2].Tags["used"])
+	assert.Equal(t, "4096", envelopes[2].Tags["limit_value"])
 }

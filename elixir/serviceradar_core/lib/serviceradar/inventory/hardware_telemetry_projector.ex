@@ -851,14 +851,25 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
             rkey = blank_to_nil(m["resource_key"]) || blank_to_nil(meta["oid_index"])
 
             if is_binary(rkey) do
+              used = parse_float(m["used"])
+              limit_value = parse_float(m["limit_value"])
+              known_util? = meta["non_numeric"] != "true" and m["utilization_known"] != "false"
+
+              utilization_pct =
+                if known_util? and is_number(used) and is_number(limit_value) and limit_value > 0 do
+                  parse_float(meta["raw_value"]) || parse_float(row[:value])
+                else
+                  nil
+                end
+
               res = %{
                 device_uid: device_uid,
                 resource_key: rkey,
                 name: blank_to_nil(m["name"]) || rkey,
                 category: blank_to_nil(m["category"]) || "tcam",
-                used: parse_float(m["used"]),
-                limit_value: parse_float(m["limit_value"]),
-                utilization_pct: parse_float(meta["raw_value"]) || parse_float(row[:value]),
+                used: used,
+                limit_value: limit_value,
+                utilization_pct: utilization_pct,
                 unit: blank_to_nil(m["unit"]),
                 source: blank_to_nil(m["source"]) || "snmp",
                 last_observed_at: ts
@@ -942,7 +953,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           cond do
             is_number(max_entries) and max_entries > 0 -> max_entries
             is_number(used) and is_number(free) and used + free > 0 -> used + free
-            true -> max_entries
+            true -> nil
           end
 
         %{

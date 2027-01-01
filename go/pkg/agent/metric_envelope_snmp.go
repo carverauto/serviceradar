@@ -118,6 +118,9 @@ func snmpSeriesTags(result snmpMetricResult) []*metricpb.StringMapEntry {
 	} else if result.OIDIndex != "" {
 		tags["oid_index"] = result.OIDIndex
 	}
+	if result.SensorIndex != "" {
+		tags["sensor_index"] = result.SensorIndex
+	}
 	return entries(tags)
 }
 

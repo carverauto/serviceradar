@@ -31,6 +31,8 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   @max_triage_limit 500
   @availability_page_size 1_000
   @max_availability_pages 100
+  @optical_history_page_size 1_000
+  @max_optical_history_pages 100
   @severity_rank %{"critical" => 4, "high" => 3, "medium" => 2, "low" => 1}
 
   @doc "Authorizes `devices.view` on `scope`."
@@ -203,8 +205,9 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
 
       row = Keyword.get(opts, :transceiver, %{device_uid: device_uid, if_name: if_name})
       window = "time:[#{iso8601(start_dt)},#{iso8601(as_of)}] bucket:1d"
+      page_limit = min(@optical_history_page_size, days + 2)
 
-      with {:ok, by_if} <- fetch_optical_series(srql_module, scope, [row], window, days + 2) do
+      with {:ok, by_if} <- fetch_optical_series(srql_module, scope, [row], window, page_limit) do
         series = Map.get(by_if, {device_uid, if_name}, [])
 
         {:ok,
@@ -484,21 +487,21 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
 
   defp load_rx_sparklines_24h(srql_module, scope, rows) do
     srql_module
-    |> optical_history_by_port(scope, rows, "time:last_24h bucket:1h", 1_000)
+    |> optical_history_by_port(scope, rows, "time:last_24h bucket:1h", @optical_history_page_size)
     |> Map.new(fn {key, points} -> {key, Enum.map(points, & &1.value)} end)
   end
 
   defp load_device_rx_history(srql_module, scope, rows, days) do
     srql_module
-    |> optical_history_by_port(scope, rows, "time:last_#{days}d bucket:1d", 2_000)
+    |> optical_history_by_port(scope, rows, "time:last_#{days}d bucket:1d", @optical_history_page_size)
     |> Map.new(fn {{_uid, if_name}, points} -> {if_name, points} end)
   end
 
-  defp optical_history_by_port(srql_module, scope, rows, window, limit) do
+  defp optical_history_by_port(srql_module, scope, rows, window, page_limit) do
     rows
     |> Enum.group_by(fn row -> {row.device_uid, optical_dimension(row)} end)
     |> Enum.reduce(%{}, fn {_key, ports}, acc ->
-      case fetch_optical_series(srql_module, scope, ports, window, limit) do
+      case fetch_optical_series(srql_module, scope, ports, window, page_limit) do
         {:ok, series} -> Map.merge(acc, series)
         {:error, _} -> acc
       end
@@ -514,7 +517,7 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
   defp optical_series_key(row, "if_index"), do: to_string(row.if_index)
   defp optical_series_key(row, _), do: Map.get(row, :component_name) || row.if_name
 
-  defp fetch_optical_series(srql_module, scope, [first | _] = ports, window, limit) do
+  defp fetch_optical_series(srql_module, scope, [first | _] = ports, window, page_limit) do
     dimension = optical_dimension(first)
     names = Map.new(ports, &{optical_series_key(&1, dimension), &1.if_name})
 
@@ -532,17 +535,40 @@ defmodule ServiceRadarWebNG.Devices.OpticalAndHardware do
 
     query =
       ~s(in:timeseries_metrics device_id:"#{escape_srql(first.device_uid)}" ) <>
-        "metric_name:#{metric} #{port_filter} #{window} agg:avg series:#{dimension} sort:timestamp:asc limit:#{limit}"
+        "metric_name:#{metric} #{port_filter} #{window} agg:avg series:#{dimension} sort:timestamp:asc limit:#{page_limit}"
 
-    case safe_srql_query(srql_module, query, scope) do
-      {:ok, %{"results" => rows}} when is_list(rows) ->
-        points =
-          for row <- rows,
-              name = names[to_string(row["series"])],
-              value = numeric_value(row["value"]),
-              do: {{first.device_uid, name}, %{timestamp: row["timestamp"], value: value}}
+    with {:ok, rows} <-
+           paginate_optical_series(
+             srql_module,
+             query,
+             %{scope: scope},
+             [],
+             @max_optical_history_pages
+           ) do
+      points =
+        for row <- rows,
+            name = names[to_string(row["series"])],
+            value = numeric_value(row["value"]),
+            do: {{first.device_uid, name}, %{timestamp: row["timestamp"], value: value}}
 
-        {:ok, Enum.group_by(points, &elem(&1, 0), &elem(&1, 1))}
+      {:ok, Enum.group_by(points, &elem(&1, 0), &elem(&1, 1))}
+    end
+  end
+
+  defp paginate_optical_series(_, _, _, _, 0), do: {:error, :optical_history_page_limit}
+
+  defp paginate_optical_series(srql_module, query, opts, acc, remaining) do
+    case safe_srql_query_opts(srql_module, query, opts) do
+      {:ok, %{"results" => rows} = resp} when is_list(rows) ->
+        merged = Enum.reverse(rows, acc)
+        cursor = get_in(resp, ["pagination", "next_cursor"])
+
+        if is_binary(cursor) and cursor != "" and rows != [] do
+          next_opts = Map.merge(opts, %{cursor: cursor, direction: "next"})
+          paginate_optical_series(srql_module, query, next_opts, merged, remaining - 1)
+        else
+          {:ok, Enum.reverse(merged)}
+        end
 
       {:error, reason} ->
         {:error, reason}

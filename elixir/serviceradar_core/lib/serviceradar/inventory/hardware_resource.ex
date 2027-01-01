@@ -46,7 +46,7 @@ defmodule ServiceRadar.Inventory.HardwareResource do
   end
 
   actions do
-    defaults [:read, :destroy]
+    defaults [:read]
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -69,8 +69,6 @@ defmodule ServiceRadar.Inventory.HardwareResource do
 
     system_bypass()
     read_with_permission(@devices_view_check)
-    operator_action_type(:create)
-    admin_action_type(:destroy)
   end
 
   attributes do
@@ -84,7 +82,7 @@ defmodule ServiceRadar.Inventory.HardwareResource do
     attribute :limit_value, :float, public?: true
     attribute :utilization_pct, :float, public?: true
     attribute :unit, :string, public?: true
-    attribute :status, :string, allow_nil?: false, default: "ok", public?: true
+    attribute :status, :string, allow_nil?: false, default: "unknown", public?: true
     attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
     attribute :source, :string, allow_nil?: false, default: "snmp", public?: true
     attribute :last_observed_at, :utc_datetime_usec, public?: true
@@ -100,13 +98,12 @@ defmodule ServiceRadar.Inventory.HardwareResource do
   defp compute_utilization(changeset, _context) do
     used = Ash.Changeset.get_attribute(changeset, :used)
     limit = Ash.Changeset.get_attribute(changeset, :limit_value)
-    pct = Ash.Changeset.get_attribute(changeset, :utilization_pct)
 
     computed_pct =
-      cond do
-        is_number(pct) -> Float.round(pct * 1.0, 2)
-        is_number(used) and is_number(limit) and limit > 0 -> Float.round(used / limit * 100.0, 2)
-        true -> nil
+      if is_number(used) and is_number(limit) and limit > 0 do
+        Float.round(used / limit * 100.0, 2)
+      else
+        nil
       end
 
     status =

@@ -52,7 +52,6 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
     * `:as_of` - UTC DateTime ending the window (default: `DateTime.utc_now/0`)
     * `:backend` - `:starrocks` or `:cnpg` (default: active backend via `Readers.backend/1`)
     * `:device_uid` - device UID label included in the returned map
-    * `:initial_state` - optional prior state carried into the start of the window
   """
   @spec build([map()], keyword()) :: heatmap()
   def build(transitions, opts \\ []) when is_list(transitions) do
@@ -60,7 +59,6 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
     as_of = Keyword.get_lazy(opts, :as_of, &DateTime.utc_now/0)
     backend = Keyword.get_lazy(opts, :backend, fn -> active_backend() end)
     device_uid = Keyword.get(opts, :device_uid, "")
-    initial_state = normalize_state(Keyword.get(opts, :initial_state))
 
     end_date = DateTime.to_date(as_of)
     start_date = Date.add(end_date, -(days - 1))
@@ -68,7 +66,7 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
     window_end = DateTime.new!(Date.add(end_date, 1), ~T[00:00:00], "Etc/UTC")
     effective_end = if DateTime.before?(as_of, window_end), do: as_of, else: window_end
 
-    intervals = reconstruct_intervals(transitions, initial_state, window_start, effective_end)
+    intervals = reconstruct_intervals(transitions, window_start, effective_end)
 
     buckets =
       for offset <- 0..(days - 1) do
@@ -161,7 +159,7 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
     }
   end
 
-  defp reconstruct_intervals(transitions, initial_state, window_start, effective_end) do
+  defp reconstruct_intervals(transitions, window_start, effective_end) do
     ws = DateTime.to_unix(window_start, :second)
     we = DateTime.to_unix(effective_end, :second)
 
@@ -196,10 +194,10 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
 
         {nil, %{from_state: state, from_since: %DateTime{} = fs}}
         when state in [:available, :unavailable] ->
-          if DateTime.compare(fs, window_start) in [:lt, :eq], do: state, else: initial_state
+          if DateTime.compare(fs, window_start) in [:lt, :eq], do: state, else: :unknown
 
         _ ->
-          initial_state
+          :unknown
       end
 
     # If the very first in-window transition carries a from_since inside the window
@@ -240,11 +238,8 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmap do
     Enum.reverse(intervals)
   end
 
-  defp normalize_state(state) when state in [:available, "available", "up", true], do: :available
-
-  defp normalize_state(state) when state in [:unavailable, "unavailable", "down", false],
-    do: :unavailable
-
+  defp normalize_state(state) when state in [:available, "available"], do: :available
+  defp normalize_state(state) when state in [:unavailable, "unavailable"], do: :unavailable
   defp normalize_state(_), do: :unknown
 
   defp parse_dt(%DateTime{} = dt), do: {:ok, dt}

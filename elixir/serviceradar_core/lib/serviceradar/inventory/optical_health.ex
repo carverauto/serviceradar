@@ -37,11 +37,6 @@ defmodule ServiceRadar.Inventory.OpticalHealth do
   @spec low_margin_threshold_db() :: float()
   def low_margin_threshold_db, do: @low_margin_threshold_db
 
-  @doc "Converts milliwatts to dBm; returns `nil` for non-positive or non-numeric input."
-  @spec mw_to_dbm(number() | nil) :: float() | nil
-  def mw_to_dbm(mw) when is_number(mw) and mw > 0, do: Float.round(10.0 * :math.log10(mw), 2)
-  def mw_to_dbm(_), do: nil
-
   @doc "Converts dBm to milliwatts; returns `nil` for non-numeric input."
   @spec dbm_to_mw(number() | nil) :: float() | nil
   def dbm_to_mw(dbm) when is_number(dbm), do: Float.round(:math.pow(10.0, dbm / 10.0), 4)

@@ -51,7 +51,7 @@ defmodule ServiceRadar.Inventory.DeviceSensor do
   end
 
   actions do
-    defaults [:read, :destroy]
+    defaults [:read]
 
     read :by_device do
       argument :device_uid, :string, allow_nil?: false
@@ -73,8 +73,6 @@ defmodule ServiceRadar.Inventory.DeviceSensor do
 
     system_bypass()
     read_with_permission(@devices_view_check)
-    operator_action_type(:create)
-    admin_action_type(:destroy)
   end
 
   attributes do

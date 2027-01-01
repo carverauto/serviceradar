@@ -79,4 +79,27 @@ defmodule ServiceRadar.Inventory.AvailabilityHeatmapTest do
     assert day3.downtime_seconds == 6 * 3600
     assert day3.band == "lt_95"
   end
+
+  test "ignores caller initial_state and non-canonical state spellings" do
+    as_of = ~U[2026-12-03 23:59:59Z]
+
+    transitions = [
+      %{changed_at: ~U[2026-12-01 00:00:00Z], to_state: "up"},
+      %{changed_at: ~U[2026-12-02 00:00:00Z], to_state: true},
+      %{changed_at: ~U[2026-12-03 00:00:00Z], to_state: "down"}
+    ]
+
+    heatmap =
+      AvailabilityHeatmap.build(transitions,
+        days: 3,
+        as_of: as_of,
+        backend: :cnpg,
+        initial_state: "available"
+      )
+
+    assert heatmap.covered_days == 0
+    assert heatmap.unknown_days == 3
+    assert heatmap.aggregate_uptime_pct == nil
+    assert Enum.all?(heatmap.buckets, &(&1.band == "unknown"))
+  end
 end

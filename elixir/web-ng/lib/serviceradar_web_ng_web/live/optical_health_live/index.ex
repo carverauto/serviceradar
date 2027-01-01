@@ -33,12 +33,6 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
         "margin_flag" => ""
       })
       |> assign(:selected_optic, nil)
-      |> assign(:srql, %{
-        enabled: true,
-        entity: "transceivers",
-        page_path: "/optical-health",
-        query: "in:transceivers sort:rx_margin_db:asc"
-      })
       |> assign(:summary, %{
         total: 0,
         alert: 0,
@@ -126,7 +120,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
+    <Layouts.app flash={@flash} current_scope={@current_scope}>
       <div id="optical-health-page" class="mx-auto max-w-7xl space-y-6 p-6">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>

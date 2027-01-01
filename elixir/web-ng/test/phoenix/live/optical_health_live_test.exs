@@ -218,6 +218,45 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       assert history.points == [-5.8, -6.4]
       assert length(history.series) == 2
     end
+
+    test "paginates multi-page optical history responses without truncating newest readings" do
+      Process.put(:fake_srql_handler, fn query, opts ->
+        with {:ok, _} <- ServiceRadarSRQL.Native.translate(query, 1_000, nil, nil, nil) do
+          case Map.get(opts, :cursor) do
+            nil ->
+              {:ok,
+               %{
+                 "results" => [
+                   %{"timestamp" => "2026-10-05T00:00:00Z", "value" => -5.1, "series" => "Ethernet1/1"},
+                   %{"timestamp" => "2026-11-01T00:00:00Z", "value" => -5.9, "series" => "Ethernet1/1"}
+                 ],
+                 "pagination" => %{"next_cursor" => "page-2"}
+               }}
+
+            "page-2" ->
+              {:ok,
+               %{
+                 "results" => [
+                   %{"timestamp" => "2026-12-30T00:00:00Z", "value" => -7.4, "series" => "Ethernet1/1"}
+                 ],
+                 "pagination" => %{"next_cursor" => nil}
+               }}
+          end
+        end
+      end)
+
+      assert {:ok, history} =
+               OpticalAndHardware.transceiver_history(
+                 authorized_scope(),
+                 "sr:leaf-lon1-01",
+                 "Ethernet1/1",
+                 days: 90,
+                 as_of: ~U[2026-12-31 00:00:00Z],
+                 srql_module: FakeSRQL
+               )
+
+      assert history.points == [-5.1, -5.9, -7.4]
+    end
   end
 
   describe "OpticalHealthLive.Components rendering" do
@@ -361,7 +400,22 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       health_html =
         render_component(&HardwareHealthComponents.health_tab_panel/1,
           resources: [
-            %{name: "IPv6 LPM TCAM", utilization_pct: 1.0, used: 100, limit_value: 10_000, status: "ok"}
+            %{
+              name: "IPv6 LPM TCAM",
+              utilization_pct: 1.0,
+              used: 100,
+              limit_value: 10_000,
+              unit: "entries",
+              status: "ok"
+            },
+            %{
+              name: "Incomplete TCAM",
+              utilization_pct: nil,
+              used: nil,
+              limit_value: 10_000,
+              unit: "entries",
+              status: "unknown"
+            }
           ],
           sensors: [
             %{name: "Inlet Temp", sensor_class: "temperature", value: 28.5, unit: "Cel", status: "ok"}
@@ -369,6 +423,10 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
         )
 
       assert health_html =~ "IPv6 LPM TCAM"
+      assert health_html =~ "1.0% (100/10000 entries)"
+      assert health_html =~ "Incomplete TCAM"
+      assert health_html =~ "Unavailable (--/10000 entries)"
+      assert health_html =~ "bg-sr-muted/40"
       assert health_html =~ "Inlet Temp"
     end
   end

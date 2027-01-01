@@ -1,7 +1,11 @@
 defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Inventory.DeviceSensor
+  alias ServiceRadar.Inventory.HardwareEntity
+  alias ServiceRadar.Inventory.HardwareResource
   alias ServiceRadar.Inventory.HardwareTelemetryProjector
+  alias ServiceRadar.Inventory.Transceiver
 
   @ts ~U[2026-12-31 12:00:00Z]
 
@@ -196,5 +200,105 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
     assert tx.rx_low_warn_dbm == -18.0
     assert tx.lane_updates[1]["rx_power_dbm"] == -10.0
     assert tx.lane_updates[2]["rx_power_dbm"] == 3.0
+  end
+
+  test "preserves counter unit and unknown status for incomplete Arista resources and enforces read-only policies" do
+    rows = [
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        value: 0.0,
+        metadata: %{
+          "oid" => "metrics.hardware.resources:hardware.resource.utilization_pct",
+          "non_numeric" => "true",
+          "raw_value" => "unknown",
+          "meta" => %{
+            "resource_key" => "arista_hw_1",
+            "name" => "TCAM / Missing InUse",
+            "category" => "tcam",
+            "limit_value" => "10000",
+            "unit" => "entries",
+            "utilization_known" => "false"
+          }
+        }
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        value: 1.0,
+        metadata: %{
+          "oid" => "metrics.hardware.resources:hardware.resource.utilization_pct",
+          "raw_value" => "1",
+          "meta" => %{
+            "resource_key" => "arista_hw_2",
+            "name" => "TCAM / IPv6 LPM",
+            "category" => "tcam",
+            "used" => "100",
+            "limit_value" => "10000",
+            "unit" => "entries"
+          }
+        }
+      },
+      # Direct Arista OID row with zero max capacity
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.1.3", "raw_value" => "LOU"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.4.3", "raw_value" => "10"}
+      },
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        metadata: %{"oid" => "1.3.6.1.4.1.30065.3.22.1.1.1.7.3", "raw_value" => "0"}
+      }
+    ]
+
+    proj = HardwareTelemetryProjector.build_projections(rows)
+    by_key = Map.new(proj.resources, &{&1.resource_key, &1})
+
+    assert by_key["arista_hw_1"].used == nil
+    assert by_key["arista_hw_1"].limit_value == 10_000.0
+    assert by_key["arista_hw_1"].utilization_pct == nil
+    assert by_key["arista_hw_1"].unit == "entries"
+
+    assert by_key["arista_hw_2"].used == 100.0
+    assert by_key["arista_hw_2"].limit_value == 10_000.0
+    assert by_key["arista_hw_2"].utilization_pct == 1.0
+    assert by_key["arista_hw_2"].unit == "entries"
+
+    assert by_key["arista_hw_3"].used == 10.0
+    assert by_key["arista_hw_3"].limit_value == nil
+    assert by_key["arista_hw_3"].utilization_pct == nil
+
+    # HardwareResource :upsert changeset keeps utilization_pct nil and status "unknown"
+    # when usage or positive capacity is absent, even if 0.0 is supplied.
+    cs =
+      Ash.Changeset.for_create(
+        HardwareResource,
+        :upsert,
+        %{
+          device_uid: "sr:leaf-lon1-01",
+          resource_key: "arista_hw_1",
+          name: "TCAM / Missing InUse",
+          used: nil,
+          limit_value: 10_000.0,
+          utilization_pct: 0.0,
+          unit: "entries"
+        }
+      )
+
+    assert Ash.Changeset.get_attribute(cs, :utilization_pct) == nil
+    assert Ash.Changeset.get_attribute(cs, :status) == "unknown"
+
+    # The 4 projection-owned resources have no destroy action and disallow non-system creates.
+    for resource <- [DeviceSensor, HardwareEntity, HardwareResource, Transceiver] do
+      assert Ash.Resource.Info.action(resource, :destroy) == nil
+      assert Ash.can?({resource, :upsert}, %{role: :operator}) == false
+      assert Ash.can?({resource, :upsert}, %{role: :admin}) == false
+    end
   end
 end

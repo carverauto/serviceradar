@@ -654,9 +654,18 @@ func (p *MapperResultPublisher) PublishHardwareTelemetry(_ context.Context, enve
 		return nil
 	}
 
+	now := time.Now().UTC()
+	queued := make([]mapper.HardwareMetricEnvelope, len(envelopes))
+	copy(queued, envelopes)
+	for i := range queued {
+		if queued[i].ObservedAt.IsZero() {
+			queued[i].ObservedAt = now
+		}
+	}
+
 	p.mu.Lock()
-	p.hardwareTelemetry = append(p.hardwareTelemetry, envelopes...)
-	p.seq += uint64(len(envelopes))
+	p.hardwareTelemetry = append(p.hardwareTelemetry, queued...)
+	p.seq += uint64(len(queued))
 	p.mu.Unlock()
 
 	return nil

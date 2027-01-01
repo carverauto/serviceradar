@@ -166,8 +166,11 @@ type HardwareResourceSample struct {
 	Name           string  `json:"name"`
 	Category       string  `json:"category"`
 	Used           float64 `json:"used"`
+	HasUsed        bool    `json:"has_used,omitempty"`
 	Limit          float64 `json:"limit_value"`
+	HasLimit       bool    `json:"has_limit,omitempty"`
 	UtilizationPct float64 `json:"utilization_pct"`
+	HasUtilization bool    `json:"has_utilization,omitempty"`
 	Unit           string  `json:"unit"`
 }
 
@@ -180,11 +183,13 @@ type SNMPWalkEntry struct {
 // HardwareMetricEnvelope is a canonical JetStream telemetry record produced by
 // SNMP hardware/optical walkers.
 type HardwareMetricEnvelope struct {
-	Subject string            `json:"subject"`
-	Metric  string            `json:"metric"`
-	Value   float64           `json:"value"`
-	Unit    string            `json:"unit"`
-	Tags    map[string]string `json:"tags"`
+	Subject      string            `json:"subject"`
+	Metric       string            `json:"metric"`
+	Value        float64           `json:"value"`
+	ValueMissing bool              `json:"value_missing,omitempty"`
+	Unit         string            `json:"unit"`
+	ObservedAt   time.Time         `json:"observed_at,omitempty"`
+	Tags         map[string]string `json:"tags"`
 }
 
 // ScaleEntitySensorValue applies RFC 3433 EntitySensorDataScale and precision
@@ -229,14 +234,6 @@ func ScaleEntitySensorValue(raw float64, scaleCode int, precision int) float64 {
 	}
 
 	return raw * math.Pow10(scalePow-precision)
-}
-
-// MWToDBM converts optical power in milliwatts to dBm.
-func MWToDBM(mw float64) (float64, bool) {
-	if mw <= 0 || math.IsNaN(mw) || math.IsInf(mw, 0) {
-		return 0, false
-	}
-	return math.Round(10.0*math.Log10(mw)*100) / 100, true
 }
 
 // ResolveEntityInterfaceIndex walks the entPhysicalContainedIn parent chain
@@ -593,8 +590,11 @@ func ParseHostResourcesCPU(entries []SNMPWalkEntry) []HardwareResourceSample {
 			Name:           "CPU Core " + idx,
 			Category:       "cpu",
 			Used:           val,
+			HasUsed:        true,
 			Limit:          100,
+			HasLimit:       true,
 			UtilizationPct: val,
+			HasUtilization: true,
 			Unit:           "%",
 		})
 	}
@@ -611,6 +611,7 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 		free              float64
 		committed         float64
 		maxEntries        float64
+		hasInUse          bool
 		hasFree           bool
 		hasMax            bool
 	}
@@ -636,7 +637,9 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 			ensure(oidSuffix(oid, OIDAristaHWUtilForwardingElement)).forwardingElement = strings.TrimSpace(e.Value)
 		case hasOIDPrefix(oid, OIDAristaHWUtilInUse):
 			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				ensure(oidSuffix(oid, OIDAristaHWUtilInUse)).inUse = v
+				row := ensure(oidSuffix(oid, OIDAristaHWUtilInUse))
+				row.inUse = v
+				row.hasInUse = true
 			}
 		case hasOIDPrefix(oid, OIDAristaHWUtilFree):
 			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
@@ -676,12 +679,19 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 		if name == "" {
 			name = "arista_hw_" + k
 		}
-		limit := r.maxEntries
-		if (!r.hasMax || limit <= 0) && r.hasFree && (r.inUse+r.free) > 0 {
+		var limit float64
+		var hasLimit bool
+		switch {
+		case r.hasMax && r.maxEntries > 0:
+			limit = r.maxEntries
+			hasLimit = true
+		case r.hasInUse && r.hasFree && (r.inUse+r.free) > 0:
 			limit = r.inUse + r.free
+			hasLimit = true
 		}
 		var pct float64
-		if limit > 0 {
+		hasUtil := r.hasInUse && hasLimit && limit > 0
+		if hasUtil {
 			pct = math.Round((r.inUse/limit)*10000) / 100
 		}
 		out = append(out, HardwareResourceSample{
@@ -689,8 +699,11 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 			Name:           name,
 			Category:       "tcam",
 			Used:           r.inUse,
+			HasUsed:        r.hasInUse,
 			Limit:          limit,
+			HasLimit:       hasLimit,
 			UtilizationPct: pct,
+			HasUtilization: hasUtil,
 			Unit:           "entries",
 		})
 	}
@@ -700,6 +713,7 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 // BuildOpticalJetStreamEnvelopes converts optical DOM samples to canonical
 // JetStream telemetry envelopes (never direct DB writes).
 func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample) []HardwareMetricEnvelope {
+	observedAt := time.Now().UTC()
 	var out []HardwareMetricEnvelope
 	for _, s := range samples {
 		baseTags := func() map[string]string {
@@ -739,47 +753,52 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 		}
 		if s.HasRx {
 			out = append(out, HardwareMetricEnvelope{
-				Subject: "metrics.optical.dom",
-				Metric:  "transceiver.rx_power_dbm",
-				Value:   s.RxPowerDBM,
-				Unit:    "dBm",
-				Tags:    baseTags(),
+				Subject:    "metrics.optical.dom",
+				Metric:     "transceiver.rx_power_dbm",
+				Value:      s.RxPowerDBM,
+				Unit:       "dBm",
+				ObservedAt: observedAt,
+				Tags:       baseTags(),
 			})
 		}
 		if s.HasTx {
 			out = append(out, HardwareMetricEnvelope{
-				Subject: "metrics.optical.dom",
-				Metric:  "transceiver.tx_power_dbm",
-				Value:   s.TxPowerDBM,
-				Unit:    "dBm",
-				Tags:    baseTags(),
+				Subject:    "metrics.optical.dom",
+				Metric:     "transceiver.tx_power_dbm",
+				Value:      s.TxPowerDBM,
+				Unit:       "dBm",
+				ObservedAt: observedAt,
+				Tags:       baseTags(),
 			})
 		}
 		if s.HasBias {
 			out = append(out, HardwareMetricEnvelope{
-				Subject: "metrics.optical.dom",
-				Metric:  "transceiver.bias_ma",
-				Value:   s.BiasMA,
-				Unit:    "mA",
-				Tags:    baseTags(),
+				Subject:    "metrics.optical.dom",
+				Metric:     "transceiver.bias_ma",
+				Value:      s.BiasMA,
+				Unit:       "mA",
+				ObservedAt: observedAt,
+				Tags:       baseTags(),
 			})
 		}
 		if s.HasTemp {
 			out = append(out, HardwareMetricEnvelope{
-				Subject: "metrics.optical.dom",
-				Metric:  "transceiver.temp_c",
-				Value:   s.TempC,
-				Unit:    "Cel",
-				Tags:    baseTags(),
+				Subject:    "metrics.optical.dom",
+				Metric:     "transceiver.temp_c",
+				Value:      s.TempC,
+				Unit:       "Cel",
+				ObservedAt: observedAt,
+				Tags:       baseTags(),
 			})
 		}
 		if s.HasVoltage {
 			out = append(out, HardwareMetricEnvelope{
-				Subject: "metrics.optical.dom",
-				Metric:  "transceiver.voltage_v",
-				Value:   s.VoltageV,
-				Unit:    "V",
-				Tags:    baseTags(),
+				Subject:    "metrics.optical.dom",
+				Metric:     "transceiver.voltage_v",
+				Value:      s.VoltageV,
+				Unit:       "V",
+				ObservedAt: observedAt,
+				Tags:       baseTags(),
 			})
 		}
 	}
@@ -789,6 +808,7 @@ func BuildOpticalJetStreamEnvelopes(deviceUID string, samples []OpticalDOMSample
 // BuildSensorJetStreamEnvelopes converts hardware environmental sensor samples
 // into canonical JetStream envelopes on metrics.hardware.sensors.
 func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSample) []HardwareMetricEnvelope {
+	observedAt := time.Now().UTC()
 	out := make([]HardwareMetricEnvelope, 0, len(samples))
 	for _, s := range samples {
 		tags := map[string]string{
@@ -819,11 +839,12 @@ func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSam
 			metricName = "hardware.sensor.power"
 		}
 		out = append(out, HardwareMetricEnvelope{
-			Subject: "metrics.hardware.sensors",
-			Metric:  metricName,
-			Value:   s.Value,
-			Unit:    s.Unit,
-			Tags:    tags,
+			Subject:    "metrics.hardware.sensors",
+			Metric:     metricName,
+			Value:      s.Value,
+			Unit:       s.Unit,
+			ObservedAt: observedAt,
+			Tags:       tags,
 		})
 	}
 	return out
@@ -832,6 +853,7 @@ func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSam
 // BuildResourceJetStreamEnvelopes converts hardware resource samples into
 // canonical JetStream envelopes on metrics.hardware.resources.
 func BuildResourceJetStreamEnvelopes(deviceUID string, samples []HardwareResourceSample) []HardwareMetricEnvelope {
+	observedAt := time.Now().UTC()
 	out := make([]HardwareMetricEnvelope, 0, len(samples))
 	for _, r := range samples {
 		tags := map[string]string{
@@ -839,17 +861,28 @@ func BuildResourceJetStreamEnvelopes(deviceUID string, samples []HardwareResourc
 			"resource_key": r.ResourceKey,
 			"name":         r.Name,
 			"category":     r.Category,
-			"used":         strconv.FormatFloat(r.Used, 'f', -1, 64),
-			"limit_value":  strconv.FormatFloat(r.Limit, 'f', -1, 64),
-			"unit":         r.Unit,
 			"source":       "snmp",
 		}
+		if r.Unit != "" {
+			tags["unit"] = r.Unit
+		}
+		if r.HasUsed {
+			tags["used"] = strconv.FormatFloat(r.Used, 'f', -1, 64)
+		}
+		if r.HasLimit && r.Limit > 0 {
+			tags["limit_value"] = strconv.FormatFloat(r.Limit, 'f', -1, 64)
+		}
+		if !r.HasUtilization {
+			tags["utilization_known"] = "false"
+		}
 		out = append(out, HardwareMetricEnvelope{
-			Subject: "metrics.hardware.resources",
-			Metric:  "hardware.resource.utilization_pct",
-			Value:   r.UtilizationPct,
-			Unit:    "%",
-			Tags:    tags,
+			Subject:      "metrics.hardware.resources",
+			Metric:       "hardware.resource.utilization_pct",
+			Value:        r.UtilizationPct,
+			ValueMissing: !r.HasUtilization,
+			Unit:         "%",
+			ObservedAt:   observedAt,
+			Tags:         tags,
 		})
 	}
 	return out
@@ -858,6 +891,7 @@ func BuildResourceJetStreamEnvelopes(deviceUID string, samples []HardwareResourc
 // BuildEntityJetStreamEnvelopes converts ENTITY-MIB snapshots into canonical
 // JetStream envelopes on metrics.hardware.resources for current-state projection.
 func BuildEntityJetStreamEnvelopes(deviceUID string, entities map[string]HardwareEntitySnapshot) []HardwareMetricEnvelope {
+	observedAt := time.Now().UTC()
 	keys := make([]string, 0, len(entities))
 	for k := range entities {
 		keys = append(keys, k)
@@ -899,11 +933,12 @@ func BuildEntityJetStreamEnvelopes(deviceUID string, entities map[string]Hardwar
 			tags["software_rev"] = ent.SoftwareRev
 		}
 		out = append(out, HardwareMetricEnvelope{
-			Subject: "metrics.hardware.resources",
-			Metric:  "hardware.entity.present",
-			Value:   1,
-			Unit:    "1",
-			Tags:    tags,
+			Subject:    "metrics.hardware.resources",
+			Metric:     "hardware.entity.present",
+			Value:      1,
+			Unit:       "1",
+			ObservedAt: observedAt,
+			Tags:       tags,
 		})
 	}
 	return out
@@ -989,6 +1024,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 	resources := ParseHostResourcesCPU(walk(OIDHrProcessorLoad))
 	resources = append(resources, ParseAristaHardwareUtilTable(walk("1.3.6.1.4.1.30065.3.22.1.1.1"))...)
 
+	observedAt := time.Now().UTC()
 	out := BuildEntityJetStreamEnvelopes(deviceID, entities)
 	out = append(out, BuildSensorJetStreamEnvelopes(deviceID, sensors)...)
 	out = append(out, BuildOpticalJetStreamEnvelopes(deviceID, domSamples)...)
@@ -998,6 +1034,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 			out[i].Tags = map[string]string{}
 		}
 		out[i].Tags["target_device_ip"] = snmpTargetIP
+		out[i].ObservedAt = observedAt
 	}
 	return out
 }

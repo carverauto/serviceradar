@@ -51,6 +51,7 @@ type snmpMetricResult struct {
 	IfCounterDiscontinuityTime *uint32
 	IfIndex                    *int
 	InterfaceUID               string
+	SensorIndex                string
 	// Collecting profile UUID, copied from the pushed SNMPConfig. Metadata
 	// only: device_snmp_facts uses it for provenance, and it must not become a
 	// series-key tag.
@@ -115,23 +116,36 @@ func buildMapperHardwareMetricResults(envelopes []mapper.HardwareMetricEnvelope)
 		if host == "" {
 			host = deviceUID
 		}
-		meta := make(map[string]string, len(env.Tags)+2)
+		meta := make(map[string]string, len(env.Tags)+3)
 		for k, v := range env.Tags {
 			meta[k] = v
 		}
 		meta["telemetry_subject"] = env.Subject
-		if env.Unit != "" {
+		if env.Unit != "" && meta["unit"] == "" {
 			meta["unit"] = env.Unit
 		}
-		oidIndex := env.Tags["if_index"]
-		if oidIndex == "" {
-			oidIndex = env.Tags["sensor_index"]
-		}
+		oidIndex := env.Tags["sensor_index"]
 		if oidIndex == "" {
 			oidIndex = env.Tags["resource_key"]
 		}
 		if oidIndex == "" {
 			oidIndex = env.Tags["entity_index"]
+		}
+		if oidIndex == "" {
+			oidIndex = env.Tags["if_index"]
+		}
+		observedAt := env.ObservedAt
+		if observedAt.IsZero() {
+			observedAt = now
+		}
+		var value interface{} = env.Value
+		var rawValue interface{} = strconv.FormatFloat(env.Value, 'f', -1, 64)
+		dataType := "gauge"
+		if env.ValueMissing {
+			value = "unknown"
+			rawValue = "unknown"
+			dataType = "string"
+			meta["utilization_known"] = "false"
 		}
 		res := snmpMetricResult{
 			Target:        deviceUID,
@@ -139,10 +153,11 @@ func buildMapperHardwareMetricResults(envelopes []mapper.HardwareMetricEnvelope)
 			Metric:        env.Metric,
 			OID:           env.Subject + ":" + env.Metric,
 			OIDIndex:      oidIndex,
-			Value:         env.Value,
-			RawValue:      strconv.FormatFloat(env.Value, 'f', -1, 64),
-			Timestamp:     now,
-			DataType:      "gauge",
+			SensorIndex:   env.Tags["sensor_index"],
+			Value:         value,
+			RawValue:      rawValue,
+			Timestamp:     observedAt,
+			DataType:      dataType,
 			Scale:         1.0,
 			Kind:          "gauge",
 			Unit:          env.Unit,

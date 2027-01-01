@@ -31,6 +31,7 @@ import (
 
 	snmpchecker "github.com/carverauto/serviceradar/go/pkg/agent/snmp"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
+	"github.com/carverauto/serviceradar/go/pkg/mapper"
 	metricpb "github.com/carverauto/serviceradar/proto/metric/v1"
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/require"
@@ -1581,4 +1582,127 @@ func testSNMPResetAnchorLifecycleMetricBatch(t *testing.T) {
 		if4Pts[0].ResetAnchor, if4Pts[1].ResetAnchor, if4Pts[2].ResetAnchor, if4Pts[3].ResetAnchor, if4Pts[4].ResetAnchor, if4Pts[5].ResetAnchor,
 		if7Pts[0].ResetAnchor, if7Pts[3].ResetAnchor, if7Pts[4].ResetAnchor, if7Pts[5].ResetAnchor,
 		len(delta4Pts), len(delta7Pts), lastDelta7.Value, noAnchorSysUpHits.Load(), noAnchorDiscontHits.Load())
+}
+
+func TestBuildMapperHardwareMetricResultsPreservesIdentityTimestampUnitAndMissingValues(t *testing.T) {
+	collectedAt := time.Date(2026, 12, 31, 10, 15, 30, 0, time.UTC)
+
+	pub := NewMapperResultPublisher()
+	envelopes := []mapper.HardwareMetricEnvelope{
+		{
+			Subject:    "metrics.hardware.sensors",
+			Metric:     "hardware.sensor.power",
+			Value:      -6.2,
+			Unit:       "dBm",
+			ObservedAt: collectedAt,
+			Tags: map[string]string{
+				"device_uid":       "sr:leaf-lon1-01",
+				"target_device_ip": "192.0.2.10",
+				"if_index":         "24",
+				"sensor_index":     "102",
+				"name":             "Et1/24 RX Power",
+				"sensor_class":     "power",
+				"status":           "ok",
+			},
+		},
+		{
+			Subject:    "metrics.hardware.sensors",
+			Metric:     "hardware.sensor.power",
+			Value:      -2.1,
+			Unit:       "dBm",
+			ObservedAt: collectedAt,
+			Tags: map[string]string{
+				"device_uid":       "sr:leaf-lon1-01",
+				"target_device_ip": "192.0.2.10",
+				"if_index":         "24",
+				"sensor_index":     "103",
+				"name":             "Et1/24 TX Power",
+				"sensor_class":     "power",
+				"status":           "ok",
+			},
+		},
+		{
+			Subject:    "metrics.hardware.resources",
+			Metric:     "hardware.resource.utilization_pct",
+			Value:      1.0,
+			Unit:       "%",
+			ObservedAt: collectedAt,
+			Tags: map[string]string{
+				"device_uid":       "sr:leaf-lon1-01",
+				"target_device_ip": "192.0.2.10",
+				"resource_key":     "arista_hw_1",
+				"name":             "TCAM / IPv6 LPM",
+				"category":         "tcam",
+				"used":             "100",
+				"limit_value":      "10000",
+				"unit":             "entries",
+			},
+		},
+		{
+			Subject:      "metrics.hardware.resources",
+			Metric:       "hardware.resource.utilization_pct",
+			Value:        0,
+			ValueMissing: true,
+			Unit:         "%",
+			ObservedAt:   collectedAt,
+			Tags: map[string]string{
+				"device_uid":        "sr:leaf-lon1-01",
+				"target_device_ip":  "192.0.2.10",
+				"resource_key":      "arista_hw_2",
+				"name":              "TCAM / Missing InUse",
+				"category":          "tcam",
+				"limit_value":       "10000",
+				"unit":              "entries",
+				"utilization_known": "false",
+			},
+		},
+	}
+
+	require.NoError(t, pub.PublishHardwareTelemetry(context.Background(), envelopes))
+	drained, ok := pub.DrainHardwareTelemetry(100)
+	require.True(t, ok)
+	require.Len(t, drained, 4)
+
+	results := buildMapperHardwareMetricResults(drained)
+	batch, err := buildSNMPMetricBatch(results, metricEnvelopeContext{
+		AgentID:   "agent-01",
+		GatewayID: "gw-01",
+		Partition: "default",
+	})
+	require.NoError(t, err)
+	require.Len(t, batch.Metrics, 4)
+
+	findEntry := func(entries []*metricpb.StringMapEntry, key string) string {
+		for _, e := range entries {
+			if e.Key == key {
+				return e.Value
+			}
+		}
+		return ""
+	}
+
+	// Distinct sensor_index tags preserved alongside interface_uid so RX and TX do not collide.
+	rxMetric := batch.Metrics[0]
+	txMetric := batch.Metrics[1]
+	require.Equal(t, "ifindex:24", findEntry(rxMetric.Tags, "interface_uid"))
+	require.Equal(t, "ifindex:24", findEntry(txMetric.Tags, "interface_uid"))
+	require.Equal(t, "102", findEntry(rxMetric.Tags, "sensor_index"))
+	require.Equal(t, "103", findEntry(txMetric.Tags, "sensor_index"))
+
+	// Collection-time ObservedAt preserved verbatim on all drained metrics.
+	expectedNano := uint64(collectedAt.UnixNano())
+	for i, m := range batch.Metrics {
+		require.Equal(t, expectedNano, m.Points[0].ObservedAtUnixNano, "metric %d lost collection timestamp", i)
+	}
+
+	// Resource counter unit ("entries") preserved in metadata while metric unit stays "%".
+	tcamMetric := batch.Metrics[2]
+	require.Equal(t, "%", tcamMetric.Unit)
+	require.Equal(t, "entries", findEntry(tcamMetric.Points[0].Metadata, "unit"))
+
+	// Incomplete resource row marked non_numeric and utilization_known=false instead of 0% gauge.
+	missingMetric := batch.Metrics[3]
+	require.Equal(t, "true", findEntry(missingMetric.Points[0].Metadata, "non_numeric"))
+	require.Equal(t, "false", findEntry(missingMetric.Points[0].Metadata, "utilization_known"))
+	require.Equal(t, "entries", findEntry(missingMetric.Points[0].Metadata, "unit"))
 }

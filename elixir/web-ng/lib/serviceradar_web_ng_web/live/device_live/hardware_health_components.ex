@@ -235,8 +235,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
         <div :for={res <- @resources} class="space-y-1">
           <div class="flex items-center justify-between text-xs font-mono">
             <span class="text-sr-ink">{res.name}</span>
-            <span class="text-sr-muted">{res.utilization_pct || 0}% ({res.used || 0}/{res.limit_value ||
-              0})</span>
+            <span class="text-sr-muted">{format_resource_usage(res)}</span>
           </div>
           <div class="h-2 w-full overflow-hidden rounded-full bg-sr-subtle border border-sr-line/60">
             <div
@@ -339,7 +338,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents do
 
   defp resource_bar_class("alert"), do: "bg-rose-500"
   defp resource_bar_class("warning"), do: "bg-amber-400"
-  defp resource_bar_class(_), do: "bg-emerald-500"
+  defp resource_bar_class("ok"), do: "bg-emerald-500"
+  defp resource_bar_class(_), do: "bg-sr-muted/40"
+
+  defp format_resource_usage(res) do
+    counters =
+      "#{format_resource_counter(Map.get(res, :used))}/#{format_resource_counter(Map.get(res, :limit_value))}#{format_resource_unit(Map.get(res, :unit))}"
+
+    case Map.get(res, :utilization_pct) do
+      pct when is_number(pct) -> "#{pct}% (#{counters})"
+      _ -> "Unavailable (#{counters})"
+    end
+  end
+
+  defp format_resource_counter(v) when is_number(v), do: to_string(v)
+  defp format_resource_counter(_), do: "--"
+
+  defp format_resource_unit(u) when is_binary(u) and u not in ["", "%"], do: " #{u}"
+  defp format_resource_unit(_), do: ""
 
   defp clamp_pct(v) when is_number(v), do: (v * 1.0) |> max(0.0) |> min(100.0) |> Float.round(1)
   defp clamp_pct(_), do: 0.0

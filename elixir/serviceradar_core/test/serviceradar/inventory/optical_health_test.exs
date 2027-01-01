@@ -162,12 +162,10 @@ defmodule ServiceRadar.Inventory.OpticalHealthTest do
   end
 
   describe "unit helpers" do
-    test "converts mW and dBm symmetrically" do
-      assert OpticalHealth.mw_to_dbm(1.0) == 0.0
-      assert OpticalHealth.mw_to_dbm(0.1) == -10.0
-      assert OpticalHealth.mw_to_dbm(0.0) == nil
+    test "converts dBm to mW" do
       assert OpticalHealth.dbm_to_mw(0.0) == 1.0
       assert OpticalHealth.dbm_to_mw(-10.0) == 0.1
+      assert OpticalHealth.dbm_to_mw(nil) == nil
     end
 
     test "computes last_reboot_at from uptime_seconds" do
