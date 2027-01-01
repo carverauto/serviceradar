@@ -500,6 +500,15 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                             :current_a,
                             "-"
                           )} A
+                          <%= if Map.has_key?(p, :power_kw) do %>
+                            / {p.power_kw} kW
+                          <% end %>
+                          <%= if Map.has_key?(p, :apparent_kva) do %>
+                            / {p.apparent_kva} kVA
+                          <% end %>
+                          <%= if Map.has_key?(p, :energy_kwh) do %>
+                            / {p.energy_kwh} kWh
+                          <% end %>
                           <%= if Map.has_key?(p, :frequency_hz) do %>
                             / {p.frequency_hz} Hz
                           <% end %>
@@ -566,6 +575,12 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                           <%= if Map.has_key?(p, :power_kw) do %>
                             / {p.power_kw} kW
                           <% end %>
+                          <%= if Map.has_key?(p, :apparent_kva) do %>
+                            / {p.apparent_kva} kVA
+                          <% end %>
+                          <%= if Map.has_key?(p, :energy_kwh) do %>
+                            / {p.energy_kwh} kWh
+                          <% end %>
                         </div>
                       <% end %>
                     <% end %>
@@ -586,6 +601,12 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Index do
                             "-"
                           )} A
                           / {Map.get(p, :power_kw, "-")} kW
+                          <%= if Map.has_key?(p, :apparent_kva) do %>
+                            / {p.apparent_kva} kVA
+                          <% end %>
+                          <%= if Map.has_key?(p, :energy_kwh) do %>
+                            / {p.energy_kwh} kWh
+                          <% end %>
                           <%= if Map.has_key?(p, :load_pct) do %>
                             ({p.load_pct}% load)
                           <% end %>

@@ -19,6 +19,8 @@ defmodule ServiceRadar.Accounting.PowerTopologyEdge do
     repo ServiceRadar.Repo
     schema "platform"
 
+    identity_index_names unique_edge: "power_topology_edges_src_tgt_phase_feed_idx"
+
     check_constraints do
       check_constraint :source_kind,
         name: "power_topology_edges_source_kind_check",
@@ -110,6 +112,6 @@ defmodule ServiceRadar.Accounting.PowerTopologyEdge do
   end
 
   identities do
-    identity :unique_edge, [:source_uid, :target_uid, :phase]
+    identity :unique_edge, [:source_uid, :target_uid, :phase, :feed], nils_distinct?: false
   end
 end

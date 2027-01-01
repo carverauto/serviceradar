@@ -140,6 +140,15 @@ defmodule ServiceRadar.Accounting.PowerService do
     |> Ash.create(ash_opts(opts))
   end
 
+  @doc "Updates a power billing account."
+  @spec update_billing_account(PowerBillingAccount.t(), map(), keyword()) ::
+          {:ok, PowerBillingAccount.t()} | {:error, term()}
+  def update_billing_account(account, attrs, opts \\ []) do
+    account
+    |> Ash.Changeset.for_update(:update, attrs)
+    |> Ash.update(ash_opts(opts))
+  end
+
   @doc "Lists power billing periods for an account."
   @spec list_periods(String.t(), keyword()) :: {:ok, [PowerBillingPeriod.t()]} | {:error, term()}
   def list_periods(account_id, opts \\ []) do
@@ -213,13 +222,7 @@ defmodule ServiceRadar.Accounting.PowerService do
   """
   @spec device_power_overview(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def device_power_overview(device_uid, opts \\ []) when is_binary(device_uid) do
-    readings_res =
-      case Keyword.fetch(opts, :readings) do
-        {:ok, injected} -> {:ok, injected}
-        :error -> fetch_latest_power_readings(device_uid, opts)
-      end
-
-    with {:ok, readings} <- readings_res do
+    with {:ok, readings} <- fetch_latest_power_readings(device_uid, opts) do
       input_phases = group_phase_metrics(readings, ["input"])
       output_phases = group_phase_metrics(readings, ["output", "pdu_phase"])
       bypass_phases = group_phase_metrics(readings, ["bypass"])
@@ -228,11 +231,21 @@ defmodule ServiceRadar.Accounting.PowerService do
       rectifier = summarize_subsystem(readings, "rectifier")
       inverter = summarize_subsystem(readings, "inverter")
 
-      phase_currents =
+      output_phase_currents =
         output_phases
-        |> Enum.reject(&(&1.phase == "total"))
+        |> Enum.filter(&(&1.phase in ["A", "B", "C"]))
         |> Enum.map(&Map.get(&1, :current_a))
         |> Enum.filter(&is_number/1)
+
+      phase_currents =
+        if length(output_phase_currents) >= 2 do
+          output_phase_currents
+        else
+          input_phases
+          |> Enum.filter(&(&1.phase in ["A", "B", "C"]))
+          |> Enum.map(&Map.get(&1, :current_a))
+          |> Enum.filter(&is_number/1)
+        end
 
       imbalance = PercentileCalculator.phase_imbalance_pct(phase_currents)
 
@@ -919,66 +932,135 @@ defmodule ServiceRadar.Accounting.PowerService do
       sub in subsystems or
         (is_nil(sub) and Enum.any?(subsystems, &String.contains?(name, &1)))
     end)
-    |> Enum.group_by(fn r -> get_in(r, [:metadata, "power_phase"]) || "total" end)
-    |> Enum.sort_by(fn {phase, _} -> phase end)
-    |> Enum.map(fn {phase, items} ->
-      Enum.reduce(items, %{phase: phase}, fn item, acc ->
-        name = String.downcase(to_string(Map.get(item, :metric_name, "")))
-
-        unit =
-          String.downcase(
-            to_string(get_in(item, [:metadata, "power_unit"]) || Map.get(item, :unit) || "")
-          )
-
-        val =
-          normalize_power_value(
-            Map.get(item, :value, 0),
-            Map.get(item, :scale),
-            Map.get(item, :metadata, %{})
-          )
-
-        cond do
-          String.contains?(name, "voltage") or unit == "v" ->
-            Map.put_new(acc, :voltage_v, val)
-
-          String.contains?(name, "current") or unit == "a" ->
-            Map.put_new(acc, :current_a, val)
-
-          String.contains?(name, "powerfactor") or unit == "pf" ->
-            Map.put_new(acc, :power_factor, val)
-
-          String.contains?(name, "apparent") or unit in ["va", "kva"] ->
-            va = if unit == "kva" or String.contains?(name, "kva"), do: val * 1000.0, else: val
-
-            acc
-            |> Map.put_new(:apparent_va, Float.round(va, 2))
-            |> Map.put_new(:apparent_kva, Float.round(va / 1000.0, 3))
-
-          String.contains?(name, "percentload") or String.contains?(name, "loadpct") or
-              (String.contains?(name, "load") and unit == "pct") ->
-            Map.put_new(acc, :load_pct, val)
-
-          String.contains?(name, "frequency") or unit == "hz" ->
-            Map.put_new(acc, :frequency_hz, val)
-
-          energy_metric?(name, unit) ->
-            kwh =
-              if unit == "wh" and not String.contains?(name, "kwh"), do: val / 1000.0, else: val
-
-            Map.put_new(acc, :energy_kwh, Float.round(kwh, 3))
-
-          active_power_metric?(name, unit) ->
-            kw = to_kw(val, name, unit)
-
-            acc
-            |> Map.put_new(:power_w, Float.round(kw * 1000.0, 2))
-            |> Map.put_new(:power_kw, Float.round(kw, 3))
-
-          true ->
-            acc
+    |> Enum.sort_by(fn r ->
+      ts_us =
+        case Map.get(r, :timestamp) do
+          %DateTime{} = dt -> DateTime.to_unix(dt, :microsecond)
+          _ -> 0
         end
+
+      norm_name =
+        r
+        |> Map.get(:metric_name, "")
+        |> to_string()
+        |> PercentileCalculator.normalize_metric_name()
+        |> String.downcase()
+
+      {-ts_us, norm_name}
+    end)
+    |> Enum.reduce(%{}, fn item, latest_by_sensor ->
+      meta = Map.get(item, :metadata) || %{}
+      phase = Map.get(meta, "power_phase") || "total"
+
+      norm_name =
+        item
+        |> Map.get(:metric_name, "")
+        |> to_string()
+        |> PercentileCalculator.normalize_metric_name()
+        |> String.downcase()
+
+      unit =
+        String.downcase(to_string(Map.get(meta, "power_unit") || Map.get(item, :unit) || ""))
+
+      val = normalize_power_value(Map.get(item, :value, 0), Map.get(item, :scale), meta)
+      meter_scope = extract_meter_scope(meta, norm_name, phase)
+
+      case classify_overview_metric(norm_name, unit, val) do
+        {kind, normalized_val} ->
+          Map.put_new(latest_by_sensor, {phase, meter_scope, kind}, normalized_val)
+
+        nil ->
+          latest_by_sensor
+      end
+    end)
+    |> Enum.group_by(
+      fn {{phase, _meter_scope, _kind}, _val} -> phase end,
+      fn {{_phase, _meter_scope, kind}, val} -> {kind, val} end
+    )
+    |> Enum.sort_by(fn {phase, _} -> phase end)
+    |> Enum.map(fn {phase, entries} ->
+      entries
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.reduce(%{phase: phase}, fn {kind, vals}, acc ->
+        apply_phase_metric_aggregate(acc, kind, vals)
       end)
     end)
+  end
+
+  defp classify_overview_metric(name, unit, val) do
+    cond do
+      String.contains?(name, "voltage") or unit == "v" ->
+        {:voltage_v, val}
+
+      String.contains?(name, "current") or unit == "a" ->
+        {:current_a, val}
+
+      String.contains?(name, "powerfactor") or unit == "pf" ->
+        {:power_factor, val}
+
+      String.contains?(name, "apparent") or unit in ["va", "kva"] ->
+        va = if unit == "kva" or String.contains?(name, "kva"), do: val * 1000.0, else: val
+        {:apparent_va, va}
+
+      String.contains?(name, "percentload") or String.contains?(name, "loadpct") or
+          (String.contains?(name, "load") and unit == "pct") ->
+        {:load_pct, val}
+
+      String.contains?(name, "frequency") or unit == "hz" ->
+        {:frequency_hz, val}
+
+      energy_metric?(name, unit) ->
+        kwh =
+          if unit == "wh" and not String.contains?(name, "kwh"), do: val / 1000.0, else: val
+
+        {:energy_kwh, kwh}
+
+      active_power_metric?(name, unit) ->
+        {:active_power_kw, to_kw(val, name, unit)}
+
+      true ->
+        nil
+    end
+  end
+
+  defp apply_phase_metric_aggregate(acc, :voltage_v, vals) do
+    Map.put(acc, :voltage_v, Float.round(Enum.sum(vals) / length(vals), 2))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :current_a, vals) do
+    Map.put(acc, :current_a, Float.round(Enum.sum(vals), 3))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :power_factor, vals) do
+    Map.put(acc, :power_factor, Float.round(Enum.sum(vals) / length(vals), 3))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :apparent_va, vals) do
+    va = Enum.sum(vals)
+
+    acc
+    |> Map.put(:apparent_va, Float.round(va, 2))
+    |> Map.put(:apparent_kva, Float.round(va / 1000.0, 3))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :load_pct, vals) do
+    Map.put(acc, :load_pct, Float.round(Enum.sum(vals) / length(vals), 2))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :frequency_hz, vals) do
+    Map.put(acc, :frequency_hz, Float.round(Enum.sum(vals) / length(vals), 2))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :energy_kwh, vals) do
+    Map.put(acc, :energy_kwh, Float.round(Enum.sum(vals), 3))
+  end
+
+  defp apply_phase_metric_aggregate(acc, :active_power_kw, vals) do
+    kw = Enum.sum(vals)
+
+    acc
+    |> Map.put(:power_w, Float.round(kw * 1000.0, 2))
+    |> Map.put(:power_kw, Float.round(kw, 3))
   end
 
   defp summarize_subsystem(readings, subsystem) do

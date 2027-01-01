@@ -218,7 +218,12 @@ defmodule ServiceRadar.Accounting.TrafficService do
       member_keys = Enum.map(ports, &port_key_from_map/1)
 
       with {:ok, samples} <- fetch_port_bucket_samples(ports, start_dt, end_dt, opts) do
-        agg = PercentileCalculator.aggregate_backbone(samples, member_ports: member_keys)
+        agg =
+          PercentileCalculator.aggregate_backbone(samples,
+            member_ports: member_keys,
+            window_start: start_dt,
+            window_end: end_dt
+          )
 
         {:ok,
          Map.merge(agg, %{
@@ -617,17 +622,28 @@ defmodule ServiceRadar.Accounting.TrafficService do
       end
 
     with {:ok, %{rows: rows}} <- res do
-      parse_port_bucket_rows(rows)
+      parse_port_bucket_rows(rows, start_dt)
     end
   end
 
-  defp parse_port_bucket_rows(rows) do
+  defp parse_port_bucket_rows(rows, start_dt) do
+    start_bucket_unix =
+      Integer.floor_div(DateTime.to_unix(start_dt, :second), @bucket_seconds) * @bucket_seconds
+
     rows
     |> Enum.reduce_while({:ok, []}, fn [ts, port_key, in_bps, out_bps], {:ok, acc} ->
       case parse_telemetry_datetime(ts) do
         {:ok, dt} ->
+          effective_ts =
+            if DateTime.to_unix(dt, :second) == start_bucket_unix and
+                 DateTime.compare(dt, start_dt) == :lt do
+              start_dt
+            else
+              dt
+            end
+
           sample = %{
-            timestamp: dt,
+            timestamp: effective_ts,
             port_key: to_string(port_key),
             in_bps: to_number(in_bps),
             out_bps: to_number(out_bps)

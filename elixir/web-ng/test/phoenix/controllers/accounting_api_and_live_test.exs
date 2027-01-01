@@ -60,6 +60,7 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
             {PowerController, :topology, %{}},
             {PowerController, :update_edge, %{"id" => id, "rated_kw" => "25.0"}},
             {PowerController, :list_accounts, %{}},
+            {PowerController, :update_account, %{"id" => id, "status" => "suspended"}},
             {PowerController, :download_statement_pdf, %{"id" => id}},
             {PowerController, :send_statement, %{"id" => id, "recipients" => ["a@example.net"]}}
           ] do
@@ -277,9 +278,33 @@ defmodule ServiceRadarWebNGWeb.Api.AccountingApiAndLiveTest do
         )
 
       assert updated.assigns.selected_device_uid == "standalone-ups.example.net"
-      html = render_component(&PowerLive.Index.render/1, updated.assigns)
+
+      device_power = %{
+        device_uid: "standalone-ups.example.net",
+        backend: "cnpg",
+        phase_imbalance_pct: 4.5,
+        input_phases: [
+          %{phase: "total", voltage_v: 209.0, current_a: 30.0, power_kw: 12.0, apparent_kva: 13.0, energy_kwh: 350.0}
+        ],
+        rectifier: %{},
+        dc_bus: %{},
+        inverter: %{},
+        bypass_phases: [],
+        battery: %{},
+        output_phases: []
+      }
+
+      html =
+        render_component(
+          &PowerLive.Index.render/1,
+          Map.put(updated.assigns, :device_power, device_power)
+        )
+
       assert html =~ "device-power-inspector-form"
       assert html =~ "standalone-ups.example.net"
+      assert html =~ "12.0 kW"
+      assert html =~ "13.0 kVA"
+      assert html =~ "350.0 kWh"
     end
 
     test "AccountingLive.Index renders stacked per-link SVG polygons and combined summary row" do

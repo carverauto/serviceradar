@@ -97,6 +97,18 @@ defmodule ServiceRadarWebNGWeb.Api.PowerController do
     end
   end
 
+  @doc "PATCH /api/v1/power/accounts/:id and /api/v1/power/billing-accounts/:id"
+  def update_account(conn, %{"id" => id} = params) do
+    with {:ok, actor} <- authorize(conn, "accounting.manage"),
+         {:ok, account} <- PowerService.get_billing_account(id, actor: actor),
+         {:ok, updated} <-
+           PowerService.update_billing_account(account, Map.delete(params, "id"), actor: actor) do
+      json(conn, %{"data" => serialize_account(updated)})
+    else
+      error -> render_error(conn, error)
+    end
+  end
+
   @doc "GET /api/v1/power/billing-accounts/:id/periods"
   def list_periods(conn, %{"id" => id}) do
     with {:ok, actor} <- authorize(conn, "accounting.view"),

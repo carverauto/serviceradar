@@ -67,6 +67,13 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
           ADD CONSTRAINT billing_accounts_commitment_bps_check
           CHECK (commitment_bps >= 0);
       END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'billing_accounts_auto_email_recipients_check'
+      ) THEN
+        ALTER TABLE #{@prefix}.billing_accounts
+          ADD CONSTRAINT billing_accounts_auto_email_recipients_check
+          CHECK (NOT auto_email_on_close OR COALESCE(array_length(recipient_emails, 1), 0) > 0);
+      END IF;
     END $$;
     """)
 
@@ -297,9 +304,10 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
     end
 
     create_if_not_exists(
-      unique_index(:power_topology_edges, [:source_uid, :target_uid, :phase],
+      unique_index(:power_topology_edges, [:source_uid, :target_uid, :phase, :feed],
         prefix: @prefix,
-        name: :power_topology_edges_src_tgt_phase_idx
+        name: :power_topology_edges_src_tgt_phase_feed_idx,
+        nulls_distinct: false
       )
     )
 
@@ -394,6 +402,13 @@ defmodule ServiceRadar.Repo.Migrations.CreateAccountingAndPowerTables do
         ALTER TABLE #{@prefix}.power_billing_accounts
           ADD CONSTRAINT power_billing_accounts_billing_day_check
           CHECK (billing_day >= 1 AND billing_day <= 28);
+      END IF;
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'power_billing_accounts_auto_email_recipients_check'
+      ) THEN
+        ALTER TABLE #{@prefix}.power_billing_accounts
+          ADD CONSTRAINT power_billing_accounts_auto_email_recipients_check
+          CHECK (NOT auto_email_on_close OR COALESCE(array_length(recipient_emails, 1), 0) > 0);
       END IF;
     END $$;
     """)

@@ -369,12 +369,20 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
         {"PATCH", "/api/v1/power/topology/edges/#{id}"},
         {"DELETE", "/api/v1/power/topology/edges/#{id}"},
         {"POST", "/api/v1/power/accounts"},
+        {"PATCH", "/api/v1/power/accounts/#{id}"},
         {"POST", "/api/v1/power/billing-accounts"},
+        {"PATCH", "/api/v1/power/billing-accounts/#{id}"},
         {"POST", "/api/v1/power/billing-accounts/#{id}/periods/finalize"},
         {"POST", "/api/v1/power/billing-periods/#{id}/send"}
       ]
 
       for {method, path} <- mutation_requests do
+        assert %{route: route, pipe_through: pipe_through} =
+                 Phoenix.Router.route_info(Router, method, path, "host01.example.com")
+
+        refute route =~ "*"
+        assert pipe_through == [:api_key_auth, :rate_limit_api_user]
+
         assert run(method, path, "accounting.read").status == 403,
                "expected accounting.read to be refused #{method} #{path}"
 

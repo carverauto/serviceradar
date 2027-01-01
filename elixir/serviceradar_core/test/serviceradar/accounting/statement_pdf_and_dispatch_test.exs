@@ -239,80 +239,124 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
   end
 
   test "PowerService device_power_overview consumes APC pdu_phase, Vertiv kW/kVA units, rectifier/inverter/bypass, and propagates backend errors" do
-    readings = [
-      %{
-        metric_name: "lgpPwrInputVoltage",
-        value: 208.0,
-        unit: "V",
-        metadata: %{"power_subsystem" => "input", "power_phase" => "A", "power_unit" => "V"}
-      },
-      %{
-        metric_name: "lgpPwrRectifierState",
-        value: 1.0,
-        metadata: %{"power_subsystem" => "rectifier"}
-      },
-      %{
-        metric_name: "lgpPwrInverterState",
-        value: 1.0,
-        metadata: %{"power_subsystem" => "inverter"}
-      },
-      %{
-        metric_name: "lgpPwrBypassVoltage",
-        value: 207.5,
-        unit: "V",
-        metadata: %{"power_subsystem" => "bypass", "power_phase" => "A", "power_unit" => "V"}
-      },
-      %{
-        metric_name: "rPDU2PhaseStatusCurrent",
-        value: 10.0,
-        unit: "A",
-        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "A", "power_unit" => "A"}
-      },
-      %{
-        metric_name: "rPDU2PhaseStatusCurrent",
-        value: 10.0,
-        unit: "A",
-        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "B", "power_unit" => "A"}
-      },
-      %{
-        metric_name: "rPDU2PhaseStatusCurrent",
-        value: 13.0,
-        unit: "A",
-        metadata: %{"power_subsystem" => "pdu_phase", "power_phase" => "C", "power_unit" => "A"}
-      },
-      %{
-        metric_name: "lgpPwrOutputActivePowerKw",
-        value: 16.2,
-        unit: "kW",
-        metadata: %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kW"}
-      },
-      %{
-        metric_name: "lgpPwrOutputApparentPowerKva",
-        value: 18.0,
-        unit: "kVA",
-        metadata: %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kVA"}
-      },
-      %{
-        metric_name: "upsEstimatedChargeRemaining",
-        value: 100.0,
-        metadata: %{"power_subsystem" => "battery"}
-      },
-      %{
-        metric_name: "rPDU2DeviceStatusEnergy",
-        value: 1200.0,
-        scale: 0.1,
-        unit: "kWh",
-        metadata: %{
+    ts = ~U[2026-11-01 00:05:00Z]
+
+    cnpg_rows = [
+      [
+        "lgpPwrInputVoltage",
+        208.0,
+        "V",
+        %{"power_subsystem" => "input", "power_phase" => "A", "power_unit" => "V"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "lgpPwrRectifierState",
+        1.0,
+        "",
+        %{"power_subsystem" => "rectifier"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "lgpPwrInverterState",
+        1.0,
+        "",
+        %{"power_subsystem" => "inverter"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "lgpPwrBypassVoltage",
+        207.5,
+        "V",
+        %{"power_subsystem" => "bypass", "power_phase" => "A", "power_unit" => "V"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        10.0,
+        "A",
+        %{"power_subsystem" => "pdu_phase", "power_phase" => "A", "power_unit" => "A"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        10.0,
+        "A",
+        %{"power_subsystem" => "pdu_phase", "power_phase" => "B", "power_unit" => "A"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        13.0,
+        "A",
+        %{"power_subsystem" => "pdu_phase", "power_phase" => "C", "power_unit" => "A"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "lgpPwrOutputActivePowerKw",
+        16.2,
+        "kW",
+        %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kW"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "lgpPwrOutputApparentPowerKva",
+        18.0,
+        "kVA",
+        %{"power_subsystem" => "output", "power_phase" => "A", "power_unit" => "kVA"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "upsEstimatedChargeRemaining",
+        100.0,
+        "%",
+        %{"power_subsystem" => "battery"},
+        %{},
+        ts,
+        1.0
+      ],
+      [
+        "rPDU2DeviceStatusEnergy",
+        1200.0,
+        "kWh",
+        %{
           "power_subsystem" => "output",
           "power_phase" => "total",
           "power_unit" => "kWh",
           "data_type" => "counter"
-        }
-      }
+        },
+        %{},
+        ts,
+        0.1
+      ]
     ]
 
     assert {:ok, overview} =
-             PowerService.device_power_overview("ups-1.example.net", readings: readings)
+             PowerService.device_power_overview("ups-1.example.net",
+               backend: :cnpg,
+               cnpg_query_fn: fn sql, params ->
+                 assert sql =~ "metadata->>'telemetry_class' = 'power'"
+                 assert params == ["ups-1.example.net"]
+                 {:ok, %{rows: cnpg_rows}}
+               end
+             )
 
     assert length(overview.input_phases) == 1
     assert length(overview.bypass_phases) == 1
@@ -383,6 +427,297 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
                backend: :starrocks,
                starrocks_query_fn: fn _sql -> {:error, :starrocks_unavailable} end
              )
+  end
+
+  test "PowerService device_power_overview preserves multi-inlet meter identity across additive and intensive metrics and phase imbalance" do
+    now_ts = ~U[2026-11-01 00:05:00Z]
+    older_ts = ~U[2026-11-01 00:00:00Z]
+
+    rows = [
+      [
+        "measurementsInletSensorValue",
+        4000.0,
+        "W",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "W",
+          "oid_index" => "1.1.5",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        3000.0,
+        "W",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "W",
+          "oid_index" => "1.1.5",
+          "data_type" => "gauge"
+        },
+        %{},
+        older_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        8000.0,
+        "W",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "W",
+          "oid_index" => "1.2.5",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        208.0,
+        "V",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "V",
+          "oid_index" => "1.1.1",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        210.0,
+        "V",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "V",
+          "oid_index" => "1.2.1",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        10.0,
+        "A",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "A",
+          "oid_index" => "1.1.2",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        20.0,
+        "A",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "A",
+          "oid_index" => "1.2.2",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        4500.0,
+        "VA",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "VA",
+          "oid_index" => "1.1.6",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        8500.0,
+        "VA",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "VA",
+          "oid_index" => "1.2.6",
+          "data_type" => "gauge"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        100.0,
+        "kWh",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "kWh",
+          "oid_index" => "1.1.8",
+          "data_type" => "counter"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "measurementsInletSensorValue",
+        250.0,
+        "kWh",
+        %{
+          "power_vendor" => "raritan",
+          "power_subsystem" => "input",
+          "power_phase" => "total",
+          "power_unit" => "kWh",
+          "oid_index" => "1.2.8",
+          "data_type" => "counter"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        10.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "A",
+          "power_unit" => "A",
+          "oid_index" => "1.1"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        5.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "A",
+          "power_unit" => "A",
+          "oid_index" => "2.1"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        10.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "B",
+          "power_unit" => "A",
+          "oid_index" => "1.2"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        5.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "B",
+          "power_unit" => "A",
+          "oid_index" => "2.2"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        10.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "C",
+          "power_unit" => "A",
+          "oid_index" => "1.3"
+        },
+        %{},
+        now_ts,
+        1.0
+      ],
+      [
+        "rPDU2PhaseStatusCurrent",
+        14.0,
+        "A",
+        %{
+          "power_subsystem" => "pdu_phase",
+          "power_phase" => "C",
+          "power_unit" => "A",
+          "oid_index" => "2.3"
+        },
+        %{},
+        now_ts,
+        1.0
+      ]
+    ]
+
+    assert {:ok, overview} =
+             PowerService.device_power_overview("pdu-dual.example.net",
+               backend: :cnpg,
+               cnpg_query_fn: fn _sql, _params -> {:ok, %{rows: rows}} end
+             )
+
+    in_total = Enum.find(overview.input_phases, &(&1.phase == "total"))
+    assert in_total.power_kw == 12.0
+    assert in_total.power_w == 12_000.0
+    assert in_total.current_a == 30.0
+    assert in_total.voltage_v == 209.0
+    assert in_total.apparent_kva == 13.0
+    assert in_total.apparent_va == 13_000.0
+    assert in_total.energy_kwh == 350.0
+
+    out_a = Enum.find(overview.output_phases, &(&1.phase == "A"))
+    out_b = Enum.find(overview.output_phases, &(&1.phase == "B"))
+    out_c = Enum.find(overview.output_phases, &(&1.phase == "C"))
+    assert out_a.current_a == 15.0
+    assert out_b.current_a == 15.0
+    assert out_c.current_a == 24.0
+    assert overview.phase_imbalance_pct == 33.333
   end
 
   test "PowerService.finalize_period rejects reversed, unaligned, and future period windows" do
@@ -458,6 +793,63 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
       })
 
     assert valid_power_cs.valid?
+  end
+
+  test "BillingAccount and PowerBillingAccount enforce shared recipient_emails contract for auto_email_on_close" do
+    too_many = Enum.map(1..26, &"billing#{&1}@example.net")
+
+    for {auto_email, recipients} <- [
+          {true, []},
+          {true, ["invalid"]},
+          {true, ["bad\r\n@example.net"]},
+          {true, too_many},
+          {false, ["invalid"]},
+          {false, too_many}
+        ] do
+      traffic_cs =
+        Ash.Changeset.for_create(BillingAccount, :create, %{
+          name: "Traffic-Recip-#{System.unique_integer([:positive])}",
+          customer_name: "Example Transit",
+          auto_email_on_close: auto_email,
+          recipient_emails: recipients
+        })
+
+      refute traffic_cs.valid?,
+             "expected BillingAccount create with auto=#{auto_email} recipients=#{inspect(recipients)} to be invalid"
+
+      power_cs =
+        Ash.Changeset.for_create(PowerBillingAccount, :create, %{
+          name: "Power-Recip-#{System.unique_integer([:positive])}",
+          customer_name: "Example Colo",
+          scope_ref: "DC1-A1",
+          auto_email_on_close: auto_email,
+          recipient_emails: recipients
+        })
+
+      refute power_cs.valid?,
+             "expected PowerBillingAccount create with auto=#{auto_email} recipients=#{inspect(recipients)} to be invalid"
+    end
+
+    valid_traffic =
+      Ash.Changeset.for_create(BillingAccount, :create, %{
+        name: "Traffic-Valid-Auto",
+        customer_name: "Example Transit",
+        auto_email_on_close: true,
+        recipient_emails: ["billing@example.net", "noc@example.net"]
+      })
+
+    assert valid_traffic.valid?
+
+    valid_power =
+      Ash.Changeset.for_create(PowerBillingAccount, :create, %{
+        name: "Power-Valid-Auto",
+        customer_name: "Example Colo",
+        scope_ref: "DC1-A1",
+        auto_email_on_close: true,
+        recipient_emails: ["facilities@example.net"]
+      })
+
+    assert valid_power.valid?
   end
 
   test "PeriodCloseWorker uses ObanSupport and rejects removed legacy job payloads" do

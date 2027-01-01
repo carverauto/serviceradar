@@ -272,13 +272,19 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
         max_out = if out_floats == [], do: 0, else: round_non_neg(Enum.max(out_floats))
 
         total_in_bytes =
-          in_floats
-          |> Enum.reduce(0.0, fn bps, acc -> acc + bps * @bucket_seconds / 8.0 end)
+          float_buckets
+          |> Enum.reduce(0.0, fn b, acc ->
+            overlap_s = bucket_overlap_seconds(b.bucket_start, window_start, window_end)
+            acc + b.in_bps_f * overlap_s / 8.0
+          end)
           |> round_non_neg()
 
         total_out_bytes =
-          out_floats
-          |> Enum.reduce(0.0, fn bps, acc -> acc + bps * @bucket_seconds / 8.0 end)
+          float_buckets
+          |> Enum.reduce(0.0, fn b, acc ->
+            overlap_s = bucket_overlap_seconds(b.bucket_start, window_start, window_end)
+            acc + b.out_bps_f * overlap_s / 8.0
+          end)
           |> round_non_neg()
 
         overage_bps = max(0, p95_billable - commitment_bps)
@@ -324,8 +330,16 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   def aggregate_backbone(samples, opts \\ []) when is_list(samples) do
     method = Keyword.get(opts, :calculation_method, "max_in_out_5m")
     member_ports = opts |> Keyword.get(:member_ports, []) |> Enum.uniq()
+    window_start = Keyword.get(opts, :window_start)
+    window_end = Keyword.get(opts, :window_end)
 
-    {:ok, combined} = compute(samples, calculation_method: method, member_ports: member_ports)
+    compute_opts = [
+      calculation_method: method,
+      window_start: window_start,
+      window_end: window_end
+    ]
+
+    {:ok, combined} = compute(samples, Keyword.put(compute_opts, :member_ports, member_ports))
     last_combined = List.last(combined.series)
     latest_bucket_ts = last_combined && last_combined.bucket_start
 
@@ -333,7 +347,7 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
       samples
       |> Enum.group_by(& &1.port_key)
       |> Map.new(fn {port_key, port_samples} ->
-        {:ok, stats} = compute(port_samples, calculation_method: method, member_ports: [port_key])
+        {:ok, stats} = compute(port_samples, Keyword.put(compute_opts, :member_ports, [port_key]))
 
         latest_entry =
           if latest_bucket_ts do
@@ -1015,14 +1029,30 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   defp filter_window(samples, nil, nil), do: samples
 
   defp filter_window(samples, window_start, window_end) do
-    start_unix = if window_start, do: DateTime.to_unix(window_start, :second)
-    end_unix = if window_end, do: DateTime.to_unix(window_end, :second)
+    start_us = if window_start, do: DateTime.to_unix(window_start, :microsecond)
+    end_us = if window_end, do: DateTime.to_unix(window_end, :microsecond)
 
     Enum.filter(samples, fn s ->
-      after_start? = is_nil(start_unix) or s._unix >= start_unix
-      before_end? = is_nil(end_unix) or s._unix < end_unix
+      after_start? = is_nil(start_us) or s._unix_us >= start_us
+      before_end? = is_nil(end_us) or s._unix_us < end_us
       after_start? and before_end?
     end)
+  end
+
+  defp bucket_overlap_seconds(_bucket_ts, nil, nil), do: @bucket_seconds * 1.0
+
+  defp bucket_overlap_seconds(bucket_ts, window_start, window_end) do
+    bucket_start_us = bucket_ts * 1_000_000
+    bucket_end_us = (bucket_ts + @bucket_seconds) * 1_000_000
+
+    win_start_us =
+      if window_start, do: DateTime.to_unix(window_start, :microsecond), else: bucket_start_us
+
+    win_end_us =
+      if window_end, do: DateTime.to_unix(window_end, :microsecond), else: bucket_end_us
+
+    overlap_us = max(0, min(bucket_end_us, win_end_us) - max(bucket_start_us, win_start_us))
+    overlap_us / 1_000_000.0
   end
 
   defp build_port_buckets(samples, member_ports, member_filter?) do

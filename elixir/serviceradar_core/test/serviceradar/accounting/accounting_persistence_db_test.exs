@@ -760,6 +760,13 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
     assert Decimal.equal?(raritan_period.peak_kw, Decimal.from_float(12.0))
     assert Decimal.equal?(raritan_period.total_kwh, Decimal.from_float(1.0))
 
+    assert {:ok, raritan_overview} =
+             PowerService.device_power_overview("pdu-raritan-1.example.net", backend: :cnpg)
+
+    raritan_in_total = Enum.find(raritan_overview.input_phases, &(&1.phase == "total"))
+    assert raritan_in_total.power_kw == 12.0
+    assert raritan_in_total.power_w == 12_000.0
+
     # RBAC boundary: accounting.manage without accounting.statements.send cannot configure recipient_emails or auto_email_on_close
     manage_only_actor = %{
       id: Ecto.UUID.generate(),
@@ -813,18 +820,89 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
                  name: "Forbidden-Power-AutoEmail-#{System.unique_integer([:positive])}",
                  customer_name: "Example Colo",
                  scope_ref: "DC1-SEC",
+                 recipient_emails: ["external@example.net"],
                  auto_email_on_close: true
                },
                actor: manage_only_actor
              )
 
-    # Verify PowerTopologyEdge update CRUD round-trip
+    # PowerBillingAccount update CRUD, RBAC boundary on auto-email updates, and atomic recipient validation
+    assert {:ok, managed_power} =
+             PowerService.create_billing_account(
+               %{
+                 name: "Managed-Power-#{System.unique_integer([:positive])}",
+                 customer_name: "Example Colo",
+                 scope_ref: "DC1-UPD",
+                 target_device_uids: ["pdu-a.example.net"]
+               },
+               actor: manage_only_actor
+             )
+
+    assert {:ok, suspended_power} =
+             PowerService.update_billing_account(
+               managed_power,
+               %{status: "suspended", target_device_uids: ["pdu-a.example.net", "pdu-b.example.net"]},
+               actor: manage_only_actor
+             )
+
+    assert suspended_power.status == "suspended"
+    assert suspended_power.target_device_uids == ["pdu-a.example.net", "pdu-b.example.net"]
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             PowerService.update_billing_account(
+               suspended_power,
+               %{recipient_emails: ["external@example.net"], auto_email_on_close: true},
+               actor: manage_only_actor
+             )
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             PowerService.update_billing_account(
+               suspended_power,
+               %{auto_email_on_close: true},
+               actor: manage_and_send_actor
+             )
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             PowerService.update_billing_account(
+               suspended_power,
+               %{recipient_emails: ["not-an-email"], auto_email_on_close: true},
+               actor: manage_and_send_actor
+             )
+
+    assert {:ok, enabled_power} =
+             PowerService.update_billing_account(
+               suspended_power,
+               %{recipient_emails: ["facilities@example.net"], auto_email_on_close: true},
+               actor: manage_and_send_actor
+             )
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             PowerService.update_billing_account(
+               enabled_power,
+               %{recipient_emails: []},
+               actor: manage_and_send_actor
+             )
+
+    assert {:ok, disabled_power} =
+             PowerService.update_billing_account(
+               enabled_power,
+               %{auto_email_on_close: false, recipient_emails: []},
+               actor: manage_and_send_actor
+             )
+
+    refute disabled_power.auto_email_on_close
+    assert disabled_power.recipient_emails == []
+
+    # Verify PowerTopologyEdge update CRUD round-trip and NULL-safe (source, target, phase, feed) uniqueness
+    src_uid = "ups-db-#{System.unique_integer([:positive])}"
+    tgt_uid = "pdu-db-#{System.unique_integer([:positive])}"
+
     {:ok, edge} =
       PowerService.create_topology_edge(
         %{
-          source_uid: "ups-db-#{System.unique_integer([:positive])}",
+          source_uid: src_uid,
           source_kind: "ups",
-          target_uid: "pdu-db-#{System.unique_integer([:positive])}",
+          target_uid: tgt_uid,
           target_kind: "pdu",
           phase: "A",
           rated_kw: Decimal.new("15.0")
@@ -841,6 +919,47 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
 
     assert Decimal.equal?(updated_edge.rated_kw, Decimal.new("25.0"))
     assert updated_edge.feed == "Feed-A"
+
+    assert {:ok, _feed_b_edge} =
+             PowerService.create_topology_edge(
+               %{
+                 source_uid: src_uid,
+                 source_kind: "ups",
+                 target_uid: tgt_uid,
+                 target_kind: "pdu",
+                 phase: "A",
+                 feed: "Feed-B",
+                 rated_kw: Decimal.new("25.0")
+               },
+               actor: actor
+             )
+
+    unphased_src = "ups-unphased-#{System.unique_integer([:positive])}"
+    unphased_tgt = "pdu-unphased-#{System.unique_integer([:positive])}"
+
+    assert {:ok, _unphased_edge} =
+             PowerService.create_topology_edge(
+               %{
+                 source_uid: unphased_src,
+                 source_kind: "ups",
+                 target_uid: unphased_tgt,
+                 target_kind: "pdu",
+                 rated_kw: Decimal.new("10.0")
+               },
+               actor: actor
+             )
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             PowerService.create_topology_edge(
+               %{
+                 source_uid: unphased_src,
+                 source_kind: "ups",
+                 target_uid: unphased_tgt,
+                 target_kind: "pdu",
+                 rated_kw: Decimal.new("10.0")
+               },
+               actor: actor
+             )
 
     # PeriodCloseWorker.run_sweep propagates Oban enqueue failures when matching active accounts exist
     assert {:error, :oban_unavailable} =

@@ -375,6 +375,66 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
     assert agg.combined.avg_in_bps == 2_250
   end
 
+  test "transfer totals weight partial boundary buckets by requested window overlap for combined and per-link series" do
+    window_start = ~U[2026-11-01 10:02:00Z]
+    window_end = ~U[2026-11-01 10:07:00Z]
+
+    samples = [
+      %{
+        timestamp: ~U[2026-11-01 10:03:00Z],
+        port_key: "core-a:et1",
+        in_bps: 6_000_000,
+        out_bps: 3_000_000
+      },
+      %{
+        timestamp: ~U[2026-11-01 10:03:00Z],
+        port_key: "core-b:et1",
+        in_bps: 2_000_000,
+        out_bps: 1_000_000
+      },
+      %{
+        timestamp: ~U[2026-11-01 10:06:00Z],
+        port_key: "core-a:et1",
+        in_bps: 6_000_000,
+        out_bps: 3_000_000
+      },
+      %{
+        timestamp: ~U[2026-11-01 10:06:00Z],
+        port_key: "core-b:et1",
+        in_bps: 2_000_000,
+        out_bps: 1_000_000
+      }
+    ]
+
+    assert {:ok, calc} =
+             PercentileCalculator.compute(samples,
+               member_ports: ["core-a:et1", "core-b:et1"],
+               window_start: window_start,
+               window_end: window_end
+             )
+
+    assert calc.observed_bucket_count == 2
+    assert calc.total_in_bytes == 300_000_000
+    assert calc.total_out_bytes == 150_000_000
+
+    agg =
+      PercentileCalculator.aggregate_backbone(samples,
+        member_ports: ["core-a:et1", "core-b:et1"],
+        window_start: window_start,
+        window_end: window_end
+      )
+
+    assert agg.combined.total_in_bytes == 300_000_000
+    assert agg.combined.total_out_bytes == 150_000_000
+
+    link_a = Enum.find(agg.links, &(&1.port_key == "core-a:et1"))
+    link_b = Enum.find(agg.links, &(&1.port_key == "core-b:et1"))
+    assert link_a.total_in_bytes == 225_000_000
+    assert link_a.total_out_bytes == 112_500_000
+    assert link_b.total_in_bytes == 75_000_000
+    assert link_b.total_out_bytes == 37_500_000
+  end
+
   test "phase_imbalance_pct computes exact 3-phase deviation" do
     assert PercentileCalculator.phase_imbalance_pct([10.0, 10.0, 10.0]) == 0.0
     assert PercentileCalculator.phase_imbalance_pct([10.0, 10.0, 13.0]) == 18.182

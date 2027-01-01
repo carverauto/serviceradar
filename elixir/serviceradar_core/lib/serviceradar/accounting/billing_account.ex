@@ -9,6 +9,7 @@ defmodule ServiceRadar.Accounting.BillingAccount do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Accounting.Policies.ChangesAutoEmailConfig
+  alias ServiceRadar.Accounting.Validations.AutoEmailRecipients
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "accounting.view"}
@@ -36,6 +37,10 @@ defmodule ServiceRadar.Accounting.BillingAccount do
       check_constraint :commitment_bps,
         name: "billing_accounts_commitment_bps_check",
         message: "must be non-negative"
+
+      check_constraint :recipient_emails,
+        name: "billing_accounts_auto_email_recipients_check",
+        message: "must include at least one valid email when auto_email_on_close is enabled"
     end
   end
 
@@ -66,6 +71,8 @@ defmodule ServiceRadar.Accounting.BillingAccount do
         :status,
         :metadata
       ]
+
+      validate {AutoEmailRecipients, []}
     end
 
     update :update do
@@ -84,6 +91,8 @@ defmodule ServiceRadar.Accounting.BillingAccount do
         :status,
         :metadata
       ]
+
+      validate {AutoEmailRecipients, []}
     end
   end
 

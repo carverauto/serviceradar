@@ -10,6 +10,7 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.Accounting.Policies.ChangesAutoEmailConfig
+  alias ServiceRadar.Accounting.Validations.AutoEmailRecipients
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "accounting.view"}
@@ -33,6 +34,10 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
       check_constraint :billing_day,
         name: "power_billing_accounts_billing_day_check",
         message: "must be between 1 and 28"
+
+      check_constraint :recipient_emails,
+        name: "power_billing_accounts_auto_email_recipients_check",
+        message: "must include at least one valid email when auto_email_on_close is enabled"
     end
   end
 
@@ -60,6 +65,8 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
         :status,
         :metadata
       ]
+
+      validate {AutoEmailRecipients, []}
     end
 
     update :update do
@@ -79,6 +86,8 @@ defmodule ServiceRadar.Accounting.PowerBillingAccount do
         :status,
         :metadata
       ]
+
+      validate {AutoEmailRecipients, []}
     end
   end
 
