@@ -1464,7 +1464,7 @@ pub fn alloc_promoted_buf(cap: usize) -> BytesMut {
 }
 
 pub(crate) fn init_buf_pool(buf_cap: usize, max_in_flight: usize) -> Vec<BytesMut> {
-    let pool_len = max_in_flight + 1;
+    let pool_len = max_in_flight + 2;
     let mut pool = Vec::with_capacity(pool_len);
     for _ in 0..pool_len {
         pool.push(alloc_promoted_buf(buf_cap));

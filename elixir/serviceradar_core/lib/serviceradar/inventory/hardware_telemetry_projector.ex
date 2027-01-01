@@ -52,6 +52,10 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
   @oid_cisco_sensor_precision "1.3.6.1.4.1.9.9.91.1.1.1.1.3"
   @oid_cisco_sensor_value "1.3.6.1.4.1.9.9.91.1.1.1.1.4"
   @oid_cisco_sensor_status "1.3.6.1.4.1.9.9.91.1.1.1.1.5"
+  @oid_cisco_sensor_thr_severity "1.3.6.1.4.1.9.9.91.1.2.1.1.2"
+  @oid_cisco_sensor_thr_relation "1.3.6.1.4.1.9.9.91.1.2.1.1.3"
+  @oid_cisco_sensor_thr_value "1.3.6.1.4.1.9.9.91.1.2.1.1.4"
+  @oid_cisco_sensor_thr_eval "1.3.6.1.4.1.9.9.91.1.2.1.1.5"
 
   # JUNIPER-DOM-MIB (jnxDomCurrentTable)
   @oid_jnx_rx_power "1.3.6.1.4.1.2636.3.60.1.1.1.1.5"
@@ -369,6 +373,13 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           val = parse_float(meta["raw_value"]) || parse_float(row[:value])
 
           if is_binary(idx) and idx != "" and is_number(val) do
+            thresholds = %{
+              low_warn: parse_float(m["low_warn"]),
+              low_alarm: parse_float(m["low_alarm"]),
+              high_warn: parse_float(m["high_warn"]),
+              high_alarm: parse_float(m["high_alarm"])
+            }
+
             sensor = %{
               device_uid: device_uid,
               sensor_index: idx,
@@ -377,7 +388,17 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
               sensor_class: blank_to_nil(m["sensor_class"]) || "other",
               value: val,
               unit: blank_to_nil(m["unit"]),
-              status: normalize_sensor_status(m["status"]),
+              status:
+                evaluate_sensor_status(
+                  normalize_sensor_status(m["status"]),
+                  val,
+                  thresholds,
+                  {false, false}
+                ),
+              low_warn: thresholds.low_warn,
+              low_alarm: thresholds.low_alarm,
+              high_warn: thresholds.high_warn,
+              high_alarm: thresholds.high_alarm,
               source: blank_to_nil(m["source"]) || "snmp",
               last_observed_at: ts
             }
@@ -388,6 +409,33 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
           end
         else
           case match_sensor_oid(oid) do
+            {:threshold, field, sensor_idx, thr_idx} ->
+              raw_val = raw_string(meta, row[:value])
+
+              base_sensor = %{
+                device_uid: device_uid,
+                sensor_index: sensor_idx,
+                scale: 9,
+                precision: 0,
+                status: "unknown",
+                thresholds: %{},
+                last_observed_at: ts
+              }
+
+              updated =
+                Map.update(
+                  s_acc,
+                  {device_uid, sensor_idx},
+                  put_sensor_threshold_field(base_sensor, thr_idx, field, raw_val),
+                  fn existing ->
+                    existing
+                    |> put_sensor_threshold_field(thr_idx, field, raw_val)
+                    |> Map.put(:last_observed_at, later_dt(existing.last_observed_at, ts))
+                  end
+                )
+
+              {updated, e_acc}
+
             {field, idx} ->
               raw_val = raw_string(meta, row[:value])
 
@@ -402,6 +450,7 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                       scale: 9,
                       precision: 0,
                       status: "unknown",
+                      thresholds: %{},
                       last_observed_at: ts
                     },
                     field,
@@ -435,6 +484,9 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
             prec = parse_int(s[:precision]) || 0
             {class, default_unit} = sensor_class_from_code(parse_int(s[:type]))
             unit = blank_to_nil(s[:unit]) || default_unit
+            val = scale_entity_sensor(raw, scale, prec)
+            {thresholds, eval_flags} = resolve_cisco_sensor_thresholds(s[:thresholds] || %{}, scale, prec)
+            base_status = sensor_status_from_code(parse_int(s[:status]))
 
             [
               %{
@@ -443,9 +495,13 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
                 entity_index: s.sensor_index,
                 name: "sensor-#{s.sensor_index}",
                 sensor_class: class,
-                value: scale_entity_sensor(raw, scale, prec),
+                value: val,
                 unit: blank_to_nil(unit),
-                status: sensor_status_from_code(parse_int(s[:status])),
+                status: evaluate_sensor_status(base_status, val, thresholds, eval_flags),
+                low_warn: thresholds.low_warn,
+                low_alarm: thresholds.low_alarm,
+                high_warn: thresholds.high_warn,
+                high_alarm: thresholds.high_alarm,
                 source: "snmp",
                 last_observed_at: s.last_observed_at
               }
@@ -456,7 +512,86 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
     Enum.uniq_by(snmp_sensors ++ Enum.reverse(env_list), &{&1.device_uid, &1.sensor_index})
   end
 
+  defp put_sensor_threshold_field(sensor, thr_idx, field, raw_val) do
+    thresholds = Map.get(sensor, :thresholds, %{})
+    updated_thr = thresholds |> Map.get(thr_idx, %{}) |> Map.put(field, raw_val)
+    Map.put(sensor, :thresholds, Map.put(thresholds, thr_idx, updated_thr))
+  end
+
+  defp resolve_cisco_sensor_thresholds(thresholds_map, scale, prec) do
+    init = {%{low_warn: nil, low_alarm: nil, high_warn: nil, high_alarm: nil}, {false, false}}
+
+    Enum.reduce(Map.values(thresholds_map), init, fn thr, {acc, {eval_alert, eval_warn}} ->
+      severity = parse_int(thr[:severity])
+      relation = parse_int(thr[:relation])
+      eval_code = parse_int(thr[:evaluation])
+      is_alarm = severity in [20, 30]
+      is_warn = severity == 10
+
+      eval_alert = eval_alert or (eval_code == 1 and is_alarm)
+      eval_warn = eval_warn or (eval_code == 1 and is_warn)
+
+      acc =
+        case parse_float(thr[:raw_value]) do
+          nil ->
+            acc
+
+          raw_v ->
+            scaled = scale_entity_sensor(raw_v, scale, prec)
+            is_low = relation in [1, 2]
+            is_high = relation in [3, 4]
+
+            cond do
+              is_low and is_warn ->
+                Map.update!(acc, :low_warn, &tighter_low(&1, scaled))
+
+              is_low and is_alarm ->
+                Map.update!(acc, :low_alarm, &tighter_low(&1, scaled))
+
+              is_high and is_warn ->
+                Map.update!(acc, :high_warn, &tighter_high(&1, scaled))
+
+              is_high and is_alarm ->
+                Map.update!(acc, :high_alarm, &tighter_high(&1, scaled))
+
+              true ->
+                acc
+            end
+        end
+
+      {acc, {eval_alert, eval_warn}}
+    end)
+  end
+
+  defp tighter_low(nil, v), do: v
+  defp tighter_low(cur, v), do: max(cur, v)
+
+  defp tighter_high(nil, v), do: v
+  defp tighter_high(cur, v), do: min(cur, v)
+
+  defp evaluate_sensor_status(base_status, val, thresholds, {eval_alert, eval_warn}) do
+    alarm_breach? =
+      base_status == "alert" or eval_alert or
+        (is_number(thresholds.high_alarm) and val >= thresholds.high_alarm) or
+        (is_number(thresholds.low_alarm) and val <= thresholds.low_alarm)
+
+    warn_breach? =
+      base_status == "warning" or eval_warn or
+        (is_number(thresholds.high_warn) and val >= thresholds.high_warn) or
+        (is_number(thresholds.low_warn) and val <= thresholds.low_warn)
+
+    cond do
+      alarm_breach? -> "alert"
+      warn_breach? -> "warning"
+      true -> base_status
+    end
+  end
+
   defp match_sensor_oid(oid) do
+    match_sensor_value_oid(oid) || match_sensor_threshold_oid(oid)
+  end
+
+  defp match_sensor_value_oid(oid) do
     Enum.find_value(
       [
         {@oid_sensor_type, :type},
@@ -475,6 +610,26 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjector do
         case oid_suffix(oid, prefix) do
           nil -> nil
           idx -> {field, idx}
+        end
+      end
+    )
+  end
+
+  defp match_sensor_threshold_oid(oid) do
+    Enum.find_value(
+      [
+        {@oid_cisco_sensor_thr_severity, :severity},
+        {@oid_cisco_sensor_thr_relation, :relation},
+        {@oid_cisco_sensor_thr_value, :raw_value},
+        {@oid_cisco_sensor_thr_eval, :evaluation}
+      ],
+      fn {prefix, field} ->
+        with suffix when is_binary(suffix) <- oid_suffix(oid, prefix),
+             [sensor_idx, thr_idx] when sensor_idx != "" and thr_idx != "" <-
+               String.split(suffix, ".", parts: 2) do
+          {:threshold, field, sensor_idx, thr_idx}
+        else
+          _ -> nil
         end
       end
     )

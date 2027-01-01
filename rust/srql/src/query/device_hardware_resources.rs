@@ -139,8 +139,18 @@ fn apply_ordering<'a>(
                 }
             };
         }
+        macro_rules! by_nullable {
+            ($col:expr) => {
+                match (clause.direction, applied) {
+                    (OrderDirection::Asc, false) => query.order($col.asc().nulls_last()),
+                    (OrderDirection::Desc, false) => query.order($col.desc().nulls_last()),
+                    (OrderDirection::Asc, true) => query.then_order_by($col.asc().nulls_last()),
+                    (OrderDirection::Desc, true) => query.then_order_by($col.desc().nulls_last()),
+                }
+            };
+        }
         query = match clause.field.as_str() {
-            "utilization_pct" => by!(col_utilization_pct),
+            "utilization_pct" => by_nullable!(col_utilization_pct),
             "category" => by!(col_category),
             "name" => by!(col_name),
             "status" => by!(col_status),
@@ -154,4 +164,32 @@ fn apply_ordering<'a>(
             .then_order_by(col_name.asc());
     }
     query
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{parser::parse, query::build_query_plan};
+
+    #[test]
+    fn explicit_desc_utilization_sort_places_nulls_last() {
+        let config = crate::config::AppConfig::embedded("postgres://localhost/sr".into());
+        let query = "in:device_hardware_resources sort:utilization_pct:desc limit:10";
+        let req = crate::query::QueryRequest {
+            query: query.into(),
+            limit: None,
+            cursor: None,
+            direction: crate::query::QueryDirection::Next,
+            mode: None,
+            permitted_signals: None,
+        };
+        let plan = build_query_plan(&config, &req, parse(query).unwrap()).unwrap();
+        let (sql, _) = to_sql_and_params(&plan).unwrap();
+        assert!(
+            sql.contains(
+                r#"ORDER BY "device_hardware_resources"."utilization_pct" DESC NULLS LAST"#
+            ),
+            "{sql}"
+        );
+    }
 }

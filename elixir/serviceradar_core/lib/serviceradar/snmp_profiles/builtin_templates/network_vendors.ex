@@ -56,6 +56,34 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors do
                 data_type: "gauge",
                 scale: 1.0,
                 delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.2",
+                name: "entSensorThresholdSeverity",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.3",
+                name: "entSensorThresholdRelation",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.4",
+                name: "entSensorThresholdValue",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.5",
+                name: "entSensorThresholdEvaluation",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
               }
             ],
             &walk/1

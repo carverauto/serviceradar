@@ -66,11 +66,15 @@ const (
 	OIDHrStorageUsed            = "1.3.6.1.2.1.25.2.3.1.6"
 
 	// CISCO-ENTITY-SENSOR-MIB
-	OIDCiscoEntSensorType      = "1.3.6.1.4.1.9.9.91.1.1.1.1.1"
-	OIDCiscoEntSensorScale     = "1.3.6.1.4.1.9.9.91.1.1.1.1.2"
-	OIDCiscoEntSensorPrecision = "1.3.6.1.4.1.9.9.91.1.1.1.1.3"
-	OIDCiscoEntSensorValue     = "1.3.6.1.4.1.9.9.91.1.1.1.1.4"
-	OIDCiscoEntSensorStatus    = "1.3.6.1.4.1.9.9.91.1.1.1.1.5"
+	OIDCiscoEntSensorType                = "1.3.6.1.4.1.9.9.91.1.1.1.1.1"
+	OIDCiscoEntSensorScale               = "1.3.6.1.4.1.9.9.91.1.1.1.1.2"
+	OIDCiscoEntSensorPrecision           = "1.3.6.1.4.1.9.9.91.1.1.1.1.3"
+	OIDCiscoEntSensorValue               = "1.3.6.1.4.1.9.9.91.1.1.1.1.4"
+	OIDCiscoEntSensorStatus              = "1.3.6.1.4.1.9.9.91.1.1.1.1.5"
+	OIDCiscoEntSensorThresholdSeverity   = "1.3.6.1.4.1.9.9.91.1.2.1.1.2"
+	OIDCiscoEntSensorThresholdRelation   = "1.3.6.1.4.1.9.9.91.1.2.1.1.3"
+	OIDCiscoEntSensorThresholdValue      = "1.3.6.1.4.1.9.9.91.1.2.1.1.4"
+	OIDCiscoEntSensorThresholdEvaluation = "1.3.6.1.4.1.9.9.91.1.2.1.1.5"
 
 	// JUNIPER-DOM-MIB (jnxDomCurrentTable)
 	OIDJnxDomRxPower     = "1.3.6.1.4.1.2636.3.60.1.1.1.1.5"
@@ -93,7 +97,6 @@ const (
 	OIDAristaHWUtilForwardingElement = "1.3.6.1.4.1.30065.3.22.1.1.1.3"
 	OIDAristaHWUtilInUse             = "1.3.6.1.4.1.30065.3.22.1.1.1.4"
 	OIDAristaHWUtilFree              = "1.3.6.1.4.1.30065.3.22.1.1.1.5"
-	OIDAristaHWUtilCommitted         = "1.3.6.1.4.1.30065.3.22.1.1.1.6"
 	OIDAristaHWUtilMax               = "1.3.6.1.4.1.30065.3.22.1.1.1.7"
 )
 
@@ -116,14 +119,22 @@ type HardwareEntitySnapshot struct {
 // HardwareSensorSample models an ENTITY-SENSOR-MIB or vendor sensor reading
 // destined for NATS JetStream (never direct DB writes).
 type HardwareSensorSample struct {
-	SensorIndex string  `json:"sensor_index"`
-	EntityIndex string  `json:"entity_index,omitempty"`
-	IfIndex     int     `json:"if_index,omitempty"`
-	Name        string  `json:"name"`
-	SensorClass string  `json:"sensor_class"`
-	Value       float64 `json:"value"`
-	Unit        string  `json:"unit"`
-	Status      string  `json:"status"`
+	SensorIndex  string  `json:"sensor_index"`
+	EntityIndex  string  `json:"entity_index,omitempty"`
+	IfIndex      int     `json:"if_index,omitempty"`
+	Name         string  `json:"name"`
+	SensorClass  string  `json:"sensor_class"`
+	Value        float64 `json:"value"`
+	Unit         string  `json:"unit"`
+	Status       string  `json:"status"`
+	LowWarn      float64 `json:"low_warn,omitempty"`
+	HasLowWarn   bool    `json:"has_low_warn,omitempty"`
+	LowAlarm     float64 `json:"low_alarm,omitempty"`
+	HasLowAlarm  bool    `json:"has_low_alarm,omitempty"`
+	HighWarn     float64 `json:"high_warn,omitempty"`
+	HasHighWarn  bool    `json:"has_high_warn,omitempty"`
+	HighAlarm    float64 `json:"high_alarm,omitempty"`
+	HasHighAlarm bool    `json:"has_high_alarm,omitempty"`
 }
 
 // OpticalDOMSample models a transceiver optical reading destined for NATS JetStream.
@@ -351,14 +362,22 @@ func ParseEntitySensorTable(
 	entities map[string]HardwareEntitySnapshot,
 	entityToIfIndex map[string]int,
 ) []HardwareSensorSample {
+	type rawThreshold struct {
+		severity   int
+		relation   int
+		rawValue   float64
+		hasValue   bool
+		evaluation int
+	}
 	type rawSensor struct {
-		typeCode  int
-		scaleCode int
-		precision int
-		rawValue  float64
-		hasValue  bool
-		status    string
-		unit      string
+		typeCode   int
+		scaleCode  int
+		precision  int
+		rawValue   float64
+		hasValue   bool
+		status     string
+		unit       string
+		thresholds map[string]*rawThreshold
 	}
 	raw := make(map[string]*rawSensor)
 	ensure := func(idx string) *rawSensor {
@@ -368,6 +387,22 @@ func ParseEntitySensorTable(
 			raw[idx] = s
 		}
 		return s
+	}
+	ensureThreshold := func(suffix string) *rawThreshold {
+		sensorIdx, thrIdx, ok := strings.Cut(suffix, ".")
+		if !ok || sensorIdx == "" || thrIdx == "" {
+			return nil
+		}
+		s := ensure(sensorIdx)
+		if s.thresholds == nil {
+			s.thresholds = make(map[string]*rawThreshold)
+		}
+		t, exists := s.thresholds[thrIdx]
+		if !exists {
+			t = &rawThreshold{}
+			s.thresholds[thrIdx] = t
+		}
+		return t
 	}
 
 	for _, e := range entries {
@@ -403,6 +438,25 @@ func ParseEntitySensorTable(
 			ensure(oidSuffix(oid, OIDCiscoEntSensorStatus)).status = sensorStatusFromCode(parseIntDefault(e.Value, 0))
 		case hasOIDPrefix(oid, OIDEntPhySensorUnitsDisplay):
 			ensure(oidSuffix(oid, OIDEntPhySensorUnitsDisplay)).unit = strings.TrimSpace(e.Value)
+		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdSeverity):
+			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdSeverity)); t != nil {
+				t.severity = parseIntDefault(e.Value, 0)
+			}
+		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdRelation):
+			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdRelation)); t != nil {
+				t.relation = parseIntDefault(e.Value, 0)
+			}
+		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdValue):
+			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdValue)); t != nil {
+				if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
+					t.rawValue = v
+					t.hasValue = true
+				}
+			}
+		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdEvaluation):
+			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdEvaluation)); t != nil {
+				t.evaluation = parseIntDefault(e.Value, 0)
+			}
 		}
 	}
 
@@ -428,18 +482,76 @@ func ParseEntitySensorTable(
 			name = ent.Name
 		}
 		ifIdx, _ := ResolveEntityInterfaceIndex(idx, entities, entityToIfIndex)
-		samples = append(samples, HardwareSensorSample{
+		val := ScaleEntitySensorValue(r.rawValue, r.scaleCode, r.precision)
+		sample := HardwareSensorSample{
 			SensorIndex: idx,
 			EntityIndex: idx,
 			IfIndex:     ifIdx,
 			Name:        name,
 			SensorClass: class,
-			Value:       ScaleEntitySensorValue(r.rawValue, r.scaleCode, r.precision),
+			Value:       val,
 			Unit:        unit,
 			Status:      r.status,
-		})
+		}
+		evalAlert := false
+		evalWarn := false
+		for _, thr := range r.thresholds {
+			isAlarm := thr.severity == 20 || thr.severity == 30
+			isWarn := thr.severity == 10
+			if thr.evaluation == 1 {
+				if isAlarm {
+					evalAlert = true
+				} else if isWarn {
+					evalWarn = true
+				}
+			}
+			if !thr.hasValue {
+				continue
+			}
+			scaled := ScaleEntitySensorValue(thr.rawValue, r.scaleCode, r.precision)
+			isLow := thr.relation == 1 || thr.relation == 2
+			isHigh := thr.relation == 3 || thr.relation == 4
+			switch {
+			case isLow && isWarn:
+				if !sample.HasLowWarn || scaled > sample.LowWarn {
+					sample.LowWarn = scaled
+					sample.HasLowWarn = true
+				}
+			case isLow && isAlarm:
+				if !sample.HasLowAlarm || scaled > sample.LowAlarm {
+					sample.LowAlarm = scaled
+					sample.HasLowAlarm = true
+				}
+			case isHigh && isWarn:
+				if !sample.HasHighWarn || scaled < sample.HighWarn {
+					sample.HighWarn = scaled
+					sample.HasHighWarn = true
+				}
+			case isHigh && isAlarm:
+				if !sample.HasHighAlarm || scaled < sample.HighAlarm {
+					sample.HighAlarm = scaled
+					sample.HasHighAlarm = true
+				}
+			}
+		}
+		sample.Status = evaluateSensorStatus(sample, evalAlert, evalWarn)
+		samples = append(samples, sample)
 	}
 	return samples
+}
+
+func evaluateSensorStatus(s HardwareSensorSample, evalAlert, evalWarn bool) string {
+	if s.Status == "alert" || evalAlert ||
+		(s.HasHighAlarm && s.Value >= s.HighAlarm) ||
+		(s.HasLowAlarm && s.Value <= s.LowAlarm) {
+		return "alert"
+	}
+	if s.Status == "warning" || evalWarn ||
+		(s.HasHighWarn && s.Value >= s.HighWarn) ||
+		(s.HasLowWarn && s.Value <= s.LowWarn) {
+		return "warning"
+	}
+	return s.Status
 }
 
 // ParseJuniperDOMTable parses JUNIPER-DOM-MIB (jnxDomCurrentTable) walk entries.
@@ -609,7 +721,6 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 		forwardingElement string
 		inUse             float64
 		free              float64
-		committed         float64
 		maxEntries        float64
 		hasInUse          bool
 		hasFree           bool
@@ -646,10 +757,6 @@ func ParseAristaHardwareUtilTable(entries []SNMPWalkEntry) []HardwareResourceSam
 				row := ensure(oidSuffix(oid, OIDAristaHWUtilFree))
 				row.free = v
 				row.hasFree = true
-			}
-		case hasOIDPrefix(oid, OIDAristaHWUtilCommitted):
-			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				ensure(oidSuffix(oid, OIDAristaHWUtilCommitted)).committed = v
 			}
 		case hasOIDPrefix(oid, OIDAristaHWUtilMax):
 			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
@@ -824,6 +931,18 @@ func BuildSensorJetStreamEnvelopes(deviceUID string, samples []HardwareSensorSam
 		}
 		if s.IfIndex > 0 {
 			tags["if_index"] = strconv.Itoa(s.IfIndex)
+		}
+		if s.HasLowWarn {
+			tags["low_warn"] = strconv.FormatFloat(s.LowWarn, 'f', -1, 64)
+		}
+		if s.HasLowAlarm {
+			tags["low_alarm"] = strconv.FormatFloat(s.LowAlarm, 'f', -1, 64)
+		}
+		if s.HasHighWarn {
+			tags["high_warn"] = strconv.FormatFloat(s.HighWarn, 'f', -1, 64)
+		}
+		if s.HasHighAlarm {
+			tags["high_alarm"] = strconv.FormatFloat(s.HighAlarm, 'f', -1, 64)
 		}
 		metricName := "hardware.sensor.value"
 		switch s.SensorClass {
@@ -1012,6 +1131,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 
 	sensorEntries := walk("1.3.6.1.2.1.99.1.1.1")
 	sensorEntries = append(sensorEntries, walk("1.3.6.1.4.1.9.9.91.1.1.1.1")...)
+	sensorEntries = append(sensorEntries, walk("1.3.6.1.4.1.9.9.91.1.2.1.1")...)
 	sensors := ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 
 	domSamples := ParseJuniperDOMTable(walk("1.3.6.1.4.1.2636.3.60.1.1.1.1"))

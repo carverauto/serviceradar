@@ -233,17 +233,27 @@ fn apply_ordering<'a>(
                 }
             };
         }
+        macro_rules! by_nullable {
+            ($col:expr) => {
+                match (clause.direction, applied) {
+                    (OrderDirection::Asc, false) => query.order($col.asc().nulls_last()),
+                    (OrderDirection::Desc, false) => query.order($col.desc().nulls_last()),
+                    (OrderDirection::Asc, true) => query.then_order_by($col.asc().nulls_last()),
+                    (OrderDirection::Desc, true) => query.then_order_by($col.desc().nulls_last()),
+                }
+            };
+        }
         query = match clause.field.as_str() {
-            "rx_margin_db" => by!(col_rx_margin_db),
-            "tx_margin_db" => by!(col_tx_margin_db),
-            "rx_power_dbm" => by!(col_rx_power_dbm),
-            "tx_power_dbm" => by!(col_tx_power_dbm),
-            "temp_c" => by!(col_temp_c),
-            "bias_ma" => by!(col_bias_ma),
+            "rx_margin_db" => by_nullable!(col_rx_margin_db),
+            "tx_margin_db" => by_nullable!(col_tx_margin_db),
+            "rx_power_dbm" => by_nullable!(col_rx_power_dbm),
+            "tx_power_dbm" => by_nullable!(col_tx_power_dbm),
+            "temp_c" => by_nullable!(col_temp_c),
+            "bias_ma" => by_nullable!(col_bias_ma),
             "health" => by!(col_health),
             "if_name" => by!(col_if_name),
             "device_uid" | "device_id" => by!(col_device_uid),
-            "last_observed_at" => by!(col_last_observed_at),
+            "last_observed_at" => by_nullable!(col_last_observed_at),
             _ => continue,
         };
         applied = true;
@@ -281,5 +291,36 @@ mod tests {
         assert!(sql.contains(r#""rx_margin_db" <= $1"#), "{sql}");
         assert!(sql.contains(r#"ORDER BY "device_transceivers"."rx_margin_db" ASC"#), "{sql}");
         assert!(matches!(params[0], BindParam::Float(v) if (v - 3.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn explicit_desc_numeric_sorts_place_nulls_last() {
+        let config = crate::config::AppConfig::embedded("postgres://localhost/sr".into());
+        for field in [
+            "rx_margin_db",
+            "tx_margin_db",
+            "rx_power_dbm",
+            "tx_power_dbm",
+            "temp_c",
+            "bias_ma",
+        ] {
+            let query = format!("in:transceivers sort:{field}:desc limit:10");
+            let req = crate::query::QueryRequest {
+                query: query.clone(),
+                limit: None,
+                cursor: None,
+                direction: crate::query::QueryDirection::Next,
+                mode: None,
+                permitted_signals: None,
+            };
+            let plan = build_query_plan(&config, &req, parse(&query).unwrap()).unwrap();
+            let (sql, _) = to_sql_and_params(&plan).unwrap();
+            assert!(
+                sql.contains(&format!(
+                    r#"ORDER BY "device_transceivers"."{field}" DESC NULLS LAST"#
+                )),
+                "{sql}"
+            );
+        }
     }
 }

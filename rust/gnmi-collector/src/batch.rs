@@ -526,6 +526,15 @@ impl BatchBuilder {
         Ok(count)
     }
 
+    /// Returns whether any transceiver series points are buffered in the arena.
+    #[inline]
+    pub(crate) fn has_optical_metrics(&self) -> bool {
+        self.metric_bytes
+            .iter()
+            .enumerate()
+            .any(|(idx, &size)| size != 0 && MetricId::ALL[idx].def().name.starts_with("gnmi.transceiver."))
+    }
+
     /// A mixed OpenConfig notification must stay atomic on the writer route.
     /// Only its transceiver series belong on the DOM subscription.
     pub(crate) fn optical_batch(
@@ -533,7 +542,8 @@ impl BatchBuilder {
         route: &Route,
         ingress_id: &str,
         emitted_ns: u64,
-    ) -> Result<Option<bytes::Bytes>, &'static str> {
+        out: &mut BytesMut,
+    ) -> Result<bool, &'static str> {
         let mut sizes = self.metric_bytes;
         for (idx, size) in sizes.iter_mut().enumerate() {
             if *size != 0 && !MetricId::ALL[idx].def().name.starts_with("gnmi.transceiver.") {
@@ -541,11 +551,11 @@ impl BatchBuilder {
             }
         }
         if sizes.iter().all(|&size| size == 0) {
-            return Ok(None);
+            out.clear();
+            return Ok(false);
         }
-        let mut out = BytesMut::with_capacity(self.max_bytes);
-        self.encode_metrics(route, ingress_id, emitted_ns, &sizes, &mut out)?;
-        Ok(Some(out.freeze()))
+        self.encode_metrics(route, ingress_id, emitted_ns, &sizes, out)?;
+        Ok(true)
     }
 
     fn encode_metrics(

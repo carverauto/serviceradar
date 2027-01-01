@@ -194,3 +194,61 @@ func TestAristaIncompleteRowPreservesMissingMeasurements(t *testing.T) {
 	assert.Equal(t, "0", envelopes[2].Tags["used"])
 	assert.Equal(t, "4096", envelopes[2].Tags["limit_value"])
 }
+
+func TestCiscoEntitySensorThresholdsAndStatusEscalation(t *testing.T) {
+	// Independent numeric OIDs from CISCO-ENTITY-SENSOR-MIB:
+	// Value table:     1.3.6.1.4.1.9.9.91.1.1.1.1.<col>.<sensorIdx>
+	// Threshold table: 1.3.6.1.4.1.9.9.91.1.2.1.1.<col>.<sensorIdx>.<thrIdx>
+	// Sensor 201: temperature 78.5 C (785, scale=9, precision=1), operStatus=1 (ok),
+	//   high_warn=65.0 C (minor=10, greaterOrEqual=4), high_alarm=75.0 C (critical=30, greaterOrEqual=4).
+	// Sensor 202: temperature 68.0 C (680, scale=9, precision=1), operStatus=1 (ok),
+	//   high_warn=65.0 C, high_alarm=75.0 C -> should escalate to "warning".
+	entries := []SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.1.201", Value: "8"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.2.201", Value: "9"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.3.201", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.4.201", Value: "785"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.5.201", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.1", Value: "10"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.1", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.1", Value: "650"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.5.201.1", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.2", Value: "30"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.2", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.2", Value: "750"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.5.201.2", Value: "1"},
+
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.1.202", Value: "8"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.2.202", Value: "9"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.3.202", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.4.202", Value: "680"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.5.202", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.202.1", Value: "10"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.202.1", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.202.1", Value: "650"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.202.2", Value: "30"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.202.2", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.202.2", Value: "750"},
+	}
+
+	samples := ParseEntitySensorTable(entries, nil, nil)
+	require.Len(t, samples, 2)
+
+	assert.Equal(t, "201", samples[0].SensorIndex)
+	assert.InDelta(t, 78.5, samples[0].Value, 0.001)
+	assert.True(t, samples[0].HasHighWarn)
+	assert.InDelta(t, 65.0, samples[0].HighWarn, 0.001)
+	assert.True(t, samples[0].HasHighAlarm)
+	assert.InDelta(t, 75.0, samples[0].HighAlarm, 0.001)
+	assert.Equal(t, "alert", samples[0].Status)
+
+	assert.Equal(t, "202", samples[1].SensorIndex)
+	assert.InDelta(t, 68.0, samples[1].Value, 0.001)
+	assert.Equal(t, "warning", samples[1].Status)
+
+	envelopes := BuildSensorJetStreamEnvelopes("sr:leaf-lon1-01", samples)
+	require.Len(t, envelopes, 2)
+	assert.Equal(t, "65", envelopes[0].Tags["high_warn"])
+	assert.Equal(t, "75", envelopes[0].Tags["high_alarm"])
+	assert.Equal(t, "alert", envelopes[0].Tags["status"])
+}

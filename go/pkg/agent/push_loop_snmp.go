@@ -236,13 +236,24 @@ func (p *PushLoop) buildSNMPDrainedResults(
 			if pointOID == "" {
 				pointOID = instanceOID(oidValue, point.OIDIndex)
 			}
+			pointMetric := metricName
+			pointUnit := ""
 			ifIndex := ifIndexForSNMPPoint(pointOID)
+			if domMetric, domUnit, domIfIdx, ok := normalizeJuniperDOMPoint(pointOID); ok {
+				if domMetric != "" {
+					pointMetric = domMetric
+					pointUnit = domUnit
+				}
+				if ifIndex == nil {
+					ifIndex = domIfIdx
+				}
+			}
 
 			result := snmpMetricResult{
 				Target:                     targetName,
 				Host:                       status.HostIP,
 				HostName:                   status.HostName,
-				Metric:                     metricName,
+				Metric:                     pointMetric,
 				OID:                        pointOID,
 				OIDIndex:                   point.OIDIndex,
 				Value:                      point.Value,
@@ -261,6 +272,7 @@ func (p *PushLoop) buildSNMPDrainedResults(
 				IfCounterDiscontinuityTime: point.IfCounterDiscontinuityTime,
 				ProfileID:                  profileID,
 				Error:                      point.Error,
+				Unit:                       pointUnit,
 			}
 
 			if ifIndex != nil {
@@ -337,4 +349,38 @@ func ifIndexForSNMPPoint(instance string) *int {
 	}
 	idx := int(value)
 	return &idx
+}
+
+func normalizeJuniperDOMPoint(instance string) (string, string, *int, bool) {
+	const jnxDomEntry = "1.3.6.1.4.1.2636.3.60.1.1.1.1."
+	oid := strings.TrimPrefix(strings.TrimSpace(instance), ".")
+	suffix, ok := strings.CutPrefix(oid, jnxDomEntry)
+	if !ok {
+		return "", "", nil, false
+	}
+	column, index, found := strings.Cut(suffix, ".")
+	if !found {
+		return "", "", nil, false
+	}
+	value, err := strconv.ParseUint(index, 10, 31)
+	if err != nil || value == 0 {
+		return "", "", nil, false
+	}
+	idx := int(value)
+	switch column {
+	case "5":
+		return "transceiver.rx_power_dbm", "dBm", &idx, true
+	case "6":
+		return "transceiver.bias_ma", "mA", &idx, true
+	case "7":
+		return "transceiver.tx_power_dbm", "dBm", &idx, true
+	case "8":
+		return "transceiver.temp_c", "Cel", &idx, true
+	case "25":
+		return "transceiver.voltage_v", "V", &idx, true
+	case "9", "10", "11", "12", "13", "14", "15", "16":
+		return "", "", &idx, true
+	default:
+		return "", "", nil, false
+	}
 }

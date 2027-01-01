@@ -147,10 +147,20 @@ fn apply_ordering<'a>(
                 }
             };
         }
+        macro_rules! by_nullable {
+            ($col:expr) => {
+                match (clause.direction, applied) {
+                    (OrderDirection::Asc, false) => query.order($col.asc().nulls_last()),
+                    (OrderDirection::Desc, false) => query.order($col.desc().nulls_last()),
+                    (OrderDirection::Asc, true) => query.then_order_by($col.asc().nulls_last()),
+                    (OrderDirection::Desc, true) => query.then_order_by($col.desc().nulls_last()),
+                }
+            };
+        }
         query = match clause.field.as_str() {
             "entity_class" => by!(col_entity_class),
             "name" => by!(col_name),
-            "serial_number" => by!(col_serial_number),
+            "serial_number" => by_nullable!(col_serial_number),
             "status" => by!(col_status),
             _ => continue,
         };

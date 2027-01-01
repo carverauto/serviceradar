@@ -301,4 +301,63 @@ defmodule ServiceRadar.Inventory.HardwareTelemetryProjectorTest do
       assert Ash.can?({resource, :upsert}, %{role: :admin}) == false
     end
   end
+
+  test "projects Cisco entity sensor thresholds and escalates status on both OID and envelope paths" do
+    cisco_template =
+      ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors.seeded()
+      |> Enum.find(&(&1.vendor == "Cisco"))
+
+    cisco_oids = Enum.map(cisco_template.oids, & &1.oid)
+    assert ".1.3.6.1.4.1.9.9.91.1.2.1.1.2" in cisco_oids
+    assert ".1.3.6.1.4.1.9.9.91.1.2.1.1.3" in cisco_oids
+    assert ".1.3.6.1.4.1.9.9.91.1.2.1.1.4" in cisco_oids
+    assert ".1.3.6.1.4.1.9.9.91.1.2.1.1.5" in cisco_oids
+
+    rows = [
+      # Direct Cisco SNMP OID walk: 78.5 C with operStatus=1 (ok), high_warn=65.0 C, high_alarm=75.0 C
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.1.201", "raw_value" => "8"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.2.201", "raw_value" => "9"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.3.201", "raw_value" => "1"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.4.201", "raw_value" => "785"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.1.1.1.5.201", "raw_value" => "1"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.1", "raw_value" => "10"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.1", "raw_value" => "4"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.1", "raw_value" => "650"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.2", "raw_value" => "30"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.2", "raw_value" => "4"}},
+      %{device_id: "sr:leaf-lon1-01", timestamp: @ts, metadata: %{"oid" => "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.2", "raw_value" => "750"}},
+      # Mapper envelope path: 68.0 C with oper status "ok" and high_warn=65.0, high_alarm=75.0
+      %{
+        device_id: "sr:leaf-lon1-01",
+        timestamp: @ts,
+        value: 68.0,
+        metadata: %{
+          "oid" => "metrics.hardware.sensors:hardware.sensor.temperature",
+          "raw_value" => "68",
+          "meta" => %{
+            "sensor_index" => "202",
+            "name" => "Outlet Temp",
+            "sensor_class" => "temperature",
+            "unit" => "Cel",
+            "status" => "ok",
+            "high_warn" => "65",
+            "high_alarm" => "75"
+          }
+        }
+      }
+    ]
+
+    proj = HardwareTelemetryProjector.build_projections(rows)
+    by_idx = Map.new(proj.sensors, &{&1.sensor_index, &1})
+
+    assert_in_delta by_idx["201"].value, 78.5, 0.001
+    assert_in_delta by_idx["201"].high_warn, 65.0, 0.001
+    assert_in_delta by_idx["201"].high_alarm, 75.0, 0.001
+    assert by_idx["201"].status == "alert"
+
+    assert_in_delta by_idx["202"].value, 68.0, 0.001
+    assert_in_delta by_idx["202"].high_warn, 65.0, 0.001
+    assert_in_delta by_idx["202"].high_alarm, 75.0, 0.001
+    assert by_idx["202"].status == "warning"
+  end
 end

@@ -340,6 +340,7 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
     test "renders overview summary strip with EPSS, unavailable states, heatmap, stacked memory bar, and TCAM bars" do
       summary_html =
         render_component(&HardwareHealthComponents.overview_summary_strip/1,
+          device_uid: "sr:leaf-lon1-01",
           uptime_seconds: 90_061,
           last_reboot_at: "2026-12-30T12:00:00Z",
           cve_summary: %{total: 3, critical: 1, high: 2, medium: 0, low: 0, kev: 1, max_epss_score: 0.85},
@@ -350,6 +351,12 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
       assert summary_html =~ "KEV:1"
       assert summary_html =~ "EPSS 85.0%"
       assert summary_html =~ "4"
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Acritical)
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Ahigh)
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Amedium)
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Alow)
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+kev%3Atrue)
+      assert summary_html =~ ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+sort%3Aepss_score%3Adesc)
 
       unavailable_html =
         render_component(&HardwareHealthComponents.overview_summary_strip/1,

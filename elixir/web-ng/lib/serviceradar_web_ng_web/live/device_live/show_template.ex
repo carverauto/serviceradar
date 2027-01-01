@@ -237,6 +237,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             <div class="grid grid-cols-1 gap-4">
               <.overview_summary_strip
                 :if={is_map(@hardware_health_summary)}
+                device_uid={@device_uid}
                 uptime_seconds={@hardware_health_summary[:uptime_seconds]}
                 last_reboot_at={@hardware_health_summary[:last_reboot_at]}
                 cve_summary={@hardware_health_summary[:cve_summary]}

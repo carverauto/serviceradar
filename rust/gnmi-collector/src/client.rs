@@ -1867,14 +1867,57 @@ async fn enqueue_batch(
         .unwrap_or_else(|| alloc_promoted_buf(guard.buf_cap));
     // JetStream deduplicates message IDs across the entire metrics stream.
     let mut dom_id = [0u8; 32];
-    let dom = guard
-        .builder
-        .optical_batch(route, id_gen.next_into(&mut dom_id), emitted_ns)
-        .map_err(anyhow::Error::msg)?;
-    let points = guard
+    let mut dom_id_len = 0usize;
+    let dom = if guard.builder.has_optical_metrics() {
+        dom_id_len = id_gen.next_into(&mut dom_id).len();
+        let dom_id_str = std::str::from_utf8(&dom_id[..dom_id_len]).expect("ASCII ingress ID");
+        let mut dom_buf = guard
+            .buf_pool
+            .pop()
+            .unwrap_or_else(|| alloc_promoted_buf(guard.buf_cap));
+        match guard
+            .builder
+            .optical_batch(route, dom_id_str, emitted_ns, &mut dom_buf)
+        {
+            Ok(true) => Some(dom_buf.freeze()),
+            Ok(false) => {
+                dom_buf.clear();
+                if guard.buf_pool.len() < guard.buf_pool.capacity() {
+                    guard.buf_pool.push(dom_buf);
+                }
+                None
+            }
+            Err(err) => {
+                dom_buf.clear();
+                if guard.buf_pool.len() < guard.buf_pool.capacity() {
+                    guard.buf_pool.push(dom_buf);
+                }
+                buf.clear();
+                if guard.buf_pool.len() < guard.buf_pool.capacity() {
+                    guard.buf_pool.push(buf);
+                }
+                return Err(anyhow::Error::msg(err));
+            }
+        }
+    } else {
+        None
+    };
+    let points = match guard
         .builder
         .finish_validated(route, msg_id_str, emitted_ns, &mut buf)
-        .map_err(anyhow::Error::msg)?;
+    {
+        Ok(points) => points,
+        Err(err) => {
+            if let Some(dom) = dom {
+                recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+            }
+            buf.clear();
+            if guard.buf_pool.len() < guard.buf_pool.capacity() {
+                guard.buf_pool.push(buf);
+            }
+            return Err(anyhow::Error::msg(err));
+        }
+    };
     let body = buf.freeze();
 
     let pre_gen = guard.publisher.generation();
@@ -1902,6 +1945,9 @@ async fn enqueue_batch(
                         guard.stats.dropped_points.saturating_add(points as u64);
                     guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
                     recycle_buffer(guard.buf_pool, body, guard.buf_cap);
+                    if let Some(dom) = dom {
+                        recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+                    }
                     return Err(rec_err);
                 }
                 if !guard.pending.is_empty()
@@ -1919,6 +1965,9 @@ async fn enqueue_batch(
                         guard.stats.dropped_points.saturating_add(points as u64);
                     guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
                     recycle_buffer(guard.buf_pool, body, guard.buf_cap);
+                    if let Some(dom) = dom {
+                        recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+                    }
                     return Err(re_err);
                 }
                 match enqueue_frozen(
@@ -1937,6 +1986,9 @@ async fn enqueue_batch(
                             guard.stats.dropped_points.saturating_add(points as u64);
                         guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
                         recycle_buffer(guard.buf_pool, body, guard.buf_cap);
+                        if let Some(dom) = dom {
+                            recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+                        }
                         return Err(retry_err);
                     }
                 }
@@ -1945,6 +1997,9 @@ async fn enqueue_batch(
                     guard.stats.dropped_points.saturating_add(points as u64);
                 guard.stats.gap_events = guard.stats.gap_events.saturating_add(1);
                 recycle_buffer(guard.buf_pool, body, guard.buf_cap);
+                if let Some(dom) = dom {
+                    recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+                }
                 return Err(err);
             }
         }
@@ -1962,16 +2017,26 @@ async fn enqueue_batch(
         attempts: 1,
     });
     if let Some(dom) = dom {
-        let ticket = enqueue_frozen(
+        let publish_res = match enqueue_frozen(
             guard,
             b"metrics.optical.dom",
             stream_bytes,
-            &dom_id,
+            &dom_id[..dom_id_len],
             &dom,
             lease_guard,
         )
-        .await?;
-        guard.publisher.wait_ack(ticket).await?;
+        .await
+        {
+            Ok(ticket) => guard
+                .publisher
+                .wait_ack(ticket)
+                .await
+                .map(|_| ())
+                .map_err(anyhow::Error::from),
+            Err(err) => Err(err),
+        };
+        recycle_buffer(guard.buf_pool, dom, guard.buf_cap);
+        publish_res?;
     }
     Ok(())
 }
