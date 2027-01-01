@@ -385,6 +385,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
             {"GET", "/api/admin/edge-sites/#{id}"},
             {"DELETE", "/api/admin/edge-sites/#{id}"},
             {"POST", "/api/admin/edge-sites/#{id}/bundle"},
+            {"POST", "/api/admin/edge-sites/#{id}/nats-leaf-addon"},
             {"GET", "/api/admin/agents"},
             {"GET", "/api/admin/agents/edge-pipeline-readiness"},
             {"GET", "/api/admin/version"}
@@ -412,10 +413,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       for scope <- ["plugin.publish", "plugins.manage", "mobile", "visibility.read"],
           {method, path} <- [
             {"GET", "/api/admin/edge-sites"},
-            {"GET", "/api/admin/edge-sites/#{id}"}
+            {"GET", "/api/admin/edge-sites/#{id}"},
+            {"POST", "/api/admin/edge-sites/#{id}/nats-leaf-addon"}
           ] do
         conn = run(method, path, scope)
         assert conn.halted, "expected #{method} #{path} to be refused for #{scope}"
+        assert conn.status == 403
+      end
+
+      for method <- ["GET", "DELETE", "PATCH"] do
+        conn = run(method, "/api/admin/edge-sites/#{id}/nats-leaf-addon", "edge.manage")
+        assert conn.halted, "expected #{method} nats-leaf-addon to be refused for edge.manage"
         assert conn.status == 403
       end
     end

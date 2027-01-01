@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
   alias ServiceRadar.Edge.EdgeSite
   alias ServiceRadarWebNG.Capabilities
   alias ServiceRadarWebNG.Edge.EdgeSiteBundles
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonDeployment
   alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
@@ -21,7 +22,17 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, "settings.edge.manage") do
-      socket = assign(socket, page_title: "Edge Site", site: nil, site_id: id, nats_leaf_addon: nil)
+      socket =
+        assign(socket,
+          page_title: "Edge Site",
+          site: nil,
+          site_id: id,
+          nats_leaf_addon: nil,
+          nats_leaf_package: nil,
+          available_agents: [],
+          deploy_agent_uid: "",
+          can_deploy_addon: NatsLeafAddonDeployment.authorize(scope) == :ok
+        )
 
       if connected?(socket) do
         Process.send_after(self(), :refresh_deployments, 10_000)
@@ -54,12 +65,34 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
           |> Map.get(site.id)
           |> NatsLeafAddonStatus.project()
 
+        nats_leaf_package =
+          case NatsLeafAddonDeployment.latest_approved_package(scope: scope) do
+            {:ok, package} -> package
+            {:error, _} -> nil
+          end
+
+        available_agents = NatsLeafAddonDeployment.list_available_agents(scope)
+        current_uid = socket.assigns[:deploy_agent_uid]
+        default_uid = NatsLeafAddonDeployment.default_agent_uid(site)
+
+        deploy_agent_uid =
+          cond do
+            is_binary(current_uid) and current_uid != "" -> current_uid
+            default_uid != "" -> default_uid
+            match?([_ | _], available_agents) -> hd(available_agents).uid
+            true -> ""
+          end
+
         socket
         |> assign(
           page_title: site.name,
           site: site,
           leaf_server: site.nats_leaf_server,
           nats_leaf_addon: addon_status,
+          nats_leaf_package: nats_leaf_package,
+          available_agents: available_agents,
+          deploy_agent_uid: deploy_agent_uid,
+          can_deploy_addon: NatsLeafAddonDeployment.authorize(scope) == :ok,
           collectors_enabled: Capabilities.collectors_enabled?()
         )
         |> load_collectors(site.id, scope)
@@ -134,6 +167,23 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
     end
   end
 
+  def handle_event("deploy_nats_leaf_addon", params, socket) do
+    site = socket.assigns.site
+    scope = socket.assigns.current_scope
+
+    case NatsLeafAddonDeployment.deploy(site, params, scope: scope) do
+      {:ok, result} ->
+        {:noreply,
+         socket
+         |> assign(:deploy_agent_uid, result.agent_uid)
+         |> put_flash(:info, "Deployed nats-leaf add-on v#{result.package.version} to #{result.agent_uid}")
+         |> reload_site()}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, NatsLeafAddonDeployment.format_error(reason))}
+    end
+  end
+
   def handle_event("delete_site", _params, socket) do
     site = socket.assigns.site
     scope = socket.assigns.current_scope
@@ -198,8 +248,12 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
           </div>
 
           <.nats_leaf_addon_card
-            :if={assigns[:nats_leaf_addon]}
             addon={assigns[:nats_leaf_addon]}
+            nats_leaf_package={assigns[:nats_leaf_package]}
+            available_agents={assigns[:available_agents] || []}
+            deploy_agent_uid={assigns[:deploy_agent_uid] || ""}
+            leaf_server={@leaf_server}
+            can_deploy_addon={Map.get(assigns, :can_deploy_addon, false)}
           />
           <.managed_deployment_details record={@site} />
           <.nats_url_card site={@site} />
@@ -341,55 +395,144 @@ defmodule ServiceRadarWebNGWeb.Admin.EdgeSitesLive.Show do
         <.ui_badge variant={@variant} size="xs">{@label}</.ui_badge>
       </:header>
 
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
-        <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">JetStream</div>
-          <div class="font-medium">
-            {bool_label(@addon.jetstream_ready, "Ready", "Not ready")}
+      <%= if @addon do %>
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">JetStream</div>
+            <div class="font-medium">
+              {bool_label(@addon.jetstream_ready, "Ready", "Not ready")}
+            </div>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Upstream Link</div>
+            <div class="font-medium">
+              {bool_label(@addon.upstream_connected, "Connected", "Disconnected")}
+            </div>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Store Usage</div>
+            <div class="font-mono text-xs">
+              {NatsLeafAddonStatus.format_bytes(@addon.store_dir_bytes)}
+            </div>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Memory Store</div>
+            <div class="font-mono text-xs">
+              {NatsLeafAddonStatus.format_bytes(@addon.memory_store_bytes)}
+            </div>
+          </div>
+          <div :if={@addon.store_dir} class="col-span-2">
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Store Dir</div>
+            <code class="text-xs font-mono">{@addon.store_dir}</code>
+          </div>
+          <div :if={@addon.version}>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Version</div>
+            <code class="text-xs font-mono">{@addon.version}</code>
+          </div>
+          <div>
+            <div class="text-xs uppercase tracking-wide text-sr-muted">Restarts</div>
+            <span class="font-mono text-xs">{@addon.restart_count}</span>
           </div>
         </div>
-        <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Upstream Link</div>
-          <div class="font-medium">
-            {bool_label(@addon.upstream_connected, "Connected", "Disconnected")}
-          </div>
-        </div>
-        <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Store Usage</div>
-          <div class="font-mono text-xs">
-            {NatsLeafAddonStatus.format_bytes(@addon.store_dir_bytes)}
-          </div>
-        </div>
-        <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Memory Store</div>
-          <div class="font-mono text-xs">
-            {NatsLeafAddonStatus.format_bytes(@addon.memory_store_bytes)}
-          </div>
-        </div>
-        <div :if={@addon.store_dir} class="col-span-2">
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Store Dir</div>
-          <code class="text-xs font-mono">{@addon.store_dir}</code>
-        </div>
-        <div :if={@addon.version}>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Version</div>
-          <code class="text-xs font-mono">{@addon.version}</code>
-        </div>
-        <div>
-          <div class="text-xs uppercase tracking-wide text-sr-muted">Restarts</div>
-          <span class="font-mono text-xs">{@addon.restart_count}</span>
-        </div>
-      </div>
 
-      <p
-        :if={@addon.degradation_reason}
-        id="nats-leaf-addon-degradation-reason"
-        class={ui_alert_class(variant: "error", class: "mt-4 text-xs")}
-      >
-        {@addon.degradation_reason}
-      </p>
+        <p
+          :if={@addon.degradation_reason}
+          id="nats-leaf-addon-degradation-reason"
+          class={ui_alert_class(variant: "error", class: "mt-4 text-xs")}
+        >
+          {@addon.degradation_reason}
+        </p>
+      <% else %>
+        <p class="text-sm text-sr-muted">
+          No add-on status reported yet for this edge site.
+        </p>
+      <% end %>
+
+      <div id="nats-leaf-addon-deploy-section" class="mt-4 border-t border-sr-border pt-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs uppercase tracking-wide text-sr-muted font-medium">
+            Deploy NATS Leaf Add-on
+          </div>
+          <%= if @nats_leaf_package do %>
+            <.ui_badge id="nats-leaf-addon-approved-package" variant="info" size="xs">
+              Approved package: v{@nats_leaf_package.version}
+            </.ui_badge>
+          <% else %>
+            <.ui_badge id="nats-leaf-addon-no-package" variant="warning" size="xs">
+              No approved package
+            </.ui_badge>
+          <% end %>
+        </div>
+
+        <%= cond do %>
+          <% not @can_deploy_addon -> %>
+            <p class="text-xs text-sr-muted">
+              Deploying the <code>nats-leaf</code>
+              add-on requires both <code>settings.edge.manage</code>
+              and <code>settings.plugins.manage</code> permissions.
+            </p>
+          <% is_nil(@nats_leaf_package) -> %>
+            <p class={ui_alert_class(variant: "warning", class: "text-xs")}>
+              No approved <code>nats-leaf</code>
+              native add-on package is staged yet.
+              Stage and approve one in
+              <.link navigate={~p"/admin/addons"} class="font-medium underline">
+                Add-on Packages
+              </.link>
+              before deploying.
+            </p>
+          <% true -> %>
+            <form
+              id="nats-leaf-addon-deploy-form"
+              phx-submit="deploy_nats_leaf_addon"
+              class="flex flex-wrap items-center gap-2"
+            >
+              <%= if @available_agents != [] do %>
+                <select
+                  id="nats-leaf-addon-agent-select"
+                  name="agent_uid"
+                  class={ui_field_class(size: "sm", class: "min-w-60 flex-1")}
+                >
+                  <%= for agent <- @available_agents do %>
+                    <option value={agent.uid} selected={agent.uid == @deploy_agent_uid}>
+                      {agent_option_label(agent)}
+                    </option>
+                  <% end %>
+                </select>
+              <% else %>
+                <input
+                  id="nats-leaf-addon-agent-input"
+                  type="text"
+                  name="agent_uid"
+                  value={@deploy_agent_uid}
+                  placeholder="agent-uid"
+                  class={ui_field_class(size: "sm", mono: true, class: "min-w-60 flex-1")}
+                />
+              <% end %>
+              <.ui_button
+                id="deploy-nats-leaf-addon-btn"
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={is_nil(@leaf_server)}
+              >
+                <.icon name="hero-rocket-launch" class="size-4" /> Deploy NATS Leaf Add-on
+              </.ui_button>
+            </form>
+            <p :if={is_nil(@leaf_server)} class="text-xs text-sr-muted">
+              Waiting for the site's NATS leaf server record to finish provisioning before deploying.
+            </p>
+        <% end %>
+      </div>
     </.ui_panel>
     """
   end
+
+  defp agent_option_label(%{name: name, uid: uid}) when is_binary(name) and name != "" and name != uid do
+    "#{name} (#{uid})"
+  end
+
+  defp agent_option_label(%{uid: uid}), do: uid
 
   defp bool_label(true, true_label, _false_label), do: true_label
   defp bool_label(false, _true_label, false_label), do: false_label

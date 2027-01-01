@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
   alias ServiceRadar.Edge.NatsLeafConfigGenerator
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Edge.EdgeSiteBundles
+  alias ServiceRadarWebNG.Edge.NatsLeafAddonDeployment
   alias ServiceRadarWebNG.Edge.NatsLeafAddonStatus
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.ManagedDeploymentComponents
@@ -107,6 +108,48 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
     end
   end
 
+  @doc """
+  POST /api/admin/edge-sites/:id/nats-leaf-addon
+
+  Deploys or updates the `nats-leaf` native add-on assignment for this edge site.
+  Requires both `settings.edge.manage` and `settings.plugins.manage`.
+  """
+  def deploy_nats_leaf_addon(conn, %{"id" => id} = params) do
+    scope = conn.assigns[:current_scope]
+    service = nats_leaf_addon_deployment_module()
+
+    with :ok <- service.authorize(scope),
+         {:ok, result} <- service.deploy_for_site(id, params, scope: scope, actor: actor(conn)) do
+      json(conn, %{data: result})
+    else
+      {:error, reason}
+      when reason in [
+             :agent_uid_required,
+             :invalid_addon_package_id
+           ] ->
+        conn |> put_status(:bad_request) |> json(%{error: Atom.to_string(reason), message: format_deploy_error(reason)})
+
+      {:error, reason}
+      when reason in [
+             :no_approved_package,
+             :package_not_approved,
+             :leaf_not_ready
+           ] ->
+        conn |> put_status(:conflict) |> json(%{error: Atom.to_string(reason), message: format_deploy_error(reason)})
+
+      {:error, :invalid_addon_package} ->
+        conn
+        |> put_status(:unprocessable_entity)
+        |> json(%{error: "invalid_addon_package", message: format_deploy_error(:invalid_addon_package)})
+
+      {:error, {code, message}} when is_atom(code) and is_binary(message) ->
+        conn |> put_status(:unprocessable_entity) |> json(%{error: Atom.to_string(code), message: message})
+
+      other ->
+        other
+    end
+  end
+
   defp load_site(id, conn) do
     with {:ok, _uuid} <- Ecto.UUID.cast(id),
          {:ok, %EdgeSite{} = site} <-
@@ -184,4 +227,10 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteController do
       _ -> nil
     end
   end
+
+  defp nats_leaf_addon_deployment_module do
+    Application.get_env(:serviceradar_web_ng, :nats_leaf_addon_deployment, NatsLeafAddonDeployment)
+  end
+
+  defp format_deploy_error(reason), do: NatsLeafAddonDeployment.format_error(reason)
 end

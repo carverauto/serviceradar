@@ -306,21 +306,24 @@ without changing anything. `edge install agent` downloads the package for
 `--version` from
 `https://github.com/carverauto/serviceradar/releases/download/v<ver>/`, and
 `--version` is required because the agent must match the tenant. `edge install
-leaf` and `edge install collector` omit `--version` to download the matching
-package from the latest GitHub release; pass `--version` to pin one.
-`--format rpm|deb` and `--arch` override host detection. `edge install leaf`
-and `edge install collector` require an enrolled, running host agent whose
-packaged enrollment published host-trust. A host enrolled before that record
-existed needs re-enrollment first
+leaf` deploys the `nats-leaf` native add-on through the control plane API
+(`POST /api/admin/edge-sites/<id>/nats-leaf-addon`, requiring `--agent <uid>`
+and no root or OS package install; the standalone OS package is retired).
+`edge install collector` omits `--version` to download the matching package
+from the latest GitHub release; pass `--version` to pin one.
+`--format rpm|deb` and `--arch` override host detection for agent and collector
+installs. `edge install collector` requires an enrolled, running host agent
+whose packaged enrollment published host-trust. A host enrolled before that
+record existed needs re-enrollment first
 ([Managed component certificates](../../docs/managed-component-certificates.md)).
-They register one managed component for that host service, pin the deployment
-policy public key, wait until the agent has installed certificates and
-activated the service, and confirm the managed systemd unit stays active across
+It registers one managed component for that host service, pins the deployment
+policy public key, waits until the agent has installed certificates and
+activated the service, and confirms the managed systemd unit stays active across
 three checks. Activation is separate from receiver enforcement.
 `edge hub status` reports hub certificate-authorization readiness and chart
 identity coverage from the bootstrap endpoint, warning on uncovered identities.
-`edge install leaf` checks hub readiness before downloading packages or changing
-the host (treating chart identity coverage as advisory); `edge install
+`edge install leaf` checks hub readiness before deploying the `nats-leaf`
+native add-on (treating chart identity coverage as advisory); `edge install
 collector` keeps local onboarding when the hub is disconnected. Certificate
 lifecycle and NATS/hub readiness details are in
 [Managed component certificates](../../docs/managed-component-certificates.md).
@@ -362,16 +365,12 @@ srcloud edge package create --label branch-office-1 --component-type agent
 srcloud edge install agent --package <package-id> --token '<onboarding-token>' --token-public-key '<token-public-key>' --version $SR_VERSION
 srcloud agent list
 
-# 5. Check hub readiness (`srcloud edge hub status`), then install the local
-#    NATS leaf after the site's leaf server has an upstream URL. This command
-#    does not poll. A leaf_not_ready response means retry once `edge site show`
-#    reports that server. It requires the enrolled agent and a ready hub,
-#    downloads the latest serviceradar-nats release unless --version is set,
-#    registers the managed leaf, and waits for certificate installation and
-#    service activation. Pass --advertise-url tls://<reachable-host>:4222 when
-#    the collector-facing address is not the unambiguous host address.
+# 5. Check hub readiness (`srcloud edge hub status`), then deploy the local
+#    NATS leaf as the `nats-leaf` native add-on supervised by the enrolled
+#    agent (no root or standalone OS package required). You can also deploy from
+#    the Edge Site UI at <instance>/admin/edge-sites/<site-id>.
 srcloud edge hub status
-srcloud edge install leaf --site <site-id>
+srcloud edge install leaf --site <site-id> --agent <agent-uid>
 
 # 6. Add collectors on that enrolled host. Install the managed leaf first
 #    when the collector uses --edge-site. Each install downloads the latest

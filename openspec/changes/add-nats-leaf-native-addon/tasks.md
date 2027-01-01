@@ -26,7 +26,7 @@
 ## 4. Migration Tooling & Documentation
 - [x] 4.1 Write the migration runbook under `docs/` (`docs/nats-leaf-addon-migration-runbook.md`) covering legacy `serviceradar-nats.service` stop/disable, optional `store_dir` handoff from `/var/lib/nats/jetstream` to `/var/lib/serviceradar/addons/nats-leaf/jetstream` with checksum/ownership checks and rollback backup retention, and post-migration verification.
 - [x] 4.2 Add `srctl` pre-flight check guidance (or command support) for port `4222`/`8222` conflicts and `store_dir` handoff verification.
-- [ ] 4.3 Update operator docs (`docs/docs/`) and coordinate with `add-cli-latest-edge-packages` so `edge install leaf` points at the `nats-leaf` native add-on flow. (`docs/docs/` updated; `add-cli-latest-edge-packages` / `js/cli` `edge install leaf` coordination pending follow-up.)
+- [x] 4.3 Update operator docs (`docs/docs/`) and coordinate with `add-cli-latest-edge-packages` so `edge install leaf` points at the `nats-leaf` native add-on flow.
 
 ## 5. `serviceradar-nats` OS Package Retirement
 - [ ] 5.1 Verify dual-arch (`linux/amd64`, `linux/arm64`) signed add-on rollout, live cert rotation, `store_dir` preservation across upgrade/rollback, WAN disconnect resilience, and legacy migration on synthetic-equivalent test hosts. (Pending live dual-arch test fleet validation.)

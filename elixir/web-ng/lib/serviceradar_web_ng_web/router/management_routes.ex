@@ -219,6 +219,7 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       get("/edge-sites/:id", EdgeSiteController, :show)
       delete("/edge-sites/:id", EdgeSiteController, :delete)
       post("/edge-sites/:id/bundle", EdgeSiteController, :bundle)
+      post("/edge-sites/:id/nats-leaf-addon", EdgeSiteController, :deploy_nats_leaf_addon)
 
       # Read-only edge views for the CLI
       get("/agents", AdminAgentController, :index)
