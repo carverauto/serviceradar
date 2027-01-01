@@ -1,3 +1,31 @@
+# ServiceRadar v1.16.10
+
+This patch release adds `local_auth_file` (`local-auth.conf`) include support
+and `0.1.1` packaging to the `serviceradar-addon-nats-leaf` native add-on,
+updates Linux managed-certificate installation and rotation to work seamlessly
+with `nats-leaf` running as the `serviceradar` native add-on user without
+requiring `serviceradar-nats.service`, hardens release draft inventory and tag
+retry checks, and adds the gNMI/YANG network configuration management OpenSpec
+proposal.
+
+## Highlights since v1.16.9
+
+- **NATS Leaf add-on `local_auth_file` and managed-cert compatibility (`0.1.1`):**
+  Add optional `local_auth_file` to `addons/nats-leaf/config.schema.json`,
+  `go/cmd/nats-leaf-addon`, and `NatsLeafConfigGenerator.compile_addon_config/3`
+  (staging `local-auth.conf` beside `nats-leaf.conf` so `nats-server`'s
+  relative `include` resolution works reliably), bump `nats-leaf` to `0.1.1`,
+  and update `go/pkg/agent/managed_certificates_linux.go` so `nats-leaf` keys
+  install `0440` group-readable by `serviceradar`, fall back to owner
+  `serviceradar` when the `nats` user is absent, and skip `serviceradar-nats.service`
+  reloads when the legacy systemd unit is inactive (#8360).
+- **Release draft verification and workflow hardening:** Recheck complete
+  package inventory before publishing a draft, reject stale macOS assets, load
+  draft checks from the workflow commit on tag retries, clarify Synology setup
+  and release checks, and refactor release workflow test fixtures (#8356, #8358).
+- **gNMI/YANG NCM OpenSpec proposal:** Add the gNMI/YANG network configuration
+  management proposal and contract references (#8357).
+
 # ServiceRadar v1.16.9
 
 This patch release adds the agent-managed `nats-leaf` native add-on (with
