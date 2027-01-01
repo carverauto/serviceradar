@@ -286,6 +286,7 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
       publish:
         [
           "metrics.v1.*.gnmi.>",
+          "metrics.optical.dom",
           "events.ocsf.gnmi.v1",
           "events.v1.*.ocsf.gnmi",
           "serviceradar.control.gnmi.credentials.redeem",
@@ -390,7 +391,12 @@ defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
 
   def transport("gnmi-collector"),
     do: %{
-      subjects: ["metrics.v1.*.gnmi.>", "events.ocsf.gnmi.>", "events.v1.*.ocsf.gnmi"],
+      subjects: [
+        "metrics.v1.*.gnmi.>",
+        "metrics.optical.dom",
+        "events.ocsf.gnmi.>",
+        "events.v1.*.ocsf.gnmi"
+      ],
       stream: "events"
     }
 

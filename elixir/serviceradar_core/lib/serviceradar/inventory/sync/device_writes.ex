@@ -2939,6 +2939,8 @@ defmodule ServiceRadar.Inventory.Sync.DeviceWrites do
           # write that carries none (NULL) leaves it as it is.
           identity_observed_at:
             fragment("GREATEST(EXCLUDED.identity_observed_at, ?)", d.identity_observed_at),
+          uptime_seconds: fragment("COALESCE(EXCLUDED.uptime_seconds, ?)", d.uptime_seconds),
+          last_reboot_at: fragment("COALESCE(EXCLUDED.last_reboot_at, ?)", d.last_reboot_at),
           last_seen_time: fragment("EXCLUDED.last_seen_time"),
           modified_time: fragment("EXCLUDED.modified_time")
         ]

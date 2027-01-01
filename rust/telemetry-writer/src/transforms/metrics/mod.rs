@@ -138,6 +138,11 @@ pub(super) fn transform_projected(
     }
     let mut gnmi_route_buf;
     let is_gnmi = gnmi::is_gnmi(msg.subject, header.identity[0]);
+    // The DOM subscription carries a projection of the partitioned gNMI
+    // batch. Only the identity-validated native route owns persistence.
+    if edge.is_none() && msg.subject == "metrics.optical.dom" && is_gnmi {
+        return Ok(TransformOutcome::AckUnstored);
+    }
     if is_gnmi {
         if edge.is_some() {
             return Ok(gnmi::reject_edge_route());
@@ -504,7 +509,9 @@ fn emit_metrics(
                     .unwrap_or(0);
             }
             let opt_if_index = (if_index > 0).then_some(if_index);
-            let text = !point_meta.as_slice().is_empty() && point_meta.get("non_numeric") == "true";
+            let text = (!point_meta.as_slice().is_empty()
+                && point_meta.get("non_numeric") == "true")
+                || (env.is_gnmi && raw_type == 5);
             let interface = !text
                 && host
                 && metric_name == "network.bytes_recv"
@@ -527,7 +534,12 @@ fn emit_metrics(
                 ]
                 .iter()
                 .all(|s| s.is_empty());
-            if !env.is_gnmi && (interface || !snmp_meta.oid.is_empty()) {
+            let gnmi_transceiver =
+                env.is_gnmi && !device.is_empty() && metric_name.starts_with("gnmi.transceiver.");
+            let gnmi_platform =
+                env.is_gnmi && !device.is_empty() && metric_name.starts_with("gnmi.platform.");
+            let gnmi_state = gnmi_transceiver || gnmi_platform;
+            if (!env.is_gnmi && (interface || !snmp_meta.oid.is_empty())) || gnmi_state {
                 let before = outputs.state_inputs.len();
                 let mut number = wire::StackStr::<384>::new();
                 let raw = if raw_value.is_empty() && !text {
@@ -537,6 +549,29 @@ fn emit_metrics(
                 } else {
                     raw_value
                 };
+                let effective_snmp_meta = if gnmi_state {
+                    let comp = merged.get("component");
+                    let iface_attr = merged.get("interface");
+                    let idx = if !iface_attr.is_empty() {
+                        iface_attr
+                    } else {
+                        comp
+                    };
+                    SnmpFactMeta {
+                        oid: metric_name,
+                        oid_index: idx,
+                        oid_name: metric_name,
+                        data_type: if gnmi_transceiver {
+                            "gnmi_transceiver"
+                        } else {
+                            "gnmi_platform"
+                        },
+                        snmp_profile_id: "",
+                        plugin_package_id: "",
+                    }
+                } else {
+                    snmp_meta
+                };
                 emit_metric_state_inputs(
                     msg,
                     device,
@@ -544,7 +579,7 @@ fn emit_metrics(
                     env.agent_id,
                     metric_name,
                     raw,
-                    snmp_meta,
+                    effective_snmp_meta,
                     metric_idx,
                     cur_point_idx,
                     if_index,
@@ -553,6 +588,7 @@ fn emit_metrics(
                     timestamp_us,
                     interface,
                     &point_meta,
+                    &merged,
                     merged.get("interface"),
                     env.gateway_id,
                     env.resource.host_id,

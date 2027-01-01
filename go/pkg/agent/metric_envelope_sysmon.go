@@ -141,6 +141,21 @@ func sysmonMemoryMetrics(sample *sysmon.MetricSample, observedAt uint64) []*metr
 		return nil
 	}
 
+	tags := map[string]string{
+		"used_bytes":     strconv.FormatUint(sample.Memory.UsedBytes, 10),
+		"total_bytes":    strconv.FormatUint(sample.Memory.TotalBytes, 10),
+		"buffered_bytes": strconv.FormatUint(sample.Memory.BufferedBytes, 10),
+		"cached_bytes":   strconv.FormatUint(sample.Memory.CachedBytes, 10),
+		"free_bytes":     strconv.FormatUint(sample.Memory.FreeBytes, 10),
+	}
+	if sample.Memory.AvailableBytes > 0 {
+		tags["available_bytes"] = strconv.FormatUint(sample.Memory.AvailableBytes, 10)
+	}
+	if sample.Memory.SwapTotalBytes > 0 || sample.Memory.SwapUsedBytes > 0 {
+		tags["swap_used_bytes"] = strconv.FormatUint(sample.Memory.SwapUsedBytes, 10)
+		tags["swap_total_bytes"] = strconv.FormatUint(sample.Memory.SwapTotalBytes, 10)
+	}
+
 	return []*metricpb.Metric{
 		gaugeMetric(
 			"memory.used_percent",
@@ -148,10 +163,7 @@ func sysmonMemoryMetrics(sample *sysmon.MetricSample, observedAt uint64) []*metr
 			"%",
 			float64(sample.Memory.UsedBytes)*100.0/float64(sample.Memory.TotalBytes),
 			observedAt,
-			map[string]string{
-				"used_bytes":  strconv.FormatUint(sample.Memory.UsedBytes, 10),
-				"total_bytes": strconv.FormatUint(sample.Memory.TotalBytes, 10),
-			},
+			tags,
 		),
 	}
 }

@@ -82,6 +82,54 @@ fn interface_error_metric_joins(alias: &str) -> String {
     )
 }
 
+fn interface_transceiver_join(alias: &str) -> String {
+    format!(
+        " LEFT JOIN LATERAL ( \
+          SELECT jsonb_build_object( \
+            'id', dt.id::text, \
+            'device_uid', dt.device_uid, \
+            'if_index', dt.if_index, \
+            'if_name', dt.if_name, \
+            'component_name', dt.component_name, \
+            'form_factor', dt.form_factor, \
+            'vendor', dt.vendor, \
+            'part_number', dt.part_number, \
+            'serial_number', dt.serial_number, \
+            'wavelength_nm', dt.wavelength_nm, \
+            'health', dt.health, \
+            'rx_power_dbm', dt.rx_power_dbm, \
+            'tx_power_dbm', dt.tx_power_dbm, \
+            'bias_ma', dt.bias_ma, \
+            'temp_c', dt.temp_c, \
+            'voltage_v', dt.voltage_v, \
+            'rx_low_alarm_dbm', dt.rx_low_alarm_dbm, \
+            'rx_low_warn_dbm', dt.rx_low_warn_dbm, \
+            'rx_high_warn_dbm', dt.rx_high_warn_dbm, \
+            'rx_high_alarm_dbm', dt.rx_high_alarm_dbm, \
+            'tx_low_alarm_dbm', dt.tx_low_alarm_dbm, \
+            'tx_low_warn_dbm', dt.tx_low_warn_dbm, \
+            'tx_high_warn_dbm', dt.tx_high_warn_dbm, \
+            'tx_high_alarm_dbm', dt.tx_high_alarm_dbm, \
+            'rx_margin_db', dt.rx_margin_db, \
+            'tx_margin_db', dt.tx_margin_db, \
+            'rx_low_margin', dt.rx_low_margin, \
+            'rx_high_margin', dt.rx_high_margin, \
+            'tx_low_margin', dt.tx_low_margin, \
+            'tx_high_margin', dt.tx_high_margin, \
+            'margin_flags', dt.margin_flags, \
+            'lane_readings', dt.lane_readings, \
+            'source', dt.source, \
+            'last_observed_at', dt.last_observed_at \
+          ) AS transceiver \
+          FROM device_transceivers dt \
+          WHERE dt.device_uid = {alias}.device_id \
+            AND (dt.if_name = {alias}.if_name OR (dt.if_index IS NOT NULL AND dt.if_index = {alias}.if_index)) \
+          ORDER BY COALESCE(dt.last_observed_at, dt.updated_at) DESC, (dt.if_name = {alias}.if_name) DESC \
+          LIMIT 1 \
+        ) dt_tx ON true"
+    )
+}
+
 pub(super) fn build_query_sql(plan: &QueryPlan) -> Result<SqlBuildResult> {
     let (latest_only, filters) = extract_latest_filter(&plan.filters)?;
     let mut binds = Vec::new();
@@ -136,10 +184,12 @@ pub(super) fn build_query_sql(plan: &QueryPlan) -> Result<SqlBuildResult> {
         outer.push_str(&interface_outer_select_columns("paged"));
         outer.push_str(", tm_in.value AS in_errors, tm_out.value AS out_errors, ");
         outer.push_str(&interface_settings_columns("paged"));
+        outer.push_str(", dt_tx.transceiver AS transceiver");
         outer.push_str(" FROM (");
         outer.push_str(&page);
         outer.push_str(") AS paged");
         outer.push_str(&interface_error_metric_joins("paged"));
+        outer.push_str(&interface_transceiver_join("paged"));
         if let Some(order_clause) = build_order_clause(&plan.order, Some("paged")) {
             outer.push(' ');
             outer.push_str(&order_clause);
@@ -166,10 +216,12 @@ pub(super) fn build_query_sql(plan: &QueryPlan) -> Result<SqlBuildResult> {
         outer.push_str(&interface_outer_select_columns("paged"));
         outer.push_str(", tm_in.value AS in_errors, tm_out.value AS out_errors, ");
         outer.push_str(&interface_settings_columns("paged"));
+        outer.push_str(", dt_tx.transceiver AS transceiver");
         outer.push_str(" FROM (");
         outer.push_str(&page);
         outer.push_str(") AS paged");
         outer.push_str(&interface_error_metric_joins("paged"));
+        outer.push_str(&interface_transceiver_join("paged"));
         if let Some(order_clause) = build_order_clause(&plan.order, Some("paged")) {
             outer.push(' ');
             outer.push_str(&order_clause);

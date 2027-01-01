@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   import ServiceRadarWebNGWeb.DeviceLive.DiscoverySourcesComponents
   import ServiceRadarWebNGWeb.DeviceLive.FactProvenanceComponents
   import ServiceRadarWebNGWeb.DeviceLive.FlowComponents
+  import ServiceRadarWebNGWeb.DeviceLive.HardwareHealthComponents
   import ServiceRadarWebNGWeb.DeviceLive.HealthcheckComponents
   import ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents
   import ServiceRadarWebNGWeb.DeviceLive.LogComponents
@@ -228,10 +229,51 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             active_fingerprint_tab_visible={@active_fingerprint_tab_visible}
             process_listeners_tab_visible={@process_listeners_tab_visible}
             has_mtr={@has_mtr}
+            has_hardware_health={@has_hardware_health}
+            has_hardware_inventory={@has_hardware_inventory}
           />
 
           <div :if={@active_tab == "details"}>
             <div class="grid grid-cols-1 gap-4">
+              <.overview_summary_strip
+                :if={is_map(@hardware_health_summary)}
+                device_uid={@device_uid}
+                uptime_seconds={@hardware_health_summary[:uptime_seconds]}
+                last_reboot_at={@hardware_health_summary[:last_reboot_at]}
+                cve_summary={@hardware_health_summary[:cve_summary]}
+                open_alerts_count={@hardware_health_summary[:open_alerts_count]}
+              />
+              <.availability_heatmap_card
+                :if={is_map(@availability_heatmap)}
+                heatmap={@availability_heatmap}
+              />
+              <.per_core_cpu_grid
+                :if={
+                  is_map(@hardware_health_summary) and
+                    is_list(@hardware_health_summary[:cpu_trends]) and
+                    @hardware_health_summary[:cpu_trends] != []
+                }
+                cores={@hardware_health_summary[:cpu_trends]}
+              />
+              <.per_module_memory_grid
+                :if={
+                  is_map(@hardware_health_summary) and
+                    is_list(@hardware_health_summary[:memory_trends]) and
+                    @hardware_health_summary[:memory_trends] != []
+                }
+                modules={@hardware_health_summary[:memory_trends]}
+              />
+              <.stacked_memory_bar
+                :if={
+                  is_map(@hardware_health_summary) and
+                    is_map(@hardware_health_summary[:memory_breakdown])
+                }
+                used_pct={@hardware_health_summary[:memory_breakdown][:used_pct] || 0}
+                buffers_pct={@hardware_health_summary[:memory_breakdown][:buffers_pct] || 0}
+                cached_pct={@hardware_health_summary[:memory_breakdown][:cached_pct] || 0}
+                free_pct={@hardware_health_summary[:memory_breakdown][:free_pct] || 0}
+                swap_pct={@hardware_health_summary[:memory_breakdown][:swap_pct] || 0}
+              />
               <.ocsf_info_section
                 :if={is_map(@device_row)}
                 device_row={@device_row}
@@ -756,6 +798,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             timezone={@current_scope.user.timezone || "Etc/UTC"}
             can_run_mtr={can_run_mtr?(@current_scope)}
           />
+
+          <div :if={@active_tab == "health"}>
+            <.health_tab_panel
+              resources={@hardware_resources}
+              sensors={@hardware_sensors}
+            />
+          </div>
+
+          <div :if={@active_tab == "hardware_inventory"}>
+            <.inventory_tab_panel entities={@hardware_entities} />
+          </div>
         </div>
       </div>
 

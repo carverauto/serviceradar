@@ -276,6 +276,7 @@ _INBOX.gnmi-collector
     {{- if $gnmiCollectorEnabled }}
     allow:
       - "metrics.v1.*.gnmi.>"
+      - "metrics.optical.dom"
       - "events.ocsf.gnmi.v1"
       - "serviceradar.control.gnmi.credentials.redeem"
       - "serviceradar.control.gnmi.probe_replies.{{ $gnmiPoolId }}.*"

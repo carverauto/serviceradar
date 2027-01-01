@@ -1,6 +1,209 @@
 defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors do
   @moduledoc false
 
+  @cisco_entity_sensor_id "c15c0001-4a7b-4f12-9c3d-112233445501"
+  @juniper_dom_id "26360001-5b8c-4a23-8d4e-112233445502"
+  @arista_hardware_id "30065001-6c9d-4b34-9e5f-112233445503"
+
+  defp walk(oid), do: Map.put(oid, :mode, "walk")
+
+  @doc """
+  Seeded table-walk vendor templates for optical DOM, sensors, and TCAM resources.
+  """
+  def seeded do
+    [
+      %{
+        id: @cisco_entity_sensor_id,
+        name: "Optical DOM & Entity Sensors",
+        description:
+          "Cisco ENTITY-SENSOR-MIB readings and thresholds (optical dBm/mW, temperature, voltage, current).",
+        vendor: "Cisco",
+        category: "Environment",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.1.1.1.1",
+                name: "entSensorType",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.1.1.1.2",
+                name: "entSensorScale",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.1.1.1.3",
+                name: "entSensorPrecision",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.1.1.1.4",
+                name: "entSensorValue",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.1.1.1.5",
+                name: "entSensorStatus",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.2",
+                name: "entSensorThresholdSeverity",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.3",
+                name: "entSensorThresholdRelation",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.4",
+                name: "entSensorThresholdValue",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.9.9.91.1.2.1.1.5",
+                name: "entSensorThresholdEvaluation",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              }
+            ],
+            &walk/1
+          )
+      },
+      %{
+        id: @juniper_dom_id,
+        name: "Optical Transceiver DOM",
+        description:
+          "Juniper JUNIPER-DOM-MIB per-interface optical RX/TX power, bias current, temperature, and voltage.",
+        vendor: "Juniper",
+        category: "Environment",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.5",
+                name: "jnxDomCurrentRxLaserPower",
+                data_type: "gauge",
+                scale: 0.01,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.6",
+                name: "jnxDomCurrentTxLaserBiasCurrent",
+                data_type: "gauge",
+                scale: 0.001,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.7",
+                name: "jnxDomCurrentTxLaserOutputPower",
+                data_type: "gauge",
+                scale: 0.01,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.8",
+                name: "jnxDomCurrentModuleTemperature",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.2636.3.60.1.1.1.1.25",
+                name: "jnxDomCurrentModuleVoltage",
+                data_type: "gauge",
+                scale: 0.001,
+                delta: false
+              }
+            ],
+            &walk/1
+          )
+      },
+      %{
+        id: @arista_hardware_id,
+        name: "Hardware Utilization & TCAM",
+        description:
+          "Arista forwarding table, TCAM, LOU, and QoS resource utilization walked from ARISTA-HARDWARE-UTILIZATION-MIB.",
+        vendor: "Arista",
+        category: "Platform",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.1",
+                name: "aristaHardwareUtilizationResource",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.2",
+                name: "aristaHardwareUtilizationFeature",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.3",
+                name: "aristaHardwareUtilizationForwardingElement",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.4",
+                name: "aristaHardwareUtilizationInUseEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.5",
+                name: "aristaHardwareUtilizationFreeEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.6",
+                name: "aristaHardwareUtilizationCommittedEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.4.1.30065.3.22.1.1.1.7",
+                name: "aristaHardwareUtilizationMaxEntries",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              }
+            ],
+            &walk/1
+          )
+      }
+    ]
+  end
+
   # Cisco Enterprise Templates
   def cisco do
     [

@@ -1662,5 +1662,29 @@
     "fingerprint": "66bb375f7b1b01224450978909e365ec3f84eb9bf471771a06d0ac31c3dbe390",
     "classification": "canonical_machine",
     "reason": "Private control-plane settings-backup machine API ISO-8601 timestamp; not localized display."
+  },
+  {
+    "path": "lib/serviceradar_web_ng/devices/optical_and_hardware.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "b8ead3cfc2a1e73978fe21272114d789fca24b5c1edb8a76272893cb8623235d",
+    "classification": "canonical_machine",
+    "reason": "Canonical ISO-8601 timestamp serialization for SRQL queries and optical/hardware JSON API responses."
+  },
+  {
+    "path": "lib/serviceradar_web_ng/devices/optical_and_hardware.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "29e6dba5e8fc05738a7d031f6a45c30443c09f0b99797da40d6dff85f89fe741",
+    "classification": "canonical_machine",
+    "reason": "Canonical ISO-8601 timestamp serialization for optical/hardware JSON API responses."
+  },
+  {
+    "path": "lib/serviceradar_web_ng/devices/optical_and_hardware.ex",
+    "matcher": "naive_datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "daaa8622cc61c35ee460a00e1c83ba228cc1f28a8b6b0d9392e11cf4bb9b0f8c",
+    "classification": "canonical_machine",
+    "reason": "Canonical ISO-8601 timestamp serialization for optical/hardware JSON API responses."
   }
 ]

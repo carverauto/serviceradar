@@ -18,7 +18,7 @@ use serviceradar_gnmi_collector::{
 use tempfile::TempDir;
 
 pub const ADDON_ID: &str = "gnmi-collector";
-pub const ADDON_VERSION: &str = "0.1.1";
+pub const ADDON_VERSION: &str = "0.1.2";
 pub const ADDON_CAPABILITY: &str = "gnmi-collector:v1";
 
 const DEFAULT_PARTITION: &str = "default";

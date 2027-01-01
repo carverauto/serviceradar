@@ -53,6 +53,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       first_seen_time: parse_timestamp(get_value(update, ["first_seen_time", :first_seen_time])),
       last_seen_time: parse_timestamp(get_value(update, ["last_seen_time", :last_seen_time])),
       timestamp: parse_timestamp(get_value(update, ["timestamp", :timestamp])),
+      uptime_seconds: parse_uptime_seconds(update, metadata),
       is_available: get_bool(update, ["is_available", :is_available]),
       is_managed: get_bool(update, ["is_managed", :is_managed]),
       source: get_string(update, ["source", :source]) || "unknown",
@@ -83,6 +84,7 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
       first_seen_time: nil,
       last_seen_time: nil,
       timestamp: nil,
+      uptime_seconds: nil,
       is_available: nil,
       is_managed: nil,
       source: "unknown",
@@ -112,6 +114,29 @@ defmodule ServiceRadar.Inventory.Sync.Normalize do
   def parse_timestamp(%DateTime{} = timestamp), do: DateTime.truncate(timestamp, :second)
 
   def parse_timestamp(_timestamp), do: nil
+
+  defp parse_uptime_seconds(update, metadata) do
+    raw =
+      get_value(update, ["uptime_seconds", :uptime_seconds]) ||
+        get_value(metadata, ["uptime_seconds", :uptime_seconds])
+
+    case raw do
+      v when is_integer(v) and v >= 0 ->
+        v
+
+      v when is_float(v) and v >= 0 ->
+        trunc(v)
+
+      v when is_binary(v) ->
+        case Integer.parse(String.trim(v)) do
+          {n, ""} when n >= 0 -> n
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
 
   def get_value(map, keys) do
     Enum.find_value(keys, fn key ->

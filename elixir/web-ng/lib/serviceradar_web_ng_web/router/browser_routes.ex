@@ -57,6 +57,7 @@ defmodule ServiceRadarWebNGWeb.Router.BrowserRoutes do
         live("/remote-access/tcp-targets/:target_id", RemoteAccessLive.TCP, :show)
         live("/devices/:device_uid/interfaces/:interface_uid", InterfaceLive.Show, :show)
         live("/interfaces", InterfaceLive.Index, :index)
+        live("/optical-health", OpticalHealthLive.Index, :index)
 
         # Connected agents view (instance-scoped, visible to all authenticated users)
         live("/agents", AgentLive.Index, :index)

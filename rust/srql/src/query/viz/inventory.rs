@@ -1,7 +1,7 @@
 //! Viz metadata builders for fleet inventory entities: agents, devices,
 //! gateways, virtualization, and device-graph queries.
 
-use super::{ColumnMeta, ColumnSemantic, ColumnType, VizKind, VizMeta, VizSuggestion, col};
+use super::{col, ColumnMeta, ColumnSemantic, ColumnType, VizKind, VizMeta, VizSuggestion};
 
 pub(super) fn agents() -> VizMeta {
     VizMeta {
@@ -835,4 +835,78 @@ fn virtualization_table_meta(columns: Vec<ColumnMeta>) -> VizMeta {
             series: None,
         }],
     }
+}
+
+pub(super) fn transceivers() -> VizMeta {
+    virtualization_table_meta(vec![
+        col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("if_name", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col("form_factor", ColumnType::Text, None),
+        col("vendor", ColumnType::Text, None),
+        col("part_number", ColumnType::Text, None),
+        col("serial_number", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("health", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col("rx_power_dbm", ColumnType::Float, None).with_unit("dBm"),
+        col("tx_power_dbm", ColumnType::Float, None).with_unit("dBm"),
+        col("rx_margin_db", ColumnType::Float, None).with_unit("dB"),
+        col("tx_margin_db", ColumnType::Float, None).with_unit("dB"),
+        col("rx_low_margin", ColumnType::Bool, None),
+        col("rx_high_margin", ColumnType::Bool, None),
+        col("tx_low_margin", ColumnType::Bool, None),
+        col("tx_high_margin", ColumnType::Bool, None),
+        col("bias_ma", ColumnType::Float, None).with_unit("mA"),
+        col("temp_c", ColumnType::Float, None).with_unit("C"),
+        col("voltage_v", ColumnType::Float, None).with_unit("V"),
+        col(
+            "last_observed_at",
+            ColumnType::Timestamptz,
+            Some(ColumnSemantic::Time),
+        ),
+    ])
+}
+
+pub(super) fn device_sensors() -> VizMeta {
+    virtualization_table_meta(vec![
+        col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("sensor_index", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("name", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col("sensor_class", ColumnType::Text, None),
+        col("value", ColumnType::Float, None),
+        col("unit", ColumnType::Text, None),
+        col("status", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col(
+            "last_observed_at",
+            ColumnType::Timestamptz,
+            Some(ColumnSemantic::Time),
+        ),
+    ])
+}
+
+pub(super) fn device_hardware_entities() -> VizMeta {
+    virtualization_table_meta(vec![
+        col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("entity_index", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("parent_index", ColumnType::Text, None),
+        col("name", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col("entity_class", ColumnType::Text, None),
+        col("vendor", ColumnType::Text, None),
+        col("model_name", ColumnType::Text, None),
+        col("serial_number", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("is_fru", ColumnType::Bool, None),
+        col("status", ColumnType::Text, Some(ColumnSemantic::Label)),
+    ])
+}
+
+pub(super) fn device_hardware_resources() -> VizMeta {
+    virtualization_table_meta(vec![
+        col("device_uid", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("resource_key", ColumnType::Text, Some(ColumnSemantic::Id)),
+        col("name", ColumnType::Text, Some(ColumnSemantic::Label)),
+        col("category", ColumnType::Text, None),
+        col("used", ColumnType::Float, None),
+        col("limit_value", ColumnType::Float, None),
+        col("utilization_pct", ColumnType::Float, None).with_unit("%"),
+        col("unit", ColumnType::Text, None),
+        col("status", ColumnType::Text, Some(ColumnSemantic::Label)),
+    ])
 }

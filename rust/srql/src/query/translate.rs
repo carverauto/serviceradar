@@ -2,13 +2,15 @@ use super::{
     PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, agents, alerts, bmp_events,
     bmp_peer_sessions, build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, declarative_check_results, device_availability_history, device_graph,
-    device_sweep_overlap, devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
+    device_hardware_entities, device_hardware_resources, device_sensors, device_sweep_overlap,
+    devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
     endpoint_packages, endpoint_vulnerability_assessments, events, field_survey, gateways,
     graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces,
     otel_metric_points, otel_metrics, otel_services, public_endpoints, rum_beacons,
     security_events, services, source_fact_disagreements, starrocks, sweep_coverage,
     sweep_executions, sweep_groups, sweep_profiles, sweep_results, threat_intel_matches,
-    timeseries_metrics, trace_summaries, traces, virtualization, viz, websites, wifi_map,
+    timeseries_metrics, trace_summaries, traces, transceivers, virtualization, viz, websites,
+    wifi_map,
 };
 use crate::{
     config::AppConfig,
@@ -117,6 +119,10 @@ pub fn translate_request(
             Entity::DeviceAvailabilityHistory => {
                 device_availability_history::to_sql_and_params(&plan)?
             }
+            Entity::Transceivers => transceivers::to_sql_and_params(&plan)?,
+            Entity::DeviceSensors => device_sensors::to_sql_and_params(&plan)?,
+            Entity::DeviceHardwareEntities => device_hardware_entities::to_sql_and_params(&plan)?,
+            Entity::DeviceHardwareResources => device_hardware_resources::to_sql_and_params(&plan)?,
             Entity::DeviceIdentifiers => identity::device_identifiers::to_sql_and_params(&plan)?,
             Entity::IdentityReconciliationRuns => {
                 identity::reconciliation_runs::to_sql_and_params(&plan)?

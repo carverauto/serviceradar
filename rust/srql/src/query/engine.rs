@@ -3,13 +3,14 @@ use super::{
     TranslateResponse, addon_statuses, agents, alerts, bmp_events, bmp_peer_sessions,
     build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, declarative_check_results, device_availability_history, device_graph,
-    device_sweep_overlap, devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
+    device_hardware_entities, device_hardware_resources, device_sensors, device_sweep_overlap,
+    devices, downsample, endpoint_inventory_scans, endpoint_package_catalog,
     endpoint_packages, endpoint_vulnerability_assessments, events, field_survey, gateways,
     graph_dql, identity, interfaces, is_exhaustive_profile_query, logs, mtr_hops, mtr_traces,
     otel_metric_points, otel_metrics, otel_services, public_endpoints, rum_beacons,
     security_events, services, source_fact_disagreements, sweep_coverage, sweep_executions,
     sweep_groups, sweep_profiles, sweep_results, threat_intel_matches, timeseries_metrics,
-    trace_summaries, traces, translate_request, virtualization, websites, wifi_map,
+    trace_summaries, traces, transceivers, translate_request, virtualization, websites, wifi_map,
 };
 use crate::{
     config::AppConfig,
@@ -133,6 +134,14 @@ impl QueryEngine {
                 }
                 Entity::DeviceAvailabilityHistory => {
                     device_availability_history::execute(&mut conn, &plan).await?
+                }
+                Entity::Transceivers => transceivers::execute(&mut conn, &plan).await?,
+                Entity::DeviceSensors => device_sensors::execute(&mut conn, &plan).await?,
+                Entity::DeviceHardwareEntities => {
+                    device_hardware_entities::execute(&mut conn, &plan).await?
+                }
+                Entity::DeviceHardwareResources => {
+                    device_hardware_resources::execute(&mut conn, &plan).await?
                 }
                 Entity::RumBeacons => rum_beacons::execute(&mut conn, &plan).await?,
                 Entity::DeviceIdentifiers => {

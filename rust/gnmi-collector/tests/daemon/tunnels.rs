@@ -12,7 +12,7 @@ async fn gnmidialout_grpctunnel_mtls_gates_on_lease_and_streams_reverse_subscrib
             .js
             .create_stream(stream::Config {
                 name: "metrics".into(),
-                subjects: vec!["metrics.v1.*.gnmi.>".into()],
+                subjects: vec!["metrics.v1.*.gnmi.>".into(), "metrics.optical.dom".into()],
                 ..Default::default()
             })
             .await?;

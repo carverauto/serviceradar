@@ -20,10 +20,17 @@ use serviceradar_gnmi_collector::{
 };
 
 #[derive(Clone, Debug, PartialEq)]
+enum OracleSampleValue {
+    Uint64(u64),
+    Double(f64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 enum OracleItem {
     Sample {
         metric: MetricId,
-        value: SampleValue,
+        value: OracleSampleValue,
         attrs: Vec<(&'static str, String)>,
     },
     Event {
@@ -274,7 +281,7 @@ fn draw_update_for_preset(
                 ),
                 OracleItem::Sample {
                     metric: MetricId::TransceiverRxPower,
-                    value: SampleValue::Double(exp),
+                    value: OracleSampleValue::Double(exp),
                     attrs: vec![("component", comp), ("channel", ch)],
                 },
             )
@@ -295,7 +302,7 @@ fn draw_update_for_preset(
                 ),
                 OracleItem::Sample {
                     metric: MetricId::TransceiverPreFecBer,
-                    value: SampleValue::Double(exp),
+                    value: OracleSampleValue::Double(exp),
                     attrs: vec![("component", comp)],
                 },
             )
@@ -314,7 +321,7 @@ fn sample_item(
     attrs: Vec<(&'static str, String)>,
 ) -> (Update, OracleItem) {
     let sample_val = match val {
-        Value::UintVal(v) => SampleValue::Uint64(v),
+        Value::UintVal(v) => OracleSampleValue::Uint64(v),
         _ => unreachable!(),
     };
     (
@@ -430,7 +437,12 @@ fn visit_compiled_matches_prost_oracle_across_all_profiles_and_field_orders(tc: 
         &mut |s| {
             assert_eq!(s.timestamp_ns, timestamp as u64);
             let attrs: Vec<_> = s.attrs().iter().map(|&(k, v)| (k, v.to_owned())).collect();
-            got_samples.push((s.metric, s.value, attrs));
+            let v = match s.value {
+                SampleValue::Uint64(u) => OracleSampleValue::Uint64(u),
+                SampleValue::Double(d) => OracleSampleValue::Double(d),
+                SampleValue::Text(t) => OracleSampleValue::Text(t.to_owned()),
+            };
+            got_samples.push((s.metric, v, attrs));
             Ok(())
         },
         &mut |ev| {
@@ -460,11 +472,12 @@ fn visit_compiled_matches_prost_oracle_across_all_profiles_and_field_orders(tc: 
     for (got, exp) in got_samples.iter().zip(exp_samples.iter()) {
         assert_eq!(got.0, exp.0);
         assert_eq!(got.2, exp.2);
-        match (got.1, exp.1) {
-            (SampleValue::Uint64(a), SampleValue::Uint64(b)) => assert_eq!(a, b),
-            (SampleValue::Double(a), SampleValue::Double(b)) => {
+        match (&got.1, &exp.1) {
+            (OracleSampleValue::Uint64(a), OracleSampleValue::Uint64(b)) => assert_eq!(a, b),
+            (OracleSampleValue::Double(a), OracleSampleValue::Double(b)) => {
                 assert_eq!(a.to_bits(), b.to_bits());
             }
+            (OracleSampleValue::Text(a), OracleSampleValue::Text(b)) => assert_eq!(a, b),
             other => panic!("sample value mismatch: {other:?}"),
         }
     }

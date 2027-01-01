@@ -884,6 +884,139 @@ fn snmp_fact_and_ifhost_dedup_across_windows_and_value_changes() {
     assert_eq!(out_if_next.state_inputs.len(), 1);
 }
 
+#[test]
+fn gnmi_lanes_recovery_and_hardware_envelope_metadata_are_not_suppressed() {
+    use serviceradar_telemetry_proto::state_input::Payload;
+
+    let reg = SnapshotRegistry::new();
+    let ctx = TransformContext {
+        snapshots: &reg,
+        starrocks_enabled: false,
+        msg_idx: 0,
+    };
+    let block = serviceradar_telemetry_proto::partition::block_for_key("sr:device-1");
+    let subject = format!("metrics.v1.b{block:03}.gnmi.ZGVmYXVsdA.Y29sbGVjdG9yLTE.c3I6ZGV2aWNlLTE");
+    let build_gnmi_rx_batch = |points: &[(&str, f64)]| {
+        let mut resource = Vec::new();
+        pb::str(3, "default", &mut resource);
+        pb::str(9, "sr:device-1", &mut resource);
+        let mut identity = Vec::new();
+        pb::str(1, "gnmi", &mut identity);
+        pb::str(2, "serviceradar.metric.v1", &mut identity);
+        pb::str(3, "collector-1", &mut identity);
+        pb::str(4, "collector", &mut identity);
+
+        let mut metric = Vec::new();
+        pb::str(1, "gnmi.transceiver.rx_power", &mut metric);
+        pb::str(2, "gnmi", &mut metric);
+        pb::uint(3, 1, &mut metric); // GAUGE
+        pb::str(6, "dBm", &mut metric);
+        for &(channel, val) in points {
+            let mut pt = Vec::new();
+            pb::fixed64(1, val.to_bits(), &mut pt);
+            pb::str(2, &format!("{val}"), &mut pt);
+            pb::uint(3, 1, &mut pt); // DOUBLE
+            pb::uint(4, 1_800_000_000_000_000_000, &mut pt);
+            let mut comp = Vec::new();
+            pb::str(1, "component", &mut comp);
+            pb::str(2, "Ethernet1/1", &mut comp);
+            pb::bytes(20, &comp, &mut pt);
+            let mut ch = Vec::new();
+            pb::str(1, "channel", &mut ch);
+            pb::str(2, channel, &mut ch);
+            pb::bytes(20, &ch, &mut pt);
+            pb::bytes(20, &pt, &mut metric);
+        }
+
+        let mut batch = Vec::new();
+        pb::str(1, "serviceradar.metric.v1", &mut batch);
+        pb::bytes(2, &resource, &mut batch);
+        pb::bytes(3, &identity, &mut batch);
+        pb::str(4, "gnmi-msg-1", &mut batch);
+        pb::bytes(20, &metric, &mut batch);
+        batch
+    };
+
+    let run_gnmi = |payload: &[u8], ts_us: i64, seq: u64| {
+        let mut sinks = ndjson_sinks();
+        let mut out = TransformOutputs::default();
+        let mut m = msg(&subject, payload);
+        m.received_at_us = ts_us;
+        m.stream_seq = seq;
+        let outcome = transform(&m, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out)
+            .unwrap();
+        assert_eq!(outcome, TransformOutcome::Stored);
+        crate::transforms::commit_seen_keys(&out.pending_seen_keys);
+        out
+    };
+
+    // Two distinct channels with identical RX power must BOTH emit DeviceSnmpFact.
+    let p_two_lanes = build_gnmi_rx_batch(&[("1", -6.0), ("2", -6.0)]);
+    let out1 = run_gnmi(&p_two_lanes, 1_800_000_000_000_000, 1);
+    assert_eq!(out1.state_inputs.len(), 2);
+    let channels: Vec<String> = out1
+        .state_inputs
+        .iter()
+        .map(|si| {
+            let Some(Payload::DeviceSnmpFact(f)) = &si.payload else {
+                panic!("expected DeviceSnmpFact");
+            };
+            serde_json::from_str::<serde_json::Value>(&f.facts_json).unwrap()["channel"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(channels, vec!["1", "2"]);
+
+    // Alarm then recovery to previously seen -6.0 within 15 minutes must NOT be suppressed.
+    let p_alarm = build_gnmi_rx_batch(&[("1", -25.0)]);
+    let out_alarm = run_gnmi(&p_alarm, 1_800_000_060_000_000, 2);
+    assert_eq!(out_alarm.state_inputs.len(), 1);
+    let p_recover = build_gnmi_rx_batch(&[("1", -6.0)]);
+    let out_recover = run_gnmi(&p_recover, 1_800_000_120_000_000, 3);
+    assert_eq!(out_recover.state_inputs.len(), 1);
+
+    // Hardware sensor envelope with identical value but changed status must NOT be suppressed.
+    let build_sensor_env = |status: &str| {
+        inventory_batch(
+            "sr:device-1",
+            "",
+            "hardware.sensor.temperature",
+            "68",
+            0,
+            &[
+                ("oid", "metrics.hardware.sensors:hardware.sensor.temperature"),
+                ("oid_index", "202"),
+                ("sensor_index", "202"),
+                ("status", status),
+                ("high_warn", "65"),
+            ],
+            &[],
+        )
+    };
+    let mut sinks = ndjson_sinks();
+    let mut out_s1 = TransformOutputs::default();
+    let env_ok = build_sensor_env("ok");
+    let m1 = msg("metrics.hardware.sensors", &env_ok);
+    assert_eq!(
+        transform(&m1, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out_s1).unwrap(),
+        TransformOutcome::Stored
+    );
+    crate::transforms::commit_seen_keys(&out_s1.pending_seen_keys);
+    assert_eq!(out_s1.state_inputs.len(), 1);
+
+    let mut out_s2 = TransformOutputs::default();
+    let env_warn = build_sensor_env("warning");
+    let mut m2 = msg("metrics.hardware.sensors", &env_warn);
+    m2.stream_seq = 2;
+    assert_eq!(
+        transform(&m2, &ctx, &mut ScratchArena::with_defaults(), &mut sinks, &mut out_s2).unwrap(),
+        TransformOutcome::Stored
+    );
+    assert_eq!(out_s2.state_inputs.len(), 1);
+}
+
 mod defaults;
 mod gnmi;
 mod gnmi_rejections;

@@ -46,6 +46,7 @@
       "prev_if_oper_status": null,
       "speed_bps": 10000000000,
       "timestamp": "2026-06-12T11:55:00Z",
+      "transceiver": null,
       "uid": "sr:00000000-0000-4000-8000-0000000000d1"
     },
     {
@@ -80,6 +81,7 @@
       "prev_if_oper_status": null,
       "speed_bps": null,
       "timestamp": "2026-06-12T11:55:00Z",
+      "transceiver": null,
       "uid": "sr:00000000-0000-4000-8000-0000000000d1"
     }
   ],
@@ -115,7 +117,8 @@
       "in_errors",
       "out_errors",
       "favorited",
-      "metrics_enabled"
+      "metrics_enabled",
+      "transceiver"
     ]
   },
   "viz": {

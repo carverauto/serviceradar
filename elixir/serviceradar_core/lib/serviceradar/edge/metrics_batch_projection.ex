@@ -5,14 +5,14 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
   The legacy status path hands an agent's `metric.v1.MetricBatch` to the gateway, which attests
   it and publishes it to `metrics.<family>.<type>.<name>` for the Rust telemetry writer
   and other `metrics.>` consumers. This projector publishes the batch of
-  a durable record to exactly that subject, so storage, alerting and real-time consumers are
-  unchanged and a metric still reaches the database only through JetStream.
+  a durable record to that subject, separating SNMP sensors, resources and DOM readings
+  onto their canonical subjects. Each metric reaches JetStream once.
 
   Before publishing it re-checks the record's standing grant (`OutputGrants.check_current/5`)
   and stamps the authenticated agent id over whatever the body claims, as the gateway does for a
-  status push. The publish waits for the stream's PubAck and names the record's event id as its
-  `Nats-Msg-Id`, so the redelivery of a record whose ledger commit failed after the publish is
-  stored once within the stream's duplicate window. `ServiceRadar.EventWriter.Processors.EdgeRecord`
+  status push. The publish waits for the stream's PubAck and uses the record's event id
+  as its `Nats-Msg-Id` (scoped by subject for split batches). JetStream deduplicates
+  retries within the stream's duplicate window. `ServiceRadar.EventWriter.Processors.EdgeRecord`
   publishes before its ledger transaction, never inside it, and skips the publish for a replay or
   a late-fenced delivery.
 
@@ -37,6 +37,7 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
   alias Serviceradar.Metric.V1.MetricBatch
   alias Serviceradar.Metric.V1.MetricResource
   alias ServiceRadar.NATS.JetStreamPublish
+  alias ServiceRadar.Telemetry.OpticalMetrics
 
   @schema "serviceradar.metric.v1"
 
@@ -96,21 +97,48 @@ defmodule ServiceRadar.Edge.MetricsBatchProjection do
          :ok <- OutputGrants.authorize_record(record, Keyword.get(opts, :late_primary?, false)) do
       event_id = Ecto.UUID.load!(record.event_id)
       attested = attest(batch, agent_id, producer_kind, event_id)
-      publish_opts = [msg_id: event_id] ++ Keyword.take(opts, [:request])
-
-      case JetStreamPublish.publish(
-             subject(family, attested),
-             MetricBatch.encode(attested),
-             publish_opts
-           ) do
-        :ok -> :ok
-        {:error, reason} -> {:error, {:metrics_publish_failed, reason}}
-      end
+      publish_batch(family, attested, Keyword.take(opts, [:request]))
     else
       {:error, reason} when reason in [:output_grant_not_current, :metrics_batch_source] ->
         {:refused, reason}
     end
   end
+
+  defp publish_batch(family, batch, opts) do
+    groups =
+      if family == "snmp" do
+        Enum.group_by(batch.metrics, &snmp_subject/1)
+      else
+        %{nil => batch.metrics}
+      end
+
+    Enum.reduce_while(groups, :ok, fn {route, metrics}, :ok ->
+      part = %{batch | metrics: metrics}
+      destination = route || subject(family, part)
+
+      # JetStream deduplicates across the whole stream, including different subjects.
+      id =
+        if map_size(groups) == 1,
+          do: batch.ingress_id,
+          else: batch.ingress_id <> ":" <> destination
+
+      case JetStreamPublish.publish(destination, MetricBatch.encode(part), [msg_id: id] ++ opts) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, {:metrics_publish_failed, reason}}}
+      end
+    end)
+  end
+
+  defp snmp_subject(%{name: "hardware.sensor." <> _}), do: OpticalMetrics.sensor_subject_prefix()
+
+  defp snmp_subject(%{name: "hardware.resource." <> _}),
+    do: OpticalMetrics.resource_subject_prefix()
+
+  defp snmp_subject(%{name: "hardware.entity.present"}),
+    do: OpticalMetrics.resource_subject_prefix()
+
+  defp snmp_subject(%{name: "transceiver." <> _}), do: OpticalMetrics.optical_subject_prefix()
+  defp snmp_subject(_metric), do: nil
 
   defp family(batch) do
     case Map.fetch(@families, source(batch)) do

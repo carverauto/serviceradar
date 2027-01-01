@@ -35,7 +35,7 @@ flowchart LR
   Syslog -->|"logs.normalized.syslog"| NATS
   Trapd -->|"traps.snmp.v1.>"| NATS
   Netflow -->|"flows.raw.>"| NATS
-  Gnmi -->|"metrics.v1.b*.gnmi.>, events.ocsf.gnmi.>"| NATS
+  Gnmi -->|"metrics.v1.b*.gnmi.>, metrics.optical.dom, events.ocsf.gnmi.>"| NATS
 
   NATS -->|"logs.normalized.syslog, traps.snmp.v1.>, logs.otel, events.ocsf.gnmi.>"| Core
   NATS -->|"flows.raw.>, metrics.v1.b*.gnmi.>"| Core
@@ -117,8 +117,12 @@ metric point that no record can hold is dropped and counted. An unleased sweep r
 record is split by halving the host list so it stays within that grant's row
 ceiling and 512 KiB. Core republishes the metric records onto the
 `metrics.sysmon.>`, `metrics.snmp.>`, `metrics.icmp.>`, `metrics.rperf.>`,
-`metrics.mtr.>` and `metrics.sweep.>` subjects. The publish rules are
-`ServiceRadar.Edge.MetricsBatchProjection`.
+`metrics.mtr.>` and `metrics.sweep.>` subjects. For SNMP batches,
+`ServiceRadar.Edge.MetricsBatchProjection` routes sensor readings to
+`metrics.hardware.sensors`, resource utilization and entity presence to
+`metrics.hardware.resources`, and transceiver readings to
+`metrics.optical.dom`. Only the remaining metrics go to `metrics.snmp.>`.
+The DOM subject also carries [gNMI transceiver readings](./gnmi.md#otel-aligned-binary-metricbatch).
 
 That same spool carries flow-attribution windows and OTLP relay frames, under
 the `serviceradar.netprobe.flow_attribution` version 1 and

@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   import ServiceRadarWebNGWeb.DeviceLive.VirtualizationComponents,
     only: [virtualization_guests?: 1]
 
+  alias ServiceRadarWebNG.Devices.OpticalAndHardware
   alias ServiceRadarWebNGWeb.DeviceLive.AvailabilityData
   alias ServiceRadarWebNGWeb.DeviceLive.BumblebeeData
   alias ServiceRadarWebNGWeb.DeviceLive.CompositeVerdictData
@@ -174,6 +175,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
 
     bumblebee = Map.get(batch_results, :bumblebee, %{})
 
+    hardware_health_summary =
+      case Map.get(batch_results, :hardware_health) do
+        {:ok, summary} when is_map(summary) -> summary
+        _ -> nil
+      end
+
+    availability_heatmap =
+      case Map.get(batch_results, :availability_heatmap) do
+        {:ok, heatmap} when is_map(heatmap) -> heatmap
+        _ -> nil
+      end
+
+    hardware_sensors = if hardware_health_summary, do: hardware_health_summary[:sensors] || [], else: []
+    hardware_entities = if hardware_health_summary, do: hardware_health_summary[:entities] || [], else: []
+    hardware_resources = if hardware_health_summary, do: hardware_health_summary[:resources] || [], else: []
+
     base_assigns = %{
       agent_availability: Map.get(batch_results, :agent_availability, []),
       merged_availability: Map.get(batch_results, :merged_availability),
@@ -216,6 +233,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       has_logs: has_logs,
       has_snmp_traps: has_snmp_traps,
       has_mtr: has_mtr,
+      hardware_health_summary: hardware_health_summary,
+      availability_heatmap: availability_heatmap,
+      hardware_sensors: hardware_sensors,
+      hardware_entities: hardware_entities,
+      hardware_resources: hardware_resources,
+      has_hardware_health: hardware_sensors != [] or hardware_resources != [],
+      has_hardware_inventory: hardware_entities != [],
       snmp_polling_source: Map.get(batch_results, :snmp_polling, SNMPPollingSource.empty()),
       gnmi_context:
         Map.get(batch_results, :gnmi_context, %{
@@ -307,6 +331,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       end),
       DeviceTaskData.spec(slow_device_task_ms, :gnmi_context, fn ->
         InterfaceData.load_gnmi_context(current_scope, uid, device_row)
+      end),
+      DeviceTaskData.spec(slow_device_task_ms, :hardware_health, fn ->
+        OpticalAndHardware.device_hardware_health(current_scope, uid, srql_module: srql_module)
+      end),
+      DeviceTaskData.spec(slow_device_task_ms, :availability_heatmap, fn ->
+        OpticalAndHardware.device_availability_heatmap(current_scope, uid, srql_module: srql_module)
       end)
     ]
 

@@ -43,7 +43,16 @@ fn spec(entity: &Entity) -> Result<MetricSpec> {
             metric_type: "sysmon.memory",
             dimensions: &[],
             values: &[("usage_percent", "memory.used_percent")],
-            quantities: &["used_bytes", "total_bytes", "available_bytes"],
+            quantities: &[
+                "used_bytes",
+                "total_bytes",
+                "available_bytes",
+                "buffered_bytes",
+                "cached_bytes",
+                "free_bytes",
+                "swap_used_bytes",
+                "swap_total_bytes",
+            ],
         },
         Entity::DiskMetrics => MetricSpec {
             metric_type: "sysmon.disk",
@@ -87,9 +96,15 @@ fn tag(name: &str, warehouse: bool) -> String {
 fn numeric_kind(field: &str) -> Option<NumericKind> {
     match field {
         "core_id" | "pid" => Some(NumericKind::Int4),
-        "used_bytes" | "total_bytes" | "available_bytes" | "memory_usage" => {
-            Some(NumericKind::Int8)
-        }
+        "used_bytes"
+        | "total_bytes"
+        | "available_bytes"
+        | "buffered_bytes"
+        | "cached_bytes"
+        | "free_bytes"
+        | "swap_used_bytes"
+        | "swap_total_bytes"
+        | "memory_usage" => Some(NumericKind::Int8),
         "usage_percent" | "frequency_hz" | "cpu_usage" => Some(NumericKind::Float8),
         _ => None,
     }

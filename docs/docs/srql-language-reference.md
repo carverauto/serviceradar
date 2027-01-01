@@ -549,6 +549,10 @@ fields; using a field that the entity does not support returns an
 | Entity (`in:`) | Aliases | Description |
 |----------------|---------|-------------|
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
+| `transceivers` | | Current optical readings, health and directional margins by port |
+| `device_sensors` | | Current hardware sensor readings and status |
+| `device_hardware_entities` | | Physical inventory, including field-replaceable units |
+| `device_hardware_resources` | | Hardware resource utilization, including TCAM |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
@@ -665,6 +669,24 @@ for issuance policy and alert handling.
 
 `in:agents` also supports `stats:"count() as <alias> [by status]"`.
 
+### transceivers, device_sensors, device_hardware_entities, device_hardware_resources
+
+These four entities require `devices.view` and return current state. Scope
+any of them to one device with `device_uid` or its alias `device_id`.
+Use `GET /api/srql/catalog` for the available fields and operators.
+
+```text
+in:transceivers rx_low_margin:true sort:rx_margin_db:asc
+in:device_sensors device_uid:"sr:example-switch-01" sort:name:asc
+in:device_hardware_entities is_fru:true sort:serial_number:asc
+in:device_hardware_resources sort:utilization_pct:desc limit:10
+```
+
+The first query finds receivers [near or below their lower threshold](./device-configuration.md#optical-and-hardware-health).
+Filtering on `rx_margin_db` alone can match either the upper or lower limit.
+When sorting by optical readings or margins, sensor values or resource
+utilization, missing values appear last in both directions.
+
 ### devices
 
 Device rows include `latitude`, `longitude` and a GeoJSON `location` point
@@ -676,6 +698,8 @@ Location filters also apply before grouping in `stats:` queries.
 in:devices near:51.5,0,10km stats:"count() as total by type"
 in:devices has_location:false site_code:SITE%
 ```
+
+Device rows include `uptime_seconds` and `last_reboot_at` when known.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -1178,7 +1202,8 @@ Sortable fields: `last_seen`, `first_seen`, `first_registered`, `gateway_id`,
 ### interfaces
 
 Interface observations are stored as time-series data. Use `latest:true` to return
-the most recent record per interface.
+the most recent record per interface. The optional `transceiver` object shows
+current optical state, even when the interface observation is older.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -1517,6 +1542,11 @@ Sortable fields: `timestamp`, `usage_percent`, `gateway_id`, `device_id`,
 | `total_bytes` | Total memory in bytes |
 | `used_bytes` | Used memory in bytes |
 | `available_bytes` | Available memory in bytes |
+| `buffered_bytes` | Memory used for kernel buffers |
+| `cached_bytes` | Memory used for the page cache |
+| `free_bytes` | Unused physical memory |
+| `swap_used_bytes` | Swap space in use, when reported |
+| `swap_total_bytes` | Total swap capacity, when reported |
 
 Sortable fields: `timestamp`, `usage_percent`, `gateway_id`, `device_id`,
 `host_id`.

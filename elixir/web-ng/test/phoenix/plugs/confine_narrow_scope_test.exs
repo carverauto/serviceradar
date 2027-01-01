@@ -277,6 +277,37 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
       assert "visibility.read" in NarrowScopes.cli()
     end
 
+    test "an optical.read token reaches only the read-only optical and hardware health routes" do
+      uid = "sr%3Asynth-leaf-01"
+
+      for path <- [
+            "/api/v1/transceivers",
+            "/api/v1/optical-health",
+            "/api/v1/devices/#{uid}/optical-health",
+            "/api/v1/devices/#{uid}/hardware-health",
+            "/api/v1/devices/#{uid}/sensors",
+            "/api/v1/devices/#{uid}/hardware-entities",
+            "/api/v1/devices/#{uid}/hardware-resources",
+            "/api/v1/devices/#{uid}/availability-heatmap"
+          ] do
+        refute run("GET", path, "optical.read").halted,
+               "expected GET #{path} to pass for optical.read"
+
+        assert run("POST", path, "optical.read").status == 403
+        assert run("DELETE", path, "optical.read").status == 403
+
+        for other_scope <- ["mobile", "plugin.publish", "dashboard.publish", "visibility.read", "snmp.read"] do
+          conn = run("GET", path, other_scope)
+          assert conn.halted, "expected #{other_scope} to be refused GET #{path}"
+          assert conn.status == 403
+        end
+      end
+
+      assert run("GET", "/api/devices", "optical.read").status == 403
+      assert run("GET", "/api/v1/settings/runtime-features", "optical.read").status == 403
+      assert "optical.read" in NarrowScopes.cli()
+    end
+
     test "a settings.restore token reaches the four Terraform declarative settings families only" do
       id = Ecto.UUID.generate()
 

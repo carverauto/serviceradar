@@ -488,6 +488,7 @@ impl BatchBuilder {
             SampleValue::Double(v) => {
                 format_f64(v, &mut float_buf).map_err(BatchPushError::Invalid)?
             }
+            SampleValue::Text(s) => s.as_bytes(),
         };
         let point_len = mapped_point_size(sample, raw_bytes.len());
         let entry_len = 2 + varint_len(point_len as u64) + point_len;
@@ -520,6 +521,52 @@ impl BatchBuilder {
         emitted_ns: u64,
         out: &mut BytesMut,
     ) -> Result<usize, &'static str> {
+        self.encode_metrics(route, ingress_id, emitted_ns, &self.metric_bytes, out)?;
+        let count = self.points;
+        self.clear();
+        Ok(count)
+    }
+
+    /// Returns whether any transceiver series points are buffered in the arena.
+    #[inline]
+    pub(crate) fn has_optical_metrics(&self) -> bool {
+        self.metric_bytes
+            .iter()
+            .enumerate()
+            .any(|(idx, &size)| size != 0 && MetricId::ALL[idx].def().name.starts_with("gnmi.transceiver."))
+    }
+
+    /// A mixed OpenConfig notification must stay atomic on the writer route.
+    /// Only its transceiver series belong on the DOM subscription.
+    pub(crate) fn optical_batch(
+        &self,
+        route: &Route,
+        ingress_id: &str,
+        emitted_ns: u64,
+        out: &mut BytesMut,
+    ) -> Result<bool, &'static str> {
+        let mut sizes = self.metric_bytes;
+        for (idx, size) in sizes.iter_mut().enumerate() {
+            if *size != 0 && !MetricId::ALL[idx].def().name.starts_with("gnmi.transceiver.") {
+                *size = 0;
+            }
+        }
+        if sizes.iter().all(|&size| size == 0) {
+            out.clear();
+            return Ok(false);
+        }
+        self.encode_metrics(route, ingress_id, emitted_ns, &sizes, out)?;
+        Ok(true)
+    }
+
+    fn encode_metrics(
+        &self,
+        route: &Route,
+        ingress_id: &str,
+        emitted_ns: u64,
+        sizes: &[usize; MetricId::COUNT],
+        out: &mut BytesMut,
+    ) -> Result<(), &'static str> {
         out.clear();
         let count = self.points;
         if count == 0 {
@@ -527,7 +574,7 @@ impl BatchBuilder {
         }
         let received_ns = self.first_received_ns.unwrap_or(0);
         let mut metrics_len = 0usize;
-        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+        for (idx, &bytes) in sizes.iter().enumerate() {
             if bytes > 0 {
                 let metric_len = route.prefixes[idx].len() + bytes;
                 metrics_len += 2 + varint_len(metric_len as u64) + metric_len;
@@ -544,7 +591,7 @@ impl BatchBuilder {
             return Err("gNMI batch exceeds output capacity");
         }
         write_batch_header(out, &route.batch, ingress_id, received_ns, emitted_ns);
-        for (idx, &bytes) in self.metric_bytes.iter().enumerate() {
+        for (idx, &bytes) in sizes.iter().enumerate() {
             if bytes > 0 {
                 let prefix = &route.prefixes[idx];
                 let metric_len = prefix.len() + bytes;
@@ -562,8 +609,7 @@ impl BatchBuilder {
             }
         }
         debug_assert_eq!(out.len(), batch_len);
-        self.clear();
-        Ok(count)
+        Ok(())
     }
 
     #[inline]
@@ -628,6 +674,11 @@ fn validate_mapped_sample(sample: &MappedSample<'_>) -> Result<(), &'static str>
         (ValueTypeSpec::Double, SampleValue::Double(v)) if v.is_finite() => {}
         (ValueTypeSpec::NonNegDouble, SampleValue::Double(v))
             if v.is_finite() && !v.is_sign_negative() => {}
+        (ValueTypeSpec::Text, SampleValue::Text(s))
+            if !s.is_empty()
+                && s.len() <= crate::projection::MAX_INTERFACE_BYTES
+                && s.trim() == s
+                && !s.chars().any(char::is_control) => {}
         _ => return Err("invalid gNMI value"),
     }
     let mut has_iface = false;

@@ -69,6 +69,9 @@ pub(super) struct InterfaceRow {
     favorited: bool,
     #[diesel(sql_type = Bool)]
     metrics_enabled: bool,
+    // Current transceiver DOM snapshot from device_transceivers (LEFT JOIN LATERAL)
+    #[diesel(sql_type = Nullable<Jsonb>)]
+    transceiver: Option<DbJson>,
 }
 
 impl InterfaceRow {
@@ -111,6 +114,7 @@ impl InterfaceRow {
             // Interface settings (from LEFT JOIN with interface_settings table)
             "favorited": self.favorited,
             "metrics_enabled": self.metrics_enabled,
+            "transceiver": self.transceiver.map(serde_json::Value::from),
         })
     }
 }

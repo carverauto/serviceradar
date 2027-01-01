@@ -39,15 +39,16 @@ pub struct Sample<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum SampleValue {
+pub enum SampleValue<'a> {
     Uint64(u64),
     Double(f64),
+    Text(&'a str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MappedSample<'a> {
     pub metric: MetricId,
-    pub value: SampleValue,
+    pub value: SampleValue<'a>,
     pub timestamp_ns: u64,
     pub attrs: [(&'a str, &'a str); MAX_POINT_ATTRS],
     pub attr_len: usize,
@@ -1066,11 +1067,17 @@ fn decode_compiled_update_inner<'a>(
     }
 }
 
-fn decode_metric_value(bytes: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue> {
+fn decode_metric_value<'a>(bytes: &'a [u8], spec: ValueTypeSpec) -> Parsed<SampleValue<'a>> {
     let mut fields = Fields(bytes);
     let mut out = None;
     while let Some((tag, field)) = fields.next()? {
         match (tag, spec) {
+            (1 | 12, ValueTypeSpec::Text) => {
+                let s = std::str::from_utf8(field.bytes()?).map_err(|_| "invalid UTF-8")?;
+                let trimmed = s.trim();
+                validate_text_value(trimmed)?;
+                once(&mut out, SampleValue::Text(trimmed))?;
+            }
             (3, ValueTypeSpec::Uint64 | ValueTypeSpec::Uint16) => {
                 let v = field.uint()?;
                 if matches!(spec, ValueTypeSpec::Uint16) && v > u64::from(u16::MAX) {
@@ -1112,6 +1119,21 @@ fn decode_metric_value(bytes: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue>
         }
     }
     out.ok_or("missing metric value")
+}
+
+#[inline]
+fn validate_text_value(s: &str) -> Parsed<()> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_INTERFACE_BYTES {
+        return Err("invalid text metric value");
+    }
+    if bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ' {
+        return Err("invalid text metric value");
+    }
+    if s.chars().any(char::is_control) {
+        return Err("invalid text metric value");
+    }
+    Ok(())
 }
 
 #[inline]
@@ -1201,7 +1223,10 @@ fn decode_json_plain_string(trimmed: &[u8]) -> Parsed<&str> {
     std::str::from_utf8(inner).map_err(|_| "invalid JSON UTF-8")
 }
 
-fn decode_json_scalar_metric(raw: &[u8], spec: ValueTypeSpec) -> Parsed<SampleValue> {
+fn decode_json_scalar_metric<'a>(
+    raw: &'a [u8],
+    spec: ValueTypeSpec,
+) -> Parsed<SampleValue<'a>> {
     let trimmed = trim_ascii_ws(raw);
     let s = if trimmed.starts_with(b"\"") {
         decode_json_plain_string(trimmed)?
@@ -1223,6 +1248,11 @@ fn decode_json_scalar_metric(raw: &[u8], spec: ValueTypeSpec) -> Parsed<SampleVa
             let v = s.parse::<f64>().map_err(|_| "invalid JSON float metric")?;
             validate_double(v, spec)?;
             Ok(SampleValue::Double(v))
+        }
+        ValueTypeSpec::Text => {
+            let text = s.trim();
+            validate_text_value(text)?;
+            Ok(SampleValue::Text(text))
         }
     }
 }

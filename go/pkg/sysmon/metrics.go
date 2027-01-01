@@ -162,6 +162,18 @@ type MemoryMetric struct {
 	// TotalBytes is the total memory capacity in bytes.
 	TotalBytes uint64 `json:"total_bytes"`
 
+	// BufferedBytes is the kernel buffer memory in bytes.
+	BufferedBytes uint64 `json:"buffered_bytes,omitempty"`
+
+	// CachedBytes is the page cache memory in bytes.
+	CachedBytes uint64 `json:"cached_bytes,omitempty"`
+
+	// FreeBytes is the completely unused memory in bytes.
+	FreeBytes uint64 `json:"free_bytes,omitempty"`
+
+	// AvailableBytes is the memory available without swapping in bytes.
+	AvailableBytes uint64 `json:"available_bytes,omitempty"`
+
 	// SwapUsedBytes is the swap space currently in use.
 	SwapUsedBytes uint64 `json:"swap_used_bytes,omitempty"`
 

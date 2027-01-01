@@ -4,6 +4,7 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
   alias ServiceRadar.Inventory.DeviceEnrichmentRules
   alias ServiceRadar.Inventory.Identity.Address
   alias ServiceRadar.Inventory.IntegrationIdentity
+  alias ServiceRadar.Inventory.OpticalHealth
   alias ServiceRadar.Inventory.Sync.AttributeStrength
   alias ServiceRadar.Inventory.Sync.Enrichment
   alias ServiceRadar.Inventory.Sync.MacVendor
@@ -110,6 +111,12 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         discovery_sources: [source],
         first_seen_time: update.first_seen_time || timestamp,
         last_seen_time: update.last_seen_time || update.timestamp || timestamp,
+        uptime_seconds: Map.get(update, :uptime_seconds),
+        last_reboot_at:
+          OpticalHealth.compute_last_reboot_at(
+            Map.get(update, :uptime_seconds),
+            update.last_seen_time || update.timestamp || timestamp
+          ),
         created_time: timestamp,
         modified_time: timestamp
       }
@@ -127,7 +134,9 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         AttributeStrength.fold_ranked(existing, record, %{
           record
           | metadata: metadata,
-            discovery_sources: discovery_sources
+            discovery_sources: discovery_sources,
+            uptime_seconds: prefer_non_nil(record.uptime_seconds, existing.uptime_seconds),
+            last_reboot_at: prefer_non_nil(record.last_reboot_at, existing.last_reboot_at)
         })
       end)
     end)
@@ -183,6 +192,10 @@ defmodule ServiceRadar.Inventory.Sync.DeviceRecords do
         discovery_sources: merged_discovery_sources,
         first_seen_time: prefer_non_nil(existing.first_seen_time, incoming.first_seen_time),
         last_seen_time: prefer_non_nil(incoming.last_seen_time, existing.last_seen_time),
+        uptime_seconds:
+          prefer_non_nil(Map.get(incoming, :uptime_seconds), Map.get(existing, :uptime_seconds)),
+        last_reboot_at:
+          prefer_non_nil(Map.get(incoming, :last_reboot_at), Map.get(existing, :last_reboot_at)),
         created_time: prefer_non_nil(existing.created_time, incoming.created_time),
         modified_time: prefer_non_nil(incoming.modified_time, existing.modified_time)
     }

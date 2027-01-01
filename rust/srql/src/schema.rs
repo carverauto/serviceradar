@@ -226,6 +226,8 @@ diesel::table! {
         source_retired_at -> Nullable<Timestamptz>,
         partition -> Text,
         switch_port_attachment -> Nullable<Jsonb>,
+        uptime_seconds -> Nullable<Int8>,
+        last_reboot_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -1156,6 +1158,130 @@ diesel::table! {
         interface_uid -> Nullable<Text>,
         interface_join_status -> Text,
         interface_join_candidates -> Array<Text>,
+        inserted_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::pg::sql_types::Array;
+    use diesel::sql_types::*;
+
+    /// Current-state optical transceiver inventory and DOM thresholds (`platform.device_transceivers`).
+    device_transceivers (id) {
+        id -> Uuid,
+        device_uid -> Text,
+        if_index -> Nullable<Int4>,
+        if_name -> Text,
+        component_name -> Nullable<Text>,
+        form_factor -> Nullable<Text>,
+        vendor -> Nullable<Text>,
+        part_number -> Nullable<Text>,
+        serial_number -> Nullable<Text>,
+        wavelength_nm -> Nullable<Float8>,
+        health -> Text,
+        rx_power_dbm -> Nullable<Float8>,
+        tx_power_dbm -> Nullable<Float8>,
+        bias_ma -> Nullable<Float8>,
+        temp_c -> Nullable<Float8>,
+        voltage_v -> Nullable<Float8>,
+        pre_fec_ber -> Nullable<Float8>,
+        post_fec_uncorrectable -> Nullable<Int8>,
+        rx_low_alarm_dbm -> Nullable<Float8>,
+        rx_low_warn_dbm -> Nullable<Float8>,
+        rx_high_warn_dbm -> Nullable<Float8>,
+        rx_high_alarm_dbm -> Nullable<Float8>,
+        tx_low_alarm_dbm -> Nullable<Float8>,
+        tx_low_warn_dbm -> Nullable<Float8>,
+        tx_high_warn_dbm -> Nullable<Float8>,
+        tx_high_alarm_dbm -> Nullable<Float8>,
+        temp_high_warn_c -> Nullable<Float8>,
+        temp_high_alarm_c -> Nullable<Float8>,
+        rx_margin_db -> Nullable<Float8>,
+        tx_margin_db -> Nullable<Float8>,
+        rx_low_margin -> Bool,
+        rx_high_margin -> Bool,
+        tx_low_margin -> Bool,
+        tx_high_margin -> Bool,
+        margin_flags -> Array<Text>,
+        lane_readings -> Jsonb,
+        source -> Text,
+        last_observed_at -> Nullable<Timestamp>,
+        inserted_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    /// Current-state hardware environmental sensors (`platform.device_sensors`).
+    device_sensors (id) {
+        id -> Uuid,
+        device_uid -> Text,
+        sensor_index -> Text,
+        entity_index -> Nullable<Text>,
+        name -> Text,
+        sensor_class -> Text,
+        value -> Nullable<Float8>,
+        unit -> Nullable<Text>,
+        status -> Text,
+        low_warn -> Nullable<Float8>,
+        low_alarm -> Nullable<Float8>,
+        high_warn -> Nullable<Float8>,
+        high_alarm -> Nullable<Float8>,
+        source -> Text,
+        last_observed_at -> Nullable<Timestamp>,
+        inserted_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    /// Current-state chassis/linecard/FRU entities (`platform.device_hardware_entities`).
+    device_hardware_entities (id) {
+        id -> Uuid,
+        device_uid -> Text,
+        entity_index -> Text,
+        parent_index -> Nullable<Text>,
+        name -> Text,
+        description -> Nullable<Text>,
+        entity_class -> Text,
+        vendor -> Nullable<Text>,
+        model_name -> Nullable<Text>,
+        serial_number -> Nullable<Text>,
+        hardware_rev -> Nullable<Text>,
+        firmware_rev -> Nullable<Text>,
+        software_rev -> Nullable<Text>,
+        is_fru -> Bool,
+        status -> Text,
+        metadata -> Jsonb,
+        last_observed_at -> Nullable<Timestamp>,
+        inserted_at -> Timestamp,
+        updated_at -> Timestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+
+    /// Current-state forwarding/TCAM/QoS hardware resources (`platform.device_hardware_resources`).
+    device_hardware_resources (id) {
+        id -> Uuid,
+        device_uid -> Text,
+        resource_key -> Text,
+        name -> Text,
+        category -> Text,
+        used -> Nullable<Float8>,
+        limit_value -> Nullable<Float8>,
+        utilization_pct -> Nullable<Float8>,
+        unit -> Nullable<Text>,
+        status -> Text,
+        metadata -> Jsonb,
+        source -> Text,
+        last_observed_at -> Nullable<Timestamp>,
         inserted_at -> Timestamp,
         updated_at -> Timestamp,
     }

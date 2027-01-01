@@ -208,6 +208,7 @@ func (e *DiscoveryEngine) scanTargetForSNMP(
 
 	if mode == snmpPollingModeEnrichment {
 		e.performInterfaceDiscovery(ctx, job, client, snmpTargetIP)
+		e.performHardwareDiscovery(ctx, job, client, snmpTargetIP)
 	}
 
 	if mode == snmpPollingModeTopology {

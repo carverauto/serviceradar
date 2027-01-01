@@ -91,9 +91,9 @@ Key architectural properties:
   with the batch byte limit. The warmed mapping loop decodes borrowed protobuf
   frames without heap allocations.
 - **JetStream-first ingestion**: All gNMI metrics and OCSF events publish to
-  JetStream first, pass `rust/telemetry-writer` boundary validation (which
-  derives authoritative `partition`, `collector`, and `device` from the
-  broker-authorized NATS subject), and land in StarRocks when enabled or CNPG
+  JetStream first. For storage, `rust/telemetry-writer` validates the
+  partitioned metric batches against the partition, collector and device
+  in the NATS subject. Telemetry lands in StarRocks when enabled or CNPG
   otherwise. Collectors never write directly to CNPG or StarRocks.
 
 ## Deployment and Enrollment
@@ -237,7 +237,7 @@ site `local-leaf` NATS domain:
      (`$JS.edge_<site_id>.API`, with hyphens removed from the site ID).
      Collectors cannot write desired state.
    - `ManagedComponentNatsPermissions` grants enrolled collectors telemetry
-     publishing on `metrics.v1.*.gnmi.>`, `events.ocsf.gnmi.v1`, and
+     publishing on `metrics.v1.*.gnmi.>`, `metrics.optical.dom`, `events.ocsf.gnmi.v1`, and
      `events.v1.*.ocsf.gnmi`, credential redemption on
      `serviceradar.control.gnmi.credentials.redeem`, and
      [capability probes](#stage-2-active-unary-capabilities-probe) scoped to
@@ -425,9 +425,22 @@ and `ON_CHANGE` subscriptions and profile-driven `metric_mappings` per target:
 | **Interfaces** | `/interfaces/interface[name=*]/state/counters` | `gnmi.interface.in_octets`, `out_octets`, `in_errors`, `out_errors`, `in_discards`, `out_discards`, `fcs_errors` | `By` / `1`, `Sum` cumulative `uint64` |
 | **Interface State** | `/interfaces/interface[name=*]/state/{mtu,oper-status}` | `gnmi.interface.mtu` (`Gauge`, `By`); `oper-status` (`ON_CHANGE` -> OCSF `4001`) | `By` `Gauge` / OCSF event |
 | **RoCEv2 / Lossless QoS** | `/qos/interfaces/interface[interface-id=*]/state` | `gnmi.qos.ecn_marked`, `pfc_rx`, `pfc_tx`, `cnp_rx`, `cnp_tx`, `queue_drops` (`Sum`, `1`); `buffer_watermark` (`Gauge`, `By`) | Attributes: `interface`, optional `queue` / `traffic_class` |
-| **Optics / Transceiver DOM** | `/components/component[name=*]/transceiver/state` | `gnmi.transceiver.tx_power`, `rx_power` (`dBm`); `temperature` (`Cel`); `voltage` (`V`); `pre_fec_ber` (`1`); `post_fec_uncorrectable` (`Sum`, `1`) | Attributes: `component` / `interface` |
+| **Optics / Transceiver DOM** | Component state, transceiver state and per-channel state under `/components/component[name=*]` | `gnmi.transceiver.tx_power`, `rx_power` (`dBm`); `temperature` (`Cel`); `voltage` (`V`); `pre_fec_ber` (`1`); `post_fec_uncorrectable` (`Sum`, `1`) | Attributes: `component` / `interface` |
 | **Hardware Drop / WJH & BGP** | NVIDIA Cumulus/NVOS What Just Happened (WJH), `oper-status`, BGP `ON_CHANGE` | Reshaped into structured OCSF events (`4001` / `1008`) alongside time-series metrics | OCSF v1.7.0 protobuf |
 | **Collector Self-Telemetry** | Internal runtime instrumentation | `gnmi.collector.active_sessions`, `publish_queue_depth`, `puback_latency_ns` (`Gauge`); `reconnects`, `dropped_points`, `gap_events` (`Sum`) | `1` / `ns` |
+
+The collector's `optics_dom` preset is also part of `ai_fabric_full`.
+It reads RX power, TX power and laser bias current
+(`gnmi.transceiver.bias_current` in mA) per physical channel. It also
+subscribes to upper and lower power thresholds and the upper module
+temperature threshold. Threshold severity distinguishes warnings from
+alarms. See [Optical and hardware health](./device-configuration.md#optical-and-hardware-health)
+for interpreting margins.
+
+The same preset collects transceiver identity (form factor, vendor, part
+number and serial number). Under `gnmi.platform.*`, it reports component
+inventory and parent relationships, fan speed, power supply input voltage
+and output power, CPU utilization, and used and available memory.
 
 ### Why ServiceRadar vs. Standalone Go OTel Collectors (`otel-nv`)
 
@@ -453,17 +466,22 @@ operational events while aligning both with OpenTelemetry and OCSF v1.7.0:
 
 ### OTel-Aligned Binary `MetricBatch`
 
-High-frequency interface, RoCEv2 QoS, Optics DOM, and self-telemetry samples are
-published as binary `serviceradar.metric.v1.MetricBatch` payloads to:
+The collector publishes interface, RoCEv2 QoS, optical, platform and
+self-telemetry samples as binary `serviceradar.metric.v1.MetricBatch` payloads to:
 
 ```text
 metrics.v1.b{block:03}.gnmi.<b64url(partition)>.<b64url(collector)>.<b64url(device)>
 ```
 
+The collector also publishes the `gnmi.transceiver.*` subset of each batch
+to `metrics.optical.dom`. Consumers listening on both subjects see those
+readings twice. The telemetry writer acknowledges the gNMI copy on the DOM
+subject and stores readings only from the validated partitioned batch.
+
 - Counters use OTel `Sum` (cumulative monotonic, `uint64`, exact decimal
   `raw_value` preserved in metadata) and UCUM units (`"By"`, `"1"`).
-- Instantaneous readings use `Gauge` with UCUM units (`"By"`, `"dBm"`,
-  `"Cel"`, `"V"`, `"ns"`, `"1"`).
+- Instantaneous readings use `Gauge` with units such as `"dBm"`, `"mA"`,
+  `"rpm"`, `"W"` and `"%"`. Text gauges for inventory use an empty unit.
 - `rust/telemetry-writer` checks the block in the original NATS subject against
   the decoded device ID. It dead-letters batches on the wrong block
   (`gnmi_block_mismatch`) or on malformed or unversioned gNMI metric subjects

@@ -3609,7 +3609,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       assert_receive {:open_session, ^source_id, ^profile_id, opts}
       assert opts[:scope].user.role == :viewer
-      assert render(view) =~ "Opening"
+      assert has_element?(view, "span.sr-ui-badge", ~r/^\s*Opening\s*$/)
       assert render(view) =~ "Stop Relay"
       assert render(view) =~ "Browser viewer channel is attached to the persisted relay session."
       assert render(view) =~ "Preferred transport: websocket_h264_annexb_webcodecs"
@@ -3621,7 +3621,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       assert_receive {:close_session, ^relay_session_id, opts}
       assert opts[:scope].user.role == :viewer
-      assert render(view) =~ "Closing"
+      assert has_element?(view, "span.sr-ui-badge", ~r/^\s*Closing\s*$/)
     end
 
     @tag :web_ng_shared_fixture_db
@@ -3727,8 +3727,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       )
 
       send(view.pid, {:refresh_camera_relay_session, relay_session_id})
-      html = render_until(view, "Relay status: Active")
-      assert html =~ "Active"
+      html = render(view)
+      assert has_element?(view, "span.sr-ui-badge", ~r/^\s*Active\s*$/)
       assert html =~ "Stop Relay"
       assert html =~ "Preferred transport: websocket_h264_annexb_webcodecs"
 
@@ -3749,7 +3749,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       send(view.pid, {:refresh_camera_relay_session, relay_session_id})
       html = render(view)
-      assert html =~ "Closed"
+      assert has_element?(view, "span.sr-ui-badge", ~r/^\s*Closed\s*$/)
       assert html =~ "Open Relay"
     end
 
@@ -3820,10 +3820,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       )
 
       send(view.pid, {:refresh_camera_relay_session, relay_session_id})
-      html = render(view)
-
-      assert html =~ "Closing"
-      refute html =~ "Active"
+      assert has_element?(view, "span.sr-ui-badge", ~r/^\s*Closing\s*$/)
+      refute has_element?(view, "button[phx-click='close_camera_relay']")
     end
   end
 

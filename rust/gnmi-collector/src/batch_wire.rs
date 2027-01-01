@@ -27,6 +27,7 @@ const TAG_POINT_VALUE: u8 = 0x09; // MetricPoint.value (field 1, fixed64)
 const TAG_POINT_RAW_VALUE: u8 = 0x12; // MetricPoint.raw_value (field 2, LD)
 const FIELD_RAW_VALUE_TYPE_DOUBLE: [u8; 2] = [0x18, 0x01]; // raw_value_type = DOUBLE (1)
 const FIELD_RAW_VALUE_TYPE_UINT64: [u8; 2] = [0x18, 0x03]; // raw_value_type = UINT64 (3)
+const FIELD_RAW_VALUE_TYPE_STRING: [u8; 2] = [0x18, 0x05]; // raw_value_type = STRING (5)
 const TAG_POINT_OBSERVED_AT: u8 = 0x20; // MetricPoint.observed_at_unix_nano (field 4, varint)
 const INTERFACE_KEY_FIELD: [u8; 11] = *b"\x0a\x09interface"; // StringMapEntry.key = "interface"
 const TAG_ENTRY_KEY: u8 = 0x0a; // StringMapEntry.key (field 1, LD)
@@ -132,6 +133,7 @@ pub(crate) fn mapped_point_size(sample: &MappedSample<'_>, raw_len: usize) -> us
                 v
             }
         }
+        SampleValue::Text(_) => 0.0,
     };
     let value_len = if f64_val != 0.0 || f64_val.to_bits() != 0 {
         9
@@ -216,6 +218,7 @@ pub(crate) fn write_mapped_point(
     let (f64_val, type_bytes) = match sample.value {
         SampleValue::Uint64(v) => (v as f64, &FIELD_RAW_VALUE_TYPE_UINT64),
         SampleValue::Double(v) => (if v == 0.0 { 0.0 } else { v }, &FIELD_RAW_VALUE_TYPE_DOUBLE),
+        SampleValue::Text(_) => (0.0, &FIELD_RAW_VALUE_TYPE_STRING),
     };
     if f64_val != 0.0 || f64_val.to_bits() != 0 {
         out.put_u8(TAG_POINT_VALUE);

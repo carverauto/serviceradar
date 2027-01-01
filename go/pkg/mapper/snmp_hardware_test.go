@@ -1,0 +1,348 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package mapper
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestScaleEntitySensorValue(t *testing.T) {
+	// 3330 milli (scale=8) with precision=0 => 3.33 V
+	assert.InDelta(t, 3.33, ScaleEntitySensorValue(3330, 8, 0), 0.0001)
+	// 251 units (scale=9) with precision=1 => 25.1 C
+	assert.InDelta(t, 25.1, ScaleEntitySensorValue(251, 9, 1), 0.0001)
+	// -1950 units (scale=9) with precision=2 => -19.50 dBm
+	assert.InDelta(t, -19.5, ScaleEntitySensorValue(-1950, 9, 2), 0.0001)
+}
+
+func TestEntityCorrelationAndSensorParsing(t *testing.T) {
+	entityEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhysicalName + ".1", Value: "Chassis"},
+		{OID: OIDEntPhysicalClass + ".1", Value: "3"},
+		{OID: OIDEntPhysicalIsFRU + ".1", Value: "1"},
+		{OID: OIDEntPhysicalName + ".100", Value: "Ethernet1/24"},
+		{OID: OIDEntPhysicalContainedIn + ".100", Value: "1"},
+		{OID: OIDEntPhysicalClass + ".100", Value: "10"},
+		{OID: OIDEntPhysicalName + ".101", Value: "QSFP-100G-SWDM4"},
+		{OID: OIDEntPhysicalContainedIn + ".101", Value: "100"},
+		{OID: OIDEntPhysicalClass + ".101", Value: "9"},
+		{OID: OIDEntPhysicalSerialNum + ".101", Value: "SYN-OPT-0001"},
+		{OID: OIDEntPhysicalName + ".102", Value: "Et1/24 RX Power"},
+		{OID: OIDEntPhysicalContainedIn + ".102", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".102", Value: "8"},
+	}
+
+	entities := ParseEntityPhysicalTable(entityEntries)
+	require.Len(t, entities, 4)
+	assert.True(t, entities["1"].IsFRU)
+	assert.Equal(t, "SYN-OPT-0001", entities["101"].SerialNum)
+
+	sensorEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhySensorType + ".102", Value: "14"},
+		{OID: OIDEntPhySensorScale + ".102", Value: "9"},
+		{OID: OIDEntPhySensorPrecision + ".102", Value: "1"},
+		{OID: OIDEntPhySensorValue + ".102", Value: "-62"},
+		{OID: OIDEntPhySensorOperStatus + ".102", Value: "1"},
+	}
+
+	sensors := ParseEntitySensorTable(sensorEntries, entities, map[string]int{"100": 24})
+	require.Len(t, sensors, 1)
+	assert.Equal(t, 24, sensors[0].IfIndex)
+	assert.Equal(t, "Et1/24 RX Power", sensors[0].Name)
+	assert.InDelta(t, -6.2, sensors[0].Value, 0.001)
+	assert.Equal(t, "dBm", sensors[0].Unit)
+	assert.Equal(t, "ok", sensors[0].Status)
+}
+
+func TestJuniperDOMAndJetStreamEnvelopes(t *testing.T) {
+	// Independent numeric OIDs from JUNIPER-DOM-MIB (1.3.6.1.4.1.2636.3.60.1.1.1.1.<col>.<ifIndex>):
+	// col 5 = RxPower (0.01 dBm), col 6 = TxBias (0.001 mA), col 7 = TxPower (0.01 dBm),
+	// col 8 = ModuleTemp (1 C), col 9 = RxHighAlarm (0.01 dBm), col 25 = ModuleVoltage (0.001 V).
+	entries := []SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.5.512", Value: "-650"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.6.512", Value: "15000"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.7.512", Value: "-210"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.8.512", Value: "34"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.9.512", Value: "200"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.10.512", Value: "-2100"},
+		{OID: "1.3.6.1.4.1.2636.3.60.1.1.1.1.25.512", Value: "3310"},
+	}
+
+	samples := ParseJuniperDOMTable(entries)
+	require.Len(t, samples, 1)
+	assert.Equal(t, 512, samples[0].IfIndex)
+	assert.InDelta(t, -6.5, samples[0].RxPowerDBM, 0.001)
+	assert.InDelta(t, -2.1, samples[0].TxPowerDBM, 0.001)
+	assert.InDelta(t, 15.0, samples[0].BiasMA, 0.001)
+	assert.InDelta(t, 34.0, samples[0].TempC, 0.001)
+	assert.InDelta(t, 3.31, samples[0].VoltageV, 0.001)
+	assert.True(t, samples[0].HasRxHighAlarm)
+	assert.InDelta(t, 2.0, samples[0].RxHighAlarmDBM, 0.001)
+	assert.True(t, samples[0].HasRxLowAlarm)
+	assert.InDelta(t, -21.0, samples[0].RxLowAlarmDBM, 0.001)
+
+	envelopes := BuildOpticalJetStreamEnvelopes("sr:leaf-lon1-01", samples)
+	require.Len(t, envelopes, 5)
+	assert.Equal(t, "metrics.optical.dom", envelopes[0].Subject)
+	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
+	assert.Equal(t, "2", envelopes[0].Tags["rx_high_alarm_dbm"])
+	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
+}
+
+func TestAristaHardwareUtilAndHostResourcesCPU(t *testing.T) {
+	// Independent numeric OIDs from ARISTA-HARDWARE-UTILIZATION-MIB (1.3.6.1.4.1.30065.3.22.1.1.1.<col>.<idx>):
+	// col 1 = Resource, col 2 = Feature, col 3 = ForwardingElement,
+	// col 4 = InUseEntries, col 5 = FreeEntries, col 6 = CommittedEntries, col 7 = MaxEntries.
+	arista := ParseAristaHardwareUtilTable([]SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", Value: "TCAM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.2.1", Value: "IPv6 LPM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.3.1", Value: "Jericho0"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.1", Value: "100"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.5.1", Value: "9900"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.6.1", Value: "500"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", Value: "10000"},
+	})
+	require.Len(t, arista, 1)
+	assert.Equal(t, "TCAM / IPv6 LPM / Jericho0", arista[0].Name)
+	assert.True(t, arista[0].HasUsed)
+	assert.True(t, arista[0].HasLimit)
+	assert.True(t, arista[0].HasUtilization)
+	assert.InDelta(t, 100.0, arista[0].Used, 0.001)
+	assert.InDelta(t, 10000.0, arista[0].Limit, 0.001)
+	assert.InDelta(t, 1.0, arista[0].UtilizationPct, 0.01)
+
+	resEnvelopes := BuildResourceJetStreamEnvelopes("sr:leaf-lon1-01", arista)
+	require.Len(t, resEnvelopes, 1)
+	assert.Equal(t, "metrics.hardware.resources", resEnvelopes[0].Subject)
+	assert.Equal(t, "hardware.resource.utilization_pct", resEnvelopes[0].Metric)
+	assert.False(t, resEnvelopes[0].ValueMissing)
+	assert.False(t, resEnvelopes[0].ObservedAt.IsZero())
+	assert.Equal(t, "entries", resEnvelopes[0].Tags["unit"])
+	assert.Equal(t, "%", resEnvelopes[0].Unit)
+	assert.InDelta(t, 1.0, resEnvelopes[0].Value, 0.01)
+
+	cpus := ParseHostResourcesCPU([]SNMPWalkEntry{
+		{OID: "1.3.6.1.2.1.25.3.3.1.2.1", Value: "17"},
+		{OID: "1.3.6.1.2.1.25.3.3.1.2.2", Value: "42"},
+	})
+	require.Len(t, cpus, 2)
+	assert.Equal(t, "cpu_core_1", cpus[0].ResourceKey)
+	assert.InDelta(t, 42.0, cpus[1].UtilizationPct, 0.01)
+}
+
+func TestAristaIncompleteRowPreservesMissingMeasurements(t *testing.T) {
+	rows := ParseAristaHardwareUtilTable([]SNMPWalkEntry{
+		// Row 1: missing in-use entries (col 4), has max (col 7)
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.1", Value: "TCAM"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.1", Value: "10000"},
+		// Row 2: has in-use (col 4), zero capacity (col 7 = 0)
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.2", Value: "LOU"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.2", Value: "25"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.2", Value: "0"},
+		// Row 3: legitimate zero in-use with positive capacity
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.1.3", Value: "RACL"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.4.3", Value: "0"},
+		{OID: "1.3.6.1.4.1.30065.3.22.1.1.1.7.3", Value: "4096"},
+	})
+	require.Len(t, rows, 3)
+
+	assert.False(t, rows[0].HasUsed)
+	assert.True(t, rows[0].HasLimit)
+	assert.False(t, rows[0].HasUtilization)
+
+	assert.True(t, rows[1].HasUsed)
+	assert.False(t, rows[1].HasLimit)
+	assert.False(t, rows[1].HasUtilization)
+
+	assert.True(t, rows[2].HasUsed)
+	assert.True(t, rows[2].HasLimit)
+	assert.True(t, rows[2].HasUtilization)
+	assert.InDelta(t, 0.0, rows[2].UtilizationPct, 0.001)
+
+	envelopes := BuildResourceJetStreamEnvelopes("sr:leaf-lon1-01", rows)
+	require.Len(t, envelopes, 3)
+
+	assert.True(t, envelopes[0].ValueMissing)
+	_, hasUsedTag := envelopes[0].Tags["used"]
+	assert.False(t, hasUsedTag)
+	assert.Equal(t, "10000", envelopes[0].Tags["limit_value"])
+	assert.Equal(t, "false", envelopes[0].Tags["utilization_known"])
+
+	assert.True(t, envelopes[1].ValueMissing)
+	assert.Equal(t, "25", envelopes[1].Tags["used"])
+	_, hasLimitTag := envelopes[1].Tags["limit_value"]
+	assert.False(t, hasLimitTag)
+
+	assert.False(t, envelopes[2].ValueMissing)
+	assert.Equal(t, "0", envelopes[2].Tags["used"])
+	assert.Equal(t, "4096", envelopes[2].Tags["limit_value"])
+}
+
+func TestCiscoEntitySensorThresholdsAndStatusEscalation(t *testing.T) {
+	// Independent numeric OIDs from CISCO-ENTITY-SENSOR-MIB:
+	// Value table:     1.3.6.1.4.1.9.9.91.1.1.1.1.<col>.<sensorIdx>
+	// Threshold table: 1.3.6.1.4.1.9.9.91.1.2.1.1.<col>.<sensorIdx>.<thrIdx>
+	// Sensor 201: temperature 78.5 C (785, scale=9, precision=1), operStatus=1 (ok),
+	//   high_warn=65.0 C (minor=10, greaterOrEqual=4), high_alarm=75.0 C (critical=30, greaterOrEqual=4).
+	// Sensor 202: temperature 68.0 C (680, scale=9, precision=1), operStatus=1 (ok),
+	//   high_warn=65.0 C, high_alarm=75.0 C -> should escalate to "warning".
+	entries := []SNMPWalkEntry{
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.1.201", Value: "8"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.2.201", Value: "9"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.3.201", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.4.201", Value: "785"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.5.201", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.1", Value: "10"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.1", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.1", Value: "650"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.5.201.1", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.201.2", Value: "30"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.201.2", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.201.2", Value: "750"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.5.201.2", Value: "1"},
+
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.1.202", Value: "8"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.2.202", Value: "9"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.3.202", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.4.202", Value: "680"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.1.1.1.5.202", Value: "1"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.202.1", Value: "10"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.202.1", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.202.1", Value: "650"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.2.202.2", Value: "30"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.3.202.2", Value: "4"},
+		{OID: "1.3.6.1.4.1.9.9.91.1.2.1.1.4.202.2", Value: "750"},
+	}
+
+	samples := ParseEntitySensorTable(entries, nil, nil)
+	require.Len(t, samples, 2)
+
+	assert.Equal(t, "201", samples[0].SensorIndex)
+	assert.InDelta(t, 78.5, samples[0].Value, 0.001)
+	assert.True(t, samples[0].HasHighWarn)
+	assert.InDelta(t, 65.0, samples[0].HighWarn, 0.001)
+	assert.True(t, samples[0].HasHighAlarm)
+	assert.InDelta(t, 75.0, samples[0].HighAlarm, 0.001)
+	assert.Equal(t, "alert", samples[0].Status)
+
+	assert.Equal(t, "202", samples[1].SensorIndex)
+	assert.InDelta(t, 68.0, samples[1].Value, 0.001)
+	assert.Equal(t, "warning", samples[1].Status)
+
+	envelopes := BuildSensorJetStreamEnvelopes("sr:leaf-lon1-01", samples)
+	require.Len(t, envelopes, 2)
+	assert.Equal(t, "65", envelopes[0].Tags["high_warn"])
+	assert.Equal(t, "75", envelopes[0].Tags["high_alarm"])
+	assert.Equal(t, "alert", envelopes[0].Tags["status"])
+}
+
+func TestCiscoOpticalSensorCorrelationAndEntityOpticEnrichment(t *testing.T) {
+	entityEntries := []SNMPWalkEntry{
+		{OID: OIDEntPhysicalName + ".100", Value: "TenGigabitEthernet1/0/1"},
+		{OID: OIDEntPhysicalClass + ".100", Value: "10"},
+		{OID: OIDEntPhysicalName + ".101", Value: "SFP-10G-LR"},
+		{OID: OIDEntPhysicalContainedIn + ".101", Value: "100"},
+		{OID: OIDEntPhysicalClass + ".101", Value: "9"},
+		{OID: OIDEntPhysicalMfgName + ".101", Value: "SyntheticOptics"},
+		{OID: OIDEntPhysicalModelName + ".101", Value: "SFP+-10G-LR"},
+		{OID: OIDEntPhysicalSerialNum + ".101", Value: "SYN-CISCO-001"},
+		{OID: OIDEntPhysicalName + ".102", Value: "Te1/0/1 Receive Power Sensor"},
+		{OID: OIDEntPhysicalContainedIn + ".102", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".102", Value: "8"},
+		{OID: OIDEntPhysicalName + ".103", Value: "Te1/0/1 Transmit Power Sensor"},
+		{OID: OIDEntPhysicalContainedIn + ".103", Value: "101"},
+		{OID: OIDEntPhysicalClass + ".103", Value: "8"},
+	}
+	entities := ParseEntityPhysicalTable(entityEntries)
+
+	sensorEntries := []SNMPWalkEntry{
+		{OID: OIDCiscoEntSensorType + ".102", Value: "14"},
+		{OID: OIDCiscoEntSensorScale + ".102", Value: "9"},
+		{OID: OIDCiscoEntSensorPrecision + ".102", Value: "1"},
+		{OID: OIDCiscoEntSensorValue + ".102", Value: "-62"},
+		{OID: OIDCiscoEntSensorStatus + ".102", Value: "1"},
+		{OID: OIDCiscoEntSensorThresholdSeverity + ".102.1", Value: "30"},
+		{OID: OIDCiscoEntSensorThresholdRelation + ".102.1", Value: "2"},
+		{OID: OIDCiscoEntSensorThresholdValue + ".102.1", Value: "-210"},
+		{OID: OIDCiscoEntSensorType + ".103", Value: "14"},
+		{OID: OIDCiscoEntSensorScale + ".103", Value: "9"},
+		{OID: OIDCiscoEntSensorPrecision + ".103", Value: "1"},
+		{OID: OIDCiscoEntSensorValue + ".103", Value: "-24"},
+		{OID: OIDCiscoEntSensorStatus + ".103", Value: "1"},
+	}
+
+	sensors := ParseEntitySensorTable(sensorEntries, entities, map[string]int{"100": 10})
+	domSamples := ExtractOpticalDOMFromEntitySensors(sensors, entities, map[int]string{10: "TenGigabitEthernet1/0/1"})
+	require.Len(t, domSamples, 1)
+	assert.Equal(t, "TenGigabitEthernet1/0/1", domSamples[0].IfName)
+	assert.Equal(t, "SFP+", domSamples[0].FormFactor)
+	assert.Equal(t, "SyntheticOptics", domSamples[0].Vendor)
+	assert.Equal(t, "SFP+-10G-LR", domSamples[0].PartNumber)
+	assert.Equal(t, "SYN-CISCO-001", domSamples[0].SerialNumber)
+	assert.InDelta(t, -6.2, domSamples[0].RxPowerDBM, 0.001)
+	assert.InDelta(t, -2.4, domSamples[0].TxPowerDBM, 0.001)
+	assert.True(t, domSamples[0].HasRxLowAlarm)
+	assert.InDelta(t, -21.0, domSamples[0].RxLowAlarmDBM, 0.001)
+
+	envelopes := BuildOpticalJetStreamEnvelopes("sr:edge-cisco-01", domSamples)
+	require.Len(t, envelopes, 2)
+	assert.Equal(t, "SFP+", envelopes[0].Tags["form_factor"])
+	assert.Equal(t, "SyntheticOptics", envelopes[0].Tags["vendor"])
+	assert.Equal(t, "SFP+-10G-LR", envelopes[0].Tags["part_number"])
+	assert.Equal(t, "SYN-CISCO-001", envelopes[0].Tags["serial_number"])
+}
+
+func TestHostResourcesMemoryAndVendorModuleResources(t *testing.T) {
+	hrMem := ParseHostResourcesMemory([]SNMPWalkEntry{
+		{OID: OIDHrStorageDescr + ".1", Value: "Physical memory"},
+		{OID: OIDHrStorageAllocationUnits + ".1", Value: "4096"},
+		{OID: OIDHrStorageSize + ".1", Value: "1000"},
+		{OID: OIDHrStorageUsed + ".1", Value: "450"},
+		{OID: OIDHrStorageDescr + ".2", Value: "/var"},
+		{OID: OIDHrStorageAllocationUnits + ".2", Value: "4096"},
+		{OID: OIDHrStorageSize + ".2", Value: "5000"},
+		{OID: OIDHrStorageUsed + ".2", Value: "1000"},
+	})
+	require.Len(t, hrMem, 1)
+	assert.Equal(t, "memory", hrMem[0].Category)
+	assert.InDelta(t, 45.0, hrMem[0].UtilizationPct, 0.01)
+
+	vendorRes := ParseVendorModuleResources([]SNMPWalkEntry{
+		{OID: OIDCiscoMemoryPoolName + ".1", Value: "Processor"},
+		{OID: OIDCiscoMemoryPoolUsed + ".1", Value: "600"},
+		{OID: OIDCiscoMemoryPoolFree + ".1", Value: "400"},
+		{OID: OIDCiscoCPUTotal5min + ".1", Value: "28"},
+		{OID: OIDJnxOperatingDescr + ".9.1.0.0", Value: "Routing Engine 0"},
+		{OID: OIDJnxOperatingCPU + ".9.1.0.0", Value: "14"},
+		{OID: OIDJnxOperatingBuffer + ".9.1.0.0", Value: "52"},
+	})
+	require.Len(t, vendorRes, 4)
+	byKey := make(map[string]HardwareResourceSample, len(vendorRes))
+	for _, r := range vendorRes {
+		byKey[r.ResourceKey] = r
+	}
+	assert.Equal(t, "memory", byKey["cisco_mem_1"].Category)
+	assert.InDelta(t, 60.0, byKey["cisco_mem_1"].UtilizationPct, 0.01)
+	assert.Equal(t, "cpu", byKey["cisco_cpu_1"].Category)
+	assert.InDelta(t, 28.0, byKey["cisco_cpu_1"].UtilizationPct, 0.01)
+	assert.Equal(t, "cpu", byKey["jnx_cpu_9.1.0.0"].Category)
+	assert.Equal(t, "memory", byKey["jnx_mem_9.1.0.0"].Category)
+	assert.InDelta(t, 52.0, byKey["jnx_mem_9.1.0.0"].UtilizationPct, 0.01)
+}

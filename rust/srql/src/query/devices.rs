@@ -341,6 +341,8 @@ mod passive_classification_tests {
             source_retired_at: None,
             partition: "default".to_string(),
             switch_port_attachment: None,
+            uptime_seconds: None,
+            last_reboot_at: None,
         }
     }
 
@@ -488,6 +490,8 @@ mod geo_location_tests {
             source_retired_at: None,
             partition: "default".to_string(),
             switch_port_attachment: None,
+            uptime_seconds: None,
+            last_reboot_at: None,
         }
     }
 

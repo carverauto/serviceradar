@@ -337,6 +337,18 @@ func (s *MapperService) DrainTopology(max int) ([]map[string]interface{}, bool) 
 	return publisher.DrainTopology(max)
 }
 
+func (s *MapperService) DrainHardwareTelemetry(max int) ([]mapper.HardwareMetricEnvelope, bool) {
+	s.mu.RLock()
+	publisher := s.publisher
+	s.mu.RUnlock()
+
+	if publisher == nil {
+		return nil, false
+	}
+
+	return publisher.DrainHardwareTelemetry(max)
+}
+
 // RunReportAck identifies a specific mapper run report delivered to the gateway.
 type RunReportAck struct {
 	JobID       string
@@ -345,20 +357,22 @@ type RunReportAck struct {
 
 // MapperResultPublisher buffers discovered devices for push-based ingestion.
 type MapperResultPublisher struct {
-	mu         sync.Mutex
-	results    []map[string]interface{}
-	ifaces     []map[string]interface{}
-	links      []map[string]interface{}
-	runReports map[string]*mapper.RunReport
-	seq        uint64
+	mu                sync.Mutex
+	results           []map[string]interface{}
+	ifaces            []map[string]interface{}
+	links             []map[string]interface{}
+	hardwareTelemetry []mapper.HardwareMetricEnvelope
+	runReports        map[string]*mapper.RunReport
+	seq               uint64
 }
 
 func NewMapperResultPublisher() *MapperResultPublisher {
 	return &MapperResultPublisher{
-		results:    make([]map[string]interface{}, 0, 256),
-		ifaces:     make([]map[string]interface{}, 0, 256),
-		links:      make([]map[string]interface{}, 0, 256),
-		runReports: make(map[string]*mapper.RunReport),
+		results:           make([]map[string]interface{}, 0, 256),
+		ifaces:            make([]map[string]interface{}, 0, 256),
+		links:             make([]map[string]interface{}, 0, 256),
+		hardwareTelemetry: make([]mapper.HardwareMetricEnvelope, 0, 256),
+		runReports:        make(map[string]*mapper.RunReport),
 	}
 }
 
@@ -382,6 +396,13 @@ func (p *MapperResultPublisher) PublishDevice(_ context.Context, device *mapper.
 	}
 	if device.MAC != "" {
 		update["mac"] = device.MAC
+	}
+	if device.Uptime > 0 {
+		uptimeSecs := device.Uptime
+		if device.SNMPFingerprint != nil || device.SysObjectID != "" {
+			uptimeSecs = device.Uptime / 100
+		}
+		update["uptime_seconds"] = uptimeSecs
 	}
 
 	p.mu.Lock()
@@ -624,6 +645,47 @@ func (p *MapperResultPublisher) DrainTopology(max int) ([]map[string]interface{}
 	batch := make([]map[string]interface{}, max)
 	copy(batch, p.links[:max])
 	p.links = p.links[max:]
+
+	return batch, true
+}
+
+func (p *MapperResultPublisher) PublishHardwareTelemetry(_ context.Context, envelopes []mapper.HardwareMetricEnvelope) error {
+	if len(envelopes) == 0 {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	queued := make([]mapper.HardwareMetricEnvelope, len(envelopes))
+	copy(queued, envelopes)
+	for i := range queued {
+		if queued[i].ObservedAt.IsZero() {
+			queued[i].ObservedAt = now
+		}
+	}
+
+	p.mu.Lock()
+	p.hardwareTelemetry = append(p.hardwareTelemetry, queued...)
+	p.seq += uint64(len(queued))
+	p.mu.Unlock()
+
+	return nil
+}
+
+func (p *MapperResultPublisher) DrainHardwareTelemetry(max int) ([]mapper.HardwareMetricEnvelope, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.hardwareTelemetry) == 0 {
+		return nil, false
+	}
+
+	if max <= 0 || max > len(p.hardwareTelemetry) {
+		max = len(p.hardwareTelemetry)
+	}
+
+	batch := make([]mapper.HardwareMetricEnvelope, max)
+	copy(batch, p.hardwareTelemetry[:max])
+	p.hardwareTelemetry = p.hardwareTelemetry[max:]
 
 	return batch, true
 }

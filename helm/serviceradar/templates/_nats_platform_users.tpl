@@ -143,6 +143,10 @@
            moved stays off this identity. */}}
       - "metrics.sysmon.>"
       - "metrics.snmp.>"
+      {{- /* MetricsBatchProjection separates SNMP hardware and optical samples. */}}
+      - "metrics.hardware.sensors"
+      - "metrics.hardware.resources"
+      - "metrics.optical.dom"
       - "metrics.icmp.>"
       - "metrics.rperf.>"
       - "metrics.mtr.>"

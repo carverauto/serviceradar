@@ -9,6 +9,9 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Standard do
   @ip_statistics_id "696daa16-e014-483d-b4cd-9ea97fcc8f12"
   @tcp_statistics_id "89112d56-c24f-4134-bbe4-09cd1f049c1d"
   @snmp_statistics_id "c8b96506-24a0-4427-8396-8a48a7011a92"
+  @host_resources_id "f4d62e7b-3f10-4a8e-9b2a-7c51e0f23b11"
+  @entity_inventory_id "a8c3f120-7b64-4e52-8d91-3e20b7a4c612"
+  @entity_sensors_id "b9d40231-8c75-4f63-9ea2-4f31c8b5d723"
 
   def default_profile_template_ids, do: [@system_uptime_id, @interface_counters_id]
 
@@ -382,6 +385,210 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Standard do
             delta: true
           }
         ]
+      },
+      %{
+        id: @host_resources_id,
+        name: "Host Resources (CPU & Storage)",
+        description:
+          "Per-core processor load and storage allocation tables from HOST-RESOURCES-MIB.",
+        vendor: "Standard",
+        category: "System",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.2.1.25.3.3.1.2",
+                name: "hrProcessorLoad",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.25.2.3.1.3",
+                name: "hrStorageDescr",
+                data_type: "string",
+                scale: 1.0,
+                delta: false,
+                max_rows: 128,
+                walk_timeout_seconds: 10
+              },
+              %{
+                oid: ".1.3.6.1.2.1.25.2.3.1.4",
+                name: "hrStorageAllocationUnits",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false,
+                max_rows: 128,
+                walk_timeout_seconds: 10
+              },
+              %{
+                oid: ".1.3.6.1.2.1.25.2.3.1.5",
+                name: "hrStorageSize",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false,
+                max_rows: 128,
+                walk_timeout_seconds: 10
+              },
+              %{
+                oid: ".1.3.6.1.2.1.25.2.3.1.6",
+                name: "hrStorageUsed",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false,
+                max_rows: 128,
+                walk_timeout_seconds: 10
+              }
+            ],
+            &walk/1
+          )
+      },
+      %{
+        id: @entity_inventory_id,
+        name: "Hardware Entity Inventory",
+        description:
+          "Chassis, linecard, module, fan, PSU, and FRU inventory walked from ENTITY-MIB.",
+        vendor: "Standard",
+        category: "Platform",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.2",
+                name: "entPhysicalDescr",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.4",
+                name: "entPhysicalContainedIn",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.5",
+                name: "entPhysicalClass",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.7",
+                name: "entPhysicalName",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.8",
+                name: "entPhysicalHardwareRev",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.9",
+                name: "entPhysicalFirmwareRev",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.10",
+                name: "entPhysicalSoftwareRev",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.11",
+                name: "entPhysicalSerialNum",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.12",
+                name: "entPhysicalMfgName",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.13",
+                name: "entPhysicalModelName",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.47.1.1.1.1.16",
+                name: "entPhysicalIsFRU",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              }
+            ],
+            &walk/1
+          )
+      },
+      %{
+        id: @entity_sensors_id,
+        name: "Environmental & Optical Sensors",
+        description:
+          "Temperature, fan, PSU, voltage, current, and optical power sensors from ENTITY-SENSOR-MIB.",
+        vendor: "Standard",
+        category: "Environment",
+        oids:
+          Enum.map(
+            [
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.1",
+                name: "entPhySensorType",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.2",
+                name: "entPhySensorScale",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.3",
+                name: "entPhySensorPrecision",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.4",
+                name: "entPhySensorValue",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.5",
+                name: "entPhySensorOperStatus",
+                data_type: "gauge",
+                scale: 1.0,
+                delta: false
+              },
+              %{
+                oid: ".1.3.6.1.2.1.99.1.1.1.6",
+                name: "entPhySensorUnitsDisplay",
+                data_type: "string",
+                scale: 1.0,
+                delta: false
+              }
+            ],
+            &walk/1
+          )
       }
     ]
   end

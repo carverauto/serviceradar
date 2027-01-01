@@ -509,6 +509,23 @@ the oldest matching frames first. The positive `limit` defaults to 120 frames
 and is capped at 240. Narrow the window to retrieve more recent frames if
 the response reaches the limit.
 
+## Optical and hardware health
+
+These authenticated GET requests require `devices.view`. For narrow-scoped
+clients, use `optical.read`. Successful responses wrap the result in `data`.
+
+`/api/v1/optical-health` and `/api/v1/transceivers` return the same fleet
+view. The summary counts the whole fleet. Filters apply to the returned
+items and health groups. For example, request
+`/api/v1/optical-health?margin_flag=rx_low&limit=50` to find receivers
+near or below their lower threshold. The default limit is 200, up to 500.
+
+Under `/api/v1/devices/{uid}/`, use `optical-health` for a device's optics,
+`hardware-health` for its summary, or `sensors`, `hardware-entities` and
+`hardware-resources` for individual lists. Use `availability-heatmap` for
+[daily availability](./device-configuration.md#optical-and-hardware-health).
+Its `days` parameter defaults to 365 and accepts 1 through 366.
+
 ## Other endpoints
 
 Other endpoints include:

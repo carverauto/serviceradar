@@ -314,6 +314,7 @@ func GNMICollectorPermissions(poolID, edgeDomain string) (*accounts.UserPermissi
 	publishAllow := slices.Concat(
 		[]string{
 			"metrics.v1.*.gnmi.>",
+			"metrics.optical.dom",
 			"events.ocsf.gnmi.v1",
 			"events.ocsf.gnmi.>",
 			"events.v1.*.ocsf.gnmi",

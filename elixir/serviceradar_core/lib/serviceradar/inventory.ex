@@ -45,6 +45,10 @@ defmodule ServiceRadar.Inventory do
     resource ServiceRadar.Inventory.BumblebeeFinding
     resource ServiceRadar.Inventory.DeletedDeviceSighting
     resource ServiceRadar.Inventory.Device
+    resource ServiceRadar.Inventory.DeviceSensor
+    resource ServiceRadar.Inventory.HardwareEntity
+    resource ServiceRadar.Inventory.HardwareResource
+    resource ServiceRadar.Inventory.Transceiver
     resource ServiceRadar.Inventory.DeviceFleetOrdinal
     resource ServiceRadar.Inventory.FleetDictionaryEpoch
     resource ServiceRadar.Inventory.DeviceAgentAvailability

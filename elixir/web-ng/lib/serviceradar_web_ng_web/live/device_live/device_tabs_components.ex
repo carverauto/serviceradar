@@ -19,6 +19,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:active_fingerprint_tab_visible, :boolean, default: false)
   attr(:process_listeners_tab_visible, :boolean, default: false)
   attr(:has_mtr, :boolean, default: false)
+  attr(:has_hardware_health, :boolean, default: false)
+  attr(:has_hardware_inventory, :boolean, default: false)
 
   def device_tabs(assigns) do
     ~H"""
@@ -146,6 +148,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
         class={["sr-ui-tab", @active_tab == "mtr" && "sr-ui-tab-active"]}
       >
         <.icon name="hero-signal" class="size-4 mr-1.5" /> MTR
+      </button>
+      <button
+        :if={@has_hardware_health}
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="health"
+        class={["sr-ui-tab", @active_tab == "health" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-heart" class="size-4 mr-1.5" /> Health
+      </button>
+      <button
+        :if={@has_hardware_inventory}
+        type="button"
+        phx-click="switch_tab"
+        phx-value-tab="hardware_inventory"
+        class={["sr-ui-tab", @active_tab == "hardware_inventory" && "sr-ui-tab-active"]}
+      >
+        <.icon name="hero-server" class="size-4 mr-1.5" /> Inventory
       </button>
       <button
         type="button"

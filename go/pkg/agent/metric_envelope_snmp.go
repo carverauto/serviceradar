@@ -83,6 +83,7 @@ func buildSNMPMetricBatch(results []snmpMetricResult, ctx metricEnvelopeContext)
 			Kind:         kind,
 			Temporality:  metricTemporality(result.Temporality, result.Delta, kind),
 			IsMonotonic:  metricIsMonotonic(result, kind),
+			Unit:         metricUTF8(result.Unit),
 			Scale:        result.Scale,
 			CounterWidth: metricCounterWidth(result.CounterWidth, kind),
 			Points:       []*metricpb.MetricPoint{point},
@@ -116,6 +117,9 @@ func snmpSeriesTags(result snmpMetricResult) []*metricpb.StringMapEntry {
 		tags["interface_uid"] = result.InterfaceUID
 	} else if result.OIDIndex != "" {
 		tags["oid_index"] = result.OIDIndex
+	}
+	if result.SensorIndex != "" {
+		tags["sensor_index"] = result.SensorIndex
 	}
 	return entries(tags)
 }
@@ -155,6 +159,14 @@ func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string 
 		!math.IsNaN(result.MaxCounterRatePerSecond) &&
 		!math.IsInf(result.MaxCounterRatePerSecond, 0) {
 		metadata["max_counter_rate_per_second"] = strconv.FormatFloat(result.MaxCounterRatePerSecond, 'f', -1, 64)
+	}
+
+	for k, v := range result.ExtraMetadata {
+		if k != "" && v != "" {
+			if _, exists := metadata[k]; !exists {
+				metadata[k] = v
+			}
+		}
 	}
 
 	return metadata
