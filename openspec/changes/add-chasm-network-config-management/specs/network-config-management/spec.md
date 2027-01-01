@@ -22,7 +22,8 @@ The add-on SHALL send all backup, diagnostic, script, and rollback outputs to Co
 - **AND** Core reassembles and SHA-256 verifies the payload and correlates completion back to the request by `return_id`
 
 ### Requirement: Parameterized Command Scripts and Diagnostics
-Core SHALL compile operator-authored CLI Command Scripts (`mode: "C_SEQUENCE"`) and Diagnostics (`show ...` capture) with typed variable definitions (`name`, `type`, `default`, `required`, `secret`) into vendor Chasm FSM definitions.
+Core SHALL compile operator-authored CLI Command Scripts (`mode: "C_SEQUENCE"`) and Diagnostics (`show ...` capture) with typed variable definitions (`name`, `type`, `default`, `required`, `secret`, `regex`) into vendor Chasm FSM definitions.
+Core SHALL reject empty or invalid regular expressions and apply each optional `regex` to the string representation of the default and each resolved runtime value, including secret values.
 Runtime values for `secret: true` variables MUST be validated, encrypted in flight with `AshCloak`, redacted in execution traces, and excluded from `AshPaperTrail` version snapshots.
 
 #### Scenario: Command Script compiles to C_SEQUENCE Chasm FSM

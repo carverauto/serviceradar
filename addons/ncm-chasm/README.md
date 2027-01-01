@@ -36,6 +36,20 @@ enabled, operators also need `ncm.configs.restore` to save the script or to
 launch, pause, resume, or cancel its rollout. Approving a pending rollout
 requires `ncm.configs.restore`.
 
+## Script and diagnostic variables
+
+For a template such as `show interfaces $iface`, enter a list in **Variables JSON**
+when saving the template. Anchor the optional `regex` with `^` and `$` to match
+the entire value.
+
+```json
+[{"name":"iface","type":"string","required":true,"regex":"^Ethernet[0-9]+/[0-9]+$"}]
+```
+
+At launch, supply an object such as `{"iface":"Ethernet1/2"}`. Core checks
+defaults when saving and runtime values at launch. For a secret variable,
+set `secret` to `true` and supply its value at launch without a plaintext default.
+
 ## Restore limits
 
 Restores require `ncm.configs.restore`. Only Junos brace-format configurations
