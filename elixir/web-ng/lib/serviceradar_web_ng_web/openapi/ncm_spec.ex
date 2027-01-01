@@ -147,6 +147,32 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           op("List compliance evaluation verdicts", "ncm.configs.view",
             params: [query_param("device_uid", "Optional canonical device UID filter")]
           )
+      },
+      "/api/v1/ncm/devices/{device_uid}/effective-credential" => %{
+        "get" =>
+          op("Inspect effective NCM credential rule and fallback chain (redacted)", "ncm.configs.view",
+            params: [
+              device_uid_param(),
+              query_param("operation", "Operation context (backup, diagnostic, script, rollback)"),
+              query_param("port", "Target SSH port (default 22)", "integer")
+            ]
+          )
+      },
+      "/api/v1/ncm/devices/{device_uid}/test-access" => %{
+        "post" =>
+          op("Queue read-only NCM access test for a device", "ncm.diagnostics.run",
+            params: [device_uid_param()],
+            body: "NcmTestAccessRequest",
+            status: "202"
+          )
+      },
+      "/api/v1/ncm/devices/{device_uid}/credential-override" => %{
+        "post" =>
+          op("Create a device-specific NCM credential override", "settings.credentials.manage",
+            params: [device_uid_param()],
+            body: "NcmCredentialOverrideRequest",
+            status: "201"
+          )
       }
     }
   end
@@ -253,7 +279,40 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           "vendor_syntaxes" => %{"type" => "array", "items" => %{"type" => "string"}},
           "rules" => %{"type" => "array", "items" => %{"$ref" => "#/components/schemas/AnyObject"}}
         }
+      },
+      "NcmTestAccessRequest" => %{
+        "type" => "object",
+        "properties" => %{
+          "port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535}
+        }
+      },
+      "NcmCredentialOverrideRequest" => %{
+        "type" => "object",
+        "properties" => %{
+          "name" => %{"type" => "string"},
+          "purpose" => %{"type" => "string", "enum" => ["ncm_backup", "ncm_config"]},
+          "auth_method" => %{"type" => "string", "enum" => ["username_password", "ssh_private_key"]},
+          "username" => %{"type" => "string"},
+          "password" => %{"type" => "string", "format" => "password"},
+          "private_key" => %{"type" => "string", "format" => "password"},
+          "enable_password" => %{"type" => "string", "format" => "password"},
+          "port" => %{"type" => "integer", "minimum" => 1, "maximum" => 65_535},
+          "priority" => %{"type" => "integer", "minimum" => 0, "maximum" => 10_000},
+          "ssh_host_key_policy" => %{
+            "type" => "string",
+            "enum" => ["known_hosts", "trust_on_first_use", "skip_verify"]
+          }
+        }
       }
+    }
+  end
+
+  defp device_uid_param do
+    %{
+      "name" => "device_uid",
+      "in" => "path",
+      "required" => true,
+      "schema" => %{"type" => "string"}
     }
   end
 

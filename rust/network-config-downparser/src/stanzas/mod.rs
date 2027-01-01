@@ -23,6 +23,7 @@ mod brace;
 mod facts;
 mod indent;
 mod routeros;
+mod set_facts;
 mod set_format;
 
 use crate::normalize::{VendorSyntax, hash_stanza_body};

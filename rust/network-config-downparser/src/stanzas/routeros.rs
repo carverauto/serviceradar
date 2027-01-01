@@ -21,13 +21,16 @@ pub(super) fn parse_routeros_stanzas(lines: &[&str]) -> Vec<ConfigStanza> {
     let mut out = Vec::new();
     let mut current_start: Option<usize> = None;
     let mut current_section = String::new();
+    let mut in_continuation = false;
 
     for (idx, raw) in lines.iter().enumerate() {
         let trimmed = raw.trim();
+        let continues_next = raw.trim_end_matches('\r').trim_end().ends_with('\\');
         if trimmed.is_empty() || trimmed.starts_with('#') {
+            in_continuation = false;
             continue;
         }
-        if trimmed.starts_with('/') {
+        if !in_continuation && trimmed.starts_with('/') {
             if let Some(start) = current_start.take() {
                 let (kind, key) = classify_routeros_section(&current_section);
                 push_stanza(
@@ -44,6 +47,7 @@ pub(super) fn parse_routeros_stanzas(lines: &[&str]) -> Vec<ConfigStanza> {
             current_start = Some(idx);
             current_section = trimmed.to_string();
         }
+        in_continuation = continues_next;
     }
 
     if let Some(start) = current_start {
@@ -66,10 +70,7 @@ pub(super) fn parse_routeros_stanzas(lines: &[&str]) -> Vec<ConfigStanza> {
 fn section_key(section: &str) -> String {
     let mut kept = Vec::new();
     for tok in section.split_whitespace() {
-        if tok.contains('=')
-            || tok.eq_ignore_ascii_case("add")
-            || tok.eq_ignore_ascii_case("set")
-        {
+        if tok.contains('=') || tok.eq_ignore_ascii_case("add") || tok.eq_ignore_ascii_case("set") {
             break;
         }
         kept.push(tok);

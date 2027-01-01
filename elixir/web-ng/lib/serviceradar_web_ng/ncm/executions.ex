@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
+  alias ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.TargetResolver
   alias ServiceRadarWebNG.Ncm
@@ -61,7 +62,7 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   def launch_execution(scope, attrs, devices) when is_map(attrs) do
     kind = Map.get(attrs, :kind) || Map.get(attrs, "kind")
 
-    with {:ok, normalized_kind} <- normalize_kind(kind),
+    with {:ok, normalized_kind} <- normalize_generic_kind(kind),
          {:ok, validated_attrs} <- validate_execution_attrs(attrs, normalized_kind),
          rollback? = Map.get(validated_attrs, :rollback_on_failure) == true,
          :ok <-
@@ -238,6 +239,9 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
          :ok <- validate_optional_string(Map.get(attrs, :vendor_syntax), :invalid_vendor_syntax),
          :ok <- validate_optional_uuid(Map.get(attrs, :script_id), :invalid_script_id),
          :ok <- validate_optional_uuid(Map.get(attrs, :diagnostic_id), :invalid_diagnostic_id),
+         :ok <-
+           validate_optional_uuid(Map.get(attrs, :restore_revision_id), :invalid_restore_revision_id),
+         :ok <- ExecutionLauncher.reject_cross_kind_ids(attrs, kind),
          :ok <- validate_optional_map(Map.get(attrs, :variables), :invalid_variables),
          :ok <-
            validate_kind_boolean_option(
@@ -336,8 +340,11 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   defp ensure_revision_vendor_matches(%Revision{vendor_syntax: rev_vendor}, %{vendor_syntax: target_vendor}),
     do: {:error, {:revision_vendor_mismatch, rev_vendor, target_vendor}}
 
-  defp normalize_kind(k) when k in [:script, "script"], do: {:ok, :script}
-  defp normalize_kind(k) when k in [:diagnostic, "diagnostic"], do: {:ok, :diagnostic}
-  defp normalize_kind(k) when k in [:backup, "backup"], do: {:ok, :backup}
-  defp normalize_kind(other), do: {:error, {:invalid_execution_kind, other}}
+  @doc "Normalize a generic execution kind (`script`, `diagnostic`, or `backup`)."
+  @spec normalize_generic_kind(term()) ::
+          {:ok, :script | :diagnostic | :backup} | {:error, {:invalid_execution_kind, term()}}
+  def normalize_generic_kind(k) when k in [:script, "script"], do: {:ok, :script}
+  def normalize_generic_kind(k) when k in [:diagnostic, "diagnostic"], do: {:ok, :diagnostic}
+  def normalize_generic_kind(k) when k in [:backup, "backup"], do: {:ok, :backup}
+  def normalize_generic_kind(other), do: {:error, {:invalid_execution_kind, other}}
 end

@@ -8,7 +8,8 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   1. Explicit `credential_rule_id` (from profile or execution metadata) if bound.
   2. Enabled `NetworkCredentialRule` rows for NCM (`provider == "ncm"`,
      `auth_method in ["ssh_private_key", "username_password"]`), ordered by
-     `(priority ASC, inserted_at ASC)`.
+     specificity (`:device` or single-device `uid:` target query before `:pool`,
+     `:agent`, `:gateway`, `:partition`), then `(priority ASC, inserted_at ASC, id ASC)`.
 
   Every rule selection (explicit or automatic) enforces canonical eligibility:
   enabled flag, provider, persisted string `auth_method`, operation-scoped
@@ -30,16 +31,22 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   @read_only_purposes ["ncm_backup", "ncm_config"]
   @mutation_purposes ["ncm_config"]
   @allowed_purposes ["ncm_config", "ncm_backup"]
+  @max_candidates 5
+  @single_device_query_re ~r/\Ain:devices\s+uid:(?:"([^"]+)"|([^\s()]+))\s*\z/i
 
   @type resolved_ssh :: %{
           rule_id: String.t(),
           username: String.t(),
           password: String.t(),
           private_key_pem: String.t(),
+          enable_password: String.t(),
           ssh_host_key_policy: String.t(),
           expected_host_key: String.t(),
           port: pos_integer()
         }
+
+  @spec max_candidates() :: pos_integer()
+  def max_candidates, do: @max_candidates
 
   @spec resolve_for_target(map(), keyword()) :: {:ok, resolved_ssh()} | {:error, term()}
   def resolve_for_target(target_ctx, opts \\ []) when is_map(target_ctx) do
@@ -48,9 +55,115 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
     with {:ok, %NetworkCredentialRule{} = rule} <-
            find_matching_rule(explicit_rule_id, target_ctx, actor, opts),
-         {:ok, resolved} <-
-           resolve_secret(rule, actor, opts) do
+         {:ok, resolved} <- resolve_secret(rule, actor, opts) do
       build_ssh_credentials(rule, resolved, target_ctx)
+    end
+  end
+
+  @doc """
+  Return ordered matching credential rules (capped at `@max_candidates`) for
+  fallback-chain dispatch on SSH/enable authentication failures.
+  """
+  @spec list_matching_rules(map(), keyword()) ::
+          {:ok, [NetworkCredentialRule.t()]} | {:error, term()}
+  def list_matching_rules(target_ctx, opts \\ []) when is_map(target_ctx) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_credential_resolver))
+    explicit_rule_id = Map.get(target_ctx, :credential_rule_id)
+    tried_ids = MapSet.new(Keyword.get(opts, :exclude_rule_ids, []))
+
+    if is_binary(explicit_rule_id) and explicit_rule_id != "" do
+      with {:ok, rule} <- find_matching_rule(explicit_rule_id, target_ctx, actor, opts) do
+        if MapSet.member?(tried_ids, rule.id),
+          do: {:error, :no_matching_credential_rule},
+          else: {:ok, [rule]}
+      end
+    else
+      rules_loader = Keyword.get(opts, :rules_loader, &load_candidate_rules/1)
+      limit = clamp_candidate_limit(Keyword.get(opts, :max_candidates, @max_candidates))
+
+      with {:ok, rules} <- rules_loader.(actor) do
+        matched =
+          rules
+          |> sort_rules_by_specificity()
+          |> Stream.filter(fn rule ->
+            not MapSet.member?(tried_ids, rule.id) and
+              validate_rule_for_target(rule, target_ctx, opts) == :ok
+          end)
+          |> Enum.take(limit)
+
+        if matched == [],
+          do: {:error, :no_matching_credential_rule},
+          else: {:ok, matched}
+      end
+    end
+  end
+
+  @doc "Resolve the first eligible credential rule not present in `:exclude_rule_ids`."
+  @spec resolve_next_for_target(map(), keyword()) ::
+          {:ok, resolved_ssh(), non_neg_integer()} | {:error, term()}
+  def resolve_next_for_target(target_ctx, opts \\ []) when is_map(target_ctx) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_credential_resolver))
+
+    with {:ok, [rule | rest]} <- list_matching_rules(target_ctx, opts),
+         {:ok, resolved} <- resolve_secret(rule, actor, opts),
+         {:ok, creds} <- build_ssh_credentials(rule, resolved, target_ctx) do
+      {:ok, creds, length(rest)}
+    end
+  end
+
+  @doc """
+  Return redacted rule metadata for the device's effective credential rule and
+  ordered fallback chain. Never returns plaintext secrets or key material.
+  """
+  @spec describe_effective_rule(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def describe_effective_rule(target_ctx, opts \\ []) when is_map(target_ctx) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_credential_resolver))
+
+    case list_matching_rules(target_ctx, opts) do
+      {:ok, [primary | fallbacks]} ->
+        {:ok,
+         %{
+           effective_rule: summarize_rule(primary, target_ctx, actor, opts),
+           fallback_rules: Enum.map(fallbacks, &summarize_rule(&1, target_ctx, actor, opts))
+         }}
+
+      {:error, :no_matching_credential_rule} ->
+        {:ok, %{effective_rule: nil, fallback_rules: []}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp summarize_rule(%NetworkCredentialRule{} = rule, target_ctx, actor, opts) do
+    base = %{
+      "rule_id" => rule.id,
+      "name" => rule.name,
+      "priority" => rule.priority || 100,
+      "specificity" => specificity_label(rule),
+      "scope_type" => to_string(rule.scope_type),
+      "provider" => rule.provider,
+      "auth_method" => rule.auth_method,
+      "purpose" => rule.purpose,
+      "port" => effective_port(rule, target_ctx)
+    }
+
+    if Keyword.get(opts, :include_enable_password_status?, false) do
+      Map.put(base, "has_enable_password", rule_has_enable_password?(rule, actor, opts))
+    else
+      base
+    end
+  end
+
+  defp rule_has_enable_password?(%NetworkCredentialRule{} = rule, actor, opts) do
+    case resolve_secret(rule, actor, opts) do
+      {:ok, resolved} ->
+        payload = parse_broker_payload(Map.get(resolved, :value))
+        val = Map.get(payload, "enable_password")
+        is_binary(val) and val != ""
+
+      _ ->
+        false
     end
   end
 
@@ -68,20 +181,63 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   end
 
   defp find_matching_rule(_nil_or_empty, target_ctx, actor, opts) do
-    rules_loader = Keyword.get(opts, :rules_loader, &load_candidate_rules/1)
-
-    with {:ok, rules} <- rules_loader.(actor) do
-      rules
-      |> Enum.sort_by(&{&1.priority || 100, &1.inserted_at})
-      |> Enum.find(fn rule ->
-        validate_rule_for_target(rule, target_ctx, opts) == :ok
-      end)
-      |> case do
-        %NetworkCredentialRule{} = matched -> {:ok, matched}
-        nil -> {:error, :no_matching_credential_rule}
-      end
+    case list_matching_rules(
+           target_ctx,
+           opts |> Keyword.put(:actor, actor) |> Keyword.put(:max_candidates, 1)
+         ) do
+      {:ok, [matched | _]} -> {:ok, matched}
+      {:error, reason} -> {:error, reason}
     end
   end
+
+  defp clamp_candidate_limit(n) when is_integer(n) and n >= 1, do: min(n, @max_candidates)
+  defp clamp_candidate_limit(_), do: @max_candidates
+
+  defp sort_rules_by_specificity(rules) do
+    Enum.sort_by(rules, fn rule ->
+      {
+        rule_specificity_rank(rule),
+        rule.priority || 100,
+        inserted_at_sort_key(rule.inserted_at),
+        to_string(rule.id || "")
+      }
+    end)
+  end
+
+  defp rule_specificity_rank(%NetworkCredentialRule{} = rule) do
+    cond do
+      rule.scope_type == :device -> 0
+      single_device_target_query?(rule.target_query) -> 0
+      rule.scope_type == :pool -> 1
+      rule.scope_type == :agent -> 2
+      rule.scope_type == :gateway -> 3
+      rule.scope_type == :partition -> 4
+      true -> 5
+    end
+  end
+
+  defp specificity_label(%NetworkCredentialRule{} = rule) do
+    if rule.scope_type == :device or single_device_target_query?(rule.target_query),
+      do: "device_override",
+      else: to_string(rule.scope_type)
+  end
+
+  defp single_device_target_query?(query) when is_binary(query) do
+    case Regex.run(@single_device_query_re, String.trim(query), capture: :all_but_first) do
+      [quoted] -> valid_single_device_uid?(quoted)
+      [quoted, ""] -> valid_single_device_uid?(quoted)
+      ["", bare] -> valid_single_device_uid?(bare)
+      _ -> false
+    end
+  end
+
+  defp single_device_target_query?(_), do: false
+
+  defp valid_single_device_uid?(uid),
+    do: is_binary(uid) and uid != "" and not String.contains?(uid, "%")
+
+  defp inserted_at_sort_key(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
+  defp inserted_at_sort_key(_), do: 0
 
   defp load_candidate_rules(actor) do
     NetworkCredentialRule
@@ -284,6 +440,12 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
         ""
       end
 
+    enable_password =
+      case Map.get(payload, "enable_password") do
+        val when is_binary(val) -> val
+        _ -> ""
+      end
+
     cond do
       username == "" ->
         {:error, :missing_credential_username}
@@ -301,6 +463,7 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
            username: username,
            password: password,
            private_key_pem: private_key_pem,
+           enable_password: enable_password,
            ssh_host_key_policy: to_string(rule.ssh_host_key_policy || :known_hosts),
            expected_host_key: get_in(rule.metadata || %{}, ["expected_host_key"]) || "",
            port: effective_port(rule, target_ctx)

@@ -145,6 +145,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
 
     with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :backup),
+         :ok <- reject_cross_kind_ids(attrs, :backup),
          :ok <- validate_targets_config_kind(devices, cfg_kind) do
       {:ok,
        %{
@@ -162,6 +163,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     cfg_kind = get_in(attrs, [:metadata, "config_kind"]) || "running"
 
     with :ok <- reject_option_if_present(attrs, :rollback_on_failure, :restore),
+         :ok <- reject_cross_kind_ids(attrs, :restore),
          true <- is_binary(rev_id) and rev_id != "",
          :ok <- validate_targets_config_kind(devices, cfg_kind),
          {:ok, %Revision{body: body, device_uid: rev_device_uid, vendor_syntax: rev_vendor}} <-
@@ -187,6 +189,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     inputs = Map.get(attrs, :variables) || %{}
 
     with :ok <- reject_config_kind_if_present(attrs, :script),
+         :ok <- reject_cross_kind_ids(attrs, :script),
          true <- is_binary(script_id) and script_id != "",
          {:ok, %Script{} = script} <- Script.get_by_id(script_id, actor: actor),
          :ok <- validate_targets_match_syntaxes(devices, script.vendor_syntaxes),
@@ -234,6 +237,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     inputs = Map.get(attrs, :variables) || %{}
 
     with :ok <- reject_config_kind_if_present(attrs, :diagnostic),
+         :ok <- reject_cross_kind_ids(attrs, :diagnostic),
          :ok <- reject_option_if_present(attrs, :approval_required, :diagnostic),
          :ok <- reject_option_if_present(attrs, :rollback_on_failure, :diagnostic),
          true <- is_binary(diag_id) and diag_id != "",
@@ -279,6 +283,28 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher do
     if is_nil(Map.get(attrs, key)),
       do: :ok,
       else: {:error, {:unsupported_option_for_kind, kind, key}}
+  end
+
+  @doc "Reject template or restore IDs that do not belong to `kind`."
+  @spec reject_cross_kind_ids(map(), atom()) ::
+          :ok | {:error, {:unsupported_option_for_kind, atom(), atom()}}
+  def reject_cross_kind_ids(attrs, kind) when is_map(attrs) do
+    forbidden =
+      case kind do
+        :backup -> [:script_id, :diagnostic_id, :restore_revision_id]
+        :restore -> [:script_id, :diagnostic_id]
+        :script -> [:diagnostic_id, :restore_revision_id]
+        :diagnostic -> [:script_id, :restore_revision_id]
+        _ -> []
+      end
+
+    Enum.reduce_while(forbidden, :ok, fn key, :ok ->
+      case Map.get(attrs, key) do
+        nil -> {:cont, :ok}
+        "" -> {:cont, :ok}
+        _present -> {:halt, {:error, {:unsupported_option_for_kind, kind, key}}}
+      end
+    end)
   end
 
   defp maybe_normalize_vendor_attr(attrs) do

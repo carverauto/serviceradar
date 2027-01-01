@@ -36,6 +36,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1439,20 +1440,74 @@ func TestEnvelopeKeyRotationExpiredCommandAndReservedVariables(t *testing.T) {
 		t.Fatalf("expected expired command rejected without dial, got %+v dialed=%d", res, dialed.Load())
 	}
 
-	// 3. Reserved collector variable names are rejected without dialing.
-	reservedReq := commandRequest{
-		ReturnID:      "ret-reserved-var",
-		Operation:     "backup",
-		DeviceUID:     "sr:1",
-		Host:          "192.0.2.60",
-		VendorSyntax:  "cisco_ios",
-		Variables:     map[string]string{"Username": "spoof"},
-		SealedSecrets: mustSeal(t, newKey, "ret-reserved-var", secretBundle{Username: "u", Password: "p"}),
-	}
-	rPayload, _ := json.Marshal(reservedReq)
-	rRes := exec.runReturn(context.Background(), reservedReq.ReturnID, rPayload, cfg, func(_, _, _, _ string) error { return nil })
-	if rRes.Status != testFailed || !strings.Contains(rRes.Error, "reserved_variable_name") || dialed.Load() != 0 {
-		t.Fatalf("expected reserved variable rejected without dial, got %+v dialed=%d", rRes, dialed.Load())
+	// 3. Reserved collector variable names (public and secret, including EnablePassword) and plaintext enable_password are rejected without dialing.
+	for _, tc := range []struct {
+		name    string
+		req     commandRequest
+		wantErr string
+	}{
+		{
+			name: "public_username",
+			req: commandRequest{
+				ReturnID:      "ret-reserved-var",
+				Operation:     "backup",
+				DeviceUID:     "sr:1",
+				Host:          "192.0.2.60",
+				VendorSyntax:  "cisco_ios",
+				Variables:     map[string]string{"Username": "spoof"},
+				SealedSecrets: mustSeal(t, newKey, "ret-reserved-var", secretBundle{Username: "u", Password: "p"}),
+			},
+			wantErr: "reserved_variable_name",
+		},
+		{
+			name: "public_enable_password",
+			req: commandRequest{
+				ReturnID:      "ret-reserved-en-pub",
+				Operation:     "backup",
+				DeviceUID:     "sr:1",
+				Host:          "192.0.2.60",
+				VendorSyntax:  "cisco_ios",
+				Variables:     map[string]string{"enablePassword": "spoof"},
+				SealedSecrets: mustSeal(t, newKey, "ret-reserved-en-pub", secretBundle{Username: "u", Password: "p"}),
+			},
+			wantErr: "reserved_variable_name",
+		},
+		{
+			name: "secret_enable_password",
+			req: commandRequest{
+				ReturnID:     "ret-reserved-en-sec",
+				Operation:    "backup",
+				DeviceUID:    "sr:1",
+				Host:         "192.0.2.60",
+				VendorSyntax: "cisco_ios",
+				SealedSecrets: mustSeal(t, newKey, "ret-reserved-en-sec", secretBundle{
+					Username:        "u",
+					Password:        "p",
+					EnablePassword:  "real-enable",
+					SecretVariables: map[string]string{"EnablePassword": "spoof-enable"},
+				}),
+			},
+			wantErr: "reserved_variable_name",
+		},
+		{
+			name: "plaintext_enable_password",
+			req: commandRequest{
+				ReturnID:       "ret-plain-enable",
+				Operation:      "backup",
+				DeviceUID:      "sr:1",
+				Host:           "192.0.2.60",
+				VendorSyntax:   "cisco_ios",
+				EnablePassword: "plaintext-enable",
+				SealedSecrets:  mustSeal(t, newKey, "ret-plain-enable", secretBundle{Username: "u", Password: "p"}),
+			},
+			wantErr: "plaintext_secrets_rejected",
+		},
+	} {
+		rPayload, _ := json.Marshal(tc.req)
+		rRes := exec.runReturn(context.Background(), tc.req.ReturnID, rPayload, cfg, func(_, _, _, _ string) error { return nil })
+		if rRes.Status != testFailed || !strings.Contains(rRes.Error, tc.wantErr) || dialed.Load() != 0 {
+			t.Fatalf("%s: expected %s without dial, got %+v dialed=%d", tc.name, tc.wantErr, rRes, dialed.Load())
+		}
 	}
 }
 
@@ -1782,5 +1837,176 @@ func TestQueuedCommandExpiredWhileWaitingForSessionCapacityDoesNotDial(t *testin
 	}
 	if !foundExpired {
 		t.Fatalf("expected command_expired relay chunk for ret-q-2")
+	}
+}
+
+func TestJunosRestoreRejectsPreambleErrorBeforeConfigure(t *testing.T) {
+	cfg, key := testConfigWithKey(t)
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	const body = "system {\n    host-name cr02.example.net;\n}\n"
+	_, _ = zw.Write([]byte(body))
+	_ = zw.Close()
+	sum := sha256.Sum256([]byte(body))
+
+	var sentMu sync.Mutex
+	var sentCommands []string
+	exec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		devInR, addonOutW := io.Pipe()
+		addonInR, devOutW := io.Pipe()
+		go func() {
+			defer func() { _ = devOutW.Close() }()
+			buf := make([]byte, 4096)
+			var acc strings.Builder
+			for {
+				n, err := devInR.Read(buf)
+				if n > 0 {
+					acc.Write(buf[:n])
+					for strings.Contains(acc.String(), "\n") {
+						line, rest, _ := strings.Cut(acc.String(), "\n")
+						acc.Reset()
+						acc.WriteString(rest)
+						cmd := strings.TrimSpace(line)
+						if cmd != "" {
+							sentMu.Lock()
+							sentCommands = append(sentCommands, cmd)
+							sentMu.Unlock()
+						}
+						if cmd == "set cli screen-length 0" {
+							_, _ = io.WriteString(devOutW, "error: unknown command\nuser@cr02> ")
+						} else {
+							_, _ = io.WriteString(devOutW, "user@cr02> ")
+						}
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
+	})
+
+	req := commandRequest{
+		ReturnID:           "ret-junos-preamble-err",
+		Operation:          "rollback",
+		DeviceUID:          "sr:cr-2",
+		Host:               "192.0.2.22",
+		VendorSyntax:       "juniper_junos",
+		RestoreBodyGzipB64: base64.StdEncoding.EncodeToString(gz.Bytes()),
+		RestoreBodySHA256:  hex.EncodeToString(sum[:]),
+		SealedSecrets:      mustSeal(t, key, "ret-junos-preamble-err", secretBundle{Username: t.Name() + "-u", Password: t.Name() + "-p"}),
+	}
+	payload, _ := json.Marshal(req)
+	res := exec.runReturn(context.Background(), req.ReturnID, payload, cfg, func(_, _, _, _ string) error { return nil })
+	if res.Status != testFailed {
+		t.Fatalf("expected failed restore on preamble error, got status=%s err=%q", res.Status, res.Error)
+	}
+	sentMu.Lock()
+	defer sentMu.Unlock()
+	for _, cmd := range sentCommands {
+		if strings.Contains(cmd, "configure") || strings.Contains(cmd, "load override") || strings.Contains(cmd, "commit") {
+			t.Fatalf("restore must abort before %q after preamble error; sent=%v", cmd, sentCommands)
+		}
+	}
+}
+
+func TestEnableModeElevatesRedactsAndFailsOnBadEnablePassword(t *testing.T) {
+	cfg, key := testConfigWithKey(t)
+	enableSecret := t.Name() + "-enable-ok"
+	wrongEnableSecret := t.Name() + "-enable-bad"
+	loginUser := t.Name() + "-u"
+	loginPass := t.Name() + "-p"
+
+	newEnableFake := func(acceptEnable bool) *executor {
+		return newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+			devInR, addonOutW := io.Pipe()
+			addonInR, devOutW := io.Pipe()
+			go func() {
+				defer func() { _ = devOutW.Close() }()
+				buf := make([]byte, 4096)
+				var acc strings.Builder
+				enabled := false
+				awaitEnablePw := false
+				for {
+					n, err := devInR.Read(buf)
+					if n > 0 {
+						acc.Write(buf[:n])
+						for strings.Contains(acc.String(), "\n") {
+							line, rest, _ := strings.Cut(acc.String(), "\n")
+							acc.Reset()
+							acc.WriteString(rest)
+							cmd := strings.TrimSpace(line)
+							switch {
+							case awaitEnablePw:
+								awaitEnablePw = false
+								if acceptEnable && cmd == enableSecret {
+									enabled = true
+									_, _ = io.WriteString(devOutW, "\nedge01# ")
+								} else {
+									_, _ = io.WriteString(devOutW, "\n% Bad secrets\nedge01> ")
+								}
+							case cmd == "enable":
+								awaitEnablePw = true
+								_, _ = io.WriteString(devOutW, "Password: ")
+							case cmd == "terminal length 0":
+								_, _ = io.WriteString(devOutW, "edge01# ")
+							case cmd == "show running-config":
+								_, _ = io.WriteString(devOutW, "hostname edge01.example.net\nend\nedge01# ")
+							case enabled:
+								_, _ = io.WriteString(devOutW, "edge01# ")
+							default:
+								_, _ = io.WriteString(devOutW, "edge01> ")
+							}
+						}
+					}
+					if err != nil {
+						return
+					}
+				}
+			}()
+			return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
+		})
+	}
+
+	okReq := commandRequest{
+		ReturnID:     "ret-enable-ok",
+		Operation:    "backup",
+		DeviceUID:    "sr:edge-en-1",
+		Host:         "192.0.2.30",
+		ConfigKind:   "running",
+		VendorSyntax: "cisco_ios",
+		SealedSecrets: mustSeal(t, key, "ret-enable-ok", secretBundle{
+			Username:       loginUser,
+			Password:       loginPass,
+			EnablePassword: enableSecret,
+		}),
+	}
+	okPayload, _ := json.Marshal(okReq)
+	okRes := newEnableFake(true).runReturn(context.Background(), okReq.ReturnID, okPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if okRes.Status != testSucceeded {
+		t.Fatalf("expected enable-elevated backup to succeed, got status=%s err=%q trace=%q", okRes.Status, okRes.Error, okRes.TraceRedacted)
+	}
+	if !strings.Contains(okRes.Body, "hostname edge01.example.net") {
+		t.Fatalf("unexpected backup body: %q", okRes.Body)
+	}
+	if strings.Contains(okRes.TraceRedacted, enableSecret) {
+		t.Fatalf("enable password leaked into trace: %q", okRes.TraceRedacted)
+	}
+
+	badReq := okReq
+	badReq.ReturnID = "ret-enable-bad"
+	badReq.SealedSecrets = mustSeal(t, key, "ret-enable-bad", secretBundle{
+		Username:       loginUser,
+		Password:       loginPass,
+		EnablePassword: wrongEnableSecret,
+	})
+	badPayload, _ := json.Marshal(badReq)
+	badRes := newEnableFake(false).runReturn(context.Background(), badReq.ReturnID, badPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if badRes.Status != testFailed || !strings.HasPrefix(badRes.Error, "enable_auth_failed:") {
+		t.Fatalf("expected enable_auth_failed, got status=%s err=%q", badRes.Status, badRes.Error)
+	}
+	if strings.Contains(badRes.Error, wrongEnableSecret) || strings.Contains(badRes.TraceRedacted, wrongEnableSecret) {
+		t.Fatalf("bad enable password leaked into result: err=%q trace=%q", badRes.Error, badRes.TraceRedacted)
 	}
 }

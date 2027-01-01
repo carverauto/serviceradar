@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,8 +34,9 @@ import (
 )
 
 var (
-	errHostKeyMismatch = errors.New("ssh_host_key_mismatch")
-	errPromptNotFound  = errors.New("session_prompt_not_observed")
+	errHostKeyMismatch  = errors.New("ssh_host_key_mismatch")
+	errEnableAuthFailed = errors.New("enable_auth_failed")
+	errPromptNotFound   = errors.New("session_prompt_not_observed")
 )
 
 const (
@@ -72,7 +75,7 @@ func probeSessionPrompt(
 	profile vendorProfile,
 	clock chasm.Clock,
 	timeoutSeconds int,
-) (sessionPrompts, error) {
+) (string, sessionPrompts, error) {
 	captureRE := promptCaptureRegexForVendor(vendorSyntax, profile)
 	if timeoutSeconds <= 0 {
 		timeoutSeconds = 15
@@ -114,16 +117,16 @@ func probeSessionPrompt(
 		Clock: clock,
 	}
 	if err := m.Build(); err != nil {
-		return sessionPrompts{}, fmt.Errorf("prompt_probe_build_failed: %w", err)
+		return "", sessionPrompts{}, fmt.Errorf("prompt_probe_build_failed: %w", err)
 	}
 	if err := m.Start(ctx, buf); err != nil {
-		return sessionPrompts{}, err
+		return "", sessionPrompts{}, err
 	}
 	if m.Result != chasm.ResultSuccess {
 		if m.ResultMessage != "" {
-			return sessionPrompts{}, fmt.Errorf("%w: %s", errPromptNotFound, m.ResultMessage)
+			return "", sessionPrompts{}, fmt.Errorf("%w: %s", errPromptNotFound, m.ResultMessage)
 		}
-		return sessionPrompts{}, fmt.Errorf("%w: %s", errPromptNotFound, m.Result.String())
+		return "", sessionPrompts{}, fmt.Errorf("%w: %s", errPromptNotFound, m.Result.String())
 	}
 	var observed string
 	if m.Runtime != nil {
@@ -132,9 +135,142 @@ func probeSessionPrompt(
 		}
 	}
 	if observed == "" {
-		return sessionPrompts{}, errPromptNotFound
+		return "", sessionPrompts{}, errPromptNotFound
 	}
-	return deriveSessionPrompts(vendorSyntax, profile, observed), nil
+	return observed, deriveSessionPrompts(vendorSyntax, profile, observed), nil
+}
+
+func shouldEnterEnableMode(vendorSyntax, observedPrompt string, creds resolvedSecrets) bool {
+	if creds.EnablePassword == "" || !strings.HasSuffix(observedPrompt, ">") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(vendorSyntax)) {
+	case "cisco_ios", "cisco_nxos", "cisco_iosxr", "arista_eos":
+		return true
+	default:
+		return false
+	}
+}
+
+func enterEnableMode(
+	ctx context.Context,
+	buf *chasm.Buffer,
+	vendorSyntax string,
+	profile vendorProfile,
+	observedPrompt string,
+	creds resolvedSecrets,
+	clock chasm.Clock,
+	timeoutSeconds int,
+) (sessionPrompts, error) {
+	prefix := strings.TrimRight(strings.TrimSpace(observedPrompt), ">#")
+	if prefix == "" {
+		return deriveSessionPrompts(vendorSyntax, profile, observedPrompt), nil
+	}
+	q := regexp.QuoteMeta(prefix)
+	userRE := `(?m)^` + q + `>\s*$`
+	privRE := `(?m)^` + q + `#\s*$`
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 15
+	}
+	stateTimeout := time.Duration(timeoutSeconds) * time.Second
+	vars := chasm.Variables{}
+	attachCredentialVars(vars, creds)
+	m := &chasm.Machine{
+		Name:        "enter-enable-mode",
+		Description: "Native Chasm enable-mode elevation FSM",
+		Parameters: chasm.Parameters{
+			DefaultTimeout: stateTimeout,
+			GlobalTimeout:  stateTimeout + time.Second,
+			Variables:      vars,
+		},
+		States: []*chasm.State{
+			{
+				Name:        "Start",
+				SendInitial: "\n",
+				CaseMode:    chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					{
+						Regexp:           profile.ErrorRegex,
+						SetResult:        chasm.ResultFailure,
+						SetResultMessage: "device reported CLI error before enable",
+						Goto:             "End",
+					},
+					{Regexp: userRE, Send: "enable\n", Goto: "SendEnablePassword"},
+				},
+			},
+			{
+				Name:     "SendEnablePassword",
+				CaseMode: chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					{
+						Regexp:           profile.ErrorRegex,
+						SetResult:        chasm.ResultFailure,
+						SetResultMessage: "device rejected enable command",
+						Goto:             "End",
+					},
+					{
+						Regexp:           privRE,
+						SetResult:        chasm.ResultSuccess,
+						SetResultMessage: "enable mode entered",
+						Goto:             "End",
+					},
+					{
+						Regexp: `(?i)password:\s*$`,
+						Send:   "{{{V.EnablePassword.Value}}}\n",
+						Goto:   "VerifyEnable",
+					},
+				},
+			},
+			{
+				Name:     "VerifyEnable",
+				CaseMode: chasm.CaseModeAny,
+				Cases: []*chasm.Case{
+					{
+						Regexp:           `(?im)(?:password:\s*$|%\s*bad\s+secrets|%\s*access\s+denied)`,
+						SetResult:        chasm.ResultFailure,
+						SetResultMessage: "invalid enable password",
+						Goto:             "End",
+					},
+					{
+						Regexp:           profile.ErrorRegex,
+						SetResult:        chasm.ResultFailure,
+						SetResultMessage: "device reported CLI error during enable",
+						Goto:             "End",
+					},
+					{
+						Regexp:           privRE,
+						SetResult:        chasm.ResultSuccess,
+						SetResultMessage: "enable mode entered",
+						Goto:             "End",
+					},
+				},
+			},
+		},
+		Clock: clock,
+	}
+	if err := m.Build(); err != nil {
+		return sessionPrompts{}, fmt.Errorf("enable_fsm_build_failed: %w", err)
+	}
+	if err := m.Start(ctx, buf); err != nil {
+		return sessionPrompts{}, err
+	}
+	if m.Result != chasm.ResultSuccess {
+		msg := m.ResultMessage
+		if msg == "" {
+			msg = m.Result.String()
+		}
+		return sessionPrompts{}, fmt.Errorf("%w: %s", errEnableAuthFailed, msg)
+	}
+	return deriveSessionPrompts(vendorSyntax, profile, prefix+"#"), nil
+}
+
+func isSSHAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unable to authenticate") ||
+		strings.Contains(msg, "no supported methods remain")
 }
 
 func defaultDial(ctx context.Context, req commandRequest, creds resolvedSecrets, verify hostKeyVerifier) (sessionConn, error) {
@@ -234,11 +370,18 @@ func sshHandshakeConn(ctx context.Context, rawConn net.Conn, addr string, sshCfg
 		if ctx.Err() != nil {
 			return sessionConn{}, fmt.Errorf("%s: %w", cancelCode, ctx.Err())
 		}
+		// SetDeadline uses the context deadline, but the socket timer can fire first.
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return sessionConn{}, fmt.Errorf("%s: %w", cancelCode, context.DeadlineExceeded)
+		}
 		return sessionConn{}, fmt.Errorf("%s: %w", baseCode, err)
 	}
 
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
+		if isSSHAuthError(err) {
+			return abort("ssh_auth_failed", "ssh_handshake_cancelled", err)
+		}
 		return abort("ssh_handshake_failed", "ssh_handshake_cancelled", err)
 	}
 	cl := ssh.NewClient(c, chans, reqs)

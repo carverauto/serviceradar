@@ -35,7 +35,7 @@ import (
 
 const (
 	addonID         = "ncm"
-	addonVersion    = "0.1.0"
+	addonVersion    = "0.1.1"
 	workQueueSize   = 128
 	defaultStateDir = "/var/lib/serviceradar/ncm-chasm"
 )

@@ -148,7 +148,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   end
 
   def create_execution(conn, params) do
-    with {:ok, kind} <- parse_generic_execution_kind(params["kind"]),
+    with {:ok, kind} <- Ncm.normalize_generic_kind(params["kind"]),
          {:ok, devices} <- parse_execution_devices(params),
          {:ok, variables} <- parse_execution_variables(params),
          {:ok, canary_count} <- parse_optional_int(params["canary_count"], 1, :invalid_canary_count),
@@ -158,6 +158,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
         kind: kind,
         script_id: params["script_id"],
         diagnostic_id: params["diagnostic_id"],
+        restore_revision_id: params["restore_revision_id"],
         target_query: params["target_query"],
         vendor_syntax: params["vendor_syntax"],
         config_kind: params["config_kind"],
@@ -343,12 +344,6 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   defp parse_optional_int(nil, default, _err), do: {:ok, default}
   defp parse_optional_int(v, _default, _err) when is_integer(v), do: {:ok, v}
   defp parse_optional_int(_, _default, err), do: {:error, err}
-
-  defp parse_generic_execution_kind("script"), do: {:ok, :script}
-  defp parse_generic_execution_kind("diagnostic"), do: {:ok, :diagnostic}
-  defp parse_generic_execution_kind("backup"), do: {:ok, :backup}
-  defp parse_generic_execution_kind("restore"), do: {:error, :use_restore_endpoint}
-  defp parse_generic_execution_kind(other), do: {:error, {:invalid_execution_kind, other}}
 
   defp take_atoms(params, keys) do
     Enum.reduce(keys, %{}, fn key, acc ->

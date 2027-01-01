@@ -360,4 +360,190 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
     assert compliance_html =~ ~s(phx-update="stream")
     assert compliance_html =~ ~s(id="compliance_packs-pack-1")
   end
+
+  test "NarrowScopes, RBAC, and OpenAPI gate device credential rule, test-access, and override routes" do
+    alias ServiceRadar.Credentials.NetworkCredentialRule
+    alias ServiceRadar.Credentials.NetworkCredentialSecret
+    alias ServiceRadarWebNGWeb.Api.NcmCredentialController
+    alias ServiceRadarWebNGWeb.Auth.NarrowScopes
+    alias ServiceRadarWebNGWeb.NcmLive.CredentialComponents
+    alias ServiceRadarWebNGWeb.NcmLive.Index, as: NcmIndexLive
+
+    require Phoenix.LiveViewTest
+
+    eff_path = "/api/v1/ncm/devices/sr:edge-01/effective-credential"
+    test_path = "/api/v1/ncm/devices/sr:edge-01/test-access"
+    override_path = "/api/v1/ncm/devices/sr:edge-01/credential-override"
+
+    assert NarrowScopes.allowed?(["ncm.read"], "GET", eff_path)
+    refute NarrowScopes.allowed?(["ncm.read"], "POST", test_path)
+    refute NarrowScopes.allowed?(["ncm.read"], "POST", override_path)
+
+    assert NarrowScopes.allowed?(["ncm.operate"], "POST", test_path)
+    refute NarrowScopes.allowed?(["ncm.operate"], "POST", override_path)
+
+    assert NarrowScopes.allowed?(["ncm.restore"], "POST", override_path)
+    refute NarrowScopes.allowed?(["optical.read"], "GET", eff_path)
+
+    doc = AdminSpec.document()
+    assert get_in(doc, ["paths", "/api/v1/ncm/devices/{device_uid}/effective-credential", "get"])
+    assert get_in(doc, ["paths", "/api/v1/ncm/devices/{device_uid}/test-access", "post"])
+    assert get_in(doc, ["paths", "/api/v1/ncm/devices/{device_uid}/credential-override", "post"])
+    override_schema = get_in(doc, ["components", "schemas", "NcmCredentialOverrideRequest"])
+    assert override_schema
+    refute Map.has_key?(override_schema["properties"], "secret_id")
+
+    # Shared kind normalizer rejects restore and unknown kinds cleanly.
+    assert {:ok, :script} = Ncm.normalize_generic_kind("script")
+    assert {:ok, :diagnostic} = Ncm.normalize_generic_kind(:diagnostic)
+    assert {:ok, :backup} = Ncm.normalize_generic_kind("backup")
+    assert {:error, {:invalid_execution_kind, "restore"}} = Ncm.normalize_generic_kind("restore")
+
+    viewer_scope = %Scope{
+      user: %{id: Ash.UUIDv7.generate(), role: :viewer, email: "viewer@example.net"},
+      permissions: MapSet.new(["devices.view"])
+    }
+
+    assert 403 ==
+             build_conn()
+             |> Plug.Conn.assign(:current_scope, viewer_scope)
+             |> NcmCredentialController.effective_credential(%{"device_uid" => "sr:edge-01"})
+             |> Map.fetch!(:status)
+
+    assert 403 ==
+             build_conn()
+             |> Plug.Conn.assign(:current_scope, viewer_scope)
+             |> NcmCredentialController.test_access(%{"device_uid" => "sr:edge-01"})
+             |> Map.fetch!(:status)
+
+    operator_scope = %Scope{
+      user: %{id: Ash.UUIDv7.generate(), role: :operator, email: "op@example.net"},
+      permissions: MapSet.new(["ncm.configs.view", "ncm.diagnostics.run"])
+    }
+
+    manager_scope = %Scope{
+      user: %{id: Ash.UUIDv7.generate(), role: :admin, email: "admin@example.net"},
+      permissions: MapSet.new(["ncm.configs.view", "ncm.diagnostics.run", "settings.credentials.manage"])
+    }
+
+    assert 403 ==
+             build_conn()
+             |> Plug.Conn.assign(:current_scope, operator_scope)
+             |> NcmCredentialController.create_override(%{"device_uid" => "sr:edge-01"})
+             |> Map.fetch!(:status)
+
+    # Override API rejects undocumented private_key_pem alias and does not bypass secret creation via secret_id.
+    assert {:error, _} =
+             Ncm.create_device_credential_override(manager_scope, "sr:edge-01", %{
+               "auth_method" => "ssh_private_key",
+               "username" => "netops",
+               "private_key_pem" => "synth-key-pem"
+             })
+
+    assert {:error, _} =
+             Ncm.create_device_credential_override(manager_scope, "sr:edge-01", %{
+               "auth_method" => "username_password",
+               "secret_id" => Ash.UUIDv7.generate()
+             })
+
+    # Effective-credential summary hides targeting/trust config and gates enable-password status on settings.credentials.manage.
+    sample_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "edge-01-override",
+      enabled: true,
+      priority: 10,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_config",
+      allowed_ports: [22, 2222],
+      scope_type: :device,
+      scope_value: "sr:edge-01",
+      target_query: ~s(in:devices uid:"sr:edge-01"),
+      secret_id: "sec-1",
+      ssh_host_key_policy: :skip_verify
+    }
+
+    summary_opts = [
+      device_resolver: fn uid, _ ->
+        {:ok, %{device_uid: uid, host: "192.0.2.1", vendor_syntax: "cisco_ios", agent_id: "agent-1"}}
+      end,
+      rules_loader: fn _ -> {:ok, [sample_rule]} end,
+      target_matcher: fn _, _ -> true end,
+      secret_resolver: fn _, _ ->
+        {:ok,
+         %{
+           secret: %NetworkCredentialSecret{username: "netops"},
+           value:
+             Jason.encode!(%{
+               "password" => Ash.UUIDv7.generate(),
+               "enable_password" => Ash.UUIDv7.generate()
+             })
+         }}
+      end
+    ]
+
+    assert {:ok, op_summary} = Ncm.effective_credential_for_device(operator_scope, "sr:edge-01", summary_opts)
+    refute Map.has_key?(op_summary.effective_rule, "target_query")
+    refute Map.has_key?(op_summary.effective_rule, "scope_value")
+    refute Map.has_key?(op_summary.effective_rule, "allowed_ports")
+    refute Map.has_key?(op_summary.effective_rule, "ssh_host_key_policy")
+    refute Map.has_key?(op_summary.effective_rule, "has_enable_password")
+
+    assert {:ok, mgr_summary} = Ncm.effective_credential_for_device(manager_scope, "sr:edge-01", summary_opts)
+    assert mgr_summary.effective_rule["has_enable_password"] == true
+    refute Map.has_key?(mgr_summary.effective_rule, "target_query")
+
+    # LiveView preserves async lookup errors distinctly from an empty chain and renders unavailable state.
+    fake_socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, effective_credential: nil}}
+
+    assert {:noreply, err_socket} =
+             NcmIndexLive.handle_async(:ncm_effective_credential, {:ok, {:error, :inventory_down}}, fake_socket)
+
+    assert err_socket.assigns.effective_credential == {:error, :inventory_down}
+
+    assert {:noreply, exit_socket} =
+             NcmIndexLive.handle_async(:ncm_effective_credential, {:exit, :timeout}, fake_socket)
+
+    assert exit_socket.assigns.effective_credential == {:error, :timeout}
+
+    err_html =
+      Phoenix.LiveViewTest.render_component(&CredentialComponents.effective_credential_panel/1,
+        device_uid: "sr:edge-01",
+        effective_credential: {:error, :inventory_down},
+        can_run_diag: true,
+        can_manage_credentials: true,
+        show_override_form: false,
+        override_form: Phoenix.Component.to_form(%{}, as: :credential_override)
+      )
+
+    assert err_html =~ ~s(id="ncm-effective-credential-error")
+    refute err_html =~ "No matching NCM credential rule"
+
+    html =
+      Phoenix.LiveViewTest.render_component(&CredentialComponents.effective_credential_panel/1,
+        device_uid: "sr:edge-01",
+        effective_credential: %{
+          effective_rule: %{
+            "name" => "edge-01-override",
+            "specificity" => "device_override",
+            "scope_type" => "device",
+            "auth_method" => "username_password",
+            "purpose" => "ncm_config",
+            "port" => 22,
+            "has_enable_password" => true
+          },
+          fallback_rules: [%{"rule_id" => "r2"}]
+        },
+        can_run_diag: true,
+        can_manage_credentials: true,
+        show_override_form: true,
+        override_form: Phoenix.Component.to_form(%{}, as: :credential_override)
+      )
+
+    assert html =~ ~s(id="ncm-effective-credential-panel")
+    assert html =~ "Device Override"
+    assert html =~ "enable password: configured"
+    assert html =~ ~s(id="ncm-test-access")
+    assert html =~ ~s(id="ncm-credential-override-form")
+  end
 end

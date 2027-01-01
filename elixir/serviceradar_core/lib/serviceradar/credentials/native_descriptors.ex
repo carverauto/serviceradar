@@ -34,6 +34,8 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
   reaching the poller, so they are asserted in the tests.
   """
 
+  alias ServiceRadar.Credentials.NativeDescriptors.Gnmi
+  alias ServiceRadar.Credentials.NativeDescriptors.Ncm
   alias ServiceRadar.SNMPProfiles.ProtocolFormatter
 
   @s3_compatible_provider "s3_compatible"
@@ -272,203 +274,13 @@ defmodule ServiceRadar.Credentials.NativeDescriptors do
   short-lived scoped `CredentialBrokerGrant` tokens at runtime.
   """
   @spec gnmi() :: map()
-  def gnmi do
-    %{
-      "provider" => @gnmi_provider,
-      "label" => "gNMI",
-      "description" =>
-        "Username/password and optional TLS client certificate credentials for gNMI telemetry collection.",
-      "plugin_id" => "gnmi",
-      "plugin_version" => "native",
-      "supports_rules" => true,
-      "purposes" => ["gnmi_subscribe"],
-      "scope_types" => ["device", "partition", "pool"],
-      "rule_controls" => %{"target_query" => true},
-      "rule_defaults" => %{"target_query" => "in:devices"},
-      "auth_methods" => [
-        %{
-          "id" => "username_password",
-          "label" => "Username & password",
-          "credential_kind" => "username_password",
-          "fields" => [
-            %{
-              "id" => "username",
-              "label" => "Username",
-              "control" => "text",
-              "required" => true,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "password",
-              "label" => "Password",
-              "control" => "password",
-              "required" => true,
-              "secret" => true,
-              "public" => false
-            },
-            %{
-              "id" => "client_cert_ref",
-              "label" => "Client certificate reference",
-              "control" => "text",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "tls_server_name",
-              "label" => "TLS server name",
-              "control" => "text",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "verify_tls",
-              "label" => "Verify TLS certificate",
-              "control" => "select",
-              "options" => [
-                %{"value" => "true", "label" => "Verify TLS"},
-                %{"value" => "false", "label" => "Skip TLS verification"}
-              ],
-              "default" => "true",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            }
-          ],
-          "payload" => %{"format" => "json", "username_field" => "username"}
-        },
-        %{
-          "id" => "client_certificate",
-          "label" => "mTLS client certificate",
-          "credential_kind" => "certificate",
-          "fields" => [
-            %{
-              "id" => "client_cert_ref",
-              "label" => "Client certificate reference",
-              "control" => "text",
-              "required" => true,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "username",
-              "label" => "Username",
-              "control" => "text",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "tls_server_name",
-              "label" => "TLS server name",
-              "control" => "text",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            },
-            %{
-              "id" => "verify_tls",
-              "label" => "Verify TLS certificate",
-              "control" => "select",
-              "options" => [
-                %{"value" => "true", "label" => "Verify TLS"},
-                %{"value" => "false", "label" => "Skip TLS verification"}
-              ],
-              "default" => "true",
-              "required" => false,
-              "secret" => false,
-              "public" => true
-            }
-          ],
-          "payload" => %{"format" => "json", "username_field" => "username"}
-        }
-      ],
-      "provisioning" => %{"mode" => "credential_only"}
-    }
-  end
+  def gnmi, do: Gnmi.descriptor()
 
   @doc """
   The Network Configuration Management (NCM) SSH credential descriptor.
   """
   @spec ncm() :: map()
-  def ncm do
-    %{
-      "provider" => @ncm_provider,
-      "label" => "Network Config Management (NCM / SSH)",
-      "description" =>
-        "Scoped SSH username/password or private-key credentials for Chasm NCM backups, diagnostics, command scripts, and restores.",
-      "plugin_id" => "ncm",
-      "plugin_version" => "native",
-      "supports_rules" => true,
-      "purposes" => ["ncm_config", "ncm_backup"],
-      "scope_types" => ["agent", "gateway", "partition", "device", "pool"],
-      "rule_controls" => %{"target_query" => true, "allowed_ports" => true},
-      "rule_defaults" => %{
-        "target_query" => "in:devices",
-        "allowed_ports" => [22],
-        "ssh_host_key_policy" => "known_hosts"
-      },
-      "auth_methods" => ssh_auth_methods(),
-      "provisioning" => %{"mode" => "credential_only"}
-    }
-  end
-
-  defp ssh_auth_methods do
-    [
-      %{
-        "id" => "username_password",
-        "label" => "Username & password",
-        "credential_kind" => "username_password",
-        "ssh_host_key_policies" => ["known_hosts", "trust_on_first_use", "skip_verify"],
-        "fields" => [
-          %{
-            "id" => "username",
-            "label" => "Username",
-            "control" => "text",
-            "required" => true,
-            "secret" => false,
-            "public" => true
-          },
-          %{
-            "id" => "password",
-            "label" => "Password",
-            "control" => "password",
-            "required" => true,
-            "secret" => true,
-            "public" => false
-          }
-        ],
-        "payload" => %{"format" => "json", "username_field" => "username"}
-      },
-      %{
-        "id" => "ssh_private_key",
-        "label" => "SSH private key",
-        "credential_kind" => "ssh_private_key",
-        "ssh_host_key_policies" => ["known_hosts", "trust_on_first_use", "skip_verify"],
-        "fields" => [
-          %{
-            "id" => "username",
-            "label" => "Username",
-            "control" => "text",
-            "required" => true,
-            "secret" => false,
-            "public" => true
-          },
-          %{
-            "id" => "private_key",
-            "label" => "Private key (PEM)",
-            "control" => "textarea",
-            "required" => true,
-            "secret" => true,
-            "public" => false
-          }
-        ],
-        "payload" => %{"format" => "json", "username_field" => "username"}
-      }
-    ]
-  end
+  def ncm, do: Ncm.descriptor()
 
   @doc """
   The key of the vulnerability service, which core itself uses. The settings of

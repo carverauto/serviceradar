@@ -12,6 +12,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
   alias ServiceRadar.NetworkConfig.Ingest
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Orchestrator.CommandBuilder
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle
   alias ServiceRadar.NetworkConfig.Revision
@@ -143,38 +144,48 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         handle_failed_phase(execution, target, "empty_backup_body", trace, actor, opts)
 
       operation == "backup" ->
+        next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
+
         with {:ok, rev_id} <- ingest_backup_result(target, result, actor, opts) do
-          advance_after_backup(execution, target, rev_id, body, trace, actor, opts)
+          advance_after_backup(execution, target, rev_id, body, trace, next_meta, actor, opts)
         end
 
       target.state == :executing and execution.kind == :diagnostic ->
+        next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
+
         dispatch_ok(
           TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
             NcmExecutionTarget.complete(
               target,
-              %{output_body: body, redacted_trace: trace},
+              %{output_body: body, redacted_trace: trace, metadata: next_meta},
               actor: actor
             )
           end)
         )
 
       target.state == :executing and execution.kind in [:script, :restore] ->
-        advance_after_mutation(execution, target, body, trace, actor, opts)
+        next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
+        advance_after_mutation(execution, target, body, trace, next_meta, actor, opts)
 
       target.state == :rolling_back and operation == "rollback" ->
-        advance_after_rollback(execution, target, trace, actor, opts)
+        next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
+        advance_after_rollback(execution, target, trace, next_meta, actor, opts)
 
       true ->
         {:error, :rejected}
     end
   end
 
-  defp advance_after_rollback(execution, target, trace, actor, opts) do
+  defp advance_after_rollback(execution, target, trace, next_meta, actor, opts) do
     if execution.state in [:cancelled, :failed, :completed] do
       with {:ok, _} <-
              NcmExecutionTarget.mark_rollback_failed(
                target,
-               %{last_error: "execution #{execution.state}", redacted_trace: trace},
+               %{
+                 last_error: "execution #{execution.state}",
+                 redacted_trace: trace,
+                 metadata: next_meta
+               },
                actor: actor
              ) do
         :ok
@@ -188,7 +199,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
           1
         )
 
-      meta = TargetLifecycle.reset_phase_metadata(target, "backup", %{"verify_rollback" => true})
+      meta =
+        TargetLifecycle.reset_phase_metadata(next_meta, "backup", %{"verify_rollback" => true})
 
       with {:ok, updated} <-
              NcmExecutionTarget.begin_rollback_verify(
@@ -235,17 +247,17 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     end
   end
 
-  defp advance_after_backup(execution, target, rev_id, _body, trace, actor, opts) do
+  defp advance_after_backup(execution, target, rev_id, _body, trace, next_meta, actor, opts) do
     case target.state do
       :pre_backup ->
-        advance_from_pre_backup(execution, target, rev_id, trace, actor, opts)
+        advance_from_pre_backup(execution, target, rev_id, trace, next_meta, actor, opts)
 
       :executing ->
         dispatch_ok(
           TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
             NcmExecutionTarget.complete(
               target,
-              %{post_revision_id: rev_id, redacted_trace: trace},
+              %{post_revision_id: rev_id, redacted_trace: trace, metadata: next_meta},
               actor: actor
             )
           end)
@@ -255,7 +267,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         with {:ok, verifying} <-
                NcmExecutionTarget.begin_verifying(
                  target,
-                 %{post_revision_id: rev_id, next_run_at: DateTime.utc_now()},
+                 %{
+                   post_revision_id: rev_id,
+                   next_run_at: DateTime.utc_now(),
+                   metadata: next_meta
+                 },
                  actor: actor
                ),
              {:ok, _} <- verify_target(execution, verifying, opts) do
@@ -263,11 +279,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         end
 
       :rolling_back ->
-        finish_rollback_verification(execution, target, rev_id, trace, actor)
+        finish_rollback_verification(execution, target, rev_id, trace, next_meta, actor)
     end
   end
 
-  defp advance_from_pre_backup(execution, target, rev_id, trace, actor, opts) do
+  defp advance_from_pre_backup(execution, target, rev_id, trace, next_meta, actor, opts) do
     if execution.state in [:cancelled, :failed, :completed] do
       with {:ok, _} <-
              NcmExecutionTarget.fail(
@@ -275,7 +291,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
                %{
                  pre_revision_id: rev_id,
                  last_error: "execution #{execution.state}",
-                 redacted_trace: trace
+                 redacted_trace: trace,
+                 metadata: next_meta
                },
                actor: actor
              ) do
@@ -299,7 +316,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
 
           meta =
             TargetLifecycle.reset_phase_metadata(
-              target,
+              next_meta,
               TargetLifecycle.expected_operation_for(execution.kind, :executing)
             )
 
@@ -323,7 +340,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
             TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
               NcmExecutionTarget.fail(
                 target,
-                %{pre_revision_id: rev_id, last_error: inspect(reason), redacted_trace: trace},
+                %{
+                  pre_revision_id: rev_id,
+                  last_error: inspect(reason),
+                  redacted_trace: trace,
+                  metadata: next_meta
+                },
                 actor: actor
               )
             end)
@@ -335,20 +357,24 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     end
   end
 
-  defp finish_rollback_verification(execution, target, rev_id, trace, actor) do
+  defp finish_rollback_verification(execution, target, rev_id, trace, next_meta, actor) do
     if get_in(target.metadata || %{}, ["verify_rollback"]) == true do
       dispatch_ok(
         TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
           if rev_id == target.pre_revision_id do
             NcmExecutionTarget.mark_rolled_back(
               target,
-              %{post_revision_id: rev_id, redacted_trace: trace},
+              %{post_revision_id: rev_id, redacted_trace: trace, metadata: next_meta},
               actor: actor
             )
           else
             NcmExecutionTarget.mark_rollback_failed(
               target,
-              %{last_error: "post_restore_verification_mismatch", redacted_trace: trace},
+              %{
+                last_error: "post_restore_verification_mismatch",
+                redacted_trace: trace,
+                metadata: next_meta
+              },
               actor: actor
             )
           end
@@ -359,7 +385,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     end
   end
 
-  defp advance_after_mutation(execution, target, body, trace, actor, opts) do
+  defp advance_after_mutation(execution, target, body, trace, next_meta, actor, opts) do
     post_backup? =
       execution.kind == :restore or get_in(execution.metadata || %{}, ["post_backup"]) != false
 
@@ -371,7 +397,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
                  %{
                    last_error: "execution #{execution.state}",
                    output_body: body,
-                   redacted_trace: trace
+                   redacted_trace: trace,
+                   metadata: next_meta
                  },
                  actor: actor
                ) do
@@ -387,7 +414,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
             1
           )
 
-        meta = TargetLifecycle.reset_phase_metadata(target, "backup")
+        meta = TargetLifecycle.reset_phase_metadata(next_meta, "backup")
 
         with {:ok, updated} <-
                NcmExecutionTarget.begin_post_backup(
@@ -410,7 +437,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
           TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
             NcmExecutionTarget.complete(
               target,
-              %{output_body: body, redacted_trace: trace},
+              %{output_body: body, redacted_trace: trace, metadata: next_meta},
               actor: actor
             )
           end)
@@ -421,9 +448,27 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
   defp handle_failed_phase(execution, target, err, trace, actor, opts) do
     error_msg = err || "execution_failed"
 
-    dispatch_ok(
-      TargetLifecycle.terminate_target_failure(execution, target, error_msg, trace, actor, opts)
-    )
+    case CommandBuilder.maybe_fallback_credential(execution, target, error_msg, actor) do
+      {:fallback, updated} ->
+        dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
+
+      {:error, reason} ->
+        {:error, reason}
+
+      :none ->
+        next_meta = CommandBuilder.append_credential_attempt(target.metadata, "failed", error_msg)
+
+        dispatch_ok(
+          TargetLifecycle.terminate_target_failure(
+            execution,
+            target,
+            error_msg,
+            trace,
+            actor,
+            Keyword.put(opts, :metadata, next_meta)
+          )
+        )
+    end
   end
 
   defp dispatch_ok({:ok, _}), do: :ok

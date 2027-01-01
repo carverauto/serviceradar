@@ -223,7 +223,9 @@ fn evaluate_rule(
         }
 
         for stanza in matching_stanzas {
-            let (passed, hit_line, hit_text) = eval_block(&stanza.body, stanza.line_start, vrule);
+            let join_continuations = is_routeros_stanza(stanza);
+            let (passed, hit_start, hit_end, hit_text) =
+                eval_block(&stanza.body, stanza.line_start, vrule, join_continuations);
             if !passed {
                 return ComplianceFinding {
                     rule_id: rule.id.clone(),
@@ -231,8 +233,8 @@ fn evaluate_rule(
                     severity: rule.severity.clone(),
                     passed: false,
                     stanza_key: Some(stanza.stanza_key.clone()),
-                    line_start: hit_line.or(Some(stanza.line_start)),
-                    line_end: hit_line.or(Some(stanza.line_end)),
+                    line_start: hit_start.or(Some(stanza.line_start)),
+                    line_end: hit_end.or(Some(stanza.line_end)),
                     matched_text: hit_text,
                     remediation: rule.remediation.clone(),
                 };
@@ -252,15 +254,16 @@ fn evaluate_rule(
         };
     }
 
-    let (passed, hit_line, hit_text) = eval_block(body, 1, vrule);
+    let join_continuations = stanzas.iter().any(is_routeros_stanza);
+    let (passed, hit_start, hit_end, hit_text) = eval_block(body, 1, vrule, join_continuations);
     ComplianceFinding {
         rule_id: rule.id.clone(),
         title: rule.title.clone(),
         severity: rule.severity.clone(),
         passed,
         stanza_key: None,
-        line_start: hit_line,
-        line_end: hit_line,
+        line_start: hit_start,
+        line_end: hit_end,
         matched_text: hit_text,
         remediation: if passed {
             None
@@ -270,15 +273,35 @@ fn evaluate_rule(
     }
 }
 
+fn is_routeros_stanza(stanza: &ConfigStanza) -> bool {
+    stanza.facts_json.contains("\"mikrotik_routeros\"")
+}
+
 fn eval_block(
     text: &str,
     base_line: i32,
     vrule: &ValidatedRule<'_>,
-) -> (bool, Option<i32>, Option<String>) {
-    let matches: Vec<Option<(i32, String)>> = vrule
+    join_continuations: bool,
+) -> (bool, Option<i32>, Option<i32>, Option<String>) {
+    let logical = if join_continuations {
+        build_logical_lines(text, base_line)
+    } else {
+        text.lines()
+            .enumerate()
+            .map(|(idx, line)| {
+                (
+                    base_line + idx as i32,
+                    base_line + idx as i32,
+                    line.to_string(),
+                )
+            })
+            .collect()
+    };
+
+    let matches: Vec<Option<(i32, i32, String)>> = vrule
         .patterns
         .iter()
-        .map(|pattern| find_pattern_match(text, base_line, pattern))
+        .map(|pattern| find_pattern_match(&logical, pattern))
         .collect();
 
     let first_hit = matches.iter().find_map(|m| m.clone());
@@ -295,40 +318,85 @@ fn eval_block(
     };
 
     if passed {
-        (true, None, None)
-    } else if let Some((line_no, line_text)) = first_hit {
-        (false, Some(line_no), Some(line_text))
+        (true, None, None, None)
+    } else if let Some((line_start, line_end, line_text)) = first_hit {
+        (false, Some(line_start), Some(line_end), Some(line_text))
     } else {
-        (false, None, None)
+        (false, None, None, None)
     }
 }
 
+fn build_logical_lines(text: &str, base_line: i32) -> Vec<(i32, i32, String)> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut start_line = base_line;
+    let mut in_cont = false;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let cur_line = base_line + idx as i32;
+        let trimmed_end = raw.trim_end();
+        let has_cont = trimmed_end.ends_with('\\');
+        let piece = if has_cont {
+            trimmed_end[..trimmed_end.len() - 1].trim_end()
+        } else {
+            trimmed_end
+        };
+
+        if in_cont {
+            let cont_piece = piece.trim_start();
+            if !cont_piece.is_empty() {
+                if !buf.is_empty() {
+                    buf.push(' ');
+                }
+                buf.push_str(cont_piece);
+            }
+        } else {
+            start_line = cur_line;
+            buf.clear();
+            buf.push_str(piece);
+        }
+
+        if has_cont {
+            in_cont = true;
+        } else {
+            in_cont = false;
+            out.push((start_line, cur_line, std::mem::take(&mut buf)));
+        }
+    }
+
+    if in_cont {
+        let last_line = base_line + text.lines().count().saturating_sub(1) as i32;
+        out.push((start_line, last_line, buf));
+    }
+
+    out
+}
+
 fn find_pattern_match(
-    text: &str,
-    base_line: i32,
+    lines: &[(i32, i32, String)],
     pattern: &CompiledPattern,
-) -> Option<(i32, String)> {
+) -> Option<(i32, i32, String)> {
     match pattern {
         CompiledPattern::WholeLine(expected) => {
-            for (idx, line) in text.lines().enumerate() {
+            for (start, end, line) in lines {
                 if line.trim() == expected.as_str() {
-                    return Some((base_line + idx as i32, line.trim().to_string()));
+                    return Some((*start, *end, line.trim().to_string()));
                 }
             }
             None
         }
         CompiledPattern::Literal(needle) => {
-            for (idx, line) in text.lines().enumerate() {
+            for (start, end, line) in lines {
                 if line.contains(needle.as_str()) {
-                    return Some((base_line + idx as i32, line.trim().to_string()));
+                    return Some((*start, *end, line.trim().to_string()));
                 }
             }
             None
         }
         CompiledPattern::Regex(re) => {
-            for (idx, line) in text.lines().enumerate() {
+            for (start, end, line) in lines {
                 if re.is_match(line) {
-                    return Some((base_line + idx as i32, line.trim().to_string()));
+                    return Some((*start, *end, line.trim().to_string()));
                 }
             }
             None

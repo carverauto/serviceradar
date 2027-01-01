@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.NcmLive.BackupsComponents
   alias ServiceRadarWebNGWeb.NcmLive.ComplianceComponents
+  alias ServiceRadarWebNGWeb.NcmLive.CredentialComponents
   alias ServiceRadarWebNGWeb.NcmLive.DiffComponents
   alias ServiceRadarWebNGWeb.NcmLive.Events
   alias ServiceRadarWebNGWeb.NcmLive.ExecutionsComponents
@@ -69,6 +70,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> assign(:can_run_diag, false)
      |> assign(:can_exec_script, false)
      |> assign(:can_restore, false)
+     |> assign(:can_manage_credentials, false)
+     |> assign(:effective_credential, nil)
+     |> assign(:show_override_form, false)
      |> Forms.assign_initial_forms()}
   end
 
@@ -78,6 +82,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
     if RBAC.can?(scope, "ncm.configs.view") do
       device_uid = params["uid"] || params["device_uid"]
+      device_changed? = device_uid != socket.assigns.device_uid
       tab = normalize_tab(params["tab"] || "backups")
 
       default_target_query =
@@ -86,10 +91,14 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
       socket =
         socket
         |> assign(:device_uid, device_uid)
+        |> then(fn s ->
+          if device_changed?, do: assign(s, :effective_credential, nil), else: s
+        end)
         |> assign(:active_tab, tab)
         |> assign(:can_run_diag, RBAC.can?(scope, "ncm.diagnostics.run"))
         |> assign(:can_exec_script, RBAC.can?(scope, "ncm.scripts.execute"))
         |> assign(:can_restore, RBAC.can?(scope, "ncm.configs.restore"))
+        |> assign(:can_manage_credentials, RBAC.can?(scope, "settings.credentials.manage"))
         |> assign(:error, nil)
         |> assign(
           :launch_script_form,
@@ -171,7 +180,25 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   def handle_event("cancel_execution", %{"id" => id}, socket),
     do: Events.run_execution_action(socket, id, "Rollout cancelled", &Ncm.cancel_execution/2)
 
+  def handle_event("test_access", %{"device_uid" => device_uid}, socket),
+    do: Events.handle_test_access(device_uid, socket)
+
+  def handle_event("toggle_credential_override", _params, socket),
+    do: {:noreply, assign(socket, :show_override_form, not socket.assigns.show_override_form)}
+
+  def handle_event("save_credential_override", %{"credential_override" => params}, socket),
+    do: Events.handle_save_credential_override(params, socket)
+
   @impl true
+  def handle_async(:ncm_effective_credential, {:ok, {:ok, summary}}, socket),
+    do: {:noreply, assign(socket, :effective_credential, summary)}
+
+  def handle_async(:ncm_effective_credential, {:ok, {:error, reason}}, socket),
+    do: {:noreply, assign(socket, :effective_credential, {:error, reason})}
+
+  def handle_async(:ncm_effective_credential, {:exit, reason}, socket),
+    do: {:noreply, assign(socket, :effective_credential, {:error, reason})}
+
   def handle_async({:ncm_load, tab}, {:ok, data}, socket),
     do: {:noreply, socket |> assign(:loading, false) |> Events.apply_loaded(tab, data)}
 
@@ -208,6 +235,17 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             </button>
           <% end %>
         </div>
+
+        <%= if @device_uid do %>
+          <CredentialComponents.effective_credential_panel
+            device_uid={@device_uid}
+            effective_credential={@effective_credential}
+            can_run_diag={@can_run_diag}
+            can_manage_credentials={@can_manage_credentials}
+            show_override_form={@show_override_form}
+            override_form={@credential_override_form}
+          />
+        <% end %>
 
         <nav class="flex flex-wrap gap-2" aria-label="NCM sections">
           <%= for {slug, label} <- @tabs do %>

@@ -283,10 +283,16 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
         %NcmExecution{} = execution,
         %NcmExecutionTarget{} = target,
         reason,
-        actor
+        actor,
+        base_meta \\ nil
       ) do
     rb_return = deterministic_return_id(target.execution_id, target.device_uid, :rolling_back, 1)
-    meta = target |> reset_phase_metadata("rollback") |> Map.delete("verify_rollback")
+
+    meta =
+      (base_meta || target.metadata || %{})
+      |> reset_phase_metadata("rollback")
+      |> Map.delete("verify_rollback")
+
     next_run_at = if execution.state == :running, do: DateTime.utc_now()
 
     with {:ok, rolling} <-
@@ -323,19 +329,19 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   end
 
   def terminate_target_failure(execution, target, error_msg, trace, actor, opts) do
+    next_meta = Keyword.get(opts, :metadata, target.metadata || %{})
+
     if Keyword.get(opts, :allow_rollback?, true) and rollback_eligible?(execution, target) do
-      with {:ok, rolling} <- checkpoint_rollback(execution, target, error_msg, actor) do
-        if is_nil(rolling.next_run_at) do
-          {:ok, rolling}
-        else
-          TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts)
-        end
+      with {:ok, rolling} <- checkpoint_rollback(execution, target, error_msg, actor, next_meta) do
+        if is_nil(rolling.next_run_at),
+          do: {:ok, rolling},
+          else: TargetDispatcher.maybe_dispatch_current_phase(execution, rolling, opts)
       end
     else
       attrs =
         if is_binary(trace),
-          do: %{last_error: error_msg, redacted_trace: trace},
-          else: %{last_error: error_msg}
+          do: %{last_error: error_msg, redacted_trace: trace, metadata: next_meta},
+          else: %{last_error: error_msg, metadata: next_meta}
 
       settle_and_finalize(execution.id, actor, fn ->
         if target.state == :rolling_back do
@@ -414,10 +420,19 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   def permanent_dispatch_error?(errs) when is_list(errs), do: true
   def permanent_dispatch_error?(_), do: false
 
-  def reset_phase_metadata(target, expected_op, extra \\ %{}) do
-    target.metadata
-    |> Kernel.||(%{})
-    |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
+  @dropped_phase_keys ~w(
+    dispatched_return_id maybe_dispatched_return_id attempt_deadline_at
+    credential_rule_id credential_remaining_fallbacks tried_credential_rule_ids
+  )
+
+  def reset_phase_metadata(target_or_meta, expected_op, extra \\ %{})
+
+  def reset_phase_metadata(%NcmExecutionTarget{metadata: meta}, expected_op, extra),
+    do: reset_phase_metadata(meta || %{}, expected_op, extra)
+
+  def reset_phase_metadata(meta, expected_op, extra) when is_map(meta) do
+    meta
+    |> Map.drop(@dropped_phase_keys)
     |> Map.merge(Map.merge(%{"expected_operation" => expected_op, "phase_attempt" => 0}, extra))
   end
 
@@ -454,14 +469,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   defp requeue_paused_return(%NcmExecutionTarget{state: state} = target, actor)
        when state in @dispatch_states do
     meta =
-      target.metadata
-      |> Kernel.||(%{})
-      |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
+      (target.metadata || %{})
+      |> Map.drop(~w(dispatched_return_id maybe_dispatched_return_id attempt_deadline_at))
       |> Map.put("phase_attempt", 0)
 
-    case NcmExecutionTarget.record_dispatch(
-           target,
-           %{metadata: meta, next_run_at: nil},
+    case NcmExecutionTarget.record_dispatch(target, %{metadata: meta, next_run_at: nil},
            actor: actor
          ) do
       {:ok, updated} ->

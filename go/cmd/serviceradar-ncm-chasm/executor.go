@@ -64,6 +64,7 @@ type commandRequest struct {
 	Username       string `json:"username"`
 	Password       string `json:"password"`
 	PrivateKeyPEM  string `json:"private_key_pem"`
+	EnablePassword string `json:"enable_password"`
 	ExpiresAtUnix  int64  `json:"expires_at_unix,omitempty"`
 	Port           int    `json:"port"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
@@ -74,6 +75,7 @@ type resolvedSecrets struct {
 	Username        string
 	Password        string
 	PrivateKeyPEM   string
+	EnablePassword  string
 }
 
 type executionResult struct {
@@ -112,7 +114,7 @@ func validateOperation(op string) bool {
 }
 
 func (req commandRequest) hasPlaintextSecrets() bool {
-	return req.Password != "" || req.PrivateKeyPEM != "" || len(req.SecretVariables) > 0 || req.Username != ""
+	return req.Password != "" || req.PrivateKeyPEM != "" || req.EnablePassword != "" || len(req.SecretVariables) > 0 || req.Username != ""
 }
 
 func failedExecutionResult(req commandRequest, errMsg, hostKey, trace string) executionResult {
@@ -252,7 +254,7 @@ func (e *executor) runReturn(
 
 	capture := newSessionCapture(conn)
 	buf := newSessionBuffer(ctx, capture, e.clock)
-	sp, err := probeSessionPrompt(ctx, buf, req.VendorSyntax, profile, e.clock, timeoutSec)
+	observedPrompt, sp, err := probeSessionPrompt(ctx, buf, req.VendorSyntax, profile, e.clock, timeoutSec)
 	if err != nil {
 		if capture.overflowed() {
 			return failedExecutionResult(req, errResultTooLarge.Error(), conn.hostKeySHA256, "")
@@ -260,6 +262,14 @@ func (e *executor) runReturn(
 		return failedExecutionResult(req, redactAllSecrets(err.Error(), creds), conn.hostKeySHA256, "")
 	}
 	capture.reset()
+
+	if shouldEnterEnableMode(req.VendorSyntax, observedPrompt, creds) {
+		sp, err = enterEnableMode(ctx, buf, req.VendorSyntax, profile, observedPrompt, creds, e.clock, timeoutSec)
+		if err != nil {
+			return failedExecutionResult(req, redactAllSecrets(err.Error(), creds), conn.hostKeySHA256, "")
+		}
+		capture.reset()
+	}
 
 	activePrompts := sessionPromptsForOperation(req.Operation, req.VendorSyntax, profile, sp)
 	var machine *chasm.Machine
@@ -324,7 +334,7 @@ func (e *executor) runReturn(
 func validateNoReservedVariableNames(vars map[string]string) error {
 	for k := range vars {
 		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "username", "password", "privatekey":
+		case "username", "password", "privatekey", "enablepassword":
 			return fmt.Errorf("%w: %s", errReservedVariableName, k)
 		}
 	}
@@ -390,8 +400,8 @@ func buildBuiltinMachine(req commandRequest, p vendorProfile, sp sessionPrompts,
 }
 
 func attachCredentialVars(vars map[string]*chasm.Variable, creds resolvedSecrets) {
-	// Mark ALL collector login credentials (including username) and secret: true
-	// runtime script variables as Secret: true so Chasm redacts them from traces.
+	// Mark ALL collector login credentials (including username and enable password)
+	// and secret: true runtime script variables as Secret: true so Chasm redacts them from traces.
 	if creds.Username != "" {
 		vars["Username"] = &chasm.Variable{Name: "Username", Value: creds.Username, Secret: true}
 	}
@@ -401,13 +411,16 @@ func attachCredentialVars(vars map[string]*chasm.Variable, creds resolvedSecrets
 	if creds.PrivateKeyPEM != "" {
 		vars["PrivateKey"] = &chasm.Variable{Name: "PrivateKey", Value: creds.PrivateKeyPEM, Secret: true}
 	}
+	if creds.EnablePassword != "" {
+		vars["EnablePassword"] = &chasm.Variable{Name: "EnablePassword", Value: creds.EnablePassword, Secret: true}
+	}
 	for k, v := range creds.SecretVariables {
 		vars[k] = &chasm.Variable{Name: k, Value: v, Secret: true}
 	}
 }
 
 func redactTrace(trace string, creds resolvedSecrets) string {
-	maxSecret := max(len(creds.Username), len(creds.Password), len(creds.PrivateKeyPEM))
+	maxSecret := max(len(creds.Username), len(creds.Password), len(creds.PrivateKeyPEM), len(creds.EnablePassword))
 	for _, s := range creds.SecretVariables {
 		if len(s) > maxSecret {
 			maxSecret = len(s)
@@ -428,7 +441,7 @@ func redactAllSecrets(text string, creds resolvedSecrets) string {
 	if text == "" {
 		return text
 	}
-	secrets := make([]string, 0, 3+len(creds.SecretVariables))
+	secrets := make([]string, 0, 4+len(creds.SecretVariables))
 	if creds.Username != "" {
 		secrets = append(secrets, creds.Username)
 	}
@@ -437,6 +450,9 @@ func redactAllSecrets(text string, creds resolvedSecrets) string {
 	}
 	if creds.PrivateKeyPEM != "" {
 		secrets = append(secrets, creds.PrivateKeyPEM)
+	}
+	if creds.EnablePassword != "" {
+		secrets = append(secrets, creds.EnablePassword)
 	}
 	for _, s := range creds.SecretVariables {
 		if s != "" {

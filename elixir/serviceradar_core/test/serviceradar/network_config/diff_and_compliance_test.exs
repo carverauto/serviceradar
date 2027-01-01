@@ -305,6 +305,26 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
                routeros_pack.rules
              )
 
+    routeros_continued_telnet_bad =
+      "/ip service\nset telnet address=192.0.2.0/24 \\\n    disabled=no\n"
+
+    {:ok, ros_cont_bad} =
+      Downparser.parse_v2(routeros_continued_telnet_bad, "mikrotik_routeros")
+
+    assert Enum.any?(ros_cont_bad.stanzas, &String.contains?(&1.body, "\\\n    disabled=no"))
+
+    assert {:ok,
+            %{
+              "status" => "non_compliant",
+              "failed_count" => 1,
+              "findings" => [%{"line_start" => 2, "line_end" => 3} | _]
+            }} =
+             Compliance.evaluate(
+               routeros_continued_telnet_bad,
+               ros_cont_bad.stanzas,
+               routeros_pack.rules
+             )
+
     assert {:ok, %{"status" => "compliant"}} =
              Compliance.evaluate(
                routeros_services_hardened_ok,
@@ -749,5 +769,195 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     assert ExecutionKindPermission.required_permissions(:restore, false) == [
              "ncm.configs.restore"
            ]
+  end
+
+  test "CredentialResolver ranks device overrides above network rules, decrypts enable_password, and redacts summary" do
+    partition_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "partition-default",
+      enabled: true,
+      priority: 1,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_config",
+      allowed_ports: [22],
+      scope_type: :partition,
+      scope_value: "lab",
+      target_query: "in:devices partition:lab",
+      secret_id: "sec-part",
+      ssh_host_key_policy: :known_hosts
+    }
+
+    pool_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "pool-default",
+      enabled: true,
+      priority: 2,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_config",
+      allowed_ports: [22],
+      scope_type: :pool,
+      scope_value: "pool-core-01",
+      target_query: "in:devices",
+      secret_id: "sec-pool",
+      ssh_host_key_policy: :skip_verify
+    }
+
+    agent_quoted_uid_rule = %NetworkCredentialRule{
+      id: Ash.UUIDv7.generate(),
+      name: "agent-quoted-uid-override",
+      enabled: true,
+      priority: 200,
+      provider: "ncm",
+      auth_method: "username_password",
+      purpose: "ncm_config",
+      allowed_ports: [22, 2222],
+      scope_type: :agent,
+      scope_value: "agent-west",
+      target_query: ~s(in:devices uid:"sr:edge-9"),
+      secret_id: "sec-dev",
+      ssh_host_key_policy: :known_hosts
+    }
+
+    login_password = Ash.UUIDv7.generate()
+    enable_password = Ash.UUIDv7.generate()
+    {:ok, secret_calls} = Agent.start_link(fn -> 0 end)
+    on_exit(fn -> if Process.alive?(secret_calls), do: Agent.stop(secret_calls) end)
+
+    opts = [
+      rules_loader: fn _ -> {:ok, [partition_rule, pool_rule, agent_quoted_uid_rule]} end,
+      target_matcher: fn _rule, _ctx -> true end,
+      secret_resolver: fn
+        "sec-dev", _ ->
+          Agent.update(secret_calls, &(&1 + 1))
+
+          {:ok,
+           %{
+             secret: %NetworkCredentialSecret{username: "override-user"},
+             value:
+               Jason.encode!(%{
+                 "password" => login_password,
+                 "enable_password" => enable_password
+               })
+           }}
+
+        sid, _ ->
+          Agent.update(secret_calls, &(&1 + 1))
+
+          {:ok,
+           %{
+             secret: %NetworkCredentialSecret{username: "u-" <> sid},
+             value: Jason.encode!(%{"password" => "pw-" <> sid})
+           }}
+      end
+    ]
+
+    ctx = %{
+      device_uid: "sr:edge-9",
+      agent_id: "agent-west",
+      pool_id: "pool-core-01",
+      partition: "lab",
+      port: 22,
+      operation: "backup"
+    }
+
+    # Default summary omits targeting/trust config and does not decrypt secrets for enable status.
+    assert {:ok, redacted_summary} = CredentialResolver.describe_effective_rule(ctx, opts)
+    assert Agent.get(secret_calls, & &1) == 0
+    assert redacted_summary.effective_rule["rule_id"] == agent_quoted_uid_rule.id
+    assert redacted_summary.effective_rule["specificity"] == "device_override"
+    refute Map.has_key?(redacted_summary.effective_rule, "target_query")
+    refute Map.has_key?(redacted_summary.effective_rule, "scope_value")
+    refute Map.has_key?(redacted_summary.effective_rule, "allowed_ports")
+    refute Map.has_key?(redacted_summary.effective_rule, "ssh_host_key_policy")
+    refute Map.has_key?(redacted_summary.effective_rule, "has_enable_password")
+
+    assert Enum.map(redacted_summary.fallback_rules, & &1["rule_id"]) == [
+             pool_rule.id,
+             partition_rule.id
+           ]
+
+    # Authorized summary exposes enable_password presence while still omitting targeting/trust fields and secrets.
+    assert {:ok, manager_summary} =
+             CredentialResolver.describe_effective_rule(
+               ctx,
+               Keyword.put(opts, :include_enable_password_status?, true)
+             )
+
+    assert manager_summary.effective_rule["has_enable_password"] == true
+    refute Map.has_key?(manager_summary.effective_rule, "target_query")
+    refute Map.has_key?(manager_summary.effective_rule, "scope_value")
+    refute Map.has_key?(manager_summary.effective_rule, "allowed_ports")
+    refute Map.has_key?(manager_summary.effective_rule, "ssh_host_key_policy")
+
+    encoded = Jason.encode!(manager_summary)
+    refute encoded =~ login_password
+    refute encoded =~ enable_password
+
+    assert {:ok, resolved} = CredentialResolver.resolve_for_target(ctx, opts)
+    assert resolved.rule_id == agent_quoted_uid_rule.id
+    assert resolved.enable_password == enable_password
+
+    # Lazy filtering stops evaluating candidates as soon as the needed match count is reached.
+    many_rules =
+      for idx <- 1..8 do
+        %NetworkCredentialRule{
+          id: Ash.UUIDv7.generate(),
+          name: "rule-#{idx}",
+          enabled: true,
+          priority: idx,
+          provider: "ncm",
+          auth_method: "username_password",
+          purpose: "ncm_config",
+          allowed_ports: [22],
+          scope_type: :agent,
+          scope_value: "agent-west",
+          target_query: "in:devices",
+          secret_id: "sec-#{idx}",
+          ssh_host_key_policy: :known_hosts
+        }
+      end
+
+    {:ok, match_calls} = Agent.start_link(fn -> 0 end)
+    on_exit(fn -> if Process.alive?(match_calls), do: Agent.stop(match_calls) end)
+
+    lazy_opts = [
+      rules_loader: fn _ -> {:ok, many_rules} end,
+      target_matcher: fn _rule, _ctx ->
+        Agent.update(match_calls, &(&1 + 1))
+        true
+      end,
+      secret_resolver: fn sid, _ ->
+        {:ok,
+         %{
+           secret: %NetworkCredentialSecret{username: "u-" <> sid},
+           value: Jason.encode!(%{"password" => "pw-" <> sid})
+         }}
+      end
+    ]
+
+    assert {:ok, _} = CredentialResolver.resolve_for_target(ctx, lazy_opts)
+    assert Agent.get(match_calls, & &1) == 1
+
+    Agent.update(match_calls, fn _ -> 0 end)
+    assert {:ok, listed} = CredentialResolver.list_matching_rules(ctx, lazy_opts)
+    assert length(listed) == CredentialResolver.max_candidates()
+    assert Agent.get(match_calls, & &1) == CredentialResolver.max_candidates()
+
+    # EnablePassword is reserved case-insensitively and plaintext enable_password is rejected on wire dispatch.
+    assert {:error, [msg]} =
+             ServiceRadar.NetworkConfig.ChasmCompiler.validate_variable_definitions([
+               %{"name" => "EnablePassword", "type" => "string", "secret" => true}
+             ])
+
+    assert msg =~ "reserved"
+
+    assert {:error, :plaintext_secrets_forbidden} =
+             ServiceRadar.NetworkConfig.ReturnDispatcher.dispatch(
+               "agent-west",
+               "ncm-1",
+               %{return_id: "ncm-plain-enable", enable_password: "synth-plain"}
+             )
   end
 end

@@ -5,8 +5,8 @@ title: Credential Management
 # Credential Management
 
 Every integration credential ServiceRadar holds lives in the database, encrypted,
-and reaches a plugin only as a short-lived scoped grant. There is one place to
-put it: **Settings -> System -> Security -> Credentials and Rules** (`/settings/networks/credentials`),
+and reaches a plugin only as a short-lived scoped grant. Manage credentials in
+**Settings -> System -> Security -> Credentials and Rules** (`/settings/networks/credentials`),
 under **System -> Security -> Credentials**. Managing anything on that page requires the
 `settings.credentials.manage` permission.
 
@@ -301,7 +301,11 @@ can only reach the intended PVE network and the token is read-only.
 
 ### Priority
 
-The **lowest numeric priority wins**. Give a narrow site rule priority `50`
+For network configuration management (NCM), see
+[device overrides and rule selection](https://github.com/carverauto/serviceradar/blob/staging/addons/ncm-chasm/README.md#device-overrides-and-rule-selection).
+
+For rules ranked by priority alone, the **lowest numeric priority wins**.
+Give a narrow site rule priority `50`
 to override a broad fallback at `100`. Preview lists overlaps under
 **Credential Conflicts** with the count of shared devices.
 
