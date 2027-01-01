@@ -437,15 +437,21 @@ The estimate multiplies that rate in Mbps by `rate_per_mbps`.
 
 ### Close a period and send a statement
 
-Active accounts close monthly at the UTC midnight boundary on `billing_day`
-(1 through 28). To email statements automatically, set `recipient_emails`
-and enable `auto_email_on_close`. Configure [outbound mail](./outbound-mail.md)
-before sending.
+The daily job at 00:05 UTC schedules monthly closes for active accounts
+whose `billing_day` (1 through 28) falls on that date. The period ends at
+00:00 UTC that day. To email statements automatically after either a
+scheduled or a manual close, configure [outbound mail](./outbound-mail.md),
+set `recipient_emails` and enable `auto_email_on_close`.
 
-For a manual close, check telemetry coverage first. Send `period_start`
-and `period_end` as ISO 8601 timestamps aligned to five-minute UTC
-boundaries. Closing preserves the period and its PDF. Repeating the close
-for the same account and window returns the existing statement.
+Check telemetry coverage before closing. Traffic accounts need at least
+one active member port. For a manual close, send `period_start` and
+`period_end` as ISO 8601 timestamps aligned to five-minute UTC boundaries.
+The end must follow the start and cannot be in the future.
+
+Closing preserves the period and its PDF. If the API returns HTTP 503
+because it could not queue automatic email, the period may already be
+closed. Retry with the same account and window to reuse the stored
+statement and queue any pending email.
 
 All paths below are relative to `/api/v1`. Use the account ID for the first
 two operations and the returned period ID for download and email.
@@ -460,7 +466,9 @@ two operations and the returned period ID for download and email.
 Downloads and email use the stored PDF after verifying its SHA-256 digest.
 Compare the downloaded file's digest with `statement_sha256` on the period
 or the `X-Statement-SHA256` response header. For manual email, supply
-`recipients` as an array of email addresses and optionally include `notes`.
+`recipients` as a nonempty array of up to 25 distinct email addresses.
+An invalid or blank entry rejects the entire list. Optional `notes` must
+be a string.
 
 ## Horizon control-plane proxy
 

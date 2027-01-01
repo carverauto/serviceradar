@@ -1036,9 +1036,15 @@ upgrade**, and an untouched managed template is refreshed.
 
 ## Email and SMTP
 
-HTML alert emails can include an inline SVG metric trend and nearby device
-log entries with matching text highlighted. The alert still renders when
-these data are unavailable. Mail clients that block SVG may hide the chart.
+HTML alert emails can include an inline SVG metric trend. The alert still
+renders when samples are unavailable. Mail clients that block SVG may hide
+the chart.
+
+For log, syslog and event alerts, set `include_syslog_context` to `true`
+in the channel configuration to fetch nearby device logs. If a match is
+found among the eight most recent entries from five minutes before the
+alert through one minute after it, the email includes the surrounding
+entries too. Enable this lookup only for recipients who may read those logs.
 
 Email notifications use the shared `ServiceRadar.OutboundMail` mailer.
 
