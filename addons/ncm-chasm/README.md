@@ -5,8 +5,27 @@ embedding `github.com/google/chasm/go` with zero Python dependencies.
 
 - Receives addressed commands (`<= 64 KiB`) via `record-return:v1` (`addons.returns.ncm.v1`).
 - Executes interactive SSH Chasm FSMs for backups, diagnostics, parameterized CLI
-  Command Scripts (`mode: "C_SEQUENCE"`), and literal rollbacks.
+  Command Scripts (`mode: "C_SEQUENCE"`), and Junos restores.
 - Relays verbatim configuration outputs and redacted execution traces in bounded chunks
   (`<= 256 KiB` per frame) via `record-relay:v1` (`addons.records.ncm.v1`).
 - Keeps collector credentials off disk; redacts collector login credentials and `secret: true`
   runtime variables from Chasm histories and traces.
+
+## Before the first backup
+
+Approve the `ncm` add-on assignment for the Linux agent that reaches the device
+over SSH. In Credentials, bind an SSH credential to the target using an NCM
+credential rule. Core configures the add-on through the agent.
+
+Grant `ncm.configs.view` only to operators trusted with device secrets.
+Backups retain those secrets verbatim, so searches and diffs can expose them.
+To request a capture, grant `ncm.diagnostics.run` and select **Backup Now** on
+the device's Configs page. Command scripts require `ncm.scripts.execute`.
+
+## Restore limits
+
+Restores require `ncm.configs.restore`. Only Junos brace-format configurations
+support full replacement with `load override terminal`. Junos `set` exports,
+vendors requiring staged file replacement, and RouterOS cannot be restored
+through this add-on. The compressed, encoded backup and command metadata
+must fit together in one return message.

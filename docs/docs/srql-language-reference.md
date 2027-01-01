@@ -558,6 +558,10 @@ fields; using a field that the entity does not support returns an
 | `power_topology` | | Connections between power equipment. Requires `accounting.view`. |
 | `power_billing_accounts` | | Power billing scopes and rates. Requires `accounting.view`. |
 | `power_metrics` | | SNMP power readings. Both raw and bucketed queries include the start time and exclude the end time. Use `in:power_metrics time:last_1h bucket:5m agg:avg` for five-minute averages. Requires `accounting.view`. |
+| `network_config_revisions` | -- | Configuration captures and their revisions. Requires `ncm.configs.view`. |
+| `network_config_stanzas` | -- | Stanza changes between successive captures, including removed stanzas. Requires `ncm.configs.view`. |
+| `network_config_compliance` | -- | Configuration compliance results by device and rule pack. Requires `ncm.configs.view`. |
+| `ncm_executions` | -- | Fleet executions by kind, state, and vendor syntax. Requires `ncm.configs.view`. |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
