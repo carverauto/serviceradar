@@ -194,6 +194,8 @@ func performCollectorRenewal(ctx context.Context, endpoint string, cfg *Collecto
 		CSRPEM:     string(csrPEM),
 		InstanceID: instanceID,
 		Token:      token,
+		PodIP:      cfg.PodIP,
+		HostIP:     cfg.HostIP,
 	}
 
 	resp, err := doCollectorJSONRequest[collectorRenewRequest, collectorRenewResponse](ctx, client, endpoint, "renew", payload)

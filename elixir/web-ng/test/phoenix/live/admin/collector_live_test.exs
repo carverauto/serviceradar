@@ -415,6 +415,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
           workload_name: "bmp-collector-0",
           namespace: "example-ns",
           node_name: "worker-01",
+          pod_ip: "10.244.2.15",
+          host_ip: "198.51.100.15",
           generation: component.generation,
           current_certificate_fingerprint: fp,
           certificate_expires_at: expires,
@@ -428,6 +430,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
 
     assert has_element?(lv, "#collector-#{k8s_pkg.id}", "Kubernetes")
     assert has_element?(lv, "#collector-#{k8s_pkg.id}", "0/1 connected")
+    assert has_element?(lv, "#collector-#{k8s_pkg.id}", "10.244.2.15")
     assert has_element?(lv, "#collector-#{edge_pkg.id}", "Edge Host")
     assert has_element?(lv, "#active-grants-panel #grant-#{fp}", "Certificate")
     refute render(lv) =~ "No active certificate grants or NATS credentials yet."
@@ -449,6 +452,20 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLiveTest do
              details,
              "#collector-instances-section #collector-instance-#{inst.instance_id}",
              "bmp-collector-0"
+           )
+
+    assert has_element?(details, "#collector-endpoints-section", "10.244.2.15")
+
+    assert has_element?(
+             details,
+             "#collector-instance-#{inst.instance_id}",
+             "Pod: 10.244.2.15"
+           )
+
+    assert has_element?(
+             details,
+             "#collector-instance-#{inst.instance_id}",
+             "Host: 198.51.100.15"
            )
 
     details

@@ -207,6 +207,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
 
   def details_modal(assigns) do
     instances = Map.get(assigns.package, :instances, []) || []
+    endpoints = Map.get(assigns.package, :endpoints, []) || []
+    ip_addresses = Map.get(assigns.package, :ip_addresses, []) || []
 
     revoked? =
       assigns.package.status == :revoked || assigns.package.deployment_status == "revoked" ||
@@ -215,6 +217,8 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
     assigns =
       assigns
       |> assign(:instances, instances)
+      |> assign(:endpoints, endpoints)
+      |> assign(:ip_addresses, ip_addresses)
       |> assign(:revoked?, revoked?)
 
     ~H"""
@@ -283,6 +287,45 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
           <code class="text-xs font-mono bg-sr-subtle p-2 rounded block break-all">{@package.id}</code>
         </div>
 
+        <div id="collector-endpoints-section" class="space-y-2">
+          <div class="text-xs uppercase tracking-wide text-sr-muted">
+            Endpoints & IP Addresses
+          </div>
+
+          <%= if @endpoints == [] and @ip_addresses == [] do %>
+            <div class="rounded-lg border border-dashed border-sr-line p-3 text-xs text-sr-muted">
+              No listener endpoints or IP addresses discovered.
+            </div>
+          <% else %>
+            <div class="rounded-lg border border-sr-line bg-sr-subtle/40 p-3 space-y-2">
+              <div :if={@endpoints != []} class="space-y-1">
+                <div
+                  :for={ep <- @endpoints}
+                  class="flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                >
+                  <span class="text-sr-ink">{format_endpoint_detail(ep)}</span>
+                  <span class="flex items-center gap-1.5 text-[11px] font-sans text-sr-muted">
+                    <.endpoint_scope_badge scope={ep.scope} />
+                    <span :if={ep.service_name} class="font-mono">{ep.service_name}</span>
+                  </span>
+                </div>
+              </div>
+              <div
+                :if={@ip_addresses != []}
+                class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-sr-line/60"
+              >
+                <span class="text-[11px] uppercase tracking-wide text-sr-muted">IPs:</span>
+                <span
+                  :for={ip <- @ip_addresses}
+                  class="font-mono text-xs bg-sr-surface border border-sr-line px-1.5 py-0.5 rounded text-sr-ink"
+                >
+                  {ip}
+                </span>
+              </div>
+            </div>
+          <% end %>
+        </div>
+
         <div id="collector-instances-section" class="space-y-2">
           <div class="flex items-center justify-between">
             <div class="text-xs uppercase tracking-wide text-sr-muted">
@@ -300,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                 <thead>
                   <tr class="text-[11px] uppercase tracking-wide text-sr-muted">
                     <th>Workload</th>
-                    <th>Node</th>
+                    <th>Node / IP</th>
                     <th>Status</th>
                     <th>Fingerprint</th>
                     <th>Expires</th>
@@ -311,7 +354,15 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                   <%= for inst <- @instances do %>
                     <tr id={"collector-instance-#{inst.instance_id}"}>
                       <td class="font-mono text-xs text-sr-ink">{inst.workload_name}</td>
-                      <td class="text-xs text-sr-muted">{inst.node_name || "-"}</td>
+                      <td class="text-xs text-sr-muted">
+                        <div>{inst.node_name || "-"}</div>
+                        <div :if={inst.pod_ip} class="font-mono text-[11px] text-sr-ink">
+                          Pod: {inst.pod_ip}
+                        </div>
+                        <div :if={inst.host_ip} class="font-mono text-[11px] text-sr-muted">
+                          Host: {inst.host_ip}
+                        </div>
+                      </td>
                       <td>
                         <.instance_status_badge status={inst.status} />
                       </td>
@@ -459,6 +510,30 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
 
     ~H"""
     <.ui_badge variant={@variant} size={@size}>{@label}</.ui_badge>
+    """
+  end
+
+  defp format_endpoint_detail(%{address: addr, protocol: proto}) when is_binary(proto) and proto != "" do
+    "#{addr}/#{String.upcase(proto)}"
+  end
+
+  defp format_endpoint_detail(%{address: addr}), do: addr
+
+  attr :scope, :string, required: true
+
+  defp endpoint_scope_badge(assigns) do
+    variant =
+      case assigns.scope do
+        "external" -> "success"
+        "cluster" -> "info"
+        "host" -> "primary"
+        _ -> "ghost"
+      end
+
+    assigns = assign(assigns, :variant, variant)
+
+    ~H"""
+    <.ui_badge variant={@variant} size="xs">{@scope}</.ui_badge>
     """
   end
 

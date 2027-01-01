@@ -77,7 +77,10 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
                  row["component_id"] == component.component_id &&
                  row["instance_count"] == 2 &&
                  row["connected_instance_count"] == 2 &&
-                 row["certificate_status"] == "active"
+                 row["certificate_status"] == "active" &&
+                 is_list(row["ip_addresses"]) &&
+                 is_list(row["endpoints"]) &&
+                 "10.244.1.10" in row["ip_addresses"]
              end)
 
       refute Enum.any?(k8s_rows, &(&1["id"] == edge_pkg.id))
@@ -89,6 +92,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
       assert detail["id"] == k8s_pkg.id
       assert length(detail["instances"]) == 2
+      assert "10.244.1.10" in detail["ip_addresses"]
+      assert is_list(detail["endpoints"])
 
       instances =
         auth_conn
@@ -97,6 +102,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
 
       assert instances |> Enum.map(& &1["instance_id"]) |> Enum.sort() ==
                Enum.sort([inst_a.instance_id, inst_b.instance_id])
+
+      assert Enum.all?(instances, &(&1["pod_ip"] == "10.244.1.10" && &1["host_ip"] == "198.51.100.10"))
 
       grants =
         auth_conn
@@ -701,6 +708,8 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorControllerTest do
         workload_name: workload_name,
         namespace: "example-ns",
         node_name: "node-01",
+        pod_ip: "10.244.1.10",
+        host_ip: "198.51.100.10",
         generation: component.generation,
         current_certificate_fingerprint: fp,
         certificate_expires_at: expires,

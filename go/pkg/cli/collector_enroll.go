@@ -207,6 +207,8 @@ func enrollWithRetry(
 			WorkloadName:  workloadName,
 			Namespace:     cfg.Namespace,
 			NodeName:      cfg.NodeName,
+			PodIP:         cfg.PodIP,
+			HostIP:        cfg.HostIP,
 			ImageDigest:   cfg.ImageDigest,
 		}
 

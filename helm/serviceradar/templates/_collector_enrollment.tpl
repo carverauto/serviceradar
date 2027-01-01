@@ -183,6 +183,14 @@ Downward API env vars shared by enroll-collector and renew-collector containers.
   valueFrom:
     fieldRef:
       fieldPath: spec.nodeName
+- name: POD_IP
+  valueFrom:
+    fieldRef:
+      fieldPath: status.podIP
+- name: HOST_IP
+  valueFrom:
+    fieldRef:
+      fieldPath: status.hostIP
 {{- end -}}
 
 {{- /*
@@ -219,6 +227,10 @@ Expects dict: {root: ., collectorType: "flow_collector", certName: "flow-collect
   - /etc/serviceradar/certs
   - --cert-name
   - {{ $certName | quote }}
+  - --pod-ip
+  - $(POD_IP)
+  - --host-ip
+  - $(HOST_IP)
   env:
   {{- include "serviceradar.collectorEnrollmentDownwardEnv" $root | nindent 2 }}
   volumeMounts:
@@ -258,6 +270,10 @@ Expects dict: {root: ., collectorType: "flow_collector", certName: "flow-collect
   - /etc/serviceradar/certs
   - --cert-name
   - {{ $certName | quote }}
+  - --pod-ip
+  - $(POD_IP)
+  - --host-ip
+  - $(HOST_IP)
   env:
   {{- include "serviceradar.collectorEnrollmentDownwardEnv" $root | nindent 2 }}
   volumeMounts:

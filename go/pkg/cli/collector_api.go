@@ -43,6 +43,8 @@ type collectorEnrollRequest struct {
 	WorkloadName  string `json:"workload_name,omitempty"`
 	Namespace     string `json:"namespace,omitempty"`
 	NodeName      string `json:"node_name,omitempty"`
+	PodIP         string `json:"pod_ip,omitempty"`
+	HostIP        string `json:"host_ip,omitempty"`
 	ImageDigest   string `json:"image_digest,omitempty"`
 }
 
@@ -60,6 +62,8 @@ type collectorRenewRequest struct {
 	CSRPEM     string `json:"csr_pem"`
 	InstanceID string `json:"instance_id,omitempty"`
 	Token      string `json:"token,omitempty"`
+	PodIP      string `json:"pod_ip,omitempty"`
+	HostIP     string `json:"host_ip,omitempty"`
 }
 
 type collectorRenewResponse struct {

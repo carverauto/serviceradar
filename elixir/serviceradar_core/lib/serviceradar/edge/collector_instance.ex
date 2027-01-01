@@ -46,6 +46,8 @@ defmodule ServiceRadar.Edge.CollectorInstance do
         :workload_name,
         :namespace,
         :node_name,
+        :pod_ip,
+        :host_ip,
         :image_digest,
         :generation,
         :current_certificate_fingerprint,
@@ -64,6 +66,8 @@ defmodule ServiceRadar.Edge.CollectorInstance do
         :workload_name,
         :namespace,
         :node_name,
+        :pod_ip,
+        :host_ip,
         :image_digest,
         :generation,
         :current_certificate_fingerprint,
@@ -82,6 +86,8 @@ defmodule ServiceRadar.Edge.CollectorInstance do
       accept [
         :workload_name,
         :node_name,
+        :pod_ip,
+        :host_ip,
         :image_digest,
         :generation,
         :current_certificate_fingerprint,
@@ -154,6 +160,16 @@ defmodule ServiceRadar.Edge.CollectorInstance do
     end
 
     attribute :node_name, :string do
+      allow_nil? true
+      public? true
+    end
+
+    attribute :pod_ip, :string do
+      allow_nil? true
+      public? true
+    end
+
+    attribute :host_ip, :string do
       allow_nil? true
       public? true
     end

@@ -129,6 +129,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                     <th>Placement</th>
                     <th>Instances</th>
                     <th>Status / Auth</th>
+                    <th>Endpoints / IP</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -169,6 +170,9 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
                             {package.certificate_status}
                           </span>
                         </div>
+                      </td>
+                      <td class="text-xs font-mono text-sr-ink">
+                        <.endpoints_cell package={package} />
                       </td>
                       <td>
                         <div class="flex flex-wrap gap-1 justify-end">
@@ -338,6 +342,59 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Page do
     <span class="text-sr-muted">SaaS</span>
     """
   end
+
+  defp endpoints_cell(assigns) do
+    endpoints = Map.get(assigns.package, :endpoints, []) || []
+    ips = Map.get(assigns.package, :ip_addresses, []) || []
+    external = Enum.filter(endpoints, &(&1.scope == "external"))
+    host = Enum.filter(endpoints, &(&1.scope == "host"))
+
+    primary =
+      cond do
+        external != [] -> external
+        host != [] -> host
+        endpoints != [] -> endpoints
+        true -> []
+      end
+
+    shown = Enum.take(primary, 2)
+    extra_count = max(length(primary) - length(shown), 0)
+
+    assigns =
+      assigns
+      |> assign(:shown, shown)
+      |> assign(:extra_count, extra_count)
+      |> assign(:ips, ips)
+
+    ~H"""
+    <%= cond do %>
+      <% @shown != [] -> %>
+        <div class="space-y-0.5">
+          <div :for={ep <- @shown} class="whitespace-nowrap">
+            {format_endpoint_label(ep)}
+          </div>
+          <div :if={@extra_count > 0} class="text-[11px] text-sr-muted">
+            +{@extra_count} more
+          </div>
+        </div>
+      <% @ips != [] -> %>
+        <div class="space-y-0.5">
+          <div :for={ip <- Enum.take(@ips, 2)} class="whitespace-nowrap">{ip}</div>
+          <div :if={length(@ips) > 2} class="text-[11px] text-sr-muted">
+            +{length(@ips) - 2} more
+          </div>
+        </div>
+      <% true -> %>
+        <span class="text-sr-muted">-</span>
+    <% end %>
+    """
+  end
+
+  defp format_endpoint_label(%{address: addr, protocol: proto}) when is_binary(proto) and proto != "" do
+    "#{addr}/#{String.upcase(proto)}"
+  end
+
+  defp format_endpoint_label(%{address: addr}), do: addr
 
   defp account_status_card(assigns) do
     variant =

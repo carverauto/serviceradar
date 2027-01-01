@@ -1277,4 +1277,34 @@ spec:
   - name: dist
     port: 9100
     targetPort: dist
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: serviceradar-web-ng-service-reader
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-web-ng-service-reader
+    app.kubernetes.io/component: collector-endpoint-discovery
+rules:
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: serviceradar-web-ng-service-reader
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/name: serviceradar-web-ng-service-reader
+    app.kubernetes.io/component: collector-endpoint-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: serviceradar-web-ng-service-reader
+subjects:
+- kind: ServiceAccount
+  name: {{ $webNgSA }}
+  namespace: {{ .Release.Namespace }}
 {{- end }}
