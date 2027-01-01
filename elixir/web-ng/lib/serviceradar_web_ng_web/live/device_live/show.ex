@@ -887,6 +887,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       socket.assigns.device_uid,
       srql_module
     )
+    |> DeviceTabRuntime.load_routing_and_l2_for_tab(active_tab, socket.assigns.device_uid)
     |> maybe_begin_interface_metrics_refresh(active_tab, socket.assigns.device_uid, srql_module)
     |> DeviceTabRuntime.maybe_load_mtr_for_active_tab(active_tab)
     |> DeviceTabRuntime.maybe_reload_logs_for_active_tab(

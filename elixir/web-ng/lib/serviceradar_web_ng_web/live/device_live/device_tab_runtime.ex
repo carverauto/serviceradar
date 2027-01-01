@@ -150,10 +150,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
     |> maybe_reload_logs_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_snmp_traps_for_active_tab(active_tab, uid, cursor, srql_module, opts)
     |> maybe_reload_interfaces_for_active_tab(active_tab, uid, srql_module)
+    |> load_routing_and_l2_for_tab(active_tab, uid)
+    |> maybe_reload_profiles_for_active_tab(active_tab, uid)
+  end
+
+  def load_routing_and_l2_for_tab(socket, active_tab, uid) do
+    socket
     |> maybe_load_lag_members_for_active_tab(active_tab, uid)
     |> maybe_load_l2_for_active_tab(active_tab, uid)
     |> maybe_load_routing_for_active_tab(active_tab, uid)
-    |> maybe_reload_profiles_for_active_tab(active_tab, uid)
   end
 
   def device_table_page_size, do: @device_table_page_size
