@@ -31,6 +31,13 @@ import (
 )
 
 const (
+	snmpStateUnknown  = "unknown"
+	snmpStateDisabled = "disabled"
+	snmpStateActive   = "active"
+	snmpStateDown     = "down"
+)
+
+const (
 	// Q-BRIDGE-MIB static VLAN name, membership, and status OIDs.
 	oidDot1qVlanStaticName      = ".1.3.6.1.2.1.17.7.1.4.3.1.1"
 	oidDot1qVlanStaticRowStatus = ".1.3.6.1.2.1.17.7.1.4.3.1.5"
@@ -161,7 +168,7 @@ func canonicalizeMAC(raw string) string {
 func stpPortStateName(state int32) string {
 	switch state {
 	case 1:
-		return "disabled"
+		return snmpStateDisabled
 	case 2:
 		return "blocking"
 	case 3:
@@ -173,7 +180,7 @@ func stpPortStateName(state int32) string {
 	case 6:
 		return "broken"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -190,20 +197,20 @@ func fdbStatusName(status int32) string {
 	case 5:
 		return "mgmt"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
 func vlanRowStatusName(status int32) string {
 	switch status {
 	case 1:
-		return "active"
+		return snmpStateActive
 	case 2:
 		return "suspended"
 	case 3:
 		return "not_ready"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -220,7 +227,7 @@ func arpEntryTypeName(entryType int32) string {
 	case 5:
 		return "local"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -229,7 +236,7 @@ func ifOperStatusName(status int32) string {
 	case 1:
 		return "up"
 	case 2:
-		return "down"
+		return snmpStateDown
 	case 3:
 		return "testing"
 	case 5:
@@ -239,13 +246,13 @@ func ifOperStatusName(status int32) string {
 	case 7:
 		return "lower_layer_down"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
 func lacpOperStateName(raw []byte) string {
 	if len(raw) == 0 {
-		return "unknown"
+		return snmpStateUnknown
 	}
 	bits := raw[0]
 	// IEEE 802.3ad LacpState BITS (MSB = bit 0):
@@ -255,7 +262,7 @@ func lacpOperStateName(raw []byte) string {
 	distributing := (bits & 0x04) != 0
 	switch {
 	case sync && collecting && distributing:
-		return "active"
+		return snmpStateActive
 	case sync:
 		return "selected"
 	case bits != 0:
@@ -288,11 +295,11 @@ func bridgeIDMatchesMAC(bridgeID string, bridgeMAC string) bool {
 }
 
 func deriveSTPPortRole(portState, designatedRoot, designatedBridge, switchBridgeID, switchBridgeMAC string) string {
-	if portState == "disabled" {
-		return "disabled"
+	if portState == snmpStateDisabled {
+		return snmpStateDisabled
 	}
 	if designatedBridge == "" && designatedRoot == "" {
-		return "unknown"
+		return snmpStateUnknown
 	}
 	localIsDesignated := (switchBridgeID != "" && strings.EqualFold(designatedBridge, switchBridgeID)) ||
 		bridgeIDMatchesMAC(designatedBridge, switchBridgeMAC)
@@ -305,7 +312,7 @@ func deriveSTPPortRole(portState, designatedRoot, designatedBridge, switchBridge
 	case "blocking":
 		return "alternate"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -471,14 +478,14 @@ func extractLAGMembersWithState(
 		if state, ok := ifOperStates[ifIndex]; ok && state != "" {
 			return state
 		}
-		return "unknown"
+		return snmpStateUnknown
 	}
 
 	resolveLACP := func(ifIndex int32) string {
 		if state, ok := lacpStates[ifIndex]; ok && state != "" {
 			return state
 		}
-		return "unknown"
+		return snmpStateUnknown
 	}
 
 	add := func(lagIdx, memberIdx int32, source string) {
@@ -613,430 +620,12 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 	truncated := make(map[string]bool)
 	failedTables := make(map[string]bool)
 
-	// 1. Collect FDB entries with bounded walk accumulation and genuine entry status.
-	fdbStatusByKey := make(map[string]string)
-	_, _ = boundedBulkWalk(client, oidDot1dTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
-		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
-			return errWalkCapReached
-		}
-		if mac, ok := macFromFDBOIDWithBase(pdu.Name, oidDot1dTpFdbStatus); ok {
-			if st, ok := pduToInt32(pdu); ok {
-				fdbStatusByKey["0|"+canonicalizeMAC(mac)] = fdbStatusName(st)
-			}
-		}
-		return nil
-	})
-	_, _ = boundedBulkWalk(client, oidDot1qTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
-		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
-			return errWalkCapReached
-		}
-		if mac, vid, ok := macFromDot1qFDBOIDWithBase(pdu.Name, oidDot1qTpFdbStatus); ok {
-			if st, ok := pduToInt32(pdu); ok {
-				fdbStatusByKey[strconv.Itoa(int(vid))+"|"+canonicalizeMAC(mac)] = fdbStatusName(st)
-			}
-		}
-		return nil
-	})
+	fdbEntries, vlanMACSets := e.collectL2FDB(client, resolvePortName, truncated, failedTables)
+	vlans := collectL2VLANs(client, resolvePortName, vlanMACSets, truncated, failedTables)
+	stpPorts := collectL2STPPorts(client, resolvePortName, truncated, failedTables)
+	arpEntries := collectL2ARPEntries(client, ifNames, truncated, failedTables)
 
-	fdbEntries := make([]FDBEntry, 0)
-	vlanMACSets := make(map[int32]map[string]struct{})
-	seenFDB := make(map[string]struct{})
-
-	appendFDB := func(vlanID int32, rawMAC string, bridgePort int32) error {
-		if bridgePort <= 0 {
-			return nil
-		}
-		mac := canonicalizeMAC(rawMAC)
-		if mac == "" {
-			return nil
-		}
-		ifIdx, ifName := resolvePortName(bridgePort)
-		dedupKey := fmt.Sprintf("%d|%s|%s", vlanID, mac, ifName)
-		if _, exists := seenFDB[dedupKey]; exists {
-			return nil
-		}
-		if len(fdbEntries) >= defaultMaxL2FDBEntries {
-			return errWalkCapReached
-		}
-		seenFDB[dedupKey] = struct{}{}
-		if vlanID > 0 {
-			if vlanMACSets[vlanID] == nil {
-				vlanMACSets[vlanID] = make(map[string]struct{})
-			}
-			vlanMACSets[vlanID][mac] = struct{}{}
-		}
-		statusKey := strconv.Itoa(int(vlanID)) + "|" + mac
-		entryStatus := fdbStatusByKey[statusKey]
-		if entryStatus == "" {
-			entryStatus = "unknown"
-		}
-		fdbEntries = append(fdbEntries, FDBEntry{
-			VLANID:      vlanID,
-			MACAddress:  mac,
-			IfIndex:     ifIdx,
-			IfName:      ifName,
-			BridgePort:  bridgePort,
-			EntryStatus: entryStatus,
-		})
-		return nil
-	}
-
-	d1Trunc, d1Err := boundedBulkWalk(client, oidDot1dTpFdbPort, func(pdu gosnmp.SnmpPDU) error {
-		bp, ok := e.getInt32FromPDU(pdu, "dot1dTpFdbPort")
-		if !ok || bp <= 0 {
-			return nil
-		}
-		mac, ok := macFromFDBOID(pdu.Name)
-		if !ok {
-			return nil
-		}
-		return appendFDB(0, mac, bp)
-	})
-	q1Trunc, q1Err := boundedBulkWalk(client, oidDot1qTpFdbPort, func(pdu gosnmp.SnmpPDU) error {
-		bp, ok := e.getInt32FromPDU(pdu, "dot1qTpFdbPort")
-		if !ok || bp <= 0 {
-			return nil
-		}
-		mac, vid, ok := macFromDot1qFDBOID(pdu.Name)
-		if !ok {
-			return nil
-		}
-		return appendFDB(vid, mac, bp)
-	})
-	if d1Trunc || q1Trunc {
-		truncated["fdb_entries"] = true
-	}
-	if d1Err != nil && q1Err != nil {
-		failedTables["fdb_entries"] = true
-	} else if (d1Err != nil && len(fdbEntries) == 0) || (q1Err != nil && len(fdbEntries) == 0) {
-		failedTables["fdb_entries"] = true
-	}
-
-	// 2. Collect VLAN names, status, and tagged/untagged membership with bounded walk accumulation.
-	vlanMap := make(map[int32]*VLANEntry)
-	ensureVLAN := func(vid int32) (*VLANEntry, error) {
-		if v, exists := vlanMap[vid]; exists {
-			return v, nil
-		}
-		if len(vlanMap) >= defaultMaxL2VLANEntries {
-			return nil, errWalkCapReached
-		}
-		v := &VLANEntry{
-			VLANID:        vid,
-			Status:        "unknown",
-			TaggedPorts:   []string{},
-			UntaggedPorts: []string{},
-		}
-		vlanMap[vid] = v
-		return v, nil
-	}
-
-	vNameTrunc, vNameErr := boundedBulkWalk(client, oidDot1qVlanStaticName, func(pdu gosnmp.SnmpPDU) error {
-		if vid, ok := parseVLANIDFromOID(pdu.Name); ok && vid > 0 {
-			v, err := ensureVLAN(vid)
-			if err != nil {
-				return err
-			}
-			if name, ok := snmpStringValue(pdu); ok {
-				v.Name = strings.TrimSpace(name)
-			}
-		}
-		return nil
-	})
-	_, _ = boundedBulkWalk(client, oidDot1qVlanStaticRowStatus, func(pdu gosnmp.SnmpPDU) error {
-		if vid, ok := parseVLANIDFromOID(pdu.Name); ok && vid > 0 {
-			v, err := ensureVLAN(vid)
-			if err != nil {
-				return err
-			}
-			if st, ok := pduToInt32(pdu); ok {
-				v.Status = vlanRowStatusName(st)
-			}
-		}
-		return nil
-	})
-
-	egressByVLAN := make(map[int32][]string)
-	untaggedByVLAN := make(map[int32][]string)
-	vEgrTrunc, vEgrErr := boundedBulkWalk(client, oidDot1qVlanStaticEgress, func(pdu gosnmp.SnmpPDU) error {
-		vid, ok := parseVLANIDFromOID(pdu.Name)
-		if !ok || vid <= 0 {
-			return nil
-		}
-		if _, err := ensureVLAN(vid); err != nil {
-			return err
-		}
-		raw, ok := pdu.Value.([]byte)
-		if !ok {
-			return nil
-		}
-		for _, bp := range decodePortBitmap(raw) {
-			_, name := resolvePortName(bp)
-			egressByVLAN[vid] = append(egressByVLAN[vid], name)
-		}
-		return nil
-	})
-	vUntTrunc, vUntErr := boundedBulkWalk(client, oidDot1qVlanStaticUntagged, func(pdu gosnmp.SnmpPDU) error {
-		vid, ok := parseVLANIDFromOID(pdu.Name)
-		if !ok || vid <= 0 {
-			return nil
-		}
-		if _, err := ensureVLAN(vid); err != nil {
-			return err
-		}
-		raw, ok := pdu.Value.([]byte)
-		if !ok {
-			return nil
-		}
-		for _, bp := range decodePortBitmap(raw) {
-			_, name := resolvePortName(bp)
-			untaggedByVLAN[vid] = append(untaggedByVLAN[vid], name)
-		}
-		return nil
-	})
-	if vNameTrunc || vEgrTrunc || vUntTrunc {
-		truncated["vlans"] = true
-	}
-	if vNameErr != nil || vEgrErr != nil || vUntErr != nil {
-		failedTables["vlans"] = true
-	}
-
-	vlans := make([]VLANEntry, 0, len(vlanMap))
-	for vid, v := range vlanMap {
-		untagged := untaggedByVLAN[vid]
-		if untagged == nil {
-			untagged = []string{}
-		}
-		untaggedSet := make(map[string]struct{}, len(untagged))
-		for _, p := range untagged {
-			untaggedSet[p] = struct{}{}
-		}
-		tagged := make([]string, 0)
-		for _, p := range egressByVLAN[vid] {
-			if _, isUntagged := untaggedSet[p]; !isUntagged {
-				tagged = append(tagged, p)
-			}
-		}
-		v.UntaggedPorts = untagged
-		v.TaggedPorts = tagged
-		v.UniqueMACs = len(vlanMACSets[vid])
-		vlans = append(vlans, *v)
-	}
-	sort.Slice(vlans, func(i, j int) bool { return vlans[i].VLANID < vlans[j].VLANID })
-
-	// 3. Collect STP ports including root/designated bridge identity and derived port role.
-	switchDesignatedRoot := ""
-	switchBridgeMAC := ""
-	if pkt, getErr := client.Get([]string{oidDot1dStpDesignatedRoot, oidDot1dBaseBridgeAddress}); getErr == nil && pkt != nil {
-		for _, v := range pkt.Variables {
-			raw, ok := v.Value.([]byte)
-			if !ok || len(raw) == 0 {
-				continue
-			}
-			switch strings.TrimPrefix(v.Name, ".") {
-			case strings.TrimPrefix(oidDot1dStpDesignatedRoot, "."):
-				switchDesignatedRoot = formatBridgeID(raw)
-			case strings.TrimPrefix(oidDot1dBaseBridgeAddress, "."):
-				switchBridgeMAC = canonicalizeMAC(formatMACAddress(raw))
-			}
-		}
-	}
-	switchIsRootBridge := bridgeIDMatchesMAC(switchDesignatedRoot, switchBridgeMAC)
-
-	stpByPort := make(map[int32]*STPPortEntry)
-	ensureSTP := func(bp int32) (*STPPortEntry, error) {
-		if s, exists := stpByPort[bp]; exists {
-			return s, nil
-		}
-		if len(stpByPort) >= defaultMaxL2STPEntries {
-			return nil, errWalkCapReached
-		}
-		ifIdx, ifName := resolvePortName(bp)
-		s := &STPPortEntry{
-			InstanceID:     0,
-			IfIndex:        ifIdx,
-			IfName:         ifName,
-			BridgePort:     bp,
-			PortRole:       "unknown",
-			PortState:      "unknown",
-			DesignatedRoot: switchDesignatedRoot,
-			IsRootBridge:   switchIsRootBridge,
-		}
-		stpByPort[bp] = s
-		return s, nil
-	}
-
-	stpStTrunc, stpStErr := boundedBulkWalk(client, oidDot1dStpPortState, func(pdu gosnmp.SnmpPDU) error {
-		if bp, ok := parseVLANIDFromOID(pdu.Name); ok && bp > 0 {
-			s, err := ensureSTP(bp)
-			if err != nil {
-				return err
-			}
-			if val, ok := pduToInt32(pdu); ok {
-				s.PortState = stpPortStateName(val)
-			}
-		}
-		return nil
-	})
-	stpCostTrunc, stpCostErr := boundedBulkWalk(client, oidDot1dStpPortPathCost, func(pdu gosnmp.SnmpPDU) error {
-		if bp, ok := parseVLANIDFromOID(pdu.Name); ok && bp > 0 {
-			s, err := ensureSTP(bp)
-			if err != nil {
-				return err
-			}
-			if val, ok := pduToInt32(pdu); ok {
-				s.PathCost = val
-			}
-		}
-		return nil
-	})
-	stpPrioTrunc, stpPrioErr := boundedBulkWalk(client, oidDot1dStpPortPriority, func(pdu gosnmp.SnmpPDU) error {
-		if bp, ok := parseVLANIDFromOID(pdu.Name); ok && bp > 0 {
-			s, err := ensureSTP(bp)
-			if err != nil {
-				return err
-			}
-			if val, ok := pduToInt32(pdu); ok {
-				s.Priority = val
-			}
-		}
-		return nil
-	})
-	stpRootTrunc, stpRootErr := boundedBulkWalk(client, oidDot1dStpPortDesignatedRoot, func(pdu gosnmp.SnmpPDU) error {
-		if bp, ok := parseVLANIDFromOID(pdu.Name); ok && bp > 0 {
-			s, err := ensureSTP(bp)
-			if err != nil {
-				return err
-			}
-			if raw, ok := pdu.Value.([]byte); ok && len(raw) > 0 {
-				s.DesignatedRoot = formatBridgeID(raw)
-			}
-		}
-		return nil
-	})
-	stpBrTrunc, stpBrErr := boundedBulkWalk(client, oidDot1dStpPortDesignatedBridge, func(pdu gosnmp.SnmpPDU) error {
-		if bp, ok := parseVLANIDFromOID(pdu.Name); ok && bp > 0 {
-			s, err := ensureSTP(bp)
-			if err != nil {
-				return err
-			}
-			if raw, ok := pdu.Value.([]byte); ok && len(raw) > 0 {
-				s.DesignatedBridge = formatBridgeID(raw)
-			}
-		}
-		return nil
-	})
-	if stpStTrunc || stpCostTrunc || stpPrioTrunc || stpRootTrunc || stpBrTrunc {
-		truncated["stp_ports"] = true
-	}
-	if stpStErr != nil || stpCostErr != nil || stpPrioErr != nil || stpRootErr != nil || stpBrErr != nil {
-		failedTables["stp_ports"] = true
-	}
-
-	stpPorts := make([]STPPortEntry, 0, len(stpByPort))
-	for _, s := range stpByPort {
-		if bridgeIDMatchesMAC(s.DesignatedRoot, switchBridgeMAC) {
-			s.IsRootBridge = true
-		}
-		s.PortRole = deriveSTPPortRole(
-			s.PortState,
-			s.DesignatedRoot,
-			s.DesignatedBridge,
-			switchDesignatedRoot,
-			switchBridgeMAC,
-		)
-		stpPorts = append(stpPorts, *s)
-	}
-	sort.Slice(stpPorts, func(i, j int) bool { return stpPorts[i].BridgePort < stpPorts[j].BridgePort })
-
-	// 4. Collect IPv4 ARP (ipNetToMedia) and IPv4/IPv6 NDP (ipNetToPhysical) with entry types.
-	arpTypeByKey := make(map[string]string)
-	_, _ = boundedBulkWalk(client, oidIPToMediaType, func(pdu gosnmp.SnmpPDU) error {
-		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
-			return errWalkCapReached
-		}
-		if _, ip, ok := parseIPToMediaSuffixWithBase(pdu.Name, oidIPToMediaType); ok && ip != "" {
-			if st, ok := pduToInt32(pdu); ok {
-				arpTypeByKey[ip] = arpEntryTypeName(st)
-			}
-		}
-		return nil
-	})
-	_, _ = boundedBulkWalk(client, oidIPToPhysicalType, func(pdu gosnmp.SnmpPDU) error {
-		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
-			return errWalkCapReached
-		}
-		if _, ip, _, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalType); ok && ip != "" {
-			if st, ok := pduToInt32(pdu); ok {
-				arpTypeByKey[ip] = arpEntryTypeName(st)
-			}
-		}
-		return nil
-	})
-
-	arpEntries := make([]ARPEntry, 0)
-	seenARP := make(map[string]struct{})
-	appendARP := func(ifIdx int32, ip string, ipVersion int, rawMAC []byte) error {
-		if ip == "" || len(rawMAC) == 0 {
-			return nil
-		}
-		mac := canonicalizeMAC(formatMACAddress(rawMAC))
-		if mac == "" {
-			return nil
-		}
-		if _, exists := seenARP[ip]; exists {
-			return nil
-		}
-		if len(arpEntries) >= defaultMaxL2ARPEntries {
-			return errWalkCapReached
-		}
-		seenARP[ip] = struct{}{}
-		entryType := arpTypeByKey[ip]
-		if entryType == "" {
-			entryType = "unknown"
-		}
-		arpEntries = append(arpEntries, ARPEntry{
-			VRF:        "default",
-			IPAddress:  ip,
-			IPVersion:  ipVersion,
-			MACAddress: mac,
-			IfIndex:    ifIdx,
-			IfName:     ifNames[ifIdx],
-			EntryType:  entryType,
-		})
-		return nil
-	}
-
-	ipPhysTrunc, ipPhysErr := boundedBulkWalk(client, oidIPToPhysicalPhys, func(pdu gosnmp.SnmpPDU) error {
-		ifIdx, ip, ipVer, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalPhys)
-		if !ok {
-			return nil
-		}
-		raw, ok := pdu.Value.([]byte)
-		if !ok {
-			return nil
-		}
-		return appendARP(ifIdx, ip, ipVer, raw)
-	})
-	ipMediaTrunc, ipMediaErr := boundedBulkWalk(client, oidIPToMediaPhys, func(pdu gosnmp.SnmpPDU) error {
-		ifIdx, ip, ok := parseIPToMediaSuffix(pdu.Name)
-		if !ok {
-			return nil
-		}
-		raw, ok := pdu.Value.([]byte)
-		if !ok {
-			return nil
-		}
-		return appendARP(ifIdx, ip, 4, raw)
-	})
-	if ipPhysTrunc || ipMediaTrunc {
-		truncated["arp_entries"] = true
-	}
-	if ipPhysErr != nil && ipMediaErr != nil {
-		failedTables["arp_entries"] = true
-	}
-
-	// 5. Collect LAG membership via bounded walks + observed oper/LACP states.
+	// Collect LAG membership via bounded walks + observed oper/LACP states.
 	lacpStates := make(map[int32]string)
 	_, _ = boundedBulkWalk(client, oidDot3adAggPortActorOperStat, func(pdu gosnmp.SnmpPDU) error {
 		if len(lacpStates) >= defaultMaxL2LAGEntries*2 {
@@ -1082,6 +671,426 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 		e.logger.Debug().Str("job_id", job.ID).Str("target_ip", targetIP).Err(err).
 			Msg("Failed to publish L2 inventory snapshot")
 	}
+}
+
+func collectFDBStatuses(client *gosnmp.GoSNMP) map[string]string {
+	fdbStatusByKey := make(map[string]string)
+	_, _ = boundedBulkWalk(client, oidDot1dTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
+		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
+			return errWalkCapReached
+		}
+		if mac, ok := macFromFDBOIDWithBase(pdu.Name, oidDot1dTpFdbStatus); ok {
+			if st, ok := pduToInt32(pdu); ok {
+				fdbStatusByKey["0|"+canonicalizeMAC(mac)] = fdbStatusName(st)
+			}
+		}
+		return nil
+	})
+	_, _ = boundedBulkWalk(client, oidDot1qTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
+		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
+			return errWalkCapReached
+		}
+		if mac, vid, ok := macFromDot1qFDBOIDWithBase(pdu.Name, oidDot1qTpFdbStatus); ok {
+			if st, ok := pduToInt32(pdu); ok {
+				fdbStatusByKey[strconv.Itoa(int(vid))+"|"+canonicalizeMAC(mac)] = fdbStatusName(st)
+			}
+		}
+		return nil
+	})
+
+	return fdbStatusByKey
+}
+
+type bridgePortResolver func(int32) (int32, string)
+
+func (e *DiscoveryEngine) collectL2FDB(
+	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, truncated, failedTables map[string]bool,
+) ([]FDBEntry, map[int32]map[string]struct{}) {
+	fdbStatusByKey := collectFDBStatuses(client)
+	fdbEntries := make([]FDBEntry, 0)
+	vlanMACSets := make(map[int32]map[string]struct{})
+	seenFDB := make(map[string]struct{})
+
+	appendFDB := func(vlanID int32, rawMAC string, bridgePort int32) error {
+		if bridgePort <= 0 {
+			return nil
+		}
+		mac := canonicalizeMAC(rawMAC)
+		if mac == "" {
+			return nil
+		}
+		ifIdx, ifName := resolvePortName(bridgePort)
+		dedupKey := fmt.Sprintf("%d|%s|%s", vlanID, mac, ifName)
+		if _, exists := seenFDB[dedupKey]; exists {
+			return nil
+		}
+		if len(fdbEntries) >= defaultMaxL2FDBEntries {
+			return errWalkCapReached
+		}
+		seenFDB[dedupKey] = struct{}{}
+		if vlanID > 0 {
+			if vlanMACSets[vlanID] == nil {
+				vlanMACSets[vlanID] = make(map[string]struct{})
+			}
+			vlanMACSets[vlanID][mac] = struct{}{}
+		}
+		statusKey := strconv.Itoa(int(vlanID)) + "|" + mac
+		entryStatus := fdbStatusByKey[statusKey]
+		if entryStatus == "" {
+			entryStatus = snmpStateUnknown
+		}
+		fdbEntries = append(fdbEntries, FDBEntry{
+			VLANID:      vlanID,
+			MACAddress:  mac,
+			IfIndex:     ifIdx,
+			IfName:      ifName,
+			BridgePort:  bridgePort,
+			EntryStatus: entryStatus,
+		})
+		return nil
+	}
+
+	d1Trunc, d1Err := boundedBulkWalk(client, oidDot1dTpFdbPort, func(pdu gosnmp.SnmpPDU) error {
+		bp, ok := e.getInt32FromPDU(pdu, "dot1dTpFdbPort")
+		if !ok || bp <= 0 {
+			return nil
+		}
+		mac, ok := macFromFDBOID(pdu.Name)
+		if !ok {
+			return nil
+		}
+		return appendFDB(0, mac, bp)
+	})
+	q1Trunc, q1Err := boundedBulkWalk(client, oidDot1qTpFdbPort, func(pdu gosnmp.SnmpPDU) error {
+		bp, ok := e.getInt32FromPDU(pdu, "dot1qTpFdbPort")
+		if !ok || bp <= 0 {
+			return nil
+		}
+		mac, vid, ok := macFromDot1qFDBOID(pdu.Name)
+		if !ok {
+			return nil
+		}
+		return appendFDB(vid, mac, bp)
+	})
+	if d1Trunc || q1Trunc {
+		truncated["fdb_entries"] = true
+	}
+	if d1Err != nil && q1Err != nil {
+		failedTables["fdb_entries"] = true
+	} else if (d1Err != nil && len(fdbEntries) == 0) || (q1Err != nil && len(fdbEntries) == 0) {
+		failedTables["fdb_entries"] = true
+	}
+
+	return fdbEntries, vlanMACSets
+}
+
+func collectL2VLANs(
+	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, vlanMACSets map[int32]map[string]struct{},
+	truncated, failedTables map[string]bool,
+) []VLANEntry {
+	vlanMap := make(map[int32]*VLANEntry)
+	ensureVLAN := func(vid int32) (*VLANEntry, error) {
+		if v, exists := vlanMap[vid]; exists {
+			return v, nil
+		}
+		if len(vlanMap) >= defaultMaxL2VLANEntries {
+			return nil, errWalkCapReached
+		}
+		v := &VLANEntry{
+			VLANID:        vid,
+			Status:        snmpStateUnknown,
+			TaggedPorts:   []string{},
+			UntaggedPorts: []string{},
+		}
+		vlanMap[vid] = v
+		return v, nil
+	}
+
+	vNameTrunc, vNameErr := boundedBulkWalk(client, oidDot1qVlanStaticName, func(pdu gosnmp.SnmpPDU) error {
+		if vid, ok := parseVLANIDFromOID(pdu.Name); ok && vid > 0 {
+			v, err := ensureVLAN(vid)
+			if err != nil {
+				return err
+			}
+			if name, ok := snmpStringValue(pdu); ok {
+				v.Name = strings.TrimSpace(name)
+			}
+		}
+		return nil
+	})
+	_, _ = boundedBulkWalk(client, oidDot1qVlanStaticRowStatus, func(pdu gosnmp.SnmpPDU) error {
+		if vid, ok := parseVLANIDFromOID(pdu.Name); ok && vid > 0 {
+			v, err := ensureVLAN(vid)
+			if err != nil {
+				return err
+			}
+			if st, ok := pduToInt32(pdu); ok {
+				v.Status = vlanRowStatusName(st)
+			}
+		}
+		return nil
+	})
+
+	egressByVLAN := make(map[int32][]string)
+	untaggedByVLAN := make(map[int32][]string)
+	walkPorts := func(oid string, ports map[int32][]string) (bool, error) {
+		return boundedBulkWalk(client, oid, func(pdu gosnmp.SnmpPDU) error {
+			vid, ok := parseVLANIDFromOID(pdu.Name)
+			if !ok || vid <= 0 {
+				return nil
+			}
+			if _, err := ensureVLAN(vid); err != nil {
+				return err
+			}
+			raw, ok := pdu.Value.([]byte)
+			if !ok {
+				return nil
+			}
+			for _, bp := range decodePortBitmap(raw) {
+				_, name := resolvePortName(bp)
+				ports[vid] = append(ports[vid], name)
+			}
+			return nil
+		})
+	}
+	vEgrTrunc, vEgrErr := walkPorts(oidDot1qVlanStaticEgress, egressByVLAN)
+	vUntTrunc, vUntErr := walkPorts(oidDot1qVlanStaticUntagged, untaggedByVLAN)
+	if vNameTrunc || vEgrTrunc || vUntTrunc {
+		truncated["vlans"] = true
+	}
+	if vNameErr != nil || vEgrErr != nil || vUntErr != nil {
+		failedTables["vlans"] = true
+	}
+
+	vlans := make([]VLANEntry, 0, len(vlanMap))
+	for vid, v := range vlanMap {
+		untagged := untaggedByVLAN[vid]
+		if untagged == nil {
+			untagged = []string{}
+		}
+		untaggedSet := make(map[string]struct{}, len(untagged))
+		for _, p := range untagged {
+			untaggedSet[p] = struct{}{}
+		}
+		tagged := make([]string, 0)
+		for _, p := range egressByVLAN[vid] {
+			if _, isUntagged := untaggedSet[p]; !isUntagged {
+				tagged = append(tagged, p)
+			}
+		}
+		v.UntaggedPorts = untagged
+		v.TaggedPorts = tagged
+		v.UniqueMACs = len(vlanMACSets[vid])
+		vlans = append(vlans, *v)
+	}
+	sort.Slice(vlans, func(i, j int) bool { return vlans[i].VLANID < vlans[j].VLANID })
+
+	return vlans
+}
+
+func collectBridgeIdentity(client *gosnmp.GoSNMP) (string, string) {
+	switchDesignatedRoot := ""
+	switchBridgeMAC := ""
+	if pkt, getErr := client.Get([]string{oidDot1dStpDesignatedRoot, oidDot1dBaseBridgeAddress}); getErr == nil && pkt != nil {
+		for _, v := range pkt.Variables {
+			raw, ok := v.Value.([]byte)
+			if !ok || len(raw) == 0 {
+				continue
+			}
+			switch strings.TrimPrefix(v.Name, ".") {
+			case strings.TrimPrefix(oidDot1dStpDesignatedRoot, "."):
+				switchDesignatedRoot = formatBridgeID(raw)
+			case strings.TrimPrefix(oidDot1dBaseBridgeAddress, "."):
+				switchBridgeMAC = canonicalizeMAC(formatMACAddress(raw))
+			}
+		}
+	}
+	return switchDesignatedRoot, switchBridgeMAC
+}
+
+func collectL2STPPorts(
+	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, truncated, failedTables map[string]bool,
+) []STPPortEntry {
+	switchDesignatedRoot, switchBridgeMAC := collectBridgeIdentity(client)
+	switchIsRootBridge := bridgeIDMatchesMAC(switchDesignatedRoot, switchBridgeMAC)
+
+	stpByPort := make(map[int32]*STPPortEntry)
+	ensureSTP := func(bp int32) (*STPPortEntry, error) {
+		if s, exists := stpByPort[bp]; exists {
+			return s, nil
+		}
+		if len(stpByPort) >= defaultMaxL2STPEntries {
+			return nil, errWalkCapReached
+		}
+		ifIdx, ifName := resolvePortName(bp)
+		s := &STPPortEntry{
+			InstanceID:     0,
+			IfIndex:        ifIdx,
+			IfName:         ifName,
+			BridgePort:     bp,
+			PortRole:       snmpStateUnknown,
+			PortState:      snmpStateUnknown,
+			DesignatedRoot: switchDesignatedRoot,
+			IsRootBridge:   switchIsRootBridge,
+		}
+		stpByPort[bp] = s
+		return s, nil
+	}
+
+	for _, oid := range []string{
+		oidDot1dStpPortState, oidDot1dStpPortPathCost, oidDot1dStpPortPriority,
+		oidDot1dStpPortDesignatedRoot, oidDot1dStpPortDesignatedBridge,
+	} {
+		capped, err := boundedBulkWalk(client, oid, func(pdu gosnmp.SnmpPDU) error {
+			bp, ok := parseVLANIDFromOID(pdu.Name)
+			if !ok || bp <= 0 {
+				return nil
+			}
+			port, err := ensureSTP(bp)
+			if err != nil {
+				return err
+			}
+			switch oid {
+			case oidDot1dStpPortState:
+				if val, ok := pduToInt32(pdu); ok {
+					port.PortState = stpPortStateName(val)
+				}
+			case oidDot1dStpPortPathCost:
+				if val, ok := pduToInt32(pdu); ok {
+					port.PathCost = val
+				}
+			case oidDot1dStpPortPriority:
+				if val, ok := pduToInt32(pdu); ok {
+					port.Priority = val
+				}
+			case oidDot1dStpPortDesignatedRoot:
+				if raw, ok := pdu.Value.([]byte); ok && len(raw) > 0 {
+					port.DesignatedRoot = formatBridgeID(raw)
+				}
+			case oidDot1dStpPortDesignatedBridge:
+				if raw, ok := pdu.Value.([]byte); ok && len(raw) > 0 {
+					port.DesignatedBridge = formatBridgeID(raw)
+				}
+			}
+			return nil
+		})
+		if capped {
+			truncated["stp_ports"] = true
+		}
+		if err != nil {
+			failedTables["stp_ports"] = true
+		}
+	}
+
+	stpPorts := make([]STPPortEntry, 0, len(stpByPort))
+	for _, s := range stpByPort {
+		if bridgeIDMatchesMAC(s.DesignatedRoot, switchBridgeMAC) {
+			s.IsRootBridge = true
+		}
+		s.PortRole = deriveSTPPortRole(
+			s.PortState,
+			s.DesignatedRoot,
+			s.DesignatedBridge,
+			switchDesignatedRoot,
+			switchBridgeMAC,
+		)
+		stpPorts = append(stpPorts, *s)
+	}
+	sort.Slice(stpPorts, func(i, j int) bool { return stpPorts[i].BridgePort < stpPorts[j].BridgePort })
+
+	return stpPorts
+}
+
+func collectL2ARPEntries(
+	client *gosnmp.GoSNMP, ifNames map[int32]string, truncated, failedTables map[string]bool,
+) []ARPEntry {
+	arpTypeByKey := make(map[string]string)
+	_, _ = boundedBulkWalk(client, oidIPToMediaType, func(pdu gosnmp.SnmpPDU) error {
+		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
+			return errWalkCapReached
+		}
+		if _, ip, ok := parseIPToMediaSuffixWithBase(pdu.Name, oidIPToMediaType); ok && ip != "" {
+			if st, ok := pduToInt32(pdu); ok {
+				arpTypeByKey[ip] = arpEntryTypeName(st)
+			}
+		}
+		return nil
+	})
+	_, _ = boundedBulkWalk(client, oidIPToPhysicalType, func(pdu gosnmp.SnmpPDU) error {
+		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
+			return errWalkCapReached
+		}
+		if _, ip, _, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalType); ok && ip != "" {
+			if st, ok := pduToInt32(pdu); ok {
+				arpTypeByKey[ip] = arpEntryTypeName(st)
+			}
+		}
+		return nil
+	})
+
+	arpEntries := make([]ARPEntry, 0)
+	seenARP := make(map[string]struct{})
+	appendARP := func(ifIdx int32, ip string, ipVersion int, rawMAC []byte) error {
+		if ip == "" || len(rawMAC) == 0 {
+			return nil
+		}
+		mac := canonicalizeMAC(formatMACAddress(rawMAC))
+		if mac == "" {
+			return nil
+		}
+		if _, exists := seenARP[ip]; exists {
+			return nil
+		}
+		if len(arpEntries) >= defaultMaxL2ARPEntries {
+			return errWalkCapReached
+		}
+		seenARP[ip] = struct{}{}
+		entryType := arpTypeByKey[ip]
+		if entryType == "" {
+			entryType = snmpStateUnknown
+		}
+		arpEntries = append(arpEntries, ARPEntry{
+			VRF:        "default",
+			IPAddress:  ip,
+			IPVersion:  ipVersion,
+			MACAddress: mac,
+			IfIndex:    ifIdx,
+			IfName:     ifNames[ifIdx],
+			EntryType:  entryType,
+		})
+		return nil
+	}
+
+	ipPhysTrunc, ipPhysErr := boundedBulkWalk(client, oidIPToPhysicalPhys, func(pdu gosnmp.SnmpPDU) error {
+		ifIdx, ip, ipVer, ok := parseIPToPhysicalEntry(pdu.Name, oidIPToPhysicalPhys)
+		if !ok {
+			return nil
+		}
+		raw, ok := pdu.Value.([]byte)
+		if !ok {
+			return nil
+		}
+		return appendARP(ifIdx, ip, ipVer, raw)
+	})
+	ipMediaTrunc, ipMediaErr := boundedBulkWalk(client, oidIPToMediaPhys, func(pdu gosnmp.SnmpPDU) error {
+		ifIdx, ip, ok := parseIPToMediaSuffix(pdu.Name)
+		if !ok {
+			return nil
+		}
+		raw, ok := pdu.Value.([]byte)
+		if !ok {
+			return nil
+		}
+		return appendARP(ifIdx, ip, 4, raw)
+	})
+	if ipPhysTrunc || ipMediaTrunc {
+		truncated["arp_entries"] = true
+	}
+	if ipPhysErr != nil && ipMediaErr != nil {
+		failedTables["arp_entries"] = true
+	}
+
+	return arpEntries
 }
 
 func macFromFDBOIDWithBase(oidName, baseOID string) (string, bool) {

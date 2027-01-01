@@ -183,7 +183,7 @@ func bgpStateName(state int32) string {
 	case 2:
 		return "connect"
 	case 3:
-		return "active"
+		return snmpStateActive
 	case 4:
 		return "opensent"
 	case 5:
@@ -191,7 +191,7 @@ func bgpStateName(state int32) string {
 	case 6:
 		return "established"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -199,7 +199,7 @@ func bgpStateName(state int32) string {
 func isisAdjStateName(state int32) string {
 	switch state {
 	case 1:
-		return "down"
+		return snmpStateDown
 	case 2:
 		return "initializing"
 	case 3:
@@ -207,7 +207,7 @@ func isisAdjStateName(state int32) string {
 	case 4:
 		return "failed"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -215,7 +215,7 @@ func isisAdjStateName(state int32) string {
 func ospfNbrStateName(state int32) string {
 	switch state {
 	case 1:
-		return "down"
+		return snmpStateDown
 	case 2:
 		return "attempt"
 	case 3:
@@ -231,7 +231,7 @@ func ospfNbrStateName(state int32) string {
 	case 8:
 		return "full"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -241,7 +241,7 @@ func bfdSessStateName(state int32) string {
 	case 1:
 		return "adminDown"
 	case 2:
-		return "down"
+		return snmpStateDown
 	case 3:
 		return "init"
 	case 4:
@@ -249,7 +249,7 @@ func bfdSessStateName(state int32) string {
 	case 5:
 		return "failing"
 	default:
-		return "unknown"
+		return snmpStateUnknown
 	}
 }
 
@@ -444,7 +444,7 @@ func parseBGPPeersFromPDUs(
 			p = &BGPPeerSnapshot{
 				VRF:         "default",
 				PeerIP:      ip,
-				State:       "unknown",
+				State:       snmpStateUnknown,
 				AdminStatus: "enabled",
 				Source:      "snmp",
 			}
@@ -464,7 +464,7 @@ func parseBGPPeersFromPDUs(
 		if ip, ok := trailingIPv4FromOID(pdu.Name, oidBGPPeerAdminStatus); ok {
 			if st, ok := pduToInt32(pdu); ok {
 				if st == 1 {
-					ensure(ip).AdminStatus = "disabled"
+					ensure(ip).AdminStatus = snmpStateDisabled
 				} else {
 					ensure(ip).AdminStatus = "enabled"
 				}
@@ -528,7 +528,7 @@ func parseVendorBGPv2PeersFromPDUs(
 			p = &BGPPeerSnapshot{
 				VRF:         "default",
 				PeerIP:      ip,
-				State:       "unknown",
+				State:       snmpStateUnknown,
 				AdminStatus: "enabled",
 				Source:      "snmp",
 			}
@@ -599,7 +599,7 @@ func mergeBGPPeerSnapshots(sets ...[]BGPPeerSnapshot) []BGPPeerSnapshot {
 				byKey[key] = peer
 				continue
 			}
-			if existing.State == "unknown" && peer.State != "unknown" {
+			if existing.State == snmpStateUnknown && peer.State != snmpStateUnknown {
 				existing.State = peer.State
 			}
 			if existing.RemoteASN == 0 && peer.RemoteASN != 0 {
@@ -650,7 +650,7 @@ func parseISISAdjacenciesFromPDUs(statePDUs, sysIDPDUs, usagePDUs []gosnmp.SnmpP
 				LevelOrArea:   "L1/L2",
 				InterfaceName: "idx-" + idx,
 				NeighborID:    idx,
-				State:         "unknown",
+				State:         snmpStateUnknown,
 				Source:        "snmp",
 			}
 			adjs[idx] = a
@@ -695,12 +695,6 @@ func parseISISAdjacenciesFromPDUs(statePDUs, sysIDPDUs, usagePDUs []gosnmp.SnmpP
 	return out
 }
 
-// parseOSPFNeighborsFromPDUs converts OSPF-MIB neighbor PDUs into normalized adjacency snapshots,
-// decoding the full `<neighborIP>.<addresslessIfIndex>` composite index.
-func parseOSPFNeighborsFromPDUs(ipPDUs, rtrIDPDUs, statePDUs []gosnmp.SnmpPDU) []IGPAdjacencySnapshot {
-	return parseOSPFNeighborsWithContext(ipPDUs, rtrIDPDUs, statePDUs, nil, nil)
-}
-
 func parseOSPFNeighborsWithContext(
 	ipPDUs, rtrIDPDUs, statePDUs []gosnmp.SnmpPDU,
 	ifNames map[int32]string,
@@ -735,7 +729,7 @@ func parseOSPFNeighborsWithContext(
 				InterfaceName: ifName,
 				NeighborID:    nbrIP,
 				NeighborIP:    nbrIP,
-				State:         "unknown",
+				State:         snmpStateUnknown,
 				Source:        "snmp",
 			}
 			adjs[key] = a
@@ -800,7 +794,7 @@ func parseOSPFv3NeighborsFromPDUs(
 				LevelOrArea:   fmt.Sprintf("inst-%d", instID),
 				InterfaceName: ifName,
 				NeighborID:    rtrID,
-				State:         "unknown",
+				State:         snmpStateUnknown,
 				Source:        "snmp",
 			}
 			adjs[key] = a
@@ -856,7 +850,7 @@ func parseBFDSessionsFromPDUs(statePDUs, diagPDUs, addrPDUs []gosnmp.SnmpPDU) []
 			s = &BFDSessionSnapshot{
 				VRF:      "default",
 				RemoteIP: "bfd-" + idx,
-				State:    "unknown",
+				State:    snmpStateUnknown,
 				Source:   "snmp",
 			}
 			sessions[idx] = s
@@ -988,12 +982,11 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 	)
 	bgpPeers := mergeBGPPeerSnapshots(stdBGP, ciscoBGP, juniperBGP, aristaBGP)
 
-	igp := make([]IGPAdjacencySnapshot, 0)
-	igp = append(igp, parseISISAdjacenciesFromPDUs(
+	igp := parseISISAdjacenciesFromPDUs(
 		collectFDBPDUs(client, oidISISAdjState),
 		collectFDBPDUs(client, oidISISAdjNeighSysID),
 		collectFDBPDUs(client, oidISISAdjUsage),
-	)...)
+	)
 	igp = append(igp, parseOSPFNeighborsWithContext(
 		collectFDBPDUs(client, oidOSPFNbrIPAddr),
 		collectFDBPDUs(client, oidOSPFNbrRtrID),
@@ -1070,74 +1063,9 @@ func parseL2VPNServicesFromPDUs(
 ) []L2VPNServiceSnapshot {
 	services := make([]L2VPNServiceSnapshot, 0)
 
-	// 1. VRF (MPLS-L3VPN-STD-MIB)
-	vrfStates := make(map[string]string)
-	for _, pdu := range vrfOperPDUs {
-		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfOperState+".")
-		if st, ok := pduToInt32(pdu); ok {
-			if st == 1 {
-				vrfStates[idx] = "up"
-			} else {
-				vrfStates[idx] = "down"
-			}
-		}
-	}
-	vrfActiveCount := make(map[string]int)
-	for _, pdu := range vrfActiveIfsPDUs {
-		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfActiveIfs+".")
-		if c, ok := pduToInt32(pdu); ok && c >= 0 {
-			vrfActiveCount[idx] = int(c)
-		}
-	}
-	vrfCircuits := make(map[string][]AttachmentCircuitSnapshot)
-	for _, pdu := range vrfIfConfPDUs {
-		parts, ok := oidSuffixParts(pdu.Name, oidMPLSL3VPNIfConfRowStatus)
-		if !ok || len(parts) < 2 {
-			continue
-		}
-		ifIdx, err := strconv.ParseInt(parts[len(parts)-1], 10, 32)
-		if err != nil || ifIdx <= 0 {
-			continue
-		}
-		vrfKey := strings.Join(parts[:len(parts)-1], ".")
-		ifName := ifNames[int32(ifIdx)]
-		if ifName == "" {
-			ifName = "ifIndex-" + strconv.Itoa(int(ifIdx))
-		}
-		vrfCircuits[vrfKey] = append(vrfCircuits[vrfKey], AttachmentCircuitSnapshot{
-			InterfaceName: ifName,
-			Status:        "active",
-		})
-	}
-	for _, pdu := range vrfRDPDUs {
-		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfRD+".")
-		rd, _ := snmpStringValue(pdu)
-		state := vrfStates[idx]
-		if state == "" {
-			state = "unknown"
-		}
-		circuits := vrfCircuits[idx]
-		if circuits == nil {
-			circuits = []AttachmentCircuitSnapshot{}
-		}
-		peCount := vrfActiveCount[idx]
-		if peCount == 0 {
-			peCount = len(circuits)
-		}
-		services = append(services, L2VPNServiceSnapshot{
-			ServiceType:        "vrf",
-			ServiceName:        decodeDisplayIndex(idx),
-			ServiceID:          idx,
-			VrfRD:              strings.TrimSpace(rd),
-			OperState:          state,
-			AdminState:         state,
-			PECount:            peCount,
-			AttachmentCircuits: circuits,
-			Source:             "snmp",
-		})
-	}
+	services = appendVRFServices(services, ifNames, vrfRDPDUs, vrfOperPDUs, vrfActiveIfsPDUs, vrfIfConfPDUs)
 
-	// 2. VPWS (PW-STD-MIB)
+	// VPWS (PW-STD-MIB)
 	pwStates := make(map[string]string)
 	for _, pdu := range pwOperPDUs {
 		idx := strings.TrimPrefix(pdu.Name, oidPWOperStatus+".")
@@ -1145,7 +1073,7 @@ func parseL2VPNServicesFromPDUs(
 			if st == 1 {
 				pwStates[idx] = "up"
 			} else {
-				pwStates[idx] = "down"
+				pwStates[idx] = snmpStateDown
 			}
 		}
 	}
@@ -1156,7 +1084,7 @@ func parseL2VPNServicesFromPDUs(
 			if st == 1 {
 				pwAdmin[idx] = "up"
 			} else {
-				pwAdmin[idx] = "down"
+				pwAdmin[idx] = snmpStateDown
 			}
 		}
 	}
@@ -1175,11 +1103,11 @@ func parseL2VPNServicesFromPDUs(
 		}
 		state := pwStates[idx]
 		if state == "" {
-			state = "unknown"
+			state = snmpStateUnknown
 		}
 		admin := pwAdmin[idx]
 		if admin == "" {
-			admin = "unknown"
+			admin = snmpStateUnknown
 		}
 		circuits := []AttachmentCircuitSnapshot{}
 		peCount := 0
@@ -1202,96 +1130,10 @@ func parseL2VPNServicesFromPDUs(
 		})
 	}
 
-	// 3. VPLS (VPLS-GENERIC-MIB)
-	vplsMap := make(map[string]*L2VPNServiceSnapshot)
-	ensureVPLS := func(idx string) *L2VPNServiceSnapshot {
-		s, ok := vplsMap[idx]
-		if !ok {
-			s = &L2VPNServiceSnapshot{
-				ServiceType:        "vpls",
-				ServiceName:        "VPLS-" + idx,
-				ServiceID:          idx,
-				OperState:          "unknown",
-				AdminState:         "unknown",
-				AttachmentCircuits: []AttachmentCircuitSnapshot{},
-				Source:             "snmp",
-			}
-			vplsMap[idx] = s
-		}
-		return s
-	}
-	for _, pdu := range vplsNamePDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigName+"."); idx != pdu.Name {
-			if name, ok := snmpStringValue(pdu); ok && strings.TrimSpace(name) != "" {
-				ensureVPLS(idx).ServiceName = strings.TrimSpace(name)
-			}
-		}
-	}
-	for _, pdu := range vplsAdminPDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigAdminStatus+"."); idx != pdu.Name {
-			if st, ok := pduToInt32(pdu); ok {
-				if st == 1 {
-					ensureVPLS(idx).AdminState = "up"
-				} else {
-					ensureVPLS(idx).AdminState = "down"
-				}
-			}
-		}
-	}
-	for _, pdu := range vplsOperPDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusOperStatus+"."); idx != pdu.Name {
-			if st, ok := pduToInt32(pdu); ok {
-				if st == 1 {
-					ensureVPLS(idx).OperState = "up"
-				} else {
-					ensureVPLS(idx).OperState = "down"
-				}
-			}
-		}
-	}
-	for _, pdu := range vplsPeerCountPDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusPeerCount+"."); idx != pdu.Name {
-			if c, ok := pduToInt32(pdu); ok && c >= 0 {
-				ensureVPLS(idx).PECount = int(c)
-			}
-		}
-	}
-	for _, pdu := range vplsMacCountPDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusMacCount+"."); idx != pdu.Name {
-			if c, ok := pduToInt64(pdu); ok && c >= 0 {
-				ensureVPLS(idx).MACFDBCount = c
-			}
-		}
-	}
-	for _, pdu := range vplsMacLimitPDUs {
-		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigMacLimit+"."); idx != pdu.Name {
-			if lim, ok := pduToInt64(pdu); ok && lim > 0 {
-				v := lim
-				ensureVPLS(idx).MACFDBLimit = &v
-			}
-		}
-	}
-	for _, pdu := range vplsBindPDUs {
-		parts, ok := oidSuffixParts(pdu.Name, oidVPLSPwBindRowStatus)
-		if !ok || len(parts) < 2 {
-			continue
-		}
-		vplsIdx, pwIdx := parts[0], parts[1]
-		s := ensureVPLS(vplsIdx)
-		s.AttachmentCircuits = append(s.AttachmentCircuits, AttachmentCircuitSnapshot{
-			InterfaceName: "pw-" + pwIdx,
-			PeerIP:        pwPeers[pwIdx],
-			Status:        pwStates[pwIdx],
-		})
-	}
-	for _, s := range vplsMap {
-		if s.PECount == 0 && len(s.AttachmentCircuits) > 0 {
-			s.PECount = len(s.AttachmentCircuits)
-		}
-		services = append(services, *s)
-	}
+	services = appendVPLSServices(services, pwPeers, pwStates,
+		vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsMacCountPDUs, vplsMacLimitPDUs, vplsBindPDUs)
 
-	// 4. SPBM (IEEE8021-SPB-MIB)
+	// SPBM (IEEE8021-SPB-MIB)
 	spbmByIsid := make(map[string]*L2VPNServiceSnapshot)
 	for _, pdu := range spbmIsidPDUs {
 		parts, ok := oidSuffixParts(pdu.Name, oidSPBMTopSrvIsid)
@@ -1333,6 +1175,182 @@ func parseL2VPNServicesFromPDUs(
 	})
 
 	return services
+}
+
+func appendVRFServices(
+	services []L2VPNServiceSnapshot, ifNames map[int32]string,
+	vrfRDPDUs, vrfOperPDUs, vrfActiveIfsPDUs, vrfIfConfPDUs []gosnmp.SnmpPDU,
+) []L2VPNServiceSnapshot {
+	// VRF (MPLS-L3VPN-STD-MIB)
+	vrfStates := make(map[string]string)
+	for _, pdu := range vrfOperPDUs {
+		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfOperState+".")
+		if st, ok := pduToInt32(pdu); ok {
+			if st == 1 {
+				vrfStates[idx] = "up"
+			} else {
+				vrfStates[idx] = snmpStateDown
+			}
+		}
+	}
+	vrfActiveCount := make(map[string]int)
+	for _, pdu := range vrfActiveIfsPDUs {
+		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfActiveIfs+".")
+		if c, ok := pduToInt32(pdu); ok && c >= 0 {
+			vrfActiveCount[idx] = int(c)
+		}
+	}
+	vrfCircuits := make(map[string][]AttachmentCircuitSnapshot)
+	for _, pdu := range vrfIfConfPDUs {
+		parts, ok := oidSuffixParts(pdu.Name, oidMPLSL3VPNIfConfRowStatus)
+		if !ok || len(parts) < 2 {
+			continue
+		}
+		ifIdx, err := strconv.ParseInt(parts[len(parts)-1], 10, 32)
+		if err != nil || ifIdx <= 0 {
+			continue
+		}
+		vrfKey := strings.Join(parts[:len(parts)-1], ".")
+		ifName := ifNames[int32(ifIdx)]
+		if ifName == "" {
+			ifName = "ifIndex-" + strconv.Itoa(int(ifIdx))
+		}
+		vrfCircuits[vrfKey] = append(vrfCircuits[vrfKey], AttachmentCircuitSnapshot{
+			InterfaceName: ifName,
+			Status:        snmpStateActive,
+		})
+	}
+	for _, pdu := range vrfRDPDUs {
+		idx := strings.TrimPrefix(pdu.Name, oidMPLSL3VPNVrfRD+".")
+		rd, _ := snmpStringValue(pdu)
+		state := vrfStates[idx]
+		if state == "" {
+			state = snmpStateUnknown
+		}
+		circuits := vrfCircuits[idx]
+		if circuits == nil {
+			circuits = []AttachmentCircuitSnapshot{}
+		}
+		peCount := vrfActiveCount[idx]
+		if peCount == 0 {
+			peCount = len(circuits)
+		}
+		services = append(services, L2VPNServiceSnapshot{
+			ServiceType:        "vrf",
+			ServiceName:        decodeDisplayIndex(idx),
+			ServiceID:          idx,
+			VrfRD:              strings.TrimSpace(rd),
+			OperState:          state,
+			AdminState:         state,
+			PECount:            peCount,
+			AttachmentCircuits: circuits,
+			Source:             "snmp",
+		})
+	}
+
+	return services
+}
+
+func appendVPLSServices(
+	services []L2VPNServiceSnapshot, pwPeers, pwStates map[string]string,
+	vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsMacCountPDUs, vplsMacLimitPDUs, vplsBindPDUs []gosnmp.SnmpPDU,
+) []L2VPNServiceSnapshot {
+	// VPLS (VPLS-GENERIC-MIB)
+	vplsMap := make(map[string]*L2VPNServiceSnapshot)
+	ensureVPLS := func(idx string) *L2VPNServiceSnapshot {
+		s, ok := vplsMap[idx]
+		if !ok {
+			s = &L2VPNServiceSnapshot{
+				ServiceType:        "vpls",
+				ServiceName:        "VPLS-" + idx,
+				ServiceID:          idx,
+				OperState:          snmpStateUnknown,
+				AdminState:         snmpStateUnknown,
+				AttachmentCircuits: []AttachmentCircuitSnapshot{},
+				Source:             "snmp",
+			}
+			vplsMap[idx] = s
+		}
+		return s
+	}
+	for _, pdu := range vplsNamePDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigName+"."); idx != pdu.Name {
+			if name, ok := snmpStringValue(pdu); ok && strings.TrimSpace(name) != "" {
+				ensureVPLS(idx).ServiceName = strings.TrimSpace(name)
+			}
+		}
+	}
+	for _, pdu := range vplsAdminPDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigAdminStatus+"."); idx != pdu.Name {
+			if st, ok := pduToInt32(pdu); ok {
+				if st == 1 {
+					ensureVPLS(idx).AdminState = "up"
+				} else {
+					ensureVPLS(idx).AdminState = snmpStateDown
+				}
+			}
+		}
+	}
+	for _, pdu := range vplsOperPDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusOperStatus+"."); idx != pdu.Name {
+			if st, ok := pduToInt32(pdu); ok {
+				if st == 1 {
+					ensureVPLS(idx).OperState = "up"
+				} else {
+					ensureVPLS(idx).OperState = snmpStateDown
+				}
+			}
+		}
+	}
+	for _, pdu := range vplsPeerCountPDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusPeerCount+"."); idx != pdu.Name {
+			if c, ok := pduToInt32(pdu); ok && c >= 0 {
+				ensureVPLS(idx).PECount = int(c)
+			}
+		}
+	}
+	for _, pdu := range vplsMacCountPDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSStatusMacCount+"."); idx != pdu.Name {
+			if c, ok := pduToInt64(pdu); ok && c >= 0 {
+				ensureVPLS(idx).MACFDBCount = c
+			}
+		}
+	}
+	for _, pdu := range vplsMacLimitPDUs {
+		if idx := strings.TrimPrefix(pdu.Name, oidVPLSConfigMacLimit+"."); idx != pdu.Name {
+			if lim, ok := pduToInt64(pdu); ok && lim > 0 {
+				v := lim
+				ensureVPLS(idx).MACFDBLimit = &v
+			}
+		}
+	}
+	addVPLSBindings(vplsBindPDUs, ensureVPLS, pwPeers, pwStates)
+	for _, s := range vplsMap {
+		if s.PECount == 0 && len(s.AttachmentCircuits) > 0 {
+			s.PECount = len(s.AttachmentCircuits)
+		}
+		services = append(services, *s)
+	}
+
+	return services
+}
+
+func addVPLSBindings(
+	vplsBindPDUs []gosnmp.SnmpPDU, ensureVPLS func(string) *L2VPNServiceSnapshot, pwPeers, pwStates map[string]string,
+) {
+	for _, pdu := range vplsBindPDUs {
+		parts, ok := oidSuffixParts(pdu.Name, oidVPLSPwBindRowStatus)
+		if !ok || len(parts) < 2 {
+			continue
+		}
+		vplsIdx, pwIdx := parts[0], parts[1]
+		s := ensureVPLS(vplsIdx)
+		s.AttachmentCircuits = append(s.AttachmentCircuits, AttachmentCircuitSnapshot{
+			InterfaceName: "pw-" + pwIdx,
+			PeerIP:        pwPeers[pwIdx],
+			Status:        pwStates[pwIdx],
+		})
+	}
 }
 
 func decodeDisplayIndex(oidIndex string) string {

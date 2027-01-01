@@ -33,7 +33,7 @@ func TestCanonicalizeMAC(t *testing.T) {
 	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02005ECD20F3"))
 	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02-00-5E-CD-20-F3"))
 	assert.Equal(t, "02:00:5e:cd:20:f3", canonicalizeMAC("02:00:5e:cd:20:f3"))
-	assert.Equal(t, "", canonicalizeMAC("invalid"))
+	assert.Empty(t, canonicalizeMAC("invalid"))
 }
 
 func TestParseIPToPhysicalEntryIPv4AndIPv6(t *testing.T) {
