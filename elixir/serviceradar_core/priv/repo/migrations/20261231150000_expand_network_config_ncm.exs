@@ -2,7 +2,7 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
   @moduledoc """
   Extends network configuration management for Chasm-backed verbatim backups,
   chronological captures, decomposed stanzas, conditional pg_textsearch BM25
-  search (with tsvector('simple', body) + pg_trgm fallback), Command Scripts,
+  search (with tsvector and pg_trgm fallback on scrubbed text), Command Scripts,
   Diagnostics, DBOS-style durable executions, and compliance policy packs.
 
   Stored configuration bodies stay 100% verbatim in both
