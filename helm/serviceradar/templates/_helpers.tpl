@@ -2194,6 +2194,20 @@ will see, including ready_state_path/rehome_state_path.
 {{- $flows := (include "serviceradar.jetstreamBudget" . | fromJson).sizes.flows -}}
 {{- $_ := set $cfg "stream_max_bytes" (int64 $flows.maxBytes) -}}
 {{- $_ := set $cfg "stream_replicas" (int64 $flows.replicas) -}}
+{{- if eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) -}}
+{{- $security := index $cfg "security" -}}
+{{- if kindIs "map" $security -}}
+{{- $tls := index $security "tls" -}}
+{{- if kindIs "map" $tls -}}
+{{- $caFile := default "" (index $tls "ca_file") -}}
+{{- if or (eq $caFile "ca.crt") (eq $caFile "/etc/serviceradar/certs/ca.crt") -}}
+{{- $_ := set $tls "ca_file" "root.pem" -}}
+{{- $_ := set $security "tls" $tls -}}
+{{- $_ := set $cfg "security" $security -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- toJson $cfg -}}
 {{- end -}}
 

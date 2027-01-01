@@ -133,6 +133,43 @@ class LogCollectorConfigTest(unittest.TestCase):
         self.assertNotIn("inputs", flowgger)
 
 
+class FlowCollectorConfigTest(unittest.TestCase):
+    def _render_flow_collector_config(self, values=None):
+        base = {
+            "analytics.starrocks.enabled": True,
+            "analytics.starrocks.catalog.fePasswordSecretName": "sr-fe-password",
+            "flowCollector.enabled": True,
+        }
+        flow_doc = render_document(
+            "templates/flow-collector.yaml",
+            {**base, **(values or {})},
+            namespace="serviceradar-test",
+            kind="ConfigMap",
+        )
+        return json.loads(flow_doc["data"]["flow-collector.json"])
+
+    def test_rewrites_default_ca_file_to_root_pem_when_enrolled(self):
+        cfg = self._render_flow_collector_config()
+        self.assertEqual(cfg["security"]["tls"]["ca_file"], "root.pem")
+
+        abs_cfg = self._render_flow_collector_config(
+            {"flowCollector.config.security.tls.ca_file": "/etc/serviceradar/certs/ca.crt"}
+        )
+        self.assertEqual(abs_cfg["security"]["tls"]["ca_file"], "root.pem")
+
+    def test_preserves_custom_ca_file_when_enrolled(self):
+        cfg = self._render_flow_collector_config(
+            {"flowCollector.config.security.tls.ca_file": "custom-ca.pem"}
+        )
+        self.assertEqual(cfg["security"]["tls"]["ca_file"], "custom-ca.pem")
+
+    def test_preserves_default_ca_file_in_legacy_static_mode(self):
+        cfg = self._render_flow_collector_config(
+            {"collectors.enrollment.mode": "legacy_static"}
+        )
+        self.assertEqual(cfg["security"]["tls"]["ca_file"], "ca.crt")
+
+
 class TrapdAndReplicaCapConfigTest(unittest.TestCase):
     def test_trapd_config_omits_retired_stream_and_format_selectors(self):
         trapd = json.loads(render_serviceradar_config()["trapd.json"])
