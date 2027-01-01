@@ -71,7 +71,7 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 	walkComplete := func(root string) ([]SNMPWalkEntry, bool) {
 		entries, truncated, err := walkHardwareTable(client, root)
 		if err != nil {
-			return nil, false
+			return nil, true
 		}
 		if truncated {
 			if e.logger != nil {
@@ -86,23 +86,23 @@ func (e *DiscoveryEngine) collectHardwareEnvelopes(
 		return entries, false
 	}
 
-	entEntries, entTruncated := walkComplete(oidEntPhysicalTable)
+	entEntries, entIncomplete := walkComplete(oidEntPhysicalTable)
 	entities := ParseEntityPhysicalTable(entEntries)
 	ifNamesByIdx, entityToIfIndex := mapEntitiesToInterfaces(entities, deviceID, snmpTargetIP, job)
 
 	var sensors []HardwareSensorSample
-	if !entTruncated {
+	if !entIncomplete {
 		stdSensorEntries, _ := walkComplete(oidEntPhySensorTable)
-		ciscoSensorEntries, ciscoSensorTrunc := walkComplete(oidCiscoEntSensorTable)
-		ciscoThrEntries, ciscoThrTrunc := walkComplete(oidCiscoEntSensorThresholdTable)
+		ciscoSensorEntries, ciscoSensorIncomplete := walkComplete(oidCiscoEntSensorTable)
+		ciscoThrEntries, ciscoThrIncomplete := walkComplete(oidCiscoEntSensorThresholdTable)
 
 		var sensorEntries []SNMPWalkEntry
-		if !ciscoThrTrunc {
+		if !ciscoThrIncomplete {
 			sensorEntries = append(sensorEntries, stdSensorEntries...)
-			if !ciscoSensorTrunc {
+			if !ciscoSensorIncomplete {
 				sensorEntries = append(sensorEntries, ciscoSensorEntries...)
-				sensorEntries = append(sensorEntries, ciscoThrEntries...)
 			}
+			sensorEntries = append(sensorEntries, ciscoThrEntries...)
 		}
 		sensors = ParseEntitySensorTable(sensorEntries, entities, entityToIfIndex)
 	}

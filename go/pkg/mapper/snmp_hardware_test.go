@@ -517,3 +517,62 @@ func TestCollectHardwareEnvelopesSkipsTruncatedMultiColumnTables(t *testing.T) {
 	assert.Equal(t, "transceiver.rx_power_dbm", envelopes[0].Metric)
 	assert.Equal(t, "-21", envelopes[0].Tags["rx_low_alarm_dbm"])
 }
+
+func TestCollectHardwareEnvelopesPreservesThresholdsOnMixedTableTruncation(t *testing.T) {
+	// Standard ENTITY-SENSOR-MIB walk completes with a 78.5 C reading (operStatus=ok),
+	// Cisco entSensorValueTable exceeds maxHardwareWalkEntries (truncated), and
+	// Cisco entSensorThresholdTable completes with a 75.0 C high-alarm threshold.
+	// Standard sensor readings MUST still correlate with complete Cisco thresholds so
+	// real hardware alarms are never silently cleared.
+	const ciscoRows = 1500 // 1500 * 3 columns = 4500 > maxHardwareWalkEntries (4096)
+	pdus := make([]gosnmp.SnmpPDU, 0, ciscoRows*3+16)
+	pdus = append(pdus,
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhysicalName + ".42", Type: gosnmp.OctetString, Value: "Outlet Temp"},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhysicalClass + ".42", Type: gosnmp.Integer, Value: 8},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorType + ".42", Type: gosnmp.Integer, Value: 8},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorScale + ".42", Type: gosnmp.Integer, Value: 9},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorPrecision + ".42", Type: gosnmp.Integer, Value: 1},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorValue + ".42", Type: gosnmp.Integer, Value: 785},
+		gosnmp.SnmpPDU{Name: "." + OIDEntPhySensorOperStatus + ".42", Type: gosnmp.Integer, Value: 1},
+		// Complete Cisco threshold table for sensor 42: major alarm (20) when >= (4) 75.0 C (750)
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdSeverity + ".42.1", Type: gosnmp.Integer, Value: 20},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdRelation + ".42.1", Type: gosnmp.Integer, Value: 4},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdValue + ".42.1", Type: gosnmp.Integer, Value: 750},
+		gosnmp.SnmpPDU{Name: "." + OIDCiscoEntSensorThresholdEvaluation + ".42.1", Type: gosnmp.Integer, Value: 1},
+	)
+	for i := 1000; i < 1000+ciscoRows; i++ {
+		pdus = append(pdus,
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorType, i), Type: gosnmp.Integer, Value: 8},
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorScale, i), Type: gosnmp.Integer, Value: 9},
+			gosnmp.SnmpPDU{Name: fmt.Sprintf(".%s.%d", OIDCiscoEntSensorValue, i), Type: gosnmp.Integer, Value: 300},
+		)
+	}
+
+	agent := startFakeSNMPAgent(t, pdus)
+	client := &gosnmp.GoSNMP{
+		Target:         "127.0.0.1",
+		Port:           agent.port(t),
+		Community:      "public",
+		Version:        gosnmp.Version2c,
+		Timeout:        2 * time.Second,
+		Retries:        1,
+		MaxRepetitions: 25,
+	}
+	require.NoError(t, client.Connect())
+	t.Cleanup(func() { _ = client.Conn.Close() })
+
+	engine := &DiscoveryEngine{}
+	envelopes := engine.collectHardwareEnvelopes(client, "sr:leaf-lon1-01", "192.0.2.10", nil)
+
+	var sensorEnv *HardwareMetricEnvelope
+	for i := range envelopes {
+		if envelopes[i].Subject == "metrics.hardware.sensors" && envelopes[i].Tags["sensor_index"] == "42" {
+			sensorEnv = &envelopes[i]
+			break
+		}
+	}
+	require.NotNil(t, sensorEnv, "expected standard sensor 42 envelope to be preserved")
+	assert.InDelta(t, 78.5, sensorEnv.Value, 0.01)
+	assert.Equal(t, "alert", sensorEnv.Tags["status"])
+	assert.Equal(t, "75", sensorEnv.Tags["high_alarm"])
+}
