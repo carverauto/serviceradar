@@ -21,8 +21,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base32"
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
@@ -278,4 +280,107 @@ func TestRealNATSLeafLifecycle(t *testing.T) {
 	}
 
 	assertPortConflictFails(t, ctx, natsBin, allowedRoot, cfg)
+}
+
+func TestRealNATSLeafWithLocalAuthFileInclude(t *testing.T) {
+	natsBin := resolveTestNATSBinary(t)
+
+	tmp := t.TempDir()
+	allowedRoot := filepath.Join(tmp, "state")
+	storeDir := filepath.Join(allowedRoot, "jetstream")
+	runtimeDir := filepath.Join(tmp, "runtime")
+	localAuthPath := filepath.Join(tmp, "local-auth.conf")
+
+	syntheticIssuer := syntheticNKeyPublic(0, "synthetic-issuer-pub")
+	syntheticAuthUser := syntheticNKeyPublic(20<<3, "synthetic-auth-pub")
+	syntheticSysUser := syntheticNKeyPublic(20<<3, "synthetic-sys-pub")
+	localAuth := `accounts: {
+  EDGE: {jetstream: enabled}
+  AUTH: {users: [{nkey: "` + syntheticAuthUser + `", permissions: {subscribe: ["$SYS.REQ.USER.AUTH"], publish: ["$SYS._INBOX.>"]}}]}
+  SYS: {users: [{nkey: "` + syntheticSysUser + `", permissions: {publish: ["$SYS.REQ.SERVER.*.CONNZ", "$SYS.REQ.SERVER.*.KICK"], subscribe: ["_INBOX.>"]}}]}
+}
+system_account: SYS
+authorization: {auth_callout: {issuer: "` + syntheticIssuer + `", account: AUTH, auth_users: ["` + syntheticAuthUser + `", "` + syntheticSysUser + `"]}}
+`
+	if err := os.WriteFile(localAuthPath, []byte(localAuth), 0o640); err != nil {
+		t.Fatalf("write local-auth.conf: %v", err)
+	}
+
+	localAddr := allocateFreeAddr(t)
+	monitorAddr := allocateFreeAddr(t)
+	unusedUpstream := "tls://" + allocateFreeAddr(t)
+	certs := generateSyntheticCerts(t, "leaf-auth.example.test")
+
+	launcher := NewLauncher(Options{
+		NatsBinary:        natsBin,
+		RuntimeDir:        runtimeDir,
+		AllowedStoreRoots: []string{allowedRoot},
+		StartupTimeout:    15 * time.Second,
+		ValidateTimeout:   10 * time.Second,
+	})
+
+	ctx := t.Context()
+	cfg := map[string]any{
+		"server_name":          "nats-edge-site-auth",
+		"jetstream_domain":     "edge_site_auth",
+		"local_listen":         localAddr,
+		"monitor_listen":       monitorAddr,
+		"store_dir":            storeDir,
+		"upstream_url":         unusedUpstream,
+		"account":              "EDGE",
+		"local_auth_file":      localAuthPath,
+		"jetstream_max_memory": "32MiB",
+		"jetstream_max_file":   "128MiB",
+		"require_hybrid_kex":   false,
+		"verify_and_map":       false,
+		"local_tls": map[string]any{
+			"ca_pem":   certs.caPEM,
+			"cert_pem": certs.certPEM,
+			"key_pem":  certs.keyPEM,
+		},
+		"upstream_tls": map[string]any{
+			"ca_pem":   certs.caPEM,
+			"cert_pem": certs.certPEM,
+			"key_pem":  certs.keyPEM,
+		},
+	}
+
+	mustConfigureJSON(t, ctx, launcher, cfg)
+	defer func() { _ = launcher.Shutdown(ctx) }()
+
+	h, details := launcher.HealthDetails(ctx)
+	if h.Status != addon.HealthHealthy || details["jetstream_ready"] != boolTrue {
+		t.Fatalf("expected healthy nats-server with local_auth_file include, got %+v details=%v", h, details)
+	}
+
+	missingCfg := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		missingCfg[k] = v
+	}
+	missingCfg["local_auth_file"] = filepath.Join(tmp, "missing-local-auth.conf")
+	rawMissing, _ := json.Marshal(missingCfg)
+	missingRes, err := launcher.Configure(ctx, rawMissing)
+	if err != nil || missingRes.Accepted || !strings.Contains(missingRes.Error, "invalid local_auth_file") {
+		t.Fatalf("expected missing local_auth_file rejection, got res=%+v err=%v", missingRes, err)
+	}
+}
+
+func syntheticNKeyPublic(prefix byte, label string) string {
+	digest := sha256.Sum256([]byte(label))
+	raw := make([]byte, 0, 35)
+	raw = append(raw, prefix)
+	raw = append(raw, digest[:]...)
+	var crc uint16
+	for _, b := range raw {
+		crc ^= uint16(b) << 8
+		for range 8 {
+			if crc&0x8000 != 0 {
+				crc = (crc << 1) ^ 0x1021
+			} else {
+				crc <<= 1
+			}
+		}
+	}
+	raw = append(raw, byte(crc), byte(crc>>8))
+	return base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
 }

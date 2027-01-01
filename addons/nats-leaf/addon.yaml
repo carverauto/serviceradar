@@ -5,7 +5,7 @@
 # in the per-architecture pushed-artifact bundle.
 id: nats-leaf
 name: NATS Leaf Server
-version: 0.1.0
+version: 0.1.1
 description: >-
   Managed edge NATS leaf server providing local JetStream buffering,
   desired-state mirrors, fenced HA lease storage, and mTLS upstream leaf

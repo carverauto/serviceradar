@@ -198,6 +198,51 @@ func TestParseAndValidateConfigRejections(t *testing.T) {
 			},
 			want: "less than lame_duck_duration",
 		},
+		{
+			name: "local_auth_file relative path rejected",
+			mutate: func(m map[string]any) {
+				m["local_auth_file"] = "etc/serviceradar/local-auth.conf"
+			},
+			want: "absolute path",
+		},
+		{
+			name: "local_auth_file parent traversal rejected",
+			mutate: func(m map[string]any) {
+				m["local_auth_file"] = "/etc/serviceradar/../nats/local-auth.conf"
+			},
+			want: "..",
+		},
+		{
+			name: "local_auth_file quote rejected",
+			mutate: func(m map[string]any) {
+				m["local_auth_file"] = `/etc/serviceradar/"local-auth.conf`
+			},
+			want: "quotes",
+		},
+		{
+			name: "local_auth_file newline rejected",
+			mutate: func(m map[string]any) {
+				m["local_auth_file"] = "/etc/serviceradar/local-auth.conf\n"
+			},
+			want: "control characters",
+		},
+		{
+			name: "local_auth_file mutually exclusive with direct_leaf_identities",
+			mutate: func(m map[string]any) {
+				m["local_auth_file"] = "/etc/serviceradar/managed-components/leaf-a/local-auth.conf"
+				m["direct_leaf_identities"] = []map[string]any{
+					{
+						"component_id": "collector-a",
+						"partition_id": "default",
+						"scope": map[string]any{
+							"publish":   []string{"events.>"},
+							"subscribe": []string{"_INBOX.>"},
+						},
+					},
+				}
+			},
+			want: "cannot both be set",
+		},
 	}
 
 	for _, tc := range cases {
@@ -347,6 +392,9 @@ func TestNeedsRestartClassification(t *testing.T) {
 		"store_dir":        func(m map[string]any) { m["store_dir"] = "/var/lib/serviceradar/addons/nats-leaf/js2" },
 		"jetstream_domain": func(m map[string]any) { m["jetstream_domain"] = "edge_site_beta" },
 		"max_file":         func(m map[string]any) { m["jetstream_max_file"] = "512MiB" },
+		"local_auth_file": func(m map[string]any) {
+			m["local_auth_file"] = "/etc/serviceradar/managed-components/leaf-a/local-auth.conf"
+		},
 	} {
 		m := baseValidConfigMap("/var/lib/serviceradar/addons/nats-leaf/jetstream", "127.0.0.1:4222", "127.0.0.1:8222")
 		mutate(m)
@@ -592,6 +640,79 @@ func TestFakeLauncherLifecycleAndHealthMapping(t *testing.T) {
 	events := string(eventsBytes)
 	if !strings.Contains(events, fmt.Sprintf("reload:%d", firstPID)) || !strings.Contains(events, fmt.Sprintf("signal:ldm=%d", firstPID)) {
 		t.Fatalf("expected reload and ldm signals in events: %s", events)
+	}
+}
+
+func TestRenderAndRuntimeLocalAuthFile(t *testing.T) {
+	tmp := t.TempDir()
+	authPath := filepath.Join(tmp, "local-auth.conf")
+	if err := os.WriteFile(authPath, []byte("accounts: { EDGE: { jetstream: enabled } }\n"), 0o640); err != nil {
+		t.Fatalf("write local-auth.conf: %v", err)
+	}
+
+	m := baseValidConfigMap("/var/lib/serviceradar/addons/nats-leaf/jetstream", "127.0.0.1:4222", "127.0.0.1:8222")
+	m["local_auth_file"] = authPath
+	m["direct_leaf_identities"] = []any{}
+	m["verify_and_map"] = false
+	m["local_tls"] = map[string]any{
+		"ca_file":   "/etc/example/root.pem",
+		"cert_file": "/etc/example/component.pem",
+		"key_file":  "/etc/example/component-key.pem",
+	}
+
+	cfg, err := parseAndValidateConfig(mustJSON(t, m))
+	if err != nil {
+		t.Fatalf("expected valid config with local_auth_file and empty direct_leaf_identities: %v", err)
+	}
+	rt := &runtimePaths{
+		LocalCAFile:   "/etc/example/root.pem",
+		LocalCertFile: "/etc/example/component.pem",
+		LocalKeyFile:  "/etc/example/component-key.pem",
+	}
+	rendered := renderConfig(cfg, rt)
+	wantInclude := fmt.Sprintf("include %s", strconv.Quote(authPath))
+	tlsEnd := strings.Index(rendered, "verify: true\n}\n")
+	includeIdx := strings.Index(rendered, wantInclude)
+	jsIdx := strings.Index(rendered, "\njetstream {\n")
+	if tlsEnd == -1 || includeIdx == -1 || jsIdx == -1 || includeIdx <= tlsEnd || includeIdx >= jsIdx {
+		t.Fatalf("expected %q right after tls block and before jetstream block:\n%s", wantInclude, rendered)
+	}
+
+	if err := validateLocalAuthFileRuntime(authPath); err != nil {
+		t.Fatalf("expected regular readable local_auth_file to pass: %v", err)
+	}
+	if err := validateLocalAuthFileRuntime(filepath.Join(tmp, "missing.conf")); err == nil {
+		t.Fatal("expected missing local_auth_file to fail")
+	}
+	if err := validateLocalAuthFileRuntime(tmp); err == nil {
+		t.Fatal("expected directory local_auth_file to fail")
+	}
+	linkPath := filepath.Join(tmp, "link-auth.conf")
+	if err := os.Symlink(authPath, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := validateLocalAuthFileRuntime(linkPath); err == nil {
+		t.Fatal("expected symlink local_auth_file to fail")
+	}
+
+	planRT, planFiles, err := buildRuntimePlan(filepath.Join(tmp, "stage"), cfg)
+	if err != nil {
+		t.Fatalf("buildRuntimePlan with local_auth_file: %v", err)
+	}
+	if planRT.LocalAuthFile != localAuthFileName {
+		t.Fatalf("expected staged include name %q, got %q", localAuthFileName, planRT.LocalAuthFile)
+	}
+	var stagedAuth, stagedConf bool
+	for _, f := range planFiles {
+		if f.name == localAuthFileName && strings.Contains(string(f.data), "EDGE") {
+			stagedAuth = true
+		}
+		if f.name == "nats-leaf.conf" && strings.Contains(string(f.data), `include "local-auth.conf"`) {
+			stagedConf = true
+		}
+	}
+	if !stagedAuth || !stagedConf {
+		t.Fatalf("expected local-auth.conf staged and referenced by nats-leaf.conf (auth=%t conf=%t)", stagedAuth, stagedConf)
 	}
 }
 

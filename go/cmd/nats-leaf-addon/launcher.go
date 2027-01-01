@@ -41,7 +41,7 @@ const (
 
 const (
 	addonID      = "nats-leaf"
-	addonVersion = "0.1.0"
+	addonVersion = "0.1.1"
 	capability   = "nats-leaf:v1"
 
 	defaultValidateTimeout = 10 * time.Second
@@ -172,6 +172,9 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 	if err := ensureStoreDir(cfg.StoreDir, l.opts.AllowedStoreRoots); err != nil {
 		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
 	}
+	if err := validateLocalAuthFileRuntime(cfg.LocalAuthFile); err != nil {
+		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
+	}
 
 	digest, err := cfg.canonicalDigest()
 	if err != nil {
@@ -208,7 +211,10 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 	}
 	defer func() { _ = os.RemoveAll(candidateDir) }()
 
-	candidateRT, candidateFiles := buildRuntimePlan(candidateDir, cfg)
+	candidateRT, candidateFiles, err := buildRuntimePlan(candidateDir, cfg)
+	if err != nil {
+		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
+	}
 	if err := materializeFiles(candidateDir, candidateFiles); err != nil {
 		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
 	}
@@ -220,7 +226,10 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 	running := l.isProcessAliveLocked()
 
 	if running && !needsRestart(l.activeCfg, cfg) {
-		activeRT, activeFiles := buildRuntimePlan(activeDir, cfg)
+		activeRT, activeFiles, err := buildRuntimePlan(activeDir, cfg)
+		if err != nil {
+			return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
+		}
 		if err := materializeFiles(activeDir, activeFiles); err != nil {
 			return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
 		}
@@ -255,7 +264,10 @@ func (l *Launcher) Configure(ctx context.Context, configJSON []byte) (addon.Conf
 		}
 	}
 
-	activeRT, activeFiles := buildRuntimePlan(activeDir, cfg)
+	activeRT, activeFiles, err := buildRuntimePlan(activeDir, cfg)
+	if err != nil {
+		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
+	}
 	if err := materializeFiles(activeDir, activeFiles); err != nil {
 		return addon.ConfigureResult{Accepted: false, Error: redactSecrets(err.Error(), secrets...)}, nil
 	}

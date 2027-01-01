@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -178,8 +179,14 @@ func assertManagedLeafInstalled(t *testing.T, f *managedCertificateFixture, stor
 			t.Fatal("unexpected root in served chain")
 		}
 		info, err := os.Stat(paths.KeyPath)
-		if err != nil || info.Mode().Perm() != 0400 {
+		// nats-leaf keys/bundles are 0440 owned by <nats|serviceradar>:serviceradar
+		// so both legacy serviceradar-nats and the serviceradar native add-on can read them.
+		if err != nil || info.Mode().Perm() != 0440 {
 			t.Fatalf("key permissions: %v", err)
+		}
+		bundleInfo, err := os.Stat(filepath.Join(filepath.Dir(paths.KeyPath), "component-bundle.pem"))
+		if err != nil || bundleInfo.Mode().Perm() != 0440 {
+			t.Fatalf("bundle permissions: %v", err)
 		}
 	}
 	if len(f.operations) != 1 || f.operations[0].unit != "serviceradar-nats.service" || f.operations[0].operation != "reload-or-restart" {
@@ -555,11 +562,140 @@ func TestManagedCertificatesInstallBMPIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != tc.unit || f.operations[0].operation != "restart" || f.operations[0].owner != "serviceradar" {
+			if !result.Activated || len(f.operations) != 1 || f.operations[0].unit != tc.unit || f.operations[0].operation != "restart" || f.operations[0].owner != managedCertificateServiceRadarOwner {
 				t.Fatalf("%s activation did not use its packaged service: %+v", tc.service, f.operations)
+			}
+			keyInfo, err := os.Stat(result.Files["client"].KeyPath)
+			if err != nil || keyInfo.Mode().Perm() != 0400 {
+				t.Fatalf("%s key permissions should remain 0400: %v", tc.service, err)
 			}
 		})
 	}
+}
+
+func TestManagedCertificateOwnerFallback(t *testing.T) {
+	srUser := &user.User{Uid: "1001", Username: managedCertificateServiceRadarOwner}
+	natsUser := &user.User{Uid: "1002", Username: "nats"}
+	srGroup := &user.Group{Gid: "2001", Name: managedCertificateServiceRadarOwner}
+	lookupGroup := func(name string) (*user.Group, error) {
+		if name != managedCertificateServiceRadarOwner {
+			return nil, user.UnknownGroupError(name)
+		}
+		return srGroup, nil
+	}
+
+	t.Run("nats user exists", func(t *testing.T) {
+		uid, gid, err := lookupManagedCertificateOwner("nats", func(name string) (*user.User, error) {
+			if name == "nats" {
+				return natsUser, nil
+			}
+			return nil, user.UnknownUserError(name)
+		}, lookupGroup)
+		if err != nil || uid != 1002 || gid != 2001 {
+			t.Fatalf("got uid=%d gid=%d err=%v, want 1002/2001", uid, gid, err)
+		}
+	})
+
+	t.Run("nats user missing falls back to serviceradar", func(t *testing.T) {
+		uid, gid, err := lookupManagedCertificateOwner("nats", func(name string) (*user.User, error) {
+			if name == managedCertificateServiceRadarOwner {
+				return srUser, nil
+			}
+			return nil, user.UnknownUserError(name)
+		}, lookupGroup)
+		if err != nil || uid != 1001 || gid != 2001 {
+			t.Fatalf("got uid=%d gid=%d err=%v, want 1001/2001", uid, gid, err)
+		}
+	})
+
+	t.Run("other unknown user fails closed", func(t *testing.T) {
+		_, _, err := lookupManagedCertificateOwner("other", func(name string) (*user.User, error) {
+			return nil, user.UnknownUserError(name)
+		}, lookupGroup)
+		if err == nil {
+			t.Fatal("expected error for unknown non-nats user")
+		}
+	})
+
+	t.Run("nats non-unknown error fails closed", func(t *testing.T) {
+		_, _, err := lookupManagedCertificateOwner("nats", func(string) (*user.User, error) {
+			return nil, errManagedServiceFailed
+		}, lookupGroup)
+		if !errors.Is(err, errManagedServiceFailed) {
+			t.Fatalf("got %v, want errManagedServiceFailed", err)
+		}
+	})
+}
+
+func TestActivateManagedCertificateServiceOptionalUnit(t *testing.T) {
+	leafAdapter, err := managedAdapter(managedServiceNATSLeaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectorAdapter, err := managedAdapter("log-collector")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("legacy active nats unit reloads and verifies active", func(t *testing.T) {
+		var calls []string
+		err := activateManagedCertificateService(context.Background(), func(_ context.Context, args ...string) error {
+			calls = append(calls, strings.Join(args, " "))
+			return nil
+		}, leafAdapter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"is-active --quiet -- serviceradar-nats.service",
+			"reload-or-restart -- serviceradar-nats.service",
+			"is-active --quiet -- serviceradar-nats.service",
+		}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("calls=%v, want %v", calls, want)
+		}
+	})
+
+	t.Run("native addon host without active nats unit skips reload", func(t *testing.T) {
+		var calls []string
+		err := activateManagedCertificateService(context.Background(), func(_ context.Context, args ...string) error {
+			calls = append(calls, strings.Join(args, " "))
+			return errManagedServiceFailed
+		}, leafAdapter)
+		if err != nil {
+			t.Fatalf("expected nil when optional serviceradar-nats.service is inactive/absent, got %v", err)
+		}
+		want := []string{"is-active --quiet -- serviceradar-nats.service"}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("calls=%v, want %v", calls, want)
+		}
+	})
+
+	t.Run("canceled context still fails optional unit check", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		err := activateManagedCertificateService(ctx, func(context.Context, ...string) error {
+			return ctx.Err()
+		}, leafAdapter)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("collector unit remains required", func(t *testing.T) {
+		var calls []string
+		err := activateManagedCertificateService(context.Background(), func(_ context.Context, args ...string) error {
+			calls = append(calls, strings.Join(args, " "))
+			return errManagedServiceFailed
+		}, collectorAdapter)
+		if !errors.Is(err, errManagedServiceFailed) {
+			t.Fatalf("got %v, want errManagedServiceFailed", err)
+		}
+		want := []string{"restart -- serviceradar-log-collector.service"}
+		if !slices.Equal(calls, want) {
+			t.Fatalf("calls=%v, want %v", calls, want)
+		}
+	})
 }
 
 // This owns the persisted privileged authority boundary; the real-broker suite

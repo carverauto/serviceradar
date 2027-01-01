@@ -280,6 +280,12 @@
       "$ref": "#/$defs/tlsConfig",
       "description": "mTLS settings for the upstream hub leafnode connection."
     },
+    "local_auth_file": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^/",
+      "description": "Optional absolute path to a host local-auth.conf file included after the tls block (mutually exclusive with direct_leaf_identities)."
+    },
     "direct_leaf_identities": {
       "type": "array",
       "items": {
@@ -297,6 +303,18 @@
     {
       "not": {
         "required": ["creds_content", "creds_file"]
+      }
+    },
+    {
+      "if": {
+        "required": ["local_auth_file"]
+      },
+      "then": {
+        "properties": {
+          "direct_leaf_identities": {
+            "maxItems": 0
+          }
+        }
       }
     }
   ]

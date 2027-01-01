@@ -26,6 +26,7 @@ import (
 type runtimePaths struct {
 	ConfigPath       string
 	CredsPath        string
+	LocalAuthFile    string
 	LocalCAFile      string
 	LocalCertFile    string
 	LocalKeyFile     string
@@ -61,6 +62,15 @@ func renderConfig(cfg *Config, rt *runtimePaths) string {
 			b.WriteString("  verify: true\n")
 		}
 		b.WriteString("}\n")
+	}
+
+	if includePath := rt.LocalAuthFile; includePath != "" {
+		// nats-server resolves include paths relative to the config file directory
+		// via filepath.Join(p.fp, it.val), even for absolute paths; buildRuntimePlan
+		// stages local-auth.conf beside nats-leaf.conf and sets rt.LocalAuthFile.
+		fmt.Fprintf(&b, "\ninclude %s\n", strconv.Quote(includePath))
+	} else if cfg.LocalAuthFile != "" {
+		fmt.Fprintf(&b, "\ninclude %s\n", strconv.Quote(cfg.LocalAuthFile))
 	}
 
 	if len(cfg.DirectLeafIdentities) > 0 {
