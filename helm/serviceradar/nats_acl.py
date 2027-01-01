@@ -32,9 +32,16 @@ RENDERINGS = {
 
 
 def render_static_users_configmap(values=None):
-    """The static-users ConfigMap's data, which core and the broker read."""
+    """The static-users ConfigMap's data, which core and the broker read.
+
+    Defaults to legacy_static so these suites keep exercising the static ACL
+    entries for every collector identity; pass collectors.enrollment.mode
+    explicitly to render enrolled mode.
+    """
+    effective = dict(values or {})
+    effective.setdefault("collectors.enrollment.mode", "legacy_static")
     config_map = render_document(
-        "templates/nats.yaml", values or {}, namespace="nats-test",
+        "templates/nats.yaml", effective, namespace="nats-test",
         kind="ConfigMap", name="serviceradar-nats-static-users",
     )
     return config_map["data"]

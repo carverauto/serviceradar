@@ -49,6 +49,7 @@ tests:
   - it: does not list the port twice when the operator already allows it
     set:
       networkPolicy.enabled: true
+      collectors.enrollment.mode: legacy_static
       networkPolicy.ingress.allowedPorts:
         - {protocol: TCP, port: 514}
     documentSelector: {path: metadata.name, value: serviceradar-egress}

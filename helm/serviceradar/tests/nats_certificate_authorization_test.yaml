@@ -6,8 +6,10 @@ templates:
 release:
   namespace: sr-nats-callout
 tests:
-  - it: does not install authorization callout by default
+  - it: does not install authorization callout when disabled
     template: templates/nats.yaml
+    set:
+      nats.certificateAuthorization.enabled: false
     documentSelector:
       path: kind
       value: StatefulSet
@@ -110,6 +112,8 @@ tests:
 
   - it: gives core no seeds while certificate authorization is off
     template: templates/core.yaml
+    set:
+      nats.certificateAuthorization.enabled: false
     documentSelector:
       path: kind
       value: Deployment
@@ -141,7 +145,7 @@ tests:
 
   # Core cannot inspect the chart or broker configuration, so the chart tells
   # it whether enforcement and the leafnodes listener were rendered.
-  - it: tells core enforcement and leaf listener are both off by default
+  - it: tells core enforcement is on and leaf listener is off by default
     template: templates/core.yaml
     documentSelector:
       path: kind
@@ -151,7 +155,7 @@ tests:
           path: spec.template.spec.containers[0].env
           content:
             name: SERVICERADAR_NATS_CERTIFICATE_AUTHORIZATION_ENABLED
-            value: "false"
+            value: "true"
       - contains:
           path: spec.template.spec.containers[0].env
           content:

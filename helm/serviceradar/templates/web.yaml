@@ -39,6 +39,17 @@
 {{- $controlPlaneIntegritySecretName := $controlPlaneIntegrity.existingSecret -}}
 {{- $controlPlaneIntegritySecretKey := default "integrity-token" $controlPlaneIntegrity.secretKey -}}
 {{- $archiveStorage := default (dict) $webNg.archiveStorage -}}
+{{- $collectorEnrollmentEnabled := eq "true" (include "serviceradar.collectorEnrollmentEnabled" .) -}}
+{{- $collectorEnrollmentTlsPort := int (include "serviceradar.collectorEnrollmentTlsPort" .) -}}
+{{- if $collectorEnrollmentEnabled -}}
+{{- $enrollmentReservedPorts := list 4000 (int $controlPlaneRuntimePort) 4003 (int (default 9090 $webNg.metricsPort)) 4369 9100 -}}
+{{- if $archiveStorage.enabled -}}
+{{- $enrollmentReservedPorts = append $enrollmentReservedPorts (int $archiveStorage.port) -}}
+{{- end -}}
+{{- if has $collectorEnrollmentTlsPort $enrollmentReservedPorts -}}
+{{- fail (printf "collectors.enrollment.tlsPort %d must be distinct from the other web-ng listeners" $collectorEnrollmentTlsPort) -}}
+{{- end -}}
+{{- end -}}
 {{- $archiveReader := default (dict) .Values.archiveReader -}}
 {{- if or (hasKey (default (dict) $webNg.extraEnv) "VMS_ARCHIVE_READER_CONFIG") (hasKey (default (dict) $webNg.extraEnvValueFrom) "VMS_ARCHIVE_READER_CONFIG") -}}
 {{- fail "VMS_ARCHIVE_READER_CONFIG must be configured through archiveReader" -}}
@@ -394,10 +405,15 @@ spec:
         - containerPort: {{ $archiveStorage.port }}
           name: archive-storage
         {{- end }}
+        {{- if $collectorEnrollmentEnabled }}
+        - containerPort: {{ $collectorEnrollmentTlsPort }}
+          name: collector-enroll
+        {{- end }}
         - containerPort: 9100
           name: dist
         env:
         {{- include "serviceradar.collectorAttestationPolicyEnv" . | nindent 8 }}
+        {{- include "serviceradar.collectorEnrollmentTlsEnv" . | nindent 8 }}
         {{- include "serviceradar.nvrRecoveryEnv" . | nindent 8 }}
         {{- include "serviceradar.nvrReadClientEnv" . | nindent 8 }}
         {{- include "serviceradar.starrocksAnalyticsEnv" . | nindent 8 }}
@@ -1037,6 +1053,7 @@ spec:
           readOnly: true
         {{- end }}
         {{- include "serviceradar.collectorAttestationPolicyVolumeMount" . | nindent 8 }}
+        {{- include "serviceradar.collectorEnrollmentIssuerVolumeMount" . | nindent 8 }}
         {{- include "serviceradar.webrtcIceVolumeMount" $webrtcIce | nindent 8 }}
         {{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
         - name: nats-creds
@@ -1174,6 +1191,7 @@ spec:
             path: shared-secret
       {{- end }}
       {{- include "serviceradar.collectorAttestationPolicyVolume" . | nindent 6 }}
+      {{- include "serviceradar.collectorEnrollmentIssuerVolume" . | nindent 6 }}
       {{- include "serviceradar.webrtcIceVolume" $webrtcIce | nindent 6 }}
       {{- if or .Values.natsCreds.platform .Values.natsCreds.autoGenerate }}
       - name: nats-creds
@@ -1231,6 +1249,11 @@ spec:
   - name: http
     port: 4000
     targetPort: http
+  {{- if $collectorEnrollmentEnabled }}
+  - name: collector-enroll
+    port: {{ $collectorEnrollmentTlsPort }}
+    targetPort: collector-enroll
+  {{- end }}
   - name: metrics
     port: {{ default 9090 $webNg.metricsPort }}
     targetPort: metrics

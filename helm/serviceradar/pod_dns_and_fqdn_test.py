@@ -38,6 +38,8 @@ POD_KINDS = {"Deployment", "StatefulSet", "Job", "CronJob", "DaemonSet", "Pod"}
 
 # Synthetic values enabling every gated workload in helm/serviceradar.
 ALL_GATED_OVERRIDES = {
+    "collectors.enrollment.mode": "legacy_static",
+    "nats.certificateAuthorization.enabled": False,
     "otelExporter.enabled": True,
     "archiveReader.enabled": True,
     "archiveReader.revision": "4",

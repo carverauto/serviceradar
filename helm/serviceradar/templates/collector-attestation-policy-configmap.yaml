@@ -41,7 +41,7 @@
 {{- $policy := dict
       "audience" (include "serviceradar.collectorEnrollmentAudience" .)
       "certificate_ttl" (include "serviceradar.collectorEnrollmentCertificateTtl" .)
-      "allowed_service_accounts" $allowed -}}
+      "bindings" $allowed -}}
 ---
 apiVersion: v1
 kind: ConfigMap

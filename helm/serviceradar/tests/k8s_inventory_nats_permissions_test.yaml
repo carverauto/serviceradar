@@ -3,6 +3,8 @@ templates:
   - templates/nats.yaml
 release:
   namespace: serviceradar-test
+set:
+  collectors.enrollment.mode: legacy_static
 tests:
   - it: limits the inventory identity to its subjects, stream, and reply inboxes
     template: templates/nats.yaml

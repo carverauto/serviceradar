@@ -52,6 +52,7 @@ tests:
     template: templates/nats.yaml
     set:
       nats.mqtt.enabled: true
+      nats.certificateAuthorization.enabled: false
     asserts:
       - failedTemplate:
           errorPattern: nats\.mqtt\.enabled=true requires nats\.certificateAuthorization\.enabled=true

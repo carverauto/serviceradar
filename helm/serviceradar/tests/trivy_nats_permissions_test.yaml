@@ -3,6 +3,8 @@ templates:
   - templates/nats.yaml
 release:
   namespace: serviceradar-test
+set:
+  collectors.enrollment.mode: legacy_static
 tests:
   - it: limits the Trivy identity to its report stream and reply inboxes
     template: templates/nats.yaml

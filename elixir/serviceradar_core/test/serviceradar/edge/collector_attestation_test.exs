@@ -157,6 +157,73 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
     assert {:ok, _} = :public_key.pkix_path_validation(ca_der, [ed_der], [])
   end
 
+  test "issues serverAuth EKU and Kubernetes DNS/IP SANs only for log_collector in kubernetes mode",
+       ctx do
+    now = DateTime.utc_now()
+    {csr, _} = generate_csr(ctx.dir, :ec_p256, "san-test")
+    {:ok, csr_info} = CollectorAttestation.verify_csr(csr)
+
+    assert {:ok, log_signed} =
+             CollectorAttestation.sign_csr_with_ca(
+               csr_info,
+               %{
+                 collector_type: :log_collector,
+                 deployment_mode: :kubernetes,
+                 instance_id: "pod-uid-log-001",
+                 namespace: "example-ns",
+                 ttl_hours: 24,
+                 now: now
+               },
+               ctx.ca_cert_pem,
+               ctx.ca_key_pem
+             )
+
+    log_exts = cert_extensions(log_signed.certificate_pem)
+    assert {1, 3, 6, 1, 5, 5, 7, 3, 2} in Map.fetch!(log_exts, {2, 5, 29, 37})
+    assert {1, 3, 6, 1, 5, 5, 7, 3, 1} in Map.fetch!(log_exts, {2, 5, 29, 37})
+
+    assert Map.fetch!(log_exts, {2, 5, 29, 17}) == [
+             {:dNSName, ~c"serviceradar-log-collector"},
+             {:dNSName, ~c"log-collector"},
+             {:dNSName, ~c"log-collector.serviceradar"},
+             {:dNSName, ~c"serviceradar-log-collector.example-ns.svc.cluster.local"},
+             {:dNSName, ~c"serviceradar-log-collector-tcp.example-ns.svc.cluster.local"},
+             {:dNSName, ~c"serviceradar-otlp.example-ns.svc.cluster.local"},
+             {:dNSName, ~c"localhost"},
+             {:iPAddress, <<127, 0, 0, 1>>}
+           ]
+
+    for collector_type <- [:flow_collector, :bmp, :trapd] do
+      assert {:ok, client_signed} =
+               CollectorAttestation.sign_csr_with_ca(
+                 csr_info,
+                 %{
+                   collector_type: collector_type,
+                   deployment_mode: :kubernetes,
+                   instance_id: "pod-uid-#{collector_type}-001",
+                   namespace: "example-ns",
+                   ttl_hours: 24,
+                   now: now
+                 },
+                 ctx.ca_cert_pem,
+                 ctx.ca_key_pem
+               )
+
+      exts = cert_extensions(client_signed.certificate_pem)
+      assert Map.fetch!(exts, {2, 5, 29, 37}) == [{1, 3, 6, 1, 5, 5, 7, 3, 2}]
+      refute Map.has_key?(exts, {2, 5, 29, 17})
+    end
+  end
+
+  defp cert_extensions(pem) do
+    [{:Certificate, der, :not_encrypted}] = :public_key.pem_decode(pem)
+    {:OTPCertificate, tbs, _, _} = :public_key.pkix_decode_cert(der, :otp)
+
+    tbs
+    |> elem(10)
+    |> Map.new(fn {:Extension, oid, _crit, value} -> {oid, value} end)
+  end
+
   test "clamps TTL hours and derives stable PKIX-safe component IDs" do
     assert CollectorAttestation.clamp_ttl_hours(nil) == 24
     assert CollectorAttestation.clamp_ttl_hours(0) == 1

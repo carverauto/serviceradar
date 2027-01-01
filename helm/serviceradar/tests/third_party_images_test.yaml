@@ -21,6 +21,7 @@ templates:
   - charts/dgraph/templates/backups/cronjob-inc.yaml
 set:
   global.imageTag: v1.0.0
+  collectors.enrollment.mode: legacy_static
   flowCollector.enabled: true
   faker.enabled: true
   webNg.pluginStorage.enabled: true
