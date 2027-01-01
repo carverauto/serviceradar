@@ -1542,6 +1542,11 @@ Sortable fields: `timestamp`, `usage_percent`, `gateway_id`, `device_id`,
 | `total_bytes` | Total memory in bytes |
 | `used_bytes` | Used memory in bytes |
 | `available_bytes` | Available memory in bytes |
+| `buffered_bytes` | Memory used for kernel buffers |
+| `cached_bytes` | Memory used for the page cache |
+| `free_bytes` | Unused physical memory |
+| `swap_used_bytes` | Swap space in use, when reported |
+| `swap_total_bytes` | Total swap capacity, when reported |
 
 Sortable fields: `timestamp`, `usage_percent`, `gateway_id`, `device_id`,
 `host_id`.
