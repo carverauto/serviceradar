@@ -859,6 +859,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   defp project_canonical_bgp_peer(event, join, now) do
     device_uid = join.device_uid || event.router_ip
+    vrf = ServiceRadar.Routing.BgpPrecedence.bmp_vrf(event.peer_distinguisher)
 
     _ =
       ServiceRadar.Routing.BgpPrecedence.project_bmp_session(
@@ -871,6 +872,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
           peer_bgp_id: event.peer_bgp_id,
           peer_type: event.peer_type,
           peer_distinguisher: event.peer_distinguisher,
+          vrf: vrf,
           state: event.state,
           reason: event.reason,
           connection_id: event.connection_id,
@@ -882,6 +884,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     _ =
       ServiceRadar.Routing.TelemetryPublisher.publish_bgp_sample(%{
         "device_uid" => device_uid,
+        "vrf" => vrf,
         "peer_ip" => event.peer_ip,
         "remote_asn" => event.peer_asn,
         "state" => if(event.state == "up", do: "established", else: event.state),

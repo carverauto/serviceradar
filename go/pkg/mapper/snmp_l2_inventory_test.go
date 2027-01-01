@@ -96,7 +96,7 @@ func TestExtractLAGMembersRespectsObservedOperAndLACPState(t *testing.T) {
 	assert.Equal(t, "ifStackTable", members[1].Source)
 
 	// Without observed oper/LACP state, defaults must be "unknown" rather than fabricated "up"/"selected".
-	unknownMembers := extractLAGMembersFromPDUs(ifNames, dot3ad, ifStack)
+	unknownMembers := extractLAGMembersWithState(ifNames, nil, nil, dot3ad, ifStack)
 	require.Len(t, unknownMembers, 2)
 	assert.Equal(t, "unknown", unknownMembers[0].OperState)
 	assert.Equal(t, "unknown", unknownMembers[0].LACPState)

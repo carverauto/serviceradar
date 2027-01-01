@@ -1442,9 +1442,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "oper_state",
         "pe_count",
         "mac_fdb_count",
-        "mac_fdb_limit"
+        "mac_fdb_limit",
+        "mac_fdb_utilization_pct"
       ],
-      numeric_fields: ["pe_count", "mac_fdb_count", "mac_fdb_limit"],
+      numeric_fields: ["pe_count", "mac_fdb_count", "mac_fdb_limit", "mac_fdb_utilization_pct"],
       exact_fields: ["device_uid", "service_type", "oper_state"],
       known_values: %{"service_type" => ["vpls", "vpws", "spbm", "vrf"]},
       downsample: false

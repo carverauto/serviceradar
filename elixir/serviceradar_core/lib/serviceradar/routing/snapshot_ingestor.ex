@@ -82,11 +82,12 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
                 local_ip: get_val(event, :local_ip),
                 remote_asn: get_val(event, :remote_asn),
                 state: get_val(event, :state),
-                prefixes_received: get_val(event, :prefixes_received) || 0,
-                prefixes_accepted: get_val(event, :prefixes_accepted) || 0,
-                prefixes_advertised: get_val(event, :prefixes_advertised) || 0,
-                updates_in: get_val(event, :updates_in) || 0,
-                updates_out: get_val(event, :updates_out) || 0,
+                prefixes_received: get_opt_int(event, :prefixes_received),
+                prefixes_accepted: get_opt_int(event, :prefixes_accepted),
+                prefixes_advertised: get_opt_int(event, :prefixes_advertised),
+                updates_in: get_opt_int(event, :updates_in),
+                updates_out: get_opt_int(event, :updates_out),
+                uptime_seconds: get_opt_int(event, :uptime_seconds),
                 source: "gnmi"
               }
             ]
@@ -178,12 +179,12 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
           admin_status: get_val(peer, :admin_status) || "enabled",
           source: get_val(peer, :source) || "snmp",
           address_families: get_map(peer, :address_families),
-          prefixes_received: get_int(peer, :prefixes_received, 0),
-          prefixes_accepted: get_int(peer, :prefixes_accepted, 0),
-          prefixes_advertised: get_int(peer, :prefixes_advertised, 0),
-          updates_in: get_int(peer, :updates_in, 0),
-          updates_out: get_int(peer, :updates_out, 0),
-          uptime_seconds: get_int(peer, :uptime_seconds, 0),
+          prefixes_received: get_opt_int(peer, :prefixes_received),
+          prefixes_accepted: get_opt_int(peer, :prefixes_accepted),
+          prefixes_advertised: get_opt_int(peer, :prefixes_advertised),
+          updates_in: get_opt_int(peer, :updates_in),
+          updates_out: get_opt_int(peer, :updates_out),
+          uptime_seconds: get_opt_int(peer, :uptime_seconds),
           last_error: get_val(peer, :last_error),
           last_transition_at: parse_timestamp(get_val(peer, :last_transition_at)),
           observed_at: observed_at,
@@ -196,24 +197,23 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       pub_opts = Keyword.take(opts, [:publish])
 
       Enum.each(normalized, fn peer ->
-        _ =
-          TelemetryPublisher.publish_bgp_sample(
-            %{
-              "device_uid" => peer.device_uid,
-              "vrf" => peer.vrf,
-              "peer_ip" => peer.peer_ip,
-              "remote_asn" => peer.remote_asn,
-              "state" => peer.state,
-              "source" => peer.source,
-              "prefixes_received" => peer.prefixes_received,
-              "prefixes_accepted" => peer.prefixes_accepted,
-              "prefixes_advertised" => peer.prefixes_advertised,
-              "updates_in" => peer.updates_in,
-              "updates_out" => peer.updates_out,
-              "observed_at" => DateTime.to_iso8601(observed_at)
-            },
-            pub_opts
-          )
+        sample =
+          %{
+            "device_uid" => peer.device_uid,
+            "vrf" => peer.vrf,
+            "peer_ip" => peer.peer_ip,
+            "remote_asn" => peer.remote_asn,
+            "state" => peer.state,
+            "source" => peer.source,
+            "observed_at" => DateTime.to_iso8601(observed_at)
+          }
+          |> maybe_put("prefixes_received", peer.prefixes_received)
+          |> maybe_put("prefixes_accepted", peer.prefixes_accepted)
+          |> maybe_put("prefixes_advertised", peer.prefixes_advertised)
+          |> maybe_put("updates_in", peer.updates_in)
+          |> maybe_put("updates_out", peer.updates_out)
+
+        _ = TelemetryPublisher.publish_bgp_sample(sample, pub_opts)
       end)
 
       :ok
@@ -234,7 +234,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
     )
     VALUES (
       gen_random_uuid(), $1, $2, $3, $4, $5,
-      $6, $7, $8, COALESCE($9::bigint, 0), $10, $11,
+      $6, $7, $8, CASE WHEN $8 IN ('up', 'full') THEN COALESCE($9::bigint, 0) ELSE 0 END, $10, $11,
       $12, $13, $14::jsonb, $15, $15
     )
     ON CONFLICT (device_uid, protocol, level_or_area, interface_name, neighbor_id) DO UPDATE SET
@@ -245,24 +245,24 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       uptime_seconds = CASE
         WHEN EXCLUDED.observed_at < platform.routing_igp_adjacencies.observed_at
           THEN platform.routing_igp_adjacencies.uptime_seconds
+        WHEN EXCLUDED.state NOT IN ('up', 'full')
+          THEN 0
         WHEN $9::bigint IS NOT NULL
           THEN $9::bigint
         WHEN EXCLUDED.state <> platform.routing_igp_adjacencies.state
           THEN 0
-        WHEN EXCLUDED.state IN ('up', 'full')
-          THEN GREATEST(
-            platform.routing_igp_adjacencies.uptime_seconds,
-            GREATEST(
-              0,
-              EXTRACT(EPOCH FROM (
-                EXCLUDED.observed_at - COALESCE(
-                  platform.routing_igp_adjacencies.last_transition_at,
-                  platform.routing_igp_adjacencies.inserted_at
-                )
-              ))::bigint
-            )
+        ELSE GREATEST(
+          platform.routing_igp_adjacencies.uptime_seconds,
+          GREATEST(
+            0,
+            EXTRACT(EPOCH FROM (
+              EXCLUDED.observed_at - COALESCE(
+                platform.routing_igp_adjacencies.last_transition_at,
+                platform.routing_igp_adjacencies.inserted_at
+              )
+            ))::bigint
           )
-        ELSE 0
+        )
       END,
       metric = COALESCE(EXCLUDED.metric, platform.routing_igp_adjacencies.metric),
       source = CASE WHEN EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at
@@ -288,7 +288,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       if neighbor_id == "" do
         {:cont, :ok}
       else
-        observed_uptime = get_opt_int(adj, :uptime_seconds)
+        observed_uptime =
+          if new_state in ["up", "full"], do: get_opt_int(adj, :uptime_seconds), else: 0
 
         params = [
           device_uid,
@@ -599,6 +600,9 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       _ -> %{}
     end
   end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, val), do: Map.put(map, key, val)
 
   defp get_opt_int(map, key) do
     case get_val(map, key) do

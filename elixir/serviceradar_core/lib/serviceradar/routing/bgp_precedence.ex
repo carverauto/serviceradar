@@ -80,6 +80,13 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     |> Enum.sort_by(&{&1.device_uid, &1.vrf, &1.peer_ip})
   end
 
+  @doc "Resolves the canonical VRF label from a BMP peer distinguisher."
+  @spec bmp_vrf(term(), String.t()) :: String.t()
+  def bmp_vrf(peer_distinguisher, fallback \\ "default")
+
+  def bmp_vrf(d, _fallback) when is_binary(d) and d not in ["", "0:0"], do: d
+  def bmp_vrf(_d, fallback), do: normalize_vrf(fallback)
+
   @doc """
   Projects a single BMP peer session observation into `platform.routing_bgp_peers`.
   """
@@ -89,11 +96,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     peer_ip = fetch(attrs, :peer_ip)
 
     if is_binary(device_uid) and device_uid != "" and is_binary(peer_ip) and peer_ip != "" do
-      vrf =
-        case fetch(attrs, :peer_distinguisher) do
-          d when is_binary(d) and d not in ["", "0:0"] -> d
-          _ -> fetch(attrs, :vrf) || "default"
-        end
+      vrf = bmp_vrf(fetch(attrs, :peer_distinguisher), fetch(attrs, :vrf) || "default")
 
       obs = %{
         device_uid: device_uid,
@@ -193,7 +196,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         s.id DESC
     ) ranked
     ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
-      #{on_conflict_set_sql()}
+      #{on_conflict_set_sql(:backfill)}
     """
 
     case repo.query(sql, [now]) do
@@ -227,12 +230,12 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     VALUES (
       gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7,
       $8, $9, $10, $11::jsonb,
-      $12, $13, $14,
-      $15, $16, $17,
+      COALESCE($12::bigint, 0), COALESCE($13::bigint, 0), COALESCE($14::bigint, 0),
+      COALESCE($15::bigint, 0), COALESCE($16::bigint, 0), COALESCE($17::bigint, 0),
       $18, $19, $20, $21::jsonb, $22, $22
     )
     ON CONFLICT (device_uid, vrf, peer_ip) DO UPDATE SET
-      #{on_conflict_set_sql()}
+      #{on_conflict_set_sql(:upsert)}
     """
 
     Enum.reduce_while(merged, {:ok, 0}, fn peer, {:ok, count} ->
@@ -268,12 +271,35 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
     end)
   end
 
-  defp on_conflict_set_sql do
+  defp on_conflict_set_sql(mode) do
     inc = rank_case_sql("EXCLUDED.source")
     cur = rank_case_sql("platform.routing_bgp_peers.source")
 
     winner =
       "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
+
+    counters_sql =
+      case mode do
+        :upsert ->
+          """
+          prefixes_received = #{counter_merge_sql(winner, "$12", "prefixes_received")},
+          prefixes_accepted = #{counter_merge_sql(winner, "$13", "prefixes_accepted")},
+          prefixes_advertised = #{counter_merge_sql(winner, "$14", "prefixes_advertised")},
+          updates_in = #{counter_merge_sql(winner, "$15", "updates_in")},
+          updates_out = #{counter_merge_sql(winner, "$16", "updates_out")},
+          uptime_seconds = #{counter_merge_sql(winner, "$17", "uptime_seconds")},
+          """
+
+        :backfill ->
+          """
+          prefixes_received = platform.routing_bgp_peers.prefixes_received,
+          prefixes_accepted = platform.routing_bgp_peers.prefixes_accepted,
+          prefixes_advertised = platform.routing_bgp_peers.prefixes_advertised,
+          updates_in = platform.routing_bgp_peers.updates_in,
+          updates_out = platform.routing_bgp_peers.updates_out,
+          uptime_seconds = platform.routing_bgp_peers.uptime_seconds,
+          """
+      end
 
     """
       local_ip = CASE WHEN #{winner}
@@ -300,24 +326,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       address_families = CASE WHEN #{winner}
         THEN CASE WHEN EXCLUDED.address_families = '{}'::jsonb THEN platform.routing_bgp_peers.address_families ELSE EXCLUDED.address_families END
         ELSE CASE WHEN platform.routing_bgp_peers.address_families = '{}'::jsonb THEN EXCLUDED.address_families ELSE platform.routing_bgp_peers.address_families END END,
-      prefixes_received = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.prefixes_received, 0)
-        ELSE platform.routing_bgp_peers.prefixes_received END,
-      prefixes_accepted = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.prefixes_accepted, 0)
-        ELSE platform.routing_bgp_peers.prefixes_accepted END,
-      prefixes_advertised = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.prefixes_advertised, 0)
-        ELSE platform.routing_bgp_peers.prefixes_advertised END,
-      updates_in = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.updates_in, 0)
-        ELSE platform.routing_bgp_peers.updates_in END,
-      updates_out = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.updates_out, 0)
-        ELSE platform.routing_bgp_peers.updates_out END,
-      uptime_seconds = CASE WHEN #{winner}
-        THEN GREATEST(EXCLUDED.uptime_seconds, 0)
-        ELSE platform.routing_bgp_peers.uptime_seconds END,
+      #{counters_sql}
       last_error = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.last_error, platform.routing_bgp_peers.last_error)
         ELSE platform.routing_bgp_peers.last_error END,
@@ -332,6 +341,13 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         ELSE EXCLUDED.metadata || platform.routing_bgp_peers.metadata END,
       updated_at = EXCLUDED.updated_at
     """
+  end
+
+  defp counter_merge_sql(winner, param, col) do
+    "CASE WHEN #{winner} " <>
+      "THEN CASE WHEN #{param}::bigint IS NOT NULL THEN GREATEST(#{param}::bigint, 0) ELSE platform.routing_bgp_peers.#{col} END " <>
+      "WHEN platform.routing_bgp_peers.#{col} = 0 AND #{param}::bigint IS NOT NULL THEN GREATEST(#{param}::bigint, 0) " <>
+      "ELSE platform.routing_bgp_peers.#{col} END"
   end
 
   defp rank_case_sql(col) do
@@ -350,11 +366,20 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
             do: loser.address_families,
             else: winner.address_families
           ),
+        prefixes_received: pick_measured(winner.prefixes_received, loser.prefixes_received),
+        prefixes_accepted: pick_measured(winner.prefixes_accepted, loser.prefixes_accepted),
+        prefixes_advertised: pick_measured(winner.prefixes_advertised, loser.prefixes_advertised),
+        updates_in: pick_measured(winner.updates_in, loser.updates_in),
+        updates_out: pick_measured(winner.updates_out, loser.updates_out),
+        uptime_seconds: pick_measured(winner.uptime_seconds, loser.uptime_seconds),
         last_error: winner.last_error || loser.last_error,
         last_transition_at: winner.last_transition_at || loser.last_transition_at,
         metadata: Map.merge(loser.metadata, winner.metadata)
     }
   end
+
+  defp pick_measured(nil, fallback), do: fallback
+  defp pick_measured(val, _fallback), do: val
 
   defp normalize_observation(obs) do
     %{
@@ -369,12 +394,12 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       admin_status: to_string(fetch(obs, :admin_status) || "enabled"),
       source: obs |> fetch(:source) |> normalize_source(),
       address_families: normalize_map(fetch(obs, :address_families)),
-      prefixes_received: to_int(fetch(obs, :prefixes_received)),
-      prefixes_accepted: to_int(fetch(obs, :prefixes_accepted)),
-      prefixes_advertised: to_int(fetch(obs, :prefixes_advertised)),
-      updates_in: to_int(fetch(obs, :updates_in)),
-      updates_out: to_int(fetch(obs, :updates_out)),
-      uptime_seconds: to_int(fetch(obs, :uptime_seconds)),
+      prefixes_received: to_opt_int(fetch(obs, :prefixes_received)),
+      prefixes_accepted: to_opt_int(fetch(obs, :prefixes_accepted)),
+      prefixes_advertised: to_opt_int(fetch(obs, :prefixes_advertised)),
+      updates_in: to_opt_int(fetch(obs, :updates_in)),
+      updates_out: to_opt_int(fetch(obs, :updates_out)),
+      uptime_seconds: to_opt_int(fetch(obs, :uptime_seconds)),
       last_error: fetch(obs, :last_error),
       last_transition_at: parse_timestamp(fetch(obs, :last_transition_at)),
       observed_at: parse_timestamp(fetch(obs, :observed_at)) || DateTime.utc_now(),
@@ -427,8 +452,8 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
 
   defp parse_timestamp(_), do: nil
 
-  defp to_int(val) when is_integer(val) and val >= 0, do: val
-  defp to_int(_), do: 0
+  defp to_opt_int(val) when is_integer(val) and val >= 0, do: val
+  defp to_opt_int(_), do: nil
 
   defp fetch(map, key) when is_map(map) do
     Map.get(map, key) || Map.get(map, Atom.to_string(key))

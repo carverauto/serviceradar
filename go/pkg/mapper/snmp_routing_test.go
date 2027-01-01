@@ -135,18 +135,34 @@ func TestParseOSPFCompositeIndexAndOSPFv3(t *testing.T) {
 
 func TestParseISISBFDAndL2VPNServices(t *testing.T) {
 	isis := parseISISAdjacenciesFromPDUs(
-		[]gosnmp.SnmpPDU{{Name: oidISISAdjState + ".1.1", Type: gosnmp.Integer, Value: 3}},
-		[]gosnmp.SnmpPDU{{Name: oidISISAdjNeighSysID + ".1.1", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x02}}},
-		[]gosnmp.SnmpPDU{{Name: oidISISAdjUsage + ".1.1", Type: gosnmp.Integer, Value: 2}},
-		[]gosnmp.SnmpPDU{{Name: oidISISAdjLastUpTime + ".1.1", Type: gosnmp.TimeTicks, Value: uint32(10000)}},
+		[]gosnmp.SnmpPDU{
+			{Name: oidISISAdjState + ".1.1", Type: gosnmp.Integer, Value: 3},
+			{Name: oidISISAdjState + ".1.2", Type: gosnmp.Integer, Value: 1},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidISISAdjNeighSysID + ".1.1", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x02}},
+			{Name: oidISISAdjNeighSysID + ".1.2", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x03}},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidISISAdjUsage + ".1.1", Type: gosnmp.Integer, Value: 2},
+			{Name: oidISISAdjUsage + ".1.2", Type: gosnmp.Integer, Value: 2},
+		},
+		[]gosnmp.SnmpPDU{
+			{Name: oidISISAdjLastUpTime + ".1.1", Type: gosnmp.TimeTicks, Value: uint32(10000)},
+			{Name: oidISISAdjLastUpTime + ".1.2", Type: gosnmp.TimeTicks, Value: uint32(10000)},
+		},
 		70000,
 	)
-	require.Len(t, isis, 1)
+	require.Len(t, isis, 2)
 	assert.Equal(t, "isis", isis[0].Protocol)
 	assert.Equal(t, "L2", isis[0].LevelOrArea)
 	assert.Equal(t, "up", isis[0].State)
 	require.NotNil(t, isis[0].UptimeSeconds)
 	assert.Equal(t, int64(600), *isis[0].UptimeSeconds)
+
+	assert.Equal(t, "down", isis[1].State)
+	require.NotNil(t, isis[1].UptimeSeconds)
+	assert.Equal(t, int64(0), *isis[1].UptimeSeconds)
 
 	bfd := parseBFDSessionsFromPDUs(
 		[]gosnmp.SnmpPDU{

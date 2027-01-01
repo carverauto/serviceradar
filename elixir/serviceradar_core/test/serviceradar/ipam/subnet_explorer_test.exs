@@ -119,6 +119,59 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
     assert routing_sql =~ "platform.routing_igp_adjacencies"
   end
 
+  test "excludes IPv4 network and broadcast addresses across interfaces, ARP, and routing while preserving /31, /32, and IPv6" do
+    {:ok, slash30} =
+      SubnetExplorer.classify_subnet(
+        "192.0.2.0/30",
+        [
+          %{device_uid: "sr:gw-1", if_name: "Eth1", ip_address: "192.0.2.0"},
+          %{device_uid: "sr:gw-1", if_name: "Eth1", ip_address: "192.0.2.1"},
+          %{device_uid: "sr:gw-1", if_name: "Eth1", ip_address: "192.0.2.3"}
+        ],
+        [
+          %{device_uid: "sr:gw-1", ip_address: "192.0.2.0", mac_address: "02:00:5e:00:00:00"},
+          %{device_uid: "sr:gw-1", ip_address: "192.0.2.3", mac_address: "ff:ff:ff:ff:ff:ff"}
+        ],
+        [],
+        [
+          %{protocol: "bgp", device_uid: "sr:gw-1", peer_ip: "192.0.2.3", state: "established"}
+        ]
+      )
+
+    assert slash30.usable_hosts == 2
+    assert slash30.interface_count == 1
+    assert slash30.arp_count == 0
+    assert slash30.routing_count == 0
+    assert slash30.observed_count == 1
+    assert slash30.utilization_pct == 50.0
+
+    {:ok, slash31} =
+      SubnetExplorer.classify_subnet(
+        "192.0.2.0/31",
+        [%{device_uid: "sr:gw-1", if_name: "Eth1", ip_address: "192.0.2.0"}],
+        [%{device_uid: "sr:gw-1", ip_address: "192.0.2.1", mac_address: "02:00:5e:00:00:01"}],
+        [],
+        []
+      )
+
+    assert slash31.usable_hosts == 2
+    assert slash31.observed_count == 2
+    assert slash31.utilization_pct == 100.0
+
+    {:ok, slash32} =
+      SubnetExplorer.classify_subnet(
+        "192.0.2.9/32",
+        [%{device_uid: "sr:gw-1", if_name: "Lo0", ip_address: "192.0.2.9"}],
+        [],
+        [],
+        []
+      )
+
+    assert slash32.usable_hosts == 1
+    assert slash32.observed_count == 1
+    assert slash32.utilization_pct == 100.0
+  end
+
   test "rejects invalid CIDRs" do
     assert {:error, :invalid_cidr} = SubnetExplorer.calculate_cidr("not-a-cidr")
     assert {:error, :invalid_cidr} = SubnetExplorer.calculate_cidr("192.0.2.1/33")

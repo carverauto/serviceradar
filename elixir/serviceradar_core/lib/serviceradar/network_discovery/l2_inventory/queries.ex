@@ -24,17 +24,12 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
   @doc """
   Groups per-device VLAN rows into a fleet VLAN matrix, flagging
   `name_variation: true` whenever the same `vlan_id` carries more than one
-  distinct non-empty name across switches.
-
-  Supply distinct learned MAC counts by VLAN or FDB rows to count a MAC
-  seen on multiple switches only once per VLAN. Missing VLANs count as zero.
-  Without either source, the largest per-switch count is a lower bound.
+  distinct non-empty name across switches, and attaching distinct fleet-wide
+  learned MAC counts from `distinct_counts` (missing VLANs count as zero).
   """
-  @spec build_vlan_matrix([map()], map() | [map()] | nil) :: [map()]
-  def build_vlan_matrix(vlan_rows, distinct_source \\ nil) when is_list(vlan_rows) do
-    has_distinct_source? = is_map(distinct_source) or is_list(distinct_source)
-    distinct_counts = normalize_distinct_mac_counts(distinct_source)
-
+  @spec build_vlan_matrix([map()], %{optional(integer()) => non_neg_integer()}) :: [map()]
+  def build_vlan_matrix(vlan_rows, distinct_counts)
+      when is_list(vlan_rows) and is_map(distinct_counts) do
     vlan_rows
     |> Enum.group_by(& &1.vlan_id)
     |> Enum.sort_by(fn {vlan_id, _} -> vlan_id end)
@@ -46,22 +41,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
         |> Enum.uniq()
         |> Enum.sort()
 
-      unique_macs =
-        if has_distinct_source? do
-          Map.get(distinct_counts, vlan_id, 0)
-        else
-          entries
-          |> Enum.map(&(&1.unique_mac_count || 0))
-          |> Enum.max(fn -> 0 end)
-        end
-
       %{
         vlan_id: vlan_id,
         names: names,
         name: List.first(names) || "VLAN #{vlan_id}",
         name_variation: length(names) > 1,
         switch_count: entries |> Enum.map(& &1.device_uid) |> Enum.uniq() |> length(),
-        unique_mac_count: unique_macs,
+        unique_mac_count: Map.get(distinct_counts, vlan_id, 0),
         switches:
           entries
           |> Enum.sort_by(& &1.device_uid)
@@ -269,33 +255,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2Inventory.Queries do
     zeros = Map.new(vlan_ids, &{&1, 0})
     Map.merge(zeros, query |> repo.all() |> Map.new())
   end
-
-  defp normalize_distinct_mac_counts(map) when is_map(map), do: map
-
-  defp normalize_distinct_mac_counts(fdb_rows) when is_list(fdb_rows) do
-    fdb_rows
-    |> Enum.filter(&learned_fdb_row?/1)
-    |> Enum.group_by(&(&1[:vlan_id] || &1["vlan_id"]))
-    |> Map.new(fn {vlan_id, rows} ->
-      count =
-        rows
-        |> Enum.map(&Mac.canonicalize(&1[:mac_address] || &1["mac_address"]))
-        |> Enum.reject(&(&1 == ""))
-        |> Enum.uniq()
-        |> length()
-
-      {vlan_id, count}
-    end)
-  end
-
-  defp normalize_distinct_mac_counts(_), do: %{}
-
-  defp learned_fdb_row?(row) when is_map(row) do
-    status = row[:entry_status] || row["entry_status"] || ""
-    status |> to_string() |> String.trim() |> String.downcase() == "learned"
-  end
-
-  defp learned_fdb_row?(_), do: false
 
   defp vlan_to_map(v) do
     %{

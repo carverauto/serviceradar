@@ -194,6 +194,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     bfd = Catalog.entity("bfd_sessions")
     assert "admindown" in bfd.known_values["state"]
     refute "adminDown" in bfd.known_values["state"]
+
+    l2vpn = Catalog.entity("l2vpn_services")
+    assert "mac_fdb_utilization_pct" in l2vpn.filter_fields
+    assert "mac_fdb_utilization_pct" in l2vpn.numeric_fields
   end
 
   test "SubnetExplorerLive pagination preserves q and cidr query parameters" do

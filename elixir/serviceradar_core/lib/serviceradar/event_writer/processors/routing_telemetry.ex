@@ -383,15 +383,25 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
       "state" => state
     }
 
-    metrics = [
-      {"routing.bgp.prefixes_received", to_float(fetch(payload, :prefixes_received)), "1", false},
-      {"routing.bgp.prefixes_accepted", to_float(fetch(payload, :prefixes_accepted)), "1", false},
-      {"routing.bgp.prefixes_advertised", to_float(fetch(payload, :prefixes_advertised)), "1",
-       false},
-      {"routing.bgp.updates_in", to_float(fetch(payload, :updates_in)), "1", true},
-      {"routing.bgp.updates_out", to_float(fetch(payload, :updates_out)), "1", true},
-      {"routing.bgp.session_up", if(state == "established", do: 1.0, else: 0.0), "1", false}
-    ]
+    optional_metrics =
+      [
+        {"routing.bgp.prefixes_received", fetch(payload, :prefixes_received), "1", false},
+        {"routing.bgp.prefixes_accepted", fetch(payload, :prefixes_accepted), "1", false},
+        {"routing.bgp.prefixes_advertised", fetch(payload, :prefixes_advertised), "1", false},
+        {"routing.bgp.updates_in", fetch(payload, :updates_in), "1", true},
+        {"routing.bgp.updates_out", fetch(payload, :updates_out), "1", true}
+      ]
+      |> Enum.flat_map(fn
+        {name, val, unit, is_delta} when is_integer(val) or is_float(val) ->
+          [{name, val * 1.0, unit, is_delta}]
+
+        _ ->
+          []
+      end)
+
+    metrics =
+      optional_metrics ++
+        [{"routing.bgp.session_up", if(state == "established", do: 1.0, else: 0.0), "1", false}]
 
     Enum.map(metrics, fn {name, val, unit, is_delta} ->
       metric_row(device_uid, name, "routing_bgp", val, unit, is_delta, tags, observed_at)
@@ -696,10 +706,6 @@ defmodule ServiceRadar.EventWriter.Processors.RoutingTelemetry do
   end
 
   defp parse_timestamp(_), do: nil
-
-  defp to_float(v) when is_integer(v), do: v * 1.0
-  defp to_float(v) when is_float(v), do: v
-  defp to_float(_), do: 0.0
 
   defp fetch(map, key) when is_map(map) do
     case Map.fetch(map, key) do

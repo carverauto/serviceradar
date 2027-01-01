@@ -447,17 +447,9 @@ func parseDot3adPortIndexFromBase(oid, base string) (int32, bool) {
 	return int32(ifIdx), true
 }
 
-// extractLAGMembersFromPDUs resolves LAG membership from IEEE8023-LAG-MIB
+// extractLAGMembersWithState resolves LAG membership from IEEE8023-LAG-MIB
 // (preferred) and IF-MIB::ifStackTable PDUs, using observed interface oper
 // status and LACP actor state rather than inventing "up"/"selected".
-func extractLAGMembersFromPDUs(
-	ifNames map[int32]string,
-	dot3adPDUs []gosnmp.SnmpPDU,
-	ifStackPDUs []gosnmp.SnmpPDU,
-) []LAGMemberEntry {
-	return extractLAGMembersWithState(ifNames, nil, nil, dot3adPDUs, ifStackPDUs)
-}
-
 func extractLAGMembersWithState(
 	ifNames map[int32]string,
 	ifOperStates map[int32]string,

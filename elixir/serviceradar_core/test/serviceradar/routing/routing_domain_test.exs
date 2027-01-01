@@ -3,7 +3,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
   alias ServiceRadar.EventWriter.Config.Streams
   alias ServiceRadar.EventWriter.Processors.RoutingTelemetry
+  alias ServiceRadar.EventWriter.RoutingTelemetryConsumer
   alias ServiceRadar.Gnmi.Presets
+  alias ServiceRadar.Routing.BgpPeer
   alias ServiceRadar.Routing.BgpPrecedence
   alias ServiceRadar.Routing.Queries
   alias ServiceRadar.Routing.SnapshotIngestor
@@ -15,7 +17,17 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         send(pid, {:sql_query, sql, params})
       end
 
-      {:ok, %{num_rows: 1, rows: [], columns: []}}
+      case Process.get(:fake_routing_query_fn) do
+        fun when is_function(fun, 2) -> fun.(sql, params)
+        _ -> {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end
+    end
+
+    def all(query) do
+      case Process.get(:fake_routing_all_fn) do
+        fun when is_function(fun, 1) -> fun.(query)
+        _ -> []
+      end
     end
   end
 
@@ -246,10 +258,12 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert result.backend == :starrocks
       assert result.flap_summary.flaps_1h == 3
       assert result.flap_summary.is_flapping == true
-      assert result.metrics_written == 8
+      assert result.metrics_written == 5
       assert result.events_written == 1
 
       assert_receive {:starrocks_load, :metrics, metric_rows}
+      refute Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.updates_out"))
+      refute Enum.any?(metric_rows, &(&1.metric_name == "routing.bgp.prefixes_advertised"))
       # The default StarRocks primary key budget is 128 bytes across all three columns.
       assert Enum.all?(metric_rows, fn row ->
                8 + byte_size(row.gateway_id) + byte_size(row.series_key) + 2 <= 128
@@ -429,8 +443,179 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert_receive {:sql_query, _prior_sql, ["sr:edge-1"]}
       assert_receive {:sql_query, igp_sql, igp_params}
       assert igp_sql =~ "EXTRACT(EPOCH FROM"
+      assert igp_sql =~ "WHEN EXCLUDED.state NOT IN ('up', 'full')"
       assert Enum.at(igp_params, 8) == nil
       assert Enum.at(igp_params, 11) == now
+
+      # Non-operational IGP state must force uptime_seconds to 0 even if supplied > 0
+      assert :ok =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   "device_uid" => "sr:edge-1",
+                   "observed_at" => DateTime.to_iso8601(now),
+                   "igp_adjacencies" => [
+                     %{
+                       "protocol" => "isis",
+                       "level_or_area" => "L2",
+                       "interface_name" => "Ethernet1/1",
+                       "neighbor_id" => "02:00:5e:00:00:02",
+                       "state" => "down",
+                       "uptime_seconds" => 600
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn _, _, _ -> :ok end
+               )
+
+      assert_receive {:sql_query, _prior_sql2, ["sr:edge-1"]}
+      assert_receive {:sql_query, _down_sql, down_params}
+      assert Enum.at(down_params, 7) == "down"
+      assert Enum.at(down_params, 8) == 0
+    end
+
+    test "state-only gNMI/BMP updates omit absent counters and list_bgp_peers + sparklines isolate VRFs and surface gNMI metrics" do
+      Process.put(:fake_routing_repo_pid, self())
+      parent = self()
+      now = ~U[2026-12-31 12:00:00Z]
+
+      # State-only gNMI BGP event must not fabricate zero counters on upsert or JetStream publication
+      assert :ok =
+               SnapshotIngestor.ingest_gnmi_event(
+                 %{
+                   event_kind: "bgp_session_state",
+                   device_uid: "sr:edge-1",
+                   vrf: "64500:10",
+                   peer_ip: "198.51.100.2",
+                   state: "ESTABLISHED",
+                   observed_at: now
+                 },
+                 repo: FakeRepo,
+                 publish: fn _subject, body, _opts ->
+                   send(parent, {:gnmi_bgp_sample, Jason.decode!(body)})
+                   :ok
+                 end
+               )
+
+      assert_receive {:sql_query, _sql, upsert_params}
+      assert Enum.at(upsert_params, 11) == nil
+      assert Enum.at(upsert_params, 14) == nil
+
+      assert_receive {:gnmi_bgp_sample, sample}
+      assert sample["vrf"] == "64500:10"
+      refute Map.has_key?(sample, "prefixes_received")
+      refute Map.has_key?(sample, "updates_in")
+
+      # Processing state-only BMP sample emits only routing.bgp.session_up with canonical VRF
+      assert BgpPrecedence.bmp_vrf("64500:10") == "64500:10"
+      assert BgpPrecedence.bmp_vrf("0:0") == "default"
+
+      {:ok, bmp_res} =
+        RoutingTelemetry.process_message(
+          %{
+            "event_type" => "bgp_peer_sample",
+            "device_uid" => "sr:edge-1",
+            "vrf" => "64500:10",
+            "peer_ip" => "198.51.100.2",
+            "state" => "established",
+            "source" => "bmp",
+            "observed_at" => now
+          },
+          backend: :cnpg,
+          insert_cnpg_metrics: fn rows ->
+            send(parent, {:bmp_metric_rows, rows})
+            {:ok, length(rows)}
+          end,
+          insert_cnpg_events: fn _ -> {:ok, 0} end
+        )
+
+      assert bmp_res.metrics_written == 1
+      assert_receive {:bmp_metric_rows, [%{metric_name: "routing.bgp.session_up", tags: %{"vrf" => "64500:10"}}]}
+
+      # list_bgp_peers enriches state-only peers with latest measured gNMI prefix/update/AFI counters per VRF
+      Process.put(:fake_routing_all_fn, fn _query ->
+        [
+          %BgpPeer{
+            id: Ecto.UUID.generate(),
+            device_uid: "sr:edge-1",
+            vrf: "64500:10",
+            peer_ip: "198.51.100.2",
+            state: "established",
+            admin_status: "enabled",
+            source: "gnmi",
+            address_families: %{},
+            prefixes_received: 0,
+            prefixes_accepted: 0,
+            prefixes_advertised: 0,
+            updates_in: 0,
+            updates_out: 0,
+            uptime_seconds: 0,
+            observed_at: now,
+            metadata: %{}
+          }
+        ]
+      end)
+
+      Process.put(:fake_routing_query_fn, fn sql, _params ->
+        cond do
+          sql =~ "gnmi.routing.bgp.prefixes_received" ->
+            {:ok,
+             %{
+               rows: [
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "IPV4_UNICAST", "gnmi.routing.bgp.prefixes_received", 420.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "IPV4_UNICAST", "gnmi.routing.bgp.prefixes_sent", 120.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "", "gnmi.routing.bgp.updates_received", 85.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "", "gnmi.routing.bgp.updates_sent", 30.0]
+               ]
+             }}
+
+          sql =~ "routing.bgp.updates_in" ->
+            {:ok,
+             %{
+               rows: [
+                 ["sr:edge-1", "64500:10", "198.51.100.2", 10.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", 20.0],
+                 ["sr:edge-1", "64500:20", "198.51.100.2", 99.0]
+               ]
+             }}
+
+          true ->
+            {:ok, %{num_rows: 1, rows: [], columns: []}}
+        end
+      end)
+
+      [peer] = Queries.list_bgp_peers(%{}, repo: FakeRepo, telemetry_backend: :cnpg)
+      assert peer.prefixes_received == 420
+      assert peer.prefixes_advertised == 120
+      assert peer.updates_in == 85
+      assert peer.updates_out == 30
+      assert peer.address_families == %{"IPV4_UNICAST" => %{"received" => 420, "sent" => 120}}
+
+      sparklines = Queries.bgp_update_sparklines([peer], repo: FakeRepo, telemetry_backend: :cnpg)
+      assert Map.get(sparklines, {"sr:edge-1", "64500:10", "198.51.100.2"}) == [10.0, 20.0]
+      assert Map.get(sparklines, {"sr:edge-1", "64500:20", "198.51.100.2"}) == [99.0]
+    end
+
+    test "RoutingTelemetryConsumer ignores stale pull timeouts and clears active timer on matching timeout" do
+      active_id = make_ref()
+      stale_id = make_ref()
+
+      state = %RoutingTelemetryConsumer{
+        connected: true,
+        pull_inflight: 64,
+        pull_id: active_id
+      }
+
+      assert {:noreply, ^state} =
+               RoutingTelemetryConsumer.handle_info({:pull_timeout, stale_id}, state)
+
+      assert {:noreply, next} =
+               RoutingTelemetryConsumer.handle_info({:pull_timeout, active_id}, state)
+
+      assert next.pull_inflight == 0
+      assert next.pull_id == nil
+      assert is_reference(next.timer_ref)
+      Process.cancel_timer(next.timer_ref)
     end
 
     test "SyncStatusProjector routes gNMI 4001 BGP transition events to SnapshotIngestor" do

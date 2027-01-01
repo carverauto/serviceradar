@@ -92,7 +92,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         interface_rows
         |> Enum.filter(fn row ->
           ip = row[:ip_address] || row["ip_address"]
-          is_binary(ip) and ip_in_cidr?(ip, info.cidr) and not network_address_only?(ip, info)
+          usable_host_address?(ip, info)
         end)
         |> Enum.uniq_by(
           &{&1[:device_uid] || &1["device_uid"], &1[:if_name] || &1["if_name"],
@@ -111,7 +111,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       in_arp =
         Enum.filter(arp_rows, fn row ->
           ip = row[:ip_address] || row["ip_address"]
-          is_binary(ip) and ip_in_cidr?(ip, info.cidr)
+          usable_host_address?(ip, info)
         end)
 
       arp_only_hosts =
@@ -147,7 +147,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
         routing_rows
         |> Enum.filter(fn row ->
           ip = row[:peer_ip] || row["peer_ip"] || row[:neighbor_ip] || row["neighbor_ip"]
-          is_binary(ip) and ip_in_cidr?(ip, info.cidr)
+          usable_host_address?(ip, info)
         end)
         |> Enum.uniq_by(
           &{&1[:protocol] || &1["protocol"], &1[:device_uid] || &1["device_uid"],
@@ -472,10 +472,19 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
     end)
   end
 
-  defp network_address_only?(ip, %{family: 4, prefix_len: len, network_address: net})
-       when len < 31, do: ip == net
+  defp usable_host_address?(ip, %{
+         family: 4,
+         prefix_len: len,
+         network_address: net,
+         broadcast_address: bcast,
+         cidr: cidr
+       })
+       when is_binary(ip) and len < 31 do
+    ip != net and ip != bcast and ip_in_cidr?(ip, cidr)
+  end
 
-  defp network_address_only?(_ip, _info), do: false
+  defp usable_host_address?(ip, %{cidr: cidr}) when is_binary(ip), do: ip_in_cidr?(ip, cidr)
+  defp usable_host_address?(_ip, _info), do: false
 
   defp rows_to_maps(%{columns: cols, rows: rows}) do
     Enum.map(rows, fn row ->

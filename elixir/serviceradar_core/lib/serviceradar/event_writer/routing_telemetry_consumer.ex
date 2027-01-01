@@ -36,6 +36,8 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
     :monitor,
     :pull_subject,
     :sub_sid,
+    :timer_ref,
+    :pull_id,
     connected: false,
     connect_failures: 0,
     pull_inflight: 0
@@ -66,6 +68,8 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
 
   @impl true
   def handle_info(:connect, state) do
+    state = cancel_timer(state)
+
     case ConsumerSetup.open(state.nats) do
       {:ok, conn, monitor} ->
         case ensure_stream_and_consumer(conn) do
@@ -83,7 +87,8 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
                 sub_sid: sid,
                 connected: true,
                 connect_failures: 0,
-                pull_inflight: 0
+                pull_inflight: 0,
+                pull_id: nil
             }
 
             send(self(), :pull)
@@ -100,13 +105,23 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
   end
 
   def handle_info(:pull, %{connected: true, pull_inflight: 0} = state) do
+    state = cancel_timer(state)
     request = Jason.encode!(%{batch: @pull_batch_size, expires: @pull_expires_ns})
     subject = "$JS.API.CONSUMER.MSG.NEXT.#{@stream_name}.#{@durable_name}"
 
     case Gnat.pub(state.conn, subject, request, reply_to: state.pull_subject) do
       :ok ->
-        Process.send_after(self(), :pull_timeout, div(@pull_expires_ns, 1_000_000) + 500)
-        {:noreply, %{state | pull_inflight: @pull_batch_size}}
+        pull_id = make_ref()
+
+        timer_ref =
+          Process.send_after(
+            self(),
+            {:pull_timeout, pull_id},
+            div(@pull_expires_ns, 1_000_000) + 500
+          )
+
+        {:noreply,
+         %{state | pull_inflight: @pull_batch_size, pull_id: pull_id, timer_ref: timer_ref}}
 
       {:error, reason} ->
         cleanup_connection(state.conn, state.monitor)
@@ -116,16 +131,12 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
 
   def handle_info(:pull, state), do: {:noreply, state}
 
-  def handle_info(:pull_timeout, %{connected: true} = state) do
-    if state.pull_inflight > 0 do
-      Process.send_after(self(), :pull, @idle_poll_ms)
-      {:noreply, %{state | pull_inflight: 0}}
-    else
-      {:noreply, state}
-    end
+  def handle_info({:pull_timeout, pull_id}, %{connected: true, pull_id: pull_id} = state) do
+    timer_ref = Process.send_after(self(), :pull, @idle_poll_ms)
+    {:noreply, %{state | pull_inflight: 0, pull_id: nil, timer_ref: timer_ref}}
   end
 
-  def handle_info(:pull_timeout, state), do: {:noreply, state}
+  def handle_info({:pull_timeout, _stale_pull_id}, state), do: {:noreply, state}
 
   def handle_info({:msg, %{body: body, reply_to: reply_to}}, %{connected: true} = state) do
     if is_binary(body) and byte_size(body) > 0 do
@@ -140,11 +151,21 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
     end
 
     remaining = max(state.pull_inflight - 1, 0)
-    if remaining == 0, do: send(self(), :pull)
-    {:noreply, %{state | pull_inflight: remaining}}
+
+    next =
+      if remaining == 0 do
+        cleared = cancel_timer(%{state | pull_inflight: 0, pull_id: nil})
+        send(self(), :pull)
+        cleared
+      else
+        %{state | pull_inflight: remaining}
+      end
+
+    {:noreply, next}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{monitor: ref} = state) do
+    state = cancel_timer(state)
     {:noreply, schedule_reconnect(%{state | connected: false, conn: nil, monitor: nil}, reason)}
   end
 
@@ -152,6 +173,7 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
 
   @impl true
   def terminate(_reason, state) do
+    _ = cancel_timer(state)
     cleanup_connection(state.conn, state.monitor)
     :ok
   end
@@ -216,6 +238,7 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
   defp ack(_conn, _reply_to, _signal), do: :ok
 
   defp schedule_reconnect(state, reason) do
+    state = cancel_timer(state)
     failures = state.connect_failures + 1
     delay = min(1_000 * failures, 30_000)
 
@@ -223,9 +246,24 @@ defmodule ServiceRadar.EventWriter.RoutingTelemetryConsumer do
       "RoutingTelemetryConsumer connection failed: #{inspect(reason)}, retrying in #{delay}ms"
     )
 
-    Process.send_after(self(), :connect, delay)
-    %{state | connected: false, connect_failures: failures, pull_inflight: 0}
+    timer_ref = Process.send_after(self(), :connect, delay)
+
+    %{
+      state
+      | connected: false,
+        connect_failures: failures,
+        pull_inflight: 0,
+        pull_id: nil,
+        timer_ref: timer_ref
+    }
   end
+
+  defp cancel_timer(%{timer_ref: ref} = state) when is_reference(ref) do
+    Process.cancel_timer(ref, async: true, info: false)
+    %{state | timer_ref: nil}
+  end
+
+  defp cancel_timer(state), do: %{state | timer_ref: nil}
 
   defp cleanup_connection(nil, _monitor), do: :ok
 

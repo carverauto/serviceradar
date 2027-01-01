@@ -329,7 +329,7 @@ defmodule ServiceRadarWebNGWeb.SubnetExplorerLive.Index do
               phx-update="stream"
               class="divide-y divide-sr-line text-sr-ink"
             >
-              <tr :if={@track_count == 0 and is_nil(@explore_error)} id="observed-subnets-empty">
+              <tr id="observed-subnets-empty" class="hidden only:table-row">
                 <td colspan="5" class="px-4 py-8 text-center text-sr-muted">
                   No observed subnets found yet.
                 </td>

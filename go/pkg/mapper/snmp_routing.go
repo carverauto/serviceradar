@@ -695,8 +695,11 @@ func parseISISAdjacenciesFromPDUs(
 		for _, pdu := range lastUpTimePDUs {
 			if idx := suffix(pdu.Name, oidISISAdjLastUpTime); idx != "" {
 				if lastUp, ok := pduToInt64(pdu); ok && lastUp > 0 && sysUpTimeTicks >= lastUp {
-					secs := (sysUpTimeTicks - lastUp) / 100
-					ensure(idx).UptimeSeconds = &secs
+					a := ensure(idx)
+					if a.State == "up" {
+						secs := (sysUpTimeTicks - lastUp) / 100
+						a.UptimeSeconds = &secs
+					}
 				}
 			}
 		}
@@ -704,6 +707,10 @@ func parseISISAdjacenciesFromPDUs(
 
 	out := make([]IGPAdjacencySnapshot, 0, len(adjs))
 	for _, a := range adjs {
+		if a.State != "up" {
+			zero := int64(0)
+			a.UptimeSeconds = &zero
+		}
 		out = append(out, *a)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].NeighborID < out[j].NeighborID })

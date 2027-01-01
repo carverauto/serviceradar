@@ -150,7 +150,7 @@ defmodule ServiceRadarWebNGWeb.VlanLive.Index do
                 phx-update="stream"
                 class="divide-y divide-sr-line text-sr-ink"
               >
-                <tr :if={@row_count == 0} id="vlan-matrix-empty">
+                <tr id="vlan-matrix-empty" class="hidden only:table-row">
                   <td colspan="5" class="px-4 py-8 text-center text-sr-muted">
                     No VLAN records persisted yet.
                   </td>

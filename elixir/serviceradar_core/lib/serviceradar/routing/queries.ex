@@ -8,6 +8,9 @@ defmodule ServiceRadar.Routing.Queries do
 
   import Ecto.Query, only: [from: 2, where: 3]
 
+  alias ServiceRadar.Analytics.StarRocks.Destination
+  alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
+  alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Repo
   alias ServiceRadar.Routing.BfdSession
   alias ServiceRadar.Routing.BgpPeer
@@ -35,7 +38,10 @@ defmodule ServiceRadar.Routing.Queries do
       |> maybe_eq(:source, get_param(filters, :source))
       |> maybe_int_eq(:remote_asn, get_param(filters, :remote_asn))
 
-    query |> repo.all() |> Enum.map(&bgp_to_map/1)
+    query
+    |> repo.all()
+    |> Enum.map(&bgp_to_map/1)
+    |> enrich_bgp_peers_with_gnmi_metrics(opts)
   end
 
   @spec list_igp_adjacencies(keyword() | map(), keyword()) :: [map()]
@@ -187,40 +193,298 @@ defmodule ServiceRadar.Routing.Queries do
   end
 
   @doc """
-  Returns recent BGP update series points keyed by `{device_uid, peer_ip}` for
-  sparkline rendering.
+  Returns recent BGP update series points keyed by `{device_uid, vrf, peer_ip}`
+  for sparkline rendering, reading both `routing.bgp.updates_*` and
+  `gnmi.routing.bgp.updates_*` from the active telemetry backend.
   """
-  @spec bgp_update_sparklines([map()], keyword()) :: %{{String.t(), String.t()} => [number()]}
+  @spec bgp_update_sparklines([map()], keyword()) ::
+          %{{String.t(), String.t(), String.t()} => [number()]}
   def bgp_update_sparklines(peers, opts \\ []) when is_list(peers) do
-    repo = Keyword.get(opts, :repo, Repo)
     device_uids = peers |> Enum.map(& &1.device_uid) |> Enum.uniq()
 
     if device_uids == [] do
       %{}
     else
-      sql = """
-      SELECT device_id, COALESCE(target_device_ip, tags->>'peer_ip', '') AS peer_ip, value
-      FROM platform.timeseries_metrics
-      WHERE metric_name IN ('routing.bgp.updates_in', 'routing.bgp.updates_out')
-        AND device_id = ANY($1)
-        AND "timestamp" >= now() - interval '24 hours'
-      ORDER BY "timestamp" ASC
-      LIMIT 2000
-      """
+      rows = fetch_bgp_sparkline_rows(device_uids, opts)
 
-      case repo.query(sql, [device_uids]) do
-        {:ok, %{rows: rows}} ->
-          rows
-          |> Enum.group_by(fn [dev, peer, _val] -> {dev, peer} end, fn [_dev, _peer, val] ->
-            val || 0.0
-          end)
-          |> Map.new(fn {k, vals} -> {k, Enum.take(vals, -12)} end)
+      rows
+      |> Enum.group_by(
+        fn [dev, vrf, peer, _val] -> {dev, normalize_vrf(vrf), peer} end,
+        fn [_dev, _vrf, _peer, val] -> val || 0.0 end
+      )
+      |> Map.new(fn {k, vals} -> {k, Enum.take(vals, -12)} end)
+    end
+  end
 
-        _ ->
-          %{}
+  defp fetch_bgp_sparkline_rows(device_uids, opts) do
+    case active_telemetry_backend(opts) do
+      :starrocks ->
+        fetch_starrocks_sparkline_rows(device_uids, opts)
+
+      :cnpg ->
+        repo = Keyword.get(opts, :repo, Repo)
+
+        sql = """
+        SELECT
+          device_id,
+          COALESCE(NULLIF(tags->>'vrf', ''), NULLIF(tags->>'network_instance', ''), 'default') AS vrf,
+          COALESCE(NULLIF(tags->>'peer_ip', ''), NULLIF(tags->>'neighbor', ''), target_device_ip, '') AS peer_ip,
+          value
+        FROM platform.timeseries_metrics
+        WHERE metric_name IN (
+          'routing.bgp.updates_in',
+          'routing.bgp.updates_out',
+          'gnmi.routing.bgp.updates_received',
+          'gnmi.routing.bgp.updates_sent'
+        )
+          AND device_id = ANY($1)
+          AND "timestamp" >= now() - interval '24 hours'
+        ORDER BY "timestamp" ASC
+        LIMIT 2000
+        """
+
+        case safe_query(repo, sql, [device_uids]) do
+          {:ok, %{rows: rows}} -> rows
+          _ -> []
+        end
+    end
+  end
+
+  defp fetch_starrocks_sparkline_rows(device_uids, opts) do
+    quoted = Enum.flat_map(device_uids, &quote_id/1)
+
+    if quoted == [] do
+      []
+    else
+      table = StarRocksEnv.table("timeseries_metrics")
+      in_list = Enum.join(quoted, ", ")
+
+      sql =
+        "SELECT device_id, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.vrf'), ''), NULLIF(get_json_string(tags, '$.network_instance'), ''), 'default') AS vrf, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.peer_ip'), ''), NULLIF(get_json_string(tags, '$.neighbor'), ''), target_device_ip, '') AS peer_ip, " <>
+          "value " <>
+          "FROM #{table} " <>
+          "WHERE metric_name IN ('routing.bgp.updates_in', 'routing.bgp.updates_out', 'gnmi.routing.bgp.updates_received', 'gnmi.routing.bgp.updates_sent') " <>
+          "AND device_id IN (#{in_list}) " <>
+          "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR) " <>
+          "ORDER BY `timestamp` ASC LIMIT 2000"
+
+      query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
+
+      case query_fn.(sql) do
+        {:ok, %{rows: rows}} when is_list(rows) -> rows
+        _ -> []
       end
     end
   end
+
+  defp enrich_bgp_peers_with_gnmi_metrics([], _opts), do: []
+
+  defp enrich_bgp_peers_with_gnmi_metrics(peers, opts) do
+    device_uids = peers |> Enum.map(& &1.device_uid) |> Enum.uniq()
+    rows = fetch_latest_gnmi_bgp_metric_rows(device_uids, opts)
+
+    if rows == [] do
+      peers
+    else
+      by_peer = aggregate_gnmi_bgp_metrics(rows)
+
+      Enum.map(peers, fn peer ->
+        case Map.get(by_peer, {peer.device_uid, normalize_vrf(peer.vrf), peer.peer_ip}) do
+          nil ->
+            peer
+
+          measured ->
+            merged_af =
+              if peer.address_families == %{} do
+                measured.address_families
+              else
+                Map.merge(measured.address_families, peer.address_families)
+              end
+
+            %{
+              peer
+              | address_families: merged_af,
+                prefixes_received:
+                  pick_counter(peer.prefixes_received, measured.prefixes_received),
+                prefixes_advertised:
+                  pick_counter(peer.prefixes_advertised, measured.prefixes_advertised),
+                updates_in: pick_counter(peer.updates_in, measured.updates_in),
+                updates_out: pick_counter(peer.updates_out, measured.updates_out)
+            }
+        end
+      end)
+    end
+  end
+
+  defp fetch_latest_gnmi_bgp_metric_rows(device_uids, opts) do
+    case active_telemetry_backend(opts) do
+      :starrocks ->
+        fetch_starrocks_gnmi_bgp_metric_rows(device_uids, opts)
+
+      :cnpg ->
+        repo = Keyword.get(opts, :repo, Repo)
+
+        sql = """
+        SELECT DISTINCT ON (
+          device_id,
+          COALESCE(NULLIF(tags->>'network_instance', ''), NULLIF(tags->>'vrf', ''), 'default'),
+          COALESCE(NULLIF(tags->>'neighbor', ''), NULLIF(tags->>'peer_ip', ''), ''),
+          COALESCE(NULLIF(tags->>'afi_safi', ''), ''),
+          metric_name
+        )
+          device_id,
+          COALESCE(NULLIF(tags->>'network_instance', ''), NULLIF(tags->>'vrf', ''), 'default') AS vrf,
+          COALESCE(NULLIF(tags->>'neighbor', ''), NULLIF(tags->>'peer_ip', ''), '') AS peer_ip,
+          COALESCE(NULLIF(tags->>'afi_safi', ''), '') AS afi_safi,
+          metric_name,
+          value
+        FROM platform.timeseries_metrics
+        WHERE metric_name IN (
+          'gnmi.routing.bgp.prefixes_received',
+          'gnmi.routing.bgp.prefixes_sent',
+          'gnmi.routing.bgp.updates_received',
+          'gnmi.routing.bgp.updates_sent'
+        )
+          AND device_id = ANY($1)
+          AND "timestamp" >= now() - interval '24 hours'
+        ORDER BY
+          device_id,
+          COALESCE(NULLIF(tags->>'network_instance', ''), NULLIF(tags->>'vrf', ''), 'default'),
+          COALESCE(NULLIF(tags->>'neighbor', ''), NULLIF(tags->>'peer_ip', ''), ''),
+          COALESCE(NULLIF(tags->>'afi_safi', ''), ''),
+          metric_name,
+          "timestamp" DESC
+        """
+
+        case safe_query(repo, sql, [device_uids]) do
+          {:ok, %{rows: rows}} -> rows
+          _ -> []
+        end
+    end
+  end
+
+  defp fetch_starrocks_gnmi_bgp_metric_rows(device_uids, opts) do
+    quoted = Enum.flat_map(device_uids, &quote_id/1)
+
+    if quoted == [] do
+      []
+    else
+      table = StarRocksEnv.table("timeseries_metrics")
+      in_list = Enum.join(quoted, ", ")
+
+      sql =
+        "SELECT device_id, vrf, peer_ip, afi_safi, metric_name, value FROM (" <>
+          "SELECT device_id, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.network_instance'), ''), NULLIF(get_json_string(tags, '$.vrf'), ''), 'default') AS vrf, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.neighbor'), ''), NULLIF(get_json_string(tags, '$.peer_ip'), ''), '') AS peer_ip, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.afi_safi'), ''), '') AS afi_safi, " <>
+          "metric_name, value, " <>
+          "ROW_NUMBER() OVER (" <>
+          "PARTITION BY device_id, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.network_instance'), ''), NULLIF(get_json_string(tags, '$.vrf'), ''), 'default'), " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.neighbor'), ''), NULLIF(get_json_string(tags, '$.peer_ip'), ''), ''), " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.afi_safi'), ''), ''), metric_name " <>
+          "ORDER BY `timestamp` DESC) AS rn " <>
+          "FROM #{table} " <>
+          "WHERE metric_name IN ('gnmi.routing.bgp.prefixes_received', 'gnmi.routing.bgp.prefixes_sent', 'gnmi.routing.bgp.updates_received', 'gnmi.routing.bgp.updates_sent') " <>
+          "AND device_id IN (#{in_list}) " <>
+          "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR)" <>
+          ") latest WHERE rn = 1"
+
+      query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
+
+      case query_fn.(sql) do
+        {:ok, %{rows: rows}} when is_list(rows) -> rows
+        _ -> []
+      end
+    end
+  end
+
+  defp aggregate_gnmi_bgp_metrics(rows) do
+    Enum.reduce(rows, %{}, fn
+      [dev, vrf, peer_ip, afi_safi, metric_name, val], acc
+      when is_binary(dev) and is_binary(peer_ip) and peer_ip != "" ->
+        int_val = trunc_non_neg(val)
+        key = {dev, normalize_vrf(vrf), peer_ip}
+
+        entry =
+          Map.get(acc, key, %{
+            address_families: %{},
+            prefixes_received: nil,
+            prefixes_advertised: nil,
+            updates_in: nil,
+            updates_out: nil
+          })
+
+        updated = apply_gnmi_bgp_metric(entry, metric_name, afi_safi, int_val)
+        Map.put(acc, key, updated)
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp apply_gnmi_bgp_metric(entry, _metric, _afi, nil), do: entry
+
+  defp apply_gnmi_bgp_metric(entry, "gnmi.routing.bgp.prefixes_received", afi, val) do
+    af = put_afi_counter(entry.address_families, afi, "received", val)
+    %{entry | address_families: af, prefixes_received: (entry.prefixes_received || 0) + val}
+  end
+
+  defp apply_gnmi_bgp_metric(entry, "gnmi.routing.bgp.prefixes_sent", afi, val) do
+    af = put_afi_counter(entry.address_families, afi, "sent", val)
+    %{entry | address_families: af, prefixes_advertised: (entry.prefixes_advertised || 0) + val}
+  end
+
+  defp apply_gnmi_bgp_metric(entry, "gnmi.routing.bgp.updates_received", _afi, val) do
+    %{entry | updates_in: val}
+  end
+
+  defp apply_gnmi_bgp_metric(entry, "gnmi.routing.bgp.updates_sent", _afi, val) do
+    %{entry | updates_out: val}
+  end
+
+  defp apply_gnmi_bgp_metric(entry, _metric, _afi, _val), do: entry
+
+  defp put_afi_counter(map, afi, field, val) when is_binary(afi) and afi != "" do
+    existing = Map.get(map, afi, %{})
+    Map.put(map, afi, Map.put(existing, field, val))
+  end
+
+  defp put_afi_counter(map, _afi, _field, _val), do: map
+
+  defp pick_counter(current, nil), do: current
+  defp pick_counter(0, measured) when is_integer(measured), do: measured
+  defp pick_counter(nil, measured) when is_integer(measured), do: measured
+  defp pick_counter(current, _measured), do: current
+
+  defp trunc_non_neg(v) when is_integer(v) and v >= 0, do: v
+  defp trunc_non_neg(v) when is_float(v) and v >= 0.0, do: trunc(v)
+  defp trunc_non_neg(_), do: nil
+
+  defp normalize_vrf(nil), do: "default"
+  defp normalize_vrf(""), do: "default"
+  defp normalize_vrf(vrf), do: to_string(vrf)
+
+  defp active_telemetry_backend(opts) do
+    Keyword.get_lazy(opts, :telemetry_backend, fn ->
+      if Destination.enabled?(), do: :starrocks, else: :cnpg
+    end)
+  end
+
+  defp safe_query(repo, sql, params) do
+    repo.query(sql, params)
+  rescue
+    _ -> {:error, :query_failed}
+  end
+
+  defp quote_id(value) when is_binary(value) do
+    if value =~ ~r/^[A-Za-z0-9:_.\/-]+$/, do: ["'#{value}'"], else: []
+  end
+
+  defp quote_id(_), do: []
 
   @doc "Computes MAC FDB utilization percentage (0.0..100.0) or nil if unlimited."
   @spec mac_fdb_utilization_pct(non_neg_integer(), pos_integer() | nil) :: float() | nil

@@ -263,20 +263,18 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
             <% "bgp" -> %>
               <.bgp_table
                 peers={@streams.bgp_peers}
-                row_count={@row_count}
                 sparklines={@bgp_sparklines}
               />
             <% "igp" -> %>
-              <.igp_table adjacencies={@streams.igp_adjacencies} row_count={@row_count} />
+              <.igp_table adjacencies={@streams.igp_adjacencies} />
             <% "bfd" -> %>
               <.bfd_table
                 sessions={@streams.bfd_sessions}
-                row_count={@row_count}
                 flapping_only={@flapping_only}
                 summary={@bfd_summary}
               />
             <% "l2vpn" -> %>
-              <.l2vpn_table services={@streams.l2vpn_services} row_count={@row_count} />
+              <.l2vpn_table services={@streams.l2vpn_services} />
           <% end %>
 
           <.pagination_bar page={@page} has_next_page={@has_next_page} row_count={@row_count} />
@@ -321,7 +319,6 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   end
 
   attr :peers, :any, required: true
-  attr :row_count, :integer, required: true
   attr :sparklines, :map, required: true
 
   defp bgp_table(assigns) do
@@ -350,7 +347,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
           phx-update="stream"
           class="divide-y divide-sr-line text-sr-ink"
         >
-          <tr :if={@row_count == 0} id="routing-bgp-empty">
+          <tr id="routing-bgp-empty" class="hidden only:table-row">
             <td colspan="10" class="px-4 py-8 text-center text-sr-muted">
               No BGP peers observed yet.
             </td>
@@ -398,7 +395,9 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
             <td class="px-4 py-3">
               <div class="flex items-center gap-2">
                 <span class="font-mono text-xs">{peer.updates_in} / {peer.updates_out}</span>
-                <% points = sparkline_points(Map.get(@sparklines, {peer.device_uid, peer.peer_ip})) %>
+                <% points =
+                  sparkline_points(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip}))
+                %>
                 <svg
                   :if={points}
                   viewBox="0 0 60 20"
@@ -418,7 +417,6 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   end
 
   attr :adjacencies, :any, required: true
-  attr :row_count, :integer, required: true
 
   defp igp_table(assigns) do
     ~H"""
@@ -443,7 +441,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
           phx-update="stream"
           class="divide-y divide-sr-line text-sr-ink"
         >
-          <tr :if={@row_count == 0} id="routing-igp-empty">
+          <tr id="routing-igp-empty" class="hidden only:table-row">
             <td colspan="7" class="px-4 py-8 text-center text-sr-muted">
               No IS-IS or OSPF adjacencies observed yet.
             </td>
@@ -471,7 +469,6 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   end
 
   attr :sessions, :any, required: true
-  attr :row_count, :integer, required: true
   attr :flapping_only, :boolean, required: true
   attr :summary, :map, required: true
 
@@ -548,7 +545,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
             phx-update="stream"
             class="divide-y divide-sr-line text-sr-ink"
           >
-            <tr :if={@row_count == 0} id="routing-bfd-empty">
+            <tr id="routing-bfd-empty" class="hidden only:table-row">
               <td colspan="6" class="px-4 py-8 text-center text-sr-muted">
                 No BFD sessions match the current filter.
               </td>
@@ -584,7 +581,6 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
   end
 
   attr :services, :any, required: true
-  attr :row_count, :integer, required: true
 
   defp l2vpn_table(assigns) do
     ~H"""
@@ -609,7 +605,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Index do
           phx-update="stream"
           class="divide-y divide-sr-line text-sr-ink"
         >
-          <tr :if={@row_count == 0} id="routing-l2vpn-empty">
+          <tr id="routing-l2vpn-empty" class="hidden only:table-row">
             <td colspan="7" class="px-4 py-8 text-center text-sr-muted">
               No L2VPN or VRF services observed yet.
             </td>

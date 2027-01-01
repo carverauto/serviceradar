@@ -14,7 +14,10 @@
 
 use super::{
     BindParam, QueryPlan,
-    advisory::{bool_condition, integer_condition, reject_downsample_and_rollup, text_condition},
+    advisory::{
+        bool_condition, integer_condition, numeric_condition, reject_downsample_and_rollup,
+        text_condition,
+    },
     bind_sql_param,
     identity::JsonPayload,
     rewrite_placeholders,
@@ -38,10 +41,20 @@ struct EntitySpec {
     default_order: &'static str,
     text_fields: &'static [&'static str],
     int_fields: &'static [&'static str],
+    float_fields: &'static [&'static str],
     bool_fields: &'static [&'static str],
     mac_fields: &'static [&'static str],
     sort_fields: &'static [&'static str],
 }
+
+const L2VPN_SERVICES_FROM_SQL: &str = "(SELECT id, device_uid, service_type, service_name, \
+    service_id, vrf_rd, oper_state, admin_state, pe_count, attachment_circuits, mac_fdb_count, \
+    mac_fdb_limit, \
+    CASE WHEN mac_fdb_limit IS NULL OR mac_fdb_limit <= 0 THEN NULL \
+         ELSE ROUND(LEAST((mac_fdb_count::numeric / mac_fdb_limit::numeric) * 100.0, 100.0), 1)::double precision \
+    END AS mac_fdb_utilization_pct, \
+    source, observed_at, metadata \
+    FROM platform.routing_l2vpn_services) l2vpn_services";
 
 const CURRENT_SUBNETS_FROM_SQL: &str = "(SELECT f.id, f.device_uid, f.if_name, \
     COALESCE(NULLIF(f.ipv4_prefix, ''), f.ipv6_prefix) AS cidr, \
@@ -86,6 +99,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "updates_out",
                 "uptime_seconds",
             ],
+            float_fields: &[],
             bool_fields: &[],
             mac_fields: &[],
             sort_fields: &[
@@ -121,6 +135,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "source",
             ],
             int_fields: &["uptime_seconds", "metric"],
+            float_fields: &[],
             bool_fields: &[],
             mac_fields: &[],
             sort_fields: &[
@@ -163,6 +178,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "flaps_1h",
                 "flaps_24h",
             ],
+            float_fields: &[],
             bool_fields: &["is_flapping"],
             mac_fields: &[],
             sort_fields: &[
@@ -177,10 +193,11 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
         }),
         Entity::L2vpnServices => Ok(EntitySpec {
             name: "l2vpn_services",
-            from_sql: "platform.routing_l2vpn_services",
+            from_sql: L2VPN_SERVICES_FROM_SQL,
             select_columns: "id, device_uid, service_type, service_name, service_id, vrf_rd, \
                 oper_state, admin_state, pe_count, attachment_circuits, mac_fdb_count, \
-                mac_fdb_limit, source, observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
+                mac_fdb_limit, mac_fdb_utilization_pct, source, \
+                observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, service_type ASC, service_name ASC",
             text_fields: &[
@@ -194,6 +211,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "source",
             ],
             int_fields: &["pe_count", "mac_fdb_count", "mac_fdb_limit"],
+            float_fields: &["mac_fdb_utilization_pct"],
             bool_fields: &[],
             mac_fields: &[],
             sort_fields: &[
@@ -203,6 +221,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "oper_state",
                 "pe_count",
                 "mac_fdb_count",
+                "mac_fdb_utilization_pct",
                 "observed_at",
             ],
         }),
@@ -216,6 +235,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
             default_order: "vlan_id ASC, device_uid ASC",
             text_fields: &["device_uid", "name", "status"],
             int_fields: &["vlan_id", "unique_mac_count", "last_seen_generation"],
+            float_fields: &[],
             bool_fields: &[],
             mac_fields: &[],
             sort_fields: &[
@@ -251,6 +271,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "path_cost",
                 "priority",
             ],
+            float_fields: &[],
             bool_fields: &["is_root_bridge"],
             mac_fields: &[],
             sort_fields: &[
@@ -273,6 +294,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
             default_order: "device_uid ASC, ip_address ASC",
             text_fields: &["device_uid", "vrf", "ip_address", "if_name", "entry_type"],
             int_fields: &["ip_version", "if_index", "vlan_id"],
+            float_fields: &[],
             bool_fields: &[],
             mac_fields: &["mac_address"],
             sort_fields: &[
@@ -294,6 +316,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
             default_order: "device_uid ASC, vlan_id ASC, if_name ASC, mac_address ASC",
             text_fields: &["device_uid", "if_name", "entry_status"],
             int_fields: &["vlan_id", "if_index", "bridge_port"],
+            float_fields: &[],
             bool_fields: &[],
             mac_fields: &["mac_address"],
             sort_fields: &[
@@ -320,6 +343,7 @@ fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 "vrf",
             ],
             int_fields: &["vlan"],
+            float_fields: &[],
             bool_fields: &["shutdown"],
             mac_fields: &[],
             sort_fields: &["device_uid", "if_name", "cidr", "vlan", "vrf", "updated_at"],
@@ -423,6 +447,7 @@ fn resolve_stats_column(spec: &EntitySpec, raw: &str) -> Option<&'static str> {
     for list in [
         spec.text_fields,
         spec.int_fields,
+        spec.float_fields,
         spec.bool_fields,
         spec.mac_fields,
     ] {
@@ -523,6 +548,10 @@ fn filter_condition(
 
     if spec.int_fields.contains(&field) {
         return integer_condition(field, filter, binds);
+    }
+
+    if spec.float_fields.contains(&field) {
+        return numeric_condition(field, filter, binds);
     }
 
     if spec.bool_fields.contains(&field) {
@@ -643,5 +672,27 @@ mod tests {
             let (sql, _) = to_sql_and_params(&plan).expect("sql");
             assert!(sql.contains(expected_fragment), "{query} -> {sql}");
         }
+    }
+
+    #[test]
+    fn l2vpn_services_projects_and_filters_mac_fdb_utilization_pct() {
+        let plan = plan_for_query(
+            "in:l2vpn_services mac_fdb_utilization_pct:>=80 sort:mac_fdb_utilization_pct:desc",
+        );
+        let (sql, binds) = to_sql_and_params(&plan).expect("l2vpn util sql");
+        assert!(sql.contains("mac_fdb_utilization_pct"), "{sql}");
+        assert!(
+            sql.contains("CASE WHEN mac_fdb_limit IS NULL OR mac_fdb_limit <= 0 THEN NULL"),
+            "{sql}"
+        );
+        assert!(sql.contains("mac_fdb_utilization_pct >= $1"), "{sql}");
+        assert!(
+            sql.contains("ORDER BY mac_fdb_utilization_pct DESC NULLS LAST"),
+            "{sql}"
+        );
+        assert!(matches!(
+            binds.first(),
+            Some(BindParam::Float(v)) if (*v - 80.0).abs() < f64::EPSILON
+        ));
     }
 }

@@ -1,6 +1,8 @@
 defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceFdbEntry
+  alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Queries
   alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore
@@ -12,6 +14,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       end
 
       {:ok, %{num_rows: 1, rows: [], columns: []}}
+    end
+
+    def all(query) do
+      case Process.get(:fake_repo_all) do
+        fun when is_function(fun, 1) -> fun.(query)
+        _ -> []
+      end
     end
   end
 
@@ -206,8 +215,8 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         }
       ]
 
-      # MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2; self/mgmt rows must be excluded.
-      # Independent learned total for VLAN 100 is 3; VLAN 200 has only a self MAC so learned count is 0.
+      # Backing FDB fixture: MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2;
+      # self/mgmt rows must be filtered out by the SQL WHERE clause.
       fdb_rows = [
         %{
           device_uid: "sr:sw-1",
@@ -224,7 +233,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         %{
           device_uid: "sr:sw-2",
           vlan_id: 100,
-          mac_address: "02-00-5E-00-00-02",
+          mac_address: "02:00:5e:00:00:02",
           entry_status: "learned"
         },
         %{
@@ -247,7 +256,34 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         }
       ]
 
-      [v100, v200] = Queries.build_vlan_matrix(vlan_rows, fdb_rows)
+      parent = self()
+
+      Process.put(:fake_repo_all, fn
+        %Ecto.Query{from: %{source: {_, DeviceVlan}}, distinct: distinct} when not is_nil(distinct) ->
+          [100, 200]
+
+        %Ecto.Query{from: %{source: {_, DeviceVlan}}} ->
+          vlan_rows
+
+        %Ecto.Query{from: %{source: {_, DeviceFdbEntry}}} = query ->
+          query_str = inspect(query)
+          send(parent, {:fdb_aggregate_query, query_str})
+          learned_only? = query_str =~ ~s(entry_status == "learned")
+
+          fdb_rows
+          |> Enum.filter(fn row -> not learned_only? or row.entry_status == "learned" end)
+          |> Enum.group_by(& &1.vlan_id)
+          |> Enum.map(fn {vid, rows} ->
+            {vid, rows |> Enum.map(& &1.mac_address) |> Enum.uniq() |> length()}
+          end)
+      end)
+
+      [v100, v200] = Queries.list_vlan_matrix(%{}, repo: FakeRepo)
+
+      assert_receive {:fdb_aggregate_query, query_str}
+      assert query_str =~ "d0.vlan_id in ^[100, 200]"
+      assert query_str =~ ~s(entry_status == "learned")
+      assert query_str =~ "count(d0.mac_address, :distinct)"
 
       assert v100.vlan_id == 100
       assert v100.name_variation == true
