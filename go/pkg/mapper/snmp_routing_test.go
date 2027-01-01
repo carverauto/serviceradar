@@ -79,9 +79,12 @@ func TestCollectBGPPeersWithRFC4273AndVendorMIBs(t *testing.T) {
 	assert.Equal(t, "192.0.2.1", peers[0].LocalIP)
 	assert.Equal(t, int64(64500), peers[0].RemoteASN)
 	assert.Equal(t, "established", peers[0].State)
-	assert.Equal(t, int64(120), peers[0].UpdatesIn)
-	assert.Equal(t, int64(45), peers[0].UpdatesOut)
-	assert.Equal(t, int64(3600), peers[0].UptimeSeconds)
+	require.NotNil(t, peers[0].UpdatesIn)
+	assert.Equal(t, int64(120), *peers[0].UpdatesIn)
+	require.NotNil(t, peers[0].UpdatesOut)
+	assert.Equal(t, int64(45), *peers[0].UpdatesOut)
+	require.NotNil(t, peers[0].UptimeSeconds)
+	assert.Equal(t, int64(3600), *peers[0].UptimeSeconds)
 	assert.Equal(t, "snmp", peers[0].Source)
 }
 
@@ -118,9 +121,12 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	assert.Equal(t, "2001:db8::2", peers[0].PeerIP)
 	assert.Equal(t, int64(64501), peers[0].RemoteASN)
 	assert.Equal(t, "established", peers[0].State)
-	assert.Equal(t, int64(75), peers[0].UpdatesIn)
-	assert.Equal(t, int64(30), peers[0].UpdatesOut)
-	assert.Equal(t, int64(1800), peers[0].UptimeSeconds)
+	require.NotNil(t, peers[0].UpdatesIn)
+	assert.Equal(t, int64(75), *peers[0].UpdatesIn)
+	require.NotNil(t, peers[0].UpdatesOut)
+	assert.Equal(t, int64(30), *peers[0].UpdatesOut)
+	require.NotNil(t, peers[0].UptimeSeconds)
+	assert.Equal(t, int64(1800), *peers[0].UptimeSeconds)
 
 	aristaDefault := ".1.1.4.198.51.100.2"
 	aristaVRF2 := ".2.1.4.198.51.100.2"
@@ -133,7 +139,7 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 		},
 		[]gosnmp.SnmpPDU{
 			{Name: aristaRemoteAs + aristaDefault, Type: gosnmp.Integer, Value: 64510},
-			{Name: aristaRemoteAs + aristaVRF2, Type: gosnmp.Integer, Value: 64520},
+			{Name: aristaRemoteAs + aristaVRF2, Type: gosnmp.Integer, Value: 64509},
 		},
 		nil, nil, nil,
 	)
@@ -142,9 +148,10 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	assert.Equal(t, "198.51.100.2", aristaPeers[0].PeerIP)
 	assert.Equal(t, int64(64510), aristaPeers[0].RemoteASN)
 	assert.Equal(t, "established", aristaPeers[0].State)
+	assert.Nil(t, aristaPeers[0].UptimeSeconds)
 	assert.Equal(t, "vrf-2", aristaPeers[1].VRF)
 	assert.Equal(t, "198.51.100.2", aristaPeers[1].PeerIP)
-	assert.Equal(t, int64(64520), aristaPeers[1].RemoteASN)
+	assert.Equal(t, int64(64509), aristaPeers[1].RemoteASN)
 	assert.Equal(t, "active", aristaPeers[1].State)
 
 	juniperDefault := ".0.1.4.192.0.2.1.1.4.198.51.100.9"
@@ -158,28 +165,35 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 		},
 		[]gosnmp.SnmpPDU{
 			{Name: juniperRemoteAs + juniperDefault, Type: gosnmp.Integer, Value: 64500},
-			{Name: juniperRemoteAs + juniperVRF12, Type: gosnmp.Integer, Value: 64599},
+			{Name: juniperRemoteAs + juniperVRF12, Type: gosnmp.Integer, Value: 64511},
 		},
 		nil, nil, nil,
 	)
 	require.Len(t, juniperPeers, 2)
 	assert.Equal(t, "default", juniperPeers[0].VRF)
 	assert.Equal(t, "192.0.2.1", juniperPeers[0].LocalIP)
+	assert.Nil(t, juniperPeers[0].UpdatesIn)
+	assert.Nil(t, juniperPeers[0].UpdatesOut)
+	assert.Nil(t, juniperPeers[0].UptimeSeconds)
 	assert.Equal(t, "vrf-12", juniperPeers[1].VRF)
 	assert.Equal(t, "203.0.113.1", juniperPeers[1].LocalIP)
-	assert.Equal(t, int64(64599), juniperPeers[1].RemoteASN)
+	assert.Equal(t, int64(64511), juniperPeers[1].RemoteASN)
+	assert.Nil(t, juniperPeers[1].UpdatesIn)
+	assert.Nil(t, juniperPeers[1].UpdatesOut)
 }
 
 func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
 	// Independent numeric OIDs from RFC 4444 (ISIS-MIB), RFC 4750 (OSPF-MIB),
 	// and RFC 5643 (OSPFV3-MIB), including decoys on formerly wrong columns.
 	const (
+		rfc4444CircIfIndex   = ".1.3.6.1.2.1.138.1.3.2.1.2"  // isisCircIfIndex
 		rfc4444AdjState      = ".1.3.6.1.2.1.138.1.6.1.1.2"
 		rfc4444AdjNeighSysID = ".1.3.6.1.2.1.138.1.6.1.1.6"
 		rfc4444AdjWrongCol7  = ".1.3.6.1.2.1.138.1.6.1.1.7"  // isisISAdjNeighExtendedCircID
 		rfc4444AdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.8"  // isisISAdjUsage
 		rfc4444AdjLastUpTime = ".1.3.6.1.2.1.138.1.6.1.1.11" // isisISAdjLastUpTime
 		rfc4444AdjWrongCol13 = ".1.3.6.1.2.1.138.1.6.1.1.13" // isisISAdjPriority
+		rfc5643IfAreaID      = ".1.3.6.1.2.1.191.1.7.1.3"    // ospfv3IfAreaId
 		rfc5643NbrWrongCol4  = ".1.3.6.1.2.1.191.1.9.1.4"    // ospfv3NbrAddressType
 		rfc5643NbrAddress    = ".1.3.6.1.2.1.191.1.9.1.5"    // ospfv3NbrAddress
 		rfc5643NbrPriority   = ".1.3.6.1.2.1.191.1.9.1.7"    // ospfv3NbrPriority (decoy=1!)
@@ -193,6 +207,8 @@ func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
 	// RFC 5643 index: ifIndex=10, instId=0, rtrId=3221225986 (192.0.2.2)
 	ospfv3Idx := ".10.0.3221225986"
 	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		// IS-IS: circuit 1 maps to ifIndex 10 (Ethernet1/10)
+		{Name: rfc4444CircIfIndex + ".1", Type: gosnmp.Integer, Value: 10},
 		// IS-IS: up adjacency (L2, lastUp=10000 with sysUpTime=70000 => 600s) and down adjacency
 		{Name: rfc4444AdjState + ".1.1", Type: gosnmp.Integer, Value: 3},
 		{Name: rfc4444AdjState + ".1.2", Type: gosnmp.Integer, Value: 1},
@@ -209,7 +225,8 @@ func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
 		{Name: rfc4750NbrIPAddr + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
 		{Name: rfc4750NbrRtrID + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
 		{Name: rfc4750NbrState + ".203.0.113.5.512", Type: gosnmp.Integer, Value: 8},
-		// OSPFv3 neighbor with priority=1 on column 7 and state=full(8) on column 8
+		// OSPFv3 interface area 0.0.0.1 (uint32 1) and neighbor with priority=1 decoy on col 7
+		{Name: rfc5643IfAreaID + ".10.0", Type: gosnmp.Gauge32, Value: uint32(1)},
 		{Name: rfc5643NbrWrongCol4 + ospfv3Idx, Type: gosnmp.Integer, Value: 2},
 		{Name: rfc5643NbrAddress + ospfv3Idx, Type: gosnmp.OctetString, Value: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}},
 		{Name: rfc5643NbrPriority + ospfv3Idx, Type: gosnmp.Integer, Value: 1},
@@ -233,10 +250,12 @@ func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
 	}
 
 	require.Len(t, byProto["isis"], 2)
+	assert.Equal(t, "Ethernet1/10", byProto["isis"][0].InterfaceName)
 	assert.Equal(t, "L2", byProto["isis"][0].LevelOrArea)
 	assert.Equal(t, "up", byProto["isis"][0].State)
 	require.NotNil(t, byProto["isis"][0].UptimeSeconds)
 	assert.Equal(t, int64(600), *byProto["isis"][0].UptimeSeconds)
+	assert.Equal(t, "Ethernet1/10", byProto["isis"][1].InterfaceName)
 	assert.Equal(t, "down", byProto["isis"][1].State)
 	require.NotNil(t, byProto["isis"][1].UptimeSeconds)
 	assert.Equal(t, int64(0), *byProto["isis"][1].UptimeSeconds)
@@ -248,6 +267,7 @@ func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
 
 	require.Len(t, byProto["ospfv3"], 1)
 	assert.Equal(t, "Ethernet1/10", byProto["ospfv3"][0].InterfaceName)
+	assert.Equal(t, "0.0.0.1", byProto["ospfv3"][0].LevelOrArea)
 	assert.Equal(t, "192.0.2.2", byProto["ospfv3"][0].NeighborID)
 	assert.Equal(t, "2001:db8::2", byProto["ospfv3"][0].NeighborIP)
 	assert.Equal(t, "full", byProto["ospfv3"][0].State)
@@ -380,29 +400,40 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 		rfc7257VPLSPeerCount   = ".1.3.6.1.2.1.10.274.1.3.1.2"
 		rfc7257VPLSPwBind      = ".1.3.6.1.2.1.10.274.1.4.1.3"
 
+		timetraSvcTlsFdbTableSize  = ".1.3.6.1.4.1.6527.3.1.2.4.2.3.1.3"
+		timetraSvcTlsFdbNumEntries = ".1.3.6.1.4.1.6527.3.1.2.4.2.3.1.4"
+
 		spbmTopSrvIsid = ".1.3.111.2.802.1.1.23.1.5.1.1.3"
 	)
 
 	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
-		// VRF "corp" with 2 local interfaces and activeIfs=2 -> PECount must stay 0.
+		// VRF "corp" with 2 active(1) interfaces, 1 notInService(2) interface, and activeIfs=2 -> PECount must stay 0.
 		{Name: rfc4382IfConfRowStatus + ".4.99.111.114.112.10", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc4382IfConfRowStatus + ".4.99.111.114.112.11", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4382IfConfRowStatus + ".4.99.111.114.112.12", Type: gosnmp.Integer, Value: 2},
 		{Name: rfc4382VrfRD + ".4.99.111.114.112", Type: gosnmp.OctetString, Value: []byte("64500:100")},
 		{Name: rfc4382VrfOperState + ".4.99.111.114.112", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc4382VrfActiveIfs + ".4.99.111.114.112", Type: gosnmp.Gauge32, Value: uint32(2)},
-		// PW 7 (VPWS)
+		// PW 7 and PW 8 (VPWS, both operationally up)
 		{Name: rfc5601PWPeerAddr + ".7", Type: gosnmp.OctetString, Value: []byte{198, 51, 100, 9}},
 		{Name: rfc5601PWName + ".7", Type: gosnmp.OctetString, Value: []byte("VPWS-7")},
 		{Name: rfc5601PWAdminStatus + ".7", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc5601PWOperStatus + ".7", Type: gosnmp.Integer, Value: 1},
-		// VPLS 1001 with explicit peerCount=4 and macAging=true(1) decoy
+		{Name: rfc5601PWPeerAddr + ".8", Type: gosnmp.OctetString, Value: []byte{198, 51, 100, 10}},
+		{Name: rfc5601PWName + ".8", Type: gosnmp.OctetString, Value: []byte("VPWS-8")},
+		{Name: rfc5601PWAdminStatus + ".8", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc5601PWOperStatus + ".8", Type: gosnmp.Integer, Value: 1},
+		// VPLS 1001 with active(1) PW 7, inactive notInService(2) PW 8, and Timetra FDB 950/1000
 		{Name: rfc7257VPLSName + ".1001", Type: gosnmp.OctetString, Value: []byte("VPLS-1001")},
 		{Name: rfc7257VPLSAdminStatus + ".1001", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc7257VPLSMacAging + ".1001", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc7257VPLSOperStatus + ".1001", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc7257VPLSPeerCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(4)},
 		{Name: rfc7257VPLSPwBind + ".1001.7", Type: gosnmp.Integer, Value: 1},
-		// VPLS 1002 without peerCount but with a bound PW -> PECount must stay 0 (no circuit fallback).
+		{Name: rfc7257VPLSPwBind + ".1001.8", Type: gosnmp.Integer, Value: 2},
+		{Name: timetraSvcTlsFdbTableSize + ".1001", Type: gosnmp.Integer, Value: 1000},
+		{Name: timetraSvcTlsFdbNumEntries + ".1001", Type: gosnmp.Integer, Value: 950},
+		// VPLS 1002 without peerCount or Timetra FDB -> PECount 0, MACFDBLimit nil
 		{Name: rfc7257VPLSName + ".1002", Type: gosnmp.OctetString, Value: []byte("VPLS-1002")},
 		{Name: rfc7257VPLSAdminStatus + ".1002", Type: gosnmp.Integer, Value: 1},
 		{Name: rfc7257VPLSOperStatus + ".1002", Type: gosnmp.Integer, Value: 1},
@@ -417,14 +448,14 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 	failed := map[string]bool{}
 	services := engine.collectL2VPNServices(
 		client,
-		map[int32]string{10: "Ethernet1/10", 11: "Ethernet1/11"},
+		map[int32]string{10: "Ethernet1/10", 11: "Ethernet1/11", 12: "Ethernet1/12"},
 		truncated,
 		failed,
 	)
 
 	assert.Empty(t, truncated)
 	assert.Empty(t, failed)
-	require.Len(t, services, 5)
+	require.Len(t, services, 6)
 
 	byName := map[string]L2VPNServiceSnapshot{}
 	for _, s := range services {
@@ -434,13 +465,16 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 	vpls1 := byName["VPLS-1001"]
 	assert.Equal(t, "vpls", vpls1.ServiceType)
 	assert.Equal(t, 4, vpls1.PECount)
-	assert.Equal(t, int64(0), vpls1.MACFDBCount)
-	assert.Nil(t, vpls1.MACFDBLimit)
+	assert.Equal(t, int64(950), vpls1.MACFDBCount)
+	require.NotNil(t, vpls1.MACFDBLimit)
+	assert.Equal(t, int64(1000), *vpls1.MACFDBLimit)
 	require.Len(t, vpls1.AttachmentCircuits, 1)
 	assert.Equal(t, "198.51.100.9", vpls1.AttachmentCircuits[0].PeerIP)
 
 	vpls2 := byName["VPLS-1002"]
 	assert.Equal(t, 0, vpls2.PECount)
+	assert.Equal(t, int64(0), vpls2.MACFDBCount)
+	assert.Nil(t, vpls2.MACFDBLimit)
 	require.Len(t, vpls2.AttachmentCircuits, 1)
 
 	vrf := byName["corp"]
@@ -448,6 +482,8 @@ func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
 	assert.Equal(t, "64500:100", vrf.VrfRD)
 	assert.Equal(t, 0, vrf.PECount)
 	require.Len(t, vrf.AttachmentCircuits, 2)
+	assert.Equal(t, "Ethernet1/10", vrf.AttachmentCircuits[0].InterfaceName)
+	assert.Equal(t, "Ethernet1/11", vrf.AttachmentCircuits[1].InterfaceName)
 
 	vpws := byName["VPWS-7"]
 	assert.Equal(t, "vpws", vpws.ServiceType)
@@ -484,4 +520,22 @@ func TestRoutingPerTableCompletionAndFailureTracking(t *testing.T) {
 	doneTables, complete := buildRoutingCompletedTables(nil, truncated, failed)
 	assert.False(t, complete)
 	assert.NotContains(t, doneTables, "bfd_sessions")
+
+	// Bounded ipAddrTable walk enforces entry caps and surfaces truncation/errors to callers.
+	ipAgent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: ".1.3.6.1.2.1.4.20.1.1.192.0.2.1", Type: gosnmp.IPAddress, Value: "192.0.2.1"},
+		{Name: ".1.3.6.1.2.1.4.20.1.2.192.0.2.1", Type: gosnmp.Integer, Value: 10},
+		{Name: ".1.3.6.1.2.1.4.20.1.3.192.0.2.1", Type: gosnmp.IPAddress, Value: "255.255.255.252"},
+	})
+	ipClient := connectFakeSNMPClient(t, ipAgent)
+	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
+	_, _, truncStatus := engine.walkIPAddrTableBounded(ipClient, 1)
+	assert.True(t, truncStatus.truncated)
+	assert.NoError(t, truncStatus.err)
+
+	require.NoError(t, ipAgent.conn.Close())
+	ipClient.Timeout = 50 * time.Millisecond
+	ipClient.Retries = 0
+	_, errStatus := engine.collectOSPFLocalInterfaces(nil, ipClient, "sr:core-1", nil, map[string]string{})
+	assert.Error(t, errStatus.err)
 }

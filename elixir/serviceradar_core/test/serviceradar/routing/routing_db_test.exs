@@ -120,41 +120,96 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert updated.state == "idle"
     assert updated.updates_in == 7
     assert updated.observed_at == t2
+
+    # Newer SNMP resets updates_in to 0; delayed older SNMP with updates_in=500 must NOT restore 500
+    dev_reset = "sr:bgp-reset-#{System.unique_integer([:positive])}"
+
+    assert {:ok, 1} =
+             BgpPrecedence.upsert_peers(
+               [
+                 %{
+                   device_uid: dev_reset,
+                   vrf: "default",
+                   peer_ip: "198.51.100.3",
+                   remote_asn: 64_500,
+                   state: "established",
+                   source: "snmp",
+                   updates_in: 0,
+                   updates_out: 0,
+                   uptime_seconds: 0,
+                   observed_at: t2
+                 }
+               ],
+               now: t2
+             )
+
+    assert {:ok, 1} =
+             BgpPrecedence.upsert_peers(
+               [
+                 %{
+                   device_uid: dev_reset,
+                   vrf: "default",
+                   peer_ip: "198.51.100.3",
+                   remote_asn: 64_500,
+                   state: "established",
+                   source: "snmp",
+                   updates_in: 500,
+                   updates_out: 250,
+                   uptime_seconds: 3600,
+                   observed_at: t1
+                 }
+               ],
+               now: t2
+             )
+
+    [after_stale] = Queries.list_bgp_peers(%{device_uid: dev_reset}, telemetry_backend: :cnpg)
+    assert after_stale.updates_in == 0
+    assert after_stale.updates_out == 0
+    assert after_stale.uptime_seconds == 0
+    assert after_stale.observed_at == t2
   end
 
-  test "BMP disconnect, lapse, resume, and retirement reconcile canonical BGP peers while preserving live peers" do
+  test "BMP disconnect, lapse, resume, device resolution, and retirement reconcile canonical BGP peers while preserving live peers" do
     uniq = rem(System.unique_integer([:positive]), 200) + 10
     router_ip = "192.0.2.#{uniq}"
     peer_ip = "198.51.100.#{uniq}"
     t0 = ~U[2026-12-20 10:00:00.000000Z]
     t1 = ~U[2026-12-20 10:01:00.000000Z]
     t2 = ~U[2026-12-20 10:05:00.000000Z]
+    t3 = ~U[2026-12-20 10:06:00.000000Z]
     t_lapse = ~U[2026-12-20 10:30:00.000000Z]
     t_retire = ~U[2026-12-28 10:30:00.000000Z]
 
-    assert {:ok, 1} =
-             Projector.project_router_events(
-               [%{router_ip: router_ip, connection_id: "conn-1", event: "connected", timestamp: t0}],
-               now: t0
-             )
+    {:ok, ev_conn} =
+      Projector.parse_router_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "event" => "connected",
+          "timestamp" => DateTime.to_iso8601(t0)
+        },
+        stream_seq: 1
+      )
+
+    assert {:ok, 1} = Projector.project_router_events([ev_conn], now: t0)
+
+    {:ok, ev_up_0} =
+      Projector.parse_peer_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "peer_type" => 0,
+          "peer_distinguisher" => "",
+          "peer_ip" => peer_ip,
+          "peer_asn" => 64_500,
+          "state" => "up",
+          "timestamp" => DateTime.to_iso8601(t0)
+        },
+        stream_seq: 2
+      )
 
     assert {:ok, 1} =
-             Projector.project_peer_events(
-               [
-                 %{
-                   router_ip: router_ip,
-                   connection_id: "conn-1",
-                   peer_type: 0,
-                   peer_distinguisher: "",
-                   peer_ip: peer_ip,
-                   peer_asn: 64_500,
-                   state: "up",
-                   timestamp: t0
-                 }
-               ],
-               now: t0,
-               publish: &noop_publish/3
-             )
+             Projector.project_peer_events([ev_up_0], now: t0, publish: &noop_publish/3)
 
     [live_peer] = Queries.list_bgp_peers(%{device_uid: router_ip}, telemetry_backend: :cnpg)
     assert live_peer.source == "bmp"
@@ -186,53 +241,60 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert snmp_peer.state == "idle"
 
     # Resuming liveness on conn-1 restores the live BMP session
-    assert {:ok, 1} =
-             Projector.project_router_events(
-               [%{router_ip: router_ip, connection_id: "conn-1", event: "heartbeat", timestamp: t1}],
-               now: t1
-             )
+    {:ok, ev_hb} =
+      Projector.parse_router_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "event" => "heartbeat",
+          "timestamp" => DateTime.to_iso8601(t1)
+        },
+        stream_seq: 3
+      )
+
+    assert {:ok, 1} = Projector.project_router_events([ev_hb], now: t1)
 
     [resumed] = Queries.list_bgp_peers(%{device_uid: router_ip}, telemetry_backend: :cnpg)
     assert resumed.source == "bmp"
     assert resumed.state == "established"
 
     # Add a second live BMP session for the same (device_uid, vrf, peer_ip) with peer_type=2
+    {:ok, ev_up_2} =
+      Projector.parse_peer_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "peer_type" => 2,
+          "peer_distinguisher" => "",
+          "peer_ip" => peer_ip,
+          "peer_asn" => 64_500,
+          "state" => "up",
+          "timestamp" => DateTime.to_iso8601(t1)
+        },
+        stream_seq: 4
+      )
+
     assert {:ok, 1} =
-             Projector.project_peer_events(
-               [
-                 %{
-                   router_ip: router_ip,
-                   connection_id: "conn-1",
-                   peer_type: 2,
-                   peer_distinguisher: "",
-                   peer_ip: peer_ip,
-                   peer_asn: 64_500,
-                   state: "up",
-                   timestamp: t1
-                 }
-               ],
-               now: t1,
-               publish: &noop_publish/3
-             )
+             Projector.project_peer_events([ev_up_2], now: t1, publish: &noop_publish/3)
 
     # Bring peer_type=0 down and expire it after 7 days; peer_type=2 stays live and preserves BMP peer
+    {:ok, ev_down_0} =
+      Projector.parse_peer_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "peer_type" => 0,
+          "peer_distinguisher" => "",
+          "peer_ip" => peer_ip,
+          "peer_asn" => 64_500,
+          "state" => "down",
+          "timestamp" => DateTime.to_iso8601(t2)
+        },
+        stream_seq: 5
+      )
+
     assert {:ok, 1} =
-             Projector.project_peer_events(
-               [
-                 %{
-                   router_ip: router_ip,
-                   connection_id: "conn-1",
-                   peer_type: 0,
-                   peer_distinguisher: "",
-                   peer_ip: peer_ip,
-                   peer_asn: 64_500,
-                   state: "down",
-                   timestamp: t2
-                 }
-               ],
-               now: t2,
-               publish: &noop_publish/3
-             )
+             Projector.project_peer_events([ev_down_0], now: t2, publish: &noop_publish/3)
 
     assert {:ok, 1} = Projector.retire_expired_sessions(now: t_retire)
 
@@ -241,21 +303,59 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert preserved.state == "established"
     assert preserved.metadata["bmp_peer_type"] == 2
 
-    # Disconnecting the router removes the last live BMP claim
+    # When discovery resolves router_ip to a canonical device_uid, the next peer event
+    # moves the session to dev_uid and reconciles away the old router_ip canonical peer.
+    resolved_dev = "sr:bmp-resolved-#{System.unique_integer([:positive])}"
+
+    Repo.query!(
+      """
+      INSERT INTO platform.ocsf_devices (
+        uid, ip, hostname, is_available, first_seen_time, last_seen_time, created_time, modified_time
+      )
+      VALUES ($1, $2, $1, true, $3, $3, $3, $3)
+      ON CONFLICT (uid) DO NOTHING
+      """,
+      [resolved_dev, router_ip, t3]
+    )
+
+    {:ok, ev_up_2_resolved} =
+      Projector.parse_peer_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "peer_type" => 2,
+          "peer_distinguisher" => "",
+          "peer_ip" => peer_ip,
+          "peer_asn" => 64_500,
+          "state" => "up",
+          "timestamp" => DateTime.to_iso8601(t3)
+        },
+        stream_seq: 6
+      )
+
     assert {:ok, 1} =
-             Projector.project_router_events(
-               [
-                 %{
-                   router_ip: router_ip,
-                   connection_id: "conn-1",
-                   event: "disconnected",
-                   timestamp: t_retire
-                 }
-               ],
-               now: t_retire
-             )
+             Projector.project_peer_events([ev_up_2_resolved], now: t3, publish: &noop_publish/3)
 
     assert Queries.list_bgp_peers(%{device_uid: router_ip}, telemetry_backend: :cnpg) == []
+    [resolved_peer] = Queries.list_bgp_peers(%{device_uid: resolved_dev}, telemetry_backend: :cnpg)
+    assert resolved_peer.source == "bmp"
+    assert resolved_peer.state == "established"
+
+    # Disconnecting the router removes the last live BMP claim on the resolved identity
+    {:ok, ev_disc} =
+      Projector.parse_router_event(
+        %{
+          "router_ip" => router_ip,
+          "connection_id" => "conn-1",
+          "event" => "disconnected",
+          "timestamp" => DateTime.to_iso8601(t_retire)
+        },
+        stream_seq: 7
+      )
+
+    assert {:ok, 1} = Projector.project_router_events([ev_disc], now: t_retire)
+
+    assert Queries.list_bgp_peers(%{device_uid: resolved_dev}, telemetry_backend: :cnpg) == []
   end
 
   test "IGP uptime derives elapsed duration, zeroes down adjacencies, and ignores stale observations" do
@@ -484,35 +584,51 @@ defmodule ServiceRadar.Routing.RoutingDbTest do
     assert summary_after_24h.totals.flaps_24h == 0
   end
 
-  test "BGP sparklines keep most recent per-direction deltas without interleaving in/out counters" do
+  test "BGP sparklines keep most recent per-direction single-source deltas without interleaving sources or directions" do
     dev = "sr:spark-db-#{System.unique_integer([:positive])}"
     base_ts = DateTime.shift(DateTime.utc_now(), minute: -30)
 
-    # Insert 15 samples per direction; stable high inbound (~10,000) vs low outbound (~10)
+    # Insert 15 gNMI samples per direction with distinct early (100.0) vs recent (5.0 / 1.0)
+    # increments so selecting the oldest 13 samples instead of the newest 13 would fail, plus
+    # interleaved SNMP zero-value rows that must not create oscillation spikes.
     for i <- 0..14 do
       ts = DateTime.shift(base_ts, minute: i)
-      in_val = 10_000.0 + i * 5.0
-      out_val = 10.0 + i * 1.0
+
+      in_val =
+        if i <= 2 do
+          10_000.0 + i * 100.0
+        else
+          10_200.0 + (i - 2) * 5.0
+        end
+
+      out_val =
+        if i <= 2 do
+          10.0 + i * 100.0
+        else
+          210.0 + (i - 2) * 1.0
+        end
 
       for {metric_name, val} <- [
-            {"routing.bgp.updates_in", in_val},
-            {"routing.bgp.updates_out", out_val}
+            {"gnmi.routing.bgp.updates_received", in_val},
+            {"gnmi.routing.bgp.updates_sent", out_val},
+            {"routing.bgp.updates_in", 0.0}
           ] do
+        tags = %{"vrf" => "default", "peer_ip" => "198.51.100.2"}
+
         Repo.query!(
           """
           INSERT INTO platform.timeseries_metrics (
             "timestamp", gateway_id, agent_id, metric_name, metric_type,
-            device_id, value, tags, target_device_ip, created_at
+            device_id, value, tags, target_device_ip, series_key, created_at
           )
-          VALUES ($1, 'routing-telemetry', 'core', $2, 'routing_bgp', $3, $4, $5::jsonb, '198.51.100.2', $1)
+          VALUES (
+            $1, 'routing-telemetry', 'core', $2, 'routing_bgp',
+            $3, $4, $5::jsonb, '198.51.100.2',
+            platform.build_timeseries_series_key('routing_bgp', $2, 'default', 'core', $3, '198.51.100.2', NULL, $5::jsonb),
+            $1
+          )
           """,
-          [
-            ts,
-            metric_name,
-            dev,
-            val,
-            %{"vrf" => "default", "peer_ip" => "198.51.100.2"}
-          ]
+          [ts, metric_name, dev, val, tags]
         )
       end
     end

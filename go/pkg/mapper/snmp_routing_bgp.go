@@ -306,21 +306,24 @@ func parseBGPPeersFromPDUs(
 	for _, pdu := range inUpdPDUs {
 		if ip, ok := trailingIPv4FromOID(pdu.Name, oidBGPPeerInUpdates); ok {
 			if c, ok := pduToInt64(pdu); ok {
-				ensure(ip).UpdatesIn = c
+				v := c
+				ensure(ip).UpdatesIn = &v
 			}
 		}
 	}
 	for _, pdu := range outUpdPDUs {
 		if ip, ok := trailingIPv4FromOID(pdu.Name, oidBGPPeerOutUpdates); ok {
 			if c, ok := pduToInt64(pdu); ok {
-				ensure(ip).UpdatesOut = c
+				v := c
+				ensure(ip).UpdatesOut = &v
 			}
 		}
 	}
 	for _, pdu := range uptimePDUs {
 		if ip, ok := trailingIPv4FromOID(pdu.Name, oidBGPPeerFsmEstablishedTm); ok {
 			if up, ok := pduToInt64(pdu); ok {
-				ensure(ip).UptimeSeconds = up
+				v := up
+				ensure(ip).UptimeSeconds = &v
 			}
 		}
 	}
@@ -381,17 +384,20 @@ func parseVendorBGPv2PeersFromPDUs(
 	})
 	apply(inUpdPDUs, inUpdBase, func(p *BGPPeerSnapshot, pdu gosnmp.SnmpPDU) {
 		if c, ok := pduToInt64(pdu); ok {
-			p.UpdatesIn = c
+			v := c
+			p.UpdatesIn = &v
 		}
 	})
 	apply(outUpdPDUs, outUpdBase, func(p *BGPPeerSnapshot, pdu gosnmp.SnmpPDU) {
 		if c, ok := pduToInt64(pdu); ok {
-			p.UpdatesOut = c
+			v := c
+			p.UpdatesOut = &v
 		}
 	})
 	apply(uptimePDUs, uptimeBase, func(p *BGPPeerSnapshot, pdu gosnmp.SnmpPDU) {
 		if up, ok := pduToInt64(pdu); ok {
-			p.UptimeSeconds = up
+			v := up
+			p.UptimeSeconds = &v
 		}
 	})
 
@@ -426,14 +432,17 @@ func mergeBGPPeerSnapshots(sets ...[]BGPPeerSnapshot) []BGPPeerSnapshot {
 			if existing.LocalIP == "" && peer.LocalIP != "" {
 				existing.LocalIP = peer.LocalIP
 			}
-			if existing.UpdatesIn == 0 && peer.UpdatesIn > 0 {
-				existing.UpdatesIn = peer.UpdatesIn
+			if existing.UpdatesIn == nil && peer.UpdatesIn != nil {
+				v := *peer.UpdatesIn
+				existing.UpdatesIn = &v
 			}
-			if existing.UpdatesOut == 0 && peer.UpdatesOut > 0 {
-				existing.UpdatesOut = peer.UpdatesOut
+			if existing.UpdatesOut == nil && peer.UpdatesOut != nil {
+				v := *peer.UpdatesOut
+				existing.UpdatesOut = &v
 			}
-			if existing.UptimeSeconds == 0 && peer.UptimeSeconds > 0 {
-				existing.UptimeSeconds = peer.UptimeSeconds
+			if existing.UptimeSeconds == nil && peer.UptimeSeconds != nil {
+				v := *peer.UptimeSeconds
+				existing.UptimeSeconds = &v
 			}
 		}
 	}

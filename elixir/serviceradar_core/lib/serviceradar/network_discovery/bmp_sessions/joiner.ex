@@ -19,6 +19,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
   alias ServiceRadar.NetworkDiscovery.BmpSessions.PeerSession
   alias ServiceRadar.NetworkDiscovery.BmpSessions.Projector
   alias ServiceRadar.Repo
+  alias ServiceRadar.Routing.BgpPrecedence
 
   require Logger
 
@@ -449,8 +450,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
       |> Enum.uniq()
       |> Map.new(&{&1, load_device_interfaces(&1)})
 
-    {updated_count, changed_edges} =
-      Enum.reduce(sessions, {0, []}, fn session, {count, edges_acc} ->
+    {updated_count, changed_edges, changed_canonical_identities} =
+      Enum.reduce(sessions, {0, [], []}, fn session, {count, edges_acc, canonical_acc} ->
         new_join = compute_cached_join(session, router_cache, interface_cache)
 
         if join_changed?(session, new_join) do
@@ -476,11 +477,27 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
               |> Kernel.++(edges_acc)
             end
 
-          {count + 1, next_edges}
+          old_dev = canonical_bmp_device_uid(session.device_uid, session.router_ip)
+          new_dev = canonical_bmp_device_uid(new_join.device_uid, session.router_ip)
+
+          next_canonical =
+            if old_dev != new_dev do
+              vrf = BgpPrecedence.bmp_vrf(session.peer_distinguisher)
+              [{old_dev, vrf, session.peer_ip}, {new_dev, vrf, session.peer_ip} | canonical_acc]
+            else
+              canonical_acc
+            end
+
+          {count + 1, next_edges, next_canonical}
         else
-          {count, edges_acc}
+          {count, edges_acc, canonical_acc}
         end
       end)
+
+    case BgpPrecedence.reconcile_bmp_identities(changed_canonical_identities, repo: Repo, now: now) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
 
     devices =
       changed_edges
@@ -489,6 +506,12 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Joiner do
 
     {updated_count, devices}
   end
+
+  defp canonical_bmp_device_uid(device_uid, _router_ip)
+       when is_binary(device_uid) and device_uid != "",
+       do: device_uid
+
+  defp canonical_bmp_device_uid(_device_uid, router_ip), do: router_ip
 
   defp compute_cached_join(session, router_cache, interface_cache) do
     case Map.get(router_cache, session.router_ip) do

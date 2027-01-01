@@ -32,6 +32,11 @@ type ospfNbrKey struct {
 	addrLessIdx int32
 }
 
+type ospfv3IfKey struct {
+	ifIdx  int32
+	instID int32
+}
+
 type ospfv3NbrKey struct {
 	rtrID  string
 	ifIdx  int32
@@ -121,12 +126,15 @@ func (e *DiscoveryEngine) collectIGPAdjacencies(
 		sysIDPDUs, sysIDStatus := boundedRoutingPDUs(client, oidISISAdjNeighSysID)
 		usagePDUs, usageStatus := boundedRoutingPDUs(client, oidISISAdjUsage)
 		lastUpPDUs, lastUpStatus := boundedRoutingPDUs(client, oidISISAdjLastUpTime)
-		statuses = append(statuses, sysIDStatus, usageStatus, lastUpStatus)
+		circIfIdxPDUs, circIfIdxStatus := boundedRoutingPDUs(client, oidISISCircIfIndex)
+		statuses = append(statuses, sysIDStatus, usageStatus, lastUpStatus, circIfIdxStatus)
 		igp = append(igp, parseISISAdjacenciesFromPDUs(
 			isisState,
 			sysIDPDUs,
 			usagePDUs,
 			lastUpPDUs,
+			circIfIdxPDUs,
+			ifNames,
 			sysUpTimeTicks,
 		)...)
 	}
@@ -135,10 +143,10 @@ func (e *DiscoveryEngine) collectIGPAdjacencies(
 	statuses = append(statuses, ospfStateStatus)
 	if len(ospfState) > 0 {
 		ospfAreas, areaStatus := e.collectOSPFAreaMap(client)
-		ospfLocalIfs := e.collectOSPFLocalInterfaces(job, client, deviceUID, ifNames, ospfAreas)
+		ospfLocalIfs, localIfStatus := e.collectOSPFLocalInterfaces(job, client, deviceUID, ifNames, ospfAreas)
 		ipPDUs, ipStatus := boundedRoutingPDUs(client, oidOSPFNbrIPAddr)
 		rtrIDPDUs, rtrIDStatus := boundedRoutingPDUs(client, oidOSPFNbrRtrID)
-		statuses = append(statuses, areaStatus, ipStatus, rtrIDStatus)
+		statuses = append(statuses, areaStatus, localIfStatus, ipStatus, rtrIDStatus)
 		igp = append(igp, parseOSPFNeighborsWithContext(
 			ipPDUs,
 			rtrIDPDUs,
@@ -152,14 +160,16 @@ func (e *DiscoveryEngine) collectIGPAdjacencies(
 	ospfv3State, ospfv3StateStatus := boundedRoutingPDUs(client, oidOSPFv3NbrState)
 	statuses = append(statuses, ospfv3StateStatus)
 	if len(ospfv3State) > 0 {
+		ospfv3Areas, ospfv3AreaStatus := collectOSPFv3AreaMap(client)
 		rtrIDPDUs, rtrIDStatus := boundedRoutingPDUs(client, oidOSPFv3NbrRtrID)
 		addrPDUs, addrStatus := boundedRoutingPDUs(client, oidOSPFv3NbrAddress)
-		statuses = append(statuses, rtrIDStatus, addrStatus)
+		statuses = append(statuses, ospfv3AreaStatus, rtrIDStatus, addrStatus)
 		igp = append(igp, parseOSPFv3NeighborsFromPDUs(
 			rtrIDPDUs,
 			addrPDUs,
 			ospfv3State,
 			ifNames,
+			ospfv3Areas,
 		)...)
 	}
 
@@ -276,9 +286,42 @@ func parseOSPFNeighborsWithContext(
 	return out
 }
 
+func parseOSPFv3AreaMapFromPDUs(areaPDUs []gosnmp.SnmpPDU) map[ospfv3IfKey]string {
+	areas := make(map[ospfv3IfKey]string, len(areaPDUs))
+	for _, pdu := range areaPDUs {
+		parts, ok := oidSuffixParts(pdu.Name, oidOSPFv3IfAreaID)
+		if !ok || len(parts) != 2 {
+			continue
+		}
+		ifIdx, err1 := strconv.ParseInt(parts[0], 10, 32)
+		instID, err2 := strconv.ParseInt(parts[1], 10, 32)
+		if err1 != nil || err2 != nil || ifIdx <= 0 || instID < 0 {
+			continue
+		}
+		area := ""
+		if v, ok := pduToInt64(pdu); ok && v >= 0 && v <= 0xffffffff {
+			var buf [4]byte
+			binary.BigEndian.PutUint32(buf[:], uint32(v))
+			area = netip.AddrFrom4(buf).String()
+		} else if ipStr, ok := pduToIPString(pdu); ok && ipStr != "" {
+			area = ipStr
+		}
+		if area != "" {
+			areas[ospfv3IfKey{ifIdx: int32(ifIdx), instID: int32(instID)}] = area
+		}
+	}
+	return areas
+}
+
+func collectOSPFv3AreaMap(client *gosnmp.GoSNMP) (map[ospfv3IfKey]string, l2WalkStatus) {
+	pdus, status := boundedRoutingPDUs(client, oidOSPFv3IfAreaID)
+	return parseOSPFv3AreaMapFromPDUs(pdus), status
+}
+
 func parseOSPFv3NeighborsFromPDUs(
 	rtrIDPDUs, addrPDUs, statePDUs []gosnmp.SnmpPDU,
 	ifNames map[int32]string,
+	areaByIfInst map[ospfv3IfKey]string,
 ) []IGPAdjacencySnapshot {
 	out := make([]IGPAdjacencySnapshot, 0, len(statePDUs))
 	idxByKey := make(map[ospfv3NbrKey]int, len(statePDUs))
@@ -294,7 +337,7 @@ func parseOSPFv3NeighborsFromPDUs(
 		idxByKey[key] = len(out)
 		out = append(out, IGPAdjacencySnapshot{
 			Protocol:      "ospfv3",
-			LevelOrArea:   "inst-" + strconv.Itoa(int(instID)),
+			LevelOrArea:   areaByIfInst[ospfv3IfKey{ifIdx: ifIdx, instID: instID}],
 			InterfaceName: ifName,
 			NeighborID:    rtrID,
 			State:         snmpStateUnknown,
@@ -362,7 +405,7 @@ func (e *DiscoveryEngine) collectOSPFAreaMap(client *gosnmp.GoSNMP) (map[string]
 
 func (e *DiscoveryEngine) collectOSPFLocalInterfaces(
 	job *DiscoveryJob, client *gosnmp.GoSNMP, deviceUID string, ifNames map[int32]string, areaByKey map[string]string,
-) []ospfLocalInterface {
+) ([]ospfLocalInterface, l2WalkStatus) {
 	out := make([]ospfLocalInterface, 0)
 	addCIDR := func(rawCIDR string, ifIdx int32, ifName string) {
 		ip, ipNet, err := net.ParseCIDR(strings.TrimSpace(rawCIDR))
@@ -408,8 +451,11 @@ func (e *DiscoveryEngine) collectOSPFLocalInterfaces(
 		job.mu.RUnlock()
 	}
 
+	var walkStatus l2WalkStatus
 	if len(out) == 0 && client != nil {
-		if ipToIfIndex, ipToPrefixLen, err := e.walkIPAddrTable(client); err == nil {
+		ipToIfIndex, ipToPrefixLen, status := e.walkIPAddrTableBounded(client, defaultMaxRoutingWalkEntries*4)
+		walkStatus = status
+		if status.err == nil {
 			for ip, ifIdx := range ipToIfIndex {
 				prefixLen, ok := ipToPrefixLen[ip]
 				if !ok {
@@ -421,5 +467,5 @@ func (e *DiscoveryEngine) collectOSPFLocalInterfaces(
 		}
 	}
 
-	return out
+	return out, walkStatus
 }

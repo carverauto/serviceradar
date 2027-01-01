@@ -104,7 +104,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
       svc_type = Normalize.normalize_l2vpn_type(Normalize.get_val(svc, :service_type))
       svc_name = to_string(Normalize.get_val(svc, :service_name) || "")
 
-      if svc_name == "" do
+      if is_nil(svc_type) or svc_name == "" do
         {:cont, :ok}
       else
         circuits =

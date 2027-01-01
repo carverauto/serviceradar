@@ -350,8 +350,22 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index do
       {:ok, profile} ->
         ash_form = Form.for_update(profile, :update, domain: ServiceRadar.Gnmi, scope: scope)
         selected_keys = MetricsPresets.selected_keys_from_profile(profile.preset, profile.metric_mappings)
-        subs = profile.subscriptions || []
-        mappings = profile.metric_mappings || []
+
+        {subs, mappings} =
+          case {profile.subscriptions || [], profile.metric_mappings || [], to_string(profile.preset)} do
+            {[], [], preset} when preset != "custom" ->
+              compiled =
+                MetricsPresets.compile_selection(selected_keys,
+                  sample_interval_seconds: profile.sample_interval_seconds || 10,
+                  heartbeat_interval_seconds: profile.heartbeat_interval_seconds || 60
+                )
+
+              {compiled.subscriptions, compiled.metric_mappings}
+
+            {existing_subs, existing_mappings, _preset} ->
+              {existing_subs, existing_mappings}
+          end
+
         preview = if connected?(socket), do: preview_targets(scope, profile.target_query), else: %{count: 0, sample: []}
 
         socket

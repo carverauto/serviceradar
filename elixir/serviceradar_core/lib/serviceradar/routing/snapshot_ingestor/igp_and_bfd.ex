@@ -71,7 +71,7 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
         {old_state, prior_observed_at} = Map.get(prior_states, key, {nil, nil})
 
         cond do
-          neighbor_id == "" ->
+          is_nil(protocol) or neighbor_id == "" ->
             {:cont, :ok}
 
           Normalize.stale_observation?(prior_observed_at, observed_at) ->

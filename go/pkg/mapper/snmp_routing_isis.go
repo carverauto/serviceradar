@@ -18,6 +18,8 @@ package mapper
 
 import (
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/gosnmp/gosnmp"
 )
@@ -37,10 +39,38 @@ func isisAdjStateName(state int32) string {
 	}
 }
 
+func parseISISCircIfIndexMap(circIfIndexPDUs []gosnmp.SnmpPDU) map[string]int32 {
+	out := make(map[string]int32, len(circIfIndexPDUs))
+	for _, pdu := range circIfIndexPDUs {
+		if circIdx, ok := cutOIDPrefix(pdu.Name, oidISISCircIfIndex); ok {
+			if ifIdx, ok := pduToInt32(pdu); ok && ifIdx > 0 {
+				out[circIdx] = ifIdx
+			}
+		}
+	}
+	return out
+}
+
+func resolveISISInterfaceName(adjSuffix string, circIfIndex map[string]int32, ifNames map[int32]string) string {
+	circIdx := adjSuffix
+	if dot := strings.IndexByte(adjSuffix, '.'); dot > 0 {
+		circIdx = adjSuffix[:dot]
+	}
+	if ifIdx, ok := circIfIndex[circIdx]; ok && ifIdx > 0 {
+		if name := ifNames[ifIdx]; name != "" {
+			return name
+		}
+		return "ifIndex-" + strconv.Itoa(int(ifIdx))
+	}
+	return ""
+}
+
 func parseISISAdjacenciesFromPDUs(
-	statePDUs, sysIDPDUs, usagePDUs, lastUpTimePDUs []gosnmp.SnmpPDU,
+	statePDUs, sysIDPDUs, usagePDUs, lastUpTimePDUs, circIfIndexPDUs []gosnmp.SnmpPDU,
+	ifNames map[int32]string,
 	sysUpTimeTicks int64,
 ) []IGPAdjacencySnapshot {
+	circIfIndex := parseISISCircIfIndexMap(circIfIndexPDUs)
 	out := make([]IGPAdjacencySnapshot, 0, len(statePDUs))
 	idxByKey := make(map[string]int, len(statePDUs))
 	ensure := func(idx string) *IGPAdjacencySnapshot {
@@ -51,7 +81,7 @@ func parseISISAdjacenciesFromPDUs(
 		out = append(out, IGPAdjacencySnapshot{
 			Protocol:      "isis",
 			LevelOrArea:   "L1/L2",
-			InterfaceName: "idx-" + idx,
+			InterfaceName: resolveISISInterfaceName(idx, circIfIndex, ifNames),
 			NeighborID:    idx,
 			State:         snmpStateUnknown,
 			Source:        "snmp",

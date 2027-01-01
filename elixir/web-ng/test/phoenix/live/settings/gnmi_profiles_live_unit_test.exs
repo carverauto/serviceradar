@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Gnmi.Presets
   alias ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets
   alias ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.ProfilesPanel
 
@@ -12,7 +13,8 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
     for {preset, expected_keys} <- [
           {"standard_interface", ~w(in_octets out_octets mtu errors_discards_fcs)},
           {"spectrum_x_roce", ~w(in_octets out_octets mtu errors_discards_fcs roce_qos optics_dom wjh_events)},
-          {"arista_sonic_optics", ~w(in_octets out_octets mtu errors_discards_fcs optics_dom bgp_state)}
+          {"arista_sonic_optics", ~w(in_octets out_octets mtu errors_discards_fcs optics_dom bgp_state)},
+          {"routing_control_plane", ~w(routing_bgp_counters routing_bgp_state routing_igp_state routing_bfd_state)}
         ] do
       defaults = MetricsPresets.selected_keys_for_preset(preset)
       for key <- expected_keys, do: assert(key in defaults)
@@ -26,6 +28,26 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
       round_tripped = MetricsPresets.selected_keys_from_profile(preset, metric_mappings)
       for key <- expected_keys, do: assert(key in round_tripped)
     end
+  end
+
+  test "routing_control_plane preset compiles canonical keyed OpenConfig subscriptions and mappings across create and edit" do
+    opts = [sample_interval_seconds: 15, heartbeat_interval_seconds: 90]
+    canonical = Presets.for_preset(:routing_control_plane, opts)
+
+    selected = MetricsPresets.selected_keys_for_preset("routing_control_plane")
+    compiled = MetricsPresets.compile_selection(selected, opts)
+
+    assert compiled.subscriptions == canonical.subscriptions
+    assert compiled.metric_mappings == canonical.metric_mappings
+    assert length(compiled.subscriptions) == 8
+    assert length(compiled.metric_mappings) == 8
+
+    # Editing an existing routing_control_plane profile must preserve all 8 canonical subscriptions and mappings
+    edit_keys = MetricsPresets.selected_keys_from_profile(:routing_control_plane, compiled.metric_mappings)
+    recompiled = MetricsPresets.compile_selection(edit_keys, opts)
+
+    assert recompiled.subscriptions == canonical.subscriptions
+    assert recompiled.metric_mappings == canonical.metric_mappings
   end
 
   test "compile_selection keeps ON_CHANGE oper-status when interface counters are selected and formats labels" do

@@ -775,7 +775,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     identities =
       Enum.map(rows, fn {device_uid, router_ip, peer_distinguisher, peer_ip} ->
         {
-          if(is_binary(device_uid) and device_uid != "", do: device_uid, else: router_ip),
+          canonical_bmp_device_uid(device_uid, router_ip),
           BgpPrecedence.bmp_vrf(peer_distinguisher),
           peer_ip
         }
@@ -787,8 +787,15 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
+  defp canonical_bmp_device_uid(device_uid, _router_ip)
+       when is_binary(device_uid) and device_uid != "",
+       do: device_uid
+
+  defp canonical_bmp_device_uid(_device_uid, router_ip), do: router_ip
+
   defp upsert_peer_session(event, join, now, opts) do
-    previous_edge = fetch_session_edge(event)
+    prior_session = fetch_prior_session(event)
+    previous_edge = prior_session && prior_session.edge
     new_edge = edge_tuple(join.device_uid, join.interface_uid, event.peer_asn)
 
     new_edge_existed_before? =
@@ -892,6 +899,8 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     else
       case project_canonical_bgp_peer(event, join, now, opts) do
         :ok ->
+          maybe_reconcile_previous_canonical_peer(prior_session, event, join, now)
+
           devices =
             []
             |> maybe_add_new_edge_device(new_edge, new_edge_existed_before?)
@@ -906,8 +915,24 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
+  defp maybe_reconcile_previous_canonical_peer(nil, _event, _join, _now), do: :ok
+
+  defp maybe_reconcile_previous_canonical_peer(%{device_uid: prev_device_uid}, event, join, now) do
+    prev_canonical = canonical_bmp_device_uid(prev_device_uid, event.router_ip)
+    new_canonical = canonical_bmp_device_uid(join.device_uid, event.router_ip)
+
+    if prev_canonical != new_canonical do
+      reconcile_bmp_canonical_peers(
+        [{prev_device_uid, event.router_ip, event.peer_distinguisher, event.peer_ip}],
+        now
+      )
+    else
+      :ok
+    end
+  end
+
   defp project_canonical_bgp_peer(event, join, now, opts) do
-    device_uid = join.device_uid || event.router_ip
+    device_uid = canonical_bmp_device_uid(join.device_uid, event.router_ip)
     vrf = BgpPrecedence.bmp_vrf(event.peer_distinguisher)
     pub_opts = Keyword.take(opts, [:publish, :in_transaction?, :enqueue, :after_publish])
 
@@ -945,7 +970,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
     end
   end
 
-  defp fetch_session_edge(event) do
+  defp fetch_prior_session(event) do
     case Repo.one(
            from(s in PeerSession,
              where:
@@ -957,8 +982,11 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
              select: {s.device_uid, s.interface_uid, s.peer_asn}
            )
          ) do
-      {device_uid, interface_uid, peer_asn} -> edge_tuple(device_uid, interface_uid, peer_asn)
-      nil -> nil
+      {device_uid, interface_uid, peer_asn} ->
+        %{device_uid: device_uid, edge: edge_tuple(device_uid, interface_uid, peer_asn)}
+
+      nil ->
+        nil
     end
   end
 

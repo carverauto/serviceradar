@@ -239,7 +239,10 @@ fn filter_condition(
 
 fn order_clause(spec: &EntitySpec, order: &[OrderClause]) -> Result<String> {
     if order.is_empty() {
-        return Ok(format!(" ORDER BY {}, id ASC", spec.default_order));
+        return Ok(format!(
+            " ORDER BY {}, {}",
+            spec.default_order, spec.tie_breaker
+        ));
     }
     let mut parts = Vec::with_capacity(order.len() + 1);
     for clause in order {
@@ -256,7 +259,7 @@ fn order_clause(spec: &EntitySpec, order: &[OrderClause]) -> Result<String> {
         };
         parts.push(format!("{field} {dir} NULLS LAST"));
     }
-    parts.push("id ASC".to_string());
+    parts.push(spec.tie_breaker.to_string());
     Ok(format!(" ORDER BY {}", parts.join(", ")))
 }
 

@@ -834,14 +834,16 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             {:ok,
              %{
                rows: [
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_000.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_000.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_015.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 10.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 10.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 12.0],
-                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", 50.0],
-                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", 99.0]
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", "gnmi", 10_000.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", "gnmi", 10_000.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", "gnmi", 10_015.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", "routing", 0.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", "routing", 0.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", "gnmi", 10.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", "gnmi", 10.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", "gnmi", 12.0],
+                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", "routing", 50.0],
+                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", "routing", 99.0]
                ]
              }}
 
@@ -1170,6 +1172,53 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       assert {:error, :mapper_routing_snapshot_row_count} =
                MapperRoutingSnapshot.decode(%{record | projected_row_count: 2})
+    end
+
+    test "SnapshotIngestor rejects unsupported IGP protocols and L2VPN service types without coercing them" do
+      parent = self()
+
+      Process.put(:fake_routing_query_fn, fn sql, params ->
+        if sql =~ "INSERT INTO platform.routing_" do
+          send(parent, {:inserted, sql, params})
+        end
+
+        {:ok, %{num_rows: 1, rows: [], columns: []}}
+      end)
+
+      assert :ok =
+               SnapshotIngestor.ingest_snapshot(
+                 %{
+                   device_uid: "sr:edge-1",
+                   observed_at: ~U[2026-12-31 12:00:00Z],
+                   igp_adjacencies: [
+                     %{
+                       protocol: "rip",
+                       level_or_area: "0.0.0.0",
+                       interface_name: "Ethernet1/1",
+                       neighbor_id: "192.0.2.2",
+                       state: "up"
+                     }
+                   ],
+                   l2vpn_services: [
+                     %{
+                       service_type: "unknown_vpn",
+                       service_name: "SVC-1",
+                       oper_state: "up",
+                       admin_state: "up"
+                     }
+                   ]
+                 },
+                 repo: FakeRepo,
+                 publish: fn subject, _body, _opts ->
+                   send(parent, {:published, subject})
+                   :ok
+                 end
+               )
+
+      refute_received {:inserted, _, _}
+      refute_received {:published, _}
+    after
+      Process.delete(:fake_routing_query_fn)
     end
   end
 end

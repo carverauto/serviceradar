@@ -17,23 +17,47 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
       device_uids
       |> fetch_bgp_sparkline_rows(opts)
       |> Enum.reduce(%{}, fn
-        [dev, vrf, peer, dir, val], acc when dir in ["in", "out"] ->
+        [dev, vrf, peer, dir, source_family, val], acc when dir in ["in", "out"] ->
           key = {dev, Helpers.normalize_vrf(vrf), peer}
           dir_atom = if dir == "in", do: :in, else: :out
-          entry = Map.get(acc, key, %{in: [], out: []})
-          Map.put(acc, key, Map.update!(entry, dir_atom, &[to_float(val) | &1]))
+          src = normalize_sparkline_source(source_family)
+          entry = Map.get(acc, key, %{in: %{}, out: %{}})
+
+          updated_dir =
+            Map.update(Map.fetch!(entry, dir_atom), src, [to_float(val)], &[to_float(val) | &1])
+
+          Map.put(acc, key, Map.put(entry, dir_atom, updated_dir))
 
         _, acc ->
           acc
       end)
-      |> Map.new(fn {k, %{in: in_rev, out: out_rev}} ->
+      |> Map.new(fn {k, %{in: in_by_src, out: out_by_src}} ->
         {k,
          %{
-           in: in_rev |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12),
-           out: out_rev |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12)
+           in: select_source_deltas(in_by_src),
+           out: select_source_deltas(out_by_src)
          }}
       end)
     end
+  end
+
+  defp normalize_sparkline_source("gnmi"), do: "gnmi"
+  defp normalize_sparkline_source(_), do: "routing"
+
+  defp select_source_deltas(by_source) when is_map(by_source) do
+    preferred =
+      ["gnmi", "routing"]
+      |> Enum.find_value([], fn src ->
+        case Map.get(by_source, src) do
+          values when is_list(values) and length(values) >= 2 ->
+            values |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12)
+
+          _ ->
+            nil
+        end
+      end)
+
+    preferred
   end
 
   defp cumulative_deltas(values) when length(values) >= 2 do
@@ -96,7 +120,7 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
         repo = Keyword.get(opts, :repo, Repo)
 
         sql = """
-        SELECT device_id, vrf, peer_ip, direction, value
+        SELECT device_id, vrf, peer_ip, direction, source_family, value
         FROM (
           SELECT
             device_id,
@@ -106,6 +130,10 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
               WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in'
               ELSE 'out'
             END AS direction,
+            CASE
+              WHEN metric_name LIKE 'gnmi.%' THEN 'gnmi'
+              ELSE 'routing'
+            END AS source_family,
             "timestamp",
             value,
             ROW_NUMBER() OVER (
@@ -116,6 +144,10 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
                 CASE
                   WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in'
                   ELSE 'out'
+                END,
+                CASE
+                  WHEN metric_name LIKE 'gnmi.%' THEN 'gnmi'
+                  ELSE 'routing'
                 END
               ORDER BY "timestamp" DESC
             ) AS rn
@@ -130,7 +162,7 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
             AND "timestamp" >= now() - interval '24 hours'
         ) recent
         WHERE rn <= 13
-        ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, "timestamp" ASC
+        ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, source_family ASC, "timestamp" ASC
         """
 
         case Helpers.safe_query(repo, sql, [device_uids]) do
@@ -150,24 +182,26 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
       in_list = Enum.join(quoted, ", ")
 
       sql =
-        "SELECT device_id, vrf, peer_ip, direction, value FROM (" <>
+        "SELECT device_id, vrf, peer_ip, direction, source_family, value FROM (" <>
           "SELECT device_id, " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.vrf'), ''), NULLIF(get_json_string(tags, '$.network_instance'), ''), 'default') AS vrf, " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.peer_ip'), ''), NULLIF(get_json_string(tags, '$.neighbor'), ''), target_device_ip, '') AS peer_ip, " <>
           "CASE WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in' ELSE 'out' END AS direction, " <>
+          "CASE WHEN metric_name LIKE 'gnmi.%' THEN 'gnmi' ELSE 'routing' END AS source_family, " <>
           "`timestamp`, value, " <>
           "ROW_NUMBER() OVER (" <>
           "PARTITION BY device_id, " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.vrf'), ''), NULLIF(get_json_string(tags, '$.network_instance'), ''), 'default'), " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.peer_ip'), ''), NULLIF(get_json_string(tags, '$.neighbor'), ''), target_device_ip, ''), " <>
-          "CASE WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in' ELSE 'out' END " <>
+          "CASE WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in' ELSE 'out' END, " <>
+          "CASE WHEN metric_name LIKE 'gnmi.%' THEN 'gnmi' ELSE 'routing' END " <>
           "ORDER BY `timestamp` DESC) AS rn " <>
           "FROM #{table} " <>
           "WHERE metric_name IN ('routing.bgp.updates_in', 'routing.bgp.updates_out', 'gnmi.routing.bgp.updates_received', 'gnmi.routing.bgp.updates_sent') " <>
           "AND device_id IN (#{in_list}) " <>
           "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR)" <>
           ") recent WHERE rn <= 13 " <>
-          "ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, `timestamp` ASC"
+          "ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, source_family ASC, `timestamp` ASC"
 
       query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
 

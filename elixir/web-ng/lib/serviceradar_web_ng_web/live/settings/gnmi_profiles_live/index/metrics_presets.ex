@@ -74,6 +74,42 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
       paths: [
         "/network-instances/network-instance/protocols/protocol/bgp/neighbors/neighbor/state/session-state"
       ]
+    },
+    %{
+      key: "routing_bgp_counters",
+      label: "Routing: BGP Prefixes & Updates",
+      detail: "gnmi.routing.bgp.{prefixes_received,prefixes_sent,updates_received,updates_sent}",
+      paths: [
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/received",
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/afi-safis/afi-safi[afi-safi-name=*]/state/prefixes/sent",
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE"
+      ]
+    },
+    %{
+      key: "routing_bgp_state",
+      label: "Routing: BGP Session State (OCSF)",
+      detail: "ON_CHANGE keyed BGP neighbor session-state -> OCSF 4001",
+      paths: [
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state"
+      ]
+    },
+    %{
+      key: "routing_igp_state",
+      label: "Routing: IS-IS & OSPFv2 Adjacencies (OCSF)",
+      detail: "ON_CHANGE IS-IS and OSPFv2 adjacency-state -> OCSF 4001",
+      paths: [
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/adjacency-state",
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state"
+      ]
+    },
+    %{
+      key: "routing_bfd_state",
+      label: "Routing: BFD Session State (OCSF)",
+      detail: "ON_CHANGE /bfd/interfaces/.../session-state -> OCSF 4001",
+      paths: [
+        "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state"
+      ]
     }
   ]
 
@@ -98,7 +134,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
       id: "routing_control_plane",
       label: "Routing Control Plane",
       description:
-        "OpenConfig network-instance BGP prefix/update counters, IS-IS/OSPF adjacency counts, and BFD session-state transitions."
+        "OpenConfig network-instance BGP prefix/update counters, BGP/IS-IS/OSPF adjacency state, and BFD session-state transitions."
     },
     %{
       id: "custom",
@@ -150,7 +186,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
         ~w(in_octets out_octets mtu errors_discards_fcs optics_dom bgp_state)
 
       "routing_control_plane" ->
-        ~w(bgp_state)
+        ~w(routing_bgp_counters routing_bgp_state routing_igp_state routing_bfd_state)
 
       _ ->
         ~w(in_octets out_octets mtu)
@@ -181,11 +217,31 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
         heartbeat_interval_seconds: heartbeat_sec
       )
 
+    routing =
+      Presets.for_preset(:routing_control_plane,
+        sample_interval_seconds: sample_sec,
+        heartbeat_interval_seconds: heartbeat_sec
+      )
+
     all_mappings =
-      Enum.uniq_by(roce.metric_mappings ++ arista.metric_mappings, & &1["gnmi_path_pattern"])
+      Enum.uniq_by(
+        roce.metric_mappings ++ arista.metric_mappings ++ routing.metric_mappings,
+        & &1["gnmi_path_pattern"]
+      )
 
     interface_selected? =
       Enum.any?(~w(in_octets out_octets mtu errors_discards_fcs), &MapSet.member?(selected, &1))
+
+    selected_paths =
+      @metric_groups
+      |> Enum.filter(&MapSet.member?(selected, &1.key))
+      |> Enum.flat_map(& &1.paths)
+      |> MapSet.new()
+
+    routing_subscriptions =
+      Enum.filter(routing.subscriptions, fn sub ->
+        MapSet.member?(selected_paths, sub["path"])
+      end)
 
     subscriptions =
       []
@@ -243,12 +299,7 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
           "heartbeat_interval_ns" => heartbeat_ns
         }
       ])
-
-    selected_paths =
-      @metric_groups
-      |> Enum.filter(&MapSet.member?(selected, &1.key))
-      |> Enum.flat_map(& &1.paths)
-      |> MapSet.new()
+      |> maybe_append(routing_subscriptions != [], routing_subscriptions)
 
     selected_paths =
       if interface_selected? do

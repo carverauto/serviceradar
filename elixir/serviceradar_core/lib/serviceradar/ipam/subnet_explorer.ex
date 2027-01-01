@@ -195,22 +195,28 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
 
   defp explore_single_cidr(repo, raw_cidr, search_query, include_routing_details?) do
     with {:ok, info} <- Cidr.calculate_cidr(raw_cidr),
-         {:ok, iface_ips} <- Store.fetch_discovered_interface_ips(repo, info.cidr),
-         {:ok, arp_rows} <- Store.fetch_arp_rows_for_cidr(repo, info.cidr),
-         macs = extract_macs(arp_rows),
-         {:ok, fdb_rows} <- Store.fetch_fdb_rows_for_macs(repo, macs),
-         {:ok, routing_rows} <-
-           maybe_fetch_routing_rows_for_cidr(repo, info.cidr, include_routing_details?),
-         {:ok, counts_by_cidr} <- Store.fetch_utilization_counts_for_cidrs(repo, [info.cidr]),
-         {:ok, track} <-
-           classify_subnet(
-             info.cidr,
-             iface_ips,
-             arp_rows,
-             index_fdb_by_mac(fdb_rows),
-             routing_rows
-           ) do
-      {:ok, filter_tracks([apply_authoritative_counts(track, counts_by_cidr)], search_query)}
+         {:ok, matched?} <- Store.cidr_matches_search?(repo, info.cidr, search_query) do
+      if matched? do
+        with {:ok, iface_ips} <- Store.fetch_discovered_interface_ips(repo, info.cidr),
+             {:ok, arp_rows} <- Store.fetch_arp_rows_for_cidr(repo, info.cidr),
+             macs = extract_macs(arp_rows),
+             {:ok, fdb_rows} <- Store.fetch_fdb_rows_for_macs(repo, macs),
+             {:ok, routing_rows} <-
+               maybe_fetch_routing_rows_for_cidr(repo, info.cidr, include_routing_details?),
+             {:ok, counts_by_cidr} <- Store.fetch_utilization_counts_for_cidrs(repo, [info.cidr]),
+             {:ok, track} <-
+               classify_subnet(
+                 info.cidr,
+                 iface_ips,
+                 arp_rows,
+                 index_fdb_by_mac(fdb_rows),
+                 routing_rows
+               ) do
+          {:ok, [apply_authoritative_counts(track, counts_by_cidr)]}
+        end
+      else
+        {:ok, []}
+      end
     end
   end
 
@@ -226,14 +232,12 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
       fdb_index = index_fdb_by_mac(fdb_rows)
 
       tracks =
-        cidrs
-        |> Enum.flat_map(fn cidr ->
+        Enum.flat_map(cidrs, fn cidr ->
           case classify_subnet(cidr, iface_ips, arp_rows, fdb_index, routing_rows) do
             {:ok, track} -> [apply_authoritative_counts(track, counts_by_cidr)]
             {:error, :invalid_cidr} -> []
           end
         end)
-        |> filter_tracks(search_query)
 
       {:ok, tracks}
     end
@@ -278,26 +282,6 @@ defmodule ServiceRadar.IPAM.SubnetExplorer do
   defp index_fdb_by_mac(fdb_rows) when is_list(fdb_rows) do
     Enum.group_by(fdb_rows, fn row ->
       Mac.canonicalize(row[:mac_address] || row["mac_address"] || "")
-    end)
-  end
-
-  defp filter_tracks(tracks, nil), do: tracks
-  defp filter_tracks(tracks, ""), do: tracks
-
-  defp filter_tracks(tracks, q) do
-    needle = q |> String.trim() |> String.downcase()
-    hex_needle = Cidr.mac_search_hex(q)
-
-    Enum.filter(tracks, fn track ->
-      String.contains?(String.downcase(track.cidr), needle) or
-        Enum.any?(track.arp_only_hosts, fn h ->
-          String.contains?(String.downcase(h.ip_address), needle) or
-            (is_binary(hex_needle) and
-               String.contains?(
-                 String.replace(String.downcase(h.mac_address), ":", ""),
-                 hex_needle
-               ))
-        end)
     end)
   end
 

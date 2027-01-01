@@ -39,22 +39,22 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.Normalize do
   def normalize_igp_protocol(p) when p in ["isis", "ospf", "ospfv3"], do: p
 
   def normalize_igp_protocol(p) when is_binary(p),
-    do: p |> String.downcase() |> normalize_igp_protocol_str()
+    do: p |> String.trim() |> String.downcase() |> normalize_igp_protocol_str()
 
-  def normalize_igp_protocol(_), do: "ospf"
+  def normalize_igp_protocol(_), do: nil
 
   defp normalize_igp_protocol_str(p) when p in ["isis", "ospf", "ospfv3"], do: p
-  defp normalize_igp_protocol_str(_), do: "ospf"
+  defp normalize_igp_protocol_str(_), do: nil
 
   def normalize_l2vpn_type(t) when t in ["vpls", "vpws", "spbm", "vrf"], do: t
 
   def normalize_l2vpn_type(t) when is_binary(t),
-    do: t |> String.downcase() |> normalize_l2vpn_type_str()
+    do: t |> String.trim() |> String.downcase() |> normalize_l2vpn_type_str()
 
-  def normalize_l2vpn_type(_), do: "vrf"
+  def normalize_l2vpn_type(_), do: nil
 
   defp normalize_l2vpn_type_str(t) when t in ["vpls", "vpws", "spbm", "vrf"], do: t
-  defp normalize_l2vpn_type_str(_), do: "vrf"
+  defp normalize_l2vpn_type_str(_), do: nil
 
   def normalize_source("gnmi"), do: "gnmi"
   def normalize_source(_), do: "snmp"

@@ -11,6 +11,7 @@ pub(super) struct EntitySpec {
     pub(super) select_columns: &'static str,
     pub(super) time_column: &'static str,
     pub(super) default_order: &'static str,
+    pub(super) tie_breaker: &'static str,
     pub(super) text_fields: &'static [&'static str],
     pub(super) int_fields: &'static [&'static str],
     pub(super) float_fields: &'static [&'static str],
@@ -57,14 +58,18 @@ const L2VPN_SERVICES_FROM_SQL: &str = "(SELECT id, device_uid, service_type, ser
     FROM platform.routing_l2vpn_services) l2vpn_services";
 
 const CURRENT_SUBNETS_FROM_SQL: &str = "(SELECT f.id, f.device_uid, f.if_name, \
-    COALESCE(NULLIF(f.ipv4_prefix, ''), f.ipv6_prefix) AS cidr, \
+    p.cidr, \
     f.ipv4_prefix, f.ipv6_prefix, f.vlan, f.vrf, f.description, f.shutdown, f.updated_at \
     FROM platform.network_config_interface_facts f \
     JOIN (SELECT DISTINCT ON (device_uid) id \
           FROM platform.network_config_revisions \
           ORDER BY device_uid, retrieved_at DESC NULLS LAST, inserted_at DESC) latest \
       ON latest.id = f.revision_id \
-    WHERE (f.ipv4_prefix IS NOT NULL OR f.ipv6_prefix IS NOT NULL)) current_subnets";
+    CROSS JOIN LATERAL ( \
+        SELECT DISTINCT v.cidr \
+        FROM (VALUES (NULLIF(f.ipv4_prefix, '')), (NULLIF(f.ipv6_prefix, ''))) AS v(cidr) \
+        WHERE v.cidr IS NOT NULL \
+    ) p) current_subnets";
 
 pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
     match entity {
@@ -79,6 +84,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, vrf ASC, peer_ip ASC",
+            tie_breaker: "id ASC",
             text_fields: &[
                 "device_uid",
                 "vrf",
@@ -123,6 +129,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, protocol ASC, interface_name ASC, neighbor_id ASC",
+            tie_breaker: "id ASC",
             text_fields: &[
                 "device_uid",
                 "protocol",
@@ -159,6 +166,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "is_flapping DESC, flaps_1h DESC, device_uid ASC, local_ip ASC, remote_ip ASC",
+            tie_breaker: "id ASC",
             text_fields: &[
                 "device_uid",
                 "vrf",
@@ -201,6 +209,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, service_type ASC, service_name ASC",
+            tie_breaker: "id ASC",
             text_fields: &[
                 "device_uid",
                 "service_type",
@@ -234,6 +243,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "vlan_id ASC, device_uid ASC",
+            tie_breaker: "id ASC",
             text_fields: &["device_uid", "name", "status"],
             int_fields: &["vlan_id", "unique_mac_count", "last_seen_generation"],
             float_fields: &[],
@@ -257,6 +267,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, instance_id ASC, if_name ASC",
+            tie_breaker: "id ASC",
             text_fields: &[
                 "device_uid",
                 "if_name",
@@ -293,6 +304,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, ip_address ASC",
+            tie_breaker: "id ASC",
             text_fields: &["device_uid", "vrf", "ip_address", "if_name", "entry_type"],
             int_fields: &["ip_version", "if_index", "vlan_id"],
             float_fields: &[],
@@ -315,6 +327,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
             default_order: "device_uid ASC, vlan_id ASC, if_name ASC, mac_address ASC",
+            tie_breaker: "id ASC",
             text_fields: &["device_uid", "if_name", "entry_status"],
             int_fields: &["vlan_id", "if_index", "bridge_port"],
             float_fields: &[],
@@ -335,6 +348,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
                 description, shutdown, updated_at AT TIME ZONE 'UTC' AS updated_at",
             time_column: "updated_at",
             default_order: "device_uid ASC, if_name ASC",
+            tie_breaker: "id ASC, cidr ASC",
             text_fields: &[
                 "device_uid",
                 "if_name",

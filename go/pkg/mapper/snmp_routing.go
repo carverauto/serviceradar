@@ -53,7 +53,8 @@ const (
 	oidAristaBGP4V2InUpdates  = ".1.3.6.1.4.1.30065.3.21.1.3.1.1.1"
 	oidAristaBGP4V2OutUpdates = ".1.3.6.1.4.1.30065.3.21.1.3.1.1.2"
 
-	// RFC 4444 ISIS-MIB adjacency table columns.
+	// RFC 4444 ISIS-MIB circuit and adjacency table columns.
+	oidISISCircIfIndex   = ".1.3.6.1.2.1.138.1.3.2.1.2"
 	oidISISAdjState      = ".1.3.6.1.2.1.138.1.6.1.1.2"
 	oidISISAdjNeighSysID = ".1.3.6.1.2.1.138.1.6.1.1.6"
 	oidISISAdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.8"
@@ -65,7 +66,8 @@ const (
 	oidOSPFNbrRtrID  = ".1.3.6.1.2.1.14.10.1.3"
 	oidOSPFNbrState  = ".1.3.6.1.2.1.14.10.1.6"
 
-	// RFC 5643 OSPFV3-MIB neighbor table columns.
+	// RFC 5643 OSPFV3-MIB interface and neighbor table columns.
+	oidOSPFv3IfAreaID   = ".1.3.6.1.2.1.191.1.7.1.3"
 	oidOSPFv3NbrRtrID   = ".1.3.6.1.2.1.191.1.9.1.3"
 	oidOSPFv3NbrAddress = ".1.3.6.1.2.1.191.1.9.1.5"
 	oidOSPFv3NbrState   = ".1.3.6.1.2.1.191.1.9.1.8"
@@ -97,6 +99,10 @@ const (
 	oidVPLSStatusPeerCount   = ".1.3.6.1.2.1.10.274.1.3.1.2"
 	oidVPLSPwBindRowStatus   = ".1.3.6.1.2.1.10.274.1.4.1.3"
 
+	// TIMETRA-SERV-MIB (Nokia SR OS) VPLS/TLS FDB table size and entry count (indexed by svcId).
+	oidTimetraSvcTlsFdbTableSize  = ".1.3.6.1.4.1.6527.3.1.2.4.2.3.1.3"
+	oidTimetraSvcTlsFdbNumEntries = ".1.3.6.1.4.1.6527.3.1.2.4.2.3.1.4"
+
 	// IEEE8021-SPB-MIB SPBM topology service table.
 	oidSPBMTopSrvIsid = ".1.3.111.2.802.1.1.23.1.5.1.1.3"
 
@@ -105,8 +111,10 @@ const (
 )
 
 // BGPPeerSnapshot represents one BGP peer observed via SNMP.
-// Fields ordered for minimal GC pointer scan (128 B, ptrdata 88 B, 0 pad).
 type BGPPeerSnapshot struct {
+	UpdatesIn     *int64 `json:"updates_in,omitempty"`
+	UpdatesOut    *int64 `json:"updates_out,omitempty"`
+	UptimeSeconds *int64 `json:"uptime_seconds,omitempty"`
 	VRF           string `json:"vrf"`
 	PeerIP        string `json:"peer_ip"`
 	LocalIP       string `json:"local_ip,omitempty"`
@@ -114,9 +122,6 @@ type BGPPeerSnapshot struct {
 	AdminStatus   string `json:"admin_status"`
 	Source        string `json:"source"`
 	RemoteASN     int64  `json:"remote_asn,omitempty"`
-	UpdatesIn     int64  `json:"updates_in"`
-	UpdatesOut    int64  `json:"updates_out"`
-	UptimeSeconds int64  `json:"uptime_seconds"`
 }
 
 // IGPAdjacencySnapshot represents one IS-IS, OSPF, or OSPFv3 adjacency.

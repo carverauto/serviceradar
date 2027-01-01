@@ -41,13 +41,15 @@ func (e *DiscoveryEngine) collectL2VPNServices(
 	vplsOperPDUs, s10 := boundedRoutingPDUs(client, oidVPLSStatusOperStatus)
 	vplsPeerCountPDUs, s11 := boundedRoutingPDUs(client, oidVPLSStatusPeerCount)
 	vplsBindPDUs, s12 := boundedRoutingPDUs(client, oidVPLSPwBindRowStatus)
-	spbmIsidPDUs, s13 := boundedRoutingPDUs(client, oidSPBMTopSrvIsid)
+	vplsFdbLimitPDUs, s13 := boundedRoutingPDUs(client, oidTimetraSvcTlsFdbTableSize)
+	vplsFdbCountPDUs, s14 := boundedRoutingPDUs(client, oidTimetraSvcTlsFdbNumEntries)
+	spbmIsidPDUs, s15 := boundedRoutingPDUs(client, oidSPBMTopSrvIsid)
 
 	recordL2TableStatus(
 		"l2vpn_services",
 		truncated,
 		failedTables,
-		s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13,
+		s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
 	)
 
 	return parseL2VPNServicesFromPDUs(
@@ -64,6 +66,8 @@ func (e *DiscoveryEngine) collectL2VPNServices(
 		vplsOperPDUs,
 		vplsPeerCountPDUs,
 		vplsBindPDUs,
+		vplsFdbLimitPDUs,
+		vplsFdbCountPDUs,
 		spbmIsidPDUs,
 	)
 }
@@ -72,7 +76,8 @@ func parseL2VPNServicesFromPDUs(
 	ifNames map[int32]string,
 	vrfRDPDUs, vrfOperPDUs, vrfIfConfPDUs []gosnmp.SnmpPDU,
 	pwNamePDUs, pwOperPDUs, pwAdminPDUs, pwPeerPDUs []gosnmp.SnmpPDU,
-	vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs []gosnmp.SnmpPDU,
+	vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs,
+	vplsFdbLimitPDUs, vplsFdbCountPDUs []gosnmp.SnmpPDU,
 	spbmIsidPDUs []gosnmp.SnmpPDU,
 ) []L2VPNServiceSnapshot {
 	services := make([]L2VPNServiceSnapshot, 0)
@@ -118,7 +123,8 @@ func parseL2VPNServicesFromPDUs(
 	}
 
 	services = appendVPLSServices(services, pwPeers, pwStates,
-		vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs)
+		vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs,
+		vplsFdbLimitPDUs, vplsFdbCountPDUs)
 	services = appendSPBMServices(services, spbmIsidPDUs)
 
 	sort.Slice(services, func(i, j int) bool {
@@ -161,6 +167,10 @@ func appendVRFServices(
 	vrfStates := collectUpDownMap(vrfOperPDUs, oidMPLSL3VPNVrfOperState)
 	vrfCircuits := make(map[string][]AttachmentCircuitSnapshot)
 	for _, pdu := range vrfIfConfPDUs {
+		rowStatus, statusOK := pduToInt32(pdu)
+		if !statusOK || rowStatus != 1 {
+			continue
+		}
 		parts, ok := oidSuffixParts(pdu.Name, oidMPLSL3VPNIfConfRowStatus)
 		if !ok || len(parts) < 2 {
 			continue
@@ -206,7 +216,8 @@ func appendVRFServices(
 
 func appendVPLSServices(
 	services []L2VPNServiceSnapshot, pwPeers, pwStates map[string]string,
-	vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs []gosnmp.SnmpPDU,
+	vplsNamePDUs, vplsAdminPDUs, vplsOperPDUs, vplsPeerCountPDUs, vplsBindPDUs,
+	vplsFdbLimitPDUs, vplsFdbCountPDUs []gosnmp.SnmpPDU,
 ) []L2VPNServiceSnapshot {
 	vplsSlice := make([]L2VPNServiceSnapshot, 0, len(vplsNamePDUs))
 	idxByID := make(map[string]int, len(vplsNamePDUs))
@@ -264,6 +275,10 @@ func appendVPLSServices(
 		}
 	}
 	for _, pdu := range vplsBindPDUs {
+		rowStatus, statusOK := pduToInt32(pdu)
+		if !statusOK || rowStatus != 1 {
+			continue
+		}
 		parts, ok := oidSuffixParts(pdu.Name, oidVPLSPwBindRowStatus)
 		if !ok || len(parts) < 2 {
 			continue
@@ -275,6 +290,21 @@ func appendVPLSServices(
 			PeerIP:        pwPeers[pwIdx],
 			Status:        pwStates[pwIdx],
 		})
+	}
+	for _, pdu := range vplsFdbLimitPDUs {
+		if idx, ok := cutOIDPrefix(pdu.Name, oidTimetraSvcTlsFdbTableSize); ok {
+			if limit, ok := pduToInt64(pdu); ok && limit > 0 {
+				v := limit
+				ensureVPLS(idx).MACFDBLimit = &v
+			}
+		}
+	}
+	for _, pdu := range vplsFdbCountPDUs {
+		if idx, ok := cutOIDPrefix(pdu.Name, oidTimetraSvcTlsFdbNumEntries); ok {
+			if count, ok := pduToInt64(pdu); ok && count >= 0 {
+				ensureVPLS(idx).MACFDBCount = count
+			}
+		}
 	}
 	return append(services, vplsSlice...)
 }

@@ -61,6 +61,21 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
              "192.0.2.11",
              "192.0.2.254"
            ]
+
+    # Searching by the MAC of an allocated interface (not ARP-only) must match
+    # identically in both fleet exploration (before pagination) and single-prefix exploration.
+    assert {:ok, [fleet_mac_match]} =
+             SubnetExplorer.explore(%{q: "02:00:5e:00:01:11", limit: 1, offset: 0})
+
+    assert fleet_mac_match.cidr == "192.0.2.0/24"
+
+    assert {:ok, [single_mac_match]} =
+             SubnetExplorer.explore(%{cidr: "192.0.2.0/24", q: "02:00:5e:00:01:11"})
+
+    assert single_mac_match.cidr == "192.0.2.0/24"
+
+    assert {:ok, []} =
+             SubnetExplorer.explore(%{cidr: "192.0.2.0/24", q: "02:00:5e:99:99:99"})
   end
 
   defp insert_device!(device_uid, ip, ts) do

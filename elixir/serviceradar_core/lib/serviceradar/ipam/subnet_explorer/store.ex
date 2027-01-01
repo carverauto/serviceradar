@@ -4,14 +4,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorer.Store do
   alias ServiceRadar.IPAM.SubnetExplorer.Cidr
 
   def fetch_current_cidrs(repo, search_query, limit, offset) do
-    trimmed = if is_binary(search_query), do: String.trim(search_query), else: ""
-    q_filter = if trimmed != "", do: "%#{String.downcase(trimmed)}%"
-
-    mac_filter =
-      case Cidr.mac_search_hex(trimmed) do
-        nil -> nil
-        hex -> "%#{hex}%"
-      end
+    {q_filter, mac_filter} = search_filters(search_query)
 
     sql = """
     WITH latest_revisions AS (
@@ -74,6 +67,54 @@ defmodule ServiceRadar.IPAM.SubnetExplorer.Store do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  def cidr_matches_search?(_repo, _cidr, nil), do: {:ok, true}
+
+  def cidr_matches_search?(repo, cidr, search_query) when is_binary(cidr) do
+    case search_filters(search_query) do
+      {nil, nil} ->
+        {:ok, true}
+
+      {q_filter, mac_filter} ->
+        trimmed = search_query |> String.trim() |> String.downcase()
+
+        if String.contains?(String.downcase(cidr), trimmed) do
+          {:ok, true}
+        else
+          sql = """
+          SELECT EXISTS (
+            SELECT 1
+            FROM platform.device_arp_entries a
+            WHERE a.ip_address ~ '^[0-9a-fA-F:.]+$'
+              AND a.ip_address::inet <<= $1::text::cidr
+              AND (
+                lower(a.ip_address) LIKE $2
+                OR ($3::text IS NOT NULL AND replace(lower(a.mac_address), ':', '') LIKE $3)
+              )
+          )
+          """
+
+          case repo.query(sql, [cidr, q_filter, mac_filter]) do
+            {:ok, %{rows: [[matched]]}} -> {:ok, matched == true}
+            {:ok, _} -> {:ok, false}
+            {:error, reason} -> {:error, reason}
+          end
+        end
+    end
+  end
+
+  defp search_filters(search_query) do
+    trimmed = if is_binary(search_query), do: String.trim(search_query), else: ""
+    q_filter = if trimmed != "", do: "%#{String.downcase(trimmed)}%"
+
+    mac_filter =
+      case Cidr.mac_search_hex(trimmed) do
+        nil -> nil
+        hex -> "%#{hex}%"
+      end
+
+    {q_filter, mac_filter}
   end
 
   def fetch_discovered_interface_ips(repo, target_cidr) when is_binary(target_cidr) do

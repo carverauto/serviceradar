@@ -121,3 +121,29 @@ fn l2vpn_services_projects_and_filters_mac_fdb_utilization_pct() {
         Some(BindParam::Float(v)) if (*v - 80.0).abs() < f64::EPSILON
     ));
 }
+
+#[test]
+fn subnets_expands_dual_stack_prefixes_and_uses_stable_cidr_tie_breaker() {
+    let default_plan = plan_for_query("in:subnets cidr:2001:db8::/64");
+    let (default_sql, _) = to_sql_and_params(&default_plan).expect("subnets default sql");
+    assert!(
+        default_sql.contains("CROSS JOIN LATERAL"),
+        "expected dual-stack lateral expansion: {default_sql}"
+    );
+    assert!(
+        default_sql.contains("NULLIF(f.ipv4_prefix, '')")
+            && default_sql.contains("NULLIF(f.ipv6_prefix, '')"),
+        "{default_sql}"
+    );
+    assert!(
+        default_sql.contains("ORDER BY device_uid ASC, if_name ASC, id ASC, cidr ASC"),
+        "{default_sql}"
+    );
+
+    let sorted_plan = plan_for_query("in:subnets sort:device_uid:desc");
+    let (sorted_sql, _) = to_sql_and_params(&sorted_plan).expect("subnets sorted sql");
+    assert!(
+        sorted_sql.contains("ORDER BY device_uid DESC NULLS LAST, id ASC, cidr ASC"),
+        "{sorted_sql}"
+    );
+}

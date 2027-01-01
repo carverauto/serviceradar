@@ -203,32 +203,41 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   defp on_conflict_set_sql do
     inc = rank_case_sql("EXCLUDED.source")
     cur = rank_case_sql("platform.routing_bgp_peers.source")
+    lower_rank = "(#{inc} < #{cur})"
 
     winner =
       "(#{inc} > #{cur} OR (#{inc} = #{cur} AND EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at))"
 
     counters_sql = """
-    prefixes_received = #{counter_merge_sql(winner, "$12", "prefixes_received")},
-    prefixes_accepted = #{counter_merge_sql(winner, "$13", "prefixes_accepted")},
-    prefixes_advertised = #{counter_merge_sql(winner, "$14", "prefixes_advertised")},
-    updates_in = #{counter_merge_sql(winner, "$15", "updates_in")},
-    updates_out = #{counter_merge_sql(winner, "$16", "updates_out")},
-    uptime_seconds = #{counter_merge_sql(winner, "$17", "uptime_seconds")},
+    prefixes_received = #{counter_merge_sql(winner, lower_rank, "$12", "prefixes_received")},
+    prefixes_accepted = #{counter_merge_sql(winner, lower_rank, "$13", "prefixes_accepted")},
+    prefixes_advertised = #{counter_merge_sql(winner, lower_rank, "$14", "prefixes_advertised")},
+    updates_in = #{counter_merge_sql(winner, lower_rank, "$15", "updates_in")},
+    updates_out = #{counter_merge_sql(winner, lower_rank, "$16", "updates_out")},
+    uptime_seconds = #{counter_merge_sql(winner, lower_rank, "$17", "uptime_seconds")},
     """
 
     """
       local_ip = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.local_ip, platform.routing_bgp_peers.local_ip)
-        ELSE COALESCE(platform.routing_bgp_peers.local_ip, EXCLUDED.local_ip) END,
+        WHEN #{lower_rank}
+        THEN COALESCE(platform.routing_bgp_peers.local_ip, EXCLUDED.local_ip)
+        ELSE platform.routing_bgp_peers.local_ip END,
       local_asn = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.local_asn, platform.routing_bgp_peers.local_asn)
-        ELSE COALESCE(platform.routing_bgp_peers.local_asn, EXCLUDED.local_asn) END,
+        WHEN #{lower_rank}
+        THEN COALESCE(platform.routing_bgp_peers.local_asn, EXCLUDED.local_asn)
+        ELSE platform.routing_bgp_peers.local_asn END,
       remote_asn = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.remote_asn, platform.routing_bgp_peers.remote_asn)
-        ELSE COALESCE(platform.routing_bgp_peers.remote_asn, EXCLUDED.remote_asn) END,
+        WHEN #{lower_rank}
+        THEN COALESCE(platform.routing_bgp_peers.remote_asn, EXCLUDED.remote_asn)
+        ELSE platform.routing_bgp_peers.remote_asn END,
       remote_bgp_id = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.remote_bgp_id, platform.routing_bgp_peers.remote_bgp_id)
-        ELSE COALESCE(platform.routing_bgp_peers.remote_bgp_id, EXCLUDED.remote_bgp_id) END,
+        WHEN #{lower_rank}
+        THEN COALESCE(platform.routing_bgp_peers.remote_bgp_id, EXCLUDED.remote_bgp_id)
+        ELSE platform.routing_bgp_peers.remote_bgp_id END,
       state = CASE WHEN #{winner}
         THEN EXCLUDED.state
         ELSE platform.routing_bgp_peers.state END,
@@ -240,7 +249,9 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         ELSE platform.routing_bgp_peers.source END,
       address_families = CASE WHEN #{winner}
         THEN CASE WHEN EXCLUDED.address_families = '{}'::jsonb THEN platform.routing_bgp_peers.address_families ELSE EXCLUDED.address_families END
-        ELSE CASE WHEN platform.routing_bgp_peers.address_families = '{}'::jsonb THEN EXCLUDED.address_families ELSE platform.routing_bgp_peers.address_families END END,
+        WHEN #{lower_rank}
+        THEN CASE WHEN platform.routing_bgp_peers.address_families = '{}'::jsonb THEN EXCLUDED.address_families ELSE platform.routing_bgp_peers.address_families END
+        ELSE platform.routing_bgp_peers.address_families END,
       #{counters_sql}
       last_error = CASE WHEN #{winner}
         THEN COALESCE(EXCLUDED.last_error, platform.routing_bgp_peers.last_error)
@@ -253,15 +264,19 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
         ELSE platform.routing_bgp_peers.observed_at END,
       metadata = CASE WHEN #{winner}
         THEN platform.routing_bgp_peers.metadata || EXCLUDED.metadata
-        ELSE EXCLUDED.metadata || platform.routing_bgp_peers.metadata END,
-      updated_at = EXCLUDED.updated_at
+        WHEN #{lower_rank}
+        THEN EXCLUDED.metadata || platform.routing_bgp_peers.metadata
+        ELSE platform.routing_bgp_peers.metadata END,
+      updated_at = CASE WHEN #{winner} OR #{lower_rank}
+        THEN EXCLUDED.updated_at
+        ELSE platform.routing_bgp_peers.updated_at END
     """
   end
 
-  defp counter_merge_sql(winner, param, col) do
+  defp counter_merge_sql(winner, lower_rank, param, col) do
     "CASE WHEN #{winner} " <>
       "THEN CASE WHEN #{param}::bigint IS NOT NULL THEN GREATEST(#{param}::bigint, 0) ELSE platform.routing_bgp_peers.#{col} END " <>
-      "WHEN platform.routing_bgp_peers.#{col} = 0 AND #{param}::bigint IS NOT NULL THEN GREATEST(#{param}::bigint, 0) " <>
+      "WHEN #{lower_rank} AND platform.routing_bgp_peers.#{col} = 0 AND #{param}::bigint IS NOT NULL THEN GREATEST(#{param}::bigint, 0) " <>
       "ELSE platform.routing_bgp_peers.#{col} END"
   end
 
@@ -270,27 +285,34 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   end
 
   defp merge_winner(winner, loser) do
-    %{
+    if rank(winner.source) == rank(loser.source) and
+         not is_nil(winner.observed_at) and not is_nil(loser.observed_at) and
+         DateTime.compare(loser.observed_at, winner.observed_at) == :lt do
       winner
-      | local_ip: winner.local_ip || loser.local_ip,
-        local_asn: winner.local_asn || loser.local_asn,
-        remote_asn: winner.remote_asn || loser.remote_asn,
-        remote_bgp_id: winner.remote_bgp_id || loser.remote_bgp_id,
-        address_families:
-          if(winner.address_families == %{},
-            do: loser.address_families,
-            else: winner.address_families
-          ),
-        prefixes_received: pick_measured(winner.prefixes_received, loser.prefixes_received),
-        prefixes_accepted: pick_measured(winner.prefixes_accepted, loser.prefixes_accepted),
-        prefixes_advertised: pick_measured(winner.prefixes_advertised, loser.prefixes_advertised),
-        updates_in: pick_measured(winner.updates_in, loser.updates_in),
-        updates_out: pick_measured(winner.updates_out, loser.updates_out),
-        uptime_seconds: pick_measured(winner.uptime_seconds, loser.uptime_seconds),
-        last_error: winner.last_error || loser.last_error,
-        last_transition_at: winner.last_transition_at || loser.last_transition_at,
-        metadata: Map.merge(loser.metadata, winner.metadata)
-    }
+    else
+      %{
+        winner
+        | local_ip: winner.local_ip || loser.local_ip,
+          local_asn: winner.local_asn || loser.local_asn,
+          remote_asn: winner.remote_asn || loser.remote_asn,
+          remote_bgp_id: winner.remote_bgp_id || loser.remote_bgp_id,
+          address_families:
+            if(winner.address_families == %{},
+              do: loser.address_families,
+              else: winner.address_families
+            ),
+          prefixes_received: pick_measured(winner.prefixes_received, loser.prefixes_received),
+          prefixes_accepted: pick_measured(winner.prefixes_accepted, loser.prefixes_accepted),
+          prefixes_advertised:
+            pick_measured(winner.prefixes_advertised, loser.prefixes_advertised),
+          updates_in: pick_measured(winner.updates_in, loser.updates_in),
+          updates_out: pick_measured(winner.updates_out, loser.updates_out),
+          uptime_seconds: pick_measured(winner.uptime_seconds, loser.uptime_seconds),
+          last_error: winner.last_error || loser.last_error,
+          last_transition_at: winner.last_transition_at || loser.last_transition_at,
+          metadata: Map.merge(loser.metadata, winner.metadata)
+      }
+    end
   end
 
   defp pick_measured(nil, fallback), do: fallback
