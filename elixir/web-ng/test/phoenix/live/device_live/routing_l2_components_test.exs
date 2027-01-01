@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
   alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
+  alias ServiceRadarWebNGWeb.RoutingLive.Components, as: FleetRoutingComponents
   alias ServiceRadarWebNGWeb.SRQL.Catalog
   alias ServiceRadarWebNGWeb.SubnetExplorerLive.Index
 
@@ -180,6 +181,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
         bfd_sessions: [
           {"device-routing-bfd-1",
            %{
+             local_ip: "192.0.2.1",
              remote_ip: "192.0.2.2",
              interface_name: "Ethernet1/1",
              state: "up",
@@ -207,8 +209,70 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     assert routing_html =~ ~s(phx-update="stream")
     assert routing_html =~ ~s(phx-click="paginate_routing")
     assert routing_html =~ "198.51.100.2"
+    assert routing_html =~ "192.0.2.1"
     assert routing_html =~ "VPLS-1001"
     assert routing_html =~ "Ethernet1/1"
+
+    fleet_bgp_html =
+      render_component(&FleetRoutingComponents.bgp_table/1,
+        peers: [
+          {"bgp-1",
+           %{
+             device_uid: "sr:edge-1",
+             vrf: "default",
+             peer_ip: "198.51.100.2",
+             remote_asn: 64_500,
+             state: "established",
+             source: "bmp",
+             address_families: %{},
+             prefixes_received: 100,
+             prefixes_advertised: 20,
+             updates_in: 10_000,
+             updates_out: 10,
+             uptime_seconds: 3600
+           }}
+        ],
+        sparklines: %{{"sr:edge-1", "default", "198.51.100.2"} => %{in: [0.0, 5.0], out: [0.0, 2.0]}}
+      )
+
+    assert fleet_bgp_html =~ "BGP inbound and outbound update sparkline"
+    assert fleet_bgp_html =~ "stroke-dasharray"
+
+    fleet_bfd_html =
+      render_component(&FleetRoutingComponents.bfd_table/1,
+        sessions: [
+          {"bfd-1",
+           %{
+             device_uid: "sr:edge-1",
+             local_ip: "192.0.2.1",
+             remote_ip: "192.0.2.2",
+             interface_name: "Ethernet1/1",
+             state: "up",
+             flaps_1h: 0,
+             flaps_24h: 0,
+             is_flapping: false,
+             timeline: []
+           }},
+          {"bfd-2",
+           %{
+             device_uid: "sr:edge-1",
+             local_ip: "192.0.2.9",
+             remote_ip: "192.0.2.2",
+             interface_name: "Ethernet1/1",
+             state: "down",
+             flaps_1h: 3,
+             flaps_24h: 3,
+             is_flapping: true,
+             timeline: []
+           }}
+        ],
+        flapping_only: false,
+        summary: %{by_os: [], periods: []}
+      )
+
+    assert fleet_bfd_html =~ "Local IP"
+    assert fleet_bfd_html =~ "192.0.2.1"
+    assert fleet_bfd_html =~ "192.0.2.9"
   end
 
   test "DeviceTabRuntime paginates device L2 and routing tables into LiveView streams" do

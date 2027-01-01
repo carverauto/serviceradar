@@ -406,10 +406,11 @@ func TestQueryMikroTikDevicesDropsBroadcastAddresses(t *testing.T) {
 }
 
 func TestCollectL2FDBWalksQBridgePortAndStatus(t *testing.T) {
-	// RFC 4363 Q-BRIDGE-MIB, FDB 120, MAC 02:00:00:00:01:20.
+	// RFC 4363 Q-BRIDGE-MIB, VLAN 120 -> FDB 120, MAC 02:00:00:00:01:20.
 	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
 		{Name: ".1.3.6.1.2.1.17.7.1.2.2.1.2.120.2.0.0.0.1.32", Type: gosnmp.Integer, Value: 3},
 		{Name: ".1.3.6.1.2.1.17.7.1.2.2.1.3.120.2.0.0.0.1.32", Type: gosnmp.Integer, Value: 3},
+		{Name: ".1.3.6.1.2.1.17.7.1.4.2.1.3.0.120", Type: gosnmp.Gauge32, Value: uint32(120)},
 	})
 	client := &gosnmp.GoSNMP{
 		Target:         "127.0.0.1",
@@ -426,7 +427,7 @@ func TestCollectL2FDBWalksQBridgePortAndStatus(t *testing.T) {
 
 	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
 	resolve := func(port int32) (int32, string) { return port, "Ethernet3" }
-	entries, learned := engine.collectL2FDB(client, resolve, map[string]bool{}, map[string]bool{})
+	entries, learned := engine.collectL2FDB(client, resolve, l2WalkStatus{}, map[string]bool{}, map[string]bool{})
 
 	require.Len(t, entries, 1)
 	assert.Equal(t, int32(3), entries[0].BridgePort)

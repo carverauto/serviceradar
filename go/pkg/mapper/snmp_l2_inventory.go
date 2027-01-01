@@ -309,7 +309,7 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 	}
 
 	ifNames, ifOperStates := e.knownInterfaceMetadataByIndex(job, deviceUID)
-	bridgeToIf := e.collectBridgePortIfIndexMap(client)
+	bridgeToIf, bridgePortStatus := e.collectBridgePortIfIndexMapWithStatus(client)
 
 	resolvePortName := func(bridgePort int32) (int32, string) {
 		ifIdx := bridgeToIf[bridgePort]
@@ -325,9 +325,9 @@ func (e *DiscoveryEngine) collectAndPublishL2Snapshot(
 	truncated := make(map[string]bool)
 	failedTables := make(map[string]bool)
 
-	fdbEntries, vlanMACSets := e.collectL2FDB(client, resolvePortName, truncated, failedTables)
-	vlans := collectL2VLANs(client, resolvePortName, vlanMACSets, truncated, failedTables)
-	stpPorts := collectL2STPPorts(client, resolvePortName, truncated, failedTables)
+	fdbEntries, vlanMACSets := e.collectL2FDB(client, resolvePortName, bridgePortStatus, truncated, failedTables)
+	vlans := collectL2VLANs(client, resolvePortName, vlanMACSets, bridgePortStatus, truncated, failedTables)
+	stpPorts := collectL2STPPorts(client, resolvePortName, bridgePortStatus, truncated, failedTables)
 	arpEntries := collectL2ARPEntries(client, ifNames, truncated, failedTables)
 	lagMembers := collectL2LAGMembers(client, ifNames, ifOperStates, truncated, failedTables)
 

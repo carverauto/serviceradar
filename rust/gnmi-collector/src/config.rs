@@ -80,9 +80,6 @@ pub enum MetricId {
     RoutingBgpPrefixesSent = 51,
     RoutingBgpUpdatesReceived = 52,
     RoutingBgpUpdatesSent = 53,
-    RoutingIsisAdjacencyCount = 54,
-    RoutingOspfNeighborCount = 55,
-    RoutingBfdSessionUp = 56,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +109,7 @@ pub struct MetricDef {
 }
 
 impl MetricId {
-    pub const COUNT: usize = 57;
+    pub const COUNT: usize = 54;
 
     pub const ALL: [Self; Self::COUNT] = [
         Self::InterfaceInOctets,
@@ -169,9 +166,6 @@ impl MetricId {
         Self::RoutingBgpPrefixesSent,
         Self::RoutingBgpUpdatesReceived,
         Self::RoutingBgpUpdatesSent,
-        Self::RoutingIsisAdjacencyCount,
-        Self::RoutingOspfNeighborCount,
-        Self::RoutingBfdSessionUp,
     ];
 
     #[inline]
@@ -610,30 +604,6 @@ impl MetricId {
                 id: self,
                 name: "gnmi.routing.bgp.updates_sent",
                 is_counter: true,
-                unit: "1",
-                value_spec: ValueTypeSpec::Uint64,
-                required_attr: RequiredAttr::Optional,
-            },
-            Self::RoutingIsisAdjacencyCount => MetricDef {
-                id: self,
-                name: "gnmi.routing.isis.adjacency_count",
-                is_counter: false,
-                unit: "1",
-                value_spec: ValueTypeSpec::Uint64,
-                required_attr: RequiredAttr::Optional,
-            },
-            Self::RoutingOspfNeighborCount => MetricDef {
-                id: self,
-                name: "gnmi.routing.ospf.neighbor_count",
-                is_counter: false,
-                unit: "1",
-                value_spec: ValueTypeSpec::Uint64,
-                required_attr: RequiredAttr::Optional,
-            },
-            Self::RoutingBfdSessionUp => MetricDef {
-                id: self,
-                name: "gnmi.routing.bfd.session_up",
-                is_counter: false,
                 unit: "1",
                 value_spec: ValueTypeSpec::Uint64,
                 required_attr: RequiredAttr::Optional,
@@ -1537,18 +1507,6 @@ fn extend_preset(
                 (
                     "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
                     "gnmi.routing.bgp.updates_sent",
-                ),
-                (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
-                    "gnmi.routing.isis.adjacency_count",
-                ),
-                (
-                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
-                    "gnmi.routing.ospf.neighbor_count",
-                ),
-                (
-                    "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
-                    "gnmi.routing.bfd.session_up",
                 ),
             ] {
                 add_sample(path, metric, subs, maps);

@@ -71,17 +71,6 @@ defmodule ServiceRadar.Routing.Queries.Helpers do
     end
   end
 
-  def maybe_bool_eq(query, _field, nil), do: query
-  def maybe_bool_eq(query, _field, ""), do: query
-
-  def maybe_bool_eq(query, field, val) when val in [true, "true", "1"],
-    do: where(query, [r], field(r, ^field) == true)
-
-  def maybe_bool_eq(query, field, val) when val in [false, "false", "0"],
-    do: where(query, [r], field(r, ^field) == false)
-
-  def maybe_bool_eq(query, _field, _), do: query
-
   def clamp_limit(limit) when is_integer(limit) and limit > 0, do: min(limit, @max_limit)
 
   def clamp_limit(limit) when is_binary(limit) do

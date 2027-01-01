@@ -122,12 +122,6 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
 }
 
 fn resolve_stats_column(spec: &EntitySpec, raw: &str) -> Option<&'static str> {
-    let normalized = match raw {
-        "mac" if spec.mac_fields.contains(&"mac_address") => "mac_address",
-        "flapping" if spec.bool_fields.contains(&"is_flapping") => "is_flapping",
-        other => other,
-    };
-
     for list in [
         spec.text_fields,
         spec.int_fields,
@@ -135,7 +129,7 @@ fn resolve_stats_column(spec: &EntitySpec, raw: &str) -> Option<&'static str> {
         spec.bool_fields,
         spec.mac_fields,
     ] {
-        if let Some(&col) = list.iter().find(|&&c| c == normalized) {
+        if let Some(&col) = list.iter().find(|&&c| c == raw) {
             return Some(col);
         }
     }
@@ -215,12 +209,7 @@ fn filter_condition(
     filter: &Filter,
     binds: &mut Vec<BindParam>,
 ) -> Result<String> {
-    let raw_field = filter.field.as_str();
-    let field = match raw_field {
-        "mac" if spec.mac_fields.contains(&"mac_address") => "mac_address",
-        "flapping" if spec.bool_fields.contains(&"is_flapping") => "is_flapping",
-        other => other,
-    };
+    let field = filter.field.as_str();
 
     if spec.mac_fields.contains(&field) {
         return mac_condition(field, filter, binds);
@@ -243,7 +232,7 @@ fn filter_condition(
     }
 
     Err(ServiceError::InvalidRequest(format!(
-        "unsupported filter field for {}: '{raw_field}'",
+        "unsupported filter field for {}: '{field}'",
         spec.name
     )))
 }

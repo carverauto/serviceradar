@@ -292,27 +292,6 @@ defmodule ServiceRadar.Gnmi.Presets do
       },
       %{
         "path" =>
-          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
-        "mode" => "SAMPLE",
-        "sample_interval_ns" => sample_ns,
-        "heartbeat_interval_ns" => heartbeat_ns
-      },
-      %{
-        "path" =>
-          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
-        "mode" => "SAMPLE",
-        "sample_interval_ns" => sample_ns,
-        "heartbeat_interval_ns" => heartbeat_ns
-      },
-      %{
-        "path" =>
-          "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
-        "mode" => "SAMPLE",
-        "sample_interval_ns" => sample_ns,
-        "heartbeat_interval_ns" => heartbeat_ns
-      },
-      %{
-        "path" =>
           "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/session-state",
         "mode" => "ON_CHANGE",
         "sample_interval_ns" => 0,
@@ -362,21 +341,6 @@ defmodule ServiceRadar.Gnmi.Presets do
       counter_mapping(
         "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
         "gnmi.routing.bgp.updates_sent",
-        "1"
-      ),
-      gauge_mapping(
-        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
-        "gnmi.routing.isis.adjacency_count",
-        "1"
-      ),
-      gauge_mapping(
-        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
-        "gnmi.routing.ospf.neighbor_count",
-        "1"
-      ),
-      gauge_mapping(
-        "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
-        "gnmi.routing.bfd.session_up",
         "1"
       ),
       event_mapping(

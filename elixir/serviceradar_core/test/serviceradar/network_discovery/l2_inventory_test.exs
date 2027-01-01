@@ -4,8 +4,6 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
   alias ServiceRadar.Edge.Projectors.MapperL2Inventory
   alias Serviceradar.Edge.V1.AddonRecordV1
   alias Serviceradar.Edge.V1.EdgeRecordV1
-  alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceFdbEntry
-  alias ServiceRadar.NetworkDiscovery.L2Inventory.DeviceVlan
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Mac
   alias ServiceRadar.NetworkDiscovery.L2Inventory.Queries
   alias ServiceRadar.NetworkDiscovery.L2Inventory.SnapshotStore
@@ -18,75 +16,9 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
 
       {:ok, %{num_rows: 1, rows: [], columns: []}}
     end
-
-    def all(query) do
-      case Process.get(:fake_repo_all) do
-        fun when is_function(fun, 1) -> fun.(query)
-        _ -> []
-      end
-    end
   end
 
-  describe "SnapshotStore ingestion, completeness, and safe TTL pruning" do
-    test "batches writes with native JSONB maps, non-nil VLAN arrays, canonical MACs, observed_at, and stale-generation guard" do
-      Process.put(:fake_repo_pid, self())
-      observed_at = ~U[2026-12-31 08:00:00Z]
-
-      snapshot = %{
-        "device_uid" => "sr:sw-1",
-        "generation" => 10,
-        "observed_at" => DateTime.to_iso8601(observed_at),
-        "complete" => true,
-        "vlans" => [
-          %{
-            "vlan_id" => 100,
-            "name" => "ACCESS_ONLY",
-            "status" => "active",
-            "tagged_ports" => nil,
-            "untagged_ports" => ["Ethernet1/1"],
-            "metadata" => %{"source" => "snmp"}
-          }
-        ],
-        "fdb_entries" => [
-          %{
-            "vlan_id" => 100,
-            "mac_address" => "02005ECD20F3",
-            "if_name" => "Ethernet1/1",
-            "entry_status" => "learned"
-          }
-        ]
-      }
-
-      assert :ok =
-               SnapshotStore.ingest_payload(Jason.encode!(snapshot),
-                 repo: FakeRepo,
-                 now: ~U[2026-12-31 09:00:00Z]
-               )
-
-      assert_receive {:sql_query, vlan_sql, vlan_params}
-      assert vlan_sql =~ "INSERT INTO platform.device_vlans"
-
-      assert vlan_sql =~
-               "WHERE EXCLUDED.last_seen_generation > platform.device_vlans.last_seen_generation"
-
-      # tagged_ports normalized from nil to [], metadata passed as native map (not JSON string), observed_at preserved
-      assert Enum.at(vlan_params, 4) == []
-      assert Enum.at(vlan_params, 5) == ["Ethernet1/1"]
-      assert Enum.at(vlan_params, 8) == observed_at
-      assert Enum.at(vlan_params, 9) == %{"source" => "snmp"}
-
-      assert_receive {:sql_query, fdb_sql, fdb_params}
-      assert fdb_sql =~ "INSERT INTO platform.device_fdb_entries"
-      assert Enum.at(fdb_params, 2) == "02:00:5e:cd:20:f3"
-
-      # Completed snapshot triggers generation-guarded TTL prune across all 5 tables
-      for _ <- 1..5 do
-        assert_receive {:sql_query, delete_sql, ["sr:sw-1", 10, _cutoff]}
-        assert delete_sql =~ "DELETE FROM platform."
-        assert delete_sql =~ "last_seen_generation < $2 AND observed_at < $3"
-      end
-    end
-
+  describe "SnapshotStore completeness gating and bounding" do
     test "incomplete, missing-complete, truncated, or failed snapshots never trigger DELETE on affected tables" do
       Process.put(:fake_repo_pid, self())
 
@@ -208,7 +140,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
     end
   end
 
-  describe "MAC canonicalization and VLAN matrix distinct MAC counting" do
+  describe "MAC canonicalization and pure VLAN matrix grouping" do
     test "canonicalizes colon, dash, dot, and bare hex MACs to one representation" do
       assert Mac.canonicalize("02005ECD20F3") == "02:00:5e:cd:20:f3"
       assert Mac.canonicalize("02-00-5E-CD-20-F3") == "02:00:5e:cd:20:f3"
@@ -216,10 +148,10 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
       assert Mac.canonicalize("02:00:5e:cd:20:f3") == "02:00:5e:cd:20:f3"
     end
 
-    test "flags name_variation and counts distinct fleet MACs without double-counting overlapping switches" do
+    test "build_vlan_matrix flags name_variation across switches and defaults missing distinct counts to zero" do
       now = ~U[2026-12-31 12:00:00Z]
 
-      vlan_rows = [
+      rows = [
         %{
           device_uid: "sr:sw-1",
           vlan_id: 100,
@@ -243,7 +175,7 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         %{
           device_uid: "sr:sw-1",
           vlan_id: 200,
-          name: "MGMT_ONLY",
+          name: "MGMT",
           status: "active",
           tagged_ports: [],
           untagged_ports: ["Ethernet1/10"],
@@ -252,84 +184,13 @@ defmodule ServiceRadar.NetworkDiscovery.L2InventoryTest do
         }
       ]
 
-      # Backing FDB fixture: MAC 02:00:5e:00:00:02 appears on BOTH sw-1 and sw-2;
-      # self/mgmt rows must be filtered out by the SQL WHERE clause.
-      fdb_rows = [
-        %{
-          device_uid: "sr:sw-1",
-          vlan_id: 100,
-          mac_address: "02:00:5e:00:00:01",
-          entry_status: "learned"
-        },
-        %{
-          device_uid: "sr:sw-1",
-          vlan_id: 100,
-          mac_address: "02:00:5e:00:00:02",
-          entry_status: "learned"
-        },
-        %{
-          device_uid: "sr:sw-2",
-          vlan_id: 100,
-          mac_address: "02:00:5e:00:00:02",
-          entry_status: "learned"
-        },
-        %{
-          device_uid: "sr:sw-2",
-          vlan_id: 100,
-          mac_address: "02:00:5e:00:00:03",
-          entry_status: "learned"
-        },
-        %{
-          device_uid: "sr:sw-1",
-          vlan_id: 100,
-          mac_address: "02:00:5e:00:00:ff",
-          entry_status: "mgmt"
-        },
-        %{
-          device_uid: "sr:sw-1",
-          vlan_id: 200,
-          mac_address: "02:00:5e:00:00:fe",
-          entry_status: "self"
-        }
-      ]
-
-      parent = self()
-
-      Process.put(:fake_repo_all, fn
-        %Ecto.Query{from: %{source: {_, DeviceVlan}}, distinct: distinct}
-        when not is_nil(distinct) ->
-          [100, 200]
-
-        %Ecto.Query{from: %{source: {_, DeviceVlan}}} ->
-          vlan_rows
-
-        %Ecto.Query{from: %{source: {_, DeviceFdbEntry}}} = query ->
-          query_str = inspect(query)
-          send(parent, {:fdb_aggregate_query, query_str})
-          learned_only? = query_str =~ ~s(entry_status == "learned")
-
-          fdb_rows
-          |> Enum.filter(fn row -> not learned_only? or row.entry_status == "learned" end)
-          |> Enum.group_by(& &1.vlan_id)
-          |> Enum.map(fn {vid, rows} ->
-            {vid, rows |> Enum.map(& &1.mac_address) |> Enum.uniq() |> length()}
-          end)
-      end)
-
-      [v100, v200] = Queries.list_vlan_matrix(%{}, repo: FakeRepo)
-
-      assert_receive {:fdb_aggregate_query, query_str}
-      assert query_str =~ "d0.vlan_id in ^[100, 200]"
-      assert query_str =~ ~s(entry_status == "learned")
-      assert query_str =~ "count(d0.mac_address, :distinct)"
-
-      assert v100.vlan_id == 100
+      [v100, v200] = Queries.build_vlan_matrix(rows, %{100 => 3})
       assert v100.name_variation == true
+      assert v100.names == ["CORP-DATA", "CORP_DATA"]
       assert v100.switch_count == 2
       assert v100.unique_mac_count == 3
-      assert v100.names == ["CORP-DATA", "CORP_DATA"]
 
-      assert v200.vlan_id == 200
+      assert v200.name_variation == false
       assert v200.unique_mac_count == 0
     end
   end

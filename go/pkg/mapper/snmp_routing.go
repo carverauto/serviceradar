@@ -56,8 +56,8 @@ const (
 	// RFC 4444 ISIS-MIB adjacency table columns.
 	oidISISAdjState      = ".1.3.6.1.2.1.138.1.6.1.1.2"
 	oidISISAdjNeighSysID = ".1.3.6.1.2.1.138.1.6.1.1.6"
-	oidISISAdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.7"
-	oidISISAdjLastUpTime = ".1.3.6.1.2.1.138.1.6.1.1.13"
+	oidISISAdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.8"
+	oidISISAdjLastUpTime = ".1.3.6.1.2.1.138.1.6.1.1.11"
 
 	// RFC 4750 OSPF-MIB interface and neighbor table columns.
 	oidOSPFIfAreaID  = ".1.3.6.1.2.1.14.7.1.3"
@@ -66,37 +66,35 @@ const (
 	oidOSPFNbrState  = ".1.3.6.1.2.1.14.10.1.6"
 
 	// RFC 5643 OSPFV3-MIB neighbor table columns.
-	oidOSPFv3NbrRtrID   = ".1.3.6.1.2.1.191.1.9.1.4"
+	oidOSPFv3NbrRtrID   = ".1.3.6.1.2.1.191.1.9.1.3"
 	oidOSPFv3NbrAddress = ".1.3.6.1.2.1.191.1.9.1.5"
-	oidOSPFv3NbrState   = ".1.3.6.1.2.1.191.1.9.1.7"
+	oidOSPFv3NbrState   = ".1.3.6.1.2.1.191.1.9.1.8"
 
-	// RFC 7331 BFD-STD-MIB session table columns.
-	oidBFDSessDiscriminator = ".1.3.6.1.2.1.222.1.2.1.1.3"
-	oidBFDSessRemoteDiscr   = ".1.3.6.1.2.1.222.1.2.1.1.4"
-	oidBFDSessState         = ".1.3.6.1.2.1.222.1.2.1.1.7"
-	oidBFDSessDiag          = ".1.3.6.1.2.1.222.1.2.1.1.10"
-	oidBFDSessInterface     = ".1.3.6.1.2.1.222.1.2.1.1.16"
-	oidBFDSessAddr          = ".1.3.6.1.2.1.222.1.2.1.1.18"
+	// RFC 7331 BFD-STD-MIB session table columns (bfdSessEntry = 1.3.6.1.2.1.222.1.2.1).
+	oidBFDSessDiscriminator = ".1.3.6.1.2.1.222.1.2.1.4"
+	oidBFDSessRemoteDiscr   = ".1.3.6.1.2.1.222.1.2.1.5"
+	oidBFDSessState         = ".1.3.6.1.2.1.222.1.2.1.11"
+	oidBFDSessDiag          = ".1.3.6.1.2.1.222.1.2.1.13"
+	oidBFDSessInterface     = ".1.3.6.1.2.1.222.1.2.1.18"
+	oidBFDSessSrcAddr       = ".1.3.6.1.2.1.222.1.2.1.20"
+	oidBFDSessDstAddr       = ".1.3.6.1.2.1.222.1.2.1.22"
 
 	// RFC 4382 MPLS-L3VPN-STD-MIB VRF table columns.
 	oidMPLSL3VPNIfConfRowStatus = ".1.3.6.1.2.1.10.166.11.1.2.1.1.5"
 	oidMPLSL3VPNVrfRD           = ".1.3.6.1.2.1.10.166.11.1.2.2.1.4"
 	oidMPLSL3VPNVrfOperState    = ".1.3.6.1.2.1.10.166.11.1.2.2.1.6"
-	oidMPLSL3VPNVrfActiveIfs    = ".1.3.6.1.2.1.10.166.11.1.2.2.1.7"
 
-	// RFC 5601 PW-STD-MIB VPWS pseudowire table columns.
-	oidPWPeerAddr    = ".1.3.6.1.2.1.10.246.1.2.1.1.10"
-	oidPWAdminStatus = ".1.3.6.1.2.1.10.246.1.2.1.1.37"
-	oidPWOperStatus  = ".1.3.6.1.2.1.10.246.1.2.1.1.38"
-	oidPWName        = ".1.3.6.1.2.1.10.246.1.2.1.1.45"
+	// RFC 5601 PW-STD-MIB VPWS pseudowire table columns (pwEntry = 1.3.6.1.2.1.10.246.1.2.1).
+	oidPWPeerAddr    = ".1.3.6.1.2.1.10.246.1.2.1.9"
+	oidPWName        = ".1.3.6.1.2.1.10.246.1.2.1.32"
+	oidPWAdminStatus = ".1.3.6.1.2.1.10.246.1.2.1.37"
+	oidPWOperStatus  = ".1.3.6.1.2.1.10.246.1.2.1.38"
 
 	// RFC 7257 VPLS-GENERIC-MIB service table columns.
 	oidVPLSConfigName        = ".1.3.6.1.2.1.10.274.1.2.1.2"
 	oidVPLSConfigAdminStatus = ".1.3.6.1.2.1.10.274.1.2.1.4"
-	oidVPLSConfigMacLimit    = ".1.3.6.1.2.1.10.274.1.2.1.8"
 	oidVPLSStatusOperStatus  = ".1.3.6.1.2.1.10.274.1.3.1.1"
 	oidVPLSStatusPeerCount   = ".1.3.6.1.2.1.10.274.1.3.1.2"
-	oidVPLSStatusMacCount    = ".1.3.6.1.2.1.10.274.1.3.1.4"
 	oidVPLSPwBindRowStatus   = ".1.3.6.1.2.1.10.274.1.4.1.3"
 
 	// IEEE8021-SPB-MIB SPBM topology service table.
@@ -138,6 +136,7 @@ type BFDSessionSnapshot struct {
 	LocalDisc     *int64 `json:"local_disc,omitempty"`
 	RemoteDisc    *int64 `json:"remote_disc,omitempty"`
 	VRF           string `json:"vrf"`
+	LocalIP       string `json:"local_ip,omitempty"`
 	RemoteIP      string `json:"remote_ip"`
 	InterfaceName string `json:"interface_name,omitempty"`
 	State         string `json:"state"`
@@ -170,13 +169,17 @@ type L2VPNServiceSnapshot struct {
 
 // RoutingSnapshot aggregates control-plane SNMP tables for one device.
 type RoutingSnapshot struct {
-	ObservedAt     time.Time              `json:"observed_at"`
-	DeviceUID      string                 `json:"device_uid"`
-	TargetIP       string                 `json:"target_ip"`
-	BGPPeers       []BGPPeerSnapshot      `json:"bgp_peers"`
-	IGPAdjacencies []IGPAdjacencySnapshot `json:"igp_adjacencies"`
-	BFDSessions    []BFDSessionSnapshot   `json:"bfd_sessions"`
-	L2VPNServices  []L2VPNServiceSnapshot `json:"l2vpn_services"`
+	ObservedAt      time.Time              `json:"observed_at"`
+	Truncated       map[string]bool        `json:"truncated,omitempty"`
+	FailedTables    map[string]bool        `json:"failed_tables,omitempty"`
+	DeviceUID       string                 `json:"device_uid"`
+	TargetIP        string                 `json:"target_ip"`
+	CompletedTables []string               `json:"completed_tables,omitempty"`
+	BGPPeers        []BGPPeerSnapshot      `json:"bgp_peers"`
+	IGPAdjacencies  []IGPAdjacencySnapshot `json:"igp_adjacencies"`
+	BFDSessions     []BFDSessionSnapshot   `json:"bfd_sessions"`
+	L2VPNServices   []L2VPNServiceSnapshot `json:"l2vpn_services"`
+	Complete        bool                   `json:"complete"`
 }
 
 // RoutingSnapshotPublisher is an optional Publisher extension for routing
@@ -185,9 +188,23 @@ type RoutingSnapshotPublisher interface {
 	PublishRoutingSnapshot(ctx context.Context, snapshot *RoutingSnapshot) error
 }
 
-func boundedRoutingPDUs(client *gosnmp.GoSNMP, rootOID string) []gosnmp.SnmpPDU {
-	pdus, _, _ := boundedCollectPDUs(client, rootOID, defaultMaxRoutingWalkEntries)
-	return pdus
+func boundedRoutingPDUs(client *gosnmp.GoSNMP, rootOID string) ([]gosnmp.SnmpPDU, l2WalkStatus) {
+	pdus, truncated, err := boundedCollectPDUs(client, rootOID, defaultMaxRoutingWalkEntries)
+	return pdus, l2WalkStatus{truncated: truncated, err: err}
+}
+
+func buildRoutingCompletedTables(ctxErr error, truncated, failedTables map[string]bool) ([]string, bool) {
+	if ctxErr != nil {
+		return []string{}, false
+	}
+	allTables := []string{"bgp_peers", "igp_adjacencies", "bfd_sessions", "l2vpn_services"}
+	completed := make([]string, 0, len(allTables))
+	for _, t := range allTables {
+		if !truncated[t] && !failedTables[t] {
+			completed = append(completed, t)
+		}
+	}
+	return completed, len(completed) == len(allTables)
 }
 
 func oidSuffixParts(oid, base string) ([]string, bool) {
@@ -293,7 +310,9 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 	}
 
 	ifNames := e.knownInterfaceNamesByIndex(job, deviceUID)
-	bgpPeers := collectBGPPeers(client)
+	truncated := make(map[string]bool)
+	failedTables := make(map[string]bool)
+	bgpPeers := collectBGPPeers(client, truncated, failedTables)
 
 	var sysUpTimeTicks int64
 	if pkt, getErr := client.Get([]string{oidSysUptime}); getErr == nil && pkt != nil && len(pkt.Variables) > 0 {
@@ -302,22 +321,33 @@ func (e *DiscoveryEngine) collectAndPublishRoutingSnapshot(
 		}
 	}
 
-	igp := e.collectIGPAdjacencies(job, client, deviceUID, ifNames, sysUpTimeTicks)
-	bfd := collectBFDSessions(client, ifNames)
-	l2vpn := e.collectL2VPNServices(client, ifNames)
+	igp := e.collectIGPAdjacencies(job, client, deviceUID, ifNames, sysUpTimeTicks, truncated, failedTables)
+	bfd := collectBFDSessions(client, ifNames, truncated, failedTables)
+	l2vpn := e.collectL2VPNServices(client, ifNames, truncated, failedTables)
 
-	if len(bgpPeers) == 0 && len(igp) == 0 && len(bfd) == 0 && len(l2vpn) == 0 {
+	if len(bgpPeers) == 0 && len(igp) == 0 && len(bfd) == 0 && len(l2vpn) == 0 &&
+		len(truncated) == 0 && len(failedTables) == 0 {
 		return
 	}
 
+	var ctxErr error
+	if job.ctx != nil {
+		ctxErr = job.ctx.Err()
+	}
+	completedTables, allComplete := buildRoutingCompletedTables(ctxErr, truncated, failedTables)
+
 	snapshot := &RoutingSnapshot{
-		DeviceUID:      deviceUID,
-		TargetIP:       targetIP,
-		ObservedAt:     time.Now().UTC(),
-		BGPPeers:       bgpPeers,
-		IGPAdjacencies: igp,
-		BFDSessions:    bfd,
-		L2VPNServices:  l2vpn,
+		DeviceUID:       deviceUID,
+		TargetIP:        targetIP,
+		ObservedAt:      time.Now().UTC(),
+		Complete:        allComplete,
+		CompletedTables: completedTables,
+		Truncated:       truncated,
+		FailedTables:    failedTables,
+		BGPPeers:        bgpPeers,
+		IGPAdjacencies:  igp,
+		BFDSessions:     bfd,
+		L2VPNServices:   l2vpn,
 	}
 
 	if err := pub.PublishRoutingSnapshot(job.ctx, snapshot); err != nil {

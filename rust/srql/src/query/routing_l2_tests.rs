@@ -4,7 +4,7 @@ use crate::query::advisory::plan_for_query;
 #[test]
 fn fdb_entries_canonicalizes_mac_and_supports_negation() {
     for raw in ["02:00:5e:cd:20:f3", "02-00-5E-CD-20-F3", "02005ECD20F3"] {
-        let plan = plan_for_query(&format!("in:fdb_entries mac:{raw}"));
+        let plan = plan_for_query(&format!("in:fdb_entries mac_address:{raw}"));
         let (sql, binds) = to_sql_and_params(&plan).expect("sql");
         assert!(sql.contains("FROM platform.device_fdb_entries"), "{sql}");
         assert!(sql.contains("lower(mac_address) = $1"), "{sql}");
@@ -21,6 +21,20 @@ fn fdb_entries_canonicalizes_mac_and_supports_negation() {
         neg_binds.first(),
         Some(BindParam::Text(val)) if val == "02:00:5e:cd:20:f3"
     ));
+
+    // Non-canonical aliases must be rejected for both filters and stats grouping.
+    for rejected in [
+        "in:fdb_entries mac:02:00:5e:cd:20:f3",
+        "in:bfd_sessions flapping:true",
+        r#"in:fdb_entries stats:"count() as n by mac""#,
+        r#"in:bfd_sessions stats:"count() as n by flapping""#,
+    ] {
+        let plan = plan_for_query(rejected);
+        assert!(
+            to_sql_and_params(&plan).is_err(),
+            "expected alias query to fail: {rejected}"
+        );
+    }
 }
 
 #[test]
@@ -59,8 +73,8 @@ fn routing_entities_target_canonical_platform_tables_and_current_subnets() {
             "platform.routing_igp_adjacencies",
         ),
         (
-            "in:bfd_sessions flapping:true",
-            "platform.routing_bfd_sessions",
+            "in:bfd_sessions is_flapping:true",
+            "transition_timestamps",
         ),
         (
             "in:l2vpn_services service_type:vpls",

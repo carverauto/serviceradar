@@ -13,6 +13,8 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
 
   require Logger
 
+  @all_tables [:bgp_peers, :igp_adjacencies, :bfd_sessions, :l2vpn_services]
+
   @doc """
   Ingests a JSON-encoded routing snapshot payload delivered over the durable
   edge-record pipeline.
@@ -47,14 +49,101 @@ defmodule ServiceRadar.Routing.SnapshotIngestor do
       igp_adjacencies = Normalize.get_list(snapshot, :igp_adjacencies)
       bfd_sessions = Normalize.get_list(snapshot, :bfd_sessions)
       l2vpn_services = Normalize.get_list(snapshot, :l2vpn_services)
+      table_status = extract_table_status(snapshot)
+
+      if table_status.truncated != [] or table_status.failed_tables != [] do
+        Logger.warning("routing snapshot contains incomplete tables",
+          device_uid: device_uid,
+          complete: table_status.complete,
+          completed_tables: table_status.completed_tables,
+          truncated: table_status.truncated,
+          failed_tables: table_status.failed_tables
+        )
+      end
 
       with :ok <- BgpAndL2vpn.ingest_bgp(repo, device_uid, observed_at, now, bgp_peers, opts),
            :ok <-
              IgpAndBfd.ingest_igp(repo, device_uid, observed_at, now, igp_adjacencies, opts),
-           :ok <- IgpAndBfd.ingest_bfd(repo, device_uid, observed_at, now, bfd_sessions, opts) do
-        BgpAndL2vpn.ingest_l2vpn(repo, device_uid, observed_at, now, l2vpn_services)
+           :ok <- IgpAndBfd.ingest_bfd(repo, device_uid, observed_at, now, bfd_sessions, opts),
+           :ok <-
+             BgpAndL2vpn.ingest_l2vpn(repo, device_uid, observed_at, now, l2vpn_services) do
+        :telemetry.execute(
+          [:serviceradar, :routing, :snapshot_ingested],
+          %{
+            bgp_peers: length(bgp_peers),
+            igp_adjacencies: length(igp_adjacencies),
+            bfd_sessions: length(bfd_sessions),
+            l2vpn_services: length(l2vpn_services)
+          },
+          %{
+            device_uid: device_uid,
+            complete: table_status.complete,
+            completed_tables: table_status.completed_tables,
+            truncated: table_status.truncated,
+            failed_tables: table_status.failed_tables
+          }
+        )
+
+        :ok
       end
     end
+  end
+
+  defp extract_table_status(snapshot) do
+    truncated_flags = normalize_table_flags(Normalize.get_val(snapshot, :truncated))
+    failed_flags = normalize_table_flags(Normalize.get_val(snapshot, :failed_tables))
+    explicit_complete = Normalize.get_val(snapshot, :complete)
+
+    candidates =
+      case Normalize.get_val(snapshot, :completed_tables) do
+        list when is_list(list) -> normalize_table_list(list)
+        _ -> if explicit_complete == false, do: [], else: @all_tables
+      end
+
+    completed =
+      Enum.filter(candidates, fn t ->
+        not Map.get(truncated_flags, t, false) and not Map.get(failed_flags, t, false)
+      end)
+
+    truncated = for t <- @all_tables, Map.get(truncated_flags, t, false), do: t
+    failed = for t <- @all_tables, Map.get(failed_flags, t, false), do: t
+
+    %{
+      complete: length(completed) == length(@all_tables) and truncated == [] and failed == [],
+      completed_tables: completed,
+      truncated: truncated,
+      failed_tables: failed
+    }
+  end
+
+  defp normalize_table_flags(map) when is_map(map) do
+    Map.new(@all_tables, fn key ->
+      val = Map.get(map, key) == true or Map.get(map, Atom.to_string(key)) == true
+      {key, val}
+    end)
+  end
+
+  defp normalize_table_flags(_), do: %{}
+
+  defp normalize_table_list(list) do
+    allowed = Map.new(@all_tables, &{Atom.to_string(&1), &1})
+
+    list
+    |> Enum.reduce([], fn
+      atom, acc when atom in @all_tables ->
+        [atom | acc]
+
+      str, acc when is_binary(str) ->
+        case Map.fetch(allowed, String.trim(str)) do
+          {:ok, key} -> [key | acc]
+          :error -> acc
+        end
+
+      _, acc ->
+        acc
+    end)
+    |> Enum.reverse()
+    |> Enum.uniq()
   end
 
   @doc """

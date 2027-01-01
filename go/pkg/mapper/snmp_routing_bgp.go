@@ -161,61 +161,91 @@ func decodeVendorBGPPeerIndex(flavor vendorBGPFlavor, oid, base string) (string,
 	return vrf, localIP, peerIP, true
 }
 
-func collectBGPPeers(client *gosnmp.GoSNMP) []BGPPeerSnapshot {
-	stdState := boundedRoutingPDUs(client, oidBGPPeerState)
+func collectBGPPeers(client *gosnmp.GoSNMP, truncated, failedTables map[string]bool) []BGPPeerSnapshot {
+	stdState, stdStateStatus := boundedRoutingPDUs(client, oidBGPPeerState)
+	statuses := []l2WalkStatus{stdStateStatus}
 	var stdBGP []BGPPeerSnapshot
 	if len(stdState) > 0 {
+		adminPDUs, adminStatus := boundedRoutingPDUs(client, oidBGPPeerAdminStatus)
+		localAddrPDUs, localAddrStatus := boundedRoutingPDUs(client, oidBGPPeerLocalAddr)
+		remoteASPDUs, remoteASStatus := boundedRoutingPDUs(client, oidBGPPeerRemoteAs)
+		inUpdPDUs, inUpdStatus := boundedRoutingPDUs(client, oidBGPPeerInUpdates)
+		outUpdPDUs, outUpdStatus := boundedRoutingPDUs(client, oidBGPPeerOutUpdates)
+		uptimePDUs, uptimeStatus := boundedRoutingPDUs(client, oidBGPPeerFsmEstablishedTm)
+		statuses = append(statuses,
+			adminStatus, localAddrStatus, remoteASStatus, inUpdStatus, outUpdStatus, uptimeStatus,
+		)
 		stdBGP = parseBGPPeersFromPDUs(
 			stdState,
-			boundedRoutingPDUs(client, oidBGPPeerAdminStatus),
-			boundedRoutingPDUs(client, oidBGPPeerLocalAddr),
-			boundedRoutingPDUs(client, oidBGPPeerRemoteAs),
-			boundedRoutingPDUs(client, oidBGPPeerInUpdates),
-			boundedRoutingPDUs(client, oidBGPPeerOutUpdates),
-			boundedRoutingPDUs(client, oidBGPPeerFsmEstablishedTm),
+			adminPDUs,
+			localAddrPDUs,
+			remoteASPDUs,
+			inUpdPDUs,
+			outUpdPDUs,
+			uptimePDUs,
 		)
 	}
 
 	// Short-circuit vendor BGP v2 column walks when the State table is empty.
 	var ciscoBGP []BGPPeerSnapshot
-	if ciscoState := boundedRoutingPDUs(client, oidCiscoBGPPeer2State); len(ciscoState) > 0 {
+	ciscoState, ciscoStateStatus := boundedRoutingPDUs(client, oidCiscoBGPPeer2State)
+	statuses = append(statuses, ciscoStateStatus)
+	if len(ciscoState) > 0 {
+		remoteASPDUs, remoteASStatus := boundedRoutingPDUs(client, oidCiscoBGPPeer2RemoteAs)
+		inUpdPDUs, inUpdStatus := boundedRoutingPDUs(client, oidCiscoBGPPeer2InUpdates)
+		outUpdPDUs, outUpdStatus := boundedRoutingPDUs(client, oidCiscoBGPPeer2OutUpdates)
+		uptimePDUs, uptimeStatus := boundedRoutingPDUs(client, oidCiscoBGPPeer2Uptime)
+		statuses = append(statuses, remoteASStatus, inUpdStatus, outUpdStatus, uptimeStatus)
 		ciscoBGP = parseVendorBGPv2PeersFromPDUs(
 			vendorBGPCisco,
 			oidCiscoBGPPeer2State, oidCiscoBGPPeer2RemoteAs,
 			oidCiscoBGPPeer2InUpdates, oidCiscoBGPPeer2OutUpdates, oidCiscoBGPPeer2Uptime,
 			ciscoState,
-			boundedRoutingPDUs(client, oidCiscoBGPPeer2RemoteAs),
-			boundedRoutingPDUs(client, oidCiscoBGPPeer2InUpdates),
-			boundedRoutingPDUs(client, oidCiscoBGPPeer2OutUpdates),
-			boundedRoutingPDUs(client, oidCiscoBGPPeer2Uptime),
+			remoteASPDUs,
+			inUpdPDUs,
+			outUpdPDUs,
+			uptimePDUs,
 		)
 	}
 
 	var juniperBGP []BGPPeerSnapshot
-	if jnxState := boundedRoutingPDUs(client, oidJuniperBGPM2State); len(jnxState) > 0 {
+	jnxState, jnxStateStatus := boundedRoutingPDUs(client, oidJuniperBGPM2State)
+	statuses = append(statuses, jnxStateStatus)
+	if len(jnxState) > 0 {
+		remoteASPDUs, remoteASStatus := boundedRoutingPDUs(client, oidJuniperBGPM2RemoteAs)
+		uptimePDUs, uptimeStatus := boundedRoutingPDUs(client, oidJuniperBGPM2Uptime)
+		statuses = append(statuses, remoteASStatus, uptimeStatus)
 		juniperBGP = parseVendorBGPv2PeersFromPDUs(
 			vendorBGPJuniper,
 			oidJuniperBGPM2State, oidJuniperBGPM2RemoteAs, "", "", oidJuniperBGPM2Uptime,
 			jnxState,
-			boundedRoutingPDUs(client, oidJuniperBGPM2RemoteAs),
+			remoteASPDUs,
 			nil, nil,
-			boundedRoutingPDUs(client, oidJuniperBGPM2Uptime),
+			uptimePDUs,
 		)
 	}
 
 	var aristaBGP []BGPPeerSnapshot
-	if aristaState := boundedRoutingPDUs(client, oidAristaBGP4V2State); len(aristaState) > 0 {
+	aristaState, aristaStateStatus := boundedRoutingPDUs(client, oidAristaBGP4V2State)
+	statuses = append(statuses, aristaStateStatus)
+	if len(aristaState) > 0 {
+		remoteASPDUs, remoteASStatus := boundedRoutingPDUs(client, oidAristaBGP4V2RemoteAs)
+		inUpdPDUs, inUpdStatus := boundedRoutingPDUs(client, oidAristaBGP4V2InUpdates)
+		outUpdPDUs, outUpdStatus := boundedRoutingPDUs(client, oidAristaBGP4V2OutUpdates)
+		statuses = append(statuses, remoteASStatus, inUpdStatus, outUpdStatus)
 		aristaBGP = parseVendorBGPv2PeersFromPDUs(
 			vendorBGPArista,
 			oidAristaBGP4V2State, oidAristaBGP4V2RemoteAs,
 			oidAristaBGP4V2InUpdates, oidAristaBGP4V2OutUpdates, "",
 			aristaState,
-			boundedRoutingPDUs(client, oidAristaBGP4V2RemoteAs),
-			boundedRoutingPDUs(client, oidAristaBGP4V2InUpdates),
-			boundedRoutingPDUs(client, oidAristaBGP4V2OutUpdates),
+			remoteASPDUs,
+			inUpdPDUs,
+			outUpdPDUs,
 			nil,
 		)
 	}
+
+	recordL2TableStatus("bgp_peers", truncated, failedTables, statuses...)
 
 	return mergeBGPPeerSnapshots(stdBGP, ciscoBGP, juniperBGP, aristaBGP)
 }

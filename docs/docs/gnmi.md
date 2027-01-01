@@ -417,9 +417,10 @@ plus jitter.
 ### Preset Profiles and Telemetry Families
 
 The **Routing Control Plane** preset (`routing_control_plane`) subscribes to
-OpenConfig BGP, IS-IS, OSPFv2 and BFD state changes. Its `gnmi.routing.*`
-samples include BGP prefix and UPDATE counters, IS-IS adjacency counts,
-OSPF neighbor counts and BFD session status.
+OpenConfig `ON_CHANGE` state transitions for BGP (`session-state`), IS-IS
+(`adjacency-state`), OSPFv2 (`adjacency-state`), and BFD (`session-state`),
+alongside sampled `gnmi.routing.bgp.*` prefix (`prefixes_received`,
+`prefixes_sent`) and UPDATE (`updates_received`, `updates_sent`) counters.
 
 Built-in presets cover **NVIDIA Spectrum-X / Cumulus Linux / NVOS**,
 **Arista EOS**, **Nokia SR Linux**, and **SONiC**, supporting mixed `SAMPLE`

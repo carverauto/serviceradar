@@ -10,6 +10,7 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
   """
 
   alias ServiceRadar.Repo
+  alias ServiceRadar.Routing.BgpPrecedence.BmpReconcile
 
   @rank %{"bmp" => 3, "gnmi" => 2, "snmp" => 1}
 
@@ -123,6 +124,15 @@ defmodule ServiceRadar.Routing.BgpPrecedence do
       {:ok, 0}
     end
   end
+
+  @doc """
+  Reconciles canonical `platform.routing_bgp_peers` rows for BMP peer
+  identities `{device_uid, vrf, peer_ip}` after BMP disconnect, liveness lapse,
+  resume, or retirement transitions.
+  """
+  @spec reconcile_bmp_identities([{String.t(), String.t(), String.t()}], keyword()) ::
+          :ok | {:error, term()}
+  defdelegate reconcile_bmp_identities(identities, opts \\ []), to: BmpReconcile
 
   @doc """
   Upserts a batch of BGP peer observations into `platform.routing_bgp_peers`

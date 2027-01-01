@@ -87,22 +87,17 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.BgpAndL2vpn do
     ON CONFLICT (device_uid, service_type, service_name) DO UPDATE SET
       service_id = COALESCE(EXCLUDED.service_id, platform.routing_l2vpn_services.service_id),
       vrf_rd = COALESCE(EXCLUDED.vrf_rd, platform.routing_l2vpn_services.vrf_rd),
-      oper_state = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN EXCLUDED.oper_state ELSE platform.routing_l2vpn_services.oper_state END,
-      admin_state = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN EXCLUDED.admin_state ELSE platform.routing_l2vpn_services.admin_state END,
-      pe_count = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN EXCLUDED.pe_count ELSE platform.routing_l2vpn_services.pe_count END,
-      attachment_circuits = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN EXCLUDED.attachment_circuits ELSE platform.routing_l2vpn_services.attachment_circuits END,
-      mac_fdb_count = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN EXCLUDED.mac_fdb_count ELSE platform.routing_l2vpn_services.mac_fdb_count END,
-      mac_fdb_limit = CASE WHEN EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
-        THEN COALESCE(EXCLUDED.mac_fdb_limit, platform.routing_l2vpn_services.mac_fdb_limit)
-        ELSE platform.routing_l2vpn_services.mac_fdb_limit END,
-      observed_at = GREATEST(EXCLUDED.observed_at, platform.routing_l2vpn_services.observed_at),
+      oper_state = EXCLUDED.oper_state,
+      admin_state = EXCLUDED.admin_state,
+      pe_count = EXCLUDED.pe_count,
+      attachment_circuits = EXCLUDED.attachment_circuits,
+      mac_fdb_count = EXCLUDED.mac_fdb_count,
+      mac_fdb_limit = COALESCE(EXCLUDED.mac_fdb_limit, platform.routing_l2vpn_services.mac_fdb_limit),
+      source = EXCLUDED.source,
+      observed_at = EXCLUDED.observed_at,
       metadata = platform.routing_l2vpn_services.metadata || EXCLUDED.metadata,
       updated_at = EXCLUDED.updated_at
+    WHERE EXCLUDED.observed_at >= platform.routing_l2vpn_services.observed_at
     """
 
     Enum.reduce_while(services, :ok, fn svc, :ok ->

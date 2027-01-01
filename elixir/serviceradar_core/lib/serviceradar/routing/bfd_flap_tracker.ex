@@ -18,6 +18,49 @@ defmodule ServiceRadar.Routing.BfdFlapTracker do
         }
 
   @doc """
+  Returns a PostgreSQL subquery alias `s` over `platform.routing_bfd_sessions`
+  whose `flaps_1h`, `flaps_24h`, and `is_flapping` columns are evaluated
+  dynamically against `now_param` using `metadata->'transition_timestamps'`.
+  """
+  @spec live_sessions_from_sql(String.t()) :: String.t()
+  def live_sessions_from_sql(now_param \\ "$1") do
+    """
+    (
+      SELECT
+        raw.id, raw.device_uid, raw.vrf, raw.local_ip, raw.remote_ip, raw.interface_name,
+        raw.local_disc, raw.remote_disc, raw.state, raw.diagnostic,
+        raw.min_tx_ms, raw.min_rx_ms, raw.detect_multiplier,
+        eff.flaps_1h, eff.flaps_24h, (eff.flaps_1h >= #{@default_flap_threshold_1h}) AS is_flapping,
+        raw.source, raw.last_transition_at, raw.observed_at, raw.metadata
+      FROM platform.routing_bfd_sessions raw
+      CROSS JOIN LATERAL (
+        SELECT
+          CASE
+            WHEN jsonb_typeof(raw.metadata->'transition_timestamps') = 'array' THEN
+              (SELECT COUNT(*)::integer
+               FROM jsonb_array_elements_text(raw.metadata->'transition_timestamps') AS t(ts)
+               WHERE t.ts::timestamptz >= (#{now_param}::timestamptz - interval '1 hour')
+                 AND t.ts::timestamptz <= #{now_param}::timestamptz)
+            WHEN raw.last_transition_at IS NOT NULL
+              AND raw.last_transition_at < (#{now_param}::timestamptz - interval '1 hour') THEN 0
+            ELSE COALESCE(raw.flaps_1h, 0)
+          END AS flaps_1h,
+          CASE
+            WHEN jsonb_typeof(raw.metadata->'transition_timestamps') = 'array' THEN
+              (SELECT COUNT(*)::integer
+               FROM jsonb_array_elements_text(raw.metadata->'transition_timestamps') AS t(ts)
+               WHERE t.ts::timestamptz >= (#{now_param}::timestamptz - interval '24 hours')
+                 AND t.ts::timestamptz <= #{now_param}::timestamptz)
+            WHEN raw.last_transition_at IS NOT NULL
+              AND raw.last_transition_at < (#{now_param}::timestamptz - interval '24 hours') THEN 0
+            ELSE COALESCE(raw.flaps_24h, 0)
+          END AS flaps_24h
+      ) eff
+    ) s
+    """
+  end
+
+  @doc """
   Computes BFD flap counts over 1h and 24h windows from a list of state-change
   timestamps.
 

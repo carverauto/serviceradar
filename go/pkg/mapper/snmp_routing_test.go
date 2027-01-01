@@ -17,27 +17,64 @@
 package mapper
 
 import (
+	"context"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
-func TestParseBGPPeersFromPDUs(t *testing.T) {
-	peerSuffix := ".198.51.100.2"
-	peers := parseBGPPeersFromPDUs(
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerState + peerSuffix, Type: gosnmp.Integer, Value: 6}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerAdminStatus + peerSuffix, Type: gosnmp.Integer, Value: 2}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerLocalAddr + peerSuffix, Type: gosnmp.OctetString, Value: []byte("192.0.2.1")}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerRemoteAs + peerSuffix, Type: gosnmp.Integer, Value: 64500}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerInUpdates + peerSuffix, Type: gosnmp.Counter32, Value: uint32(120)}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerOutUpdates + peerSuffix, Type: gosnmp.Counter32, Value: uint32(45)}},
-		[]gosnmp.SnmpPDU{{Name: oidBGPPeerFsmEstablishedTm + peerSuffix, Type: gosnmp.Gauge32, Value: uint32(3600)}},
+func connectFakeSNMPClient(t *testing.T, agent *fakeSNMPAgent) *gosnmp.GoSNMP {
+	t.Helper()
+	client := &gosnmp.GoSNMP{
+		Target:    "127.0.0.1",
+		Port:      agent.port(t),
+		Community: "public",
+		Version:   gosnmp.Version2c,
+		Timeout:   2 * time.Second,
+		Retries:   1,
+	}
+	require.NoError(t, client.Connect())
+	t.Cleanup(func() { _ = client.Conn.Close() })
+	return client
+}
+
+func TestCollectBGPPeersWithRFC4273AndVendorMIBs(t *testing.T) {
+	// Independent numeric OIDs from RFC 4273 (BGP4-MIB) and vendor BGPv2 MIBs.
+	const (
+		rfc4273PeerState   = ".1.3.6.1.2.1.15.3.1.2"
+		rfc4273AdminStatus = ".1.3.6.1.2.1.15.3.1.3"
+		rfc4273LocalAddr   = ".1.3.6.1.2.1.15.3.1.5"
+		rfc4273RemoteAs    = ".1.3.6.1.2.1.15.3.1.9"
+		rfc4273InUpdates   = ".1.3.6.1.2.1.15.3.1.10"
+		rfc4273OutUpdates  = ".1.3.6.1.2.1.15.3.1.11"
+		rfc4273EstabTime   = ".1.3.6.1.2.1.15.3.1.16"
 	)
 
+	peerSuffix := ".198.51.100.2"
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: rfc4273PeerState + peerSuffix, Type: gosnmp.Integer, Value: 6},
+		{Name: rfc4273AdminStatus + peerSuffix, Type: gosnmp.Integer, Value: 2},
+		{Name: rfc4273LocalAddr + peerSuffix, Type: gosnmp.OctetString, Value: []byte("192.0.2.1")},
+		{Name: rfc4273RemoteAs + peerSuffix, Type: gosnmp.Integer, Value: 64500},
+		{Name: rfc4273InUpdates + peerSuffix, Type: gosnmp.Counter32, Value: uint32(120)},
+		{Name: rfc4273OutUpdates + peerSuffix, Type: gosnmp.Counter32, Value: uint32(45)},
+		{Name: rfc4273EstabTime + peerSuffix, Type: gosnmp.Gauge32, Value: uint32(3600)},
+	})
+	client := connectFakeSNMPClient(t, agent)
+
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	peers := collectBGPPeers(client, truncated, failed)
+
 	require.Len(t, peers, 1)
+	assert.Empty(t, truncated)
+	assert.Empty(t, failed)
 	assert.Equal(t, "198.51.100.2", peers[0].PeerIP)
 	assert.Equal(t, "192.0.2.1", peers[0].LocalIP)
 	assert.Equal(t, int64(64500), peers[0].RemoteASN)
@@ -49,20 +86,31 @@ func TestParseBGPPeersFromPDUs(t *testing.T) {
 }
 
 func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
-	// Cisco BGP v2 index: type=2 (IPv6), len=16, 2001:db8::2
+	// Independent vendor OIDs: Cisco cbgpPeer2, Arista aristaBgp4V2, Juniper jnxBgpM2.
+	const (
+		ciscoState      = ".1.3.6.1.4.1.9.9.187.1.2.5.1.3"
+		ciscoRemoteAs   = ".1.3.6.1.4.1.9.9.187.1.2.5.1.11"
+		ciscoInUpdates  = ".1.3.6.1.4.1.9.9.187.1.2.5.1.12"
+		ciscoOutUpdates = ".1.3.6.1.4.1.9.9.187.1.2.5.1.13"
+		ciscoUptime     = ".1.3.6.1.4.1.9.9.187.1.2.5.1.19"
+
+		aristaState    = ".1.3.6.1.4.1.30065.3.21.1.2.1.1.11"
+		aristaRemoteAs = ".1.3.6.1.4.1.30065.3.21.1.2.1.1.10"
+
+		juniperState    = ".1.3.6.1.4.1.2636.5.1.1.2.1.1.1.2"
+		juniperRemoteAs = ".1.3.6.1.4.1.2636.5.1.1.2.1.1.1.13"
+		juniperUptime   = ".1.3.6.1.4.1.2636.5.1.1.2.4.1.1.1"
+	)
+
 	ipv6Suffix := ".2.16.32.1.13.184.0.0.0.0.0.0.0.0.0.0.0.2"
 	peers := parseVendorBGPv2PeersFromPDUs(
 		vendorBGPCisco,
-		oidCiscoBGPPeer2State,
-		oidCiscoBGPPeer2RemoteAs,
-		oidCiscoBGPPeer2InUpdates,
-		oidCiscoBGPPeer2OutUpdates,
-		oidCiscoBGPPeer2Uptime,
-		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2State + ipv6Suffix, Type: gosnmp.Integer, Value: 6}},
-		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2RemoteAs + ipv6Suffix, Type: gosnmp.Integer, Value: 64501}},
-		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2InUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(75)}},
-		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2OutUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(30)}},
-		[]gosnmp.SnmpPDU{{Name: oidCiscoBGPPeer2Uptime + ipv6Suffix, Type: gosnmp.Gauge32, Value: uint32(1800)}},
+		ciscoState, ciscoRemoteAs, ciscoInUpdates, ciscoOutUpdates, ciscoUptime,
+		[]gosnmp.SnmpPDU{{Name: ciscoState + ipv6Suffix, Type: gosnmp.Integer, Value: 6}},
+		[]gosnmp.SnmpPDU{{Name: ciscoRemoteAs + ipv6Suffix, Type: gosnmp.Integer, Value: 64501}},
+		[]gosnmp.SnmpPDU{{Name: ciscoInUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(75)}},
+		[]gosnmp.SnmpPDU{{Name: ciscoOutUpdates + ipv6Suffix, Type: gosnmp.Counter32, Value: uint32(30)}},
+		[]gosnmp.SnmpPDU{{Name: ciscoUptime + ipv6Suffix, Type: gosnmp.Gauge32, Value: uint32(1800)}},
 	)
 
 	require.Len(t, peers, 1)
@@ -74,27 +122,20 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	assert.Equal(t, int64(30), peers[0].UpdatesOut)
 	assert.Equal(t, int64(1800), peers[0].UptimeSeconds)
 
-	// Arista BGPv2 peers with identical remote IP in different routing instances (1=default, 2=vrf-2)
 	aristaDefault := ".1.1.4.198.51.100.2"
 	aristaVRF2 := ".2.1.4.198.51.100.2"
 	aristaPeers := parseVendorBGPv2PeersFromPDUs(
 		vendorBGPArista,
-		oidAristaBGP4V2State,
-		oidAristaBGP4V2RemoteAs,
-		oidAristaBGP4V2InUpdates,
-		oidAristaBGP4V2OutUpdates,
-		"",
+		aristaState, aristaRemoteAs, "", "", "",
 		[]gosnmp.SnmpPDU{
-			{Name: oidAristaBGP4V2State + aristaDefault, Type: gosnmp.Integer, Value: 6},
-			{Name: oidAristaBGP4V2State + aristaVRF2, Type: gosnmp.Integer, Value: 3},
+			{Name: aristaState + aristaDefault, Type: gosnmp.Integer, Value: 6},
+			{Name: aristaState + aristaVRF2, Type: gosnmp.Integer, Value: 3},
 		},
 		[]gosnmp.SnmpPDU{
-			{Name: oidAristaBGP4V2RemoteAs + aristaDefault, Type: gosnmp.Integer, Value: 64510},
-			{Name: oidAristaBGP4V2RemoteAs + aristaVRF2, Type: gosnmp.Integer, Value: 64520},
+			{Name: aristaRemoteAs + aristaDefault, Type: gosnmp.Integer, Value: 64510},
+			{Name: aristaRemoteAs + aristaVRF2, Type: gosnmp.Integer, Value: 64520},
 		},
-		nil,
-		nil,
-		nil,
+		nil, nil, nil,
 	)
 	require.Len(t, aristaPeers, 2)
 	assert.Equal(t, "default", aristaPeers[0].VRF)
@@ -106,27 +147,20 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	assert.Equal(t, int64(64520), aristaPeers[1].RemoteASN)
 	assert.Equal(t, "active", aristaPeers[1].State)
 
-	// Juniper BGPv2 peers with identical remote IP across routing instances (0=default, 12=vrf-12)
 	juniperDefault := ".0.1.4.192.0.2.1.1.4.198.51.100.9"
 	juniperVRF12 := ".12.1.4.203.0.113.1.1.4.198.51.100.9"
 	juniperPeers := parseVendorBGPv2PeersFromPDUs(
 		vendorBGPJuniper,
-		oidJuniperBGPM2State,
-		oidJuniperBGPM2RemoteAs,
-		"",
-		"",
-		oidJuniperBGPM2Uptime,
+		juniperState, juniperRemoteAs, "", "", juniperUptime,
 		[]gosnmp.SnmpPDU{
-			{Name: oidJuniperBGPM2State + juniperDefault, Type: gosnmp.Integer, Value: 6},
-			{Name: oidJuniperBGPM2State + juniperVRF12, Type: gosnmp.Integer, Value: 6},
+			{Name: juniperState + juniperDefault, Type: gosnmp.Integer, Value: 6},
+			{Name: juniperState + juniperVRF12, Type: gosnmp.Integer, Value: 6},
 		},
 		[]gosnmp.SnmpPDU{
-			{Name: oidJuniperBGPM2RemoteAs + juniperDefault, Type: gosnmp.Integer, Value: 64500},
-			{Name: oidJuniperBGPM2RemoteAs + juniperVRF12, Type: gosnmp.Integer, Value: 64599},
+			{Name: juniperRemoteAs + juniperDefault, Type: gosnmp.Integer, Value: 64500},
+			{Name: juniperRemoteAs + juniperVRF12, Type: gosnmp.Integer, Value: 64599},
 		},
-		nil,
-		nil,
-		nil,
+		nil, nil, nil,
 	)
 	require.Len(t, juniperPeers, 2)
 	assert.Equal(t, "default", juniperPeers[0].VRF)
@@ -136,19 +170,102 @@ func TestParseVendorBGPv2IPv6AndMultiVRFPeers(t *testing.T) {
 	assert.Equal(t, int64(64599), juniperPeers[1].RemoteASN)
 }
 
-func TestParseOSPFCompositeIndexAndOSPFv3(t *testing.T) {
-	ifNames := map[int32]string{
-		512: "Ethernet512",
-		10:  "Ethernet1/10",
-		11:  "Ethernet1/11",
-		12:  "Ethernet1/12",
+func TestCollectIGPAdjacenciesMatchesRFC4444RFC4750AndRFC5643(t *testing.T) {
+	// Independent numeric OIDs from RFC 4444 (ISIS-MIB), RFC 4750 (OSPF-MIB),
+	// and RFC 5643 (OSPFV3-MIB), including decoys on formerly wrong columns.
+	const (
+		rfc4444AdjState      = ".1.3.6.1.2.1.138.1.6.1.1.2"
+		rfc4444AdjNeighSysID = ".1.3.6.1.2.1.138.1.6.1.1.6"
+		rfc4444AdjWrongCol7  = ".1.3.6.1.2.1.138.1.6.1.1.7"  // isisISAdjNeighExtendedCircID
+		rfc4444AdjUsage      = ".1.3.6.1.2.1.138.1.6.1.1.8"  // isisISAdjUsage
+		rfc4444AdjLastUpTime = ".1.3.6.1.2.1.138.1.6.1.1.11" // isisISAdjLastUpTime
+		rfc4444AdjWrongCol13 = ".1.3.6.1.2.1.138.1.6.1.1.13" // isisISAdjPriority
+		rfc5643NbrWrongCol4  = ".1.3.6.1.2.1.191.1.9.1.4"    // ospfv3NbrAddressType
+		rfc5643NbrAddress    = ".1.3.6.1.2.1.191.1.9.1.5"    // ospfv3NbrAddress
+		rfc5643NbrPriority   = ".1.3.6.1.2.1.191.1.9.1.7"    // ospfv3NbrPriority (decoy=1!)
+		rfc5643NbrState      = ".1.3.6.1.2.1.191.1.9.1.8"    // ospfv3NbrState
+		rfc4750IfAreaID      = ".1.3.6.1.2.1.14.7.1.3"
+		rfc4750NbrIPAddr     = ".1.3.6.1.2.1.14.10.1.1"
+		rfc4750NbrRtrID      = ".1.3.6.1.2.1.14.10.1.3"
+		rfc4750NbrState      = ".1.3.6.1.2.1.14.10.1.6"
+	)
+
+	// RFC 5643 index: ifIndex=10, instId=0, rtrId=3221225986 (192.0.2.2)
+	ospfv3Idx := ".10.0.3221225986"
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		// IS-IS: up adjacency (L2, lastUp=10000 with sysUpTime=70000 => 600s) and down adjacency
+		{Name: rfc4444AdjState + ".1.1", Type: gosnmp.Integer, Value: 3},
+		{Name: rfc4444AdjState + ".1.2", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4444AdjNeighSysID + ".1.1", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x02}},
+		{Name: rfc4444AdjNeighSysID + ".1.2", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x03}},
+		{Name: rfc4444AdjWrongCol7 + ".1.1", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4444AdjUsage + ".1.1", Type: gosnmp.Integer, Value: 2},
+		{Name: rfc4444AdjUsage + ".1.2", Type: gosnmp.Integer, Value: 2},
+		{Name: rfc4444AdjLastUpTime + ".1.1", Type: gosnmp.TimeTicks, Value: uint32(10000)},
+		{Name: rfc4444AdjLastUpTime + ".1.2", Type: gosnmp.TimeTicks, Value: uint32(10000)},
+		{Name: rfc4444AdjWrongCol13 + ".1.1", Type: gosnmp.Integer, Value: 64},
+		// OSPFv2 addressless neighbor on ifIndex 512 in area 0.0.0.5
+		{Name: rfc4750IfAreaID + ".0.0.0.0.512", Type: gosnmp.OctetString, Value: []byte("0.0.0.5")},
+		{Name: rfc4750NbrIPAddr + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+		{Name: rfc4750NbrRtrID + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+		{Name: rfc4750NbrState + ".203.0.113.5.512", Type: gosnmp.Integer, Value: 8},
+		// OSPFv3 neighbor with priority=1 on column 7 and state=full(8) on column 8
+		{Name: rfc5643NbrWrongCol4 + ospfv3Idx, Type: gosnmp.Integer, Value: 2},
+		{Name: rfc5643NbrAddress + ospfv3Idx, Type: gosnmp.OctetString, Value: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}},
+		{Name: rfc5643NbrPriority + ospfv3Idx, Type: gosnmp.Integer, Value: 1},
+		{Name: rfc5643NbrState + ospfv3Idx, Type: gosnmp.Integer, Value: 8},
+	})
+	client := connectFakeSNMPClient(t, agent)
+
+	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
+	ifNames := map[int32]string{10: "Ethernet1/10", 512: "Ethernet512"}
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+
+	adjs := engine.collectIGPAdjacencies(nil, client, "sr:core-1", ifNames, 70000, truncated, failed)
+	assert.Empty(t, truncated)
+	assert.Empty(t, failed)
+	require.Len(t, adjs, 4)
+
+	byProto := map[string][]IGPAdjacencySnapshot{}
+	for _, a := range adjs {
+		byProto[a.Protocol] = append(byProto[a.Protocol], a)
 	}
-	// Area map is indexed by LOCAL interface IP (as produced by collectOSPFAreaMap), not remote neighbor IP.
-	areaByKey := map[string]string{
-		"ip:192.0.2.1":    "0.0.0.0",
-		"ip:198.51.100.1": "0.0.0.1",
-		"if:512":          "0.0.0.5",
-	}
+
+	require.Len(t, byProto["isis"], 2)
+	assert.Equal(t, "L2", byProto["isis"][0].LevelOrArea)
+	assert.Equal(t, "up", byProto["isis"][0].State)
+	require.NotNil(t, byProto["isis"][0].UptimeSeconds)
+	assert.Equal(t, int64(600), *byProto["isis"][0].UptimeSeconds)
+	assert.Equal(t, "down", byProto["isis"][1].State)
+	require.NotNil(t, byProto["isis"][1].UptimeSeconds)
+	assert.Equal(t, int64(0), *byProto["isis"][1].UptimeSeconds)
+
+	require.Len(t, byProto["ospf"], 1)
+	assert.Equal(t, "Ethernet512", byProto["ospf"][0].InterfaceName)
+	assert.Equal(t, "0.0.0.5", byProto["ospf"][0].LevelOrArea)
+	assert.Equal(t, "full", byProto["ospf"][0].State)
+
+	require.Len(t, byProto["ospfv3"], 1)
+	assert.Equal(t, "Ethernet1/10", byProto["ospfv3"][0].InterfaceName)
+	assert.Equal(t, "192.0.2.2", byProto["ospfv3"][0].NeighborID)
+	assert.Equal(t, "2001:db8::2", byProto["ospfv3"][0].NeighborIP)
+	assert.Equal(t, "full", byProto["ospfv3"][0].State)
+
+	// RFC 5643 requires strictly 3 index components (<ifIndex>.<instId>.<uint32 rtrId>).
+	_, _, _, okFour := parseOSPFv3NbrCompositeIndex(rfc5643NbrState+".10.0.192.0.2.2", rfc5643NbrState)
+	assert.False(t, okFour)
+}
+
+func TestParseOSPFAddressedLocalInterfaceResolution(t *testing.T) {
+	const (
+		rfc4750NbrIPAddr = ".1.3.6.1.2.1.14.10.1.1"
+		rfc4750NbrRtrID  = ".1.3.6.1.2.1.14.10.1.3"
+		rfc4750NbrState  = ".1.3.6.1.2.1.14.10.1.6"
+	)
+
+	ifNames := map[int32]string{11: "Ethernet1/11", 12: "Ethernet1/12"}
+	areaByKey := map[string]string{"ip:192.0.2.1": "0.0.0.0", "ip:198.51.100.1": "0.0.0.1"}
 	_, net0, err := net.ParseCIDR("192.0.2.1/30")
 	require.NoError(t, err)
 	_, net1, err := net.ParseCIDR("198.51.100.1/30")
@@ -158,114 +275,74 @@ func TestParseOSPFCompositeIndexAndOSPFv3(t *testing.T) {
 		{LocalIP: "198.51.100.1", Network: net1, IfIndex: 12, IfName: "Ethernet1/12", Area: "0.0.0.1"},
 	}
 
-	// Addressed neighbors on different RFC 5737 subnets (area 0 and area 1) plus addressless ifIndex > 255
 	ospf := parseOSPFNeighborsWithContext(
 		[]gosnmp.SnmpPDU{
-			{Name: oidOSPFNbrIPAddr + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
-			{Name: oidOSPFNbrIPAddr + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
-			{Name: oidOSPFNbrIPAddr + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+			{Name: rfc4750NbrIPAddr + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
+			{Name: rfc4750NbrIPAddr + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
 		},
 		[]gosnmp.SnmpPDU{
-			{Name: oidOSPFNbrRtrID + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
-			{Name: oidOSPFNbrRtrID + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
-			{Name: oidOSPFNbrRtrID + ".203.0.113.5.512", Type: gosnmp.OctetString, Value: []byte("203.0.113.5")},
+			{Name: rfc4750NbrRtrID + ".192.0.2.2.0", Type: gosnmp.OctetString, Value: []byte("192.0.2.2")},
+			{Name: rfc4750NbrRtrID + ".198.51.100.2.0", Type: gosnmp.OctetString, Value: []byte("198.51.100.2")},
 		},
 		[]gosnmp.SnmpPDU{
-			{Name: oidOSPFNbrState + ".192.0.2.2.0", Type: gosnmp.Integer, Value: 8},
-			{Name: oidOSPFNbrState + ".198.51.100.2.0", Type: gosnmp.Integer, Value: 4},
-			{Name: oidOSPFNbrState + ".203.0.113.5.512", Type: gosnmp.Integer, Value: 8},
+			{Name: rfc4750NbrState + ".192.0.2.2.0", Type: gosnmp.Integer, Value: 8},
+			{Name: rfc4750NbrState + ".198.51.100.2.0", Type: gosnmp.Integer, Value: 4},
 		},
 		ifNames,
 		areaByKey,
 		localIfs,
 	)
 
-	require.Len(t, ospf, 3)
-	assert.Equal(t, "192.0.2.2", ospf[0].NeighborIP)
+	require.Len(t, ospf, 2)
 	assert.Equal(t, "Ethernet1/11", ospf[0].InterfaceName)
 	assert.Equal(t, "0.0.0.0", ospf[0].LevelOrArea)
 	assert.Equal(t, "full", ospf[0].State)
-
-	assert.Equal(t, "198.51.100.2", ospf[1].NeighborIP)
 	assert.Equal(t, "Ethernet1/12", ospf[1].InterfaceName)
 	assert.Equal(t, "0.0.0.1", ospf[1].LevelOrArea)
 	assert.Equal(t, "twoWay", ospf[1].State)
-
-	assert.Equal(t, "203.0.113.5", ospf[2].NeighborIP)
-	assert.Equal(t, "Ethernet512", ospf[2].InterfaceName)
-	assert.Equal(t, "0.0.0.5", ospf[2].LevelOrArea)
-	assert.Equal(t, "full", ospf[2].State)
-
-	// OSPFv3 neighbor: ifIndex=10, instId=0, rtrId=3221225986 (192.0.2.2)
-	ospfv3 := parseOSPFv3NeighborsFromPDUs(
-		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrRtrID + ".10.0.3221225986", Type: gosnmp.Gauge32, Value: uint32(3221225986)}},
-		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrAddress + ".10.0.3221225986", Type: gosnmp.OctetString, Value: []byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}}},
-		[]gosnmp.SnmpPDU{{Name: oidOSPFv3NbrState + ".10.0.3221225986", Type: gosnmp.Integer, Value: 8}},
-		ifNames,
-	)
-	require.Len(t, ospfv3, 1)
-	assert.Equal(t, "ospfv3", ospfv3[0].Protocol)
-	assert.Equal(t, "Ethernet1/10", ospfv3[0].InterfaceName)
-	assert.Equal(t, "192.0.2.2", ospfv3[0].NeighborID)
-	assert.Equal(t, "2001:db8::2", ospfv3[0].NeighborIP)
-	assert.Equal(t, "full", ospfv3[0].State)
 }
 
-func TestParseISISBFDAndL2VPNServices(t *testing.T) {
-	isis := parseISISAdjacenciesFromPDUs(
-		[]gosnmp.SnmpPDU{
-			{Name: oidISISAdjState + ".1.1", Type: gosnmp.Integer, Value: 3},
-			{Name: oidISISAdjState + ".1.2", Type: gosnmp.Integer, Value: 1},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidISISAdjNeighSysID + ".1.1", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x02}},
-			{Name: oidISISAdjNeighSysID + ".1.2", Type: gosnmp.OctetString, Value: []byte{0x02, 0x00, 0x5e, 0x00, 0x00, 0x03}},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidISISAdjUsage + ".1.1", Type: gosnmp.Integer, Value: 2},
-			{Name: oidISISAdjUsage + ".1.2", Type: gosnmp.Integer, Value: 2},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidISISAdjLastUpTime + ".1.1", Type: gosnmp.TimeTicks, Value: uint32(10000)},
-			{Name: oidISISAdjLastUpTime + ".1.2", Type: gosnmp.TimeTicks, Value: uint32(10000)},
-		},
-		70000,
+func TestCollectBFDSessionsMatchesRFC7331AndSeparatesParallelLocalIPs(t *testing.T) {
+	// Independent numeric OIDs from RFC 7331 (BFD-STD-MIB, bfdSessEntry = 1.3.6.1.2.1.222.1.2.1).
+	const (
+		rfc7331Discriminator = ".1.3.6.1.2.1.222.1.2.1.4"
+		rfc7331RemoteDiscr   = ".1.3.6.1.2.1.222.1.2.1.5"
+		rfc7331State         = ".1.3.6.1.2.1.222.1.2.1.11"
+		rfc7331Diag          = ".1.3.6.1.2.1.222.1.2.1.13"
+		rfc7331Interface     = ".1.3.6.1.2.1.222.1.2.1.18"
+		rfc7331SrcAddr       = ".1.3.6.1.2.1.222.1.2.1.20"
+		rfc7331DstAddr       = ".1.3.6.1.2.1.222.1.2.1.22"
 	)
-	require.Len(t, isis, 2)
-	assert.Equal(t, "isis", isis[0].Protocol)
-	assert.Equal(t, "L2", isis[0].LevelOrArea)
-	assert.Equal(t, "up", isis[0].State)
-	require.NotNil(t, isis[0].UptimeSeconds)
-	assert.Equal(t, int64(600), *isis[0].UptimeSeconds)
 
-	assert.Equal(t, "down", isis[1].State)
-	require.NotNil(t, isis[1].UptimeSeconds)
-	assert.Equal(t, int64(0), *isis[1].UptimeSeconds)
+	// Two parallel sessions to the same remote IP (192.0.2.2) on Ethernet1/10
+	// using distinct local source addresses (192.0.2.1 vs 192.0.2.9).
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: rfc7331Discriminator + ".42", Type: gosnmp.Gauge32, Value: uint32(1042)},
+		{Name: rfc7331Discriminator + ".43", Type: gosnmp.Gauge32, Value: uint32(1043)},
+		{Name: rfc7331RemoteDiscr + ".42", Type: gosnmp.Gauge32, Value: uint32(2042)},
+		{Name: rfc7331RemoteDiscr + ".43", Type: gosnmp.Gauge32, Value: uint32(2043)},
+		{Name: rfc7331State + ".42", Type: gosnmp.Integer, Value: 4},
+		{Name: rfc7331State + ".43", Type: gosnmp.Integer, Value: 2},
+		{Name: rfc7331Diag + ".42", Type: gosnmp.Integer, Value: 0},
+		{Name: rfc7331Diag + ".43", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7331Interface + ".42", Type: gosnmp.Integer, Value: 10},
+		{Name: rfc7331Interface + ".43", Type: gosnmp.Integer, Value: 10},
+		{Name: rfc7331SrcAddr + ".42", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 1}},
+		{Name: rfc7331SrcAddr + ".43", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 9}},
+		{Name: rfc7331DstAddr + ".42", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
+		{Name: rfc7331DstAddr + ".43", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
+	})
+	client := connectFakeSNMPClient(t, agent)
 
-	bfd := parseBFDSessionsFromPDUs(
-		[]gosnmp.SnmpPDU{
-			{Name: oidBFDSessState + ".42", Type: gosnmp.Integer, Value: 4},
-			{Name: oidBFDSessState + ".43", Type: gosnmp.Integer, Value: 1},
-			{Name: oidBFDSessState + ".44", Type: gosnmp.Integer, Value: 4},
-		},
-		[]gosnmp.SnmpPDU{{Name: oidBFDSessDiag + ".42", Type: gosnmp.Integer, Value: 0}},
-		[]gosnmp.SnmpPDU{
-			{Name: oidBFDSessAddr + ".42", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 2}},
-			{Name: oidBFDSessAddr + ".43", Type: gosnmp.OctetString, Value: []byte{192, 0, 2, 3}},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidBFDSessDiscriminator + ".42", Type: gosnmp.Gauge32, Value: uint32(1042)},
-			{Name: oidBFDSessDiscriminator + ".44", Type: gosnmp.Gauge32, Value: uint32(1044)},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidBFDSessRemoteDiscr + ".42", Type: gosnmp.Gauge32, Value: uint32(2042)},
-		},
-		[]gosnmp.SnmpPDU{
-			{Name: oidBFDSessInterface + ".42", Type: gosnmp.Integer, Value: 10},
-		},
-		map[int32]string{10: "Ethernet1/10"},
-	)
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	bfd := collectBFDSessions(client, map[int32]string{10: "Ethernet1/10"}, truncated, failed)
+
+	assert.Empty(t, truncated)
+	assert.Empty(t, failed)
 	require.Len(t, bfd, 2)
+
+	assert.Equal(t, "192.0.2.1", bfd[0].LocalIP)
 	assert.Equal(t, "192.0.2.2", bfd[0].RemoteIP)
 	assert.Equal(t, "Ethernet1/10", bfd[0].InterfaceName)
 	require.NotNil(t, bfd[0].LocalDisc)
@@ -273,56 +350,138 @@ func TestParseISISBFDAndL2VPNServices(t *testing.T) {
 	require.NotNil(t, bfd[0].RemoteDisc)
 	assert.Equal(t, int64(2042), *bfd[0].RemoteDisc)
 	assert.Equal(t, "up", bfd[0].State)
-	assert.Equal(t, "192.0.2.3", bfd[1].RemoteIP)
-	assert.Equal(t, "admindown", bfd[1].State)
+	assert.Equal(t, "code_0", bfd[0].Diagnostic)
 
-	services := parseL2VPNServicesFromPDUs(
-		map[int32]string{10: "Ethernet1/10"},
-		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfRD + ".4.99.111.114.112", Type: gosnmp.OctetString, Value: []byte("64500:100")}},
-		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfOperState + ".4.99.111.114.112", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNVrfActiveIfs + ".4.99.111.114.112", Type: gosnmp.Gauge32, Value: uint32(2)}},
-		[]gosnmp.SnmpPDU{{Name: oidMPLSL3VPNIfConfRowStatus + ".4.99.111.114.112.10", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidPWName + ".7", Type: gosnmp.OctetString, Value: []byte("VPWS-7")}},
-		[]gosnmp.SnmpPDU{{Name: oidPWOperStatus + ".7", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidPWAdminStatus + ".7", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidPWPeerAddr + ".7", Type: gosnmp.OctetString, Value: []byte{198, 51, 100, 9}}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigName + ".1001", Type: gosnmp.OctetString, Value: []byte("VPLS-1001")}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigAdminStatus + ".1001", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusOperStatus + ".1001", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusPeerCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(4)}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSStatusMacCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(950)}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSConfigMacLimit + ".1001", Type: gosnmp.Gauge32, Value: uint32(1000)}},
-		[]gosnmp.SnmpPDU{{Name: oidVPLSPwBindRowStatus + ".1001.7", Type: gosnmp.Integer, Value: 1}},
-		[]gosnmp.SnmpPDU{{Name: oidSPBMTopSrvIsid + ".1.100", Type: gosnmp.Gauge32, Value: uint32(100)}},
+	assert.Equal(t, "192.0.2.9", bfd[1].LocalIP)
+	assert.Equal(t, "192.0.2.2", bfd[1].RemoteIP)
+	assert.Equal(t, "Ethernet1/10", bfd[1].InterfaceName)
+	assert.Equal(t, "down", bfd[1].State)
+	assert.Equal(t, "code_1", bfd[1].Diagnostic)
+}
+
+func TestCollectL2VPNServicesMatchesRFC4382RFC5601AndRFC7257(t *testing.T) {
+	// Independent numeric OIDs from RFC 4382 (MPLS-L3VPN-STD-MIB), RFC 5601 (PW-STD-MIB),
+	// RFC 7257 (VPLS-GENERIC-MIB), and IEEE8021-SPB-MIB.
+	const (
+		rfc4382IfConfRowStatus = ".1.3.6.1.2.1.10.166.11.1.2.1.1.5"
+		rfc4382VrfRD           = ".1.3.6.1.2.1.10.166.11.1.2.2.1.4"
+		rfc4382VrfOperState    = ".1.3.6.1.2.1.10.166.11.1.2.2.1.6"
+		rfc4382VrfActiveIfs    = ".1.3.6.1.2.1.10.166.11.1.2.2.1.7" // local active ifs, NOT PE count
+
+		rfc5601PWPeerAddr    = ".1.3.6.1.2.1.10.246.1.2.1.9"
+		rfc5601PWName        = ".1.3.6.1.2.1.10.246.1.2.1.32"
+		rfc5601PWAdminStatus = ".1.3.6.1.2.1.10.246.1.2.1.37"
+		rfc5601PWOperStatus  = ".1.3.6.1.2.1.10.246.1.2.1.38"
+
+		rfc7257VPLSName        = ".1.3.6.1.2.1.10.274.1.2.1.2"
+		rfc7257VPLSAdminStatus = ".1.3.6.1.2.1.10.274.1.2.1.4"
+		rfc7257VPLSMacAging    = ".1.3.6.1.2.1.10.274.1.2.1.8" // TruthValue boolean (decoy=1!)
+		rfc7257VPLSOperStatus  = ".1.3.6.1.2.1.10.274.1.3.1.1"
+		rfc7257VPLSPeerCount   = ".1.3.6.1.2.1.10.274.1.3.1.2"
+		rfc7257VPLSPwBind      = ".1.3.6.1.2.1.10.274.1.4.1.3"
+
+		spbmTopSrvIsid = ".1.3.111.2.802.1.1.23.1.5.1.1.3"
 	)
 
-	require.Len(t, services, 4)
-	byType := map[string]L2VPNServiceSnapshot{}
+	agent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		// VRF "corp" with 2 local interfaces and activeIfs=2 -> PECount must stay 0.
+		{Name: rfc4382IfConfRowStatus + ".4.99.111.114.112.10", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4382IfConfRowStatus + ".4.99.111.114.112.11", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4382VrfRD + ".4.99.111.114.112", Type: gosnmp.OctetString, Value: []byte("64500:100")},
+		{Name: rfc4382VrfOperState + ".4.99.111.114.112", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc4382VrfActiveIfs + ".4.99.111.114.112", Type: gosnmp.Gauge32, Value: uint32(2)},
+		// PW 7 (VPWS)
+		{Name: rfc5601PWPeerAddr + ".7", Type: gosnmp.OctetString, Value: []byte{198, 51, 100, 9}},
+		{Name: rfc5601PWName + ".7", Type: gosnmp.OctetString, Value: []byte("VPWS-7")},
+		{Name: rfc5601PWAdminStatus + ".7", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc5601PWOperStatus + ".7", Type: gosnmp.Integer, Value: 1},
+		// VPLS 1001 with explicit peerCount=4 and macAging=true(1) decoy
+		{Name: rfc7257VPLSName + ".1001", Type: gosnmp.OctetString, Value: []byte("VPLS-1001")},
+		{Name: rfc7257VPLSAdminStatus + ".1001", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7257VPLSMacAging + ".1001", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7257VPLSOperStatus + ".1001", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7257VPLSPeerCount + ".1001", Type: gosnmp.Gauge32, Value: uint32(4)},
+		{Name: rfc7257VPLSPwBind + ".1001.7", Type: gosnmp.Integer, Value: 1},
+		// VPLS 1002 without peerCount but with a bound PW -> PECount must stay 0 (no circuit fallback).
+		{Name: rfc7257VPLSName + ".1002", Type: gosnmp.OctetString, Value: []byte("VPLS-1002")},
+		{Name: rfc7257VPLSAdminStatus + ".1002", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7257VPLSOperStatus + ".1002", Type: gosnmp.Integer, Value: 1},
+		{Name: rfc7257VPLSPwBind + ".1002.7", Type: gosnmp.Integer, Value: 1},
+		// SPBM ISID 100
+		{Name: spbmTopSrvIsid + ".1.100", Type: gosnmp.Gauge32, Value: uint32(100)},
+	})
+	client := connectFakeSNMPClient(t, agent)
+
+	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	services := engine.collectL2VPNServices(
+		client,
+		map[int32]string{10: "Ethernet1/10", 11: "Ethernet1/11"},
+		truncated,
+		failed,
+	)
+
+	assert.Empty(t, truncated)
+	assert.Empty(t, failed)
+	require.Len(t, services, 5)
+
+	byName := map[string]L2VPNServiceSnapshot{}
 	for _, s := range services {
-		byType[s.ServiceType] = s
+		byName[s.ServiceName] = s
 	}
 
-	vpls := byType["vpls"]
-	assert.Equal(t, "VPLS-1001", vpls.ServiceName)
-	assert.Equal(t, 4, vpls.PECount)
-	assert.Equal(t, int64(950), vpls.MACFDBCount)
-	require.NotNil(t, vpls.MACFDBLimit)
-	assert.Equal(t, int64(1000), *vpls.MACFDBLimit)
-	require.Len(t, vpls.AttachmentCircuits, 1)
-	assert.Equal(t, "198.51.100.9", vpls.AttachmentCircuits[0].PeerIP)
+	vpls1 := byName["VPLS-1001"]
+	assert.Equal(t, "vpls", vpls1.ServiceType)
+	assert.Equal(t, 4, vpls1.PECount)
+	assert.Equal(t, int64(0), vpls1.MACFDBCount)
+	assert.Nil(t, vpls1.MACFDBLimit)
+	require.Len(t, vpls1.AttachmentCircuits, 1)
+	assert.Equal(t, "198.51.100.9", vpls1.AttachmentCircuits[0].PeerIP)
 
-	spbm := byType["spbm"]
-	assert.Equal(t, "SPBM-ISID-100", spbm.ServiceName)
-	assert.Equal(t, 1, spbm.PECount)
+	vpls2 := byName["VPLS-1002"]
+	assert.Equal(t, 0, vpls2.PECount)
+	require.Len(t, vpls2.AttachmentCircuits, 1)
 
-	vrf := byType["vrf"]
-	assert.Equal(t, "corp", vrf.ServiceName)
+	vrf := byName["corp"]
+	assert.Equal(t, "vrf", vrf.ServiceType)
 	assert.Equal(t, "64500:100", vrf.VrfRD)
-	assert.Equal(t, 2, vrf.PECount)
-	require.Len(t, vrf.AttachmentCircuits, 1)
-	assert.Equal(t, "Ethernet1/10", vrf.AttachmentCircuits[0].InterfaceName)
+	assert.Equal(t, 0, vrf.PECount)
+	require.Len(t, vrf.AttachmentCircuits, 2)
 
-	vpws := byType["vpws"]
-	assert.Equal(t, "VPWS-7", vpws.ServiceName)
+	vpws := byName["VPWS-7"]
+	assert.Equal(t, "vpws", vpws.ServiceType)
 	assert.Equal(t, 1, vpws.PECount)
+	require.Len(t, vpws.AttachmentCircuits, 1)
+	assert.Equal(t, "198.51.100.9", vpws.AttachmentCircuits[0].PeerIP)
+
+	spbm := byName["SPBM-ISID-100"]
+	assert.Equal(t, "spbm", spbm.ServiceType)
+	assert.Equal(t, 1, spbm.PECount)
+}
+
+func TestRoutingPerTableCompletionAndFailureTracking(t *testing.T) {
+	completed, allDone := buildRoutingCompletedTables(nil, map[string]bool{"bgp_peers": true}, map[string]bool{})
+	assert.False(t, allDone)
+	assert.Equal(t, []string{"igp_adjacencies", "bfd_sessions", "l2vpn_services"}, completed)
+
+	cancelled, allCancelled := buildRoutingCompletedTables(context.Canceled, map[string]bool{}, map[string]bool{})
+	assert.False(t, allCancelled)
+	assert.Empty(t, cancelled)
+
+	// Walk error on closed SNMP client must record per-table failure rather than silently succeeding.
+	agent := startFakeSNMPAgent(t, nil)
+	client := connectFakeSNMPClient(t, agent)
+	require.NoError(t, agent.conn.Close())
+	client.Timeout = 50 * time.Millisecond
+	client.Retries = 0
+
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	_ = collectBFDSessions(client, nil, truncated, failed)
+	assert.True(t, failed["bfd_sessions"])
+
+	doneTables, complete := buildRoutingCompletedTables(nil, truncated, failed)
+	assert.False(t, complete)
+	assert.NotContains(t, doneTables, "bfd_sessions")
 }

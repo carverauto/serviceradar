@@ -23,6 +23,8 @@ import (
 	"github.com/gosnmp/gosnmp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
 func TestDecodePortBitmap(t *testing.T) {
@@ -173,6 +175,66 @@ func TestBuildDot1qFdbIDToVLANsUsesLatestTimeMarkAndHandlesSVL(t *testing.T) {
 	mapping := buildDot1qFdbIDToVLANs(pdus)
 	assert.Equal(t, []int32{200, 201}, resolveDot1qVLANIDs(7, mapping))
 	assert.Empty(t, mapping[3])
-	// Fallback when device exposes no mapping for an FDB ID
-	assert.Equal(t, []int32{42}, resolveDot1qVLANIDs(42, mapping))
+	// Unmapped FDB IDs must never fabricate a VLAN ID equal to the FDB ID.
+	assert.Empty(t, resolveDot1qVLANIDs(42, mapping))
+}
+
+func TestCollectL2FDBMarksIncompleteWhenVlanFdbMappingMissing(t *testing.T) {
+	// Independent Q-BRIDGE-MIB OIDs: dot1qVlanFdbId (1.3.6.1.2.1.17.7.1.4.2.1.3),
+	// dot1qTpFdbPort (1.3.6.1.2.1.17.7.1.2.2.1.2), dot1qTpFdbStatus (1.3.6.1.2.1.17.7.1.2.2.1.3).
+	const (
+		qBridgeFdbPort   = ".1.3.6.1.2.1.17.7.1.2.2.1.2"
+		qBridgeFdbStatus = ".1.3.6.1.2.1.17.7.1.2.2.1.3"
+		qBridgeVlanFdbID = ".1.3.6.1.2.1.17.7.1.4.2.1.3"
+	)
+
+	// Switch exposes FDB 7 with MAC 02:00:5e:00:00:01 but no dot1qVlanFdbId row for FDB 7.
+	macSuffix := ".7.2.0.94.0.0.1"
+	unmappedAgent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: qBridgeFdbPort + macSuffix, Type: gosnmp.Integer, Value: 12},
+		{Name: qBridgeFdbStatus + macSuffix, Type: gosnmp.Integer, Value: 3},
+	})
+	unmappedClient := connectFakeSNMPClient(t, unmappedAgent)
+
+	engine := &DiscoveryEngine{logger: logger.NewTestLogger()}
+	resolvePort := func(bp int32) (int32, string) { return bp, "Ethernet1/12" }
+
+	truncated := map[string]bool{}
+	failed := map[string]bool{}
+	entries, _ := engine.collectL2FDB(unmappedClient, resolvePort, l2WalkStatus{}, truncated, failed)
+	assert.Empty(t, entries)
+	assert.True(t, failed["fdb_entries"])
+
+	completed, allDone := buildL2CompletedTables(nil, truncated, failed)
+	assert.False(t, allDone)
+	assert.NotContains(t, completed, "fdb_entries")
+
+	// When dot1qVlanFdbId maps FDB 7 -> VLAN 100, entry resolves to VLAN 100 and completes cleanly.
+	mappedAgent := startFakeSNMPAgent(t, []gosnmp.SnmpPDU{
+		{Name: qBridgeFdbPort + macSuffix, Type: gosnmp.Integer, Value: 12},
+		{Name: qBridgeFdbStatus + macSuffix, Type: gosnmp.Integer, Value: 3},
+		{Name: qBridgeVlanFdbID + ".0.100", Type: gosnmp.Gauge32, Value: uint32(7)},
+	})
+	mappedClient := connectFakeSNMPClient(t, mappedAgent)
+
+	truncated2 := map[string]bool{}
+	failed2 := map[string]bool{}
+	entries2, _ := engine.collectL2FDB(mappedClient, resolvePort, l2WalkStatus{}, truncated2, failed2)
+	require.Len(t, entries2, 1)
+	assert.Equal(t, int32(100), entries2[0].VLANID)
+	assert.Equal(t, "02:00:5e:00:00:01", entries2[0].MACAddress)
+	assert.Equal(t, "learned", entries2[0].EntryStatus)
+	assert.Empty(t, truncated2)
+	assert.Empty(t, failed2)
+
+	// Bridge-port map failure must mark fdb_entries, vlans, and stp_ports incomplete.
+	bpErr := l2WalkStatus{err: context.DeadlineExceeded}
+	truncBP := map[string]bool{}
+	failBP := map[string]bool{}
+	_, _ = engine.collectL2FDB(mappedClient, resolvePort, bpErr, truncBP, failBP)
+	_ = collectL2VLANs(mappedClient, resolvePort, nil, bpErr, truncBP, failBP)
+	_ = collectL2STPPorts(mappedClient, resolvePort, bpErr, truncBP, failBP)
+	assert.True(t, failBP["fdb_entries"])
+	assert.True(t, failBP["vlans"])
+	assert.True(t, failBP["stp_ports"])
 }

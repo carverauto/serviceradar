@@ -41,24 +41,50 @@ func bfdSessStateName(state int32) string {
 	}
 }
 
-func collectBFDSessions(client *gosnmp.GoSNMP, ifNames map[int32]string) []BFDSessionSnapshot {
-	statePDUs := boundedRoutingPDUs(client, oidBFDSessState)
+func collectBFDSessions(
+	client *gosnmp.GoSNMP,
+	ifNames map[int32]string,
+	truncated, failedTables map[string]bool,
+) []BFDSessionSnapshot {
+	statePDUs, stateStatus := boundedRoutingPDUs(client, oidBFDSessState)
 	if len(statePDUs) == 0 {
+		recordL2TableStatus("bfd_sessions", truncated, failedTables, stateStatus)
 		return nil
 	}
+	diagPDUs, diagStatus := boundedRoutingPDUs(client, oidBFDSessDiag)
+	srcAddrPDUs, srcAddrStatus := boundedRoutingPDUs(client, oidBFDSessSrcAddr)
+	dstAddrPDUs, dstAddrStatus := boundedRoutingPDUs(client, oidBFDSessDstAddr)
+	localDiscPDUs, localDiscStatus := boundedRoutingPDUs(client, oidBFDSessDiscriminator)
+	remoteDiscPDUs, remoteDiscStatus := boundedRoutingPDUs(client, oidBFDSessRemoteDiscr)
+	ifIdxPDUs, ifIdxStatus := boundedRoutingPDUs(client, oidBFDSessInterface)
+
+	recordL2TableStatus(
+		"bfd_sessions",
+		truncated,
+		failedTables,
+		stateStatus,
+		diagStatus,
+		srcAddrStatus,
+		dstAddrStatus,
+		localDiscStatus,
+		remoteDiscStatus,
+		ifIdxStatus,
+	)
+
 	return parseBFDSessionsFromPDUs(
 		statePDUs,
-		boundedRoutingPDUs(client, oidBFDSessDiag),
-		boundedRoutingPDUs(client, oidBFDSessAddr),
-		boundedRoutingPDUs(client, oidBFDSessDiscriminator),
-		boundedRoutingPDUs(client, oidBFDSessRemoteDiscr),
-		boundedRoutingPDUs(client, oidBFDSessInterface),
+		diagPDUs,
+		srcAddrPDUs,
+		dstAddrPDUs,
+		localDiscPDUs,
+		remoteDiscPDUs,
+		ifIdxPDUs,
 		ifNames,
 	)
 }
 
 func parseBFDSessionsFromPDUs(
-	statePDUs, diagPDUs, addrPDUs, localDiscPDUs, remoteDiscPDUs, ifIdxPDUs []gosnmp.SnmpPDU,
+	statePDUs, diagPDUs, srcAddrPDUs, dstAddrPDUs, localDiscPDUs, remoteDiscPDUs, ifIdxPDUs []gosnmp.SnmpPDU,
 	ifNames map[int32]string,
 ) []BFDSessionSnapshot {
 	raw := make([]BFDSessionSnapshot, 0, len(statePDUs))
@@ -90,8 +116,15 @@ func parseBFDSessionsFromPDUs(
 			}
 		}
 	}
-	for _, pdu := range addrPDUs {
-		if idx, ok := cutOIDPrefix(pdu.Name, oidBFDSessAddr); ok {
+	for _, pdu := range srcAddrPDUs {
+		if idx, ok := cutOIDPrefix(pdu.Name, oidBFDSessSrcAddr); ok {
+			if ip, ok := pduToIPString(pdu); ok && net.ParseIP(ip) != nil {
+				ensure(idx).LocalIP = ip
+			}
+		}
+	}
+	for _, pdu := range dstAddrPDUs {
+		if idx, ok := cutOIDPrefix(pdu.Name, oidBFDSessDstAddr); ok {
 			if ip, ok := pduToIPString(pdu); ok && net.ParseIP(ip) != nil {
 				ensure(idx).RemoteIP = ip
 			}
@@ -135,6 +168,9 @@ func parseBFDSessionsFromPDUs(
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].RemoteIP != out[j].RemoteIP {
 			return out[i].RemoteIP < out[j].RemoteIP
+		}
+		if out[i].LocalIP != out[j].LocalIP {
+			return out[i].LocalIP < out[j].LocalIP
 		}
 		return out[i].InterfaceName < out[j].InterfaceName
 	})

@@ -4,13 +4,15 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
   alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
   alias ServiceRadar.Analytics.StarRocks.Query, as: StarRocksQuery
   alias ServiceRadar.Repo
+  alias ServiceRadar.Routing.BfdFlapTracker
   alias ServiceRadar.Routing.Queries.Helpers
 
   @spec bfd_health_summary(keyword() | map(), keyword()) :: map()
   def bfd_health_summary(filters_or_opts \\ %{}, opts \\ []) do
     {filters, opts} = split_summary_args(filters_or_opts, opts)
     repo = Keyword.get(opts, :repo, Repo)
-    {where_sql, params} = build_bfd_filter_where(filters)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    {where_sql, filter_params} = build_bfd_filter_where(filters, 2)
 
     sql = """
     SELECT
@@ -21,7 +23,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       COUNT(*) FILTER (WHERE s.is_flapping)::bigint AS flapping_count,
       COALESCE(SUM(s.flaps_1h), 0)::bigint AS flaps_1h,
       COALESCE(SUM(s.flaps_24h), 0)::bigint AS flaps_24h
-    FROM platform.routing_bfd_sessions s
+    FROM #{BfdFlapTracker.live_sessions_from_sql("$1")}
     LEFT JOIN platform.ocsf_devices d ON d.uid = s.device_uid
     #{where_sql}
     GROUP BY 1
@@ -29,7 +31,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     """
 
     by_os =
-      case repo.query(sql, params) do
+      case repo.query(sql, [now | filter_params]) do
         {:ok, %{rows: rows}} ->
           Enum.map(rows, fn [os_name, total, up, down, flapping, f1h, f24h] ->
             %{
@@ -137,7 +139,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
   defp split_summary_args(filters_or_opts, []) when is_list(filters_or_opts) do
     if Keyword.keyword?(filters_or_opts) and
          Enum.any?(filters_or_opts, fn {k, _} ->
-           k in [:repo, :telemetry_backend, :warehouse_query]
+           k in [:repo, :telemetry_backend, :warehouse_query, :now]
          end) do
       {%{}, filters_or_opts}
     else
@@ -147,9 +149,9 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
   defp split_summary_args(filters, opts), do: {filters || %{}, opts}
 
-  defp build_bfd_filter_where(filters) do
-    {clauses, params} =
-      {[], []}
+  defp build_bfd_filter_where(filters, start_idx \\ 1) do
+    {clauses, params, _next_idx} =
+      {[], [], start_idx}
       |> maybe_add_sql_filter(
         "s.device_uid = $",
         Helpers.blank_to_nil(Helpers.get_param(filters, :device_uid))
@@ -174,9 +176,8 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
   defp maybe_add_sql_filter(acc, _prefix, nil), do: acc
 
-  defp maybe_add_sql_filter({clauses, params}, prefix, value) do
-    idx = length(params) + 1
-    {clauses ++ ["#{prefix}#{idx}"], params ++ [value]}
+  defp maybe_add_sql_filter({clauses, params, next_idx}, prefix, value) do
+    {clauses ++ ["#{prefix}#{next_idx}"], params ++ [value], next_idx + 1}
   end
 
   defp fetch_bfd_period_telemetry(filters, opts) do
@@ -267,7 +268,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     sql = """
     SELECT #{cnpg_period_select_sql("")}
     FROM platform.timeseries_metrics
-    WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up')
+    WHERE metric_name = 'routing.bfd.session_up'
       AND "timestamp" >= now() - interval '7 days'
     """
 
@@ -279,17 +280,18 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
   defp fetch_cnpg_filtered_bfd_period_row(filters, opts) do
     repo = Keyword.get(opts, :repo, Repo)
-    {where_sql, params} = build_bfd_filter_where(filters)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    {where_sql, params} = build_bfd_filter_where(filters, 2)
     sub_filter = String.replace_prefix(where_sql, "WHERE ", "AND ")
 
     sql = """
     SELECT #{cnpg_period_select_sql("m")}
     FROM platform.timeseries_metrics m
-    WHERE m.metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up')
+    WHERE m.metric_name = 'routing.bfd.session_up'
       AND m."timestamp" >= now() - interval '7 days'
       AND EXISTS (
         SELECT 1
-        FROM platform.routing_bfd_sessions s
+        FROM #{BfdFlapTracker.live_sessions_from_sql("$1")}
         WHERE s.device_uid = m.device_id
           AND COALESCE(NULLIF(m.tags->>'vrf', ''), 'default') = s.vrf
           AND (
@@ -308,7 +310,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       )
     """
 
-    case Helpers.safe_query(repo, sql, params) do
+    case Helpers.safe_query(repo, sql, [now | params]) do
       {:ok, %{rows: [row]}} -> row
       _ -> nil
     end
@@ -316,16 +318,17 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
 
   defp fetch_starrocks_filtered_bfd_periods(filters, opts) do
     repo = Keyword.get(opts, :repo, Repo)
-    {where_sql, params} = build_bfd_filter_where(filters)
+    now = Keyword.get(opts, :now, DateTime.utc_now())
+    {where_sql, params} = build_bfd_filter_where(filters, 2)
 
     sql = """
     SELECT s.device_uid, s.vrf, s.local_ip, s.remote_ip, s.interface_name
-    FROM platform.routing_bfd_sessions s
+    FROM #{BfdFlapTracker.live_sessions_from_sql("$1")}
     #{where_sql}
     """
 
     sessions =
-      case Helpers.safe_query(repo, sql, params) do
+      case Helpers.safe_query(repo, sql, [now | params]) do
         {:ok, %{rows: rows}} ->
           Enum.map(rows, fn [dev, vrf, local_ip, remote_ip, if_name] ->
             %{
@@ -364,7 +367,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
     sql =
       "SELECT #{starrocks_period_select_sql()} " <>
         "FROM #{table} " <>
-        "WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up') " <>
+        "WHERE metric_name = 'routing.bfd.session_up' " <>
         "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -7 DAY)"
 
     query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
@@ -394,7 +397,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
       COALESCE(NULLIF(tags->>'interface_name', ''), NULLIF(tags->>'interface', ''), '') AS interface_name,
       #{cnpg_period_select_sql("")}
     FROM platform.timeseries_metrics
-    WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up')
+    WHERE metric_name = 'routing.bfd.session_up'
       AND device_id = ANY($1)
       AND "timestamp" >= now() - interval '7 days'
     GROUP BY 1, 2, 3, 4, 5
@@ -423,7 +426,7 @@ defmodule ServiceRadar.Routing.Queries.BfdTelemetry do
           "COALESCE(NULLIF(get_json_string(tags, '$.interface_name'), ''), NULLIF(get_json_string(tags, '$.interface'), ''), ''), " <>
           "#{starrocks_period_select_sql()} " <>
           "FROM #{table} " <>
-          "WHERE metric_name IN ('routing.bfd.session_up', 'gnmi.routing.bfd.session_up') " <>
+          "WHERE metric_name = 'routing.bfd.session_up' " <>
           "AND device_id IN (#{in_list}) " <>
           "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -7 DAY) " <>
           "GROUP BY 1, 2, 3, 4, 5"

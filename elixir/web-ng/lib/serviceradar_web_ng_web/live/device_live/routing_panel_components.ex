@@ -117,6 +117,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
         <table class="min-w-full divide-y divide-sr-line text-xs">
           <thead class="text-left uppercase text-sr-muted">
             <tr>
+              <th class="px-3 py-2">Local IP</th>
               <th class="px-3 py-2">Remote IP</th>
               <th class="px-3 py-2">Interface</th>
               <th class="px-3 py-2">State</th>
@@ -130,11 +131,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
             class="divide-y divide-sr-line"
           >
             <tr id="device-routing-bfd-empty" class="hidden only:table-row">
-              <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
+              <td colspan="6" class="px-3 py-4 text-center text-sr-muted">
                 No BFD sessions for this device.
               </td>
             </tr>
             <tr :for={{dom_id, s} <- @bfd_sessions} id={dom_id}>
+              <td class="px-3 py-2 font-mono">{non_blank_or_dash(Map.get(s, :local_ip))}</td>
               <td class="px-3 py-2 font-mono">{s.remote_ip}</td>
               <td class="px-3 py-2 font-mono">{s.interface_name}</td>
               <td class="px-3 py-2">{s.state}</td>
@@ -246,4 +248,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
     </div>
     """
   end
+
+  defp non_blank_or_dash(val) when is_binary(val) and val != "", do: val
+  defp non_blank_or_dash(_), do: "-"
 end

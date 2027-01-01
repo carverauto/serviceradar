@@ -82,21 +82,21 @@ func buildDot1qFdbIDToVLANs(pdus []gosnmp.SnmpPDU) map[int32][]int32 {
 	return out
 }
 
-func collectDot1qFdbIDToVLANs(client *gosnmp.GoSNMP) map[int32][]int32 {
-	pdus, _, _ := boundedCollectPDUs(client, oidDot1qVlanFdbID, defaultMaxL2VLANEntries*2)
-	return buildDot1qFdbIDToVLANs(pdus)
+func collectDot1qFdbIDToVLANs(client *gosnmp.GoSNMP) (map[int32][]int32, l2WalkStatus) {
+	pdus, truncated, err := boundedCollectPDUs(client, oidDot1qVlanFdbID, defaultMaxL2VLANEntries*2)
+	return buildDot1qFdbIDToVLANs(pdus), l2WalkStatus{truncated: truncated, err: err}
 }
 
 func resolveDot1qVLANIDs(fdbID int32, fdbIDToVLANs map[int32][]int32) []int32 {
 	if vids := fdbIDToVLANs[fdbID]; len(vids) > 0 {
 		return vids
 	}
-	return []int32{fdbID}
+	return nil
 }
 
-func collectFDBStatuses(client *gosnmp.GoSNMP) map[fdbKey]string {
+func collectFDBStatuses(client *gosnmp.GoSNMP) (map[fdbKey]string, l2WalkStatus, l2WalkStatus) {
 	fdbStatusByKey := make(map[fdbKey]string)
-	_, _ = boundedBulkWalk(client, oidDot1dTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
+	d1Trunc, d1Err := boundedBulkWalk(client, oidDot1dTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
 		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
 			return errWalkCapReached
 		}
@@ -107,7 +107,7 @@ func collectFDBStatuses(client *gosnmp.GoSNMP) map[fdbKey]string {
 		}
 		return nil
 	})
-	_, _ = boundedBulkWalk(client, oidDot1qTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
+	q1Trunc, q1Err := boundedBulkWalk(client, oidDot1qTpFdbStatus, func(pdu gosnmp.SnmpPDU) error {
 		if len(fdbStatusByKey) >= defaultMaxL2FDBEntries*2 {
 			return errWalkCapReached
 		}
@@ -118,17 +118,21 @@ func collectFDBStatuses(client *gosnmp.GoSNMP) map[fdbKey]string {
 		}
 		return nil
 	})
-	return fdbStatusByKey
+	return fdbStatusByKey, l2WalkStatus{truncated: d1Trunc, err: d1Err}, l2WalkStatus{truncated: q1Trunc, err: q1Err}
 }
 
 func (e *DiscoveryEngine) collectL2FDB(
-	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, truncated, failedTables map[string]bool,
+	client *gosnmp.GoSNMP,
+	resolvePortName bridgePortResolver,
+	bridgePortStatus l2WalkStatus,
+	truncated, failedTables map[string]bool,
 ) ([]FDBEntry, map[int32]map[string]struct{}) {
-	fdbIDToVLANs := collectDot1qFdbIDToVLANs(client)
-	fdbStatusByKey := collectFDBStatuses(client)
+	fdbIDToVLANs, fdbMapStatus := collectDot1qFdbIDToVLANs(client)
+	fdbStatusByKey, d1StatStatus, q1StatStatus := collectFDBStatuses(client)
 	fdbEntries := make([]FDBEntry, 0)
 	vlanMACSets := make(map[int32]map[string]struct{})
 	seenFDB := make(map[fdbDedupKey]struct{})
+	unmappedFDB := false
 
 	appendFDB := func(vlanID, statusKey int32, mac [6]byte, bridgePort int32) error {
 		if bridgePort <= 0 {
@@ -187,7 +191,12 @@ func (e *DiscoveryEngine) collectL2FDB(
 		if !ok {
 			return nil
 		}
-		for _, vid := range resolveDot1qVLANIDs(fdbID, fdbIDToVLANs) {
+		vids := resolveDot1qVLANIDs(fdbID, fdbIDToVLANs)
+		if len(vids) == 0 {
+			unmappedFDB = true
+			return nil
+		}
+		for _, vid := range vids {
 			if err := appendFDB(vid, fdbID, mac, bp); err != nil {
 				return err
 			}
@@ -198,16 +207,23 @@ func (e *DiscoveryEngine) collectL2FDB(
 		"fdb_entries",
 		truncated,
 		failedTables,
+		bridgePortStatus,
+		fdbMapStatus,
+		d1StatStatus,
+		q1StatStatus,
 		l2WalkStatus{truncated: d1Trunc, err: d1Err},
 		l2WalkStatus{truncated: q1Trunc, err: q1Err},
 	)
+	if unmappedFDB {
+		failedTables["fdb_entries"] = true
+	}
 
 	return fdbEntries, vlanMACSets
 }
 
 func collectL2VLANs(
 	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, vlanMACSets map[int32]map[string]struct{},
-	truncated, failedTables map[string]bool,
+	bridgePortStatus l2WalkStatus, truncated, failedTables map[string]bool,
 ) []VLANEntry {
 	vlans := make([]VLANEntry, 0)
 	idxByVID := make(map[int32]int)
@@ -284,6 +300,7 @@ func collectL2VLANs(
 		"vlans",
 		truncated,
 		failedTables,
+		bridgePortStatus,
 		l2WalkStatus{truncated: vNameTrunc, err: vNameErr},
 		l2WalkStatus{truncated: vRowTrunc, err: vRowErr},
 		l2WalkStatus{truncated: vEgrTrunc, err: vEgrErr},
@@ -315,12 +332,16 @@ func collectL2VLANs(
 	return vlans
 }
 
-func collectBridgeIdentity(client *gosnmp.GoSNMP) (string, string) {
+func collectBridgeIdentity(client *gosnmp.GoSNMP) (string, string, error) {
 	switchDesignatedRoot := ""
 	switchBridgeMAC := ""
 	rootTrimmed := strings.TrimPrefix(oidDot1dStpDesignatedRoot, ".")
 	macTrimmed := strings.TrimPrefix(oidDot1dBaseBridgeAddress, ".")
-	if pkt, getErr := client.Get([]string{oidDot1dStpDesignatedRoot, oidDot1dBaseBridgeAddress}); getErr == nil && pkt != nil {
+	pkt, getErr := client.Get([]string{oidDot1dStpDesignatedRoot, oidDot1dBaseBridgeAddress})
+	if getErr != nil {
+		return "", "", getErr
+	}
+	if pkt != nil {
 		for _, v := range pkt.Variables {
 			raw, ok := v.Value.([]byte)
 			if !ok || len(raw) == 0 {
@@ -340,13 +361,15 @@ func collectBridgeIdentity(client *gosnmp.GoSNMP) (string, string) {
 			}
 		}
 	}
-	return switchDesignatedRoot, switchBridgeMAC
+	return switchDesignatedRoot, switchBridgeMAC, nil
 }
 
 func collectL2STPPorts(
-	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver, truncated, failedTables map[string]bool,
+	client *gosnmp.GoSNMP, resolvePortName bridgePortResolver,
+	bridgePortStatus l2WalkStatus, truncated, failedTables map[string]bool,
 ) []STPPortEntry {
-	switchDesignatedRoot, canonBridgeMAC := collectBridgeIdentity(client)
+	switchDesignatedRoot, canonBridgeMAC, bridgeIdentErr := collectBridgeIdentity(client)
+	recordL2TableStatus("stp_ports", truncated, failedTables, bridgePortStatus, l2WalkStatus{err: bridgeIdentErr})
 	switchIsRootBridge := bridgeIDMatchesMAC(switchDesignatedRoot, canonBridgeMAC)
 
 	stpPorts := make([]STPPortEntry, 0)

@@ -278,17 +278,6 @@ func ScaleEntitySensorValue(raw float64, scaleCode int, precision int) float64 {
 	return raw * math.Pow10(scalePow-precision)
 }
 
-// cutOIDPrefix checks whether oid begins with "<prefix>." and returns the
-// suffix without allocating a temporary concatenated string (Go's 32-byte
-// tmpStringBufSize would otherwise heap-allocate for 32+ char OID prefixes).
-func cutOIDPrefix(oid, prefix string) (string, bool) {
-	pLen := len(prefix)
-	if len(oid) <= pLen || oid[pLen] != '.' || !strings.HasPrefix(oid, prefix) {
-		return "", false
-	}
-	return oid[pLen+1:], true
-}
-
 func parseIntDefault(raw string, fallback int) int {
 	v, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil {

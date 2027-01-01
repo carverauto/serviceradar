@@ -19,6 +19,34 @@ pub(super) struct EntitySpec {
     pub(super) sort_fields: &'static [&'static str],
 }
 
+const BFD_SESSIONS_FROM_SQL: &str = "(SELECT s.id, s.device_uid, s.vrf, s.local_ip, \
+    s.remote_ip, s.interface_name, s.local_disc, s.remote_disc, s.state, s.diagnostic, \
+    s.min_tx_ms, s.min_rx_ms, s.detect_multiplier, \
+    eff.flaps_1h, eff.flaps_24h, (eff.flaps_1h >= 3) AS is_flapping, \
+    s.source, s.last_transition_at, s.observed_at, s.metadata \
+    FROM platform.routing_bfd_sessions s \
+    CROSS JOIN LATERAL ( \
+        SELECT \
+            CASE \
+                WHEN jsonb_typeof(s.metadata->'transition_timestamps') = 'array' THEN \
+                    (SELECT COUNT(*)::integer \
+                     FROM jsonb_array_elements_text(s.metadata->'transition_timestamps') AS t(ts) \
+                     WHERE t.ts::timestamptz >= now() - interval '1 hour' \
+                       AND t.ts::timestamptz <= now()) \
+                WHEN s.last_transition_at IS NOT NULL AND s.last_transition_at < now() - interval '1 hour' THEN 0 \
+                ELSE COALESCE(s.flaps_1h, 0) \
+            END AS flaps_1h, \
+            CASE \
+                WHEN jsonb_typeof(s.metadata->'transition_timestamps') = 'array' THEN \
+                    (SELECT COUNT(*)::integer \
+                     FROM jsonb_array_elements_text(s.metadata->'transition_timestamps') AS t(ts) \
+                     WHERE t.ts::timestamptz >= now() - interval '24 hours' \
+                       AND t.ts::timestamptz <= now()) \
+                WHEN s.last_transition_at IS NOT NULL AND s.last_transition_at < now() - interval '24 hours' THEN 0 \
+                ELSE COALESCE(s.flaps_24h, 0) \
+            END AS flaps_24h \
+    ) eff) bfd_sessions";
+
 const L2VPN_SERVICES_FROM_SQL: &str = "(SELECT id, device_uid, service_type, service_name, \
     service_id, vrf_rd, oper_state, admin_state, pe_count, attachment_circuits, mac_fdb_count, \
     mac_fdb_limit, \
@@ -123,14 +151,14 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
         }),
         Entity::BfdSessions => Ok(EntitySpec {
             name: "bfd_sessions",
-            from_sql: "platform.routing_bfd_sessions",
+            from_sql: BFD_SESSIONS_FROM_SQL,
             select_columns: "id, device_uid, vrf, local_ip, remote_ip, interface_name, \
                 local_disc, remote_disc, state, diagnostic, min_tx_ms, min_rx_ms, \
                 detect_multiplier, flaps_1h, flaps_24h, is_flapping, source, \
                 last_transition_at AT TIME ZONE 'UTC' AS last_transition_at, \
                 observed_at AT TIME ZONE 'UTC' AS observed_at, metadata",
             time_column: "observed_at",
-            default_order: "is_flapping DESC, flaps_1h DESC, device_uid ASC, remote_ip ASC",
+            default_order: "is_flapping DESC, flaps_1h DESC, device_uid ASC, local_ip ASC, remote_ip ASC",
             text_fields: &[
                 "device_uid",
                 "vrf",
@@ -155,6 +183,7 @@ pub(super) fn spec_for(entity: &Entity) -> Result<EntitySpec> {
             mac_fields: &[],
             sort_fields: &[
                 "device_uid",
+                "local_ip",
                 "remote_ip",
                 "state",
                 "flaps_1h",

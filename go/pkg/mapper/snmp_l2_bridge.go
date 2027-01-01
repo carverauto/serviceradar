@@ -70,8 +70,16 @@ func (e *DiscoveryEngine) bridgeIfIndexByMAC(
 }
 
 func (e *DiscoveryEngine) collectBridgePortIfIndexMap(client *gosnmp.GoSNMP) map[int32]int32 {
+	m, _ := e.collectBridgePortIfIndexMapWithStatus(client)
+	return m
+}
+
+func (e *DiscoveryEngine) collectBridgePortIfIndexMapWithStatus(client *gosnmp.GoSNMP) (map[int32]int32, l2WalkStatus) {
 	bridgePortToIfIndex := make(map[int32]int32)
-	_ = client.BulkWalk(oidDot1dBasePortIfIndex, func(pdu gosnmp.SnmpPDU) error {
+	truncated, err := boundedBulkWalk(client, oidDot1dBasePortIfIndex, func(pdu gosnmp.SnmpPDU) error {
+		if len(bridgePortToIfIndex) >= defaultMaxL2STPEntries*4 {
+			return errWalkCapReached
+		}
 		baseParts := strings.Split(strings.TrimPrefix(oidDot1dBasePortIfIndex, "."), ".")
 		parts := strings.Split(strings.TrimPrefix(pdu.Name, "."), ".")
 		if len(parts) < len(baseParts)+1 {
@@ -90,7 +98,7 @@ func (e *DiscoveryEngine) collectBridgePortIfIndexMap(client *gosnmp.GoSNMP) map
 		return nil
 	})
 
-	return bridgePortToIfIndex
+	return bridgePortToIfIndex, l2WalkStatus{truncated: truncated, err: err}
 }
 
 func collectFDBPDUs(client *gosnmp.GoSNMP, rootOID string) []gosnmp.SnmpPDU {

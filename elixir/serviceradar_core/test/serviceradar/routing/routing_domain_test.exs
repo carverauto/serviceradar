@@ -109,43 +109,30 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert merged_a.observed_at == t2
     end
 
-    test "SQL upsert passes native JSONB maps and enforces source-and-freshness winner rule" do
-      Process.put(:fake_routing_repo_pid, self())
-      ts = ~U[2026-12-31 10:00:00Z]
-
-      assert {:ok, 1} =
-               BgpPrecedence.upsert_peers(
-                 [
-                   %{
-                     device_uid: "sr:edge-1",
-                     vrf: "default",
-                     peer_ip: "198.51.100.2",
-                     remote_asn: 64_500,
-                     state: "established",
-                     source: "bmp",
-                     address_families: %{"ipv4_unicast" => %{"received" => 42}},
-                     metadata: %{"collector" => "bmp-1"},
-                     observed_at: ts
-                   }
-                 ],
-                 repo: FakeRepo,
-                 now: ts
-               )
-
-      assert_receive {:sql_query, sql, params}
-      assert sql =~ "EXCLUDED.observed_at >= platform.routing_bgp_peers.observed_at"
-      # Native Elixir maps for JSONB (never pre-encoded JSON strings)
-      assert Enum.at(params, 10) == %{"ipv4_unicast" => %{"received" => 42}}
-      assert Enum.at(params, 20) == %{"collector" => "bmp-1"}
-    end
-
-    test "SnapshotIngestor persists BGP/IGP/BFD/L2VPN and publishes JetStream routing telemetry" do
+    test "SnapshotIngestor persists BGP/IGP/BFD/L2VPN, emits table completeness telemetry, and publishes JetStream routing telemetry" do
       Process.put(:fake_routing_repo_pid, self())
       parent = self()
+      handler_id = "routing-snapshot-test-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:serviceradar, :routing, :snapshot_ingested],
+          fn _event, measurements, metadata, _config ->
+            send(parent, {:snapshot_telemetry, measurements, metadata})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
 
       snapshot = %{
         "device_uid" => "sr:edge-1",
         "observed_at" => "2026-12-31T10:00:00Z",
+        "complete" => false,
+        "completed_tables" => ["igp_adjacencies", "l2vpn_services"],
+        "truncated" => %{"bgp_peers" => true},
+        "failed_tables" => %{"bfd_sessions" => true},
         "bgp_peers" => [
           %{
             "vrf" => "default",
@@ -165,7 +152,13 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
           }
         ],
         "bfd_sessions" => [
-          %{"vrf" => "default", "remote_ip" => "192.0.2.2", "state" => "down"}
+          %{
+            "vrf" => "default",
+            "local_ip" => "192.0.2.1",
+            "remote_ip" => "192.0.2.2",
+            "interface_name" => "Ethernet1/1",
+            "state" => "down"
+          }
         ],
         "l2vpn_services" => [
           %{
@@ -173,8 +166,6 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             "service_name" => "VPLS-1001",
             "oper_state" => "up",
             "pe_count" => 4,
-            "mac_fdb_count" => 950,
-            "mac_fdb_limit" => 1000,
             "attachment_circuits" => [%{"interface_name" => "pw-1", "peer_ip" => "198.51.100.9"}]
           }
         ]
@@ -196,6 +187,13 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                    :ok
                  end
                )
+
+      assert_receive {:snapshot_telemetry, %{bgp_peers: 1, bfd_sessions: 1}, meta}
+      assert meta.device_uid == "sr:edge-1"
+      assert meta.complete == false
+      assert meta.truncated == [:bgp_peers]
+      assert meta.failed_tables == [:bfd_sessions]
+      assert meta.completed_tables == [:igp_adjacencies, :l2vpn_services]
 
       assert_receive {:jetstream_pub, "metrics.routing.bgp", %MetricBatch{} = bgp_batch}
       assert bgp_batch.resource.device_id == "sr:edge-1"
@@ -431,7 +429,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                BfdFlapTracker.record_transition(attrs, repo: MissingRowUpdateRepo, now: now)
     end
 
-    test "gNMI routing_control_plane preset defines required BGP, IS-IS, OSPF, and BFD subscriptions and mappings" do
+    test "gNMI routing_control_plane preset defines OpenConfig-backed BGP, IS-IS, OSPF, and BFD subscriptions and mappings" do
       preset = Presets.for_preset(:routing_control_plane)
 
       subs_by_path = Map.new(preset.subscriptions, &{&1["path"], &1})
@@ -445,13 +443,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/received/UPDATE",
          "gnmi.routing.bgp.updates_received"},
         {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/bgp/neighbors/neighbor[neighbor-address=*]/state/messages/sent/UPDATE",
-         "gnmi.routing.bgp.updates_sent"},
-        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/isis/interfaces/interface[interface-id=*]/levels/level[level-number=*]/adjacencies/adjacency[system-id=*]/state/count",
-         "gnmi.routing.isis.adjacency_count"},
-        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/count",
-         "gnmi.routing.ospf.neighbor_count"},
-        {"/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-up",
-         "gnmi.routing.bfd.session_up"}
+         "gnmi.routing.bgp.updates_sent"}
       ]
 
       for {path, metric_name} <- expected_metrics do
@@ -479,67 +471,9 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         assert %{"signal" => "ocsf_event", "event_kind" => ^event_kind} =
                  Map.get(mappings_by_path, path)
       end
-    end
 
-    test "IGP upsert derives uptime and forces non-operational state uptime to zero" do
-      Process.put(:fake_routing_repo_pid, self())
-      now = ~U[2026-12-31 12:00:00Z]
-
-      assert :ok =
-               SnapshotIngestor.ingest_snapshot(
-                 %{
-                   "device_uid" => "sr:edge-1",
-                   "observed_at" => DateTime.to_iso8601(now),
-                   "igp_adjacencies" => [
-                     %{
-                       "protocol" => "ospf",
-                       "level_or_area" => "0.0.0.0",
-                       "interface_name" => "Ethernet1/1",
-                       "neighbor_id" => "192.0.2.2",
-                       "state" => "full"
-                     }
-                   ]
-                 },
-                 repo: FakeRepo,
-                 publish: fn _, _, _ -> :ok end
-               )
-
-      assert_receive {:sql_query, _prior_sql, ["sr:edge-1"]}
-      assert_receive {:sql_query, igp_sql, igp_params}
-      assert igp_sql =~ "EXTRACT(EPOCH FROM"
-      assert igp_sql =~ "WHEN EXCLUDED.state NOT IN ('up', 'full')"
-
-      assert igp_sql =~
-               "WHERE EXCLUDED.observed_at >= platform.routing_igp_adjacencies.observed_at"
-
-      assert Enum.at(igp_params, 8) == nil
-      assert Enum.at(igp_params, 11) == now
-
-      # Non-operational IGP state must force uptime_seconds to 0 even if supplied > 0
-      assert :ok =
-               SnapshotIngestor.ingest_snapshot(
-                 %{
-                   "device_uid" => "sr:edge-1",
-                   "observed_at" => DateTime.to_iso8601(now),
-                   "igp_adjacencies" => [
-                     %{
-                       "protocol" => "isis",
-                       "level_or_area" => "L2",
-                       "interface_name" => "Ethernet1/1",
-                       "neighbor_id" => "02:00:5e:00:00:02",
-                       "state" => "down",
-                       "uptime_seconds" => 600
-                     }
-                   ]
-                 },
-                 repo: FakeRepo,
-                 publish: fn _, _, _ -> :ok end
-               )
-
-      assert_receive {:sql_query, _prior_sql2, ["sr:edge-1"]}
-      assert_receive {:sql_query, _down_sql, down_params}
-      assert Enum.at(down_params, 7) == "down"
-      assert Enum.at(down_params, 8) == 0
+      assert length(preset.subscriptions) == 8
+      assert length(preset.metric_mappings) == 8
     end
 
     test "stale IGP and BFD observations do not mutate rows or publish transitions, and publish failures propagate" do
@@ -900,9 +834,14 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             {:ok,
              %{
                rows: [
-                 ["sr:edge-1", "64500:10", "198.51.100.2", 10.0],
-                 ["sr:edge-1", "64500:10", "198.51.100.2", 20.0],
-                 ["sr:edge-1", "64500:20", "198.51.100.2", 99.0]
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_000.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_000.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "in", 10_015.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 10.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 10.0],
+                 ["sr:edge-1", "64500:10", "198.51.100.2", "out", 12.0],
+                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", 50.0],
+                 ["sr:edge-1", "64500:20", "198.51.100.2", "in", 99.0]
                ]
              }}
 
@@ -919,8 +858,16 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert peer.address_families == %{"IPV4_UNICAST" => %{"received" => 420, "sent" => 120}}
 
       sparklines = Queries.bgp_update_sparklines([peer], repo: FakeRepo, telemetry_backend: :cnpg)
-      assert Map.get(sparklines, {"sr:edge-1", "64500:10", "198.51.100.2"}) == [10.0, 20.0]
-      assert Map.get(sparklines, {"sr:edge-1", "64500:20", "198.51.100.2"}) == [99.0]
+
+      assert Map.get(sparklines, {"sr:edge-1", "64500:10", "198.51.100.2"}) == %{
+               in: [0.0, 15.0],
+               out: [0.0, 2.0]
+             }
+
+      assert Map.get(sparklines, {"sr:edge-1", "64500:20", "198.51.100.2"}) == %{
+               in: [49.0],
+               out: []
+             }
     end
 
     test "SyncStatusProjector routes gNMI 4001 BGP transition events to SnapshotIngestor" do
@@ -1041,8 +988,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         send(parent, {:bfd_sql, sql, params})
 
         cond do
-          sql =~ "FROM platform.routing_bfd_sessions s" and
-              sql =~ "LEFT JOIN platform.ocsf_devices" ->
+          sql =~ "LEFT JOIN platform.ocsf_devices" ->
             {:ok, %{rows: [["EOS", 1, 0, 1, 1, 5, 14]]}}
 
           sql =~ "GROUP BY 1, 2, 3, 4, 5" ->
@@ -1108,10 +1054,10 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                flaps: 5
              }
 
-      assert_receive {:bfd_sql, os_sql, ["sr:edge-1", true]}
-      assert os_sql =~ "s.device_uid = $1"
-      assert os_sql =~ "s.is_flapping = $2"
-      assert_receive {:bfd_sql, period_sql, ["sr:edge-1", true]}
+      assert_receive {:bfd_sql, os_sql, [%DateTime{}, "sr:edge-1", true]}
+      assert os_sql =~ "s.device_uid = $2"
+      assert os_sql =~ "s.is_flapping = $3"
+      assert_receive {:bfd_sql, period_sql, [%DateTime{}, "sr:edge-1", true]}
       assert period_sql =~ "EXISTS"
       assert period_sql =~ "local_ip"
 

@@ -114,15 +114,31 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
             <td class="px-4 py-3">
               <div class="flex items-center gap-2">
                 <span class="font-mono text-xs">{peer.updates_in} / {peer.updates_out}</span>
-                <% points =
-                  sparkline_points(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip})) %>
+                <% lines =
+                  directional_sparklines(Map.get(@sparklines, {peer.device_uid, peer.vrf, peer.peer_ip})) %>
                 <svg
-                  :if={points}
+                  :if={lines}
                   viewBox="0 0 60 20"
-                  class="h-5 w-16 text-sr-brand"
-                  aria-label="BGP update sparkline"
+                  class="h-5 w-16"
+                  aria-label="BGP inbound and outbound update sparkline"
                 >
-                  <polyline fill="none" stroke="currentColor" stroke-width="1.5" points={points} />
+                  <polyline
+                    :if={lines.in}
+                    fill="none"
+                    class="text-sr-brand"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    points={lines.in}
+                  />
+                  <polyline
+                    :if={lines.out}
+                    fill="none"
+                    class="text-emerald-600"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-dasharray="2 1.5"
+                    points={lines.out}
+                  />
                 </svg>
               </div>
             </td>
@@ -251,6 +267,7 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
           <thead class="bg-sr-surface/70 text-left text-xs uppercase tracking-wider text-sr-muted">
             <tr>
               <th class="px-4 py-3">Device</th>
+              <th class="px-4 py-3">Local IP</th>
               <th class="px-4 py-3">Remote IP</th>
               <th class="px-4 py-3">Interface</th>
               <th class="px-4 py-3">State</th>
@@ -265,12 +282,13 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
             class="divide-y divide-sr-line text-sr-ink"
           >
             <tr id="routing-bfd-empty" class="hidden only:table-row">
-              <td colspan="7" class="px-4 py-8 text-center text-sr-muted">
+              <td colspan="8" class="px-4 py-8 text-center text-sr-muted">
                 No BFD sessions match the current filter.
               </td>
             </tr>
             <tr :for={{dom_id, sess} <- @sessions} id={dom_id} class="hover:bg-sr-line/20 transition">
               <td class="px-4 py-3 font-mono text-xs">{sess.device_uid}</td>
+              <td class="px-4 py-3 font-mono text-xs">{non_blank_or_dash(Map.get(sess, :local_ip))}</td>
               <td class="px-4 py-3 font-mono text-xs">{sess.remote_ip}</td>
               <td class="px-4 py-3 font-mono text-xs">{sess.interface_name}</td>
               <td class="px-4 py-3">
@@ -427,9 +445,31 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
 
   defp address_family_labels(_), do: []
 
-  defp sparkline_points(values) when is_list(values) and length(values) >= 2 do
-    max_val = Enum.max(values)
-    denom = if max_val > 0, do: max_val, else: 1.0
+  defp directional_sparklines(%{in: in_vals, out: out_vals})
+       when is_list(in_vals) and is_list(out_vals) do
+    all =
+      (if(length(in_vals) >= 2, do: in_vals, else: []) ++
+         if(length(out_vals) >= 2, do: out_vals, else: []))
+
+    if all == [] do
+      nil
+    else
+      denom =
+        case Enum.max(all) do
+          m when m > 0 -> m
+          _ -> 1.0
+        end
+
+      %{
+        in: sparkline_points(in_vals, denom),
+        out: sparkline_points(out_vals, denom)
+      }
+    end
+  end
+
+  defp directional_sparklines(_), do: nil
+
+  defp sparkline_points(values, denom) when is_list(values) and length(values) >= 2 do
     step = 56.0 / max(length(values) - 1, 1)
 
     values
@@ -441,7 +481,10 @@ defmodule ServiceRadarWebNGWeb.RoutingLive.Components do
     end)
   end
 
-  defp sparkline_points(_), do: nil
+  defp sparkline_points(_, _), do: nil
+
+  defp non_blank_or_dash(val) when is_binary(val) and val != "", do: val
+  defp non_blank_or_dash(_), do: "-"
 
   defp period_up_pct(%{up: up, down: down}) when up + down > 0 do
     Float.round(up / (up + down) * 100.0, 1)

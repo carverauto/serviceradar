@@ -1662,40 +1662,37 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
             ("adjacency-state", &[]),
         ],
     );
-    let isis_count = make_path(
+    let bgp_prefixes_rx = make_path(
         "openconfig",
         &[
             ("network-instances", &[]),
             ("network-instance", &[("name", "default")]),
             ("protocols", &[]),
-            ("protocol", &[("identifier", "ISIS"), ("name", "core")]),
-            ("isis", &[]),
-            ("interfaces", &[]),
-            ("interface", &[("interface-id", "Ethernet1/1")]),
-            ("levels", &[]),
-            ("level", &[("level-number", "2")]),
-            ("adjacencies", &[]),
-            ("adjacency", &[("system-id", "1920.0200.0002")]),
+            ("protocol", &[("identifier", "BGP"), ("name", "64500")]),
+            ("bgp", &[]),
+            ("neighbors", &[]),
+            ("neighbor", &[("neighbor-address", "198.51.100.2")]),
+            ("afi-safis", &[]),
+            ("afi-safi", &[("afi-safi-name", "IPV4_UNICAST")]),
             ("state", &[]),
-            ("count", &[]),
+            ("prefixes", &[]),
+            ("received", &[]),
         ],
     );
-    let ospf_count = make_path(
+    let bgp_updates_rx = make_path(
         "openconfig",
         &[
             ("network-instances", &[]),
             ("network-instance", &[("name", "default")]),
             ("protocols", &[]),
-            ("protocol", &[("identifier", "OSPF"), ("name", "1")]),
-            ("ospfv2", &[]),
-            ("areas", &[]),
-            ("area", &[("identifier", "0.0.0.1")]),
-            ("interfaces", &[]),
-            ("interface", &[("id", "Ethernet1/2")]),
+            ("protocol", &[("identifier", "BGP"), ("name", "64500")]),
+            ("bgp", &[]),
             ("neighbors", &[]),
-            ("neighbor", &[("router-id", "198.51.100.2")]),
+            ("neighbor", &[("neighbor-address", "198.51.100.2")]),
             ("state", &[]),
-            ("count", &[]),
+            ("messages", &[]),
+            ("received", &[]),
+            ("UPDATE", &[]),
         ],
     );
 
@@ -1717,16 +1714,16 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
                 ..Default::default()
             },
             Update {
-                path: Some(isis_count),
+                path: Some(bgp_prefixes_rx),
                 val: Some(TypedValue {
-                    value: Some(Value::UintVal(1)),
+                    value: Some(Value::UintVal(420)),
                 }),
                 ..Default::default()
             },
             Update {
-                path: Some(ospf_count),
+                path: Some(bgp_updates_rx),
                 val: Some(TypedValue {
-                    value: Some(Value::UintVal(1)),
+                    value: Some(Value::UintVal(85)),
                 }),
                 ..Default::default()
             },
@@ -1772,10 +1769,9 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
     assert!(events[1].1.contains(&("router_id".into(), "198.51.100.2".into())));
 
     assert_eq!(samples.len(), 2);
-    assert_eq!(samples[0].0, MetricId::RoutingIsisAdjacencyCount);
-    assert_eq!(samples[0].1.len(), 6);
-    assert!(samples[0].1.contains(&("system_id".into(), "1920.0200.0002".into())));
-    assert_eq!(samples[1].0, MetricId::RoutingOspfNeighborCount);
-    assert_eq!(samples[1].1.len(), 6);
-    assert!(samples[1].1.contains(&("router_id".into(), "198.51.100.2".into())));
+    assert_eq!(samples[0].0, MetricId::RoutingBgpPrefixesReceived);
+    assert!(samples[0].1.contains(&("neighbor".into(), "198.51.100.2".into())));
+    assert!(samples[0].1.contains(&("afi_safi".into(), "IPV4_UNICAST".into())));
+    assert_eq!(samples[1].0, MetricId::RoutingBgpUpdatesReceived);
+    assert!(samples[1].1.contains(&("neighbor".into(), "198.51.100.2".into())));
 }

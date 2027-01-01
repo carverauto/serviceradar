@@ -7,7 +7,7 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
   alias ServiceRadar.Routing.Queries.Helpers
 
   @spec bgp_update_sparklines([map()], keyword()) ::
-          %{{String.t(), String.t(), String.t()} => [number()]}
+          %{{String.t(), String.t(), String.t()} => %{in: [number()], out: [number()]}}
   def bgp_update_sparklines(peers, opts \\ []) when is_list(peers) do
     device_uids = peers |> Enum.map(& &1.device_uid) |> Enum.uniq()
 
@@ -16,13 +16,37 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
     else
       device_uids
       |> fetch_bgp_sparkline_rows(opts)
-      |> Enum.group_by(
-        fn [dev, vrf, peer, _val] -> {dev, Helpers.normalize_vrf(vrf), peer} end,
-        fn [_dev, _vrf, _peer, val] -> val || 0.0 end
-      )
-      |> Map.new(fn {k, vals} -> {k, Enum.take(vals, -12)} end)
+      |> Enum.reduce(%{}, fn
+        [dev, vrf, peer, dir, val], acc when dir in ["in", "out"] ->
+          key = {dev, Helpers.normalize_vrf(vrf), peer}
+          dir_atom = if dir == "in", do: :in, else: :out
+          entry = Map.get(acc, key, %{in: [], out: []})
+          Map.put(acc, key, Map.update!(entry, dir_atom, &[to_float(val) | &1]))
+
+        _, acc ->
+          acc
+      end)
+      |> Map.new(fn {k, %{in: in_rev, out: out_rev}} ->
+        {k,
+         %{
+           in: in_rev |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12),
+           out: out_rev |> Enum.reverse() |> cumulative_deltas() |> Enum.take(-12)
+         }}
+      end)
     end
   end
+
+  defp cumulative_deltas(values) when length(values) >= 2 do
+    values
+    |> Enum.zip(tl(values))
+    |> Enum.map(fn {prev, curr} -> if curr >= prev, do: curr - prev, else: 0.0 end)
+  end
+
+  defp cumulative_deltas(_), do: []
+
+  defp to_float(v) when is_integer(v), do: v * 1.0
+  defp to_float(v) when is_float(v), do: v
+  defp to_float(_), do: 0.0
 
   def enrich_bgp_peers_with_gnmi_metrics([], _opts), do: []
 
@@ -72,22 +96,41 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
         repo = Keyword.get(opts, :repo, Repo)
 
         sql = """
-        SELECT
-          device_id,
-          COALESCE(NULLIF(tags->>'vrf', ''), NULLIF(tags->>'network_instance', ''), 'default') AS vrf,
-          COALESCE(NULLIF(tags->>'peer_ip', ''), NULLIF(tags->>'neighbor', ''), target_device_ip, '') AS peer_ip,
-          value
-        FROM platform.timeseries_metrics
-        WHERE metric_name IN (
-          'routing.bgp.updates_in',
-          'routing.bgp.updates_out',
-          'gnmi.routing.bgp.updates_received',
-          'gnmi.routing.bgp.updates_sent'
-        )
-          AND device_id = ANY($1)
-          AND "timestamp" >= now() - interval '24 hours'
-        ORDER BY "timestamp" ASC
-        LIMIT 2000
+        SELECT device_id, vrf, peer_ip, direction, value
+        FROM (
+          SELECT
+            device_id,
+            COALESCE(NULLIF(tags->>'vrf', ''), NULLIF(tags->>'network_instance', ''), 'default') AS vrf,
+            COALESCE(NULLIF(tags->>'peer_ip', ''), NULLIF(tags->>'neighbor', ''), target_device_ip, '') AS peer_ip,
+            CASE
+              WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in'
+              ELSE 'out'
+            END AS direction,
+            "timestamp",
+            value,
+            ROW_NUMBER() OVER (
+              PARTITION BY
+                device_id,
+                COALESCE(NULLIF(tags->>'vrf', ''), NULLIF(tags->>'network_instance', ''), 'default'),
+                COALESCE(NULLIF(tags->>'peer_ip', ''), NULLIF(tags->>'neighbor', ''), target_device_ip, ''),
+                CASE
+                  WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in'
+                  ELSE 'out'
+                END
+              ORDER BY "timestamp" DESC
+            ) AS rn
+          FROM platform.timeseries_metrics
+          WHERE metric_name IN (
+            'routing.bgp.updates_in',
+            'routing.bgp.updates_out',
+            'gnmi.routing.bgp.updates_received',
+            'gnmi.routing.bgp.updates_sent'
+          )
+            AND device_id = ANY($1)
+            AND "timestamp" >= now() - interval '24 hours'
+        ) recent
+        WHERE rn <= 13
+        ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, "timestamp" ASC
         """
 
         case Helpers.safe_query(repo, sql, [device_uids]) do
@@ -107,15 +150,24 @@ defmodule ServiceRadar.Routing.Queries.BgpTelemetry do
       in_list = Enum.join(quoted, ", ")
 
       sql =
-        "SELECT device_id, " <>
+        "SELECT device_id, vrf, peer_ip, direction, value FROM (" <>
+          "SELECT device_id, " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.vrf'), ''), NULLIF(get_json_string(tags, '$.network_instance'), ''), 'default') AS vrf, " <>
           "COALESCE(NULLIF(get_json_string(tags, '$.peer_ip'), ''), NULLIF(get_json_string(tags, '$.neighbor'), ''), target_device_ip, '') AS peer_ip, " <>
-          "value " <>
+          "CASE WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in' ELSE 'out' END AS direction, " <>
+          "`timestamp`, value, " <>
+          "ROW_NUMBER() OVER (" <>
+          "PARTITION BY device_id, " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.vrf'), ''), NULLIF(get_json_string(tags, '$.network_instance'), ''), 'default'), " <>
+          "COALESCE(NULLIF(get_json_string(tags, '$.peer_ip'), ''), NULLIF(get_json_string(tags, '$.neighbor'), ''), target_device_ip, ''), " <>
+          "CASE WHEN metric_name IN ('routing.bgp.updates_in', 'gnmi.routing.bgp.updates_received') THEN 'in' ELSE 'out' END " <>
+          "ORDER BY `timestamp` DESC) AS rn " <>
           "FROM #{table} " <>
           "WHERE metric_name IN ('routing.bgp.updates_in', 'routing.bgp.updates_out', 'gnmi.routing.bgp.updates_received', 'gnmi.routing.bgp.updates_sent') " <>
           "AND device_id IN (#{in_list}) " <>
-          "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR) " <>
-          "ORDER BY `timestamp` ASC LIMIT 2000"
+          "AND `timestamp` >= DATE_ADD(NOW(), INTERVAL -24 HOUR)" <>
+          ") recent WHERE rn <= 13 " <>
+          "ORDER BY device_id ASC, vrf ASC, peer_ip ASC, direction ASC, `timestamp` ASC"
 
       query_fn = Keyword.get(opts, :warehouse_query, &StarRocksQuery.execute/1)
 

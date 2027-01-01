@@ -371,11 +371,24 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
                     not is_nil(s.unknown_or_down_since) and
                     s.unknown_or_down_since <= ^cutoff and
                     (s.state == "down" or s.confidence == "unknown"),
-                select: {s.device_uid, s.interface_uid, s.peer_asn}
+                select:
+                  {s.device_uid, s.interface_uid, s.peer_asn, s.router_ip, s.peer_distinguisher,
+                   s.peer_ip}
               )
             )
 
-          devices = devices_with_retired_edges(deleted_rows)
+          reconcile_bmp_canonical_peers(
+            Enum.map(deleted_rows, fn {dev, _if_uid, _asn, router_ip, rd, peer_ip} ->
+              {dev, router_ip, rd, peer_ip}
+            end),
+            now
+          )
+
+          devices =
+            deleted_rows
+            |> Enum.map(fn {dev, if_uid, asn, _router_ip, _rd, _peer_ip} -> {dev, if_uid, asn} end)
+            |> devices_with_retired_edges()
+
           {count, devices}
         end
       end)
@@ -397,9 +410,11 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   @spec retire_sessions_for_deleted_devices(keyword()) ::
           {:ok, non_neg_integer()} | {:error, term()}
   def retire_sessions_for_deleted_devices(opts \\ []) when is_list(opts) do
+    now = Keyword.get(opts, :now) || DateTime.utc_now()
+
     result =
       Repo.transaction(fn ->
-        deleted_rows = delete_sessions_for_deleted_devices()
+        deleted_rows = delete_sessions_for_deleted_devices(now)
         devices = devices_with_retired_edges(deleted_rows)
         {length(deleted_rows), devices}
       end)
@@ -693,27 +708,32 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
   end
 
   defp restore_lapsed_sessions(router_ip, connection_id, now) do
-    Repo.update_all(
-      from(s in PeerSession,
-        where:
-          s.router_ip == ^router_ip and
-            s.connection_id == ^connection_id and
-            s.confidence == "unknown",
-        update: [
-          set: [
-            confidence: "live",
-            unknown_or_down_since:
-              fragment(
-                "CASE WHEN ? = 'up' THEN NULL ELSE ? END",
-                s.state,
-                s.unknown_or_down_since
-              ),
-            updated_at: ^now
-          ]
-        ]
-      ),
-      []
-    )
+    {count, restored_rows} =
+      Repo.update_all(
+        from(s in PeerSession,
+          where:
+            s.router_ip == ^router_ip and
+              s.connection_id == ^connection_id and
+              s.confidence == "unknown",
+          update: [
+            set: [
+              confidence: "live",
+              unknown_or_down_since:
+                fragment(
+                  "CASE WHEN ? = 'up' THEN NULL ELSE ? END",
+                  s.state,
+                  s.unknown_or_down_since
+                ),
+              updated_at: ^now
+            ]
+          ],
+          select: {s.device_uid, s.router_ip, s.peer_distinguisher, s.peer_ip}
+        ),
+        []
+      )
+
+    reconcile_bmp_canonical_peers(restored_rows, now)
+    {count, restored_rows}
   end
 
   defp mark_router_sessions_unknown(router_ip, keep_connection_id, since_ts, now) do
@@ -729,18 +749,42 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
         base
       end
 
-    Repo.update_all(
-      from(s in query,
-        update: [
-          set: [
-            confidence: "unknown",
-            unknown_or_down_since: fragment("COALESCE(?, ?)", s.unknown_or_down_since, ^since_ts),
-            updated_at: ^now
-          ]
-        ]
-      ),
-      []
-    )
+    {count, updated_rows} =
+      Repo.update_all(
+        from(s in query,
+          update: [
+            set: [
+              confidence: "unknown",
+              unknown_or_down_since:
+                fragment("COALESCE(?, ?)", s.unknown_or_down_since, ^since_ts),
+              updated_at: ^now
+            ]
+          ],
+          select: {s.device_uid, s.router_ip, s.peer_distinguisher, s.peer_ip}
+        ),
+        []
+      )
+
+    reconcile_bmp_canonical_peers(updated_rows, now)
+    {count, updated_rows}
+  end
+
+  defp reconcile_bmp_canonical_peers([], _now), do: :ok
+
+  defp reconcile_bmp_canonical_peers(rows, now) when is_list(rows) do
+    identities =
+      Enum.map(rows, fn {device_uid, router_ip, peer_distinguisher, peer_ip} ->
+        {
+          if(is_binary(device_uid) and device_uid != "", do: device_uid, else: router_ip),
+          BgpPrecedence.bmp_vrf(peer_distinguisher),
+          peer_ip
+        }
+      end)
+
+    case BgpPrecedence.reconcile_bmp_identities(identities, repo: Repo, now: now) do
+      :ok -> :ok
+      {:error, reason} -> Repo.rollback(reason)
+    end
   end
 
   defp upsert_peer_session(event, join, now, opts) do
@@ -943,7 +987,7 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
 
   defp edge_tuple(_, _, _), do: nil
 
-  defp delete_sessions_for_deleted_devices do
+  defp delete_sessions_for_deleted_devices(now) do
     %{rows: router_rows} =
       Repo.query!(
         """
@@ -980,12 +1024,19 @@ defmodule ServiceRadar.NetworkDiscovery.BmpSessions.Projector do
               WHERE d.uid = s.device_uid
                 AND (d.deleted_at IS NULL OR d.deleted_reason = 'merged')
             )
-          RETURNING s.device_uid, s.interface_uid, s.peer_asn
+          RETURNING s.device_uid, s.interface_uid, s.peer_asn, s.router_ip, s.peer_distinguisher, s.peer_ip
           """,
           [router_ips]
         )
 
-      Enum.map(rows, fn [device_uid, interface_uid, peer_asn] ->
+      reconcile_bmp_canonical_peers(
+        Enum.map(rows, fn [device_uid, _interface_uid, _peer_asn, router_ip, rd, peer_ip] ->
+          {device_uid, router_ip, rd, peer_ip}
+        end),
+        now
+      )
+
+      Enum.map(rows, fn [device_uid, interface_uid, peer_asn, _router_ip, _rd, _peer_ip] ->
         {device_uid, interface_uid, peer_asn}
       end)
     end

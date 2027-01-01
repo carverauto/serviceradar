@@ -33,7 +33,7 @@ func collectL2ARPEntries(
 	client *gosnmp.GoSNMP, ifNames map[int32]string, truncated, failedTables map[string]bool,
 ) []ARPEntry {
 	arpTypeByKey := make(map[string]string)
-	_, _ = boundedBulkWalk(client, oidIPToMediaType, func(pdu gosnmp.SnmpPDU) error {
+	mediaTypeTrunc, mediaTypeErr := boundedBulkWalk(client, oidIPToMediaType, func(pdu gosnmp.SnmpPDU) error {
 		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
 			return errWalkCapReached
 		}
@@ -44,7 +44,7 @@ func collectL2ARPEntries(
 		}
 		return nil
 	})
-	_, _ = boundedBulkWalk(client, oidIPToPhysicalType, func(pdu gosnmp.SnmpPDU) error {
+	physTypeTrunc, physTypeErr := boundedBulkWalk(client, oidIPToPhysicalType, func(pdu gosnmp.SnmpPDU) error {
 		if len(arpTypeByKey) >= defaultMaxL2ARPEntries*2 {
 			return errWalkCapReached
 		}
@@ -122,6 +122,8 @@ func collectL2ARPEntries(
 		"arp_entries",
 		truncated,
 		failedTables,
+		l2WalkStatus{truncated: mediaTypeTrunc, err: mediaTypeErr},
+		l2WalkStatus{truncated: physTypeTrunc, err: physTypeErr},
 		l2WalkStatus{truncated: ipPhysTrunc, err: ipPhysErr},
 		l2WalkStatus{truncated: ipMediaTrunc, err: ipMediaErr},
 	)
@@ -135,7 +137,7 @@ func collectL2LAGMembers(
 	truncated, failedTables map[string]bool,
 ) []LAGMemberEntry {
 	lacpStates := make(map[int32]string)
-	_, _ = boundedBulkWalk(client, oidDot3adAggPortActorOperStat, func(pdu gosnmp.SnmpPDU) error {
+	lacpTrunc, lacpErr := boundedBulkWalk(client, oidDot3adAggPortActorOperStat, func(pdu gosnmp.SnmpPDU) error {
 		if len(lacpStates) >= defaultMaxL2LAGEntries*2 {
 			return errWalkCapReached
 		}
@@ -152,6 +154,7 @@ func collectL2LAGMembers(
 		"lag_members",
 		truncated,
 		failedTables,
+		l2WalkStatus{truncated: lacpTrunc, err: lacpErr},
 		l2WalkStatus{truncated: d3Trunc, err: d3Err},
 		l2WalkStatus{truncated: isTrunc, err: isErr},
 	)
