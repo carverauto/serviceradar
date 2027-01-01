@@ -7,7 +7,7 @@
 # id/version/capabilities match rust/log-collector-addon/src/config.rs.
 id: log-collector
 name: Unified Log Collector
-version: 0.1.0
+version: 0.1.1
 description: >-
   Unified edge log collector combining syslog (via Flowgger) and OpenTelemetry
   gRPC/HTTP ingestion with optional Zen ruleset normalization fetched from a
@@ -24,7 +24,7 @@ capabilities:
 requires:
   base_agent: ">=1.2.0"
   platforms: [linux]
-  os_capabilities: []
+  os_capabilities: [CAP_NET_BIND_SERVICE]
   run_as: serviceradar
 
 plugin:
