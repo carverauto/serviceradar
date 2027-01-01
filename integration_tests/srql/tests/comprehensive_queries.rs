@@ -1065,3 +1065,137 @@ async fn comprehensive_queries_match_fixtures() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ncm_capture_chronology_stanza_drift_and_pagination() {
+    with_srql_harness(|harness| async move {
+        // 1. Paginate across tied-timestamp captures and verify complete, non-duplicated rows.
+        let mut seen_captures = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..4 {
+            let response = harness
+                .query(QueryRequest {
+                    query: "in:network_config_revisions changed:true".to_string(),
+                    limit: Some(1),
+                    cursor: cursor.clone(),
+                    direction: QueryDirection::Next,
+                    mode: None,
+                    permitted_signals: None,
+                })
+                .await;
+            let (status, body) = read_json(response).await;
+            assert_eq!(status, http::StatusCode::OK, "revisions page failed: {body}");
+            let rows = body["results"].as_array().expect("results array");
+            for row in rows {
+                let cid = row["capture_id"].as_str().expect("capture_id").to_string();
+                assert!(
+                    seen_captures.insert(cid.clone()),
+                    "duplicate capture_id {cid} returned across pages"
+                );
+            }
+            cursor = body["pagination"]["next_cursor"]
+                .as_str()
+                .map(str::to_string);
+            if cursor.is_none() || rows.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(seen_captures.len(), 2, "expected both tied-timestamp captures");
+
+        // 2. Paginate stanza drift across tied timestamps and identical stanza keys under
+        //    different parent stanzas, verifying modified/unchanged/removed classifications.
+        let mut collected = Vec::new();
+        let mut seen_stanza_rows = std::collections::HashSet::new();
+        let mut stanza_cursor: Option<String> = None;
+        for _ in 0..6 {
+            let response = harness
+                .query(QueryRequest {
+                    query: "in:network_config_stanzas stanza_kind:address_family".to_string(),
+                    limit: Some(1),
+                    cursor: stanza_cursor.clone(),
+                    direction: QueryDirection::Next,
+                    mode: None,
+                    permitted_signals: None,
+                })
+                .await;
+            let (status, body) = read_json(response).await;
+            assert_eq!(status, http::StatusCode::OK, "stanzas page failed: {body}");
+            let rows = body["results"].as_array().expect("results array");
+            for row in rows {
+                let key = (
+                    row["capture_id"].as_str().unwrap().to_string(),
+                    row["parent_stanza_key"].as_str().unwrap_or("").to_string(),
+                    row["stanza_key"].as_str().unwrap().to_string(),
+                );
+                assert!(
+                    seen_stanza_rows.insert(key.clone()),
+                    "duplicate stanza row {key:?} across pages"
+                );
+                collected.push(row.clone());
+            }
+            stanza_cursor = body["pagination"]["next_cursor"]
+                .as_str()
+                .map(str::to_string);
+            if stanza_cursor.is_none() || rows.is_empty() {
+                break;
+            }
+        }
+
+        assert_eq!(collected.len(), 3, "expected 3 stanza drift rows across both captures");
+        let r1_64496 = collected
+            .iter()
+            .find(|r| {
+                r["device_uid"] == "sr:ncm-r1" && r["parent_stanza_key"] == "router_bgp:64496"
+            })
+            .expect("modified router_bgp:64496 address_family");
+        assert_eq!(r1_64496["change_type"], "modified");
+        assert_eq!(r1_64496["changed"], true);
+
+        let r1_64497 = collected
+            .iter()
+            .find(|r| {
+                r["device_uid"] == "sr:ncm-r1" && r["parent_stanza_key"] == "router_bgp:64497"
+            })
+            .expect("unchanged router_bgp:64497 address_family");
+        assert_eq!(r1_64497["change_type"], "unchanged");
+        assert_eq!(r1_64497["changed"], false);
+
+        let r2_64497 = collected
+            .iter()
+            .find(|r| {
+                r["device_uid"] == "sr:ncm-r2" && r["parent_stanza_key"] == "router_bgp:64497"
+            })
+            .expect("removed router_bgp:64497 address_family");
+        assert_eq!(r2_64497["change_type"], "removed");
+        assert_eq!(r2_64497["changed"], true);
+        assert!(r2_64497["body_hash"].is_null());
+        assert_eq!(r2_64497["previous_body_hash"], "af-r2-old");
+
+        for (query, expected_len) in [
+            ("in:network_config_revisions text:%modified%", 1usize),
+            ("in:network_config_revisions text:%synth-raw-only-rev%", 0usize),
+            ("in:network_config_stanzas text:%updated%", 1usize),
+            ("in:network_config_stanzas text:%synth-raw-only-stanza%", 0usize),
+        ] {
+            let response = harness
+                .query(QueryRequest {
+                    query: query.to_string(),
+                    limit: Some(10),
+                    cursor: None,
+                    direction: QueryDirection::Next,
+                    mode: None,
+                    permitted_signals: None,
+                })
+                .await;
+            let (status, body) = read_json(response).await;
+            assert_eq!(status, http::StatusCode::OK, "text query failed: {query} -> {body}");
+            let rows = body["results"].as_array().expect("results array");
+            assert_eq!(
+                rows.len(),
+                expected_len,
+                "unexpected row count for {query}: {body}"
+            );
+        }
+    })
+    .await;
+}

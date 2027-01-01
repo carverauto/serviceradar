@@ -67,6 +67,7 @@ pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) 
     let field_matches = match entity {
         Entity::CameraSources => is_camera_sources_text_field,
         Entity::HorizonBgp => is_horizon_bgp_text_field,
+        Entity::NetworkConfigRevisions | Entity::NetworkConfigStanzas => is_ncm_text_field,
         _ => return,
     };
 
@@ -84,6 +85,10 @@ pub(super) fn promote_entity_wildcards(entity: &Entity, filters: &mut [Filter]) 
 
 fn is_camera_sources_text_field(field: &str) -> bool {
     matches!(field, "display_name" | "region")
+}
+
+fn is_ncm_text_field(field: &str) -> bool {
+    matches!(field, "text")
 }
 
 fn is_horizon_bgp_text_field(field: &str) -> bool {

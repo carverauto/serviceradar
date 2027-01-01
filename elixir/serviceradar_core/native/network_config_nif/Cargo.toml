@@ -10,4 +10,5 @@ crate-type = ["cdylib"]
 [dependencies]
 # This cdylib is the only rustler consumer; network-config-downparser stays rustler-free.
 rustler = { workspace = true, features = ["nif_version_2_15"] }
+serde_json = { workspace = true }
 network-config-downparser = { path = "../../../../rust/network-config-downparser" }

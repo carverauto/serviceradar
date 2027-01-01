@@ -1,0 +1,89 @@
+{
+  "cli_error_regex": "(?im)^\\s*(?:%\\s*(?:Invalid|Incomplete|Ambiguous|Authorization|Unrecognized|Error|Bad)|syntax error|unknown command|bad command name|expected end of command|configuration failed|commit failed|error:\\s+)",
+  "vendors": {
+    "cisco_ios": {
+      "name": "cisco-ios-backup",
+      "disable_page": "terminal length 0",
+      "show_running": "show running-config",
+      "show_startup": "show startup-config",
+      "supports_startup": true,
+      "restore_mode": "staged_file_replace",
+      "enter_config": "configure terminal",
+      "exit_config": ["end"],
+      "prompt_regex": "[>#]\\s*$",
+      "config_prompt_regex": "\\(config[^)]*\\)#\\s*$"
+    },
+    "cisco_nxos": {
+      "name": "cisco-nxos-backup",
+      "disable_page": "terminal length 0",
+      "show_running": "show running-config",
+      "show_startup": "show startup-config",
+      "supports_startup": true,
+      "restore_mode": "staged_file_replace",
+      "enter_config": "configure terminal",
+      "exit_config": ["end"],
+      "prompt_regex": "[>#]\\s*$",
+      "config_prompt_regex": "\\(config[^)]*\\)#\\s*$"
+    },
+    "cisco_iosxr": {
+      "name": "cisco-iosxr-backup",
+      "disable_page": "terminal length 0",
+      "show_running": "show running-config",
+      "show_startup": "",
+      "supports_startup": false,
+      "restore_mode": "staged_file_replace",
+      "enter_config": "configure terminal",
+      "exit_config": ["commit", "end"],
+      "prompt_regex": "[>#]\\s*$",
+      "config_prompt_regex": "\\(config[^)]*\\)#\\s*$"
+    },
+    "arista_eos": {
+      "name": "arista-eos-backup",
+      "disable_page": "terminal length 0",
+      "show_running": "show running-config",
+      "show_startup": "show startup-config",
+      "supports_startup": true,
+      "restore_mode": "staged_file_replace",
+      "enter_config": "configure terminal",
+      "exit_config": ["end"],
+      "prompt_regex": "[>#]\\s*$",
+      "config_prompt_regex": "\\(config[^)]*\\)#\\s*$"
+    },
+    "juniper_junos": {
+      "name": "juniper-junos-backup",
+      "disable_page": "set cli screen-length 0",
+      "show_running": "show configuration | no-more",
+      "show_startup": "",
+      "supports_startup": false,
+      "restore_mode": "inline_override",
+      "enter_config": "configure",
+      "exit_config": ["commit and-quit"],
+      "prompt_regex": "[>#%]\\s*$",
+      "config_prompt_regex": "#\\s*$"
+    },
+    "vyos": {
+      "name": "vyos-backup",
+      "disable_page": "terminal length 0",
+      "show_running": "show configuration commands | no-more",
+      "show_startup": "",
+      "supports_startup": false,
+      "restore_mode": "staged_file_replace",
+      "enter_config": "configure",
+      "exit_config": ["commit", "save", "exit"],
+      "prompt_regex": "[$#]\\s*$",
+      "config_prompt_regex": "#\\s*$"
+    },
+    "mikrotik_routeros": {
+      "name": "mikrotik-routeros-backup",
+      "disable_page": "",
+      "show_running": "/export show-sensitive",
+      "show_startup": "",
+      "supports_startup": false,
+      "restore_mode": "unsupported",
+      "enter_config": "",
+      "exit_config": [],
+      "prompt_regex": "\\]\\s*>\\s*$",
+      "config_prompt_regex": "\\]\\s*>\\s*$"
+    }
+  }
+}

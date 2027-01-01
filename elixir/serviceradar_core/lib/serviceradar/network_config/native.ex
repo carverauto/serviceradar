@@ -1,9 +1,9 @@
 defmodule ServiceRadar.NetworkConfig.Native do
   @moduledoc """
-  Rustler NIF bindings for `network-config-downparser`.
+  Rustler NIF bindings for `network-config-downparser` v1/v2.
 
-  The BEAM-visible seam for V1 config parse. Callers should use
-  `ServiceRadar.NetworkConfig.Downparser`.
+  Callers should use `ServiceRadar.NetworkConfig.Downparser`,
+  `ServiceRadar.NetworkConfig.Diff`, or `ServiceRadar.NetworkConfig.Compliance`.
   """
 
   use Rustler,
@@ -27,4 +27,26 @@ defmodule ServiceRadar.NetworkConfig.Native do
 
   @spec parse_running_config(String.t()) :: {:ok, [fact()]} | {:error, String.t()}
   def parse_running_config(_body), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec parse_config_v2_json(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def parse_config_v2_json(_body, _vendor_hint), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec normalize_content_hash(String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def normalize_content_hash(_body, _vendor_hint), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec diff_configs_json(String.t(), String.t(), non_neg_integer()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def diff_configs_json(_from_body, _to_body, _context_lines),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec diff_stanzas_json(String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def diff_stanzas_json(_prev_json, _next_json), do: :erlang.nif_error(:nif_not_loaded)
+
+  @spec evaluate_compliance_json(String.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def evaluate_compliance_json(_body, _stanzas_json, _rules_json),
+    do: :erlang.nif_error(:nif_not_loaded)
 end

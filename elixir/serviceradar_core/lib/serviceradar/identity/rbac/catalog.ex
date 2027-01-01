@@ -1272,6 +1272,52 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
       ]
     },
     %{
+      section: "ncm",
+      label: "Network Config Management",
+      permissions: [
+        %{
+          key: "ncm.configs.view",
+          section: "ncm",
+          resource: "ncm.configs",
+          action: "view",
+          label: "View network configurations",
+          description:
+            "Read verbatim device configuration backups, chronological captures, stanzas, diffs, BM25 fleet search results, compliance verdicts, and execution history.",
+          default_roles: @operator_roles
+        },
+        %{
+          key: "ncm.diagnostics.run",
+          section: "ncm",
+          resource: "ncm.diagnostics",
+          action: "run",
+          label: "Run NCM diagnostics",
+          description:
+            "Dispatch read-only Chasm diagnostic commands and on-demand configuration backups.",
+          default_roles: @operator_roles
+        },
+        %{
+          key: "ncm.scripts.execute",
+          section: "ncm",
+          resource: "ncm.scripts",
+          action: "execute",
+          label: "Execute NCM command scripts",
+          description:
+            "Author and run parameterized Chasm C_SEQUENCE command scripts against targeted network devices.",
+          default_roles: @operator_roles
+        },
+        %{
+          key: "ncm.configs.restore",
+          section: "ncm",
+          resource: "ncm.configs",
+          action: "restore",
+          label: "Restore network configurations",
+          description:
+            "Restore or roll back device configurations from verbatim stored revisions and approve fleet NCM rollouts.",
+          default_roles: @admin_roles
+        }
+      ]
+    },
+    %{
       section: "networks",
       label: "Network Ops",
       permissions: [

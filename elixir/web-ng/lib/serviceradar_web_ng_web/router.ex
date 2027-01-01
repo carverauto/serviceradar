@@ -275,7 +275,10 @@ defmodule ServiceRadarWebNGWeb.Router do
     # Narrow grants retain their exact allowlists. User access tokens and
     # legacy static keys retain their existing reach on this pipeline.
     plug(RequireConfigurationScope,
-      read_only_post_paths: [["api", "v1", "identity", "resolve"]],
+      read_only_post_paths: [
+        ["api", "v1", "identity", "resolve"],
+        ["api", "v1", "ncm", "search"]
+      ],
       allow_api_key_auth: true
     )
   end

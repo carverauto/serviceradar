@@ -1176,3 +1176,86 @@ CREATE TABLE public.anomaly_transitions (
     transition TEXT, reason TEXT, evidence JSONB, producer_uid TEXT
 );
 CREATE OR REPLACE VIEW platform.anomaly_transitions AS SELECT * FROM public.anomaly_transitions;
+
+DROP TABLE IF EXISTS public.network_config_stanzas CASCADE;
+DROP TABLE IF EXISTS public.network_config_captures CASCADE;
+DROP TABLE IF EXISTS public.network_config_compliance_results CASCADE;
+DROP TABLE IF EXISTS public.network_config_revisions CASCADE;
+DROP TABLE IF EXISTS public.ncm_executions CASCADE;
+
+CREATE TABLE public.network_config_revisions (
+    id               UUID PRIMARY KEY,
+    device_uid       TEXT NOT NULL,
+    source           TEXT NOT NULL,
+    config_kind      TEXT NOT NULL,
+    retrieved_at     TIMESTAMPTZ NOT NULL,
+    last_verified_at TIMESTAMPTZ,
+    content_hash     TEXT NOT NULL,
+    body             TEXT NOT NULL,
+    body_searchable  TEXT NOT NULL,
+    parser_version   TEXT NOT NULL DEFAULT 'network_config_v2',
+    vendor_syntax    TEXT NOT NULL DEFAULT 'cisco_ios',
+    stanza_count     INTEGER NOT NULL DEFAULT 0
+);
+CREATE OR REPLACE VIEW platform.network_config_revisions AS SELECT * FROM public.network_config_revisions;
+
+CREATE TABLE public.network_config_captures (
+    id                   UUID PRIMARY KEY,
+    device_uid           TEXT NOT NULL,
+    config_kind          TEXT NOT NULL,
+    source               TEXT NOT NULL,
+    revision_id          UUID NOT NULL REFERENCES public.network_config_revisions(id) ON DELETE CASCADE,
+    previous_revision_id UUID REFERENCES public.network_config_revisions(id) ON DELETE SET NULL,
+    captured_at          TIMESTAMPTZ NOT NULL,
+    changed              BOOLEAN NOT NULL DEFAULT TRUE,
+    lines_added          INTEGER NOT NULL DEFAULT 0,
+    lines_removed        INTEGER NOT NULL DEFAULT 0
+);
+CREATE OR REPLACE VIEW platform.network_config_captures AS SELECT * FROM public.network_config_captures;
+
+CREATE TABLE public.network_config_stanzas (
+    id                UUID PRIMARY KEY,
+    revision_id       UUID NOT NULL REFERENCES public.network_config_revisions(id) ON DELETE CASCADE,
+    device_uid        TEXT NOT NULL,
+    stanza_kind       TEXT NOT NULL,
+    stanza_key        TEXT NOT NULL,
+    parent_stanza_key TEXT,
+    ordinal           INTEGER NOT NULL DEFAULT 0,
+    line_start        INTEGER NOT NULL,
+    line_end          INTEGER NOT NULL,
+    body_hash         TEXT NOT NULL,
+    body              TEXT NOT NULL,
+    body_searchable   TEXT NOT NULL,
+    facts             JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE OR REPLACE VIEW platform.network_config_stanzas AS SELECT * FROM public.network_config_stanzas;
+
+CREATE TABLE public.network_config_compliance_results (
+    id           UUID PRIMARY KEY,
+    pack_id      UUID NOT NULL,
+    pack_name    TEXT NOT NULL,
+    device_uid   TEXT NOT NULL,
+    revision_id  UUID NOT NULL REFERENCES public.network_config_revisions(id) ON DELETE CASCADE,
+    status       TEXT NOT NULL,
+    passed_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    findings     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    evaluated_at TIMESTAMPTZ NOT NULL
+);
+CREATE OR REPLACE VIEW platform.network_config_compliance_results AS SELECT * FROM public.network_config_compliance_results;
+
+CREATE TABLE public.ncm_executions (
+    id                  UUID PRIMARY KEY,
+    kind                TEXT NOT NULL,
+    state               TEXT NOT NULL,
+    target_query        TEXT NOT NULL,
+    vendor_syntax       TEXT,
+    canary_count        INTEGER NOT NULL DEFAULT 1,
+    max_concurrency     INTEGER NOT NULL DEFAULT 4,
+    rollback_on_failure BOOLEAN NOT NULL DEFAULT FALSE,
+    started_at          TIMESTAMPTZ,
+    completed_at        TIMESTAMPTZ,
+    error_summary       TEXT,
+    inserted_at         TIMESTAMPTZ NOT NULL
+);
+CREATE OR REPLACE VIEW platform.ncm_executions AS SELECT * FROM public.ncm_executions;

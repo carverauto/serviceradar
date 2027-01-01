@@ -1,7 +1,7 @@
 [package]
 name = "network-config-downparser"
-version = "0.1.0"
-description = "V1 parser for invented IOS-like running-config into interface facts. Live dumps never enter git."
+version = "0.2.0"
+description = "V2 multi-vendor network config parser, normalizer, diff engine, and compliance matcher. Synthetic fixtures only."
 edition = "2024"
 license = "Apache-2.0"
 autotests = false
@@ -10,6 +10,16 @@ autotests = false
 name = "network_config_downparser"
 path = "src/lib.rs"
 
+[dependencies]
+regex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
 [[test]]
 name = "parse_tests"
 path = "tests/parse_tests.rs"
+
+[[test]]
+name = "v2_tests"
+path = "tests/v2_tests.rs"

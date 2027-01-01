@@ -558,6 +558,10 @@ fields; using a field that the entity does not support returns an
 | `power_topology` | | Connections between power equipment. Requires `accounting.view`. |
 | `power_billing_accounts` | | Power billing scopes and rates. Requires `accounting.view`. |
 | `power_metrics` | | SNMP power readings. Both raw and bucketed queries include the start time and exclude the end time. Use `in:power_metrics time:last_1h bucket:5m agg:avg` for five-minute averages. Requires `accounting.view`. |
+| `network_config_revisions` | -- | One row per capture, including repeated captures of the same revision. |
+| `network_config_stanzas` | -- | Stanzas compared with the previous capture, including unchanged and removed stanzas. |
+| `network_config_compliance` | -- | Configuration compliance results by device and rule pack. |
+| `ncm_executions` | -- | Fleet executions by kind, state, and vendor syntax. |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `deleted_device_sightings` | | What still finds a device that an operator deleted, one row per device and observer. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. See [fields](#deleted_device_sightings). |
 | `events` | `activity` | Normalized OCSF events and activity |
@@ -603,6 +607,12 @@ fields; using a field that the entity does not support returns an
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
 | `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
+
+The four Network Configuration Management entities (`network_config_*` and
+`ncm_executions`) require `ncm.configs.view` and return rows only. They reject
+`stats:`, `rollup_stats:`, `bucket:`, and unsupported sort fields. To see
+added, modified, or removed stanzas in chronological order, use
+`in:network_config_stanzas changed:true sort:captured_at:asc`.
 
 > The engine also exposes specialized entities -- device graph (`device_graph`),
 > topology graph (`graph`, alias `graph_dql`), device updates (`device_updates`),

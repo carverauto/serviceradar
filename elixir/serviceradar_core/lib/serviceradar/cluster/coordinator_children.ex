@@ -344,6 +344,8 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         ServiceRadar.FlowAttribution.Correlator,
         ServiceRadar.Edge.AddonRecordsStream,
         ServiceRadar.Webhooks.RecordConsumer,
+        ServiceRadar.NetworkConfig.RelayConsumer,
+        ServiceRadar.NetworkConfig.ProfileScheduler,
         ServiceRadar.Edge.AddonReturns
       ]
     else

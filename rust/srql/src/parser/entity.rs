@@ -223,6 +223,10 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "power_topology" => Ok(Entity::PowerTopology),
         "power_billing_accounts" => Ok(Entity::PowerBillingAccounts),
         "power_metrics" => Ok(Entity::PowerMetrics),
+        "network_config_revisions" => Ok(Entity::NetworkConfigRevisions),
+        "network_config_stanzas" => Ok(Entity::NetworkConfigStanzas),
+        "network_config_compliance" => Ok(Entity::NetworkConfigCompliance),
+        "ncm_executions" => Ok(Entity::NcmExecutions),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported entity '{other}'"
         ))),

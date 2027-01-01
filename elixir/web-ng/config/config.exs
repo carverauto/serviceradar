@@ -68,6 +68,8 @@ config :phoenix, :filter_parameters, [
   "token",
   "secret",
   "values",
+  "variables",
+  "variables_json",
   "credential",
   "label",
   "clientDataJSON",

@@ -191,6 +191,37 @@ defmodule ServiceRadarWebNGWeb.Router.ServiceRoutes do
       post("/devices/:uid/interfaces/gnmi/bulk", DeviceGnmiController, :bulk_update_interfaces)
     end
 
+    scope "/api/v1/ncm", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_key_auth, :rate_limit_api_user, :large_json_body])
+
+      get("/profiles", NcmController, :list_profiles)
+      post("/profiles", NcmController, :create_profile)
+      patch("/profiles/:id", NcmController, :update_profile)
+      get("/revisions", NcmController, :list_revisions)
+      get("/revisions/:id", NcmController, :show_revision)
+      get("/captures", NcmController, :list_captures)
+      get("/stanzas", NcmController, :list_stanzas)
+      get("/diff", NcmController, :diff)
+      get("/search", NcmController, :search)
+      post("/search", NcmController, :search)
+      post("/capture", NcmController, :capture)
+      get("/scripts", NcmController, :list_scripts)
+      post("/scripts", NcmController, :create_script)
+      get("/diagnostics", NcmController, :list_diagnostics)
+      post("/diagnostics", NcmController, :create_diagnostic)
+      get("/executions", NcmController, :list_executions)
+      post("/executions", NcmController, :create_execution)
+      get("/executions/:id", NcmController, :show_execution)
+      post("/executions/:id/approve", NcmController, :approve_execution)
+      post("/executions/:id/pause", NcmController, :pause_execution)
+      post("/executions/:id/resume", NcmController, :resume_execution)
+      post("/executions/:id/cancel", NcmController, :cancel_execution)
+      post("/restore", NcmController, :restore)
+      get("/compliance/packs", NcmController, :list_compliance_packs)
+      post("/compliance/packs", NcmController, :create_compliance_pack)
+      get("/compliance/results", NcmController, :list_compliance_results)
+    end
+
     scope "/api", ServiceRadarWebNGWeb.Api do
       pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 

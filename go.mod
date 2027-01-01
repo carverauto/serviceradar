@@ -16,6 +16,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/cilium/ebpf v0.22.0
 	github.com/erikvarga/go-rpmdb v0.0.0-20261001143808-1a11b79cbdd3
+	github.com/google/chasm/go v0.1.1
 	github.com/google/osv-scalibr v0.5.4
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
@@ -82,6 +83,7 @@ require (
 	github.com/anchore/go-lzo v0.1.1 // indirect
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
+	github.com/cbroglie/mustache v1.4.0 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect

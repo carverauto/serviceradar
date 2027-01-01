@@ -48,6 +48,7 @@ mod interfaces;
 mod logs;
 mod mtr_hops;
 mod mtr_traces;
+mod ncm;
 mod otel_metric_points;
 mod otel_metrics;
 mod otel_services;

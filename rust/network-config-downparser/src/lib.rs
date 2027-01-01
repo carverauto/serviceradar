@@ -14,17 +14,31 @@
  * limitations under the License.
  */
 
-//! V1 downparser for invented IOS-like device configs.
-//!
-//! Extracts per-interface name, IPv4/IPv6 prefix, description, VLAN, shutdown,
-//! and VRF. Parser output is inventory facts, not the topology graph. Live
-//! Network Automation dumps must not be used as fixtures.
+//! V1 and V2 network-config downparser, normalizer, diff engine, and
+//! compliance rule matcher. All fixtures must be synthetic.
 
-/// Parser version written onto `network_config_revisions.parser_version`.
+pub mod compliance;
+pub mod diff;
+pub mod normalize;
+pub mod stanzas;
+
+pub use compliance::{
+    ComplianceEvaluation, ComplianceFinding, ComplianceRule, evaluate_compliance,
+};
+pub use diff::{DiffHunk, DiffLine, DiffResult, StanzaDrift, WordSpan, diff_configs, diff_stanzas};
+pub use normalize::{VendorSyntax, detect_vendor, normalize_for_hash, sha256_hex};
+pub use stanzas::{ConfigStanza, decompose};
+
+use serde::{Deserialize, Serialize};
+
+/// Parser version constant preserved for V1 callers.
 pub const PARSER_VERSION: &str = "network_config_v1";
 
+/// Parser version written onto revisions parsed with `parse_v2`.
+pub const PARSER_VERSION_V2: &str = "network_config_v2";
+
 /// One interface stanza extracted from a revision body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceFact {
     pub if_name: String,
     pub ipv4_prefix: Option<String>,
@@ -35,7 +49,36 @@ pub struct InterfaceFact {
     pub vrf: Option<String>,
 }
 
+/// Complete V2 parse output. Stored `body` stays verbatim in CNPG;
+/// `content_hash` is computed over the volatile-header-normalized view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParseV2Output {
+    pub parser_version: String,
+    pub vendor_syntax: String,
+    pub content_hash: String,
+    pub interface_facts: Vec<InterfaceFact>,
+    pub stanzas: Vec<ConfigStanza>,
+}
+
+/// Parse a verbatim configuration using V2 multi-vendor decomposition.
+#[must_use]
+pub fn parse_v2(body: &str, vendor_hint: Option<&str>) -> ParseV2Output {
+    let vendor = detect_vendor(body, vendor_hint);
+    let normalized = normalize_for_hash(body, vendor);
+    let content_hash = sha256_hex(&normalized);
+    let (stanzas, interface_facts) = decompose(body, vendor);
+
+    ParseV2Output {
+        parser_version: PARSER_VERSION_V2.to_string(),
+        vendor_syntax: vendor.as_str().to_string(),
+        content_hash,
+        interface_facts,
+        stanzas,
+    }
+}
+
 /// Parse an invented IOS-like running-config body into interface facts.
+/// Kept backward compatible with V1 callers.
 #[must_use]
 pub fn parse(body: &str) -> Vec<InterfaceFact> {
     let mut facts = Vec::new();
@@ -181,7 +224,7 @@ fn apply_command(stanza: &mut Stanza, cmd: &str) {
 /// Case-insensitive prefix strip that never indexes into a multi-byte
 /// character. `line[..prefix.len()]` panics on a config line whose text is
 /// non-ASCII, so the split point comes from the iterator instead.
-fn strip_ignore_case<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
+pub(crate) fn strip_ignore_case<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     let mut line_chars = line.char_indices();
     for expected in prefix.chars() {
         let (_, actual) = line_chars.next()?;
@@ -193,12 +236,12 @@ fn strip_ignore_case<'a>(line: &'a str, prefix: &str) -> Option<&'a str> {
     Some(&line[split..])
 }
 
-fn parse_vlan(rest: &str) -> Option<i32> {
+pub(crate) fn parse_vlan(rest: &str) -> Option<i32> {
     let token = rest.split_whitespace().next()?;
     token.parse::<i32>().ok().filter(|vlan| *vlan > 0)
 }
 
-fn parse_ipv4_prefix(rest: &str) -> Option<String> {
+pub(crate) fn parse_ipv4_prefix(rest: &str) -> Option<String> {
     let mut parts = rest.split_whitespace();
     let addr = parts.next()?;
     if let Some((host, prefix_len)) = addr.split_once('/') {
@@ -219,7 +262,7 @@ fn parse_ipv4_prefix(rest: &str) -> Option<String> {
     Some(format!("{}/{}", ipv4_octets(ip & mask_u), len))
 }
 
-fn parse_ipv6_prefix(rest: &str) -> Option<String> {
+pub(crate) fn parse_ipv6_prefix(rest: &str) -> Option<String> {
     let token = rest.split_whitespace().next()?;
     let (host, prefix_len) = token.split_once('/')?;
     let len: u32 = prefix_len.parse().ok()?;
