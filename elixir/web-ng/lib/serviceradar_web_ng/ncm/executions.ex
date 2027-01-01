@@ -339,6 +339,5 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   defp normalize_kind(k) when k in [:script, "script"], do: {:ok, :script}
   defp normalize_kind(k) when k in [:diagnostic, "diagnostic"], do: {:ok, :diagnostic}
   defp normalize_kind(k) when k in [:backup, "backup"], do: {:ok, :backup}
-  defp normalize_kind(k) when k in [:restore, "restore"], do: {:ok, :restore}
   defp normalize_kind(other), do: {:error, {:invalid_execution_kind, other}}
 end

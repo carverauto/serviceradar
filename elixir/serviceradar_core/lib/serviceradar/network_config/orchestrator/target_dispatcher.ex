@@ -40,8 +40,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     meta =
       target.metadata
       |> Kernel.||(%{})
-      |> Map.delete("dispatched_return_id")
-      |> Map.delete("attempt_deadline_at")
+      |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
       |> Map.merge(%{
         "expected_operation" => op,
         "config_kind" => TargetLifecycle.config_kind_for(execution, target),
@@ -91,6 +90,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     return_id = target.return_id
     phase_attempt = get_in(target.metadata || %{}, ["phase_attempt"]) || 0
     already_dispatched? = get_in(target.metadata || %{}, ["dispatched_return_id"]) == return_id
+    possibly_dispatched? = possibly_dispatched?(target, return_id)
     now = DateTime.utc_now()
     active_deadline = if already_dispatched?, do: parse_attempt_deadline(target.metadata)
 
@@ -117,7 +117,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
         phase_attempt >= @max_dispatch_attempts ->
           reason =
-            if already_dispatched?,
+            if possibly_dispatched?,
               do: "dispatch_timeout_exceeded",
               else: "dispatch_attempts_exceeded"
 
@@ -127,7 +127,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
             reason,
             nil,
             actor,
-            Keyword.put(opts, :allow_rollback?, target.state != :executing or already_dispatched?)
+            Keyword.put(opts, :allow_rollback?, target.state != :executing or possibly_dispatched?)
           )
 
         true ->
@@ -145,6 +145,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
   end
 
   defp perform_dispatch(exec, target, return_id, attempt, dispatcher, actor, opts) do
+    prior_possibly_dispatched? = possibly_dispatched?(target, return_id)
+
     with {:ok, assignment} <- tag_err(resolve_assignment(exec, target, opts), :pre),
          {:ok, command, deadline} <- tag_err(build_command(exec, target, assignment, opts), :pre),
          meta =
@@ -154,7 +156,8 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
              "expected_operation" => command.operation,
              "config_kind" => command.config_kind,
              "phase_attempt" => attempt,
-             "attempt_deadline_at" => DateTime.to_iso8601(deadline)
+             "attempt_deadline_at" => DateTime.to_iso8601(deadline),
+             "maybe_dispatched_return_id" => return_id
            }),
          {:ok, persisted} <-
            tag_err(
@@ -176,25 +179,18 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       record_dispatched_if_unchanged(persisted, return_id, meta, deadline, actor)
     else
       {:error, :pre, reason} ->
-        handle_dispatch_error(exec, target, attempt, reason, false, actor, opts)
+        handle_dispatch_error(exec, target, attempt, reason, prior_possibly_dispatched?, actor, opts)
 
       {:error, {:pub, persisted}, reason} ->
-        handle_dispatch_error(
-          exec,
-          persisted,
-          attempt,
-          reason,
-          not definite_unpublish_error?(reason),
-          actor,
-          opts
-        )
+        possibly_published? = prior_possibly_dispatched? or not definite_unpublish_error?(reason)
+        handle_dispatch_error(exec, persisted, attempt, reason, possibly_published?, actor, opts)
     end
   end
 
   defp tag_err({:error, reason}, tag), do: {:error, tag, reason}
   defp tag_err(other, _tag), do: other
 
-  defp handle_dispatch_error(exec, target, attempt, reason, indeterminate?, actor, opts) do
+  defp handle_dispatch_error(exec, target, attempt, reason, possibly_published?, actor, opts) do
     Logger.warning("NCM target dispatch failed",
       target_id: target.id,
       phase: target.state,
@@ -203,10 +199,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     )
 
     if TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts do
-      already_dispatched? =
-        get_in(target.metadata || %{}, ["dispatched_return_id"]) == target.return_id
-
-      allow_rollback? = target.state != :executing or indeterminate? or already_dispatched?
+      allow_rollback? = target.state != :executing or possibly_published?
 
       TargetLifecycle.terminate_target_failure(
         exec,
@@ -217,10 +210,15 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
         Keyword.put(opts, :allow_rollback?, allow_rollback?)
       )
     else
-      retry_meta =
+      base_meta =
         (target.metadata || %{})
         |> Map.delete("attempt_deadline_at")
         |> Map.put("phase_attempt", attempt)
+
+      retry_meta =
+        if possibly_published?,
+          do: Map.put(base_meta, "maybe_dispatched_return_id", target.return_id),
+          else: Map.delete(base_meta, "maybe_dispatched_return_id")
 
       _ =
         NcmExecutionTarget.record_dispatch(
@@ -232,6 +230,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
       {:error, reason}
     end
   end
+
+  defp possibly_dispatched?(target, return_id) when is_binary(return_id) and return_id != "" do
+    meta = target.metadata || %{}
+    meta["dispatched_return_id"] == return_id or meta["maybe_dispatched_return_id"] == return_id
+  end
+
+  defp possibly_dispatched?(_target, _return_id), do: false
 
   defp parse_attempt_deadline(%{"attempt_deadline_at" => raw}) when is_binary(raw) do
     case DateTime.from_iso8601(raw) do
@@ -254,7 +259,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
   defp record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor) do
     attrs = %{
-      metadata: Map.put(meta, "dispatched_return_id", return_id),
+      metadata: meta |> Map.delete("maybe_dispatched_return_id") |> Map.put("dispatched_return_id", return_id),
       next_run_at: attempt_deadline
     }
 

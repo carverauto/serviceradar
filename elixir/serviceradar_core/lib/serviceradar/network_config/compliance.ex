@@ -297,15 +297,12 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             "id" => "mgmt-forbid-plain-www",
             "title" => "Forbid unencrypted management API",
             "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
+            "scope" => "stanza",
+            "stanza_kind" => "service",
             "requirement" => "forbidden",
             "mode" => "any",
             "match_kind" => "regex",
-            "patterns" => [
-              "^\\s*set\\s+(?:.*(?:\\s|=|\"))?(?:telnet|www)(?:\\s|\"|\\])(?:.*\\s)?disabled=no(?:\\s|$)",
-              "^\\s*set\\s+(?:.*\\s)?disabled=no(?:\\s.*)?(?:\\s|=|\")(?:telnet|www)(?:\\s|\"|\\]|$)"
-            ],
+            "patterns" => routeros_insecure_service_patterns(),
             "remediation" => "Disable telnet and plain HTTP management services."
           },
           %{
@@ -323,6 +320,22 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
           }
         ]
       }
+    ]
+  end
+
+  defp routeros_insecure_service_patterns do
+    prop = ~S'[A-Za-z0-9_-]+=(?:"[^"]*"|\S+)'
+    svc_list = ~S'(?:[A-Za-z0-9_-]+,)*(?:telnet|www)(?:,[A-Za-z0-9_-]+)*'
+
+    selector =
+      "(?:\"#{svc_list}\"|#{svc_list}|numbers=(?:\"#{svc_list}\"|#{svc_list})|" <>
+        ~S'\[\s*find\b[^\]]*\s(?:default-)?name=(?:"(?:telnet|www)"|(?:telnet|www))(?:\s[^\]]*)?\])'
+
+    prefix = ~S'^\s*(?:/ip\s+service\s+)?set\s+'
+
+    [
+      "#{prefix}(?:#{prop}\\s+)*#{selector}(?:\\s+#{prop})*\\s+disabled=no(?:\\s|$)",
+      "#{prefix}(?:#{prop}\\s+)*disabled=no(?:\\s+#{prop})*\\s+#{selector}(?:\\s|$)"
     ]
   end
 

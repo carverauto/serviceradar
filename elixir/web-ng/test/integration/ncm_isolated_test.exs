@@ -282,6 +282,35 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     assert srql_latest_comp["revision_id"] == newer_rev.id
 
+    # Rollback A -> B -> A with an extra volatile header computes capture counts against canonical revision A.
+    rollback_a_with_volatile = "! Last configuration change at 12:34:56 UTC Mon Jan 1 2027\n" <> startup_body
+
+    assert {:ok, :created, reused_a, _} =
+             Ingest.submit(
+               %{
+                 device_uid: "device-startup-proj",
+                 vendor_syntax: "cisco_ios",
+                 source: "chasm",
+                 body: rollback_a_with_volatile,
+                 config_kind: :running,
+                 return_id: "ret-proj-a-rollback"
+               },
+               projector: projector
+             )
+
+    assert reused_a.id == running_rev.id
+    assert reused_a.body == startup_body
+
+    assert {:ok, [rollback_capture | _]} =
+             Ncm.list_captures(reader, device_uid: "device-startup-proj", limit: 1)
+
+    assert rollback_capture.revision_id == running_rev.id
+    assert rollback_capture.previous_revision_id == newer_rev.id
+
+    assert {:ok, canonical_diff} = Ncm.diff_revisions(reader, newer_rev.id, running_rev.id)
+    assert rollback_capture.lines_added == canonical_diff["lines_added"]
+    assert rollback_capture.lines_removed == canonical_diff["lines_removed"]
+
     # Stanza diff rejects a two-sided miss while keeping one-sided additions/removals and valid parent keys.
     xr_v1 = "router bgp 64496\n address-family ipv4 unicast\n  network 192.0.2.0/24\n !\n!\n"
 
@@ -783,6 +812,139 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
              )
 
     assert {:ok, %{state: :failed}} = NcmExecution.get_by_id(pre_pub_exec.id, actor: SystemActor.system(:test))
+
+    # Indeterminate publish timeout on attempt 1 followed by pre-pub permanent failure on attempt 2 triggers rollback.
+    assert {:ok, uncertain_exec, [uncertain_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, uncertain_executing} =
+      NcmExecutionTarget.begin_executing(
+        uncertain_target,
+        %{
+          pre_revision_id: pre_rev.id,
+          return_id: "ncm-uncertain-pub",
+          attempt_count: 1,
+          metadata: %{"expected_operation" => "script", "config_kind" => "running", "phase_attempt" => 0}
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    dispatch_opts = [
+      actor: SystemActor.system(:test),
+      assignment_resolver: fn _ ->
+        {:ok,
+         %{
+           agent_id: "agent-01",
+           addon_instance: Ecto.UUID.generate(),
+           envelope_key_b64: Base.encode64(:binary.copy(<<0x44>>, 32))
+         }}
+      end,
+      rules_loader: fn _ ->
+        {:ok,
+         [
+           %NetworkCredentialRule{
+             id: Ecto.UUID.generate(),
+             enabled: true,
+             priority: 1,
+             provider: "ncm",
+             auth_method: "username_password",
+             purpose: "ncm_config",
+             allowed_ports: [22],
+             scope_type: :agent,
+             scope_value: "agent-01",
+             secret_id: "sec-1",
+             ssh_host_key_policy: :known_hosts
+           }
+         ]}
+      end,
+      target_matcher: fn _, _ -> true end,
+      secret_resolver: fn _, _ ->
+        {:ok,
+         %{
+           secret: %NetworkCredentialSecret{username: "netops"},
+           value: Jason.encode!(%{"password" => Ecto.UUID.generate()})
+         }}
+      end
+    ]
+
+    assert {:error, :timeout} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               uncertain_exec,
+               uncertain_executing,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, _, _ -> {:error, :timeout} end)
+             )
+
+    {:ok, after_timeout} =
+      NcmExecutionTarget.get_by_id(uncertain_executing.id, actor: SystemActor.system(:test))
+
+    assert after_timeout.metadata["maybe_dispatched_return_id"] == "ncm-uncertain-pub"
+
+    test_pid = self()
+    {:ok, fail_once} = Agent.start_link(fn -> true end)
+
+    fail_first_then_allow_rules = fn actor ->
+      if Agent.get_and_update(fail_once, fn flag -> {flag, false} end) do
+        {:error, :credential_rule_disabled}
+      else
+        Keyword.fetch!(dispatch_opts, :rules_loader).(actor)
+      end
+    end
+
+    assert {:ok, %{state: :rolling_back}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               uncertain_exec,
+               after_timeout,
+               dispatch_opts
+               |> Keyword.put(:rules_loader, fail_first_then_allow_rules)
+               |> Keyword.put(:dispatcher, fn _, _, cmd, _ ->
+                 send(test_pid, {:uncertain_dispatched, cmd.operation})
+                 :ok
+               end)
+             )
+
+    Agent.stop(fail_once)
+    assert_received {:uncertain_dispatched, "rollback"}
+
+    # Crash after record_dispatch on final attempt (before dispatched_return_id is recorded) triggers rollback.
+    assert {:ok, crash_exec, [crash_target]} =
+             Orchestrator.launch_execution(
+               %{kind: :script, script_id: rb_script.id, target_query: "in:devices", rollback_on_failure: true},
+               [junos_dev],
+               actor: Ncm.scope_actor(admin)
+             )
+
+    {:ok, crash_executing} =
+      NcmExecutionTarget.begin_executing(
+        crash_target,
+        %{
+          pre_revision_id: pre_rev.id,
+          return_id: "ncm-crash-final-attempt",
+          attempt_count: 1,
+          metadata: %{
+            "expected_operation" => "script",
+            "config_kind" => "running",
+            "phase_attempt" => 3,
+            "maybe_dispatched_return_id" => "ncm-crash-final-attempt"
+          }
+        },
+        actor: SystemActor.system(:test)
+      )
+
+    assert {:ok, %{state: :rolling_back}} =
+             TargetDispatcher.maybe_dispatch_current_phase(
+               crash_exec,
+               crash_executing,
+               Keyword.put(dispatch_opts, :dispatcher, fn _, _, cmd, _ ->
+                 send(test_pid, {:crash_dispatched, cmd.operation})
+                 :ok
+               end)
+             )
+
+    assert_received {:crash_dispatched, "rollback"}
 
     # Rollback preflight checks the full serialized rollback command including sealed SSH key material.
     near_limit_junos =

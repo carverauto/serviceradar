@@ -865,4 +865,45 @@ fn junos_set_format_preserves_deactivate_and_activate_directives_in_stanzas_and_
     assert!(!active.interface_facts[0].shutdown);
     assert!(deactivated.interface_facts[0].shutdown);
     assert!(!reactivated.interface_facts[0].shutdown);
+
+    let interleaved_deactivated_cfg = concat!(
+        "set interfaces ge-0/0/0 description Uplink\n",
+        "set system host-name host01\n",
+        "deactivate interfaces ge-0/0/0\n",
+    );
+    let interleaved_deactivated = parse_v2(interleaved_deactivated_cfg, Some("juniper_junos"));
+    assert_eq!(interleaved_deactivated.interface_facts.len(), 1);
+    assert_eq!(interleaved_deactivated.interface_facts[0].if_name, "ge-0/0/0");
+    assert_eq!(
+        interleaved_deactivated.interface_facts[0].description.as_deref(),
+        Some("Uplink")
+    );
+    assert!(interleaved_deactivated.interface_facts[0].shutdown);
+
+    let interleaved_reactivated_cfg = concat!(
+        "set interfaces ge-0/0/0 description Uplink\n",
+        "set system host-name host01\n",
+        "deactivate interfaces ge-0/0/0\n",
+        "set system ntp server 192.0.2.123\n",
+        "activate interfaces ge-0/0/0\n",
+        "set system domain-name example.net\n",
+        "set interfaces ge-0/0/0 disable\n",
+        "set system time-zone UTC\n",
+        "delete interfaces ge-0/0/0 disable\n",
+    );
+    let interleaved_reactivated = parse_v2(interleaved_reactivated_cfg, Some("juniper_junos"));
+    assert_eq!(interleaved_reactivated.interface_facts.len(), 1);
+    assert_eq!(interleaved_reactivated.interface_facts[0].if_name, "ge-0/0/0");
+    assert!(!interleaved_reactivated.interface_facts[0].shutdown);
+
+    let vyos_interleaved_cfg = concat!(
+        "set interfaces ethernet eth0 description WAN\n",
+        "set interfaces ethernet eth0 disable\n",
+        "set system host-name vyos01\n",
+        "delete interfaces ethernet eth0 disable\n",
+    );
+    let vyos_interleaved = parse_v2(vyos_interleaved_cfg, Some("vyos"));
+    assert_eq!(vyos_interleaved.interface_facts.len(), 1);
+    assert_eq!(vyos_interleaved.interface_facts[0].if_name, "ethernet eth0");
+    assert!(!vyos_interleaved.interface_facts[0].shutdown);
 }

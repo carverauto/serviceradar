@@ -97,6 +97,10 @@ func (e *executor) runLiteralRestore(
 		return failedRestoreResult(req, conn.hostKeySHA256, err, machine.History.Buffer, creds)
 	}
 
+	if capture.overflowed() {
+		return failedRestoreResult(req, conn.hostKeySHA256, errResultTooLarge, machine.History.Buffer, creds)
+	}
+
 	trace := redactTrace(machine.History.Buffer, creds)
 	if machine.Result != chasm.ResultSuccess {
 		errMsg := machine.ResultMessage
@@ -104,6 +108,10 @@ func (e *executor) runLiteralRestore(
 			errMsg = machine.Result.String()
 		}
 		return failedExecutionResult(req, redactAllSecrets(errMsg, creds), conn.hostKeySHA256, trace)
+	}
+
+	if cliErr := detectRestorePreambleCLIError(capture, profile); cliErr != "" {
+		return failedExecutionResult(req, redactAllSecrets("cli_error: "+cliErr, creds), conn.hostKeySHA256, trace)
 	}
 
 	return executionResult{
@@ -153,42 +161,27 @@ func buildJunosOverrideMachine(
 		{
 			Name:        "Start",
 			SendInitial: "\n",
-			CaseMode:    chasm.CaseModeAny,
+			CaseMode:    chasm.CaseModeSequence,
 			Cases: []*chasm.Case{
-				errCase("device reported CLI error during restore"),
-				{Regexp: sp.opRegex, Send: profile.DisablePage + "\n", Goto: "EnterConfig"},
-			},
-		},
-		{
-			Name:     "EnterConfig",
-			CaseMode: chasm.CaseModeAny,
-			Cases: []*chasm.Case{
-				errCase("device reported CLI error before configure"),
-				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n", Goto: "LoadOverride"},
-			},
-		},
-		{
-			Name:     "LoadOverride",
-			CaseMode: chasm.CaseModeAny,
-			Cases: []*chasm.Case{
-				errCase("device reported CLI error entering configuration mode"),
+				{Regexp: sp.opRegex, Send: profile.DisablePage + "\n"},
+				{Regexp: sp.opRegex, Send: profile.EnterConfig + "\n"},
 				{
 					Regexp: sp.cfgRegex,
 					Send:   "load override terminal\n{{{V.RestoreBody.Value}}}\x04",
-					Goto:   "WaitLoaded",
+					Goto:   "VerifyLoad",
 				},
 			},
 		},
 		{
-			Name:     "WaitLoaded",
+			Name:     "VerifyLoad",
 			CaseMode: chasm.CaseModeAny,
 			Cases: []*chasm.Case{
 				errCase("device reported CLI error during load override"),
-				{Regexp: sp.cfgRegex, Send: profile.ExitConfig[0] + "\n", Goto: "Commit"},
+				{Regexp: sp.cfgRegex, Send: profile.ExitConfig[0] + "\n", Goto: "VerifyCommit"},
 			},
 		},
 		{
-			Name:     "Commit",
+			Name:     "VerifyCommit",
 			CaseMode: chasm.CaseModeAny,
 			Cases: []*chasm.Case{
 				errCase("device reported CLI error during commit"),
@@ -227,6 +220,22 @@ func buildJunosOverrideMachine(
 		return nil, fmt.Errorf("restore_fsm_build_failed: %w", err)
 	}
 	return m, nil
+}
+
+func detectRestorePreambleCLIError(capture *sessionCapture, p vendorProfile) string {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	raw := capture.buf.Bytes()
+	for _, span := range capture.spans {
+		sentTrim := strings.TrimSpace(span.sent)
+		if sentTrim != p.DisablePage && sentTrim != p.EnterConfig && (len(p.ExitConfig) == 0 || sentTrim != p.ExitConfig[0]) {
+			continue
+		}
+		if cliErr := detectCLIError(string(raw[span.start:span.end]), p); cliErr != "" {
+			return cliErr
+		}
+	}
+	return ""
 }
 
 func failedRestoreResult(req commandRequest, hostKey string, err error, trace string, creds resolvedSecrets) executionResult {

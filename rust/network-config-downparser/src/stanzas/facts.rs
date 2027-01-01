@@ -15,6 +15,7 @@
  */
 
 use super::ConfigStanza;
+use super::set_format::strip_set_directive;
 use crate::normalize::VendorSyntax;
 use crate::{InterfaceFact, parse_ipv4_prefix, parse_ipv6_prefix, parse_vlan, strip_ignore_case};
 use serde_json::{Map, Value};
@@ -80,25 +81,6 @@ fn strip_disambiguation_suffix(key: &str) -> &str {
     key
 }
 
-fn merge_interface_fact(dst: &mut InterfaceFact, src: InterfaceFact) {
-    if dst.ipv4_prefix.is_none() {
-        dst.ipv4_prefix = src.ipv4_prefix;
-    }
-    if dst.ipv6_prefix.is_none() {
-        dst.ipv6_prefix = src.ipv6_prefix;
-    }
-    if src.vlan.is_some() {
-        dst.vlan = src.vlan;
-    }
-    if src.description.is_some() {
-        dst.description = src.description;
-    }
-    if src.vrf.is_some() {
-        dst.vrf = src.vrf;
-    }
-    dst.shutdown |= src.shutdown;
-}
-
 pub(super) fn extract_interface_facts_from_stanzas(
     stanzas: &[ConfigStanza],
     vendor: VendorSyntax,
@@ -117,21 +99,22 @@ pub(super) fn extract_interface_facts_from_stanzas(
             continue;
         }
         let is_set_stanza = matches!(vendor, VendorSyntax::JuniperJunos | VendorSyntax::Vyos)
-            && stanza.body.trim_start().starts_with("set ");
+            && strip_set_directive(stanza.body.trim_start()).is_some();
         let target_name = if is_set_stanza {
             strip_disambiguation_suffix(&stanza.stanza_key)
         } else {
             stanza.stanza_key.as_str()
         };
-        if let Some(fact) = parse_interface_block(target_name, &stanza.body, vendor) {
-            if is_set_stanza && let Some(&existing_idx) = index_by_name.get(target_name) {
-                merge_interface_fact(&mut facts[existing_idx], fact);
-            } else {
-                if is_set_stanza {
-                    index_by_name.insert(target_name.to_string(), facts.len());
-                }
-                facts.push(fact);
+        if target_name.trim().is_empty() {
+            continue;
+        }
+        if is_set_stanza && let Some(&existing_idx) = index_by_name.get(target_name) {
+            apply_interface_block(&mut facts[existing_idx], &stanza.body, vendor);
+        } else if let Some(fact) = parse_interface_block(target_name, &stanza.body, vendor) {
+            if is_set_stanza {
+                index_by_name.insert(target_name.to_string(), facts.len());
             }
+            facts.push(fact);
         }
     }
     facts
@@ -152,6 +135,11 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
         vrf: None,
     };
 
+    apply_interface_block(&mut fact, body, vendor);
+    Some(fact)
+}
+
+fn apply_interface_block(fact: &mut InterfaceFact, body: &str, vendor: VendorSyntax) {
     let mut brace_stack: Vec<String> = Vec::new();
 
     for raw in body.lines() {
@@ -272,8 +260,6 @@ fn parse_interface_block(if_name: &str, body: &str, vendor: VendorSyntax) -> Opt
             brace_stack.push(effective_cmd.to_ascii_lowercase());
         }
     }
-
-    Some(fact)
 }
 
 fn unquote_vendor_value(raw: &str) -> &str {

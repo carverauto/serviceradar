@@ -111,6 +111,76 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompilerTest do
     assert length(errs) == 2
   end
 
+  test "validates regex constraints on variable definitions, defaults, and plain or secret runtime values" do
+    numeric_var = %{
+      "name" => "vlan_tag",
+      "type" => "string",
+      "required" => true,
+      "regex" => "^[0-9]+$"
+    }
+
+    assert :ok = ChasmCompiler.validate_variable_definitions([Map.put(numeric_var, "default", "42")])
+
+    assert {:error, bad_default_errs} =
+             ChasmCompiler.validate_variable_definitions([Map.put(numeric_var, "default", "abc")])
+
+    assert Enum.any?(bad_default_errs, &String.contains?(&1, "default does not match regex"))
+
+    assert {:error, invalid_re_errs} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "vlan_tag", "type" => "string", "regex" => "[unclosed"}
+             ])
+
+    assert Enum.any?(invalid_re_errs, &String.contains?(&1, "invalid regex"))
+
+    assert {:error, bad_type_re_errs} =
+             ChasmCompiler.validate_variable_definitions([
+               %{"name" => "vlan_tag", "type" => "string", "regex" => 123},
+               %{"name" => "other_tag", "type" => "string", "regex" => ""}
+             ])
+
+    assert length(bad_type_re_errs) == 2
+
+    assert {:ok, %{variables: %{"vlan_tag" => "100"}}} =
+             ChasmCompiler.validate_and_split_variables([numeric_var], %{"vlan_tag" => "100"})
+
+    assert {:error, runtime_errs} =
+             ChasmCompiler.compile_script(
+               "vlan $vlan_tag",
+               [numeric_var],
+               "cisco_ios",
+               %{"vlan_tag" => "abc"}
+             )
+
+    assert Enum.any?(runtime_errs, &String.contains?(&1, "does not match regex"))
+
+    secret_regex_var = %{
+      "name" => "psk_token",
+      "type" => "string",
+      "required" => true,
+      "secret" => true,
+      "regex" => "^tok_[a-z0-9]+$"
+    }
+
+    assert {:error, secret_errs} =
+             ChasmCompiler.validate_and_split_variables([secret_regex_var], %{
+               "psk_token" => "bad-secret-value"
+             })
+
+    assert Enum.any?(secret_errs, &String.contains?(&1, "does not match regex"))
+    refute Enum.any?(secret_errs, &String.contains?(&1, "bad-secret-value"))
+
+    optional_regex_var = %{
+      "name" => "opt_tag",
+      "type" => "string",
+      "required" => false,
+      "regex" => "^[0-9]+$"
+    }
+
+    assert {:ok, %{variables: %{}}} =
+             ChasmCompiler.validate_and_split_variables([optional_regex_var], %{})
+  end
+
   test "enforces read-only diagnostic commands and rejects newline injection and unknown vendors" do
     assert {:ok, compiled} =
              ChasmCompiler.compile_diagnostic(

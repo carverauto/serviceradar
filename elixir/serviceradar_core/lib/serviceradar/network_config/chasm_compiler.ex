@@ -2,7 +2,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmCompiler do
   @moduledoc """
   Compiles OpenText NA-style parameterized CLI Command Scripts (`mode: "C_SEQUENCE"`)
   and read-only Diagnostics (`show ...` capture) plus typed variable definitions
-  (`name`, `type`, `default`, `required`, `secret`) into vendor Chasm FSM JSON
+  (`name`, `type`, `default`, `required`, `secret`, `regex`) into vendor Chasm FSM JSON
   for the pure-Go `serviceradar-ncm-chasm` native add-on.
   """
 

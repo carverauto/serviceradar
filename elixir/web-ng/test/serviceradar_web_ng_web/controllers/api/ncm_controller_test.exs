@@ -68,6 +68,12 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
       |> NcmController.create_execution(%{"kind" => "unknown_op"})
 
     assert unknown_conn.status == 422
+
+    assert {:error, {:invalid_execution_kind, :restore}} =
+             Ncm.launch_execution(admin_scope, %{kind: :restore}, [])
+
+    assert {:error, {:invalid_execution_kind, "restore"}} =
+             Ncm.launch_execution(admin_scope, %{"kind" => "restore"}, [])
   end
 
   test "AdminSpec OpenAPI document publishes /api/v1/ncm operations and required query params" do

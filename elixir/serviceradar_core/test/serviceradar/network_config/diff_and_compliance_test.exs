@@ -247,7 +247,21 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
     /ip service
     set telnet disabled=yes
     set www disabled=yes
-    set www-ssl address=192.0.2.0/24 disabled=no
+    set www-ssl address=192.0.2.0/24 certificate=www disabled=no
+    set disabled=no certificate=www www-ssl
+    set [ find name=www-ssl ] certificate=www disabled=no
+    /ip dns static
+    set www disabled=no
+    """
+
+    routeros_find_www_bad = """
+    /ip service
+    set [ find default-name=www port=80 ] address=192.0.2.0/24 disabled=no
+    """
+
+    routeros_numbers_telnet_bad = """
+    /ip service
+    set disabled=no numbers=telnet
     """
 
     {:ok, ros_telnet_bad} =
@@ -257,6 +271,11 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
 
     {:ok, ros_services_ok} =
       Downparser.parse_v2(routeros_services_hardened_ok, "mikrotik_routeros")
+
+    {:ok, ros_find_bad} = Downparser.parse_v2(routeros_find_www_bad, "mikrotik_routeros")
+
+    {:ok, ros_numbers_bad} =
+      Downparser.parse_v2(routeros_numbers_telnet_bad, "mikrotik_routeros")
 
     assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
              Compliance.evaluate(
@@ -269,6 +288,20 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
              Compliance.evaluate(
                routeros_www_reordered_bad,
                ros_www_bad.stanzas,
+               routeros_pack.rules
+             )
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(
+               routeros_find_www_bad,
+               ros_find_bad.stanzas,
+               routeros_pack.rules
+             )
+
+    assert {:ok, %{"status" => "non_compliant", "failed_count" => 1}} =
+             Compliance.evaluate(
+               routeros_numbers_telnet_bad,
+               ros_numbers_bad.stanzas,
                routeros_pack.rules
              )
 
@@ -409,8 +442,8 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
                opts
              )
 
-    # Mutating operations (script, rollback, or omitted operation) skip ncm_backup and require ncm_config.
-    for op <- ["script", "rollback", nil] do
+    # Mutating operations (script, rollback) skip ncm_backup and require ncm_config.
+    for op <- ["script", "rollback"] do
       assert {:ok,
               %{
                 rule_id: id_cfg,
@@ -425,6 +458,22 @@ defmodule ServiceRadar.NetworkConfig.DiffAndComplianceTest do
 
       assert id_cfg == rule_config.id
       assert pem =~ "BEGIN OPENSSH PRIVATE KEY"
+    end
+
+    # Missing or unknown operation fails closed instead of falling back to mutation credentials.
+    for bad_ctx <- [
+          %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22, operation: nil},
+          %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22},
+          %{device_uid: "sr:east-1", agent_id: "agent-east", port: 22, operation: "reboot"}
+        ] do
+      assert {:error, :no_matching_credential_rule} =
+               CredentialResolver.resolve_for_target(bad_ctx, opts)
+
+      assert {:error, {:credential_rule_purpose_mismatch, "ncm_config"}} =
+               CredentialResolver.resolve_for_target(
+                 Map.put(bad_ctx, :credential_rule_id, rule_config.id),
+                 Keyword.put(opts, :rule_loader, fn _id, _opts -> {:ok, rule_config} end)
+               )
     end
 
     # Explicit ncm_backup rule or purpose cannot authorize script or rollback mutations.

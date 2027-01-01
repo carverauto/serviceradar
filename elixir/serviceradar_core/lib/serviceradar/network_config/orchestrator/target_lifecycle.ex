@@ -417,8 +417,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
   def reset_phase_metadata(target, expected_op, extra \\ %{}) do
     target.metadata
     |> Kernel.||(%{})
-    |> Map.delete("dispatched_return_id")
-    |> Map.delete("attempt_deadline_at")
+    |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
     |> Map.merge(Map.merge(%{"expected_operation" => expected_op, "phase_attempt" => 0}, extra))
   end
 
@@ -457,8 +456,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle do
     meta =
       target.metadata
       |> Kernel.||(%{})
-      |> Map.delete("dispatched_return_id")
-      |> Map.delete("attempt_deadline_at")
+      |> Map.drop(["dispatched_return_id", "maybe_dispatched_return_id", "attempt_deadline_at"])
       |> Map.put("phase_attempt", 0)
 
     case NcmExecutionTarget.record_dispatch(

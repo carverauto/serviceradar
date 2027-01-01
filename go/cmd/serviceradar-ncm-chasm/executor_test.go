@@ -550,6 +550,91 @@ func TestLiteralRestoreRejectsUnsafeMergeAndSupportsJunosOverride(t *testing.T) 
 		!strings.Contains(sentText, "commit and-quit\n") {
 		t.Fatalf("expected Junos load override terminal + verbatim brace body + EOF + commit and-quit, got: %q", sentText)
 	}
+
+	// 4. Junos restore Start state must use C_SEQUENCE, and CLI errors during load must abort before commit.
+	junosProfile := loadVendorCatalog()[vendorJunos]
+	restoreMachine, err := buildJunosOverrideMachine(
+		junosProfile,
+		deriveSessionPrompts(vendorJunos, junosProfile, "cr01>"),
+		mutationSessionPrompts(vendorJunos, junosProfile),
+		junosBody,
+		resolvedSecrets{},
+		chasmtest.NewFakeClock(time.Unix(0, 0)),
+		60,
+	)
+	if err != nil {
+		t.Fatalf("buildJunosOverrideMachine: %v", err)
+	}
+	if len(restoreMachine.States) == 0 || restoreMachine.States[0].CaseMode != chasm.CaseModeSequence {
+		t.Fatalf("expected Junos restore Start state to use CaseModeSequence, got %+v", restoreMachine.States[0].CaseMode)
+	}
+
+	var loadErrSent bytes.Buffer
+	loadErrExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		devInR, addonOutW := io.Pipe()
+		addonInR, devOutW := io.Pipe()
+		go func() {
+			defer func() { _ = devOutW.Close() }()
+			buf := make([]byte, 4096)
+			for {
+				n, rerr := devInR.Read(buf)
+				if n > 0 {
+					chunk := string(buf[:n])
+					loadErrSent.WriteString(chunk)
+					switch {
+					case strings.Contains(chunk, "\x04"):
+						_, _ = io.WriteString(devOutW, "error: syntax error\ncr01#\n")
+					case strings.Contains(chunk, "configure"):
+						_, _ = io.WriteString(devOutW, "cr01#\n")
+					case strings.Contains(chunk, "set cli screen-length 0"), chunk == "\n":
+						_, _ = io.WriteString(devOutW, "cr01>\n")
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
+	})
+	loadErrRes := loadErrExec.runReturn(context.Background(), jReq.ReturnID, jPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if loadErrRes.Status != testFailed {
+		t.Fatalf("expected load override CLI error to fail restore, got status=%s", loadErrRes.Status)
+	}
+	if strings.Contains(loadErrSent.String(), "commit and-quit") {
+		t.Fatalf("expected load override CLI error to abort before sending commit and-quit, sent: %q", loadErrSent.String())
+	}
+
+	commitErrExec := newExecutor(func(_ context.Context, _ commandRequest, _ resolvedSecrets, _ hostKeyVerifier) (sessionConn, error) {
+		devInR, addonOutW := io.Pipe()
+		addonInR, devOutW := io.Pipe()
+		go func() {
+			defer func() { _ = devOutW.Close() }()
+			buf := make([]byte, 4096)
+			for {
+				n, rerr := devInR.Read(buf)
+				if n > 0 {
+					chunk := string(buf[:n])
+					switch {
+					case strings.Contains(chunk, "commit and-quit"):
+						_, _ = io.WriteString(devOutW, "error: commit failed\ncr01#\n")
+					case strings.Contains(chunk, "configure"), strings.Contains(chunk, "\x04"):
+						_, _ = io.WriteString(devOutW, "cr01#\n")
+					case strings.Contains(chunk, "set cli screen-length 0"), chunk == "\n":
+						_, _ = io.WriteString(devOutW, "cr01>\n")
+					}
+				}
+				if rerr != nil {
+					return
+				}
+			}
+		}()
+		return sessionConn{ReadWriteCloser: &pipeRWC{r: addonInR, w: addonOutW}}, nil
+	})
+	commitErrRes := commitErrExec.runReturn(context.Background(), jReq.ReturnID, jPayload, cfg, func(_, _, _, _ string) error { return nil })
+	if commitErrRes.Status != testFailed {
+		t.Fatalf("expected commit CLI error to fail restore, got status=%s", commitErrRes.Status)
+	}
 }
 
 func TestDurableAdmissionDeduplicatesRedeliveryAndRecoversInterruptedAttempt(t *testing.T) {

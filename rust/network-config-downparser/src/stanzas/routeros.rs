@@ -102,6 +102,8 @@ fn classify_routeros_section(section: &str) -> (String, String) {
         ("system".to_string(), key)
     } else if lower.starts_with("/ip address") {
         ("interface".to_string(), key)
+    } else if lower == "/ip service" || lower.starts_with("/ip service ") {
+        ("service".to_string(), key)
     } else {
         ("other".to_string(), key)
     }

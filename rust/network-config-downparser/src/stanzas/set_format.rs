@@ -17,7 +17,7 @@
 use super::{ConfigStanza, is_secret_keyword, push_stanza};
 use crate::normalize::VendorSyntax;
 
-fn strip_set_directive(trimmed: &str) -> Option<&str> {
+pub(super) fn strip_set_directive(trimmed: &str) -> Option<&str> {
     trimmed
         .strip_prefix("set ")
         .or_else(|| trimmed.strip_prefix("deactivate "))

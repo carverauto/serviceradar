@@ -90,6 +90,9 @@ defmodule ServiceRadar.NetworkConfig.ChasmVariables do
             contains_line_break?(value) ->
               {v_acc, s_acc, ["variable '#{name}' must not contain line breaks" | e_acc]}
 
+            not matches_regex?(fetch_field(raw_def, "regex", nil), value) ->
+              {v_acc, s_acc, ["variable '#{name}' does not match regex" | e_acc]}
+
             secret? ->
               {v_acc, Map.put(s_acc, name, to_string(value)), e_acc}
 
@@ -133,6 +136,7 @@ defmodule ServiceRadar.NetworkConfig.ChasmVariables do
     secret_val = fetch_field(raw_def, "secret", :missing)
     secret? = secret_val == true
     default = fetch_field(raw_def, "default", :missing)
+    regex_val = fetch_field(raw_def, "regex", :missing)
 
     cond do
       not is_binary(name) or String.trim(name) == "" ->
@@ -166,11 +170,49 @@ defmodule ServiceRadar.NetworkConfig.ChasmVariables do
         {:error, "variable '#{name}' default must not contain line breaks"}
 
       true ->
-        {:ok, name}
+        validate_def_regex_and_default(name, regex_val, default)
     end
   end
 
   defp validate_single_def(_, _seen), do: {:error, "variable definition must be an object"}
+
+  defp validate_def_regex_and_default(name, regex_val, _default)
+       when regex_val in [:missing, nil],
+       do: {:ok, name}
+
+  defp validate_def_regex_and_default(name, regex_val, _default) when not is_binary(regex_val) do
+    {:error, "variable '#{name}' regex must be a string"}
+  end
+
+  defp validate_def_regex_and_default(name, "", _default) do
+    {:error, "variable '#{name}' regex must be a non-empty string"}
+  end
+
+  defp validate_def_regex_and_default(name, regex_val, default) do
+    case Regex.compile(regex_val) do
+      {:ok, compiled} ->
+        if default not in [:missing, nil] and not Regex.match?(compiled, to_string(default)) do
+          {:error, "variable '#{name}' default does not match regex"}
+        else
+          {:ok, name}
+        end
+
+      {:error, {reason, _pos}} ->
+        {:error, "variable '#{name}' has invalid regex: #{reason}"}
+    end
+  end
+
+  defp matches_regex?(nil, _value), do: true
+  defp matches_regex?(:missing, _value), do: true
+
+  defp matches_regex?(pattern, value) when is_binary(pattern) do
+    case Regex.compile(pattern) do
+      {:ok, compiled} -> Regex.match?(compiled, to_string(value))
+      {:error, _} -> false
+    end
+  end
+
+  defp matches_regex?(_, _value), do: false
 
   defp valid_value?("string", v), do: is_binary(v) or is_number(v)
   defp valid_value?("boolean", v), do: is_boolean(v) or v in ["true", "false"]

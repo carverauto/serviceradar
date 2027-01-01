@@ -139,7 +139,6 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   defp allowed_purposes_for_operation(op) when op in ["script", "rollback"],
     do: @mutation_purposes
 
-  defp allowed_purposes_for_operation(nil), do: @mutation_purposes
   defp allowed_purposes_for_operation(_unknown), do: []
 
   @doc false

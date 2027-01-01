@@ -32,7 +32,7 @@ use facts::{extract_interface_facts_from_stanzas, extract_stanza_facts};
 use indent::parse_indentation_stanzas;
 use routeros::parse_routeros_stanzas;
 use serde::{Deserialize, Serialize};
-use set_format::parse_set_stanzas;
+use set_format::{parse_set_stanzas, strip_set_directive};
 use std::collections::HashMap;
 
 /// One immutable hierarchical stanza extracted from a verbatim config revision.
@@ -63,13 +63,10 @@ pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<In
     let mut stanzas = match vendor {
         VendorSyntax::MikrotikRouteros => parse_routeros_stanzas(slice),
         VendorSyntax::JuniperJunos | VendorSyntax::Vyos => {
-            if slice.iter().any(|l| {
-                let t = l.trim_start();
-                t.starts_with("set ")
-                    || t.starts_with("deactivate ")
-                    || t.starts_with("activate ")
-                    || t.starts_with("delete ")
-            }) {
+            if slice
+                .iter()
+                .any(|l| strip_set_directive(l.trim_start()).is_some())
+            {
                 parse_set_stanzas(slice, vendor)
             } else {
                 parse_brace_stanzas(slice, vendor)

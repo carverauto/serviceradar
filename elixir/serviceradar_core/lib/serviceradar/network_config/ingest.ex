@@ -306,20 +306,22 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
          evaluate_compliance?,
          actor
        ) do
-    with {:ok, {lines_added, lines_removed}} <- Persistence.compute_diff_counts(latest, body),
-         create_attrs = %{
-           device_uid: device_uid,
-           source: required(attrs, :source),
-           config_kind: kind,
-           retrieved_at: now,
-           last_verified_at: now,
-           content_hash: parsed.content_hash,
-           body: body,
-           parser_version: parsed.parser_version,
-           vendor_syntax: parsed.vendor_syntax,
-           stanza_count: length(parsed.stanzas)
-         },
-         {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+    create_attrs = %{
+      device_uid: device_uid,
+      source: required(attrs, :source),
+      config_kind: kind,
+      retrieved_at: now,
+      last_verified_at: now,
+      content_hash: parsed.content_hash,
+      body: body,
+      parser_version: parsed.parser_version,
+      vendor_syntax: parsed.vendor_syntax,
+      stanza_count: length(parsed.stanzas)
+    }
+
+    with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+         {:ok, {lines_added, lines_removed}} <-
+           Persistence.compute_diff_counts(latest, revision.body),
          {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),
          action = resume_action(stored_facts, parsed.facts),
          {:ok, revision} <-
