@@ -154,6 +154,83 @@ defmodule ServiceRadar.Inventory.AssetClassificationTest do
       assert printer.device_class == "printer"
       assert printer.rule_id == "mdns-service-printer"
     end
+
+    test "merge_classification_metadata/2 evicts stale bare mdns-service-* keys on infra/reflector devices and keeps real printers" do
+      stale_metadata = %{
+        "device_class" => "printer",
+        "classification_pack_version" => "2026.12.1",
+        "classification_chain" => %{
+          "winning_rule_id" => "mdns-service-printer",
+          "winning_family" => "mdns"
+        },
+        "classification_evidence" => [
+          %{"family" => "mdns", "rule_id" => "mdns-service-printer", "asset_class" => "printer"},
+          %{"family" => "snmp", "rule_id" => "snmp-vendor-match", "asset_class" => "router"}
+        ]
+      }
+
+      for extra <- [
+            %{"type" => "Router"},
+            %{"type" => "Access Point"},
+            %{"device_role" => "switch"},
+            %{"device_role" => "gateway"},
+            %{"mdns.ambiguous_model" => "true"},
+            %{"mdns.service_types" => "_ipp._tcp,_airplay._tcp,_hap._tcp"}
+          ] do
+        merged = Enrichment.merge_classification_metadata(Map.merge(stale_metadata, extra), %{})
+
+        refute Map.has_key?(merged, "device_class"), "expected eviction for #{inspect(extra)}"
+        refute Map.has_key?(merged, "classification_chain")
+        refute Map.has_key?(merged, "classification_pack_version")
+
+        assert Enum.map(merged["classification_evidence"], & &1["rule_id"]) == [
+                 "snmp-vendor-match"
+               ]
+      end
+
+      # When a non-bare-mDNS chain replaces the stale mDNS chain, the new chain
+      # and class win while stale mdns-service-* evidence is still removed.
+      new_chain = %{
+        "winning_rule_id" => "ubiquiti-router-udm",
+        "winning_family" => "snmp"
+      }
+
+      replaced =
+        Enrichment.merge_classification_metadata(
+          Map.put(stale_metadata, "type", "Router"),
+          %{
+            device_class: "router",
+            pack_version: "2026.12.2",
+            classification_chain: new_chain,
+            evidence: [%{"family" => "snmp", "rule_id" => "ubiquiti-router-udm"}]
+          }
+        )
+
+      assert replaced["device_class"] == "router"
+      assert replaced["classification_pack_version"] == "2026.12.2"
+      assert replaced["classification_chain"] == new_chain
+
+      refute Enum.any?(
+               replaced["classification_evidence"],
+               &(&1["rule_id"] == "mdns-service-printer")
+             )
+
+      # Non-reflector real printer keeps its mdns-service-printer classification intact.
+      printer =
+        Enrichment.merge_classification_metadata(
+          Map.merge(stale_metadata, %{
+            "type" => "Printer",
+            "mdns.service_types" => "_ipp._tcp,_http._tcp",
+            "mdns.ambiguous_model" => "false"
+          }),
+          %{}
+        )
+
+      assert printer["device_class"] == "printer"
+      assert printer["classification_pack_version"] == "2026.12.1"
+      assert printer["classification_chain"] == stale_metadata["classification_chain"]
+      assert length(printer["classification_evidence"]) == 2
+    end
   end
 
   describe "Decoders.AssetClassification" do
