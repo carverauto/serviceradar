@@ -21,8 +21,11 @@ already have ServiceRadar on this NAS, check
   (3.0.0-0302 or later, 4.x recommended) in Package Center. Check memory and
   disk space against the [Compose release guide](../../../docker/compose/self-hosted.md). The NAS
   needs access to image registries and Alpine mirrors.
-- Sign in to DSM over HTTPS using a NAS name covered by a certificate your
-  browser trusts. Check that TCP `18443` and loopback port `18080` are free.
+- Sign in to DSM over HTTPS using a NAS address covered by a certificate your
+  browser trusts. The portal uses the same address, so it needs no separate
+  DNS record. On a fresh install, DSM checks TCP `18443` and the package
+  checks `127.0.0.1:18080`. An IPv6-only listener on port `18080` can stay
+  in place if the IPv4 loopback address is free.
   Restrict TCP `18443` to trusted clients with your firewall before installing.
   Do not forward this port from the internet. The SPK adds no firewall rules.
 
