@@ -9,6 +9,9 @@ defmodule ServiceRadar.Accounting.PercentileCalculator.Buckets do
   @bucket_seconds 300
   @valid_methods ~w(max_in_out_5m combined_5m in_only_5m out_only_5m)
 
+  def bucket_seconds, do: @bucket_seconds
+  def valid_methods, do: @valid_methods
+
   def compute(samples, opts \\ []) when is_list(samples) do
     method = Keyword.get(opts, :calculation_method, "max_in_out_5m")
 

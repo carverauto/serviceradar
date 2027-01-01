@@ -187,6 +187,24 @@ func TestClassifyPowerOID(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "RFC1628 UPS input voltage zero-padded phase A",
+			oid:  ".1.3.6.1.2.1.33.1.3.3.1.3.01",
+			want: PowerReadingMetadata{Vendor: "ups-mib", Subsystem: "input", Phase: "A", Unit: "V", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "Raritan PDU2 inlet zero-padded sensorType=08",
+			oid:  ".1.3.6.1.4.1.13742.6.5.2.3.1.4.1.1.08",
+			want: PowerReadingMetadata{Vendor: "raritan", Subsystem: "input", Phase: "total", Unit: "Wh", Scale: 1.0},
+			ok:   true,
+		},
+		{
+			name: "Raritan PDU2 inlet pole zero-padded phase and sensorType",
+			oid:  ".1.3.6.1.4.1.13742.6.5.2.4.1.4.1.1.02.01",
+			want: PowerReadingMetadata{Vendor: "raritan", Subsystem: "input", Phase: "B", Unit: "A", Scale: 1.0},
+			ok:   true,
+		},
+		{
 			name: "Raritan PDU2 inlet sensor state column is rejected",
 			oid:  ".1.3.6.1.4.1.13742.6.5.2.3.1.3.1.1.1",
 			ok:   false,

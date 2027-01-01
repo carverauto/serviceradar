@@ -59,7 +59,7 @@ defmodule ServiceRadar.Accounting.StatementPdf.Primitives do
     "BT #{fmt(r)} #{fmt(g)} #{fmt(b)} rg #{font_ref} #{fmt(size)} Tf #{fmt(x)} #{fmt(y)} Td (#{escaped}) Tj ET\n"
   end
 
-  def pdf_escape(str) do
+  defp pdf_escape(str) do
     str
     |> String.replace(~r/[^\x20-\x7E]/, " ")
     |> String.replace("\\", "\\\\")

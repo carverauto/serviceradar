@@ -119,8 +119,8 @@ defmodule ServiceRadarWebNGWeb.PowerLive.Data do
     end
   end
 
-  def scope_permissions(%{permissions: %MapSet{} = perms}), do: perms
-  def scope_permissions(%{user: user}), do: CoreRBAC.permissions_for_user(user)
+  defp scope_permissions(%{permissions: %MapSet{} = perms}), do: perms
+  defp scope_permissions(%{user: user}), do: CoreRBAC.permissions_for_user(user)
 
   def has_permission?(%{permissions: %MapSet{} = perms}, key), do: CoreRBAC.Catalog.holds?(perms, key)
 

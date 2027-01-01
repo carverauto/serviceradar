@@ -272,19 +272,46 @@ func split4Dots(s string) (a, b, c, d string, ok bool) {
 	return a, b, c, d, true
 }
 
+func parseOIDDecimal(raw string) (int, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	if raw[0] == '+' {
+		raw = raw[1:]
+		if len(raw) == 0 {
+			return 0, false
+		}
+	}
+	n := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if n < 1000 {
+			n = n*10 + int(c-'0')
+		}
+	}
+	return n, true
+}
+
 func raritanSensorTypeUnit(raw string) (string, bool) {
-	switch raw {
-	case "1":
+	sensorType, ok := parseOIDDecimal(raw)
+	if !ok {
+		return "", false
+	}
+	switch sensorType {
+	case 1:
 		return "A", true
-	case "4":
+	case 4:
 		return "V", true
-	case "5":
+	case 5:
 		return "W", true
-	case "6":
+	case 6:
 		return "VA", true
-	case "7":
+	case 7:
 		return "pf", true
-	case "8":
+	case 8:
 		return "Wh", true
 	default:
 		return "", false
@@ -296,12 +323,16 @@ func phaseLabelFromIndex(suffix string) string {
 	if i := strings.LastIndexByte(suffix, '.'); i >= 0 {
 		last = suffix[i+1:]
 	}
-	switch last {
-	case "1":
+	idx, ok := parseOIDDecimal(last)
+	if !ok {
+		return totalPhase
+	}
+	switch idx {
+	case 1:
 		return "A"
-	case "2":
+	case 2:
 		return "B"
-	case "3":
+	case 3:
 		return "C"
 	default:
 		return totalPhase

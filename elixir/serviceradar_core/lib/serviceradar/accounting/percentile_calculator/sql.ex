@@ -5,10 +5,11 @@ defmodule ServiceRadar.Accounting.PercentileCalculator.SQL do
   95th-percentile parity across both telemetry backends.
   """
 
+  alias ServiceRadar.Accounting.PercentileCalculator.Buckets
   alias ServiceRadar.Analytics.StarRocks.Env, as: StarRocksEnv
   alias ServiceRadar.Analytics.StarRocks.MetricConsumers
 
-  @valid_methods ~w(max_in_out_5m combined_5m in_only_5m out_only_5m)
+  @valid_methods Buckets.valid_methods()
   @in_octet_metrics ~w(ifHCInOctets ifInOctets)
   @out_octet_metrics ~w(ifHCOutOctets ifOutOctets)
   @all_octet_metrics @in_octet_metrics ++ @out_octet_metrics

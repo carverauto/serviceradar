@@ -25,9 +25,9 @@ defmodule ServiceRadar.Accounting.PercentileCalculator do
   alias ServiceRadar.Accounting.PercentileCalculator.CounterRate
   alias ServiceRadar.Accounting.PercentileCalculator.SQL
 
-  @bucket_seconds 300
+  @bucket_seconds Buckets.bucket_seconds()
   @lookback_seconds 900
-  @valid_methods ~w(max_in_out_5m combined_5m in_only_5m out_only_5m)
+  @valid_methods Buckets.valid_methods()
 
   @type calculation_method :: String.t()
 
