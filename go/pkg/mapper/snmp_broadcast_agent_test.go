@@ -43,10 +43,11 @@ import (
 // real gosnmp client and the real BulkWalk paging instead of handing PDUs to
 // the parsers directly.
 type fakeSNMPAgent struct {
-	conn     *net.UDPConn
-	oids     []string
-	mib      map[string]gosnmp.SnmpPDU
-	requests atomic.Int64
+	conn           *net.UDPConn
+	oids           []string
+	mib            map[string]gosnmp.SnmpPDU
+	requests       atomic.Int64
+	errorOnRequest func(reqOID string) gosnmp.SNMPError
 }
 
 func compareOIDs(a, b string) int {
@@ -71,11 +72,22 @@ func compareOIDs(a, b string) int {
 
 func startFakeSNMPAgent(t *testing.T, pdus []gosnmp.SnmpPDU) *fakeSNMPAgent {
 	t.Helper()
+	return startFakeSNMPAgentWithError(t, pdus, nil)
+}
+
+func startFakeSNMPAgentWithError(
+	t *testing.T, pdus []gosnmp.SnmpPDU, errFn func(reqOID string) gosnmp.SNMPError,
+) *fakeSNMPAgent {
+	t.Helper()
 
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 
-	agent := &fakeSNMPAgent{conn: conn, mib: make(map[string]gosnmp.SnmpPDU, len(pdus))}
+	agent := &fakeSNMPAgent{
+		conn:           conn,
+		mib:            make(map[string]gosnmp.SnmpPDU, len(pdus)),
+		errorOnRequest: errFn,
+	}
 	for _, pdu := range pdus {
 		agent.mib[pdu.Name] = pdu
 		agent.oids = append(agent.oids, pdu.Name)
@@ -131,49 +143,63 @@ func (a *fakeSNMPAgent) serve() {
 		a.requests.Add(1)
 
 		var vars []gosnmp.SnmpPDU
+		var respErr gosnmp.SNMPError
+		var respErrIdx uint8
 
-		switch req.PDUType {
-		case gosnmp.GetRequest:
-			for _, v := range req.Variables {
-				if pdu, ok := a.mib[v.Name]; ok {
+		if a.errorOnRequest != nil && len(req.Variables) > 0 {
+			if status := a.errorOnRequest(req.Variables[0].Name); status != gosnmp.NoError {
+				respErr = status
+				respErrIdx = 1
+				vars = req.Variables
+			}
+		}
+
+		if respErr == gosnmp.NoError {
+			switch req.PDUType {
+			case gosnmp.GetRequest:
+				for _, v := range req.Variables {
+					if pdu, ok := a.mib[v.Name]; ok {
+						vars = append(vars, pdu)
+					} else {
+						vars = append(vars, gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject})
+					}
+				}
+			case gosnmp.GetNextRequest:
+				for _, v := range req.Variables {
+					vars = append(vars, a.next(v.Name))
+				}
+			case gosnmp.GetBulkRequest:
+				cursor := ""
+				if len(req.Variables) > 0 {
+					cursor = req.Variables[0].Name
+				}
+
+				for i := uint32(0); i < req.MaxRepetitions; i++ {
+					pdu := a.next(cursor)
 					vars = append(vars, pdu)
-				} else {
-					vars = append(vars, gosnmp.SnmpPDU{Name: v.Name, Type: gosnmp.NoSuchObject})
+
+					if pdu.Type == gosnmp.EndOfMibView {
+						break
+					}
+
+					cursor = pdu.Name
 				}
+			case gosnmp.Sequence, gosnmp.GetResponse, gosnmp.SetRequest,
+				gosnmp.Trap, gosnmp.InformRequest, gosnmp.SNMPv2Trap, gosnmp.Report:
+				continue
+			default:
+				continue
 			}
-		case gosnmp.GetNextRequest:
-			for _, v := range req.Variables {
-				vars = append(vars, a.next(v.Name))
-			}
-		case gosnmp.GetBulkRequest:
-			cursor := ""
-			if len(req.Variables) > 0 {
-				cursor = req.Variables[0].Name
-			}
-
-			for i := uint32(0); i < req.MaxRepetitions; i++ {
-				pdu := a.next(cursor)
-				vars = append(vars, pdu)
-
-				if pdu.Type == gosnmp.EndOfMibView {
-					break
-				}
-
-				cursor = pdu.Name
-			}
-		case gosnmp.Sequence, gosnmp.GetResponse, gosnmp.SetRequest,
-			gosnmp.Trap, gosnmp.InformRequest, gosnmp.SNMPv2Trap, gosnmp.Report:
-			continue
-		default:
-			continue
 		}
 
 		resp := &gosnmp.SnmpPacket{
-			Version:   gosnmp.Version2c,
-			Community: req.Community,
-			PDUType:   gosnmp.GetResponse,
-			RequestID: req.RequestID,
-			Variables: vars,
+			Version:    req.Version,
+			Community:  req.Community,
+			PDUType:    gosnmp.GetResponse,
+			RequestID:  req.RequestID,
+			Error:      respErr,
+			ErrorIndex: respErrIdx,
+			Variables:  vars,
 		}
 
 		out, err := resp.MarshalMsg()

@@ -27,7 +27,7 @@ import (
 	"github.com/gosnmp/gosnmp"
 )
 
-var errHardwareWalkLimitReached = errors.New("hardware SNMP walk entry limit reached")
+const defaultHardwareWalkMaxRepetitions uint32 = 10
 
 // performHardwareDiscovery walks ENTITY-MIB, ENTITY-SENSOR-MIB, Cisco entity
 // sensors, Juniper DOM, HOST-RESOURCES-MIB CPU, and Arista TCAM tables on a
@@ -214,34 +214,98 @@ func collectOpticalDOMSamples(
 }
 
 func walkHardwareTable(client *gosnmp.GoSNMP, rootOID string) ([]SNMPWalkEntry, bool, error) {
-	entries := make([]SNMPWalkEntry, 0, 64)
-	walkFn := func(pdu gosnmp.SnmpPDU) error {
-		if pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance || pdu.Type == gosnmp.EndOfMibView {
-			return nil
-		}
-		if len(entries) >= maxHardwareWalkEntries {
-			return errHardwareWalkLimitReached
-		}
-		entries = append(entries, SNMPWalkEntry{
-			OID:   strings.TrimPrefix(strings.TrimSpace(pdu.Name), "."),
-			Value: snmpPDUStringValue(pdu),
-		})
-		return nil
+	if client == nil {
+		return nil, false, errors.New("nil SNMP client")
 	}
 
-	var err error
-	if client.Version == gosnmp.Version1 {
-		err = client.Walk(rootOID, walkFn)
-	} else {
-		err = client.BulkWalk(rootOID, walkFn)
+	root := strings.TrimPrefix(strings.TrimSpace(rootOID), ".")
+	if root == "" {
+		return nil, false, errors.New("empty SNMP root OID")
 	}
-	if errors.Is(err, errHardwareWalkLimitReached) {
-		return entries, true, nil
+	rootPrefix := root + "."
+	reqOID := "." + root
+	maxReps := client.MaxRepetitions
+	if maxReps == 0 {
+		maxReps = defaultHardwareWalkMaxRepetitions
 	}
-	if err != nil {
-		return nil, false, err
+
+	entries := make([]SNMPWalkEntry, 0, 64)
+	prevOID := root
+
+	for {
+		var (
+			pkt *gosnmp.SnmpPacket
+			err error
+		)
+		if client.Version == gosnmp.Version1 {
+			pkt, err = client.GetNext([]string{reqOID})
+		} else {
+			pkt, err = client.GetBulk([]string{reqOID}, 0, maxReps)
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if pkt == nil {
+			return nil, false, fmt.Errorf("nil SNMP response walking %s", root)
+		}
+		if pkt.Error != gosnmp.NoError {
+			if client.Version == gosnmp.Version1 && pkt.Error == gosnmp.NoSuchName {
+				return entries, false, nil
+			}
+			return nil, false, fmt.Errorf("SNMP protocol error walking %s: %s", root, pkt.Error.String())
+		}
+		if len(pkt.Variables) == 0 {
+			return entries, false, nil
+		}
+
+		for _, pdu := range pkt.Variables {
+			if pdu.Type == gosnmp.EndOfMibView || pdu.Type == gosnmp.NoSuchObject || pdu.Type == gosnmp.NoSuchInstance {
+				return entries, false, nil
+			}
+
+			name := strings.TrimPrefix(strings.TrimSpace(pdu.Name), ".")
+			if name != root && !strings.HasPrefix(name, rootPrefix) {
+				return entries, false, nil
+			}
+			if !oidStrictlyGreater(name, prevOID) {
+				return nil, false, fmt.Errorf("non-increasing OID %s after %s walking %s", name, prevOID, root)
+			}
+			if len(entries) >= maxHardwareWalkEntries {
+				return entries, true, nil
+			}
+
+			entries = append(entries, SNMPWalkEntry{
+				OID:   name,
+				Value: snmpPDUStringValue(pdu),
+			})
+			prevOID = name
+			reqOID = "." + name
+		}
 	}
-	return entries, false, nil
+}
+
+func oidStrictlyGreater(a, b string) bool {
+	for a != "" || b != "" {
+		aPart, aRest, _ := strings.Cut(a, ".")
+		bPart, bRest, _ := strings.Cut(b, ".")
+		if aPart == "" {
+			return false
+		}
+		if bPart == "" {
+			return true
+		}
+		ai, aErr := strconv.ParseUint(aPart, 10, 64)
+		bi, bErr := strconv.ParseUint(bPart, 10, 64)
+		if aErr != nil || bErr != nil {
+			if aPart != bPart {
+				return aPart > bPart
+			}
+		} else if ai != bi {
+			return ai > bi
+		}
+		a, b = aRest, bRest
+	}
+	return false
 }
 
 func snmpPDUStringValue(pdu gosnmp.SnmpPDU) string {
