@@ -20,7 +20,7 @@
 
 ## 5. Syslog & Trap Config-Change Detection via Zen Rules
 - [ ] 5.1 Author and seed the managed `ncm-config-change-detection` Zen rule pack (`priv/zen/rules/ncm_config_change_*.json` + `ZenRuleSeeder`) covering Cisco IOS/IOS-XE, Cisco NX-OS, Arista EOS, Juniper Junos, Nokia SR Linux, MikroTik RouterOS, and SNMP config-change traps (`ciscoConfigManEvent`), stamping `event_name: "ncm.config.change_detected"` and `attributes.ncm.*` (including extracted `actor` and `actor_source_ip`).
-- [ ] 5.2 Add non-blocking O(1) `attributes.ncm.change_detected` tap in `EventWriter.Processors.Logs` publishing matched device signals to JetStream `ncm.change_detected.v1`.
+- [ ] 5.2 Add non-blocking O(1) `attributes.ncm.change_detected` tap in `rust/telemetry-writer/src/transforms/logs/` (`json_zen.rs` + `rules_promo.rs`) publishing matched signals via `outputs.state_inputs` onto JetStream `ncm.change_detected.v1` (with Core resolving `source_ip`/`hostname` to `device_uid` when not already stamped).
 - [ ] 5.3 Implement `Ncm.ChangeDetectionConsumer` and `ncm_pending_change_triggers` coalescing (`debounce_seconds` default 600s, `max_wait_seconds` default 1800s, self-trigger suppression, and global rate cap) with end-to-end Zen -> JetStream -> debounce -> snapshot tests.
 
 ## 6. Canned OCSF Diagnostics & BM25 User Diagnostics
