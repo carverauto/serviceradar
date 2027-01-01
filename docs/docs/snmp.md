@@ -314,8 +314,12 @@ select templates that match the tables your devices expose.
 - **Hardware Entity Inventory** walks ENTITY-MIB for chassis and module
   inventory. **Environmental & Optical Sensors** reads ENTITY-SENSOR-MIB.
 - **Host Resources (CPU & Storage)** polls HOST-RESOURCES-MIB.
-- Vendor options include Cisco **Optical DOM & Entity Sensors**, Juniper
-  **Optical Transceiver DOM** and Arista **Hardware Utilization & TCAM**.
+- Cisco **Optical DOM & Entity Sensors** reads sensor values, operational
+  status and any warning and alarm thresholds the device reports.
+- Juniper **Optical Transceiver DOM** polls RX and TX power, laser bias
+  current, temperature and voltage. For per-port RX history, query
+  `transceiver.rx_power_dbm` grouped by `if_index`.
+- Arista **Hardware Utilization & TCAM** tracks forwarding resource usage.
 
 **Synology DSM**
 

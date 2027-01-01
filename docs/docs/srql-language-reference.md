@@ -684,6 +684,8 @@ in:device_hardware_resources sort:utilization_pct:desc limit:10
 
 The first query finds receivers [near or below their lower threshold](./device-configuration.md#optical-and-hardware-health).
 Filtering on `rx_margin_db` alone can match either the upper or lower limit.
+When sorting by optical readings or margins, sensor values or resource
+utilization, missing values appear last in both directions.
 
 ### devices
 

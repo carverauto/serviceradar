@@ -60,8 +60,11 @@ These filters are independent of health. A port can still be healthy with
 threshold to compare.
 
 On a device, check **Details** for uptime, last reboot, open alerts,
-vulnerability counts, CPU trends and memory usage when available. The
-365-day availability heatmap carries the last known state across UTC days
+vulnerability counts, CPU trends and memory usage when available. Select a
+severity or KEV badge to filter the device's vulnerability assessments.
+Select EPSS to see the highest scores first.
+
+The 365-day availability heatmap carries the last known state across UTC days
 without transitions. Unknown time is excluded from the uptime percentage.
 Use **Health** for sensors and resource utilization such as TCAM, and
 **Inventory** for chassis, modules and field-replaceable units.
