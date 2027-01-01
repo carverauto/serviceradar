@@ -736,6 +736,11 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
     assert_eq!(temp.points[0].value, 42.5);
 
     // Verify self-telemetry encoding
+    let single_attr = |pair| {
+        let mut attrs = [("", ""); serviceradar_gnmi_collector::projection::MAX_POINT_ATTRS];
+        attrs[0] = pair;
+        attrs
+    };
     let mut self_mask = [false; MetricId::COUNT];
     self_mask[MetricId::CollectorActiveSessions.index()] = true;
     self_mask[MetricId::CollectorPubackLatencyNs.index()] = true;
@@ -747,7 +752,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorActiveSessions,
                 value: SampleValue::Uint64(5),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("worker", "core-0")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -759,7 +764,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::CollectorPubackLatencyNs,
                 value: SampleValue::Uint64(150_000),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("worker", "core-0"), ("", ""), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("worker", "core-0")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
@@ -786,7 +791,7 @@ fn compiled_profile_projects_ai_fabric_optics_dom_on_change_and_custom_mappings(
                 metric: MetricId::TransceiverPreFecBer,
                 value: SampleValue::Double(1e-70),
                 timestamp_ns: 1_800_000_000_000_000_000,
-                attrs: [("component", "Ethernet1/1"), ("", ""), ("", ""), ("", ""), ("", "")],
+                attrs: single_attr(("component", "Ethernet1/1")),
                 attr_len: 1,
             },
             1_800_000_000_000_000_001,
