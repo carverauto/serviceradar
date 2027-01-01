@@ -148,9 +148,8 @@ defmodule ServiceRadar.Accounting.PeriodCloseWorker do
 
     with {:ok, traffic_accounts} <- active_accounts_for_day(BillingAccount, today.day, actor),
          {:ok, power_accounts} <- active_accounts_for_day(PowerBillingAccount, today.day, actor),
-         :ok <- enqueue_sweep_accounts("traffic", traffic_accounts, today, oban_opts),
-         :ok <- enqueue_sweep_accounts("power", power_accounts, today, oban_opts) do
-      :ok
+         :ok <- enqueue_sweep_accounts("traffic", traffic_accounts, today, oban_opts) do
+      enqueue_sweep_accounts("power", power_accounts, today, oban_opts)
     end
   end
 

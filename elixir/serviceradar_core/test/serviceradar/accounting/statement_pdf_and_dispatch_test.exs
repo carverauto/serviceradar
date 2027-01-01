@@ -330,7 +330,6 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     total_phase = Enum.find(overview.output_phases, &(&1.phase == "total"))
     assert total_phase.energy_kwh == 120.0
 
-    # Backend query selects scale, applies counter-only scaling, propagates errors, and uses canonical telemetry_class only
     assert {:ok, sr_overview} =
              PowerService.device_power_overview("ups-1.example.net",
                backend: :starrocks,
@@ -431,8 +430,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
   test "BillingAccount and PowerBillingAccount enforce billing_day within 1..28" do
     for bad_day <- [0, 29, 31, -1] do
       traffic_cs =
-        BillingAccount
-        |> Ash.Changeset.for_create(:create, %{
+        Ash.Changeset.for_create(BillingAccount, :create, %{
           name: "Traffic-Day-#{bad_day}",
           customer_name: "Example Transit",
           billing_day: bad_day
@@ -441,8 +439,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
       refute traffic_cs.valid?
 
       power_cs =
-        PowerBillingAccount
-        |> Ash.Changeset.for_create(:create, %{
+        Ash.Changeset.for_create(PowerBillingAccount, :create, %{
           name: "Power-Day-#{bad_day}",
           customer_name: "Example Colo",
           scope_ref: "DC1-A1",
@@ -453,8 +450,7 @@ defmodule ServiceRadar.Accounting.StatementPdfAndDispatchTest do
     end
 
     valid_power_cs =
-      PowerBillingAccount
-      |> Ash.Changeset.for_create(:create, %{
+      Ash.Changeset.for_create(PowerBillingAccount, :create, %{
         name: "Power-Day-28",
         customer_name: "Example Colo",
         scope_ref: "DC1-A1",

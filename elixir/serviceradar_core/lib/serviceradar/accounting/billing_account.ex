@@ -121,6 +121,7 @@ defmodule ServiceRadar.Accounting.BillingAccount do
       public? true
       constraints min: 1, max: 28
     end
+
     attribute :recipient_emails, {:array, :string}, allow_nil?: false, default: [], public?: true
     attribute :auto_email_on_close, :boolean, allow_nil?: false, default: false, public?: true
     attribute :notes, :string, public?: true

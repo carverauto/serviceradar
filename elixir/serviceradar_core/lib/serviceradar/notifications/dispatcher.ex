@@ -2503,7 +2503,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
         table = Env.table("timeseries_metrics")
 
         metric_pred =
-          if indexed_metric? or (is_nil(series_key) and is_nil(interface_uid) and is_nil(if_index)) do
+          if indexed_metric? or
+               (is_nil(series_key) and is_nil(interface_uid) and is_nil(if_index)) do
             "metric_name = '#{met}'"
           else
             "(metric_name = '#{met}' OR split_part(metric_name, '::', 1) = '#{met}')"
@@ -2567,8 +2568,8 @@ defmodule ServiceRadar.Notifications.Dispatcher do
                " AND tags->>'interface_uid' = $5", [interface_uid]}
 
             is_integer(if_index) ->
-              {"(metric_name = $2 OR split_part(metric_name, '::', 1) = $2)", " AND if_index = $5",
-               [if_index]}
+              {"(metric_name = $2 OR split_part(metric_name, '::', 1) = $2)",
+               " AND if_index = $5", [if_index]}
 
             true ->
               {"metric_name = $2", "", []}

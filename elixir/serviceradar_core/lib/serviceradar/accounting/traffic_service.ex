@@ -916,14 +916,15 @@ defmodule ServiceRadar.Accounting.TrafficService do
 
   @doc "Validates that a billing period window is positive, aligned to 5-minute UTC boundaries, and completed (`period_end <= now`)."
   @spec validate_finalizable_window(DateTime.t(), DateTime.t(), DateTime.t()) ::
-          :ok | {:error, :invalid_period_window | :unaligned_period_window | :future_period_window}
+          :ok
+          | {:error, :invalid_period_window | :unaligned_period_window | :future_period_window}
   def validate_finalizable_window(
         %DateTime{} = start_dt,
         %DateTime{} = end_dt,
         %DateTime{} = now \\ DateTime.utc_now()
       ) do
     with :ok <- validate_aligned_window(start_dt, end_dt) do
-      if DateTime.compare(end_dt, now) == :gt do
+      if DateTime.after?(end_dt, now) do
         {:error, :future_period_window}
       else
         :ok

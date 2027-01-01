@@ -417,7 +417,10 @@ defmodule ServiceRadar.Accounting.PercentileCalculatorTest do
       assert sr_sql =~ "previous_reset_anchor"
       assert sr_sql =~ "TIMESTAMPDIFF(MILLISECOND, previous_timestamp, `timestamp`) / 1000.0"
       assert sr_sql =~ "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '') = 'eth2'"
-      assert sr_sql =~ "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '') IS NULL AND if_index = 7"
+
+      assert sr_sql =~
+               "NULLIF(TRIM(get_json_string(tags, '$.interface_uid')), '') IS NULL AND if_index = 7"
+
       refute sr_sql =~ "if_index = 0"
       refute sr_sql =~ "AVG(in_bps)"
       refute sr_sql =~ "percentile_cont"

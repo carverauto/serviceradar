@@ -89,9 +89,9 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
     |> insert_counter_row("rtr-1.example.net", 7, "eth9", "ifHCInOctets::ifindex:7", 1_000.0)
 
     Enum.reduce(0..19, {1_000.0, 1_000.0, 1_000.0, 1_000.0, 1_000.0, 1_000.0}, fn b,
-                                                                                 {c1_in, c1_out,
-                                                                                  c2_in, c2_out,
-                                                                                  c9, crepl} ->
+                                                                                  {c1_in, c1_out,
+                                                                                   c2_in, c2_out,
+                                                                                   c9, crepl} ->
       {d1_in_per_min, d1_out_per_min, d2_in, d2_out} =
         cond do
           b == 19 -> {45_000_000_000.0, 7_500_000_000.0, 150_000_000_000.0, 18_750_000_000.0}
@@ -479,10 +479,7 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
     assert total_out.energy_kwh == 120.0
     assert total_out.power_kw == 12.0
 
-    # Hourly cumulative energy meter + predecessor before period_start + single 12 kW active-power poll in bucket 0:
-    # Energy counter rises 10 kWh across 1 hour (23:30 -> 00:30, 5 kWh inside window; 00:30 -> 01:00, 5 kWh over 30m = 10 kW)
-    # Wait: keep it super clean: 23:00 (100 kWh) -> 00:00 (110 kWh) -> 01:00 (120 kWh) = 10 kWh over 12 buckets (10 kW each).
-    # Bucket 0 has one 12 kW active-power poll (1.0 kWh); buckets 1..11 use energy fallback (11 * 10/12 kWh at 10 kW).
+    # The hourly meter rises by 10 kWh. Its 10 kW average fills buckets without an active power reading.
     {:ok, energy_account} =
       PowerService.create_billing_account(
         %{
@@ -563,7 +560,7 @@ defmodule ServiceRadar.Accounting.AccountingPersistenceDBTest do
                enqueue_auto_email: false
              )
 
-    # Bucket 0: 12 kW -> 1.0 kWh; Buckets 1..11: 10 kW -> 11 * (10/12) = 9.1667 kWh => total 10.1667 kWh, peak 12.0 kW (NOT 120 kW and NOT 1.0 kWh!)
+    # The first bucket contributes 1 kWh and the remaining eleven contribute 10/12 kWh each.
     assert energy_period.observed_bucket_count == 12
     assert Decimal.equal?(energy_period.peak_kw, Decimal.from_float(12.0))
     assert_in_delta Decimal.to_float(energy_period.total_kwh), 10.1667, 0.001
