@@ -225,6 +225,14 @@ config :serviceradar,
        :nats_static_users_file,
        System.get_env("SERVICERADAR_NATS_STATIC_USERS_FILE")
 
+case System.get_env("SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE") do
+  path when is_binary(path) and path != "" ->
+    config :serviceradar, :collector_attestation_policy_file, path
+
+  _ ->
+    :ok
+end
+
 # The chart's runtime certificate rotation record (runtime-cert-rotation.json in
 # the runtime certificate Secret). Unset, or a missing file, records nothing.
 config :serviceradar,

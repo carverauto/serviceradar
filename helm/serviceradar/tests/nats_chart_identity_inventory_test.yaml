@@ -5,6 +5,8 @@ templates:
   - templates/cert-generator-job.yaml
 release:
   namespace: sr-inventory
+set:
+  collectors.enrollment.mode: legacy_static
 tests:
   # The generator writes every chart identity's certificate, so core can be
   # given all of them. No private key is among them.

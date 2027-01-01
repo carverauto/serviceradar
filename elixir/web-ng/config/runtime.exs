@@ -222,11 +222,43 @@ case System.get_env("SERVICERADAR_HOSTED_RUNTIME_CONTRACT_VERSION") do
     end
 end
 
+config :serviceradar_web_ng, :collector_enrollment_listener,
+  enabled:
+    "SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_ENABLED"
+    |> System.get_env("false")
+    |> String.trim()
+    |> String.downcase()
+    |> Kernel.in(["1", "true", "yes", "on"]),
+  port: parse_int_env.("SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_PORT", 4004),
+  cert_file:
+    System.get_env(
+      "SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_CERT_FILE",
+      "/etc/serviceradar/certs/web.pem"
+    ),
+  key_file:
+    System.get_env(
+      "SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_KEY_FILE",
+      "/etc/serviceradar/certs/web-key.pem"
+    ),
+  ca_file:
+    System.get_env(
+      "SERVICERADAR_COLLECTOR_ENROLLMENT_TLS_CA_FILE",
+      "/etc/serviceradar/certs/root.pem"
+    )
+
 config :serviceradar_web_ng, :nvr_publication_listener,
   enabled: System.get_env("SERVICERADAR_NVR_PUBLICATION_ENABLED", "false") == "true",
   port: parse_int_env.("SERVICERADAR_NVR_PUBLICATION_PORT", 4003),
   config_file: System.get_env("SERVICERADAR_NVR_PUBLICATION_CONFIG_FILE"),
   token_file: System.get_env("SERVICERADAR_NVR_PUBLICATION_TOKEN_FILE")
+
+case System.get_env("SERVICERADAR_COLLECTOR_ATTESTATION_POLICY_FILE") do
+  path when is_binary(path) and path != "" ->
+    config :serviceradar, :collector_attestation_policy_file, path
+
+  _ ->
+    :ok
+end
 
 # Read-purpose client credentials for NVR read listeners (timeline playback of
 # local copies). Unset: local copies are reported unavailable.

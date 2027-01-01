@@ -22,6 +22,22 @@
     {{- $ingressAllowedPorts = append $ingressAllowedPorts (dict "protocol" "TCP" "port" $syslogTcpPort) -}}
   {{- end -}}
 {{- end -}}
+{{- /* Collector pods enroll and renew certificates against web-ng's internal mTLS
+     listener on a configurable port; when the operator restricts allowedPorts,
+     admit that port alongside the explicit list. When allowedPorts is empty,
+     every port is already permitted and appending one would close the rest. */ -}}
+{{- if and (eq "true" (include "serviceradar.collectorEnrollmentEnabled" .)) (gt (len $ingressAllowedPorts) 0) -}}
+  {{- $collectorEnrollPort := include "serviceradar.collectorEnrollmentTlsPort" . | int -}}
+  {{- $collectorEnrollListed := false -}}
+  {{- range $port := $ingressAllowedPorts -}}
+    {{- if and (eq (default "TCP" $port.protocol) "TCP") (eq (int $port.port) $collectorEnrollPort) -}}
+      {{- $collectorEnrollListed = true -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if not $collectorEnrollListed -}}
+    {{- $ingressAllowedPorts = append $ingressAllowedPorts (dict "protocol" "TCP" "port" $collectorEnrollPort) -}}
+  {{- end -}}
+{{- end -}}
 {{- $ingressErlangDist := default (dict) $ingress.erts -}}
 {{- $ingressErlangDistEnabled := include "serviceradar.boolDefaultTrue" (list $ingressErlangDist "enabled") | eq "true" -}}
 {{- $ingressErlangDistSelector := default (dict "matchLabels" (dict "app.kubernetes.io/part-of" "serviceradar")) $ingressErlangDist.podSelector -}}

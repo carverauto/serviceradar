@@ -8,6 +8,7 @@ release:
 set:
   gobgp.enabled: true
   networkPolicy.enabled: true
+  collectors.enrollment.mode: legacy_static
 tests:
   - it: rejects a BGP listener on the unpublished default API port
     template: templates/gobgp.yaml
