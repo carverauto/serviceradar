@@ -20,7 +20,12 @@ credential rule. Core configures the add-on through the agent.
 Grant `ncm.configs.view` only to operators trusted with device secrets.
 Backups retain those secrets verbatim, so searches and diffs can expose them.
 To request a capture, grant `ncm.diagnostics.run` and select **Backup Now** on
-the device's Configs page. Command scripts require `ncm.scripts.execute`.
+the device's Configs page.
+
+Command scripts require `ncm.scripts.execute`. When rollback on failure is
+enabled, operators also need `ncm.configs.restore` to save the script or to
+launch, pause, resume, or cancel its rollout. Approving a pending rollout
+requires `ncm.configs.restore`.
 
 ## Restore limits
 
