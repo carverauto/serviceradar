@@ -40,7 +40,7 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
 
               {:error, reason} ->
                 Logger.warning("NCM profile scheduled run failed",
-                  profile: profile.name,
+                  profile_name: profile.name,
                   reason: inspect(reason)
                 )
 

@@ -401,7 +401,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator do
               Logger.warning("NCM target dispatch failed",
                 target_id: target.id,
                 phase: target.state,
-                phase_attempt: next_phase_attempt,
+                attempt: next_phase_attempt,
                 reason: inspect(reason)
               )
 

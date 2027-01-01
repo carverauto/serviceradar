@@ -16,6 +16,7 @@ require (
 	github.com/charmbracelet/lipgloss v1.1.1
 	github.com/cilium/ebpf v0.22.0
 	github.com/erikvarga/go-rpmdb v0.0.0-20261001143808-1a11b79cbdd3
+	github.com/google/chasm/go v0.1.1
 	github.com/google/osv-scalibr v0.5.4
 	github.com/google/uuid v1.6.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
@@ -121,7 +122,6 @@ require (
 	github.com/go-restruct/restruct v1.2.0-alpha // indirect
 	github.com/gobwas/glob v1.0.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
-	github.com/google/chasm/go v0.1.1
 	github.com/google/gnostic-models v0.7.1 // indirect
 	github.com/google/go-tpm v0.9.8 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.34.0 // indirect

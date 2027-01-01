@@ -217,8 +217,8 @@ defmodule ServiceRadar.Repo.Migrations.ExpandNetworkConfigNcm do
       version_action_name text NOT NULL,
       version_source_id uuid NOT NULL REFERENCES #{schema}.ncm_executions(id) ON DELETE CASCADE,
       changes           jsonb NOT NULL DEFAULT '{}'::jsonb,
-      version_inserted_at timestamptz NOT NULL DEFAULT now(),
-      version_updated_at timestamptz NOT NULL DEFAULT now(),
+      version_inserted_at timestamp(6) without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
+      version_updated_at timestamp(6) without time zone NOT NULL DEFAULT (now() AT TIME ZONE 'utc'),
       actor             jsonb,
       actor_id          text,
       request_id        text
