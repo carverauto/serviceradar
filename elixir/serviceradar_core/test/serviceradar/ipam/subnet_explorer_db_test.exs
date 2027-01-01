@@ -8,7 +8,7 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
 
   test "fleet exploration normalizes and deduplicates prefixes before pagination, uses latest interface revisions, and deduplicates observed hosts" do
     now = DateTime.utc_now()
-    older = DateTime.add(now, -3_600, :second)
+    older = DateTime.shift(now, hour: -1)
     dev_a = "sr:subnet-db-a-#{System.unique_integer([:positive])}"
     dev_b = "sr:subnet-db-b-#{System.unique_integer([:positive])}"
 

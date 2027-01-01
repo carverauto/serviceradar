@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   import Phoenix.LiveViewTest
   import Plug.Conn
 
+  alias Phoenix.LiveView.Lifecycle
   alias Phoenix.LiveView.Socket
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.SubnetExplorerController
@@ -12,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceTable
   alias ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components
   alias ServiceRadarWebNGWeb.SRQL.Catalog
+  alias ServiceRadarWebNGWeb.SubnetExplorerLive.Index
 
   defmodule FakeDeviceL2Queries do
     @moduledoc false
@@ -219,7 +221,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
       DeviceMountAssigns.assign_defaults(
         %Socket{
           assigns: %{__changed__: %{}, current_scope: scope},
-          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+          private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
         },
         default_limit: 50,
         flows_limit: 50,
@@ -336,7 +338,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     }
 
     {:noreply, patched} =
-      ServiceRadarWebNGWeb.SubnetExplorerLive.Index.handle_event("paginate", %{"page" => "2"}, socket)
+      Index.handle_event("paginate", %{"page" => "2"}, socket)
 
     assert {:live, :patch, %{to: to}} = patched.redirected
     uri = URI.parse(to)
@@ -348,10 +350,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
         __changed__: %{},
         current_scope: %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
       },
-      private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+      private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
     }
 
-    {:ok, mounted_l2} = ServiceRadarWebNGWeb.SubnetExplorerLive.Index.mount(%{}, %{}, l2_only_socket)
+    {:ok, mounted_l2} = Index.mount(%{}, %{}, l2_only_socket)
     assert mounted_l2.assigns.authorized?
     refute mounted_l2.assigns.can_view_routing?
 
@@ -363,10 +365,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
           permissions: MapSet.new(["devices.view", "observability.events.view"])
         }
       },
-      private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}}
+      private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
     }
 
-    {:ok, mounted_routing} = ServiceRadarWebNGWeb.SubnetExplorerLive.Index.mount(%{}, %{}, routing_socket)
+    {:ok, mounted_routing} = Index.mount(%{}, %{}, routing_socket)
     assert mounted_routing.assigns.authorized?
     assert mounted_routing.assigns.can_view_routing?
   end

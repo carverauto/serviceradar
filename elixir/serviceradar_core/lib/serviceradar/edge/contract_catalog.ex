@@ -43,6 +43,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
   alias ServiceRadar.Edge.Projectors.WasmPluginResult
   alias ServiceRadar.Edge.Projectors.WorkloadIdentity
   alias ServiceRadar.Edge.RecoveryProjectionCost
+  alias Serviceradar.Edge.V1.AddonRecordV1
 
   @type ref :: {String.t(), pos_integer()}
   @type projection_mode :: :current_state_only | :mixed | :time_series_only
@@ -158,7 +159,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
       # One add-on record per edge record. The write bound is the edge record ceiling
       # (512 KiB), above the largest record: a 256 KiB payload plus the add-on's identity.
       ref: {"serviceradar.addon.record", 1},
-      payload: Serviceradar.Edge.V1.AddonRecordV1,
+      payload: AddonRecordV1,
       projection_revision: 1,
       authority: :standing_grant,
       projector: AddonRecord,
@@ -208,7 +209,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     },
     %{
       ref: {"serviceradar.mapper.l2_inventory.snapshot", 1},
-      payload: Serviceradar.Edge.V1.AddonRecordV1,
+      payload: AddonRecordV1,
       projection_revision: 1,
       authority: :standing_grant,
       projector: MapperL2Inventory,
@@ -218,7 +219,7 @@ defmodule ServiceRadar.Edge.ContractCatalog do
     },
     %{
       ref: {"serviceradar.mapper.routing.snapshot", 1},
-      payload: Serviceradar.Edge.V1.AddonRecordV1,
+      payload: AddonRecordV1,
       projection_revision: 1,
       authority: :standing_grant,
       projector: MapperRoutingSnapshot,

@@ -65,7 +65,7 @@ func validateMapperSnapshotEnvelope(rec *edgev1.AddonRecordV1, expectedKind stri
 	}
 	var hdr mapperSnapshotHeader
 	if err := json.Unmarshal(rec.GetPayload(), &hdr); err != nil {
-		return fmt.Errorf("%w: snapshot payload is not valid JSON: %v", ErrDiscoveryBatch, err)
+		return fmt.Errorf("%w: snapshot payload is not valid JSON: %w", ErrDiscoveryBatch, err)
 	}
 	if strings.TrimSpace(hdr.DeviceUID) == "" {
 		return fmt.Errorf("%w: snapshot payload missing device_uid", ErrDiscoveryBatch)

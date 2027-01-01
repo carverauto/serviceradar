@@ -1009,7 +1009,7 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
 
       prior =
         for i <- 1..287 do
-          DateTime.add(now, -i * 300, :second)
+          DateTime.shift(now, minute: -i * 5)
         end
 
       payload = %{
@@ -1062,15 +1062,44 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         send(parent, {:bfd_sql, sql, params})
 
         cond do
-          sql =~ "FROM platform.routing_bfd_sessions s" and sql =~ "LEFT JOIN platform.ocsf_devices" ->
+          sql =~ "FROM platform.routing_bfd_sessions s" and
+              sql =~ "LEFT JOIN platform.ocsf_devices" ->
             {:ok, %{rows: [["EOS", 1, 0, 1, 1, 5, 14]]}}
 
           sql =~ "GROUP BY 1, 2, 3, 4" ->
             {:ok,
              %{
                rows: [
-                 ["sr:edge-1", "default", "192.0.2.2", "Ethernet1/1", 2, 4, 5, 10, 20, 14, 100, 40, 22],
-                 ["sr:edge-2", "default", "192.0.2.9", "Ethernet1/2", 60, 0, 0, 1440, 0, 0, 10_000, 0, 0]
+                 [
+                   "sr:edge-1",
+                   "default",
+                   "192.0.2.2",
+                   "Ethernet1/1",
+                   2,
+                   4,
+                   5,
+                   10,
+                   20,
+                   14,
+                   100,
+                   40,
+                   22
+                 ],
+                 [
+                   "sr:edge-2",
+                   "default",
+                   "192.0.2.9",
+                   "Ethernet1/2",
+                   60,
+                   0,
+                   0,
+                   1440,
+                   0,
+                   0,
+                   10_000,
+                   0,
+                   0
+                 ]
                ]
              }}
 
@@ -1090,7 +1119,14 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         )
 
       assert summary.totals.flapping == 1
-      assert Enum.find(summary.periods, &(&1.period == "1h")) == %{period: "1h", up: 2, down: 4, flaps: 5}
+
+      assert Enum.find(summary.periods, &(&1.period == "1h")) == %{
+               period: "1h",
+               up: 2,
+               down: 4,
+               flaps: 5
+             }
+
       assert_receive {:bfd_sql, os_sql, ["sr:edge-1", true]}
       assert os_sql =~ "s.device_uid = $1"
       assert os_sql =~ "s.is_flapping = $2"
@@ -1098,10 +1134,17 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
       assert period_sql =~ "EXISTS"
 
       sessions = [
-        %{device_uid: "sr:edge-1", vrf: "default", remote_ip: "192.0.2.2", interface_name: "Ethernet1/1"}
+        %{
+          device_uid: "sr:edge-1",
+          vrf: "default",
+          remote_ip: "192.0.2.2",
+          interface_name: "Ethernet1/1"
+        }
       ]
 
-      cnpg_timelines = Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+      cnpg_timelines =
+        Queries.bfd_session_timelines(sessions, repo: FakeRepo, telemetry_backend: :cnpg)
+
       key = {"sr:edge-1", "default", "192.0.2.2", "Ethernet1/1"}
 
       assert Map.fetch!(cnpg_timelines, key) == [
@@ -1120,7 +1163,21 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
             {:ok,
              %{
                rows: [
-                 ["sr:edge-1", "default", "192.0.2.2", "Ethernet1/1", 3, 1, 2, 12, 8, 6, 80, 12, 9]
+                 [
+                   "sr:edge-1",
+                   "default",
+                   "192.0.2.2",
+                   "Ethernet1/1",
+                   3,
+                   1,
+                   2,
+                   12,
+                   8,
+                   6,
+                   80,
+                   12,
+                   9
+                 ]
                ]
              }}
           end

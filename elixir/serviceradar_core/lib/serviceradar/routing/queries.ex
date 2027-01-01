@@ -332,7 +332,12 @@ defmodule ServiceRadar.Routing.Queries do
        ]) do
     [
       %{period: "1h", up: to_count(up_1h), down: to_count(down_1h), flaps: to_count(flaps_1h)},
-      %{period: "24h", up: to_count(up_24h), down: to_count(down_24h), flaps: to_count(flaps_24h)},
+      %{
+        period: "24h",
+        up: to_count(up_24h),
+        down: to_count(down_24h),
+        flaps: to_count(flaps_24h)
+      },
       %{period: "7d", up: to_count(up_7d), down: to_count(down_7d), flaps: to_count(flaps_7d)}
     ]
   end

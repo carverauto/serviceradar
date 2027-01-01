@@ -210,7 +210,8 @@ defmodule ServiceRadar.IPAM.SubnetExplorerTest do
     Process.put(:fake_subnet_query_fn, fn sql, _params ->
       cond do
         sql =~ "WITH latest_revisions" ->
-          {:ok, %{columns: ["cidr"], rows: [["192.0.2.10/24"], ["192.0.2.20/24"], ["198.51.100.5/30"]]}}
+          {:ok,
+           %{columns: ["cidr"], rows: [["192.0.2.10/24"], ["192.0.2.20/24"], ["198.51.100.5/30"]]}}
 
         sql =~ "FROM latest_interfaces" and sql =~ "AS ip_address" ->
           {:ok,
