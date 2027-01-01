@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -705,12 +706,16 @@ func TestHandleEmptyTargetList(t *testing.T) {
 }
 
 func TestGenerateDiscoveryID(t *testing.T) {
-	// Test that generated IDs are unique
+	// Test that generated IDs are unique RFC 9562 UUIDv7 values.
 	id1 := generateDiscoveryID()
 	id2 := generateDiscoveryID()
 
-	assert.NotEmpty(t, id1)
-	assert.NotEmpty(t, id2)
+	parsed1, err := uuid.Parse(id1)
+	require.NoError(t, err)
+	parsed2, err := uuid.Parse(id2)
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Version(7), parsed1.Version())
+	assert.Equal(t, uuid.Version(7), parsed2.Version())
 	assert.NotEqual(t, id1, id2)
 }
 

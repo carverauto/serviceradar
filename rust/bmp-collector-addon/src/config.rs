@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
 pub const ADDON_ID: &str = "bmp-collector";
-pub const ADDON_VERSION: &str = "0.1.0";
+pub const ADDON_VERSION: &str = "0.1.1";
 pub const ADDON_CAPABILITY: &str = "bmp-collector:v1";
 
 /// Operator configuration matching `addons/bmp-collector/config.schema.json`.

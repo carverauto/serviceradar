@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	addonpb "github.com/carverauto/serviceradar/proto/agent/addon/v1"
 )
 
@@ -58,6 +60,10 @@ func feedOne(d *pluginConditionDebouncer, assignment string, record *addonpb.Tel
 func TestConditionDebouncerTransitionEmitsOnceThenSilent(t *testing.T) {
 	clock := time.Unix(0, 0)
 	d := newPluginConditionDebouncer(func() time.Time { return clock })
+	id, err := uuid.Parse(d.newID())
+	if err != nil || id.Version() != uuid.Version(7) {
+		t.Fatalf("condition debouncer newID must mint UUIDv7, got err=%v version=%v", err, id.Version())
+	}
 
 	const key = "proxmox:guest_memory:cluster:vm:100"
 

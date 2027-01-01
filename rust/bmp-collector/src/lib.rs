@@ -245,7 +245,7 @@ where
     R: AsyncRead + Unpin,
     S: BmpEventSender + Clone + 'static,
 {
-    let connection_id = Arc::new(uuid::Uuid::new_v4().to_string());
+    let connection_id = Arc::new(uuid::Uuid::now_v7().to_string());
     let mut session = Session::new();
     let mut initiated = false;
     let mut terminated = false;

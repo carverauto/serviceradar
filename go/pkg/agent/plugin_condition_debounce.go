@@ -293,13 +293,22 @@ type pluginConditionDebouncer struct {
 	scopes map[string]map[string]*scopedConditionEntry
 }
 
+// newUUIDv7String returns an RFC 9562 UUIDv7 string, falling back to UUIDv4
+// if v7 generation fails.
+func newUUIDv7String() string {
+	if id, err := uuid.NewV7(); err == nil {
+		return id.String()
+	}
+	return uuid.NewString()
+}
+
 func newPluginConditionDebouncer(now func() time.Time) *pluginConditionDebouncer {
 	if now == nil {
 		now = time.Now
 	}
 	return &pluginConditionDebouncer{
 		now:    now,
-		newID:  uuid.NewString,
+		newID:  newUUIDv7String,
 		state:  make(map[string]conditionEntry),
 		scopes: make(map[string]map[string]*scopedConditionEntry),
 	}
