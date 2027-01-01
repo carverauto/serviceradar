@@ -9,6 +9,12 @@ else
   PKG_DIR="$SCRIPT_DIR"
 fi
 
+for runtime in "$@"; do
+  if [[ "$runtime" == */node ]]; then
+    export PATH="$PWD/${runtime%/*}:$PATH"
+  fi
+done
+
 if ! command -v node >/dev/null 2>&1; then
   for dir in "$HOME"/.nvm/versions/node/*/bin /usr/local/bin /opt/homebrew/bin; do
     if [[ -x "$dir/node" ]]; then

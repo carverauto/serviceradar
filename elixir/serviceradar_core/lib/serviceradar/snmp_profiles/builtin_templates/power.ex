@@ -210,20 +210,20 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             scale: 0.01,
             delta: false
           }),
-          %{
-            oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.5.1",
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.5",
             name: "rPDU2DeviceStatusPowerWatts",
             data_type: "gauge",
             scale: 1.0,
             delta: false
-          },
-          %{
-            oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.9.1",
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.318.1.1.26.4.3.1.9",
             name: "rPDU2DeviceStatusEnergyKWh",
             data_type: "counter",
             scale: 0.1,
             delta: true
-          }
+          })
         ]
       },
       %{
@@ -342,20 +342,20 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates.Power do
             scale: 1.0,
             delta: false
           },
-          %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.5.1",
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.5",
             name: "lgpPwrRectifierState",
             data_type: "gauge",
             scale: 1.0,
             delta: false
-          },
-          %{
-            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.6.1",
+          }),
+          walk(%{
+            oid: ".1.3.6.1.4.1.476.1.42.3.5.2.2.1.6",
             name: "lgpPwrDcBusVoltage",
             data_type: "gauge",
             scale: 0.1,
             delta: false
-          },
+          }),
           %{
             oid: ".1.3.6.1.4.1.476.1.42.3.5.3.1.1.0",
             name: "lgpPwrInverterState",
