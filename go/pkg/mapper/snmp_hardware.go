@@ -30,6 +30,8 @@ import (
 
 const (
 	sensorStatusUnknown = "unknown"
+	sensorStatusAlert   = "alert"
+	sensorStatusWarning = "warning"
 	sensorClassFan      = "fan"
 	sensorClassPower    = "power"
 )
@@ -355,6 +357,187 @@ func ParseEntityPhysicalTable(entries []SNMPWalkEntry) map[string]HardwareEntity
 	return out
 }
 
+type rawEntityThreshold struct {
+	severity   int
+	relation   int
+	rawValue   float64
+	hasValue   bool
+	evaluation int
+}
+
+type rawEntitySensor struct {
+	typeCode   int
+	scaleCode  int
+	precision  int
+	rawValue   float64
+	hasValue   bool
+	status     string
+	unit       string
+	thresholds map[string]*rawEntityThreshold
+}
+
+func ensureEntitySensor(raw map[string]*rawEntitySensor, idx string) *rawEntitySensor {
+	s, ok := raw[idx]
+	if !ok {
+		s = &rawEntitySensor{scaleCode: 9, status: sensorStatusUnknown}
+		raw[idx] = s
+	}
+	return s
+}
+
+func ensureEntityThreshold(raw map[string]*rawEntitySensor, suffix string) *rawEntityThreshold {
+	sensorIdx, thrIdx, ok := strings.Cut(suffix, ".")
+	if !ok || sensorIdx == "" || thrIdx == "" {
+		return nil
+	}
+	s := ensureEntitySensor(raw, sensorIdx)
+	if s.thresholds == nil {
+		s.thresholds = make(map[string]*rawEntityThreshold)
+	}
+	t, exists := s.thresholds[thrIdx]
+	if !exists {
+		t = &rawEntityThreshold{}
+		s.thresholds[thrIdx] = t
+	}
+	return t
+}
+
+func applyEntitySensorEntry(raw map[string]*rawEntitySensor, oid, value string) bool {
+	switch {
+	case hasOIDPrefix(oid, OIDEntPhySensorType):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorType)).typeCode = parseIntDefault(value, 0)
+	case hasOIDPrefix(oid, OIDCiscoEntSensorType):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDCiscoEntSensorType)).typeCode = parseIntDefault(value, 0)
+	case hasOIDPrefix(oid, OIDEntPhySensorScale):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorScale)).scaleCode = parseIntDefault(value, 9)
+	case hasOIDPrefix(oid, OIDCiscoEntSensorScale):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDCiscoEntSensorScale)).scaleCode = parseIntDefault(value, 9)
+	case hasOIDPrefix(oid, OIDEntPhySensorPrecision):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorPrecision)).precision = parseIntDefault(value, 0)
+	case hasOIDPrefix(oid, OIDCiscoEntSensorPrecision):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDCiscoEntSensorPrecision)).precision = parseIntDefault(value, 0)
+	case hasOIDPrefix(oid, OIDEntPhySensorValue):
+		setRawSensorValue(ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorValue)), value)
+	case hasOIDPrefix(oid, OIDCiscoEntSensorValue):
+		setRawSensorValue(ensureEntitySensor(raw, oidSuffix(oid, OIDCiscoEntSensorValue)), value)
+	case hasOIDPrefix(oid, OIDEntPhySensorOperStatus):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorOperStatus)).status = sensorStatusFromCode(parseIntDefault(value, 0))
+	case hasOIDPrefix(oid, OIDCiscoEntSensorStatus):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDCiscoEntSensorStatus)).status = sensorStatusFromCode(parseIntDefault(value, 0))
+	case hasOIDPrefix(oid, OIDEntPhySensorUnitsDisplay):
+		ensureEntitySensor(raw, oidSuffix(oid, OIDEntPhySensorUnitsDisplay)).unit = strings.TrimSpace(value)
+	default:
+		return false
+	}
+	return true
+}
+
+func setRawSensorValue(s *rawEntitySensor, value string) {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+		s.rawValue = v
+		s.hasValue = true
+	}
+}
+
+func applyEntityThresholdEntry(raw map[string]*rawEntitySensor, oid, value string) {
+	switch {
+	case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdSeverity):
+		if t := ensureEntityThreshold(raw, oidSuffix(oid, OIDCiscoEntSensorThresholdSeverity)); t != nil {
+			t.severity = parseIntDefault(value, 0)
+		}
+	case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdRelation):
+		if t := ensureEntityThreshold(raw, oidSuffix(oid, OIDCiscoEntSensorThresholdRelation)); t != nil {
+			t.relation = parseIntDefault(value, 0)
+		}
+	case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdValue):
+		if t := ensureEntityThreshold(raw, oidSuffix(oid, OIDCiscoEntSensorThresholdValue)); t != nil {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
+				t.rawValue = v
+				t.hasValue = true
+			}
+		}
+	case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdEvaluation):
+		if t := ensureEntityThreshold(raw, oidSuffix(oid, OIDCiscoEntSensorThresholdEvaluation)); t != nil {
+			t.evaluation = parseIntDefault(value, 0)
+		}
+	}
+}
+
+func applyEntityThresholds(sample *HardwareSensorSample, r *rawEntitySensor) (evalAlert, evalWarn bool) {
+	for _, thr := range r.thresholds {
+		isAlarm := thr.severity == 20 || thr.severity == 30
+		isWarn := thr.severity == 10
+		if thr.evaluation == 1 {
+			evalAlert = evalAlert || isAlarm
+			evalWarn = evalWarn || (!isAlarm && isWarn)
+		}
+		if !thr.hasValue {
+			continue
+		}
+		scaled := ScaleEntitySensorValue(thr.rawValue, r.scaleCode, r.precision)
+		updateSampleThreshold(sample, thr.relation, isWarn, isAlarm, scaled)
+	}
+	return evalAlert, evalWarn
+}
+
+func updateSampleThreshold(sample *HardwareSensorSample, relation int, isWarn, isAlarm bool, scaled float64) {
+	isLow := relation == 1 || relation == 2
+	isHigh := relation == 3 || relation == 4
+	switch {
+	case isLow && isWarn:
+		if !sample.HasLowWarn || scaled > sample.LowWarn {
+			sample.LowWarn = scaled
+			sample.HasLowWarn = true
+		}
+	case isLow && isAlarm:
+		if !sample.HasLowAlarm || scaled > sample.LowAlarm {
+			sample.LowAlarm = scaled
+			sample.HasLowAlarm = true
+		}
+	case isHigh && isWarn:
+		if !sample.HasHighWarn || scaled < sample.HighWarn {
+			sample.HighWarn = scaled
+			sample.HasHighWarn = true
+		}
+	case isHigh && isAlarm:
+		if !sample.HasHighAlarm || scaled < sample.HighAlarm {
+			sample.HighAlarm = scaled
+			sample.HasHighAlarm = true
+		}
+	}
+}
+
+func buildEntitySensorSample(
+	idx string,
+	r *rawEntitySensor,
+	entities map[string]HardwareEntitySnapshot,
+	entityToIfIndex map[string]int,
+) HardwareSensorSample {
+	class, defaultUnit := sensorClassFromCode(r.typeCode)
+	unit := r.unit
+	if unit == "" {
+		unit = defaultUnit
+	}
+	name := "sensor-" + idx
+	if ent, ok := entities[idx]; ok && ent.Name != "" {
+		name = ent.Name
+	}
+	ifIdx, _ := ResolveEntityInterfaceIndex(idx, entities, entityToIfIndex)
+	sample := HardwareSensorSample{
+		SensorIndex: idx,
+		EntityIndex: idx,
+		IfIndex:     ifIdx,
+		Name:        name,
+		SensorClass: class,
+		Value:       ScaleEntitySensorValue(r.rawValue, r.scaleCode, r.precision),
+		Unit:        unit,
+		Status:      r.status,
+	}
+	evalAlert, evalWarn := applyEntityThresholds(&sample, r)
+	sample.Status = evaluateSensorStatus(sample, evalAlert, evalWarn)
+	return sample
+}
+
 // ParseEntitySensorTable converts walked ENTITY-SENSOR-MIB or Cisco entity sensor
 // entries into scaled HardwareSensorSample values correlated via entity hierarchy.
 func ParseEntitySensorTable(
@@ -362,101 +545,11 @@ func ParseEntitySensorTable(
 	entities map[string]HardwareEntitySnapshot,
 	entityToIfIndex map[string]int,
 ) []HardwareSensorSample {
-	type rawThreshold struct {
-		severity   int
-		relation   int
-		rawValue   float64
-		hasValue   bool
-		evaluation int
-	}
-	type rawSensor struct {
-		typeCode   int
-		scaleCode  int
-		precision  int
-		rawValue   float64
-		hasValue   bool
-		status     string
-		unit       string
-		thresholds map[string]*rawThreshold
-	}
-	raw := make(map[string]*rawSensor)
-	ensure := func(idx string) *rawSensor {
-		s, ok := raw[idx]
-		if !ok {
-			s = &rawSensor{scaleCode: 9, status: sensorStatusUnknown}
-			raw[idx] = s
-		}
-		return s
-	}
-	ensureThreshold := func(suffix string) *rawThreshold {
-		sensorIdx, thrIdx, ok := strings.Cut(suffix, ".")
-		if !ok || sensorIdx == "" || thrIdx == "" {
-			return nil
-		}
-		s := ensure(sensorIdx)
-		if s.thresholds == nil {
-			s.thresholds = make(map[string]*rawThreshold)
-		}
-		t, exists := s.thresholds[thrIdx]
-		if !exists {
-			t = &rawThreshold{}
-			s.thresholds[thrIdx] = t
-		}
-		return t
-	}
-
+	raw := make(map[string]*rawEntitySensor)
 	for _, e := range entries {
 		oid := strings.TrimPrefix(strings.TrimSpace(e.OID), ".")
-		switch {
-		case hasOIDPrefix(oid, OIDEntPhySensorType):
-			ensure(oidSuffix(oid, OIDEntPhySensorType)).typeCode = parseIntDefault(e.Value, 0)
-		case hasOIDPrefix(oid, OIDCiscoEntSensorType):
-			ensure(oidSuffix(oid, OIDCiscoEntSensorType)).typeCode = parseIntDefault(e.Value, 0)
-		case hasOIDPrefix(oid, OIDEntPhySensorScale):
-			ensure(oidSuffix(oid, OIDEntPhySensorScale)).scaleCode = parseIntDefault(e.Value, 9)
-		case hasOIDPrefix(oid, OIDCiscoEntSensorScale):
-			ensure(oidSuffix(oid, OIDCiscoEntSensorScale)).scaleCode = parseIntDefault(e.Value, 9)
-		case hasOIDPrefix(oid, OIDEntPhySensorPrecision):
-			ensure(oidSuffix(oid, OIDEntPhySensorPrecision)).precision = parseIntDefault(e.Value, 0)
-		case hasOIDPrefix(oid, OIDCiscoEntSensorPrecision):
-			ensure(oidSuffix(oid, OIDCiscoEntSensorPrecision)).precision = parseIntDefault(e.Value, 0)
-		case hasOIDPrefix(oid, OIDEntPhySensorValue):
-			s := ensure(oidSuffix(oid, OIDEntPhySensorValue))
-			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				s.rawValue = v
-				s.hasValue = true
-			}
-		case hasOIDPrefix(oid, OIDCiscoEntSensorValue):
-			s := ensure(oidSuffix(oid, OIDCiscoEntSensorValue))
-			if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-				s.rawValue = v
-				s.hasValue = true
-			}
-		case hasOIDPrefix(oid, OIDEntPhySensorOperStatus):
-			ensure(oidSuffix(oid, OIDEntPhySensorOperStatus)).status = sensorStatusFromCode(parseIntDefault(e.Value, 0))
-		case hasOIDPrefix(oid, OIDCiscoEntSensorStatus):
-			ensure(oidSuffix(oid, OIDCiscoEntSensorStatus)).status = sensorStatusFromCode(parseIntDefault(e.Value, 0))
-		case hasOIDPrefix(oid, OIDEntPhySensorUnitsDisplay):
-			ensure(oidSuffix(oid, OIDEntPhySensorUnitsDisplay)).unit = strings.TrimSpace(e.Value)
-		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdSeverity):
-			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdSeverity)); t != nil {
-				t.severity = parseIntDefault(e.Value, 0)
-			}
-		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdRelation):
-			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdRelation)); t != nil {
-				t.relation = parseIntDefault(e.Value, 0)
-			}
-		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdValue):
-			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdValue)); t != nil {
-				if v, err := strconv.ParseFloat(strings.TrimSpace(e.Value), 64); err == nil {
-					t.rawValue = v
-					t.hasValue = true
-				}
-			}
-		case hasOIDPrefix(oid, OIDCiscoEntSensorThresholdEvaluation):
-			if t := ensureThreshold(oidSuffix(oid, OIDCiscoEntSensorThresholdEvaluation)); t != nil {
-				t.evaluation = parseIntDefault(e.Value, 0)
-			}
+		if !applyEntitySensorEntry(raw, oid, e.Value) {
+			applyEntityThresholdEntry(raw, oid, e.Value)
 		}
 	}
 
@@ -472,84 +565,21 @@ func ParseEntitySensorTable(
 		if !r.hasValue {
 			continue
 		}
-		class, defaultUnit := sensorClassFromCode(r.typeCode)
-		unit := r.unit
-		if unit == "" {
-			unit = defaultUnit
-		}
-		name := "sensor-" + idx
-		if ent, ok := entities[idx]; ok && ent.Name != "" {
-			name = ent.Name
-		}
-		ifIdx, _ := ResolveEntityInterfaceIndex(idx, entities, entityToIfIndex)
-		val := ScaleEntitySensorValue(r.rawValue, r.scaleCode, r.precision)
-		sample := HardwareSensorSample{
-			SensorIndex: idx,
-			EntityIndex: idx,
-			IfIndex:     ifIdx,
-			Name:        name,
-			SensorClass: class,
-			Value:       val,
-			Unit:        unit,
-			Status:      r.status,
-		}
-		evalAlert := false
-		evalWarn := false
-		for _, thr := range r.thresholds {
-			isAlarm := thr.severity == 20 || thr.severity == 30
-			isWarn := thr.severity == 10
-			if thr.evaluation == 1 {
-				if isAlarm {
-					evalAlert = true
-				} else if isWarn {
-					evalWarn = true
-				}
-			}
-			if !thr.hasValue {
-				continue
-			}
-			scaled := ScaleEntitySensorValue(thr.rawValue, r.scaleCode, r.precision)
-			isLow := thr.relation == 1 || thr.relation == 2
-			isHigh := thr.relation == 3 || thr.relation == 4
-			switch {
-			case isLow && isWarn:
-				if !sample.HasLowWarn || scaled > sample.LowWarn {
-					sample.LowWarn = scaled
-					sample.HasLowWarn = true
-				}
-			case isLow && isAlarm:
-				if !sample.HasLowAlarm || scaled > sample.LowAlarm {
-					sample.LowAlarm = scaled
-					sample.HasLowAlarm = true
-				}
-			case isHigh && isWarn:
-				if !sample.HasHighWarn || scaled < sample.HighWarn {
-					sample.HighWarn = scaled
-					sample.HasHighWarn = true
-				}
-			case isHigh && isAlarm:
-				if !sample.HasHighAlarm || scaled < sample.HighAlarm {
-					sample.HighAlarm = scaled
-					sample.HasHighAlarm = true
-				}
-			}
-		}
-		sample.Status = evaluateSensorStatus(sample, evalAlert, evalWarn)
-		samples = append(samples, sample)
+		samples = append(samples, buildEntitySensorSample(idx, r, entities, entityToIfIndex))
 	}
 	return samples
 }
 
 func evaluateSensorStatus(s HardwareSensorSample, evalAlert, evalWarn bool) string {
-	if s.Status == "alert" || evalAlert ||
+	if s.Status == sensorStatusAlert || evalAlert ||
 		(s.HasHighAlarm && s.Value >= s.HighAlarm) ||
 		(s.HasLowAlarm && s.Value <= s.LowAlarm) {
-		return "alert"
+		return sensorStatusAlert
 	}
-	if s.Status == "warning" || evalWarn ||
+	if s.Status == sensorStatusWarning || evalWarn ||
 		(s.HasHighWarn && s.Value >= s.HighWarn) ||
 		(s.HasLowWarn && s.Value <= s.LowWarn) {
-		return "warning"
+		return sensorStatusWarning
 	}
 	return s.Status
 }
@@ -1271,7 +1301,7 @@ func sensorStatusFromCode(code int) string {
 	case 1:
 		return "ok"
 	case 3:
-		return "alert"
+		return sensorStatusAlert
 	default:
 		return sensorStatusUnknown
 	}
