@@ -150,11 +150,11 @@ cannot subscribe. NATS maps the MQTT topic to the JetStream subject
 Each JSON object needs a nonblank `topic` and an object for `message.data`.
 `message.source` may be absent, as in radar alarms, but must be an object when
 present. If the payload lacks a usable `timestamp`,
-EventWriter uses the JetStream publication time. It drops malformed envelopes,
+the Rust telemetry writer uses the JetStream publication time. It drops malformed envelopes,
 subjects for other vendors, and events with neither timestamp.
 
 Look for OCSF Event Log Activity records with `log_provider=axis-camera` and
-`log_name=mqtt_events`. To resolve `device.uid`, EventWriter tries the
+`log_name=mqtt_events`. To resolve `device.uid`, the Rust telemetry writer tries the
 AXIS hardware serial, MAC address, camera integration ID and active inventory
 IP address in that order. It skips ambiguous matches. If no match resolves,
 the event keeps `axis:<serial>` or, when the serial is absent, `axis:<camera_id>`.
