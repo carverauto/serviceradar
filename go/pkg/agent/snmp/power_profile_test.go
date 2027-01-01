@@ -232,31 +232,26 @@ func TestClassifyPowerOID(t *testing.T) {
 	}
 }
 
-var (
-	benchPowerMeta PowerReadingMetadata
-	benchPowerOK   bool
-)
-
 func BenchmarkClassifyPowerOID_NonPower(b *testing.B) {
 	const oid = ".1.3.6.1.2.1.31.1.1.1.6.10"
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		benchPowerMeta, benchPowerOK = ClassifyPowerOID(oid)
+	for b.Loop() {
+		ClassifyPowerOID(oid)
 	}
 }
 
 func BenchmarkClassifyPowerOID_PhasedPower(b *testing.B) {
 	const oid = ".1.3.6.1.4.1.476.1.42.3.5.2.3.1.9.1.2"
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		benchPowerMeta, benchPowerOK = ClassifyPowerOID(oid)
+	for b.Loop() {
+		ClassifyPowerOID(oid)
 	}
 }
 
 func BenchmarkClassifyPowerOID_RaritanPhased(b *testing.B) {
 	const oid = ".1.3.6.1.4.1.13742.6.5.2.4.1.4.1.1.2.1"
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		benchPowerMeta, benchPowerOK = ClassifyPowerOID(oid)
+	for b.Loop() {
+		ClassifyPowerOID(oid)
 	}
 }

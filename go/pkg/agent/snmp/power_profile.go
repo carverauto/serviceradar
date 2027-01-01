@@ -52,8 +52,8 @@ const (
 
 // Rule prefixes are relative to each subtree prefix above to keep linear scans
 // short and avoid heap-allocating concatenated "prefix." strings at runtime.
-var (
-	upsMIBRules = []powerOIDRule{
+func matchUPSMIB(sub string) (PowerReadingMetadata, bool) {
+	return matchRules(sub, []powerOIDRule{
 		{prefix: "2.1", vendor: "ups-mib", subsystem: "battery", unit: "enum", scale: 1.0},
 		{prefix: "2.3", vendor: "ups-mib", subsystem: "battery", unit: "min", scale: 1.0},
 		{prefix: "2.4", vendor: "ups-mib", subsystem: "battery", unit: "pct", scale: 1.0},
@@ -75,9 +75,11 @@ var (
 		{prefix: "5.3.1.2", vendor: "ups-mib", subsystem: "bypass", unit: "V", scale: 1.0, phased: true},
 		{prefix: "5.3.1.3", vendor: "ups-mib", subsystem: "bypass", unit: "A", scale: 0.1, phased: true},
 		{prefix: "5.3.1.4", vendor: "ups-mib", subsystem: "bypass", unit: "W", scale: 1.0, phased: true},
-	}
+	})
+}
 
-	apcRules = []powerOIDRule{
+func matchAPC(sub string) (PowerReadingMetadata, bool) {
+	return matchRules(sub, []powerOIDRule{
 		{prefix: "1.2.2.1", vendor: "apc", subsystem: "battery", unit: "pct", scale: 1.0},
 		{prefix: "1.2.2.2", vendor: "apc", subsystem: "battery", unit: "C", scale: 1.0},
 		{prefix: "1.2.2.3", vendor: "apc", subsystem: "battery", unit: "s", scale: 0.01},
@@ -105,9 +107,11 @@ var (
 		{prefix: "26.6.3.1.9", vendor: "apc", subsystem: "pdu_phase", unit: "pf", scale: 0.01, phased: true},
 		{prefix: "26.4.3.1.5", vendor: "apc", subsystem: "output", unit: "kW", scale: 0.01},
 		{prefix: "26.4.3.1.9", vendor: "apc", subsystem: "output", unit: "kWh", scale: 0.1},
-	}
+	})
+}
 
-	eatonRules = []powerOIDRule{
+func matchEaton(sub string) (PowerReadingMetadata, bool) {
+	return matchRules(sub, []powerOIDRule{
 		{prefix: "2.1", vendor: "eaton", subsystem: "battery", unit: "s", scale: 1.0},
 		{prefix: "2.2", vendor: "eaton", subsystem: "dc_bus", unit: "V", scale: 1.0},
 		{prefix: "2.3", vendor: "eaton", subsystem: "dc_bus", unit: "A", scale: 1.0},
@@ -125,9 +129,11 @@ var (
 		{prefix: "4.4.1.3", vendor: "eaton", subsystem: "output", unit: "A", scale: 1.0, phased: true},
 		{prefix: "4.4.1.4", vendor: "eaton", subsystem: "output", unit: "W", scale: 1.0, phased: true},
 		{prefix: "5.3.1.2", vendor: "eaton", subsystem: "bypass", unit: "V", scale: 1.0, phased: true},
-	}
+	})
+}
 
-	vertivRules = []powerOIDRule{
+func matchVertiv(sub string) (PowerReadingMetadata, bool) {
+	return matchRules(sub, []powerOIDRule{
 		{prefix: "1.18", vendor: "vertiv", subsystem: "battery", unit: "min", scale: 1.0},
 		{prefix: "1.19", vendor: "vertiv", subsystem: "battery", unit: "pct", scale: 1.0},
 		{prefix: "1.26", vendor: "vertiv", subsystem: "battery", unit: "enum", scale: 1.0},
@@ -143,8 +149,8 @@ var (
 		{prefix: "2.3.1.8", vendor: "vertiv", subsystem: "output", unit: "VA", scale: 1.0, phased: true},
 		{prefix: "2.3.1.9", vendor: "vertiv", subsystem: "output", unit: "W", scale: 1.0, phased: true},
 		{prefix: "2.4.1.4", vendor: "vertiv", subsystem: "dc_bus", unit: "V", scale: 1.0},
-	}
-)
+	})
+}
 
 // ClassifyPowerOID maps a numeric SNMP OID belonging to UPS-MIB (RFC 1628) or
 // APC/Eaton/Vertiv/Raritan power MIBs into canonical power telemetry metadata.
@@ -158,13 +164,13 @@ func ClassifyPowerOID(oid string) (PowerReadingMetadata, bool) {
 	rest := normalized[len(snmpRootPrefix):]
 	switch {
 	case strings.HasPrefix(rest, upsMIBPrefix):
-		return matchRules(rest[len(upsMIBPrefix):], upsMIBRules)
+		return matchUPSMIB(rest[len(upsMIBPrefix):])
 	case strings.HasPrefix(rest, apcSubtreePrefix):
-		return matchRules(rest[len(apcSubtreePrefix):], apcRules)
+		return matchAPC(rest[len(apcSubtreePrefix):])
 	case strings.HasPrefix(rest, eatonPrefix):
-		return matchRules(rest[len(eatonPrefix):], eatonRules)
+		return matchEaton(rest[len(eatonPrefix):])
 	case strings.HasPrefix(rest, vertivPrefix):
-		return matchRules(rest[len(vertivPrefix):], vertivRules)
+		return matchVertiv(rest[len(vertivPrefix):])
 	case strings.HasPrefix(rest, raritanPDU2Prefix):
 		return classifyRaritanPDU2OID(rest[len(raritanPDU2Prefix):])
 	default:
