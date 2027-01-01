@@ -191,6 +191,7 @@ defmodule ServiceRadar.Notifications.Transports.Email do
         recipient_errors(config, "bcc", false) ++
         from_errors(config) ++
         subject_prefix_errors(config) ++
+        include_syslog_context_errors(config) ++
         forbidden_key_errors(config) ++
         mailer_errors(opts)
 
@@ -642,6 +643,14 @@ defmodule ServiceRadar.Notifications.Transports.Email do
 
       _other ->
         [config_error("subject_prefix", "must be a string")]
+    end
+  end
+
+  defp include_syslog_context_errors(config) do
+    case Map.get(config, "include_syslog_context") do
+      nil -> []
+      value when is_boolean(value) -> []
+      _other -> [config_error("include_syslog_context", "must be a boolean")]
     end
   end
 

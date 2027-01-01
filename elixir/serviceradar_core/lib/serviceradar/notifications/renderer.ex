@@ -542,6 +542,9 @@ defmodule ServiceRadar.Notifications.Renderer do
 
   defp build_content(format, subject, body, alert_snapshot, context, opts) do
     links = Map.get(context, "links", %{})
+    metric_series = extract_metric_series(alert_snapshot, context, opts)
+    metric_chart_opts = extract_metric_chart_opts(alert_snapshot, context, opts)
+    syslog_context = extract_syslog_context(alert_snapshot, context, opts)
 
     %Content{
       payload_format: format,
@@ -558,11 +561,107 @@ defmodule ServiceRadar.Notifications.Renderer do
       snooze_seconds: snooze_seconds(opts),
       alert: alert_snapshot,
       links: links,
+      metric_series: metric_series,
+      metric_chart_opts: metric_chart_opts,
+      syslog_context: syslog_context,
       include_action_links?: include_action_links?(opts),
       interactive?: Keyword.get(opts, :interactive?, false) == true,
       event_action: Keyword.get(opts, :event_action, :trigger)
     }
   end
+
+  defp extract_metric_series(alert_snapshot, context, opts) do
+    candidates = [
+      Keyword.get(opts, :metric_series),
+      Map.get(context, "metric_series"),
+      lookup_nested(alert_snapshot, ["metric_series"]),
+      lookup_nested(alert_snapshot, ["metadata", "metric_series"]),
+      lookup_nested(alert_snapshot, ["context", "metric_series"])
+    ]
+
+    Enum.find_value(candidates, [], fn
+      list when is_list(list) and list != [] -> list
+      _ -> nil
+    end)
+  end
+
+  defp extract_metric_chart_opts(alert_snapshot, context, opts) do
+    explicit = Keyword.get(opts, :metric_chart_opts, [])
+
+    title =
+      Keyword.get(explicit, :title) ||
+        string_field(alert_snapshot, "metric_name") ||
+        lookup_nested_string(alert_snapshot, ["metadata", "metric_name"]) ||
+        string_field(alert_snapshot, "title") ||
+        lookup_nested_string(context, ["rule", "name"]) ||
+        "Metric Trend"
+
+    unit =
+      Keyword.get(explicit, :unit) ||
+        string_field(alert_snapshot, "unit") ||
+        lookup_nested_string(alert_snapshot, ["metadata", "unit"]) ||
+        ""
+
+    threshold =
+      Keyword.get(explicit, :threshold) ||
+        numeric_value(lookup_nested(alert_snapshot, ["threshold_value"])) ||
+        numeric_value(lookup_nested(alert_snapshot, ["metadata", "threshold_value"]))
+
+    base = [title: title, unit: unit]
+    base = if is_number(threshold), do: Keyword.put(base, :threshold, threshold), else: base
+    Keyword.merge(base, explicit)
+  end
+
+  defp extract_syslog_context(alert_snapshot, context, opts) do
+    candidates = [
+      Keyword.get(opts, :syslog_context),
+      Map.get(context, "syslog_context"),
+      lookup_nested(alert_snapshot, ["syslog_context"]),
+      lookup_nested(alert_snapshot, ["metadata", "syslog_context"]),
+      lookup_nested(alert_snapshot, ["event_context"]),
+      lookup_nested(alert_snapshot, ["metadata", "event_context"])
+    ]
+
+    Enum.find_value(candidates, [], fn
+      list when is_list(list) and list != [] -> list
+      _ -> nil
+    end)
+  end
+
+  defp lookup_nested(map, [key]) when is_map(map) do
+    case fetch_key(map, key) do
+      {:ok, val} -> val
+      :error -> nil
+    end
+  end
+
+  defp lookup_nested(map, [head | tail]) when is_map(map) do
+    case fetch_key(map, head) do
+      {:ok, nested} when is_map(nested) -> lookup_nested(nested, tail)
+      _ -> nil
+    end
+  end
+
+  defp lookup_nested(_, _), do: nil
+
+  defp lookup_nested_string(map, path) do
+    case lookup_nested(map, path) do
+      nil -> nil
+      val -> Format.presence(stringify(val))
+    end
+  end
+
+  defp numeric_value(n) when is_number(n), do: n * 1.0
+  defp numeric_value(%Decimal{} = d), do: Decimal.to_float(d)
+
+  defp numeric_value(bin) when is_binary(bin) do
+    case Float.parse(bin) do
+      {v, ""} -> v
+      _ -> nil
+    end
+  end
+
+  defp numeric_value(_), do: nil
 
   # The duration a Snooze control grants, taken from the SAME source the Phase 1
   # link path mints against (`ActionLinks.default_snooze_seconds/0`) rather than

@@ -1,6 +1,6 @@
 use super::{
     KeysetPlan, PaginationMeta, QueryPlan, QueryRequest, QueryResponse, TranslateRequest,
-    TranslateResponse, addon_statuses, agents, alerts, bmp_events, bmp_peer_sessions,
+    TranslateResponse, accounting, addon_statuses, agents, alerts, bmp_events, bmp_peer_sessions,
     build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, declarative_check_results, device_availability_history, device_graph,
     device_hardware_entities, device_hardware_resources, device_sensors, device_sweep_overlap,
@@ -265,6 +265,11 @@ impl QueryEngine {
                 Entity::DeviceSweepOverlap => {
                     device_sweep_overlap::execute(&mut conn, &plan).await?
                 }
+                Entity::BillingAccounts
+                | Entity::BillingPeriods
+                | Entity::PowerTopology
+                | Entity::PowerBillingAccounts
+                | Entity::PowerMetrics => accounting::execute(&mut conn, &plan).await?,
                 Entity::EndpointVulnerabilityAssessments => {
                     endpoint_vulnerability_assessments::execute(&mut conn, &plan).await?
                 }

@@ -16,6 +16,8 @@ defmodule ServiceRadar.Notifications.Renderers.Html do
 
   use ServiceRadar.Notifications.Renderers.Format
 
+  alias ServiceRadar.Notifications.Renderers.InlineChart
+
   @impl true
   def payload_format, do: :html
 
@@ -45,6 +47,8 @@ defmodule ServiceRadar.Notifications.Renderers.Html do
       [
         heading(content.subject),
         "<div class=\"serviceradar-notification-body\">" <> content.body <> "</div>",
+        InlineChart.render_svg(content.metric_series || [], content.metric_chart_opts || []),
+        InlineChart.render_syslog_context(content.syslog_context || []),
         link_paragraph(content)
       ],
       "\n"

@@ -1,0 +1,233 @@
+{
+  "frames": [
+    {
+      "id": "billing_accounts",
+      "query": "in:billing_accounts status:active",
+      "encoding": "json_rows",
+      "status": "ok",
+      "results": [
+        {
+          "id": "00000000-0000-4000-8000-000000000101",
+          "name": "Transit-Customer-A",
+          "customer_name": "Example Transit LLC",
+          "calculation_method": "max_in_out_5m",
+          "commitment_bps": 5000000000,
+          "status": "active"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000102",
+          "name": "Transit-Customer-B",
+          "customer_name": "Synthetic Peering Inc",
+          "calculation_method": "max_in_out_5m",
+          "commitment_bps": 5000000000,
+          "status": "active"
+        }
+      ]
+    },
+    {
+      "id": "billing_periods",
+      "query": "in:billing_periods sort:period_start:desc",
+      "encoding": "json_rows",
+      "status": "ok",
+      "results": [
+        {
+          "billing_account_id": "00000000-0000-4000-8000-000000000101",
+          "account_name": "Transit-Customer-A",
+          "period_start": "2026-11-01T00:00:00Z",
+          "period_end": "2026-12-01T00:00:00Z",
+          "p95_billable_bps": 4000000000,
+          "commitment_bps": 5000000000,
+          "overage_bps": 0,
+          "total_in_bytes": 1800000000000,
+          "total_out_bytes": 900000000000
+        },
+        {
+          "billing_account_id": "00000000-0000-4000-8000-000000000102",
+          "account_name": "Transit-Customer-B",
+          "period_start": "2026-11-01T00:00:00Z",
+          "period_end": "2026-12-01T00:00:00Z",
+          "p95_billable_bps": 6200000000,
+          "commitment_bps": 5000000000,
+          "overage_bps": 1200000000,
+          "total_in_bytes": 2400000000000,
+          "total_out_bytes": 1100000000000
+        },
+        {
+          "billing_account_id": "00000000-0000-4000-8000-000000000102",
+          "account_name": "Transit-Customer-B",
+          "period_start": "2026-10-01T00:00:00Z",
+          "period_end": "2026-11-01T00:00:00Z",
+          "p95_billable_bps": 5800000000,
+          "commitment_bps": 5000000000,
+          "overage_bps": 800000000,
+          "total_in_bytes": 2100000000000,
+          "total_out_bytes": 950000000000
+        }
+      ]
+    },
+    {
+      "id": "interfaces",
+      "query": "in:interfaces time:last_1h",
+      "encoding": "json_rows",
+      "status": "ok",
+      "results": [
+        {
+          "device_id": "core-1.example.net",
+          "interface_uid": "et-0/0/0",
+          "speed_bps": 10000000000,
+          "if_oper_status": 1
+        },
+        {
+          "device_id": "core-2.example.net",
+          "interface_uid": "et-0/0/1",
+          "speed_bps": 10000000000,
+          "if_oper_status": 1
+        },
+        {
+          "device_id": "access-9.example.net",
+          "interface_uid": "ge-0/0/9",
+          "speed_bps": 100000000000,
+          "if_oper_status": 2
+        }
+      ]
+    },
+    {
+      "id": "sensor_metrics",
+      "query": "in:power_metrics time:last_1h sort:timestamp:desc",
+      "encoding": "json_rows",
+      "status": "ok",
+      "results": [
+        {
+          "timestamp": "2026-11-01T12:05:00Z",
+          "device_id": "core-1.example.net",
+          "metric_name": "chassisTemperature",
+          "label": "Chassis Temp",
+          "unit": "C",
+          "value": 64.5
+        },
+        {
+          "timestamp": "2026-11-01T12:05:00Z",
+          "device_id": "ups-a.example.net",
+          "metric_name": "upsOutputPercentLoad",
+          "label": "UPS Output Load",
+          "unit": "pct",
+          "value": 82.0,
+          "metadata": { "power_phase": "A", "power_unit": "pct" }
+        }
+      ]
+    }
+  ],
+  "backbone_groups": {
+    "data": [
+      {
+        "id": "00000000-0000-4000-8000-000000000201",
+        "name": "Core-Uplinks",
+        "description": "Primary transit uplinks",
+        "members": {
+          "ports": [
+            { "device_uid": "core-1.example.net", "interface_uid": "et-0/0/0" },
+            { "device_uid": "core-2.example.net", "interface_uid": "et-0/0/1" }
+          ]
+        }
+      }
+    ]
+  },
+  "backbone_group_series": {
+    "data": {
+      "group_id": "00000000-0000-4000-8000-000000000201",
+      "group_name": "Core-Uplinks",
+      "calculation_method": "max_in_out_5m",
+      "window_start": "2026-11-01T12:00:00Z",
+      "window_end": "2026-11-01T12:10:00Z",
+      "series": [
+        {
+          "bucket_start": 1793534400,
+          "timestamp": "2026-11-01T12:00:00Z",
+          "in_bps": 5000000000,
+          "out_bps": 2000000000,
+          "selected_bps": 5000000000
+        },
+        {
+          "bucket_start": 1793534700,
+          "timestamp": "2026-11-01T12:05:00Z",
+          "in_bps": 6000000000,
+          "out_bps": 2500000000,
+          "selected_bps": 6000000000
+        }
+      ],
+      "links": [
+        {
+          "port_key": "core-1.example.net:et-0/0/0",
+          "now_in_bps": 4000000000,
+          "now_out_bps": 1500000000,
+          "avg_in_bps": 3500000000,
+          "avg_out_bps": 1350000000,
+          "max_in_bps": 4000000000,
+          "max_out_bps": 1500000000,
+          "p95_billable_bps": 4000000000,
+          "total_in_bytes": 262500000000,
+          "total_out_bytes": 101250000000,
+          "series": [
+            { "bucket_start": 1793534400, "timestamp": "2026-11-01T12:00:00Z", "in_bps": 3000000000, "out_bps": 1200000000 },
+            { "bucket_start": 1793534700, "timestamp": "2026-11-01T12:05:00Z", "in_bps": 4000000000, "out_bps": 1500000000 }
+          ]
+        },
+        {
+          "port_key": "core-2.example.net:et-0/0/1",
+          "now_in_bps": 2000000000,
+          "now_out_bps": 1000000000,
+          "avg_in_bps": 2000000000,
+          "avg_out_bps": 900000000,
+          "max_in_bps": 2000000000,
+          "max_out_bps": 1000000000,
+          "p95_billable_bps": 2000000000,
+          "total_in_bytes": 150000000000,
+          "total_out_bytes": 67500000000,
+          "series": [
+            { "bucket_start": 1793534400, "timestamp": "2026-11-01T12:00:00Z", "in_bps": 2000000000, "out_bps": 800000000 },
+            { "bucket_start": 1793534700, "timestamp": "2026-11-01T12:05:00Z", "in_bps": 2000000000, "out_bps": 1000000000 }
+          ]
+        }
+      ],
+      "combined": {
+        "now_in_bps": 6000000000,
+        "now_out_bps": 2500000000,
+        "avg_in_bps": 5500000000,
+        "avg_out_bps": 2250000000,
+        "max_in_bps": 6000000000,
+        "max_out_bps": 2500000000,
+        "p95_billable_bps": 6000000000,
+        "total_in_bytes": 412500000000,
+        "total_out_bytes": 168750000000
+      }
+    }
+  },
+  "dual_axis_series": {
+    "data": {
+      "device_uid": "core-1.example.net",
+      "interface_uid": "et-0/0/0",
+      "window_start": "2026-11-01T12:00:00Z",
+      "window_end": "2026-11-01T12:10:00Z",
+      "points": [
+        {
+          "timestamp": "2026-11-01T12:00:00Z",
+          "in_bps": 3000000000,
+          "out_bps": 1200000000,
+          "in_errors_per_sec": 0.25,
+          "out_errors_per_sec": 0.0,
+          "in_discards_per_sec": 0.5,
+          "out_discards_per_sec": 0.0
+        },
+        {
+          "timestamp": "2026-11-01T12:05:00Z",
+          "in_bps": 4000000000,
+          "out_bps": 1500000000,
+          "in_errors_per_sec": 1.2,
+          "out_errors_per_sec": 0.3,
+          "in_discards_per_sec": 0.8,
+          "out_discards_per_sec": 0.1
+        }
+      ]
+    }
+  }
+}

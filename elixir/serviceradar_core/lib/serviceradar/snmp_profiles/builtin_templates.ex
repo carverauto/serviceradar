@@ -32,6 +32,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
   """
 
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates.NetworkVendors
+  alias ServiceRadar.SNMPProfiles.BuiltinTemplates.Power
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates.Standard
   alias ServiceRadar.SNMPProfiles.BuiltinTemplates.Synology
   alias ServiceRadar.SNMPProfiles.SNMPOIDTemplate
@@ -71,7 +72,7 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
   The built-in templates written into the database, each with its fixed `:id`.
   """
   @spec seeded() :: [map()]
-  def seeded, do: Standard.all() ++ Synology.all() ++ NetworkVendors.seeded()
+  def seeded, do: Standard.all() ++ Synology.all() ++ NetworkVendors.seeded() ++ Power.all()
 
   @doc """
   The ids of the templates the default SNMP profile polls.
@@ -94,7 +95,8 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
       %{id: "cisco", name: "Cisco"},
       %{id: "juniper", name: "Juniper"},
       %{id: "arista", name: "Arista"},
-      %{id: "synology", name: "Synology"}
+      %{id: "synology", name: "Synology"},
+      %{id: "power", name: "Power"}
     ]
   end
 
@@ -112,6 +114,8 @@ defmodule ServiceRadar.SNMPProfiles.BuiltinTemplates do
   def for_vendor("arista"), do: NetworkVendors.arista()
   def for_vendor("synology"), do: Synology.all()
   def for_vendor("Synology"), do: Synology.all()
+  def for_vendor("power"), do: Power.all()
+  def for_vendor("Power"), do: Power.all()
   def for_vendor(_), do: []
 
   @doc """

@@ -26,7 +26,14 @@ plugin inventory and Helm chart never name a demo artifact.
 | `pluginkit/rulecheck/` | Evaluates a manifest's event alert rules the way the alert engine does, for tests |
 | `go.work`, `vendor/` | The demo Go workspace and its vendored external modules (the released SDK) |
 | `hello-sim/` | The smallest demo plugin: the sample pack end to end, build to publish |
+| `backbone-capacity-and-noc/` | NOC wallboard for traffic accounts, overages, and interface capacity |
+| `datacenter-power-netmap/` | Power distribution map using topology edges and recent meter readings |
+| `fibre-optical-access-map/` | Fibre access map using device locations and optical receive power in dBm |
 | `fence/` | The product fence test |
+
+These three standalone Dashboard SDK packages include synthetic frames in
+each package's `fixtures/synthetic.json`. Run `sfw npm run dev` from the package
+directory after installing its dependencies to start the SDK development server.
 
 ## How a demo plugin is put together
 

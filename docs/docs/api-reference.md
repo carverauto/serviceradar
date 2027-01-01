@@ -389,6 +389,99 @@ When a request body is required, send a JSON object with
 A `202 Accepted` response means the work may still be pending. For bulk alert
 actions, check both `succeeded` and `failed` before retrying any alerts.
 
+## Traffic and power accounting
+
+Open `/accounting` for traffic or `/power` for datacenter power. For narrow
+API tokens tied to a user, use `accounting.read` for reads or `accounting.manage` for reads
+and writes. The caller needs `accounting.view` for reads and
+`accounting.manage` for configuration and finalization. Sending a statement
+manually requires `accounting.statements.send`. Setting recipients or changing
+automatic delivery requires that permission in addition to `accounting.manage`.
+
+### Set up metering
+
+- **Traffic** - Create an account with `POST /api/v1/billing/accounts`.
+  Add each member port with `POST /api/v1/billing/accounts/:id/ports` using
+  `device_uid` and `interface_uid`. Enable SNMP polling of inbound and
+  outbound octet counters on each port.
+- **Capacity** - Create a group with `POST /api/v1/accounting/backbone-groups`
+  and read its per-link and combined rates with
+  `GET /api/v1/accounting/backbone-groups/:id/series`. Each link's **Now**
+  value uses the latest group bucket and reads zero if the link did not report.
+  Transfer totals count only the portion of each observed five-minute bucket
+  inside the requested window.
+  To compare traffic with errors and discards, use
+  `GET /api/v1/accounting/interfaces/:uid/dual-axis?device_uid=<uid>`.
+  Both queries default to the last 24 hours. Supply ISO 8601 timestamps
+  with time zone offsets in `start` and `end` to select another range.
+- **Power** - Check [SNMP polling](./snmp.md#build-polling-plans) from the
+  device's **Power** tab or with `GET /api/v1/devices/:uid/power`. You can
+  inspect readings before adding the device to the topology. Manage connections with
+  `GET/POST /api/v1/power/topology/edges` and
+  `PATCH/DELETE /api/v1/power/topology/edges/:id`, and inspect
+  `GET /api/v1/power/topology`. Each combination of `source_uid`, `target_uid`,
+  `phase`, and `feed` must be unique, even when phase or feed is omitted.
+  Create an account with `POST /api/v1/power/billing-accounts`. Set
+  `scope_kind` to `rack`, `suite`, `cage`, or `colocation_feed` and supply
+  `scope_ref`. By default, both endpoints of each edge whose feed, endpoint
+  UID, or endpoint label matches `scope_ref` contribute to the account.
+  Set `target_device_uids` to a nonempty list to select meters explicitly
+  and avoid counting the same load at multiple points.
+  The estimate adds energy in kWh times `kwh_rate` to peak demand in kW
+  times `demand_kw_rate`.
+
+Traffic accounting averages each port's inbound and outbound rates in
+five-minute UTC buckets, then sums the ports in each direction. For each
+bucket, `calculation_method` selects the larger total (`max_in_out_5m`,
+the default), their sum (`combined_5m`), or one direction (`in_only_5m`
+or `out_only_5m`). Missing ports contribute zero in partial buckets.
+Empty buckets are excluded. For N observed buckets, the billable rate is
+the value at rank `ceil(0.95 * N)` in ascending order, counting from one.
+The estimate multiplies that rate in Mbps by `rate_per_mbps`.
+
+### Close a period and send a statement
+
+The daily job at 00:05 UTC schedules monthly closes for active accounts
+whose `billing_day` (1 through 28) falls on that date. The period ends at
+00:00 UTC that day. To email statements automatically after either a
+scheduled or a manual close, configure [outbound mail](./outbound-mail.md),
+set `recipient_emails` and enable `auto_email_on_close`. Update an existing
+account with `PATCH /api/v1/billing/accounts/:id` for traffic or
+`PATCH /api/v1/power/billing-accounts/:id` for power. Disable automatic
+delivery before or while clearing the recipient list.
+
+Check telemetry coverage before closing. Traffic accounts need at least
+one active member port. For a manual close, send `period_start` and
+`period_end` as ISO 8601 timestamps aligned to five-minute UTC boundaries.
+The end must follow the start and cannot be in the future.
+
+Closing preserves the period and its PDF. If the API returns HTTP 503
+because it could not queue automatic email, the period may already be
+closed. Retry with the same account and window to reuse the stored
+statement and queue any pending email.
+
+All paths below are relative to `/api/v1`. Use the account ID for the first
+two operations and the returned period ID for download and email.
+
+| Operation | Traffic | Power |
+| --- | --- | --- |
+| List periods (GET) | `/billing/accounts/:id/periods` | `/power/billing-accounts/:id/periods` |
+| Finalize (POST) | `/billing/accounts/:id/periods/finalize` | `/power/billing-accounts/:id/periods/finalize` |
+| Download (GET) | `/billing/periods/:id/statement.pdf` | `/power/billing-periods/:id/statement.pdf` |
+| Email (POST) | `/billing/periods/:id/send` | `/power/billing-periods/:id/send` |
+
+Downloads and email use the stored PDF after verifying its SHA-256 digest.
+Compare the downloaded file's digest with `statement_sha256` on the period
+or the `X-Statement-SHA256` response header.
+
+Use `recipients` for manual email and `recipient_emails` for automatic
+delivery. Both require a nonempty array of up to 25 distinct email addresses
+to send. An invalid or blank entry rejects the entire list. Each recipient
+gets a separate message. Manual requests can include a `notes` string.
+The period's `email_dispatched_at` records the latest dispatch of either
+kind. A manual send leaves `auto_email_dispatched_at` unchanged and does
+not cancel a pending automatic send.
+
 ## Horizon control-plane proxy
 
 `GET`, `POST`, and `DELETE /api/horizon/{version}/*` forward allowlisted

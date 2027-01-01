@@ -759,4 +759,40 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
       assert {:ok, _ast} = Native.parse_ast("in:#{alias_name} limit:1")
     end
   end
+
+  test "accounting and power entities require accounting.view and resolve in Catalog" do
+    accounting_scope = %Scope{user: nil, permissions: MapSet.new(["accounting.view"])}
+    devices_scope = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+
+    canonical_entities = ~w(
+      billing_accounts
+      billing_periods
+      power_topology
+      power_billing_accounts
+      power_metrics
+    )
+
+    for entity <- canonical_entities do
+      assert {:ok, "accounting.view"} = EntityAccess.permission_for_entity(entity)
+      assert :ok = EntityAccess.authorize("in:#{entity} limit:1", accounting_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", devices_scope)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{entity} limit:1", nil)
+      assert Catalog.entity(entity).id == entity
+      assert {:ok, _ast} = Native.parse_ast("in:#{entity} limit:1")
+    end
+
+    for removed_alias <- ~w(
+          billing_account
+          billing_period
+          power_topology_edges
+          power_billing_account
+          power_metric
+          ups_metrics
+          pdu_metrics
+        ) do
+      assert :unknown = EntityAccess.permission_for_entity(removed_alias)
+      assert {:error, :forbidden} = EntityAccess.authorize("in:#{removed_alias} limit:1", accounting_scope)
+      assert {:error, _reason} = Native.parse_ast("in:#{removed_alias} limit:1")
+    end
+  end
 end

@@ -1,3 +1,4 @@
+mod accounting;
 mod events;
 mod fieldsurvey;
 mod horizon;
@@ -197,6 +198,11 @@ pub fn meta_for_plan(plan: &QueryPlan) -> Option<VizMeta> {
         Entity::SweepResults => inventory::sweep_results(),
         Entity::SweepCoverage => inventory::sweep_coverage(),
         Entity::DeviceSweepOverlap => inventory::device_sweep_overlap(),
+        Entity::BillingAccounts => accounting::billing_accounts(),
+        Entity::BillingPeriods => accounting::billing_periods(),
+        Entity::PowerTopology => accounting::power_topology(),
+        Entity::PowerBillingAccounts => accounting::power_billing_accounts(),
+        Entity::PowerMetrics => accounting::power_metrics(),
         Entity::MergeAudit => inventory::merge_audit(),
         Entity::DeviceRevivalAudit => inventory::device_revival_audit(),
         Entity::DeletedDeviceSightings => inventory::deleted_device_sightings(),

@@ -144,6 +144,13 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       sweep_results sweep_result sweep_host_results
       sweep_coverage sweep_coverage_daily
       device_sweep_overlap sweep_overlap
+    ),
+    "accounting.view" => ~w(
+      billing_accounts
+      billing_periods
+      power_topology
+      power_billing_accounts
+      power_metrics
     )
   }
 

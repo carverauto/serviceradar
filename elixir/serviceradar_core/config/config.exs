@@ -114,6 +114,8 @@ config :serviceradar_core, Oban,
        {"* * * * *", ServiceRadar.Inventory.Availability.ExpiryWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.Inventory.Availability.PinSilenceWorker, queue: :maintenance},
        {"* * * * *", ServiceRadar.Edge.ManagedCertificateReconcileWorker, queue: :maintenance},
+       {"5 0 * * *", ServiceRadar.Accounting.PeriodCloseWorker,
+        args: %{"mode" => "sweep"}, queue: :maintenance},
        {"*/30 * * * *", ServiceRadar.Observability.ResolveStaleAnomaliesWorker,
         queue: :maintenance}
      ]}
@@ -247,6 +249,7 @@ config :serviceradar_core,
 config :serviceradar_core,
   ecto_repos: [ServiceRadar.Repo],
   ash_domains: [
+    ServiceRadar.Accounting,
     ServiceRadar.Camera,
     ServiceRadar.Catalog,
     ServiceRadar.CompositeChecks,

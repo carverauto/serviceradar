@@ -138,7 +138,7 @@ defmodule ServiceRadar.Notifications.ProviderSeeder do
   # `config_schema` is a managed field, so without a bump a deployed row keeps
   # the old schema and rejects `interactive` on save - the feature would appear
   # to ship and be unusable.
-  @template_version "2"
+  @template_version "3"
 
   # The stored `implementation_module` names, resolved from the registry's
   # allowlist at COMPILE time. A transport that is not allowlisted fails the
@@ -773,6 +773,13 @@ defmodule ServiceRadar.Notifications.ProviderSeeder do
           "description" =>
             "Optional text prepended to every subject, for example [ServiceRadar].",
           "maxLength" => 200
+        },
+        "include_syslog_context" => %{
+          "type" => "boolean",
+          "title" => "Include syslog context",
+          "description" =>
+            "Optional. Attach surrounding device log lines to HTML alert emails for log or event alerts.",
+          "default" => false
         }
       }
     }

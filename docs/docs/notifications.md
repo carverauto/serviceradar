@@ -1036,13 +1036,20 @@ upgrade**, and an untouched managed template is refreshed.
 
 ## Email and SMTP
 
-Email notifications go through the **single** outbound mail path,
-`ServiceRadar.OutboundMail`, shared with identity mail (confirmation, password
-reset) and dashboard reports. There is deliberately no second mailer.
+HTML alert emails can include an inline SVG metric trend. The alert still
+renders when samples are unavailable. Mail clients that block SVG may hide
+the chart.
 
-**Configure the relay in the UI:** [Outbound Mail](./outbound-mail.md)
-(**Settings -> Mail**). Enable outbound mail, pick SMTP, save. An email
-channel will not validate until that page resolves to a delivering adapter.
+For log, syslog and event alerts, set `include_syslog_context` to `true`
+in the channel configuration to fetch nearby device logs. If a match is
+found among the eight most recent entries from five minutes before the
+alert through one minute after it, the email includes the surrounding
+entries too. Enable this lookup only for recipients who may read those logs.
+
+Email notifications use the shared `ServiceRadar.OutboundMail` mailer.
+
+[Configure SMTP in Outbound Mail](./outbound-mail.md#configure-smtp-in-the-ui).
+Email channels require a delivering adapter to pass validation.
 
 The rest of this section is the diagnostic model and the Helm/env fallback.
 Day-to-day operators should not need it.

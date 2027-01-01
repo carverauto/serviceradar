@@ -49,6 +49,48 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       get("/devices/:uid/hardware-entities", DeviceHardwareController, :hardware_entities)
       get("/devices/:uid/hardware-resources", DeviceHardwareController, :hardware_resources)
       get("/devices/:uid/availability-heatmap", DeviceHardwareController, :availability_heatmap)
+
+      # Traffic Accounting & 95th-Percentile Billing + Datacenter Power JSON APIs
+      get("/billing/accounts", AccountingController, :index_accounts)
+      post("/billing/accounts", AccountingController, :create_account)
+      get("/billing/accounts/:id", AccountingController, :show_account)
+      patch("/billing/accounts/:id", AccountingController, :update_account)
+      delete("/billing/accounts/:id", AccountingController, :delete_account)
+      post("/billing/accounts/:id/ports", AccountingController, :add_port)
+      delete("/billing/accounts/:id/ports/:port_id", AccountingController, :remove_port)
+      get("/billing/accounts/:id/periods", AccountingController, :list_periods)
+      post("/billing/accounts/:id/periods/finalize", AccountingController, :finalize_period)
+      post("/billing/periods/:id/send", AccountingController, :send_statement)
+
+      get("/accounting/backbone-groups", AccountingController, :list_backbone_groups)
+      post("/accounting/backbone-groups", AccountingController, :create_backbone_group)
+      get("/accounting/backbone-groups/:id/series", AccountingController, :backbone_group_series)
+      get("/accounting/interfaces/:uid/dual-axis", AccountingController, :interface_dual_axis)
+      post("/accounting/billing-periods/:id/email-statement", AccountingController, :send_statement)
+
+      get("/devices/:uid/power", PowerController, :device_power)
+      get("/power/topology", PowerController, :topology)
+      get("/power/topology/edges", PowerController, :list_edges)
+      post("/power/topology/edges", PowerController, :create_edge)
+      patch("/power/topology/edges/:id", PowerController, :update_edge)
+      delete("/power/topology/edges/:id", PowerController, :delete_edge)
+      get("/power/accounts", PowerController, :list_accounts)
+      post("/power/accounts", PowerController, :create_account)
+      patch("/power/accounts/:id", PowerController, :update_account)
+      get("/power/billing-accounts", PowerController, :list_accounts)
+      post("/power/billing-accounts", PowerController, :create_account)
+      patch("/power/billing-accounts/:id", PowerController, :update_account)
+      get("/power/billing-accounts/:id/periods", PowerController, :list_periods)
+      post("/power/billing-accounts/:id/periods/finalize", PowerController, :finalize_period)
+      post("/power/billing-periods/:id/send", PowerController, :send_statement)
+    end
+
+    # Binary PDF statement downloads accept `application/pdf` without JSON-only negotiation.
+    scope "/api/v1", ServiceRadarWebNGWeb.Api do
+      pipe_through([:api_auth_any_format, :rate_limit_api_user])
+
+      get("/billing/periods/:id/statement.pdf", AccountingController, :download_statement_pdf)
+      get("/power/billing-periods/:id/statement.pdf", PowerController, :download_statement_pdf)
     end
 
     scope "/api/v1", ServiceRadarWebNGWeb do

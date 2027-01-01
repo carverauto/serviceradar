@@ -1,0 +1,20 @@
+{
+  "name": "datacenter-power-netmap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "serviceradar-cli dashboard dev",
+    "build": "serviceradar-cli dashboard build",
+    "validate": "serviceradar-cli dashboard validate",
+    "test": "node --test model.test.mjs"
+  },
+  "dependencies": {
+    "@carverauto/serviceradar-dashboard-sdk": "0.4.0",
+    "react": "19.2.9",
+    "react-dom": "19.2.9"
+  },
+  "devDependencies": {
+    "@carverauto/serviceradar-cli": "0.1.10"
+  }
+}

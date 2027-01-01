@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/carverauto/serviceradar/go/pkg/agent/snmp"
 	metricpb "github.com/carverauto/serviceradar/proto/metric/v1"
 )
 
@@ -147,6 +148,14 @@ func snmpPointMetadata(result snmpMetricResult, numeric bool) map[string]string 
 
 	if result.SysUpTime != nil {
 		metadata["sys_up_time"] = strconv.FormatUint(uint64(*result.SysUpTime), 10)
+	}
+
+	if powerMeta, ok := snmp.ClassifyPowerOID(result.OID); ok {
+		metadata["telemetry_class"] = "power"
+		metadata["power_vendor"] = powerMeta.Vendor
+		metadata["power_subsystem"] = powerMeta.Subsystem
+		metadata["power_phase"] = powerMeta.Phase
+		metadata["power_unit"] = powerMeta.Unit
 	}
 
 	if result.IfCounterDiscontinuityTime != nil {

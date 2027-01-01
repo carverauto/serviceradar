@@ -1,0 +1,21 @@
+# gazelle:ignore
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+sh_test(
+    name = "model_tests",
+    srcs = ["bazel_test.sh"],
+    args = ["$(rootpaths @rules_nodejs//nodejs:current_node_runtime)"],
+    data = [
+        "dashboard.config.mjs",
+        "fixtures/synthetic.json",
+        "model.js",
+        "model.test.mjs",
+        "package.json",
+        "@rules_nodejs//nodejs:current_node_runtime",
+    ],
+    tags = [
+        "no-remote",
+    ],
+)

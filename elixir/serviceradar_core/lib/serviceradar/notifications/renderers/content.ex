@@ -45,6 +45,9 @@ defmodule ServiceRadar.Notifications.Renderers.Content do
     :snooze_seconds,
     alert: %{},
     links: %{},
+    metric_series: [],
+    metric_chart_opts: [],
+    syslog_context: [],
     include_action_links?: true,
     # Interactive mode (D7 phase 2). When true a provider that supports it
     # renders `action_controls/1` as controls that POST an interaction, instead
@@ -72,6 +75,9 @@ defmodule ServiceRadar.Notifications.Renderers.Content do
           snooze_seconds: pos_integer() | nil,
           alert: map(),
           links: map(),
+          metric_series: list(),
+          metric_chart_opts: keyword(),
+          syslog_context: list(),
           include_action_links?: boolean(),
           interactive?: boolean(),
           event_action: event_action()

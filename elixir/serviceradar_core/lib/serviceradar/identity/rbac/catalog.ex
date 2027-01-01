@@ -1726,6 +1726,42 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @operator_roles
         }
       ]
+    },
+    %{
+      section: "accounting",
+      label: "Traffic & power accounting",
+      permissions: [
+        %{
+          key: "accounting.view",
+          section: "accounting",
+          resource: "accounting",
+          action: "view",
+          label: "View billing and power accounting",
+          description:
+            "View 95th-percentile traffic billing accounts, backbone capacity groups, power topology, and usage statements",
+          default_roles: @operator_roles
+        },
+        %{
+          key: "accounting.manage",
+          section: "accounting",
+          resource: "accounting",
+          action: "manage",
+          label: "Manage billing and power accounting",
+          description:
+            "Create, update, delete, and finalize traffic billing accounts, port members, power topology edges, and power billing accounts",
+          default_roles: @operator_roles
+        },
+        %{
+          key: "accounting.statements.send",
+          section: "accounting",
+          resource: "accounting.statements",
+          action: "send",
+          label: "Email usage statements",
+          description:
+            "Dispatch finalized traffic and power PDF usage statements by email to customer recipients",
+          default_roles: @operator_roles
+        }
+      ]
     }
   ]
 

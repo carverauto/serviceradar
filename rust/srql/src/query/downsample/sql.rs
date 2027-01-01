@@ -79,6 +79,7 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
         Entity::SnmpMetrics => ("timeseries_metrics", "timestamp", Some("snmp")),
         Entity::GnmiMetrics => ("timeseries_metrics", "timestamp", Some("gnmi")),
         Entity::NetperfMetrics => ("timeseries_metrics", "timestamp", Some("rperf")),
+        Entity::PowerMetrics => ("timeseries_metrics", "timestamp", Some("snmp")),
         _ => {
             return Err(ServiceError::InvalidRequest(
                 "downsample is only supported for metric entities".into(),
@@ -169,6 +170,10 @@ pub(super) fn build_sql(plan: &QueryPlan) -> Result<String> {
     if let Some(metric_type) = forced_metric_type {
         clauses.push("metric_type = ?".to_string());
         let _ = metric_type;
+    }
+
+    if matches!(plan.entity, Entity::PowerMetrics) {
+        clauses.push("metadata->>'telemetry_class' = 'power'".to_string());
     }
 
     for filter in &plan.filters {
@@ -407,7 +412,7 @@ pub(super) fn build_bind_values(plan: &QueryPlan) -> Result<Vec<SqlBindValue>> {
     binds.push(SqlBindValue::Timestamp(*start));
     binds.push(SqlBindValue::Timestamp(*end));
 
-    if matches!(plan.entity, Entity::SnmpMetrics) {
+    if matches!(plan.entity, Entity::SnmpMetrics | Entity::PowerMetrics) {
         binds.push(SqlBindValue::Text("snmp".to_string()));
     } else if matches!(plan.entity, Entity::GnmiMetrics) {
         binds.push(SqlBindValue::Text("gnmi".to_string()));

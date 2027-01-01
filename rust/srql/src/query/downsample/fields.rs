@@ -33,7 +33,8 @@ pub(super) fn resolve_value_column(
         Entity::TimeseriesMetrics
         | Entity::SnmpMetrics
         | Entity::GnmiMetrics
-        | Entity::NetperfMetrics => match field {
+        | Entity::NetperfMetrics
+        | Entity::PowerMetrics => match field {
             None | Some("value") => Ok("value".to_string()),
             Some(other) => Err(ServiceError::InvalidRequest(format!(
                 "unsupported value_field '{other}' for timeseries metrics"
@@ -60,7 +61,8 @@ pub(super) fn series_expr(plan: &QueryPlan, table: &str) -> Result<String> {
         Entity::TimeseriesMetrics
         | Entity::SnmpMetrics
         | Entity::GnmiMetrics
-        | Entity::NetperfMetrics => {
+        | Entity::NetperfMetrics
+        | Entity::PowerMetrics => {
             match series.as_str() {
                 "metric_name" => "metric_name".to_string(),
                 "metric_type" => "metric_type".to_string(),

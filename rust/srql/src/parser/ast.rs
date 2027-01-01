@@ -126,6 +126,11 @@ pub enum Entity {
     SweepResults,
     SweepCoverage,
     DeviceSweepOverlap,
+    BillingAccounts,
+    BillingPeriods,
+    PowerTopology,
+    PowerBillingAccounts,
+    PowerMetrics,
 }
 
 #[derive(Debug, Clone, Serialize)]
