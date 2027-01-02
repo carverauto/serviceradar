@@ -115,6 +115,9 @@ metadata:
   {{- if $otlpGatewayDnsEnabled }}
   annotations:
     external-dns.alpha.kubernetes.io/hostname: {{ $otlpGateway.rumHostname | quote }}
+    {{- with $otlpGatewayDns.rumAnnotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- end }}
 spec:
   parentRefs:

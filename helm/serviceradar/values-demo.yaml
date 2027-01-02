@@ -331,6 +331,9 @@ logCollector:
       enabled: true
       httpHostname: ""
       grpcHostname: ""
+      dns:
+        rumAnnotations:
+          external-dns.alpha.kubernetes.io/cloudflare-proxied: "true"
       rum:
         enabled: true
       rumHostname: "rum-demo.serviceradar.cloud"
@@ -389,6 +392,9 @@ gatewayApi:
   enabled: true
   mode: attach
   host: demo.serviceradar.cloud
+  dns:
+    annotations:
+      external-dns.alpha.kubernetes.io/cloudflare-proxied: "true"
   parentRefs:
     - group: gateway.networking.k8s.io
       kind: Gateway

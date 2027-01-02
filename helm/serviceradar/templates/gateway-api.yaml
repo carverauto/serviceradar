@@ -401,6 +401,9 @@ metadata:
   {{- if $dnsEnabled }}
   annotations:
     external-dns.alpha.kubernetes.io/hostname: {{ $dnsHostname | quote }}
+    {{- with $dns.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
   {{- end }}
 spec:
   parentRefs:
