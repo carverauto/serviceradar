@@ -44,9 +44,15 @@ defmodule ServiceRadar.Repo.Migrations.AddWasmNcmConfigIngestion do
     """)
 
     execute("""
-    UPDATE #{schema}.network_config_revisions
+    UPDATE #{schema}.network_config_revisions r
     SET secrets_masked = true
-    WHERE source IN ('opentext-nom', 'wasm:opentext-nom')
+    WHERE r.source IN ('opentext-nom', 'wasm:opentext-nom')
+       OR EXISTS (
+         SELECT 1
+         FROM #{schema}.network_config_captures c
+         WHERE c.revision_id = r.id
+           AND c.source IN ('opentext-nom', 'wasm:opentext-nom')
+       )
     """)
 
     execute("""
