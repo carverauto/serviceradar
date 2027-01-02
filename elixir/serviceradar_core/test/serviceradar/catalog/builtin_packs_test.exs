@@ -20,6 +20,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "github-alerts",
     "http-api-and-tls-posture",
     "network-segmentation-and-wan",
+    "network-weathermap",
     "proxmox-monitoring",
     "storage-and-nvr-health"
   ]
@@ -29,6 +30,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "io.serviceradar.github-alerts",
     "io.serviceradar.http-api-and-tls-posture",
     "io.serviceradar.network-segmentation-and-wan",
+    "io.serviceradar.network-weathermap",
     "io.serviceradar.proxmox-monitoring",
     "io.serviceradar.storage-and-nvr-health"
   ]
@@ -271,6 +273,43 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
 
       assert hd(net_pack.dashboards).normalized["title"] ==
                "Network Segmentation & WAN Resilience"
+
+      {:ok, wm_pack} = BuiltinPacks.load_builtin_pack("network-weathermap")
+
+      assert wm_pack.manifest["categories"] == ["Network & WAN", "Visualization"]
+      assert Enum.map(wm_pack.checks, & &1.normalized["slug"]) == ["weathermap-link-health"]
+
+      assert Enum.map(wm_pack.checks, fn c ->
+               SchemaValidator.classify_topology(c.normalized["nodes"])
+             end) == [:core_only]
+
+      assert Enum.map(wm_pack.rules, & &1.normalized["install_state"]) == ["enabled", "paused"]
+      assert hd(wm_pack.dashboards).normalized["title"] == "Network Weathermap Overview"
+
+      assert [bundled_pkg] = wm_pack.manifest["resources"]["dashboard_packages"]
+      assert bundled_pkg["dashboard_id"] == "io.serviceradar.network-weathermap-dashboard"
+      assert bundled_pkg["route_slug"] == "network-weathermap"
+      assert bundled_pkg["placement"] == "map"
+      assert bundled_pkg["required"] == true
+      assert bundled_pkg["settings"]["tour_enabled"] == %{"$pack_param" => "tour_enabled"}
+      assert bundled_pkg["settings"]["map_theme"] == %{"$pack_param" => "map_theme"}
+      assert bundled_pkg["settings"]["show_basemap"] == %{"$pack_param" => "show_basemap"}
+
+      assert bundled_pkg["settings"]["tour_interval_seconds"] == %{
+               "$pack_param" => "tour_interval_seconds"
+             }
+
+      pkg_manifest_json = wm_pack.files[bundled_pkg["manifest_file"]]
+      pkg_renderer_bytes = wm_pack.files[bundled_pkg["renderer_file"]]
+
+      assert {:ok, parsed_pkg_manifest} =
+               DashboardManifest.from_json(pkg_manifest_json)
+
+      assert parsed_pkg_manifest.id == "io.serviceradar.network-weathermap-dashboard"
+
+      expected_sha = PackManifest.sha256_hex(pkg_renderer_bytes)
+      assert parsed_pkg_manifest.renderer["sha256"] == expected_sha
+      assert wm_pack.manifest["files"][bundled_pkg["renderer_file"]] == expected_sha
     end
 
     test "every built-in pack round-trips deterministically through PackArchive" do

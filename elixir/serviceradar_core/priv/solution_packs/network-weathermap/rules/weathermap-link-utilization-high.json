@@ -1,0 +1,38 @@
+{
+  "alert": {
+    "severity": "warning",
+    "title": "Weathermap link health entered degraded state"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 600,
+  "description": "Opt-in warning rule when weathermap-link-health transitions to degraded.",
+  "event": {
+    "log_name": "health.weathermap_link_degraded"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "weathermap-link-health",
+      "to_status": "degraded"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "weathermap-link-health",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "weathermap_link_utilization_high",
+  "priority": 30,
+  "renotify_seconds": 43200,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

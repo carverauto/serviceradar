@@ -1,0 +1,29 @@
+# gazelle:ignore
+#
+# Network Weathermap SDK dashboard bundled inside the network-weathermap Solution Pack.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+sh_test(
+    name = "weathermap_tests",
+    srcs = ["bazel_test.sh"],
+    data = [
+        "dashboard.config.mjs",
+        "sample-frames.json",
+        "sample-settings.json",
+        "src/main.jsx",
+        "src/synthetic-preview.js",
+        "src/weathermap.js",
+        "src/world-map.js",
+        ":bazel_test.sh",
+        ":package.json",
+        ":weathermap.test.mjs",
+    ],
+    local = True,
+    tags = [
+        "manual",
+        "no-remote",
+        "no-sandbox",
+    ],
+)

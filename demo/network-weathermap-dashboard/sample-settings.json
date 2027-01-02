@@ -1,0 +1,11 @@
+{
+  "devices_srql": "in:devices has_location:true limit:500",
+  "interfaces_srql": "in:interfaces limit:2000",
+  "metrics_srql": "in:snmp_metrics time:last_24h sort:timestamp:desc limit:4000",
+  "tour_enabled": false,
+  "tour_interval_seconds": 15,
+  "utilization_warn_pct": 50,
+  "utilization_crit_pct": 80,
+  "map_theme": "dark",
+  "show_basemap": true
+}

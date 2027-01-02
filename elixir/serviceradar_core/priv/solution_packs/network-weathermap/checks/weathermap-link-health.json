@@ -1,0 +1,209 @@
+{
+  "alert_policy": {
+    "cooldown_seconds": 300,
+    "emit_ocsf_transition": true,
+    "open_on_statuses": [],
+    "priority": 2,
+    "renotify_seconds": 21600,
+    "threshold": 1,
+    "window_seconds": 300
+  },
+  "credential_slots": [],
+  "description": "Verifies georeferenced backbone devices are present and checks for down administrative interfaces matching the configured weathermap scope.",
+  "edges": [
+    {
+      "id": "e1",
+      "source": "geo_devices",
+      "source_handle": "signal",
+      "target": "assert_devices",
+      "target_handle": "in"
+    },
+    {
+      "id": "e2",
+      "source": "down_interfaces",
+      "source_handle": "signal",
+      "target": "assert_down_links",
+      "target_handle": "in"
+    },
+    {
+      "id": "e3",
+      "source": "assert_devices",
+      "source_handle": "verdict",
+      "target": "decide",
+      "target_handle": "in:devices"
+    },
+    {
+      "id": "e4",
+      "source": "assert_down_links",
+      "source_handle": "verdict",
+      "target": "decide",
+      "target_handle": "in:down_links"
+    },
+    {
+      "id": "e5",
+      "source": "decide",
+      "source_handle": "verdict",
+      "target": "out_1",
+      "target_handle": "in"
+    }
+  ],
+  "inputs": [],
+  "managed": true,
+  "name": "Weathermap Link Health",
+  "nodes": [
+    {
+      "config": {
+        "limit": 500,
+        "query": "in:devices has_location:true limit:500",
+        "result_mode": "count"
+      },
+      "id": "geo_devices",
+      "kind": "srql_query",
+      "label": "Georeferenced Devices"
+    },
+    {
+      "config": {
+        "limit": 500,
+        "query": "in:interfaces if_admin_status:1 if_oper_status:2 limit:500",
+        "result_mode": "count"
+      },
+      "id": "down_interfaces",
+      "kind": "srql_query",
+      "label": "Admin-Up Interfaces Down"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": "<",
+          "value": 1
+        },
+        "field": "count"
+      },
+      "id": "assert_devices",
+      "kind": "threshold_assert",
+      "label": "At Least One Mapped Site"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": ">=",
+          "value": 1
+        },
+        "field": "count"
+      },
+      "id": "assert_down_links",
+      "kind": "threshold_assert",
+      "label": "No Down Active Interfaces"
+    },
+    {
+      "config": {
+        "inputs": [
+          {
+            "field": "status",
+            "key": "devices",
+            "label": "Georeferenced devices discovered"
+          },
+          {
+            "field": "status",
+            "key": "down_links",
+            "label": "Admin-up interfaces down"
+          }
+        ],
+        "rules": [
+          {
+            "id": "link_down",
+            "match": {
+              "down_links": "down"
+            },
+            "status": "down",
+            "summary": "One or more admin-up interfaces in the weathermap scope are operationally down.",
+            "verdict": "weathermap_link_down"
+          },
+          {
+            "id": "no_geo_devices",
+            "match": {
+              "devices": [
+                "down",
+                "unknown"
+              ]
+            },
+            "status": "unknown",
+            "summary": "No georeferenced devices with coordinates were found for the weathermap scope.",
+            "verdict": "weathermap_no_georeferenced_devices"
+          },
+          {
+            "id": "healthy",
+            "match": {
+              "devices": "healthy",
+              "down_links": "healthy"
+            },
+            "status": "healthy",
+            "summary": "All georeferenced sites and admin-up interfaces in the weathermap scope are up.",
+            "verdict": "weathermap_links_healthy"
+          },
+          {
+            "id": "undetermined",
+            "match": {
+              "devices": "*",
+              "down_links": "*"
+            },
+            "status": "unknown",
+            "summary": "Weathermap link health could not be determined.",
+            "verdict": "weathermap_health_unknown"
+          }
+        ]
+      },
+      "id": "decide",
+      "kind": "decision_table",
+      "label": "Weathermap Health Decision"
+    },
+    {
+      "config": {},
+      "id": "out_1",
+      "kind": "alert_output",
+      "label": "Weathermap Link Verdict"
+    }
+  ],
+  "pack_id": "io.serviceradar.network-weathermap",
+  "pack_version": "0.1.0",
+  "parameter_overrides": {},
+  "schedule": {
+    "interval_seconds": 120,
+    "jitter_seconds": 15,
+    "timeout_seconds": 30
+  },
+  "schema_version": 1,
+  "slug": "weathermap-link-health",
+  "state": "enabled",
+  "target_binding": {
+    "mode": "singleton"
+  },
+  "ui_layout": {
+    "nodes": {
+      "assert_devices": {
+        "x": 340,
+        "y": 80
+      },
+      "assert_down_links": {
+        "x": 340,
+        "y": 240
+      },
+      "decide": {
+        "x": 620,
+        "y": 160
+      },
+      "down_interfaces": {
+        "x": 80,
+        "y": 240
+      },
+      "geo_devices": {
+        "x": 80,
+        "y": 80
+      },
+      "out_1": {
+        "x": 880,
+        "y": 160
+      }
+    }
+  }
+}

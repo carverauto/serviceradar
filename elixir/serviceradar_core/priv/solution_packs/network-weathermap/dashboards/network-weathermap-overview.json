@@ -1,0 +1,58 @@
+{
+  "default_time_range": "last_24h",
+  "description": "Portable authored overview fallback displaying georeferenced sites, backbone interfaces, and weathermap link-health check verdicts.",
+  "metadata": {
+    "category": "Network & WAN"
+  },
+  "panels": [
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 3,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "position": 0,
+      "srql_query": "in:declarative_check_results check_slug:weathermap-link-health sort:check_slug:asc limit:10",
+      "title": "Weathermap Link Health Verdicts",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 3
+      },
+      "position": 1,
+      "srql_query": "in:devices has_location:true limit:200",
+      "title": "Georeferenced Sites & Devices",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 3
+      },
+      "position": 2,
+      "srql_query": "in:interfaces if_admin_status:1 limit:200",
+      "title": "Monitored Interfaces",
+      "visual_config": {},
+      "visual_type": "table"
+    }
+  ],
+  "slug": "network-weathermap-overview",
+  "title": "Network Weathermap Overview",
+  "variables": {},
+  "version": 1
+}

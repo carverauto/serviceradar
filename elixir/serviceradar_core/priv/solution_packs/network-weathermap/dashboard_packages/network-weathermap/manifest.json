@@ -1,0 +1,142 @@
+{
+  "id": "io.serviceradar.network-weathermap-dashboard",
+  "name": "Network Weathermap",
+  "version": "0.1.0",
+  "vendor": "ServiceRadar",
+  "description": "Dark vector geographic network weathermap with bidirectional utilization arrows, timeline replay scrubbing, configurable multi-map SRQL queries, and unattended Tour mode.",
+  "capabilities": [
+    "srql.execute",
+    "dashboard.preferences.read",
+    "dashboard.preferences.write",
+    "navigation.open"
+  ],
+  "data_frames": [
+    {
+      "id": "devices",
+      "query": "in:devices has_location:true limit:500",
+      "encoding": "json_rows",
+      "limit": 500,
+      "required": true,
+      "coordinates": {
+        "longitude": "longitude",
+        "latitude": "latitude"
+      },
+      "fields": [
+        "uid",
+        "hostname",
+        "ip",
+        "is_available",
+        "site_code",
+        "site_name",
+        "latitude",
+        "longitude",
+        "location_source",
+        "location_pinned"
+      ]
+    },
+    {
+      "id": "interfaces",
+      "query": "in:interfaces limit:2000",
+      "encoding": "json_rows",
+      "limit": 2000,
+      "required": true,
+      "fields": [
+        "uid",
+        "interface_uid",
+        "if_index",
+        "if_name",
+        "if_descr",
+        "if_speed",
+        "speed_bps",
+        "if_oper_status",
+        "if_admin_status",
+        "in_errors",
+        "out_errors"
+      ]
+    },
+    {
+      "id": "snmp_metrics",
+      "query": "in:snmp_metrics time:last_24h sort:timestamp:desc limit:4000",
+      "encoding": "json_rows",
+      "limit": 4000,
+      "required": false
+    },
+    {
+      "id": "gnmi_metrics",
+      "query": "in:gnmi_metrics time:last_24h sort:timestamp:desc limit:4000",
+      "encoding": "json_rows",
+      "limit": 4000,
+      "required": false
+    }
+  ],
+  "settings_schema": {
+    "type": "object",
+    "properties": {
+      "devices_srql": {
+        "type": "string",
+        "title": "Default devices SRQL query",
+        "default": "in:devices has_location:true limit:500"
+      },
+      "interfaces_srql": {
+        "type": "string",
+        "title": "Default interfaces SRQL query",
+        "default": "in:interfaces limit:2000"
+      },
+      "metrics_srql": {
+        "type": "string",
+        "title": "Default traffic metrics SRQL query",
+        "default": "in:snmp_metrics time:last_24h sort:timestamp:desc limit:4000"
+      },
+      "tour_enabled": {
+        "type": "boolean",
+        "title": "Enable Tour cycling by default",
+        "default": false
+      },
+      "tour_interval_seconds": {
+        "type": "integer",
+        "title": "Tour dwell delay (seconds)",
+        "default": 15,
+        "minimum": 5,
+        "maximum": 300
+      },
+      "utilization_warn_pct": {
+        "type": "number",
+        "title": "Link utilization warning threshold (%)",
+        "default": 50,
+        "minimum": 5,
+        "maximum": 95
+      },
+      "utilization_crit_pct": {
+        "type": "number",
+        "title": "Link utilization critical threshold (%)",
+        "default": 80,
+        "minimum": 10,
+        "maximum": 100
+      },
+      "map_theme": {
+        "type": "string",
+        "title": "Default map theme (dark, light, or auto)",
+        "enum": [
+          "dark",
+          "light",
+          "auto"
+        ],
+        "default": "dark"
+      },
+      "show_basemap": {
+        "type": "boolean",
+        "title": "Show vector geographic country basemap",
+        "default": true
+      }
+    }
+  },
+  "renderer": {
+    "kind": "browser_module",
+    "interface_version": "dashboard-browser-module-v1",
+    "artifact": "renderer.js",
+    "trust": "trusted",
+    "entrypoint": "mountDashboard",
+    "sha256": "e2b8a5eb66bd08ed17c40696b36ff50c0d4b4807b7a08f986044d52c70de03c0"
+  },
+  "schema_version": 1
+}
