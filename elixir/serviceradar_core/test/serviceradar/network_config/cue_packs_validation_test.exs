@@ -1199,10 +1199,15 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
     assert {:ok, projected} = CueEvalPool.project_ast(bundle, ast, ctx, pool: pool)
     ir = projected["ir"]
     unmodeled = projected["unmodeled_stanzas"]
-    refute Jason.encode!(ir) =~ priv_secret
-    refute Jason.encode!(ir) =~ tacacs_secret
-    refute Jason.encode!(ir) =~ user_secret
-    refute Jason.encode!(ir) =~ rad_secret
+    assert ir["unmodeled_stanzas"] == unmodeled
+
+    modeled = ir |> Map.delete("unmodeled_stanzas") |> Jason.encode!()
+
+    secrets = [auth_secret, priv_secret, tacacs_secret, user_secret, view_secret, rad_secret]
+
+    for secret <- secrets do
+      refute modeled =~ secret
+    end
 
     [snmp_user] = ir["services"]["snmp"]["v3_users"]
     assert snmp_user["priv_proto"] == "aes-128"

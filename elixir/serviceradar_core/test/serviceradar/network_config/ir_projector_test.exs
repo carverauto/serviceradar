@@ -1,6 +1,7 @@
 defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Filter.Runtime
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.CueEvalPool
@@ -464,7 +465,7 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
       end
     ]
 
-    assert {:ok, :projected, _snap} = IrProjector.project_revision(rev, opts)
+    assert {:ok, :projected, snapshot} = IrProjector.project_revision(rev, opts)
     captured_attrs = Agent.get(captured_agent, & &1)
 
     snap_cs =
@@ -505,18 +506,32 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
     diag_actor = %{role: :operator, permissions: MapSet.new(["ncm.diagnostics.run"])}
     viewer_actor = %{role: :viewer, permissions: MapSet.new()}
 
-    assert Ash.can?({DeviceIrSnapshot, :read}, view_actor)
-    assert Ash.can?({DeviceIrSnapshot, :by_id}, view_actor)
-    assert Ash.can?({DeviceIrSnapshot, :by_revision_and_pack}, view_actor)
-    refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, view_actor)
+    reads = [
+      read: %{},
+      by_id: %{id: snapshot.id},
+      by_revision_and_pack: Map.take(snapshot, [:revision_id, :cue_pack_id, :cue_pack_version])
+    ]
+
+    for {action, args} <- reads do
+      assert visible_snapshots(snapshot, action, args, view_actor) == [snapshot]
+      assert visible_snapshots(snapshot, action, args, diag_actor) == []
+      assert visible_snapshots(snapshot, action, args, viewer_actor) == []
+    end
 
     assert Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, diag_actor)
-    refute Ash.can?({DeviceIrSnapshot, :read}, diag_actor)
-
-    refute Ash.can?({DeviceIrSnapshot, :read}, viewer_actor)
-    refute Ash.can?({DeviceIrSnapshot, :by_id}, viewer_actor)
-    refute Ash.can?({DeviceIrSnapshot, :by_revision_and_pack}, viewer_actor)
+    refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, view_actor)
     refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, viewer_actor)
+  end
+
+  # Ash filters forbidden reads to zero rows, so check which records survive the policy.
+  defp visible_snapshots(snapshot, action, args, actor) do
+    query = Ash.Query.for_read(DeviceIrSnapshot, action, args, actor: actor)
+    {:ok, true, authorized} = Ash.can(query, actor, alter_source?: true, run_queries?: false)
+
+    {:ok, visible} =
+      Runtime.filter_matches(ServiceRadar.NetworkConfig, [snapshot], authorized.filter)
+
+    visible
   end
 
   test "bounds Junos brace-to-set conversion on large bracketed lists and enforces node limits" do
