@@ -1,10 +1,10 @@
 defmodule ServiceRadar.NetworkConfig.IrProjector do
   @moduledoc """
-  Projects verbatim `NetworkConfig.Revision` configurations into canonical,
-  secret-redacted `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`)
-  via `Downparser.parse_to_ast/3` and `CueEvalPool`, with content-hash +
-  `includes_implicit_defaults` skip caching, policy evaluation, lattice diffing,
-  and egress rendering.
+  Projects verbatim `NetworkConfig.Revision` configurations into canonical
+  `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`, RBAC-gated
+  behind `ncm.configs.view`) via `Downparser.parse_to_ast/3` and `CueEvalPool`,
+  with content-hash + `includes_implicit_defaults` skip caching, policy
+  evaluation, lattice diffing, and egress rendering.
   """
 
   alias Ash.Error.Invalid
@@ -15,7 +15,6 @@ defmodule ServiceRadar.NetworkConfig.IrProjector do
   alias ServiceRadar.NetworkConfig.CuePack
   alias ServiceRadar.NetworkConfig.DeviceIrSnapshot
   alias ServiceRadar.NetworkConfig.Downparser
-  alias ServiceRadar.NetworkConfig.IrProjector.GnmiEnvelope
   alias ServiceRadar.NetworkConfig.IrProjector.Support
   alias ServiceRadar.NetworkConfig.Revision
 
@@ -231,7 +230,7 @@ defmodule ServiceRadar.NetworkConfig.IrProjector do
         bundle = CuePack.bundle_files(pack.cue_sources, Keyword.take(opts, [:cue_priv_dir]))
 
         context =
-          policy_context(
+          Support.policy_context(
             Keyword.get(opts, :includes_implicit_defaults, false),
             Keyword.get(opts, :config_kind),
             Keyword.get(opts, :scope_paths)
@@ -398,25 +397,17 @@ defmodule ServiceRadar.NetworkConfig.IrProjector do
 
     with {:ok, ast} <- parse_ast_for_mode(ast_parser, revision.body, parse_mode),
          {:ok, projected} <- evaluator.(bundle, ast, context, opts),
-         raw_unmodeled = Map.get(projected, "unmodeled_stanzas", []),
-         scrubbed_unmodeled = DeviceIrSnapshot.scrub_unmodeled_stanzas(raw_unmodeled),
-         raw_ir = Map.get(projected, "ir", %{}),
-         ir =
-           if(Map.has_key?(raw_ir, "unmodeled_stanzas"),
-             do: Map.put(raw_ir, "unmodeled_stanzas", scrubbed_unmodeled),
-             else: raw_ir
-           ),
-         :ok <- DeviceIrSnapshot.validate_redacted_ir(ir),
-         :ok <- DeviceIrSnapshot.validate_redacted_unmodeled_stanzas(scrubbed_unmodeled),
+         unmodeled = Map.get(projected, "unmodeled_stanzas", []),
+         ir = Map.get(projected, "ir", %{}),
          {:ok, findings} <-
            merge_policy_findings(
              Map.get(projected, "findings", []),
              bundle,
              ir,
-             policy_context(
+             Support.policy_context(
                includes_defaults?,
                revision.config_kind,
-               revision_scope_paths(revision)
+               Support.revision_scope_paths(revision)
              ),
              policy_evaluator,
              opts
@@ -433,7 +424,7 @@ defmodule ServiceRadar.NetworkConfig.IrProjector do
            ir_hash: ir_hash(ir),
            includes_implicit_defaults: includes_defaults?,
            ir_json: ir,
-           unmodeled_stanzas: scrubbed_unmodeled,
+           unmodeled_stanzas: unmodeled,
            external_dependencies: Map.get(projected, "external_dependencies", []),
            hygiene_findings: findings,
            projected_at: DateTime.utc_now()
@@ -455,43 +446,6 @@ defmodule ServiceRadar.NetworkConfig.IrProjector do
         {:error, reason}
     end
   end
-
-  defp policy_context(includes_defaults?, config_kind, scope_paths) do
-    base = %{"includes_implicit_defaults" => includes_defaults? == true}
-
-    base =
-      if is_nil(config_kind) do
-        base
-      else
-        Map.put(base, "config_kind", to_string(config_kind))
-      end
-
-    normalized_scopes = extract_scope_path_strings(scope_paths)
-
-    if normalized_scopes == [] do
-      base
-    else
-      Map.put(base, "scope_paths", normalized_scopes)
-    end
-  end
-
-  defp revision_scope_paths(%Revision{scope_paths: scopes, body: body}) do
-    case extract_scope_path_strings(scopes) do
-      [] -> GnmiEnvelope.envelope_requested_paths(body)
-      list -> list
-    end
-  end
-
-  defp extract_scope_path_strings(scopes) when is_list(scopes) do
-    Enum.flat_map(scopes, fn
-      %{"path" => p} when is_binary(p) and p != "" -> [p]
-      %{path: p} when is_binary(p) and p != "" -> [p]
-      p when is_binary(p) and p != "" -> [p]
-      _ -> []
-    end)
-  end
-
-  defp extract_scope_path_strings(_), do: []
 
   defp fetch_active_pack(vendor_syntax, syntax_family, actor) do
     case CuePack.active_for_vendor(vendor_syntax, syntax_family, actor: actor) do

@@ -1,6 +1,7 @@
 defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Filter.Runtime
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.CueEvalPool
@@ -37,52 +38,6 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
       active: true,
       enabled: true
     }
-  end
-
-  test "DeviceIrSnapshot.validate_redacted_ir rejects raw secrets and malformed secret_meta" do
-    valid = %{
-      "schema_version" => "1",
-      "services" => %{
-        "snmp" => %{
-          "communities" => [
-            %{
-              "access" => "ro",
-              "community_meta" => %{
-                "present" => true,
-                "format" => "plaintext",
-                "sha256_prefix" => "deadbeef0123"
-              }
-            }
-          ]
-        }
-      }
-    }
-
-    assert :ok = DeviceIrSnapshot.validate_redacted_ir(valid)
-
-    bad_raw = %{
-      "aaa" => %{"local_users" => [%{"username" => "netops", "password" => "plain-secret"}]}
-    }
-
-    assert {:error, {:unredacted_secret_field, _}} =
-             DeviceIrSnapshot.validate_redacted_ir(bad_raw)
-
-    bad_meta = %{
-      "aaa" => %{
-        "local_users" => [
-          %{
-            "password_meta" => %{
-              "present" => true,
-              "raw" => "oops",
-              "sha256_prefix" => "deadbeef"
-            }
-          }
-        ]
-      }
-    }
-
-    assert {:error, {:invalid_secret_meta_keys, _}} =
-             DeviceIrSnapshot.validate_redacted_ir(bad_meta)
   end
 
   test "IrProjector projects revisions, hits hash fast-path, and invalidates on implicit-default upgrade",
@@ -451,7 +406,7 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
              )
   end
 
-  test "scrubs cleartext secrets from unmodeled_stanzas while keeping Revision changeset body verbatim and blocks camelCase secrets",
+  test "DeviceIrSnapshot preserves unmodeled_stanzas verbatim, validates structure, and gates access behind ncm.configs.view",
        %{pool: pool, packs_by_key: packs} do
     pack = packs |> Map.fetch!({"cisco_ios", "indent"}) |> to_pack_struct()
     actor = SystemActor.system(:ir_projector_test)
@@ -459,8 +414,6 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
     enable_secret = "enable-test-" <> suffix
     ntp_key = "ntp-test-" <> suffix
     vty_pass = "vty-test-" <> suffix
-    raw_secret = "shared-test-" <> suffix
-    leak_secret = "leak-test-" <> suffix
 
     cfg = """
     hostname sec01.example.net
@@ -512,295 +465,78 @@ defmodule ServiceRadar.NetworkConfig.IrProjectorTest do
       end
     ]
 
-    assert {:ok, :projected, _snap} = IrProjector.project_revision(rev, opts)
+    assert {:ok, :projected, snapshot} = IrProjector.project_revision(rev, opts)
     captured_attrs = Agent.get(captured_agent, & &1)
 
     snap_cs =
       Ash.Changeset.for_create(DeviceIrSnapshot, :upsert_snapshot, captured_attrs, actor: actor)
 
     assert snap_cs.valid?,
-           "expected redacted snapshot changeset to pass: #{inspect(snap_cs.errors)}"
+           "expected snapshot changeset to pass: #{inspect(snap_cs.errors)}"
 
     encoded_unmodeled =
       snap_cs |> Ash.Changeset.get_attribute(:unmodeled_stanzas) |> Jason.encode!()
 
-    assert encoded_unmodeled =~ "<redacted>"
-    refute encoded_unmodeled =~ enable_secret
-    refute encoded_unmodeled =~ ntp_key
-    refute encoded_unmodeled =~ vty_pass
+    assert encoded_unmodeled =~ enable_secret
+    assert encoded_unmodeled =~ ntp_key
+    assert encoded_unmodeled =~ vty_pass
+    refute encoded_unmodeled =~ "<redacted>"
 
-    bad_snap_cs =
+    non_map_ir_cs =
       Ash.Changeset.for_create(
         DeviceIrSnapshot,
         :upsert_snapshot,
-        Map.put(captured_attrs, :unmodeled_stanzas, [%{"raw" => "enable secret 0 #{leak_secret}"}]),
+        Map.put(captured_attrs, :ir_json, "not-a-map"),
         actor: actor
       )
 
-    refute bad_snap_cs.valid?
+    refute non_map_ir_cs.valid?
 
-    assert {:error, {:unredacted_secret_field, _}} =
-             DeviceIrSnapshot.validate_redacted_ir(%{"aaa" => %{"sharedSecret" => raw_secret}})
+    non_list_stanzas_cs =
+      Ash.Changeset.for_create(
+        DeviceIrSnapshot,
+        :upsert_snapshot,
+        Map.put(captured_attrs, :unmodeled_stanzas, "not-a-list"),
+        actor: actor
+      )
 
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, _}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([
-               %{"raw" => "enable secret 0 #{leak_secret}"}
-             ])
-  end
+    refute non_list_stanzas_cs.valid?
 
-  test "scrubs Aruba key formats, FortiOS ENC passwords, Junos XML communities, JSON secrets, and hyphenated aes-128 priv" do
-    suffix = Integer.to_string(:erlang.unique_integer([:positive]))
-    aruba_key = "aruba-test-" <> suffix
-    forti_enc = "forti-enc-" <> suffix
-    junos_xml_comm = "jxml-comm-" <> suffix
-    junos_xml_inactive_comm = "jxml-inact-" <> suffix
-    xml_sec = "xml-sec-test-" <> suffix
-    xml_pass = "xml-pass-test-" <> suffix
-    oc_key = "oc-key-test-" <> suffix
-    oc_tok = "oc-tok-test-" <> suffix
-    auth_key = "auth-test-" <> suffix
-    aes_key = "aes-test-" <> suffix
+    view_actor = %{role: :operator, permissions: MapSet.new(["ncm.configs.view"])}
+    diag_actor = %{role: :operator, permissions: MapSet.new(["ncm.diagnostics.run"])}
+    viewer_actor = %{role: :viewer, permissions: MapSet.new()}
 
-    ike_psk = "ike-psk-test-" <> suffix
-    isakmp_key = "isakmp-test-" <> suffix
-    admin_hash = "$6$synthAdminHash" <> suffix
-    forti_psk = "forti-psk-" <> suffix
-    pan_phash = "$5$synthPanHash" <> suffix
-    oc_comm = "oc-comm-" <> suffix
-
-    raw_stanzas = [
-      %{"raw" => "    key plaintext #{aruba_key}"},
-      %{"raw" => "        set password ENC #{forti_enc}"},
-      %{"raw" => "        set psksecret ENC #{forti_psk}"},
-      %{"raw" => "<community><name>#{junos_xml_comm}</name></community>"},
-      %{
-        "raw" =>
-          "<community inactive=\"inactive\"><name>#{junos_xml_inactive_comm}</name></community>"
-      },
-      %{"raw" => "<entry name=\"admin\"><phash>#{pan_phash}</phash></entry>"},
-      %{"raw" => " pre-shared-key local 0 #{ike_psk}"},
-      %{"raw" => "crypto isakmp key 0 #{isakmp_key} address 192.0.2.9"},
-      %{
-        "raw" => "<secret>#{xml_sec}</secret><encrypted-password>#{xml_pass}</encrypted-password>"
-      },
-      %{
-        "raw" =>
-          Jason.encode!(%{
-            "secret-key" => oc_key,
-            "token" => oc_tok,
-            "admin-password-hashed" => admin_hash,
-            "community-string" => oc_comm
-          })
-      },
-      %{
-        "path" => ["openconfig-system:system", "aaa", "config", "admin-password-hashed"],
-        "tag" => "admin-password-hashed",
-        "raw" => ~s("#{admin_hash}")
-      },
-      %{
-        "path" => ["snmp", "community", "config", "community-string"],
-        "tag" => "community-string",
-        "raw" => ~s("#{oc_comm}")
-      },
-      %{
-        "raw" =>
-          "snmp-server user netops netopsgrp v3 auth sha #{auth_key} priv aes-128 #{aes_key}"
-      }
+    reads = [
+      read: %{},
+      by_id: %{id: snapshot.id},
+      by_revision_and_pack: Map.take(snapshot, [:revision_id, :cue_pack_id, :cue_pack_version])
     ]
 
-    for stanza <- raw_stanzas do
-      assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-               DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([stanza])
+    for {action, args} <- reads do
+      assert visible_snapshots(snapshot, action, args, view_actor) == [snapshot]
+      assert visible_snapshots(snapshot, action, args, diag_actor) == []
+      assert visible_snapshots(snapshot, action, args, viewer_actor) == []
     end
 
-    scrubbed = DeviceIrSnapshot.scrub_unmodeled_stanzas(raw_stanzas)
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas(scrubbed)
-    encoded = Jason.encode!(scrubbed)
-
-    for token <- [
-          aruba_key,
-          forti_enc,
-          forti_psk,
-          junos_xml_comm,
-          junos_xml_inactive_comm,
-          pan_phash,
-          oc_comm,
-          ike_psk,
-          isakmp_key,
-          admin_hash,
-          xml_sec,
-          xml_pass,
-          oc_key,
-          oc_tok,
-          auth_key,
-          aes_key
-        ] do
-      refute encoded =~ token
-    end
-
-    assert Enum.at(scrubbed, 1)["raw"] == "        set password ENC <redacted>"
-    assert Enum.at(scrubbed, 2)["raw"] == "        set psksecret ENC <redacted>"
-    assert Enum.at(scrubbed, 3)["raw"] == "<community><name><redacted></name></community>"
-
-    assert Enum.at(scrubbed, 4)["raw"] ==
-             "<community inactive=\"inactive\"><name><redacted></name></community>"
-
-    assert Enum.at(scrubbed, 5)["raw"] ==
-             "<entry name=\"admin\"><phash><redacted></phash></entry>"
-
-    assert Enum.at(scrubbed, 6)["raw"] == " pre-shared-key local 0 <redacted>"
+    assert Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, diag_actor)
+    refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, view_actor)
+    refute Ash.can?({DeviceIrSnapshot, :upsert_snapshot}, viewer_actor)
   end
 
-  test "scrubs snmp-server host, Junos XML community map, and IOS username extra_token across raw, path, and tag" do
-    suffix = Integer.to_string(:erlang.unique_integer([:positive]))
-    host_comm = "host-comm-" <> suffix
-    host_vrf_comm = "host-vrf-" <> suffix
-    junos_xml_comm = "jxml-comm-" <> suffix
-    ios_user_secret = "ios-extra-" <> suffix
+  # Ash can deny a read outright or restrict the rows through a policy filter.
+  defp visible_snapshots(snapshot, action, args, actor) do
+    query = Ash.Query.for_read(DeviceIrSnapshot, action, args, actor: actor)
 
-    # snmp-server host 2c secret vs vrf rejection vs v3 non-secret pass-through
-    host_stanza = %{"raw" => "snmp-server host 192.0.2.10 version 2c #{host_comm}"}
+    case Ash.can(query, actor, alter_source?: true, run_queries?: false) do
+      {:ok, false} ->
+        []
 
-    host_vrf_stanza = %{
-      "raw" => "snmp-server host 192.0.2.10 vrf mgmt version 2c #{host_vrf_comm}"
-    }
+      {:ok, true, authorized} ->
+        {:ok, visible} =
+          Runtime.filter_matches(ServiceRadar.NetworkConfig, [snapshot], authorized.filter)
 
-    host_v3_stanza = %{"raw" => "snmp-server host 192.0.2.10 version 3 priv user1"}
-
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([host_stanza])
-
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([host_vrf_stanza])
-
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([host_v3_stanza])
-
-    [scrubbed_host, scrubbed_host_vrf, scrubbed_v3] =
-      DeviceIrSnapshot.scrub_unmodeled_stanzas([host_stanza, host_vrf_stanza, host_v3_stanza])
-
-    assert scrubbed_host["raw"] == "snmp-server host 192.0.2.10 version 2c <redacted>"
-
-    assert scrubbed_host_vrf["raw"] ==
-             "snmp-server host 192.0.2.10 vrf mgmt version 2c <redacted>"
-
-    assert scrubbed_v3["raw"] == "snmp-server host 192.0.2.10 version 3 priv user1"
-
-    assert :ok =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([
-               scrubbed_host,
-               scrubbed_host_vrf,
-               scrubbed_v3
-             ])
-
-    # Junos XML <community> stanza preserves path/tag and scrubs <name>
-    junos_xml_stanza = %{
-      "path" => ["configuration", "snmp", "community"],
-      "tag" => "community",
-      "raw" => ~s(<community inactive="inactive"><name>#{junos_xml_comm}</name></community>)
-    }
-
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([junos_xml_stanza])
-
-    [scrubbed_jxml] = DeviceIrSnapshot.scrub_unmodeled_stanzas([junos_xml_stanza])
-
-    assert scrubbed_jxml == %{
-             "path" => ["configuration", "snmp", "community"],
-             "tag" => "community",
-             "raw" => ~s(<community inactive="inactive"><name><redacted></name></community>)
-           }
-
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([scrubbed_jxml])
-
-    # Cisco IOS username ... extra_token scrubs both path and raw while preserving tag
-    ios_user_stanza = %{
-      "path" => ["username", "extra privilege 15 secret 0 #{ios_user_secret} extra_token"],
-      "tag" => "username",
-      "raw" => "username extra privilege 15 secret 0 #{ios_user_secret} extra_token"
-    }
-
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([ios_user_stanza])
-
-    [scrubbed_ios_user] = DeviceIrSnapshot.scrub_unmodeled_stanzas([ios_user_stanza])
-    assert scrubbed_ios_user["tag"] == "username"
-
-    assert scrubbed_ios_user["path"] == [
-             "username",
-             "extra privilege 15 secret 0 <redacted> extra_token"
-           ]
-
-    assert scrubbed_ios_user["raw"] ==
-             "username extra privilege 15 secret 0 <redacted> extra_token"
-
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([scrubbed_ios_user])
-  end
-
-  test "scrubs and validates set-format unmodeled_stanzas path and tag secrets" do
-    suffix = Integer.to_string(:erlang.unique_integer([:positive]))
-    rad_secret = "rad-test-" <> suffix
-    bgp_secret = "bgp-test-" <> suffix
-    login_secret = "login-test-" <> suffix
-    leaked_tag = "leaked-tag-" <> suffix
-
-    set_stanzas = [
-      %{
-        "path" => ["system", "radius-server", "198.51.100.10", "secret", rad_secret],
-        "raw" => ~s(set system radius-server 198.51.100.10 secret "#{rad_secret}"),
-        "tag" => rad_secret
-      },
-      %{
-        "path" => [
-          "protocols",
-          "bgp",
-          "group",
-          "EBGP",
-          "neighbor",
-          "203.0.113.2",
-          "authentication-key",
-          bgp_secret
-        ],
-        "raw" =>
-          ~s(set protocols bgp group EBGP neighbor 203.0.113.2 authentication-key "#{bgp_secret}"),
-        "tag" => bgp_secret
-      },
-      %{
-        "path" => [
-          "system",
-          "login",
-          "user",
-          "netops",
-          "authentication",
-          "encrypted-password",
-          login_secret
-        ],
-        "raw" =>
-          ~s(set system login user netops authentication encrypted-password "#{login_secret}"),
-        "tag" => login_secret
-      }
-    ]
-
-    for stanza <- set_stanzas do
-      assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-               DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([stanza])
+        visible
     end
-
-    scrubbed = DeviceIrSnapshot.scrub_unmodeled_stanzas(set_stanzas)
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas(scrubbed)
-    encoded = Jason.encode!(scrubbed)
-
-    for token <- [rad_secret, bgp_secret, login_secret] do
-      refute encoded =~ token
-    end
-
-    assert {:error, {:unredacted_secret_in_unmodeled_stanza, 0}} =
-             DeviceIrSnapshot.validate_redacted_unmodeled_stanzas([
-               %{
-                 "path" => ["system", "radius-server", "198.51.100.10", "secret", "<redacted>"],
-                 "raw" => "set system radius-server 198.51.100.10 secret <redacted>",
-                 "tag" => leaked_tag
-               }
-             ])
   end
 
   test "bounds Junos brace-to-set conversion on large bracketed lists and enforces node limits" do

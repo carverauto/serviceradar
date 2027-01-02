@@ -28,7 +28,7 @@ The control plane MUST execute CUE lattice unification, Vendor Projection Pack t
 - **THEN** the evaluator rejects the import deterministically before evaluation and never opens external filesystem paths or network sockets
 
 ### Requirement: Data-Only CUE Vendor Projection Packs and Lossless DeviceConfig IR
-The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`platform.ncm_cue_packs`, RFC 9562 `uuidv7()` PKs, ed25519 `UploadSignature` verification for `.srpack` distribution) that project `ConfigNode` ASTs into canonical `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`), preserve unmodeled syntax in `unmodeled_stanzas`, model order-sensitive constructs (ACLs, prefix-lists, route-maps, firewall policies) as ordered lists, redact secret values in IR projections while leaving verbatim backup `body` intact, and render desired IR back to vendor CLI/XML/gNMI payloads routed through the existing `serviceradar-ncm-chasm` + `AshStateMachine`/`AshOban` orchestrator.
+The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`platform.ncm_cue_packs`, RFC 9562 `uuidv7()` PKs, ed25519 `UploadSignature` verification for `.srpack` distribution) that project `ConfigNode` ASTs into canonical `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`), preserve unmodeled syntax verbatim in `unmodeled_stanzas`, model order-sensitive constructs (ACLs, prefix-lists, route-maps, firewall policies) as ordered lists, and render desired IR back to vendor CLI/XML/gNMI payloads routed through the existing `serviceradar-ncm-chasm` + `AshStateMachine`/`AshOban` orchestrator. The system SHALL enforce snapshot access through RBAC.
 
 #### Scenario: Onboarding a new vendor requires only a data-only CUE pack
 - **GIVEN** an ed25519-signed `.srpack` CUE Vendor Projection Pack targeting `xml` or `indent` syntax for a newly added network OS
@@ -41,11 +41,14 @@ The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`pla
 - **THEN** ACL entries remain strictly ordered in `[...#ACLEntry]`
 - **AND** the unmodeled stanza is preserved in `unmodeled_stanzas` and is not deleted in the rendered diff
 
-#### Scenario: Secret values are excluded from DeviceConfig IR snapshots
+#### Scenario: Modeled secret fields use #SecretMeta while unmodeled stanzas stay verbatim under RBAC
 - **GIVEN** a synthetic device backup containing an SNMPv3 auth password and RADIUS shared secret
 - **WHEN** the backup is stored verbatim in `network_config_revisions.body` and projected into `platform.ncm_device_ir_snapshots`
-- **THEN** `network_config_revisions.body` preserves the exact secret for RBAC-guarded rollback (`ncm.configs.view`)
-- **AND** the IR snapshot stores only presence/hash metadata and never duplicates cleartext secret material
+- **THEN** operators need `ncm.configs.view` to read `network_config_revisions.body` or any part of the snapshot
+- **AND** operators need `ncm.diagnostics.run` to create or update a snapshot
+- **AND** the snapshot preserves `ir_json` and verbatim `unmodeled_stanzas` without regex-based scrubbing or rejection
+- **AND** modeled `#DeviceConfig` secret fields represent posture via `#SecretMeta` (`present`, `format`, `sha256_prefix`) by CUE schema design
+- **AND** search projections remain scrubbed by CNPG's `platform.ncm_scrub_searchable/2`
 
 ### Requirement: ServiceRadar Config Hub Global Dashboard, Exception-First Registry, and CUE Config Gate
 The system SHALL expose a unified ServiceRadar Config Hub control plane (API-first HTTP/JSON, `NarrowScopes`, SRQL, `/mcp`, and pure Tailwind v4 `sr-*` LiveView UI) providing a Global Dashboard unifying Proposals 2, 6, and 7 metrics, an Exception-First Configuration Registry hiding healthy devices by default, and a CUE Config Gate combining lattice unification, Dgraph Atlas blast-radius impact analysis, live routing/BMP cross-checks, and dry-run vendor diffs prior to rollout approval.
@@ -96,7 +99,7 @@ The system SHALL guard configuration mutations with a 3-Stage Extrinsic Pre-Flig
 #### Scenario: TOCTOU re-verification catches stale pre-flight before device mutation
 - **GIVEN** a change that passed `impact_review` pre-flight 15 minutes earlier (exceeding the 300-second freshness TTL)
 - **WHEN** the operator triggers final deployment
-- **THEN** `AshStateMachine` executes a `pre_commit_gate` Stage 1–3 re-check before dispatching to `serviceradar-ncm-chasm` and aborts dispatch if any critical dependency has degraded in the interim
+- **THEN** `AshStateMachine` executes a `pre_commit_gate` Stage 1-3 re-check before dispatching to `serviceradar-ncm-chasm` and aborts dispatch if any critical dependency has degraded in the interim
 
 #### Scenario: Guided 3-Step External Dependency Rule Wizard validates rule live before activation
 - **GIVEN** an operator authoring a new external dependency rule in the 3-step wizard (Scope & Trigger -> Wasm Probe & `CredentialBrokerGrant` Binding -> Edge Dry-Run Test & Review)

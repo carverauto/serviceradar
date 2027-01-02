@@ -21,7 +21,7 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
   - Rewriting CUE's constraint/lattice unification evaluator in Rust or Elixir.
   - Introducing Python (`chasm-engine` or any Python runtime) into any ServiceRadar control-plane or edge component.
   - Creating parallel NATS streams (`ncm.config.captured`, `ncm.deploy.command`) that bypass `serviceradar-ncm-chasm`, `record-relay:v1`, or `AshStateMachine`/`AshOban`.
-  - Scrubbing secrets out of verbatim CNPG config backups (`body` remains exact for safe rollback; only search projections and UI diagnostics are scrubbed/RBAC-gated).
+  - Scrubbing secrets from verbatim CNPG backups. Safe rollback requires the exact configuration body. Search projections and UI diagnostics still require scrubbing.
   - Deploying an extra standalone Kubernetes Deployment or Pod sidecar container for CUE evaluation.
 
 ## Decisions
@@ -35,12 +35,12 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
   - Sub-millisecond local IPC and automatic 1:1 horizontal scaling with `core-elx` replicas.
   - Total BEAM crash isolation: if an untrusted or malformed CUE pack panics or exceeds memory limits, OTP kills and restarts the single worker process without affecting `core-elx`.
 - **Alternatives Considered**:
-  - *Clean-room Rust CUE NIF*: Rejected — CUE's lattice/unification semantics are complex and actively evolving; reimplementing them in Rust carries extreme correctness and maintenance risk.
-  - *Separate Kubernetes Go sidecar container (`ncm-cue-engine`)*: Rejected — adds an extra OCI image, sidecar lifecycle, probes, and Helm complexity for a purely CPU-bound pure function that only `core-elx` invokes.
-  - *Go `GOOS=wasip1 GOARCH=wasm` inside Rustler `wasmtime` NIF*: Rejected — `cuelang.org/go` is reflection- and allocation-heavy, incurring substantial WASI memory/GC overhead compared to a native Go binary with no operational upside over an OTP-supervised local helper.
-  - *Embedding inside `datasvc`*: Rejected — couples NCM policy/config gating to `datasvc` availability and introduces network RPC hops.
+  - *Clean-room Rust CUE NIF*: Rejected - CUE's lattice/unification semantics are complex and actively evolving; reimplementing them in Rust carries extreme correctness and maintenance risk.
+  - *Separate Kubernetes Go sidecar container (`ncm-cue-engine`)*: Rejected - adds an extra OCI image, sidecar lifecycle, probes, and Helm complexity for a purely CPU-bound pure function that only `core-elx` invokes.
+  - *Go `GOOS=wasip1 GOARCH=wasm` inside Rustler `wasmtime` NIF*: Rejected - `cuelang.org/go` is reflection- and allocation-heavy, incurring substantial WASI memory/GC overhead compared to a native Go binary with no operational upside over an OTP-supervised local helper.
+  - *Embedding inside `datasvc`*: Rejected - couples NCM policy/config gating to `datasvc` availability and introduces network RPC hops.
 
-### Decision 2: 2-Stage Parsing — Universal Rust `ConfigNode` AST + CUE Vendor Projection Packs
+### Decision 2: 2-Stage Parsing - Universal Rust `ConfigNode` AST + CUE Vendor Projection Packs
 - **Choice**: Refactor `rust/network-config-downparser` into 5 reusable syntax front-ends (`indent`, `brace`, `set`, `xml`, `json_ietf`) emitting a uniform `ConfigNode { path, tag, attrs, line_span, children, raw }` AST, while preserving existing `ServiceRadar.NetworkConfig.Native` NIF exports (`parse_config`, `diff_configs`, `evaluate_compliance`, YANG helpers) so existing callers continue functioning identically.
 - **CUE Vendor Projection Packs**: Stored in `platform.ncm_cue_packs` and distributable as ed25519-signed `.srpack` Solution Packs (`UploadSignature`). Each pack is pure data (`.cue` files + `manifest.json`) declaring:
   1. `syntax_family`: one of `indent | brace | set | xml | json_ietf`.
@@ -62,7 +62,7 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
 ### Decision 4: TOCTOU-Safe Dual-Run Pre-Flight Gate Integrated into `AshStateMachine`
 - **Choice**: Extend the NCM change execution workflow (`AshStateMachine` + `AshOban`) with explicit pre-flight states:
   - `impact_review`: runs CUE unification (Stage 1), Atlas/CNPG/StarRocks graph & telemetry check (Stage 2), and Wasm edge probes (Stage 3), persisting a `ncm_preflight_runs` record (`phase: :impact_review`).
-  - `pre_commit_gate`: immediately before dispatching the device mutation to `serviceradar-ncm-chasm`, re-runs Stage 1–3 if the previous run is older than the configurable freshness TTL (default `300s`) or if external inputs/target revision changed (`phase: :pre_commit_gate`), closing the TOCTOU window.
+  - `pre_commit_gate`: immediately before dispatching the device mutation to `serviceradar-ncm-chasm`, re-runs Stage 1-3 if the previous run is older than the configurable freshness TTL (default `300s`) or if external inputs/target revision changed (`phase: :pre_commit_gate`), closing the TOCTOU window.
   - **Hard Lock**: Any `critical` Stage 2 or Stage 3 failure hard-locks the **Approve & Deploy** transition. Break-glass override requires an explicit RBAC permission (`ncm.preflight.override`), a mandatory written justification, and an immutable `AshPaperTrail` + OCSF audit event.
 
 ### Decision 5: Config-Aware CVE Correlation (Tier 1 / 2 / 3)
@@ -74,7 +74,7 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
 
 ### Decision 6: Storage, Telemetry, and Pipeline Reuse
 - **Database**: All new CNPG tables (`ncm_cue_packs`, `ncm_device_ir_snapshots`, `ncm_cve_config_posture`, `ncm_preflight_rules`, `ncm_preflight_runs`, `ncm_preflight_probe_results`) use RFC 9562 `uuidv7()` primary keys and reference `ocsf_devices(uid)` / `network_config_revisions(id)` cleanly.
-- **Verbatim Backups**: Unchanged — `network_config_revisions.body` remains verbatim under `ncm.configs.view` RBAC; `#DeviceConfig` IR strips/redacts secret leaves when projecting into `ncm_device_ir_snapshots` (storing cryptographic hash/presence metadata only, never duplicating cleartext secrets into IR JSONB).
+- **Verbatim Backups and IR Snapshots** follow the [snapshot access and secret handling requirements](specs/network-config-management/spec.md#requirement-data-only-cue-vendor-projection-packs-and-lossless-deviceconfig-ir). Unmodeled syntax can contain cleartext secrets, so the entire snapshot needs the same read protection as the original backup.
 - **Telemetry & Events**: All posture transitions, drift signals, and pre-flight audit/metric records flow through NATS JetStream and `rust/telemetry-writer` with deterministic RFC 9562 UUIDv7 event IDs (zero legacy Elixir `EventWriter` processors).
 
 ## Risks / Trade-offs
@@ -83,8 +83,8 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
   - *Mitigation*: `serviceradar-cue-eval` runs out-of-process under OTP `Port`/local UDS supervision with strict per-request context deadlines, max heap limits (`GOMEMLIMIT`), max AST payload caps, disabled filesystem/network CUE loaders, and worker pool isolation.
 - **Risk: Lossy IR projection causing unintended config removal on egress push**
   - *Mitigation*: Lossless `unmodeled_stanzas` escape hatch + ordered list modeling for ACLs/prefix-lists + mandatory pre-commit Myers/semantic diff preview against observed verbatim running config before any mutation is approved.
-- **Risk: Secret leakage into `#DeviceConfig` IR snapshots or Pre-Flight probe diagnostics**
-  - *Mitigation*: Secret-classified fields in `#DeviceConfig` IR store only `{present: true, format: "...", sha256_prefix: "..."}` metadata; Stage 3 Wasm probes receive credentials exclusively via `SecretBroker` host injection (never in plugin config or logs) and strip response tokens before returning diagnostics.
+- **Risk: Secret exposure from `#DeviceConfig` IR snapshots or Pre-Flight probe diagnostics**
+  - *Mitigation*: Apply the snapshot access controls in Decision 6. Stage 3 Wasm probes receive credentials exclusively via `SecretBroker` host injection (never in plugin config or logs) and strip response tokens before returning diagnostics.
 - **Risk: False "Mitigated by Config" on devices where an insecure feature is enabled by vendor implicit default**
   - *Mitigation*: `#CveRule` predicates explicitly declare `requires_implicit_defaults: true` when applicable; if the latest backup was captured without `show running-config all` (or equivalent), posture resolves to `:unverified_partial` rather than falsely claiming `:mitigated_by_config`.
 - **Risk: Large UI and domain surface causing oversized modules**
