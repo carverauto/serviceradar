@@ -84,7 +84,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodView do
     else
       {:ok,
        socket
-       |> put_flash(:error, "God-View is not enabled in this environment.")
+       |> put_flash(:error, "ServiceRadar Atlas is not enabled in this environment.")
        |> push_navigate(to: ~p"/dashboard")}
     end
   end

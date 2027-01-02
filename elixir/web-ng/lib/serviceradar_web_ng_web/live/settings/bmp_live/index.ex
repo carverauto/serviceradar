@@ -93,7 +93,7 @@ defmodule ServiceRadarWebNGWeb.Settings.BmpLive.Index do
           <div>
             <h1 class="text-xl font-semibold">BMP</h1>
             <p class="text-sm text-sr-muted">
-              Tune high-volume BMP ingestion, routing retention, and God-View routing causal overlay bounds.
+              Tune high-volume BMP ingestion, routing retention, and Atlas routing causal overlay bounds.
             </p>
           </div>
 
@@ -127,7 +127,7 @@ defmodule ServiceRadarWebNGWeb.Settings.BmpLive.Index do
                   type="number"
                   min="30"
                   max="3600"
-                  label="God-View causal window (seconds)"
+                  label="Atlas causal window (seconds)"
                 />
 
                 <.input
@@ -135,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.Settings.BmpLive.Index do
                   type="number"
                   min="32"
                   max="10000"
-                  label="God-View max merged events"
+                  label="Atlas max merged events"
                 />
 
                 <.input
@@ -143,7 +143,7 @@ defmodule ServiceRadarWebNGWeb.Settings.BmpLive.Index do
                   type="number"
                   min="0"
                   max="6"
-                  label="God-View routing severity threshold"
+                  label="Atlas routing severity threshold"
                 />
               </div>
 

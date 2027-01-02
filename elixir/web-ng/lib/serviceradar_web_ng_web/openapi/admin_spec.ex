@@ -151,7 +151,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
         "get" =>
           op("Get BMP settings", "BMP Settings",
             response: "BmpSettings",
-            description: "Returns deployment-level BMP ingestion and God-View causal overlay settings."
+            description: "Returns deployment-level BMP ingestion and Atlas causal overlay settings."
           ),
         "put" =>
           op("Update BMP settings", "BMP Settings",
@@ -771,13 +771,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
         "type" => "integer",
         "minimum" => 30,
         "maximum" => 3600,
-        "description" => "God-View causal overlay lookback window in seconds."
+        "description" => "Atlas causal overlay lookback window in seconds."
       },
       "god_view_causal_overlay_max_events" => %{
         "type" => "integer",
         "minimum" => 32,
         "maximum" => 10_000,
-        "description" => "Max number of causal events merged for God-View overlays."
+        "description" => "Max number of causal events merged for Atlas overlays."
       },
       "god_view_routing_causal_severity_threshold" => %{
         "type" => "integer",
