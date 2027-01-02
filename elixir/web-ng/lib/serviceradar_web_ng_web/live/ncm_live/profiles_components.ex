@@ -44,9 +44,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ProfilesComponents do
                     type="button"
                     phx-click="toggle_supersede_external_ncm"
                     phx-value-id={profile.id}
-                    phx-value-enabled={
-                      to_string(not Map.get(profile, :supersede_external_ncm, true))
-                    }
+                    phx-value-enabled={to_string(not Map.get(profile, :supersede_external_ncm, true))}
                     class={[
                       "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors",
                       if(Map.get(profile, :supersede_external_ncm, true),

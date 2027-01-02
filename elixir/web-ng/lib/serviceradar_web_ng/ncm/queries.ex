@@ -100,8 +100,10 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
   defp normalize_revision_sort_field(val) when val in [nil, "", :retrieved_at, "retrieved_at"], do: {:ok, :retrieved_at}
   defp normalize_revision_sort_field(val) when val in [:transport_used, "transport_used"], do: {:ok, :transport_used}
   defp normalize_revision_sort_field(val) when val in [:secrets_masked, "secrets_masked"], do: {:ok, :secrets_masked}
+
   defp normalize_revision_sort_field(val) when val in [:external_revision_id, "external_revision_id"],
     do: {:ok, :external_revision_id}
+
   defp normalize_revision_sort_field(other), do: {:error, {:invalid_sort_by, other}}
 
   defp normalize_sort_dir(val) when val in [nil, "", :desc, "desc"], do: {:ok, :desc}

@@ -57,8 +57,13 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   @impl true
   @spec supports?(map() | list(), map()) :: boolean()
   def supports?(payload, status \\ %{})
-  def supports?(payload, status) when is_list(payload), do: Enum.any?(payload, &supports?(&1, status))
-  def supports?(payload, _status) when is_map(payload), do: batch_payload?(payload) or legacy_kind?(payload)
+
+  def supports?(payload, status) when is_list(payload),
+    do: Enum.any?(payload, &supports?(&1, status))
+
+  def supports?(payload, _status) when is_map(payload),
+    do: batch_payload?(payload) or legacy_kind?(payload)
+
   def supports?(_payload, _status), do: false
 
   @impl true
