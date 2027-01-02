@@ -121,19 +121,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
     if (b["last_observed_at"] || "") > (a["last_observed_at"] || ""), do: b, else: a
   end
 
-  def has_interfaces?(srql_module, device_uid, scope) do
-    case cheap_inventory_present?(device_uid) do
-      {:ok, true} ->
-        true
+  @interface_probe_count_cap 100
 
-      {:ok, false} ->
-        cheap_or_srql_snmp_present?(srql_module, device_uid, scope) or
-          cheap_or_srql_gnmi_present?(srql_module, device_uid, scope)
+  def has_interfaces?(srql_module, device_uid, scope) do
+    probe_interfaces(srql_module, device_uid, scope).has_ifaces
+  end
+
+  def probe_interfaces(srql_module, device_uid, scope) do
+    case cheap_inventory_count(device_uid) do
+      {:ok, count} when count > 0 ->
+        %{has_ifaces: true, count: count}
+
+      {:ok, 0} ->
+        has_ifaces =
+          cheap_or_srql_snmp_present?(srql_module, device_uid, scope) or
+            cheap_or_srql_gnmi_present?(srql_module, device_uid, scope)
+
+        %{has_ifaces: has_ifaces, count: nil}
 
       :error ->
-        srql_inventory_present?(srql_module, device_uid, scope) or
-          snmp_metrics_present?(srql_module, device_uid, scope) or
-          gnmi_metrics_present?(srql_module, device_uid, scope)
+        has_ifaces =
+          srql_inventory_present?(srql_module, device_uid, scope) or
+            snmp_metrics_present?(srql_module, device_uid, scope) or
+            gnmi_metrics_present?(srql_module, device_uid, scope)
+
+        %{has_ifaces: has_ifaces, count: nil}
     end
   end
 
@@ -1329,21 +1341,36 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
   defp truthy?(value) when value in [true, "true", "1", 1], do: true
   defp truthy?(_value), do: false
 
-  defp cheap_inventory_present?(device_uid) when is_binary(device_uid) and device_uid != "" do
-    interpret_exists(fn ->
+  # Capped at @interface_probe_count_cap so large routers never scan beyond what
+  # the 99+ nav badge can display while avoiding an extra round-trip.
+  defp cheap_inventory_count(device_uid) when is_binary(device_uid) and device_uid != "" do
+    interpret_count(fn ->
       Repo.query(
         """
-        SELECT 1
-        FROM platform.discovered_interfaces
-        WHERE device_id = $1
-        LIMIT 1
+        SELECT COUNT(*)::bigint
+        FROM (
+          SELECT 1
+          FROM platform.discovered_interfaces
+          WHERE device_id = $1
+          LIMIT $2
+        ) sub
         """,
-        [device_uid]
+        [device_uid, @interface_probe_count_cap]
       )
     end)
   end
 
-  defp cheap_inventory_present?(_device_uid), do: {:ok, false}
+  defp cheap_inventory_count(_device_uid), do: {:ok, 0}
+
+  defp interpret_count(fun) when is_function(fun, 0) do
+    case fun.() do
+      {:ok, %{rows: [[count]]}} when is_integer(count) and count >= 0 -> {:ok, count}
+      {:ok, _other} -> :error
+      {:error, _reason} -> :error
+    end
+  rescue
+    _ -> :error
+  end
 
   defp cheap_or_srql_snmp_present?(srql_module, device_uid, scope) do
     case cheap_snmp_present?(device_uid) do

@@ -67,6 +67,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
     |> assign(:network_interfaces, [])
     |> assign(:interfaces_error, nil)
     |> assign(:has_ifaces, false)
+    |> assign(:interfaces_count, nil)
     |> assign(:interface_availability, :checking)
     |> assign(:interfaces_loading, false)
     |> assign(:interfaces_request_ref, nil)

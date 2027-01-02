@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.EventsData do
   @limit 50
   @default_time_window "last_24h"
 
+  def limit, do: @limit
+
   def load_events(srql_module, device_uid, scope, opts \\ []) do
     query = device_events_query(device_uid, opts)
     {query, run_events_query(srql_module, query, device_uid, scope)}

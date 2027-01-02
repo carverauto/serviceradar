@@ -40,6 +40,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNG.Devices.SNMPReadings
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.DeviceLive.AlertsData
   alias ServiceRadarWebNGWeb.DeviceLive.DeletionSightingsComponents
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
@@ -53,6 +54,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   alias ServiceRadarWebNGWeb.DeviceLive.SnmpTrapData
   alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
+  alias ServiceRadarWebNGWeb.DeviceLive.VisibilityComponents.Listeners
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
   def render(assigns) do
@@ -247,9 +249,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               can_view_l2={RBAC.can?(@current_scope, "devices.view")}
               can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
               configs_tab_visible={RBAC.can?(@current_scope, "ncm.configs.view")}
-              open_alerts_count={
-                if(is_map(@hardware_health_summary), do: @hardware_health_summary[:open_alerts_count])
+              interfaces_count={
+                interfaces_badge_count(@network_interfaces, Map.get(assigns, :interfaces_count))
               }
+              guests_count={guests_badge_count(@virtualization_summary)}
+              process_listeners_count={process_listeners_badge_count(@device_row)}
+              events_count={events_badge_count(@device_events)}
+              open_alerts_count={alerts_badge_count(@hardware_health_summary, @device_alerts)}
+              logs_count={logs_badge_count(@device_logs, @logs_pagination)}
             />
 
             <div class="min-w-0">
@@ -984,4 +991,70 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
       row -> Map.get(row, "ip")
     end
   end
+
+  defp interfaces_badge_count(interfaces, _probe_count) when is_list(interfaces) and interfaces != [] do
+    length(interfaces)
+  end
+
+  defp interfaces_badge_count(_interfaces, probe_count) when is_integer(probe_count) and probe_count > 0 do
+    probe_count
+  end
+
+  defp interfaces_badge_count(_interfaces, _probe_count), do: nil
+
+  defp guests_badge_count(%{guests: guests}) when is_list(guests) and guests != [], do: length(guests)
+  defp guests_badge_count(_summary), do: nil
+
+  defp process_listeners_badge_count(device_row) when is_map(device_row) do
+    case Listeners.process_listener_snapshot(device_row).entries do
+      [_ | _] = entries ->
+        length(entries)
+
+      _ ->
+        case Listeners.process_listener_summary_entry_count(device_row) do
+          count when is_integer(count) and count > 0 -> count
+          _ -> nil
+        end
+    end
+  end
+
+  defp events_badge_count(events) when is_list(events) and events != [] do
+    capped_list_count(length(events), EventsData.limit())
+  end
+
+  defp events_badge_count(_events), do: nil
+
+  defp alerts_badge_count(%{open_alerts_count: count}, _device_alerts) when is_integer(count) do
+    count
+  end
+
+  defp alerts_badge_count(_summary, device_alerts) when is_list(device_alerts) do
+    open_count =
+      Enum.count(device_alerts, fn alert ->
+        is_map(alert) and Map.get(alert, :status) in [:pending, :acknowledged, :escalated]
+      end)
+
+    cond do
+      open_count == 0 -> nil
+      length(device_alerts) >= AlertsData.limit() and open_count >= AlertsData.limit() -> "#{AlertsData.limit()}+"
+      true -> open_count
+    end
+  end
+
+  defp alerts_badge_count(_summary, _device_alerts), do: nil
+
+  defp logs_badge_count(logs, pagination) when is_list(logs) and logs != [] do
+    count = length(logs)
+
+    case is_map(pagination) && Map.get(pagination, "next_cursor") do
+      cursor when is_binary(cursor) and cursor != "" -> "#{count}+"
+      _ -> count
+    end
+  end
+
+  defp logs_badge_count(_logs, _pagination), do: nil
+
+  defp capped_list_count(count, limit) when count >= limit, do: "#{limit}+"
+  defp capped_list_count(count, _limit) when count > 0, do: count
+  defp capped_list_count(_count, _limit), do: nil
 end

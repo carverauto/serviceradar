@@ -129,6 +129,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
         has_discovery_job
       )
 
+    interfaces_count =
+      resolve_interfaces_count(load_interfaces_data?, network_interfaces, batch_results)
+
     flow_availability =
       determine_flow_availability(
         batch_results,
@@ -229,6 +232,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
       # :unknown (probe timeout) used to count as "has interfaces/flows" so the
       # tab appeared on devices with none; clicking then loaded empty and hid it.
       has_ifaces: interface_availability == :available,
+      interfaces_count: interfaces_count,
       has_flows: flow_availability == :available,
       has_logs: has_logs,
       has_snmp_traps: has_snmp_traps,
@@ -407,8 +411,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   defp maybe_add_interface_specs(specs, false, srql_module, uid, scope, slow_device_task_ms) do
     specs ++
       [
-        DeviceTaskData.spec(slow_device_task_ms, :has_ifaces, fn ->
-          InterfaceData.has_interfaces?(srql_module, uid, scope)
+        DeviceTaskData.spec(slow_device_task_ms, :ifaces_probe, fn ->
+          InterfaceData.probe_interfaces(srql_module, uid, scope)
         end)
       ]
   end
@@ -514,12 +518,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData do
   defp determine_interface_availability(batch_results, false, _interfaces_error, _network_interfaces, has_discovery_job) do
     cond do
       has_discovery_job -> :available
-      not Map.has_key?(batch_results, :has_ifaces) -> :unknown
-      Map.get(batch_results, :has_ifaces) -> :available
+      not Map.has_key?(batch_results, :ifaces_probe) -> :unknown
+      match?(%{has_ifaces: true}, Map.get(batch_results, :ifaces_probe)) -> :available
       not Map.has_key?(batch_results, :mapper) -> :unknown
       true -> :unavailable
     end
   end
+
+  defp resolve_interfaces_count(true, network_interfaces, _batch_results) when is_list(network_interfaces) do
+    case length(network_interfaces) do
+      0 -> nil
+      count -> count
+    end
+  end
+
+  defp resolve_interfaces_count(false, _network_interfaces, %{ifaces_probe: %{count: count}})
+       when is_integer(count) and count > 0 do
+    count
+  end
+
+  defp resolve_interfaces_count(_loaded?, _network_interfaces, _batch_results), do: nil
 
   defp determine_flow_availability(batch_results, true, flows_error, device_flows) do
     cond do

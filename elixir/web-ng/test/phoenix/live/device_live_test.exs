@@ -3161,9 +3161,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       # Mid-refresh render: before the fix, reset_supplemental_defaults nilled
       # has_ifaces here and the whole interfaces tab unmounted until the async
-      # batch completed ("the page keeps reloading"). details_loading is also
-      # true during this window; the table must stay up instead of swapping
-      # to the first-load spinner.
+      # batch completed ("the page keeps reloading"). Same-device refreshes also
+      # keep details_loading false so speculative tab states do not flicker
+      # while the refresh is in flight; device_details_request_ref tracks it.
+      assigns = refresh_assigns(view)
+      assert is_reference(assigns.device_details_request_ref)
+      refute assigns.details_loading
+
       html = render(view)
       assert html =~ "eth0"
       assert html =~ "Primary Ethernet"
