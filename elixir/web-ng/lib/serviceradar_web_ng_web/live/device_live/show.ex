@@ -807,6 +807,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp preserve_loaded_hardware(socket, supplemental_assigns, true = _refresh?) do
     supplemental_assigns =
+      supplemental_assigns
+      |> preserve_hardware_health_summary(socket.assigns[:hardware_health_summary])
+      |> preserve_availability_heatmap(socket.assigns[:availability_heatmap])
+
+    supplemental_assigns =
       if Map.get(socket.assigns, :has_hardware_health, false) and
            not Map.get(supplemental_assigns, :has_hardware_health, false) do
         supplemental_assigns
@@ -830,6 +835,82 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp preserve_loaded_hardware(_socket, supplemental_assigns, false = _refresh?) do
     supplemental_assigns
   end
+
+  defp preserve_hardware_health_summary(supplemental_assigns, current) when is_map(current) do
+    case Map.get(supplemental_assigns, :hardware_health_summary) do
+      incoming when is_map(incoming) ->
+        Map.put(
+          supplemental_assigns,
+          :hardware_health_summary,
+          merge_preserved_health_summary(current, incoming)
+        )
+
+      _ ->
+        Map.put(supplemental_assigns, :hardware_health_summary, current)
+    end
+  end
+
+  defp preserve_hardware_health_summary(supplemental_assigns, _current), do: supplemental_assigns
+
+  defp merge_preserved_health_summary(current, incoming) do
+    incoming
+    |> preserve_summary_pair(:uptime_seconds, :last_reboot_at, current, &is_nil/1)
+    |> preserve_flagged_summary_field(:cve_summary, :cve_summary_available, current)
+    |> preserve_flagged_summary_field(:open_alerts_count, :open_alerts_available, current)
+    |> preserve_non_empty_list_field(:cpu_trends, current)
+    |> preserve_non_empty_list_field(:memory_trends, current)
+    |> preserve_map_field(:memory_breakdown, current)
+  end
+
+  defp preserve_summary_pair(incoming, primary_key, secondary_key, current, missing?) do
+    if missing?.(Map.get(incoming, primary_key)) and not missing?.(Map.get(current, primary_key)) do
+      incoming
+      |> Map.put(primary_key, Map.get(current, primary_key))
+      |> Map.put(secondary_key, Map.get(current, secondary_key))
+    else
+      incoming
+    end
+  end
+
+  defp preserve_flagged_summary_field(incoming, value_key, available_key, current) do
+    if Map.get(incoming, available_key) == false and Map.get(current, available_key) == true do
+      incoming
+      |> Map.put(value_key, Map.get(current, value_key))
+      |> Map.put(available_key, true)
+    else
+      incoming
+    end
+  end
+
+  defp preserve_non_empty_list_field(incoming, key, current) do
+    incoming_val = Map.get(incoming, key)
+    current_val = Map.get(current, key)
+
+    if is_list(current_val) and current_val != [] and
+         (not is_list(incoming_val) or incoming_val == []) do
+      Map.put(incoming, key, current_val)
+    else
+      incoming
+    end
+  end
+
+  defp preserve_map_field(incoming, key, current) do
+    if is_map(Map.get(current, key)) and not is_map(Map.get(incoming, key)) do
+      Map.put(incoming, key, Map.get(current, key))
+    else
+      incoming
+    end
+  end
+
+  defp preserve_availability_heatmap(supplemental_assigns, current) when is_map(current) do
+    if is_map(Map.get(supplemental_assigns, :availability_heatmap)) do
+      supplemental_assigns
+    else
+      Map.put(supplemental_assigns, :availability_heatmap, current)
+    end
+  end
+
+  defp preserve_availability_heatmap(supplemental_assigns, _current), do: supplemental_assigns
 
   defp pop_details_meta(assigns) do
     requested_tab = Map.get(assigns, :__requested_tab__, "details")

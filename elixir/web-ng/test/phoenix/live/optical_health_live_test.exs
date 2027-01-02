@@ -394,27 +394,56 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
         )
 
       assert summary_html =~ "1d 1h 1m"
+      assert summary_html =~ "Active CVEs, KEV &amp; EPSS"
+      assert summary_html =~ "Active unique CVEs · click to filter assessments"
       assert summary_html =~ "KEV:1"
       assert summary_html =~ "EPSS 85.0%"
       assert summary_html =~ "4"
+      assert summary_html =~ ~s[title="Active Critical CVEs (unique CVEs; Explorer lists affected packages)"]
+      assert summary_html =~ ~s[title="Active High CVEs (unique CVEs; Explorer lists affected packages)"]
+      assert summary_html =~ ~s[title="Active Medium CVEs (unique CVEs; Explorer lists affected packages)"]
+      assert summary_html =~ ~s[title="Active Low CVEs (unique CVEs; Explorer lists affected packages)"]
+      assert summary_html =~ ~s[title="Active CISA KEV CVEs (unique CVEs; Explorer lists affected packages)"]
+      assert summary_html =~ "text-rose-700"
+      assert summary_html =~ "dark:text-rose-300"
+      assert summary_html =~ "text-amber-700"
+      assert summary_html =~ "dark:text-amber-300"
+      assert summary_html =~ "text-sky-700"
+      assert summary_html =~ "dark:text-sky-300"
+      assert summary_html =~ "text-rose-800"
+      assert summary_html =~ "dark:text-rose-100"
+      assert summary_html =~ "text-amber-800"
+      assert summary_html =~ "dark:text-amber-200"
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Acritical)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+severity%3Acritical)
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Ahigh)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+severity%3Ahigh)
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Amedium)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+severity%3Amedium)
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+severity%3Alow)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+severity%3Alow)
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+kev%3Atrue)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+kev%3Atrue)
 
       assert summary_html =~
-               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+sort%3Aepss_score%3Adesc)
+               ~s(/inventory/software?q=in%3Aendpoint_vulnerability_assessments+device_uid%3A%22sr%3Aleaf-lon1-01%22+status%3Aactive+sort%3Aepss_score%3Adesc)
+
+      no_epss_html =
+        render_component(&HardwareHealthComponents.overview_summary_strip/1,
+          device_uid: "sr:leaf-lon1-01",
+          uptime_seconds: 90_061,
+          last_reboot_at: "2026-12-30T12:00:00Z",
+          cve_summary: %{total: 1, critical: 1, high: 0, medium: 0, low: 0, kev: 0, max_epss_score: nil},
+          open_alerts_count: 0
+        )
+
+      assert no_epss_html =~ "Active CVEs &amp; KEV"
+      refute no_epss_html =~ "EPSS"
 
       unavailable_html =
         render_component(&HardwareHealthComponents.overview_summary_strip/1,
@@ -424,7 +453,9 @@ defmodule ServiceRadarWebNGWeb.OpticalHealthLiveTest do
           open_alerts_count: nil
         )
 
+      assert unavailable_html =~ "Active CVEs &amp; KEV"
       assert unavailable_html =~ "Unavailable"
+      refute unavailable_html =~ "Active unique CVEs · click to filter assessments"
 
       heatmap_html =
         render_component(&HardwareHealthComponents.availability_heatmap_card/1,
