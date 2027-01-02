@@ -1,13 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: Built-In Asterisk PBX Monitoring Solution Pack and SDK Dashboard
-The system SHALL ship the built-in `io.serviceradar.asterisk-pbx-monitoring` Solution Pack offline under `elixir/serviceradar_core/priv/solution_packs/asterisk-pbx-monitoring/` (`pack_format_version: 1`, `slug: "asterisk-pbx-monitoring"`, `version: "0.1.0"`) declaring a plugin dependency on `asterisk` (`>= 0.1.0`), two `DeclarativeCheck` DAGs (`asterisk-sip-signaling-health`, `asterisk-ari-endpoint-availability`), three `StatefulAlertRule` templates (`asterisk_sip_down` enabled; `asterisk_sip_degraded` and `asterisk_ari_endpoints_degraded` paused), one portable authored overview dashboard (`asterisk-pbx-overview`), and one required bundled `dashboard-browser-module-v1` SDK dashboard package (`io.serviceradar.asterisk-pbx-dashboard`, `version: "0.1.0"`, route slug `asterisk-pbx`).
-The SDK dashboard source package MUST live at `demo/asterisk-pbx-dashboard/` using `@carverauto/serviceradar-dashboard-sdk` with synthetic RFC 5737 sample data, and the built bundle copied into `dashboard_packages/asterisk-pbx/` MUST satisfy `ServiceRadar.Dashboards.Manifest.from_json/1`, `SecretFreeValidator`, exact lowercase SHA-256 verification against both `renderer.sha256` and `manifest.files`, and 7-bit ASCII encoding.
+The system SHALL ship the built-in `io.serviceradar.asterisk-pbx-monitoring` Solution Pack offline under `elixir/serviceradar_core/priv/solution_packs/asterisk-pbx-monitoring/` with two declarative checks, three stateful alert rules, a portable authored overview dashboard, and a required SDK dashboard package. The SDK source MUST live at `demo/asterisk-pbx-dashboard/` and use `@carverauto/serviceradar-dashboard-sdk` with synthetic RFC 5737 sample data.
 
 #### Scenario: Built-in Asterisk PBX pack is discovered offline and passes validation
 - **GIVEN** a ServiceRadar deployment with no internet egress
 - **WHEN** `ServiceRadar.Catalog.BuiltinPacks.get_pack/1` loads `"asterisk-pbx-monitoring"` or `"io.serviceradar.asterisk-pbx-monitoring"`
 - **THEN** validation succeeds through `PackManifest.validate_pack_tree/2`, `SecretFreeValidator`, `SvgSanitizer`, and `SchemaValidator`
+- **AND** the manifest declares `pack_format_version: 1`, `slug: "asterisk-pbx-monitoring"`, `version: "0.1.0"`, and a dependency on `asterisk` (`>= 0.1.0`)
+- **AND** the pack includes the authored `asterisk-pbx-overview` dashboard and the `dashboard-browser-module-v1` bundle at `dashboard_packages/asterisk-pbx/` (version `0.1.0`)
+- **AND** the 7-bit ASCII bundle passes `ServiceRadar.Dashboards.Manifest.from_json/1` and `SecretFreeValidator`, with exact lowercase SHA-256 digests in `renderer.sha256` and `manifest.files`
 - **AND** `PackArchive.build/1` round-trips deterministically with identical SHA-256 digests
 
 #### Scenario: Asterisk PBX SIP signaling and ARI checks evaluate expected verdicts
@@ -21,4 +23,5 @@ The SDK dashboard source package MUST live at `demo/asterisk-pbx-dashboard/` usi
 - **GIVEN** `io.serviceradar.asterisk-pbx-monitoring` declares `resources.dashboard_packages` with `required: true` and `route_slug: "asterisk-pbx"`
 - **WHEN** `ServiceRadar.Catalog.Reconciler.preview/3` runs without an enabled `io.serviceradar.asterisk-pbx-dashboard` package
 - **THEN** dry-run preview succeeds for checks, rules, and the authored fallback dashboard
+- **AND** the `StatefulAlertRule` templates default to enabled for `asterisk_sip_down` and paused for `asterisk_sip_degraded` and `asterisk_ari_endpoints_degraded`
 - **AND** active installation remains blocked until the bundled dashboard package is staged and explicitly enabled by an administrator with `dashboards.packages.enable`

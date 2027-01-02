@@ -78,6 +78,10 @@ Install **Asterisk PBX Monitoring** from the offline Catalog Gallery on demand. 
 
 By default, the dashboard shows one hour of data across all hosts and checks. Changing filters requires `analytics.manage_queries`. Host and time range apply to all panels. The check filter applies to probes and SIP RTT only. Each query returns up to 200 of the newest samples.
 
+Wait for the probe table and SIP RTT chart to finish loading before checking for missing samples. **Telemetry query failed** identifies queries that returned an error without usable results. **Stale telemetry** means the dashboard still shows results from a previous successful query for the listed metrics.
+
+The probe count and table use the latest returned probe for each host and check. The table shows `--` for RTT when no latency sample matches that probe's timestamp. Earlier samples can still appear in the sparkline, even after a timeout.
+
 The ARI card sums the latest readings per host in the selected range. The availability check uses the lowest reading across all PBXs in the last 15 minutes, so a recovered PBX can still affect the verdict until that reading leaves the window.
 
 ---

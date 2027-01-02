@@ -44,14 +44,14 @@
   "credential_slots": [],
   "description": "Monitors Asterisk PBX SIP signaling health, RTT latency thresholds, and ARI endpoint availability using telemetry from the Asterisk Wasm plugin, bundled with an SDK browser-module dashboard and an authored overview fallback.",
   "files": {
-    "README.md": "080efec8cba75af21edbff93ca055cdadbd03a309160ea803e959b46d015b1e0",
+    "README.md": "77659ceb26e03f8919f4f827d44c0b35faff32a5fbbcba2e4050ca61fd615b61",
     "assets/architecture.svg": "f4d2d5b632f2acc33af215ccebda4e739441e220f8d75dd62be3c4bff280e747",
     "checks/ari-endpoint-availability.json": "39014d70d1d00846306daccef1a65c604adf63f04d607d569feb7e40f6c0517a",
     "checks/sip-signaling-health.json": "501edfd8e1f847032afaf01a02a972f7494cb473dcd07b8da34feb56a4579284",
-    "dashboard_packages/asterisk-pbx/manifest.json": "4b1e259430c88e0b1f29592e2d2ecfa295a4b250707b56e732ab6e4305bd057f",
-    "dashboard_packages/asterisk-pbx/renderer.js": "97992edacd7cae1657fe1e1fef9cdae664b59d9d494b392861c24330fe9b1892",
+    "dashboard_packages/asterisk-pbx/manifest.json": "9e6f5dab74ea8c11b677e28d8527c158bcb0fc1fac2303ac180449efb32764c6",
+    "dashboard_packages/asterisk-pbx/renderer.js": "201d5e04dc6d523f545bb5f5e073d3c9039f0748da065bb9115e8a79a1d6947f",
     "dashboards/asterisk-pbx-overview.json": "07d9b341c7c9d3eb1fda1b3f6dc29be356c4d6bb2e3c67bd82d3f39f8ef1aa14",
-    "rules/asterisk-endpoints-degraded-alert.json": "ceaee6fd10d2a8f5f22b78c7da423cd1354d020f7b7cacf2e96ff6ac37a5c8b0",
+    "rules/asterisk-endpoints-degraded-alert.json": "6e8cc02c3549d156b62e1f0e014197a785a61fb957fe549d790616254764d037",
     "rules/asterisk-sip-degraded-alert.json": "1e1199d9c726bfef3431682e745522c649ba8b7d3544af26e7e184d66fb567e0",
     "rules/asterisk-sip-down-alert.json": "2444f37fc160d34fa248ce644e529872331b2cc7a37c1d9d381fe670e696ab43"
   },

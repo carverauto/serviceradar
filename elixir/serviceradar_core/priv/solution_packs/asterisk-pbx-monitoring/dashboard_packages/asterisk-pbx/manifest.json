@@ -16,14 +16,10 @@
       "required": true,
       "fields": [
         "timestamp",
-        "metric_name",
-        "metric_type",
         "uid",
         "target_device_ip",
         "value",
-        "unit",
-        "tags",
-        "metadata"
+        "tags"
       ]
     },
     {
@@ -34,14 +30,10 @@
       "required": true,
       "fields": [
         "timestamp",
-        "metric_name",
-        "metric_type",
         "uid",
         "target_device_ip",
         "value",
-        "unit",
-        "tags",
-        "metadata"
+        "tags"
       ]
     },
     {
@@ -52,14 +44,9 @@
       "required": false,
       "fields": [
         "timestamp",
-        "metric_name",
-        "metric_type",
         "uid",
         "target_device_ip",
-        "value",
-        "unit",
-        "tags",
-        "metadata"
+        "value"
       ]
     },
     {
@@ -70,14 +57,9 @@
       "required": false,
       "fields": [
         "timestamp",
-        "metric_name",
-        "metric_type",
         "uid",
         "target_device_ip",
-        "value",
-        "unit",
-        "tags",
-        "metadata"
+        "value"
       ]
     }
   ],
@@ -106,7 +88,7 @@
     "artifact": "renderer.js",
     "trust": "trusted",
     "entrypoint": "mountDashboard",
-    "sha256": "97992edacd7cae1657fe1e1fef9cdae664b59d9d494b392861c24330fe9b1892"
+    "sha256": "201d5e04dc6d523f545bb5f5e073d3c9039f0748da065bb9115e8a79a1d6947f"
   },
   "schema_version": 1
 }

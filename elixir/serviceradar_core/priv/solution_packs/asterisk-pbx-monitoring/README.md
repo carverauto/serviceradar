@@ -49,7 +49,9 @@ rules own every incident.
 - `asterisk_sip_degraded` (installed paused, warning) -- SIP RTT crossed the
   warning threshold.
 - `asterisk_ari_endpoints_degraded` (installed paused, warning) -- Online ARI
-  endpoints fell below `min_endpoints_online`.
+  endpoints fell below `min_endpoints_online` (`degraded`) or hit zero
+  (`down`, including under the default `min_endpoints_online = 1`); recovers on
+  `healthy`.
 
 ## Dashboards
 

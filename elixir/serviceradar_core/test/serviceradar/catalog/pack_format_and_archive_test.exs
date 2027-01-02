@@ -213,7 +213,8 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
       expected = %{
         "asterisk_sip_down" => {"asterisk-sip-signaling-health", "down"},
         "asterisk_sip_degraded" => {"asterisk-sip-signaling-health", "degraded"},
-        "asterisk_ari_endpoints_degraded" => {"asterisk-ari-endpoint-availability", "degraded"},
+        "asterisk_ari_endpoints_degraded" =>
+          {"asterisk-ari-endpoint-availability", ["degraded", "down"]},
         "storage_entitlement_hard_cap" => {"storage-entitlement-utilization", "down"},
         "camera_continuous_recording_silence" => {"camera-continuous-recording-silence", "down"},
         "http_api_journey_down" => {"http-api-journey-health", "down"},
@@ -241,13 +242,17 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
           {{slug, status}, VerdictEventWriter.event_attrs(check, %{to_status: status})}
         end
 
-      for {name, {slug, status} = owner} <- expected do
+      for {name, {slug, statuses}} <- expected do
+        owners = statuses |> List.wrap() |> Enum.map(&{slug, &1}) |> Enum.sort()
         match = Map.fetch!(rules, name)["match"]
 
         matched =
-          for {key, event} <- transitions, RuleMatcher.event_matches?(event, match), do: key
+          transitions
+          |> Enum.filter(fn {_key, event} -> RuleMatcher.event_matches?(event, match) end)
+          |> Enum.map(&elem(&1, 0))
+          |> Enum.sort()
 
-        assert matched == [owner], "#{name} matched #{inspect(matched)}"
+        assert matched == owners, "#{name} matched #{inspect(matched)}"
         refute RuleMatcher.event_matches?(%{log_name: "health.agent.state_change"}, match)
 
         recovery = VerdictEventWriter.event_attrs(checks[slug], %{to_status: "healthy"})
@@ -257,7 +262,9 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
         # condition raises one alert.
         automatic = AlertRuleSync.build_rule_attrs(checks[slug])
         automatic_statuses = List.wrap(automatic.match["attribute_equals"]["to_status"])
-        refute automatic.enabled and status in automatic_statuses
+
+        refute automatic.enabled and
+                 Enum.any?(List.wrap(statuses), &(&1 in automatic_statuses))
       end
     end
   end
@@ -317,30 +324,30 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
 
       cases = [
         {[], %{}, :unknown, "no_fresh_ari_telemetry"},
-        # PBX A reports 0 endpoints one second before PBX B reports 18 -> must still report down
+        # Newer healthy PBX B appears before PBX A (0 endpoints) -> must still pick lowest value and report down
         {[
+           asterisk_metric("asterisk.ari.endpoints_online", 18,
+             check: "ari",
+             host: "192.0.2.11",
+             timestamp: "2027-01-02T12:00:00Z"
+           ),
            asterisk_metric("asterisk.ari.endpoints_online", 0,
              check: "ari",
              host: "192.0.2.10",
              timestamp: "2027-01-02T11:59:59Z"
-           ),
+           )
+         ], %{}, :down, "ari_no_endpoints_online"},
+        # Newer healthy PBX B appears before PBX A (2 endpoints) with min_endpoints_online = 3 -> degraded
+        {[
            asterisk_metric("asterisk.ari.endpoints_online", 18,
              check: "ari",
              host: "192.0.2.11",
              timestamp: "2027-01-02T12:00:00Z"
-           )
-         ], %{}, :down, "ari_no_endpoints_online"},
-        # PBX A reports 2 endpoints before PBX B reports 18 with min_endpoints_online = 3 -> degraded
-        {[
+           ),
            asterisk_metric("asterisk.ari.endpoints_online", 2,
              check: "ari",
              host: "192.0.2.10",
              timestamp: "2027-01-02T11:59:59Z"
-           ),
-           asterisk_metric("asterisk.ari.endpoints_online", 18,
-             check: "ari",
-             host: "192.0.2.11",
-             timestamp: "2027-01-02T12:00:00Z"
            )
          ], %{"min_endpoints_online" => 3}, :degraded, "ari_endpoints_below_minimum"},
         # Both PBXs healthy above threshold -> healthy
@@ -1356,7 +1363,7 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
       [_, "value", "desc"] -> Enum.sort_by(rows, & &1["value"], :desc)
       [_, "timestamp", "asc"] -> Enum.sort_by(rows, & &1["timestamp"], :asc)
       [_, "timestamp", "desc"] -> Enum.sort_by(rows, & &1["timestamp"], :desc)
-      _ -> rows
+      _ -> Enum.sort_by(rows, & &1["timestamp"], :desc)
     end
   end
 
