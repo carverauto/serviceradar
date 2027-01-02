@@ -95,20 +95,7 @@ export default {
       }
     }
 
-    const showMarker = (e) => {
-      const marker = e.target?.dataset
-      if (!marker?.markerLabel) return false
-      const time = marker.markerTime ? dashboardUserTimeHtml(marker.markerTime, {timeZone: timezone, style: "tooltip"}) : ""
-      const outside = marker.markerPosition === "before_window" || marker.markerPosition === "after_window"
-      tooltip.innerHTML = escapeHtml(marker.markerLabel) + (outside ? " (outside chart)" : "") + (time ? "<br>" + time : "")
-      tooltip.classList.remove("hidden")
-      hoverLine.classList.add("hidden")
-      const rect = svg.getBoundingClientRect()
-      const x = e.target.getBoundingClientRect().left - rect.left
-      tooltip.style.left = Math.max(0, Math.min(rect.width - tooltip.offsetWidth, x - tooltip.offsetWidth / 2)) + "px"
-      tooltip.style.top = -tooltip.offsetHeight + "px"
-      return true
-    }
+    const showMarker = (e) => showAnnotationMarkerTooltip(e, {svg, tooltip, hoverLine, timezone})
 
     const showTooltip = (e) => {
       if (showMarker(e)) return
@@ -169,6 +156,22 @@ export default {
   destroyed() {
     if (this.cleanup) this.cleanup()
   },
+}
+
+export function showAnnotationMarkerTooltip(event, {svg, tooltip, hoverLine, timezone}) {
+  const markerEl = event.target?.closest?.("[data-marker-label]") || event.target
+  const marker = markerEl?.dataset
+  if (!marker?.markerLabel) return false
+  const time = marker.markerTime ? dashboardUserTimeHtml(marker.markerTime, {timeZone: timezone, style: "tooltip"}) : ""
+  const outside = marker.markerPosition === "before_window" || marker.markerPosition === "after_window"
+  tooltip.innerHTML = escapeHtml(marker.markerLabel) + (outside ? " (outside chart)" : "") + (time ? "<br>" + time : "")
+  tooltip.classList.remove("hidden")
+  hoverLine.classList.add("hidden")
+  const rect = svg.getBoundingClientRect()
+  const x = markerEl.getBoundingClientRect().left - rect.left
+  tooltip.style.left = Math.max(0, Math.min(rect.width - tooltip.offsetWidth, x - tooltip.offsetWidth / 2)) + "px"
+  tooltip.style.top = -tooltip.offsetHeight + "px"
+  return true
 }
 
 export function localizeTimeseriesTimeTitles(root, timeZone) {

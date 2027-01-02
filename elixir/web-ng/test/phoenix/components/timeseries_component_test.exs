@@ -158,6 +158,45 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesComponentTest do
     assert html =~ "#EF4444"
   end
 
+  test "renders interactive annotation marker hit targets on combined charts" do
+    points = [
+      {~U[2025-01-01 00:00:00Z], 10.0},
+      {~U[2025-01-01 00:10:00Z], 20.0},
+      {~U[2025-01-01 00:20:00Z], 30.0}
+    ]
+
+    html =
+      render_component(Timeseries, %{
+        id: "ts-combined-annotations",
+        title: "Interface Traffic",
+        panel_assigns: %{
+          chart_mode: :single,
+          rate_mode: :none,
+          combine_all_series: true,
+          combined_title: "Interface Traffic",
+          annotations: [
+            %{
+              dt: ~U[2025-01-01 00:05:00Z],
+              label: "Alert opened",
+              severity: "critical"
+            }
+          ]
+        },
+        series_points: [{"ifInOctets", points}, {"ifOutOctets", points}]
+      })
+
+    hit_targets =
+      html
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("svg[data-chart-svg] line[data-marker-label]")
+
+    assert LazyHTML.attribute(hit_targets, "data-marker-label") == ["Alert opened"]
+    assert LazyHTML.attribute(hit_targets, "data-marker-time") == ["2025-01-01T00:05:00Z"]
+    assert LazyHTML.attribute(hit_targets, "data-marker-position") == ["in_window"]
+    assert LazyHTML.attribute(hit_targets, "tabindex") == ["0"]
+    assert LazyHTML.attribute(hit_targets, "role") == ["img"]
+  end
+
   test "renders anomaly chart overlays with windows and peak glyphs" do
     points = [
       {~U[2025-01-01 00:00:00Z], 10.0},

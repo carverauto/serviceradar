@@ -2,7 +2,7 @@ import {timeseriesClientXToPointIndex, timeseriesNearestPointIndexByX, timeserie
 import {hoverPosition, plotGeometryFromDataset} from "../../utils/chart_hover_geometry"
 import {dashboardUserTimeHtml} from "../../utils/dashboard_user_time"
 import {axisStyleForInstants, axisUserTimeFormatter} from "../../utils/user_time"
-import {localizeTimeseriesTimeTitles} from "./TimeseriesChart"
+import {localizeTimeseriesTimeTitles, showAnnotationMarkerTooltip} from "./TimeseriesChart"
 
 export default {
   mounted() {
@@ -101,7 +101,10 @@ export default {
       }
     }
 
+    const showMarker = (e) => showAnnotationMarkerTooltip(e, {svg, tooltip, hoverLine, timezone})
+
     const showTooltip = (e) => {
+      if (showMarker(e)) return
       const rect = svg.getBoundingClientRect()
       const geometry = plotGeometryFromDataset(el, svg, rect)
       const position = hoverPosition(e.clientX, rect, geometry)
@@ -163,10 +166,16 @@ export default {
 
     svgContainer.addEventListener("mousemove", showTooltip)
     svgContainer.addEventListener("mouseleave", hideTooltip)
+    svgContainer.addEventListener("focusin", showMarker)
+    svgContainer.addEventListener("focusout", hideTooltip)
+    svgContainer.addEventListener("click", showMarker)
 
     this.cleanup = () => {
       svgContainer.removeEventListener("mousemove", showTooltip)
       svgContainer.removeEventListener("mouseleave", hideTooltip)
+      svgContainer.removeEventListener("focusin", showMarker)
+      svgContainer.removeEventListener("focusout", hideTooltip)
+      svgContainer.removeEventListener("click", showMarker)
     }
   },
   destroyed() {

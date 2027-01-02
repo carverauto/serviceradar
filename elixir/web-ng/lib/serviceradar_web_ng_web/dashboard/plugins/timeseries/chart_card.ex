@@ -179,6 +179,33 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
     """
   end
 
+  attr :annotations, :list, required: true
+  attr :chart_top_pad, :integer, required: true
+  attr :chart_bottom_pad, :integer, required: true
+  attr :chart_height, :integer, required: true
+
+  def annotation_marker_hit_targets_svg(assigns) do
+    ~H"""
+    <line
+      :for={marker <- @annotations}
+      tabindex="0"
+      role="img"
+      aria-label={marker.title}
+      data-marker-label={marker.label}
+      data-marker-position={Map.get(marker, :window_position, :in_window)}
+      data-marker-time={Map.get(marker, :time_iso)}
+      x1={marker.x}
+      x2={marker.x}
+      y1={@chart_top_pad}
+      y2={@chart_height - @chart_bottom_pad}
+      stroke="transparent"
+      stroke-width="16"
+      vector-effect="non-scaling-stroke"
+      class="cursor-help"
+    />
+    """
+  end
+
   attr :overlays, :list, required: true
   attr :chart_left_pad, :integer, required: true
   attr :chart_right_pad, :integer, required: true
@@ -511,22 +538,11 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
             stroke-linejoin="round"
             data-series-shape={@encoding.shape}
           />
-          <line
-            :for={marker <- @data.annotations}
-            tabindex="0"
-            role="img"
-            aria-label={marker.title}
-            data-marker-label={marker.label}
-            data-marker-position={Map.get(marker, :window_position, :in_window)}
-            data-marker-time={Map.get(marker, :time_iso)}
-            x1={marker.x}
-            x2={marker.x}
-            y1={@chart_top_pad}
-            y2={@chart_height - @chart_bottom_pad}
-            stroke="transparent"
-            stroke-width="16"
-            vector-effect="non-scaling-stroke"
-            class="cursor-help"
+          <.annotation_marker_hit_targets_svg
+            annotations={@data.annotations}
+            chart_top_pad={@chart_top_pad}
+            chart_bottom_pad={@chart_bottom_pad}
+            chart_height={@chart_height}
           />
         </svg>
 
