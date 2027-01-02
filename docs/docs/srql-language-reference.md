@@ -625,9 +625,17 @@ added, modified, or removed stanzas in chronological order, use
 
 Filter both revisions and stanzas by `config_format`. For example,
 `in:network_config_revisions config_format:yang_json_ietf transport_used:gnmi`
-selects revisions first captured over gNMI. Use `transport_used:unknown` for
-missing historical provenance. Each row's `capture_transport_used` reports
-the transport of that particular capture, even when it reused a revision.
+selects captures with an effective transport of gNMI. On revision rows,
+`transport_used` uses `capture_transport_used` when present and falls back
+to `revision_transport_used`. Use `transport_used:unknown` when both are missing.
+
+To find masked imports, use
+`in:network_config_revisions transport_used:external_ncm secrets_masked:true sort:external_revision_id:asc`.
+All three fields support filtering and sorting. The provider's
+`external_revision_id` and `secrets_masked` describe this capture, even if
+identical content reused an existing revision. Check `revision_secrets_masked`
+for the revision's restore restriction. The filter `source:opentext-nom`
+matches both the legacy source and `wasm:opentext-nom`.
 
 On revisions, `yang_models` matches model names and `scope_paths` matches
 paths with an optional origin, such as `scope_paths:"openconfig:/interfaces"`.

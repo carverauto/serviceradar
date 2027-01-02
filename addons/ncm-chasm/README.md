@@ -29,7 +29,7 @@ provide a matching entry in the add-on's `known_hosts` map. The rule takes
 precedence. A missing or mismatched fingerprint stops the connection.
 
 Grant `ncm.configs.view` only to operators trusted with device secrets.
-Backups retain those secrets verbatim for rollback fidelity, so revision views
+Native backups retain those secrets verbatim for rollback fidelity, so revision views
 and diffs can expose them, while searchable indexes and search snippets scrub
 embedded secrets such as ISAKMP keys and IKEv2 pre-shared keys.
 On-demand captures require `ncm.diagnostics.run`. **Backup Now** on the
@@ -41,6 +41,19 @@ Command scripts require `ncm.scripts.execute`. When rollback on failure is
 enabled, operators also need `ncm.configs.restore` to save the script or to
 launch, pause, resume, or cancel its rollout. Approving a pending rollout
 requires `ncm.configs.restore`.
+
+## Switching from external imports to native backups
+
+In `/ncm`, open **Profiles** to change an existing profile's **External NCM
+Policy**. **Supersedes External NCM** (`supersede_external_ncm: true`) is the
+default. Once that profile has captured a device and configuration kind,
+Core acknowledges subsequent Wasm imports for that pair without recording
+a capture or revision while the profile remains enabled and still covers
+both. An on-demand backup alone does not trigger the switch.
+
+To compare both sources, select **Shadow Coexist** on every matching profile.
+In Config Backups, filter revisions by transport, masking status, or external
+revision ID. Use capture history to see repeated imports of identical content.
 
 ## gNMI setup and transport selection
 
@@ -140,7 +153,13 @@ with `revision_id` and `device_uid` for a restore.
 
 ## Restore limits
 
-Restores require `ncm.configs.restore`. A YANG restore uses gNMI Set for
+Restores require `ncm.configs.restore`. If a masked capture creates or reuses
+a revision, that revision stays marked as masked. **Restore** is disabled
+and the restore API returns HTTP 422 with `cannot_restore_masked_revision`.
+Choose a different, unmasked revision. `external_ncm` identifies an import
+and cannot be used as a device transport.
+
+A YANG restore uses gNMI Set for
 the revision's captured scopes. Check the scope before restoring, since
 `/` covers the root. If a Set outcome is ambiguous, Core reads back the
 configuration instead of resending the mutation. Inspect the device before

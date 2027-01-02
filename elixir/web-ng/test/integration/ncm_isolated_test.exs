@@ -70,7 +70,8 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       20_261_226_010_000,
       20_261_231_150_000,
       20_270_101_120_000,
-      20_270_101_130_000
+      20_270_101_130_000,
+      20_270_102_071_500
     ]
 
     for version <- versions do
