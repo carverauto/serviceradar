@@ -287,19 +287,21 @@ func TestParseConfigRetrieveOptionsValidation(t *testing.T) {
 		t.Fatalf("defaults = %#v", defaults)
 	}
 
-	dedup, err := parseConfigRetrieveOptions(rawConfig(t, `{"config_kinds":["running","startup","running"],"mask_secrets":false}`))
+	both, err := parseConfigRetrieveOptions(rawConfig(t, `{"config_kinds":["running","startup"],"mask_secrets":false}`))
 	if err != nil {
-		t.Fatalf("dedup: %v", err)
+		t.Fatalf("both: %v", err)
 	}
-	if dedup.MaskSecrets || len(dedup.ConfigKinds) != 2 || dedup.ConfigKinds[0] != sdk.NcmConfigKindRunning || dedup.ConfigKinds[1] != sdk.NcmConfigKindStartup {
-		t.Fatalf("dedup = %#v", dedup)
+	if both.MaskSecrets || len(both.ConfigKinds) != 2 || both.ConfigKinds[0] != sdk.NcmConfigKindRunning || both.ConfigKinds[1] != sdk.NcmConfigKindStartup {
+		t.Fatalf("both = %#v", both)
 	}
 
 	for name, doc := range map[string]string{
-		"empty kinds":      `{"config_kinds":[]}`,
-		"unsupported kind": `{"config_kinds":["scoped_gnmi"]}`,
-		"non-bool mask":    `{"mask_secrets":"false"}`,
-		"non-array kinds":  `{"config_kinds":"running"}`,
+		"empty kinds":          `{"config_kinds":[]}`,
+		"duplicate kind":       `{"config_kinds":["running","running"]}`,
+		"three kinds with dup": `{"config_kinds":["running","startup","running"]}`,
+		"unsupported kind":     `{"config_kinds":["scoped_gnmi"]}`,
+		"non-bool mask":        `{"mask_secrets":"false"}`,
+		"non-array kinds":      `{"config_kinds":"running"}`,
 	} {
 		if _, err := parseConfigRetrieveOptions(rawConfig(t, doc)); err == nil {
 			t.Errorf("%s: expected error", name)

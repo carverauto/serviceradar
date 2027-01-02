@@ -16,36 +16,27 @@ type naDeviceMeta struct {
 // Returns "" when unrecognized so Core falls back cleanly to inventory metadata
 // or downparser auto-detection.
 func mapVendorSyntax(meta naDeviceMeta) string {
-	if syntax := matchDriverSyntax(meta.Driver); syntax != "" {
-		return syntax
+	if driver := normalizeSyntaxToken(meta.Driver); driver != "" {
+		if syntax := matchExplicitSyntax(driver); syntax != "" {
+			return syntax
+		}
+		if syntax := matchModelSyntax(driver, driver); syntax != "" {
+			return syntax
+		}
 	}
 
-	combined := strings.ToLower(strings.TrimSpace(strings.Join([]string{
-		meta.Vendor,
-		meta.OS,
-		meta.Model,
-	}, " ")))
-	if combined == "" {
-		return ""
+	vendor := normalizeSyntaxToken(meta.Vendor)
+	osInfo := normalizeSyntaxToken(meta.OS)
+	if vendorOS := strings.TrimSpace(vendor + " " + osInfo); vendorOS != "" {
+		if syntax := matchExplicitSyntax(vendorOS); syntax != "" {
+			return syntax
+		}
 	}
 
-	return matchCombinedSyntax(combined)
-}
-
-func matchDriverSyntax(raw string) string {
-	s := normalizeSyntaxToken(raw)
-	if s == "" {
-		return ""
+	if model := normalizeSyntaxToken(meta.Model); model != "" {
+		return matchModelSyntax(vendor, model)
 	}
-	return matchNormalizedSyntax(s)
-}
-
-func matchCombinedSyntax(combined string) string {
-	s := normalizeSyntaxToken(combined)
-	if s == "" {
-		return ""
-	}
-	return matchNormalizedSyntax(s)
+	return ""
 }
 
 func normalizeSyntaxToken(raw string) string {
@@ -54,18 +45,17 @@ func normalizeSyntaxToken(raw string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-func matchNormalizedSyntax(s string) string {
+func matchExplicitSyntax(s string) string {
 	switch {
-	// Order matters: match more specific OS variants before generic families.
-	case containsAny(s, "ios xr", "iosxr", "asr 9", "asr9", "ncs 5", "ncs5", "crs"):
+	case containsAny(s, "ios xr", "iosxr"):
 		return "cisco_iosxr"
 	case containsAny(s, "ios xe", "iosxe"):
 		return "cisco_iosxe"
-	case containsAny(s, "nx os", "nxos", "nexus"):
+	case containsAny(s, "nx os", "nxos"):
 		return "cisco_nxos"
-	case containsAny(s, "cisco ios", "catalyst", "c2960", "c3560", "c3750", "c3850", "c9200", "c9300", "isr4", "isr 4"):
+	case containsAny(s, "cisco ios"):
 		return "cisco_ios"
-	case strings.Contains(s, "arista") || containsWord(s, "eos"):
+	case containsWord(s, "arista") || containsWord(s, "eos"):
 		return "arista_eos"
 	case containsAny(s, "juniper", "junos"):
 		return "juniper_junos"
@@ -81,10 +71,25 @@ func matchNormalizedSyntax(s string) string {
 		return "hp_procurve"
 	case containsAny(s, "nokia", "alcatel", "sr os", "sros", "timos"):
 		return "nokia_sros"
-	case containsAny(s, "f5", "big ip", "bigip", "tmos"):
+	case containsWord(s, "f5") || containsAny(s, "big ip", "bigip", "tmos"):
 		return "f5_bigip"
-	case containsAny(s, "vyos"):
+	case containsWord(s, "vyos"):
 		return "vyos"
+	default:
+		return ""
+	}
+}
+
+func matchModelSyntax(vendor, model string) string {
+	isCisco := strings.Contains(vendor, "cisco")
+	ciscoOrUnset := vendor == "" || isCisco
+	switch {
+	case isCisco && (containsAny(model, "asr 9", "asr9", "ncs 5", "ncs5") || containsWord(model, "crs")):
+		return "cisco_iosxr"
+	case ciscoOrUnset && containsWord(model, "nexus"):
+		return "cisco_nxos"
+	case ciscoOrUnset && containsAny(model, "catalyst", "c2960", "c3560", "c3750", "c3850", "c9200", "c9300", "isr4", "isr 4"):
+		return "cisco_ios"
 	default:
 		return ""
 	}
@@ -150,10 +155,7 @@ func lookupNestedField(item map[string]any, path string) any {
 		return nil
 	}
 	if fields, ok := item["fields"].(map[string]any); ok {
-		if value, exists := fields[path]; exists && value != nil {
-			return value
-		}
-		if value := walkNestedMap(fields, path); value != nil {
+		if value := lookupFieldsValue(fields, path); value != nil {
 			return value
 		}
 	}
@@ -161,6 +163,23 @@ func lookupNestedField(item map[string]any, path string) any {
 		return value
 	}
 	return walkNestedMap(item, path)
+}
+
+func lookupFieldsValue(fields map[string]any, path string) any {
+	if value, exists := fields[path]; exists && value != nil {
+		return value
+	}
+	if strings.HasPrefix(path, "metadata.") {
+		rest := strings.TrimPrefix(path, "metadata.")
+		if dot := strings.IndexByte(rest, '.'); dot > 0 {
+			if sub, ok := fields["metadata."+rest[:dot]].(map[string]any); ok {
+				if value := walkNestedMap(sub, rest[dot+1:]); value != nil {
+					return value
+				}
+			}
+		}
+	}
+	return walkNestedMap(fields, path)
 }
 
 func walkNestedMap(root map[string]any, path string) any {

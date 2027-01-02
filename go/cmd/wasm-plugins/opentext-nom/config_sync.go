@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ const (
 
 	defaultMaxSyncTargets = 200
 	maxSyncTargetsLimit   = 1000
+	syncResultReserve     = 10 * time.Second
 )
 
 // ncmOnlyConfigKeys are plugin-config keys owned by config.retrieve and
@@ -29,6 +31,10 @@ var ncmOnlyConfigKeys = []string{
 	maskSecretsKey,
 	maxTargetsKey,
 	runBudgetSecondsKey,
+	"driver_name",
+	"vendor",
+	"model",
+	"os",
 }
 
 type configSyncRun struct {
@@ -91,11 +97,39 @@ func parseBoundedIntOption(raw map[string]json.RawMessage, key string, fallback,
 }
 
 // syncTargetFromItem extracts device identity, vendor metadata, and optional
-// per-kind external revision watermarks from a delivered target item.
-func syncTargetFromItem(item map[string]any, requestedKinds []sdk.NcmConfigKind) (syncTarget, error) {
+// per-kind external revision watermarks from a delivered target item scoped to
+// instanceID.
+func syncTargetFromItem(item map[string]any, instanceID string) (syncTarget, error) {
 	uid := firstItemString(item, "uid", "device_uid")
 	if uid == "" {
 		return syncTarget{}, runError("opentext_nom_config_device_uid_invalid")
+	}
+
+	instanceID = strings.TrimSpace(instanceID)
+	if sourceInstance := firstItemString(item,
+		"instance_id",
+		"metadata.instance_id",
+		"metadata.source_metadata.instance_id",
+	); sourceInstance != "" && sourceInstance != instanceID {
+		return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
+	}
+
+	integrationID := firstItemString(item,
+		"integration_id",
+		"metadata.integration_id",
+		"metadata.source_metadata.integration_id",
+	)
+	var integrationDeviceID int64
+	if strings.HasPrefix(integrationID, "opentext-nom:") {
+		inst, devID, ok := parseOpenTextIntegrationID(integrationID)
+		if !ok || inst != instanceID {
+			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
+		}
+		parsedInt, valid := parseDeviceID(devID)
+		if !valid {
+			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
+		}
+		integrationDeviceID = parsedInt
 	}
 
 	rawID := firstItemString(item,
@@ -107,15 +141,19 @@ func syncTargetFromItem(item map[string]any, requestedKinds []sdk.NcmConfigKind)
 		"metadata.na_device_id",
 		"metadata.external_device_id",
 	)
-	if rawID == "" {
-		rawID = extractDeviceIDFromIntegrationID(firstItemString(item,
-			"integration_id",
-			"metadata.integration_id",
-			"metadata.source_metadata.integration_id",
-		))
-	}
-	parsedID, valid := parseDeviceID(rawID)
-	if !valid {
+	var parsedID int64
+	if rawID != "" {
+		id, valid := parseDeviceID(rawID)
+		if !valid {
+			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
+		}
+		if integrationDeviceID > 0 && id != integrationDeviceID {
+			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
+		}
+		parsedID = id
+	} else if integrationDeviceID > 0 {
+		parsedID = integrationDeviceID
+	} else {
 		return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
 	}
 
@@ -123,31 +161,34 @@ func syncTargetFromItem(item map[string]any, requestedKinds []sdk.NcmConfigKind)
 		DeviceUID:    uid,
 		DeviceID:     strconv.FormatInt(parsedID, 10),
 		VendorSyntax: mapVendorSyntax(deviceMetaFromItem(item)),
-		Watermarks:   extractWatermarks(item, requestedKinds),
+		Watermarks:   extractWatermarks(item),
 	}, nil
 }
 
-// extractDeviceIDFromIntegrationID extracts the trailing numeric NA device ID
-// from "opentext-nom:v1:<instance>:device:<id>".
-func extractDeviceIDFromIntegrationID(integrationID string) string {
-	if !strings.HasPrefix(integrationID, "opentext-nom:v1:") {
-		return ""
+// parseOpenTextIntegrationID parses "opentext-nom:v1:<instance>:device:<id>".
+func parseOpenTextIntegrationID(integrationID string) (instanceID, deviceID string, ok bool) {
+	rest, found := strings.CutPrefix(integrationID, "opentext-nom:v1:")
+	if !found {
+		return "", "", false
 	}
-	idx := strings.LastIndex(integrationID, ":device:")
-	if idx < 0 {
-		return ""
+	idx := strings.LastIndex(rest, ":device:")
+	if idx <= 0 {
+		return "", "", false
 	}
-	return strings.TrimSpace(integrationID[idx+len(":device:"):])
+	instanceID = strings.TrimSpace(rest[:idx])
+	deviceID = strings.TrimSpace(rest[idx+len(":device:"):])
+	if instanceID == "" || deviceID == "" {
+		return "", "", false
+	}
+	return instanceID, deviceID, true
 }
 
-func extractWatermarks(item map[string]any, requestedKinds []sdk.NcmConfigKind) map[sdk.NcmConfigKind]string {
+func extractWatermarks(item map[string]any) map[sdk.NcmConfigKind]string {
 	watermarks := make(map[sdk.NcmConfigKind]string)
 
 	for _, path := range []string{
 		"external_revision_ids",
-		"ncm_watermarks",
 		"metadata.external_revision_ids",
-		"metadata.ncm_watermarks",
 	} {
 		rawMap, ok := lookupNestedField(item, path).(map[string]any)
 		if !ok {
@@ -162,21 +203,6 @@ func extractWatermarks(item map[string]any, requestedKinds []sdk.NcmConfigKind) 
 			if revID != "" && watermarks[kind] == "" {
 				watermarks[kind] = revID
 			}
-		}
-	}
-
-	single := firstItemString(item,
-		"external_revision_id",
-		"metadata.external_revision_id",
-		"metadata.ncm_external_revision_id",
-	)
-	if single != "" {
-		if len(requestedKinds) == 1 {
-			if watermarks[requestedKinds[0]] == "" {
-				watermarks[requestedKinds[0]] = single
-			}
-		} else if watermarks[sdk.NcmConfigKindRunning] == "" {
-			watermarks[sdk.NcmConfigKindRunning] = single
 		}
 	}
 
@@ -199,7 +225,15 @@ func (c *Collector) runConfigSync(
 	}
 
 	started := c.now()
-	budget := time.Duration(run.runBudgetSeconds) * time.Second
+	workBudget := time.Duration(run.runBudgetSeconds)*time.Second - syncResultReserve
+	if workBudget < 0 {
+		workBudget = 0
+	}
+	deadline := started.Add(workBudget)
+	budgetSpent := func() bool {
+		return !c.now().Before(deadline)
+	}
+
 	batch := sdk.NewNcmConfigBatch()
 	coverage := sdk.NcmConfigCoverage{
 		TargetsDelivered: len(run.items),
@@ -210,27 +244,35 @@ func (c *Collector) runConfigSync(
 
 	processed := 0
 	overBudget := false
-	for _, item := range run.items {
+	for idx, item := range run.items {
 		processed++
+		remainingTargets := len(run.items) - idx - 1
 		if overBudget || processed > run.maxTargets {
 			coverage.TargetsSkipped++
 			continue
 		}
-		if c.now().Sub(started) > budget {
+		if budgetSpent() {
 			overBudget = true
 			coverage.TargetsSkipped++
 			continue
 		}
 
-		target, err := syncTargetFromItem(item, run.options.ConfigKinds)
+		target, err := syncTargetFromItem(item, cfg.InstanceID)
 		if err != nil {
 			coverage.TargetsFailed++
 			continue
 		}
 
-		revisions, err := c.listStoredRevisions(ctx, cfg, target.DeviceID, run.options.ConfigKinds)
+		revisions, err := c.listStoredRevisions(ctx, cfg, target.DeviceID, run.options.ConfigKinds, deadline)
 		if err != nil {
+			if errors.Is(err, errRunBudgetExhausted) {
+				overBudget = true
+				coverage.TargetsSkipped++
+				continue
+			}
 			if isFatalAuthError(err) {
+				coverage.TargetsFailed++
+				coverage.TargetsSkipped += remainingTargets
 				if len(batch.Entries) > 0 {
 					batch.MarkIncomplete()
 					batch.WithCoverage(coverage)
@@ -245,18 +287,21 @@ func (c *Collector) runConfigSync(
 		deviceSynced := false
 		deviceUnchanged := false
 		deviceFailed := false
-		deviceFoundAny := false
 
 		for _, kind := range run.options.ConfigKinds {
 			rev, exists := revisions[kind]
 			if !exists {
 				continue
 			}
-			deviceFoundAny = true
 
 			if watermark := target.Watermarks[kind]; watermark != "" && watermark == rev.ConfigID {
 				deviceUnchanged = true
 				continue
+			}
+
+			if budgetSpent() {
+				overBudget = true
+				break
 			}
 
 			stored, err := c.fetchStoredConfig(
@@ -267,9 +312,16 @@ func (c *Collector) runConfigSync(
 				rev,
 				target.VendorSyntax,
 				run.options.MaskSecrets,
+				deadline,
 			)
 			if err != nil {
+				if errors.Is(err, errRunBudgetExhausted) {
+					overBudget = true
+					break
+				}
 				if isFatalAuthError(err) {
+					coverage.TargetsFailed++
+					coverage.TargetsSkipped += remainingTargets
 					if len(batch.Entries) > 0 {
 						batch.MarkIncomplete()
 						batch.WithCoverage(coverage)
@@ -281,10 +333,17 @@ func (c *Collector) runConfigSync(
 				continue
 			}
 
+			if budgetSpent() {
+				stored.Body = ""
+				overBudget = true
+				break
+			}
+
 			entry, stageErr := stageStoredConfig(stored)
 			stored.Body = ""
 			if stageErr != nil {
 				coverage.TargetsFailed++
+				coverage.TargetsSkipped += remainingTargets
 				batch.MarkIncomplete()
 				batch.WithCoverage(coverage)
 				return buildNcmBatchResult(batch, stageErr, syncBatchSummary(coverage, true)), nil
@@ -300,7 +359,7 @@ func (c *Collector) runConfigSync(
 			coverage.TargetsSynced++
 		case deviceUnchanged:
 			coverage.TargetsUnchanged++
-		case !deviceFoundAny:
+		default:
 			coverage.TargetsSkipped++
 		}
 	}

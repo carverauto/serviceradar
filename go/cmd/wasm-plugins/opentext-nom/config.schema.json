@@ -17,7 +17,11 @@
         "required": ["device_id", "device_uid"],
         "properties": {
           "device_id": {"type": "string", "pattern": "^[1-9][0-9]*$", "maxLength": 19},
-          "device_uid": {"type": "string", "minLength": 1, "maxLength": 256}
+          "device_uid": {"type": "string", "minLength": 1, "maxLength": 256},
+          "driver_name": {"type": "string", "maxLength": 256},
+          "vendor": {"type": "string", "maxLength": 256},
+          "model": {"type": "string", "maxLength": 256},
+          "os": {"type": "string", "maxLength": 256}
         }
       },
       "x-serviceradar-ui-advanced": true
@@ -36,6 +40,34 @@
       "maxLength": 256,
       "title": "ServiceRadar device UID",
       "description": "ServiceRadar device UID the retrieved config is recorded against. Only used by the config retrieve action.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "driver_name": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Network Automation driver name",
+      "description": "Optional OpenText NA driver name used to map canonical vendor_syntax during config retrieve.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "vendor": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Device vendor",
+      "description": "Optional device vendor used to map canonical vendor_syntax during config retrieve.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "model": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Device model",
+      "description": "Optional device model used to map canonical vendor_syntax during config retrieve.",
+      "x-serviceradar-ui-advanced": true
+    },
+    "os": {
+      "type": "string",
+      "maxLength": 256,
+      "title": "Device OS",
+      "description": "Optional device operating system or software version used to map canonical vendor_syntax during config retrieve.",
       "x-serviceradar-ui-advanced": true
     },
     "config_kinds": {
@@ -83,9 +115,8 @@
     "target_fields": {
       "type": "array",
       "items": {"type": "string"},
-      "default": ["switch_port_attachment"],
-      "title": "Interface check: device fields to deliver",
-      "description": "Interface config check only. Device fields sent with each target, one per line: a top-level device column or metadata.<key>. Must include the attachment_field of the check definition.",
+      "title": "Device fields to deliver",
+      "description": "Device fields sent with each target, one per line: a top-level device column or metadata.<key>. Defaults to each schedule's required fields when omitted.",
       "x-serviceradar-ui-advanced": true
     },
     "config_check": {

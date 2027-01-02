@@ -25,12 +25,31 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 		wantArtifacts     int
 		wantStatus        string
 		wantCalls         int
+		wantSyntax        string
+		wantCoverage      *sdk.NcmConfigCoverage
 	}{
-		{name: "complete batch", wantArtifacts: 2, wantStatus: "OK", wantCalls: 4},
-		{name: "single action overrides empty configured batch", configuredDevices: `[]`, inputValues: `{"device_id":"1001","device_uid":"sr:host01.example.com"}`, wantArtifacts: 1, wantStatus: "OK", wantCalls: 2},
+		{
+			name:          "complete batch with metadata",
+			devices:       `[{"device_id":"1001","device_uid":"sr:host01.example.com","vendor":"Arista","os":"EOS 4.30"},{"device_id":"1002","device_uid":"sr:host02.example.com","driver_name":"Cisco IOS-XE"}]`,
+			wantArtifacts: 2, wantStatus: "OK", wantCalls: 4, wantSyntax: "arista_eos",
+			wantCoverage: &sdk.NcmConfigCoverage{TargetsDelivered: 2, TargetsSynced: 2},
+		},
+		{
+			name:              "single action overrides empty configured batch with metadata",
+			configuredDevices: `[]`,
+			inputValues:       `{"device_id":"1001","device_uid":"sr:host01.example.com","driver_name":"Cisco IOS-XE","vendor":"Cisco","model":"C9300-48P","os":"IOS-XE 17.9"}`,
+			wantArtifacts:     1, wantStatus: "OK", wantCalls: 2, wantSyntax: "cisco_iosxe",
+			wantCoverage: &sdk.NcmConfigCoverage{TargetsDelivered: 1, TargetsSynced: 1},
+		},
 		{name: "single action overrides configured batch", configuredDevices: `[{"device_id":"1002","device_uid":"sr:host02.example.com"}]`, inputValues: `{"device_id":"1001","device_uid":"sr:host01.example.com"}`, wantArtifacts: 1, wantStatus: "OK", wantCalls: 2},
 		{name: "second retrieval fails before staging", retrieveFailure: true, wantStatus: "CRITICAL", wantCalls: 3},
-		{name: "partial staging reports committed references", stageFailure: true, wantArtifacts: 0, wantStatus: "CRITICAL", wantCalls: 4},
+		{
+			name:          "partial staging reports committed references and target coverage",
+			inputValues:   `{"config_kinds":["running","startup"],"devices":[{"device_id":"1001","device_uid":"sr:host01.example.com"},{"device_id":"1002","device_uid":"sr:host02.example.com"}]}`,
+			stageFailure:  true,
+			wantArtifacts: 1, wantStatus: "CRITICAL", wantCalls: 6,
+			wantCoverage: &sdk.NcmConfigCoverage{TargetsDelivered: 2, TargetsFailed: 1, TargetsSkipped: 1},
+		},
 		{name: "invalid second device", devices: `[{"device_id":"1001","device_uid":"sr:host01.example.com"},{"device_id":"../1002","device_uid":"sr:host02.example.com"}]`, wantStatus: "CRITICAL"},
 		{name: "duplicate numeric alias", devices: `[{"device_id":"1001","device_uid":"sr:host01.example.com"},{"device_id":"01001","device_uid":"sr:host02.example.com"}]`, wantStatus: "CRITICAL"},
 		{name: "empty explicit batch", devices: `[]`, wantStatus: "CRITICAL"},
@@ -51,11 +70,10 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 			config := []byte(fmt.Sprintf(`{"instance_id":"nom-test","api_url":"https://nom.example.com/api/v1/commands","max_retries":0%s,"action_invocation":{"action_id":"opentext-nom.config.retrieve","input_values":%s}}`, configured, inputs))
 			dir := t.TempDir()
 			if tc.stageFailure {
-				// Block ncm-config/running directory creation by placing a file there.
 				if err := os.MkdirAll(filepath.Join(dir, "ncm-config"), 0o700); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "ncm-config/running"), []byte("synthetic blocked parent"), 0o600); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "ncm-config/startup"), []byte("synthetic blocked parent"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -84,7 +102,10 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 						if id == "1002" {
 							configID = 2002
 						}
-						return &sdk.HTTPResponse{Status: 200, Body: []byte(fmt.Sprintf(`[{"deviceDataID":%d,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`, configID))}, nil
+						return &sdk.HTTPResponse{Status: 200, Body: []byte(fmt.Sprintf(`[
+							{"deviceDataID":%d,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"},
+							{"deviceDataID":%d,"blockType":"startup","createDate":"2026-01-01T00:01:00Z"}
+						]`, configID, configID+1000))}, nil
 					case showConfigCommand:
 						if command.Parameters["mask"] != "" {
 							t.Fatal("stored config must be masked by default")
@@ -120,11 +141,16 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 				if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
 					t.Fatal(err)
 				}
-				if batch.Complete || batch.Schema != sdk.NcmConfigBatchSchemaV1 {
-					t.Fatalf("stage failure batch = %#v, want incomplete %s", batch, sdk.NcmConfigBatchSchemaV1)
+				if batch.Complete || batch.Schema != sdk.NcmConfigBatchSchemaV1 || len(batch.Entries) != tc.wantArtifacts {
+					t.Fatalf("stage failure batch = %#v, want incomplete %s with %d entry", batch, sdk.NcmConfigBatchSchemaV1, tc.wantArtifacts)
 				}
-			}
-			if tc.wantArtifacts > 0 {
+				if batch.Entries[0].Artifact.ObjectKey != capture.Artifacts[0].ObjectKey {
+					t.Fatalf("entry object key = %q, want %q", batch.Entries[0].Artifact.ObjectKey, capture.Artifacts[0].ObjectKey)
+				}
+				if tc.wantCoverage != nil && (batch.Coverage == nil || *batch.Coverage != *tc.wantCoverage) {
+					t.Fatalf("coverage = %#v, want %#v", batch.Coverage, tc.wantCoverage)
+				}
+			} else if tc.wantArtifacts > 0 {
 				if result.Labels["kind"] != sdk.NcmConfigResultKind || result.Labels["schema"] != sdk.NcmConfigBatchSchemaV1 {
 					t.Fatalf("labels = %#v", result.Labels)
 				}
@@ -134,6 +160,12 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 				}
 				if !batch.Complete || len(batch.Entries) != tc.wantArtifacts {
 					t.Fatalf("batch = %#v, want %d complete entries", batch, tc.wantArtifacts)
+				}
+				if tc.wantSyntax != "" && batch.Entries[0].VendorSyntax != tc.wantSyntax {
+					t.Fatalf("entry[0].VendorSyntax = %q, want %q", batch.Entries[0].VendorSyntax, tc.wantSyntax)
+				}
+				if tc.wantCoverage != nil && (batch.Coverage == nil || *batch.Coverage != *tc.wantCoverage) {
+					t.Fatalf("coverage = %#v, want %#v", batch.Coverage, tc.wantCoverage)
 				}
 				for i, entry := range batch.Entries {
 					if entry.Artifact.ObjectKey != capture.Artifacts[i].ObjectKey {
@@ -148,5 +180,99 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
+	line := "interface GigabitEthernet0/1\n description synthetic link 192.0.2.1\n!\n"
+	repeats := sdk.MaxNcmConfigBytes / len(line)
+	maxConfig := strings.Repeat(line, repeats) + strings.Repeat("!", sdk.MaxNcmConfigBytes-repeats*len(line))
+	if len(maxConfig) != sdk.MaxNcmConfigBytes {
+		t.Fatalf("len(maxConfig) = %d, want %d", len(maxConfig), sdk.MaxNcmConfigBytes)
+	}
+	encodedMax := []byte(`{"result":` + jsonString(maxConfig) + `}`)
+	if len(encodedMax) <= sdk.MaxNcmConfigBytes {
+		t.Fatalf("expected JSON-encoded 16 MiB config to exceed 16 MiB wire bytes, got %d", len(encodedMax))
+	}
+
+	dir := t.TempDir()
+	singleCfg := []byte(`{"instance_id":"nom-test","api_url":"https://nom.example.com/api/v1/commands","max_retries":0,"action_invocation":{"action_id":"opentext-nom.config.retrieve","input_values":{"device_id":"1001","device_uid":"sr:host01.example.com"}}}`)
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  singleCfg,
+		ArtifactDir: dir,
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: encodedMax}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatalf("16 MiB encoded retrieve: %v", err)
+	}
+	var result sdk.Result
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != sdk.StatusOK || len(capture.Artifacts) != 1 || capture.Artifacts[0].SizeBytes != sdk.MaxNcmConfigBytes {
+		t.Fatalf("status=%q artifacts=%#v", result.Status, capture.Artifacts)
+	}
+
+	// Oversized 16 MiB + 1 config must be rejected cleanly.
+	oversized := []byte(`{"result":` + jsonString(maxConfig+"!") + `}`)
+	overCap, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  singleCfg,
+		ArtifactDir: t.TempDir(),
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: oversized}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var overResult sdk.Result
+	if err := json.Unmarshal(overCap.ResultJSON, &overResult); err != nil {
+		t.Fatal(err)
+	}
+	if overResult.Status != sdk.StatusCritical || overResult.Summary != "opentext_nom_config_too_large" || len(overCap.Artifacts) != 0 {
+		t.Fatalf("oversized result = %#v artifacts=%d", overResult, len(overCap.Artifacts))
+	}
+
+	// Aggregate batch memory bound: 5 devices x 16 MiB = 80 MiB > 64 MiB fails before staging any artifact.
+	fiveDevices := []byte(`{"instance_id":"nom-test","api_url":"https://nom.example.com/api/v1/commands","max_retries":0,"action_invocation":{"action_id":"opentext-nom.config.retrieve","input_values":{"devices":[{"device_id":"1001","device_uid":"sr:1"},{"device_id":"1002","device_uid":"sr:2"},{"device_id":"1003","device_uid":"sr:3"},{"device_id":"1004","device_uid":"sr:4"},{"device_id":"1005","device_uid":"sr:5"}]}}}`)
+	batchCap, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  fiveDevices,
+		ArtifactDir: t.TempDir(),
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: encodedMax}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batchResult sdk.Result
+	if err := json.Unmarshal(batchCap.ResultJSON, &batchResult); err != nil {
+		t.Fatal(err)
+	}
+	if batchResult.Status != sdk.StatusCritical || batchResult.Summary != "opentext_nom_config_too_large" || len(batchCap.Artifacts) != 0 {
+		t.Fatalf("batch bound result = %#v artifacts=%d", batchResult, len(batchCap.Artifacts))
 	}
 }

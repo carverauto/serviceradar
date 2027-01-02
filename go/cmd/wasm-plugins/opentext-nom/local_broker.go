@@ -143,11 +143,11 @@ func (b *localOAuthBroker) Handle(
 	if response.StatusCode == http.StatusUnauthorized {
 		b.dropCachedToken(token)
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, int64(sdk.MaxHTTPResponseBytes)+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(maxStoredConfigEnvelopeBytes)+1))
 	if err != nil {
 		return nil, b.fail("opentext_nom_local_upstream_unavailable")
 	}
-	if len(body) > sdk.MaxHTTPResponseBytes {
+	if len(body) > maxStoredConfigEnvelopeBytes {
 		clear(body)
 		return nil, b.fail("opentext_nom_local_response_too_large")
 	}

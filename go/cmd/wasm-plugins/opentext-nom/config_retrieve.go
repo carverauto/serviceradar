@@ -22,7 +22,8 @@ const (
 	showConfigCommand            = "show config"
 	configBlockType              = "configuration"
 	maxStoredConfigBytes         = sdk.MaxNcmConfigBytes
-	maxStoredConfigEnvelopeBytes = sdk.MaxNcmConfigBytes + 1024*1024
+	maxStoredConfigEnvelopeBytes = sdk.MaxNcmConfigBytes + 2*1024*1024
+	maxRetrieveBatchBytes        = 64 * 1024 * 1024
 	maxConfigListBytes           = 4 * 1024 * 1024
 	configRetrieveActionID       = "opentext-nom.config.retrieve"
 )
@@ -82,18 +83,15 @@ func optionRawValue(raw map[string]json.RawMessage, key string) json.RawMessage 
 
 func parseConfigKinds(encoded json.RawMessage) ([]sdk.NcmConfigKind, error) {
 	var rawKinds []string
-	if err := json.Unmarshal(encoded, &rawKinds); err != nil || len(rawKinds) == 0 {
+	if err := json.Unmarshal(encoded, &rawKinds); err != nil || len(rawKinds) == 0 || len(rawKinds) > 2 {
 		return nil, runError("opentext_nom_config_kinds_invalid")
 	}
 	seen := make(map[sdk.NcmConfigKind]bool, len(rawKinds))
 	kinds := make([]sdk.NcmConfigKind, 0, len(rawKinds))
 	for _, raw := range rawKinds {
 		kind, ok := parseSingleConfigKind(raw)
-		if !ok {
+		if !ok || seen[kind] {
 			return nil, runError("opentext_nom_config_kinds_invalid")
-		}
-		if seen[kind] {
-			continue
 		}
 		seen[kind] = true
 		kinds = append(kinds, kind)
@@ -152,31 +150,42 @@ func (c *Collector) RetrieveDeviceConfigs(
 	opts configRetrieveOptions,
 	vendorSyntax string,
 ) ([]StoredConfig, error) {
+	configs, _, err := c.retrieveDeviceConfigsBounded(ctx, cfg, deviceID, deviceUID, opts, vendorSyntax, maxRetrieveBatchBytes)
+	return configs, err
+}
+
+func (c *Collector) retrieveDeviceConfigsBounded(
+	ctx context.Context,
+	cfg Config,
+	deviceID string,
+	deviceUID string,
+	opts configRetrieveOptions,
+	vendorSyntax string,
+	remainingBytes int,
+) ([]StoredConfig, int, error) {
 	if c == nil || c.HTTP == nil {
-		return nil, runError("opentext_nom_transport_unavailable")
+		return nil, remainingBytes, runError("opentext_nom_transport_unavailable")
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, runError("opentext_nom_config_invalid")
+		return nil, remainingBytes, runError("opentext_nom_config_invalid")
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	parsedID, valid := parseDeviceID(deviceID)
 	if !valid {
-		return nil, runError("opentext_nom_config_device_id_invalid")
+		return nil, remainingBytes, runError("opentext_nom_config_device_id_invalid")
 	}
 	deviceID = strconv.FormatInt(parsedID, 10)
-	// Core records the revision against device_uid; without one the result
-	// could only be rejected downstream.
 	deviceUID = strings.TrimSpace(deviceUID)
 	if deviceUID == "" {
-		return nil, runError("opentext_nom_config_device_uid_invalid")
+		return nil, remainingBytes, runError("opentext_nom_config_device_uid_invalid")
 	}
 	if len(opts.ConfigKinds) == 0 {
 		opts.ConfigKinds = defaultConfigRetrieveOptions().ConfigKinds
 	}
 
-	revisions, err := c.listStoredRevisions(ctx, cfg, deviceID, opts.ConfigKinds)
+	revisions, err := c.listStoredRevisions(ctx, cfg, deviceID, opts.ConfigKinds, time.Time{})
 	if err != nil {
-		return nil, err
+		return nil, remainingBytes, err
 	}
 
 	configs := make([]StoredConfig, 0, len(revisions))
@@ -185,16 +194,33 @@ func (c *Collector) RetrieveDeviceConfigs(
 		if !exists {
 			continue
 		}
-		stored, err := c.fetchStoredConfig(ctx, cfg, deviceID, deviceUID, rev, vendorSyntax, opts.MaskSecrets)
-		if err != nil {
-			return nil, err
+		if remainingBytes <= 0 {
+			clearStoredConfigBodies(configs)
+			return nil, 0, runError("opentext_nom_config_too_large")
 		}
+		stored, err := c.fetchStoredConfig(ctx, cfg, deviceID, deviceUID, rev, vendorSyntax, opts.MaskSecrets, time.Time{})
+		if err != nil {
+			clearStoredConfigBodies(configs)
+			return nil, remainingBytes, err
+		}
+		if len(stored.Body) > remainingBytes {
+			stored.Body = ""
+			clearStoredConfigBodies(configs)
+			return nil, 0, runError("opentext_nom_config_too_large")
+		}
+		remainingBytes -= len(stored.Body)
 		configs = append(configs, stored)
 	}
 	if len(configs) == 0 {
-		return nil, runError("opentext_nom_config_not_found")
+		return nil, remainingBytes, runError("opentext_nom_config_not_found")
 	}
-	return configs, nil
+	return configs, remainingBytes, nil
+}
+
+func clearStoredConfigBodies(configs []StoredConfig) {
+	for i := range configs {
+		configs[i].Body = ""
+	}
 }
 
 func (c *Collector) listStoredRevisions(
@@ -202,8 +228,9 @@ func (c *Collector) listStoredRevisions(
 	cfg Config,
 	deviceID string,
 	kinds []sdk.NcmConfigKind,
+	deadline time.Time,
 ) (map[sdk.NcmConfigKind]storedConfigRevision, error) {
-	listed, err := c.postCommand(ctx, cfg, listConfigCommand, map[string]any{"deviceid": deviceID}, maxConfigListBytes)
+	listed, err := c.postCommand(ctx, cfg, listConfigCommand, map[string]any{"deviceid": deviceID}, maxConfigListBytes, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -218,16 +245,13 @@ func (c *Collector) fetchStoredConfig(
 	rev storedConfigRevision,
 	vendorSyntax string,
 	maskSecrets bool,
+	deadline time.Time,
 ) (StoredConfig, error) {
-	// A valueless CLI flag is sent as an empty string: the wrapper renders
-	// each parameter as "-key value", and "mask": true fails with
-	// "Unformatted Entity true is not valid". When mask_secrets is false
-	// (cut-over verbatim backup mode), omit "mask" entirely.
 	parameters := map[string]any{"id": rev.ConfigID}
 	if maskSecrets {
 		parameters["mask"] = ""
 	}
-	shown, err := c.postCommand(ctx, cfg, showConfigCommand, parameters, maxStoredConfigEnvelopeBytes)
+	shown, err := c.postCommand(ctx, cfg, showConfigCommand, parameters, maxStoredConfigEnvelopeBytes, deadline)
 	if err != nil {
 		return StoredConfig{}, err
 	}
@@ -277,12 +301,13 @@ func (c *Collector) postCommand(
 	command string,
 	parameters map[string]any,
 	maxBytes int,
+	deadline time.Time,
 ) ([]byte, error) {
 	payload, err := json.Marshal(map[string]any{"command": command, "parameters": parameters})
 	if err != nil {
 		return nil, runError("opentext_nom_request_invalid")
 	}
-	response, err := c.doWithRetry(ctx, cfg, HTTPRequest{
+	response, err := c.doWithRetryUntil(ctx, cfg, HTTPRequest{
 		Method: http.MethodPost,
 		URL:    cfg.APIURL,
 		Headers: map[string]string{
@@ -291,7 +316,7 @@ func (c *Collector) postCommand(
 		},
 		Body:      payload,
 		TimeoutMS: cfg.RequestTimeoutSeconds * 1000,
-	})
+	}, deadline)
 	if err != nil {
 		return nil, err
 	}

@@ -25,16 +25,20 @@ func TestMapVendorSyntax(t *testing.T) {
 		{name: "ios xr driver before ios", meta: naDeviceMeta{Driver: "Cisco IOS XR"}, want: "cisco_iosxr"},
 		{name: "nxos driver", meta: naDeviceMeta{Driver: "Cisco NX-OS"}, want: "cisco_nxos"},
 		{name: "ios from vendor+model", meta: naDeviceMeta{Vendor: "Cisco", Model: "C9300-48P"}, want: "cisco_ios"},
+		{name: "ios xe os overrides c9300 model", meta: naDeviceMeta{Vendor: "Cisco", Model: "C9300-48P", OS: "IOS-XE 17.9.4"}, want: "cisco_iosxe"},
+		{name: "cisco crs model scoped to cisco", meta: naDeviceMeta{Vendor: "Cisco", Model: "CRS-X"}, want: "cisco_iosxr"},
+		{name: "mikrotik crs326 with routeros", meta: naDeviceMeta{Vendor: "MikroTik", OS: "RouterOS 7.15", Model: "CRS326-24G-2S+"}, want: "mikrotik_routeros"},
+		{name: "mikrotik crs326 driver", meta: naDeviceMeta{Driver: "MikroTik CRS326 RouterOS"}, want: "mikrotik_routeros"},
+		{name: "bare crs326 without vendor", meta: naDeviceMeta{Model: "CRS326-24G-2S+"}, want: ""},
 		{name: "arista eos", meta: naDeviceMeta{Driver: "Arista EOS"}, want: "arista_eos"},
 		{name: "juniper junos", meta: naDeviceMeta{Vendor: "Juniper", OS: "Junos OS 23.4R1"}, want: "juniper_junos"},
 		{name: "paloalto panos", meta: naDeviceMeta{Driver: "Palo Alto PAN-OS"}, want: "paloalto_panos"},
 		{name: "fortinet fortios", meta: naDeviceMeta{Vendor: "Fortinet", Model: "FortiGate-100F"}, want: "fortinet_fortios"},
-		{name: "mikrotik routeros", meta: naDeviceMeta{Vendor: "MikroTik", OS: "RouterOS 7.15"}, want: "mikrotik_routeros"},
 		{name: "aruba aos-cx before procurve", meta: naDeviceMeta{Driver: "Aruba AOS-CX"}, want: "aruba_aos_cx"},
 		{name: "hp procurve", meta: naDeviceMeta{Driver: "HP ProCurve"}, want: "hp_procurve"},
 		{name: "nokia sros", meta: naDeviceMeta{Driver: "Nokia SR OS"}, want: "nokia_sros"},
 		{name: "f5 bigip", meta: naDeviceMeta{Driver: "F5 BIG-IP TMOS"}, want: "f5_bigip"},
-		{name: "unknown omitted", meta: naDeviceMeta{Vendor: "AcmeNet", Model: "Mystery-1000"}, want: ""},
+		{name: "unknown omitted", meta: naDeviceMeta{Vendor: "AcmeNet", Model: "F500-CRS"}, want: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,7 +50,6 @@ func TestMapVendorSyntax(t *testing.T) {
 }
 
 func TestConfigSyncIncrementalWatermarkSkipAndChunkedStaging(t *testing.T) {
-	// 2.5 MiB synthetic config forces multi-chunk streaming (<= 1 MiB per chunk).
 	largeConfig := "hostname core01.example.net\n" + strings.Repeat("interface GigabitEthernet0/1\n description synthetic link 192.0.2.1\n!\n", 36000)
 	if len(largeConfig) <= 2*1024*1024 {
 		t.Fatalf("expected synthetic config > 2 MiB, got %d", len(largeConfig))
@@ -69,22 +72,26 @@ func TestConfigSyncIncrementalWatermarkSkipAndChunkedStaging(t *testing.T) {
 				"items":[
 					{
 						"uid":"sr:00000000-0000-4000-8000-000000000001",
-						"device_id":"1001",
-						"driver_name":"Cisco IOS-XE",
-						"external_revision_ids":{"running":"2001","startup":"3001"}
+						"fields":{
+							"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1001",
+							"metadata.source_metadata":{"instance_id":"nom-lab","driver_name":"Cisco IOS-XE"},
+							"metadata.external_revision_ids":{"running":"2001","startup":"3001"}
+						}
 					},
 					{
 						"uid":"sr:00000000-0000-4000-8000-000000000002",
-						"metadata":{
-							"integration_id":"opentext-nom:v1:nom-lab:device:1002",
-							"vendor":"Arista",
-							"os_name":"Arista EOS",
-							"external_revision_ids":{"running":"2002"}
+						"vendor":"Arista",
+						"model":"DCS-7050SX3",
+						"fields":{
+							"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1002",
+							"metadata.os_name":"Arista EOS",
+							"metadata.source_metadata":{"instance_id":"nom-lab","driver_name":"Arista EOS"},
+							"metadata.external_revision_ids":{"running":"2002"}
 						}
 					},
 					{
 						"uid":"sr:00000000-0000-4000-8000-000000000003",
-						"device_id":"1003"
+						"fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1003"}
 					}
 				]
 			}
@@ -191,9 +198,8 @@ func TestConfigSyncIncrementalWatermarkSkipAndChunkedStaging(t *testing.T) {
 	}
 }
 
-func TestConfigSyncPreservesCommittedRefsOnPartialStagingFailure(t *testing.T) {
+func TestConfigSyncPreservesCommittedRefsAndCoverageOnPartialFailure(t *testing.T) {
 	dir := t.TempDir()
-	// Allow running artifact to commit, block startup artifact staging.
 	if err := os.MkdirAll(filepath.Join(dir, "ncm-config"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +216,11 @@ func TestConfigSyncPreservesCommittedRefsOnPartialStagingFailure(t *testing.T) {
 			"input_values":{"config_kinds":["running","startup"]},
 			"target_items":{
 				"entity":"devices",
-				"total":1,
-				"items":[{"uid":"sr:00000000-0000-4000-8000-000000000001","device_id":"1001"}]
+				"total":2,
+				"items":[
+					{"uid":"sr:00000000-0000-4000-8000-000000000001","fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1001"}},
+					{"uid":"sr:00000000-0000-4000-8000-000000000002","fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1002"}}
+				]
 			}
 		}
 	}`)
@@ -252,9 +261,13 @@ func TestConfigSyncPreservesCommittedRefsOnPartialStagingFailure(t *testing.T) {
 	if batch.Complete || len(batch.Entries) != 1 || batch.Entries[0].Artifact.ObjectKey != capture.Artifacts[0].ObjectKey {
 		t.Fatalf("batch = %#v, want incomplete with 1 committed entry for cleanup", batch)
 	}
+	wantCov := sdk.NcmConfigCoverage{TargetsDelivered: 2, TargetsFailed: 1, TargetsSkipped: 1}
+	if batch.Coverage == nil || *batch.Coverage != wantCov {
+		t.Fatalf("coverage = %#v, want %#v", batch.Coverage, wantCov)
+	}
 }
 
-func TestConfigSyncBoundsTargetsAndBudget(t *testing.T) {
+func TestConfigSyncBoundsTargetsAndBudgetAtEveryRequestBoundary(t *testing.T) {
 	clock := time.Unix(1_790_000_000, 0)
 	httpClient := &fakeHTTPDoer{
 		responses: []HTTPResponse{
@@ -262,13 +275,13 @@ func TestConfigSyncBoundsTargetsAndBudget(t *testing.T) {
 		},
 	}
 	collector := &Collector{
-		HTTP:  &advancingDoer{inner: httpClient, clock: &clock, step: 70 * time.Second},
+		HTTP:  &advancingDoer{inner: httpClient, clock: &clock, step: 55 * time.Second},
 		Now:   func() time.Time { return clock },
 		Sleep: sleepWithContext,
 	}
 	run := configSyncRun{
 		options:          defaultConfigRetrieveOptions(),
-		maxTargets:       2,
+		maxTargets:       3,
 		runBudgetSeconds: 60,
 		items: []map[string]any{
 			{"uid": "sr:1", "device_id": "1001"},
@@ -278,9 +291,8 @@ func TestConfigSyncBoundsTargetsAndBudget(t *testing.T) {
 		total: 3,
 	}
 	cfg := mustValidConfig(t)
-	cfg.MaxRetries = 0
-	// First device fails show config (only 1 response queued), consuming 70s > 60s budget.
-	// Devices 2 and 3 must be skipped without contacting NA.
+	cfg.RequestTimeoutSeconds = 120
+	cfg.MaxRetries = 2
 	result, err := collector.runConfigSync(context.Background(), cfg, run)
 	if err != nil {
 		t.Fatal(err)
@@ -289,16 +301,74 @@ func TestConfigSyncBoundsTargetsAndBudget(t *testing.T) {
 	if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
 		t.Fatal(err)
 	}
-	if len(httpClient.requests) != 2 {
-		t.Fatalf("requests = %d, want 2 (list + failed show on device 1 only)", len(httpClient.requests))
+	if len(httpClient.requests) != 1 {
+		t.Fatalf("requests = %d, want 1 (list consumed budget; show must not start)", len(httpClient.requests))
 	}
-	wantCov := sdk.NcmConfigCoverage{TargetsDelivered: 3, TargetsFailed: 1, TargetsSkipped: 2}
+	if httpClient.requests[0].TimeoutMS != 50000 {
+		t.Fatalf("request timeout = %d ms, want 50000 ms (60s budget minus 10s reserve)", httpClient.requests[0].TimeoutMS)
+	}
+	wantCov := sdk.NcmConfigCoverage{TargetsDelivered: 3, TargetsSkipped: 3}
 	if batch.Coverage == nil || *batch.Coverage != wantCov {
 		t.Fatalf("coverage = %#v, want %#v", batch.Coverage, wantCov)
 	}
+
+	// Retry must not sleep or fire a second attempt after budget is spent.
+	retryClock := time.Unix(1_790_000_000, 0)
+	retryHTTP := &fakeHTTPDoer{responses: []HTTPResponse{{Status: 503}, {Status: 200}}}
+	retryCollector := &Collector{
+		HTTP:  &advancingDoer{inner: retryHTTP, clock: &retryClock, step: 50 * time.Second},
+		Now:   func() time.Time { return retryClock },
+		Sleep: func(context.Context, time.Duration) error { t.Fatal("retry slept past budget"); return nil },
+	}
+	if _, err := retryCollector.runConfigSync(context.Background(), cfg, run); err != nil {
+		t.Fatal(err)
+	}
+	if len(retryHTTP.requests) != 1 {
+		t.Fatalf("retry requests = %d, want 1", len(retryHTTP.requests))
+	}
 }
 
-func TestConfigSyncAbortsOnAuthFailure(t *testing.T) {
+func TestConfigSyncInstanceScopingAndExplicitWatermarks(t *testing.T) {
+	for name, item := range map[string]map[string]any{
+		"wrong instance integration_id": {
+			"uid": "sr:1", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-b:device:42"},
+		},
+		"explicit id with wrong instance integration_id": {
+			"uid": "sr:1", "device_id": "42",
+			"fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-b:device:42"},
+		},
+		"explicit id with wrong source_metadata instance_id": {
+			"uid": "sr:1", "device_id": "42",
+			"fields": map[string]any{"metadata.source_metadata": map[string]any{"instance_id": "instance-b"}},
+		},
+		"explicit id conflicting with same-instance integration_id": {
+			"uid": "sr:1", "device_id": "42",
+			"fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-a:device:99"},
+		},
+	} {
+		if _, err := syncTargetFromItem(item, "instance-a"); err == nil {
+			t.Errorf("%s: expected rejection", name)
+		}
+	}
+
+	target, err := syncTargetFromItem(map[string]any{
+		"uid":                  "sr:1",
+		"external_revision_id": "2001",
+		"fields": map[string]any{
+			"metadata.integration_id":           "opentext-nom:v1:instance-a:device:42",
+			"metadata.external_revision_id":     "2001",
+			"metadata.ncm_external_revision_id": "2001",
+		},
+	}, "instance-a")
+	if err != nil {
+		t.Fatalf("valid instance target: %v", err)
+	}
+	if target.DeviceID != "42" || len(target.Watermarks) != 0 {
+		t.Fatalf("target = %#v, want DeviceID=42 and no inferred scalar watermarks", target)
+	}
+}
+
+func TestConfigSyncAuthAbortAccountingAndHighTargetCount(t *testing.T) {
 	httpClient := &fakeHTTPDoer{responses: []HTTPResponse{{Status: 401}}}
 	collector := &Collector{HTTP: httpClient, Now: time.Now, Sleep: sleepWithContext}
 	run := configSyncRun{
@@ -311,6 +381,97 @@ func TestConfigSyncAbortsOnAuthFailure(t *testing.T) {
 	if _, err := collector.runConfigSync(context.Background(), mustValidConfig(t), run); err == nil || !strings.Contains(err.Error(), "opentext_nom_auth_failed") {
 		t.Fatalf("err = %v, want opentext_nom_auth_failed", err)
 	}
+
+	// Mid-run 401 after 1 committed device preserves ref and accounts for failed + skipped targets.
+	dir := t.TempDir()
+	authCfg := []byte(`{
+		"instance_id":"nom-lab",
+		"api_url":"https://na.example.net/nom/api/automation/v1/wrapper",
+		"max_retries":0,
+		"action_invocation":{
+			"action_id":"opentext-nom.config.sync",
+			"target_items":{
+				"entity":"devices",
+				"total":3,
+				"items":[
+					{"uid":"sr:1","fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1001"}},
+					{"uid":"sr:2","fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1002"}},
+					{"uid":"sr:3","fields":{"metadata.integration_id":"opentext-nom:v1:nom-lab:device:1003"}}
+				]
+			}
+		}
+	}`)
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  authCfg,
+		ArtifactDir: dir,
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command    string         `json:"command"`
+				Parameters map[string]any `json:"parameters"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand && cmd.Parameters["deviceid"] == "1002" {
+				return &sdk.HTTPResponse{Status: 401}, nil
+			}
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticIOS) + `}`)}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result sdk.Result
+	_ = json.Unmarshal(capture.ResultJSON, &result)
+	var batch sdk.NcmConfigBatch
+	_ = json.Unmarshal([]byte(result.Details), &batch)
+	wantCov := sdk.NcmConfigCoverage{TargetsDelivered: 3, TargetsSynced: 1, TargetsFailed: 1, TargetsSkipped: 1}
+	if result.Status != sdk.StatusCritical || batch.Complete || len(batch.Entries) != 1 || batch.Coverage == nil || *batch.Coverage != wantCov {
+		t.Fatalf("mid-run auth abort: status=%q batch=%#v coverage=%#v", result.Status, batch, batch.Coverage)
+	}
+
+	// Runtime allows >200 targets up to 1000 when configured.
+	items := make([]map[string]any, 205)
+	for i := range items {
+		items[i] = map[string]any{
+			"uid": fmt.Sprintf("sr:%d", i+1),
+			"fields": map[string]any{
+				"metadata.integration_id":        fmt.Sprintf("opentext-nom:v1:na-lab:device:%d", i+1),
+				"metadata.external_revision_ids": map[string]any{"running": "2001"},
+			},
+		}
+	}
+	allUnchanged := &Collector{
+		HTTP: &funcHTTPDoer{fn: func(HTTPRequest) (HTTPResponse, error) {
+			return HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+		}},
+		Now:   time.Now,
+		Sleep: sleepWithContext,
+	}
+	res205, err := allUnchanged.runConfigSync(context.Background(), mustValidConfig(t), configSyncRun{
+		options:          defaultConfigRetrieveOptions(),
+		maxTargets:       205,
+		runBudgetSeconds: 600,
+		items:            items,
+		total:            205,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch205 sdk.NcmConfigBatch
+	_ = json.Unmarshal([]byte(res205.Details), &batch205)
+	if batch205.Coverage == nil || batch205.Coverage.TargetsUnchanged != 205 {
+		t.Fatalf("205-target coverage = %#v, want 205 unchanged", batch205.Coverage)
+	}
+}
+
+type funcHTTPDoer struct {
+	fn func(HTTPRequest) (HTTPResponse, error)
+}
+
+func (f *funcHTTPDoer) Do(_ context.Context, req HTTPRequest) (HTTPResponse, error) {
+	return f.fn(req)
 }
 
 func TestParseConfigSyncRunRejectsInvalidBounds(t *testing.T) {
@@ -322,6 +483,7 @@ func TestParseConfigSyncRunRejectsInvalidBounds(t *testing.T) {
 		"budget too low":       `"run_budget_seconds":10`,
 		"budget too high":      `"run_budget_seconds":4000`,
 		"bad config kind":      `"config_kinds":["bogus"]`,
+		"duplicate kind":       `"config_kinds":["running","running"]`,
 		"bad mask type":        `"mask_secrets":123`,
 	} {
 		if _, err := parseConfigSyncRun(base(extra)); err == nil {

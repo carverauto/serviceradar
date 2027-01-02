@@ -53,44 +53,53 @@ func runConfigRetrieve(cfg Config) error {
 		return submitPluginError(err)
 	}
 	collector := NewCollector(SDKHTTPDoer{})
-	configs := make([]StoredConfig, 0, len(devices)*len(opts.ConfigKinds))
+	retrievedByDevice := make([][]StoredConfig, 0, len(devices))
+	remainingBytes := maxRetrieveBatchBytes
 	for _, device := range devices {
-		retrieved, err := collector.RetrieveDeviceConfigs(
+		retrieved, nextRemaining, err := collector.retrieveDeviceConfigsBounded(
 			context.Background(),
 			cfg,
 			device.DeviceID,
 			device.DeviceUID,
 			opts,
 			device.VendorSyntax(),
+			remainingBytes,
 		)
 		if err != nil {
-			// Retrieve the whole bounded batch before opening any artifact stream.
+			for i := range retrievedByDevice {
+				clearStoredConfigBodies(retrievedByDevice[i])
+			}
 			return submitPluginError(err)
 		}
-		configs = append(configs, retrieved...)
+		remainingBytes = nextRemaining
+		retrievedByDevice = append(retrievedByDevice, retrieved)
 	}
 
 	batch := sdk.NewNcmConfigBatch()
 	coverage := sdk.NcmConfigCoverage{TargetsDelivered: len(devices)}
-	syncedDevices := make(map[string]bool, len(devices))
 	var stageError error
-	for i := range configs {
-		entry, err := stageStoredConfig(configs[i])
-		deviceUID := configs[i].DeviceUID
-		configs[i].Body = ""
-		if err != nil || entry.Artifact.ObjectKey == "" {
-			stageError = runError("opentext_nom_config_artifact_failed")
-			batch.MarkIncomplete()
-			coverage.TargetsFailed++
-			break
+stageLoop:
+	for deviceIdx := range retrievedByDevice {
+		for configIdx := range retrievedByDevice[deviceIdx] {
+			entry, err := stageStoredConfig(retrievedByDevice[deviceIdx][configIdx])
+			retrievedByDevice[deviceIdx][configIdx].Body = ""
+			if err != nil || entry.Artifact.ObjectKey == "" {
+				stageError = runError("opentext_nom_config_artifact_failed")
+				batch.MarkIncomplete()
+				coverage.TargetsFailed++
+				coverage.TargetsSkipped += len(retrievedByDevice) - deviceIdx - 1
+				for rest := deviceIdx; rest < len(retrievedByDevice); rest++ {
+					clearStoredConfigBodies(retrievedByDevice[rest])
+				}
+				break stageLoop
+			}
+			batch.AddEntry(entry)
 		}
-		batch.AddEntry(entry)
-		syncedDevices[deviceUID] = true
+		coverage.TargetsSynced++
 	}
-	coverage.TargetsSynced = len(syncedDevices)
 	batch.WithCoverage(coverage)
 
-	summary := fmt.Sprintf("OpenText NOM configs retrieved: %d entries across %d devices", len(batch.Entries), len(syncedDevices))
+	summary := fmt.Sprintf("OpenText NOM configs retrieved: %d entries across %d devices", len(batch.Entries), coverage.TargetsSynced)
 	result := buildNcmBatchResult(batch, stageError, summary)
 	return sdk.Execute(func() (*sdk.Result, error) { return result, nil })
 }
