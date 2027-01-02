@@ -773,6 +773,7 @@ async function createPackWithDashboardPackage(options = {}) {
   const rendererBytes = Buffer.from(rendererJs, "utf8")
   const rendererSha = options.rendererSha ?? sha256Hex(rendererBytes)
   const pkgManifest = {
+    schema_version: 1,
     id: dashboardId,
     name: "Sample Ops Dashboard",
     version,
@@ -782,6 +783,20 @@ async function createPackWithDashboardPackage(options = {}) {
       trust: "trusted",
       artifact: "renderer.js",
       sha256: rendererSha,
+    },
+    data_frames: [
+      {
+        id: "devices",
+        query: "in:devices limit:10",
+        encoding: "json_rows",
+      },
+    ],
+    capabilities: ["srql.execute"],
+    settings_schema: {
+      type: "object",
+      properties: {
+        default_range: {type: "string"},
+      },
     },
     ...(options.pkgManifestPatch || {}),
   }
@@ -942,19 +957,121 @@ test("pack validate rejects bundled dashboard renderer digest mismatch, manifest
   assert.match(extra.stderr, /\[unlisted_file\] dashboard_packages\/sample-ops\/extra\.js/)
 })
 
-test("pack validate rejects invalid dashboard_package_dependencies fields and duplicate route_slug", async () => {
+test("pack validate rejects invalid dashboard_package_dependencies fields, SemVer constraints, null fields, and duplicate route_slug", async () => {
   const badDepsDir = await createPackWithDashboardPackage({
     dependencies: [
       {dashboard_id: "not-reverse-dns", version_constraint: ">= 1.0.0"},
-      {dashboard_id: "io.example.a", version_constraint: ">= 1.0.0", route_slug: "Bad_Slug"},
-      {dashboard_id: "io.example.b", version_constraint: ">= 1.0.0", placement: "sidebar"},
+      {dashboard_id: "io.example.a", version_constraint: "latest", route_slug: "Bad_Slug"},
+      {dashboard_id: "io.example.b", version_constraint: ">= 1.0.0", placement: "sidebar", required: null},
       {dashboard_id: "io.example.c", version_constraint: ">= 1.0.0", route_slug: "sample-ops"},
+      {
+        dashboard_id: "io.example.d",
+        version_constraint: ">= 1.0.0",
+        name: {$pack_param: "undeclared_title"},
+        settings: {threshold: {$pack_param: "undeclared_num"}},
+      },
     ],
   })
   const res = await runCli(["pack", "validate", badDepsDir])
   assert.notEqual(res.code, 0)
   assert.match(res.stderr, /invalid_dashboard_id/)
+  assert.match(res.stderr, /invalid_version_constraint/)
   assert.match(res.stderr, /invalid_route_slug/)
   assert.match(res.stderr, /invalid_placement/)
+  assert.match(res.stderr, /invalid_dashboard_package_required/)
   assert.match(res.stderr, /duplicate_dashboard_route_slug/)
+  assert.match(res.stderr, /undeclared_pack_param/)
+
+  // Valid $pack_param in name and settings is accepted on both dependencies and bundled entries.
+  const paramOkDir = await createPackWithDashboardPackage({
+    dependencies: [
+      {
+        dashboard_id: "io.example.external-map",
+        version_constraint: "~> 1.0 and >= 1.0.0",
+        route_slug: "external-map",
+        placement: "map",
+        name: {$pack_param: "utilization_warn_pct"},
+        settings: {warn_pct: {$pack_param: "utilization_warn_pct"}},
+      },
+    ],
+  })
+  const paramOk = await runCli(["pack", "validate", paramOkDir])
+  assert.equal(paramOk.code, 0, paramOk.stderr)
+})
+
+test("pack validate enforces SDK manifest contract and strict sibling directory layout for bundled dashboard packages", async () => {
+  const missingFieldsDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      data_frames: undefined,
+      capabilities: undefined,
+      unknown_top_key: true,
+    },
+  })
+  const missingRes = await runCli(["pack", "validate", missingFieldsDir])
+  assert.notEqual(missingRes.code, 0)
+  assert.match(missingRes.stderr, /missing_dashboard_data_frames/)
+  assert.match(missingRes.stderr, /missing_dashboard_capabilities/)
+  assert.match(missingRes.stderr, /unsupported_dashboard_manifest_key/)
+
+  const badRendererDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      renderer: {
+        kind: "browser_wasm",
+        interface_version: "dashboard-wasm-v1",
+        trust: "trusted",
+        sha256: "a".repeat(64),
+      },
+      data_frames: [
+        {id: "dup", query: "in:devices", encoding: "json_rows"},
+        {id: "dup", query: "in:events", encoding: "json_rows"},
+      ],
+      settings_schema: {type: "string"},
+      api_proxy: {allowed_hosts: ["127.0.0.1"], routes: []},
+      mobile_view: {version: 1, panels: []},
+    },
+  })
+  const badRendererRes = await runCli(["pack", "validate", badRendererDir])
+  assert.notEqual(badRendererRes.code, 0)
+  assert.match(badRendererRes.stderr, /invalid_dashboard_renderer_trust/)
+  assert.match(badRendererRes.stderr, /missing_dashboard_renderer_artifact/)
+  assert.match(badRendererRes.stderr, /duplicate_dashboard_frame_id/)
+  assert.match(badRendererRes.stderr, /invalid_settings_schema/)
+  assert.match(badRendererRes.stderr, /invalid_api_proxy/)
+
+  const badMobileDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      mobile_view: {version: 1, panels: []},
+    },
+  })
+  const badMobileRes = await runCli(["pack", "validate", badMobileDir])
+  assert.notEqual(badMobileRes.code, 0)
+  assert.match(badMobileRes.stderr, /invalid_dashboard_mobile_view/)
+
+  const rootLayoutDir = await createPackWithDashboardPackage({
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/root.json",
+        renderer_file: "dashboard_packages/sample-ops/renderer.js",
+      },
+    ],
+  })
+  const rootLayoutRes = await runCli(["pack", "validate", rootLayoutDir])
+  assert.notEqual(rootLayoutRes.code, 0)
+  assert.match(rootLayoutRes.stderr, /invalid_dashboard_package_manifest_path/)
+
+  const crossDir = await createPackWithDashboardPackage({
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/sample-ops/manifest.json",
+        renderer_file: "dashboard_packages/other/renderer.js",
+      },
+    ],
+  })
+  const crossRes = await runCli(["pack", "validate", crossDir])
+  assert.notEqual(crossRes.code, 0)
+  assert.match(crossRes.stderr, /invalid_dashboard_package_renderer_path/)
 })

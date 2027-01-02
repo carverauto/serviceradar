@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNG.Catalog do
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadar.Catalog.ReleaseCatalogClient
   alias ServiceRadar.Catalog.SvgSanitizer
+  alias ServiceRadar.Dashboards.DashboardPackage
   alias ServiceRadar.DeclarativeChecks.CanonicalJSON
   alias ServiceRadar.Events.AuditWriter
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
@@ -164,26 +165,49 @@ defmodule ServiceRadarWebNG.Catalog do
     scope = Keyword.get(opts, :scope)
     publisher = Keyword.get(opts, :package_publisher, &DashboardPackages.publish/3)
     audit_writer = Keyword.get(opts, :audit_writer, AuditWriter)
+    expected_slug = Keyword.get(opts, :expected_slug)
+    dep_opts = Keyword.drop(opts, [:package_publisher, :audit_writer, :expected_slug])
 
     c_opts =
-      opts
-      |> Keyword.drop([:package_publisher, :audit_writer])
+      dep_opts
       |> core_opts()
       |> Keyword.put_new(:skip_srql_nif?, true)
 
     with :ok <- authorize_stage_dashboard_packages(scope),
-         {:ok, validated} <- resolve_stageable_pack(slug_or_pack, c_opts),
-         {:ok, staged} <- stage_bundled_dashboard_entries(validated, scope, publisher),
-         :ok <- emit_stage_audit_event(audit_writer, scope, validated.manifest, staged),
-         {:ok, dep_report} <-
-           check_dependencies(validated.manifest, Keyword.drop(opts, [:package_publisher, :audit_writer])) do
-      {:ok,
-       %{
-         pack_id: validated.manifest["id"],
-         pack_version: validated.manifest["version"],
-         staged: staged,
-         dependency_report: dep_report
-       }}
+         {:ok, pack_input} <- resolve_pack_input(slug_or_pack, c_opts),
+         {:ok, validated} <- CoreCatalog.validate_pack(pack_input, c_opts),
+         :ok <- verify_expected_pack_slug(validated.manifest, expected_slug) do
+      case stage_bundled_dashboard_entries(validated, scope, publisher, dep_opts) do
+        {:ok, staged} ->
+          :ok =
+            emit_stage_audit_event(
+              audit_writer,
+              scope,
+              validated.manifest,
+              Enum.reject(staged, &(&1.result == :already_enabled))
+            )
+
+          with {:ok, dep_report} <- check_dependencies(validated.manifest, dep_opts) do
+            {:ok,
+             %{
+               pack_id: validated.manifest["id"],
+               pack_version: validated.manifest["version"],
+               staged: staged,
+               dependency_report: dep_report
+             }}
+          end
+
+        {:error, reason, partial_staged} ->
+          :ok =
+            emit_stage_audit_event(
+              audit_writer,
+              scope,
+              validated.manifest,
+              Enum.reject(partial_staged, &(&1.result == :already_enabled))
+            )
+
+          {:error, reason}
+      end
     end
   end
 
@@ -880,75 +904,194 @@ defmodule ServiceRadarWebNG.Catalog do
 
   defp scope_can?(_scope, _permission), do: false
 
-  defp resolve_stageable_pack(pack_ref, c_opts) when is_binary(pack_ref) do
-    if String.starts_with?(pack_ref, <<0x28, 0xB5, 0x2F, 0xFD>>) or String.starts_with?(pack_ref, "PK") do
-      CoreCatalog.validate_pack(pack_ref, c_opts)
+  defp verify_expected_pack_slug(_manifest, nil), do: :ok
+  defp verify_expected_pack_slug(_manifest, ""), do: :ok
+
+  defp verify_expected_pack_slug(manifest, expected_slug) when is_binary(expected_slug) do
+    if manifest["slug"] == expected_slug or manifest["id"] == expected_slug do
+      :ok
     else
-      case CoreCatalog.get_builtin_pack(pack_ref) do
-        {:ok, validated} -> PackManifest.validate_pack_tree(validated.files, c_opts)
-        {:error, _} = err -> err
-      end
+      {:error,
+       {:pack_slug_mismatch,
+        %{
+          expected: expected_slug,
+          actual_slug: manifest["slug"],
+          actual_id: manifest["id"]
+        }}}
     end
   end
 
-  defp resolve_stageable_pack(%{files: files}, c_opts) when is_map(files) do
-    PackManifest.validate_pack_tree(files, c_opts)
-  end
+  defp stage_bundled_dashboard_entries(%{dashboard_packages: []}, _scope, _publisher, _dep_opts),
+    do: {:ok, []}
 
-  defp resolve_stageable_pack(%{"files" => files}, c_opts) when is_map(files) do
-    PackManifest.validate_pack_tree(files, c_opts)
-  end
-
-  defp resolve_stageable_pack(file_map, c_opts) when is_map(file_map) do
-    PackManifest.validate_pack_tree(file_map, c_opts)
-  end
-
-  defp stage_bundled_dashboard_entries(%{dashboard_packages: []}, _scope, _publisher), do: {:ok, []}
-
-  defp stage_bundled_dashboard_entries(validated, scope, publisher) do
+  defp stage_bundled_dashboard_entries(validated, scope, publisher, dep_opts) do
     manifest = validated.manifest
 
     validated.dashboard_packages
     |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
       manifest_bytes = Map.fetch!(validated.files, item.manifest_file)
       renderer_bytes = Map.fetch!(validated.files, item.renderer_file)
+      renderer_sha = PackManifest.sha256_hex(renderer_bytes)
 
-      publish_opts = [
-        scope: scope,
-        enable_route: false,
-        source_type: :upload,
-        source_metadata: %{
-          "solution_pack" => %{
-            "pack_id" => manifest["id"],
-            "pack_version" => manifest["version"],
-            "pack_slug" => manifest["slug"],
-            "manifest_file" => item.manifest_file,
-            "renderer_file" => item.renderer_file
-          }
-        }
-      ]
-
-      case publisher.(manifest_bytes, renderer_bytes, publish_opts) do
-        {:ok, %{package: pkg, result: result}} ->
+      case find_idempotent_enabled_package(item.manifest.id, item.manifest.version, renderer_sha, dep_opts) do
+        {:ok, existing} ->
           entry = %{
-            id: pkg.id && to_string(pkg.id),
-            dashboard_id: pkg.dashboard_id,
-            version: pkg.version,
-            status: pkg.status,
-            verification_status: pkg.verification_status,
-            content_hash: pkg.content_hash,
-            result: result
+            id: field_str(existing, :id),
+            dashboard_id: item.manifest.id,
+            version: item.manifest.version,
+            status: :enabled,
+            verification_status: "verified",
+            content_hash: field_get(existing, :content_hash, renderer_sha) || renderer_sha,
+            result: :already_enabled
           }
 
           {:cont, {:ok, [entry | acc]}}
 
-        {:error, _reason} = error ->
-          {:halt, error}
+        :stage ->
+          publish_opts = [
+            scope: scope,
+            enable_route: false,
+            source_type: :upload,
+            source_metadata: %{
+              "solution_pack" => %{
+                "pack_id" => manifest["id"],
+                "pack_version" => manifest["version"],
+                "pack_slug" => manifest["slug"],
+                "manifest_file" => item.manifest_file,
+                "renderer_file" => item.renderer_file
+              }
+            }
+          ]
+
+          case publisher.(manifest_bytes, renderer_bytes, publish_opts) do
+            {:ok, %{package: pkg, result: result}} ->
+              handle_published_package_outcome(pkg, result, acc)
+
+            {:error, reason} ->
+              {:halt, {:error, reason, Enum.reverse(acc)}}
+          end
       end
     end)
     |> case do
       {:ok, entries} -> {:ok, Enum.reverse(entries)}
-      error -> error
+      {:error, reason, partial} -> {:error, reason, partial}
+    end
+  end
+
+  defp handle_published_package_outcome(pkg, result, acc) do
+    status = normalize_pkg_status(field_get(pkg, :status, nil))
+    verification = normalize_verification(field_get(pkg, :verification_status, nil))
+
+    entry = %{
+      id: field_str(pkg, :id),
+      dashboard_id: field_get(pkg, :dashboard_id, nil),
+      version: field_get(pkg, :version, nil),
+      status: status,
+      verification_status: verification,
+      content_hash: field_get(pkg, :content_hash, nil),
+      result: if(status == :enabled and verification == "verified", do: :already_enabled, else: result)
+    }
+
+    cond do
+      status == :revoked ->
+        {:halt,
+         {:error,
+          {:package_revoked,
+           %{
+             id: entry.id,
+             dashboard_id: entry.dashboard_id,
+             version: entry.version
+           }}, Enum.reverse(acc)}}
+
+      verification != "verified" ->
+        audited = if result == :written, do: [entry | acc], else: acc
+
+        {:halt,
+         {:error,
+          {:verification_required,
+           %{
+             id: entry.id,
+             dashboard_id: entry.dashboard_id,
+             version: entry.version,
+             status: status,
+             verification_status: verification
+           }}, Enum.reverse(audited)}}
+
+      true ->
+        {:cont, {:ok, [entry | acc]}}
+    end
+  end
+
+  defp find_idempotent_enabled_package(dashboard_id, version, renderer_sha, dep_opts) do
+    packages = load_existing_dashboard_packages(dashboard_id, dep_opts)
+
+    match =
+      Enum.find(packages, fn pkg ->
+        to_string(field_get(pkg, :version, "")) == version and
+          normalize_pkg_status(field_get(pkg, :status, nil)) == :enabled and
+          normalize_verification(field_get(pkg, :verification_status, nil)) == "verified" and
+          matching_content_hash?(field_get(pkg, :content_hash, nil), renderer_sha)
+      end)
+
+    case match do
+      nil -> :stage
+      pkg -> {:ok, pkg}
+    end
+  end
+
+  defp matching_content_hash?(nil, _renderer_sha), do: true
+
+  defp matching_content_hash?(existing_hash, renderer_sha) when is_binary(existing_hash) do
+    String.downcase(existing_hash) == String.downcase(renderer_sha)
+  end
+
+  defp matching_content_hash?(_, _), do: false
+
+  defp load_existing_dashboard_packages(dashboard_id, dep_opts) do
+    case Keyword.get(dep_opts, :dashboard_packages_loader) do
+      loader when is_function(loader, 1) ->
+        List.wrap(loader.(dashboard_id))
+
+      _ ->
+        if is_pid(Process.whereis(ServiceRadar.Repo)) do
+          actor = CoreCatalog.extract_actor(dep_opts) || ServiceRadar.Actors.SystemActor.system(:catalog_stage)
+
+          DashboardPackage
+          |> Ash.Query.for_read(:by_dashboard_id, %{dashboard_id: dashboard_id}, actor: actor)
+          |> Ash.read(actor: actor)
+          |> case do
+            {:ok, rows} -> rows
+            _ -> []
+          end
+        else
+          []
+        end
+    end
+  end
+
+  defp normalize_pkg_status(s) when s in [:enabled, "enabled"], do: :enabled
+  defp normalize_pkg_status(s) when s in [:staged, "staged"], do: :staged
+  defp normalize_pkg_status(s) when s in [:disabled, "disabled"], do: :disabled
+  defp normalize_pkg_status(s) when s in [:revoked, "revoked"], do: :revoked
+  defp normalize_pkg_status(other), do: other
+
+  defp normalize_verification(v) when is_binary(v), do: String.downcase(v)
+  defp normalize_verification(v), do: v
+
+  defp field_get(map, atom_key, default) when is_map(map) do
+    str_key = Atom.to_string(atom_key)
+
+    cond do
+      Map.has_key?(map, atom_key) -> Map.get(map, atom_key)
+      Map.has_key?(map, str_key) -> Map.get(map, str_key)
+      true -> default
+    end
+  end
+
+  defp field_str(map, key) do
+    case field_get(map, key, nil) do
+      nil -> nil
+      val -> to_string(val)
     end
   end
 

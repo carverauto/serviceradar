@@ -106,6 +106,7 @@ defmodule ServiceRadar.Catalog.PackManifest do
          {:ok, raw_manifest} <- decode_json_file("manifest.json", manifest_bytes),
          {:ok, manifest} <- validate_manifest(raw_manifest),
          :ok <- verify_file_digests(files, manifest["files"]),
+         :ok <- verify_declared_dashboard_package_files(files, manifest),
          {:ok, default_params} <- extract_default_params(manifest["config"]),
          {:ok, parsed_resources} <- validate_all_resources(files, manifest, default_params, opts),
          :ok <- validate_auxiliary_files(files) do
@@ -459,6 +460,38 @@ defmodule ServiceRadar.Catalog.PackManifest do
     end
   end
 
+  defp verify_declared_dashboard_package_files(files, manifest) do
+    declared =
+      manifest
+      |> get_in(["resources", "dashboard_packages"])
+      |> List.wrap()
+      |> Enum.flat_map(fn entry ->
+        [Map.get(entry, "manifest_file"), Map.get(entry, "renderer_file")]
+      end)
+      |> Enum.filter(&is_binary/1)
+      |> MapSet.new()
+
+    unlisted =
+      files
+      |> Map.keys()
+      |> Enum.filter(&String.starts_with?(&1, "dashboard_packages/"))
+      |> Enum.reject(&MapSet.member?(declared, &1))
+      |> Enum.sort()
+      |> Enum.map(fn path ->
+        diag(
+          path,
+          "$",
+          "unlisted_file",
+          "dashboard package file #{inspect(path)} is not declared in manifest.resources.dashboard_packages"
+        )
+      end)
+
+    case unlisted do
+      [] -> :ok
+      errs -> {:error, errs}
+    end
+  end
+
   defp extract_default_params(descriptors) do
     validate_config_values(descriptors, %{})
   end
@@ -478,6 +511,11 @@ defmodule ServiceRadar.Catalog.PackManifest do
            validate_rule_entries(files, Map.get(resources, "rules", []), default_params),
          {:ok, dashboards} <-
            validate_dashboard_entries(files, Map.get(resources, "dashboards", []), default_params),
+         :ok <-
+           validate_dashboard_dependency_params(
+             Map.get(manifest, "dashboard_package_dependencies", []),
+             default_params
+           ),
          {:ok, dashboard_packages} <-
            validate_dashboard_package_entries(
              files,
@@ -590,6 +628,33 @@ defmodule ServiceRadar.Catalog.PackManifest do
       {:ok, list} -> {:ok, Enum.reverse(list)}
       err -> err
     end
+  end
+
+  defp validate_dashboard_dependency_params(entries, default_params) do
+    entries
+    |> Enum.with_index()
+    |> Enum.reduce_while(:ok, fn {entry, idx}, :ok ->
+      base_path = "$.dashboard_package_dependencies[#{idx}]"
+
+      with {:ok, _resolved_name} <-
+             resolve_optional_string_param(
+               Map.get(entry, "name"),
+               default_params,
+               "manifest.json",
+               "#{base_path}.name"
+             ),
+           {:ok, _resolved_settings} <-
+             resolve_optional_map_param(
+               Map.get(entry, "settings", %{}),
+               default_params,
+               "manifest.json",
+               "#{base_path}.settings"
+             ) do
+        {:cont, :ok}
+      else
+        {:error, errs} -> {:halt, {:error, errs}}
+      end
+    end)
   end
 
   defp validate_dashboard_package_entries(files, entries, default_params) do
@@ -1292,49 +1357,64 @@ defmodule ServiceRadar.Catalog.PackManifest do
   end
 
   defp check_dashboard_placement_fields(diags, entry, path) do
-    required = Map.get(entry, "required")
-    route_slug = Map.get(entry, "route_slug")
-    placement = Map.get(entry, "placement")
-    name = Map.get(entry, "name")
-    settings = Map.get(entry, "settings")
-
     diags
-    |> check_if(
-      not is_nil(required) and not is_boolean(required),
-      "manifest.json",
-      "#{path}.required",
-      "invalid_required",
-      "required must be a boolean"
-    )
-    |> check_if(
-      not is_nil(route_slug) and
-        not (is_binary(route_slug) and Regex.match?(@dashboard_route_slug_regex, route_slug)),
-      "manifest.json",
-      "#{path}.route_slug",
-      "invalid_route_slug",
-      "route_slug #{inspect(route_slug)} must match ^[a-z0-9][a-z0-9-]{1,62}$"
-    )
-    |> check_if(
-      not is_nil(placement) and placement not in @allowed_dashboard_placements,
-      "manifest.json",
-      "#{path}.placement",
-      "invalid_placement",
-      "placement #{inspect(placement)} must be one of #{Enum.join(@allowed_dashboard_placements, ", ")}"
-    )
-    |> check_if(
-      not is_nil(name) and not valid_string_or_pack_param?(name),
-      "manifest.json",
-      "#{path}.name",
-      "invalid_name",
-      "name must be a non-empty string or $pack_param reference"
-    )
-    |> check_if(
-      not is_nil(settings) and not is_map(settings),
-      "manifest.json",
-      "#{path}.settings",
-      "invalid_settings",
-      "settings must be an object"
-    )
+    |> check_optional_dashboard_field(entry, "required", path, fn val, acc ->
+      check_if(
+        acc,
+        not is_boolean(val),
+        "manifest.json",
+        "#{path}.required",
+        "invalid_required",
+        "required must be a boolean"
+      )
+    end)
+    |> check_optional_dashboard_field(entry, "route_slug", path, fn val, acc ->
+      check_if(
+        acc,
+        not (is_binary(val) and Regex.match?(@dashboard_route_slug_regex, val)),
+        "manifest.json",
+        "#{path}.route_slug",
+        "invalid_route_slug",
+        "route_slug #{inspect(val)} must match ^[a-z0-9][a-z0-9-]{1,62}$"
+      )
+    end)
+    |> check_optional_dashboard_field(entry, "placement", path, fn val, acc ->
+      check_if(
+        acc,
+        val not in @allowed_dashboard_placements,
+        "manifest.json",
+        "#{path}.placement",
+        "invalid_placement",
+        "placement #{inspect(val)} must be one of #{Enum.join(@allowed_dashboard_placements, ", ")}"
+      )
+    end)
+    |> check_optional_dashboard_field(entry, "name", path, fn val, acc ->
+      check_if(
+        acc,
+        not valid_string_or_pack_param?(val),
+        "manifest.json",
+        "#{path}.name",
+        "invalid_name",
+        "name must be a non-empty string or $pack_param reference"
+      )
+    end)
+    |> check_optional_dashboard_field(entry, "settings", path, fn val, acc ->
+      check_if(
+        acc,
+        not is_map(val),
+        "manifest.json",
+        "#{path}.settings",
+        "invalid_settings",
+        "settings must be an object"
+      )
+    end)
+  end
+
+  defp check_optional_dashboard_field(diags, entry, key, _path, validator) do
+    case Map.fetch(entry, key) do
+      :error -> diags
+      {:ok, val} -> validator.(val, diags)
+    end
   end
 
   defp valid_string_or_pack_param?(val) when is_binary(val), do: String.trim(val) != ""
@@ -1363,59 +1443,113 @@ defmodule ServiceRadar.Catalog.PackManifest do
   end
 
   defp check_resource_dashboard_packages_list(diags, list) when is_list(list) do
-    list
-    |> Enum.with_index()
-    |> Enum.reduce(diags, fn {entry, idx}, acc ->
-      path = "$.resources.dashboard_packages[#{idx}]"
+    {_seen_pkg_vers, _seen_files, errs} =
+      list
+      |> Enum.with_index()
+      |> Enum.reduce({MapSet.new(), MapSet.new(), diags}, fn {entry, idx},
+                                                            {seen_pkg_vers, seen_files, acc} ->
+        path = "$.resources.dashboard_packages[#{idx}]"
 
-      if is_map(entry) do
-        dashboard_id = Map.get(entry, "dashboard_id")
-        version = Map.get(entry, "version")
-        manifest_file = Map.get(entry, "manifest_file")
-        renderer_file = Map.get(entry, "renderer_file")
+        if is_map(entry) do
+          dashboard_id = Map.get(entry, "dashboard_id")
+          version = Map.get(entry, "version")
+          manifest_file = Map.get(entry, "manifest_file")
+          renderer_file = Map.get(entry, "renderer_file")
 
-        acc
-        |> check_if(
-          not (is_binary(dashboard_id) and Regex.match?(@dashboard_id_regex, dashboard_id)),
-          "manifest.json",
-          "#{path}.dashboard_id",
-          "invalid_dashboard_id",
-          "dashboard_id #{inspect(dashboard_id)} must be a reverse-DNS identifier"
-        )
-        |> check_if(
-          not (is_binary(version) and match?({:ok, _}, Version.parse(version))),
-          "manifest.json",
-          "#{path}.version",
-          "invalid_semver",
-          "version #{inspect(version)} must be valid SemVer"
-        )
-        |> check_if(
-          not valid_dashboard_package_manifest_path?(manifest_file),
-          "manifest.json",
-          "#{path}.manifest_file",
-          "invalid_manifest_file",
-          "manifest_file #{inspect(manifest_file)} must be a safe path under dashboard_packages/ ending in .json"
-        )
-        |> check_if(
-          not valid_dashboard_package_renderer_path?(renderer_file),
-          "manifest.json",
-          "#{path}.renderer_file",
-          "invalid_renderer_file",
-          "renderer_file #{inspect(renderer_file)} must be a safe path under dashboard_packages/ ending in .js, .mjs, or .wasm"
-        )
-        |> check_dashboard_placement_fields(entry, path)
-      else
-        [
-          diag(
-            "manifest.json",
-            path,
-            "invalid_type",
-            "dashboard_packages entry must be an object"
-          )
-          | acc
-        ]
-      end
-    end)
+          dashboard_id_ok? =
+            is_binary(dashboard_id) and Regex.match?(@dashboard_id_regex, dashboard_id)
+
+          version_ok? = is_binary(version) and match?({:ok, _}, Version.parse(version))
+          manifest_slug = dashboard_package_manifest_slug(manifest_file)
+          renderer_slug = dashboard_package_renderer_slug(renderer_file)
+
+          id_ver_key = if dashboard_id_ok? and version_ok?, do: {dashboard_id, version}
+
+          acc =
+            acc
+            |> check_if(
+              not dashboard_id_ok?,
+              "manifest.json",
+              "#{path}.dashboard_id",
+              "invalid_dashboard_id",
+              "dashboard_id #{inspect(dashboard_id)} must be a reverse-DNS identifier"
+            )
+            |> check_if(
+              not version_ok?,
+              "manifest.json",
+              "#{path}.version",
+              "invalid_semver",
+              "version #{inspect(version)} must be valid SemVer"
+            )
+            |> check_if(
+              not is_nil(id_ver_key) and MapSet.member?(seen_pkg_vers, id_ver_key),
+              "manifest.json",
+              path,
+              "duplicate_dashboard_package",
+              "duplicate bundled dashboard package #{dashboard_id}@#{version}"
+            )
+            |> check_if(
+              is_nil(manifest_slug),
+              "manifest.json",
+              "#{path}.manifest_file",
+              "invalid_manifest_file",
+              "manifest_file #{inspect(manifest_file)} must match dashboard_packages/<slug>/manifest.json"
+            )
+            |> check_if(
+              not is_nil(manifest_slug) and MapSet.member?(seen_files, manifest_file),
+              "manifest.json",
+              "#{path}.manifest_file",
+              "duplicate_resource_file",
+              "duplicate dashboard package file #{inspect(manifest_file)}"
+            )
+            |> check_if(
+              is_nil(renderer_slug),
+              "manifest.json",
+              "#{path}.renderer_file",
+              "invalid_renderer_file",
+              "renderer_file #{inspect(renderer_file)} must match dashboard_packages/<slug>/<artifact>.(js|mjs|wasm)"
+            )
+            |> check_if(
+              not is_nil(manifest_slug) and not is_nil(renderer_slug) and
+                manifest_slug != renderer_slug,
+              "manifest.json",
+              "#{path}.renderer_file",
+              "invalid_renderer_file",
+              "renderer_file #{inspect(renderer_file)} must be in the same dashboard_packages/#{manifest_slug}/ directory as manifest_file"
+            )
+            |> check_if(
+              not is_nil(renderer_slug) and MapSet.member?(seen_files, renderer_file),
+              "manifest.json",
+              "#{path}.renderer_file",
+              "duplicate_resource_file",
+              "duplicate dashboard package file #{inspect(renderer_file)}"
+            )
+            |> check_dashboard_placement_fields(entry, path)
+
+          next_seen_pkg_vers =
+            if is_nil(id_ver_key), do: seen_pkg_vers, else: MapSet.put(seen_pkg_vers, id_ver_key)
+
+          next_seen_files =
+            seen_files
+            |> then(&if(is_nil(manifest_slug), do: &1, else: MapSet.put(&1, manifest_file)))
+            |> then(&if(is_nil(renderer_slug), do: &1, else: MapSet.put(&1, renderer_file)))
+
+          {next_seen_pkg_vers, next_seen_files, acc}
+        else
+          {seen_pkg_vers, seen_files,
+           [
+             diag(
+               "manifest.json",
+               path,
+               "invalid_type",
+               "dashboard_packages entry must be an object"
+             )
+             | acc
+           ]}
+        end
+      end)
+
+    errs
   end
 
   defp check_resource_dashboard_packages_list(diags, _other) do
@@ -1430,21 +1564,36 @@ defmodule ServiceRadar.Catalog.PackManifest do
     ]
   end
 
-  defp valid_dashboard_package_manifest_path?(path) when is_binary(path) do
-    safe_relative_path?(path) and
-      String.starts_with?(path, "dashboard_packages/") and
-      String.ends_with?(String.downcase(path), ".json")
+  defp dashboard_package_manifest_slug(path) when is_binary(path) do
+    if safe_relative_path?(path) do
+      case String.split(path, "/") do
+        ["dashboard_packages", slug, "manifest.json"] ->
+          if Regex.match?(@slug_regex, slug), do: slug
+
+        _ ->
+          nil
+      end
+    end
   end
 
-  defp valid_dashboard_package_manifest_path?(_), do: false
+  defp dashboard_package_manifest_slug(_), do: nil
 
-  defp valid_dashboard_package_renderer_path?(path) when is_binary(path) do
-    safe_relative_path?(path) and
-      String.starts_with?(path, "dashboard_packages/") and
-      String.ends_with?(String.downcase(path), @allowed_renderer_extensions)
+  defp dashboard_package_renderer_slug(path) when is_binary(path) do
+    if safe_relative_path?(path) do
+      case String.split(path, "/") do
+        ["dashboard_packages", slug, filename] ->
+          if Regex.match?(@slug_regex, slug) and
+               filename != "manifest.json" and
+               String.ends_with?(filename, @allowed_renderer_extensions),
+             do: slug
+
+        _ ->
+          nil
+      end
+    end
   end
 
-  defp valid_dashboard_package_renderer_path?(_), do: false
+  defp dashboard_package_renderer_slug(_), do: nil
 
   defp check_duplicate_dashboard_route_slugs(diags, doc) do
     dep_entries =

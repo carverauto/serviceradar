@@ -297,11 +297,18 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
           case backend().stage_dashboard_packages(pack_ref, scope: socket.assigns.current_scope) do
             {:ok, %{staged: staged, dependency_report: dep_report}} ->
+              newly_staged = Enum.reject(staged, &(&1.result == :already_enabled))
+
               flash_msg =
-                if staged == [] do
-                  "No bundled dashboard packages to stage."
-                else
-                  "Staged #{length(staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
+                cond do
+                  staged == [] ->
+                    "No bundled dashboard packages to stage."
+
+                  newly_staged == [] ->
+                    "Bundled dashboard package(s) are already enabled and verified."
+
+                  true ->
+                    "Staged #{length(newly_staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
                 end
 
               {:noreply,
@@ -1435,6 +1442,18 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
   defp format_error({:version_already_published, %{dashboard_id: id, version: ver}}) do
     "Dashboard package #{id}@#{ver} is already published with different content."
+  end
+
+  defp format_error({:verification_required, %{dashboard_id: id, version: ver, verification_status: status}}) do
+    "Dashboard package #{id}@#{ver} has verification status #{status || "unverified"} and requires verification before it can be enabled."
+  end
+
+  defp format_error({:package_revoked, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} has been revoked and cannot be staged."
+  end
+
+  defp format_error({:invalid_settings, errors}) when is_list(errors) do
+    "Invalid dashboard settings: #{Enum.join(errors, "; ")}"
   end
 
   defp format_error({:slug_in_use, %{route_slug: slug, owner_dashboard_id: owner}}) do

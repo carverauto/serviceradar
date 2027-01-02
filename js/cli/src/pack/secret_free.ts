@@ -43,6 +43,7 @@ const FORBIDDEN_INSTANCE_BINDING_KEYS: Set<string> = new Set([
   "credential_secret_id",
   "credential_rule_id",
   "dashboard_id",
+  "dashboard_package_id",
   "owner_id",
   "actor_id",
   "created_by_id",

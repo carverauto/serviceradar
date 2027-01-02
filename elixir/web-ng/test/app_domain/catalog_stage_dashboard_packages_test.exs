@@ -1,9 +1,12 @@
 defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
   use ExUnit.Case, async: true
 
+  alias Phoenix.LiveView.Socket
   alias ServiceRadar.Catalog.PackManifest
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Catalog
+  alias ServiceRadarWebNG.Dashboards.Packages, as: DashboardPackages
+  alias ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index, as: DashboardPackageLive
 
   @moduletag :db_free
 
@@ -139,6 +142,149 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
     refute_received {:audit_event, _}
   end
 
+  test "emits redacted audit event for committed packages when a later bundled package fails" do
+    tree = build_two_package_bundle()
+    scope = scope_with_permissions(["catalog.packs.install", "dashboards.packages.publish"])
+
+    publisher = fn manifest_bytes, renderer_bytes, _opts ->
+      case Jason.decode!(manifest_bytes)["id"] do
+        "io.example.ops-one" ->
+          {:ok,
+           %{
+             package: %{
+               id: @package_id,
+               dashboard_id: "io.example.ops-one",
+               version: "0.1.0",
+               status: :staged,
+               verification_status: "verified",
+               content_hash: PackManifest.sha256_hex(renderer_bytes)
+             },
+             instance: nil,
+             result: :written
+           }}
+
+        "io.example.ops-two" ->
+          {:error,
+           {:version_already_published,
+            %{dashboard_id: "io.example.ops-two", version: "0.1.0", existing_content_hash: "deadbeef"}}}
+      end
+    end
+
+    assert {:error, {:version_already_published, %{dashboard_id: "io.example.ops-two"}}} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: publisher,
+               audit_writer: AuditSpy,
+               dashboard_packages_loader: fn _ -> [] end
+             )
+
+    assert_received {:audit_event, audit_opts}
+    details = Keyword.fetch!(audit_opts, :details)
+    assert [%{"dashboard_id" => "io.example.ops-one", "status" => "staged"}] = details.staged_packages
+    refute inspect(details) =~ "function mount"
+  end
+
+  test "reports verification_required for pending/failed publisher outcomes and skips re-staging already-enabled packages" do
+    renderer_js = "export default function mount() { return 1; }\n"
+    tree = build_bundled_dashboard_pack(renderer_js)
+    renderer_sha = PackManifest.sha256_hex(renderer_js)
+    scope = scope_with_permissions(["catalog.packs.install", "dashboards.packages.publish"])
+
+    pending_publisher = fn _manifest, _renderer, _opts ->
+      {:ok,
+       %{
+         package: %{
+           id: @package_id,
+           dashboard_id: "io.example.ops-dashboard",
+           version: "0.1.0",
+           status: :staged,
+           verification_status: "pending",
+           content_hash: renderer_sha
+         },
+         instance: nil,
+         result: :written
+       }}
+    end
+
+    assert {:error,
+            {:verification_required,
+             %{dashboard_id: "io.example.ops-dashboard", verification_status: "pending"}}} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: pending_publisher,
+               audit_writer: AuditSpy,
+               dashboard_packages_loader: fn _ -> [] end
+             )
+
+    assert_received {:audit_event, _}
+
+    enabled_loader = fn "io.example.ops-dashboard" ->
+      [
+        %{
+          id: @package_id,
+          dashboard_id: "io.example.ops-dashboard",
+          version: "0.1.0",
+          status: :enabled,
+          verification_status: "verified",
+          content_hash: renderer_sha
+        }
+      ]
+    end
+
+    flunk_publisher = fn _manifest, _renderer, _opts ->
+      flunk("already enabled verified package must not be re-staged")
+    end
+
+    assert {:ok,
+            %{
+              staged: [
+                %{
+                  id: @package_id,
+                  status: :enabled,
+                  verification_status: "verified",
+                  result: :already_enabled
+                }
+              ],
+              dependency_report: %{ready?: true}
+            }} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: flunk_publisher,
+               audit_writer: AuditSpy,
+               dashboard_packages_loader: enabled_loader
+             )
+
+    refute_received {:audit_event, _}
+  end
+
+  test "enforces dashboards.packages.enable (not plugins.approve) in settings LiveView and Dashboards.Packages.enable/2" do
+    plugins_only_scope = scope_with_permissions(["plugins.view", "plugins.approve"])
+    enable_scope = scope_with_permissions(["dashboards.packages.enable"])
+
+    assert {:error, :forbidden} = DashboardPackages.enable(@package_id, scope: plugins_only_scope)
+
+    disconnected_plugins_socket = %Socket{
+      assigns: %{__changed__: %{}, flash: %{}, current_scope: plugins_only_scope},
+      transport_pid: nil
+    }
+
+    assert {:ok, mounted_plugins} = DashboardPackageLive.mount(%{}, %{}, disconnected_plugins_socket)
+    assert mounted_plugins.assigns.can_manage_packages == false
+
+    {:noreply, denied_socket} =
+      DashboardPackageLive.handle_event("enable_package", %{"id" => @package_id}, mounted_plugins)
+
+    assert Phoenix.Flash.get(denied_socket.assigns.flash, :error) =~ "permission to enable"
+
+    disconnected_enable_socket = %Socket{
+      assigns: %{__changed__: %{}, flash: %{}, current_scope: enable_scope},
+      transport_pid: nil
+    }
+
+    assert {:ok, mounted_enable} = DashboardPackageLive.mount(%{}, %{}, disconnected_enable_socket)
+    assert mounted_enable.assigns.can_manage_packages == true
+  end
+
   test "returns empty staged list without calling publisher when pack bundles no dashboard packages" do
     non_manifest = %{"README.md" => "# Empty Pack\n"}
 
@@ -244,6 +390,98 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
             "renderer_file" => "dashboard_packages/example/renderer.js",
             "route_slug" => "example-ops",
             "placement" => "dashboard"
+          }
+        ]
+      },
+      "files" => %{}
+    }
+
+    {:ok, _m, tree} = PackManifest.refresh_manifest_digests(manifest, non_manifest)
+    tree
+  end
+
+  defp build_two_package_bundle do
+    r1 = "export default function mount() { return 1; }\n"
+    r2 = "export default function mount() { return 2; }\n"
+
+    m1 =
+      Jason.encode!(
+        %{
+          "schema_version" => 1,
+          "id" => "io.example.ops-one",
+          "name" => "Ops One",
+          "version" => "0.1.0",
+          "renderer" => %{
+            "kind" => "browser_module",
+            "interface_version" => "dashboard-browser-module-v1",
+            "artifact" => "renderer.js",
+            "sha256" => PackManifest.sha256_hex(r1),
+            "trust" => "trusted"
+          },
+          "data_frames" => [],
+          "capabilities" => ["srql.execute"],
+          "settings_schema" => %{}
+        },
+        pretty: true
+      )
+
+    m2 =
+      Jason.encode!(
+        %{
+          "schema_version" => 1,
+          "id" => "io.example.ops-two",
+          "name" => "Ops Two",
+          "version" => "0.1.0",
+          "renderer" => %{
+            "kind" => "browser_module",
+            "interface_version" => "dashboard-browser-module-v1",
+            "artifact" => "renderer.js",
+            "sha256" => PackManifest.sha256_hex(r2),
+            "trust" => "trusted"
+          },
+          "data_frames" => [],
+          "capabilities" => ["srql.execute"],
+          "settings_schema" => %{}
+        },
+        pretty: true
+      )
+
+    non_manifest = %{
+      "README.md" => "# Two Package Pack\n",
+      "dashboard_packages/one/manifest.json" => m1 <> "\n",
+      "dashboard_packages/one/renderer.js" => r1,
+      "dashboard_packages/two/manifest.json" => m2 <> "\n",
+      "dashboard_packages/two/renderer.js" => r2
+    }
+
+    manifest = %{
+      "pack_format_version" => 1,
+      "id" => "io.example.two-dash",
+      "slug" => "two-dash",
+      "name" => "Two Dash",
+      "version" => "0.1.0",
+      "categories" => ["Infrastructure"],
+      "config" => [],
+      "credential_slots" => [],
+      "plugin_dependencies" => [],
+      "resources" => %{
+        "checks" => [],
+        "rules" => [],
+        "dashboards" => [],
+        "dashboard_packages" => [
+          %{
+            "dashboard_id" => "io.example.ops-one",
+            "version" => "0.1.0",
+            "manifest_file" => "dashboard_packages/one/manifest.json",
+            "renderer_file" => "dashboard_packages/one/renderer.js",
+            "route_slug" => "ops-one"
+          },
+          %{
+            "dashboard_id" => "io.example.ops-two",
+            "version" => "0.1.0",
+            "manifest_file" => "dashboard_packages/two/manifest.json",
+            "renderer_file" => "dashboard_packages/two/renderer.js",
+            "route_slug" => "ops-two"
           }
         ]
       },

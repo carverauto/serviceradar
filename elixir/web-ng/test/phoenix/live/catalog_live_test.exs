@@ -695,6 +695,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       assert step2_html =~ "wizard-stage-dashboard-packages-btn"
       assert step2_html =~ "wizard-recheck-dependencies-btn"
       assert step2_html =~ "Bundled"
+      assert step2_html =~ "wizard-dashboard-dep-0-io-example-ops-dashboard"
 
       {:noreply, socket} = CatalogLive.handle_event("stage_dashboard_packages", %{}, socket)
       assert CatalogStub.state().stage_calls == 1

@@ -521,8 +521,8 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
 
         <div :if={@dashboard_deps != []} class="space-y-2">
           <div
-            :for={dep <- @dashboard_deps}
-            id={"wizard-dashboard-dep-#{slot_dom_id(dep.dashboard_id)}"}
+            :for={{dep, idx} <- Enum.with_index(@dashboard_deps)}
+            id={"wizard-dashboard-dep-#{idx}-#{slot_dom_id(dep.dashboard_id)}"}
             data-role="dashboard-dependency-row"
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sr-line bg-sr-surface p-3 text-xs"
           >

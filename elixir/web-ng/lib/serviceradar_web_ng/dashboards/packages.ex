@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   alias ServiceRadar.Dashboards.DashboardInstanceAccessGrant
   alias ServiceRadar.Dashboards.DashboardPackage
   alias ServiceRadar.Dashboards.PackageImport
+  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadar.Plugins.ConfigSchema
   alias ServiceRadarWebNG.Dashboards.GroupAccess
   alias ServiceRadarWebNG.Plugins.GitHubImporter
@@ -171,7 +172,8 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   def enable(id, opts) when is_binary(id) do
     scope = Keyword.get(opts, :scope)
 
-    with {:ok, package} <- get(id, scope: scope),
+    with :ok <- authorize_package_scope(scope, "dashboards.packages.enable"),
+         {:ok, package} <- get(id, scope: scope),
          :ok <- require_verified(package),
          :ok <- require_not_revoked(package) do
       package
@@ -188,7 +190,8 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   def disable(id, opts) when is_binary(id) do
     scope = Keyword.get(opts, :scope)
 
-    with {:ok, package} <- get(id, scope: scope) do
+    with :ok <- authorize_package_scope(scope, "dashboards.packages.disable"),
+         {:ok, package} <- get(id, scope: scope) do
       package
       |> Ash.Changeset.for_update(:disable, %{})
       |> update_resource(scope)
@@ -196,6 +199,19 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   end
 
   def disable(_id, _opts), do: {:error, :invalid_attributes}
+
+  defp authorize_package_scope(nil, _permission), do: :ok
+  defp authorize_package_scope(%{user: %{role: :system}}, _permission), do: :ok
+
+  defp authorize_package_scope(%{permissions: %MapSet{} = permissions}, permission) do
+    if CoreRBAC.Catalog.holds?(permissions, permission), do: :ok, else: {:error, :forbidden}
+  end
+
+  defp authorize_package_scope(%{user: user}, permission) when not is_nil(user) do
+    if CoreRBAC.has_permission?(user, permission), do: :ok, else: {:error, :forbidden}
+  end
+
+  defp authorize_package_scope(_scope, _permission), do: {:error, :forbidden}
 
   @spec create_instance(DashboardPackage.t(), map(), keyword()) ::
           {:ok, DashboardInstance.t()} | {:error, term()}

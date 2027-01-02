@@ -120,8 +120,15 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     with :ok <- require_authenticated(conn),
          :ok <- require_permission(conn, @install_permission),
          :ok <- require_permission(conn, @publish_dashboard_permission),
-         {:ok, slug} <- fetch_required_param(conn, params, "slug") do
-      case catalog_backend().stage_dashboard_packages(slug, base_opts(conn)) do
+         {:ok, slug} <- fetch_required_param(conn, params, "slug"),
+         {:ok, custom_payload} <- extract_optional_stage_payload(params) do
+      {pack_ref, opts} =
+        case custom_payload do
+          nil -> {slug, base_opts(conn)}
+          payload -> {payload, Keyword.put(base_opts(conn), :expected_slug, slug)}
+        end
+
+      case catalog_backend().stage_dashboard_packages(pack_ref, opts) do
         {:ok, data} -> json(conn, %{data: data})
         {:error, error} -> handle_domain_error(conn, error)
       end
@@ -356,6 +363,14 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     |> send_resp(:ok, bytes)
   end
 
+  defp extract_optional_stage_payload(params) when is_map(params) do
+    if Enum.any?(["file", "archive_base64", "files"], &Map.has_key?(params, &1)) do
+      extract_import_payload(params)
+    else
+      {:ok, nil}
+    end
+  end
+
   # The path is the temp file Plug created for this upload; a request body
   # cannot supply a Plug.Upload struct.
   # sobelow_skip ["Traversal.FileModule"]
@@ -496,6 +511,24 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     |> json(%{error: "dashboard package version already published", details: details})
   end
 
+  defp handle_domain_error(conn, {:verification_required, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard package verification required", details: details})
+  end
+
+  defp handle_domain_error(conn, {:package_revoked, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard package is revoked", details: details})
+  end
+
+  defp handle_domain_error(conn, {:pack_slug_mismatch, details}) do
+    conn
+    |> put_status(:bad_request)
+    |> json(%{error: "supplied pack does not match requested slug", details: details})
+  end
+
   defp handle_domain_error(conn, {:dashboard_route_conflict, route_slug}) do
     conn
     |> put_status(:conflict)
@@ -563,6 +596,18 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
 
   defp format_error({:version_already_published, %{dashboard_id: id, version: ver}}) do
     "Dashboard package #{id}@#{ver} is already published with different content"
+  end
+
+  defp format_error({:verification_required, %{dashboard_id: id, version: ver, verification_status: status}}) do
+    "Dashboard package #{id}@#{ver} is #{status || "unverified"} and requires verification before it can be enabled"
+  end
+
+  defp format_error({:package_revoked, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} is revoked"
+  end
+
+  defp format_error({:invalid_settings, errors}) when is_list(errors) do
+    "Invalid dashboard settings: #{Enum.join(errors, "; ")}"
   end
 
   defp format_error({:slug_in_use, %{route_slug: slug, owner_dashboard_id: owner}}) do

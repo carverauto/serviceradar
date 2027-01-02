@@ -2,13 +2,12 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   @moduledoc """
   LiveView for importing and enabling browser dashboard packages.
 
-  This settings surface stays gated on `plugins.view` / `plugins.stage` /
-  `plugins.approve` — those permissions cover catalog import, verification, and
-  package enablement. Binding a route creates a `DashboardInstance`, which Ash
-  authorizes with `dashboards.packages.enable` (aliased from
-  `cli.dashboard.enable`). Sharing a bound instance is a separate control on
-  the package dashboard itself, available to the instance owner and to
-  `dashboards.packages.share` holders.
+  Package import requires `dashboards.packages.publish` (or `plugins.stage`),
+  package enablement and route management require `dashboards.packages.enable`
+  (aliased from `cli.dashboard.enable`), and package disablement requires
+  `dashboards.packages.disable` (aliased from `cli.dashboard.disable`). Sharing
+  a bound instance is a separate control on the package dashboard itself,
+  available to the instance owner and to `dashboards.packages.share` holders.
   """
 
   use ServiceRadarWebNGWeb, :live_view
@@ -30,13 +29,22 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   def mount(_params, _session, socket) do
     scope = socket.assigns.current_scope
 
-    if RBAC.can?(scope, "plugins.view") do
+    if RBAC.can_any?(scope, [
+         "plugins.view",
+         "dashboards.packages.publish",
+         "dashboards.packages.enable",
+         "dashboards.packages.disable"
+       ]) do
       socket =
         socket
         |> assign(:page_title, "Dashboard Packages")
         |> assign(:current_path, "/settings/dashboards/packages")
-        |> assign(:can_import_packages, RBAC.can?(scope, "plugins.stage"))
-        |> assign(:can_manage_packages, RBAC.can?(scope, "plugins.approve"))
+        |> assign(
+          :can_import_packages,
+          RBAC.can_any?(scope, ["dashboards.packages.publish", "plugins.stage"])
+        )
+        |> assign(:can_manage_packages, RBAC.can?(scope, "dashboards.packages.enable"))
+        |> assign(:can_disable_packages, RBAC.can?(scope, "dashboards.packages.disable"))
         |> assign(:packages, if(connected?(socket), do: list_packages(scope), else: []))
         |> assign(:enabled_instances, if(connected?(socket), do: list_enabled_instances(scope), else: []))
         |> assign(:show_import_modal, false)
@@ -214,7 +222,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
     end
   end
 
-  def handle_event("disable_package", %{"id" => _id}, %{assigns: %{can_manage_packages: false}} = socket) do
+  def handle_event("disable_package", %{"id" => _id}, %{assigns: %{can_disable_packages: false}} = socket) do
     {:noreply, put_flash(socket, :error, "You don't have permission to disable dashboard packages.")}
   end
 
@@ -471,7 +479,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
                           Enable
                         </.ui_button>
                         <.ui_button
-                          :if={@can_manage_packages and package.status == :enabled}
+                          :if={@can_disable_packages and package.status == :enabled}
                           phx-click="disable_package"
                           phx-value-id={package.id}
                           size="xs"
@@ -502,6 +510,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
           instance_form={@instance_form}
           errors={@form_errors}
           can_manage_packages={@can_manage_packages}
+          can_disable_packages={@can_disable_packages}
         />
       </Shell.settings_chrome>
     </Layouts.app>
@@ -683,6 +692,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
   attr(:instance_form, :map, required: true)
   attr(:errors, :list, required: true)
   attr(:can_manage_packages, :boolean, required: true)
+  attr(:can_disable_packages, :boolean, required: true)
 
   defp details_modal(assigns) do
     ~H"""
@@ -771,7 +781,7 @@ defmodule ServiceRadarWebNGWeb.Admin.DashboardPackageLive.Index do
                   Enable
                 </.ui_button>
                 <.ui_button
-                  :if={@can_manage_packages and @package.status == :enabled}
+                  :if={@can_disable_packages and @package.status == :enabled}
                   phx-click="disable_package"
                   phx-value-id={@package.id}
                   size="sm"

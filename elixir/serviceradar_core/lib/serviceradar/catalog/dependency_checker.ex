@@ -43,6 +43,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           status: :satisfied | :staged_approval_required | :missing,
           matched_package_id: String.t() | nil,
           matched_version: String.t() | nil,
+          matched_settings_schema: map() | nil,
           review_path: String.t() | nil,
           message: String.t()
         }
@@ -114,43 +115,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
          dashboard_dependencies: []
        }}
 
-  @doc """
-  Evaluates a pack manifest's dashboard package dependencies (explicit
-  `dashboard_package_dependencies` plus implicit bundled
-  `resources.dashboard_packages`) or a list of dashboard dependency entries.
-  """
-  @spec check_dashboard_packages(map() | [map()], keyword()) :: {:ok, map()} | {:error, term()}
-  def check_dashboard_packages(manifest_or_deps, opts \\ [])
-
-  def check_dashboard_packages(manifest, opts) when is_map(manifest) and is_list(opts) do
-    manifest
-    |> collect_dashboard_dependencies()
-    |> check_dashboard_packages(opts)
-  end
-
-  def check_dashboard_packages(deps, opts) when is_list(deps) and is_list(opts) do
-    results = Enum.map(deps, &evaluate_dashboard_dependency(&1, opts))
-    blocking = Enum.filter(results, &(&1.required and &1.status != :satisfied))
-
-    {:ok,
-     %{
-       ready?: blocking == [],
-       blocking_count: length(blocking),
-       review_path: @dashboard_packages_review_path,
-       dashboard_dependencies: results
-     }}
-  end
-
-  def check_dashboard_packages(_other, _opts) do
-    {:ok,
-     %{
-       ready?: true,
-       blocking_count: 0,
-       review_path: @dashboard_packages_review_path,
-       dashboard_dependencies: []
-     }}
-  end
-
   @doc false
   @spec collect_dashboard_dependencies(map()) :: [map()]
   def collect_dashboard_dependencies(manifest) when is_map(manifest) do
@@ -174,31 +138,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
         []
       end
 
-    bundled_by_id = Map.new(bundled, &{&1.dashboard_id, &1})
-    explicit_by_id = Map.new(explicit, &{&1.dashboard_id, &1})
-
-    # Bundled exact-version entries take precedence when both explicit and bundled list the same dashboard_id.
-    merged_bundled =
-      Enum.map(bundled, fn b ->
-        case Map.get(explicit_by_id, b.dashboard_id) do
-          nil ->
-            b
-
-          e ->
-            %{
-              b
-              | required: b.required or e.required,
-                route_slug: b.route_slug || e.route_slug,
-                placement: b.placement || e.placement || "dashboard",
-                name: b.name || e.name,
-                settings: if(b.settings == %{}, do: e.settings, else: b.settings)
-            }
-        end
-      end)
-
-    explicit_only = Enum.reject(explicit, &Map.has_key?(bundled_by_id, &1.dashboard_id))
-
-    merged_bundled ++ explicit_only
+    bundled ++ explicit
   end
 
   defp normalize_explicit_dashboard_dep(dep) do
@@ -275,11 +215,13 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
     cond do
       not is_nil(satisfied) ->
         ver = pkg_version(satisfied)
+        settings_schema = field_get(satisfied, :settings_schema, %{})
 
         Map.merge(base, %{
           status: :satisfied,
           matched_package_id: field_get(satisfied, :id, nil),
           matched_version: ver,
+          matched_settings_schema: if(is_map(settings_schema), do: settings_schema, else: %{}),
           review_path: nil,
           message:
             "Enabled verified dashboard package #{dep.dashboard_id}@#{ver} satisfies #{dep.version_constraint}"
@@ -292,6 +234,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           status: :staged_approval_required,
           matched_package_id: field_get(approval_needed, :id, nil),
           matched_version: ver,
+          matched_settings_schema: nil,
           review_path: @dashboard_packages_review_path,
           message:
             "Dashboard package #{dep.dashboard_id}@#{ver} requires administrator verification/approval at #{@dashboard_packages_review_path}"
@@ -302,6 +245,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           status: :missing,
           matched_package_id: nil,
           matched_version: nil,
+          matched_settings_schema: nil,
           review_path: @dashboard_packages_review_path,
           message:
             "No enabled verified dashboard package #{dep.dashboard_id} matching #{dep.version_constraint}; stage and approve it at #{@dashboard_packages_review_path}"
