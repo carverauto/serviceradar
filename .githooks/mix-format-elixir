@@ -76,8 +76,10 @@ ensure_bazelrc() {
     ln -s "$src/.bazelrc.local" .bazelrc.local
   fi
   if [ ! -f .bazelrc.remote ]; then
-    echo "mix format: .bazelrc.remote is missing, so the hermetic formatter cannot run." >&2
-    echo "  Link it from the primary clone, or set SERVICERADAR_BAZELRC_DIR." >&2
+    echo "mix format: .bazelrc.remote is not configured, so the remote Bazel formatter cannot run." >&2
+    echo "  Outside contributors: run '(cd <project> && mix deps.get)' so this hook uses local 'mix format'," >&2
+    echo "  or set SERVICERADAR_SKIP_ELIXIR_FORMAT=1 to skip formatting for this commit." >&2
+    echo "  Maintainers: link .bazelrc.remote from your primary clone or set SERVICERADAR_BAZELRC_DIR." >&2
     return 1
   fi
 }

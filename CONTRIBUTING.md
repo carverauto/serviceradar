@@ -7,10 +7,11 @@ proposals and pull requests, and how to report bugs or security issues.
 ## Table of Contents
 
 - [Getting Started](#getting-started)
+- [Outside Contributors: Forks, Local Builds, and CI](#outside-contributors-forks-local-builds-and-ci)
 - [Development Workflow and Tooling](#development-workflow-and-tooling)
   - [1. Plan in a GitHub Issue](#1-plan-in-a-github-issue)
   - [2. Create or Update an OpenSpec Proposal](#2-create-or-update-an-openspec-proposal)
-  - [3. Validate PRs with no-mistakes](#3-validate-prs-with-no-mistakes)
+  - [3. Validate PRs with no-mistakes (Optional)](#3-validate-prs-with-no-mistakes-optional)
   - [4. GitHub CLI, gh-axi, and axi Tools](#4-github-cli-gh-axi-and-axi-tools)
 - [Local Git Hooks and Guardrails](#local-git-hooks-and-guardrails)
 - [Pull Request and Data Hygiene Rules](#pull-request-and-data-hygiene-rules)
@@ -29,6 +30,45 @@ chart (`helm/serviceradar/`).
 - Product and deployment docs: <https://docs.serviceradar.cloud>
 - Repository guide for coding agents and subsystem conventions: [`AGENTS.md`](AGENTS.md)
 - OpenSpec workflow instructions: [`openspec/AGENTS.md`](openspec/AGENTS.md)
+- External PR and CI security policy: [`docs/external-pr-policy.md`](docs/external-pr-policy.md)
+
+## Outside Contributors: Forks, Local Builds, and CI
+
+Outside contributions always come through **forks and pull requests** targeting
+`staging`. We do not add outside contributors as repository collaborators or
+grant access to self-hosted runners or maintainer machines.
+
+### You do not need `.bazelrc.remote` or a BuildBuddy key
+
+`.bazelrc` uses `try-import %workspace%/.bazelrc.remote`, so that file is
+optional. BuildBuddy credentials stay with core maintainers. Outside
+contributors build and test locally without `--config=remote` (and without
+`--config=ci`):
+
+- **Go (`go/`):** run `go test ./...` inside `go/`, or `bazel test //go/pkg/...`
+  without `--config=remote`. For Windows agent changes, cross-compile with
+  `GOOS=windows go build ./...` and run unit tests on your own Windows machine
+  or VM.
+- **Rust (`rust/`):** run `cargo fmt --check`, `cargo clippy`, and `cargo test`
+  in the touched crate (or `bazel test //rust/...` without `--config=remote`).
+- **Elixir (`elixir/<app>/`):** run `mix deps.get`, `mix format --check-formatted`,
+  `mix credo --strict`, and `mix test` in the touched Mix project.
+- **Platform-specific CI (Windows / macOS):** if you need a hosted Windows or
+  macOS runner while iterating, run a temporary `windows-latest` or `macos-15`
+  workflow in **your own fork** on your own GitHub Actions minutes (remove any
+  fork-only workflow before opening your PR).
+
+### How fork PR CI works
+
+- **Maintainer approval gate:** GitHub holds workflow runs on fork PRs until a
+  maintainer reviews your diff and approves them (and re-approves after each
+  new push).
+- **GitHub-hosted PR checks:** PR checks run on GitHub-hosted runners
+  (`ubuntu-24.04`) with a read-only token and no repository secrets.
+- **Full BuildBuddy CI:** after reviewing your PR diff, a maintainer will run
+  the full BuildBuddy CI (`BazelCI`) on our side before merge.
+- **CLA:** your first PR will prompt you to sign the project CLA via
+  `cla-assistant.io`.
 
 ## Development Workflow and Tooling
 
@@ -67,13 +107,13 @@ capabilities, breaking changes, and architectural updates under `openspec/`.
 5. Validate your proposal with `openspec validate <change-id> --strict` before
    starting implementation.
 
-### 3. Validate PRs with `no-mistakes`
+### 3. Validate PRs with `no-mistakes` (Optional)
 
-Substantive pull requests should run through
-[`no-mistakes`](https://github.com/kunchenguid/no-mistakes) before they are sent
-for maintainer review. `no-mistakes` automates pre-review checks, tests,
-documentation updates, linting, pushing, PR creation, and CI monitoring so
-issues are caught before review begins.
+Maintainers run substantive pull requests through
+[`no-mistakes`](https://github.com/kunchenguid/no-mistakes) to automate
+pre-review checks, tests, linting, and CI monitoring. Outside contributors do
+not need `no-mistakes` -- standard local tests plus a clean fork PR targeting
+`staging` are all that is required.
 
 ### 4. GitHub CLI, `gh-axi`, and `axi` Tools
 
@@ -101,12 +141,13 @@ This repo uses:
   `god_view` quick checks
 - `.githooks/mix-format-elixir` (from `.githooks/pre-commit`) to format staged
   `.ex`, `.exs`, and `.heex` files and re-stage them before the commit is
-  written. A project with `deps/styler` uses `mix format` on those files.
-  Otherwise the hook runs `bazel run --config=remote //elixir/<project>:format`,
-  the hermetic formatter Elixir Quality prints on failure, so a checkout does
-  not need `mix deps.get`. If `.bazelrc.remote` is missing, the hook links it
-  from `${SERVICERADAR_BAZELRC_DIR:-$HOME/src/serviceradar}` (and
-  `.bazelrc.local` when that clone has one). `SERVICERADAR_SKIP_ELIXIR_FORMAT=1`
+  written. When a Mix project has `deps/styler` installed (`mix deps.get`), the
+  hook runs local `mix format` directly -- this is the recommended path for
+  outside contributors. For maintainers with `.bazelrc.remote` configured, the
+  hook falls back to `bazel run --config=remote //elixir/<project>:format`
+  (auto-linking `.bazelrc.remote` from
+  `${SERVICERADAR_BAZELRC_DIR:-$HOME/src/serviceradar}` if present) so a
+  checkout does not need `mix deps.get`. `SERVICERADAR_SKIP_ELIXIR_FORMAT=1`
   skips that step.
 - `.githooks/pre-push` to run a local `gitleaks` scan of commits being pushed
   when `gitleaks` or Docker is available
