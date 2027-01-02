@@ -40,7 +40,8 @@ func randomGetTestModule() []byte {
 		0x60, 0x00, 0x00, // () -> ()
 	}
 
-	imports := []byte{0x02}
+	imports := make([]byte, 1, 64)
+	imports[0] = 0x02 // two imports
 	imports = append(imports, name("wasi_snapshot_preview1")...)
 	imports = append(imports, name("random_get")...)
 	imports = append(imports, 0x00, 0x00) // func idx 0, type 0
