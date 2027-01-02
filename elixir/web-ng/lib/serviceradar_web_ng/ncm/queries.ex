@@ -48,11 +48,11 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
   def list_revisions(scope, opts \\ []) do
     with :ok <- Ncm.authorize(scope, @perm_view),
          {:ok, sort_spec} <-
-           resolve_revision_sort(Keyword.get(opts, :sort_by), Keyword.get(opts, :sort_dir)) do
+           resolve_revision_sort(Keyword.get(opts, :sort_by), Keyword.get(opts, :sort_dir)),
+         {:ok, secrets_masked} <- normalize_optional_bool(Keyword.get(opts, :secrets_masked)) do
       device_uid = Keyword.get(opts, :device_uid)
       config_format = Ncm.non_blank(Keyword.get(opts, :config_format))
       transport_used = Ncm.non_blank(Keyword.get(opts, :transport_used))
-      secrets_masked = Keyword.get(opts, :secrets_masked)
       external_revision_id = Ncm.non_blank(Keyword.get(opts, :external_revision_id))
 
       query =
@@ -98,19 +98,20 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
   end
 
   defp normalize_revision_sort_field(val) when val in [nil, "", :retrieved_at, "retrieved_at"], do: {:ok, :retrieved_at}
-
   defp normalize_revision_sort_field(val) when val in [:transport_used, "transport_used"], do: {:ok, :transport_used}
-
   defp normalize_revision_sort_field(val) when val in [:secrets_masked, "secrets_masked"], do: {:ok, :secrets_masked}
-
   defp normalize_revision_sort_field(val) when val in [:external_revision_id, "external_revision_id"],
     do: {:ok, :external_revision_id}
-
   defp normalize_revision_sort_field(other), do: {:error, {:invalid_sort_by, other}}
 
   defp normalize_sort_dir(val) when val in [nil, "", :desc, "desc"], do: {:ok, :desc}
   defp normalize_sort_dir(val) when val in [:asc, "asc"], do: {:ok, :asc}
   defp normalize_sort_dir(other), do: {:error, {:invalid_sort_dir, other}}
+
+  defp normalize_optional_bool(val) when val in [nil, ""], do: {:ok, nil}
+  defp normalize_optional_bool(val) when val in [true, "true"], do: {:ok, true}
+  defp normalize_optional_bool(val) when val in [false, "false"], do: {:ok, false}
+  defp normalize_optional_bool(other), do: {:error, {:invalid_secrets_masked, other}}
 
   def get_revision(scope, id) do
     with :ok <- Ncm.authorize(scope, @perm_view) do
@@ -119,12 +120,12 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
   end
 
   def list_captures(scope, opts \\ []) do
-    with :ok <- Ncm.authorize(scope, @perm_view) do
+    with :ok <- Ncm.authorize(scope, @perm_view),
+         {:ok, secrets_masked} <- normalize_optional_bool(Keyword.get(opts, :secrets_masked)) do
       device_uid = Keyword.get(opts, :device_uid)
       changed_only = Keyword.get(opts, :changed_only, false)
       config_format = Ncm.non_blank(Keyword.get(opts, :config_format))
       transport_used = Ncm.non_blank(Keyword.get(opts, :transport_used))
-      secrets_masked = Keyword.get(opts, :secrets_masked)
       external_revision_id = Ncm.non_blank(Keyword.get(opts, :external_revision_id))
 
       query =
@@ -133,11 +134,9 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
         |> Ash.Query.limit(Keyword.get(opts, :limit, 100))
 
       query =
-        if is_binary(device_uid) and device_uid != "" do
-          Ash.Query.filter(query, device_uid == ^device_uid)
-        else
-          query
-        end
+        if is_binary(device_uid) and device_uid != "",
+          do: Ash.Query.filter(query, device_uid == ^device_uid),
+          else: query
 
       query = if changed_only, do: Ash.Query.filter(query, changed == true), else: query
 

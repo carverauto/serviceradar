@@ -166,6 +166,22 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
 
       for bad_pkg <- [
             {:ok, approved_pkg(["artifact-staging:v1"])},
+            {:ok,
+             %PluginPackage{
+               id: @pkg_id,
+               plugin_id: "oxidized-ncm",
+               status: :approved,
+               approved_capabilities: ["artifact-staging:v1", "ncm-config-ingest:v1"],
+               manifest: %{"capabilities" => ["artifact-staging:v1"]}
+             }},
+            {:ok,
+             %PluginPackage{
+               id: @pkg_id,
+               plugin_id: "oxidized-ncm",
+               status: :approved,
+               approved_capabilities: ["artifact-staging:v1", "ncm-config-ingest:v1"],
+               manifest: %{"capabilities" => ["ncm-config-ingest:v1"]}
+             }},
             {:ok, approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"], status: :staged)},
             {:ok,
              approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"],
@@ -366,6 +382,64 @@ defmodule ServiceRadar.NetworkConfig.WasmNcmIngestionTest do
                )
 
       assert_received {:deleted, ^key}
+    end
+  end
+
+  describe "canonical durable replay identity (NCM-27)" do
+    test "derives a deterministic return_id per canonical entry across retries and omits it on legacy" do
+      key_a = ncm_key("running", String.duplicate("a", 32))
+      key_b = ncm_key("startup", String.duplicate("b", 32))
+
+      entry_a = %{
+        "device_uid" => "sr:leaf-01.example.net",
+        "config_kind" => "running",
+        "artifact" => %{"object_key" => key_a, "sha256" => @sha256}
+      }
+
+      entry_b = %{
+        "device_uid" => "sr:leaf-01.example.net",
+        "config_kind" => "startup",
+        "artifact" => %{"object_key" => key_b, "sha256" => @sha256}
+      }
+
+      parent = self()
+      batch = ncm_batch([entry_a, entry_b])
+      pkg = approved_pkg(["artifact-staging:v1", "ncm-config-ingest:v1"])
+
+      assert {:error, {:running_config_artifact_fetch_failed, :timeout}} =
+               PluginIngestor.ingest(batch, attested_status(),
+                 defer_artifact_cleanup: true,
+                 package_loader: pkg_loader({:ok, pkg}),
+                 supersede_checker: fn _uid, _kind -> false end,
+                 artifact_fetcher: fn
+                   ^key_a -> {:ok, @body}
+                   ^key_b -> {:error, :timeout}
+                 end,
+                 submitter: fn attrs, _opts ->
+                   send(parent, {:attempt1, attrs.config_kind, attrs.return_id})
+                   {:ok, :created, %{id: "rev-a"}, []}
+                 end
+               )
+
+      assert :ok =
+               PluginIngestor.ingest(batch, attested_status(),
+                 defer_artifact_cleanup: true,
+                 package_loader: pkg_loader({:ok, pkg}),
+                 supersede_checker: fn _uid, _kind -> false end,
+                 artifact_fetcher: fn _ -> {:ok, @body} end,
+                 submitter: fn attrs, _opts ->
+                   send(parent, {:attempt2, attrs.config_kind, attrs.return_id})
+                   {:ok, :created, %{id: "rev-ok"}, []}
+                 end
+               )
+
+      assert_received {:attempt1, :running, return_id_a1}
+      assert_received {:attempt2, :running, return_id_a2}
+      assert_received {:attempt2, :startup, return_id_b}
+
+      assert is_binary(return_id_a1) and String.starts_with?(return_id_a1, "wasm-ncm-")
+      assert return_id_a1 == return_id_a2
+      assert is_binary(return_id_b) and return_id_b != return_id_a1
     end
   end
 end

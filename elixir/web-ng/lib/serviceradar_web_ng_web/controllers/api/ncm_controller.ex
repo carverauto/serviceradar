@@ -43,7 +43,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       device_uid: params["device_uid"],
       config_format: params["config_format"],
       transport_used: params["transport_used"],
-      secrets_masked: parse_optional_bool(params["secrets_masked"]),
+      secrets_masked: params["secrets_masked"],
       external_revision_id: params["external_revision_id"],
       sort_by: params["sort_by"],
       sort_dir: params["sort_dir"],
@@ -62,7 +62,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       device_uid: params["device_uid"],
       config_format: params["config_format"],
       transport_used: params["transport_used"],
-      secrets_masked: parse_optional_bool(params["secrets_masked"]),
+      secrets_masked: params["secrets_masked"],
       external_revision_id: params["external_revision_id"],
       changed_only: params["changed"] == "true",
       limit: parse_limit(params["limit"])
@@ -444,12 +444,6 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   defp parse_optional_int(nil, default, _err), do: {:ok, default}
   defp parse_optional_int(v, _default, _err) when is_integer(v), do: {:ok, v}
   defp parse_optional_int(_, _default, err), do: {:error, err}
-
-  defp parse_optional_bool(true), do: true
-  defp parse_optional_bool(false), do: false
-  defp parse_optional_bool("true"), do: true
-  defp parse_optional_bool("false"), do: false
-  defp parse_optional_bool(_), do: nil
 
   defp take_atoms(params, keys) do
     Enum.reduce(keys, %{}, fn key, acc ->

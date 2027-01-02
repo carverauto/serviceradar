@@ -14,10 +14,10 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Capabilities do
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Observability.PluginResultProvenance
+  alias ServiceRadar.Plugins.Manifest
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
 
-  @ncm_ingest_capability "ncm-config-ingest:v1"
   @artifact_staging_capability "artifact-staging:v1"
   @legacy_nom_plugin_id "opentext-nom"
   @inline_body_rejected_key "_ncm_inline_body_rejected"
@@ -106,8 +106,8 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Capabilities do
            PluginResultProvenance.from_status(status),
          {:ok, package} <- loader.(provenance, actor),
          true <- approved_package_matches?(package, provenance),
-         caps = PluginPackage.effective_capabilities(package),
-         true <- @ncm_ingest_capability in caps and @artifact_staging_capability in caps do
+         true <- has_required_capabilities?(declared_capabilities(package)),
+         true <- has_required_capabilities?(PluginPackage.effective_capabilities(package)) do
       :ok
     else
       {:error, {:ncm_config_capability_check_failed, _}} = transient ->
@@ -190,6 +190,21 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Capabilities do
   end
 
   defp approved_package_matches?(_package, _provenance), do: false
+
+  defp declared_capabilities(%{} = package) do
+    manifest = Map.get(package, :manifest) || Map.get(package, "manifest") || %{}
+
+    case Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities) do
+      caps when is_list(caps) -> caps
+      _ -> []
+    end
+  end
+
+  defp has_required_capabilities?(caps) when is_list(caps) do
+    Manifest.ncm_config_ingest_capability() in caps and @artifact_staging_capability in caps
+  end
+
+  defp has_required_capabilities?(_caps), do: false
 
   defp not_found_error?(%NotFound{}), do: true
   defp not_found_error?(:not_found), do: true

@@ -4,11 +4,10 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ProfileEvents do
   (`supersede_external_ncm`).
   """
 
-  import Phoenix.LiveView, only: [put_flash: 3]
+  import Phoenix.LiveView, only: [put_flash: 3, stream_insert: 3]
 
   alias ServiceRadarWebNG.Ncm
   alias ServiceRadarWebNG.RBAC
-  alias ServiceRadarWebNGWeb.NcmLive.Events
   alias ServiceRadarWebNGWeb.NcmLive.Forms
 
   def handle_toggle_supersede_external_ncm(id, enabled_str, socket) do
@@ -18,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ProfileEvents do
       enabled? = enabled_str in [true, "true"]
 
       case Ncm.update_profile(scope, id, %{supersede_external_ncm: enabled?}) do
-        {:ok, _profile} ->
+        {:ok, updated_profile} ->
           msg =
             if enabled?,
               do: "Profile now supersedes external NCM imports",
@@ -27,7 +26,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.ProfileEvents do
           {:noreply,
            socket
            |> put_flash(:info, msg)
-           |> Events.load_tab_async("profiles")}
+           |> stream_insert(:profiles, updated_profile)}
 
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, "Failed to update profile: #{Forms.format_error(reason)}")}

@@ -73,7 +73,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> stream(:selected_execution_targets, [])
      |> stream(:compliance_packs, [])
      |> assign(:compliance_results, [])
-     |> assign(:profiles, [])
+     |> stream(:profiles, [])
      |> assign(:can_run_diag, false)
      |> assign(:can_exec_script, false)
      |> assign(:can_restore, false)
@@ -398,7 +398,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
             />
           <% "profiles" -> %>
             <ProfilesComponents.profiles_panel
-              profiles={@profiles}
+              profiles={@streams.profiles}
               can_manage={@can_exec_script}
             />
           <% "scripts" -> %>

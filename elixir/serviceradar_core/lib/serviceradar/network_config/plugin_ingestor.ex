@@ -50,27 +50,15 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   @impl true
   def refused_reasons, do: @refused_reasons
 
-  @doc """
-  Strips forbidden inline config bodies from supported NCM plugin payloads
-  before status persistence, preserving artifact references for cleanup.
-  """
+  @doc "Strips forbidden inline config bodies from supported NCM payloads before status persistence."
   @spec sanitize_payload(term()) :: term()
-  def sanitize_payload(payload) do
-    Capabilities.sanitize_payload(payload, &supports?(&1, %{}))
-  end
+  def sanitize_payload(payload), do: Capabilities.sanitize_payload(payload, &supports?(&1, %{}))
 
   @impl true
   @spec supports?(map() | list(), map()) :: boolean()
   def supports?(payload, status \\ %{})
-
-  def supports?(payload, status) when is_list(payload) do
-    Enum.any?(payload, &supports?(&1, status))
-  end
-
-  def supports?(payload, _status) when is_map(payload) do
-    batch_payload?(payload) or legacy_kind?(payload)
-  end
-
+  def supports?(payload, status) when is_list(payload), do: Enum.any?(payload, &supports?(&1, status))
+  def supports?(payload, _status) when is_map(payload), do: batch_payload?(payload) or legacy_kind?(payload)
   def supports?(_payload, _status), do: false
 
   @impl true
@@ -289,6 +277,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
         :scope_paths
       ])
       |> Map.put(:device_uid, device_uid)
+      |> Map.put(:return_id, canonical_return_id(ref, device_uid))
       |> Map.put(:metadata, capture_metadata)
       |> Map.put(:body, body)
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
@@ -302,6 +291,14 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp canonical_return_id(%{contract_mode: :canonical} = ref, device_uid) do
+    raw = "#{ref.object_key}:#{device_uid}:#{ref.config_kind}:#{ref.sha256}"
+    digest = :sha256 |> :crypto.hash(raw) |> Base.encode16(case: :lower) |> binary_part(0, 32)
+    "wasm-ncm-#{digest}"
+  end
+
+  defp canonical_return_id(_ref, _device_uid), do: nil
 
   defp attested_source(status) do
     case Capabilities.provenance_plugin_id(status) do

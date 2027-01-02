@@ -96,7 +96,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmExternalProvenanceTest do
     assert Presenters.profile_json(profile)["supersede_external_ncm"] == true
   end
 
-  test "Queries.list_revisions rejects unsupported sort_by and sort_dir values" do
+  test "Queries rejects unsupported sort and malformed secrets_masked boolean values" do
     scope = view_scope()
 
     assert {:error, {:invalid_sort_by, "bogus"}} =
@@ -104,6 +104,12 @@ defmodule ServiceRadarWebNGWeb.Api.NcmExternalProvenanceTest do
 
     assert {:error, {:invalid_sort_dir, "sideways"}} =
              Queries.list_revisions(scope, sort_by: "external_revision_id", sort_dir: "sideways")
+
+    assert {:error, {:invalid_secrets_masked, "TRUE"}} =
+             Queries.list_revisions(scope, secrets_masked: "TRUE")
+
+    assert {:error, {:invalid_secrets_masked, "yes"}} =
+             Queries.list_captures(scope, secrets_masked: "yes")
   end
 
   test "OpenAPI NcmSpec documents revision sort params and typed response schemas" do
@@ -195,11 +201,13 @@ defmodule ServiceRadarWebNGWeb.Api.NcmExternalProvenanceTest do
 
     profiles_html =
       render_component(&ProfilesComponents.profiles_panel/1,
-        profiles: [profile],
+        profiles: [{"profiles-#{profile.id}", profile}],
         can_manage: true
       )
 
     profiles_doc = LazyHTML.from_fragment(profiles_html)
+    assert Enum.count(LazyHTML.query(profiles_doc, "tbody#ncm-profiles[phx-update='stream']")) == 1
+    assert Enum.count(LazyHTML.query(profiles_doc, "#profiles-#{profile.id}")) == 1
     assert Enum.count(LazyHTML.query(profiles_doc, "#ncm-toggle-supersede-#{profile.id}")) == 1
     assert Enum.empty?(LazyHTML.query(profiles_doc, "#ncm-profile-form"))
     assert profiles_html =~ "Supersedes External NCM"

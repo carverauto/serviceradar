@@ -91,7 +91,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
   def apply_loaded(socket, "compliance", {_, {:error, reason}}), do: assign(socket, :error, inspect(reason))
 
-  def apply_loaded(socket, "profiles", {:ok, rows}), do: assign(socket, :profiles, rows)
+  def apply_loaded(socket, "profiles", {:ok, rows}), do: stream(socket, :profiles, rows, reset: true)
 
   def apply_loaded(socket, _tab, {:error, reason}), do: assign(socket, :error, inspect(reason))
   def apply_loaded(socket, _tab, _), do: socket
