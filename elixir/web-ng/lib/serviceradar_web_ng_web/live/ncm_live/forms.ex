@@ -95,6 +95,20 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
         as: :credential_override
       )
     )
+    |> assign(
+      :profile_form,
+      to_form(
+        %{
+          "name" => "",
+          "target_query" => "",
+          "vendor_syntax" => "cisco_ios",
+          "transport" => "ssh",
+          "schedule_cron" => "0 */6 * * *",
+          "supersede_external_ncm" => true
+        },
+        as: :profile
+      )
+    )
     |> assign(:gnmi_op_rows, [])
     |> assign(:gnmi_diag_paths, [])
   end

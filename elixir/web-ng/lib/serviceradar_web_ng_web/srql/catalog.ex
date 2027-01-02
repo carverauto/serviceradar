@@ -2883,12 +2883,15 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "vendor_syntax",
         "config_format",
         "transport_used",
+        "secrets_masked",
+        "external_revision_id",
         "yang_models",
         "scope_paths",
         "content_hash",
         "changed",
         "text"
       ],
+      boolean_fields: ["changed", "secrets_masked"],
       array_fields: [],
       downsample: false
     },

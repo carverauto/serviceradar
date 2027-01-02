@@ -1233,4 +1233,102 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
     assert denied_socket.assigns.flash["error"] =~ "ncm.configs.restore"
     assert denied_socket.assigns.gnmi_capabilities["write_enabled"] == true
   end
+
+  test "external NCM provenance presenters, masked revision guard UI, and profile cut-over toggle render properly" do
+    alias ServiceRadarWebNGWeb.Api.NcmController.Presenters
+    alias ServiceRadarWebNGWeb.NcmLive.BackupsComponents
+    alias ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents
+    alias ServiceRadarWebNGWeb.NcmLive.ProfilesComponents
+
+    require Phoenix.LiveViewTest
+
+    rev = %ServiceRadar.NetworkConfig.Revision{
+      id: Ash.UUIDv7.generate(),
+      device_uid: "sr:leaf-01.example.net",
+      source: "wasm:opentext-nom",
+      config_kind: :running,
+      vendor_syntax: "arista_eos",
+      config_format: "cli_text",
+      transport_used: "external_ncm",
+      secrets_masked: true,
+      external_revision_id: "998123",
+      yang_models: [],
+      scope_paths: [],
+      parser_version: "network_config_v2",
+      content_hash: "abcdef0123456789abcdef",
+      stanza_count: 4,
+      retrieved_at: ~U[2027-01-02 00:00:00Z],
+      last_verified_at: ~U[2027-01-02 00:00:00Z]
+    }
+
+    rev_json = Presenters.revision_json(rev, false)
+    assert rev_json["transport_used"] == "external_ncm"
+    assert rev_json["secrets_masked"] == true
+    assert rev_json["external_revision_id"] == "998123"
+
+    profile = %ServiceRadar.NetworkConfig.Profile{
+      id: Ash.UUIDv7.generate(),
+      name: "core-ssh",
+      description: "Core switches",
+      enabled: true,
+      target_query: "in:devices role:core",
+      vendor_syntax: "arista_eos",
+      config_kinds: ["running"],
+      schedule_cron: "0 */6 * * *",
+      transport: "ssh",
+      port: 22,
+      gnmi_encoding: "json_ietf",
+      gnmi_origin: "openconfig",
+      gnmi_paths: ["/"],
+      gnmi_tls_mode: "mtls",
+      gnmi_port: nil,
+      gnmi_server_name: nil,
+      gnmi_write_enabled: false,
+      supersede_external_ncm: true,
+      timeout_seconds: 60,
+      last_run_at: nil
+    }
+
+    profile_json = Presenters.profile_json(profile)
+    assert profile_json["supersede_external_ncm"] == true
+
+    badge_html =
+      Phoenix.LiveViewTest.render_component(&CapabilitiesComponents.transport_badge/1,
+        transport_used: "external_ncm",
+        config_format: "cli_text",
+        source: "wasm:opentext-nom"
+      )
+
+    assert badge_html =~ "Wasm: opentext-nom"
+
+    unmasked = %{rev | id: Ash.UUIDv7.generate(), secrets_masked: false}
+
+    backups_html =
+      Phoenix.LiveViewTest.render_component(&BackupsComponents.backups_panel/1,
+        revisions: [rev, unmasked],
+        selected_revision: nil,
+        stanzas: [],
+        can_restore: true
+      )
+
+    assert backups_html =~ "Secrets Masked"
+    assert backups_html =~ "ext: 998123"
+    doc = LazyHTML.from_fragment(backups_html)
+    disabled_restore = LazyHTML.query(doc, "button[disabled]")
+    assert Enum.count(disabled_restore) == 1
+    enabled_restore = LazyHTML.query(doc, ~s|button[phx-click="restore_revision"]|)
+    assert Enum.count(enabled_restore) == 1
+
+    profiles_html =
+      Phoenix.LiveViewTest.render_component(&ProfilesComponents.profiles_panel/1,
+        profiles: [profile],
+        profile_form: Phoenix.Component.to_form(%{"supersede_external_ncm" => true}, as: :profile),
+        vendor_options: [{"arista_eos", "arista_eos"}],
+        can_manage: true
+      )
+
+    assert profiles_html =~ "Supersedes External NCM"
+    assert profiles_html =~ "Supersede external NCM imports"
+    assert profiles_html =~ ~s(id="ncm-toggle-supersede-#{profile.id}")
+  end
 end

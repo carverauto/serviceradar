@@ -50,6 +50,8 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
       device_uid = Keyword.get(opts, :device_uid)
       config_format = Ncm.non_blank(Keyword.get(opts, :config_format))
       transport_used = Ncm.non_blank(Keyword.get(opts, :transport_used))
+      secrets_masked = Keyword.get(opts, :secrets_masked)
+      external_revision_id = Ncm.non_blank(Keyword.get(opts, :external_revision_id))
 
       query =
         Revision
@@ -68,6 +70,16 @@ defmodule ServiceRadarWebNG.Ncm.Queries do
           else: query
 
       query = filter_transport(query, transport_used)
+
+      query =
+        if is_boolean(secrets_masked),
+          do: Ash.Query.filter(query, secrets_masked == ^secrets_masked),
+          else: query
+
+      query =
+        if external_revision_id,
+          do: Ash.Query.filter(query, external_revision_id == ^external_revision_id),
+          else: query
 
       Ash.read(query, scope: scope)
     end

@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController.Presenters do
       "gnmi_port" => p.gnmi_port,
       "gnmi_server_name" => p.gnmi_server_name,
       "gnmi_write_enabled" => p.gnmi_write_enabled,
+      "supersede_external_ncm" => p.supersede_external_ncm,
       "timeout_seconds" => p.timeout_seconds,
       "last_run_at" => p.last_run_at
     }
@@ -36,6 +37,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController.Presenters do
       "vendor_syntax" => r.vendor_syntax,
       "config_format" => r.config_format,
       "transport_used" => r.transport_used,
+      "secrets_masked" => r.secrets_masked,
+      "external_revision_id" => r.external_revision_id,
       "yang_models" => r.yang_models,
       "scope_paths" => r.scope_paths,
       "parser_version" => r.parser_version,

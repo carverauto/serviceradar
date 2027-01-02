@@ -66,15 +66,34 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
                   <tr>
                     <td class="font-mono text-xs">{rev.device_uid}</td>
                     <td>
-                      <.transport_badge
-                        transport_used={rev.transport_used}
-                        config_format={rev.config_format}
-                      />
+                      <div class="flex flex-wrap items-center gap-1">
+                        <.transport_badge
+                          transport_used={rev.transport_used}
+                          config_format={rev.config_format}
+                          source={Map.get(rev, :source)}
+                        />
+                        <%= if Map.get(rev, :secrets_masked) == true do %>
+                          <span
+                            data-badge="secrets-masked"
+                            title="Secrets in this external revision are masked and cannot be restored to a device."
+                            class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700 whitespace-nowrap"
+                          >
+                            Secrets Masked
+                          </span>
+                        <% end %>
+                      </div>
                     </td>
                     <td>{rev.config_kind}</td>
                     <td>{rev.vendor_syntax}</td>
                     <td>{rev.stanza_count}</td>
-                    <td class="font-mono text-xs">{String.slice(rev.content_hash, 0, 12)}</td>
+                    <td class="font-mono text-xs">
+                      {String.slice(rev.content_hash, 0, 12)}
+                      <%= if ext_id = Map.get(rev, :external_revision_id) do %>
+                        <div class="text-[10px] text-sr-muted" title="External NCM revision ID">
+                          ext: {ext_id}
+                        </div>
+                      <% end %>
+                    </td>
                     <td class="space-x-2 text-xs">
                       <button
                         type="button"
@@ -85,15 +104,26 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
                         Inspect
                       </button>
                       <%= if @can_restore do %>
-                        <button
-                          type="button"
-                          phx-click="restore_revision"
-                          phx-value-id={rev.id}
-                          phx-value-device_uid={rev.device_uid}
-                          class="font-medium text-amber-600 hover:underline"
-                        >
-                          Restore
-                        </button>
+                        <%= if Map.get(rev, :secrets_masked) == true do %>
+                          <button
+                            type="button"
+                            disabled
+                            title="Cannot restore a revision whose secrets are masked. Capture an unmasked revision before restoring."
+                            class="cursor-not-allowed font-medium text-sr-muted opacity-60"
+                          >
+                            Restore
+                          </button>
+                        <% else %>
+                          <button
+                            type="button"
+                            phx-click="restore_revision"
+                            phx-value-id={rev.id}
+                            phx-value-device_uid={rev.device_uid}
+                            class="font-medium text-amber-600 hover:underline"
+                          >
+                            Restore
+                          </button>
+                        <% end %>
                       <% end %>
                     </td>
                   </tr>
@@ -172,6 +202,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
                 <.transport_badge
                   transport_used={Map.get(c, :transport_used)}
                   config_format={Map.get(c, :config_format) || "cli_text"}
+                  source={Map.get(c, :source)}
                 />
               </td>
               <td>{c.config_kind}</td>

@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     attrs =
       take_atoms(
         params,
-        ~w(name description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled metadata)
+        ~w(name description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled supersede_external_ncm metadata)
       )
 
     respond(conn, Ncm.create_profile(scope(conn), attrs), &Presenters.profile_json/1, :created)
@@ -32,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     attrs =
       take_atoms(
         params,
-        ~w(description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled metadata)
+        ~w(description enabled target_query vendor_syntax config_kinds schedule_cron transport port addon_agent_id addon_instance timeout_seconds credential_rule_id gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name gnmi_write_enabled supersede_external_ncm metadata)
       )
 
     respond(conn, Ncm.update_profile(scope(conn), id, attrs), &Presenters.profile_json/1)
@@ -43,6 +43,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       device_uid: params["device_uid"],
       config_format: params["config_format"],
       transport_used: params["transport_used"],
+      secrets_masked: parse_optional_bool(params["secrets_masked"]),
+      external_revision_id: params["external_revision_id"],
       limit: parse_limit(params["limit"])
     ]
 
@@ -369,6 +371,15 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
     conn |> put_status(:not_found) |> json(%{"error" => "stanza_not_found"})
   end
 
+  defp handle_error(conn, {:error, :cannot_restore_masked_revision}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{
+      "error" => "cannot_restore_masked_revision",
+      "message" => "Cannot restore a revision whose secrets are masked"
+    })
+  end
+
   defp handle_error(conn, {:error, reason}) do
     conn |> put_status(:unprocessable_entity) |> json(%{"error" => inspect(reason)})
   end
@@ -429,6 +440,12 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
   defp parse_optional_int(nil, default, _err), do: {:ok, default}
   defp parse_optional_int(v, _default, _err) when is_integer(v), do: {:ok, v}
   defp parse_optional_int(_, _default, err), do: {:error, err}
+
+  defp parse_optional_bool(true), do: true
+  defp parse_optional_bool(false), do: false
+  defp parse_optional_bool("true"), do: true
+  defp parse_optional_bool("false"), do: false
+  defp parse_optional_bool(_), do: nil
 
   defp take_atoms(params, keys) do
     Enum.reduce(keys, %{}, fn key, acc ->

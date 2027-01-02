@@ -168,7 +168,9 @@ fn revisions_filter_and_sort_scope_paths() {
         "in:network_config_revisions scope_paths:/interfaces/interface[name=Ethernet1]/config sort:scope_paths:asc",
     ))
     .expect("revision scope_paths query compiles");
-    assert!(sql.contains("jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') = $1"));
+    assert!(sql.contains(
+        "jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') = $1"
+    ));
     assert!(sql.contains("ORDER BY COALESCE(r.scope_paths->0->>'path', '') ASC NULLS LAST"));
     assert_eq!(binds.len(), 3);
 
@@ -190,4 +192,25 @@ fn revisions_filter_and_sort_scope_paths() {
     .expect("list scope_paths query compiles");
     assert!(in_sql.contains("= ANY($1)"));
     assert_eq!(in_binds.len(), 4);
+}
+
+#[test]
+fn revisions_project_filter_and_sort_external_ncm_fields() {
+    let (sql, binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions transport_used:external_ncm secrets_masked:true external_revision_id:998123 sort:external_revision_id:desc",
+    ))
+    .expect("revision external_ncm query compiles");
+    assert!(sql.contains("'secrets_masked', r.secrets_masked"));
+    assert!(sql.contains("'external_revision_id', r.external_revision_id"));
+    assert!(sql.contains("r.transport_used = $1"));
+    assert!(sql.contains("r.secrets_masked = $2"));
+    assert!(sql.contains("r.external_revision_id = $3"));
+    assert!(sql.contains("ORDER BY r.external_revision_id DESC NULLS LAST"));
+    assert_eq!(binds.len(), 5);
+
+    let (sort_masked_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions sort:secrets_masked:asc",
+    ))
+    .expect("revision secrets_masked sort compiles");
+    assert!(sort_masked_sql.contains("ORDER BY r.secrets_masked ASC NULLS LAST"));
 }

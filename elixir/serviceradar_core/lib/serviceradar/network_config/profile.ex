@@ -71,6 +71,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :gnmi_port,
         :gnmi_server_name,
         :gnmi_write_enabled,
+        :supersede_external_ncm,
         :metadata
       ]
 
@@ -104,6 +105,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
         :gnmi_port,
         :gnmi_server_name,
         :gnmi_write_enabled,
+        :supersede_external_ncm,
         :metadata
       ]
 
@@ -293,6 +295,7 @@ defmodule ServiceRadar.NetworkConfig.Profile do
     attribute :gnmi_port, :integer, allow_nil?: true, public?: true
     attribute :gnmi_server_name, :string, allow_nil?: true, public?: true
     attribute :gnmi_write_enabled, :boolean, allow_nil?: false, default: false, public?: true
+    attribute :supersede_external_ncm, :boolean, allow_nil?: false, default: true, public?: true
     attribute :last_run_at, :utc_datetime_usec, allow_nil?: true, public?: true
     attribute :metadata, :map, allow_nil?: false, default: %{}, public?: true
 

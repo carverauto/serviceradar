@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.NcmLive.Forms
   alias ServiceRadarWebNGWeb.NcmLive.GnmiEvents
+  alias ServiceRadarWebNGWeb.NcmLive.ProfileEvents
 
   def load_tab_async(socket, tab) do
     scope = socket.assigns.current_scope
@@ -46,6 +47,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
 
         "compliance" ->
           {Ncm.list_compliance_packs(scope), Ncm.list_compliance_results(scope, device_uid: device_uid)}
+
+        "profiles" ->
+          Ncm.list_profiles(scope)
 
         _ ->
           {:ok, []}
@@ -85,6 +89,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   def apply_loaded(socket, "compliance", {{:error, reason}, _}), do: assign(socket, :error, inspect(reason))
 
   def apply_loaded(socket, "compliance", {_, {:error, reason}}), do: assign(socket, :error, inspect(reason))
+
+  def apply_loaded(socket, "profiles", {:ok, rows}), do: assign(socket, :profiles, rows)
 
   def apply_loaded(socket, _tab, {:error, reason}), do: assign(socket, :error, inspect(reason))
   def apply_loaded(socket, _tab, _), do: socket
@@ -181,6 +187,14 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
            |> assign(:active_tab, "executions")
            |> load_tab_async("executions")}
 
+        {:error, :cannot_restore_masked_revision} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Cannot restore a revision whose secrets are masked. Capture an unmasked revision first."
+           )}
+
         {:error, reason} ->
           {:noreply, put_flash(socket, :error, "Restore failed: #{inspect(reason)}")}
       end
@@ -188,6 +202,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
       {:noreply, put_flash(socket, :error, "Requires ncm.configs.restore permission")}
     end
   end
+
+  defdelegate handle_save_profile(params, socket), to: ProfileEvents
+  defdelegate handle_toggle_supersede_external_ncm(id, enabled_str, socket), to: ProfileEvents
 
   def handle_save_script(params, socket) do
     scope = socket.assigns.current_scope

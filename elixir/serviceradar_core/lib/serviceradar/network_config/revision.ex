@@ -32,6 +32,8 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     :vendor_syntax,
     :config_format,
     :transport_used,
+    :secrets_masked,
+    :external_revision_id,
     :yang_models,
     :scope_paths,
     :stanza_count,
@@ -88,6 +90,8 @@ defmodule ServiceRadar.NetworkConfig.Revision do
         :vendor_syntax,
         :config_format,
         :transport_used,
+        :secrets_masked,
+        :external_revision_id,
         :yang_models,
         :scope_paths,
         :stanza_count
@@ -254,6 +258,17 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     end
 
     attribute :transport_used, :string do
+      allow_nil? true
+      public? true
+    end
+
+    attribute :secrets_masked, :boolean do
+      allow_nil? false
+      default false
+      public? true
+    end
+
+    attribute :external_revision_id, :string do
       allow_nil? true
       public? true
     end

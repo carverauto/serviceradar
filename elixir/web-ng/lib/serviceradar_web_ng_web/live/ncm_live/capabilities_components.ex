@@ -11,10 +11,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents do
 
   attr :transport_used, :string, default: nil
   attr :config_format, :string, default: "cli_text"
+  attr :source, :string, default: nil
 
   def transport_badge(assigns) do
     label =
       case {assigns.transport_used, assigns.config_format} do
+        {"external_ncm", _} -> external_ncm_label(assigns.source)
         {"gnmi", "cli_text"} -> "gNMI / ASCII (CLI)"
         {"gnmi", "yang_json"} -> "gNMI / YANG JSON"
         {"gnmi", _} -> "gNMI / YANG JSON_IETF"
@@ -25,6 +27,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents do
 
     tone =
       case {assigns.transport_used, assigns.config_format} do
+        {"external_ncm", _} -> "border-indigo-500/30 bg-indigo-500/10 text-indigo-700"
         {"gnmi", "cli_text"} -> "border-teal-500/30 bg-teal-500/10 text-teal-700"
         {"gnmi", _} -> "border-emerald-500/30 bg-emerald-500/10 text-emerald-700"
         {"ssh", _} -> "border-sky-500/30 bg-sky-500/10 text-sky-700"
@@ -43,6 +46,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents do
     </span>
     """
   end
+
+  defp external_ncm_label("wasm:" <> plugin_id) when plugin_id != "", do: "Wasm: #{plugin_id}"
+
+  defp external_ncm_label(source) when is_binary(source) and source != "", do: "Wasm: #{source}"
+
+  defp external_ncm_label(_), do: "External NCM"
 
   attr :device_uid, :string, required: true
   attr :yang_models, :list, default: []

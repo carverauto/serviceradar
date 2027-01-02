@@ -23,6 +23,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           op("List verbatim config revisions", "ncm.configs.view",
             params: [
               query_param("device_uid", "Filter by canonical device UID"),
+              query_param("transport_used", "Filter by transport (ssh, telnet, gnmi, external_ncm, unknown)"),
+              query_param("secrets_masked", "Filter by masked-secrets flag", "boolean"),
+              query_param("external_revision_id", "Filter by external NCM revision identifier"),
               query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
             ]
           )
@@ -135,7 +138,15 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
       },
       "/api/v1/ncm/restore" => %{
         "post" =>
-          op("Launch literal verbatim revision restore", "ncm.configs.restore", body: "NcmRestoreRequest", status: "202")
+          op("Launch literal verbatim revision restore", "ncm.configs.restore",
+            body: "NcmRestoreRequest",
+            status: "202",
+            error_responses: %{
+              "422" => %{
+                "description" => "Validation error, including cannot_restore_masked_revision"
+              }
+            }
+          )
       },
       "/api/v1/ncm/compliance/packs" => %{
         "get" => op("List compliance policy packs", "ncm.configs.view"),
@@ -187,8 +198,13 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           "vendor_syntax" => %{"type" => "string"},
           "config_kinds" => %{"type" => "array", "items" => %{"type" => "string"}},
           "schedule_cron" => %{"type" => "string"},
-          "transport" => %{"type" => "string", "enum" => ["ssh"]},
+          "transport" => %{"type" => "string", "enum" => ["ssh", "telnet", "gnmi", "auto"]},
           "port" => %{"type" => "integer"},
+          "supersede_external_ncm" => %{
+            "type" => "boolean",
+            "description" =>
+              "When true (default), native captures supersede incoming external Wasm NCM imports for matching devices"
+          },
           "credential_rule_id" => %{"type" => "string", "format" => "uuid"}
         }
       },
@@ -342,18 +358,25 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
     status = Keyword.get(opts, :status, "200")
     params = Keyword.get(opts, :params, [])
     body = Keyword.get(opts, :body)
+    extra_responses = Keyword.get(opts, :error_responses, %{})
+
+    responses =
+      Map.merge(
+        %{
+          status => %{
+            "description" => "Success",
+            "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/AnyObject"}}}
+          },
+          "403" => %{"description" => "Forbidden"}
+        },
+        extra_responses
+      )
 
     base = %{
       "summary" => summary,
       "description" => "Requires #{permission}.",
       "tags" => ["NCM"],
-      "responses" => %{
-        status => %{
-          "description" => "Success",
-          "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/AnyObject"}}}
-        },
-        "403" => %{"description" => "Forbidden"}
-      }
+      "responses" => responses
     }
 
     base = if params == [], do: base, else: Map.put(base, "parameters", params)

@@ -133,6 +133,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     "tcp_close",
     "udp_sendto",
     "artifact-staging:v1",
+    "ncm-config-ingest:v1",
     "advisory-feed:v1",
     "producer-schedule:v1",
     "action-result-ingest:v1",
@@ -147,6 +148,8 @@ defmodule ServiceRadar.Plugins.Manifest do
   # are declared here and enforced nowhere, which is the defect this change was
   # required not to repeat.
   @notify_capability "notify:v1"
+  @ncm_config_ingest_capability "ncm-config-ingest:v1"
+  @artifact_staging_capability "artifact-staging:v1"
   @allowed_producer_dispatch_scopes ["assignment", "package", "target_query"]
   @allowed_producer_command_types ["plugin.run_action", "addon.run_command"]
   @allowed_producer_schedule_types ["interval", "cron", "manual"]
@@ -434,6 +437,7 @@ defmodule ServiceRadar.Plugins.Manifest do
     raw_notifications = fetch(map, :notifications)
     {notifications, errors} = validate_notifications(raw_notifications, errors)
     errors = validate_notify_capability_coherence(capabilities, raw_notifications, errors)
+    errors = validate_ncm_config_ingest_capability_coherence(capabilities, errors)
 
     {availability_authority, errors} =
       validate_availability_authority(fetch(map, :availability_authority), errors)
@@ -623,6 +627,10 @@ defmodule ServiceRadar.Plugins.Manifest do
   @spec notify_capability() :: String.t()
   def notify_capability, do: @notify_capability
 
+  @doc "The capability a package must request to ingest staged NCM configurations."
+  @spec ncm_config_ingest_capability() :: String.t()
+  def ncm_config_ingest_capability, do: @ncm_config_ingest_capability
+
   @doc "Capability names a `notifications:` entry may declare."
   @spec allowed_notification_capabilities() :: [String.t()]
   def allowed_notification_capabilities, do: @allowed_notification_capabilities
@@ -680,6 +688,21 @@ defmodule ServiceRadar.Plugins.Manifest do
   end
 
   defp validate_notify_capability_coherence(_capabilities, _raw_notifications, errors), do: errors
+
+  defp validate_ncm_config_ingest_capability_coherence(capabilities, errors)
+       when is_list(capabilities) do
+    if @ncm_config_ingest_capability in capabilities and
+         @artifact_staging_capability not in capabilities do
+      [
+        "#{@ncm_config_ingest_capability} requires the #{@artifact_staging_capability} capability to be declared"
+        | errors
+      ]
+    else
+      errors
+    end
+  end
+
+  defp validate_ncm_config_ingest_capability_coherence(_capabilities, errors), do: errors
 
   defp validate_notifications(nil, errors), do: {[], errors}
 

@@ -41,5 +41,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.NcmCatalogTest do
       refute Map.has_key?(aliases, removed), "expected removed alias #{removed} to be absent"
       assert EntityAccess.permission_for_entity(removed) == :unknown
     end
+
+    revisions = Catalog.entity("network_config_revisions")
+    assert "secrets_masked" in revisions.filter_fields
+    assert "external_revision_id" in revisions.filter_fields
+    assert "secrets_masked" in revisions.boolean_fields
   end
 end
