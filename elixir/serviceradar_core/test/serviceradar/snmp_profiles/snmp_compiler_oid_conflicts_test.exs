@@ -75,7 +75,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerOIDConflictsTest do
 
       targets = compile.(profile)
       assert Enum.sort(Map.keys(targets)) == Enum.sort([device.uid, same.id])
-      assert targets[same.id] == [".1.3.6.1.2.1.1.3.0"]
+      assert targets[same.id] == [".1.3.6.1.2.1.2.2.1.10.1", ".1.3.6.1.2.1.1.3.0"]
 
       {profile_id, tuned_id} = {profile.id, tuned.id}
 

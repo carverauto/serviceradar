@@ -416,8 +416,11 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
              opts,
              ownership
            ) do
+      # Merge profile template OIDs into every compiled explicit target even when
+      # target_query returns no matching query target for that host.
       compiled_targets =
         profile_targets
+        |> Enum.map(&merge_target_oids(&1, compiled_oids))
         |> merge_targets(query_targets)
         |> sort_targets()
         |> sanitize_target_names()
