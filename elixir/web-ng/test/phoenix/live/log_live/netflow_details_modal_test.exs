@@ -99,7 +99,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
           "dst-api.example.test",
           "BGP Routing",
           "AS Path (3 hops)",
-          "64512 → 64513 → 64514",
           "NO_EXPORT",
           "64512:100"
         ] do
@@ -137,8 +136,20 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
     assert Enum.count(LazyHTML.query(dialog, "a[href^='/observability/flows/attributed?']")) == 1
 
     asn_buttons = LazyHTML.query(dialog, "button[phx-click='netflow_lookup_asn']")
-    assert LazyHTML.attribute(asn_buttons, "phx-value-asn") == ["64512", "64513"]
-    assert Enum.count(LazyHTML.query(dialog, "button[phx-value-asn='64512'].text-sr-brand")) == 1
+
+    assert LazyHTML.attribute(asn_buttons, "phx-value-asn") == [
+             "64512",
+             "64513",
+             "64512",
+             "64513",
+             "64512",
+             "64513",
+             "64514"
+           ]
+
+    assert Enum.count(LazyHTML.query(dialog, "button[phx-value-asn='64512'].text-sr-brand")) == 3
+    assert Enum.count(LazyHTML.query(dialog, "button[phx-value-asn='64512'][aria-pressed='true']")) == 3
+    assert Enum.count(LazyHTML.query(dialog, "button[phx-value-asn='64513'][aria-pressed='false']")) == 3
 
     assert LazyHTML.attribute(LazyHTML.query(dialog, "a[href='https://whois.example.test/as64512']"), "target") == [
              "_blank"
@@ -280,6 +291,52 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
     assert badge_present?(dialog, "sr-ui-badge-ghost", "ICMP")
     assert LazyHTML.text(dialog) =~ "203.0.113.5"
     assert LazyHTML.text(dialog) =~ "203.0.113.6"
+  end
+
+  test "GeoIP / ASN source and dest ASNs are clickable even when ipinfo.io/lite is missing" do
+    flow = %{
+      "time" => "2026-08-30T18:10:00Z",
+      "src_endpoint_ip" => "192.0.2.50",
+      "dst_endpoint_ip" => "198.51.100.51",
+      "protocol_num" => 6,
+      "packets_total" => 3,
+      "bytes_total" => 256
+    }
+
+    doc =
+      render_index(%{
+        netflows: [flow],
+        selected_netflow: flow,
+        netflow_context: %{
+          src_geo: %{
+            country_iso2: "US",
+            country_name: "United States",
+            city: "Austin",
+            region: "Texas",
+            asn: 64_515,
+            as_org: "Example Origin US"
+          },
+          dst_geo: %{
+            country_iso2: "DE",
+            country_name: "Germany",
+            city: "Berlin",
+            region: "Berlin",
+            asn: 64_516,
+            as_org: "Example Dest DE"
+          },
+          src_ipinfo: nil,
+          dst_ipinfo: nil
+        },
+        netflow_arin_lookup: %{asn: 64_516, loading: true, data: nil, error: nil}
+      })
+
+    dialog = LazyHTML.query(doc, "dialog#observability-netflow-details-modal")
+    asn_buttons = LazyHTML.query(dialog, "button[type='button'][phx-click='netflow_lookup_asn']")
+
+    assert LazyHTML.attribute(asn_buttons, "phx-value-asn") == ["64515", "64516"]
+    assert LazyHTML.attribute(asn_buttons, "phx-value-rir-hint") == ["arin", "ripe"]
+    assert Enum.count(LazyHTML.query(dialog, "button[phx-value-asn='64516'].text-sr-brand[aria-pressed='true']")) == 1
+    assert LazyHTML.text(dialog) =~ "Loading WHOIS / RDAP details for AS64516..."
   end
 
   defp render_index(overrides) do

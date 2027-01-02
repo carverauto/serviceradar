@@ -6,7 +6,6 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.Filters
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.FlowContext, only: [load_flow_context: 2]
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.Format, only: [to_int: 1]
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.Params
   import ServiceRadarWebNGWeb.NetflowLive.Visualize.QueryState
 
@@ -192,10 +191,10 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
   end
 
   def handle_event("netflow_lookup_asn", %{"asn" => asn_raw} = params, socket) do
-    asn = to_int(asn_raw)
+    asn = parse_asn(asn_raw)
     rir_hint = normalize_rir_hint(Map.get(params, "rir-hint") || Map.get(params, "rir_hint"))
 
-    if asn > 0 do
+    if is_integer(asn) do
       lookup =
         case fetch_asn_registry_data(asn, rir_hint) do
           {:ok, data} ->
@@ -207,7 +206,13 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.Events do
 
       {:noreply, assign(socket, :arin_lookup, lookup)}
     else
-      {:noreply, socket}
+      {:noreply,
+       assign(socket, :arin_lookup, %{
+         asn: nil,
+         loading: false,
+         data: nil,
+         error: "Invalid ASN."
+       })}
     end
   end
 

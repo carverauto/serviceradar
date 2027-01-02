@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
-  import ServiceRadarWebNGWeb.NetflowLive.Visualize.AsnLookup, only: [asn_rir_hint: 1]
+  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPanel
 
   attr(:context, :map, required: true)
   attr(:arin_lookup, :map, default: %{})
@@ -43,20 +43,11 @@ defmodule ServiceRadarWebNGWeb.NetflowLive.Visualize.View.FlowModal.SecurityPane
             Enum.filter([@info.city, @info.region, @info.country_code], &(&1 && &1 != "")),
             ", "
           )}
-          <%= if is_integer(@info.as_number) and @info.as_number > 0 do %>
-            <button
-              type="button"
-              phx-click="netflow_lookup_asn"
-              phx-value-asn={@info.as_number}
-              phx-value-rir-hint={asn_rir_hint(Map.get(@info, :country_code))}
-              class={[
-                "ml-2 font-mono underline decoration-dotted underline-offset-2 hover:text-sr-brand",
-                Map.get(@arin_lookup, :asn) == @info.as_number && "text-sr-brand"
-              ]}
-            >
-              AS{@info.as_number}
-            </button>
-          <% end %>
+          <SecurityPanel.asn_lookup_button
+            asn={Map.get(@info, :as_number)}
+            country_code={Map.get(@info, :country_code)}
+            arin_lookup={@arin_lookup || %{}}
+          />
           <span
             :if={is_binary(@info.as_name) and @info.as_name != ""}
             class="ml-2 text-sr-muted"
