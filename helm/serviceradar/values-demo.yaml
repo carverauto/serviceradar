@@ -443,7 +443,6 @@ gatewayApi:
         - group: ""
           kind: Secret
           name: cloudflare-origin-secret
-          namespace: serviceradar-system
       extractFrom:
         - headers:
             - X-Origin-Verify
