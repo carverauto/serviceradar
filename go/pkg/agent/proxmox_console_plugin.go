@@ -266,12 +266,7 @@ func (m *PluginManager) executeProxmoxConsoleWithWasm(
 		_ = wasi.Close(ctx)
 	}()
 
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	module, err := runtime.InstantiateWithConfig(ctx, wasm, modConfig)
 	if err != nil {

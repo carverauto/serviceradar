@@ -23,7 +23,7 @@ The Wasm plugin platform SHALL support a `ncm-config-ingest:v1` manifest capabil
 The first-party `opentext-nom` Wasm plugin MUST support chunked `serviceradar.ncm_config_batch.v1` config staging for both `running` and `startup` configs, canonical `vendor_syntax` mapping, `retrieved_at` and `external_revision_id` provenance, configurable `mask_secrets` (default `true`, setting `secrets_masked` accurately), and a bounded scheduled incremental sync action (`opentext-nom.config.sync`) alongside on-demand `opentext-nom.config.retrieve`.
 
 #### Scenario: Scheduled OpenText NA incremental sync skips unchanged revisions
-- **GIVEN** an `opentext-nom.config.sync` producer schedule delivering a page of devices whose last-known `external_revision_id` watermarks are included in target metadata
+- **GIVEN** an `opentext-nom.config.sync` producer schedule delivering a page of devices with per-kind capture watermarks compatible with the requested masking mode in target metadata
 - **WHEN** OpenText NA `list config` reports the same latest `deviceDataID` for device A and a newer `deviceDataID` for device B
 - **THEN** the plugin skips `show config` and artifact staging for device A, retrieves and chunks device B's config via the Go SDK NCM helper, and reports unchanged and synced counts in batch coverage metadata
 

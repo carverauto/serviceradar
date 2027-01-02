@@ -18,7 +18,7 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -63,9 +63,10 @@ func (m *PluginManager) executeWithWasm(ctx context.Context, assignment *pluginA
 		_ = wasi.Close(ctx)
 	}()
 
-	// Configure walltime and nanotime on the plugin module so WASI clock
-	// functions work correctly. WASI functions use the sys.Context from
-	// the calling module (our plugin), not from the WASI module itself.
+	// Configure walltime, nanotime, and a cryptographic random source on the
+	// plugin module so WASI clock and random_get functions work securely.
+	// WASI functions use the sys.Context from the calling module (our plugin),
+	// not from the WASI module itself.
 	//
 	// IMPORTANT: Use WithStartFunctions() with NO arguments to prevent _start
 	// from being called automatically. TinyGo's _start calls proc_exit(0) which
@@ -117,6 +118,30 @@ func (m *PluginManager) executeActionWithWasm(
 	authorizedRequestBody []byte,
 	awxCallbackCredential *awxCallbackCredentialMemoryInput,
 ) ([]byte, error) {
+	return m.executeActionWithWasmTargets(
+		ctx,
+		assignment,
+		entrypointName,
+		wasm,
+		configJSON,
+		nil,
+		credentialGrants,
+		authorizedRequestBody,
+		awxCallbackCredential,
+	)
+}
+
+func (m *PluginManager) executeActionWithWasmTargets(
+	ctx context.Context,
+	assignment *pluginAssignment,
+	entrypointName string,
+	wasm []byte,
+	configJSON []byte,
+	actionTargetPages *pluginTargetPageStore,
+	credentialGrants []credentialBrokerGrant,
+	authorizedRequestBody []byte,
+	awxCallbackCredential *awxCallbackCredentialMemoryInput,
+) ([]byte, error) {
 	runtime := wazero.NewRuntimeWithConfig(ctx, m.newRuntimeConfig(assignment.Resources.RequestedMemoryMB))
 	defer func() {
 		_ = runtime.Close(ctx)
@@ -127,6 +152,7 @@ func (m *PluginManager) executeActionWithWasm(
 
 	exec.mode = pluginExecutionModeAction
 	exec.configJSON = configJSON
+	exec.actionTargetPages = actionTargetPages
 	exec.credentialGrants = credentialGrants
 	exec.authorizedRequestBody = authorizedRequestBody
 	exec.awxCallbackCredential = awxCallbackCredential
@@ -143,12 +169,7 @@ func (m *PluginManager) executeActionWithWasm(
 		_ = wasi.Close(ctx)
 	}()
 
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	module, err := runtime.InstantiateWithConfig(ctx, wasm, modConfig)
 	if err != nil {
@@ -214,12 +235,7 @@ func (m *PluginManager) executeStreamingWithWasm(
 		_ = wasi.Close(ctx)
 	}()
 
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	module, err := runtime.InstantiateWithConfig(ctx, wasm, modConfig)
 	if err != nil {
@@ -252,10 +268,10 @@ func (m *PluginManager) executeStreamingWithWasm(
 func newPluginModuleConfig(name string) wazero.ModuleConfig {
 	return wazero.NewModuleConfig().
 		WithName(name).
+		WithRandSource(cryptorand.Reader).
 		WithSysWalltime().
 		WithSysNanotime().
 		WithSysNanosleep().
-		WithRandSource(rand.Reader).
 		WithStartFunctions()
 }
 

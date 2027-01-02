@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -22,7 +21,7 @@ const (
 	showConfigCommand            = "show config"
 	configBlockType              = "configuration"
 	maxStoredConfigBytes         = sdk.MaxNcmConfigBytes
-	maxStoredConfigEnvelopeBytes = sdk.MaxNcmConfigBytes + 2*1024*1024
+	maxStoredConfigEnvelopeBytes = 2*sdk.MaxNcmConfigBytes + 2*1024*1024
 	maxRetrieveBatchBytes        = 64 * 1024 * 1024
 	maxConfigListBytes           = 4 * 1024 * 1024
 	configRetrieveActionID       = "opentext-nom.config.retrieve"
@@ -40,7 +39,6 @@ type StoredConfig struct {
 	VendorSyntax  string
 	SecretsMasked bool
 	Body          string
-	Hash          string
 }
 
 type configRetrieveOptions struct {
@@ -100,7 +98,7 @@ func parseConfigKinds(encoded json.RawMessage) ([]sdk.NcmConfigKind, error) {
 }
 
 func parseSingleConfigKind(raw string) (sdk.NcmConfigKind, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch raw {
 	case string(sdk.NcmConfigKindRunning):
 		return sdk.NcmConfigKindRunning, true
 	case string(sdk.NcmConfigKindStartup):
@@ -262,7 +260,6 @@ func (c *Collector) fetchStoredConfig(
 	if len(body) > maxStoredConfigBytes {
 		return StoredConfig{}, runError("opentext_nom_config_too_large")
 	}
-	sum := sumSHA256([]byte(body))
 	return StoredConfig{
 		DeviceID:      deviceID,
 		DeviceUID:     deviceUID,
@@ -272,7 +269,6 @@ func (c *Collector) fetchStoredConfig(
 		VendorSyntax:  strings.TrimSpace(vendorSyntax),
 		SecretsMasked: maskSecrets,
 		Body:          body,
-		Hash:          hex.EncodeToString(sum[:]),
 	}, nil
 }
 
@@ -474,10 +470,10 @@ func decodeRunningConfigBody(raw []byte) (string, error) {
 	if strings.HasPrefix(trimmed, "<") || json.Valid([]byte(trimmed)) {
 		return "", runError("opentext_nom_config_invalid")
 	}
-	if !utf8.ValidString(trimmed) {
+	if !utf8.Valid(raw) {
 		return "", runError("opentext_nom_config_invalid")
 	}
-	return trimmed, nil
+	return string(raw), nil
 }
 
 func runningConfigText(envelope map[string]any) (string, bool) {

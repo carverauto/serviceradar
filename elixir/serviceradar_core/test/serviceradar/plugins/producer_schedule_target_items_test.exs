@@ -117,20 +117,34 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
 
     devices =
       Enum.map(1..250, fn idx ->
+        metadata = %{
+          "integration_id" => "opentext-nom:v1:nom-lab:device:#{idx}",
+          "os_name" => "Arista EOS",
+          "os_version" => "4.30.1F",
+          "source_metadata" => %{"instance_id" => "nom-lab", "driver_name" => "Arista EOS"}
+        }
+
+        metadata =
+          if idx == 2 do
+            Map.put(metadata, "external_revision_ids", %{
+              "running" => "stale-from-device-metadata"
+            })
+          else
+            metadata
+          end
+
         %{
           "uid" =>
             "sr:00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(idx), 12, "0")}",
           "vendor" => "Arista",
           "model" => "DCS-7050SX3",
-          "metadata" => %{
-            "integration_id" => "opentext-nom:v1:nom-lab:device:#{idx}",
-            "os_name" => "Arista EOS",
-            "os_version" => "4.30.1F",
-            "source_metadata" => %{"instance_id" => "nom-lab", "driver_name" => "Arista EOS"},
-            "external_revision_ids" => %{"running" => "2001"}
-          }
+          "metadata" => metadata
         }
       end)
+
+    first_uid = "sr:00000000-0000-4000-8000-000000000001"
+    second_uid = "sr:00000000-0000-4000-8000-000000000002"
+    test_pid = self()
 
     minimal_params = %{
       "instance_id" => "nom-lab",
@@ -141,17 +155,38 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
     assert {:ok, targets} =
              ProducerScheduleDispatcher.resolve_target_items(
                %{contract: sync_contract, params: minimal_params},
-               runner: PagedSRQLRunner.serving(devices)
+               runner: PagedSRQLRunner.serving(devices),
+               ncm_watermark_loader: fn uids ->
+                 send(test_pid, {:watermark_uids, uids})
+
+                 %{
+                   first_uid => %{
+                     "running" => %{"external_revision_id" => "2001", "secrets_masked" => true},
+                     "startup" => %{"external_revision_id" => "3001", "secrets_masked" => false}
+                   }
+                 }
+               end
              )
+
+    assert_received {:watermark_uids, queried_uids}
+    assert length(queried_uids) == 250
+    assert first_uid in queried_uids
+    assert second_uid in queried_uids
 
     assert targets["total"] == 250
     assert targets["truncated"] == false
     assert length(targets["items"]) == 250
-    first = hd(targets["items"])
+    [first, second | _] = targets["items"]
     assert first["fields"]["metadata.integration_id"] == "opentext-nom:v1:nom-lab:device:1"
     assert first["fields"]["metadata.os_name"] == "Arista EOS"
     assert first["fields"]["metadata.source_metadata"]["driver_name"] == "Arista EOS"
-    assert first["fields"]["metadata.external_revision_ids"] == %{"running" => "2001"}
+
+    assert first["fields"]["metadata.external_revision_ids"] == %{
+             "running" => %{"external_revision_id" => "2001", "secrets_masked" => true},
+             "startup" => %{"external_revision_id" => "3001", "secrets_masked" => false}
+           }
+
+    refute Map.has_key?(second["fields"], "metadata.external_revision_ids")
 
     retrieve_contract =
       Enum.find(
@@ -191,5 +226,88 @@ defmodule ServiceRadar.Plugins.ProducerScheduleTargetItemsTest do
       assert :ok == ConfigSchema.validate_params(retrieve_contract["settings_schema"], params)
       assert :ok == ConfigSchema.validate_params(config_schema, params)
     end
+  end
+
+  test "ncm watermark loader is invoked only with delivered truncated UIDs" do
+    devices = Enum.map(1..4, &%{"uid" => "sr:device:#{&1}"})
+    test_pid = self()
+
+    target_input = Map.put(@target_input, "max_items", 2)
+
+    params = %{
+      "target_query" => "in:devices",
+      "target_fields" => ["metadata.external_revision_ids"]
+    }
+
+    assert {:ok, targets} =
+             ProducerScheduleDispatcher.resolve_target_items(schedule(params, target_input),
+               runner: PagedSRQLRunner.serving(devices),
+               ncm_watermark_loader: fn uids ->
+                 send(test_pid, {:watermark_uids, uids})
+
+                 %{
+                   "sr:device:1" => %{
+                     "running" => %{"external_revision_id" => "901", "secrets_masked" => true}
+                   }
+                 }
+               end
+             )
+
+    assert_received {:watermark_uids, ["sr:device:1", "sr:device:2"]}
+    assert targets["total"] == 4
+    assert targets["truncated"] == true
+    assert [first, second] = targets["items"]
+
+    assert first["fields"]["metadata.external_revision_ids"] == %{
+             "running" => %{"external_revision_id" => "901", "secrets_masked" => true}
+           }
+
+    refute Map.has_key?(second, "fields")
+  end
+
+  test "whitespace-padded metadata.external_revision_ids field replaces stale device metadata" do
+    devices = [
+      %{
+        "uid" => "sr:device:1",
+        "metadata" => %{
+          "external_revision_ids" => %{
+            "running" => %{"external_revision_id" => "stale-1", "secrets_masked" => false}
+          }
+        }
+      },
+      %{
+        "uid" => "sr:device:2",
+        "metadata" => %{
+          "external_revision_ids" => %{
+            "running" => %{"external_revision_id" => "stale-2", "secrets_masked" => false}
+          }
+        }
+      }
+    ]
+
+    params = %{
+      "target_query" => "in:devices",
+      "target_fields" => [" metadata.external_revision_ids "]
+    }
+
+    assert {:ok, targets} =
+             ProducerScheduleDispatcher.resolve_target_items(schedule(params, @target_input),
+               runner: PagedSRQLRunner.serving(devices),
+               ncm_watermark_loader: fn _uids ->
+                 %{
+                   "sr:device:1" => %{
+                     "running" => %{"external_revision_id" => "fresh-1", "secrets_masked" => true}
+                   }
+                 }
+               end
+             )
+
+    assert [first, second] = targets["items"]
+
+    assert first["fields"]["metadata.external_revision_ids"] == %{
+             "running" => %{"external_revision_id" => "fresh-1", "secrets_masked" => true}
+           }
+
+    refute Map.has_key?(second, "fields")
   end
 end

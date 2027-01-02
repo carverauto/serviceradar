@@ -1408,7 +1408,11 @@ func (m *PluginManager) RunAction(ctx context.Context, assignmentID string, invo
 		return nil, err
 	}
 
-	configJSON, err := buildActionPluginConfig(assignment.ParamsJSON, invocationPayload)
+	configJSON, actionTargetPages, err := buildActionPluginConfigWithTargetPages(
+		assignment.ParamsJSON,
+		invocationPayload,
+		assignment.Capabilities[pluginCapabilityGetTargetPage],
+	)
 	if err != nil {
 		m.recordExecution(false)
 		return nil, err
@@ -1421,7 +1425,7 @@ func (m *PluginManager) RunAction(ctx context.Context, assignmentID string, invo
 	}
 
 	entrypoint := notificationActionEntrypoint(assignment, invocationPayload)
-	result, err := m.executeActionWithWasm(runCtx, assignment, entrypoint, module.wasm, configJSON, credentialGrants, nil, nil)
+	result, err := m.executeActionWithWasmTargets(runCtx, assignment, entrypoint, module.wasm, configJSON, actionTargetPages, credentialGrants, nil, nil)
 	if err == nil {
 		// Let the next scheduled run see overrides this action set or ended,
 		// without waiting for the control plane's copy to arrive by config poll.

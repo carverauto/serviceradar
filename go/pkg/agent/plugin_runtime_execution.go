@@ -44,6 +44,7 @@ type pluginExecution struct {
 	// scheduled/action executions do not participate in that revocation lease.
 	assignmentGenerationBound   bool
 	configJSON                  []byte
+	actionTargetPages           *pluginTargetPageStore
 	actionResult                []byte
 	mediaBridge                 *pluginCameraMediaBridge
 	consoleBridge               *pluginProxmoxConsoleBridge

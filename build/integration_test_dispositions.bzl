@@ -192,6 +192,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/monitoring/netperf_resources_db_test.exs",
     "test/serviceradar/network_config/orchestrator_gnmi_db_test.exs",
     "test/serviceradar/network_config/plugin_ingestor_db_test.exs",
+    "test/serviceradar/network_config/watermarks_db_test.exs",
     "test/serviceradar/network_discovery/bmp_sessions_projector_db_test.exs",
     "test/serviceradar/network_discovery/l2_inventory_db_test.exs",
     "test/serviceradar/network_discovery/mapper_device_creation_test.exs",

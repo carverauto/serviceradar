@@ -1,8 +1,13 @@
+//go:build !tinygo
+
 package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -58,8 +63,12 @@ func TestRetrieveRunningConfigReadsNewestMaskedStoredConfig(t *testing.T) {
 	if got.DeviceID != "71061" || got.DeviceUID != "sr:host01.example.com" || got.ConfigID != "5007" {
 		t.Fatalf("identity = %#v, want newest configuration revision 5007", got)
 	}
-	if !strings.Contains(got.Body, "interface GigabitEthernet0/1") || got.Hash == "" {
-		t.Fatalf("unexpected body/hash: %#v", got)
+	if !strings.Contains(got.Body, "interface GigabitEthernet0/1") {
+		t.Fatalf("unexpected body: %#v", got)
+	}
+	wantSum := sha256.Sum256([]byte(syntheticIOS))
+	if gotSum := sha256.Sum256([]byte(got.Body)); hex.EncodeToString(gotSum[:]) != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("retrieved body digest = %x, want %x", gotSum, wantSum)
 	}
 	if len(httpClient.requests) != 2 {
 		t.Fatalf("requests = %d, want list config then show config", len(httpClient.requests))
@@ -119,29 +128,99 @@ func TestRetrieveRunningConfigRequiresDeviceUID(t *testing.T) {
 	}
 }
 
-func TestRetrieveRunningConfigDoesNotEmitInterfaceFacts(t *testing.T) {
-	batch := sdk.NewNcmConfigBatch()
-	batch.AddEntry(sdk.NcmConfigEntry{
-		DeviceUID:          "sr:host01.example.com",
-		ConfigKind:         sdk.NcmConfigKindRunning,
-		ConfigFormat:       sdk.NcmConfigFormatCLIText,
-		ExternalRevisionID: "5007",
-		SecretsMasked:      true,
-		Artifact: sdk.NcmConfigArtifact{
-			ObjectKey: "ncm-config/running/0123456789abcdef0123456789abcdef",
-			SHA256:    strings.Repeat("a", 64),
-			SizeBytes: int64(len(syntheticIOS)),
+func TestConfigRetrieveResultContractOmitsBodyAndDiscoveryFacts(t *testing.T) {
+	const syntheticVLANConfig = `
+!
+hostname host01.example.com
+vlan 42
+ name USERS_VLAN
+!
+interface GigabitEthernet0/1
+ description Uplink to core
+ switchport mode access
+ switchport access vlan 42
+ ip address 192.0.2.1 255.255.255.0
+ no shutdown
+!
+`
+	config := []byte(`{
+		"instance_id":"nom-test",
+		"api_url":"https://nom.example.com/api/v1/commands",
+		"max_retries":0,
+		"action_invocation":{
+			"action_id":"opentext-nom.config.retrieve",
+			"input_values":{
+				"device_id":"71061",
+				"device_uid":"sr:host01.example.com",
+				"driver_name":"Cisco IOS"
+			}
+		}
+	}`)
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  config,
+		ArtifactDir: t.TempDir(),
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			if err := json.Unmarshal(req.Body, &cmd); err != nil {
+				t.Fatal(err)
+			}
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(syntheticConfigList)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticVLANConfig) + `}`)}, nil
 		},
-	})
-	result := buildNcmBatchResult(batch, nil, "OpenText NOM configs retrieved")
-	if result == nil {
-		t.Fatal("nil result")
+	}, runPlugin)
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+	if len(capture.Artifacts) != 1 {
+		t.Fatalf("artifacts = %d, want 1", len(capture.Artifacts))
+	}
+
+	var result sdk.Result
+	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != sdk.StatusOK {
+		t.Fatalf("status = %q, summary = %q", result.Status, result.Summary)
+	}
+	if result.Labels["kind"] != sdk.NcmConfigResultKind || result.Labels["schema"] != sdk.NcmConfigBatchSchemaV1 {
+		t.Fatalf("labels = %#v, want %s + %s", result.Labels, sdk.NcmConfigResultKind, sdk.NcmConfigBatchSchemaV1)
 	}
 	if len(result.DeviceDiscovery) != 0 {
 		t.Fatalf("plugin must not emit device discovery from config retrieve: %#v", result.DeviceDiscovery)
 	}
-	if strings.Contains(result.Summary, "vlan") {
-		t.Fatal("plugin must not parse config facts")
+	for _, forbidden := range []string{"vlan", "USERS_VLAN", "GigabitEthernet0/1", "192.0.2.1", `"body"`} {
+		if strings.Contains(strings.ToLower(result.Summary), strings.ToLower(forbidden)) ||
+			strings.Contains(result.Details, forbidden) {
+			t.Fatalf("config content %q leaked into result summary/details", forbidden)
+		}
+	}
+
+	var decoded sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(result.Details), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Schema != sdk.NcmConfigBatchSchemaV1 || !decoded.Complete || len(decoded.Entries) != 1 {
+		t.Fatalf("decoded batch = %#v", decoded)
+	}
+	wantSum := sha256.Sum256([]byte(syntheticVLANConfig))
+	entry := decoded.Entries[0]
+	if entry.Artifact.ObjectKey != capture.Artifacts[0].ObjectKey ||
+		entry.Artifact.SHA256 != hex.EncodeToString(wantSum[:]) ||
+		entry.ExternalRevisionID != "5007" ||
+		entry.VendorSyntax != "cisco_ios" ||
+		!entry.SecretsMasked {
+		t.Fatalf("entry = %#v", entry)
+	}
+	stagedBytes, err := os.ReadFile(capture.Artifacts[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stagedBytes) != syntheticVLANConfig {
+		t.Fatalf("staged artifact mismatch: got %d bytes, want %d", len(stagedBytes), len(syntheticVLANConfig))
 	}
 }
 
@@ -184,42 +263,21 @@ func TestDecodeRunningConfigBodyUnwrapsAutomationEnvelope(t *testing.T) {
 	}
 }
 
-func TestConfigRetrieveResultCarriesArtifactNotBody(t *testing.T) {
-	digest := strings.Repeat("b", 64)
-	batch := sdk.NewNcmConfigBatch()
-	batch.AddEntry(sdk.NcmConfigEntry{
-		DeviceUID:          "sr:host01.example.com",
-		ConfigKind:         sdk.NcmConfigKindRunning,
-		ConfigFormat:       sdk.NcmConfigFormatCLIText,
-		VendorSyntax:       "cisco_ios",
-		RetrievedAt:        "2026-02-02T03:04:05Z",
-		ExternalRevisionID: "5007",
-		SecretsMasked:      true,
-		Artifact: sdk.NcmConfigArtifact{
-			ObjectKey:   "ncm-config/running/0123456789abcdef0123456789abcdef",
-			ContentType: "text/plain",
-			SHA256:      digest,
-			SizeBytes:   int64(len(syntheticIOS)),
-		},
-	})
-	result := buildNcmBatchResult(batch, nil, "OpenText NOM configs retrieved")
-
-	if result.Labels["kind"] != sdk.NcmConfigResultKind || result.Labels["schema"] != sdk.NcmConfigBatchSchemaV1 {
-		t.Fatalf("labels = %#v, want ncm_config_batch + %s", result.Labels, sdk.NcmConfigBatchSchemaV1)
-	}
-	var decoded sdk.NcmConfigBatch
-	if err := json.Unmarshal([]byte(result.Details), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if decoded.Schema != sdk.NcmConfigBatchSchemaV1 || !decoded.Complete || len(decoded.Entries) != 1 {
-		t.Fatalf("decoded batch = %#v", decoded)
-	}
-	if strings.Contains(result.Details, "GigabitEthernet0/1") || strings.Contains(result.Details, `"body"`) {
-		t.Fatal("config content leaked into status details")
-	}
-	entry := decoded.Entries[0]
-	if entry.Artifact.ObjectKey == "" || entry.Artifact.SHA256 != digest || entry.ExternalRevisionID != "5007" || entry.VendorSyntax != "cisco_ios" {
-		t.Fatalf("entry = %#v", entry)
+func TestDecodeRunningConfigBodyPreservesVerbatimRawBytes(t *testing.T) {
+	for name, raw := range map[string]string{
+		"leading spaces and trailing LF": "  ! leading comment\nhostname router01.example.com\n",
+		"leading tabs and trailing CRLF": "\thostname router02.example.com\r\n!\r\n",
+		"trailing blank lines preserved": "hostname router03.example.com\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeRunningConfigBody([]byte(raw))
+			if err != nil {
+				t.Fatalf("decodeRunningConfigBody: %v", err)
+			}
+			if got != raw {
+				t.Fatalf("decoded raw body = %q, want verbatim %q", got, raw)
+			}
+		})
 	}
 }
 
@@ -299,6 +357,9 @@ func TestParseConfigRetrieveOptionsValidation(t *testing.T) {
 		"empty kinds":          `{"config_kinds":[]}`,
 		"duplicate kind":       `{"config_kinds":["running","running"]}`,
 		"three kinds with dup": `{"config_kinds":["running","startup","running"]}`,
+		"uppercase kind":       `{"config_kinds":["RUNNING"]}`,
+		"whitespace kind":      `{"config_kinds":[" running "]}`,
+		"mixed case startup":   `{"config_kinds":["Startup"]}`,
 		"unsupported kind":     `{"config_kinds":["scoped_gnmi"]}`,
 		"non-bool mask":        `{"mask_secrets":"false"}`,
 		"non-array kinds":      `{"config_kinds":"running"}`,

@@ -10,6 +10,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialBrokerGrant
   alias ServiceRadar.Edge.AgentCommandBus
+  alias ServiceRadar.NetworkConfig.Watermarks
   alias ServiceRadar.Plugins.AddonAssignment
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginInputPayloadBuilder
@@ -202,12 +203,19 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
 
     with query when is_binary(query) <- query || {:error, :missing_target_query},
          {:ok, [resolved | _]} <- SRQLInputResolver.resolve([input_def], resolver_opts) do
+      resolved_fields = Map.get(resolved, :fields, [])
+
       items =
         PluginInputPayloadBuilder.normalize_rows(
           "devices",
           Map.get(resolved, :rows, []),
-          Map.get(resolved, :fields, [])
+          resolved_fields
         )
+
+      delivered_items =
+        items
+        |> Enum.take(max_items)
+        |> Watermarks.attach_target_item_watermarks(resolved_fields, opts)
 
       {:ok,
        %{
@@ -215,7 +223,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
          "query" => query,
          "total" => length(items),
          "truncated" => length(items) > max_items,
-         "items" => Enum.take(items, max_items)
+         "items" => delivered_items
        }}
     else
       {:ok, []} -> {:ok, %{"entity" => "devices", "query" => query, "total" => 0, "items" => []}}

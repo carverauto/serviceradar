@@ -79,12 +79,12 @@ Many enterprise networks already run an external NCM (OpenText Network Automatio
   3. Map OpenText NA device `driverName` / `vendor` / `model` / `os` into canonical ServiceRadar `vendor_syntax` (`cisco_ios`, `cisco_iosxe`, `cisco_iosxr`, `cisco_nxos`, `arista_eos`, `juniper_junos`, `paloalto_panos`, `fortinet_fortios`, `mikrotik_routeros`, `hp_procurve`, `aruba_aos_cx`, etc.).
   4. Populate `retrieved_at` from NA `createDate` and `external_revision_id` from NA `deviceDataID`.
   5. Add configurable `mask_secrets` (default `true` for least-privilege read-only sync; opt-in `false` omits `-mask` for verbatim cut-over backups), always setting `secrets_masked` honestly on every emitted entry.
-  6. Add scheduled incremental sync action `opentext-nom.config.sync` (`producer-schedule:v1` + `get_target_page`) bounded by `max_targets` and `run_budget_seconds`, comparing each device's latest NA `deviceDataID` against the delivered last-known `external_revision_id` watermark so unchanged devices require only `list config` (never `show config`) and skip artifact staging completely.
-  7. Keep every new or modified source file `<= 500 LOC`.
+  6. Add scheduled incremental sync action `opentext-nom.config.sync` (`producer-schedule:v1` + `get_target_page`) bounded by `max_targets` and `run_budget_seconds`. Use the [sync watermark rules](../../../go/cmd/wasm-plugins/opentext-nom/docs/configuration.md#sync-an-srql-selection) to decide which configurations need staging.
+  7. Keep new or modified first-party files at or below 500 lines. Limit edits in existing oversized files to targeted fixes or reductions. Unmodified vendored dependencies are exempt.
 
 ## Risks / Trade-offs
 - **Risk**: Large external NCM fleets (100k devices) overwhelming `datasvc` object store if every device stages unchanged configs every run.
-  -> **Mitigation**: Incremental watermark check (`external_revision_id` / `retrieved_at` delivered in target metadata via `get_target_page`), bounded `max_targets` and `run_budget_seconds` per run, and immediate artifact deletion in `WasmPluginResult.committed/3`.
+  -> **Mitigation**: Bounded incremental sync and immediate artifact deletion in `WasmPluginResult.committed/3`.
 - **Risk**: Malicious or buggy third-party Wasm plugin claiming `secrets_masked: false` on a masked config, or attempting to spoof `"ncm-chasm"`.
   -> **Mitigation**: Core derives `source` exclusively from host-attested `PluginResultProvenanceV1.plugin_id` (ignoring guest-claimed `source`) and enforces manifest capability `ncm-config-ingest:v1` + `plugins.approve` capability review before any plugin can ingest configs. Additionally, `TargetTransportValidator` performs heuristic masked-placeholder checks (`****`, `<masked>`, `***REDACTED***`) as defense-in-depth warning/gate before CLI restore.
 - **Risk**: Cross-repo SDK version skew between `serviceradar-sdk-go`, `serviceradar-sdk-rust`, and `serviceradar`.

@@ -204,19 +204,30 @@ If retrieval fails, nothing is staged. Split larger batches into smaller runs.
 
 For `opentext-nom.config.sync`, set `target_query` to an SRQL device query
 scoped to the configured NA instance. The schedule delivers up to 1,000
-devices in `action_invocation.target_items`. Omit `target_fields` to use the
-schedule defaults. An explicit list replaces those defaults, so retain
-`metadata.integration_id` for NA identity and `metadata.external_revision_ids`
-for per-kind revision comparisons.
+devices through the agent's [paginated target feed](../../../../../docs/docs/wasm-plugins.md#paginated-target-feeds-get_target_page).
+Omit `target_fields` to use the schedule defaults. An explicit list replaces
+those defaults, so retain both of these fields.
 
-When a delivered revision ID matches the latest NA ID for that device and
-kind, sync skips both `show config` and staging for that kind. A missing
-watermark causes a fetch. Sync stages each fetched configuration as it goes.
+- `metadata.integration_id` must match `opentext-nom:v1:<instance>:device:<id>`
+  for the configured instance. A numeric NA device ID alone fails the target.
+- `metadata.external_revision_ids` comes from the latest NCM capture for each
+  device and kind. Core replaces stale device metadata. If the latest capture
+  has no external revision ID, Core omits that kind even if an older capture
+  had one.
+
+Sync fetches a configuration when the watermark is missing or the NA revision
+ID has changed. For a matching revision, the default `mask_secrets: true`
+accepts either a masked or an unmasked capture and skips `show config` and
+staging for that kind. With `mask_secrets: false`, sync fetches the same
+revision again if the latest capture was masked. Sync stages each fetched
+configuration as it goes.
 
 Use `max_targets` (default 200, range 1 to 1,000) and `run_budget_seconds`
 (default 1,440, range 60 to 3,600) to bound each run. The plugin reserves
 10 seconds for result submission. Check batch coverage for synced, unchanged,
 failed and skipped devices, and for targets truncated before delivery.
+If the budget expires partway through a device, sync keeps committed entries
+and counts the device as skipped unless a kind already failed.
 
 ### NCM results
 
@@ -224,6 +235,9 @@ Each configuration can contain up to 16 MiB of UTF-8 text. The plugin stages
 it in chunks of at most 1 MiB. Viewer-readable result details contain
 `serviceradar.ncm_config_batch.v1` metadata and artifact references only.
 See [Config artifact lifecycle](#config-artifact-lifecycle) for cleanup.
+
+An NA 401 or 403 aborts retrieval or sync. The result includes an incomplete
+batch with coverage even if no artifacts were committed.
 
 If a successful retrieval produces no capture, check the **External NCM Policy**
 on matching profiles under **NCM -> Profiles**.

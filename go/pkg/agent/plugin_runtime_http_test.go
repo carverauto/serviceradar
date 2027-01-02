@@ -817,7 +817,7 @@ func newSizedPluginHTTPHostTestExecution(
 func TestPluginHostHTTPAllowsLargeBodyAndTransparentGzip(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, 18*1024*1024, pluginMaxHTTPBodyBytes)
+	require.Equal(t, 34*1024*1024, pluginMaxHTTPBodyBytes)
 
 	largeBody := bytes.Repeat([]byte("a"), 3*1024*1024)
 	wrappedMaxConfig := append(append([]byte(`{"result":"`), bytes.Repeat([]byte("x"), 16*1024*1024)...), []byte(`"}`)...)
@@ -846,16 +846,16 @@ func TestPluginHostHTTPAllowsLargeBodyAndTransparentGzip(t *testing.T) {
 	defer srv.Close()
 
 	port := serverPortFromURL(t, srv.URL)
-	// 320 pages = 20 MiB Wasm linear memory so a 16 MiB+ wrapped config fits in status_body mode.
+	// 560 pages = 35 MiB Wasm linear memory so a 34 MiB dense-JSON config fits in status_body mode.
 	exec, mod := newSizedPluginHTTPHostTestExecution(t, pluginPermissions{
 		AllowedNetworks: []string{"127.0.0.0/8"},
 		AllowedPorts:    []int{port},
-	}, 320)
+	}, 560)
 
 	const (
 		reqPtr  = uint32(0)
 		respPtr = uint32(64 * 1024)
-		respLen = uint32(18*1024*1024 + 64)
+		respLen = uint32(34*1024*1024 + 64)
 	)
 
 	// 1. Raw >2 MiB body in status_body mode.

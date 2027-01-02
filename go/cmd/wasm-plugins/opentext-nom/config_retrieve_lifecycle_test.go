@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -177,6 +179,10 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 					if !entry.SecretsMasked {
 						t.Fatalf("entry %d secrets_masked = false, want true", i)
 					}
+					wantSum := sha256.Sum256([]byte(syntheticIOS))
+					if entry.Artifact.SHA256 != hex.EncodeToString(wantSum[:]) {
+						t.Fatalf("entry %d artifact sha256 = %q, want %x", i, entry.Artifact.SHA256, wantSum)
+					}
 				}
 			}
 		})
@@ -184,15 +190,17 @@ func TestConfigRetrieveBatchLifecycle(t *testing.T) {
 }
 
 func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
-	line := "interface GigabitEthernet0/1\n description synthetic link 192.0.2.1\n!\n"
+	// 12-byte CRLF lines expand from 12 to 14 bytes in JSON (>18.6 MiB wire bytes
+	// for a valid 16 MiB raw config, exceeding the old 18 MiB envelope cap).
+	line := "1234567890\r\n"
 	repeats := sdk.MaxNcmConfigBytes / len(line)
 	maxConfig := strings.Repeat(line, repeats) + strings.Repeat("!", sdk.MaxNcmConfigBytes-repeats*len(line))
 	if len(maxConfig) != sdk.MaxNcmConfigBytes {
 		t.Fatalf("len(maxConfig) = %d, want %d", len(maxConfig), sdk.MaxNcmConfigBytes)
 	}
 	encodedMax := []byte(`{"result":` + jsonString(maxConfig) + `}`)
-	if len(encodedMax) <= sdk.MaxNcmConfigBytes {
-		t.Fatalf("expected JSON-encoded 16 MiB config to exceed 16 MiB wire bytes, got %d", len(encodedMax))
+	if len(encodedMax) <= 18*1024*1024 || len(encodedMax) > maxStoredConfigEnvelopeBytes {
+		t.Fatalf("expected dense-CRLF JSON-encoded 16 MiB config in (18 MiB, %d], got %d", maxStoredConfigEnvelopeBytes, len(encodedMax))
 	}
 
 	dir := t.TempDir()
@@ -212,7 +220,7 @@ func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
 		},
 	}, runPlugin)
 	if err != nil {
-		t.Fatalf("16 MiB encoded retrieve: %v", err)
+		t.Fatalf("16 MiB dense-CRLF encoded retrieve: %v", err)
 	}
 	var result sdk.Result
 	if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
@@ -220,6 +228,33 @@ func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
 	}
 	if result.Status != sdk.StatusOK || len(capture.Artifacts) != 1 || capture.Artifacts[0].SizeBytes != sdk.MaxNcmConfigBytes {
 		t.Fatalf("status=%q artifacts=%#v", result.Status, capture.Artifacts)
+	}
+
+	// Verify sync also accepts the dense-CRLF 16 MiB JSON-encoded config verbatim.
+	syncCfg := []byte(`{"instance_id":"nom-test","api_url":"https://nom.example.com/api/v1/commands","max_retries":0,"action_invocation":{"action_id":"opentext-nom.config.sync","target_items":{"entity":"devices","total":1,"items":[{"uid":"sr:host01.example.com","fields":{"metadata.integration_id":"opentext-nom:v1:nom-test:device:1001"}}]}}}`)
+	syncCap, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  syncCfg,
+		ArtifactDir: t.TempDir(),
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: encodedMax}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatalf("16 MiB dense-CRLF encoded sync: %v", err)
+	}
+	var syncResult sdk.Result
+	if err := json.Unmarshal(syncCap.ResultJSON, &syncResult); err != nil {
+		t.Fatal(err)
+	}
+	if syncResult.Status != sdk.StatusOK || len(syncCap.Artifacts) != 1 || syncCap.Artifacts[0].SizeBytes != sdk.MaxNcmConfigBytes {
+		t.Fatalf("sync status=%q artifacts=%#v", syncResult.Status, syncCap.Artifacts)
 	}
 
 	// Oversized 16 MiB + 1 config must be rejected cleanly.
@@ -274,5 +309,139 @@ func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
 	}
 	if batchResult.Status != sdk.StatusCritical || batchResult.Summary != "opentext_nom_config_too_large" || len(batchCap.Artifacts) != 0 {
 		t.Fatalf("batch bound result = %#v artifacts=%d", batchResult, len(batchCap.Artifacts))
+	}
+
+	// Verify raw-text staging preserves leading whitespace and trailing CRLF byte-for-byte.
+	rawVerbatim := "  ! leading\r\nhostname raw01.example.com\r\n"
+	rawCap, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  singleCfg,
+		ArtifactDir: t.TempDir(),
+		HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			var cmd struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(req.Body, &cmd)
+			if cmd.Command == listConfigCommand {
+				return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+			}
+			return &sdk.HTTPResponse{Status: 200, Body: []byte(rawVerbatim)}, nil
+		},
+	}, runPlugin)
+	if err != nil {
+		t.Fatalf("raw verbatim retrieve: %v", err)
+	}
+	if len(rawCap.Artifacts) != 1 {
+		t.Fatalf("raw verbatim artifacts = %d, want 1", len(rawCap.Artifacts))
+	}
+	stagedRaw, err := os.ReadFile(rawCap.Artifacts[0].Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stagedRaw) != rawVerbatim {
+		t.Fatalf("staged raw bytes = %q, want verbatim %q", string(stagedRaw), rawVerbatim)
+	}
+}
+
+func TestConfigRetrieveFatalAuthAbortReturnsIncompleteBatchWithCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failCommand string
+		failDevice  string
+		statusCode  int
+		wantCode    string
+	}{
+		{
+			name:        "401 on first device list config",
+			failCommand: listConfigCommand,
+			failDevice:  "1001",
+			statusCode:  401,
+			wantCode:    "opentext_nom_auth_failed",
+		},
+		{
+			name:        "403 on first device show config",
+			failCommand: showConfigCommand,
+			failDevice:  "2001",
+			statusCode:  403,
+			wantCode:    "opentext_nom_forbidden",
+		},
+		{
+			name:        "401 on second device after first retrieved in memory",
+			failCommand: listConfigCommand,
+			failDevice:  "1002",
+			statusCode:  401,
+			wantCode:    "opentext_nom_auth_failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := []byte(`{
+				"instance_id":"nom-test",
+				"api_url":"https://nom.example.com/api/v1/commands",
+				"max_retries":0,
+				"action_invocation":{
+					"action_id":"opentext-nom.config.retrieve",
+					"input_values":{
+						"devices":[
+							{"device_id":"1001","device_uid":"sr:host01.example.com"},
+							{"device_id":"1002","device_uid":"sr:host02.example.com"},
+							{"device_id":"1003","device_uid":"sr:host03.example.com"}
+						]
+					}
+				}
+			}`)
+			capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+				ConfigJSON:  config,
+				ArtifactDir: t.TempDir(),
+				HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+					var cmd struct {
+						Command    string         `json:"command"`
+						Parameters map[string]any `json:"parameters"`
+					}
+					if err := json.Unmarshal(req.Body, &cmd); err != nil {
+						t.Fatal(err)
+					}
+					switch cmd.Command {
+					case listConfigCommand:
+						if tc.failCommand == listConfigCommand && cmd.Parameters["deviceid"] == tc.failDevice {
+							return &sdk.HTTPResponse{Status: tc.statusCode}, nil
+						}
+						return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+					case showConfigCommand:
+						if tc.failCommand == showConfigCommand && cmd.Parameters["id"] == tc.failDevice {
+							return &sdk.HTTPResponse{Status: tc.statusCode}, nil
+						}
+						return &sdk.HTTPResponse{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticIOS) + `}`)}, nil
+					default:
+						t.Fatalf("unexpected command %q", cmd.Command)
+						return nil, nil
+					}
+				},
+			}, runPlugin)
+			if err != nil {
+				t.Fatalf("RunLocalHost: %v", err)
+			}
+			if len(capture.Artifacts) != 0 {
+				t.Fatalf("committed artifacts = %d, want 0 (no staging before retrieval succeeds)", len(capture.Artifacts))
+			}
+
+			var result sdk.Result
+			if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != sdk.StatusCritical || result.Summary != tc.wantCode {
+				t.Fatalf("status=%q summary=%q, want CRITICAL / %q", result.Status, result.Summary, tc.wantCode)
+			}
+			var batch sdk.NcmConfigBatch
+			if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
+				t.Fatal(err)
+			}
+			wantCov := sdk.NcmConfigCoverage{
+				TargetsDelivered: 3,
+				TargetsFailed:    1,
+				TargetsSkipped:   2,
+			}
+			if batch.Schema != sdk.NcmConfigBatchSchemaV1 || batch.Complete || len(batch.Entries) != 0 || batch.Coverage == nil || *batch.Coverage != wantCov {
+				t.Fatalf("batch=%#v coverage=%#v, want incomplete with 0 entries and %#v", batch, batch.Coverage, wantCov)
+			}
+		})
 	}
 }

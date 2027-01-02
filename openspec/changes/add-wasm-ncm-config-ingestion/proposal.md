@@ -22,7 +22,7 @@ Today, ServiceRadar already has the secure artifact-staging path (`artifact-stag
   - Migrate `opentext-nom.config.retrieve` onto the new Go SDK `StageNetworkConfig` / `NetworkConfigBatch` helper (chunked streaming, supporting >2 MiB configs).
   - Add `startup` config retrieval alongside `running` (`config_kinds`, default `["running"]`), canonical `vendor_syntax` mapping from OpenText NA driver/vendor/OS fields, `retrieved_at` (`createDate`), and `external_revision_id` (`deviceDataID`).
   - Make `mask_secrets` configurable (`default: true` keeping `-mask` for read-only compliance posture; opt-in `false` omitting `-mask` for verbatim cut-over backups, always setting `secrets_masked` accurately so Core enforces the restore guard).
-  - Add bounded scheduled incremental sync (`opentext-nom.config.sync` via `producer-schedule:v1` + `get_target_page`) using per-device `list config` revision watermarks (`deviceDataID` / `createDate`) so 100k-device fleets sync only changed configs within `max_targets` and `run_budget_seconds`.
+  - Add bounded scheduled incremental sync (`opentext-nom.config.sync` via `producer-schedule:v1` + `get_target_page`) using [per-kind capture watermarks](../../../go/cmd/wasm-plugins/opentext-nom/docs/configuration.md#sync-an-srql-selection) so large fleets can skip redundant downloads within `max_targets` and `run_budget_seconds`.
 
 ## Impact
 - Affected specs:
