@@ -200,6 +200,7 @@ go_test(
     ],
     deps = [
         "//proto/metric/v1:metricpb",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_tetratelabs_wazero//:wazero",
         "@com_github_tetratelabs_wazero//api",
         "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
