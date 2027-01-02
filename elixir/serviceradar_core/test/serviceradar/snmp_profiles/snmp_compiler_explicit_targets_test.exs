@@ -586,5 +586,71 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerExplicitTargetsTest do
       uptime_entries = Enum.filter(compiled["oids"], &(&1["oid"] == ".1.3.6.1.2.1.1.3.0"))
       assert [%{"scale" => 2.0}] = uptime_entries
     end
+
+    @tag :integration
+    test "merges template OIDs into explicit targets when target_query returns no matching host",
+         %{actor: actor, agent_id: agent_id, gateway_id: gateway_id} do
+      profile =
+        create_gateway_profile(gateway_id, actor, %{
+          name: "Explicit No Query Match #{gateway_id}",
+          agent_ids: [agent_id],
+          target_query: nil,
+          oid_template_ids: BuiltinTemplates.default_profile_template_ids(),
+          community: "profile-community"
+        })
+
+      host = ServiceRadar.TestSupport.unique_device_ip()
+
+      target =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            snmp_profile_id: profile.id,
+            name: "UnmatchedHost #{gateway_id}",
+            host: host,
+            port: 161,
+            version: :v2c,
+            community: "explicit-community"
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      SNMPOIDConfig
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          snmp_target_id: target.id,
+          oid: ".1.3.6.1.2.1.31.1.1.1.6.29",
+          name: "ifHCInOctets::ifindex:29",
+          data_type: :counter,
+          scale: 1.0,
+          delta: true
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      assert {:ok, %{"targets" => [compiled]}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      assert compiled["id"] == target.id
+      assert compiled["host"] == host
+      assert compiled["community"] == "explicit-community"
+
+      oids = Enum.map(compiled["oids"], & &1["oid"])
+      assert oids == Enum.uniq(oids)
+
+      assert ".1.3.6.1.2.1.31.1.1.1.6.29" in oids
+      assert ".1.3.6.1.2.1.31.1.1.1.7.29" in oids
+      assert ".1.3.6.1.2.1.1.3.0" in oids
+
+      refute ".1.3.6.1.2.1.31.1.1.1.6" in oids
+      refute ".1.3.6.1.2.1.31.1.1.1.7" in oids
+
+      assert ".1.3.6.1.2.1.31.1.1.1.10" in oids
+      assert ".1.3.6.1.2.1.2.2.1.8" in oids
+    end
   end
 end
