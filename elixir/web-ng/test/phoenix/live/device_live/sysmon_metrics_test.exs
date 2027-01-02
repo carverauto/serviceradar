@@ -580,6 +580,162 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetricsTest do
     assert unix_list == Enum.sort(unix_list)
   end
 
+  test "process metrics decode StarRocks JSON-string tags and preserve CNPG map parity" do
+    previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
+    older_ts = "2027-01-02T00:00:00Z"
+    latest_ts = "2027-01-02T00:01:00Z"
+
+    worker_tags_json =
+      Jason.encode!(%{
+        "pid" => "42",
+        "name" => "worker",
+        "status" => "sleep",
+        "start_time" => "2027-01-01T12:00:00Z"
+      })
+
+    mixed_cpu_tags_json =
+      Jason.encode!(%{
+        "pid" => "77",
+        "name" => "mixed-proc",
+        "status" => "run"
+      })
+
+    Application.put_env(:serviceradar_web_ng, :sysmon_metrics_test_responder, fn query, _opts ->
+      cond do
+        String.contains?(query, ~s|metric_name:"process.cpu_usage"|) ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "timestamp" => older_ts,
+                 "value" => 12.5,
+                 "tags" => worker_tags_json
+               },
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 31.0,
+                 "tags" => worker_tags_json
+               },
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 18.0,
+                 "tags" => mixed_cpu_tags_json
+               },
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 4.5,
+                 "tags" => %{"pid" => 99, "name" => "helper", "status" => "sleep"}
+               }
+             ],
+             "pagination" => %{}
+           }}
+
+        String.contains?(query, ~s|metric_name:"process.memory_usage"|) ->
+          {:ok,
+           %{
+             "results" => [
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 2_097_152,
+                 "tags" => worker_tags_json
+               },
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 1_048_576,
+                 "tags" => %{"pid" => 77, "name" => "mixed-proc", "status" => "run"}
+               },
+               %{
+                 "timestamp" => latest_ts,
+                 "value" => 524_288,
+                 "tags" => %{"pid" => 99, "name" => "helper", "status" => "sleep"}
+               }
+             ],
+             "pagination" => %{}
+           }}
+
+        true ->
+          {:ok, %{"results" => [], "pagination" => %{}}}
+      end
+    end)
+
+    on_exit(fn ->
+      restore_env(:sysmon_metrics_test_responder, previous_responder)
+    end)
+
+    rows =
+      SysmonMetrics.load_process_metrics(
+        RecordingSRQLStub,
+        [~s|device_id:"sysmon-process-starrocks-test"|],
+        :scope
+      )
+
+    assert [worker, mixed, helper] = rows
+
+    assert worker["name"] == "worker"
+    assert worker["pid"] == "42"
+    assert worker["status"] == "sleep"
+    assert worker["start_time"] == "2027-01-01T12:00:00Z"
+    assert parse_number(worker["cpu_usage"]) == 31.0
+    assert worker["memory_usage"] == 2_097_152
+    assert Enum.map(worker["_cpu_sparkline"], &elem(&1, 1)) == [12.5, 31.0]
+
+    assert mixed["name"] == "mixed-proc"
+    assert mixed["pid"] == "77"
+    assert parse_number(mixed["cpu_usage"]) == 18.0
+    assert mixed["memory_usage"] == 1_048_576
+
+    assert helper["name"] == "helper"
+    assert helper["pid"] == 99
+    assert parse_number(helper["cpu_usage"]) == 4.5
+    assert helper["memory_usage"] == 524_288
+  end
+
+  test "process metrics ignore invalid, non-object, and malformed-pid tags without raising" do
+    previous_responder = Application.get_env(:serviceradar_web_ng, :sysmon_metrics_test_responder)
+    ts = "2027-01-02T00:01:00Z"
+
+    Application.put_env(:serviceradar_web_ng, :sysmon_metrics_test_responder, fn query, _opts ->
+      cond do
+        String.contains?(query, ~s|metric_name:"process.cpu_usage"|) ->
+          {:ok,
+           %{
+             "results" => [
+               %{"timestamp" => ts, "value" => 1.0, "tags" => "{not valid json"},
+               %{"timestamp" => ts, "value" => 2.0, "tags" => ~s|["not","an","object"]|},
+               %{"timestamp" => ts, "value" => 3.0, "tags" => "42"},
+               %{"timestamp" => ts, "value" => 4.0, "tags" => ""},
+               %{"timestamp" => ts, "value" => 5.0, "tags" => ~s|{"pid":"   ","name":"blank-pid"}|},
+               %{"timestamp" => ts, "value" => 6.0, "tags" => ~s|{"pid":{},"name":"map-pid"}|},
+               %{"timestamp" => ts, "value" => 7.0, "tags" => nil},
+               %{
+                 "timestamp" => ts,
+                 "value" => 8.0,
+                 "tags" => ~s|{"pid":"42","name":"worker","status":"sleep"}|
+               }
+             ],
+             "pagination" => %{}
+           }}
+
+        String.contains?(query, ~s|metric_name:"process.memory_usage"|) ->
+          {:ok, %{"results" => [], "pagination" => %{}}}
+
+        true ->
+          {:ok, %{"results" => [], "pagination" => %{}}}
+      end
+    end)
+
+    on_exit(fn ->
+      restore_env(:sysmon_metrics_test_responder, previous_responder)
+    end)
+
+    assert [%{"pid" => "42", "name" => "worker", "status" => "sleep"}] =
+             SysmonMetrics.load_process_metrics(
+               RecordingSRQLStub,
+               [~s|device_id:"sysmon-process-invalid-tags-test"|],
+               :scope
+             )
+  end
+
   test "core markers stay on the matching chart and host markers stay on the overview" do
     cpu = cpu_section()
 
