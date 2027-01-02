@@ -236,6 +236,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
             can_view_l2={RBAC.can?(@current_scope, "devices.view")}
             can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
+            configs_tab_visible={RBAC.can?(@current_scope, "ncm.configs.view")}
           />
 
           <div :if={@active_tab == "details"}>

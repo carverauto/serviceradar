@@ -55,6 +55,10 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
      |> assign(:captures, [])
      |> stream(:stanzas, [])
      |> assign(:selected_revision, nil)
+     |> assign(:gnmi_capabilities, nil)
+     |> assign(:script_preview, nil)
+     |> assign(:diagnostic_preview, nil)
+     |> assign(:preview_variables_json, "{}")
      |> assign(:diff_result, nil)
      |> assign(:diff_mode, "unified")
      |> assign(:search_results, [])
@@ -141,8 +145,87 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
 
   def handle_event("run_diff", %{"diff" => params}, socket), do: Events.handle_diff(params, socket)
 
-  def handle_event("set_diff_mode", %{"mode" => mode}, socket) when mode in ["unified", "side_by_side"],
-    do: {:noreply, assign(socket, :diff_mode, mode)}
+  def handle_event("set_diff_mode", %{"mode" => mode}, socket) when mode in ["unified", "side_by_side", "semantic"] do
+    socket = assign(socket, :diff_mode, mode)
+    params = socket.assigns.diff_form.params || %{}
+
+    if is_binary(params["from"]) and params["from"] != "" and is_binary(params["to"]) and params["to"] != "" do
+      Events.handle_diff(params, socket)
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("update_preview_variables", %{"preview" => %{"variables_json" => raw}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:preview_variables_json, raw || "{}")
+     |> assign(:script_preview, nil)
+     |> assign(:diagnostic_preview, nil)}
+  end
+
+  def handle_event("update_preview_variables", %{"launch_script" => %{"variables_json" => raw}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:preview_variables_json, raw || "{}")
+     |> assign(:script_preview, nil)}
+  end
+
+  def handle_event("update_preview_variables", %{"launch_diagnostic" => %{"variables_json" => raw}}, socket) do
+    {:noreply,
+     socket
+     |> assign(:preview_variables_json, raw || "{}")
+     |> assign(:diagnostic_preview, nil)}
+  end
+
+  def handle_event("preview_script", %{"id" => id} = params, socket), do: Events.handle_preview_script(id, params, socket)
+
+  def handle_event("preview_diagnostic", %{"id" => id} = params, socket),
+    do: Events.handle_preview_diagnostic(id, params, socket)
+
+  def handle_event("probe_capabilities", %{"device_uid" => device_uid}, socket),
+    do: Events.handle_probe_capabilities(device_uid, socket)
+
+  def handle_event("toggle_gnmi_write", %{"device_uid" => device_uid, "enabled" => enabled}, socket),
+    do: Events.handle_toggle_gnmi_write(device_uid, enabled, socket)
+
+  def handle_event("add_gnmi_op", _params, socket),
+    do: {:noreply, assign(socket, :gnmi_op_rows, socket.assigns.gnmi_op_rows ++ [Forms.default_gnmi_op_row()])}
+
+  def handle_event("remove_gnmi_op", %{"index" => idx_str}, socket) do
+    idx = Forms.parse_int(idx_str, -1)
+    rows = if idx >= 0, do: List.delete_at(socket.assigns.gnmi_op_rows, idx), else: socket.assigns.gnmi_op_rows
+    {:noreply, assign(socket, :gnmi_op_rows, rows)}
+  end
+
+  def handle_event("sync_script_form", %{"script" => params}, socket) do
+    rows =
+      case params["gnmi_ops"] do
+        raw when is_map(raw) -> Forms.extract_indexed_rows(raw)
+        _ -> socket.assigns.gnmi_op_rows
+      end
+
+    {:noreply, socket |> assign(:script_form, to_form(params, as: :script)) |> assign(:gnmi_op_rows, rows)}
+  end
+
+  def handle_event("add_gnmi_diag_path", _params, socket),
+    do: {:noreply, assign(socket, :gnmi_diag_paths, socket.assigns.gnmi_diag_paths ++ ["/system/config"])}
+
+  def handle_event("remove_gnmi_diag_path", %{"index" => idx_str}, socket) do
+    idx = Forms.parse_int(idx_str, -1)
+    paths = if idx >= 0, do: List.delete_at(socket.assigns.gnmi_diag_paths, idx), else: socket.assigns.gnmi_diag_paths
+    {:noreply, assign(socket, :gnmi_diag_paths, paths)}
+  end
+
+  def handle_event("sync_diagnostic_form", %{"diagnostic" => params}, socket) do
+    paths =
+      case params["gnmi_path_rows"] do
+        raw when is_map(raw) -> Forms.extract_indexed_rows(raw)
+        _ -> socket.assigns.gnmi_diag_paths
+      end
+
+    {:noreply, socket |> assign(:diagnostic_form, to_form(params, as: :diagnostic)) |> assign(:gnmi_diag_paths, paths)}
+  end
 
   def handle_event("backup_now", %{"device_uid" => device_uid}, socket), do: Events.handle_backup_now(device_uid, socket)
 
@@ -285,6 +368,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               selected_revision={@selected_revision}
               stanzas={@streams.stanzas}
               can_restore={@can_restore}
+              can_run_diag={@can_run_diag}
+              device_uid={@device_uid}
+              capabilities={@gnmi_capabilities}
             />
           <% "changes" -> %>
             <BackupsComponents.changes_panel captures={@captures} />
@@ -308,6 +394,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               can_exec_script={@can_exec_script}
               script_form={@script_form}
               launch_script_form={@launch_script_form}
+              script_preview={@script_preview}
+              preview_variables_json={@preview_variables_json}
+              gnmi_op_rows={@gnmi_op_rows}
             />
           <% "diagnostics" -> %>
             <ScriptsComponents.diagnostics_panel
@@ -317,6 +406,9 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               can_run_diag={@can_run_diag}
               diagnostic_form={@diagnostic_form}
               launch_diagnostic_form={@launch_diagnostic_form}
+              diagnostic_preview={@diagnostic_preview}
+              preview_variables_json={@preview_variables_json}
+              gnmi_diag_paths={@gnmi_diag_paths}
             />
           <% "executions" -> %>
             <ExecutionsComponents.executions_panel

@@ -17,16 +17,13 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/chasm/go/chasm"
 	pb "github.com/google/chasm/go/proto/chasm/v1"
@@ -39,6 +36,8 @@ var (
 )
 
 const (
+	transportTelnet      = "telnet"
+	configKindRunning    = "running"
 	operationBackup      = "backup"
 	maxTraceRawScanBytes = 64 * 1024
 )
@@ -47,6 +46,9 @@ type commandRequest struct {
 	SealedSecrets      *sealedSecretsEnvelope `json:"sealed_secrets"`
 	Variables          map[string]string      `json:"variables"`
 	SecretVariables    map[string]string      `json:"secret_variables"`
+	GNMIOperations     []gnmiOperation        `json:"gnmi_operations,omitempty"`
+	GNMIPaths          []string               `json:"gnmi_paths,omitempty"`
+	GNMIScopePaths     []gnmiScopePathInput   `json:"gnmi_scope_paths,omitempty"`
 	ReturnID           string                 `json:"return_id"`
 	Operation          string                 `json:"operation"`
 	DeviceUID          string                 `json:"device_uid"`
@@ -59,12 +61,19 @@ type commandRequest struct {
 	FSMJSON            string                 `json:"fsm_json"`
 	RestoreBodyGzipB64 string                 `json:"restore_body_gzip_b64"`
 	RestoreBodySHA256  string                 `json:"restore_body_sha256"`
-	// Plaintext credential fields are rejected on wire payloads so secrets
-	// never travel unencrypted through ADDON_RETURNS.
+	GNMIEncoding       string                 `json:"gnmi_encoding,omitempty"`
+	GNMIOrigin         string                 `json:"gnmi_origin,omitempty"`
+	GNMIDataType       string                 `json:"gnmi_data_type,omitempty"`
+	GNMITLSMode        string                 `json:"gnmi_tls_mode,omitempty"`
+	GNMIServerName     string                 `json:"gnmi_server_name,omitempty"`
+	// Plaintext credential fields are rejected on wire payloads.
 	Username       string `json:"username"`
 	Password       string `json:"password"`
 	PrivateKeyPEM  string `json:"private_key_pem"`
 	EnablePassword string `json:"enable_password"`
+	ClientCertPEM  string `json:"client_cert_pem,omitempty"`
+	ClientKeyPEM   string `json:"client_key_pem,omitempty"`
+	CACertPEM      string `json:"ca_cert_pem,omitempty"`
 	ExpiresAtUnix  int64  `json:"expires_at_unix,omitempty"`
 	Port           int    `json:"port"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
@@ -72,23 +81,34 @@ type commandRequest struct {
 
 type resolvedSecrets struct {
 	SecretVariables map[string]string
+	GNMIOperations  []gnmiOperation
 	Username        string
 	Password        string
 	PrivateKeyPEM   string
 	EnablePassword  string
+	ClientCertPEM   string
+	ClientKeyPEM    string
+	CACertPEM       string
 }
 
 type executionResult struct {
-	ReturnID      string `json:"return_id"`
-	Operation     string `json:"operation"`
-	DeviceUID     string `json:"device_uid"`
-	ConfigKind    string `json:"config_kind"`
-	VendorSyntax  string `json:"vendor_syntax"`
-	Status        string `json:"status"`
-	Error         string `json:"error,omitempty"`
-	HostKeySHA256 string `json:"host_key_sha256,omitempty"`
-	Body          string `json:"body,omitempty"`
-	TraceRedacted string `json:"trace_redacted,omitempty"`
+	YANGModels         []yangModelInfo `json:"yang_models,omitempty"`
+	SupportedEncodings []string        `json:"supported_encodings,omitempty"`
+	ScopePaths         []gnmiScopePath `json:"scope_paths,omitempty"`
+	ReturnID           string          `json:"return_id"`
+	Operation          string          `json:"operation"`
+	DeviceUID          string          `json:"device_uid"`
+	ConfigKind         string          `json:"config_kind"`
+	VendorSyntax       string          `json:"vendor_syntax"`
+	Status             string          `json:"status"`
+	Error              string          `json:"error,omitempty"`
+	HostKeySHA256      string          `json:"host_key_sha256,omitempty"`
+	Body               string          `json:"body,omitempty"`
+	TraceRedacted      string          `json:"trace_redacted,omitempty"`
+	TransportUsed      string          `json:"transport_used,omitempty"`
+	ConfigFormat       string          `json:"config_format,omitempty"`
+	GNMIVersion        string          `json:"gnmi_version,omitempty"`
+	CapabilitiesJSON   string          `json:"capabilities_json,omitempty"`
 }
 
 type executor struct {
@@ -106,7 +126,8 @@ func newExecutor(dial dialerFunc) *executor {
 
 func validateOperation(op string) bool {
 	switch op {
-	case operationBackup, "diagnostic", "script", "rollback":
+	case operationBackup, "diagnostic", "script", "rollback",
+		operationGNMICapabilities, operationGNMIGet, operationGNMISet:
 		return true
 	default:
 		return false
@@ -114,7 +135,9 @@ func validateOperation(op string) bool {
 }
 
 func (req commandRequest) hasPlaintextSecrets() bool {
-	return req.Password != "" || req.PrivateKeyPEM != "" || req.EnablePassword != "" || len(req.SecretVariables) > 0 || req.Username != ""
+	return req.Password != "" || req.PrivateKeyPEM != "" || req.EnablePassword != "" || len(req.SecretVariables) > 0 ||
+		req.Username != "" || req.ClientCertPEM != "" || req.ClientKeyPEM != "" || req.CACertPEM != "" ||
+		len(req.GNMIOperations) > 0
 }
 
 func failedExecutionResult(req commandRequest, errMsg, hostKey, trace string) executionResult {
@@ -149,19 +172,25 @@ func (req *commandRequest) validateAndSetDefaults() string {
 		return fmt.Sprintf("unsupported_operation: %s", req.Operation)
 	}
 
+	if isGNMIOperation(req.Operation) {
+		return req.validateAndSetGNMIDefaults()
+	}
 	if req.Transport == "" {
 		req.Transport = "ssh"
 	}
-	if req.Transport != "ssh" {
+	if req.Transport != "ssh" && req.Transport != transportTelnet {
 		return fmt.Sprintf("unsupported_transport: %s", req.Transport)
 	}
 	if req.Port <= 0 {
-		req.Port = 22
+		if req.Transport == transportTelnet {
+			req.Port = 23
+		} else {
+			req.Port = 22
+		}
 	}
 	if req.ConfigKind == "" {
-		req.ConfigKind = "running"
+		req.ConfigKind = configKindRunning
 	}
-
 	return ""
 }
 
@@ -195,6 +224,14 @@ func (e *executor) runReturn(
 		return failedExecutionResult(req, reason, "", "")
 	}
 
+	if isGNMIOperation(req.Operation) {
+		return e.runGNMIReturn(parent, req, cfg)
+	}
+
+	return e.runCLIReturn(parent, req, cfg, verify)
+}
+
+func (e *executor) runCLIReturn(parent context.Context, req commandRequest, cfg ncmConfig, verify hostKeyVerifier) executionResult {
 	profile, err := e.lookupVendorProfile(req.VendorSyntax)
 	if err != nil {
 		return failedExecutionResult(req, err.Error(), "", "")
@@ -328,6 +365,8 @@ func (e *executor) runReturn(
 		HostKeySHA256: conn.hostKeySHA256,
 		Body:          body,
 		TraceRedacted: trace,
+		TransportUsed: req.Transport,
+		ConfigFormat:  "cli_text",
 	}
 }
 
@@ -417,63 +456,4 @@ func attachCredentialVars(vars map[string]*chasm.Variable, creds resolvedSecrets
 	for k, v := range creds.SecretVariables {
 		vars[k] = &chasm.Variable{Name: k, Value: v, Secret: true}
 	}
-}
-
-func redactTrace(trace string, creds resolvedSecrets) string {
-	maxSecret := max(len(creds.Username), len(creds.Password), len(creds.PrivateKeyPEM), len(creds.EnablePassword))
-	for _, s := range creds.SecretVariables {
-		if len(s) > maxSecret {
-			maxSecret = len(s)
-		}
-	}
-	window := maxTraceRawScanBytes + maxSecret
-	if len(trace) > window {
-		start := len(trace) - window
-		for start < len(trace) && !utf8.RuneStart(trace[start]) {
-			start++
-		}
-		trace = trace[start:]
-	}
-	return redactAllSecrets(trace, creds)
-}
-
-func redactAllSecrets(text string, creds resolvedSecrets) string {
-	if text == "" {
-		return text
-	}
-	secrets := make([]string, 0, 4+len(creds.SecretVariables))
-	if creds.Username != "" {
-		secrets = append(secrets, creds.Username)
-	}
-	if creds.Password != "" {
-		secrets = append(secrets, creds.Password)
-	}
-	if creds.PrivateKeyPEM != "" {
-		secrets = append(secrets, creds.PrivateKeyPEM)
-	}
-	if creds.EnablePassword != "" {
-		secrets = append(secrets, creds.EnablePassword)
-	}
-	for _, s := range creds.SecretVariables {
-		if s != "" {
-			secrets = append(secrets, s)
-		}
-	}
-	if len(secrets) == 0 {
-		return text
-	}
-	if len(secrets) == 1 {
-		return strings.ReplaceAll(text, secrets[0], chasm.RedactionString)
-	}
-	slices.SortFunc(secrets, func(a, b string) int {
-		if d := cmp.Compare(len(b), len(a)); d != 0 {
-			return d
-		}
-		return cmp.Compare(a, b)
-	})
-	pairs := make([]string, 0, len(secrets)*2)
-	for _, s := range secrets {
-		pairs = append(pairs, s, chasm.RedactionString)
-	}
-	return strings.NewReplacer(pairs...).Replace(text)
 }

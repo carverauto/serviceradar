@@ -9,13 +9,17 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
   alias ServiceRadar.NetworkConfig.ChasmCompiler
   alias ServiceRadar.NetworkConfig.CompliancePack
   alias ServiceRadar.NetworkConfig.ComplianceResult
+  alias ServiceRadar.NetworkConfig.GnmiPath
   alias ServiceRadar.NetworkConfig.Native
   alias ServiceRadar.NetworkConfig.Revision
+  alias ServiceRadar.NetworkConfig.Stanza
 
   @valid_scopes ~w(full stanza)
   @valid_requirements ~w(required forbidden)
   @valid_modes ~w(all any none)
-  @valid_match_kinds ~w(whole_line literal regex)
+  @cli_match_kinds ~w(whole_line literal regex)
+  @yang_match_kinds ~w(yang_path_exists yang_path_absent yang_path_equals yang_path_regex yang_path_cidr)
+  @valid_match_kinds @cli_match_kinds ++ @yang_match_kinds
 
   @spec evaluate(String.t(), [map()], [map()]) :: {:ok, map()} | {:error, String.t()}
   def evaluate(body, stanzas, rules)
@@ -77,16 +81,10 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     with {:ok, packs} <- load_enabled_packs(actor),
          {:ok, existing_results} <- ComplianceResult.list_for_revision(revision.id, actor: actor) do
       existing_by_pack = Map.new(existing_results, &{&1.pack_id, &1})
-      rev_vendor = ChasmCompiler.normalize_vendor(revision.vendor_syntax)
-
-      applicable =
-        Enum.filter(packs, fn pack ->
-          normalized = ChasmCompiler.normalize_vendor_list(pack.vendor_syntaxes || [])
-          normalized == [] or rev_vendor in normalized
-        end)
+      applicable = applicable_packs_for_revision(packs, revision, stanzas)
 
       applicable
-      |> Enum.reduce_while({:ok, []}, fn pack, {:ok, acc} ->
+      |> Enum.reduce_while({:ok, []}, fn {pack, rules}, {:ok, acc} ->
         evaluated_at =
           case Map.get(existing_by_pack, pack.id) do
             %{evaluated_at: prev} when not is_nil(prev) ->
@@ -96,7 +94,7 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
               now
           end
 
-        with {:ok, eval} <- evaluate(revision.body, stanzas, pack.rules),
+        with {:ok, eval} <- evaluate(revision.body, stanzas, rules),
              {:ok, result} <-
                ComplianceResult.record(
                  %{
@@ -125,219 +123,164 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     end
   end
 
+  @doc """
+  Return only the compliance results for `revision_id` that belong to currently
+  enabled packs applicable to that revision (excluding stale results from
+  disabled or no-longer-applicable packs on reused revisions).
+  """
+  @spec current_results_for_revision(String.t(), keyword()) ::
+          {:ok, [ComplianceResult.t()]} | {:error, term()}
+  def current_results_for_revision(revision_id, opts \\ []) when is_binary(revision_id) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_compliance))
+
+    with {:ok, %Revision{} = revision} <- Revision.get_by_id(revision_id, actor: actor),
+         {:ok, packs} <- load_enabled_packs(actor),
+         {:ok, stanzas} <- load_stanzas_if_scoped(revision, actor),
+         {:ok, results} <- ComplianceResult.list_for_revision(revision.id, actor: actor) do
+      applicable_pack_ids =
+        packs
+        |> applicable_packs_for_revision(revision, stanzas)
+        |> MapSet.new(fn {pack, _rules} -> pack.id end)
+
+      {:ok, Enum.filter(results, &MapSet.member?(applicable_pack_ids, &1.pack_id))}
+    end
+  end
+
+  defp load_stanzas_if_scoped(%Revision{config_kind: :scoped_gnmi, id: rev_id}, actor) do
+    Stanza.list_by_revision(rev_id, actor: actor)
+  end
+
+  defp load_stanzas_if_scoped(_revision, _actor), do: {:ok, []}
+
+  defp applicable_packs_for_revision(packs, %Revision{} = revision, stanzas) do
+    rev_vendor = ChasmCompiler.normalize_vendor(revision.vendor_syntax)
+
+    Enum.flat_map(packs, fn pack ->
+      normalized = ChasmCompiler.normalize_vendor_list(pack.vendor_syntaxes || [])
+
+      if normalized == [] or rev_vendor in normalized do
+        case applicable_rules_for_revision(pack.rules || [], revision, stanzas) do
+          [] -> []
+          rules -> [{pack, rules}]
+        end
+      else
+        []
+      end
+    end)
+  end
+
+  @doc "Filter pack rules applicable to `revision`'s `config_format` and captured `scope_paths`."
+  @spec applicable_rules_for_revision([map()], Revision.t(), [map()]) :: [map()]
+  def applicable_rules_for_revision(rules, %Revision{} = revision, stanzas \\ [])
+      when is_list(rules) do
+    fmt = revision.config_format || "cli_text"
+
+    cond do
+      fmt == "cli_text" ->
+        Enum.reject(rules, &(get_field(&1, "match_kind", "") in @yang_match_kinds))
+
+      fmt in ["yang_json_ietf", "yang_json"] ->
+        yang_rules = Enum.filter(rules, &(get_field(&1, "match_kind", "") in @yang_match_kinds))
+        filter_yang_rules_by_scope(yang_rules, revision, stanzas)
+
+      true ->
+        []
+    end
+  end
+
+  defp filter_yang_rules_by_scope(
+         rules,
+         %Revision{config_kind: :scoped_gnmi, scope_paths: scopes},
+         stanzas
+       )
+       when is_list(scopes) and scopes != [] do
+    parsed_scopes =
+      Enum.flat_map(scopes, fn s ->
+        {origin, p} =
+          if is_map(s),
+            do:
+              {Map.get(s, "origin") || Map.get(s, :origin),
+               Map.get(s, "path") || Map.get(s, :path)},
+            else: {nil, s}
+
+        case GnmiPath.parse_path_segments(p) do
+          {:ok, segs} -> [{origin, segs}]
+          _ -> []
+        end
+      end)
+
+    if parsed_scopes == [] or Enum.any?(parsed_scopes, &(elem(&1, 1) == [])) do
+      rules
+    else
+      Enum.flat_map(rules, &scope_yang_rule(&1, parsed_scopes, stanzas))
+    end
+  end
+
+  defp filter_yang_rules_by_scope(rules, _revision, _stanzas), do: rules
+
+  defp scope_yang_rule(rule, parsed_scopes, stanzas) do
+    {rule_origin, rel} = split_optional_origin(get_field(rule, "yang_path", ""))
+
+    if get_field(rule, "scope", "full") == "stanza" do
+      kind = get_field(rule, "stanza_kind", nil)
+
+      covered_paths =
+        (stanzas || [])
+        |> Enum.filter(fn s ->
+          get_field(s, "stanza_kind", nil) == kind and is_binary(get_field(s, "yang_path", nil))
+        end)
+        |> Enum.flat_map(fn stanza ->
+          yp = get_field(stanza, "yang_path", "")
+          {stanza_origin, stanza_rel} = split_optional_origin(yp)
+          effective_origin = rule_origin || stanza_origin
+
+          with {:ok, joined} <- GnmiPath.join_paths(stanza_rel, rel),
+               {:ok, joined_segs} <- GnmiPath.parse_path_segments(joined),
+               true <- scope_matches_segments?(parsed_scopes, effective_origin, joined_segs) do
+            [yp]
+          else
+            _ -> []
+          end
+        end)
+        |> Enum.uniq()
+
+      if covered_paths == [], do: [], else: [Map.put(rule, "target_stanza_paths", covered_paths)]
+    else
+      case GnmiPath.parse_path_segments(rel) do
+        {:ok, r_segs} ->
+          if scope_matches_segments?(parsed_scopes, rule_origin, r_segs), do: [rule], else: []
+
+        _ ->
+          []
+      end
+    end
+  end
+
+  defp scope_matches_segments?(parsed_scopes, req_origin, target_segs) do
+    Enum.any?(parsed_scopes, fn {scope_origin, scope_segs} ->
+      origin_ok? =
+        is_nil(req_origin) or is_nil(scope_origin) or
+          String.downcase(req_origin) == String.downcase(scope_origin)
+
+      origin_ok? and GnmiPath.segments_prefix_match?(scope_segs, target_segs)
+    end)
+  end
+
+  defp split_optional_origin(path) when is_binary(path) do
+    trimmed = String.trim(path)
+
+    case String.split(trimmed, ":/", parts: 2) do
+      ["", rest] -> {"", "/" <> rest}
+      [origin, rest] when origin != "" -> {origin, "/" <> rest}
+      _ -> {nil, trimmed}
+    end
+  end
+
+  defp split_optional_origin(_), do: {nil, ""}
+
   @doc "Built-in baseline hardening policy packs."
   @spec builtin_packs() :: [map()]
-  def builtin_packs do
-    [
-      %{
-        name: "cisco-eos-mgmt-hardening",
-        description:
-          "Baseline management-plane hardening for Cisco IOS/IOS-XE, NX-OS, IOS-XR, and Arista EOS.",
-        vendor_syntaxes: ["cisco_ios", "cisco_nxos", "cisco_iosxr", "arista_eos"],
-        builtin: true,
-        enabled: true,
-        rules: [
-          %{
-            "id" => "mgmt-no-http-server",
-            "title" => "Disable plain HTTP management server",
-            "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "required",
-            "mode" => "all",
-            "match_kind" => "whole_line",
-            "patterns" => ["no ip http server"],
-            "remediation" => "Apply 'no ip http server' in global configuration."
-          },
-          %{
-            "id" => "mgmt-forbid-http-server",
-            "title" => "Forbid enabled HTTP management server",
-            "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "whole_line",
-            "patterns" => ["ip http server"],
-            "remediation" => "Remove 'ip http server' and restrict access to HTTPS/SSH."
-          },
-          %{
-            "id" => "mgmt-ntp-configured",
-            "title" => "Require NTP server configuration",
-            "severity" => "medium",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "required",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => ["^\\s*ntp\\s+server\\s+\\S+"],
-            "remediation" => "Configure at least one authenticated NTP server."
-          },
-          %{
-            "id" => "mgmt-syslog-configured",
-            "title" => "Require remote syslog host",
-            "severity" => "medium",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "required",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => [
-              "^\\s*logging\\s+(?:host\\s+(?:vrf\\s+\\S+\\s+)?\\S+|(?:\\d{1,3}\\.){3}\\d{1,3}\\b|[0-9a-fA-F:]+:[0-9a-fA-F:]+)"
-            ],
-            "remediation" => "Configure remote syslog forwarding."
-          },
-          %{
-            "id" => "mgmt-aaa-new-model",
-            "title" => "Require AAA new-model authentication",
-            "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "required",
-            "mode" => "all",
-            "match_kind" => "whole_line",
-            "patterns" => ["aaa new-model"],
-            "remediation" =>
-              "Enable 'aaa new-model' for centralized authentication and authorization."
-          },
-          %{
-            "id" => "mgmt-password-encryption",
-            "title" => "Require service password-encryption",
-            "severity" => "medium",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "required",
-            "mode" => "all",
-            "match_kind" => "whole_line",
-            "patterns" => ["service password-encryption"],
-            "remediation" =>
-              "Enable 'service password-encryption' so local secrets are not stored in cleartext."
-          },
-          %{
-            "id" => "mgmt-forbid-default-snmp-community",
-            "title" => "Forbid default SNMP community strings",
-            "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => ["^\\s*snmp-server\\s+community\\s+(?:public|private)\\b"],
-            "remediation" =>
-              "Remove default 'public'/'private' SNMP communities and migrate to SNMPv3."
-          }
-        ]
-      },
-      %{
-        name: "junos-vyos-mgmt-hardening",
-        description: "Baseline management-plane hardening for Juniper Junos and VyOS.",
-        vendor_syntaxes: ["juniper_junos", "vyos"],
-        builtin: true,
-        enabled: true,
-        rules: [
-          %{
-            "id" => "junos-forbid-telnet",
-            "title" => "Forbid unencrypted Telnet service",
-            "severity" => "high",
-            "scope" => "full",
-            "stanza_kind" => nil,
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => [
-              "^\\s*set\\s+system\\s+services\\s+telnet(?:\\s|$)",
-              "^\\s*set\\s+service\\s+telnet(?:\\s|$)",
-              "^\\s*telnet\\s*(?:;|\\{)",
-              "\\bservices\\s*\\{[^}]*\\btelnet\\s*(?:;|\\{)"
-            ],
-            "remediation" => "Disable telnet and enforce SSH."
-          },
-          %{
-            "id" => "junos-ntp-present",
-            "title" => "Require NTP server configuration",
-            "severity" => "medium",
-            "scope" => "stanza",
-            "stanza_kind" => "ntp",
-            "requirement" => "required",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => [
-              "^\\s*set\\s+system\\s+ntp\\s+server\\s+\\S+",
-              "^\\s*set\\s+service\\s+ntp\\s+server\\s+\\S+",
-              "^\\s*server\\s+['\"]?[^;\\s'\"]+['\"]?\\s*(?:;|\\{|$)"
-            ],
-            "remediation" => "Configure at least one NTP server."
-          },
-          %{
-            "id" => "junos-forbid-default-snmp-community",
-            "title" => "Forbid default SNMP community strings",
-            "severity" => "high",
-            "scope" => "stanza",
-            "stanza_kind" => "snmp",
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => [
-              "^\\s*set\\s+(?:service\\s+)?snmp\\s+community\\s+['\"]?(?:public|private)['\"]?(?:\\s|$)",
-              "^\\s*community\\s+['\"]?(?:public|private)['\"]?\\s*\\{"
-            ],
-            "remediation" =>
-              "Remove default 'public'/'private' SNMP communities and migrate to SNMPv3."
-          }
-        ]
-      },
-      %{
-        name: "routeros-mgmt-hardening",
-        description: "Baseline hardening for MikroTik RouterOS.",
-        vendor_syntaxes: ["mikrotik_routeros"],
-        builtin: true,
-        enabled: true,
-        rules: [
-          %{
-            "id" => "mgmt-forbid-plain-www",
-            "title" => "Forbid unencrypted management API",
-            "severity" => "high",
-            "scope" => "stanza",
-            "stanza_kind" => "service",
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => routeros_insecure_service_patterns(),
-            "remediation" => "Disable telnet and plain HTTP management services."
-          },
-          %{
-            "id" => "routeros-forbid-default-snmp-community",
-            "title" => "Forbid default SNMP community strings",
-            "severity" => "high",
-            "scope" => "stanza",
-            "stanza_kind" => "snmp",
-            "requirement" => "forbidden",
-            "mode" => "any",
-            "match_kind" => "regex",
-            "patterns" => ["\\bname=\"?(?:public|private)\"?\\b"],
-            "remediation" =>
-              "Remove default 'public'/'private' SNMP communities and enforce SNMPv3."
-          }
-        ]
-      }
-    ]
-  end
-
-  defp routeros_insecure_service_patterns do
-    prop = ~S'[A-Za-z0-9_-]+=(?:"[^"]*"|\S+)'
-    svc_list = ~S'(?:[A-Za-z0-9_-]+,)*(?:telnet|www)(?:,[A-Za-z0-9_-]+)*'
-
-    selector =
-      "(?:\"#{svc_list}\"|#{svc_list}|numbers=(?:\"#{svc_list}\"|#{svc_list})|" <>
-        ~S'\[\s*find\b[^\]]*\s(?:default-)?name=(?:"(?:telnet|www)"|(?:telnet|www))(?:\s[^\]]*)?\])'
-
-    prefix = ~S'^\s*(?:/ip\s+service\s+)?set\s+'
-
-    [
-      "#{prefix}(?:#{prop}\\s+)*#{selector}(?:\\s+#{prop})*\\s+disabled=no(?:\\s|$)",
-      "#{prefix}(?:#{prop}\\s+)*disabled=no(?:\\s+#{prop})*\\s+#{selector}(?:\\s|$)"
-    ]
-  end
+  defdelegate builtin_packs(), to: ServiceRadar.NetworkConfig.Compliance.BuiltinPacks
 
   defp load_enabled_packs(actor) do
     CompliancePack.list_enabled(actor: actor)
@@ -352,7 +295,7 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
     requirement = get_field(rule, "requirement", "")
     mode = get_field(rule, "mode", "")
     match_kind = get_field(rule, "match_kind", "")
-    patterns = get_field(rule, "patterns", nil)
+    patterns = get_field(rule, "patterns", [])
     remediation = get_field(rule, "remediation", nil)
 
     cond do
@@ -386,6 +329,9 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
       not is_nil(remediation) and not is_binary(remediation) ->
         {:error, "compliance rule '#{id}' remediation must be a string or nil"}
 
+      match_kind in @yang_match_kinds ->
+        validate_yang_rule(rule, id, match_kind, patterns)
+
       not is_list(patterns) or patterns == [] ->
         {:error, "compliance rule '#{id}' must declare at least one pattern"}
 
@@ -395,6 +341,32 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
   end
 
   defp validate_rule(_), do: {:error, "compliance rule must be a map"}
+
+  defp validate_yang_rule(rule, id, match_kind, patterns) do
+    yang_path = get_field(rule, "yang_path", nil)
+    value = get_field(rule, "value", :missing)
+
+    with true <-
+           (is_binary(yang_path) and String.starts_with?(String.trim(yang_path), "/")) ||
+             {:error, "compliance rule '#{id}' requires a yang_path starting with '/'"},
+         :ok <- GnmiPath.validate_path_syntax(yang_path),
+         true <- is_list(patterns) || {:error, "compliance rule '#{id}' patterns must be a list"},
+         true <-
+           (match_kind != "yang_path_equals" or value not in [:missing, nil]) ||
+             {:error, "compliance rule '#{id}' requires value"},
+         true <-
+           (match_kind != "yang_path_regex" or patterns != []) ||
+             {:error, "compliance rule '#{id}' must declare at least one pattern"},
+         true <-
+           (match_kind != "yang_path_cidr" or patterns != [] or is_binary(value)) ||
+             {:error, "compliance rule '#{id}' requires a CIDR pattern or string value"},
+         true <-
+           Enum.all?(patterns, &(is_binary(&1) and String.trim(&1) != "")) ||
+             {:error, "compliance rule '#{id}' contains an empty or non-string pattern"},
+         {:ok, _} <- Native.evaluate_compliance_json("{}", "[]", Jason.encode!([rule_wire(rule)])) do
+      :ok
+    end
+  end
 
   defp validate_patterns_with_native(rule, id, match_kind, patterns) do
     cond do
@@ -414,19 +386,19 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
 
   defp stanza_wire(stanza) do
     %{
-      stanza_kind: Map.get(stanza, :stanza_kind) || Map.get(stanza, "stanza_kind") || "",
-      stanza_key: Map.get(stanza, :stanza_key) || Map.get(stanza, "stanza_key") || "",
-      parent_stanza_key:
-        Map.get(stanza, :parent_stanza_key) || Map.get(stanza, "parent_stanza_key"),
-      ordinal: Map.get(stanza, :ordinal) || Map.get(stanza, "ordinal") || 0,
-      line_start: Map.get(stanza, :line_start) || Map.get(stanza, "line_start") || 1,
-      line_end: Map.get(stanza, :line_end) || Map.get(stanza, "line_end") || 1,
-      body_hash: Map.get(stanza, :body_hash) || Map.get(stanza, "body_hash") || "",
-      body: Map.get(stanza, :body) || Map.get(stanza, "body") || "",
+      stanza_kind: get_field(stanza, "stanza_kind", ""),
+      stanza_key: get_field(stanza, "stanza_key", ""),
+      parent_stanza_key: get_field(stanza, "parent_stanza_key", nil),
+      ordinal: get_field(stanza, "ordinal", 0),
+      line_start: get_field(stanza, "line_start", 1),
+      line_end: get_field(stanza, "line_end", 1),
+      body_hash: get_field(stanza, "body_hash", ""),
+      body: get_field(stanza, "body", ""),
+      yang_path: get_field(stanza, "yang_path", nil),
+      config_format: get_field(stanza, "config_format", nil),
       facts_json:
-        Map.get(stanza, :facts_json) ||
-          Map.get(stanza, "facts_json") ||
-          case Map.get(stanza, :facts) || Map.get(stanza, "facts") do
+        get_field(stanza, "facts_json", nil) ||
+          case get_field(stanza, "facts", nil) do
             m when is_map(m) -> Jason.encode!(m)
             _ -> "{}"
           end
@@ -443,13 +415,19 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
       requirement: get_field(rule, "requirement", ""),
       mode: get_field(rule, "mode", ""),
       match_kind: get_field(rule, "match_kind", ""),
-      patterns: get_field(rule, "patterns", []),
-      remediation: get_field(rule, "remediation", nil)
+      patterns: get_field(rule, "patterns", []) || [],
+      remediation: get_field(rule, "remediation", nil),
+      yang_path: get_field(rule, "yang_path", nil),
+      value: get_field(rule, "value", nil),
+      target_stanza_paths: get_field(rule, "target_stanza_paths", nil)
     }
   end
 
   defp get_field(map, key, default) do
     case Map.fetch(map, key) do
+      {:ok, nil} ->
+        default
+
       {:ok, val} ->
         val
 
@@ -461,7 +439,9 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
             ArgumentError -> nil
           end
 
-        if atom && Map.has_key?(map, atom), do: Map.get(map, atom), else: default
+        if (atom && Map.has_key?(map, atom)) and not is_nil(Map.get(map, atom)),
+          do: Map.get(map, atom),
+          else: default
     end
   end
 
@@ -471,10 +451,8 @@ defmodule ServiceRadar.NetworkConfig.Compliance do
   defp handle_nif_error(error) do
     message = Exception.message(error)
 
-    if String.contains?(message, "nif") do
-      {:error, "network config nif is not loaded"}
-    else
-      {:error, message}
-    end
+    if String.contains?(message, "nif"),
+      do: {:error, "network config nif is not loaded"},
+      else: {:error, message}
   end
 end

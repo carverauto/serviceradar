@@ -24,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:power_tab_visible, :boolean, default: false)
   attr(:can_view_l2, :boolean, default: false)
   attr(:can_view_routing, :boolean, default: false)
+  attr(:configs_tab_visible, :boolean, default: false)
 
   def device_tabs(assigns) do
     ~H"""
@@ -39,6 +40,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
       >
         <.icon name="hero-document-text" class="size-4 mr-1.5" /> Details
       </button>
+      <.link
+        :if={@configs_tab_visible and is_binary(Map.get(@device_row, "uid"))}
+        id="device-configs-tab"
+        navigate={~p"/devices/#{@device_row["uid"]}/configs"}
+        class="sr-ui-tab"
+      >
+        <.icon name="hero-wrench-screwdriver" class="size-4 mr-1.5" /> Configs
+      </.link>
       <.link
         :if={@power_tab_visible and is_binary(Map.get(@device_row, "uid"))}
         navigate={~p"/devices/#{@device_row["uid"]}/power"}

@@ -559,7 +559,7 @@ fields; using a field that the entity does not support returns an
 | `power_billing_accounts` | | Power billing scopes and rates. Requires `accounting.view`. |
 | `power_metrics` | | SNMP power readings. Both raw and bucketed queries include the start time and exclude the end time. Use `in:power_metrics time:last_1h bucket:5m agg:avg` for five-minute averages. Requires `accounting.view`. |
 | `network_config_revisions` | -- | One row per capture, including repeated captures of the same revision. |
-| `network_config_stanzas` | -- | Stanzas compared with the previous capture, including unchanged and removed stanzas. |
+| `network_config_stanzas` | -- | Stanzas compared with the linked previous revision, including unchanged and removed stanzas. |
 | `network_config_compliance` | -- | Configuration compliance results by device and rule pack. |
 | `ncm_executions` | -- | Fleet executions by kind, state, and vendor syntax. |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
@@ -622,6 +622,17 @@ The four Network Configuration Management entities (`network_config_*` and
 `stats:`, `rollup_stats:`, `bucket:`, and unsupported sort fields. To see
 added, modified, or removed stanzas in chronological order, use
 `in:network_config_stanzas changed:true sort:captured_at:asc`.
+
+Filter both revisions and stanzas by `config_format`. For example,
+`in:network_config_revisions config_format:yang_json_ietf transport_used:gnmi`
+selects revisions first captured over gNMI. Use `transport_used:unknown` for
+missing historical provenance. Each row's `capture_transport_used` reports
+the transport of that particular capture, even when it reused a revision.
+
+On revisions, `yang_models` matches model names and `scope_paths` matches
+paths with an optional origin, such as `scope_paths:"openconfig:/interfaces"`.
+Sorting by either field uses the first model name or first path. On stanzas,
+use `yang_path` to filter or sort by the canonical path.
 
 > The engine also exposes specialized entities -- device graph (`device_graph`),
 > topology graph (`graph`, alias `graph_dql`), device updates (`device_updates`),

@@ -1,38 +1,38 @@
 defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   @moduledoc """
-  Canonical scoped SSH credential resolver for NCM targets using unified
+  Canonical scoped credential resolver for NCM targets using unified
   `platform.network_credential_rules` and `platform.network_credential_secrets`
   (`ServiceRadar.Credentials.SecretBroker`).
 
-  Resolution order:
-  1. Explicit `credential_rule_id` (from profile or execution metadata) if bound.
-  2. Enabled `NetworkCredentialRule` rows for NCM (`provider == "ncm"`,
-     `auth_method in ["ssh_private_key", "username_password"]`), ordered by
-     specificity (`:device` or single-device `uid:` target query before `:pool`,
-     `:agent`, `:gateway`, `:partition`), then `(priority ASC, inserted_at ASC, id ASC)`.
-
-  Every rule selection (explicit or automatic) enforces canonical eligibility:
-  enabled flag, provider, persisted string `auth_method`, operation-scoped
-  `purpose` (`ncm_backup` for read-only backups/diagnostics; `ncm_config` for
-  all operations including scripts/restores/rollbacks), edge scope,
-  `allowed_ports`, and SRQL `target_query` membership. Fails closed when no
-  matching rule exists or secret resolution fails.
+  An explicit `credential_rule_id` restricts selection without bypassing
+  transport, operation, edge scope, port or SRQL target checks. In particular,
+  telemetry subscription credentials alone cannot authorize gNMI configuration
+  reads. Automatic selection ranks eligible rules by specificity, then
+  `(priority ASC, inserted_at ASC, id ASC)`. Resolution fails closed when
+  no rule matches or secret resolution fails.
   """
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Credentials.NetworkCredentialRulePreview
   alias ServiceRadar.Credentials.SecretBroker
+  alias ServiceRadar.NetworkConfig.CredentialResolver.Gnmi
+  alias ServiceRadar.NetworkConfig.CredentialResolver.Ssh
 
   require Ash.Query
 
   @allowed_providers ["ncm"]
   @allowed_auth_methods ["ssh_private_key", "username_password"]
+  @telnet_auth_methods ["username_password"]
   @read_only_purposes ["ncm_backup", "ncm_config"]
   @mutation_purposes ["ncm_config"]
   @allowed_purposes ["ncm_config", "ncm_backup"]
   @max_candidates 5
   @single_device_query_re ~r/\Ain:devices\s+uid:(?:"([^"]+)"|([^\s()]+))\s*\z/i
+
+  @gnmi_providers ["gnmi"]
+  @gnmi_auth_methods ["username_password", "client_certificate"]
+  @gnmi_purposes ["gnmi_config"]
 
   @type resolved_ssh :: %{
           rule_id: String.t(),
@@ -50,13 +50,13 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
   @spec resolve_for_target(map(), keyword()) :: {:ok, resolved_ssh()} | {:error, term()}
   def resolve_for_target(target_ctx, opts \\ []) when is_map(target_ctx) do
-    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_credential_resolver))
+    actor = Keyword.get(opts, :credential_actor, SystemActor.system(:ncm_credential_resolver))
     explicit_rule_id = Map.get(target_ctx, :credential_rule_id)
 
     with {:ok, %NetworkCredentialRule{} = rule} <-
            find_matching_rule(explicit_rule_id, target_ctx, actor, opts),
          {:ok, resolved} <- resolve_secret(rule, actor, opts) do
-      build_ssh_credentials(rule, resolved, target_ctx)
+      build_credentials(rule, resolved, target_ctx)
     end
   end
 
@@ -78,7 +78,7 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
           else: {:ok, [rule]}
       end
     else
-      rules_loader = Keyword.get(opts, :rules_loader, &load_candidate_rules/1)
+      rules_loader = Keyword.get(opts, :rules_loader, &load_candidate_rules(&1, target_ctx))
       limit = clamp_candidate_limit(Keyword.get(opts, :max_candidates, @max_candidates))
 
       with {:ok, rules} <- rules_loader.(actor) do
@@ -106,7 +106,7 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
     with {:ok, [rule | rest]} <- list_matching_rules(target_ctx, opts),
          {:ok, resolved} <- resolve_secret(rule, actor, opts),
-         {:ok, creds} <- build_ssh_credentials(rule, resolved, target_ctx) do
+         {:ok, creds} <- build_credentials(rule, resolved, target_ctx) do
       {:ok, creds, length(rest)}
     end
   end
@@ -239,25 +239,38 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
   defp inserted_at_sort_key(%DateTime{} = dt), do: DateTime.to_unix(dt, :microsecond)
   defp inserted_at_sort_key(_), do: 0
 
-  defp load_candidate_rules(actor) do
+  defp load_candidate_rules(actor, target_ctx) do
+    {providers, methods, purposes} = policy_sets_for(target_ctx)
+
     NetworkCredentialRule
     |> Ash.Query.filter(
-      enabled == true and provider in ^@allowed_providers and
-        auth_method in ^@allowed_auth_methods and purpose in ^@allowed_purposes
+      enabled == true and provider in ^providers and
+        auth_method in ^methods and purpose in ^purposes
     )
     |> Ash.Query.sort(priority: :asc, inserted_at: :asc)
     |> Ash.read(actor: actor)
   end
 
+  defp policy_sets_for(%{provider: "gnmi"}),
+    do: {@gnmi_providers, @gnmi_auth_methods, @gnmi_purposes}
+
+  defp policy_sets_for(%{transport: "telnet"}),
+    do: {@allowed_providers, @telnet_auth_methods, @allowed_purposes}
+
+  defp policy_sets_for(_target_ctx),
+    do: {@allowed_providers, @allowed_auth_methods, @allowed_purposes}
+
   defp validate_rule_for_target(%NetworkCredentialRule{} = rule, target_ctx, opts) do
+    {providers, methods, _purposes} = policy_sets_for(target_ctx)
+
     cond do
       rule.enabled != true ->
         {:error, :credential_rule_disabled}
 
-      rule.provider not in @allowed_providers ->
+      rule.provider not in providers ->
         {:error, {:unsupported_credential_provider, rule.provider}}
 
-      rule.auth_method not in @allowed_auth_methods ->
+      rule.auth_method not in methods ->
         {:error, {:unsupported_auth_method, rule.auth_method}}
 
       not rule_matches_purpose?(rule, target_ctx) ->
@@ -294,6 +307,11 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
   defp allowed_purposes_for_operation(op) when op in ["script", "rollback"],
     do: @mutation_purposes
+
+  defp allowed_purposes_for_operation(op) when op in ["gnmi_capabilities", "gnmi_get"],
+    do: @gnmi_purposes
+
+  defp allowed_purposes_for_operation("gnmi_set"), do: @gnmi_purposes
 
   defp allowed_purposes_for_operation(_unknown), do: []
 
@@ -340,6 +358,14 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
 
   defp effective_port(%NetworkCredentialRule{allowed_ports: [p | _]}, target_ctx) do
     Map.get(target_ctx, :port) || p
+  end
+
+  defp effective_port(%NetworkCredentialRule{provider: "gnmi"}, target_ctx) do
+    Map.get(target_ctx, :port) || 9339
+  end
+
+  defp effective_port(%NetworkCredentialRule{}, %{transport: "telnet"} = target_ctx) do
+    Map.get(target_ctx, :port) || 23
   end
 
   defp effective_port(%NetworkCredentialRule{}, target_ctx) do
@@ -414,76 +440,13 @@ defmodule ServiceRadar.NetworkConfig.CredentialResolver do
     secret_resolver.(rule.secret_id, actor: actor)
   end
 
-  defp build_ssh_credentials(rule, resolved, target_ctx) do
-    payload = parse_broker_payload(Map.get(resolved, :value))
-    secret_struct = Map.get(resolved, :secret)
-
-    username =
-      non_blank(Map.get(payload, "username")) ||
-        non_blank(is_map(secret_struct) && Map.get(secret_struct, :username)) ||
-        ""
-
-    password =
-      if rule.auth_method == "username_password" do
-        Map.get(payload, "password") || Map.get(payload, :scalar) || ""
-      else
-        ""
-      end
-
-    private_key_pem =
-      if rule.auth_method == "ssh_private_key" do
-        Map.get(payload, "private_key") ||
-          Map.get(payload, "private_key_pem") ||
-          Map.get(payload, :scalar) ||
-          ""
-      else
-        ""
-      end
-
-    enable_password =
-      case Map.get(payload, "enable_password") do
-        val when is_binary(val) -> val
-        _ -> ""
-      end
-
-    cond do
-      username == "" ->
-        {:error, :missing_credential_username}
-
-      rule.auth_method == "username_password" and password == "" ->
-        {:error, :missing_credential_password}
-
-      rule.auth_method == "ssh_private_key" and private_key_pem == "" ->
-        {:error, :missing_credential_private_key}
-
-      true ->
-        {:ok,
-         %{
-           rule_id: rule.id,
-           username: username,
-           password: password,
-           private_key_pem: private_key_pem,
-           enable_password: enable_password,
-           ssh_host_key_policy: to_string(rule.ssh_host_key_policy || :known_hosts),
-           expected_host_key: get_in(rule.metadata || %{}, ["expected_host_key"]) || "",
-           port: effective_port(rule, target_ctx)
-         }}
-    end
+  defp build_credentials(%{provider: "gnmi"} = rule, resolved, target_ctx) do
+    Gnmi.build_credentials(rule, resolved, effective_port(rule, target_ctx))
   end
 
-  defp parse_broker_payload(value) when is_binary(value) and value != "" do
-    case Jason.decode(value) do
-      {:ok, map} when is_map(map) -> map
-      _ -> %{scalar: value}
-    end
+  defp build_credentials(rule, resolved, target_ctx) do
+    Ssh.build_credentials(rule, resolved, effective_port(rule, target_ctx))
   end
 
-  defp parse_broker_payload(_), do: %{}
-
-  defp non_blank(val) when is_binary(val) do
-    trimmed = String.trim(val)
-    if trimmed == "", do: nil, else: trimmed
-  end
-
-  defp non_blank(_), do: nil
+  defp parse_broker_payload(value), do: Gnmi.parse_broker_payload(value)
 end

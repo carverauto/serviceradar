@@ -39,3 +39,14 @@ rust_test(
         normal = True,
     ),
 )
+
+rust_test(
+    name = "yang_tests",
+    srcs = ["tests/yang_tests.rs"],
+    crate_root = "tests/yang_tests.rs",
+    edition = "2024",
+    deps = [":network_config_downparser"] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)

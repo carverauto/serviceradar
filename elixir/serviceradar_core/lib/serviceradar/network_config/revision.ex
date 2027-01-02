@@ -30,6 +30,10 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     :content_hash,
     :parser_version,
     :vendor_syntax,
+    :config_format,
+    :transport_used,
+    :yang_models,
+    :scope_paths,
     :stanza_count,
     :inserted_at,
     :updated_at
@@ -82,6 +86,10 @@ defmodule ServiceRadar.NetworkConfig.Revision do
         :body,
         :parser_version,
         :vendor_syntax,
+        :config_format,
+        :transport_used,
+        :yang_models,
+        :scope_paths,
         :stanza_count
       ]
 
@@ -112,7 +120,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
       argument :config_kind, :atom,
         allow_nil?: false,
-        constraints: [one_of: [:running, :startup]]
+        constraints: [one_of: [:running, :startup, :scoped_gnmi]]
 
       manual fn ash_query, _ecto_query, context ->
         device_uid = ash_query.arguments.device_uid
@@ -126,7 +134,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
       argument :config_kind, :atom,
         allow_nil?: false,
-        constraints: [one_of: [:running, :startup]]
+        constraints: [one_of: [:running, :startup, :scoped_gnmi]]
 
       filter expr(device_uid == ^arg(:device_uid) and config_kind == ^arg(:config_kind))
       prepare build(sort: [retrieved_at: :desc, inserted_at: :desc], limit: 1)
@@ -202,7 +210,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     attribute :config_kind, :atom do
       allow_nil? false
       public? true
-      constraints one_of: [:running, :startup]
+      constraints one_of: [:running, :startup, :scoped_gnmi]
     end
 
     attribute :retrieved_at, :utc_datetime_usec do
@@ -236,6 +244,29 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     attribute :vendor_syntax, :string do
       allow_nil? false
       default "unknown"
+      public? true
+    end
+
+    attribute :config_format, :string do
+      allow_nil? false
+      default "cli_text"
+      public? true
+    end
+
+    attribute :transport_used, :string do
+      allow_nil? true
+      public? true
+    end
+
+    attribute :yang_models, {:array, :map} do
+      allow_nil? false
+      default []
+      public? true
+    end
+
+    attribute :scope_paths, {:array, :map} do
+      allow_nil? false
+      default []
       public? true
     end
 

@@ -9,13 +9,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
   alias Ash.Error.Invalid
   alias Ash.Error.Query.NotFound
   alias ServiceRadar.Actors.SystemActor
-  alias ServiceRadar.NetworkConfig.Ingest
+  alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
+  alias ServiceRadar.NetworkConfig.Orchestrator.BackupResult
   alias ServiceRadar.NetworkConfig.Orchestrator.CommandBuilder
+  alias ServiceRadar.NetworkConfig.Orchestrator.GnmiReconcile
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher
   alias ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle
-  alias ServiceRadar.NetworkConfig.Revision
 
   @doc """
   Handle a reassembled, origin-attested, SHA-256-verified `record-relay:v1`
@@ -36,35 +37,67 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
   def verify_target(%NcmExecution{} = execution, %NcmExecutionTarget{} = target, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
 
-    verified? =
+    verification =
       case execution.kind do
         :restore ->
-          is_binary(target.post_revision_id) and
-            target.post_revision_id == execution.restore_revision_id
+          if GnmiReconcile.revisions_match_restored?(
+               target.post_revision_id,
+               execution.restore_revision_id,
+               actor
+             ),
+             do: :ok,
+             else: {:error, "post_backup_verification_failed"}
+
+        :script ->
+          if is_binary(target.post_revision_id) do
+            maybe_verify_post_change_compliance(target, actor, opts)
+          else
+            {:error, "post_backup_verification_failed"}
+          end
 
         _ ->
-          is_binary(target.post_revision_id)
+          if is_binary(target.post_revision_id),
+            do: :ok,
+            else: {:error, "post_backup_verification_failed"}
       end
 
-    if verified? do
-      TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
-        NcmExecutionTarget.complete(
-          target,
-          %{post_revision_id: target.post_revision_id},
-          actor: actor
-        )
-      end)
-    else
-      TargetLifecycle.terminate_target_failure(
-        execution,
-        target,
-        "post_backup_verification_failed",
-        nil,
-        actor,
-        opts
-      )
+    case verification do
+      :ok ->
+        TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
+          NcmExecutionTarget.complete(target, %{post_revision_id: target.post_revision_id},
+            actor: actor
+          )
+        end)
+
+      {:error, reason} ->
+        TargetLifecycle.terminate_target_failure(execution, target, reason, nil, actor, opts)
     end
   end
+
+  defp maybe_verify_post_change_compliance(
+         %NcmExecutionTarget{transport_used: "gnmi"} = target,
+         actor,
+         opts
+       ) do
+    checker =
+      Keyword.get(
+        opts,
+        :compliance_checker,
+        &Compliance.current_results_for_revision(&1, actor: actor)
+      )
+
+    case checker.(target.post_revision_id) do
+      {:ok, results} when is_list(results) ->
+        if Enum.any?(results, &(&1.status == :non_compliant)),
+          do: {:error, "post_change_compliance_failed"},
+          else: :ok
+
+      {:error, _reason} ->
+        {:error, "post_change_compliance_check_error"}
+    end
+  end
+
+  defp maybe_verify_post_change_compliance(_target, _actor, _opts), do: :ok
 
   defp handle_addressed_result(return_id, result, actor, opts) do
     case NcmExecutionTarget.get_by_return_id(return_id, actor: actor) do
@@ -92,7 +125,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
   defp verify_result_matches_target(execution, target, result) do
     expected_op =
       get_in(target.metadata || %{}, ["expected_operation"]) ||
-        TargetLifecycle.expected_operation_for(execution.kind, target.state, target.metadata)
+        TargetLifecycle.expected_operation_for(
+          execution.kind,
+          target.state,
+          target.metadata,
+          target.transport_used
+        )
 
     expected_kind =
       get_in(target.metadata || %{}, ["config_kind"]) ||
@@ -136,18 +174,58 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     err = Map.get(result, "error")
     operation = Map.get(result, "operation")
 
+    reconciling? = get_in(target.metadata || %{}, ["reconciling_dispatch"]) == true
+    probe_caps? = get_in(target.metadata || %{}, ["probe_capabilities"]) == true
+
     cond do
+      probe_caps? ->
+        dispatch_ok(
+          GnmiReconcile.finish_capabilities_probe(
+            execution,
+            target,
+            result,
+            body,
+            trace,
+            err,
+            actor,
+            opts
+          )
+        )
+
+      reconciling? and status != "succeeded" ->
+        dispatch_ok(
+          GnmiReconcile.finish_reconciliation_outcome(execution, target, nil, trace, actor)
+        )
+
+      reconciling? and operation == "gnmi_get" ->
+        rev_id =
+          case BackupResult.ingest(target, result, actor, opts) do
+            {:ok, id} -> id
+            _ -> nil
+          end
+
+        dispatch_ok(
+          GnmiReconcile.finish_reconciliation_outcome(execution, target, rev_id, trace, actor)
+        )
+
+      status != "succeeded" and GnmiReconcile.ambiguous_gnmi_mutation?(target, operation, err) ->
+        dispatch_ok(TargetDispatcher.start_gnmi_reconciliation(execution, target, opts))
+
       status != "succeeded" ->
         handle_failed_phase(execution, target, err, trace, actor, opts)
 
-      operation == "backup" and (not is_binary(body) or String.trim(body) == "") ->
+      operation in ["backup", "gnmi_get"] and
+          (not is_binary(body) or String.trim(body) == "") ->
         handle_failed_phase(execution, target, "empty_backup_body", trace, actor, opts)
 
-      operation == "backup" ->
+      operation == "backup" or
+          (operation == "gnmi_get" and
+             (target.state in [:pre_backup, :post_backup, :rolling_back] or
+                execution.kind == :backup)) ->
         next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
 
-        with {:ok, rev_id} <- ingest_backup_result(target, result, actor, opts) do
-          advance_after_backup(execution, target, rev_id, body, trace, next_meta, actor, opts)
+        with {:ok, rev_id} <- BackupResult.ingest(target, result, actor, opts) do
+          advance_after_backup(execution, target, rev_id, trace, next_meta, actor, opts)
         end
 
       target.state == :executing and execution.kind == :diagnostic ->
@@ -167,7 +245,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
         next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
         advance_after_mutation(execution, target, body, trace, next_meta, actor, opts)
 
-      target.state == :rolling_back and operation == "rollback" ->
+      target.state == :rolling_back and operation in ["rollback", "gnmi_set"] ->
         next_meta = CommandBuilder.append_credential_attempt(target.metadata, "succeeded")
         advance_after_rollback(execution, target, trace, next_meta, actor, opts)
 
@@ -199,58 +277,38 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
           1
         )
 
-      meta =
-        TargetLifecycle.reset_phase_metadata(next_meta, "backup", %{"verify_rollback" => true})
+      verify_op = if target.transport_used == "gnmi", do: "gnmi_get", else: "backup"
 
-      with {:ok, updated} <-
-             NcmExecutionTarget.begin_rollback_verify(
-               target,
-               %{
-                 return_id: verify_return,
-                 attempt_count: target.attempt_count + 1,
-                 next_run_at: DateTime.utc_now(),
-                 metadata: meta
-               },
-               actor: actor
-             ) do
+      meta =
+        TargetLifecycle.reset_phase_metadata(next_meta, verify_op, %{"verify_rollback" => true})
+
+      attrs = %{
+        return_id: verify_return,
+        attempt_count: target.attempt_count + 1,
+        next_run_at: DateTime.utc_now(),
+        metadata: meta
+      }
+
+      with {:ok, updated} <- NcmExecutionTarget.begin_rollback_verify(target, attrs, actor: actor) do
         dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
       end
     end
   end
 
-  defp ingest_backup_result(target, result, actor, opts) do
-    body = Map.get(result, "body", "")
-
-    if not is_binary(body) or body == "" do
-      {:error, :empty_backup_body}
-    else
-      case Ingest.submit(
-             %{
-               device_uid: target.device_uid,
-               source: "ncm-chasm",
-               config_kind: Map.get(result, "config_kind", "running"),
-               vendor_syntax: Map.get(result, "vendor_syntax"),
-               return_id: target.return_id,
-               execution_target_id: target.id,
-               body: body
-             },
-             Keyword.merge(
-               [actor: actor],
-               Keyword.take(opts, [:parser, :projector, :evaluate_compliance?])
-             )
-           ) do
-        {:ok, _status, %Revision{id: rev_id}} when is_binary(rev_id) -> {:ok, rev_id}
-        {:ok, _status, %Revision{id: rev_id}, _facts} when is_binary(rev_id) -> {:ok, rev_id}
-        {:error, reason} -> {:error, reason}
-        other -> {:error, {:unexpected_ingest_result, other}}
-      end
-    end
-  end
-
-  defp advance_after_backup(execution, target, rev_id, _body, trace, next_meta, actor, opts) do
+  defp advance_after_backup(execution, target, rev_id, trace, next_meta, actor, opts) do
     case target.state do
       :pre_backup ->
-        advance_from_pre_backup(execution, target, rev_id, trace, next_meta, actor, opts)
+        dispatch_ok(
+          BackupResult.advance_from_pre_backup(
+            execution,
+            target,
+            rev_id,
+            trace,
+            next_meta,
+            actor,
+            opts
+          )
+        )
 
       :executing ->
         dispatch_ok(
@@ -283,85 +341,11 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
     end
   end
 
-  defp advance_from_pre_backup(execution, target, rev_id, trace, next_meta, actor, opts) do
-    if execution.state in [:cancelled, :failed, :completed] do
-      with {:ok, _} <-
-             NcmExecutionTarget.fail(
-               target,
-               %{
-                 pre_revision_id: rev_id,
-                 last_error: "execution #{execution.state}",
-                 redacted_trace: trace,
-                 metadata: next_meta
-               },
-               actor: actor
-             ) do
-        :ok
-      end
-    else
-      case TargetLifecycle.validate_pre_backup_for_rollback(
-             execution,
-             target,
-             rev_id,
-             Keyword.put(opts, :actor, actor)
-           ) do
-        :ok ->
-          next_return =
-            TargetLifecycle.deterministic_return_id(
-              target.execution_id,
-              target.device_uid,
-              :executing,
-              1
-            )
-
-          meta =
-            TargetLifecycle.reset_phase_metadata(
-              next_meta,
-              TargetLifecycle.expected_operation_for(execution.kind, :executing)
-            )
-
-          with {:ok, updated} <-
-                 NcmExecutionTarget.begin_executing(
-                   target,
-                   %{
-                     pre_revision_id: rev_id,
-                     return_id: next_return,
-                     attempt_count: target.attempt_count + 1,
-                     next_run_at: DateTime.utc_now(),
-                     metadata: meta
-                   },
-                   actor: actor
-                 ) do
-            dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
-          end
-
-        {:error, {:rollback_ineligible, reason}} ->
-          dispatch_ok(
-            TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
-              NcmExecutionTarget.fail(
-                target,
-                %{
-                  pre_revision_id: rev_id,
-                  last_error: inspect(reason),
-                  redacted_trace: trace,
-                  metadata: next_meta
-                },
-                actor: actor
-              )
-            end)
-          )
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
-  end
-
   defp finish_rollback_verification(execution, target, rev_id, trace, next_meta, actor) do
     if get_in(target.metadata || %{}, ["verify_rollback"]) == true do
       dispatch_ok(
         TargetLifecycle.settle_and_finalize(execution.id, actor, fn ->
-          if rev_id == target.pre_revision_id do
+          if GnmiReconcile.revisions_match_restored?(rev_id, target.pre_revision_id, actor) do
             NcmExecutionTarget.mark_rolled_back(
               target,
               %{post_revision_id: rev_id, redacted_trace: trace, metadata: next_meta},
@@ -414,21 +398,19 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.ResultReconciler do
             1
           )
 
-        meta = TargetLifecycle.reset_phase_metadata(next_meta, "backup")
+        post_op = if target.transport_used == "gnmi", do: "gnmi_get", else: "backup"
+        meta = TargetLifecycle.reset_phase_metadata(next_meta, post_op)
 
-        with {:ok, updated} <-
-               NcmExecutionTarget.begin_post_backup(
-                 target,
-                 %{
-                   output_body: body,
-                   redacted_trace: trace,
-                   return_id: next_return,
-                   attempt_count: target.attempt_count + 1,
-                   next_run_at: DateTime.utc_now(),
-                   metadata: meta
-                 },
-                 actor: actor
-               ) do
+        attrs = %{
+          output_body: body,
+          redacted_trace: trace,
+          return_id: next_return,
+          attempt_count: target.attempt_count + 1,
+          next_run_at: DateTime.utc_now(),
+          metadata: meta
+        }
+
+        with {:ok, updated} <- NcmExecutionTarget.begin_post_backup(target, attrs, actor: actor) do
           dispatch_ok(TargetDispatcher.maybe_dispatch_current_phase(execution, updated, opts))
         end
 

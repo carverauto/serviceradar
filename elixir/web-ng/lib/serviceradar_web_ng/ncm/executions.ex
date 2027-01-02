@@ -4,8 +4,9 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   for `ServiceRadarWebNG.Ncm`.
   """
 
-  alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.CapabilitiesProbe
   alias ServiceRadar.NetworkConfig.Checks.ExecutionKindPermission
+  alias ServiceRadar.NetworkConfig.GnmiPath
   alias ServiceRadar.NetworkConfig.NcmExecution
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
@@ -32,6 +33,55 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
     end
   end
 
+  def probe_capabilities(scope, params) when is_map(params) do
+    if CapabilitiesProbe.has_raw_credentials?(params) do
+      {:error, :raw_credentials_not_allowed}
+    else
+      with :ok <- Ncm.authorize(scope, @perm_diag),
+           {:ok, uid} <-
+             validate_non_blank_string(
+               params["device_uid"] || params[:device_uid],
+               :invalid_device_uid
+             ) do
+        probe_mod =
+          Application.get_env(:serviceradar_web_ng, :ncm_capabilities_probe, CapabilitiesProbe)
+
+        probe_mod.probe(Map.put(params, "device_uid", uid), actor: Ncm.scope_actor(scope))
+      end
+    end
+  end
+
+  def probe_capabilities(_scope, _params), do: {:error, :invalid_device_uid}
+
+  def get_capabilities(scope, device_uid) do
+    with :ok <- Ncm.authorize(scope, @perm_view),
+         {:ok, uid} <- validate_non_blank_string(device_uid, :invalid_device_uid) do
+      probe_mod =
+        Application.get_env(:serviceradar_web_ng, :ncm_capabilities_probe, CapabilitiesProbe)
+
+      probe_mod.get_cached(uid, actor: Ncm.scope_actor(scope))
+    end
+  end
+
+  def set_capabilities_write_enabled(scope, params) when is_map(params) do
+    raw_enabled = fetch_attr(params, :write_enabled)
+
+    with :ok <- Ncm.authorize(scope, @perm_restore),
+         {:ok, uid} <-
+           validate_non_blank_string(
+             params["device_uid"] || params[:device_uid],
+             :invalid_device_uid
+           ),
+         {:ok, enabled?} <- validate_boolean_param(raw_enabled, :invalid_write_enabled_flag) do
+      probe_mod =
+        Application.get_env(:serviceradar_web_ng, :ncm_capabilities_probe, CapabilitiesProbe)
+
+      probe_mod.set_write_enabled(uid, enabled?, actor: Ncm.scope_actor(scope))
+    end
+  end
+
+  def set_capabilities_write_enabled(_scope, _params), do: {:error, :invalid_device_uid}
+
   def trigger_capture(scope, device_uid, attrs \\ %{}) do
     raw_kind =
       if is_map(attrs),
@@ -41,8 +91,10 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
     with :ok <- Ncm.authorize(scope, @perm_diag),
          {:ok, uid} <- validate_non_blank_string(device_uid, :invalid_device_uid),
          {:ok, config_kind} <- validate_config_kind_param(raw_kind),
-         {:ok, target} <- TargetResolver.resolve_device(uid, actor: Ncm.scope_actor(scope)),
-         :ok <- ChasmCompiler.validate_config_kind(target.vendor_syntax, config_kind) do
+         {:ok, capture_meta} <- validate_capture_meta(attrs),
+         {:ok, target} <- TargetResolver.resolve_device(uid, actor: Ncm.scope_actor(scope)) do
+      meta = Map.put(capture_meta, "config_kind", config_kind)
+
       Orchestrator.launch_execution(
         %{
           kind: :backup,
@@ -51,13 +103,103 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
           canary_count: 1,
           max_concurrency: 1,
           requested_by_actor_id: Ncm.actor_id(scope),
-          metadata: %{"config_kind" => config_kind}
+          metadata: meta
         },
         [target],
         actor: Ncm.scope_actor(scope)
       )
     end
   end
+
+  defp validate_capture_meta(attrs) when is_map(attrs) do
+    Enum.reduce_while(
+      ~w(transport port gnmi_encoding gnmi_origin gnmi_paths gnmi_tls_mode gnmi_port gnmi_server_name credential_rule_id)a,
+      {:ok, %{}},
+      fn key, {:ok, acc} ->
+        case fetch_attr(attrs, key) do
+          :absent ->
+            {:cont, {:ok, acc}}
+
+          {:ok, nil} ->
+            {:cont, {:ok, acc}}
+
+          {:ok, val} ->
+            case validate_capture_field(key, val) do
+              {:ok, norm} -> {:cont, {:ok, Map.put(acc, Atom.to_string(key), norm)}}
+              {:error, reason} -> {:halt, {:error, reason}}
+            end
+        end
+      end
+    )
+  end
+
+  defp validate_capture_meta(_), do: {:error, :invalid_capture_params}
+
+  defp fetch_attr(map, key) do
+    str = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(map, str) -> {:ok, Map.get(map, str)}
+      Map.has_key?(map, key) -> {:ok, Map.get(map, key)}
+      true -> :absent
+    end
+  end
+
+  defp validate_boolean_param({:ok, val}, _err) when is_boolean(val), do: {:ok, val}
+  defp validate_boolean_param(_, err), do: {:error, err}
+
+  defp validate_capture_field(:transport, t) when t in ["ssh", "telnet", "gnmi", "auto"], do: {:ok, t}
+  defp validate_capture_field(:transport, other), do: {:error, {:unsupported_transport, other}}
+  defp validate_capture_field(:port, p), do: validate_capture_port(p, :invalid_port)
+  defp validate_capture_field(:gnmi_port, p), do: validate_capture_port(p, :invalid_gnmi_port)
+  defp validate_capture_field(:gnmi_encoding, "json_ietf"), do: {:ok, "json_ietf"}
+  defp validate_capture_field(:gnmi_encoding, _), do: {:error, :invalid_gnmi_encoding}
+  defp validate_capture_field(:gnmi_tls_mode, m) when m in ["mtls", "tls"], do: {:ok, m}
+  defp validate_capture_field(:gnmi_tls_mode, _), do: {:error, :invalid_gnmi_tls_mode}
+
+  defp validate_capture_field(:gnmi_origin, o) when is_binary(o) do
+    if GnmiPath.validate_origin(o) == :ok, do: {:ok, o}, else: {:error, :invalid_gnmi_origin}
+  end
+
+  defp validate_capture_field(:gnmi_origin, _), do: {:error, :invalid_gnmi_origin}
+
+  defp validate_capture_field(:gnmi_paths, list) when is_list(list) and list != [] do
+    if Enum.all?(list, &(GnmiPath.validate_path_syntax(&1) == :ok)),
+      do: {:ok, Enum.map(list, &String.trim/1)},
+      else: {:error, :invalid_gnmi_paths}
+  end
+
+  defp validate_capture_field(:gnmi_paths, _), do: {:error, :invalid_gnmi_paths}
+
+  defp validate_capture_field(:gnmi_server_name, s) when is_binary(s) do
+    trimmed = String.trim(s)
+
+    if trimmed == "" or String.contains?(trimmed, ["\n", "\r", "\0"]),
+      do: {:error, :invalid_gnmi_server_name},
+      else: {:ok, trimmed}
+  end
+
+  defp validate_capture_field(:gnmi_server_name, _), do: {:error, :invalid_gnmi_server_name}
+
+  defp validate_capture_field(:credential_rule_id, v) when is_binary(v) do
+    case Ecto.UUID.cast(String.trim(v)) do
+      {:ok, uuid} -> {:ok, uuid}
+      :error -> {:error, :invalid_credential_rule_id}
+    end
+  end
+
+  defp validate_capture_field(:credential_rule_id, _), do: {:error, :invalid_credential_rule_id}
+
+  defp validate_capture_port(p, _err) when is_integer(p) and p in 1..65_535, do: {:ok, p}
+
+  defp validate_capture_port(p, err) when is_binary(p) do
+    case Integer.parse(String.trim(p)) do
+      {n, ""} when n in 1..65_535 -> {:ok, n}
+      _ -> {:error, err}
+    end
+  end
+
+  defp validate_capture_port(_, err), do: {:error, err}
 
   def launch_execution(scope, attrs, devices) when is_map(attrs) do
     kind = Map.get(attrs, :kind) || Map.get(attrs, "kind")
@@ -95,31 +237,13 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   end
 
   def pause_execution(scope, id) do
-    with :ok <- Ncm.authorize(scope, @perm_view),
-         {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
-         :ok <-
-           Ncm.authorize_all(
-             scope,
-             ExecutionKindPermission.required_permissions(
-               exec.kind,
-               exec.rollback_on_failure == true
-             )
-           ) do
+    with {:ok, exec} <- authorize_execution_control(scope, id) do
       NcmExecution.pause(exec, %{}, scope: scope)
     end
   end
 
   def resume_execution(scope, id) do
-    with :ok <- Ncm.authorize(scope, @perm_view),
-         {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
-         :ok <-
-           Ncm.authorize_all(
-             scope,
-             ExecutionKindPermission.required_permissions(
-               exec.kind,
-               exec.rollback_on_failure == true
-             )
-           ),
+    with {:ok, exec} <- authorize_execution_control(scope, id),
          {:ok, resumed} <- NcmExecution.start_execution(exec, %{}, scope: scope),
          :ok <- Orchestrator.wake_pending_targets(resumed.id) do
       {:ok, resumed}
@@ -127,20 +251,23 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   end
 
   def cancel_execution(scope, id) do
+    with {:ok, exec} <- authorize_execution_control(scope, id),
+         {:ok, cancelled} <-
+           NcmExecution.cancel(exec, %{error_summary: "cancelled by operator"}, scope: scope) do
+      Orchestrator.cancel_execution_targets(cancelled.id)
+      {:ok, cancelled}
+    end
+  end
+
+  defp authorize_execution_control(scope, id) do
     with :ok <- Ncm.authorize(scope, @perm_view),
          {:ok, exec} <- NcmExecution.get_by_id(id, scope: scope),
          :ok <-
            Ncm.authorize_all(
              scope,
-             ExecutionKindPermission.required_permissions(
-               exec.kind,
-               exec.rollback_on_failure == true
-             )
-           ),
-         {:ok, cancelled} <-
-           NcmExecution.cancel(exec, %{error_summary: "cancelled by operator"}, scope: scope) do
-      Orchestrator.cancel_execution_targets(cancelled.id)
-      {:ok, cancelled}
+             ExecutionKindPermission.required_permissions(exec.kind, exec.rollback_on_failure == true)
+           ) do
+      {:ok, exec}
     end
   end
 
@@ -152,6 +279,21 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
          {:ok, target} <- TargetResolver.resolve_device(uid, actor: Ncm.scope_actor(scope)),
          :ok <- ensure_revision_device_matches(rev, target),
          :ok <- ensure_revision_vendor_matches(rev, target) do
+      restore_meta =
+        if rev.config_format in ["yang_json_ietf", "yang_json"] do
+          %{
+            "transport" => "gnmi",
+            "config_kind" => to_string(rev.config_kind),
+            "gnmi_encoding" => "json_ietf",
+            "scope_paths" => rev.scope_paths || []
+          }
+        else
+          %{
+            "transport" => "ssh",
+            "config_kind" => to_string(rev.config_kind)
+          }
+        end
+
       Orchestrator.launch_execution(
         %{
           kind: :restore,
@@ -162,7 +304,7 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
           canary_count: 1,
           max_concurrency: 1,
           requested_by_actor_id: Ncm.actor_id(scope),
-          metadata: %{"config_kind" => to_string(rev.config_kind)}
+          metadata: restore_meta
         },
         [target],
         actor: Ncm.scope_actor(scope)

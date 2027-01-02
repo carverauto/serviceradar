@@ -63,7 +63,13 @@ defmodule ServiceRadarWebNGWeb.NcmLive.DiffComponents do
         <div class="space-y-4 rounded-sr-panel border border-sr-line bg-sr-surface p-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="text-xs font-medium text-sr-muted">
-              +{@diff_result["lines_added"]} / -{@diff_result["lines_removed"]}
+              <%= if @diff_result["mode"] == "semantic" do %>
+                +{@diff_result["added_count"] || 0} / -{@diff_result["removed_count"] || 0} / ~{@diff_result[
+                  "changed_count"
+                ] || 0} paths
+              <% else %>
+                +{@diff_result["lines_added"] || 0} / -{@diff_result["lines_removed"] || 0}
+              <% end %>
             </div>
             <div class="flex items-center gap-2">
               <button
@@ -97,79 +103,129 @@ defmodule ServiceRadarWebNGWeb.NcmLive.DiffComponents do
                 Side by Side
               </button>
               <button
-                id="ncm-copy-patch"
+                id="ncm-diff-semantic"
                 type="button"
-                phx-hook=".NcmCopyPatch"
-                data-patch={@diff_result["unified_patch"] || ""}
-                class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line bg-sr-canvas px-2.5 py-1 text-xs font-medium text-sr-ink hover:bg-sr-surface"
+                phx-click="set_diff_mode"
+                phx-value-mode="semantic"
+                class={[
+                  "rounded-sr-control px-2.5 py-1 text-xs font-medium",
+                  if(@diff_mode == "semantic",
+                    do: "bg-sr-brand text-white",
+                    else: "border border-sr-line bg-sr-canvas text-sr-ink"
+                  )
+                ]}
               >
-                <.icon name="hero-clipboard-document" class="h-3.5 w-3.5" />
-                <span data-copy-label>Copy Patch</span>
+                Semantic Path Diff
               </button>
+              <%= if is_binary(@diff_result["unified_patch"]) do %>
+                <button
+                  id="ncm-copy-patch"
+                  type="button"
+                  phx-hook=".NcmCopyPatch"
+                  data-patch={@diff_result["unified_patch"] || ""}
+                  class="inline-flex items-center gap-1 rounded-sr-control border border-sr-line bg-sr-canvas px-2.5 py-1 text-xs font-medium text-sr-ink hover:bg-sr-surface"
+                >
+                  <.icon name="hero-clipboard-document" class="h-3.5 w-3.5" />
+                  <span data-copy-label>Copy Patch</span>
+                </button>
+              <% end %>
             </div>
           </div>
-          <%= if @diff_mode == "side_by_side" do %>
-            <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
-              <%= for hunk <- @diff_result["hunks"] || [] do %>
-                <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
-                  @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
-                    "new_count"
-                  ]} @@
-                </div>
-                <div class="divide-y divide-sr-line/30">
-                  <%= for {left, right} <- side_by_side_rows(hunk["lines"] || []) do %>
-                    <div class="grid grid-cols-2 divide-x divide-sr-line">
-                      <div class={[
-                        "flex gap-2 px-2 py-0.5 whitespace-pre",
-                        left && left["kind"] == "removed" && "bg-red-500/10 text-red-800",
-                        is_nil(left) && "text-sr-muted/40"
-                      ]}>
-                        <span class="w-8 select-none text-right text-sr-muted">
-                          {if(left, do: left["old_line"] || "", else: "")}
-                        </span>
-                        <span class="flex-1"><.diff_line_text line={left} /></span>
+          <%= cond do %>
+            <% @diff_mode == "semantic" && (@diff_result["mode"] == "semantic" || is_list(@diff_result["entries"])) -> %>
+              <div
+                id="ncm-semantic-diff"
+                class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas text-xs"
+              >
+                <%= if (@diff_result["entries"] || []) == [] do %>
+                  <p class="p-3 text-sr-muted">No semantic YANG path differences detected.</p>
+                <% else %>
+                  <table class="w-full text-left font-mono">
+                    <thead class="border-b border-sr-line bg-sr-surface text-sr-muted">
+                      <tr>
+                        <th class="px-3 py-1.5 font-medium">YANG Path</th>
+                        <th class="px-3 py-1.5 font-medium">Change</th>
+                        <th class="px-3 py-1.5 font-medium">Old</th>
+                        <th class="px-3 py-1.5 font-medium">New</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-sr-line/30">
+                      <%= for entry <- @diff_result["entries"] || [] do %>
+                        <tr>
+                          <td class="px-3 py-1 text-sr-ink">{entry["path"]}</td>
+                          <td class="px-3 py-1">{entry["change_type"]}</td>
+                          <td class="px-3 py-1 text-red-700">{inspect(entry["old_value"])}</td>
+                          <td class="px-3 py-1 text-emerald-700">{inspect(entry["new_value"])}</td>
+                        </tr>
+                      <% end %>
+                    </tbody>
+                  </table>
+                <% end %>
+              </div>
+            <% @diff_mode == "side_by_side" -> %>
+              <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
+                <%= for hunk <- @diff_result["hunks"] || [] do %>
+                  <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
+                    @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
+                      "new_count"
+                    ]} @@
+                  </div>
+                  <div class="divide-y divide-sr-line/30">
+                    <%= for {left, right} <- side_by_side_rows(hunk["lines"] || []) do %>
+                      <div class="grid grid-cols-2 divide-x divide-sr-line">
+                        <div class={[
+                          "flex gap-2 px-2 py-0.5 whitespace-pre",
+                          left && left["kind"] == "removed" && "bg-red-500/10 text-red-800",
+                          is_nil(left) && "text-sr-muted/40"
+                        ]}>
+                          <span class="w-8 select-none text-right text-sr-muted">
+                            {if(left, do: left["old_line"] || "", else: "")}
+                          </span>
+                          <span class="flex-1"><.diff_line_text line={left} /></span>
+                        </div>
+                        <div class={[
+                          "flex gap-2 px-2 py-0.5 whitespace-pre",
+                          right && right["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                          is_nil(right) && "text-sr-muted/40"
+                        ]}>
+                          <span class="w-8 select-none text-right text-sr-muted">
+                            {if(right, do: right["new_line"] || "", else: "")}
+                          </span>
+                          <span class="flex-1"><.diff_line_text line={right} /></span>
+                        </div>
                       </div>
-                      <div class={[
-                        "flex gap-2 px-2 py-0.5 whitespace-pre",
-                        right && right["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
-                        is_nil(right) && "text-sr-muted/40"
-                      ]}>
-                        <span class="w-8 select-none text-right text-sr-muted">
-                          {if(right, do: right["new_line"] || "", else: "")}
-                        </span>
-                        <span class="flex-1"><.diff_line_text line={right} /></span>
-                      </div>
-                    </div>
-                  <% end %>
-                </div>
-              <% end %>
-            </div>
-          <% else %>
-            <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
-              <%= for hunk <- @diff_result["hunks"] || [] do %>
-                <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
-                  @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
-                    "new_count"
-                  ]} @@
-                </div>
-                <%= for line <- hunk["lines"] || [] do %>
-                  <div class={[
-                    "flex gap-3 px-3 py-0.5 whitespace-pre",
-                    line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
-                    line["kind"] == "removed" && "bg-red-500/10 text-red-800"
-                  ]}>
-                    <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] || ""}</span>
-                    <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] || ""}</span>
-                    <span class="flex-1"><.diff_line_text line={line} /></span>
+                    <% end %>
                   </div>
                 <% end %>
-              <% end %>
-            </div>
+              </div>
+            <% true -> %>
+              <div class="overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas font-mono text-xs">
+                <%= for hunk <- @diff_result["hunks"] || [] do %>
+                  <div class="border-b border-sr-line bg-sr-surface px-3 py-1 text-[11px] text-sr-muted">
+                    @@ -{hunk["old_start"]},{hunk["old_count"]} +{hunk["new_start"]},{hunk[
+                      "new_count"
+                    ]} @@
+                  </div>
+                  <%= for line <- hunk["lines"] || [] do %>
+                    <div class={[
+                      "flex gap-3 px-3 py-0.5 whitespace-pre",
+                      line["kind"] == "added" && "bg-emerald-500/10 text-emerald-800",
+                      line["kind"] == "removed" && "bg-red-500/10 text-red-800"
+                    ]}>
+                      <span class="w-10 select-none text-right text-sr-muted">{line["old_line"] || ""}</span>
+                      <span class="w-10 select-none text-right text-sr-muted">{line["new_line"] || ""}</span>
+                      <span class="flex-1"><.diff_line_text line={line} /></span>
+                    </div>
+                  <% end %>
+                <% end %>
+              </div>
           <% end %>
-          <details class="text-xs">
-            <summary class="cursor-pointer font-medium text-sr-ink">Unified Patch</summary>
-            <pre class="mt-2 overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas p-3 font-mono text-xs">{@diff_result["unified_patch"]}</pre>
-          </details>
+          <%= if is_binary(@diff_result["unified_patch"]) do %>
+            <details class="text-xs">
+              <summary class="cursor-pointer font-medium text-sr-ink">Unified Patch</summary>
+              <pre class="mt-2 overflow-x-auto rounded-sr-control border border-sr-line bg-sr-canvas p-3 font-mono text-xs">{@diff_result["unified_patch"]}</pre>
+            </details>
+          <% end %>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".NcmCopyPatch">
           export default {

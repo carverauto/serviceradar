@@ -30,6 +30,7 @@ defmodule ServiceRadar.NetworkConfig do
     resource ServiceRadar.NetworkConfig.NcmExecutionTarget
     resource ServiceRadar.NetworkConfig.CompliancePack
     resource ServiceRadar.NetworkConfig.ComplianceResult
+    resource ServiceRadar.NetworkConfig.DeviceGnmiCapability
   end
 
   authorization do

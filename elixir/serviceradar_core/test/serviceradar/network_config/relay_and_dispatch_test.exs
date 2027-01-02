@@ -22,6 +22,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
       "device_uid" => "sr:edge01",
       "config_kind" => "running",
       "vendor_syntax" => "arista_eos",
+      "scope_paths" => ["openconfig:/interfaces/interface[name=Ethernet1]/config"],
       "status" => "succeeded",
       "trace_redacted" => "<secret_redacted>",
       "chunk_index" => 0,
@@ -41,6 +42,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
     assert result["body"] == body
     assert result["return_id"] == "ncm-ret-1"
+    assert result["scope_paths"] == ["openconfig:/interfaces/interface[name=Ethernet1]/config"]
     assert result["attested_agent_id"] == "agent-01"
     assert result["attested_addon_instance"] == origin.addon_instance
   end
@@ -224,7 +226,7 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
     assert {:ok, sealed} =
              ReturnDispatcher.seal_secrets(key_b64, "ncm-ret-42", %{
                "username" => "netops",
-               "password" => "synth-pass",
+               "password" => Ash.UUIDv7.generate(),
                "private_key_pem" => "",
                "secret_variables" => %{}
              })
@@ -262,14 +264,20 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
     assert {:error, {:jetstream, _}} =
              ReturnDispatcher.dispatch("agent-01", instance_id, cmd, request: request_rejected)
 
-    # Plaintext secrets are forbidden on ADDON_RETURNS.
-    assert {:error, :plaintext_secrets_forbidden} =
-             ReturnDispatcher.dispatch(
-               "agent-01",
-               instance_id,
-               %{"return_id" => "ncm-plain", "password" => "plain-secret"},
-               request: request_ok
-             )
+    # Plaintext secrets (including PEMs and unsealed gnmi_operations) are forbidden on ADDON_RETURNS.
+    for forbidden <- [
+          %{"return_id" => "ncm-plain", "password" => Ash.UUIDv7.generate()},
+          %{"return_id" => "ncm-cert", "client_cert_pem" => "PEM"},
+          %{"return_id" => "ncm-key", "client_key_pem" => "PEM"},
+          %{"return_id" => "ncm-ca", "ca_cert_pem" => "PEM"},
+          %{
+            "return_id" => "ncm-ops",
+            "gnmi_operations" => [%{"op" => "update", "path" => "/system/config"}]
+          }
+        ] do
+      assert {:error, :plaintext_secrets_forbidden} =
+               ReturnDispatcher.dispatch("agent-01", instance_id, forbidden, request: request_ok)
+    end
 
     assert {:error, :missing_return_id} =
              ReturnDispatcher.dispatch("agent-01", instance_id, %{"operation" => "backup"},
@@ -343,5 +351,33 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
     assert unattested_log =~ "NCM relay message rejected: :missing_attested_origin"
     refute_received {:verifier_called, _, _}
+  end
+
+  test "capability probe checkpoints resume as gnmi_capabilities rather than gnmi_get" do
+    alias ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads
+    alias ServiceRadar.NetworkConfig.Orchestrator.TargetLifecycle
+
+    assert TargetLifecycle.expected_operation_for(
+             :diagnostic,
+             :executing,
+             %{"probe_capabilities" => true},
+             "gnmi"
+           ) == "gnmi_capabilities"
+
+    assert {:ok, payload, %{}, %{}, []} =
+             GnmiPayloads.build_operation_payload(
+               %{
+                 kind: :diagnostic,
+                 metadata: %{"probe_capabilities" => true, "gnmi_paths" => ["/system"]}
+               },
+               %{state: :executing},
+               "gnmi_capabilities",
+               %{},
+               %{tls_mode: "tls"},
+               nil
+             )
+
+    assert payload.gnmi_paths == ["/system"]
+    assert payload.gnmi_tls_mode == "tls"
   end
 end

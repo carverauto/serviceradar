@@ -69,7 +69,8 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
       20_261_117_173_000,
       20_261_226_010_000,
       20_261_231_150_000,
-      20_270_101_120_000
+      20_270_101_120_000,
+      20_270_101_130_000
     ]
 
     for version <- versions do
@@ -1415,7 +1416,7 @@ defmodule ServiceRadarWebNG.NcmIsolatedTest do
 
     refute_received {:preflight_dispatched, _}
 
-    assert {:ok, %{state: :failed, last_error: ":payload_too_large", pre_revision_id: pre_id}} =
+    assert {:ok, %{state: :failed, last_error: "rollback_payload_too_large", pre_revision_id: pre_id}} =
              NcmExecutionTarget.get_by_id(rb_size_pre.id, actor: SystemActor.system(:test))
 
     assert is_binary(pre_id)

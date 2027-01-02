@@ -17,12 +17,18 @@
 package main
 
 import (
+	"cmp"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/google/chasm/go/chasm"
 )
 
 var (
@@ -51,10 +57,14 @@ type sealedSecretsEnvelope struct {
 
 type secretBundle struct {
 	SecretVariables map[string]string `json:"secret_variables"`
+	GNMIOperations  []gnmiOperation   `json:"gnmi_operations,omitempty"`
 	Username        string            `json:"username"`
 	Password        string            `json:"password"`
 	PrivateKeyPEM   string            `json:"private_key_pem"`
 	EnablePassword  string            `json:"enable_password,omitempty"`
+	ClientCertPEM   string            `json:"client_cert_pem,omitempty"`
+	ClientKeyPEM    string            `json:"client_key_pem,omitempty"`
+	CACertPEM       string            `json:"ca_cert_pem,omitempty"`
 }
 
 func appendEnvelopeAAD(dst []byte, returnID string) []byte {
@@ -205,4 +215,56 @@ func unsealSecretsWithAEADs(aeads []cipher.AEAD, returnID string, env *sealedSec
 		bundle.SecretVariables = map[string]string{}
 	}
 	return bundle, nil
+}
+
+func redactTrace(trace string, creds resolvedSecrets) string {
+	maxSecret := max(len(creds.Username), len(creds.Password), len(creds.PrivateKeyPEM), len(creds.EnablePassword), len(creds.ClientKeyPEM))
+	for _, s := range creds.SecretVariables {
+		if len(s) > maxSecret {
+			maxSecret = len(s)
+		}
+	}
+	window := maxTraceRawScanBytes + maxSecret
+	if len(trace) > window {
+		start := len(trace) - window
+		for start < len(trace) && !utf8.RuneStart(trace[start]) {
+			start++
+		}
+		trace = trace[start:]
+	}
+	return redactAllSecrets(trace, creds)
+}
+
+func redactAllSecrets(text string, creds resolvedSecrets) string {
+	if text == "" {
+		return text
+	}
+	secrets := make([]string, 0, 5+len(creds.SecretVariables))
+	for _, s := range []string{creds.Username, creds.Password, creds.PrivateKeyPEM, creds.EnablePassword, creds.ClientKeyPEM} {
+		if s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	for _, s := range creds.SecretVariables {
+		if s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	if len(secrets) == 0 {
+		return text
+	}
+	if len(secrets) == 1 {
+		return strings.ReplaceAll(text, secrets[0], chasm.RedactionString)
+	}
+	slices.SortFunc(secrets, func(a, b string) int {
+		if d := cmp.Compare(len(b), len(a)); d != 0 {
+			return d
+		}
+		return cmp.Compare(a, b)
+	})
+	pairs := make([]string, 0, len(secrets)*2)
+	for _, s := range secrets {
+		pairs = append(pairs, s, chasm.RedactionString)
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }

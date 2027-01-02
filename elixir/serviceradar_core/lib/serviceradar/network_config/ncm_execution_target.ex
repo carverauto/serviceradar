@@ -29,6 +29,13 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     :device_uid,
     :host,
     :vendor_syntax,
+    :transport_used,
+    :config_format,
+    :rollback_paths,
+    :dispatched_return_id,
+    :dispatched_phase,
+    :dispatched_at,
+    :reconciliation_snapshot_revision_id,
     :is_canary,
     :state,
     :return_id,
@@ -72,6 +79,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
       transition :mark_rolled_back, from: :rolling_back, to: :rolled_back
       transition :mark_rollback_failed, from: :rolling_back, to: :rollback_failed
+      transition :mark_indeterminate, from: :executing, to: :indeterminate
 
       transition :fail,
         from: [:pending, :pre_backup, :executing, :post_backup, :verifying],
@@ -112,6 +120,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     define :begin_rollback, action: :begin_rollback
     define :mark_rolled_back, action: :mark_rolled_back
     define :mark_rollback_failed, action: :mark_rollback_failed
+    define :mark_indeterminate, action: :mark_indeterminate
     define :fail, action: :fail
   end
 
@@ -164,6 +173,9 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
         :device_uid,
         :host,
         :vendor_syntax,
+        :transport_used,
+        :config_format,
+        :rollback_paths,
         :is_canary,
         :return_id,
         :next_run_at,
@@ -181,11 +193,23 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     end
 
     update :record_dispatch do
-      accept [:metadata, :next_run_at, :return_id, :attempt_count]
+      accept [
+        :return_id,
+        :attempt_count,
+        :dispatched_return_id,
+        :dispatched_phase,
+        :dispatched_at,
+        :metadata,
+        :next_run_at
+      ]
     end
 
     update :begin_rollback_verify do
+      require_atomic? false
       accept [:return_id, :attempt_count, :next_run_at, :metadata]
+      change set_attribute(:dispatched_return_id, nil)
+      change set_attribute(:dispatched_phase, nil)
+      change set_attribute(:dispatched_at, nil)
     end
 
     update :begin_pre_backup do
@@ -198,6 +222,9 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     update :begin_executing do
       require_atomic? false
       accept [:return_id, :pre_revision_id, :attempt_count, :next_run_at, :metadata]
+      change set_attribute(:dispatched_return_id, nil)
+      change set_attribute(:dispatched_phase, nil)
+      change set_attribute(:dispatched_at, nil)
       change fn changeset, _ctx -> set_started_at_once(changeset) end
       change transition_state(:executing)
     end
@@ -205,6 +232,9 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     update :begin_post_backup do
       require_atomic? false
       accept [:return_id, :attempt_count, :output_body, :redacted_trace, :next_run_at, :metadata]
+      change set_attribute(:dispatched_return_id, nil)
+      change set_attribute(:dispatched_phase, nil)
+      change set_attribute(:dispatched_at, nil)
       change transition_state(:post_backup)
     end
 
@@ -225,6 +255,9 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     update :begin_rollback do
       require_atomic? false
       accept [:return_id, :attempt_count, :last_error, :next_run_at, :metadata]
+      change set_attribute(:dispatched_return_id, nil)
+      change set_attribute(:dispatched_phase, nil)
+      change set_attribute(:dispatched_at, nil)
       change transition_state(:rolling_back)
     end
 
@@ -238,10 +271,18 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
 
     update :mark_rollback_failed do
       require_atomic? false
-      accept [:last_error, :redacted_trace, :metadata]
+      accept [:reconciliation_snapshot_revision_id, :last_error, :redacted_trace, :metadata]
       change set_attribute(:next_run_at, nil)
       change set_attribute(:completed_at, &DateTime.utc_now/0)
       change transition_state(:rollback_failed)
+    end
+
+    update :mark_indeterminate do
+      require_atomic? false
+      accept [:reconciliation_snapshot_revision_id, :last_error, :redacted_trace, :metadata]
+      change set_attribute(:next_run_at, nil)
+      change set_attribute(:completed_at, &DateTime.utc_now/0)
+      change transition_state(:indeterminate)
     end
 
     update :fail do
@@ -279,6 +320,13 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
     attribute :device_uid, :string, allow_nil?: false, public?: true
     attribute :host, :string, allow_nil?: true, public?: true
     attribute :vendor_syntax, :string, allow_nil?: false, default: "cisco_ios", public?: true
+    attribute :transport_used, :string, allow_nil?: true, public?: true
+    attribute :config_format, :string, allow_nil?: true, public?: true
+    attribute :rollback_paths, {:array, :map}, allow_nil?: false, default: [], public?: true
+    attribute :dispatched_return_id, :string, allow_nil?: true, public?: true
+    attribute :dispatched_phase, :string, allow_nil?: true, public?: true
+    attribute :dispatched_at, :utc_datetime_usec, allow_nil?: true, public?: true
+    attribute :reconciliation_snapshot_revision_id, :uuid, allow_nil?: true, public?: true
     attribute :is_canary, :boolean, allow_nil?: false, default: false, public?: true
 
     attribute :state, :atom do
@@ -296,6 +344,7 @@ defmodule ServiceRadar.NetworkConfig.NcmExecutionTarget do
                     :rolling_back,
                     :rolled_back,
                     :rollback_failed,
+                    :indeterminate,
                     :failed
                   ]
     end

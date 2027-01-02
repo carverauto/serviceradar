@@ -76,7 +76,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | GitHub webhook | No | **Inbound webhooks**, per endpoint. Select an internally encrypted HMAC-SHA256 signing secret. See [GitHub webhook setup and rotation](https://github.com/carverauto/serviceradar/blob/staging/docs/github-webhook-ingestion.md). |
 | Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
-| gNMI | Yes | The rule itself (or a gNMI profile). Redeemed in RAM via `CredentialBrokerGrant`; see [gNMI](#gnmi) |
+| gNMI | Yes | A configuration rule for NCM or a subscription rule or profile for telemetry. See [gNMI](#gnmi) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |
 
 ## Broker grant logs and history
@@ -219,7 +219,7 @@ descriptor declares the available purposes. Common examples follow.
 | `awx` | `automation_execution` |
 | `vulnerability-service` | `vulnerability_check` |
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
-| `gnmi` | `gnmi_subscribe` |
+| `gnmi` | `gnmi_subscribe`, `gnmi_config` |
 | `snmp` | `snmp_monitoring` |
 
 For plugin rules that provision assignments, each purpose materialises its own
@@ -1014,8 +1014,14 @@ unless the repository uses `gitops_tree` mode, which requires one.
 
 ### gNMI
 
-gNMI is a native platform protocol descriptor (`supports_rules: true`, purpose
-`gnmi_subscribe`), backed by encrypted storage in
+For [network configuration management](https://github.com/carverauto/serviceradar/blob/staging/addons/ncm-chasm/README.md#gnmi-setup-and-transport-selection),
+create a `gnmi` rule with purpose `gnmi_config`. Scope it to the target and
+allowed port. Choose `username_password` or `client_certificate`. For mTLS,
+store both the client certificate and private key in PEM format. A reference
+alone is insufficient. Add the CA bundle when required. A subscription-only
+rule cannot authorize configuration access.
+
+Streaming telemetry uses `gnmi_subscribe`, backed by encrypted storage in
 `platform.network_credential_secrets` and audited through `CredentialUsage`,
 `GuardCredentialDestroy`, and `CredentialBrokerGrant` (`consumer_kind: :gnmi`).
 

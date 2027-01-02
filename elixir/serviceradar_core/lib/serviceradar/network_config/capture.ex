@@ -46,6 +46,8 @@ defmodule ServiceRadar.NetworkConfig.Capture do
         :device_uid,
         :config_kind,
         :source,
+        :transport_used,
+        :config_format,
         :revision_id,
         :previous_revision_id,
         :captured_at,
@@ -75,7 +77,7 @@ defmodule ServiceRadar.NetworkConfig.Capture do
 
       argument :config_kind, :atom,
         allow_nil?: false,
-        constraints: [one_of: [:running, :startup]]
+        constraints: [one_of: [:running, :startup, :scoped_gnmi]]
 
       filter expr(device_uid == ^arg(:device_uid) and config_kind == ^arg(:config_kind))
       prepare build(sort: [captured_at: :desc, inserted_at: :desc, id: :desc], limit: 1)
@@ -107,10 +109,12 @@ defmodule ServiceRadar.NetworkConfig.Capture do
     attribute :config_kind, :atom do
       allow_nil? false
       public? true
-      constraints one_of: [:running, :startup]
+      constraints one_of: [:running, :startup, :scoped_gnmi]
     end
 
     attribute :source, :string, allow_nil?: false, public?: true
+    attribute :transport_used, :string, allow_nil?: true, public?: true
+    attribute :config_format, :string, allow_nil?: false, default: "cli_text", public?: true
     attribute :revision_id, :uuid, allow_nil?: false, public?: true
     attribute :previous_revision_id, :uuid, allow_nil?: true, public?: true
     attribute :captured_at, :utc_datetime_usec, allow_nil?: false, public?: true

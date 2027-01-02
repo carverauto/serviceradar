@@ -23,10 +23,10 @@ defmodule ServiceRadar.Gnmi.GnmiUnitTest do
   alias ServiceRadar.Inventory.Discovery.Decoders
 
   describe "native gnmi credential descriptor" do
-    test "registers gnmi descriptor with rules, gnmi_subscribe purpose, scopes, and encodes both auth methods" do
+    test "registers gnmi descriptor with rules, gnmi_subscribe and gnmi_config purposes, scopes, and encodes both auth methods" do
       assert {:ok, descriptor} = NativeDescriptors.fetch("gnmi")
       assert descriptor["supports_rules"] == true
-      assert descriptor["purposes"] == ["gnmi_subscribe"]
+      assert descriptor["purposes"] == ["gnmi_subscribe", "gnmi_config"]
       assert descriptor["scope_types"] == ["device", "partition", "pool"]
 
       assert {:ok, up_attrs} =
