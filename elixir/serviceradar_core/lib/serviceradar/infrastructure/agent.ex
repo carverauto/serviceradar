@@ -625,6 +625,7 @@ defmodule ServiceRadar.Infrastructure.Agent do
 
     update :retire do
       description "Retire an agent from active operational views and revoke its output grants"
+      require_atomic? false
       argument :reason, :string, allow_nil?: true, constraints: [max_length: 500]
 
       change transition_state(:superseded)

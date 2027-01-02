@@ -6,8 +6,6 @@ defmodule ServiceRadar.Infrastructure.Changes.RecordAgentRetirement do
 
   use Ash.Resource.Change
 
-  import Ash.Expr
-
   @impl true
   def change(changeset, _opts, context) do
     patch = retirement_metadata(changeset, context)
@@ -19,18 +17,6 @@ defmodule ServiceRadar.Infrastructure.Changes.RecordAgentRetirement do
       end
 
     Ash.Changeset.force_change_attribute(changeset, :metadata, merged)
-  end
-
-  @impl true
-  def atomic(changeset, _opts, context) do
-    patch = retirement_metadata(changeset, context)
-
-    {:ok,
-     Ash.Changeset.atomic_update(
-       changeset,
-       :metadata,
-       expr(fragment("COALESCE(?, '{}'::jsonb) || ?::jsonb", metadata, type(^patch, :map)))
-     )}
   end
 
   defp retirement_metadata(changeset, context) do
