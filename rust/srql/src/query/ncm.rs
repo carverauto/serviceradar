@@ -13,7 +13,7 @@ use super::advisory::{
 use super::{BindParam, QueryPlan, reject_stats};
 use crate::{
     error::{Result, ServiceError},
-    parser::{Entity, Filter, OrderClause, OrderDirection},
+    parser::{Entity, Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
 };
 use diesel_async::AsyncPgConnection;
 use serde_json::Value;
@@ -32,18 +32,14 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         Entity::NetworkConfigStanzas => build_stanzas_sql(plan),
         Entity::NetworkConfigCompliance => build_compliance_sql(plan),
         Entity::NcmExecutions => build_executions_sql(plan),
-        _ => Err(ServiceError::InvalidRequest(
-            "entity not supported by ncm query".into(),
-        )),
+        _ => Err(ServiceError::InvalidRequest("entity not supported by ncm query".into())),
     }
 }
 
 fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     reject_stats(plan, "network_config_revisions")?;
     reject_downsample_and_rollup(plan, "network_config_revisions")?;
-    let mut where_parts = Vec::new();
-    let mut binds = Vec::new();
-
+    let (mut where_parts, mut binds) = (Vec::new(), Vec::new());
     if let Some(range) = &plan.time_range {
         where_parts.push(time_clause("c.captured_at", range, &mut binds));
     }
@@ -58,8 +54,7 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         revision_order_column,
         "network_config_revisions",
     )?;
-    binds.push(BindParam::Int(plan.limit));
-    binds.push(BindParam::Int(plan.offset));
+    binds.extend([BindParam::Int(plan.limit), BindParam::Int(plan.offset)]);
 
     let sql = format!(
         "SELECT jsonb_build_object(\
@@ -70,6 +65,11 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'source', c.source, \
             'vendor_syntax', r.vendor_syntax, \
             'parser_version', r.parser_version, \
+            'config_format', r.config_format, \
+            'transport_used', r.transport_used, \
+            'capture_transport_used', c.transport_used, \
+            'yang_models', r.yang_models, \
+            'scope_paths', r.scope_paths, \
             'content_hash', r.content_hash, \
             'stanza_count', r.stanza_count, \
             'previous_revision_id', c.previous_revision_id::text, \
@@ -92,9 +92,7 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
 fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     reject_stats(plan, "network_config_stanzas")?;
     reject_downsample_and_rollup(plan, "network_config_stanzas")?;
-    let mut where_parts = Vec::new();
-    let mut binds = Vec::new();
-
+    let (mut where_parts, mut binds) = (Vec::new(), Vec::new());
     if let Some(range) = &plan.time_range {
         where_parts.push(time_clause("d.captured_at", range, &mut binds));
     }
@@ -109,8 +107,7 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
         stanza_order_column,
         "network_config_stanzas",
     )?;
-    binds.push(BindParam::Int(plan.limit));
-    binds.push(BindParam::Int(plan.offset));
+    binds.extend([BindParam::Int(plan.limit), BindParam::Int(plan.offset)]);
 
     // Union stanza identities across capture.revision_id and capture.previous_revision_id
     // keyed by (stanza_kind, COALESCE(parent_stanza_key, ''), stanza_key).
@@ -132,6 +129,8 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
                 curr.line_end AS line_end, \
                 COALESCE(curr.facts, prev.facts, '{{}}'::jsonb) AS facts, \
                 COALESCE(curr.body_searchable, prev.body_searchable, '') AS body_searchable, \
+                COALESCE(curr.config_format, prev.config_format) AS config_format, \
+                COALESCE(curr.yang_path, prev.yang_path) AS yang_path, \
                 CASE \
                     WHEN prev.id IS NULL THEN 'added' \
                     WHEN curr.id IS NULL THEN 'removed' \
@@ -177,6 +176,8 @@ fn build_stanzas_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'changed', d.changed, \
             'line_start', d.line_start, \
             'line_end', d.line_end, \
+            'config_format', d.config_format, \
+            'yang_path', d.yang_path, \
             'facts', d.facts, \
             'captured_at', d.captured_at\
         ) AS payload \
@@ -284,6 +285,10 @@ fn revision_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String
         "config_kind" => text_condition("r.config_kind", filter, binds, false),
         "source" => text_condition("c.source", filter, binds, false),
         "vendor_syntax" => text_condition("r.vendor_syntax", filter, binds, false),
+        "config_format" => text_condition("r.config_format", filter, binds, false),
+        "transport_used" => transport_used_condition("r.transport_used", filter, binds),
+        "yang_models" => yang_models_condition("r.yang_models", filter, binds),
+        "scope_paths" => scope_paths_condition("r.scope_paths", filter, binds),
         "content_hash" => text_condition("r.content_hash", filter, binds, false),
         "changed" => bool_condition("c.changed", filter, binds),
         "text" => text_condition("r.body_searchable", filter, binds, false),
@@ -300,6 +305,8 @@ fn stanza_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> 
         "stanza_kind" => text_condition("d.stanza_kind", filter, binds, false),
         "parent_stanza_key" => text_condition("d.parent_stanza_key", filter, binds, false),
         "stanza_key" => text_condition("d.stanza_key", filter, binds, false),
+        "config_format" => text_condition("d.config_format", filter, binds, false),
+        "yang_path" => text_condition("d.yang_path", filter, binds, false),
         "body_hash" => text_condition("d.body_hash", filter, binds, false),
         "change_type" => text_condition("d.change_type", filter, binds, false),
         "changed" => bool_condition("d.changed", filter, binds),
@@ -370,6 +377,10 @@ fn revision_order_column(field: &str) -> Option<&'static str> {
         "device_uid" => Some("r.device_uid"),
         "config_kind" => Some("r.config_kind"),
         "vendor_syntax" => Some("r.vendor_syntax"),
+        "config_format" => Some("r.config_format"),
+        "transport_used" => Some("r.transport_used"),
+        "yang_models" => Some("COALESCE(r.yang_models->0->>'name', '')"),
+        "scope_paths" => Some("COALESCE(r.scope_paths->0->>'path', '')"),
         "stanza_count" => Some("r.stanza_count"),
         "changed" => Some("c.changed"),
         "id" => Some("r.id"),
@@ -386,6 +397,8 @@ fn stanza_order_column(field: &str) -> Option<&'static str> {
         "stanza_kind" => Some("d.stanza_kind"),
         "parent_stanza_key" => Some("COALESCE(d.parent_stanza_key, '')"),
         "stanza_key" => Some("d.stanza_key"),
+        "config_format" => Some("d.config_format"),
+        "yang_path" => Some("d.yang_path"),
         "change_type" => Some("d.change_type"),
         "changed" => Some("d.changed"),
         "line_start" => Some("d.line_start"),
@@ -419,12 +432,63 @@ fn execution_order_column(field: &str) -> Option<&'static str> {
     }
 }
 
-fn join_where(parts: &[String]) -> String {
-    if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" WHERE {}", parts.join(" AND "))
+fn transport_used_condition(column: &str, filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
+    if let FilterValue::Scalar(raw) = &filter.value
+        && raw.eq_ignore_ascii_case("unknown")
+    {
+        return match filter.op {
+            FilterOp::Eq => Ok(format!("{column} IS NULL")),
+            FilterOp::NotEq => Ok(format!("{column} IS NOT NULL")),
+            _ => Err(ServiceError::InvalidRequest("unsupported operator for transport_used:unknown".into())),
+        };
     }
+    text_condition(column, filter, binds, false)
+}
+
+fn yang_models_condition(column: &str, filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
+    match (&filter.op, &filter.value) {
+        (FilterOp::Eq | FilterOp::Like | FilterOp::NotEq | FilterOp::NotLike, FilterValue::Scalar(val)) => {
+            let neg = if matches!(filter.op, FilterOp::NotEq | FilterOp::NotLike) { "NOT " } else { "" };
+            let cmp = if matches!(filter.op, FilterOp::Like | FilterOp::NotLike) || val.contains('%') { "ILIKE" } else { "=" };
+            binds.push(BindParam::Text(val.clone()));
+            Ok(format!("{neg}EXISTS (SELECT 1 FROM jsonb_array_elements({column}) AS m WHERE m->>'name' {cmp} ?)"))
+        }
+        (FilterOp::In | FilterOp::NotIn, FilterValue::List(values)) if !values.is_empty() => {
+            let neg = if matches!(filter.op, FilterOp::NotIn) { "NOT " } else { "" };
+            binds.push(BindParam::TextArray(values.clone()));
+            Ok(format!("{neg}EXISTS (SELECT 1 FROM jsonb_array_elements({column}) AS m WHERE m->>'name' = ANY(?))"))
+        }
+        _ => Err(ServiceError::InvalidRequest("unsupported filter operator or value for yang_models".into())),
+    }
+}
+
+fn scope_paths_condition(column: &str, filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String> {
+    match (&filter.op, &filter.value) {
+        (FilterOp::Eq | FilterOp::Like | FilterOp::NotEq | FilterOp::NotLike, FilterValue::Scalar(val)) => {
+            let neg = if matches!(filter.op, FilterOp::NotEq | FilterOp::NotLike) { "NOT " } else { "" };
+            let cmp = if matches!(filter.op, FilterOp::Like | FilterOp::NotLike) || val.contains('%') { "ILIKE" } else { "=" };
+            let expr = if val.contains(":/") {
+                "CASE WHEN COALESCE(s->>'origin', '') <> '' THEN s->>'origin' || ':' || COALESCE(s->>'path', '') ELSE COALESCE(s->>'path', s #>> '{}') END"
+            } else {
+                "COALESCE(s->>'path', s #>> '{}')"
+            };
+            binds.push(BindParam::Text(val.clone()));
+            Ok(format!("{neg}EXISTS (SELECT 1 FROM jsonb_array_elements({column}) AS s WHERE {expr} {cmp} ?)"))
+        }
+        (FilterOp::In | FilterOp::NotIn, FilterValue::List(values)) if !values.is_empty() => {
+            let neg = if matches!(filter.op, FilterOp::NotIn) { "NOT " } else { "" };
+            binds.push(BindParam::TextArray(values.clone()));
+            binds.push(BindParam::TextArray(values.clone()));
+            Ok(format!(
+                "{neg}EXISTS (SELECT 1 FROM jsonb_array_elements({column}) AS s WHERE COALESCE(s->>'path', s #>> '{{}}') = ANY(?) OR (COALESCE(s->>'origin', '') <> '' AND (s->>'origin' || ':' || COALESCE(s->>'path', '')) = ANY(?)))"
+            ))
+        }
+        _ => Err(ServiceError::InvalidRequest("unsupported filter operator or value for scope_paths".into())),
+    }
+}
+
+fn join_where(parts: &[String]) -> String {
+    if parts.is_empty() { String::new() } else { format!(" WHERE {}", parts.join(" AND ")) }
 }
 
 #[cfg(test)]

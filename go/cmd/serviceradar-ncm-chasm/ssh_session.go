@@ -274,6 +274,9 @@ func isSSHAuthError(err error) bool {
 }
 
 func defaultDial(ctx context.Context, req commandRequest, creds resolvedSecrets, verify hostKeyVerifier) (sessionConn, error) {
+	if req.Transport == transportTelnet {
+		return dialTelnet(ctx, req, creds)
+	}
 	addr := net.JoinHostPort(req.Host, strconv.Itoa(req.Port))
 
 	var authMethods []ssh.AuthMethod

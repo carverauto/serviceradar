@@ -7,93 +7,139 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
   use Phoenix.Component
 
   import ServiceRadarWebNGWeb.CoreComponents, only: [input: 1]
+
+  import ServiceRadarWebNGWeb.NcmLive.CapabilitiesComponents,
+    only: [capabilities_panel: 1, transport_badge: 1, yang_tree_viewer: 1]
+
   import ServiceRadarWebNGWeb.UIComponents, only: [ui_table_class: 1]
 
   attr :revisions, :list, required: true
   attr :selected_revision, :any, required: true
   attr :stanzas, :any, required: true
   attr :can_restore, :boolean, required: true
+  attr :can_run_diag, :boolean, default: false
+  attr :device_uid, :any, default: nil
+  attr :capabilities, :any, default: nil
 
   def backups_panel(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :effective_device_uid,
+        assigns.device_uid || (is_map(assigns.selected_revision) && Map.get(assigns.selected_revision, :device_uid))
+      )
+
     ~H"""
-    <div class="grid gap-4 lg:grid-cols-3">
-      <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4 lg:col-span-2">
-        <h2 class="mb-3 text-sm font-semibold text-sr-ink">Verbatim Revisions</h2>
-        <div class="overflow-x-auto">
-          <table class={ui_table_class(size: "sm", class: "w-full")}>
-            <thead>
-              <tr>
-                <th>Device</th>
-                <th>Kind</th>
-                <th>Vendor</th>
-                <th>Stanzas</th>
-                <th>Hash</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              <%= for rev <- @revisions do %>
+    <div class="space-y-4">
+      <%= if @effective_device_uid do %>
+        <.capabilities_panel
+          device_uid={@effective_device_uid}
+          yang_models={
+            (@selected_revision && @selected_revision.yang_models) ||
+              Enum.find_value(@revisions, [], fn r ->
+                if is_list(Map.get(r, :yang_models)) and r.yang_models != [], do: r.yang_models
+              end)
+          }
+          capabilities={@capabilities}
+          can_run_diag={@can_run_diag}
+          can_restore={@can_restore}
+        />
+      <% end %>
+      <div class="grid gap-4 lg:grid-cols-3">
+        <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4 lg:col-span-2">
+          <h2 class="mb-3 text-sm font-semibold text-sr-ink">Verbatim Revisions</h2>
+          <div class="overflow-x-auto">
+            <table class={ui_table_class(size: "sm", class: "w-full")}>
+              <thead>
                 <tr>
-                  <td class="font-mono text-xs">{rev.device_uid}</td>
-                  <td>{rev.config_kind}</td>
-                  <td>{rev.vendor_syntax}</td>
-                  <td>{rev.stanza_count}</td>
-                  <td class="font-mono text-xs">{String.slice(rev.content_hash, 0, 12)}</td>
-                  <td class="space-x-2 text-xs">
-                    <button
-                      type="button"
-                      phx-click="select_revision"
-                      phx-value-id={rev.id}
-                      class="font-medium text-sr-brand hover:underline"
-                    >
-                      Inspect
-                    </button>
-                    <%= if @can_restore do %>
+                  <th>Device</th>
+                  <th>Transport</th>
+                  <th>Kind</th>
+                  <th>Vendor</th>
+                  <th>Stanzas</th>
+                  <th>Hash</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                <%= for rev <- @revisions do %>
+                  <tr>
+                    <td class="font-mono text-xs">{rev.device_uid}</td>
+                    <td>
+                      <.transport_badge
+                        transport_used={rev.transport_used}
+                        config_format={rev.config_format}
+                      />
+                    </td>
+                    <td>{rev.config_kind}</td>
+                    <td>{rev.vendor_syntax}</td>
+                    <td>{rev.stanza_count}</td>
+                    <td class="font-mono text-xs">{String.slice(rev.content_hash, 0, 12)}</td>
+                    <td class="space-x-2 text-xs">
                       <button
                         type="button"
-                        phx-click="restore_revision"
+                        phx-click="select_revision"
                         phx-value-id={rev.id}
-                        phx-value-device_uid={rev.device_uid}
-                        class="font-medium text-amber-600 hover:underline"
+                        class="font-medium text-sr-brand hover:underline"
                       >
-                        Restore
+                        Inspect
                       </button>
-                    <% end %>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
-        <h2 class="mb-3 text-sm font-semibold text-sr-ink">Stanza Explorer</h2>
-        <%= if @selected_revision do %>
-          <div id="ncm-stanzas" phx-update="stream" class="space-y-2 text-xs">
-            <div class="hidden only:block text-sm text-sr-muted">
-              No stanzas parsed for this revision.
-            </div>
-            <div
-              :for={{dom_id, stanza} <- @stanzas}
-              id={dom_id}
-              class="rounded-sr-control border border-sr-line bg-sr-canvas p-2"
-            >
-              <div class="flex items-center justify-between font-medium text-sr-ink">
-                <span>
-                  {stanza.stanza_kind}: {stanza.stanza_key}
-                  <%= if stanza.parent_stanza_key do %>
-                    <span class="text-sr-muted">({stanza.parent_stanza_key})</span>
-                  <% end %>
-                </span>
-                <span class="text-sr-muted">L{stanza.line_start}-{stanza.line_end}</span>
-              </div>
-              <pre class="mt-1 overflow-x-auto font-mono text-[11px] text-sr-muted">{stanza.body}</pre>
-            </div>
+                      <%= if @can_restore do %>
+                        <button
+                          type="button"
+                          phx-click="restore_revision"
+                          phx-value-id={rev.id}
+                          phx-value-device_uid={rev.device_uid}
+                          class="font-medium text-amber-600 hover:underline"
+                        >
+                          Restore
+                        </button>
+                      <% end %>
+                    </td>
+                  </tr>
+                <% end %>
+              </tbody>
+            </table>
           </div>
-        <% else %>
-          <p class="text-sm text-sr-muted">Select a revision to inspect verbatim stanzas.</p>
-        <% end %>
+        </div>
+
+        <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
+          <h2 class="mb-3 text-sm font-semibold text-sr-ink">Stanza / YANG Explorer</h2>
+          <%= if @selected_revision do %>
+            <div id="ncm-stanzas" phx-update="stream" class="space-y-2 text-xs">
+              <div id="ncm-stanzas-empty" class="hidden only:block text-sm text-sr-muted">
+                No stanzas parsed for this revision.
+              </div>
+              <div
+                :for={{dom_id, stanza} <- @stanzas}
+                id={dom_id}
+                class="rounded-sr-control border border-sr-line bg-sr-canvas p-2"
+              >
+                <div class="flex items-center justify-between font-medium text-sr-ink">
+                  <span>
+                    {stanza.stanza_kind}: {stanza.stanza_key}
+                    <%= if stanza.parent_stanza_key do %>
+                      <span class="text-sr-muted">({stanza.parent_stanza_key})</span>
+                    <% end %>
+                  </span>
+                  <span class="text-sr-muted">L{stanza.line_start}-{stanza.line_end}</span>
+                </div>
+                <%= if stanza.yang_path do %>
+                  <div class="mt-0.5 font-mono text-[10px] text-emerald-700">{stanza.yang_path}</div>
+                <% end %>
+                <%= if stanza.config_format in ["yang_json_ietf", "yang_json"] do %>
+                  <div class="mt-1">
+                    <.yang_tree_viewer json_text={stanza.body} label="YANG JSON Subtree" />
+                  </div>
+                <% else %>
+                  <pre class="mt-1 overflow-x-auto font-mono text-[11px] text-sr-muted">{stanza.body}</pre>
+                <% end %>
+              </div>
+            </div>
+          <% else %>
+            <p class="text-sm text-sr-muted">Select a revision to inspect verbatim stanzas.</p>
+          <% end %>
+        </div>
       </div>
     </div>
     """
@@ -110,6 +156,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
           <tr>
             <th>Captured At</th>
             <th>Device</th>
+            <th>Transport</th>
             <th>Kind</th>
             <th>Source</th>
             <th>Changed</th>
@@ -121,6 +168,12 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
             <tr>
               <td class="text-xs">{c.captured_at}</td>
               <td class="font-mono text-xs">{c.device_uid}</td>
+              <td>
+                <.transport_badge
+                  transport_used={Map.get(c, :transport_used)}
+                  config_format={Map.get(c, :config_format) || "cli_text"}
+                />
+              </td>
               <td>{c.config_kind}</td>
               <td>{c.source}</td>
               <td>{if(c.changed, do: "Yes", else: "No")}</td>

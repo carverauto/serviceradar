@@ -302,12 +302,12 @@ func TestRejectsPlaintextSecretsTelnetAndUnknownVendorOrOperation(t *testing.T) 
 			want: "plaintext_secrets_rejected",
 		},
 		{
-			name: "telnet transport rejected",
+			name: "unsupported transport rejected",
 			req: commandRequest{
 				ReturnID:      "r2",
 				Operation:     "backup",
 				DeviceUID:     "sr:1",
-				Transport:     "telnet",
+				Transport:     "netconf",
 				VendorSyntax:  "cisco_ios",
 				SealedSecrets: mustSeal(t, key, "r2", secretBundle{Username: "u", Password: "p"}),
 			},

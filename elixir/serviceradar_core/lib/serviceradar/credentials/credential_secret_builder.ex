@@ -345,7 +345,40 @@ defmodule ServiceRadar.Credentials.CredentialSecretBuilder do
   defp validate_provider_payload(%{"provider" => "proxmox"}, :api_token, values, payload),
     do: ProxmoxApiToken.validate_form(values, payload)
 
+  defp validate_provider_payload(%{"provider" => "gnmi"}, :certificate, values, _payload) do
+    cert_pem? = non_blank_value?(Map.get(values, "client_cert_pem"))
+    key_pem? = non_blank_value?(Map.get(values, "client_key_pem"))
+    cert_ref? = non_blank_value?(Map.get(values, "client_cert_ref"))
+
+    cond do
+      cert_pem? != key_pem? ->
+        {:error,
+         {:missing_credential_field, if(cert_pem?, do: "client_key_pem", else: "client_cert_pem")}}
+
+      cert_pem? or cert_ref? ->
+        :ok
+
+      true ->
+        {:error, {:missing_credential_field, "client_cert_pem"}}
+    end
+  end
+
+  defp validate_provider_payload(%{"provider" => "gnmi"}, :username_password, values, _payload) do
+    cert_pem? = non_blank_value?(Map.get(values, "client_cert_pem"))
+    key_pem? = non_blank_value?(Map.get(values, "client_key_pem"))
+
+    if cert_pem? == key_pem? do
+      :ok
+    else
+      {:error,
+       {:missing_credential_field, if(cert_pem?, do: "client_key_pem", else: "client_cert_pem")}}
+    end
+  end
+
   defp validate_provider_payload(_profile, _credential_kind, _values, _payload), do: :ok
+
+  defp non_blank_value?(value) when is_binary(value), do: String.trim(value) != ""
+  defp non_blank_value?(_), do: false
 
   defp required_payload_value(values, field) do
     case Map.get(values, field) do

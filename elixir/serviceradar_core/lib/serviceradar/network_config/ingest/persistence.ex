@@ -10,6 +10,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   alias ServiceRadar.NetworkConfig.Compliance
   alias ServiceRadar.NetworkConfig.Diff
   alias ServiceRadar.NetworkConfig.Downparser
+  alias ServiceRadar.NetworkConfig.GnmiPath
   alias ServiceRadar.NetworkConfig.InterfaceFact
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Stanza
@@ -56,14 +57,141 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
     end
   end
 
-  @spec latest_revision(String.t(), atom(), map()) :: {:ok, Revision.t() | nil} | {:error, term()}
-  def latest_revision(device_uid, kind, actor) do
-    case Revision.latest_for_device_and_kind(device_uid, kind, actor: actor) do
-      {:ok, [%Revision{} = revision | _]} -> {:ok, revision}
-      {:ok, []} -> {:ok, nil}
-      {:ok, %Revision{} = revision} -> {:ok, revision}
-      {:ok, nil} -> {:ok, nil}
-      {:error, reason} -> {:error, reason}
+  @spec canonical_scope_paths(term()) :: [map()]
+  def canonical_scope_paths(list) when is_list(list) do
+    list
+    |> Enum.flat_map(&normalize_scope_entry/1)
+    |> Enum.uniq()
+    |> Enum.sort_by(&{&1["origin"], &1["path"]})
+  end
+
+  def canonical_scope_paths(_), do: []
+
+  defp normalize_scope_entry(entry) when is_map(entry) do
+    raw_path = Map.get(entry, "path") || Map.get(entry, :path)
+
+    if is_binary(raw_path) and String.trim(raw_path) != "" do
+      origin = GnmiPath.fetch_origin(entry, "origin", "")
+      [%{"origin" => origin, "path" => canonicalize_scope_path(raw_path)}]
+    else
+      []
+    end
+  end
+
+  defp normalize_scope_entry(entry) when is_binary(entry) do
+    trimmed = String.trim(entry)
+
+    if trimmed == "" do
+      []
+    else
+      {origin, raw_path} =
+        case String.split(trimmed, ":/", parts: 2) do
+          [o, rest] when o != "" -> {o, "/" <> rest}
+          _ -> {"", trimmed}
+        end
+
+      [%{"origin" => origin, "path" => canonicalize_scope_path(raw_path)}]
+    end
+  end
+
+  defp normalize_scope_entry(_), do: []
+
+  defp canonicalize_scope_path(path) do
+    case GnmiPath.canonical_path(path) do
+      {:ok, canonical} -> canonical
+      _ -> String.trim(path)
+    end
+  end
+
+  @spec latest_comparable_revision(String.t(), atom(), String.t(), [map()], map()) ::
+          {:ok, Revision.t() | nil} | {:error, term()}
+  def latest_comparable_revision(device_uid, kind, cfg_format, canonical_scopes, actor) do
+    kind_str = Atom.to_string(kind)
+
+    with {:ok, rev_id} <-
+           latest_comparable_revision_id(device_uid, kind_str, cfg_format, canonical_scopes) do
+      case rev_id do
+        nil -> {:ok, nil}
+        id -> Revision.get_by_id(id, actor: actor)
+      end
+    end
+  end
+
+  defp latest_comparable_revision_id(device_uid, kind_str, cfg_format, []) do
+    capture_sql = """
+    SELECT r.id::text
+    FROM platform.network_config_captures c
+    INNER JOIN platform.network_config_revisions r ON r.id = c.revision_id
+    WHERE c.device_uid = $1
+      AND c.config_kind = $2
+      AND r.config_format = $3
+      AND r.scope_paths = '[]'::jsonb
+    ORDER BY c.captured_at DESC, c.inserted_at DESC, c.id DESC
+    LIMIT 1
+    """
+
+    fallback_sql = """
+    SELECT r.id::text
+    FROM platform.network_config_revisions r
+    WHERE r.device_uid = $1
+      AND r.config_kind = $2
+      AND r.config_format = $3
+      AND r.scope_paths = '[]'::jsonb
+    ORDER BY r.retrieved_at DESC, r.inserted_at DESC
+    LIMIT 1
+    """
+
+    query_first_id(capture_sql, fallback_sql, [device_uid, kind_str, cfg_format])
+  end
+
+  defp latest_comparable_revision_id(device_uid, kind_str, cfg_format, scopes) do
+    scopes_json = Jason.encode!(scopes)
+    len = length(scopes)
+
+    capture_sql = """
+    SELECT r.id::text
+    FROM platform.network_config_captures c
+    INNER JOIN platform.network_config_revisions r ON r.id = c.revision_id
+    WHERE c.device_uid = $1
+      AND c.config_kind = $2
+      AND r.config_format = $3
+      AND r.scope_paths @> $4::jsonb
+      AND $4::jsonb @> r.scope_paths
+      AND jsonb_array_length(r.scope_paths) = $5
+    ORDER BY c.captured_at DESC, c.inserted_at DESC, c.id DESC
+    LIMIT 1
+    """
+
+    fallback_sql = """
+    SELECT r.id::text
+    FROM platform.network_config_revisions r
+    WHERE r.device_uid = $1
+      AND r.config_kind = $2
+      AND r.config_format = $3
+      AND r.scope_paths @> $4::jsonb
+      AND $4::jsonb @> r.scope_paths
+      AND jsonb_array_length(r.scope_paths) = $5
+    ORDER BY r.retrieved_at DESC, r.inserted_at DESC
+    LIMIT 1
+    """
+
+    query_first_id(capture_sql, fallback_sql, [device_uid, kind_str, cfg_format, scopes_json, len])
+  end
+
+  defp query_first_id(capture_sql, fallback_sql, params) do
+    case Repo.query(capture_sql, params) do
+      {:ok, %{rows: [[id]]}} when is_binary(id) ->
+        {:ok, id}
+
+      {:ok, %{rows: []}} ->
+        case Repo.query(fallback_sql, params) do
+          {:ok, %{rows: [[id]]}} when is_binary(id) -> {:ok, id}
+          {:ok, %{rows: []}} -> {:ok, nil}
+          {:error, reason} -> {:error, reason}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -92,7 +220,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
   end
 
   defp canonical_stanzas_for_revision(
-         %Revision{body: body, vendor_syntax: vendor},
+         %Revision{body: body, vendor_syntax: vendor, config_format: cfg_format},
          _incoming,
          parsed
        ) do
@@ -101,7 +229,14 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
     else
       hint = if is_binary(vendor) and vendor != "unknown", do: vendor
 
-      case Downparser.parse_v2(body, hint) do
+      parse_res =
+        if cfg_format in ["yang_json_ietf", "yang_json", "yang_xml"] do
+          Downparser.parse_v3(body, cfg_format, hint)
+        else
+          Downparser.parse_v2(body, hint)
+        end
+
+      case parse_res do
         {:ok, out} ->
           {:ok,
            %{
@@ -180,6 +315,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
           boolean(),
           non_neg_integer(),
           non_neg_integer(),
+          map(),
           map()
         ) :: {:ok, Capture.t()} | {:error, term()}
   def record_capture(
@@ -192,6 +328,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
         changed,
         lines_added,
         lines_removed,
+        parsed,
         actor
       ) do
     source =
@@ -205,6 +342,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
         device_uid: device_uid,
         config_kind: kind,
         source: source,
+        transport_used: Map.get(parsed, :transport_used),
+        config_format: Map.get(parsed, :config_format, "cli_text"),
         revision_id: rev_id,
         previous_revision_id: prev_rev_id,
         captured_at: now,
@@ -265,6 +404,9 @@ defmodule ServiceRadar.NetworkConfig.Ingest.Persistence do
         line_end: stanza.line_end,
         body_hash: stanza.body_hash,
         body: stanza.body,
+        yang_path: Map.get(stanza, :yang_path),
+        config_format:
+          Map.get(stanza, :config_format) || Map.get(revision, :config_format) || "cli_text",
         facts: stanza.facts || %{}
       }
 

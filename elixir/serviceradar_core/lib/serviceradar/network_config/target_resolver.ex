@@ -90,19 +90,22 @@ defmodule ServiceRadar.NetworkConfig.TargetResolver do
       is_nil(host) ->
         {:error, {:missing_device_host, uid}}
 
-      not ChasmCompiler.supported_vendor?(vendor_syntax) ->
-        {:error, {:unsupported_vendor_syntax, vendor_syntax}}
-
       true ->
+        normalized_vendor =
+          if is_binary(vendor_syntax),
+            do: ChasmCompiler.normalize_vendor(vendor_syntax),
+            else: "openconfig"
+
         {:ok,
          %{
            device_uid: uid,
            host: host,
-           vendor_syntax: String.downcase(String.trim(vendor_syntax)),
+           vendor_syntax: normalized_vendor,
            agent_id: non_blank(device_field(row, :agent_id)),
            gateway_id: non_blank(device_field(row, :gateway_id)),
            partition: non_blank(device_field(row, :partition)),
-           pool_id: pool_id
+           pool_id: pool_id,
+           device_metadata: metadata
          }}
     end
   end

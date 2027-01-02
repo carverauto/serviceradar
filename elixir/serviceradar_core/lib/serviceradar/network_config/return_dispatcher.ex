@@ -24,8 +24,16 @@ defmodule ServiceRadar.NetworkConfig.ReturnDispatcher do
     "private_key_pem",
     :enable_password,
     "enable_password",
+    :client_cert_pem,
+    "client_cert_pem",
+    :client_key_pem,
+    "client_key_pem",
+    :ca_cert_pem,
+    "ca_cert_pem",
     :secret_variables,
-    "secret_variables"
+    "secret_variables",
+    :gnmi_operations,
+    "gnmi_operations"
   ]
 
   @spec subject() :: String.t()
@@ -143,6 +151,7 @@ defmodule ServiceRadar.NetworkConfig.ReturnDispatcher do
       case Map.fetch(command, key) do
         {:ok, val} when is_binary(val) and val != "" -> true
         {:ok, val} when is_map(val) and map_size(val) > 0 -> true
+        {:ok, val} when is_list(val) and val != [] -> true
         _ -> false
       end
     end)

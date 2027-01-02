@@ -20,13 +20,15 @@ defmodule ServiceRadarWebNG.Ncm do
   defdelegate list_revisions(scope, opts \\ []), to: Queries
   defdelegate get_revision(scope, id), to: Queries
   defdelegate list_captures(scope, opts \\ []), to: Queries
-  defdelegate list_stanzas(scope, revision_id), to: Queries
+  defdelegate list_stanzas(scope, revision_id, opts \\ []), to: Queries
   defdelegate diff_revisions(scope, from_id, to_id, opts \\ []), to: Queries
   defdelegate search_configs(scope, query, opts \\ []), to: Queries
   defdelegate list_scripts(scope), to: Queries
   defdelegate create_script(scope, attrs), to: Queries
+  defdelegate preview_script(scope, id, variables \\ %{}), to: Queries
   defdelegate list_diagnostics(scope), to: Queries
   defdelegate create_diagnostic(scope, attrs), to: Queries
+  defdelegate preview_diagnostic(scope, id, variables \\ %{}), to: Queries
   defdelegate list_compliance_packs(scope), to: Queries
   defdelegate create_compliance_pack(scope, attrs), to: Queries
   defdelegate list_compliance_results(scope, opts \\ []), to: Queries
@@ -34,6 +36,9 @@ defmodule ServiceRadarWebNG.Ncm do
   defdelegate list_executions(scope), to: Executions
   defdelegate get_execution(scope, id), to: Executions
   defdelegate trigger_capture(scope, device_uid, attrs \\ %{}), to: Executions
+  defdelegate probe_capabilities(scope, params), to: Executions
+  defdelegate get_capabilities(scope, device_uid), to: Executions
+  defdelegate set_capabilities_write_enabled(scope, params), to: Executions
   defdelegate launch_execution(scope, attrs, devices), to: Executions
   defdelegate approve_execution(scope, id), to: Executions
   defdelegate pause_execution(scope, id), to: Executions

@@ -86,7 +86,7 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
 
     with {:ok, targets} <-
            TargetResolver.resolve_target_query(profile.target_query, profile.vendor_syntax, opts),
-         :ok <- validate_targets_and_kinds(targets, kinds) do
+         :ok <- validate_targets_and_kinds(profile, targets, kinds) do
       case Repo.transaction(fn ->
              with {:ok, count} <-
                     if(targets == [],
@@ -105,9 +105,15 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
     end
   end
 
-  defp validate_targets_and_kinds([], _kinds), do: :ok
+  defp validate_targets_and_kinds(_profile, [], _kinds), do: :ok
 
-  defp validate_targets_and_kinds(targets, kinds) do
+  defp validate_targets_and_kinds(%Profile{transport: "gnmi"}, _targets, kinds) do
+    if "startup" in kinds, do: {:error, :gnmi_startup_config_unsupported}, else: :ok
+  end
+
+  defp validate_targets_and_kinds(%Profile{transport: "auto"}, _targets, _kinds), do: :ok
+
+  defp validate_targets_and_kinds(_profile, targets, kinds) do
     Enum.reduce_while(kinds, :ok, fn kind, :ok ->
       case Enum.reduce_while(targets, :ok, fn target, :ok ->
              case ChasmCompiler.validate_config_kind(target.vendor_syntax, kind) do
@@ -127,7 +133,15 @@ defmodule ServiceRadar.NetworkConfig.ProfileScheduler do
         "profile_id" => profile.id,
         "profile_name" => profile.name,
         "config_kind" => kind,
+        "transport" => profile.transport,
         "port" => profile.port,
+        "gnmi_encoding" => profile.gnmi_encoding,
+        "gnmi_origin" => profile.gnmi_origin,
+        "gnmi_paths" => profile.gnmi_paths,
+        "gnmi_tls_mode" => profile.gnmi_tls_mode,
+        "gnmi_port" => profile.gnmi_port,
+        "gnmi_server_name" => profile.gnmi_server_name,
+        "gnmi_write_enabled" => profile.gnmi_write_enabled,
         "timeout_seconds" => profile.timeout_seconds,
         "agent_id" => profile.addon_agent_id,
         "addon_instance" => profile.addon_instance,

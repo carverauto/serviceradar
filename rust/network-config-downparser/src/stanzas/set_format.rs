@@ -165,7 +165,10 @@ fn classify_set_tokens(tokens: &[&str]) -> (String, String, Option<String>) {
         }
         [first, ..] => (
             "other".to_string(),
-            first.split_once('=').map_or(*first, |(lhs, _)| lhs).to_string(),
+            first
+                .split_once('=')
+                .map_or(*first, |(lhs, _)| lhs)
+                .to_string(),
             None,
         ),
         [] => ("other".to_string(), "line".to_string(), None),

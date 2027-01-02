@@ -34,4 +34,25 @@ defmodule ServiceRadar.NetworkConfig.IngestTest do
            "a body that parses to nothing is in its final state; replaying it " <>
              "would re-parse and re-project on every submission forever"
   end
+
+  test "canonical_scope_paths normalizes ordering, origin formatting, and distinct scopes" do
+    scope_a = [
+      %{"origin" => "openconfig", "path" => "/system/config"},
+      %{"origin" => "openconfig", "path" => "/interfaces/interface[name=Ethernet1]/config"}
+    ]
+
+    scope_a_reordered = [
+      "openconfig:/interfaces/interface[name=Ethernet1]/config",
+      %{origin: "openconfig", path: "/system/config"}
+    ]
+
+    scope_b = [
+      %{"origin" => "openconfig", "path" => "/interfaces/interface[name=Ethernet2]/config"}
+    ]
+
+    assert Ingest.canonical_scope_paths(scope_a) ==
+             Ingest.canonical_scope_paths(scope_a_reordered)
+
+    assert Ingest.canonical_scope_paths(scope_a) != Ingest.canonical_scope_paths(scope_b)
+  end
 end

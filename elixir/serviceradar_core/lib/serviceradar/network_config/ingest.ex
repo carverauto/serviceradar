@@ -1,12 +1,13 @@
 defmodule ServiceRadar.NetworkConfig.Ingest do
   @moduledoc """
-  Persist a verbatim config revision scoped by `(device_uid, config_kind)`,
+  Persist a verbatim configuration revision,
   append chronological capture history (`platform.network_config_captures`),
   decompose immutable stanzas (`platform.network_config_stanzas`), parse
   interface facts, evaluate compliance policy packs, and project Prefix /
   Interface updates.
 
-  Volatile headers are normalized solely when computing `content_hash`.
+  Drift comparisons use the device, configuration kind, format and scope.
+  CLI header normalization and YANG canonicalization affect hashing only.
   Stored `body` text stays 100% verbatim and unaltered so rollbacks never break
   AAA/SNMP/BGP/TACACS/local secrets. On rollback (`A -> B -> A`), revision `A`
   is reused without overwriting its original `retrieved_at` while a new capture
@@ -50,11 +51,22 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     device_uid = required(attrs, :device_uid)
     kind = config_kind(attrs)
     vendor_hint = Map.get(attrs, :vendor_syntax) || Map.get(attrs, "vendor_syntax")
+    cfg_format = config_format(attrs)
+    transport_used = transport_used(attrs)
+    yang_models = yang_models(attrs)
+    scope_paths = scope_paths(attrs)
     body = Map.get(attrs, :body) || Map.get(attrs, "body") || ""
     return_id = Map.get(attrs, :return_id) || Map.get(attrs, "return_id")
     explicit_now = Map.get(attrs, :retrieved_at) || Map.get(attrs, "retrieved_at")
 
-    with {:ok, parsed} <- parse_payload(body, vendor_hint, parser) do
+    with {:ok, parsed} <- parse_payload(body, cfg_format, vendor_hint, parser) do
+      parsed =
+        parsed
+        |> Map.put(:config_format, cfg_format)
+        |> Map.put(:transport_used, transport_used)
+        |> Map.put(:yang_models, yang_models)
+        |> Map.put(:scope_paths, scope_paths)
+
       tx_result =
         Repo.transaction(fn ->
           Persistence.acquire_device_kind_lock!(device_uid, kind)
@@ -180,7 +192,13 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
         Repo.rollback(reason)
 
       :none ->
-        case Persistence.latest_revision(device_uid, kind, actor) do
+        case Persistence.latest_comparable_revision(
+               device_uid,
+               kind,
+               parsed.config_format,
+               parsed.scope_paths,
+               actor
+             ) do
           {:ok, latest} ->
             if unchanged?(latest && latest.content_hash, parsed.content_hash) do
               handle_unchanged_tx(
@@ -287,6 +305,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              false,
              0,
              0,
+             parsed,
              actor
            ) do
       {action, final_rev, capture.id}
@@ -316,6 +335,10 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
       body: body,
       parser_version: parsed.parser_version,
       vendor_syntax: parsed.vendor_syntax,
+      config_format: Map.get(parsed, :config_format, "cli_text"),
+      transport_used: Map.get(parsed, :transport_used),
+      yang_models: Map.get(parsed, :yang_models, []),
+      scope_paths: Map.get(parsed, :scope_paths, []),
       stanza_count: length(parsed.stanzas)
     }
 
@@ -347,6 +370,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
              true,
              lines_added,
              lines_removed,
+             parsed,
              actor
            ) do
       {:created, revision, capture.id}
@@ -355,8 +379,15 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp parse_payload(body, vendor_hint, nil) do
-    case Downparser.parse_v2(body, vendor_hint) do
+  defp parse_payload(body, cfg_format, vendor_hint, nil) do
+    result =
+      if cfg_format in ["yang_json_ietf", "yang_json", "yang_xml"] do
+        Downparser.parse_v3(body, cfg_format, vendor_hint)
+      else
+        Downparser.parse_v2(body, vendor_hint)
+      end
+
+    case result do
       {:ok, out} ->
         {:ok,
          %{
@@ -372,7 +403,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp parse_payload(body, vendor_hint, parser) when is_function(parser, 1) do
+  defp parse_payload(body, _cfg_format, vendor_hint, parser) when is_function(parser, 1) do
     case parser.(body) do
       {:ok, facts} when is_list(facts) ->
         {:ok,
@@ -400,8 +431,38 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     case Map.get(attrs, :config_kind) || Map.get(attrs, "config_kind") || :running do
       kind when kind in [:running, "running"] -> :running
       kind when kind in [:startup, "startup"] -> :startup
+      kind when kind in [:scoped_gnmi, "scoped_gnmi"] -> :scoped_gnmi
       other -> other
     end
+  end
+
+  defp config_format(attrs) do
+    case Map.get(attrs, :config_format) || Map.get(attrs, "config_format") || "cli_text" do
+      fmt when fmt in ["cli_text", "yang_json_ietf", "yang_json", "yang_xml"] -> fmt
+      _ -> "cli_text"
+    end
+  end
+
+  defp transport_used(attrs) do
+    case Map.get(attrs, :transport_used) || Map.get(attrs, "transport_used") do
+      t when t in ["ssh", "telnet", "gnmi"] -> t
+      _ -> nil
+    end
+  end
+
+  defp yang_models(attrs) do
+    case Map.get(attrs, :yang_models) || Map.get(attrs, "yang_models") do
+      list when is_list(list) -> list
+      _ -> []
+    end
+  end
+
+  defdelegate canonical_scope_paths(list), to: Persistence
+
+  defp scope_paths(attrs) do
+    Persistence.canonical_scope_paths(
+      Map.get(attrs, :scope_paths) || Map.get(attrs, "scope_paths")
+    )
   end
 
   defp required(attrs, key) do

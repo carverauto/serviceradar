@@ -14,13 +14,18 @@
  * limitations under the License.
  */
 
-//! V1 and V2 network-config downparser, normalizer, diff engine, and
-//! compliance rule matcher. All fixtures must be synthetic.
+//! V1, V2, and V3 (JSON_IETF/YANG) network-config downparser, normalizer,
+//! diff engine, and compliance rule matcher. All fixtures must be synthetic.
 
 pub mod compliance;
 pub mod diff;
+mod exact_json;
 pub mod normalize;
 pub mod stanzas;
+pub mod yang;
+mod yang_path;
+mod yang_reconstruct;
+mod yang_snapshot;
 
 pub use compliance::{
     ComplianceEvaluation, ComplianceFinding, ComplianceRule, evaluate_compliance,
@@ -28,6 +33,10 @@ pub use compliance::{
 pub use diff::{DiffHunk, DiffLine, DiffResult, StanzaDrift, WordSpan, diff_configs, diff_stanzas};
 pub use normalize::{VendorSyntax, detect_vendor, normalize_for_hash, sha256_hex};
 pub use stanzas::{ConfigStanza, decompose};
+pub use yang::{
+    PARSER_VERSION_V3, YangDiffEntry, YangDiffResult, canonical_json_str, canonicalize_json_value,
+    diff_yang_json, parse_v3, resolve_yang_path,
+};
 
 use serde::{Deserialize, Serialize};
 

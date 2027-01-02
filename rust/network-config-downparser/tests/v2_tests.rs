@@ -248,6 +248,9 @@ fn compliance_validates_rules_and_distinguishes_negated_directives() {
             match_kind: "whole_line".to_string(),
             patterns: vec!["no ip http server".to_string()],
             remediation: Some("Configure 'no ip http server'".to_string()),
+            yang_path: None,
+            value: None,
+            target_stanza_paths: None,
         },
         ComplianceRule {
             id: "mgmt-forbid-http".to_string(),
@@ -260,6 +263,9 @@ fn compliance_validates_rules_and_distinguishes_negated_directives() {
             match_kind: "whole_line".to_string(),
             patterns: vec!["ip http server".to_string()],
             remediation: Some("Remove 'ip http server'".to_string()),
+            yang_path: None,
+            value: None,
+            target_stanza_paths: None,
         },
     ];
 
@@ -295,6 +301,9 @@ fn compliance_validates_rules_and_distinguishes_negated_directives() {
         match_kind: "regex".to_string(),
         patterns: vec!["[unclosed".to_string()],
         remediation: None,
+        yang_path: None,
+        value: None,
+        target_stanza_paths: None,
     };
     assert!(evaluate_compliance(compliant_cfg, &[], &[bad_regex_rule]).is_err());
 
@@ -309,6 +318,9 @@ fn compliance_validates_rules_and_distinguishes_negated_directives() {
         match_kind: "fuzzy".to_string(),
         patterns: vec!["ip http server".to_string()],
         remediation: None,
+        yang_path: None,
+        value: None,
+        target_stanza_paths: None,
     };
     assert!(evaluate_compliance(compliant_cfg, &[], &[bad_match_kind]).is_err());
 }
@@ -1084,6 +1096,9 @@ fn routeros_compliance_joins_backslash_continuations_preserving_verbatim_body_an
             r"^\s*(?:/ip\s+service\s+)?set\s+telnet\s+.*disabled=no(?:\s|$)".to_string(),
         ],
         remediation: None,
+        yang_path: None,
+        value: None,
+        target_stanza_paths: None,
     }];
     let eval = evaluate_compliance(cfg, &parsed.stanzas, &rules).expect("eval");
     assert_eq!(eval.status, "non_compliant");

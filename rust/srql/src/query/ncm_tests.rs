@@ -97,3 +97,97 @@ fn text_filter_targets_scrubbed_searchable_column_with_wildcard_like() {
     assert!(stanza_sql.contains("d.body_searchable ILIKE"));
     assert!(!stanza_sql.contains("d.body ILIKE"));
 }
+
+#[test]
+fn revisions_project_filter_and_sort_yang_fields() {
+    let (sql, binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions config_format:yang_json_ietf transport_used:gnmi yang_models:openconfig-interfaces sort:transport_used:asc",
+    ))
+    .expect("revision yang query compiles");
+    assert!(sql.contains("'config_format', r.config_format"));
+    assert!(sql.contains("'transport_used', r.transport_used"));
+    assert!(sql.contains("'capture_transport_used', c.transport_used"));
+    assert!(sql.contains("'yang_models', r.yang_models"));
+    assert!(sql.contains("'scope_paths', r.scope_paths"));
+    assert!(sql.contains("r.config_format = $1"));
+    assert!(sql.contains("r.transport_used = $2"));
+    assert!(sql.contains("jsonb_array_elements(r.yang_models) AS m WHERE m->>'name' = $3"));
+    assert!(sql.contains("ORDER BY r.transport_used ASC NULLS LAST"));
+    assert_eq!(binds.len(), 5);
+
+    let (unknown_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions transport_used:unknown",
+    ))
+    .expect("unknown transport query compiles");
+    assert!(unknown_sql.contains("r.transport_used IS NULL"));
+
+    let (known_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions !transport_used:unknown",
+    ))
+    .expect("not-unknown transport query compiles");
+    assert!(known_sql.contains("r.transport_used IS NOT NULL"));
+
+    let (sort_models_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions sort:yang_models:asc",
+    ))
+    .expect("revision yang_models sort compiles");
+    assert!(sort_models_sql.contains("COALESCE(r.yang_models->0->>'name', '') ASC"));
+
+    let (sort_fmt_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions sort:config_format:desc",
+    ))
+    .expect("revision config_format sort compiles");
+    assert!(sort_fmt_sql.contains("ORDER BY r.config_format DESC NULLS LAST"));
+}
+
+#[test]
+fn stanzas_project_filter_and_sort_yang_fields() {
+    let (sql, binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_stanzas config_format:yang_json_ietf yang_path:/interfaces/interface[name=Ethernet1] sort:yang_path:asc",
+    ))
+    .expect("stanza yang query compiles");
+    assert!(sql.contains("COALESCE(curr.config_format, prev.config_format) AS config_format"));
+    assert!(sql.contains("COALESCE(curr.yang_path, prev.yang_path) AS yang_path"));
+    assert!(sql.contains("'config_format', d.config_format"));
+    assert!(sql.contains("'yang_path', d.yang_path"));
+    assert!(sql.contains("d.config_format = $1"));
+    assert!(sql.contains("d.yang_path = $2"));
+    assert!(sql.contains("ORDER BY d.yang_path ASC NULLS LAST"));
+    assert_eq!(binds.len(), 4);
+
+    let (sort_fmt_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_stanzas sort:config_format:desc",
+    ))
+    .expect("stanza config_format sort compiles");
+    assert!(sort_fmt_sql.contains("ORDER BY d.config_format DESC NULLS LAST"));
+}
+
+#[test]
+fn revisions_filter_and_sort_scope_paths() {
+    let (sql, binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions scope_paths:/interfaces/interface[name=Ethernet1]/config sort:scope_paths:asc",
+    ))
+    .expect("revision scope_paths query compiles");
+    assert!(sql.contains("jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') = $1"));
+    assert!(sql.contains("ORDER BY COALESCE(r.scope_paths->0->>'path', '') ASC NULLS LAST"));
+    assert_eq!(binds.len(), 3);
+
+    let (like_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions !scope_paths:%/system%",
+    ))
+    .expect("negated wildcard scope_paths query compiles");
+    assert!(like_sql.contains("NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.scope_paths) AS s WHERE COALESCE(s->>'path', s #>> '{}') ILIKE $1)"));
+
+    let (origin_sql, _) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions scope_paths:openconfig:/interfaces",
+    ))
+    .expect("origin-qualified scope_paths query compiles");
+    assert!(origin_sql.contains("s->>'origin' || ':' || COALESCE(s->>'path', '')"));
+
+    let (in_sql, in_binds) = to_sql_and_params(&plan_for_query(
+        "in:network_config_revisions scope_paths:(/interfaces,/system)",
+    ))
+    .expect("list scope_paths query compiles");
+    assert!(in_sql.contains("= ANY($1)"));
+    assert_eq!(in_binds.len(), 4);
+}

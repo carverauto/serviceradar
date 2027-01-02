@@ -23,3 +23,7 @@ path = "tests/parse_tests.rs"
 [[test]]
 name = "v2_tests"
 path = "tests/v2_tests.rs"
+
+[[test]]
+name = "yang_tests"
+path = "tests/yang_tests.rs"

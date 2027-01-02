@@ -15,9 +15,7 @@
  */
 
 // Command serviceradar-ncm-chasm is the pure-Go agent-sidecar native add-on
-// embedding github.com/google/chasm/go for SSH network configuration backups,
-// diagnostics, parameterized CLI Command Scripts (C_SEQUENCE), and literal
-// rollbacks with zero Python dependencies.
+// for network configuration management over Chasm (SSH or Telnet) and gNMI.
 package main
 
 import (
@@ -35,7 +33,7 @@ import (
 
 const (
 	addonID         = "ncm"
-	addonVersion    = "0.1.1"
+	addonVersion    = "0.2.0"
 	workQueueSize   = 128
 	defaultStateDir = "/var/lib/serviceradar/ncm-chasm"
 )

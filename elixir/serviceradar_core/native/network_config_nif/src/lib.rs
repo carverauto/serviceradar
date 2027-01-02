@@ -3,18 +3,19 @@
 // Licensed under the Apache License, Version 2.0 (the "License").
 // SPDX-License-Identifier: Apache-2.0
 
-//! Thin Rustler ABI over `network-config-downparser` v1/v2. DirtyCpu,
-//! `catch_unwind` per call. Structured v2 payloads travel as JSON strings so
+//! Thin Rustler ABI over `network-config-downparser` v1/v2/v3. DirtyCpu,
+//! `catch_unwind` per call. Structured v2/v3 payloads travel as JSON strings so
 //! cross-language shapes stay stable and simple.
 
 #[cfg(panic = "abort")]
 compile_error!("network_config_nif requires panic=unwind to contain native panics");
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use network_config_downparser::{
-    detect_vendor, diff_configs, diff_stanzas, evaluate_compliance, normalize_for_hash, parse,
-    parse_v2, sha256_hex, ComplianceRule, ConfigStanza, InterfaceFact,
+    ComplianceRule, ConfigStanza, InterfaceFact, detect_vendor, diff_configs, diff_stanzas,
+    diff_yang_json as downparser_diff_yang_json, evaluate_compliance, normalize_for_hash, parse,
+    parse_v2, parse_v3, sha256_hex,
 };
 use rustler::{NifMap, NifTaggedEnum};
 
@@ -69,6 +70,34 @@ fn parse_config_v2_json(body: String, vendor_hint: Option<String>) -> JsonResult
         Ok(Ok(json)) => JsonResult::Ok(json),
         Ok(Err(err)) => JsonResult::Error(err),
         Err(_) => JsonResult::Error("network config downparser v2 panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn parse_config_v3_json(
+    body: String,
+    config_format: String,
+    vendor_hint: Option<String>,
+) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let out = parse_v3(&body, &config_format, vendor_hint.as_deref())?;
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("network config downparser v3 panicked".to_string()),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn diff_yang_json(from_body: String, to_body: String) -> JsonResult {
+    match catch_unwind(AssertUnwindSafe(|| {
+        let diff = downparser_diff_yang_json(&from_body, &to_body)?;
+        serde_json::to_string(&diff).map_err(|e| e.to_string())
+    })) {
+        Ok(Ok(json)) => JsonResult::Ok(json),
+        Ok(Err(err)) => JsonResult::Error(err),
+        Err(_) => JsonResult::Error("diff_yang_json panicked".to_string()),
     }
 }
 

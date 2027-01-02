@@ -33,7 +33,13 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     return_id =
       TargetLifecycle.deterministic_return_id(execution.id, target.device_uid, first_phase, 1)
 
-    op = TargetLifecycle.expected_operation_for(execution.kind, first_phase)
+    op =
+      TargetLifecycle.expected_operation_for(
+        execution.kind,
+        first_phase,
+        %{},
+        target.transport_used
+      )
 
     meta =
       target.metadata
@@ -126,6 +132,12 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
         not is_nil(active_deadline) and DateTime.before?(now, active_deadline) ->
           reschedule_to_deadline(target, active_deadline, actor)
 
+        mutating_gnmi_fenced?(fresh_execution, target) ->
+          start_gnmi_reconciliation(fresh_execution, target, dispatcher, actor, opts)
+
+        phase_attempt >= @max_dispatch_attempts and reconciling_dispatch?(target) ->
+          settle_reconciliation_indeterminate(fresh_execution, target, actor)
+
         phase_attempt >= @max_dispatch_attempts ->
           reason =
             if possibly_dispatched?,
@@ -177,11 +189,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
              "attempt_deadline_at" => DateTime.to_iso8601(deadline),
              "maybe_dispatched_return_id" => return_id
            }),
+         is_mutating_gnmi =
+           target.transport_used == "gnmi" and command.operation == "gnmi_set" and
+             target.state in [:executing, :rolling_back],
+         dispatch_attrs =
+           build_dispatch_attrs(is_mutating_gnmi, target, return_id, meta, deadline),
          {:ok, persisted} <-
            tag_err(
-             NcmExecutionTarget.record_dispatch(target, %{metadata: meta, next_run_at: deadline},
-               actor: actor
-             ),
+             NcmExecutionTarget.record_dispatch(target, dispatch_attrs, actor: actor),
              :pre
            ),
          :ok <-
@@ -268,6 +283,14 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
         {:error, reason}
 
+      reconciling_dispatch?(target) and
+          (TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts) ->
+        settle_reconciliation_indeterminate(exec, target, actor)
+
+      mutating_gnmi_fenced?(exec, target) and possibly_published? ->
+        dispatcher = Keyword.get(opts, :dispatcher, &ReturnDispatcher.dispatch/4)
+        start_gnmi_reconciliation(exec, target, dispatcher, actor, opts)
+
       TargetLifecycle.permanent_dispatch_error?(reason) or attempt >= @max_dispatch_attempts ->
         allow_rollback? = target.state != :executing or possibly_published?
 
@@ -306,10 +329,70 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
 
   defp possibly_dispatched?(target, return_id) when is_binary(return_id) and return_id != "" do
     meta = target.metadata || %{}
-    meta["dispatched_return_id"] == return_id or meta["maybe_dispatched_return_id"] == return_id
+
+    target.dispatched_return_id == return_id or
+      meta["dispatched_return_id"] == return_id or
+      meta["maybe_dispatched_return_id"] == return_id
   end
 
   defp possibly_dispatched?(_target, _return_id), do: false
+
+  def start_gnmi_reconciliation(%NcmExecution{} = exec, %NcmExecutionTarget{} = target, opts) do
+    actor = Keyword.get(opts, :actor, SystemActor.system(:ncm_orchestrator))
+    dispatcher = Keyword.get(opts, :dispatcher, &ReturnDispatcher.dispatch/4)
+    start_gnmi_reconciliation(exec, target, dispatcher, actor, opts)
+  end
+
+  defp reconciling_dispatch?(target),
+    do: get_in(target.metadata || %{}, ["reconciling_dispatch"]) == true
+
+  defp settle_reconciliation_indeterminate(exec, target, actor) do
+    attrs = %{last_error: "dispatch_outcome_indeterminate"}
+
+    TargetLifecycle.settle_and_finalize(exec.id, actor, fn ->
+      if target.state == :rolling_back,
+        do: NcmExecutionTarget.mark_rollback_failed(target, attrs, actor: actor),
+        else: NcmExecutionTarget.mark_indeterminate(target, attrs, actor: actor)
+    end)
+  end
+
+  defp mutating_gnmi_fenced?(exec, target) do
+    meta = target.metadata || %{}
+
+    target.transport_used == "gnmi" and
+      exec.kind in [:script, :restore] and
+      target.state in [:executing, :rolling_back] and
+      not is_nil(target.dispatched_at) and
+      target.dispatched_phase == Atom.to_string(target.state) and
+      target.dispatched_return_id == target.return_id and
+      meta["verify_rollback"] != true and
+      meta["reconciling_dispatch"] != true
+  end
+
+  defp start_gnmi_reconciliation(exec, target, dispatcher, actor, opts) do
+    rec_return =
+      TargetLifecycle.deterministic_return_id(
+        exec.id,
+        target.device_uid,
+        "#{target.state}_reconcile",
+        1
+      )
+
+    rec_meta =
+      TargetLifecycle.reset_phase_metadata(target, "gnmi_get", %{
+        "reconciling_dispatch" => true,
+        "config_kind" => "scoped_gnmi"
+      })
+
+    with {:ok, updated} <-
+           NcmExecutionTarget.record_dispatch(
+             target,
+             %{return_id: rec_return, metadata: rec_meta, next_run_at: DateTime.utc_now()},
+             actor: actor
+           ) do
+      perform_dispatch(exec, updated, rec_return, 1, dispatcher, actor, opts)
+    end
+  end
 
   defp parse_attempt_deadline(%{"attempt_deadline_at" => raw}) when is_binary(raw) do
     case DateTime.from_iso8601(raw) do
@@ -328,6 +411,20 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.TargetDispatcher do
     if not is_nil(next_run_at) and DateTime.compare(next_run_at, deadline) != :lt,
       do: {:ok, target},
       else: NcmExecutionTarget.record_dispatch(target, %{next_run_at: deadline}, actor: actor)
+  end
+
+  defp build_dispatch_attrs(true, target, return_id, meta, deadline) do
+    %{
+      dispatched_return_id: return_id,
+      dispatched_phase: Atom.to_string(target.state),
+      dispatched_at: DateTime.utc_now(),
+      metadata: meta,
+      next_run_at: deadline
+    }
+  end
+
+  defp build_dispatch_attrs(false, _target, _return_id, meta, deadline) do
+    %{metadata: meta, next_run_at: deadline}
   end
 
   defp record_dispatched_if_unchanged(persisted, return_id, meta, attempt_deadline, actor) do

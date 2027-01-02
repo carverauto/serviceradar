@@ -190,6 +190,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/jobs/root_span_ratio_worker_db_test.exs",
     "test/serviceradar/jobs/self_scheduling_worker_uniqueness_test.exs",
     "test/serviceradar/monitoring/netperf_resources_db_test.exs",
+    "test/serviceradar/network_config/orchestrator_gnmi_db_test.exs",
     "test/serviceradar/network_config/plugin_ingestor_db_test.exs",
     "test/serviceradar/network_discovery/bmp_sessions_projector_db_test.exs",
     "test/serviceradar/network_discovery/l2_inventory_db_test.exs",

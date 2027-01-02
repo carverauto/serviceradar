@@ -368,6 +368,13 @@ defmodule ServiceRadar.NetworkConfig.RelayReassembler do
           "host_key_sha256" => Map.get(meta, "host_key_sha256"),
           "trace_redacted" => Map.get(meta, "trace_redacted") || "",
           "body" => reassembled,
+          "transport_used" => Map.get(meta, "transport_used"),
+          "config_format" => Map.get(meta, "config_format"),
+          "yang_models" => Map.get(meta, "yang_models") || [],
+          "scope_paths" => Map.get(meta, "scope_paths") || [],
+          "gnmi_version" => Map.get(meta, "gnmi_version"),
+          "supported_encodings" => Map.get(meta, "supported_encodings") || [],
+          "capabilities_json" => Map.get(meta, "capabilities_json"),
           "attested_agent_id" => entry.origin && entry.origin.agent_id,
           "attested_addon_instance" => entry.origin && entry.origin.addon_instance
         }

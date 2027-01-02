@@ -48,6 +48,10 @@ pub struct ConfigStanza {
     pub body_hash: String,
     pub body: String,
     pub facts_json: String,
+    #[serde(default)]
+    pub yang_path: Option<String>,
+    #[serde(default)]
+    pub config_format: Option<String>,
 }
 
 /// Decompose a verbatim config into structured stanzas and interface facts.
@@ -81,7 +85,7 @@ pub fn decompose(body: &str, vendor: VendorSyntax) -> (Vec<ConfigStanza>, Vec<In
     (stanzas, interface_facts)
 }
 
-fn ensure_unique_identities(stanzas: &mut [ConfigStanza]) {
+pub(crate) fn ensure_unique_identities(stanzas: &mut [ConfigStanza]) {
     let mut seen: HashMap<(String, Option<String>, String), usize> = HashMap::new();
     for stanza in stanzas.iter_mut() {
         let base_key = stanza.stanza_key.clone();
@@ -144,6 +148,8 @@ pub(super) fn push_stanza(
         body_hash,
         body,
         facts_json: serde_json::to_string(&facts).unwrap_or_else(|_| "{}".to_string()),
+        yang_path: None,
+        config_format: Some("cli_text".to_string()),
     });
 }
 

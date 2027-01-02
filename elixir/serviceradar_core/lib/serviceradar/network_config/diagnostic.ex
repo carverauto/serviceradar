@@ -1,7 +1,8 @@
 defmodule ServiceRadar.NetworkConfig.Diagnostic do
   @moduledoc """
-  Parameterized read-only CLI Diagnostic (`show ...` capture) compiled into a
-  vendor Chasm FSM.
+  Unified read-only Diagnostic supporting CLI `show ...` captures
+  (`cli_chasm`), gNMI `Get` paths (`gnmi_get`), and mixed-fleet `dual`
+  diagnostics sharing one typed variable schema.
   """
 
   use Ash.Resource,
@@ -10,7 +11,12 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
     authorizers: [Ash.Policy.Authorizer]
 
   alias ServiceRadar.NetworkConfig.ChasmCompiler
+  alias ServiceRadar.NetworkConfig.GnmiCompiler
   alias ServiceRadar.Policies.Checks.ActorHasPermission
+
+  @supported_execution_kinds ~w(cli_chasm gnmi_get dual)
+  @supported_data_types ~w(CONFIG STATE OPERATIONAL ALL)
+  @supported_encodings ~w(json_ietf)
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
   @run_check {ActorHasPermission, permission: "ncm.diagnostics.run"}
@@ -42,7 +48,12 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
       accept [
         :name,
         :description,
+        :execution_kind,
         :cli_template,
+        :gnmi_origin,
+        :gnmi_paths,
+        :gnmi_data_type,
+        :gnmi_encoding,
         :variables,
         :vendor_syntaxes,
         :timeout_seconds,
@@ -59,7 +70,12 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
 
       accept [
         :description,
+        :execution_kind,
         :cli_template,
+        :gnmi_origin,
+        :gnmi_paths,
+        :gnmi_data_type,
+        :gnmi_encoding,
         :variables,
         :vendor_syntaxes,
         :timeout_seconds,
@@ -86,19 +102,51 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
   end
 
   defp validate_diagnostic(changeset) do
+    exec_kind = Ash.Changeset.get_attribute(changeset, :execution_kind) || "cli_chasm"
     cli_template = Ash.Changeset.get_attribute(changeset, :cli_template) || ""
+    gnmi_origin = Ash.Changeset.get_attribute(changeset, :gnmi_origin) || "openconfig"
+    gnmi_paths = Ash.Changeset.get_attribute(changeset, :gnmi_paths) || []
+    data_type = Ash.Changeset.get_attribute(changeset, :gnmi_data_type) || "CONFIG"
+    encoding = Ash.Changeset.get_attribute(changeset, :gnmi_encoding) || "json_ietf"
     vars = Ash.Changeset.get_attribute(changeset, :variables) || []
     syntaxes = Ash.Changeset.get_attribute(changeset, :vendor_syntaxes) || []
     timeout = Ash.Changeset.get_attribute(changeset, :timeout_seconds)
 
-    if not is_integer(timeout) or timeout < 1 do
-      {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
-    else
-      case ChasmCompiler.validate_diagnostic_template(cli_template, vars, syntaxes) do
-        :ok -> :ok
-        {:error, errs} -> {:error, field: :cli_template, message: Enum.join(errs, "; ")}
-      end
+    cond do
+      exec_kind not in @supported_execution_kinds ->
+        {:error, field: :execution_kind, message: "unsupported execution_kind '#{exec_kind}'"}
+
+      data_type not in @supported_data_types ->
+        {:error, field: :gnmi_data_type, message: "unsupported gnmi_data_type '#{data_type}'"}
+
+      encoding not in @supported_encodings ->
+        {:error, field: :gnmi_encoding, message: "unsupported gnmi_encoding '#{encoding}'"}
+
+      not is_integer(timeout) or timeout < 1 ->
+        {:error, field: :timeout_seconds, message: "timeout_seconds must be a positive integer"}
+
+      true ->
+        with :ok <- ChasmCompiler.validate_variable_definitions(vars),
+             :ok <- validate_diag_cli(exec_kind, cli_template, vars, syntaxes),
+             :ok <- validate_diag_gnmi(exec_kind, gnmi_origin, gnmi_paths, vars) do
+          :ok
+        else
+          {:error, errs} when is_list(errs) ->
+            {:error, field: :cli_template, message: Enum.join(errs, "; ")}
+        end
     end
+  end
+
+  defp validate_diag_cli("gnmi_get", _tpl, _vars, _syntaxes), do: :ok
+
+  defp validate_diag_cli(_kind, cli_template, vars, syntaxes) do
+    ChasmCompiler.validate_diagnostic_template(cli_template, vars, syntaxes)
+  end
+
+  defp validate_diag_gnmi("cli_chasm", _origin, _paths, _vars), do: :ok
+
+  defp validate_diag_gnmi(_kind, origin, paths, vars) do
+    GnmiCompiler.validate_diagnostic_paths(origin, paths, vars)
   end
 
   policies do
@@ -114,7 +162,23 @@ defmodule ServiceRadar.NetworkConfig.Diagnostic do
 
     attribute :name, :string, allow_nil?: false, public?: true
     attribute :description, :string, allow_nil?: true, public?: true
-    attribute :cli_template, :string, allow_nil?: false, public?: true
+    attribute :execution_kind, :string, allow_nil?: false, default: "cli_chasm", public?: true
+
+    attribute :cli_template, :string,
+      allow_nil?: false,
+      default: "",
+      constraints: [allow_empty?: true, trim?: false],
+      public?: true
+
+    attribute :gnmi_origin, :string,
+      allow_nil?: false,
+      default: "openconfig",
+      constraints: [allow_empty?: true, trim?: false],
+      public?: true
+
+    attribute :gnmi_paths, {:array, :string}, allow_nil?: false, default: [], public?: true
+    attribute :gnmi_data_type, :string, allow_nil?: false, default: "CONFIG", public?: true
+    attribute :gnmi_encoding, :string, allow_nil?: false, default: "json_ietf", public?: true
     attribute :variables, {:array, :map}, allow_nil?: false, default: [], public?: true
 
     attribute :vendor_syntaxes, {:array, :string},
