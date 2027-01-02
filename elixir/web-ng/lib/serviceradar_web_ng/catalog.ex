@@ -928,8 +928,7 @@ defmodule ServiceRadarWebNG.Catalog do
     end
   end
 
-  defp stage_bundled_dashboard_entries(%{dashboard_packages: []}, _scope, _publisher, _dep_opts),
-    do: {:ok, []}
+  defp stage_bundled_dashboard_entries(%{dashboard_packages: []}, _scope, _publisher, _dep_opts), do: {:ok, []}
 
   defp stage_bundled_dashboard_entries(validated, scope, publisher, dep_opts) do
     manifest = validated.manifest

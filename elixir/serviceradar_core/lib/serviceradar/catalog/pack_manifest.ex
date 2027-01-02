@@ -1447,7 +1447,7 @@ defmodule ServiceRadar.Catalog.PackManifest do
       list
       |> Enum.with_index()
       |> Enum.reduce({MapSet.new(), MapSet.new(), diags}, fn {entry, idx},
-                                                            {seen_pkg_vers, seen_files, acc} ->
+                                                             {seen_pkg_vers, seen_files, acc} ->
         path = "$.resources.dashboard_packages[#{idx}]"
 
         if is_map(entry) do

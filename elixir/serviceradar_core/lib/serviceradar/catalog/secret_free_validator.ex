@@ -365,7 +365,8 @@ defmodule ServiceRadar.Catalog.SecretFreeValidator do
                 file: file,
                 path: child_path,
                 code: "forbidden_instance_uuid_key",
-                message: "forbidden deployment-local identifier key #{inspect(key)} in Solution Pack"
+                message:
+                  "forbidden deployment-local identifier key #{inspect(key)} in Solution Pack"
               }
               | acc
             ]

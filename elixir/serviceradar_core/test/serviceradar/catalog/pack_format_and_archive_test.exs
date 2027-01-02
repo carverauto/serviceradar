@@ -636,7 +636,8 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
           Map.put(tree, "dashboard_packages/example/renderer.js", tampered_renderer)
         )
 
-      assert {:error, raw_violations} = SecretFreeValidator.validate_pack_tree(digest_mismatch_tree)
+      assert {:error, raw_violations} =
+               SecretFreeValidator.validate_pack_tree(digest_mismatch_tree)
 
       assert Enum.any?(
                raw_violations,
@@ -646,7 +647,11 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
       {:ok, _m, clean_digest_mismatch_tree} =
         PackManifest.refresh_manifest_digests(
           manifest,
-          Map.put(tree, "dashboard_packages/example/renderer.js", "export function mount() { return 2; }\n")
+          Map.put(
+            tree,
+            "dashboard_packages/example/renderer.js",
+            "export function mount() { return 2; }\n"
+          )
         )
 
       assert {:error, diags} = PackManifest.validate_pack_tree(clean_digest_mismatch_tree)
@@ -654,15 +659,18 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
 
       # Renderer matches renderer.sha256 but NOT root manifest.files -> not exempt from raw-string scan.
       bad_root_digest_manifest =
-        put_in(
-          Jason.decode!(tree["manifest.json"]),
+        tree["manifest.json"]
+        |> Jason.decode!()
+        |> put_in(
           ["files", "dashboard_packages/example/renderer.js"],
           String.duplicate("0", 64)
         )
         |> Jason.encode!(pretty: true)
 
       bad_root_digest_tree = Map.put(tree, "manifest.json", bad_root_digest_manifest)
-      assert {:error, root_violations} = SecretFreeValidator.validate_pack_tree(bad_root_digest_tree)
+
+      assert {:error, root_violations} =
+               SecretFreeValidator.validate_pack_tree(bad_root_digest_tree)
 
       assert Enum.any?(
                root_violations,
@@ -796,7 +804,11 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
         )
 
       assert {:error, extra_diags} = PackManifest.validate_pack_tree(extra_file_tree)
-      assert Enum.any?(extra_diags, &(&1.code == "unlisted_file" and &1.file == "dashboard_packages/example/extra.js"))
+
+      assert Enum.any?(
+               extra_diags,
+               &(&1.code == "unlisted_file" and &1.file == "dashboard_packages/example/extra.js")
+             )
 
       # Explicit dashboard_package_dependencies with undeclared $pack_param are rejected before install.
       bad_param_manifest =

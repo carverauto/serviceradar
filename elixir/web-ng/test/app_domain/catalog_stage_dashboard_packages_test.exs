@@ -206,9 +206,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
        }}
     end
 
-    assert {:error,
-            {:verification_required,
-             %{dashboard_id: "io.example.ops-dashboard", verification_status: "pending"}}} =
+    assert {:error, {:verification_required, %{dashboard_id: "io.example.ops-dashboard", verification_status: "pending"}}} =
              Catalog.stage_dashboard_packages(tree,
                scope: scope,
                package_publisher: pending_publisher,

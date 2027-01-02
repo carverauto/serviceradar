@@ -993,8 +993,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
          _route_slug,
          _caller_actor,
          _opts
-       ),
-       do: :ok
+       ), do: :ok
 
   defp check_dashboard_route_ownership(
          existing,
@@ -1260,7 +1259,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
         allowed? =
           ActorHasPermission.match?(caller_actor, [permission: "dashboards.packages.enable"], %{}) or
-            ActorHasPermission.match?(caller_actor, [permission: "dashboards.packages.share"], %{}) or
+            ActorHasPermission.match?(
+              caller_actor,
+              [permission: "dashboards.packages.share"],
+              %{}
+            ) or
             (not is_nil(owner_id) and not is_nil(actor_id) and
                to_string(owner_id) == to_string(actor_id))
 
@@ -1323,8 +1326,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
          _dashboard_packages,
          _decisions,
          _opts
-       ),
-       do: {:ok, []}
+       ), do: {:ok, []}
 
   defp plan_orphans(
          existing_pack,
@@ -2575,7 +2577,8 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
         {:rule, :delete_orphan} ->
           {:cont,
-           {:ok, update_in(acc, [:rules], &Map.delete(&1 || %{}, {orphan.rule_kind, orphan.name}))}}
+           {:ok,
+            update_in(acc, [:rules], &Map.delete(&1 || %{}, {orphan.rule_kind, orphan.name}))}}
 
         {:dashboard, :detach_orphan} ->
           {:cont,
@@ -2617,7 +2620,10 @@ defmodule ServiceRadar.Catalog.Reconciler do
                  require_dashboard_instance_edit_auth(inst, :detach_orphan, caller_actor, opts) do
             existing_meta = stringify_flat_map(field_val(inst, :metadata) || %{})
             updated_sp = Map.put(sp_meta, "managed", false)
-            updated = Map.put(inst, :metadata, Map.put(existing_meta, "solution_pack", updated_sp))
+
+            updated =
+              Map.put(inst, :metadata, Map.put(existing_meta, "solution_pack", updated_sp))
+
             {:ok, Map.put(state, :dashboard_instances, Map.put(instances, route_slug, updated))}
           end
         else

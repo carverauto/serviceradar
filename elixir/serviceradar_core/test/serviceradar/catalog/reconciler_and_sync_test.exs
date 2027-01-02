@@ -1412,7 +1412,12 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
               }} =
                DependencyChecker.check(manifest, dashboard_packages_loader: both_enabled_loader)
 
-      assert {:ok, %{ready?: false, blocking_count: 2, dashboard_dependencies: [%{status: :missing}, %{status: :missing}]}} =
+      assert {:ok,
+              %{
+                ready?: false,
+                blocking_count: 2,
+                dashboard_dependencies: [%{status: :missing}, %{status: :missing}]
+              }} =
                DependencyChecker.check(manifest, dashboard_packages_loader: fn _ -> [] end)
     end
 
@@ -1485,7 +1490,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
         end)
       end)
 
-      # Upgrade to 0.2.0 by the owner -> updates while preserving owner/visibility/is_default and returning safe projection.
+      # The owner's upgrade preserves owner, visibility and is_default and returns a safe projection.
       pack_v2 = build_dashboard_dep_pack("0.2.0", dash_name: "Example Ops v2")
 
       enabled_v2_loader = fn "io.example.ops-dashboard" ->
@@ -1595,7 +1600,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       assert Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops", :name])) ==
                "Operator Custom Title"
 
-      # Restore pack_v3 tracking and explicitly reset_to_upstream -> restores upstream while keeping owner/visibility/is_default.
+      # Resetting to upstream preserves owner, visibility and is_default.
       assert {:ok, reset_res} =
                Reconciler.reconcile(
                  pack_v3,
