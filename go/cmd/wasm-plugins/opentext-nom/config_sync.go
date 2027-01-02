@@ -119,41 +119,12 @@ func syncTargetFromItem(item map[string]any, instanceID string) (syncTarget, err
 		"metadata.integration_id",
 		"metadata.source_metadata.integration_id",
 	)
-	var integrationDeviceID int64
-	if strings.HasPrefix(integrationID, "opentext-nom:") {
-		inst, devID, ok := parseOpenTextIntegrationID(integrationID)
-		if !ok || inst != instanceID {
-			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
-		}
-		parsedInt, valid := parseDeviceID(devID)
-		if !valid {
-			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
-		}
-		integrationDeviceID = parsedInt
+	inst, devID, ok := parseOpenTextIntegrationID(integrationID)
+	if !ok || inst != instanceID {
+		return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
 	}
-
-	rawID := firstItemString(item,
-		"device_id",
-		"na_device_id",
-		"external_device_id",
-		"source_object_id",
-		"metadata.source_metadata.device_id",
-		"metadata.na_device_id",
-		"metadata.external_device_id",
-	)
-	var parsedID int64
-	if rawID != "" {
-		id, valid := parseDeviceID(rawID)
-		if !valid {
-			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
-		}
-		if integrationDeviceID > 0 && id != integrationDeviceID {
-			return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
-		}
-		parsedID = id
-	} else if integrationDeviceID > 0 {
-		parsedID = integrationDeviceID
-	} else {
+	parsedID, valid := parseDeviceID(devID)
+	if !valid {
 		return syncTarget{}, runError("opentext_nom_config_device_id_invalid")
 	}
 
@@ -273,12 +244,9 @@ func (c *Collector) runConfigSync(
 			if isFatalAuthError(err) {
 				coverage.TargetsFailed++
 				coverage.TargetsSkipped += remainingTargets
-				if len(batch.Entries) > 0 {
-					batch.MarkIncomplete()
-					batch.WithCoverage(coverage)
-					return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
-				}
-				return nil, err
+				batch.MarkIncomplete()
+				batch.WithCoverage(coverage)
+				return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
 			}
 			coverage.TargetsFailed++
 			continue
@@ -287,6 +255,7 @@ func (c *Collector) runConfigSync(
 		deviceSynced := false
 		deviceUnchanged := false
 		deviceFailed := false
+		deviceInterrupted := false
 
 		for _, kind := range run.options.ConfigKinds {
 			rev, exists := revisions[kind]
@@ -301,6 +270,7 @@ func (c *Collector) runConfigSync(
 
 			if budgetSpent() {
 				overBudget = true
+				deviceInterrupted = true
 				break
 			}
 
@@ -317,17 +287,15 @@ func (c *Collector) runConfigSync(
 			if err != nil {
 				if errors.Is(err, errRunBudgetExhausted) {
 					overBudget = true
+					deviceInterrupted = true
 					break
 				}
 				if isFatalAuthError(err) {
 					coverage.TargetsFailed++
 					coverage.TargetsSkipped += remainingTargets
-					if len(batch.Entries) > 0 {
-						batch.MarkIncomplete()
-						batch.WithCoverage(coverage)
-						return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
-					}
-					return nil, err
+					batch.MarkIncomplete()
+					batch.WithCoverage(coverage)
+					return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
 				}
 				deviceFailed = true
 				continue
@@ -336,6 +304,7 @@ func (c *Collector) runConfigSync(
 			if budgetSpent() {
 				stored.Body = ""
 				overBudget = true
+				deviceInterrupted = true
 				break
 			}
 
@@ -355,6 +324,8 @@ func (c *Collector) runConfigSync(
 		switch {
 		case deviceFailed:
 			coverage.TargetsFailed++
+		case deviceInterrupted:
+			coverage.TargetsSkipped++
 		case deviceSynced:
 			coverage.TargetsSynced++
 		case deviceUnchanged:

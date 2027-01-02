@@ -194,20 +194,7 @@ func (c *Collector) fetchPage(
 }
 
 func (c *Collector) doWithRetry(ctx context.Context, cfg Config, request HTTPRequest) (HTTPResponse, error) {
-	request.InsecureSkipVerify = cfg.InsecureSkipVerify
-	for attempt := 0; attempt <= cfg.MaxRetries; attempt++ {
-		response, err := c.HTTP.Do(ctx, request)
-		if err == nil && response.Status != http.StatusTooManyRequests && response.Status < 500 {
-			return response, nil
-		}
-		if attempt == cfg.MaxRetries {
-			return HTTPResponse{}, runError("opentext_nom_upstream_unavailable")
-		}
-		if err := c.sleep(ctx, time.Duration(1<<attempt)*100*time.Millisecond); err != nil {
-			return HTTPResponse{}, runError("opentext_nom_request_canceled")
-		}
-	}
-	return HTTPResponse{}, runError("opentext_nom_upstream_unavailable")
+	return c.doWithRetryUntil(ctx, cfg, request, time.Time{})
 }
 
 func (c *Collector) now() time.Time {

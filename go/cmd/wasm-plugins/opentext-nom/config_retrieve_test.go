@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -58,8 +60,12 @@ func TestRetrieveRunningConfigReadsNewestMaskedStoredConfig(t *testing.T) {
 	if got.DeviceID != "71061" || got.DeviceUID != "sr:host01.example.com" || got.ConfigID != "5007" {
 		t.Fatalf("identity = %#v, want newest configuration revision 5007", got)
 	}
-	if !strings.Contains(got.Body, "interface GigabitEthernet0/1") || got.Hash == "" {
-		t.Fatalf("unexpected body/hash: %#v", got)
+	if !strings.Contains(got.Body, "interface GigabitEthernet0/1") {
+		t.Fatalf("unexpected body: %#v", got)
+	}
+	wantSum := sha256.Sum256([]byte(syntheticIOS))
+	if gotSum := sha256.Sum256([]byte(got.Body)); hex.EncodeToString(gotSum[:]) != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("retrieved body digest = %x, want %x", gotSum, wantSum)
 	}
 	if len(httpClient.requests) != 2 {
 		t.Fatalf("requests = %d, want list config then show config", len(httpClient.requests))
@@ -179,6 +185,24 @@ func TestDecodeRunningConfigBodyUnwrapsAutomationEnvelope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := decodeRunningConfigBody([]byte(body)); err == nil {
 				t.Fatal("expected opentext_nom_config_invalid")
+			}
+		})
+	}
+}
+
+func TestDecodeRunningConfigBodyPreservesVerbatimRawBytes(t *testing.T) {
+	for name, raw := range map[string]string{
+		"leading spaces and trailing LF": "  ! leading comment\nhostname router01.example.com\n",
+		"leading tabs and trailing CRLF": "\thostname router02.example.com\r\n!\r\n",
+		"trailing blank lines preserved": "hostname router03.example.com\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeRunningConfigBody([]byte(raw))
+			if err != nil {
+				t.Fatalf("decodeRunningConfigBody: %v", err)
+			}
+			if got != raw {
+				t.Fatalf("decoded raw body = %q, want verbatim %q", got, raw)
 			}
 		})
 	}

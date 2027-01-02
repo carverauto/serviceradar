@@ -284,9 +284,9 @@ func TestConfigSyncBoundsTargetsAndBudgetAtEveryRequestBoundary(t *testing.T) {
 		maxTargets:       3,
 		runBudgetSeconds: 60,
 		items: []map[string]any{
-			{"uid": "sr:1", "device_id": "1001"},
-			{"uid": "sr:2", "device_id": "1002"},
-			{"uid": "sr:3", "device_id": "1003"},
+			{"uid": "sr:1", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1001"}},
+			{"uid": "sr:2", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1002"}},
+			{"uid": "sr:3", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1003"}},
 		},
 		total: 3,
 	}
@@ -328,22 +328,78 @@ func TestConfigSyncBoundsTargetsAndBudgetAtEveryRequestBoundary(t *testing.T) {
 	}
 }
 
+func TestConfigSyncPartialDeviceInterruptedByBudgetCountsAsSkipped(t *testing.T) {
+	clock := time.Unix(1_790_000_000, 0)
+	httpClient := &fakeHTTPDoer{
+		responses: []HTTPResponse{
+			{Status: 200, Body: []byte(`[
+				{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"},
+				{"deviceDataID":3001,"blockType":"startup","createDate":"2026-01-01T00:01:00Z"}
+			]`)},
+		},
+	}
+	collector := &Collector{
+		HTTP:  &advancingDoer{inner: httpClient, clock: &clock, step: 55 * time.Second},
+		Now:   func() time.Time { return clock },
+		Sleep: sleepWithContext,
+	}
+	run := configSyncRun{
+		options: configRetrieveOptions{
+			ConfigKinds: []sdk.NcmConfigKind{sdk.NcmConfigKindRunning, sdk.NcmConfigKindStartup},
+			MaskSecrets: true,
+		},
+		maxTargets:       2,
+		runBudgetSeconds: 60,
+		items: []map[string]any{
+			{
+				"uid": "sr:1",
+				"fields": map[string]any{
+					"metadata.integration_id":        "opentext-nom:v1:na-lab:device:1001",
+					"metadata.external_revision_ids": map[string]any{"running": "2001"},
+				},
+			},
+			{
+				"uid": "sr:2",
+				"fields": map[string]any{
+					"metadata.integration_id": "opentext-nom:v1:na-lab:device:1002",
+				},
+			},
+		},
+		total: 2,
+	}
+	cfg := mustValidConfig(t)
+	cfg.MaxRetries = 0
+	result, err := collector.runConfigSync(context.Background(), cfg, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
+		t.Fatal(err)
+	}
+	wantCov := sdk.NcmConfigCoverage{TargetsDelivered: 2, TargetsSkipped: 2}
+	if batch.Coverage == nil || *batch.Coverage != wantCov {
+		t.Fatalf("coverage = %#v, want %#v (interrupted device must be skipped, not unchanged)", batch.Coverage, wantCov)
+	}
+}
+
 func TestConfigSyncInstanceScopingAndExplicitWatermarks(t *testing.T) {
 	for name, item := range map[string]map[string]any{
+		"unscoped device_id without integration_id": {
+			"uid": "sr:1", "device_id": "42",
+		},
+		"unscoped metadata external_device_id without integration_id": {
+			"uid": "sr:1", "fields": map[string]any{"metadata.external_device_id": "42"},
+		},
 		"wrong instance integration_id": {
 			"uid": "sr:1", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-b:device:42"},
 		},
-		"explicit id with wrong instance integration_id": {
-			"uid": "sr:1", "device_id": "42",
-			"fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-b:device:42"},
-		},
-		"explicit id with wrong source_metadata instance_id": {
-			"uid": "sr:1", "device_id": "42",
-			"fields": map[string]any{"metadata.source_metadata": map[string]any{"instance_id": "instance-b"}},
-		},
-		"explicit id conflicting with same-instance integration_id": {
-			"uid": "sr:1", "device_id": "42",
-			"fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:instance-a:device:99"},
+		"wrong source_metadata instance_id": {
+			"uid": "sr:1",
+			"fields": map[string]any{
+				"metadata.integration_id":  "opentext-nom:v1:instance-a:device:42",
+				"metadata.source_metadata": map[string]any{"instance_id": "instance-b"},
+			},
 		},
 	} {
 		if _, err := syncTargetFromItem(item, "instance-a"); err == nil {
@@ -369,17 +425,62 @@ func TestConfigSyncInstanceScopingAndExplicitWatermarks(t *testing.T) {
 }
 
 func TestConfigSyncAuthAbortAccountingAndHighTargetCount(t *testing.T) {
+	// First-device 401 with zero committed entries still returns incomplete batch + coverage.
 	httpClient := &fakeHTTPDoer{responses: []HTTPResponse{{Status: 401}}}
 	collector := &Collector{HTTP: httpClient, Now: time.Now, Sleep: sleepWithContext}
 	run := configSyncRun{
 		options:          defaultConfigRetrieveOptions(),
 		maxTargets:       10,
 		runBudgetSeconds: 60,
-		items:            []map[string]any{{"uid": "sr:1", "device_id": "1001"}},
-		total:            1,
+		items: []map[string]any{
+			{"uid": "sr:1", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1001"}},
+			{"uid": "sr:2", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1002"}},
+		},
+		total: 2,
 	}
-	if _, err := collector.runConfigSync(context.Background(), mustValidConfig(t), run); err == nil || !strings.Contains(err.Error(), "opentext_nom_auth_failed") {
-		t.Fatalf("err = %v, want opentext_nom_auth_failed", err)
+	firstAuthRes, err := collector.runConfigSync(context.Background(), mustValidConfig(t), run)
+	if err != nil {
+		t.Fatalf("first-device auth abort returned error instead of incomplete batch: %v", err)
+	}
+	var firstBatch sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(firstAuthRes.Details), &firstBatch); err != nil {
+		t.Fatal(err)
+	}
+	wantFirstCov := sdk.NcmConfigCoverage{TargetsDelivered: 2, TargetsFailed: 1, TargetsSkipped: 1}
+	if firstAuthRes.Status != sdk.StatusCritical || firstBatch.Complete || len(firstBatch.Entries) != 0 || firstBatch.Coverage == nil || *firstBatch.Coverage != wantFirstCov {
+		t.Fatalf("first-device auth abort: status=%q batch=%#v coverage=%#v", firstAuthRes.Status, firstBatch, firstBatch.Coverage)
+	}
+
+	// Post-unchanged 401 with zero committed entries preserves unchanged + failed + skipped coverage.
+	unchangedThenAuth := &Collector{
+		HTTP: &fakeHTTPDoer{responses: []HTTPResponse{
+			{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)},
+			{Status: 401},
+		}},
+		Now:   time.Now,
+		Sleep: sleepWithContext,
+	}
+	postUnchangedRes, err := unchangedThenAuth.runConfigSync(context.Background(), mustValidConfig(t), configSyncRun{
+		options:          defaultConfigRetrieveOptions(),
+		maxTargets:       10,
+		runBudgetSeconds: 60,
+		items: []map[string]any{
+			{"uid": "sr:1", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1001", "metadata.external_revision_ids": map[string]any{"running": "2001"}}},
+			{"uid": "sr:2", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1002"}},
+			{"uid": "sr:3", "fields": map[string]any{"metadata.integration_id": "opentext-nom:v1:na-lab:device:1003"}},
+		},
+		total: 3,
+	})
+	if err != nil {
+		t.Fatalf("post-unchanged auth abort returned error: %v", err)
+	}
+	var postUnchangedBatch sdk.NcmConfigBatch
+	if err := json.Unmarshal([]byte(postUnchangedRes.Details), &postUnchangedBatch); err != nil {
+		t.Fatal(err)
+	}
+	wantPostUnchangedCov := sdk.NcmConfigCoverage{TargetsDelivered: 3, TargetsUnchanged: 1, TargetsFailed: 1, TargetsSkipped: 1}
+	if postUnchangedRes.Status != sdk.StatusCritical || postUnchangedBatch.Complete || len(postUnchangedBatch.Entries) != 0 || postUnchangedBatch.Coverage == nil || *postUnchangedBatch.Coverage != wantPostUnchangedCov {
+		t.Fatalf("post-unchanged auth abort: status=%q batch=%#v coverage=%#v", postUnchangedRes.Status, postUnchangedBatch, postUnchangedBatch.Coverage)
 	}
 
 	// Mid-run 401 after 1 committed device preserves ref and accounts for failed + skipped targets.
