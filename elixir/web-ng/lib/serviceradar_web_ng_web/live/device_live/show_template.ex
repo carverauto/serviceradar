@@ -218,638 +218,651 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             can_clear_snmp={@current_scope.user.role == :admin}
           />
 
-          <.device_tabs
-            :if={is_map(@device_row)}
-            device_row={@device_row}
-            active_tab={@active_tab}
-            software_tab_visible={@software_tab_visible}
-            snmp_visible={SNMPReadings.authorize(@current_scope) == :ok}
-            has_virtualization_guests={@has_virtualization_guests}
-            has_ifaces={@has_ifaces}
-            has_flows={@has_flows}
-            details_loading={@details_loading}
-            interface_availability={@interface_availability}
-            flow_availability={@flow_availability}
-            has_logs={@has_logs}
-            has_snmp_traps={@has_snmp_traps}
-            sysmon_presence={@sysmon_presence}
-            active_fingerprint_tab_visible={@active_fingerprint_tab_visible}
-            process_listeners_tab_visible={@process_listeners_tab_visible}
-            has_mtr={@has_mtr}
-            has_hardware_health={@has_hardware_health}
-            has_hardware_inventory={@has_hardware_inventory}
-            power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
-            can_view_l2={RBAC.can?(@current_scope, "devices.view")}
-            can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
-            configs_tab_visible={RBAC.can?(@current_scope, "ncm.configs.view")}
-          />
+          <div class={[
+            "grid grid-cols-1 gap-4",
+            is_map(@device_row) &&
+              "lg:grid-cols-[13.5rem_minmax(0,1fr)] lg:items-start lg:gap-6"
+          ]}>
+            <.device_tabs
+              :if={is_map(@device_row)}
+              device_row={@device_row}
+              active_tab={@active_tab}
+              software_tab_visible={@software_tab_visible}
+              snmp_visible={SNMPReadings.authorize(@current_scope) == :ok}
+              has_virtualization_guests={@has_virtualization_guests}
+              has_ifaces={@has_ifaces}
+              has_flows={@has_flows}
+              details_loading={@details_loading}
+              interface_availability={@interface_availability}
+              flow_availability={@flow_availability}
+              has_logs={@has_logs}
+              has_snmp_traps={@has_snmp_traps}
+              sysmon_presence={@sysmon_presence}
+              active_fingerprint_tab_visible={@active_fingerprint_tab_visible}
+              process_listeners_tab_visible={@process_listeners_tab_visible}
+              has_mtr={@has_mtr}
+              has_hardware_health={@has_hardware_health}
+              has_hardware_inventory={@has_hardware_inventory}
+              power_tab_visible={RBAC.can?(@current_scope, "accounting.view")}
+              can_view_l2={RBAC.can?(@current_scope, "devices.view")}
+              can_view_routing={RBAC.can?(@current_scope, "observability.events.view")}
+              configs_tab_visible={RBAC.can?(@current_scope, "ncm.configs.view")}
+              open_alerts_count={
+                if(is_map(@hardware_health_summary), do: @hardware_health_summary[:open_alerts_count])
+              }
+            />
 
-          <div :if={@active_tab == "details"}>
-            <div class="grid grid-cols-1 gap-4">
-              <.overview_summary_strip
-                :if={is_map(@hardware_health_summary)}
-                device_uid={@device_uid}
-                uptime_seconds={@hardware_health_summary[:uptime_seconds]}
-                last_reboot_at={@hardware_health_summary[:last_reboot_at]}
-                cve_summary={@hardware_health_summary[:cve_summary]}
-                open_alerts_count={@hardware_health_summary[:open_alerts_count]}
-              />
-              <.availability_heatmap_card
-                :if={is_map(@availability_heatmap)}
-                heatmap={@availability_heatmap}
-              />
-              <.per_core_cpu_grid
-                :if={
-                  is_map(@hardware_health_summary) and
-                    is_list(@hardware_health_summary[:cpu_trends]) and
-                    @hardware_health_summary[:cpu_trends] != []
-                }
-                cores={@hardware_health_summary[:cpu_trends]}
-              />
-              <.per_module_memory_grid
-                :if={
-                  is_map(@hardware_health_summary) and
-                    is_list(@hardware_health_summary[:memory_trends]) and
-                    @hardware_health_summary[:memory_trends] != []
-                }
-                modules={@hardware_health_summary[:memory_trends]}
-              />
-              <.stacked_memory_bar
-                :if={
-                  is_map(@hardware_health_summary) and
-                    is_map(@hardware_health_summary[:memory_breakdown])
-                }
-                used_pct={@hardware_health_summary[:memory_breakdown][:used_pct] || 0}
-                buffers_pct={@hardware_health_summary[:memory_breakdown][:buffers_pct] || 0}
-                cached_pct={@hardware_health_summary[:memory_breakdown][:cached_pct] || 0}
-                free_pct={@hardware_health_summary[:memory_breakdown][:free_pct] || 0}
-                swap_pct={@hardware_health_summary[:memory_breakdown][:swap_pct] || 0}
-              />
-              <.ocsf_info_section
-                :if={is_map(@device_row)}
-                device_row={@device_row}
-                vulnerability_score={@software.risk_score}
-              />
-
-              <DeletionSightingsComponents.section
-                sightings={@deletion_sightings}
-                current_scope={@current_scope}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.discovery_sources_section
-                :if={is_map(@device_row)}
-                device_row={@device_row}
-                source_observations={@source_observations}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.metadata_summary_section
-                :if={is_map(@metadata_row)}
-                device_row={@metadata_row}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.fact_provenance_section
-                :if={is_map(@device_row)}
-                device_row={@device_row}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.all_metadata_section :if={is_map(@device_row)} device_row={@device_row} />
-
-              <.network_visibility_section
-                :if={is_map(@device_row)}
-                device_row={@device_row}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.agents_section :if={is_map(@device_row)} device_row={@device_row} />
-
-              <.ansible_operations_section
-                :if={is_map(@device_row) and @device_awx_managed}
-                device_uid={@device_uid}
-                device_awx_managed={@device_awx_managed}
-                can_view_ansible_operations={@can_view_ansible_operations}
-                can_run_ansible={@can_run_ansible}
-                device_deleted={@device_deleted}
-                ansible_controller_id={@ansible_controller_id}
-                operation_history={@ansible_operation_history}
-                playbooks={@ansible_playbooks}
-                launch_open={@ansible_launch_open}
-                selected_playbook_id={@ansible_selected_playbook_id}
-                vars={@ansible_vars}
-                var_values={@ansible_var_values}
-                launch_notice={@ansible_launch_notice}
-                launch_ready={@ansible_launch_ready}
-                launch_resolution={@ansible_launch_resolution}
-                launch_readiness={@ansible_launch_readiness}
-                launch_form={@ansible_launch_form}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.camera_streams_section
-                :if={
-                  camera_streams_visible?(
-                    @camera_sources,
-                    @camera_inventory_error,
-                    @active_camera_relay_session,
-                    @last_camera_relay_session
-                  )
-                }
-                camera_sources={@camera_sources}
-                inventory_error={@camera_inventory_error}
-                active_session={@active_camera_relay_session}
-                last_session={@last_camera_relay_session}
-              />
-
-              <.merged_availability_section
-                :if={is_map(@merged_availability)}
-                availability={@merged_availability}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.availability_section :if={is_map(@availability)} availability={@availability} />
-
-              <.agent_availability_section
-                :if={is_list(@agent_availability)}
-                rows={@agent_availability}
-                merged_availability={@merged_availability}
-                device_row={@device_row}
-                sweep_results={@sweep_results}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.composite_verdict_section entries={@composite_verdicts} />
-
-              <.healthcheck_section
-                :if={is_map(@healthcheck_summary)}
-                summary={@healthcheck_summary}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.bumblebee_section
-                :if={@has_bumblebee_exposure or is_binary(@bumblebee_error)}
-                postures={@bumblebee_postures}
-                findings={@bumblebee_findings}
-                error={@bumblebee_error}
-                has_exposure={@has_bumblebee_exposure}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.virtualization_section
-                :if={is_map(@virtualization_summary)}
-                summary={@virtualization_summary}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.sweep_status_section
-                :if={is_map(@sweep_results)}
-                sweep_results={@sweep_results}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.ip_aliases_section
-                :if={is_list(@ip_aliases)}
-                aliases={@ip_aliases}
-                show_stale={@show_stale_aliases}
-                error={@ip_alias_error}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.northbound_action_history
-                :if={@can_view_northbound_history}
-                title="Action History"
-                subtitle="Recent actions for this device and its interfaces"
-                entries={@northbound_device_history}
-                error={@northbound_device_history_error}
-                notice={@northbound_launch_notice}
-                empty_message="No action invocations have been recorded for this device yet."
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.metric_sections_content
-                sections={@metric_sections_to_render}
-                device_uid={@device_uid}
-                time_range={@sysmon_time_range}
-                metrics_loading={@metrics_loading}
-                timezone={@current_scope.user.timezone}
-              />
-
-              <.process_metrics_section
-                :if={@sysmon_metrics_visible and is_list(@process_metrics)}
-                metrics={@process_metrics}
-                search={@process_metrics_search}
-                page={@process_metrics_page}
-                timezone={@current_scope.user.timezone || "Etc/UTC"}
-              />
-
-              <.anomaly_capacity_section
-                :if={@can_view_anomaly_capacity}
-                loading={@metrics_loading}
-                load_mode={@device_load_mode}
-                overview={@anomaly_capacity}
-                anomaly_page={@anomaly_capacity_page}
-                anomaly_filters={@anomaly_capacity_filters}
-                detail={@anomaly_capacity_detail}
-                device_uid={@device_uid}
-                device_display_name={@device_display_name}
-                metric_sections={@anomaly_capacity_detail_metric_sections}
-                timezone={@current_scope.user.timezone}
-              />
-
-              <%= for panel <- @panels do %>
-                <%= if panel.plugin == TablePlugin and length(@results) == 1 and is_map(@device_row) do %>
-                  <.device_properties_card row={@device_row} />
-                <% else %>
-                  <.live_component
-                    module={panel.plugin}
-                    id={"device-#{panel.id}"}
-                    title={panel.title}
-                    panel_assigns={Map.put(panel.assigns, :timezone, @current_scope.user.timezone)}
+            <div class="min-w-0">
+              <div :if={@active_tab == "details"}>
+                <div class="grid grid-cols-1 gap-4">
+                  <.overview_summary_strip
+                    :if={is_map(@hardware_health_summary)}
+                    device_uid={@device_uid}
+                    uptime_seconds={@hardware_health_summary[:uptime_seconds]}
+                    last_reboot_at={@hardware_health_summary[:last_reboot_at]}
+                    cve_summary={@hardware_health_summary[:cve_summary]}
+                    open_alerts_count={@hardware_health_summary[:open_alerts_count]}
                   />
-                <% end %>
-              <% end %>
-            </div>
-          </div>
+                  <.availability_heatmap_card
+                    :if={is_map(@availability_heatmap)}
+                    heatmap={@availability_heatmap}
+                  />
+                  <.per_core_cpu_grid
+                    :if={
+                      is_map(@hardware_health_summary) and
+                        is_list(@hardware_health_summary[:cpu_trends]) and
+                        @hardware_health_summary[:cpu_trends] != []
+                    }
+                    cores={@hardware_health_summary[:cpu_trends]}
+                  />
+                  <.per_module_memory_grid
+                    :if={
+                      is_map(@hardware_health_summary) and
+                        is_list(@hardware_health_summary[:memory_trends]) and
+                        @hardware_health_summary[:memory_trends] != []
+                    }
+                    modules={@hardware_health_summary[:memory_trends]}
+                  />
+                  <.stacked_memory_bar
+                    :if={
+                      is_map(@hardware_health_summary) and
+                        is_map(@hardware_health_summary[:memory_breakdown])
+                    }
+                    used_pct={@hardware_health_summary[:memory_breakdown][:used_pct] || 0}
+                    buffers_pct={@hardware_health_summary[:memory_breakdown][:buffers_pct] || 0}
+                    cached_pct={@hardware_health_summary[:memory_breakdown][:cached_pct] || 0}
+                    free_pct={@hardware_health_summary[:memory_breakdown][:free_pct] || 0}
+                    swap_pct={@hardware_health_summary[:memory_breakdown][:swap_pct] || 0}
+                  />
+                  <.ocsf_info_section
+                    :if={is_map(@device_row)}
+                    device_row={@device_row}
+                    vulnerability_score={@software.risk_score}
+                  />
 
-          <div :if={@active_tab == "software" and @software_tab_visible}>
-            <.software_tab
-              software={@software}
-              view={@software_view}
-              commands={@software_commands}
-              loading={@software_loading}
-              agent?={device_has_agent?(@device_row)}
-              permissions={SoftwareRuntime.permissions(@current_scope)}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
+                  <DeletionSightingsComponents.section
+                    sightings={@deletion_sightings}
+                    current_scope={@current_scope}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <div :if={@active_tab == "guests" and @has_virtualization_guests}>
-            <.virtualization_guests_tab
-              summary={@virtualization_summary}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
+                  <.discovery_sources_section
+                    :if={is_map(@device_row)}
+                    device_row={@device_row}
+                    source_observations={@source_observations}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <.live_component
-            :if={@active_tab == "snmp" and is_map(@device_row)}
-            module={ServiceRadarWebNGWeb.DeviceLive.SNMPPanel}
-            id={"device-snmp-#{@device_uid}"}
-            device_uid={@device_uid}
-            current_scope={@current_scope}
-          />
+                  <.metadata_summary_section
+                    :if={is_map(@metadata_row)}
+                    device_row={@metadata_row}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <div :if={@active_tab == "interfaces" and (@has_ifaces or @details_loading)}>
-            <.interfaces_tab_content
-              interfaces={@network_interfaces}
-              error={@interfaces_error}
-              selected_interfaces={@selected_interfaces}
-              favorited_interfaces={@favorited_interfaces}
-              device_uid={@device_uid}
-              timezone={@current_scope.user.timezone}
-              interface_metrics={@interface_metrics}
-              interface_metrics_time_range={@interface_metrics_time_range}
-              loading={
-                DeviceTabRuntime.tab_content_loading?(
-                  @interfaces_loading,
-                  @details_loading,
-                  @network_interfaces
-                )
-              }
-              metrics_loading={@interface_metrics_loading}
-              discovery_job={@discovery_job}
-              northbound_actions={@northbound_interface_actions}
-              northbound_actions_loading={@northbound_interface_actions_loading}
-              can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
-              can_edit={@can_manage}
-              can_probe_gnmi={can_probe_gnmi?(@current_scope)}
-              can_manage_gnmi={can_manage_gnmi?(@current_scope)}
-              gnmi_context={@gnmi_context}
-              gnmi_editor_open={Map.get(assigns, :gnmi_editor_open, false)}
-              gnmi_override_form={Map.get(assigns, :gnmi_override_form)}
-              gnmi_credentials={Map.get(assigns, :gnmi_credentials, [])}
-              gnmi_rules={Map.get(assigns, :gnmi_rules, [])}
-              gnmi_known_pools={Map.get(assigns, :gnmi_known_pools, ["pool-core-01"])}
-              gnmi_probe_loading={@gnmi_probe_loading}
-              gnmi_probe_result={@gnmi_probe_result}
-              gnmi_probe_error={@gnmi_probe_error}
-              snmp_polling_source={@snmp_polling_source}
-              interface_metrics_busy={@interface_metrics_busy}
-              lag_members_by_interface={Map.get(assigns, :lag_members_by_interface, %{})}
-            />
-          </div>
+                  <.fact_provenance_section
+                    :if={is_map(@device_row)}
+                    device_row={@device_row}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <div :if={@active_tab == "l2" and RBAC.can?(@current_scope, "devices.view")}>
-            <RoutingL2Components.l2_switching_panel
-              subtab={Map.get(assigns, :l2_subtab, "vlans")}
-              vlans={@streams.device_l2_vlans}
-              stp_ports={@streams.device_l2_stp_ports}
-              arp_entries={@streams.device_l2_arp_entries}
-              fdb_entries={@streams.device_l2_fdb_entries}
-              neighbours={@streams.device_l2_neighbours}
-              pages={Map.get(assigns, :l2_pages, %{})}
-              has_next={Map.get(assigns, :l2_has_next, %{})}
-              row_counts={Map.get(assigns, :l2_row_counts, %{})}
-              errors={Map.get(assigns, :l2_errors, %{})}
-            />
-          </div>
+                  <.all_metadata_section :if={is_map(@device_row)} device_row={@device_row} />
 
-          <div :if={
-            @active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")
-          }>
-            <RoutingL2Components.device_routing_panel
-              bgp_peers={@streams.device_routing_bgp}
-              igp_adjacencies={@streams.device_routing_igp}
-              bfd_sessions={@streams.device_routing_bfd}
-              l2vpn_services={@streams.device_routing_l2vpn}
-              pages={Map.get(assigns, :routing_pages, %{})}
-              has_next={Map.get(assigns, :routing_has_next, %{})}
-              row_counts={Map.get(assigns, :routing_row_counts, %{})}
-              errors={Map.get(assigns, :routing_errors, %{})}
-            />
-          </div>
+                  <.network_visibility_section
+                    :if={is_map(@device_row)}
+                    device_row={@device_row}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <div :if={@active_tab == "flows" and (@has_flows or @details_loading)}>
-            <.flows_tab_content
-              timezone={@current_scope.user.timezone}
-              flows={@device_flows}
-              error={@flows_error}
-              pagination={@flows_pagination}
-              pagination_page={Map.get(assigns, :pagination_page, 1)}
-              rdns_map={@rdns_map}
-              geo_iso2_map={@geo_iso2_map}
-              device_uid={@device_uid}
-              query={QueryData.default_flows_query(@device_uid)}
-              limit={@flows_limit}
-              flow_stats={@flow_stats}
-              loading={
-                DeviceTabRuntime.tab_content_loading?(
-                  @flows_loading,
-                  @details_loading,
-                  @device_flows
-                )
-              }
-              flow_stats_loading={@flow_stats_loading}
-              sparkline_json={@flow_sparkline_json}
-              proto_json={@flow_proto_json}
-              flow_chart_keys_json={@flow_chart_keys_json}
-              flow_chart_points_json={@flow_chart_points_json}
-              top_talkers_json={@flow_top_talkers_json}
-              top_destinations_json={@flow_top_destinations_json}
-              top_peers_json={@flow_top_peers_json}
-              top_ports_json={@flow_top_ports_json}
-              top_protocols_json={@flow_top_protocols_json}
-              facets={@flow_facets}
-              active_facets={@flow_active_facets}
-              active_topn={@flow_active_topn}
-              zoom_range={@flow_zoom_range}
-            />
-          </div>
-          <!-- Logs Tab Content -->
-          <div :if={@active_tab == "logs" and @has_logs}>
-            <.device_logs_tab_content
-              logs={@device_logs}
-              error={@logs_error}
-              loading={@logs_loading}
-              pagination={@logs_pagination}
-              pagination_page={Map.get(assigns, :pagination_page, 1)}
-              device_uid={@device_uid}
-              query={QueryData.default_logs_query(@device_uid)}
-              limit={@logs_limit}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
+                  <.agents_section :if={is_map(@device_row)} device_row={@device_row} />
 
-          <!-- SNMP Traps Tab Content -->
-          <div :if={@active_tab == "snmp_traps" and @has_snmp_traps}>
-            <.snmp_traps_tab_content
-              traps={@device_snmp_traps}
-              error={@snmp_traps_error}
-              loading={@snmp_traps_loading}
-              pagination={@snmp_traps_pagination}
-              pagination_page={Map.get(assigns, :pagination_page, 1)}
-              device_uid={@device_uid}
-              query={SnmpTrapData.observability_snmp_query(@device_uid, get_device_ip(@results))}
-              limit={@logs_limit}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
+                  <.ansible_operations_section
+                    :if={is_map(@device_row) and @device_awx_managed}
+                    device_uid={@device_uid}
+                    device_awx_managed={@device_awx_managed}
+                    can_view_ansible_operations={@can_view_ansible_operations}
+                    can_run_ansible={@can_run_ansible}
+                    device_deleted={@device_deleted}
+                    ansible_controller_id={@ansible_controller_id}
+                    operation_history={@ansible_operation_history}
+                    playbooks={@ansible_playbooks}
+                    launch_open={@ansible_launch_open}
+                    selected_playbook_id={@ansible_selected_playbook_id}
+                    vars={@ansible_vars}
+                    var_values={@ansible_var_values}
+                    launch_notice={@ansible_launch_notice}
+                    launch_ready={@ansible_launch_ready}
+                    launch_resolution={@ansible_launch_resolution}
+                    launch_readiness={@ansible_launch_readiness}
+                    launch_form={@ansible_launch_form}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
 
-          <!-- Events Tab Content -->
-          <div :if={@active_tab == "events"}>
-            <div class="rounded-xl border border-sr-line bg-sr-surface">
-              <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2">
-                  <.icon name="hero-bolt" class="size-4 text-sr-brand" />
-                  <span class="text-sm font-semibold">Device Events</span>
-                </div>
-                <.link
-                  :if={@device_events_query}
-                  navigate={ObservabilityPaths.path("events", q: @device_events_query)}
-                  class="text-xs text-sr-brand hover:underline"
-                >
-                  View all in Observability →
-                </.link>
-              </div>
-              <div class="p-4">
-                <%= if @events_loading do %>
-                  <div class="flex items-center gap-2 text-sm text-sr-muted">
-                    <.ui_spinner size="sm" /> Loading events...
-                  </div>
-                <% else %>
-                  <div :if={is_binary(@events_error)} class="mb-3 text-xs text-error">
-                    {@events_error}
-                  </div>
-                  <%= if @device_events == [] do %>
-                    <div class="text-sm text-sr-muted">No events found for this device.</div>
-                  <% else %>
-                    <div class="sr-ui-table-shell">
-                      <table class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-                        <thead>
-                          <tr>
-                            <th class="w-40">Time</th>
-                            <th class="w-24">Severity</th>
-                            <th>Title</th>
-                            <th class="w-20 text-right"></th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr :for={{event, index} <- Enum.with_index(@device_events)}>
-                            <td class="whitespace-nowrap text-xs font-mono">
-                              <.user_time
-                                id={"device-event-#{index}-timestamp"}
-                                value={
-                                  Map.get(event, "time") || Map.get(event, "event_timestamp") ||
-                                    Map.get(event, "timestamp")
-                                }
-                                timezone={@current_scope.user.timezone || "Etc/UTC"}
-                                style={:compact}
-                              />
-                            </td>
-                            <td class="whitespace-nowrap text-xs">
-                              {Map.get(event, "severity") || "—"}
-                            </td>
-                            <td
-                              class="text-xs truncate max-w-[42rem]"
-                              title={EventsData.event_title(event)}
-                            >
-                              {EventsData.event_title(event)}
-                            </td>
-                            <td class="text-right">
-                              <.ui_button
-                                :if={is_binary(Map.get(event, "id"))}
-                                navigate={~p"/events/#{Map.get(event, "id")}"}
-                                size="xs"
-                                variant="ghost"
-                              >
-                                Details
-                              </.ui_button>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
+                  <.camera_streams_section
+                    :if={
+                      camera_streams_visible?(
+                        @camera_sources,
+                        @camera_inventory_error,
+                        @active_camera_relay_session,
+                        @last_camera_relay_session
+                      )
+                    }
+                    camera_sources={@camera_sources}
+                    inventory_error={@camera_inventory_error}
+                    active_session={@active_camera_relay_session}
+                    last_session={@last_camera_relay_session}
+                  />
+
+                  <.merged_availability_section
+                    :if={is_map(@merged_availability)}
+                    availability={@merged_availability}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.availability_section :if={is_map(@availability)} availability={@availability} />
+
+                  <.agent_availability_section
+                    :if={is_list(@agent_availability)}
+                    rows={@agent_availability}
+                    merged_availability={@merged_availability}
+                    device_row={@device_row}
+                    sweep_results={@sweep_results}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.composite_verdict_section entries={@composite_verdicts} />
+
+                  <.healthcheck_section
+                    :if={is_map(@healthcheck_summary)}
+                    summary={@healthcheck_summary}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.bumblebee_section
+                    :if={@has_bumblebee_exposure or is_binary(@bumblebee_error)}
+                    postures={@bumblebee_postures}
+                    findings={@bumblebee_findings}
+                    error={@bumblebee_error}
+                    has_exposure={@has_bumblebee_exposure}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.virtualization_section
+                    :if={is_map(@virtualization_summary)}
+                    summary={@virtualization_summary}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.sweep_status_section
+                    :if={is_map(@sweep_results)}
+                    sweep_results={@sweep_results}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.ip_aliases_section
+                    :if={is_list(@ip_aliases)}
+                    aliases={@ip_aliases}
+                    show_stale={@show_stale_aliases}
+                    error={@ip_alias_error}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.northbound_action_history
+                    :if={@can_view_northbound_history}
+                    title="Action History"
+                    subtitle="Recent actions for this device and its interfaces"
+                    entries={@northbound_device_history}
+                    error={@northbound_device_history_error}
+                    notice={@northbound_launch_notice}
+                    empty_message="No action invocations have been recorded for this device yet."
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.metric_sections_content
+                    sections={@metric_sections_to_render}
+                    device_uid={@device_uid}
+                    time_range={@sysmon_time_range}
+                    metrics_loading={@metrics_loading}
+                    timezone={@current_scope.user.timezone}
+                  />
+
+                  <.process_metrics_section
+                    :if={@sysmon_metrics_visible and is_list(@process_metrics)}
+                    metrics={@process_metrics}
+                    search={@process_metrics_search}
+                    page={@process_metrics_page}
+                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                  />
+
+                  <.anomaly_capacity_section
+                    :if={@can_view_anomaly_capacity}
+                    loading={@metrics_loading}
+                    load_mode={@device_load_mode}
+                    overview={@anomaly_capacity}
+                    anomaly_page={@anomaly_capacity_page}
+                    anomaly_filters={@anomaly_capacity_filters}
+                    detail={@anomaly_capacity_detail}
+                    device_uid={@device_uid}
+                    device_display_name={@device_display_name}
+                    metric_sections={@anomaly_capacity_detail_metric_sections}
+                    timezone={@current_scope.user.timezone}
+                  />
+
+                  <%= for panel <- @panels do %>
+                    <%= if panel.plugin == TablePlugin and length(@results) == 1 and is_map(@device_row) do %>
+                      <.device_properties_card row={@device_row} />
+                    <% else %>
+                      <.live_component
+                        module={panel.plugin}
+                        id={"device-#{panel.id}"}
+                        title={panel.title}
+                        panel_assigns={
+                          Map.put(panel.assigns, :timezone, @current_scope.user.timezone)
+                        }
+                      />
+                    <% end %>
                   <% end %>
-                <% end %>
-              </div>
-            </div>
-          </div>
-
-          <!-- Alerts Tab Content -->
-          <div :if={@active_tab == "alerts"}>
-            <div class="rounded-xl border border-sr-line bg-sr-surface">
-              <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
-                <div class="flex items-center gap-2">
-                  <.icon name="hero-bell-alert" class="size-4 text-sr-brand" />
-                  <span class="text-sm font-semibold">Device Alerts</span>
                 </div>
-                <.link
-                  navigate={
-                    ObservabilityPaths.path("alerts", q: "in:alerts device_uid:#{@device_uid}")
-                  }
-                  class="text-xs text-sr-brand hover:underline"
-                >
-                  View all in Observability →
-                </.link>
               </div>
-              <div class="p-4">
-                <%= if @alerts_loading do %>
-                  <div class="flex items-center gap-2 text-sm text-sr-muted">
-                    <.ui_spinner size="sm" /> Loading alerts...
-                  </div>
-                <% else %>
-                  <div :if={is_binary(@alerts_error)} class="mb-3 text-xs text-error">
-                    {@alerts_error}
-                  </div>
-                  <%= if @device_alerts == [] do %>
-                    <div class="text-sm text-sr-muted">No alerts found for this device.</div>
-                  <% else %>
-                    <div class="sr-ui-table-shell">
-                      <table class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
-                        <thead>
-                          <tr>
-                            <th class="w-40">Time</th>
-                            <th class="w-24">Severity</th>
-                            <th class="w-24">Status</th>
-                            <th>Title</th>
-                            <th class="w-20 text-right"></th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr :for={{alert, index} <- Enum.with_index(@device_alerts)}>
-                            <td class="whitespace-nowrap text-xs font-mono">
-                              <.user_time
-                                id={"device-alert-#{index}-timestamp"}
-                                value={alert.triggered_at || alert.created_at}
-                                timezone={@current_scope.user.timezone || "Etc/UTC"}
-                                style={:compact}
-                              />
-                            </td>
-                            <td class="whitespace-nowrap text-xs">
-                              {alert.severity || "—"}
-                            </td>
-                            <td class="whitespace-nowrap text-xs">
-                              {alert.status || "—"}
-                            </td>
-                            <td class="text-xs truncate max-w-[42rem]" title={alert.title || ""}>
-                              {alert.title || "—"}
-                            </td>
-                            <td class="text-right">
-                              <.ui_button
-                                :if={not is_nil(alert.id)}
-                                navigate={~p"/alerts/#{alert.id}"}
-                                size="xs"
-                                variant="ghost"
-                              >
-                                Details
-                              </.ui_button>
-                            </td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </div>
-                  <% end %>
-                <% end %>
-              </div>
-            </div>
-          </div>
 
-          <div :if={@active_tab == "profiles" and @sysmon_presence}>
-            <div class="grid grid-cols-1 gap-4">
-              <.sysmon_profile_card
-                :if={is_map(@sysmon_profile_info)}
-                profile_info={@sysmon_profile_info}
-                available_profiles={@available_profiles}
+              <div :if={@active_tab == "software" and @software_tab_visible}>
+                <.software_tab
+                  software={@software}
+                  view={@software_view}
+                  commands={@software_commands}
+                  loading={@software_loading}
+                  agent?={device_has_agent?(@device_row)}
+                  permissions={SoftwareRuntime.permissions(@current_scope)}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <div :if={@active_tab == "guests" and @has_virtualization_guests}>
+                <.virtualization_guests_tab
+                  summary={@virtualization_summary}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <.live_component
+                :if={@active_tab == "snmp" and is_map(@device_row)}
+                module={ServiceRadarWebNGWeb.DeviceLive.SNMPPanel}
+                id={"device-snmp-#{@device_uid}"}
                 device_uid={@device_uid}
+                current_scope={@current_scope}
               />
+
+              <div :if={@active_tab == "interfaces" and (@has_ifaces or @details_loading)}>
+                <.interfaces_tab_content
+                  interfaces={@network_interfaces}
+                  error={@interfaces_error}
+                  selected_interfaces={@selected_interfaces}
+                  favorited_interfaces={@favorited_interfaces}
+                  device_uid={@device_uid}
+                  timezone={@current_scope.user.timezone}
+                  interface_metrics={@interface_metrics}
+                  interface_metrics_time_range={@interface_metrics_time_range}
+                  loading={
+                    DeviceTabRuntime.tab_content_loading?(
+                      @interfaces_loading,
+                      @details_loading,
+                      @network_interfaces
+                    )
+                  }
+                  metrics_loading={@interface_metrics_loading}
+                  discovery_job={@discovery_job}
+                  northbound_actions={@northbound_interface_actions}
+                  northbound_actions_loading={@northbound_interface_actions_loading}
+                  can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
+                  can_edit={@can_manage}
+                  can_probe_gnmi={can_probe_gnmi?(@current_scope)}
+                  can_manage_gnmi={can_manage_gnmi?(@current_scope)}
+                  gnmi_context={@gnmi_context}
+                  gnmi_editor_open={Map.get(assigns, :gnmi_editor_open, false)}
+                  gnmi_override_form={Map.get(assigns, :gnmi_override_form)}
+                  gnmi_credentials={Map.get(assigns, :gnmi_credentials, [])}
+                  gnmi_rules={Map.get(assigns, :gnmi_rules, [])}
+                  gnmi_known_pools={Map.get(assigns, :gnmi_known_pools, ["pool-core-01"])}
+                  gnmi_probe_loading={@gnmi_probe_loading}
+                  gnmi_probe_result={@gnmi_probe_result}
+                  gnmi_probe_error={@gnmi_probe_error}
+                  snmp_polling_source={@snmp_polling_source}
+                  interface_metrics_busy={@interface_metrics_busy}
+                  lag_members_by_interface={Map.get(assigns, :lag_members_by_interface, %{})}
+                />
+              </div>
+
+              <div :if={@active_tab == "l2" and RBAC.can?(@current_scope, "devices.view")}>
+                <RoutingL2Components.l2_switching_panel
+                  subtab={Map.get(assigns, :l2_subtab, "vlans")}
+                  vlans={@streams.device_l2_vlans}
+                  stp_ports={@streams.device_l2_stp_ports}
+                  arp_entries={@streams.device_l2_arp_entries}
+                  fdb_entries={@streams.device_l2_fdb_entries}
+                  neighbours={@streams.device_l2_neighbours}
+                  pages={Map.get(assigns, :l2_pages, %{})}
+                  has_next={Map.get(assigns, :l2_has_next, %{})}
+                  row_counts={Map.get(assigns, :l2_row_counts, %{})}
+                  errors={Map.get(assigns, :l2_errors, %{})}
+                />
+              </div>
+
+              <div :if={
+                @active_tab == "routing" and RBAC.can?(@current_scope, "observability.events.view")
+              }>
+                <RoutingL2Components.device_routing_panel
+                  bgp_peers={@streams.device_routing_bgp}
+                  igp_adjacencies={@streams.device_routing_igp}
+                  bfd_sessions={@streams.device_routing_bfd}
+                  l2vpn_services={@streams.device_routing_l2vpn}
+                  pages={Map.get(assigns, :routing_pages, %{})}
+                  has_next={Map.get(assigns, :routing_has_next, %{})}
+                  row_counts={Map.get(assigns, :routing_row_counts, %{})}
+                  errors={Map.get(assigns, :routing_errors, %{})}
+                />
+              </div>
+
+              <div :if={@active_tab == "flows" and (@has_flows or @details_loading)}>
+                <.flows_tab_content
+                  timezone={@current_scope.user.timezone}
+                  flows={@device_flows}
+                  error={@flows_error}
+                  pagination={@flows_pagination}
+                  pagination_page={Map.get(assigns, :pagination_page, 1)}
+                  rdns_map={@rdns_map}
+                  geo_iso2_map={@geo_iso2_map}
+                  device_uid={@device_uid}
+                  query={QueryData.default_flows_query(@device_uid)}
+                  limit={@flows_limit}
+                  flow_stats={@flow_stats}
+                  loading={
+                    DeviceTabRuntime.tab_content_loading?(
+                      @flows_loading,
+                      @details_loading,
+                      @device_flows
+                    )
+                  }
+                  flow_stats_loading={@flow_stats_loading}
+                  sparkline_json={@flow_sparkline_json}
+                  proto_json={@flow_proto_json}
+                  flow_chart_keys_json={@flow_chart_keys_json}
+                  flow_chart_points_json={@flow_chart_points_json}
+                  top_talkers_json={@flow_top_talkers_json}
+                  top_destinations_json={@flow_top_destinations_json}
+                  top_peers_json={@flow_top_peers_json}
+                  top_ports_json={@flow_top_ports_json}
+                  top_protocols_json={@flow_top_protocols_json}
+                  facets={@flow_facets}
+                  active_facets={@flow_active_facets}
+                  active_topn={@flow_active_topn}
+                  zoom_range={@flow_zoom_range}
+                />
+              </div>
+              <!-- Logs Tab Content -->
+              <div :if={@active_tab == "logs" and @has_logs}>
+                <.device_logs_tab_content
+                  logs={@device_logs}
+                  error={@logs_error}
+                  loading={@logs_loading}
+                  pagination={@logs_pagination}
+                  pagination_page={Map.get(assigns, :pagination_page, 1)}
+                  device_uid={@device_uid}
+                  query={QueryData.default_logs_query(@device_uid)}
+                  limit={@logs_limit}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <!-- SNMP Traps Tab Content -->
+              <div :if={@active_tab == "snmp_traps" and @has_snmp_traps}>
+                <.snmp_traps_tab_content
+                  traps={@device_snmp_traps}
+                  error={@snmp_traps_error}
+                  loading={@snmp_traps_loading}
+                  pagination={@snmp_traps_pagination}
+                  pagination_page={Map.get(assigns, :pagination_page, 1)}
+                  device_uid={@device_uid}
+                  query={SnmpTrapData.observability_snmp_query(@device_uid, get_device_ip(@results))}
+                  limit={@logs_limit}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <!-- Events Tab Content -->
+              <div :if={@active_tab == "events"}>
+                <div class="rounded-xl border border-sr-line bg-sr-surface">
+                  <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                      <.icon name="hero-bolt" class="size-4 text-sr-brand" />
+                      <span class="text-sm font-semibold">Device Events</span>
+                    </div>
+                    <.link
+                      :if={@device_events_query}
+                      navigate={ObservabilityPaths.path("events", q: @device_events_query)}
+                      class="text-xs text-sr-brand hover:underline"
+                    >
+                      View all in Observability →
+                    </.link>
+                  </div>
+                  <div class="p-4">
+                    <%= if @events_loading do %>
+                      <div class="flex items-center gap-2 text-sm text-sr-muted">
+                        <.ui_spinner size="sm" /> Loading events...
+                      </div>
+                    <% else %>
+                      <div :if={is_binary(@events_error)} class="mb-3 text-xs text-error">
+                        {@events_error}
+                      </div>
+                      <%= if @device_events == [] do %>
+                        <div class="text-sm text-sr-muted">No events found for this device.</div>
+                      <% else %>
+                        <div class="sr-ui-table-shell">
+                          <table class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
+                            <thead>
+                              <tr>
+                                <th class="w-40">Time</th>
+                                <th class="w-24">Severity</th>
+                                <th>Title</th>
+                                <th class="w-20 text-right"></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr :for={{event, index} <- Enum.with_index(@device_events)}>
+                                <td class="whitespace-nowrap text-xs font-mono">
+                                  <.user_time
+                                    id={"device-event-#{index}-timestamp"}
+                                    value={
+                                      Map.get(event, "time") || Map.get(event, "event_timestamp") ||
+                                        Map.get(event, "timestamp")
+                                    }
+                                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                                    style={:compact}
+                                  />
+                                </td>
+                                <td class="whitespace-nowrap text-xs">
+                                  {Map.get(event, "severity") || "—"}
+                                </td>
+                                <td
+                                  class="text-xs truncate max-w-[42rem]"
+                                  title={EventsData.event_title(event)}
+                                >
+                                  {EventsData.event_title(event)}
+                                </td>
+                                <td class="text-right">
+                                  <.ui_button
+                                    :if={is_binary(Map.get(event, "id"))}
+                                    navigate={~p"/events/#{Map.get(event, "id")}"}
+                                    size="xs"
+                                    variant="ghost"
+                                  >
+                                    Details
+                                  </.ui_button>
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      <% end %>
+                    <% end %>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Alerts Tab Content -->
+              <div :if={@active_tab == "alerts"}>
+                <div class="rounded-xl border border-sr-line bg-sr-surface">
+                  <div class="px-4 py-3 border-b border-sr-line flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                      <.icon name="hero-bell-alert" class="size-4 text-sr-brand" />
+                      <span class="text-sm font-semibold">Device Alerts</span>
+                    </div>
+                    <.link
+                      navigate={
+                        ObservabilityPaths.path("alerts", q: "in:alerts device_uid:#{@device_uid}")
+                      }
+                      class="text-xs text-sr-brand hover:underline"
+                    >
+                      View all in Observability →
+                    </.link>
+                  </div>
+                  <div class="p-4">
+                    <%= if @alerts_loading do %>
+                      <div class="flex items-center gap-2 text-sm text-sr-muted">
+                        <.ui_spinner size="sm" /> Loading alerts...
+                      </div>
+                    <% else %>
+                      <div :if={is_binary(@alerts_error)} class="mb-3 text-xs text-error">
+                        {@alerts_error}
+                      </div>
+                      <%= if @device_alerts == [] do %>
+                        <div class="text-sm text-sr-muted">No alerts found for this device.</div>
+                      <% else %>
+                        <div class="sr-ui-table-shell">
+                          <table class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
+                            <thead>
+                              <tr>
+                                <th class="w-40">Time</th>
+                                <th class="w-24">Severity</th>
+                                <th class="w-24">Status</th>
+                                <th>Title</th>
+                                <th class="w-20 text-right"></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr :for={{alert, index} <- Enum.with_index(@device_alerts)}>
+                                <td class="whitespace-nowrap text-xs font-mono">
+                                  <.user_time
+                                    id={"device-alert-#{index}-timestamp"}
+                                    value={alert.triggered_at || alert.created_at}
+                                    timezone={@current_scope.user.timezone || "Etc/UTC"}
+                                    style={:compact}
+                                  />
+                                </td>
+                                <td class="whitespace-nowrap text-xs">
+                                  {alert.severity || "—"}
+                                </td>
+                                <td class="whitespace-nowrap text-xs">
+                                  {alert.status || "—"}
+                                </td>
+                                <td class="text-xs truncate max-w-[42rem]" title={alert.title || ""}>
+                                  {alert.title || "—"}
+                                </td>
+                                <td class="text-right">
+                                  <.ui_button
+                                    :if={not is_nil(alert.id)}
+                                    navigate={~p"/alerts/#{alert.id}"}
+                                    size="xs"
+                                    variant="ghost"
+                                  >
+                                    Details
+                                  </.ui_button>
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      <% end %>
+                    <% end %>
+                  </div>
+                </div>
+              </div>
+
+              <div :if={@active_tab == "profiles" and @sysmon_presence}>
+                <div class="grid grid-cols-1 gap-4">
+                  <.sysmon_profile_card
+                    :if={is_map(@sysmon_profile_info)}
+                    profile_info={@sysmon_profile_info}
+                    available_profiles={@available_profiles}
+                    device_uid={@device_uid}
+                  />
+                </div>
+              </div>
+
+              <div :if={
+                @active_tab == "active-fingerprint" and can_view_active_fingerprint?(@current_scope)
+              }>
+                <.active_fingerprint_tab_content
+                  device_row={@device_row}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <div :if={@active_tab == "process-listeners"}>
+                <.process_listeners_tab_content
+                  device_row={@device_row}
+                  search={@process_listeners_search}
+                  page={@process_listeners_page}
+                  timezone={@current_scope.user.timezone || "Etc/UTC"}
+                />
+              </div>
+
+              <.mtr_tab_content
+                :if={@active_tab == "mtr"}
+                device_uid={@device_uid}
+                fallback_target={get_device_ip(@results)}
+                traces={@mtr_traces}
+                recent_traces={@mtr_recent_traces}
+                pending_jobs={@mtr_pending_jobs}
+                trends={@mtr_trends}
+                total_count={@mtr_total_count}
+                coverage={@mtr_coverage}
+                retention_status={@mtr_retention_status}
+                page={@mtr_page}
+                page_size={@mtr_page_size}
+                timezone={@current_scope.user.timezone || "Etc/UTC"}
+                can_run_mtr={can_run_mtr?(@current_scope)}
+              />
+
+              <div :if={@active_tab == "health"}>
+                <.health_tab_panel
+                  resources={@hardware_resources}
+                  sensors={@hardware_sensors}
+                />
+              </div>
+
+              <div :if={@active_tab == "hardware_inventory"}>
+                <.inventory_tab_panel entities={@hardware_entities} />
+              </div>
             </div>
-          </div>
-
-          <div :if={
-            @active_tab == "active-fingerprint" and can_view_active_fingerprint?(@current_scope)
-          }>
-            <.active_fingerprint_tab_content
-              device_row={@device_row}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
-
-          <div :if={@active_tab == "process-listeners"}>
-            <.process_listeners_tab_content
-              device_row={@device_row}
-              search={@process_listeners_search}
-              page={@process_listeners_page}
-              timezone={@current_scope.user.timezone || "Etc/UTC"}
-            />
-          </div>
-
-          <.mtr_tab_content
-            :if={@active_tab == "mtr"}
-            device_uid={@device_uid}
-            fallback_target={get_device_ip(@results)}
-            traces={@mtr_traces}
-            recent_traces={@mtr_recent_traces}
-            pending_jobs={@mtr_pending_jobs}
-            trends={@mtr_trends}
-            total_count={@mtr_total_count}
-            coverage={@mtr_coverage}
-            retention_status={@mtr_retention_status}
-            page={@mtr_page}
-            page_size={@mtr_page_size}
-            timezone={@current_scope.user.timezone || "Etc/UTC"}
-            can_run_mtr={can_run_mtr?(@current_scope)}
-          />
-
-          <div :if={@active_tab == "health"}>
-            <.health_tab_panel
-              resources={@hardware_resources}
-              sensors={@hardware_sensors}
-            />
-          </div>
-
-          <div :if={@active_tab == "hardware_inventory"}>
-            <.inventory_tab_panel entities={@hardware_entities} />
           </div>
         </div>
       </div>

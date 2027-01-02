@@ -66,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SNMPReadingsDbTest do
 
     {:ok, view, _} = live(log_in_user(conn, user), ~p"/devices/#{uid}?tab=snmp")
     render_async(view, 10_000)
-    assert has_element?(view, "button[phx-value-tab='snmp'].sr-ui-tab-active")
+    assert has_element?(view, "button[phx-value-tab='snmp'][aria-current='true']")
     assert has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] th", "Bay A")
     assert has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] td", "3")
     refute has_element?(view, "tr[data-oid='#{@disk}.13.2.1'] td", "Critical")
