@@ -278,9 +278,11 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       post("/edge-sites/:id/bundle", EdgeSiteController, :bundle)
       post("/edge-sites/:id/nats-leaf-addon", EdgeSiteController, :deploy_nats_leaf_addon)
 
-      # Read-only edge views for the CLI
+      # Agent views and operator lifecycle actions for the CLI
       get("/agents", AdminAgentController, :index)
       get("/agents/edge-pipeline-readiness", AdminAgentController, :edge_pipeline_readiness)
+      post("/agents/:uid/retire", AdminAgentController, :retire)
+      delete("/agents/:uid", AdminAgentController, :delete)
       get("/version", ProductVersionController, :show)
 
       # Operator job catalog and edge dead-letter inventory reads

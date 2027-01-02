@@ -328,6 +328,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/auth/password_grant_policy_db_test.exs",
         "test/phoenix/auth/password_session_rule_db_test.exs",
         "test/phoenix/controllers/api/addon_fleet_controller_test.exs",
+        "test/phoenix/controllers/api/admin_agent_controller_test.exs",
         "test/phoenix/controllers/api/api_endpoint_integration_test.exs",
         "test/phoenix/controllers/api/camera_relay_session_access_db_test.exs",
         "test/phoenix/controllers/api/configuration_authentication_db_test.exs",

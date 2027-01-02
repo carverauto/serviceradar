@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
 
   alias ServiceRadar.Edge.AgentReleaseTarget
   alias ServiceRadar.Infrastructure.Agent, as: InfrastructureAgent
+  alias ServiceRadar.Infrastructure.AgentLifecycle
   alias ServiceRadar.Inventory.EndpointInventoryPackage
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.AddonAssignment
@@ -61,6 +62,10 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
      |> assign(:show_check_modal, false)
      |> assign(:check_form, nil)
      |> assign(:check_types, @check_types)
+     |> assign(:has_db_record, false)
+     |> assign(:retire_confirm_open, false)
+     |> assign(:delete_confirm_open, false)
+     |> assign(:retire_form, retire_form())
      |> assign(:details_form, details_form(nil))}
   end
 
@@ -163,6 +168,10 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
      |> assign(:config_status, config_status)
      |> assign(:edge_pipeline_conditions, edge_pipeline_conditions)
      |> assign(:live_agent, live_agent)
+     |> assign(:has_db_record, not is_nil(db_agent))
+     |> assign(:retire_confirm_open, false)
+     |> assign(:delete_confirm_open, false)
+     |> assign(:retire_form, retire_form())
      |> assign(:gateway_node_info, gateway_node_info)
      |> assign(:details_form, details_form(agent))
      |> assign(:srql, %{enabled: false, page_path: "/agents/#{uid}"})}
@@ -176,6 +185,102 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
       save_agent_details(socket, scope, params)
     else
       {:noreply, put_flash(socket, :error, "You cannot edit this agent.")}
+    end
+  end
+
+  def handle_event("open_retire_confirm", _params, socket) do
+    {:noreply, assign(socket, retire_confirm_open: true, delete_confirm_open: false)}
+  end
+
+  def handle_event("cancel_retire_confirm", _params, socket) do
+    {:noreply, assign(socket, retire_confirm_open: false, retire_form: retire_form())}
+  end
+
+  def handle_event("retire_agent", params, socket) do
+    scope = socket.assigns.current_scope
+    reason = get_in(params, ["retire", "reason"])
+
+    if RBAC.can?(scope, "settings.edge.manage") do
+      case AgentLifecycle.retire(socket.assigns.agent_uid, scope: scope, reason: reason) do
+        {:ok, updated} ->
+          metadata = if is_map(updated.metadata), do: updated.metadata, else: %{}
+
+          agent_map =
+            socket.assigns.agent
+            |> Map.put("status", to_string(updated.status))
+            |> Map.put("gateway_id", updated.gateway_id)
+            |> Map.put("superseded_at", updated.superseded_at)
+            |> Map.put("superseded_by", updated.superseded_by)
+            |> Map.put("metadata", metadata)
+
+          {:noreply,
+           socket
+           |> assign(:agent, agent_map)
+           |> assign(:live_agent, nil)
+           |> assign(:edge_pipeline_conditions, nil)
+           |> assign(:retire_confirm_open, false)
+           |> assign(:retire_form, retire_form())
+           |> put_flash(:info, "Agent retired and hidden from active views.")}
+
+        {:error, :forbidden} ->
+          {:noreply, put_flash(socket, :error, "You do not have permission to retire this agent.")}
+
+        {:error, :not_found} ->
+          {:noreply, put_flash(socket, :error, "This agent has no stored record to retire.")}
+
+        {:error, _reason} ->
+          {:noreply, put_flash(socket, :error, "Agent could not be retired.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "You do not have permission to retire this agent.")}
+    end
+  end
+
+  def handle_event("open_delete_confirm", _params, socket) do
+    {:noreply, assign(socket, delete_confirm_open: true, retire_confirm_open: false)}
+  end
+
+  def handle_event("cancel_delete_confirm", _params, socket) do
+    {:noreply, assign(socket, delete_confirm_open: false)}
+  end
+
+  def handle_event("delete_agent", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if RBAC.can?(scope, "settings.edge.manage") do
+      case AgentLifecycle.delete(socket.assigns.agent_uid, scope: scope) do
+        {:ok, _deleted} ->
+          {:noreply,
+           socket
+           |> put_flash(:info, "Agent permanently deleted.")
+           |> push_navigate(to: ~p"/agents")}
+
+        {:error, :agent_still_active} ->
+          {:noreply,
+           socket
+           |> assign(:delete_confirm_open, false)
+           |> put_flash(:error, "Cannot delete an active agent. Retire or disconnect it first.")}
+
+        {:error, {:agent_in_use, blockers}} ->
+          {:noreply,
+           socket
+           |> assign(:delete_confirm_open, false)
+           |> put_flash(
+             :error,
+             "Cannot delete agent while referenced by #{format_blockers(blockers)}."
+           )}
+
+        {:error, :forbidden} ->
+          {:noreply, put_flash(socket, :error, "You do not have permission to delete this agent.")}
+
+        {:error, :not_found} ->
+          {:noreply, put_flash(socket, :error, "This agent has no stored record to delete.")}
+
+        {:error, _reason} ->
+          {:noreply, put_flash(socket, :error, "Agent could not be deleted.")}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "You do not have permission to delete this agent.")}
     end
   end
 
@@ -263,6 +368,23 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
 
   defp details_form(_agent) do
     to_form(%{"display_name" => "", "description" => ""}, as: :agent)
+  end
+
+  defp retire_form do
+    to_form(%{"reason" => ""}, as: :retire)
+  end
+
+  defp retired_agent?(agent) when is_map(agent) do
+    status = Map.get(agent, "status")
+    status in ["superseded", :superseded] or Map.get(agent, "superseded_at") not in [nil, ""]
+  end
+
+  defp retired_agent?(_agent), do: false
+
+  defp format_blockers(blockers) when is_map(blockers) do
+    blockers
+    |> Enum.sort_by(fn {key, _count} -> Atom.to_string(key) end)
+    |> Enum.map_join(", ", fn {key, count} -> "#{count} #{key}" end)
   end
 
   defp agent_heading(agent) when is_map(agent), do: InfrastructureAgent.listed_name(agent)
@@ -562,7 +684,32 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
         <div :if={is_map(@agent)} class="space-y-4">
           <!-- Live Status Banner -->
           <div
-            :if={@live_agent}
+            :if={retired_agent?(@agent)}
+            id="agent-retired-banner"
+            class="rounded-lg bg-sr-subtle border border-sr-line p-3 flex flex-wrap items-center gap-3"
+          >
+            <span class="size-2.5 rounded-full bg-sr-muted"></span>
+            <span class="text-sm font-medium text-sr-ink">
+              {if(Map.get(@agent, "superseded_by") not in [nil, ""],
+                do: "Superseded Agent",
+                else: "Retired Agent"
+              )}
+            </span>
+            <span
+              :if={Map.get(@agent, "superseded_by") not in [nil, ""]}
+              class="text-xs text-sr-muted font-mono"
+            >
+              Replaced by {Map.get(@agent, "superseded_by")}
+            </span>
+            <span
+              :if={get_in(@agent, ["metadata", "retired_reason"]) not in [nil, ""]}
+              class="text-xs text-sr-muted"
+            >
+              Reason: {get_in(@agent, ["metadata", "retired_reason"])}
+            </span>
+          </div>
+          <div
+            :if={!retired_agent?(@agent) && @live_agent}
             class="rounded-lg bg-success/10 border border-success/30 p-3 flex items-center gap-3"
           >
             <span class="size-2.5 rounded-full bg-success animate-pulse"></span>
@@ -570,7 +717,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
             <span class="text-xs text-sr-muted">Connected via gateway registry</span>
           </div>
           <div
-            :if={!@live_agent && Map.get(@agent, "_source") == "database"}
+            :if={!retired_agent?(@agent) && !@live_agent && Map.get(@agent, "_source") == "database"}
             class="rounded-lg bg-warning/10 border border-warning/30 p-3 flex items-center gap-3"
           >
             <span class="size-2.5 rounded-full bg-warning"></span>
@@ -582,6 +729,14 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
             :if={RBAC.can?(@current_scope, "settings.edge.manage")}
             form={@details_form}
             agent_uid={@agent_uid}
+          />
+          <.agent_lifecycle_card
+            :if={RBAC.can?(@current_scope, "settings.edge.manage") && @has_db_record}
+            agent={@agent}
+            agent_uid={@agent_uid}
+            retire_form={@retire_form}
+            retire_confirm_open={@retire_confirm_open}
+            delete_confirm_open={@delete_confirm_open}
           />
           <.agent_summary agent={@agent} live_agent={@live_agent} agent_package={@agent_package} />
           <.edge_pipeline_card
@@ -753,6 +908,132 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Show do
         <.input field={@form[:description]} type="textarea" label="Description" rows="3" />
         <.ui_button type="submit" size="sm">Save</.ui_button>
       </.form>
+    </div>
+    """
+  end
+
+  attr :agent, :map, required: true
+  attr :agent_uid, :string, required: true
+  attr :retire_form, :map, required: true
+  attr :retire_confirm_open, :boolean, default: false
+  attr :delete_confirm_open, :boolean, default: false
+
+  defp agent_lifecycle_card(assigns) do
+    retired? = retired_agent?(assigns.agent)
+    deletable? = AgentLifecycle.deletable?(Map.get(assigns.agent, "status"))
+
+    assigns =
+      assigns
+      |> assign(:retired?, retired?)
+      |> assign(:deletable?, deletable?)
+
+    ~H"""
+    <div
+      id="agent-lifecycle-card"
+      class="rounded-xl border border-sr-line bg-sr-surface p-6 space-y-4"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold">Lifecycle</h2>
+          <p class="mt-1 text-xs text-sr-muted">
+            Retiring hides <span class="font-mono">{@agent_uid}</span> from active agent views and
+            revokes its edge output grants. Only retired, superseded, disconnected, or unavailable
+            agents can be permanently deleted.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <.ui_button
+            :if={!@retired? && !@retire_confirm_open}
+            id="retire-agent-button"
+            type="button"
+            size="sm"
+            variant="warning"
+            phx-click="open_retire_confirm"
+          >
+            <.icon name="hero-archive-box-arrow-down" class="size-4" /> Retire Agent
+          </.ui_button>
+          <.ui_button
+            :if={@deletable? && !@delete_confirm_open}
+            id="delete-agent-button"
+            type="button"
+            size="sm"
+            variant="danger"
+            phx-click="open_delete_confirm"
+          >
+            <.icon name="hero-trash" class="size-4" /> Delete Agent
+          </.ui_button>
+        </div>
+      </div>
+
+      <div
+        :if={@retire_confirm_open && !@retired?}
+        id="retire-agent-confirm"
+        class="rounded-lg border border-warning/40 bg-warning/5 p-4 space-y-3"
+      >
+        <p class="text-xs text-sr-ink">
+          Retire <span class="font-mono">{@agent_uid}</span>? It will be hidden from the default
+          agents list and its standing edge output grants will be revoked.
+        </p>
+        <.form
+          for={@retire_form}
+          id="retire-agent-form"
+          phx-submit="retire_agent"
+          class="space-y-3 max-w-xl"
+        >
+          <.input
+            field={@retire_form[:reason]}
+            type="text"
+            label="Reason (optional)"
+            placeholder="Decommissioned or replaced host"
+          />
+          <div class="flex flex-wrap gap-2">
+            <.ui_button id="confirm-retire-agent-button" type="submit" size="sm" variant="warning">
+              Confirm Retire
+            </.ui_button>
+            <.ui_button
+              id="cancel-retire-agent-button"
+              type="button"
+              size="sm"
+              variant="ghost"
+              phx-click="cancel_retire_confirm"
+            >
+              Cancel
+            </.ui_button>
+          </div>
+        </.form>
+      </div>
+
+      <div
+        :if={@delete_confirm_open && @deletable?}
+        id="delete-agent-confirm"
+        class="rounded-lg border border-error/40 bg-error/5 p-4 space-y-3"
+      >
+        <p class="text-xs text-sr-ink">
+          Permanently delete <span class="font-mono">{@agent_uid}</span>? This removes the agent
+          record from the database and detaches nullable alert, checker, and service-check
+          references.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <.ui_button
+            id="confirm-delete-agent-button"
+            type="button"
+            size="sm"
+            variant="danger"
+            phx-click="delete_agent"
+          >
+            Confirm Delete
+          </.ui_button>
+          <.ui_button
+            id="cancel-delete-agent-button"
+            type="button"
+            size="sm"
+            variant="ghost"
+            phx-click="cancel_delete_confirm"
+          >
+            Cancel
+          </.ui_button>
+        </div>
+      </div>
     </div>
     """
   end

@@ -170,8 +170,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
         "capabilities",
         "config_source",
         "status",
-        "superseded_by"
+        "superseded_by",
+        "include_deleted"
       ],
+      boolean_fields: ["include_deleted"],
       known_values: %{
         "status" => [
           "connecting",

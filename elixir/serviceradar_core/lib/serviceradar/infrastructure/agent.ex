@@ -42,8 +42,10 @@ defmodule ServiceRadar.Infrastructure.Agent do
 
   alias ServiceRadar.Infrastructure.Changes.EnsureStateMonitor
   alias ServiceRadar.Infrastructure.Changes.PublishStateChange
+  alias ServiceRadar.Infrastructure.Changes.RecordAgentRetirement
   alias ServiceRadar.Infrastructure.Changes.RevokeEdgeOutputGrants
   alias ServiceRadar.Infrastructure.Preparations.AgentPicker
+  alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @capability_definitions %{
     icmp: %{
@@ -333,9 +335,14 @@ defmodule ServiceRadar.Infrastructure.Agent do
 
       transition :recover, from: :unavailable, to: :connecting
 
-      # Only :supersede enters :superseded, and only :revive_superseded leaves
-      # it. :recover must not pull a replaced identity back into service.
+      # Only :supersede and :retire enter :superseded, and only
+      # :revive_superseded leaves it. :recover must not pull a replaced or
+      # retired identity back into service.
       transition :supersede,
+        from: [:connecting, :connected, :degraded, :disconnected, :unavailable],
+        to: :superseded
+
+      transition :retire,
         from: [:connecting, :connected, :degraded, :disconnected, :unavailable],
         to: :superseded
 
@@ -616,6 +623,23 @@ defmodule ServiceRadar.Infrastructure.Agent do
       change RevokeEdgeOutputGrants
     end
 
+    update :retire do
+      description "Retire an agent from active operational views and revoke its output grants"
+      require_atomic? false
+      argument :reason, :string, allow_nil?: true, constraints: [max_length: 500]
+
+      change transition_state(:superseded)
+      change set_attribute(:superseded_by, nil)
+      change set_attribute(:superseded_at, &DateTime.utc_now/0)
+      change set_attribute(:is_healthy, false)
+      change set_attribute(:gateway_id, nil)
+      change set_attribute(:modified_time, &DateTime.utc_now/0)
+      change RecordAgentRetirement
+
+      change {PublishStateChange, entity_type: :agent, new_state: :superseded}
+      change RevokeEdgeOutputGrants
+    end
+
     update :revive_superseded do
       description "Return a superseded identity to service after it reports in again"
 
@@ -697,6 +721,11 @@ defmodule ServiceRadar.Infrastructure.Agent do
 
       change {PublishStateChange, entity_type: :agent, new_state: :degraded}
     end
+
+    destroy :destroy do
+      primary? true
+      description "Permanently remove a retired, superseded, disconnected, or unavailable agent"
+    end
   end
 
   policies do
@@ -704,7 +733,25 @@ defmodule ServiceRadar.Infrastructure.Agent do
 
     system_bypass()
     read_viewer_plus()
-    operator_action_type([:create, :update])
+
+    policy action(:retire) do
+      authorize_if {ActorHasPermission, permission: "settings.edge.manage"}
+    end
+
+    policy action(:destroy) do
+      forbid_if expr(status not in [:superseded, :disconnected, :unavailable])
+
+      authorize_if {ActorHasPermission, permission: "settings.edge.manage"}
+    end
+
+    policy action_type(:create) do
+      authorize_if is_operator()
+    end
+
+    policy action_type(:update) do
+      authorize_if action(:retire)
+      authorize_if is_operator()
+    end
   end
 
   changes do

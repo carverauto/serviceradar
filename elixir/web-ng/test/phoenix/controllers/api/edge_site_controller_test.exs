@@ -203,7 +203,8 @@ defmodule ServiceRadarWebNGWeb.Api.EdgeSiteControllerTest do
 
       assert agent |> Map.keys() |> Enum.sort() ==
                ~w(edge_pipeline_conditions edge_pipeline_conditions_error gateway_id last_seen name
-                  partition status uid version)
+                  partition retired_at retired_by retired_reason status superseded_at superseded_by
+                  uid version)
 
       assert %{"reason" => "partition_not_found", "detail" => %{"partition" => "acme"}} in agent[
                "edge_pipeline_conditions"

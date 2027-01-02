@@ -1,17 +1,18 @@
 defmodule ServiceRadarWebNGWeb.Api.AdminAgentController do
   @moduledoc """
-  Read-only edge view of registered agents for the CLI (`GET /api/admin/agents`)
-  and the edge pipeline readiness report
-  (`GET /api/admin/agents/edge-pipeline-readiness`).
+  Edge API for registered agents (`GET /api/admin/agents`), the edge pipeline
+  readiness report (`GET /api/admin/agents/edge-pipeline-readiness`), and operator
+  lifecycle actions (`POST /api/admin/agents/:uid/retire`, `DELETE /api/admin/agents/:uid`).
 
   Requires `settings.edge.manage`, so a CLI token scoped to `edge.manage` can
-  confirm an agent enrolled without needing the full `/api/v2` JSON:API surface.
+  inspect, retire, and delete agents without needing the full `/api/v2` JSON:API surface.
   """
 
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Edge.PipelineReadiness
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Infrastructure.AgentLifecycle
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
 
@@ -50,17 +51,76 @@ defmodule ServiceRadarWebNGWeb.Api.AdminAgentController do
     end
   end
 
+  @doc """
+  POST /api/admin/agents/:uid/retire
+
+  Retires an agent into `:superseded` state with `superseded_at` set so it leaves
+  default operational views, revokes its edge output grants, and records optional
+  `reason` metadata. Idempotent when the agent is already superseded/retired.
+  """
+  def retire(conn, %{"uid" => uid} = params) do
+    with :ok <- authorize(conn),
+         {:ok, %Agent{} = agent} <-
+           AgentLifecycle.retire(uid,
+             scope: conn.assigns[:current_scope],
+             reason: params["reason"]
+           ) do
+      facts = PipelineReadiness.facts()
+      json(conn, %{data: agent_to_json(agent, facts)})
+    end
+  end
+
+  @doc """
+  DELETE /api/admin/agents/:uid
+
+  Permanently deletes a retired, superseded, disconnected, or unavailable agent.
+  Refuses active agents (409 `agent_still_active`) and agents still referenced by
+  blocking ownership records (409 `agent_in_use`).
+  """
+  def delete(conn, %{"uid" => uid}) do
+    with :ok <- authorize(conn),
+         {:ok, _agent} <- AgentLifecycle.delete(uid, scope: conn.assigns[:current_scope]) do
+      send_resp(conn, :no_content, "")
+    else
+      {:error, :agent_still_active} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{
+          error: "agent_still_active",
+          message: "Retire or disconnect the agent before deleting it."
+        })
+
+      {:error, {:agent_in_use, blockers}} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{
+          error: "agent_in_use",
+          message: "Remove blocking references before deleting this agent.",
+          blockers: blockers
+        })
+
+      other ->
+        other
+    end
+  end
+
   defp agent_to_json(agent, facts) do
     {conditions, conditions_error} = edge_pipeline_conditions(agent, facts)
+    metadata = if is_map(agent.metadata), do: agent.metadata, else: %{}
 
     %{
       uid: agent.uid,
       name: agent.name,
       gateway_id: agent.gateway_id,
       status: agent.status,
+      superseded_at: agent.superseded_at,
+      superseded_by: agent.superseded_by,
+      retired_at: Map.get(metadata, "retired_at"),
+      retired_by: Map.get(metadata, "retired_by"),
+      retired_reason: Map.get(metadata, "retired_reason"),
       last_seen: agent.last_seen_time,
       version: agent.version,
-      partition: partition(agent.metadata),
+      partition: partition(metadata),
       edge_pipeline_conditions: conditions,
       edge_pipeline_conditions_error: conditions_error
     }
@@ -72,12 +132,10 @@ defmodule ServiceRadarWebNGWeb.Api.AdminAgentController do
 
   defp edge_pipeline_conditions(_agent, {:error, _reason}), do: {nil, "edge_pipeline_conditions_unavailable"}
 
-  defp partition(metadata) when is_map(metadata) do
+  defp partition(metadata) do
     Map.get(metadata, "partition_id") || Map.get(metadata, "partition") ||
       Map.get(metadata, :partition_id) || Map.get(metadata, :partition)
   end
-
-  defp partition(_), do: nil
 
   defp limit(value) when is_binary(value) do
     case Integer.parse(value) do

@@ -88,6 +88,32 @@ defmodule ServiceRadarWebNGWeb.AgentLive.IndexTest do
            end)
   end
 
+  test "toggles retired and superseded agents via include_deleted:true", %{conn: conn} do
+    {:ok, lv, html} = live(conn, ~p"/agents")
+
+    assert has_element?(lv, "#toggle-show-retired-agents")
+    refute html =~ "Retired"
+    refute html =~ "Superseded"
+
+    html =
+      lv
+      |> element("#toggle-show-retired-agents")
+      |> render_click()
+
+    queries = collect_srql_queries([])
+    assert Enum.any?(queries, &String.contains?(&1, "include_deleted:true"))
+    assert html =~ "Retired"
+    assert html =~ "Superseded"
+    assert html =~ "Showing retired / superseded"
+
+    lv
+    |> element("#toggle-show-retired-agents")
+    |> render_click()
+
+    after_queries = collect_srql_queries([])
+    refute List.last(after_queries) =~ "include_deleted:true"
+  end
+
   test "normalizes duplicate live registry rows by logical agent id" do
     stale_connected_at = ~U[2026-05-15 22:49:58Z]
     fresh_connected_at = ~U[2026-05-15 22:51:56Z]
@@ -153,9 +179,16 @@ defmodule ServiceRadarWebNGWeb.AgentLive.IndexTest do
         _ -> :ok
       end
 
+      results =
+        if String.contains?(query, "include_deleted:true") do
+          sample_agents() ++ retired_agents()
+        else
+          sample_agents()
+        end
+
       {:ok,
        %{
-         "results" => sample_agents(),
+         "results" => results,
          "pagination" => %{},
          "error" => nil
        }}
@@ -192,6 +225,31 @@ defmodule ServiceRadarWebNGWeb.AgentLive.IndexTest do
           "last_update_error" => "digest mismatch",
           "last_update_at" => "2026-03-27T18:02:00Z",
           "last_seen_time" => "2026-03-27T18:03:00Z",
+          "capabilities" => ["agent"]
+        }
+      ]
+    end
+
+    defp retired_agents do
+      [
+        %{
+          "uid" => "agent-retired-1",
+          "name" => "OldHost",
+          "gateway_id" => nil,
+          "status" => "superseded",
+          "superseded_at" => "2026-03-26T12:00:00Z",
+          "superseded_by" => nil,
+          "last_seen_time" => "2026-03-25T12:00:00Z",
+          "capabilities" => ["agent"]
+        },
+        %{
+          "uid" => "agent-superseded-1",
+          "name" => "ReplacedHost",
+          "gateway_id" => nil,
+          "status" => "superseded",
+          "superseded_at" => "2026-03-26T13:00:00Z",
+          "superseded_by" => "agent-1",
+          "last_seen_time" => "2026-03-25T13:00:00Z",
           "capabilities" => ["agent"]
         }
       ]

@@ -601,6 +601,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
             {"POST", "/api/admin/edge-sites/#{id}/nats-leaf-addon"},
             {"GET", "/api/admin/agents"},
             {"GET", "/api/admin/agents/edge-pipeline-readiness"},
+            {"POST", "/api/admin/agents/#{id}/retire"},
+            {"DELETE", "/api/admin/agents/#{id}"},
             {"GET", "/api/admin/version"}
           ] do
         refute run(method, path, "edge.manage").halted, "expected #{method} #{path} to pass for edge.manage"
@@ -616,6 +618,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.ConfineNarrowScopeTest do
           ] do
         conn = run(method, path, "edge.manage")
         assert conn.halted, "expected #{method} #{path} to be refused for edge.manage"
+        assert conn.status == 403
+      end
+
+      for {method, path} <- [
+            {"POST", "/api/admin/agents/agent-1/retire"},
+            {"DELETE", "/api/admin/agents/agent-1"}
+          ] do
+        conn = run(method, path, "plugin.publish")
+        assert conn.halted, "expected #{method} #{path} to be refused for plugin.publish"
         assert conn.status == 403
       end
     end

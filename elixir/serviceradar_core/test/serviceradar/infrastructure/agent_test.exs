@@ -8,9 +8,13 @@ defmodule ServiceRadar.Infrastructure.AgentTest do
 
   use ServiceRadar.DataCase, async: true
 
+  alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Infrastructure.Agent
+  alias ServiceRadar.Infrastructure.AgentLifecycle
   alias ServiceRadar.Infrastructure.AgentPicker
+  alias ServiceRadar.Infrastructure.K8sInventoryClusterBinding
+  alias ServiceRadar.Monitoring.ServiceCheck
 
   @moduletag :database
 
@@ -554,5 +558,138 @@ defmodule ServiceRadar.Infrastructure.AgentTest do
 
     defp agent_picker_page(search, scope, selector \\ :first),
       do: AgentPicker.page(scope, search, selector)
+  end
+
+  describe "AgentLifecycle" do
+    test "retires a connected agent, records metadata, blocks silent re-registration, and is idempotent",
+         %{actor: actor, unique_id: unique_id} do
+      uid = "agent-retire-#{unique_id}"
+      admin = %{id: "admin-#{unique_id}", email: "admin-#{unique_id}@example.com", role: :admin}
+
+      {:ok, _agent} =
+        Agent
+        |> Ash.Changeset.for_create(:register_connected, %{uid: uid, name: "Retire Target"},
+          actor: actor
+        )
+        |> Ash.create()
+
+      assert {:ok, retired} =
+               AgentLifecycle.retire(uid, actor: admin, reason: "  Decommissioned host  ")
+
+      assert retired.status == :superseded
+      assert %DateTime{} = retired.superseded_at
+      assert is_nil(retired.superseded_by)
+      assert is_nil(retired.gateway_id)
+      assert retired.is_healthy == false
+      assert retired.metadata["retired_reason"] == "Decommissioned host"
+      assert retired.metadata["retired_by"] == admin.email
+      assert is_binary(retired.metadata["retired_at"])
+
+      # Repeated retire is idempotent and keeps the existing timestamp.
+      assert {:ok, retired_again} = AgentLifecycle.retire(uid, actor: admin, reason: "ignored")
+      assert retired_again.superseded_at == retired.superseded_at
+
+      # register_connected upsert refuses to revive a superseded/retired row.
+      assert {:error, _} =
+               Agent
+               |> Ash.Changeset.for_create(:register_connected, %{uid: uid, name: "Come Back"},
+                 actor: actor
+               )
+               |> Ash.create()
+    end
+
+    test "enforces settings.edge.manage for retire and delete",
+         %{actor: actor, unique_id: unique_id} do
+      uid = "agent-rbac-#{unique_id}"
+      viewer = %{id: "viewer-#{unique_id}", role: :viewer}
+      operator = %{id: "operator-#{unique_id}", role: :operator}
+
+      {:ok, agent} =
+        Agent
+        |> Ash.Changeset.for_create(:register_connected, %{uid: uid, name: "RBAC Agent"},
+          actor: actor
+        )
+        |> Ash.create()
+
+      assert {:error, :forbidden} = AgentLifecycle.retire(uid, actor: viewer)
+      assert {:error, :forbidden} = AgentLifecycle.retire(uid, actor: operator)
+      assert {:error, %Forbidden{}} = Ash.update(agent, %{}, action: :retire, actor: operator)
+
+      assert {:error, :forbidden} = AgentLifecycle.delete(uid, actor: viewer)
+      assert {:error, :forbidden} = AgentLifecycle.delete(uid, actor: operator)
+    end
+
+    test "rejects deleting an active agent and deletes retired agents while detaching nullable references",
+         %{actor: actor, unique_id: unique_id} do
+      uid = "agent-delete-#{unique_id}"
+      admin = %{id: "admin-#{unique_id}", email: "admin-#{unique_id}@example.com", role: :admin}
+
+      {:ok, connected} =
+        Agent
+        |> Ash.Changeset.for_create(:register_connected, %{uid: uid, name: "Delete Target"},
+          actor: actor
+        )
+        |> Ash.create()
+
+      # Both service and resource policy refuse deleting an active agent.
+      assert {:error, :agent_still_active} = AgentLifecycle.delete(uid, actor: admin)
+      assert {:error, %Forbidden{}} = Ash.destroy(connected, actor: admin)
+
+      {:ok, check} =
+        ServiceCheck
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            name: "Detached check #{unique_id}",
+            check_type: :tcp,
+            target: "192.0.2.10",
+            port: 443,
+            interval_seconds: 60,
+            agent_uid: uid
+          },
+          actor: actor
+        )
+        |> Ash.create()
+
+      assert {:ok, _retired} = AgentLifecycle.retire(uid, actor: admin)
+      assert {:ok, _deleted} = AgentLifecycle.delete(uid, actor: admin)
+      assert {:error, _} = Agent.get_by_uid(uid, actor: actor)
+
+      reloaded_check = Ash.get!(ServiceCheck, check.id, actor: actor)
+      assert is_nil(reloaded_check.agent_uid)
+    end
+
+    test "refuses deleting an agent referenced by a k8s inventory cluster binding",
+         %{actor: actor, unique_id: unique_id} do
+      uid = "agent-bound-#{unique_id}"
+      admin = %{id: "admin-#{unique_id}", email: "admin-#{unique_id}@example.com", role: :admin}
+
+      {:ok, _agent} =
+        Agent
+        |> Ash.Changeset.for_create(:register_connected, %{uid: uid, name: "Bound Agent"},
+          actor: actor
+        )
+        |> Ash.create()
+
+      {:ok, _binding} =
+        K8sInventoryClusterBinding
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            cluster_id: "cluster-#{unique_id}",
+            agent_id: uid,
+            partition_id: "default"
+          },
+          actor: actor
+        )
+        |> Ash.create()
+
+      assert {:ok, _retired} = AgentLifecycle.retire(uid, actor: admin)
+
+      assert {:error, {:agent_in_use, %{k8s_inventory_cluster_bindings: 1}}} =
+               AgentLifecycle.delete(uid, actor: admin)
+
+      assert {:ok, %Agent{uid: ^uid}} = Agent.get_by_uid(uid, actor: actor)
+    end
   end
 end

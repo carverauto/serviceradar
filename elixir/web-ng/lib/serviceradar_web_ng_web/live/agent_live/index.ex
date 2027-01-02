@@ -59,6 +59,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
      |> assign(:release_state_options, @release_state_options)
      |> assign(:release_filters, default_release_filters())
      |> assign(:release_filter_form, release_filter_form())
+     |> assign(:show_retired, false)
      |> assign(:version_distribution, [])
      |> assign(:rollout_distribution, [])
      |> assign(:config_unhealthy_uids, MapSet.new())
@@ -85,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
         else: []
 
     release_filters = release_filters_from_query(query)
+    show_retired = include_deleted_query?(query)
 
     selected_agent_ids =
       selected_agent_ids_for_visible(socket.assigns.selected_agent_ids, socket.assigns.agents)
@@ -99,6 +101,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
      |> assign(:selected_agent_ids, selected_agent_ids)
      |> assign(:release_filters, release_filters)
      |> assign(:release_filter_form, release_filter_form(release_filters))
+     |> assign(:show_retired, show_retired)
      |> assign(:version_distribution, summarize_versions(summary_agents))
      |> assign(:rollout_distribution, summarize_rollout_states(summary_agents))
      |> assign(:config_unhealthy_uids, config_unhealthy_uids)}
@@ -210,6 +213,14 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
     {:noreply, assign(socket, :selected_agent_ids, [])}
   end
 
+  def handle_event("toggle_show_retired", _params, socket) do
+    next_value = if(socket.assigns.show_retired, do: nil, else: "true")
+
+    query = upsert_release_filter(socket.assigns.srql.query, "include_deleted", next_value)
+
+    {:noreply, push_agents_patch(socket, query)}
+  end
+
   # Handle PubSub events for live agent updates
   @impl true
   def handle_info({:agent_registered, _metadata}, socket) do
@@ -220,12 +231,50 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
     {:noreply, assign(socket, :live_agents, load_live_agents())}
   end
 
+  def handle_info({:agent_status_changed, _agent_id, :superseded}, socket) do
+    {:noreply, reload_agents(socket)}
+  end
+
   def handle_info({:agent_status_changed, _agent_id, _status}, socket) do
     {:noreply, assign(socket, :live_agents, load_live_agents())}
   end
 
+  def handle_info({:agent_retired, _agent_id}, socket) do
+    {:noreply, reload_agents(socket)}
+  end
+
+  def handle_info({:agent_deleted, _agent_id}, socket) do
+    {:noreply, reload_agents(socket)}
+  end
+
   # Catch-all for other PubSub messages
   def handle_info(_msg, socket), do: {:noreply, socket}
+
+  defp reload_agents(socket) do
+    query = get_in(socket.assigns, [:srql, :query]) || base_agents_query(socket.assigns.limit)
+
+    socket =
+      SRQLPage.load_list(
+        socket,
+        %{"q" => query, "limit" => to_string(socket.assigns.limit)},
+        "/agents",
+        :agents,
+        default_limit: @default_limit,
+        max_limit: @max_limit
+      )
+
+    summary_agents =
+      load_summary_agents(socket.assigns.current_scope, query, socket.assigns.agents)
+
+    selected_agent_ids =
+      selected_agent_ids_for_visible(socket.assigns.selected_agent_ids, socket.assigns.agents)
+
+    socket
+    |> assign(:live_agents, load_live_agents())
+    |> assign(:selected_agent_ids, selected_agent_ids)
+    |> assign(:version_distribution, summarize_versions(summary_agents))
+    |> assign(:rollout_distribution, summarize_rollout_states(summary_agents))
+  end
 
   # Load all live agents from the registry
   # Schema scoping is implicit via PostgreSQL search_path
@@ -445,12 +494,29 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
                 placeholder="1.2.3"
                 class="min-w-44"
               />
-              <div class="flex gap-2">
+              <div class="flex flex-wrap items-center gap-2">
                 <.ui_button type="submit" variant="primary" size="sm">
                   Apply Filters
                 </.ui_button>
                 <.ui_button type="button" variant="ghost" size="sm" phx-click="clear_release_filters">
                   Clear
+                </.ui_button>
+                <.ui_button
+                  id="toggle-show-retired-agents"
+                  type="button"
+                  size="sm"
+                  variant={if(@show_retired, do: "soft", else: "outline")}
+                  phx-click="toggle_show_retired"
+                  aria-pressed={to_string(@show_retired)}
+                >
+                  <.icon
+                    name={if(@show_retired, do: "hero-eye", else: "hero-eye-slash")}
+                    class="size-4"
+                  />
+                  {if(@show_retired,
+                    do: "Showing retired / superseded",
+                    else: "Show retired / superseded"
+                  )}
                 </.ui_button>
               </div>
             </.form>
@@ -715,6 +781,14 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
               </td>
               <td class="whitespace-nowrap text-xs">
                 <div class="flex flex-col gap-1">
+                  <.ui_badge
+                    :if={retired_agent?(agent)}
+                    variant="ghost"
+                    size="xs"
+                    class="w-fit"
+                  >
+                    {retired_agent_label(agent)}
+                  </.ui_badge>
                   <.release_rollout_badge
                     state={Map.get(agent, "release_rollout_state")}
                     has_error={Map.get(agent, "last_update_error") not in [nil, ""]}
@@ -1049,6 +1123,26 @@ defmodule ServiceRadarWebNGWeb.AgentLive.Index do
       "release_rollout_state" => extract_filter_value(query, "release_rollout_state"),
       "desired_version" => extract_filter_value(query, "desired_version")
     }
+  end
+
+  defp include_deleted_query?(query) when is_binary(query) do
+    query |> extract_filter_value("include_deleted") |> String.downcase() == "true"
+  end
+
+  defp include_deleted_query?(_query), do: false
+
+  defp retired_agent?(agent) when is_map(agent) do
+    status = Map.get(agent, "status")
+    status in ["superseded", :superseded] or Map.get(agent, "superseded_at") not in [nil, ""]
+  end
+
+  defp retired_agent?(_agent), do: false
+
+  defp retired_agent_label(agent) do
+    case Map.get(agent, "superseded_by") do
+      value when is_binary(value) and value != "" -> "Superseded"
+      _ -> "Retired"
+    end
   end
 
   defp extract_filter_value(query, field) when is_binary(query) do
