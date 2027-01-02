@@ -115,9 +115,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Processes do
   end
 
   defp normalize_process_metric_row(row, value_field) when is_map(row) do
-    tags = map_value(row, "tags") || %{}
+    tags = decode_tags(map_value(row, "tags"))
 
-    with pid when not is_nil(pid) <- map_value(tags, "pid"),
+    with pid when not is_nil(pid) <- normalize_pid(map_value(tags, "pid")),
          name when is_binary(name) <- map_value(tags, "name") do
       %{
         "pid" => pid,
@@ -134,8 +134,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics.Processes do
 
   defp normalize_process_metric_row(_row, _value_field), do: nil
 
-  defp process_identity(row) when is_map(row), do: {Map.get(row, "pid"), Map.get(row, "name")}
+  defp decode_tags(tags) when is_map(tags) and not is_struct(tags), do: tags
+
+  defp decode_tags(tags) when is_binary(tags) do
+    case Jason.decode(tags) do
+      {:ok, decoded} when is_map(decoded) -> decoded
+      _ -> %{}
+    end
+  end
+
+  defp decode_tags(_tags), do: %{}
+
+  defp normalize_pid(pid) when is_integer(pid), do: pid
+
+  defp normalize_pid(pid) when is_binary(pid) do
+    case String.trim(pid) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_pid(_pid), do: nil
+
+  defp process_identity(row) when is_map(row) do
+    {normalize_pid_key(Map.get(row, "pid")), Map.get(row, "name")}
+  end
+
   defp process_identity(_), do: {nil, nil}
+
+  defp normalize_pid_key(pid) when is_binary(pid), do: pid
+  defp normalize_pid_key(pid) when is_integer(pid), do: Integer.to_string(pid)
+  defp normalize_pid_key(_pid), do: nil
 
   defp process_cpu_sort_key(row) when is_map(row) do
     case parse_number(Map.get(row, "cpu_usage")) do
