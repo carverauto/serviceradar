@@ -622,8 +622,8 @@ func (p *MapperResultPublisher) AckRunReports(acked []RunReportAck) {
 	}
 }
 
-// PublishL2Inventory implements mapper.L2InventoryPublisher, retaining the latest
-// bounded L2 switching snapshot per device until acknowledged by PushLoop.
+// PublishL2Inventory implements mapper.L2InventoryPublisher, retaining and
+// merging bounded L2 switching snapshots per device until acknowledged by PushLoop.
 func (p *MapperResultPublisher) PublishL2Inventory(_ context.Context, snapshot *mapper.L2InventorySnapshot) error {
 	if snapshot == nil || strings.TrimSpace(snapshot.DeviceUID) == "" {
 		return nil
@@ -634,11 +634,221 @@ func (p *MapperResultPublisher) PublishL2Inventory(_ context.Context, snapshot *
 	if p.l2Snapshots == nil {
 		p.l2Snapshots = make(map[string]*mapper.L2InventorySnapshot)
 	}
-	p.l2Snapshots[snapCopy.DeviceUID] = &snapCopy
+	if existing := p.l2Snapshots[snapCopy.DeviceUID]; existing != nil {
+		p.l2Snapshots[snapCopy.DeviceUID] = mergeL2Snapshots(existing, &snapCopy)
+	} else {
+		p.l2Snapshots[snapCopy.DeviceUID] = &snapCopy
+	}
 	p.seq++
 	p.mu.Unlock()
 
 	return nil
+}
+
+var allL2InventoryTables = []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}
+
+func mergeL2Snapshots(existing, incoming *mapper.L2InventorySnapshot) *mapper.L2InventorySnapshot {
+	if existing == nil {
+		cp := *incoming
+		return &cp
+	}
+	if incoming == nil {
+		cp := *existing
+		return &cp
+	}
+
+	vlans, vlansPreserved := mergeVLANEntries(existing.VLANs, incoming.VLANs)
+	stpPorts, stpPreserved := mergeL2Slice(existing.STPPorts, incoming.STPPorts)
+	arpEntries, arpPreserved := mergeL2Slice(existing.ARPEntries, incoming.ARPEntries)
+	fdbEntries, fdbPreserved := mergeL2Slice(existing.FDBEntries, incoming.FDBEntries)
+	lagMembers, lagPreserved := mergeL2Slice(existing.LAGMembers, incoming.LAGMembers)
+
+	preserved := map[string]bool{
+		"vlans":       vlansPreserved,
+		"stp_ports":   stpPreserved,
+		"arp_entries": arpPreserved,
+		"fdb_entries": fdbPreserved,
+		"lag_members": lagPreserved,
+	}
+	incomingSupplied := map[string]bool{
+		"vlans":       len(incoming.VLANs) > 0,
+		"stp_ports":   len(incoming.STPPorts) > 0,
+		"arp_entries": len(incoming.ARPEntries) > 0,
+		"fdb_entries": len(incoming.FDBEntries) > 0,
+		"lag_members": len(incoming.LAGMembers) > 0,
+	}
+
+	truncated := mergeL2Flags(existing.Truncated, incoming.Truncated)
+	failedTables := mergeL2Flags(existing.FailedTables, incoming.FailedTables)
+	completedTables := mergeL2CompletedTables(existing, incoming, incomingSupplied, preserved, truncated, failedTables)
+
+	generation := incoming.Generation
+	if existing.Generation > generation {
+		generation = existing.Generation
+	}
+	observedAt := incoming.ObservedAt
+	if existing.ObservedAt.After(observedAt) {
+		observedAt = existing.ObservedAt
+	}
+	targetIP := incoming.TargetIP
+	if strings.TrimSpace(targetIP) == "" {
+		targetIP = existing.TargetIP
+	}
+
+	return &mapper.L2InventorySnapshot{
+		DeviceUID:       incoming.DeviceUID,
+		TargetIP:        targetIP,
+		Generation:      generation,
+		ObservedAt:      observedAt,
+		Complete:        existing.Complete && incoming.Complete,
+		CompletedTables: completedTables,
+		Truncated:       truncated,
+		FailedTables:    failedTables,
+		VLANs:           vlans,
+		STPPorts:        stpPorts,
+		ARPEntries:      arpEntries,
+		FDBEntries:      fdbEntries,
+		LAGMembers:      lagMembers,
+	}
+}
+
+func mergeVLANEntries(existing, incoming []mapper.VLANEntry) ([]mapper.VLANEntry, bool) {
+	if len(incoming) == 0 {
+		if len(existing) == 0 {
+			return nil, false
+		}
+		cp := make([]mapper.VLANEntry, len(existing))
+		copy(cp, existing)
+		return cp, true
+	}
+	if len(existing) == 0 {
+		cp := make([]mapper.VLANEntry, len(incoming))
+		copy(cp, incoming)
+		return cp, false
+	}
+
+	byID := make(map[int32]mapper.VLANEntry, len(existing)+len(incoming))
+	for _, v := range existing {
+		byID[v.VLANID] = v
+	}
+	for _, v := range incoming {
+		prev, ok := byID[v.VLANID]
+		if !ok {
+			byID[v.VLANID] = v
+			continue
+		}
+		merged := v
+		if strings.TrimSpace(merged.Name) == "" {
+			merged.Name = prev.Name
+		}
+		if strings.TrimSpace(merged.Status) == "" || merged.Status == "unknown" {
+			if strings.TrimSpace(prev.Status) != "" {
+				merged.Status = prev.Status
+			}
+		}
+		if len(merged.TaggedPorts) == 0 && len(prev.TaggedPorts) > 0 {
+			merged.TaggedPorts = append([]string(nil), prev.TaggedPorts...)
+		}
+		if len(merged.UntaggedPorts) == 0 && len(prev.UntaggedPorts) > 0 {
+			merged.UntaggedPorts = append([]string(nil), prev.UntaggedPorts...)
+		}
+		if merged.UniqueMACs == nil && prev.UniqueMACs != nil {
+			mc := *prev.UniqueMACs
+			merged.UniqueMACs = &mc
+		}
+		byID[v.VLANID] = merged
+	}
+
+	ids := make([]int32, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	out := make([]mapper.VLANEntry, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, byID[id])
+	}
+	return out, false
+}
+
+func mergeL2Slice[T any](existing, incoming []T) ([]T, bool) {
+	if len(incoming) == 0 {
+		if len(existing) == 0 {
+			return nil, false
+		}
+		cp := make([]T, len(existing))
+		copy(cp, existing)
+		return cp, true
+	}
+	cp := make([]T, len(incoming))
+	copy(cp, incoming)
+	return cp, false
+}
+
+func mergeL2Flags(a, b map[string]bool) map[string]bool {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(a)+len(b))
+	for k, v := range a {
+		if v {
+			out[k] = true
+		}
+	}
+	for k, v := range b {
+		if v {
+			out[k] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func l2CompletedCandidateSet(snapshot *mapper.L2InventorySnapshot) map[string]bool {
+	set := make(map[string]bool, len(allL2InventoryTables))
+	if snapshot == nil {
+		return set
+	}
+	if len(snapshot.CompletedTables) > 0 {
+		for _, t := range snapshot.CompletedTables {
+			set[t] = true
+		}
+		return set
+	}
+	if snapshot.Complete {
+		for _, t := range allL2InventoryTables {
+			set[t] = true
+		}
+	}
+	return set
+}
+
+func mergeL2CompletedTables(
+	existing, incoming *mapper.L2InventorySnapshot,
+	incomingSupplied, preserved, truncated, failedTables map[string]bool,
+) []string {
+	existingSet := l2CompletedCandidateSet(existing)
+	incomingSet := l2CompletedCandidateSet(incoming)
+
+	out := make([]string, 0, len(allL2InventoryTables))
+	for _, table := range allL2InventoryTables {
+		if truncated[table] || failedTables[table] || preserved[table] {
+			continue
+		}
+		if incomingSupplied[table] {
+			if incomingSet[table] {
+				out = append(out, table)
+			}
+			continue
+		}
+		if existingSet[table] || incomingSet[table] {
+			out = append(out, table)
+		}
+	}
+	return out
 }
 
 // PeekL2Snapshots returns copies of pending L2 snapshots without removing them.
