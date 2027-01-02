@@ -111,10 +111,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
   def authorize_active_tab(tab, _row, _scope), do: tab
 
-  # A same-device details refresh sets details_loading while the supplemental
-  # batch is in flight. Tabs that already have rows must stay rendered —
-  # treating details_loading as a full-tab spinner replaces the table with
-  # "Loading network interfaces" on every SNMP last_seen broadcast.
+  # A same-device details refresh keeps details_loading false, while a full
+  # load or device switch sets it until the supplemental batch lands. Even
+  # when details_loading is true, tabs that already have rows must stay
+  # rendered instead of swapping back to the first-load spinner.
   def tab_content_loading?(tab_loading?, details_loading?, rows) when is_list(rows) do
     tab_loading? or (details_loading? and rows == [])
   end

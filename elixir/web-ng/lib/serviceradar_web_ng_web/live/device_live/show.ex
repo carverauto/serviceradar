@@ -763,6 +763,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       supplemental_assigns
       |> Map.put(:network_interfaces, current)
       |> Map.put(:has_ifaces, true)
+      |> Map.put(:interfaces_count, Map.get(socket.assigns, :interfaces_count))
       |> Map.put(
         :interface_availability,
         Map.get(socket.assigns, :interface_availability, :available)
@@ -1300,7 +1301,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:srql, base_srql)
     |> AnsiblePanelRuntime.assign_device_ansible(device_row, uid, scope, refresh?)
     |> assign(:device_details_request_ref, request_ref)
-    |> assign(:details_loading, true)
+    |> assign(:details_loading, not refresh?)
     |> begin_device_metrics_refresh(
       uid,
       srql_module,
@@ -1335,6 +1336,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:network_interfaces, [])
     |> assign(:interfaces_error, nil)
     |> assign(:has_ifaces, false)
+    |> assign(:interfaces_count, nil)
     |> assign(:interface_availability, :checking)
     |> assign(:interfaces_loading, false)
     |> assign(:interfaces_request_ref, nil)

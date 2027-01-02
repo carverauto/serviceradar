@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AlertsData do
 
   @limit 50
 
+  def limit, do: @limit
+
   def load_alerts(device_uid, scope) do
     query =
       Alert

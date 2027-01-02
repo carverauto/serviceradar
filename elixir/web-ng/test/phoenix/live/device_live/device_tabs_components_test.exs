@@ -122,22 +122,109 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponentsTest do
     refute nil_badge =~ ~s(data-tab-badge="alerts")
   end
 
-  test "keeps interface and flow navigation visible while availability is being checked" do
+  test "renders count badges for interfaces, guests, process listeners, events, and logs" do
     html =
       render_component(&DeviceTabsComponents.device_tabs/1,
         device_row: %{"uid" => "sr:router-1"},
-        active_tab: "l2",
-        can_view_l2: true,
+        active_tab: "details",
+        has_ifaces: true,
+        interfaces_count: 100,
+        has_virtualization_guests: true,
+        guests_count: 3,
+        process_listeners_tab_visible: true,
+        process_listeners_count: 7,
+        events_count: "50+",
+        has_logs: true,
+        logs_count: "50+"
+      )
+
+    doc = LazyHTML.from_fragment(html)
+
+    assert doc |> LazyHTML.query("[data-tab-badge='interfaces']") |> LazyHTML.text() |> String.trim() == "99+"
+    assert doc |> LazyHTML.query("[data-tab-badge='guests']") |> LazyHTML.text() |> String.trim() == "3"
+    assert doc |> LazyHTML.query("[data-tab-badge='process-listeners']") |> LazyHTML.text() |> String.trim() == "7"
+    assert doc |> LazyHTML.query("[data-tab-badge='events']") |> LazyHTML.text() |> String.trim() == "50+"
+    assert doc |> LazyHTML.query("[data-tab-badge='logs']") |> LazyHTML.text() |> String.trim() == "50+"
+
+    hidden_html =
+      render_component(&DeviceTabsComponents.device_tabs/1,
+        device_row: %{"uid" => "sr:router-1"},
+        active_tab: "details",
+        has_ifaces: true,
+        interfaces_count: 0,
+        has_virtualization_guests: true,
+        guests_count: nil,
+        process_listeners_tab_visible: true,
+        process_listeners_count: "0",
+        events_count: "",
+        has_logs: true,
+        logs_count: nil
+      )
+
+    refute hidden_html =~ "data-tab-badge="
+  end
+
+  test "does not show interface and flow navigation speculatively while details load on another tab" do
+    for active_tab <- ["details", "l2"] do
+      html =
+        render_component(&DeviceTabsComponents.device_tabs/1,
+          device_row: %{"uid" => "sr:router-1"},
+          active_tab: active_tab,
+          can_view_l2: true,
+          details_loading: true,
+          interface_availability: :checking,
+          flow_availability: :checking
+        )
+
+      refute html =~ "Interfaces"
+      refute html =~ "Flows"
+    end
+  end
+
+  test "keeps deep-linked interface and flow navigation visible while availability is being checked" do
+    interfaces_html =
+      render_component(&DeviceTabsComponents.device_tabs/1,
+        device_row: %{"uid" => "sr:router-1"},
+        active_tab: "interfaces",
         details_loading: true,
         interface_availability: :checking,
         flow_availability: :checking
       )
 
-    assert html =~ "Interfaces"
-    assert html =~ "Flows"
-    assert html =~ "Checking interface availability"
-    assert html =~ "Checking flows availability"
-    assert html =~ "disabled"
+    assert interfaces_html =~ "Interfaces"
+    assert interfaces_html =~ "Checking interface availability"
+    assert interfaces_html =~ "disabled"
+    refute interfaces_html =~ "Flows"
+
+    flows_html =
+      render_component(&DeviceTabsComponents.device_tabs/1,
+        device_row: %{"uid" => "sr:router-1"},
+        active_tab: "flows",
+        details_loading: true,
+        interface_availability: :checking,
+        flow_availability: :checking
+      )
+
+    assert flows_html =~ "Flows"
+    assert flows_html =~ "Checking flows availability"
+    assert flows_html =~ "disabled"
+    refute flows_html =~ "Interfaces"
+  end
+
+  test "pins the desktop left rail below the sticky ops topbar offset" do
+    html =
+      render_component(&DeviceTabsComponents.device_tabs/1,
+        device_row: %{"uid" => "sr:router-1"},
+        active_tab: "details"
+      )
+
+    assert html =~ "lg:sticky"
+    assert html =~ "--sr-ops-topbar-offset"
+    assert html =~ "--sr-ops-topbar-height"
+    assert html =~ "lg:max-h-"
+    assert html =~ "lg:overflow-y-auto"
+    assert html =~ "lg:overscroll-contain"
+    refute html =~ "lg:top-4"
   end
 
   test "an inconclusive probe remains retryable after the details batch completes" do

@@ -25,7 +25,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:can_view_l2, :boolean, default: false)
   attr(:can_view_routing, :boolean, default: false)
   attr(:configs_tab_visible, :boolean, default: false)
+  attr(:interfaces_count, :any, default: nil)
+  attr(:guests_count, :any, default: nil)
+  attr(:process_listeners_count, :any, default: nil)
+  attr(:events_count, :any, default: nil)
   attr(:open_alerts_count, :any, default: nil)
+  attr(:logs_count, :any, default: nil)
 
   def device_tabs(assigns) do
     overview_item = tab_item("details", "Overview", "hero-document-text", true)
@@ -51,7 +56,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
       |> assign(:active_item, active_item)
 
     ~H"""
-    <div :if={is_map(@device_row)} class="min-w-0 lg:sticky lg:top-4">
+    <div
+      :if={is_map(@device_row)}
+      class="min-w-0 lg:sticky lg:top-[calc(var(--sr-ops-topbar-offset,var(--sr-ops-topbar-height,4rem))+1rem)] lg:max-h-[calc(100dvh-var(--sr-ops-topbar-offset,var(--sr-ops-topbar-height,4rem))-2rem)] lg:overflow-y-auto lg:overscroll-contain"
+    >
       <input
         type="checkbox"
         id="device-sections-drawer"
@@ -143,20 +151,35 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
   attr(:id, :string, required: true)
 
   defp rail_badge(assigns) do
+    assigns = assign(assigns, :formatted_badge, format_badge(assigns.badge))
+
     ~H"""
     <span
-      :if={is_integer(@badge) and @badge > 0}
+      :if={is_binary(@formatted_badge)}
       data-tab-badge={@id}
       class={[
         "ml-auto shrink-0 rounded-full px-1.5 py-0.5 text-[11px] font-medium leading-none tabular-nums",
         if(@active, do: "bg-sr-subtle text-sr-ink", else: "bg-sr-subtle/80 text-sr-muted")
       ]}
     >
-      {if(@badge > 99, do: "99+", else: @badge)}
-      <span class="sr-only">open</span>
+      {@formatted_badge}
+      <span :if={@id == "alerts"} class="sr-only">open</span>
     </span>
     """
   end
+
+  defp format_badge(count) when is_integer(count) and count > 99, do: "99+"
+  defp format_badge(count) when is_integer(count) and count > 0, do: Integer.to_string(count)
+
+  defp format_badge(label) when is_binary(label) do
+    case String.trim(label) do
+      "" -> nil
+      "0" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp format_badge(_), do: nil
 
   defp rail_item_classes(active, disabled) do
     [
@@ -188,10 +211,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
             "interfaces",
             "Interfaces",
             "hero-server-stack",
-            assigns.has_ifaces or assigns.details_loading,
+            assigns.has_ifaces or (assigns.details_loading and assigns.active_tab == "interfaces"),
             disabled: !assigns.has_ifaces,
             spinner: !assigns.has_ifaces,
-            title: availability_title("Interfaces", assigns.interface_availability, assigns.details_loading)
+            title: availability_title("Interfaces", assigns.interface_availability, assigns.details_loading),
+            badge: if(assigns.has_ifaces, do: assigns.interfaces_count)
           ),
           tab_item("l2", "L2 Switching", "hero-squares-plus", assigns.can_view_l2),
           tab_item("routing", "Routing", "hero-globe-alt", assigns.can_view_routing),
@@ -207,7 +231,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
             "flows",
             "Flows",
             "hero-arrows-right-left",
-            assigns.has_flows or assigns.details_loading,
+            assigns.has_flows or (assigns.details_loading and assigns.active_tab == "flows"),
             disabled: !assigns.has_flows,
             spinner: !assigns.has_flows,
             title: availability_title("Flows", assigns.flow_availability, assigns.details_loading)
@@ -237,12 +261,15 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
             if(is_binary(uid), do: ~p"/devices/#{uid}/power")
           ),
           tab_item("software", "Software", "hero-cube", assigns.software_tab_visible),
-          tab_item("guests", "Guests", "hero-squares-2x2", assigns.has_virtualization_guests),
+          tab_item("guests", "Guests", "hero-squares-2x2", assigns.has_virtualization_guests,
+            badge: assigns.guests_count
+          ),
           tab_item(
             "process-listeners",
             "Process Listeners",
             "hero-command-line",
-            assigns.process_listeners_tab_visible
+            assigns.process_listeners_tab_visible,
+            badge: assigns.process_listeners_count
           ),
           tab_item("profiles", "Profiles", "hero-cog-6-tooth", assigns.sysmon_presence)
         ],
@@ -252,9 +279,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabsComponents do
     observability =
       Enum.reject(
         [
-          tab_item("events", "Events", "hero-bolt", true),
+          tab_item("events", "Events", "hero-bolt", true, badge: assigns.events_count),
           tab_item("alerts", "Alerts", "hero-bell-alert", true, badge: assigns.open_alerts_count),
-          tab_item("logs", "Logs", "hero-clipboard-document-list", assigns.has_logs),
+          tab_item("logs", "Logs", "hero-clipboard-document-list", assigns.has_logs, badge: assigns.logs_count),
           tab_item("snmp_traps", "SNMP Traps", "hero-radio", assigns.has_snmp_traps)
         ],
         &is_nil/1
