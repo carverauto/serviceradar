@@ -1,7 +1,7 @@
 # Change: Add Asterisk PBX Monitoring SDK Dashboard and Built-in Solution Pack
 
 ## Why
-ServiceRadar's `asterisk` Wasm plugin (`0.1.0`, telemetry contract: `asterisk.probe.up`, `asterisk.sip.rtt_ms`, `asterisk.ari.endpoints_total`, `asterisk.ari.endpoints_online` under `service_name: "asterisk"`, `service_type: "pbx"`, `source: "plugin:asterisk"`) emits PBX signaling and ARI endpoint health metrics into `timeseries_metrics`, but operators do not yet have a turnkey dashboard or offline Solution Pack that monitors, alerts on, and visualizes those metrics.
+The Asterisk Wasm plugin proposed in PR #8418 provides PBX signaling and ARI endpoint metrics. Operators need a turnkey dashboard and offline Solution Pack to monitor those signals and alert on failures.
 Building this pack as the first built-in Solution Pack carrying a bundled `dashboard-browser-module-v1` SDK renderer exercises the PR #8420 Solution Pack dashboard package pipeline end to end (Stage -> Admin Approve -> Managed Route Bind) alongside declarative checks, alert rules, and an authored overview dashboard fallback.
 
 ## What Changes

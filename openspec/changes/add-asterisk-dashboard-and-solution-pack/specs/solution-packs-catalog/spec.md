@@ -13,7 +13,9 @@ The SDK dashboard source package MUST live at `demo/asterisk-pbx-dashboard/` usi
 #### Scenario: Asterisk PBX SIP signaling and ARI checks evaluate expected verdicts
 - **GIVEN** the shipped `asterisk-sip-signaling-health` and `asterisk-ari-endpoint-availability` check definitions
 - **WHEN** `DAGEngine.evaluate_target/3` runs against synthetic `timeseries_metrics` rows for `asterisk.probe.up`, `asterisk.sip.rtt_ms`, and `asterisk.ari.endpoints_online`
-- **THEN** a failed probe (`value: 0`) reports `down` (`sip_probe_down`), missing telemetry reports `unknown`, RTT crossing `sip_rtt_warn_ms` or `sip_rtt_crit_ms` reports `degraded` or `down`, and ARI online counts below `min_endpoints_online` or `1` report `degraded` or `down`
+- **THEN** only `sip_wss` and `sip_tcp` probes contribute to SIP reachability, and a failed SIP probe (`value: 0`) reports `down` (`sip_probe_down`) even without an RTT sample
+- **AND** missing SIP telemetry reports `unknown`, and the highest SIP RTT in the last 15 minutes can trigger `degraded` or `down` at the configured thresholds
+- **AND** the ARI check evaluates the lowest online endpoint count across all PBXs in the last 15 minutes against `min_endpoints_online` and the critical threshold of `1`
 
 #### Scenario: Bundled Asterisk SDK dashboard requires explicit admin approval before active install
 - **GIVEN** `io.serviceradar.asterisk-pbx-monitoring` declares `resources.dashboard_packages` with `required: true` and `route_slug: "asterisk-pbx"`

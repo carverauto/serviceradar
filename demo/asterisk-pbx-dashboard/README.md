@@ -3,13 +3,8 @@
 ServiceRadar SDK dashboard source package (`io.serviceradar.asterisk-pbx-dashboard`,
 `version: "0.1.0"`, `dashboard-browser-module-v1`).
 
-Visualizes telemetry emitted by the `asterisk` Wasm plugin (`plugin:asterisk`,
-`service_name: "asterisk"`, `service_type: "pbx"`):
-
-- `asterisk.probe.up` (check: `sip_wss`, `sip_tcp`, `ari`, `prometheus`)
-- `asterisk.sip.rtt_ms` (check, transport, status_code)
-- `asterisk.ari.endpoints_total`
-- `asterisk.ari.endpoints_online`
+See the [Solution Pack telemetry contract](../../elixir/serviceradar_core/priv/solution_packs/asterisk-pbx-monitoring/README.md#telemetry-contract)
+for the Asterisk plugin metrics and tags used by this dashboard.
 
 All sample data in `sample-frames.json` is synthetic RFC 5737 test data.
 
@@ -36,7 +31,7 @@ pack using the repository CLI (`js/cli`, which supports `resources.dashboard_pac
 ```bash
 PACK_DIR=../../elixir/serviceradar_core/priv/solution_packs/asterisk-pbx-monitoring
 cp dist/manifest.json dist/renderer.js "$PACK_DIR/dashboard_packages/asterisk-pbx/"
-(cd ../../js/cli && npm run build)
+(cd ../../js/cli && sfw npm ci)
 node ../../js/cli/bin/serviceradar-cli.js pack build "$PACK_DIR" --refresh-files -o dist/asterisk-pbx-monitoring.srpack
 node ../../js/cli/bin/serviceradar-cli.js pack validate "$PACK_DIR"
 ```

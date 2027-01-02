@@ -1,11 +1,7 @@
 ## Context
 PR #8420 extended `pack_format_version: 1` Solution Packs with `dashboard_package_dependencies` and bundled `resources.dashboard_packages`, enforcing the same administrator trust boundary for `dashboard-browser-module-v1` JavaScript renderers as Wasm agent plugins (cryptographic digest verification sets `status: :staged`, and explicit admin enablement sets `status: :enabled`).
 
-The `asterisk` Wasm plugin (`plugin_id: "asterisk"`, version `"0.1.0"`) publishes four gauge metrics into `timeseries_metrics` (`service_name: "asterisk"`, `service_type: "pbx"`, `source: "plugin:asterisk"`):
-- `asterisk.probe.up` (unit `1`, attributes: `check` in `sip_wss | sip_tcp | ari | prometheus`)
-- `asterisk.sip.rtt_ms` (unit `ms`, attributes: `check`, `transport`, `status_code`)
-- `asterisk.ari.endpoints_total` (unit `1`, attributes: `check`)
-- `asterisk.ari.endpoints_online` (unit `1`, attributes: `check`)
+The dashboard and checks target the [Asterisk plugin telemetry contract](../../../elixir/serviceradar_core/priv/solution_packs/asterisk-pbx-monitoring/README.md#telemetry-contract) from PR #8418. The plugin ships separately.
 
 Note that `TimeseriesMetricRow.into_json/1` exposes `device_id` as `uid`, `timestamp`, `value`, `unit`, `tags`, `target_device_ip`, and `metadata`.
 
@@ -29,7 +25,7 @@ Note that `TimeseriesMetricRow.into_json/1` exposes `device_id` as `uid`, `times
   - `asterisk-ari-endpoint-availability` evaluates the lowest per-PBX `asterisk.ari.endpoints_online` sample (`sort:value:asc limit:1`) over `time:last_15m` against `min_endpoints_online` (`warn: < min_endpoints_online`, `crit: < 1`).
   - Checks set `alert_policy.open_on_statuses: []` so the pack's `StatefulAlertRule` templates are the sole alert owners (no double-alerting).
 - Decision 3: Single-file minified 7-bit ASCII bundle for `dashboard_packages/asterisk-pbx/renderer.js`.
-  - Rationale: `builtin_packs_test.exs` asserts that every file inside every built-in Solution Pack is valid 7-bit ASCII (`byte < 128`). Building `renderer.js` with Vite/esbuild configured for ASCII output (`minify: true`, unicode escapes for non-ASCII characters) guarantees both strict ASCII compliance and compact archive size.
+  - Rationale: `builtin_packs_test.exs` asserts that every file inside every built-in Solution Pack is valid 7-bit ASCII (`byte < 128`). The dashboard requests minification for size. The built-in pack test checks the emitted bytes because minification alone does not guarantee ASCII output.
 - Decision 4: Authored dashboard fallback uses `in:declarative_check_results` and `in:timeseries_metrics` panels.
   - Provides immediate visibility into check verdicts, SIP RTT latency samples, probe status rows, and ARI endpoint counts using standard authored grid panels.
 
