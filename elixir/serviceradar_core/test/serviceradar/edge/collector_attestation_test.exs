@@ -292,12 +292,13 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
              )
   end
 
-  test "build_active_grants unifies active PKIX grants and legacy JWT credentials while excluding revoked or stale entries" do
+  test "build_active_grants unifies active PKIX grants and legacy JWT credentials while excluding revoked, terminated, or stale entries" do
     active_fp = String.duplicate("a", 64)
     revoked_inst_fp = String.duplicate("b", 64)
     stale_gen_fp = String.duplicate("c", 64)
     revoked_cert_fp = String.duplicate("d", 64)
     blocked_fp = String.duplicate("e", 64)
+    terminated_inst_fp = String.duplicate("f", 64)
 
     packages = [
       %{
@@ -325,6 +326,13 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
             current_certificate_fingerprint: revoked_inst_fp,
             status: :revoked,
             last_seen_at: @now
+          },
+          %{
+            instance_id: "pod-terminated",
+            workload_name: "flow-collector-old",
+            current_certificate_fingerprint: terminated_inst_fp,
+            status: :terminated,
+            last_seen_at: DateTime.shift(@now, minute: -15)
           }
         ]
       },
@@ -381,6 +389,14 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
         component_id: "col-bmp-1",
         instance_id: "bmp-1",
         generation: 1,
+        not_before: DateTime.shift(@now, minute: -1),
+        not_after: DateTime.shift(@now, hour: 1)
+      },
+      %{
+        fingerprint: terminated_inst_fp,
+        component_id: "col-flow-1",
+        instance_id: "pod-terminated",
+        generation: 2,
         not_before: DateTime.shift(@now, minute: -1),
         not_after: DateTime.shift(@now, hour: 1)
       }
@@ -552,7 +568,10 @@ defmodule ServiceRadar.Edge.CollectorAttestationTest do
           deployment_mode: :kubernetes,
           collector_type: :flow_collector,
           metadata: %{"service_account" => "serviceradar-flow-collector"},
-          instances: [%{pod_ip: "10.244.0.12"}]
+          instances: [
+            %{pod_ip: "10.244.0.12", status: :connected},
+            %{pod_ip: "10.244.0.99", status: :terminated}
+          ]
         },
         k8s_endpoints,
         []

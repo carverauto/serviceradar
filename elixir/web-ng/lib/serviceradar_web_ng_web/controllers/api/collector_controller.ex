@@ -514,6 +514,7 @@ defmodule ServiceRadarWebNGWeb.Api.CollectorController do
       site: summary.site,
       hostname: summary.hostname,
       status: to_string(summary.status),
+      deployment_status: summary.deployment_status,
       deployment_mode: to_string(summary.deployment_mode),
       attestation_mode: to_string(summary.attestation_mode),
       workload_identity: summary.workload_identity,

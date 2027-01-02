@@ -10,6 +10,9 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Edge.CollectorAttestation
   alias ServiceRadar.Edge.CollectorFleet
+  alias ServiceRadar.Edge.CollectorInstance
+  alias ServiceRadar.Edge.CollectorPackage
+  alias ServiceRadar.Edge.ManagedComponent
 
   @moduletag :integration
 
@@ -208,9 +211,153 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
              )
 
     assert summary.id == r1.collector_id
+    assert summary.deployment_status == "installed"
     assert summary.instance_count == 2
     assert summary.connected_instance_count == 2
     assert "10.244.0.10" in summary.ip_addresses
+
+    # Verify CollectorDeploymentStatus for docker_compose with a managed component and no operation
+    compose_pkg =
+      CollectorPackage
+      |> Ash.Changeset.for_create(
+        :create_attested,
+        %{
+          collector_type: :bmp,
+          site: ctx.ns,
+          hostname: "bmp-compose",
+          deployment_mode: :docker_compose,
+          attestation_mode: :bootstrap_token,
+          workload_identity: "compose:#{ctx.ns}:bmp-compose"
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create!(actor: ctx.actor)
+
+    compose_comp =
+      ManagedComponent
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          component_id: "col-compose-#{ctx.ns}",
+          component_type: "bmp-collector",
+          partition_id: ctx.ns,
+          collector_id: compose_pkg.id,
+          attestation_mode: :bootstrap_token
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create!(actor: ctx.actor)
+
+    assert Ash.get!(CollectorPackage, compose_pkg.id,
+             actor: ctx.actor,
+             load: :deployment_status
+           ).deployment_status == "installed"
+
+    compose_comp
+    |> Ash.Changeset.for_update(:block, %{}, actor: ctx.actor)
+    |> Ash.update!(actor: ctx.actor)
+
+    assert Ash.get!(CollectorPackage, compose_pkg.id,
+             actor: ctx.actor,
+             load: :deployment_status
+           ).deployment_status == "revoked"
+
+    # Verify stale and expired rolled-out instances are reaped to :terminated
+    # while a freshly enrolled instance remains :enrolling
+    old_seen = DateTime.shift(now, second: -700)
+    stale_fp = :sha256 |> :crypto.hash("synthetic-stale-#{ctx.ns}") |> Base.encode16(case: :lower)
+
+    expired_fp =
+      :sha256 |> :crypto.hash("synthetic-expired-#{ctx.ns}") |> Base.encode16(case: :lower)
+
+    fresh_fp = :sha256 |> :crypto.hash("synthetic-fresh-#{ctx.ns}") |> Base.encode16(case: :lower)
+
+    stale_inst =
+      CollectorInstance
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          collector_package_id: r1.collector_id,
+          component_id: r1.component_id,
+          instance_id: "pod-uid-stale",
+          workload_name: "bmp-collector-stale",
+          namespace: ctx.ns,
+          pod_ip: "10.244.0.98",
+          generation: 1,
+          current_certificate_fingerprint: stale_fp,
+          certificate_expires_at: DateTime.shift(now, hour: 1),
+          last_enrolled_at: old_seen
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create!(actor: ctx.actor)
+      |> Ash.Changeset.for_update(:mark_connected, %{last_seen_at: old_seen}, actor: ctx.actor)
+      |> Ash.update!(actor: ctx.actor)
+
+    expired_inst =
+      CollectorInstance
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          collector_package_id: r1.collector_id,
+          component_id: r1.component_id,
+          instance_id: "pod-uid-expired",
+          workload_name: "bmp-collector-expired",
+          namespace: ctx.ns,
+          pod_ip: "10.244.0.97",
+          generation: 1,
+          current_certificate_fingerprint: expired_fp,
+          certificate_expires_at: DateTime.shift(now, second: -10),
+          last_enrolled_at: now
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create!(actor: ctx.actor)
+
+    fresh_inst =
+      CollectorInstance
+      |> Ash.Changeset.for_create(
+        :enroll,
+        %{
+          collector_package_id: r1.collector_id,
+          component_id: r1.component_id,
+          instance_id: "pod-uid-fresh",
+          workload_name: "bmp-collector-fresh",
+          namespace: ctx.ns,
+          generation: 1,
+          current_certificate_fingerprint: fresh_fp,
+          certificate_expires_at: DateTime.shift(now, hour: 1),
+          last_enrolled_at: now
+        },
+        actor: ctx.actor
+      )
+      |> Ash.create!(actor: ctx.actor)
+
+    assert {:ok, %{connected: 2, stale: 1, terminated: 2}} =
+             CollectorFleet.reconcile_observed_fingerprints([fp1, fp2],
+               complete_scan?: true,
+               now: now
+             )
+
+    assert Ash.get!(CollectorInstance, stale_inst.id, actor: ctx.actor).status == :terminated
+    assert Ash.get!(CollectorInstance, expired_inst.id, actor: ctx.actor).status == :terminated
+    assert Ash.get!(CollectorInstance, fresh_inst.id, actor: ctx.actor).status == :enrolling
+
+    assert {:ok, [after_reap]} =
+             CollectorFleet.list_collectors(
+               %{deployment_mode: :kubernetes, collector_type: :bmp},
+               actor: ctx.actor
+             )
+
+    assert after_reap.instance_count == 3
+    assert after_reap.connected_instance_count == 2
+    refute "10.244.0.98" in after_reap.ip_addresses
+    refute "10.244.0.97" in after_reap.ip_addresses
+
+    # Clean up temporary fresh instance so subsequent assertions keep their counts intact
+    fresh_inst
+    |> Ash.Changeset.for_update(:terminate, %{}, actor: ctx.actor)
+    |> Ash.update!(actor: ctx.actor)
 
     assert {:ok, instances} = CollectorFleet.list_instances(r1.collector_id, actor: ctx.actor)
     inst_by_id = Map.new(instances, &{&1.instance_id, &1})
@@ -268,6 +415,11 @@ defmodule ServiceRadar.Edge.CollectorEnrollmentDbTest do
     # Collector-wide revoke blocks new pods even with valid TokenReview
     assert {:ok, %{status: :revoked}} =
              CollectorFleet.revoke_collector(r1.collector_id, "kill switch", actor: ctx.actor)
+
+    assert Ash.get!(CollectorPackage, r1.collector_id,
+             actor: ctx.actor,
+             load: :deployment_status
+           ).deployment_status == "revoked"
 
     assert {:error, :collector_revoked} =
              CollectorAttestation.enroll_attested(

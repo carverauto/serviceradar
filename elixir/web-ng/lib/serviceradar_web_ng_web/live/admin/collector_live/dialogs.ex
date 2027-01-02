@@ -387,7 +387,7 @@ defmodule ServiceRadarWebNGWeb.Admin.CollectorLive.Dialogs do
                       </td>
                       <td class="text-right">
                         <.ui_button
-                          :if={inst.status != :revoked}
+                          :if={inst.status not in [:revoked, :terminated]}
                           type="button"
                           size="xs"
                           variant="ghost"
