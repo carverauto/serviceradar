@@ -463,6 +463,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
         assert_receive {:igp_loss, ^proto, "events.ocsf.routing.v1",
                         %{
                           "class_uid" => 4001,
+                          "status_id" => 2,
+                          "status" => "Failure",
                           "unmapped" => %{
                             "protocol" => ^proto,
                             "old_state" => ^old_s,
@@ -545,6 +547,8 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
          "isis_adjacency_state"},
         {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
          "ospf_neighbor_state"},
+        {"/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+         "ospfv3_neighbor_state"},
         {"/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
          "bfd_session_state"}
       ]
@@ -556,8 +560,34 @@ defmodule ServiceRadar.Routing.RoutingDomainTest do
                  Map.get(mappings_by_path, path)
       end
 
-      assert length(preset.subscriptions) == 8
-      assert length(preset.metric_mappings) == 8
+      assert length(preset.subscriptions) == 9
+      assert length(preset.metric_mappings) == 9
+    end
+
+    test "SyncStatusProjector preserves ospfv3 protocol for OSPFv3 neighbor transitions" do
+      observed_at = ~U[2026-12-31 12:00:00.000Z]
+
+      ospfv3_event = %{
+        "class_uid" => 4001,
+        "time" => DateTime.to_unix(observed_at, :millisecond),
+        "message" => "gNMI OSPFv3 neighbor-state transition on sr:core-1: FULL",
+        "device" => %{"uid" => "sr:core-1"},
+        "unmapped" => %{
+          "state" => "FULL",
+          "attributes" => %{
+            "network_instance" => "default",
+            "area" => "0.0.0.0",
+            "interface" => "Ethernet1/3",
+            "router_id" => "198.51.100.3"
+          }
+        }
+      }
+
+      assert {:ok, parsed} = SyncStatusProjector.parse_routing_event(ospfv3_event)
+      assert parsed.event_kind == "ospf_neighbor_state"
+      assert parsed.protocol == "ospfv3"
+      assert parsed.neighbor_id == "198.51.100.3"
+      assert parsed.interface_name == "Ethernet1/3"
     end
 
     test "stale IGP and BFD observations do not mutate rows or publish transitions, and publish failures propagate" do

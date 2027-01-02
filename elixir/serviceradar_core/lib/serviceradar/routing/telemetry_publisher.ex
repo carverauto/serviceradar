@@ -64,7 +64,12 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
       new_state = normalize_state(fetch(transition, :new_state))
 
       if should_emit_igp_loss_event?(old_state, new_state) do
-        publish_ocsf_event("igp", build_ocsf_routing_event(transition), transition, opts)
+        event_attrs =
+          transition
+          |> Map.put("status_id", 2)
+          |> Map.put("status", "Failure")
+
+        publish_ocsf_event("igp", build_ocsf_routing_event(event_attrs), transition, opts)
       else
         :ok
       end
@@ -305,6 +310,15 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
         _ -> 2
       end
 
+    failure? = fetch(attrs, :status_id) == 2 or severity_id >= 3
+    status_id = if(failure?, do: 2, else: 1)
+
+    status =
+      case fetch(attrs, :status) do
+        val when is_binary(val) and val != "" -> val
+        _ -> if(failure?, do: "Failure", else: new_state)
+      end
+
     %{
       "id" => event_id,
       "class_uid" => 4001,
@@ -314,8 +328,8 @@ defmodule ServiceRadar.Routing.TelemetryPublisher do
       "activity_name" => "Routing State Change",
       "severity_id" => severity_id,
       "severity" => severity_label(severity_id),
-      "status_id" => if(severity_id >= 3, do: 2, else: 1),
-      "status" => new_state,
+      "status_id" => status_id,
+      "status" => status,
       "time" => observed_iso,
       "message" =>
         "#{String.upcase(protocol)} state changed from #{old_state} to #{new_state} on #{device_uid} (neighbor #{neighbor})",

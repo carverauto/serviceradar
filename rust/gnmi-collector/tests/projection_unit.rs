@@ -1555,13 +1555,13 @@ fn desired_target_accepts_standalone_override_and_keyed_slash_interfaces() {
 
 #[test]
 fn routing_preset_keeps_all_bgp_prefix_dimensions() {
-    use serviceradar_gnmi_collector::{CompiledProfile, MetricId, ProfilePreset, projection::visit_compiled};
+    use serviceradar_gnmi_collector::{
+        CompiledProfile, MetricId, ProfilePreset, projection::visit_compiled,
+    };
 
-    let profile = CompiledProfile::from_preset(
-        ProfilePreset::RoutingControlPlane,
-        Duration::from_secs(5),
-    )
-    .unwrap();
+    let profile =
+        CompiledProfile::from_preset(ProfilePreset::RoutingControlPlane, Duration::from_secs(5))
+            .unwrap();
     let path = make_path(
         "openconfig",
         &[
@@ -1620,11 +1620,9 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
         CompiledProfile, MetricId, OnChangeEventKind, ProfilePreset, projection::visit_compiled,
     };
 
-    let profile = CompiledProfile::from_preset(
-        ProfilePreset::RoutingControlPlane,
-        Duration::from_secs(5),
-    )
-    .unwrap();
+    let profile =
+        CompiledProfile::from_preset(ProfilePreset::RoutingControlPlane, Duration::from_secs(5))
+            .unwrap();
 
     let isis_state = make_path(
         "openconfig",
@@ -1658,6 +1656,24 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
             ("interface", &[("id", "Ethernet1/2")]),
             ("neighbors", &[]),
             ("neighbor", &[("router-id", "198.51.100.2")]),
+            ("state", &[]),
+            ("adjacency-state", &[]),
+        ],
+    );
+    let ospfv3_state = make_path(
+        "openconfig",
+        &[
+            ("network-instances", &[]),
+            ("network-instance", &[("name", "default")]),
+            ("protocols", &[]),
+            ("protocol", &[("identifier", "OSPF3"), ("name", "1")]),
+            ("ospfv3", &[]),
+            ("areas", &[]),
+            ("area", &[("identifier", "0.0.0.0")]),
+            ("interfaces", &[]),
+            ("interface", &[("id", "Ethernet1/3")]),
+            ("neighbors", &[]),
+            ("neighbor", &[("router-id", "198.51.100.3")]),
             ("state", &[]),
             ("adjacency-state", &[]),
         ],
@@ -1714,6 +1730,13 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
                 ..Default::default()
             },
             Update {
+                path: Some(ospfv3_state),
+                val: Some(TypedValue {
+                    value: Some(Value::StringVal("FULL".into())),
+                }),
+                ..Default::default()
+            },
+            Update {
                 path: Some(bgp_prefixes_rx),
                 val: Some(TypedValue {
                     value: Some(Value::UintVal(420)),
@@ -1760,18 +1783,45 @@ fn routing_preset_keeps_six_dimensional_isis_and_ospf_identity_keys() {
     )
     .unwrap();
 
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 3);
     assert_eq!(events[0].0, OnChangeEventKind::IsisAdjacencyState);
     assert_eq!(events[0].1.len(), 6);
-    assert!(events[0].1.contains(&("system_id".into(), "1920.0200.0002".into())));
+    assert!(
+        events[0]
+            .1
+            .contains(&("system_id".into(), "1920.0200.0002".into()))
+    );
     assert_eq!(events[1].0, OnChangeEventKind::OspfNeighborState);
     assert_eq!(events[1].1.len(), 6);
-    assert!(events[1].1.contains(&("router_id".into(), "198.51.100.2".into())));
+    assert!(
+        events[1]
+            .1
+            .contains(&("router_id".into(), "198.51.100.2".into()))
+    );
+    assert_eq!(events[2].0, OnChangeEventKind::Ospfv3NeighborState);
+    assert_eq!(events[2].1.len(), 6);
+    assert!(
+        events[2]
+            .1
+            .contains(&("router_id".into(), "198.51.100.3".into()))
+    );
 
     assert_eq!(samples.len(), 2);
     assert_eq!(samples[0].0, MetricId::RoutingBgpPrefixesReceived);
-    assert!(samples[0].1.contains(&("neighbor".into(), "198.51.100.2".into())));
-    assert!(samples[0].1.contains(&("afi_safi".into(), "IPV4_UNICAST".into())));
+    assert!(
+        samples[0]
+            .1
+            .contains(&("neighbor".into(), "198.51.100.2".into()))
+    );
+    assert!(
+        samples[0]
+            .1
+            .contains(&("afi_safi".into(), "IPV4_UNICAST".into()))
+    );
     assert_eq!(samples[1].0, MetricId::RoutingBgpUpdatesReceived);
-    assert!(samples[1].1.contains(&("neighbor".into(), "198.51.100.2".into())));
+    assert!(
+        samples[1]
+            .1
+            .contains(&("neighbor".into(), "198.51.100.2".into()))
+    );
 }

@@ -207,6 +207,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
       "fdb" => 0,
       "neighbours" => 0
     })
+    |> assign(:l2_errors, %{})
     |> assign(:routing_pages, %{"bgp" => 1, "igp" => 1, "bfd" => 1, "l2vpn" => 1})
     |> assign(:routing_has_next, %{
       "bgp" => false,
@@ -215,6 +216,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns do
       "l2vpn" => false
     })
     |> assign(:routing_row_counts, %{"bgp" => 0, "igp" => 0, "bfd" => 0, "l2vpn" => 0})
+    |> assign(:routing_errors, %{})
     |> configure_routing_l2_streams()
     |> SoftwareRuntime.assign_defaults()
     |> DeviceLocationRuntime.assign_defaults()

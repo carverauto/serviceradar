@@ -313,6 +313,13 @@ defmodule ServiceRadar.Gnmi.Presets do
       },
       %{
         "path" =>
+          "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "mode" => "ON_CHANGE",
+        "sample_interval_ns" => 0,
+        "heartbeat_interval_ns" => heartbeat_ns
+      },
+      %{
+        "path" =>
           "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",
         "mode" => "ON_CHANGE",
         "sample_interval_ns" => 0,
@@ -354,6 +361,10 @@ defmodule ServiceRadar.Gnmi.Presets do
       event_mapping(
         "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
         "ospf_neighbor_state"
+      ),
+      event_mapping(
+        "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+        "ospfv3_neighbor_state"
       ),
       event_mapping(
         "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",

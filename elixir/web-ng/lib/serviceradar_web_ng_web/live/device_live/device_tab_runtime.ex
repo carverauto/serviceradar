@@ -167,33 +167,33 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
   def load_l2_data(socket, uid, opts) when is_binary(uid) and uid != "" do
     if RBAC.can?(socket.assigns[:current_scope], "devices.view") do
-      subtab = Keyword.get(opts, :subtab, Map.get(socket.assigns, :l2_subtab, "vlans"))
-      subtabs = if subtab == :all, do: @l2_subtabs, else: [subtab]
+      tab = Keyword.get(opts, :subtab, Map.get(socket.assigns, :l2_subtab, "vlans"))
       page_override = Keyword.get(opts, :page)
       page_size = Keyword.get(opts, :page_size, @device_table_page_size)
       queries = Keyword.get(opts, :l2_queries, L2Queries)
 
-      Enum.reduce(subtabs, socket, fn tab, acc ->
-        if tab in @l2_subtabs do
-          pages = Map.get(acc.assigns, :l2_pages, %{})
-          page = parse_page(page_override || Map.get(pages, tab, 1))
-          offset = (page - 1) * page_size
-          rows = fetch_l2_rows(queries, tab, uid, page_size + 1, offset)
-          {page_rows, has_next?} = split_page(rows, page_size)
-          stream_key = l2_stream_key(tab)
+      if tab in @l2_subtabs do
+        pages = Map.get(socket.assigns, :l2_pages, %{})
+        page = parse_page(page_override || Map.get(pages, tab, 1))
+        offset = (page - 1) * page_size
+        result = fetch_l2_rows(queries, tab, uid, page_size + 1, offset)
 
-          acc
-          |> assign(:l2_pages, Map.put(pages, tab, page))
-          |> assign(:l2_has_next, Map.put(Map.get(acc.assigns, :l2_has_next, %{}), tab, has_next?))
-          |> assign(
-            :l2_row_counts,
-            Map.put(Map.get(acc.assigns, :l2_row_counts, %{}), tab, length(page_rows))
-          )
-          |> stream(stream_key, page_rows, reset: true)
-        else
-          acc
-        end
-      end)
+        apply_table_result(
+          socket,
+          tab,
+          page,
+          page_size,
+          result,
+          l2_stream_key(tab),
+          :l2_pages,
+          :l2_has_next,
+          :l2_row_counts,
+          :l2_errors,
+          l2_error_message(tab)
+        )
+      else
+        socket
+      end
     else
       socket
     end
@@ -216,21 +216,21 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
           pages = Map.get(acc.assigns, :routing_pages, %{})
           page = parse_page(page_override || Map.get(pages, sec, 1))
           offset = (page - 1) * page_size
-          rows = fetch_routing_rows(queries, sec, uid, page_size + 1, offset)
-          {page_rows, has_next?} = split_page(rows, page_size)
-          stream_key = routing_stream_key(sec)
+          result = fetch_routing_rows(queries, sec, uid, page_size + 1, offset)
 
-          acc
-          |> assign(:routing_pages, Map.put(pages, sec, page))
-          |> assign(
+          apply_table_result(
+            acc,
+            sec,
+            page,
+            page_size,
+            result,
+            routing_stream_key(sec),
+            :routing_pages,
             :routing_has_next,
-            Map.put(Map.get(acc.assigns, :routing_has_next, %{}), sec, has_next?)
-          )
-          |> assign(
             :routing_row_counts,
-            Map.put(Map.get(acc.assigns, :routing_row_counts, %{}), sec, length(page_rows))
+            :routing_errors,
+            routing_error_message(sec)
           )
-          |> stream(stream_key, page_rows, reset: true)
         else
           acc
         end
@@ -241,6 +241,56 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   end
 
   def load_routing_data(socket, _uid, _opts), do: socket
+
+  defp apply_table_result(
+         socket,
+         key,
+         page,
+         page_size,
+         result,
+         stream_key,
+         pages_key,
+         has_next_key,
+         counts_key,
+         errors_key,
+         error_msg
+       ) do
+    pages = Map.get(socket.assigns, pages_key, %{})
+    has_next_map = Map.get(socket.assigns, has_next_key, %{})
+    counts_map = Map.get(socket.assigns, counts_key, %{})
+    errors_map = Map.get(socket.assigns, errors_key, %{})
+
+    case result do
+      {:ok, rows} ->
+        {page_rows, has_next?} = split_page(rows, page_size)
+
+        socket
+        |> assign(pages_key, Map.put(pages, key, page))
+        |> assign(has_next_key, Map.put(has_next_map, key, has_next?))
+        |> assign(counts_key, Map.put(counts_map, key, length(page_rows)))
+        |> assign(errors_key, Map.delete(errors_map, key))
+        |> stream(stream_key, page_rows, reset: true)
+
+      {:error, _reason} ->
+        socket
+        |> assign(pages_key, Map.put(pages, key, page))
+        |> assign(has_next_key, Map.put(has_next_map, key, false))
+        |> assign(counts_key, Map.put(counts_map, key, 0))
+        |> assign(errors_key, Map.put(errors_map, key, error_msg))
+        |> stream(stream_key, [], reset: true)
+    end
+  end
+
+  defp l2_error_message("vlans"), do: "Unable to load VLANs right now."
+  defp l2_error_message("stp"), do: "Unable to load STP ports right now."
+  defp l2_error_message("arp"), do: "Unable to load ARP/NDP entries right now."
+  defp l2_error_message("fdb"), do: "Unable to load FDB entries right now."
+  defp l2_error_message("neighbours"), do: "Unable to load L2 neighbours right now."
+
+  defp routing_error_message("bgp"), do: "Unable to load BGP peers right now."
+  defp routing_error_message("igp"), do: "Unable to load IGP adjacencies right now."
+  defp routing_error_message("bfd"), do: "Unable to load BFD sessions right now."
+  defp routing_error_message("l2vpn"), do: "Unable to load L2VPN services right now."
 
   defp maybe_load_lag_members_for_active_tab(socket, "interfaces", uid) when is_binary(uid) and uid != "" do
     members = safe_call(fn -> L2Queries.lag_members_by_interface(uid) end, %{})
@@ -256,47 +306,50 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
   defp maybe_load_routing_for_active_tab(socket, _tab, _uid), do: socket
 
   defp fetch_l2_rows(queries, "vlans", uid, limit, offset) do
-    safe_call(fn -> queries.list_vlans(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_vlans(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_l2_rows(queries, "stp", uid, limit, offset) do
-    safe_call(fn -> queries.list_stp_ports(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_stp_ports(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_l2_rows(queries, "arp", uid, limit, offset) do
-    safe_call(fn -> queries.list_arp_entries(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_arp_entries(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_l2_rows(queries, "fdb", uid, limit, offset) do
-    safe_call(fn -> queries.list_fdb_entries(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_fdb_entries(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_l2_rows(queries, "neighbours", uid, limit, offset) do
-    safe_call(fn -> queries.list_device_neighbours(uid, limit: limit, offset: offset) end, [])
+    safe_fetch_rows(fn -> queries.list_device_neighbours(uid, limit: limit, offset: offset) end)
   end
 
   defp fetch_routing_rows(queries, "bgp", uid, limit, offset) do
-    safe_call(fn -> queries.list_bgp_peers(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_bgp_peers(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_routing_rows(queries, "igp", uid, limit, offset) do
-    safe_call(fn -> queries.list_igp_adjacencies(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_igp_adjacencies(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_routing_rows(queries, "bfd", uid, limit, offset) do
-    safe_call(
-      fn ->
-        case queries.list_bfd_sessions(%{device_uid: uid, limit: limit, offset: offset}) do
-          {:ok, rows} -> rows
-          {:error, _} -> []
-        end
-      end,
-      []
-    )
+    safe_fetch_rows(fn -> queries.list_bfd_sessions(%{device_uid: uid, limit: limit, offset: offset}) end)
   end
 
   defp fetch_routing_rows(queries, "l2vpn", uid, limit, offset) do
-    safe_call(fn -> queries.list_l2vpn_services(%{device_uid: uid, limit: limit, offset: offset}) end, [])
+    safe_fetch_rows(fn -> queries.list_l2vpn_services(%{device_uid: uid, limit: limit, offset: offset}) end)
+  end
+
+  defp safe_fetch_rows(fun) do
+    case fun.() do
+      {:ok, rows} when is_list(rows) -> {:ok, rows}
+      rows when is_list(rows) -> {:ok, rows}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unavailable}
+    end
+  rescue
+    _ -> {:error, :unavailable}
   end
 
   defp l2_stream_key("vlans"), do: :device_l2_vlans

@@ -545,6 +545,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               pages={Map.get(assigns, :l2_pages, %{})}
               has_next={Map.get(assigns, :l2_has_next, %{})}
               row_counts={Map.get(assigns, :l2_row_counts, %{})}
+              errors={Map.get(assigns, :l2_errors, %{})}
             />
           </div>
 
@@ -559,6 +560,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               pages={Map.get(assigns, :routing_pages, %{})}
               has_next={Map.get(assigns, :routing_has_next, %{})}
               row_counts={Map.get(assigns, :routing_row_counts, %{})}
+              errors={Map.get(assigns, :routing_errors, %{})}
             />
           </div>
 

@@ -39,10 +39,10 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLiveUnitTest do
 
     assert compiled.subscriptions == canonical.subscriptions
     assert compiled.metric_mappings == canonical.metric_mappings
-    assert length(compiled.subscriptions) == 8
-    assert length(compiled.metric_mappings) == 8
+    assert length(compiled.subscriptions) == 9
+    assert length(compiled.metric_mappings) == 9
 
-    # Editing an existing routing_control_plane profile must preserve all 8 canonical subscriptions and mappings
+    # Editing an existing routing_control_plane profile must preserve all 9 canonical subscriptions and mappings
     edit_keys = MetricsPresets.selected_keys_from_profile(:routing_control_plane, compiled.metric_mappings)
     recompiled = MetricsPresets.compile_selection(edit_keys, opts)
 

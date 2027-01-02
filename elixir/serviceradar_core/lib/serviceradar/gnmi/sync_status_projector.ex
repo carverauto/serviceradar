@@ -265,7 +265,7 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   """
   @spec parse_routing_event(map()) :: {:ok, map()} | :ignored
   def parse_routing_event(%{"class_uid" => 4001} = event) do
-    with {:ok, event_kind} <- classify_routing_event_kind(event),
+    with {:ok, event_kind, inferred_protocol} <- classify_routing_event_kind(event),
          device_uid when is_binary(device_uid) and device_uid != "" <-
            nested_string(event, ["device", "uid"]),
          state_val when is_binary(state_val) and state_val != "" <-
@@ -277,29 +277,31 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
           _ -> %{}
         end
 
-      {:ok,
-       %{
-         event_kind: event_kind,
-         device_uid: device_uid,
-         observed_at: event_time,
-         state: state_val,
-         vrf: attrs["network_instance"] || attrs["vrf"] || "default",
-         peer_ip: attrs["neighbor"] || attrs["neighbor-address"] || attrs["peer_ip"],
-         local_ip: attrs["local_address"] || attrs["local_ip"],
-         remote_asn: attrs["peer_as"] || attrs["remote_asn"],
-         interface_name: attrs["interface"] || attrs["interface_id"] || attrs["id"] || "",
-         level_or_area:
-           attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
-         neighbor_id:
-           attrs["neighbor_id"] || attrs["system_id"] || attrs["router_id"] || attrs["neighbor"] ||
-             "",
-         neighbor_ip: attrs["neighbor"] || attrs["neighbor_ip"],
-         local_disc: parse_opt_int(attrs["local_discriminator"] || attrs["local-discriminator"]),
-         remote_disc:
-           parse_opt_int(attrs["remote_discriminator"] || attrs["remote-discriminator"]),
-         remote_ip:
-           attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
-       }}
+      base = %{
+        event_kind: event_kind,
+        device_uid: device_uid,
+        observed_at: event_time,
+        state: state_val,
+        vrf: attrs["network_instance"] || attrs["vrf"] || "default",
+        peer_ip: attrs["neighbor"] || attrs["neighbor-address"] || attrs["peer_ip"],
+        local_ip: attrs["local_address"] || attrs["local_ip"],
+        remote_asn: attrs["peer_as"] || attrs["remote_asn"],
+        interface_name: attrs["interface"] || attrs["interface_id"] || attrs["id"] || "",
+        level_or_area:
+          attrs["level"] || attrs["level_number"] || attrs["area"] || attrs["identifier"],
+        neighbor_id:
+          attrs["neighbor_id"] || attrs["system_id"] || attrs["router_id"] || attrs["neighbor"] ||
+            "",
+        neighbor_ip: attrs["neighbor"] || attrs["neighbor_ip"],
+        local_disc: parse_opt_int(attrs["local_discriminator"] || attrs["local-discriminator"]),
+        remote_disc:
+          parse_opt_int(attrs["remote_discriminator"] || attrs["remote-discriminator"]),
+        remote_ip:
+          attrs["remote_address"] || attrs["remote_ip"] || attrs["peer"] || attrs["neighbor"]
+      }
+
+      protocol = attrs["protocol"] || inferred_protocol
+      {:ok, if(protocol, do: Map.put(base, :protocol, protocol), else: base)}
     else
       _ -> :ignored
     end
@@ -310,16 +312,19 @@ defmodule ServiceRadar.Gnmi.SyncStatusProjector do
   defp classify_routing_event_kind(%{"message" => msg}) when is_binary(msg) do
     cond do
       String.starts_with?(msg, "gNMI BGP session-state transition on ") ->
-        {:ok, "bgp_session_state"}
+        {:ok, "bgp_session_state", nil}
 
       String.starts_with?(msg, "gNMI IS-IS adjacency-state transition on ") ->
-        {:ok, "isis_adjacency_state"}
+        {:ok, "isis_adjacency_state", "isis"}
+
+      String.starts_with?(msg, "gNMI OSPFv3 neighbor-state transition on ") ->
+        {:ok, "ospf_neighbor_state", "ospfv3"}
 
       String.starts_with?(msg, "gNMI OSPF neighbor-state transition on ") ->
-        {:ok, "ospf_neighbor_state"}
+        {:ok, "ospf_neighbor_state", "ospf"}
 
       String.starts_with?(msg, "gNMI BFD session-state transition on ") ->
-        {:ok, "bfd_session_state"}
+        {:ok, "bfd_session_state", nil}
 
       true ->
         :ignored

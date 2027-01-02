@@ -309,6 +309,16 @@ fn notification_spec(kind: OnChangeEventKind, value: &str) -> (i32, i32, i32, i3
                 "gNMI OSPF neighbor-state transition on ",
             )
         }
+        OnChangeEventKind::Ospfv3NeighborState => {
+            let full = value.eq_ignore_ascii_case("FULL");
+            (
+                4001,
+                if full { 6 } else { 3 },
+                if full { 1 } else { 4 },
+                if full { 1 } else { 2 },
+                "gNMI OSPFv3 neighbor-state transition on ",
+            )
+        }
         OnChangeEventKind::BfdSessionState => {
             let up = value.eq_ignore_ascii_case("UP");
             (

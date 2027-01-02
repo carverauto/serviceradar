@@ -57,6 +57,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
   attr :pages, :map, default: %{}
   attr :has_next, :map, default: %{}
   attr :row_counts, :map, default: %{}
+  attr :errors, :map, default: %{}
 
   @doc "Renders per-device L2 switching sub-tabs (`VLANs`, `STP`, `ARP/NDP`, `FDB`, `Neighbours`)."
   def l2_switching_panel(assigns) do
@@ -107,7 +108,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                 phx-update="stream"
                 class="divide-y divide-sr-line"
               >
-                <tr id="device-l2-stp-empty" class="hidden only:table-row">
+                <tr
+                  :if={is_binary(Map.get(@errors, "stp"))}
+                  id="device-l2-stp-error"
+                  role="alert"
+                >
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-danger">
+                    {Map.get(@errors, "stp")}
+                  </td>
+                </tr>
+                <tr
+                  :if={!is_binary(Map.get(@errors, "stp"))}
+                  id="device-l2-stp-empty"
+                  class="hidden only:table-row"
+                >
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No STP ports persisted.
                   </td>
@@ -148,7 +162,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                 phx-update="stream"
                 class="divide-y divide-sr-line"
               >
-                <tr id="device-l2-arp-empty" class="hidden only:table-row">
+                <tr
+                  :if={is_binary(Map.get(@errors, "arp"))}
+                  id="device-l2-arp-error"
+                  role="alert"
+                >
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-danger">
+                    {Map.get(@errors, "arp")}
+                  </td>
+                </tr>
+                <tr
+                  :if={!is_binary(Map.get(@errors, "arp"))}
+                  id="device-l2-arp-empty"
+                  class="hidden only:table-row"
+                >
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No ARP/NDP entries persisted.
                   </td>
@@ -188,7 +215,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                 phx-update="stream"
                 class="divide-y divide-sr-line"
               >
-                <tr id="device-l2-fdb-empty" class="hidden only:table-row">
+                <tr
+                  :if={is_binary(Map.get(@errors, "fdb"))}
+                  id="device-l2-fdb-error"
+                  role="alert"
+                >
+                  <td colspan="4" class="px-3 py-6 text-center text-sr-danger">
+                    {Map.get(@errors, "fdb")}
+                  </td>
+                </tr>
+                <tr
+                  :if={!is_binary(Map.get(@errors, "fdb"))}
+                  id="device-l2-fdb-empty"
+                  class="hidden only:table-row"
+                >
                   <td colspan="4" class="px-3 py-6 text-center text-sr-muted">
                     No FDB entries persisted.
                   </td>
@@ -228,7 +268,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                 phx-update="stream"
                 class="divide-y divide-sr-line"
               >
-                <tr id="device-l2-neighbours-empty" class="hidden only:table-row">
+                <tr
+                  :if={is_binary(Map.get(@errors, "neighbours"))}
+                  id="device-l2-neighbours-error"
+                  role="alert"
+                >
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-danger">
+                    {Map.get(@errors, "neighbours")}
+                  </td>
+                </tr>
+                <tr
+                  :if={!is_binary(Map.get(@errors, "neighbours"))}
+                  id="device-l2-neighbours-empty"
+                  class="hidden only:table-row"
+                >
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">
                     No LLDP/CDP/L2 neighbours observed for this device.
                   </td>
@@ -271,7 +324,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
                 phx-update="stream"
                 class="divide-y divide-sr-line"
               >
-                <tr id="device-l2-vlans-empty" class="hidden only:table-row">
+                <tr
+                  :if={is_binary(Map.get(@errors, "vlans"))}
+                  id="device-l2-vlans-error"
+                  role="alert"
+                >
+                  <td colspan="5" class="px-3 py-6 text-center text-sr-danger">
+                    {Map.get(@errors, "vlans")}
+                  </td>
+                </tr>
+                <tr
+                  :if={!is_binary(Map.get(@errors, "vlans"))}
+                  id="device-l2-vlans-empty"
+                  class="hidden only:table-row"
+                >
                   <td colspan="5" class="px-3 py-6 text-center text-sr-muted">No VLANs persisted.</td>
                 </tr>
                 <tr :for={{dom_id, v} <- @vlans} id={dom_id}>
@@ -305,6 +371,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
   attr :pages, :map, default: %{}
   attr :has_next, :map, default: %{}
   attr :row_counts, :map, default: %{}
+  attr :errors, :map, default: %{}
 
   @doc "Renders per-device control-plane Routing tab (BGP, IGP, BFD, L2VPN)."
   def device_routing_panel(assigns) do
@@ -317,6 +384,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2Components do
       pages={@pages}
       has_next={@has_next}
       row_counts={@row_counts}
+      errors={@errors}
     />
     """
   end

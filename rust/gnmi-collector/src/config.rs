@@ -692,6 +692,7 @@ pub enum OnChangeEventKind {
     BgpSessionState,
     IsisAdjacencyState,
     OspfNeighborState,
+    Ospfv3NeighborState,
     BfdSessionState,
     #[serde(alias = "wjh_hardware_drop")]
     HardwareDropWjh,
@@ -1523,6 +1524,10 @@ fn extend_preset(
                 (
                     "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv2/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
                     OnChangeEventKind::OspfNeighborState,
+                ),
+                (
+                    "/network-instances/network-instance[name=*]/protocols/protocol[identifier=*][name=*]/ospfv3/areas/area[identifier=*]/interfaces/interface[id=*]/neighbors/neighbor[router-id=*]/state/adjacency-state",
+                    OnChangeEventKind::Ospfv3NeighborState,
                 ),
                 (
                     "/bfd/interfaces/interface[id=*]/peers/peer[local-discriminator=*]/state/session-state",

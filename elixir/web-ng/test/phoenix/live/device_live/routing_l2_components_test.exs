@@ -44,7 +44,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
           id: "bgp-#{n}",
           vrf: "default",
           peer_ip: "198.51.100.#{n}",
-          remote_asn: 64_500 + n,
+          remote_asn: 64_496 + rem(n, 16),
           state: "established",
           source: "bmp",
           prefixes_received: n,
@@ -495,5 +495,101 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingL2ComponentsTest do
     {:ok, mounted_routing} = Index.mount(%{}, %{}, routing_socket)
     assert mounted_routing.assigns.authorized?
     assert mounted_routing.assigns.can_view_routing?
+  end
+
+  defmodule FailingL2Queries do
+    @moduledoc false
+    def list_vlans(_), do: {:error, :db_unavailable}
+    def list_stp_ports(_), do: {:error, :db_unavailable}
+    def list_arp_entries(_), do: {:error, :db_unavailable}
+    def list_fdb_entries(_), do: {:error, :db_unavailable}
+    def list_device_neighbours(_, _), do: {:error, :db_unavailable}
+  end
+
+  defmodule FailingRoutingQueries do
+    @moduledoc false
+    def list_bgp_peers(_), do: {:error, :db_unavailable}
+    def list_igp_adjacencies(_), do: {:error, :db_unavailable}
+    def list_bfd_sessions(_), do: {:error, :db_unavailable}
+    def list_l2vpn_services(_), do: {:error, :db_unavailable}
+  end
+
+  test "DeviceTabRuntime preserves query errors distinctly from empty inventory and components render error rows" do
+    scope = %Scope{
+      user: nil,
+      permissions: MapSet.new(["devices.view", "observability.events.view"])
+    }
+
+    socket =
+      DeviceMountAssigns.assign_defaults(
+        %Socket{
+          assigns: %{__changed__: %{}, current_scope: scope},
+          private: %{lifecycle: %Lifecycle{}, live_temp: %{}}
+        },
+        default_limit: 50,
+        flows_limit: 50,
+        logs_limit: 50
+      )
+
+    l2_failed =
+      DeviceTabRuntime.load_l2_data(socket, "sr:edge-1",
+        subtab: "vlans",
+        l2_queries: FailingL2Queries
+      )
+
+    assert l2_failed.assigns.l2_errors["vlans"] == "Unable to load VLANs right now."
+
+    l2_error_html =
+      render_component(&RoutingL2Components.l2_switching_panel/1,
+        subtab: "vlans",
+        vlans: [],
+        errors: l2_failed.assigns.l2_errors
+      )
+
+    assert l2_error_html =~ "Unable to load VLANs right now."
+    refute l2_error_html =~ "No VLANs persisted."
+
+    l2_empty_html =
+      render_component(&RoutingL2Components.l2_switching_panel/1,
+        subtab: "vlans",
+        vlans: [],
+        errors: %{}
+      )
+
+    assert l2_empty_html =~ "No VLANs persisted."
+    refute l2_empty_html =~ "Unable to load VLANs right now."
+
+    routing_failed =
+      DeviceTabRuntime.load_routing_data(socket, "sr:edge-1",
+        section: :all,
+        routing_queries: FailingRoutingQueries
+      )
+
+    assert routing_failed.assigns.routing_errors["bgp"] == "Unable to load BGP peers right now."
+    assert routing_failed.assigns.routing_errors["bfd"] == "Unable to load BFD sessions right now."
+
+    routing_error_html =
+      render_component(&RoutingL2Components.device_routing_panel/1,
+        bgp_peers: [],
+        igp_adjacencies: [],
+        bfd_sessions: [],
+        l2vpn_services: [],
+        errors: routing_failed.assigns.routing_errors
+      )
+
+    assert routing_error_html =~ "Unable to load BFD sessions right now."
+    refute routing_error_html =~ "No BFD sessions for this device."
+
+    routing_empty_html =
+      render_component(&RoutingL2Components.device_routing_panel/1,
+        bgp_peers: [],
+        igp_adjacencies: [],
+        bfd_sessions: [],
+        l2vpn_services: [],
+        errors: %{}
+      )
+
+    assert routing_empty_html =~ "No BFD sessions for this device."
+    refute routing_empty_html =~ "Unable to load BFD sessions right now."
   end
 end

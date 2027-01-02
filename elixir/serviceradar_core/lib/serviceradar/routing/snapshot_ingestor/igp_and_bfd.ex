@@ -291,9 +291,6 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
         Map.new(rows, fn
           [proto, area, if_name, nbr_id, state, obs_at] ->
             {{proto, area, if_name, nbr_id}, {state, Normalize.parse_timestamp(obs_at)}}
-
-          [proto, area, if_name, nbr_id, state] ->
-            {{proto, area, if_name, nbr_id}, {state, nil}}
         end)
 
       _ ->
@@ -331,9 +328,6 @@ defmodule ServiceRadar.Routing.SnapshotIngestor.IgpAndBfd do
               end
 
             {next_key, next_disc}
-
-          [vrf, local_ip, remote_ip, if_name, state], {by_key, by_disc} ->
-            {Map.put(by_key, {vrf, local_ip, remote_ip, if_name}, {state, nil}), by_disc}
 
           _, acc ->
             acc

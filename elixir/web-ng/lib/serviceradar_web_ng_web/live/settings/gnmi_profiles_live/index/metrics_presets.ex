@@ -323,7 +323,11 @@ defmodule ServiceRadarWebNGWeb.Settings.GnmiProfilesLive.Index.MetricsPresets do
 
   defp routing_paths_for_group(mappings, "routing_igp_state") do
     for m <- mappings,
-        m["event_kind"] in ["isis_adjacency_state", "ospf_neighbor_state"],
+        m["event_kind"] in [
+          "isis_adjacency_state",
+          "ospf_neighbor_state",
+          "ospfv3_neighbor_state"
+        ],
         do: m["gnmi_path_pattern"]
   end
 

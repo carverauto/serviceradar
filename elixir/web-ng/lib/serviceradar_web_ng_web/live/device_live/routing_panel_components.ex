@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
   attr :pages, :map, default: %{}
   attr :has_next, :map, default: %{}
   attr :row_counts, :map, default: %{}
+  attr :errors, :map, default: %{}
 
   def device_routing_panel(assigns) do
     ~H"""
@@ -34,7 +35,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
             phx-update="stream"
             class="divide-y divide-sr-line"
           >
-            <tr id="device-routing-bgp-empty" class="hidden only:table-row">
+            <tr
+              :if={is_binary(Map.get(@errors, "bgp"))}
+              id="device-routing-bgp-error"
+              role="alert"
+            >
+              <td colspan="6" class="px-3 py-4 text-center text-sr-danger">
+                {Map.get(@errors, "bgp")}
+              </td>
+            </tr>
+            <tr
+              :if={!is_binary(Map.get(@errors, "bgp"))}
+              id="device-routing-bgp-empty"
+              class="hidden only:table-row"
+            >
               <td colspan="6" class="px-3 py-4 text-center text-sr-muted">
                 No BGP peers for this device.
               </td>
@@ -83,7 +97,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
             phx-update="stream"
             class="divide-y divide-sr-line"
           >
-            <tr id="device-routing-igp-empty" class="hidden only:table-row">
+            <tr
+              :if={is_binary(Map.get(@errors, "igp"))}
+              id="device-routing-igp-error"
+              role="alert"
+            >
+              <td colspan="5" class="px-3 py-4 text-center text-sr-danger">
+                {Map.get(@errors, "igp")}
+              </td>
+            </tr>
+            <tr
+              :if={!is_binary(Map.get(@errors, "igp"))}
+              id="device-routing-igp-empty"
+              class="hidden only:table-row"
+            >
               <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
                 No IGP adjacencies for this device.
               </td>
@@ -130,7 +157,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
             phx-update="stream"
             class="divide-y divide-sr-line"
           >
-            <tr id="device-routing-bfd-empty" class="hidden only:table-row">
+            <tr
+              :if={is_binary(Map.get(@errors, "bfd"))}
+              id="device-routing-bfd-error"
+              role="alert"
+            >
+              <td colspan="6" class="px-3 py-4 text-center text-sr-danger">
+                {Map.get(@errors, "bfd")}
+              </td>
+            </tr>
+            <tr
+              :if={!is_binary(Map.get(@errors, "bfd"))}
+              id="device-routing-bfd-empty"
+              class="hidden only:table-row"
+            >
               <td colspan="6" class="px-3 py-4 text-center text-sr-muted">
                 No BFD sessions for this device.
               </td>
@@ -177,7 +217,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.RoutingPanelComponents do
             phx-update="stream"
             class="divide-y divide-sr-line"
           >
-            <tr id="device-routing-l2vpn-empty" class="hidden only:table-row">
+            <tr
+              :if={is_binary(Map.get(@errors, "l2vpn"))}
+              id="device-routing-l2vpn-error"
+              role="alert"
+            >
+              <td colspan="5" class="px-3 py-4 text-center text-sr-danger">
+                {Map.get(@errors, "l2vpn")}
+              </td>
+            </tr>
+            <tr
+              :if={!is_binary(Map.get(@errors, "l2vpn"))}
+              id="device-routing-l2vpn-empty"
+              class="hidden only:table-row"
+            >
               <td colspan="5" class="px-3 py-4 text-center text-sr-muted">
                 No L2VPN or VRF services for this device.
               </td>
