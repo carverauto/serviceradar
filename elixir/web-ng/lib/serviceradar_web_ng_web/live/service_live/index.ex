@@ -28,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Index do
   @max_limit 200
   @list_opts [default_limit: @default_limit, max_limit: @max_limit]
   @refresh_debounce_ms 5_000
-  @default_query "in:services time:last_1h sort:timestamp:desc limit:500"
+  @default_query "in:services time:last_1h sort:timestamp:desc limit:50"
 
   @impl true
   def mount(_params, _session, socket) do

@@ -111,9 +111,9 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   Redacts decoded log data: maps with string or atom keys, lists and strings.
   """
   @spec redact_value(term()) :: term()
-  def redact_value(value), do: redact_value(value, :all)
+  def redact_value(value), do: redact_value(value, :all, true)
 
-  defp redact_value(value, scope) when is_map(value) and not is_struct(value) do
+  defp redact_value(value, scope, serialized?) when is_map(value) and not is_struct(value) do
     redacted =
       value
       |> SnmpTrapRedaction.redact_varbind()
@@ -121,7 +121,7 @@ defmodule ServiceRadar.Logging.SecretRedaction do
       |> Map.new(fn {key, nested} ->
         if sensitive_entry?(key, nested, scope),
           do: {key, @redacted},
-          else: {key, key |> redact_snmp_community(nested) |> redact_value(scope)}
+          else: {key, key |> redact_snmp_community(nested) |> redact_value(scope, serialized?)}
       end)
 
     case {value, redacted} do
@@ -134,18 +134,19 @@ defmodule ServiceRadar.Logging.SecretRedaction do
     end
   end
 
-  defp redact_value(value, scope) when is_list(value) do
+  defp redact_value(value, scope, serialized?) when is_list(value) do
     if printable_charlist?(value) do
       text = List.to_string(value)
       redacted = redact_text(text, scope)
       if redacted == text, do: value, else: redacted
     else
-      Enum.map(value, &redact_value(&1, scope))
+      Enum.map(value, &redact_value(&1, scope, serialized?))
     end
   end
 
-  defp redact_value(value, scope) when is_binary(value), do: redact_body(value, scope)
-  defp redact_value(value, _scope), do: value
+  defp redact_value(value, scope, true) when is_binary(value), do: redact_body(value, scope)
+  defp redact_value(value, scope, false) when is_binary(value), do: redact_text(value, scope)
+  defp redact_value(value, _scope, _serialized?), do: value
 
   @doc """
   Redacts decoded maps and lists with `redact_value/1`. For strings, applies
@@ -162,11 +163,17 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   @spec redact_snmp_body(term()) :: term()
   def redact_snmp_body(body), do: redact_body(body, :snmp)
 
+  @doc false
+  @spec redact_snmp_value(term()) :: term()
+  def redact_snmp_value(value), do: redact_value(value, :snmp, false)
+
   defp redact_body(body, scope) when is_binary(body),
     do:
-      body |> SnmpTrapRedaction.redact_serialized(&redact_value(&1, scope)) |> redact_text(scope)
+      body
+      |> SnmpTrapRedaction.redact_serialized(&redact_value(&1, scope, true))
+      |> redact_text(scope)
 
-  defp redact_body(body, scope), do: redact_value(body, scope)
+  defp redact_body(body, scope), do: redact_value(body, scope, true)
 
   @doc """
   Masks SNMP trap communities in logs, promoted events, refused-community
@@ -240,12 +247,14 @@ defmodule ServiceRadar.Logging.SecretRedaction do
   defp redact_text(text, scope) do
     patterns = SecretPatterns.patterns()
 
-    if may_hold_secret?(text, patterns) do
+    with true <- :binary.match(text, patterns.text_separator) != :nomatch,
+         lower = String.downcase(text, :ascii),
+         [_ | _] = selected <- select_patterns(lower, scope, patterns) do
       withhold_at_limit(fn ->
-        patterns |> Map.fetch!(scope) |> Enum.reduce(text, &replace_values(&2, &1))
+        Enum.reduce(selected, text, &replace_values(&2, &1))
       end)
     else
-      text
+      _ -> text
     end
   end
 
@@ -376,14 +385,35 @@ defmodule ServiceRadar.Logging.SecretRedaction do
 
   defp raw_key_material?(_key, _value), do: false
 
-  # Whether any pattern can match. They ignore the case of ASCII letters only, as this does.
-  defp may_hold_secret?(text, patterns) do
-    :binary.match(text, patterns.text_separator) != :nomatch and
-      text |> String.downcase(:ascii) |> holds_key_fragment?(patterns)
+  # Patterns ignore ASCII case only; gate each scope with its own cheap pre-filter.
+  defp select_patterns(lower, :all, patterns) do
+    if holds_key_fragment?(lower, patterns), do: patterns.all, else: []
+  end
+
+  defp select_patterns(lower, :community, patterns) do
+    if holds_snmp_community?(lower, patterns), do: patterns.community, else: []
+  end
+
+  defp select_patterns(lower, :refused, patterns) do
+    if holds_refused_label?(lower, patterns), do: patterns.refused, else: []
+  end
+
+  defp select_patterns(lower, :snmp, patterns) do
+    community = if holds_snmp_community?(lower, patterns), do: patterns.community, else: []
+    refused = if holds_refused_label?(lower, patterns), do: patterns.refused, else: []
+    community ++ refused
   end
 
   defp holds_key_fragment?(text, patterns),
     do: :binary.match(text, patterns.key_fragment) != :nomatch
+
+  defp holds_snmp_community?(text, patterns),
+    do:
+      :binary.match(text, patterns.snmp_word) != :nomatch and
+        :binary.match(text, patterns.community_word) != :nomatch
+
+  defp holds_refused_label?(text, patterns),
+    do: :binary.match(text, patterns.refused_label) != :nomatch
 
   # The folded name of a key that may be sensitive, or `nil` for one that cannot be.
   defp normalize_key(key) when is_atom(key), do: key |> Atom.to_string() |> fold_key()

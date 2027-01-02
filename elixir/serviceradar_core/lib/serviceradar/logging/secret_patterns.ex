@@ -134,6 +134,9 @@ defmodule ServiceRadar.Logging.SecretPatterns do
     %{
       text_separator: :binary.compile_pattern(@text_separators),
       key_fragment: :binary.compile_pattern(@key_fragments),
+      snmp_word: :binary.compile_pattern("snmp"),
+      community_word: :binary.compile_pattern("community"),
+      refused_label: :binary.compile_pattern(["community name", "community string"]),
       all: [
         snmp_community_bare,
         assignment.(quoted_name),
