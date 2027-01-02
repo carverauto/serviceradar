@@ -161,15 +161,8 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     end
   end
 
-  defp maybe_project(
-         _config_kind,
-         _projector,
-         _device_uid,
-         _revision,
-         _facts,
-         _capture_id,
-         _actor
-       ), do: :ok
+  defp maybe_project(_kind, _projector, _device_uid, _revision, _facts, _capture_id, _actor),
+    do: :ok
 
   @doc """
   What a resubmission of an already-recorded body should do.
@@ -278,6 +271,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
        ) do
     with {:ok, verified} <-
            Revision.touch_verified(latest, %{last_verified_at: now}, actor: actor),
+         {:ok, verified} <- Persistence.maybe_mark_secrets_masked(verified, parsed, actor),
          {:ok, reconciled, stanzas} <-
            Persistence.reconcile_stanzas(verified, body, parsed, now, actor),
          :ok <-
@@ -349,6 +343,7 @@ defmodule ServiceRadar.NetworkConfig.Ingest do
     }
 
     with {:ok, revision} <- Revision.create(create_attrs, actor: actor),
+         {:ok, revision} <- Persistence.maybe_mark_secrets_masked(revision, parsed, actor),
          {:ok, {lines_added, lines_removed}} <-
            Persistence.compute_diff_counts(latest, revision.body),
          {:ok, stored_facts} <- InterfaceFact.by_revision(revision.id, actor: actor),

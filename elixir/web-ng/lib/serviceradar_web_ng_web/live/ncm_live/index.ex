@@ -235,7 +235,8 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
   def handle_event("restore_revision", %{"id" => rev_id, "device_uid" => device_uid}, socket),
     do: Events.handle_restore(rev_id, device_uid, socket)
 
-  def handle_event("save_profile", %{"profile" => params}, socket), do: Events.handle_save_profile(params, socket)
+  def handle_event("filter_revisions", %{"revision_filters" => params}, socket),
+    do: Events.handle_filter_revisions(params, socket)
 
   def handle_event("toggle_supersede_external_ncm", %{"id" => id, "enabled" => enabled}, socket),
     do: Events.handle_toggle_supersede_external_ncm(id, enabled, socket)
@@ -379,6 +380,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
               can_run_diag={@can_run_diag}
               device_uid={@device_uid}
               capabilities={@gnmi_capabilities}
+              revision_filter_form={@revision_filter_form}
             />
           <% "changes" -> %>
             <BackupsComponents.changes_panel captures={@captures} />
@@ -397,8 +399,6 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Index do
           <% "profiles" -> %>
             <ProfilesComponents.profiles_panel
               profiles={@profiles}
-              profile_form={@profile_form}
-              vendor_options={@vendor_options}
               can_manage={@can_exec_script}
             />
           <% "scripts" -> %>

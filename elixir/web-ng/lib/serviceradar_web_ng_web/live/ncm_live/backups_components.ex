@@ -20,13 +20,28 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
   attr :can_run_diag, :boolean, default: false
   attr :device_uid, :any, default: nil
   attr :capabilities, :any, default: nil
+  attr :revision_filter_form, :any, default: nil
 
   def backups_panel(assigns) do
     assigns =
-      assign(
-        assigns,
+      assigns
+      |> assign(
         :effective_device_uid,
         assigns.device_uid || (is_map(assigns.selected_revision) && Map.get(assigns.selected_revision, :device_uid))
+      )
+      |> assign(
+        :effective_filter_form,
+        assigns.revision_filter_form ||
+          to_form(
+            %{
+              "transport_used" => "",
+              "secrets_masked" => "",
+              "external_revision_id" => "",
+              "sort_by" => "retrieved_at",
+              "sort_dir" => "desc"
+            },
+            as: :revision_filters
+          )
       )
 
     ~H"""
@@ -47,7 +62,59 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
       <% end %>
       <div class="grid gap-4 lg:grid-cols-3">
         <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4 lg:col-span-2">
-          <h2 class="mb-3 text-sm font-semibold text-sr-ink">Verbatim Revisions</h2>
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold text-sr-ink">Verbatim Revisions</h2>
+          </div>
+          <.form
+            for={@effective_filter_form}
+            id="ncm-revision-filter-form"
+            phx-change="filter_revisions"
+            phx-submit="filter_revisions"
+            class="mb-3 grid gap-2 rounded-sr-control border border-sr-line bg-sr-canvas p-2.5 sm:grid-cols-5"
+          >
+            <.input
+              field={@effective_filter_form[:transport_used]}
+              type="select"
+              label="Transport"
+              options={[
+                {"All Transports", ""},
+                {"SSH", "ssh"},
+                {"Telnet", "telnet"},
+                {"gNMI", "gnmi"},
+                {"External NCM", "external_ncm"},
+                {"Unknown", "unknown"}
+              ]}
+            />
+            <.input
+              field={@effective_filter_form[:secrets_masked]}
+              type="select"
+              label="Secrets"
+              options={[{"All", ""}, {"Masked Only", "true"}, {"Unmasked Only", "false"}]}
+            />
+            <.input
+              field={@effective_filter_form[:external_revision_id]}
+              type="text"
+              label="External Rev ID"
+              placeholder="e.g. 998123"
+            />
+            <.input
+              field={@effective_filter_form[:sort_by]}
+              type="select"
+              label="Sort By"
+              options={[
+                {"Retrieved At", "retrieved_at"},
+                {"Transport", "transport_used"},
+                {"Secrets Masked", "secrets_masked"},
+                {"External Rev ID", "external_revision_id"}
+              ]}
+            />
+            <.input
+              field={@effective_filter_form[:sort_dir]}
+              type="select"
+              label="Order"
+              options={[{"Descending", "desc"}, {"Ascending", "asc"}]}
+            />
+          </.form>
           <div class="overflow-x-auto">
             <table class={ui_table_class(size: "sm", class: "w-full")}>
               <thead>
@@ -136,6 +203,41 @@ defmodule ServiceRadarWebNGWeb.NcmLive.BackupsComponents do
         <div class="rounded-sr-panel border border-sr-line bg-sr-surface p-4">
           <h2 class="mb-3 text-sm font-semibold text-sr-ink">Stanza / YANG Explorer</h2>
           <%= if @selected_revision do %>
+            <div
+              id="ncm-selected-revision-provenance"
+              class="mb-3 space-y-2 rounded-sr-control border border-sr-line bg-sr-canvas p-2.5 text-xs"
+            >
+              <div class="flex flex-wrap items-center gap-1.5">
+                <.transport_badge
+                  transport_used={Map.get(@selected_revision, :transport_used)}
+                  config_format={Map.get(@selected_revision, :config_format) || "cli_text"}
+                  source={Map.get(@selected_revision, :source)}
+                />
+                <%= if Map.get(@selected_revision, :secrets_masked) == true do %>
+                  <span
+                    data-detail-badge="secrets-masked"
+                    class="inline-flex items-center rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-700"
+                  >
+                    Secrets Masked
+                  </span>
+                <% end %>
+              </div>
+              <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-sr-muted">
+                <span>
+                  Source: <strong class="font-mono text-sr-ink">{Map.get(@selected_revision, :source)}</strong>
+                </span>
+                <%= if ext_id = Map.get(@selected_revision, :external_revision_id) do %>
+                  <span>
+                    External Rev ID: <strong class="font-mono text-sr-ink">{ext_id}</strong>
+                  </span>
+                <% end %>
+              </div>
+              <%= if Map.get(@selected_revision, :secrets_masked) == true do %>
+                <p class="rounded-sr-control border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800">
+                  Secrets are masked in this external revision. Restore is disabled until an unmasked revision is captured.
+                </p>
+              <% end %>
+            </div>
             <div id="ncm-stanzas" phx-update="stream" class="space-y-2 text-xs">
               <div id="ncm-stanzas-empty" class="hidden only:block text-sm text-sr-muted">
                 No stanzas parsed for this revision.

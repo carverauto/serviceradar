@@ -17,6 +17,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.DispatchErrors do
     gnmi_eligibility_unknown gnmi_probe_failed gnmi_unverified_tls_forbidden
     malformed_pre_backup_snapshot unresolvable_pre_backup_snapshot empty_rollback_targets
     invalid_rollback_target missing_gnmi_rollback_paths unsupported_cli_restore_format
+    cannot_restore_masked_revision
   )a)
 
   @permanent_tuple_tags MapSet.new(~w(

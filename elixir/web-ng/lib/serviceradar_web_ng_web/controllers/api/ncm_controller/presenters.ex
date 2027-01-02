@@ -59,6 +59,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController.Presenters do
       "source" => c.source,
       "transport_used" => c.transport_used,
       "config_format" => c.config_format,
+      "secrets_masked" => Map.get(c, :secrets_masked, false),
+      "external_revision_id" => Map.get(c, :external_revision_id),
       "revision_id" => c.revision_id,
       "previous_revision_id" => c.previous_revision_id,
       "captured_at" => c.captured_at,

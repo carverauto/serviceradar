@@ -95,22 +95,20 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Forms do
         as: :credential_override
       )
     )
-    |> assign(
-      :profile_form,
-      to_form(
-        %{
-          "name" => "",
-          "target_query" => "",
-          "vendor_syntax" => "cisco_ios",
-          "transport" => "ssh",
-          "schedule_cron" => "0 */6 * * *",
-          "supersede_external_ncm" => true
-        },
-        as: :profile
-      )
-    )
+    |> assign(:revision_filters, default_revision_filters())
+    |> assign(:revision_filter_form, to_form(default_revision_filters(), as: :revision_filters))
     |> assign(:gnmi_op_rows, [])
     |> assign(:gnmi_diag_paths, [])
+  end
+
+  def default_revision_filters do
+    %{
+      "transport_used" => "",
+      "secrets_masked" => "",
+      "external_revision_id" => "",
+      "sort_by" => "retrieved_at",
+      "sort_dir" => "desc"
+    }
   end
 
   def default_gnmi_op_row do

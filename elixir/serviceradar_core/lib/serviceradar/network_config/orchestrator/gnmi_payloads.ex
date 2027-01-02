@@ -14,6 +14,7 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads do
   alias ServiceRadar.NetworkConfig.Diagnostic
   alias ServiceRadar.NetworkConfig.GnmiCompiler
   alias ServiceRadar.NetworkConfig.GnmiPath
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetTransportValidator, as: Validator
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.Script
   alias ServiceRadar.NetworkConfig.TransportResolver
@@ -225,8 +226,9 @@ defmodule ServiceRadar.NetworkConfig.Orchestrator.GnmiPayloads do
       end
 
     with true <- is_binary(rev_id) and rev_id != "",
-         {:ok, %Revision{body: body, device_uid: rev_uid, scope_paths: rev_scopes}} <-
+         {:ok, %Revision{body: body, device_uid: rev_uid, scope_paths: rev_scopes} = rev} <-
            Revision.get_by_id(rev_id, actor: actor),
+         :ok <- Validator.validate_restore_allowed(rev),
          true <- rev_uid == target.device_uid,
          {:ok, targets} <-
            rollback_targets_for(execution.kind, target, rev_scopes, base.gnmi_origin),

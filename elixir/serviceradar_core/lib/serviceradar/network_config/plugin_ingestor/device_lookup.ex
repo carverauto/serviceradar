@@ -3,16 +3,18 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
   Deterministic, fail-closed DIRE correlation for `serviceradar.ncm_config_batch.v1`
   entries that omit `device_uid` and supply `device_lookup`.
 
-  Resolution evaluates strong-to-weak identifiers in priority order:
+  Evaluates every supplied identifier across:
 
     1. `external_device_id` (optionally scoped by `external_source`)
     2. `serial` (`hardware_serial`)
     3. `management_ip`
     4. `hostname` (case-insensitive)
 
-  Any tier matching more than one distinct active device fails closed with
-  `{:error, :ncm_config_device_ambiguous}`. If no supplied field matches an
-  active device, resolution fails closed with `{:error, :ncm_config_device_not_found}`.
+  Reconciles all distinct active device UIDs matched across every supplied
+  identifier. Fails closed with `{:error, :ncm_config_device_ambiguous}` if any
+  tier matches multiple devices or two supplied identifiers resolve to
+  different devices, and `{:error, :ncm_config_device_not_found}` if no
+  supplied identifier matches an active device.
   """
 
   alias ServiceRadar.Repo
@@ -21,7 +23,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
 
   @doc """
   Resolves a canonical `device_uid` from either an explicit `device_uid` or a
-  `device_lookup` map. Accepts an injectable `:device_resolver` option for tests.
+  `device_lookup` map. Accepts `:device_resolver` or `:query_fn` options for tests.
   """
   @spec resolve(map(), keyword()) ::
           {:ok, String.t()}
@@ -36,7 +38,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
         normalize_resolver_result(resolver.(lookup))
 
       _ ->
-        resolve_via_dire(lookup)
+        resolve_via_dire(lookup, opts)
     end
   end
 
@@ -51,7 +53,9 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
   defp normalize_resolver_result({:error, _reason} = error), do: error
   defp normalize_resolver_result(_other), do: {:error, :ncm_config_device_not_found}
 
-  defp resolve_via_dire(lookup) do
+  defp resolve_via_dire(lookup, opts) do
+    query_fn = Keyword.get(opts, :query_fn, &Repo.query/2)
+
     external_source =
       string_or_nil(Map.get(lookup, "external_source") || Map.get(lookup, :external_source))
 
@@ -66,25 +70,44 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     hostname = string_or_nil(Map.get(lookup, "hostname") || Map.get(lookup, :hostname))
 
     tiers = [
-      fn -> lookup_external_id(external_source, external_id) end,
-      fn -> lookup_serial(serial) end,
-      fn -> lookup_management_ip(management_ip) end,
-      fn -> lookup_hostname(hostname) end
+      fn -> lookup_external_id(external_source, external_id, query_fn) end,
+      fn -> lookup_serial(serial, query_fn) end,
+      fn -> lookup_management_ip(management_ip, query_fn) end,
+      fn -> lookup_hostname(hostname, query_fn) end
     ]
 
-    Enum.reduce_while(tiers, {:error, :ncm_config_device_not_found}, fn fun, acc ->
+    tiers
+    |> Enum.reduce_while({:ok, MapSet.new()}, fn fun, {:ok, candidates} ->
       case fun.() do
-        {:ok, uid} -> {:halt, {:ok, uid}}
-        {:error, :ncm_config_device_ambiguous} = err -> {:halt, err}
-        {:error, :ncm_config_device_not_found} -> {:cont, acc}
-        {:error, _reason} = err -> {:halt, err}
+        {:ok, uids} ->
+          merged = Enum.reduce(uids, candidates, &MapSet.put(&2, &1))
+
+          if MapSet.size(merged) > 1 do
+            {:halt, {:error, :ncm_config_device_ambiguous}}
+          else
+            {:cont, {:ok, merged}}
+          end
+
+        {:error, _reason} = err ->
+          {:halt, err}
       end
     end)
+    |> case do
+      {:ok, candidates} ->
+        case MapSet.to_list(candidates) do
+          [uid] -> {:ok, uid}
+          [] -> {:error, :ncm_config_device_not_found}
+          [_ | _] -> {:error, :ncm_config_device_ambiguous}
+        end
+
+      {:error, _reason} = err ->
+        err
+    end
   end
 
-  defp lookup_external_id(_source, nil), do: {:error, :ncm_config_device_not_found}
+  defp lookup_external_id(_source, nil, _query_fn), do: {:ok, []}
 
-  defp lookup_external_id(nil, external_id) do
+  defp lookup_external_id(nil, external_id, query_fn) do
     sql = """
     SELECT DISTINCT d.uid
     FROM platform.device_identifiers di
@@ -95,10 +118,10 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     LIMIT 2
     """
 
-    pick_unique(Repo.query(sql, [@external_id_types, external_id]))
+    collect_uids(query_fn.(sql, [@external_id_types, external_id]))
   end
 
-  defp lookup_external_id(external_source, external_id) do
+  defp lookup_external_id(external_source, external_id, query_fn) do
     sql = """
     SELECT DISTINCT d.uid
     FROM platform.device_identifiers di
@@ -110,12 +133,12 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     LIMIT 2
     """
 
-    pick_unique(Repo.query(sql, [@external_id_types, external_id, external_source]))
+    collect_uids(query_fn.(sql, [@external_id_types, external_id, external_source]))
   end
 
-  defp lookup_serial(nil), do: {:error, :ncm_config_device_not_found}
+  defp lookup_serial(nil, _query_fn), do: {:ok, []}
 
-  defp lookup_serial(serial) do
+  defp lookup_serial(serial, query_fn) do
     sql = """
     SELECT DISTINCT d.uid
     FROM platform.device_identifiers di
@@ -126,12 +149,12 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     LIMIT 2
     """
 
-    pick_unique(Repo.query(sql, [serial]))
+    collect_uids(query_fn.(sql, [serial]))
   end
 
-  defp lookup_management_ip(nil), do: {:error, :ncm_config_device_not_found}
+  defp lookup_management_ip(nil, _query_fn), do: {:ok, []}
 
-  defp lookup_management_ip(ip) do
+  defp lookup_management_ip(ip, query_fn) do
     sql = """
     SELECT DISTINCT uid
     FROM platform.ocsf_devices
@@ -140,12 +163,12 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     LIMIT 2
     """
 
-    pick_unique(Repo.query(sql, [ip]))
+    collect_uids(query_fn.(sql, [ip]))
   end
 
-  defp lookup_hostname(nil), do: {:error, :ncm_config_device_not_found}
+  defp lookup_hostname(nil, _query_fn), do: {:ok, []}
 
-  defp lookup_hostname(hostname) do
+  defp lookup_hostname(hostname, query_fn) do
     sql = """
     SELECT DISTINCT uid
     FROM platform.ocsf_devices
@@ -154,13 +177,22 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup do
     LIMIT 2
     """
 
-    pick_unique(Repo.query(sql, [hostname]))
+    collect_uids(query_fn.(sql, [hostname]))
   end
 
-  defp pick_unique({:ok, %{rows: [[uid]]}}) when is_binary(uid) and uid != "", do: {:ok, uid}
-  defp pick_unique({:ok, %{rows: []}}), do: {:error, :ncm_config_device_not_found}
-  defp pick_unique({:ok, %{rows: [_ | _]}}), do: {:error, :ncm_config_device_ambiguous}
-  defp pick_unique({:error, reason}), do: {:error, {:ncm_config_device_lookup_failed, reason}}
+  defp collect_uids({:ok, %{rows: rows}}) when is_list(rows) do
+    uids =
+      rows
+      |> Enum.flat_map(fn
+        [uid] when is_binary(uid) and uid != "" -> [uid]
+        _ -> []
+      end)
+      |> Enum.uniq()
+
+    {:ok, uids}
+  end
+
+  defp collect_uids({:error, reason}), do: {:error, {:ncm_config_device_lookup_failed, reason}}
 
   defp string_or_nil(value) when is_binary(value) do
     case String.trim(value) do

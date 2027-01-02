@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
   def load_tab_async(socket, tab) do
     scope = socket.assigns.current_scope
     device_uid = socket.assigns.device_uid
+    revision_filters = Map.get(socket.assigns, :revision_filters) || Forms.default_revision_filters()
 
     socket
     |> assign(:loading, true)
@@ -23,7 +24,7 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     |> start_async({:ncm_load, tab}, fn ->
       case tab do
         "backups" ->
-          revs = Ncm.list_revisions(scope, device_uid: device_uid)
+          revs = Ncm.list_revisions(scope, revision_query_opts(device_uid, revision_filters))
 
           caps =
             if is_binary(device_uid) and device_uid != "", do: Ncm.get_capabilities(scope, device_uid), else: {:ok, nil}
@@ -203,8 +204,42 @@ defmodule ServiceRadarWebNGWeb.NcmLive.Events do
     end
   end
 
-  defdelegate handle_save_profile(params, socket), to: ProfileEvents
   defdelegate handle_toggle_supersede_external_ncm(id, enabled_str, socket), to: ProfileEvents
+
+  def handle_filter_revisions(params, socket) when is_map(params) do
+    filters =
+      Forms.default_revision_filters()
+      |> Map.merge(
+        Map.take(params, [
+          "transport_used",
+          "secrets_masked",
+          "external_revision_id",
+          "sort_by",
+          "sort_dir"
+        ])
+      )
+
+    {:noreply,
+     socket
+     |> assign(:revision_filters, filters)
+     |> assign(:revision_filter_form, to_form(filters, as: :revision_filters))
+     |> load_tab_async("backups")}
+  end
+
+  defp revision_query_opts(device_uid, filters) do
+    [
+      device_uid: device_uid,
+      transport_used: Ncm.non_blank(filters["transport_used"]),
+      secrets_masked: parse_filter_bool(filters["secrets_masked"]),
+      external_revision_id: Ncm.non_blank(filters["external_revision_id"]),
+      sort_by: Ncm.non_blank(filters["sort_by"]) || "retrieved_at",
+      sort_dir: Ncm.non_blank(filters["sort_dir"]) || "desc"
+    ]
+  end
+
+  defp parse_filter_bool("true"), do: true
+  defp parse_filter_bool("false"), do: false
+  defp parse_filter_bool(_), do: nil
 
   def handle_save_script(params, socket) do
     scope = socket.assigns.current_scope

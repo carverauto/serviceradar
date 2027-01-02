@@ -68,10 +68,12 @@ fn build_revisions_sql(plan: &QueryPlan) -> Result<BuiltSql> {
             'vendor_syntax', r.vendor_syntax, \
             'parser_version', r.parser_version, \
             'config_format', r.config_format, \
-            'transport_used', r.transport_used, \
+            'transport_used', COALESCE(c.transport_used, r.transport_used), \
             'capture_transport_used', c.transport_used, \
-            'secrets_masked', r.secrets_masked, \
-            'external_revision_id', r.external_revision_id, \
+            'revision_transport_used', r.transport_used, \
+            'secrets_masked', c.secrets_masked, \
+            'revision_secrets_masked', r.secrets_masked, \
+            'external_revision_id', c.external_revision_id, \
             'yang_models', r.yang_models, \
             'scope_paths', r.scope_paths, \
             'content_hash', r.content_hash, \
@@ -287,12 +289,16 @@ fn revision_filter(filter: &Filter, binds: &mut Vec<BindParam>) -> Result<String
     match filter.field.as_str() {
         "device_uid" => text_condition("r.device_uid", filter, binds, false),
         "config_kind" => text_condition("r.config_kind", filter, binds, false),
-        "source" => text_condition("c.source", filter, binds, false),
+        "source" => source_condition("c.source", filter, binds),
         "vendor_syntax" => text_condition("r.vendor_syntax", filter, binds, false),
         "config_format" => text_condition("r.config_format", filter, binds, false),
-        "transport_used" => transport_used_condition("r.transport_used", filter, binds),
-        "secrets_masked" => bool_condition("r.secrets_masked", filter, binds),
-        "external_revision_id" => text_condition("r.external_revision_id", filter, binds, false),
+        "transport_used" => transport_used_condition(
+            "COALESCE(c.transport_used, r.transport_used)",
+            filter,
+            binds,
+        ),
+        "secrets_masked" => bool_condition("c.secrets_masked", filter, binds),
+        "external_revision_id" => text_condition("c.external_revision_id", filter, binds, false),
         "yang_models" => yang_models_condition("r.yang_models", filter, binds),
         "scope_paths" => scope_paths_condition("r.scope_paths", filter, binds),
         "content_hash" => text_condition("r.content_hash", filter, binds, false),
@@ -384,9 +390,9 @@ fn revision_order_column(field: &str) -> Option<&'static str> {
         "config_kind" => Some("r.config_kind"),
         "vendor_syntax" => Some("r.vendor_syntax"),
         "config_format" => Some("r.config_format"),
-        "transport_used" => Some("r.transport_used"),
-        "secrets_masked" => Some("r.secrets_masked"),
-        "external_revision_id" => Some("r.external_revision_id"),
+        "transport_used" => Some("COALESCE(c.transport_used, r.transport_used)"),
+        "secrets_masked" => Some("c.secrets_masked"),
+        "external_revision_id" => Some("c.external_revision_id"),
         "yang_models" => Some("COALESCE(r.yang_models->0->>'name', '')"),
         "scope_paths" => Some("COALESCE(r.scope_paths->0->>'path', '')"),
         "stanza_count" => Some("r.stanza_count"),
@@ -437,6 +443,44 @@ fn execution_order_column(field: &str) -> Option<&'static str> {
         "vendor_syntax" => Some("e.vendor_syntax"),
         "id" => Some("e.id"),
         _ => None,
+    }
+}
+
+fn source_condition(
+    column: &str,
+    filter: &Filter,
+    binds: &mut Vec<BindParam>,
+) -> Result<String> {
+    match (&filter.op, &filter.value) {
+        (FilterOp::Eq, FilterValue::Scalar(raw)) if raw == "opentext-nom" => {
+            binds.push(BindParam::TextArray(vec![
+                "opentext-nom".to_string(),
+                "wasm:opentext-nom".to_string(),
+            ]));
+            Ok(format!("{column} = ANY(?)"))
+        }
+        (FilterOp::NotEq, FilterValue::Scalar(raw)) if raw == "opentext-nom" => {
+            binds.push(BindParam::TextArray(vec![
+                "opentext-nom".to_string(),
+                "wasm:opentext-nom".to_string(),
+            ]));
+            Ok(format!("NOT ({column} = ANY(?))"))
+        }
+        (FilterOp::In | FilterOp::NotIn, FilterValue::List(values))
+            if values.iter().any(|v| v == "opentext-nom") =>
+        {
+            let mut expanded = values.clone();
+            if !expanded.iter().any(|v| v == "wasm:opentext-nom") {
+                expanded.push("wasm:opentext-nom".to_string());
+            }
+            binds.push(BindParam::TextArray(expanded));
+            if matches!(filter.op, FilterOp::NotIn) {
+                Ok(format!("NOT ({column} = ANY(?))"))
+            } else {
+                Ok(format!("{column} = ANY(?)"))
+            }
+        }
+        _ => text_condition(column, filter, binds, false),
     }
 }
 

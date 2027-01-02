@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
   alias ServiceRadar.NetworkConfig.NcmExecutionTarget
   alias ServiceRadar.NetworkConfig.Orchestrator
   alias ServiceRadar.NetworkConfig.Orchestrator.ExecutionLauncher
+  alias ServiceRadar.NetworkConfig.Orchestrator.TargetTransportValidator
   alias ServiceRadar.NetworkConfig.Revision
   alias ServiceRadar.NetworkConfig.TargetResolver
   alias ServiceRadarWebNG.Ncm
@@ -276,6 +277,7 @@ defmodule ServiceRadarWebNG.Ncm.Executions do
          {:ok, rev_uuid} <- validate_uuid_param(revision_id, :invalid_revision_id),
          {:ok, uid} <- validate_non_blank_string(device_uid, :invalid_device_uid),
          {:ok, %Revision{} = rev} <- Revision.get_by_id(rev_uuid, scope: scope),
+         :ok <- TargetTransportValidator.validate_restore_allowed(rev),
          {:ok, target} <- TargetResolver.resolve_device(uid, actor: Ncm.scope_actor(scope)),
          :ok <- ensure_revision_device_matches(rev, target),
          :ok <- ensure_revision_vendor_matches(rev, target) do

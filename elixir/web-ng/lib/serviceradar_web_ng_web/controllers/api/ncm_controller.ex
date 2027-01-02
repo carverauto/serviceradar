@@ -45,6 +45,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       transport_used: params["transport_used"],
       secrets_masked: parse_optional_bool(params["secrets_masked"]),
       external_revision_id: params["external_revision_id"],
+      sort_by: params["sort_by"],
+      sort_dir: params["sort_dir"],
       limit: parse_limit(params["limit"])
     ]
 
@@ -60,6 +62,8 @@ defmodule ServiceRadarWebNGWeb.Api.NcmController do
       device_uid: params["device_uid"],
       config_format: params["config_format"],
       transport_used: params["transport_used"],
+      secrets_masked: parse_optional_bool(params["secrets_masked"]),
+      external_revision_id: params["external_revision_id"],
       changed_only: params["changed"] == "true",
       limit: parse_limit(params["limit"])
     ]

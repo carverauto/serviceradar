@@ -3,29 +3,21 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   Ingests staged Wasm NCM configuration plugin results into
   `ServiceRadar.NetworkConfig.Ingest`.
 
-  Supports both the provider-neutral `serviceradar.ncm_config_batch.v1` contract
-  and legacy OpenText NOM `running_config` payloads. Configuration bodies are
-  always read from staged datasvc artifacts (never from result `details`),
-  verified against SHA-256 and UTF-8, stamped with host-attested `source`
+  Supports the provider-neutral `serviceradar.ncm_config_batch.v1` contract
+  (`labels.kind == "ncm_config_batch"` and
+  `labels.schema == "serviceradar.ncm_config_batch.v1"`) alongside the separate
+  legacy OpenText NOM `running_config` decoder. Configuration bodies are always
+  read from staged datasvc artifacts (never inline in `details`), verified
+  against SHA-256 and UTF-8, stamped with host-attested `source`
   (`"wasm:<plugin_id>"` from `PluginResultProvenanceV1.plugin_id`) and
   `transport_used: "external_ncm"`, and checked for cut-over supersession.
-
-  Options:
-
-    * `:artifact_fetcher` - `(object_key -> {:ok, binary} | {:error, term})`.
-    * `:artifact_deleter` - deletes a staged object after every ingest attempt
-      unless `:defer_artifact_cleanup` is set.
-    * `:defer_artifact_cleanup` - preserves staged objects for retry/DLQ replay
-      so `WasmPluginResult.committed/3` deletes them only after ledger commit.
-    * `:device_resolver` - `(device_lookup_map -> {:ok, uid} | {:error, reason})`.
-    * `:supersede_checker` - `(device_uid, config_kind[, opts] -> boolean | {:ok, boolean} | {:error, term})`.
-    * `:capability_checker` - `(plugin_id, status -> :ok | boolean | {:error, term})`.
   """
 
   @behaviour ServiceRadar.Observability.PluginResultHandler
 
   alias ServiceRadar.NetworkConfig.Ingest
   alias ServiceRadar.NetworkConfig.PluginIngestor.Artifacts
+  alias ServiceRadar.NetworkConfig.PluginIngestor.Capabilities
   alias ServiceRadar.NetworkConfig.PluginIngestor.DeviceLookup
   alias ServiceRadar.NetworkConfig.PluginIngestor.SupersedeCheck
   alias ServiceRadar.Observability.PluginResultHandlerOutcome
@@ -33,8 +25,6 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   require Logger
 
   @batch_schema "serviceradar.ncm_config_batch.v1"
-  @ncm_ingest_capability "ncm-config-ingest:v1"
-  @artifact_staging_capability "artifact-staging:v1"
   @allowed_formats ~w(cli_text yang_json_ietf yang_json yang_xml)
 
   @refused_reasons [
@@ -50,6 +40,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
     :ncm_config_device_not_found,
     :ncm_config_device_ambiguous,
     :ncm_config_capability_missing,
+    :ncm_config_inline_body_forbidden,
     :invalid_ncm_config_kind
   ]
 
@@ -58,6 +49,15 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
 
   @impl true
   def refused_reasons, do: @refused_reasons
+
+  @doc """
+  Strips forbidden inline config bodies from supported NCM plugin payloads
+  before status persistence, preserving artifact references for cleanup.
+  """
+  @spec sanitize_payload(term()) :: term()
+  def sanitize_payload(payload) do
+    Capabilities.sanitize_payload(payload, &supports?(&1, %{}))
+  end
 
   @impl true
   @spec supports?(map() | list(), map()) :: boolean()
@@ -109,9 +109,11 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
     payload
     |> List.wrap()
     |> Enum.filter(&supports?(&1, status))
-    |> Enum.flat_map(&config_entries/1)
-    |> Enum.map(&{artifact_object_key(&1), assignment_id(&1)})
-    |> Enum.reject(fn {key, _assignment} -> is_nil(key) end)
+    |> Enum.flat_map(&decode_entries/1)
+    |> Enum.map(fn {mode, entry} ->
+      {artifact_object_key(entry), assignment_id(entry), expected_artifact_key(mode, entry)}
+    end)
+    |> Enum.reject(fn {key, _assignment, _expected} -> is_nil(key) end)
     |> Artifacts.delete_all(status, opts)
   end
 
@@ -121,46 +123,57 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   """
   @spec extract(map(), map()) :: {:ok, map()} | {:error, term()}
   def extract(payload, status \\ %{}) when is_map(payload) do
-    details = details_map(payload)
-    device_uid = extract_device_uid(payload)
-    device_lookup = normalize_device_lookup(Map.get(details, "device_lookup"))
-    object_key = artifact_object_key(payload)
-    sha256 = artifact_sha256(payload)
-    has_identity? = not blank?(device_uid) or is_map(device_lookup)
-
-    with {:ok, config_kind} <- parse_config_kind(details),
-         true <- has_identity? and not blank?(object_key) and not blank?(sha256) do
-      {:ok,
-       %{
-         device_uid: string_or_nil(device_uid),
-         device_lookup: device_lookup,
-         source: attested_source(status),
-         transport_used: "external_ncm",
-         config_kind: config_kind,
-         config_format: parse_config_format(details),
-         vendor_syntax: string_or_nil(Map.get(details, "vendor_syntax")),
-         retrieved_at: parse_retrieved_at(Map.get(details, "retrieved_at")),
-         external_revision_id: string_or_nil(Map.get(details, "external_revision_id")),
-         secrets_masked: Map.get(details, "secrets_masked") == true,
-         includes_implicit_defaults: Map.get(details, "includes_implicit_defaults") == true,
-         yang_models: list_or_empty(Map.get(details, "yang_models")),
-         scope_paths: list_or_empty(Map.get(details, "scope_paths")),
-         object_key: object_key,
-         assignment_id: assignment_id(payload),
-         sha256: sha256
-       }}
-    else
-      false -> {:error, :missing_running_config}
-      {:error, _reason} = error -> error
-    end
+    mode = if legacy_kind?(payload), do: :legacy, else: :canonical
+    extract_entry(payload, status, mode)
   end
 
   @doc """
   Fetches the staged configuration artifact for an extracted reference,
-  verifying ownership, SHA-256 digest, and UTF-8 validity.
+  verifying ownership, kind binding, SHA-256 digest, and UTF-8 validity.
   """
   @spec fetch_body(map(), map(), keyword()) :: {:ok, binary()} | {:error, term()}
   defdelegate fetch_body(ref, status, opts \\ []), to: Artifacts
+
+  defp extract_entry(payload, status, mode) when is_map(payload) do
+    details = details_map(payload)
+
+    if Capabilities.inline_body_present?(details) do
+      {:error, :ncm_config_inline_body_forbidden}
+    else
+      device_uid = extract_device_uid(payload, mode)
+      device_lookup = normalize_device_lookup(Map.get(details, "device_lookup"))
+      object_key = artifact_object_key(payload)
+      sha256 = artifact_sha256(payload)
+      has_identity? = not blank?(device_uid) or (mode == :canonical and is_map(device_lookup))
+
+      with {:ok, config_kind} <- parse_config_kind(details, mode),
+           true <- has_identity? and not blank?(object_key) and not blank?(sha256) do
+        {:ok,
+         %{
+           contract_mode: mode,
+           device_uid: string_or_nil(device_uid),
+           device_lookup: if(mode == :canonical, do: device_lookup),
+           source: attested_source(status),
+           transport_used: "external_ncm",
+           config_kind: config_kind,
+           config_format: parse_config_format(details),
+           vendor_syntax: string_or_nil(Map.get(details, "vendor_syntax")),
+           retrieved_at: parse_retrieved_at(Map.get(details, "retrieved_at")),
+           external_revision_id: string_or_nil(Map.get(details, "external_revision_id")),
+           secrets_masked: parse_secrets_masked(details, mode),
+           includes_implicit_defaults: Map.get(details, "includes_implicit_defaults") == true,
+           yang_models: list_or_empty(Map.get(details, "yang_models")),
+           scope_paths: list_or_empty(Map.get(details, "scope_paths")),
+           object_key: object_key,
+           assignment_id: assignment_id(payload),
+           sha256: sha256
+         }}
+      else
+        false -> {:error, :missing_running_config}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
 
   defp classify_ingest_result(:ok, _payload, _status), do: :ok
 
@@ -172,10 +185,12 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   defp classify_ingest_result({:error, _reason} = error, _payload, _status), do: error
 
   defp refusal_metadata(payload, status) when is_map(payload) do
+    mode = if legacy_kind?(payload), do: :legacy, else: :canonical
+
     %{
       agent_id: Artifacts.status_agent_id(status),
       assignment_id: assignment_id(payload),
-      device_uid: string_or_nil(extract_device_uid(payload)),
+      device_uid: string_or_nil(extract_device_uid(payload, mode)),
       object_key: artifact_object_key(payload)
     }
   end
@@ -191,21 +206,28 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   end
 
   defp ingest_payload(payload, status, opts) do
+    details = details_map(payload)
+
     cond do
-      details_map(payload)["complete"] == false ->
+      Capabilities.inline_body_present?(details) ->
+        {:error, :ncm_config_inline_body_forbidden}
+
+      details["complete"] == false ->
         {:error, :running_config_result_incomplete}
 
       batch_payload?(payload) ->
-        with :ok <- verify_capabilities(status, opts) do
+        with :ok <- Capabilities.verify_canonical(status, opts) do
           payload
-          |> config_entries()
+          |> canonical_entries()
           |> reduce_entry_results(&ingest_entry(&1, status, opts))
         end
 
       true ->
-        payload
-        |> config_entries()
-        |> reduce_entry_results(&ingest_entry(&1, status, opts))
+        with :ok <- Capabilities.verify_legacy_identity(status) do
+          payload
+          |> legacy_entries()
+          |> reduce_entry_results(&ingest_entry(&1, status, opts))
+        end
     end
   end
 
@@ -222,179 +244,171 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
   defp first_refusal(:ok, reason), do: {:error, reason}
   defp first_refusal(refusal, _reason), do: refusal
 
-  defp ingest_entry(payload, status, opts) do
-    with {:ok, ref} <- extract(payload, status),
-         :ok <- Artifacts.authorize_object_key(ref.object_key, ref.assignment_id, status),
+  defp ingest_entry({mode, entry_payload}, status, opts) do
+    with {:ok, ref} <- extract_entry(entry_payload, status, mode),
+         :ok <-
+           Artifacts.authorize_object_key(
+             ref.object_key,
+             ref.assignment_id,
+             status,
+             {ref.contract_mode, ref.config_kind}
+           ),
          {:ok, device_uid} <- DeviceLookup.resolve(ref, opts),
+         {:ok, body} <- Artifacts.fetch_body(ref, status, opts),
          {:ok, superseded?} <-
            SupersedeCheck.superseded?(device_uid, ref.config_kind, ref.source, opts) do
       if superseded? do
         :ok
       else
-        fetch_and_submit(ref, device_uid, status, opts)
+        submit_revision(ref, device_uid, body, status, opts)
       end
     end
   end
 
-  defp fetch_and_submit(ref, device_uid, status, opts) do
-    with {:ok, body} <- Artifacts.fetch_body(ref, status, opts) do
-      capture_metadata =
-        %{
-          "includes_implicit_defaults" => ref.includes_implicit_defaults,
-          "secrets_masked" => ref.secrets_masked
-        }
-        |> maybe_put_string("external_revision_id", ref.external_revision_id)
-        |> maybe_put_string("plugin_id", provenance_plugin_id(status))
+  defp submit_revision(ref, device_uid, body, status, opts) do
+    capture_metadata =
+      %{
+        "includes_implicit_defaults" => ref.includes_implicit_defaults,
+        "secrets_masked" => ref.secrets_masked
+      }
+      |> maybe_put_string("external_revision_id", ref.external_revision_id)
+      |> maybe_put_string("plugin_id", Capabilities.provenance_plugin_id(status))
 
-      attrs =
-        ref
-        |> Map.take([
-          :source,
-          :transport_used,
-          :config_kind,
-          :config_format,
-          :vendor_syntax,
-          :retrieved_at,
-          :external_revision_id,
-          :secrets_masked,
-          :yang_models,
-          :scope_paths
-        ])
-        |> Map.put(:device_uid, device_uid)
-        |> Map.put(:metadata, capture_metadata)
-        |> Map.put(:body, body)
-        |> Enum.reject(fn {_k, v} -> is_nil(v) end)
-        |> Map.new()
+    attrs =
+      ref
+      |> Map.take([
+        :source,
+        :transport_used,
+        :config_kind,
+        :config_format,
+        :vendor_syntax,
+        :retrieved_at,
+        :external_revision_id,
+        :secrets_masked,
+        :yang_models,
+        :scope_paths
+      ])
+      |> Map.put(:device_uid, device_uid)
+      |> Map.put(:metadata, capture_metadata)
+      |> Map.put(:body, body)
+      |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+      |> Map.new()
 
-      submitter = Keyword.get(opts, :submitter, &Ingest.submit/2)
+    submitter = Keyword.get(opts, :submitter, &Ingest.submit/2)
 
-      case submitter.(attrs, Keyword.take(opts, [:actor, :parser, :projector])) do
-        {:ok, _status, _revision} -> :ok
-        {:ok, _status, _revision, _facts} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
+    case submitter.(attrs, Keyword.take(opts, [:actor, :parser, :projector])) do
+      {:ok, _status, _revision} -> :ok
+      {:ok, _status, _revision, _facts} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
-
-  defp verify_capabilities(status, opts) do
-    plugin_id = provenance_plugin_id(status)
-
-    cond do
-      is_function(Keyword.get(opts, :capability_checker), 2) ->
-        case Keyword.fetch!(opts, :capability_checker).(plugin_id, status) do
-          :ok -> :ok
-          true -> :ok
-          _ -> {:error, :ncm_config_capability_missing}
-        end
-
-      is_list(status_capabilities(status)) ->
-        caps = status_capabilities(status)
-
-        if @ncm_ingest_capability in caps and @artifact_staging_capability in caps do
-          :ok
-        else
-          {:error, :ncm_config_capability_missing}
-        end
-
-      true ->
-        :ok
-    end
-  end
-
-  defp status_capabilities(status) when is_map(status) do
-    Map.get(status, :plugin_capabilities) ||
-      Map.get(status, "plugin_capabilities") ||
-      Map.get(status, :manifest_capabilities) ||
-      Map.get(status, "manifest_capabilities") ||
-      Map.get(status, :declared_capabilities) ||
-      Map.get(status, "declared_capabilities")
-  end
-
-  defp status_capabilities(_status), do: nil
 
   defp attested_source(status) do
-    case provenance_plugin_id(status) do
+    case Capabilities.provenance_plugin_id(status) do
       plugin_id when is_binary(plugin_id) -> "wasm:" <> plugin_id
       nil -> "opentext-nom"
     end
   end
 
-  defp provenance_plugin_id(status) when is_map(status) do
-    prov = Map.get(status, :plugin_provenance) || Map.get(status, "plugin_provenance")
+  defp decode_entries(payload) do
+    if batch_payload?(payload), do: canonical_entries(payload), else: legacy_entries(payload)
+  end
 
-    if is_map(prov) do
-      string_or_nil(Map.get(prov, "plugin_id") || Map.get(prov, :plugin_id))
+  defp canonical_entries(payload) do
+    details = details_map(payload)
+    labels = scoped_batch_labels(labels_map(payload))
+    details_schema = Map.get(details, "schema")
+    schema_ok? = is_nil(details_schema) or details_schema == @batch_schema
+
+    case {schema_ok?, Map.fetch(details, "entries")} do
+      {true, {:ok, entries}} when is_list(entries) ->
+        Enum.map(entries, fn
+          entry when is_map(entry) ->
+            {:canonical, %{"labels" => labels, "details" => entry}}
+
+          _invalid ->
+            {:canonical, %{"labels" => labels, "details" => %{}}}
+        end)
+
+      _invalid ->
+        [{:canonical, %{"labels" => labels, "details" => %{}}}]
     end
   end
 
-  defp provenance_plugin_id(_status), do: nil
-
-  defp config_entries(payload) do
+  defp legacy_entries(payload) do
     details = details_map(payload)
     labels = labels_map(payload)
 
-    cond do
-      Map.has_key?(details, "entries") ->
-        case Map.get(details, "entries") do
-          entries when is_list(entries) ->
-            Enum.map(entries, fn entry ->
-              %{"labels" => Map.put(labels, "kind", "ncm_config_batch"), "details" => entry}
-            end)
+    case Map.fetch(details, "running_configs") do
+      {:ok, entries} when is_list(entries) and entries != [] ->
+        scoped = scoped_batch_labels(labels)
+
+        Enum.map(entries, fn
+          entry when is_map(entry) ->
+            {:legacy, %{"labels" => Map.put(scoped, "kind", "running_config"), "details" => entry}}
 
           _invalid ->
-            [%{"details" => %{}}]
-        end
+            {:legacy, %{"labels" => Map.put(scoped, "kind", "running_config"), "details" => %{}}}
+        end)
 
-      Map.has_key?(details, "running_configs") ->
-        case Map.get(details, "running_configs") do
-          entries when is_list(entries) and entries != [] ->
-            Enum.map(entries, fn entry ->
-              %{"labels" => Map.put(labels, "kind", "running_config"), "details" => entry}
-            end)
+      {:ok, _invalid} ->
+        [{:legacy, %{"labels" => scoped_batch_labels(labels), "details" => %{}}}]
 
-          _invalid ->
-            [%{"details" => %{}}]
-        end
-
-      true ->
-        [payload]
+      :error ->
+        [{:legacy, payload}]
     end
   end
+
+  defp scoped_batch_labels(labels) do
+    case Map.get(labels, "assignment_id") || Map.get(labels, :assignment_id) do
+      id when is_binary(id) and id != "" -> %{"assignment_id" => id}
+      _ -> %{}
+    end
+  end
+
+  defp expected_artifact_key(:canonical, entry) do
+    case parse_config_kind(details_map(entry), :canonical) do
+      {:ok, kind} -> {:canonical, kind}
+      {:error, _} -> {:canonical, nil}
+    end
+  end
+
+  defp expected_artifact_key(:legacy, _entry), do: {:legacy, :running}
 
   defp batch_payload?(payload) do
     labels = labels_map(payload)
-    details = details_map(payload)
 
-    Map.get(labels, "kind") == "ncm_config_batch" or
-      Map.get(labels, :kind) == "ncm_config_batch" or
-      Map.get(labels, "schema") == @batch_schema or
-      Map.get(labels, :schema) == @batch_schema or
-      Map.get(details, "schema") == @batch_schema
+    label_value(labels, "kind") == "ncm_config_batch" and
+      label_value(labels, "schema") == @batch_schema
   end
 
   defp legacy_kind?(payload) do
-    labels = labels_map(payload)
-    details = details_map(payload)
-
-    Map.get(labels, "kind") == "running_config" or
-      Map.get(labels, :kind) == "running_config" or
-      Map.get(details, "kind") == "running_config" or
-      Map.get(details, "config_kind") == "running"
+    not batch_payload?(payload) and
+      (label_value(labels_map(payload), "kind") == "running_config" or
+         Map.get(details_map(payload), "kind") == "running_config")
   end
 
-  defp parse_config_kind(details) do
+  defp label_value(labels, "kind"), do: Map.get(labels, "kind") || Map.get(labels, :kind)
+  defp label_value(labels, "schema"), do: Map.get(labels, "schema") || Map.get(labels, :schema)
+
+  defp parse_config_kind(details, :canonical) do
     case Map.get(details, "config_kind") do
-      nil -> {:ok, :running}
-      "" -> {:ok, :running}
-      "running" -> {:ok, :running}
-      :running -> {:ok, :running}
-      "startup" -> {:ok, :startup}
-      :startup -> {:ok, :startup}
-      "scoped_gnmi" -> {:ok, :scoped_gnmi}
-      :scoped_gnmi -> {:ok, :scoped_gnmi}
+      kind when kind in ["running", :running] -> {:ok, :running}
+      kind when kind in ["startup", :startup] -> {:ok, :startup}
+      kind when kind in ["scoped_gnmi", :scoped_gnmi] -> {:ok, :scoped_gnmi}
       _other -> {:error, :invalid_ncm_config_kind}
     end
   end
+
+  defp parse_config_kind(details, :legacy) do
+    case Map.get(details, "config_kind") do
+      kind when kind in [nil, "", "running", :running] -> {:ok, :running}
+      _other -> {:error, :invalid_ncm_config_kind}
+    end
+  end
+
+  defp parse_secrets_masked(details, :legacy), do: Map.get(details, "secrets_masked") != false
+  defp parse_secrets_masked(details, :canonical), do: Map.get(details, "secrets_masked") == true
 
   defp parse_config_format(details) do
     case Map.get(details, "config_format") do
@@ -415,22 +429,22 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
 
   defp normalize_device_lookup(map) when is_map(map) and map_size(map) > 0, do: map
   defp normalize_device_lookup(_other), do: nil
-
   defp list_or_empty(list) when is_list(list), do: list
   defp list_or_empty(_other), do: []
 
   defp assignment_id(payload) do
-    payload |> labels_map() |> Map.get("assignment_id") |> string_or_nil()
+    labels = labels_map(payload)
+    string_or_nil(Map.get(labels, "assignment_id") || Map.get(labels, :assignment_id))
   end
 
-  defp extract_device_uid(payload) do
-    labels = labels_map(payload)
-    details = details_map(payload)
+  defp extract_device_uid(payload, :canonical), do: payload |> details_map() |> Map.get("device_uid")
 
-    Map.get(labels, "device_uid") ||
-      Map.get(labels, :device_uid) ||
-      Map.get(details, "device_uid") ||
-      Map.get(payload, "device_uid")
+  defp extract_device_uid(payload, :legacy) do
+    details = details_map(payload)
+    labels = labels_map(payload)
+
+    Map.get(details, "device_uid") || Map.get(labels, "device_uid") ||
+      Map.get(labels, :device_uid) || Map.get(payload, "device_uid")
   end
 
   defp labels_map(payload) do
@@ -440,9 +454,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
     end
   end
 
-  defp artifact_object_key(payload) do
-    payload |> artifact_meta() |> Map.get("object_key") |> string_or_nil()
-  end
+  defp artifact_object_key(payload), do: payload |> artifact_meta() |> Map.get("object_key") |> string_or_nil()
 
   defp artifact_sha256(payload) do
     payload |> details_map() |> Map.get("content_hash") |> string_or_nil() ||
@@ -458,23 +470,21 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor do
 
   defp details_map(payload) do
     case Map.get(payload, "details") || Map.get(payload, :details) do
-      details when is_map(details) ->
-        details
+      details when is_map(details) -> details
+      details when is_binary(details) -> decode_details_json(details)
+      _ -> %{}
+    end
+  end
 
-      details when is_binary(details) ->
-        case Jason.decode(details) do
-          {:ok, map} when is_map(map) -> map
-          _ -> %{}
-        end
-
-      _ ->
-        %{}
+  defp decode_details_json(details) do
+    case Jason.decode(details) do
+      {:ok, map} when is_map(map) -> map
+      _ -> %{}
     end
   end
 
   defp maybe_put_string(map, _key, nil), do: map
   defp maybe_put_string(map, key, val), do: Map.put(map, key, val)
-
   defp blank?(value), do: value in [nil, ""]
 
   defp string_or_nil(value) when is_binary(value) do

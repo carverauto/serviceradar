@@ -3,12 +3,14 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
   Object-key authorization, fetching, SHA-256/UTF-8 verification, and cleanup
   for staged Wasm NCM configuration artifacts.
 
-  Accepts both canonical provider-neutral keys:
+  Canonical `serviceradar.ncm_config_batch.v1` entries must reference keys matching
+  their exact `config_kind`:
 
       agent-artifacts/<agent_id>/<assignment_id>/ncm-config/<config_kind>/<32-lower-hex>
 
-  where `<config_kind>` is `running`, `startup`, or `scoped_gnmi`, and legacy
-  OpenText NOM keys:
+  where `<config_kind>` is `running`, `startup`, or `scoped_gnmi`.
+
+  Legacy OpenText NOM `running_config` entries must reference legacy keys:
 
       agent-artifacts/<agent_id>/<assignment_id>/opentext-nom/running-config/<device>[/<32-lower-hex>]
   """
@@ -21,15 +23,19 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
   @artifact_timeout 30_000
   @allowed_config_kinds ~w(running startup scoped_gnmi)
 
+  @type expected_key :: {:canonical, atom() | String.t() | nil} | {:legacy, atom() | String.t() | nil}
+
   @doc """
   Fetches the staged configuration artifact for an extracted reference,
-  verifying ownership, SHA-256 digest, and UTF-8 validity.
+  verifying ownership, expected contract/config_kind binding, SHA-256 digest,
+  and UTF-8 validity.
   """
   @spec fetch_body(map(), map(), keyword()) :: {:ok, binary()} | {:error, term()}
   def fetch_body(%{object_key: object_key, sha256: sha256} = ref, status, opts \\ []) do
     fetcher = Keyword.get(opts, :artifact_fetcher, &default_fetch/1)
+    expected = {Map.get(ref, :contract_mode, :canonical), Map.get(ref, :config_kind)}
 
-    with :ok <- authorize_object_key(object_key, Map.get(ref, :assignment_id), status),
+    with :ok <- authorize_object_key(object_key, Map.get(ref, :assignment_id), status, expected),
          {:ok, body} <- normalize_fetch(fetcher.(object_key)) do
       verify_body(body, sha256)
     end
@@ -37,11 +43,11 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
 
   @doc """
   Verifies that `object_key` belongs to the host-attested agent and assignment
-  and matches either the canonical `ncm-config/<kind>/<32-hex>` or legacy
-  `opentext-nom/running-config/<device>[/<32-hex>]` shape.
+  and matches the expected contract mode and `config_kind`.
   """
-  @spec authorize_object_key(String.t(), String.t() | nil, map()) :: :ok | {:error, atom()}
-  def authorize_object_key(object_key, assignment, status) do
+  @spec authorize_object_key(String.t(), String.t() | nil, map(), expected_key()) ::
+          :ok | {:error, atom()}
+  def authorize_object_key(object_key, assignment, status, expected) do
     agent_id = status_agent_id(status)
 
     cond do
@@ -58,7 +64,7 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
           not String.starts_with?(object_key, "agent-artifacts/#{agent_id}/#{assignment}/") ->
         {:error, :running_config_artifact_assignment_not_owned}
 
-      not authorized_key_shape?(object_key) ->
+      not authorized_key_shape?(object_key, expected) ->
         {:error, :running_config_artifact_key_invalid}
 
       true ->
@@ -66,15 +72,15 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
     end
   end
 
-  @doc "Deletes every authorized artifact reference in `refs` (`[{key, assignment_id}]`)."
-  @spec delete_all([{String.t(), String.t() | nil}], map(), keyword()) ::
+  @doc "Deletes every authorized artifact reference in `refs` (`[{key, assignment_id, expected}]`)."
+  @spec delete_all([{String.t(), String.t() | nil, expected_key()}], map(), keyword()) ::
           :ok | {:error, :running_config_artifact_cleanup_failed}
   def delete_all(refs, status, opts \\ []) do
     refs
     |> Enum.uniq()
-    |> Enum.reduce(:ok, fn {key, assignment}, result ->
+    |> Enum.reduce(:ok, fn {key, assignment, expected}, result ->
       cleanup =
-        with :ok <- authorize_object_key(key, assignment, status) do
+        with :ok <- authorize_object_key(key, assignment, status, expected) do
           delete_artifact(key, opts)
         end
 
@@ -97,25 +103,47 @@ defmodule ServiceRadar.NetworkConfig.PluginIngestor.Artifacts do
 
   def status_agent_id(_status), do: nil
 
-  defp authorized_key_shape?(key) do
+  defp authorized_key_shape?(key, {:canonical, expected_kind}) do
+    expected_str = normalize_expected_kind(expected_kind)
+
     case String.split(key, "/") do
       ["agent-artifacts", agent, assignment, "ncm-config", kind, attempt] ->
         prefix_segment_valid?(agent, assignment) and
-          kind in @allowed_config_kinds and
-          hex32?(attempt)
-
-      ["agent-artifacts", agent, assignment, "opentext-nom", "running-config", device] ->
-        prefix_segment_valid?(agent, assignment) and legacy_nom_device?(device)
-
-      ["agent-artifacts", agent, assignment, "opentext-nom", "running-config", device, attempt] ->
-        prefix_segment_valid?(agent, assignment) and
-          Regex.match?(~r/\A[1-9][0-9]*\z/, device) and
+          expected_str in @allowed_config_kinds and
+          kind == expected_str and
           hex32?(attempt)
 
       _ ->
         false
     end
   end
+
+  defp authorized_key_shape?(key, {:legacy, expected_kind}) do
+    if normalize_expected_kind(expected_kind) == "running" do
+      case String.split(key, "/") do
+        ["agent-artifacts", agent, assignment, "opentext-nom", "running-config", device] ->
+          prefix_segment_valid?(agent, assignment) and legacy_nom_device?(device)
+
+        ["agent-artifacts", agent, assignment, "opentext-nom", "running-config", device, attempt] ->
+          prefix_segment_valid?(agent, assignment) and
+            Regex.match?(~r/\A[1-9][0-9]*\z/, device) and
+            hex32?(attempt)
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  defp authorized_key_shape?(_key, _expected), do: false
+
+  defp normalize_expected_kind(kind) when kind in [:running, :startup, :scoped_gnmi],
+    do: Atom.to_string(kind)
+
+  defp normalize_expected_kind(kind) when kind in @allowed_config_kinds, do: kind
+  defp normalize_expected_kind(_other), do: nil
 
   defp prefix_segment_valid?(agent, assignment) do
     Enum.all?([agent, assignment], &Regex.match?(~r/\A[A-Za-z0-9._:-]+\z/, &1))

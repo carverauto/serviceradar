@@ -5,39 +5,62 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
   `/api/docs/v1/admin/openapi.json`).
   """
 
+  alias ServiceRadarWebNGWeb.OpenAPI.NcmResponseSchemas
+
   def paths do
     %{
       "/api/v1/ncm/profiles" => %{
-        "get" => op("List NCM backup profiles", "ncm.configs.view"),
-        "post" => op("Create NCM backup profile", "ncm.scripts.execute", body: "NcmProfileRequest", status: "201")
+        "get" => op("List NCM backup profiles", "ncm.configs.view", response: "NcmProfileListResponse"),
+        "post" =>
+          op("Create NCM backup profile", "ncm.scripts.execute",
+            body: "NcmProfileRequest",
+            response: "NcmProfileResponse",
+            status: "201"
+          )
       },
       "/api/v1/ncm/profiles/{id}" => %{
         "patch" =>
           op("Update NCM backup profile", "ncm.scripts.execute",
             params: [id_param()],
-            body: "NcmProfileRequest"
+            body: "NcmProfileRequest",
+            response: "NcmProfileResponse"
           )
       },
       "/api/v1/ncm/revisions" => %{
         "get" =>
           op("List verbatim config revisions", "ncm.configs.view",
+            response: "NcmRevisionListResponse",
             params: [
               query_param("device_uid", "Filter by canonical device UID"),
+              query_param("config_format", "Filter by config format (cli_text, yang_json_ietf, yang_json, yang_xml)"),
               query_param("transport_used", "Filter by transport (ssh, telnet, gnmi, external_ncm, unknown)"),
               query_param("secrets_masked", "Filter by masked-secrets flag", "boolean"),
               query_param("external_revision_id", "Filter by external NCM revision identifier"),
+              query_param("sort_by", "Sort field", "string",
+                enum: ["retrieved_at", "transport_used", "secrets_masked", "external_revision_id"]
+              ),
+              query_param("sort_dir", "Sort direction", "string", enum: ["asc", "desc"]),
               query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
             ]
           )
       },
       "/api/v1/ncm/revisions/{id}" => %{
-        "get" => op("Get verbatim config revision with body", "ncm.configs.view", params: [id_param()])
+        "get" =>
+          op("Get verbatim config revision with body", "ncm.configs.view",
+            params: [id_param()],
+            response: "NcmRevisionDetailResponse"
+          )
       },
       "/api/v1/ncm/captures" => %{
         "get" =>
           op("List chronological config captures", "ncm.configs.view",
+            response: "NcmCaptureListResponse",
             params: [
               query_param("device_uid", "Filter by canonical device UID"),
+              query_param("config_format", "Filter by config format (cli_text, yang_json_ietf, yang_json, yang_xml)"),
+              query_param("transport_used", "Filter by transport (ssh, telnet, gnmi, external_ncm, unknown)"),
+              query_param("secrets_masked", "Filter by masked-secrets flag", "boolean"),
+              query_param("external_revision_id", "Filter by external NCM revision identifier"),
               query_param("changed", "Set true to return only changed captures", "boolean"),
               query_param("limit", "Maximum rows to return (default 100, max 500)", "integer")
             ]
@@ -189,7 +212,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
   end
 
   def schemas do
-    %{
+    Map.merge(NcmResponseSchemas.schemas(), %{
       "NcmProfileRequest" => %{
         "type" => "object",
         "properties" => %{
@@ -320,7 +343,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
           }
         }
       }
-    }
+    })
   end
 
   defp device_uid_param do
@@ -345,6 +368,12 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         fmt -> Map.put(schema, "format", fmt)
       end
 
+    schema =
+      case Keyword.get(opts, :enum) do
+        nil -> schema
+        values -> Map.put(schema, "enum", values)
+      end
+
     %{
       "name" => name,
       "in" => "query",
@@ -358,6 +387,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
     status = Keyword.get(opts, :status, "200")
     params = Keyword.get(opts, :params, [])
     body = Keyword.get(opts, :body)
+    response_schema = Keyword.get(opts, :response, "AnyObject")
     extra_responses = Keyword.get(opts, :error_responses, %{})
 
     responses =
@@ -365,7 +395,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.NcmSpec do
         %{
           status => %{
             "description" => "Success",
-            "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/AnyObject"}}}
+            "content" => %{"application/json" => %{"schema" => %{"$ref" => "#/components/schemas/#{response_schema}"}}}
           },
           "403" => %{"description" => "Forbidden"}
         },

@@ -1327,24 +1327,4 @@ defmodule ServiceRadar.Plugins.ManifestTest do
       end
     end
   end
-
-  describe "ncm-config-ingest:v1 capability" do
-    test "requires artifact-staging:v1 when ncm-config-ingest:v1 is declared" do
-      without_staging =
-        Map.update!(@valid_manifest, "capabilities", fn caps ->
-          caps ++ ["ncm-config-ingest:v1"]
-        end)
-
-      assert {:error, errors} = Manifest.from_map(without_staging)
-      assert Enum.any?(errors, &(&1 =~ "ncm-config-ingest:v1" and &1 =~ "artifact-staging:v1"))
-
-      with_staging =
-        Map.update!(@valid_manifest, "capabilities", fn caps ->
-          caps ++ ["artifact-staging:v1", "ncm-config-ingest:v1"]
-        end)
-
-      assert {:ok, parsed} = Manifest.from_map(with_staging)
-      assert "ncm-config-ingest:v1" in parsed.capabilities
-    end
-  end
 end

@@ -58,6 +58,7 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     define :create, action: :create
     define :get_by_id, action: :by_id, args: [:id]
     define :touch_verified, action: :touch_verified
+    define :mark_secrets_masked, action: :mark_secrets_masked
     define :reconcile_v2, action: :reconcile_v2
     define :latest_for_device, action: :latest_for_device, args: [:device_uid]
 
@@ -104,6 +105,11 @@ defmodule ServiceRadar.NetworkConfig.Revision do
 
     update :touch_verified do
       accept [:last_verified_at]
+    end
+
+    update :mark_secrets_masked do
+      accept []
+      change set_attribute(:secrets_masked, true)
     end
 
     update :reconcile_v2 do
@@ -183,7 +189,10 @@ defmodule ServiceRadar.NetworkConfig.Revision do
     import ServiceRadar.Policies
 
     system_bypass()
-    action_with_permission([:create, :touch_verified, :reconcile_v2], @write_check)
+    action_with_permission(
+      [:create, :touch_verified, :mark_secrets_masked, :reconcile_v2],
+      @write_check
+    )
 
     action_with_permission(
       [
