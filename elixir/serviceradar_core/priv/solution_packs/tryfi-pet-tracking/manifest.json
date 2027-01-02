@@ -43,14 +43,14 @@
   ],
   "description": "Monitors TryFi GPS dog collars, allowed geofence zones, charging bases, battery health, and lost-dog mode with a bundled interactive Mapbox and deck.gl map dashboard.",
   "files": {
-    "README.md": "d939a21e59f1be0874d87bafd849e74fc3699003397f00820ff42a1bbd0f7510",
+    "README.md": "84dc45745c315aa730882e19c321fa045c79c9369c7fd06854c6133a565492a5",
     "assets/architecture.svg": "8a7d4baf37223fae87686704a1880174cd98b3cf36cee1c5687dfdc68a4d506f",
     "checks/collar-battery-posture.json": "99fd5bfad1092ed11c8ae6b10f1186cdfab079420b1157ef2d3a1c5786f41a7b",
     "checks/geofence-posture.json": "bd3613953ace65dd2f97e4ee914c81ec6ed297ba8dd69a0305071d3a5876e334",
-    "dashboard_packages/tryfi-map/manifest.json": "424a74826902c6db039f9e1cdd93b29401bebc1b8c9e7b5e7ece39e9f700ff65",
-    "dashboard_packages/tryfi-map/renderer.js": "78ddfdf738b5e7b408e290d5928dc5f52f951674ca88ae44007ec7134fea74be",
+    "dashboard_packages/tryfi-map/manifest.json": "e0aa228c46cc8426ac5199b63f6cec8fabdc263b01d00ef4a10e3a69677250ec",
+    "dashboard_packages/tryfi-map/renderer.js": "f3b72df5b8f77b5a5bb4880b52014fce67db9f63f0648a300ed0bc465b3362ae",
     "dashboards/tryfi-pet-overview.json": "899caa40dd247a246353ea102362ee8feb1ec79493a906f2f13e40e4d8f53319",
-    "rules/collar-low-battery-alert.json": "720e600fa966ba8f604f6751d00de76e55589ab8c1b7e890e0a6df40b99ab2cd",
+    "rules/collar-low-battery-alert.json": "1afe772a46ab8e300b271b81f6b3dd82029c7fa208a2a46e9e6f001695ba109e",
     "rules/geofence-breach-alert.json": "c4e9ee72dab0bc963801077d73e0d3372d0bae7798d7e2d4ded338ea91428995",
     "rules/lost-dog-mode-alert.json": "6d88834c1d860c6a16aa21101424dae9b65f8791dc4873fe4aa59dbe3b6145fc"
   },

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,13 +37,12 @@ var (
 )
 
 type config struct {
-	ActionID             string
-	TimeoutMS            int
-	LowBatteryWarnPct    int
-	LowBatteryCritPct    int
-	StaleLocationMinutes int
-	HomeRadiusM          float64
-	AllowedZones         []allowedZone
+	ActionID          string
+	TimeoutMS         int
+	LowBatteryWarnPct int
+	LowBatteryCritPct int
+	HomeRadiusM       float64
+	AllowedZones      []allowedZone
 }
 
 func runPlugin() error {
@@ -82,39 +83,92 @@ func parseConfig(raw []byte) (config, error) {
 		return root.Get(key)
 	}
 	cfg := config{
-		ActionID:             strings.TrimSpace(inv.Get("action_id").String()),
-		TimeoutMS:            boundedInt(val("timeout_ms"), 15000, 1000, 30000),
-		LowBatteryWarnPct:    boundedInt(val("low_battery_warn_pct"), 20, 1, 99),
-		LowBatteryCritPct:    boundedInt(val("low_battery_crit_pct"), 10, 1, 99),
-		StaleLocationMinutes: boundedInt(val("stale_location_minutes"), 30, 1, 1440),
-		HomeRadiusM:          boundedFloat(val("home_radius_m"), defaultHomeRadiusM, 1, 100000),
+		ActionID:          strings.TrimSpace(inv.Get("action_id").String()),
+		TimeoutMS:         boundedInt(val("timeout_ms"), 15000, 1000, 30000),
+		LowBatteryWarnPct: boundedInt(val("low_battery_warn_pct"), 20, 1, 99),
+		LowBatteryCritPct: boundedInt(val("low_battery_crit_pct"), 10, 1, 99),
+		HomeRadiusM:       boundedFloat(val("home_radius_m"), defaultHomeRadiusM, minZoneRadiusM, maxZoneRadiusM),
 	}
 	if cfg.LowBatteryCritPct > cfg.LowBatteryWarnPct {
 		cfg.LowBatteryCritPct = cfg.LowBatteryWarnPct
 	}
-	for _, z := range val("allowed_zones").Array() {
-		zone := allowedZone{
-			ID:                 strings.TrimSpace(z.Get("id").String()),
-			Name:               strings.TrimSpace(z.Get("name").String()),
-			ErrorRadiusBufferM: boundedFloat(z.Get("error_radius_buffer_m"), 0, 0, maxErrorRadiusBufferM),
+	zonesField := val("allowed_zones")
+	if zonesField.Exists() && zonesField.Type != gjson.Null {
+		if !zonesField.IsArray() {
+			return config{}, errors.New("tryfi_config_invalid_zone")
 		}
-		for _, pid := range z.Get("pet_ids").Array() {
+		for _, z := range zonesField.Array() {
+			zone, err := parseAllowedZone(z)
+			if err != nil {
+				return config{}, err
+			}
+			cfg.AllowedZones = append(cfg.AllowedZones, zone)
+		}
+	}
+	return cfg, nil
+}
+
+func parseAllowedZone(z gjson.Result) (allowedZone, error) {
+	if !z.IsObject() {
+		return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+	}
+	zone := allowedZone{
+		ID:   strings.TrimSpace(z.Get("id").String()),
+		Name: strings.TrimSpace(z.Get("name").String()),
+	}
+	if bufField := z.Get("error_radius_buffer_m"); bufField.Exists() && bufField.Type != gjson.Null {
+		if bufField.Type != gjson.Number {
+			return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+		}
+		buf := bufField.Float()
+		if math.IsNaN(buf) || math.IsInf(buf, 0) || buf < 0 || buf > maxErrorRadiusBufferM {
+			return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+		}
+		zone.ErrorRadiusBufferM = buf
+	}
+	if pids := z.Get("pet_ids"); pids.Exists() && pids.Type != gjson.Null {
+		if !pids.IsArray() {
+			return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+		}
+		for _, pid := range pids.Array() {
 			if id := strings.TrimSpace(pid.String()); id != "" {
 				zone.PetIDs = append(zone.PetIDs, id)
 			}
 		}
-		if cLat, cLon, rad := z.Get("center_lat"), z.Get("center_lon"), z.Get("radius_m"); cLat.Type == gjson.Number && cLon.Type == gjson.Number && rad.Type == gjson.Number {
-			zone.HasCircle, zone.CenterLat, zone.CenterLon, zone.RadiusM = true, cLat.Float(), cLon.Float(), rad.Float()
-		}
-		for _, pt := range z.Get("polygon").Array() {
-			coords := pt.Array()
-			if len(coords) == 2 && coords[0].Type == gjson.Number && coords[1].Type == gjson.Number {
-				zone.Polygon = append(zone.Polygon, [2]float64{coords[0].Float(), coords[1].Float()})
-			}
-		}
-		cfg.AllowedZones = append(cfg.AllowedZones, zone)
 	}
-	return cfg, nil
+	cLat, cLon, rad := z.Get("center_lat"), z.Get("center_lon"), z.Get("radius_m")
+	hasAnyCircle := (cLat.Exists() && cLat.Type != gjson.Null) ||
+		(cLon.Exists() && cLon.Type != gjson.Null) ||
+		(rad.Exists() && rad.Type != gjson.Null)
+	polyField := z.Get("polygon")
+	hasPoly := polyField.Exists() && polyField.Type != gjson.Null
+	if hasAnyCircle == hasPoly {
+		return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+	}
+	if hasAnyCircle {
+		if cLat.Type != gjson.Number || cLon.Type != gjson.Number || rad.Type != gjson.Number {
+			return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+		}
+		zone.HasCircle, zone.CenterLat, zone.CenterLon, zone.RadiusM = true, cLat.Float(), cLon.Float(), rad.Float()
+	} else {
+		if !polyField.IsArray() {
+			return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+		}
+		for _, pt := range polyField.Array() {
+			if !pt.IsArray() {
+				return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+			}
+			coords := pt.Array()
+			if len(coords) != 2 || coords[0].Type != gjson.Number || coords[1].Type != gjson.Number {
+				return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+			}
+			zone.Polygon = append(zone.Polygon, [2]float64{coords[0].Float(), coords[1].Float()})
+		}
+	}
+	if !validZone(zone) {
+		return allowedZone{}, errors.New("tryfi_config_invalid_zone")
+	}
+	return zone, nil
 }
 
 func execute(cfg config, doer httpDoer, now time.Time, emit func(string, []sdk.TelemetryRecord) error) *sdk.Result {
@@ -137,7 +191,7 @@ func execute(cfg config, doer httpDoer, now time.Time, emit func(string, []sdk.T
 		var records []sdk.TelemetryRecord
 		if len(metrics) > 0 {
 			records = append(records, sdk.NewServiceRadarMetricTelemetryRecordFromBatch(
-				"tryfi-metrics-"+hh.ID+"-"+strconv.FormatInt(now.Unix(), 10),
+				deterministicUUIDv7(now, "tryfi:metrics:"+hh.ID+":"+strconv.FormatInt(now.UnixNano(), 10)),
 				sdk.MetricBatch{
 					Resource:                 sdk.MetricResource{ServiceName: metricServiceName, ServiceType: metricServiceType},
 					IngestIdentity:           sdk.MetricIngestIdentity{Source: metricSource, ProducerID: pluginID, ProducerKind: "wasm_plugin"},
@@ -182,11 +236,16 @@ func buildHouseholdTelemetry(hh householdSnapshot, cfg config, now time.Time) ([
 	var events []sdk.TelemetryRecord
 	activeKeys := []string{}
 	breaches := 0
+	scopeComplete := !hh.Incomplete
 	nowNS := uint64(now.UnixNano())
 
 	for _, pet := range hh.Pets {
 		gf := evaluateGeofence(pet, hh.Bases, cfg.AllowedZones, cfg.HomeRadiusM)
-		lostMode := strings.EqualFold(pet.OperationMode, "LOST_DOG")
+		hasMode := pet.OperationMode != ""
+		lostMode := hasMode && strings.EqualFold(pet.OperationMode, "LOST_DOG")
+		if !gf.Evaluated || !hasMode || pet.BatteryPercent == nil {
+			scopeComplete = false
+		}
 		pointNS := nowNS
 		if !pet.LastReportAt.IsZero() {
 			pointNS = uint64(pet.LastReportAt.UnixNano())
@@ -209,22 +268,38 @@ func buildHouseholdTelemetry(hh householdSnapshot, cfg config, now time.Time) ([
 				Points: []sdk.MetricPoint{{Value: val, ObservedAtUnixNano: pointNS, Attributes: attrs}},
 			})
 		}
-		add("tryfi.pet.in_allowed_zone", "1", boolFloat(gf.InAllowedZone))
-		add("tryfi.pet.distance_outside_zone_m", "m", gf.DistanceOutsideM)
+		if gf.Evaluated {
+			add("tryfi.pet.in_allowed_zone", "1", boolFloat(gf.InAllowedZone))
+			add("tryfi.pet.distance_outside_zone_m", "m", gf.DistanceOutsideM)
+		}
 		if pet.HasLocation {
 			add("tryfi.pet.latitude", "deg", pet.Latitude)
 			add("tryfi.pet.longitude", "deg", pet.Longitude)
-			add("tryfi.pet.error_radius_m", "m", pet.ErrorRadiusM)
+			if pet.ErrorRadiusM != nil {
+				add("tryfi.pet.error_radius_m", "m", *pet.ErrorRadiusM)
+			}
 		}
-		add("tryfi.pet.battery_percent", "%", pet.BatteryPercent)
+		if pet.BatteryPercent != nil {
+			add("tryfi.pet.battery_percent", "%", *pet.BatteryPercent)
+		}
 		if pet.SignalStrengthPercent != nil {
 			add("tryfi.pet.signal_strength_percent", "%", *pet.SignalStrengthPercent)
 		}
-		add("tryfi.pet.daily_steps", "1", pet.DailySteps)
-		add("tryfi.pet.daily_distance_m", "m", pet.DailyDistanceM)
-		add("tryfi.pet.sleep_seconds", "s", pet.SleepSeconds)
-		add("tryfi.pet.nap_seconds", "s", pet.NapSeconds)
-		add("tryfi.pet.lost_mode", "1", boolFloat(lostMode))
+		if pet.DailySteps != nil {
+			add("tryfi.pet.daily_steps", "1", *pet.DailySteps)
+		}
+		if pet.DailyDistanceM != nil {
+			add("tryfi.pet.daily_distance_m", "m", *pet.DailyDistanceM)
+		}
+		if pet.SleepSeconds != nil {
+			add("tryfi.pet.sleep_seconds", "s", *pet.SleepSeconds)
+		}
+		if pet.NapSeconds != nil {
+			add("tryfi.pet.nap_seconds", "s", *pet.NapSeconds)
+		}
+		if hasMode {
+			add("tryfi.pet.lost_mode", "1", boolFloat(lostMode))
+		}
 		if !pet.LastReportAt.IsZero() {
 			add("tryfi.pet.location_age_seconds", "s", max(0, now.Sub(pet.LastReportAt).Seconds()))
 		}
@@ -233,7 +308,7 @@ func buildHouseholdTelemetry(hh householdSnapshot, cfg config, now time.Time) ([
 		if !pet.LastReportAt.IsZero() {
 			eventTime = pet.LastReportAt
 		}
-		if gf.HasZones && !gf.InAllowedZone {
+		if gf.Evaluated && !gf.InAllowedZone {
 			breaches++
 			key := "tryfi:" + pet.ID + ":geofence"
 			activeKeys = append(activeKeys, key)
@@ -247,20 +322,23 @@ func buildHouseholdTelemetry(hh householdSnapshot, cfg config, now time.Time) ([
 			events = append(events, newAlertEvent(ref, scope, key, "lost_mode", "critical", sdk.SeverityCritical, hh.ID, pet, eventTime,
 				fmt.Sprintf("Pet %s collar is in LOST_DOG mode", pet.Name), nil))
 		}
-		if pet.BatteryPercent <= float64(cfg.LowBatteryWarnPct) {
+		if pet.BatteryPercent != nil && *pet.BatteryPercent <= float64(cfg.LowBatteryWarnPct) {
 			level, sev := "warning", sdk.SeverityWarning
-			if pet.BatteryPercent <= float64(cfg.LowBatteryCritPct) {
+			if *pet.BatteryPercent <= float64(cfg.LowBatteryCritPct) {
 				level, sev = "critical", sdk.SeverityCritical
 			}
 			key := "tryfi:" + pet.ID + ":low_battery"
 			activeKeys = append(activeKeys, key)
 			events = append(events, newAlertEvent(ref, scope, key, "low_battery", level, sev, hh.ID, pet, eventTime,
-				fmt.Sprintf("Pet %s collar battery is at %.0f%%", pet.Name, pet.BatteryPercent),
-				map[string]any{"battery_percent": pet.BatteryPercent}))
+				fmt.Sprintf("Pet %s collar battery is at %.0f%%", pet.Name, *pet.BatteryPercent),
+				map[string]any{"battery_percent": *pet.BatteryPercent}))
 		}
 	}
 
 	for _, base := range hh.Bases {
+		if base.Online == nil {
+			continue
+		}
 		attrs := []sdk.MetricStringMapEntry{{Key: "base_id", Value: base.ID}, {Key: "base_name", Value: base.Name}, {Key: "household_id", Value: hh.ID}}
 		if base.HasPosition {
 			attrs = append(attrs,
@@ -274,20 +352,24 @@ func buildHouseholdTelemetry(hh householdSnapshot, cfg config, now time.Time) ([
 		}
 		metrics = append(metrics, sdk.Metric{
 			Name: "tryfi.base.online", Kind: sdk.MetricKindGauge, Unit: "1",
-			Points: []sdk.MetricPoint{{Value: boolFloat(base.Online), ObservedAtUnixNano: ptNS, Attributes: attrs}},
+			Points: []sdk.MetricPoint{{Value: boolFloat(*base.Online), ObservedAtUnixNano: ptNS, Attributes: attrs}},
 		})
 	}
 
-	sort.Strings(activeKeys)
-	marker := sdk.NewOCSFEventLogActivity("TryFi condition scope snapshot", sdk.SeverityInfo)
-	marker.Time, marker.LogProvider, marker.LogName = now, pluginID, scopeMarkerLogName
-	marker.Unmapped = map[string]any{"condition_scope_complete": scope, "active_condition_keys": activeKeys, "household_id": hh.ID, "source_instance": hh.ID}
-	events = append(events, sdk.NewOCSFTelemetryRecord(marker).WithSignalSchemaRef(ref))
+	if scopeComplete {
+		sort.Strings(activeKeys)
+		marker := sdk.NewOCSFEventLogActivity("TryFi condition scope snapshot", sdk.SeverityInfo)
+		marker.ID = deterministicUUIDv7(now, "tryfi:scope_complete:"+scope+":"+strings.Join(activeKeys, ",")+":"+strconv.FormatInt(now.UnixNano(), 10))
+		marker.Time, marker.LogProvider, marker.LogName = now, pluginID, scopeMarkerLogName
+		marker.Unmapped = map[string]any{"condition_scope_complete": scope, "active_condition_keys": activeKeys, "household_id": hh.ID, "source_instance": hh.ID}
+		events = append(events, sdk.NewOCSFTelemetryRecord(marker).WithSignalSchemaRef(ref))
+	}
 	return metrics, events, breaches
 }
 
 func newAlertEvent(ref sdk.SignalSchemaRef, scope, key, alert, level string, sev sdk.Severity, hhID string, pet petSnapshot, at time.Time, msg string, extra map[string]any) sdk.TelemetryRecord {
 	ev := sdk.NewOCSFEventLogActivity(msg, sev)
+	ev.ID = deterministicUUIDv7(at, "tryfi:event:"+scope+":"+key+":"+alert+":"+level+":"+strconv.FormatInt(at.UnixNano(), 10))
 	ev.Time, ev.LogProvider, ev.LogName = at, pluginID, alertLogName
 	ev.Device = map[string]any{"uid": "tryfi:pet:" + pet.ID, "type": "pet_collar", "name": pet.Name}
 	unmapped := map[string]any{"condition_key": key, "condition_scope": scope, "level": level, "alert": alert, "pet_id": pet.ID, "pet_name": pet.Name, "household_id": hhID, "source_instance": hhID}
@@ -299,6 +381,37 @@ func newAlertEvent(ref sdk.SignalSchemaRef, scope, key, alert, level string, sev
 	}
 	ev.Unmapped = unmapped
 	return sdk.NewOCSFTelemetryRecord(ev).WithSignalSchemaRef(ref)
+}
+
+func deterministicUUIDv7(at time.Time, seed string) string {
+	var tsMS uint64
+	if ms := at.UTC().UnixMilli(); ms > 0 {
+		tsMS = uint64(ms)
+	}
+	sum := sha256.Sum256([]byte(seed))
+	var b [16]byte
+	b[0] = byte(tsMS >> 40)
+	b[1] = byte(tsMS >> 32)
+	b[2] = byte(tsMS >> 24)
+	b[3] = byte(tsMS >> 16)
+	b[4] = byte(tsMS >> 8)
+	b[5] = byte(tsMS)
+	copy(b[6:16], sum[:10])
+	b[6] = (b[6] & 0x0f) | 0x70
+	b[8] = (b[8] & 0x3f) | 0x80
+	const hexDigits = "0123456789abcdef"
+	var out [36]byte
+	o := 0
+	for i, v := range b {
+		if i == 4 || i == 6 || i == 8 || i == 10 {
+			out[o] = '-'
+			o++
+		}
+		out[o] = hexDigits[v>>4]
+		out[o+1] = hexDigits[v&0x0f]
+		o += 2
+	}
+	return string(out[:])
 }
 
 func alertSignalSchemaRef() sdk.SignalSchemaRef {

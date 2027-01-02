@@ -36,8 +36,8 @@ geofence zones.
 - `tryfi_lost_dog_mode` (enabled, critical) -- Matches `tryfi.alert` events with
   `alert=lost_mode` and `level=critical`; recovers on `level=ok`.
 - `tryfi_collar_low_battery` (paused, warning) -- Matches
-  `tryfi-collar-battery-posture` transitions to `degraded`; recovers on
-  `healthy`.
+  `tryfi-collar-battery-posture` transitions to `degraded` or `down`; recovers
+  on `healthy`.
 
 ## Dashboards
 

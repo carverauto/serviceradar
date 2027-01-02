@@ -8,6 +8,8 @@ import (
 const (
 	earthRadiusMeters     = 6371000.0
 	maxErrorRadiusBufferM = 500.0
+	minZoneRadiusM        = 1.0
+	maxZoneRadiusM        = 100000.0
 	defaultHomeRadiusM    = 100.0
 )
 
@@ -23,7 +25,7 @@ type allowedZone struct {
 }
 
 type geofenceResult struct {
-	HasZones         bool
+	Evaluated        bool
 	InAllowedZone    bool
 	DistanceOutsideM float64
 	ZoneName         string
@@ -32,6 +34,31 @@ type geofenceResult struct {
 func validCoord(lat, lon float64) bool {
 	return !math.IsNaN(lat) && !math.IsNaN(lon) && !math.IsInf(lat, 0) && !math.IsInf(lon, 0) &&
 		lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
+func validZone(z allowedZone) bool {
+	if math.IsNaN(z.ErrorRadiusBufferM) || math.IsInf(z.ErrorRadiusBufferM, 0) ||
+		z.ErrorRadiusBufferM < 0 || z.ErrorRadiusBufferM > maxErrorRadiusBufferM {
+		return false
+	}
+	hasPoly := len(z.Polygon) > 0
+	if z.HasCircle == hasPoly {
+		return false
+	}
+	if z.HasCircle {
+		return validCoord(z.CenterLat, z.CenterLon) &&
+			!math.IsNaN(z.RadiusM) && !math.IsInf(z.RadiusM, 0) &&
+			z.RadiusM >= minZoneRadiusM && z.RadiusM <= maxZoneRadiusM
+	}
+	if len(z.Polygon) < 3 {
+		return false
+	}
+	for _, pt := range z.Polygon {
+		if !validCoord(pt[1], pt[0]) {
+			return false
+		}
+	}
+	return true
 }
 
 func haversineMeters(lat1, lon1, lat2, lon2 float64) float64 {
@@ -102,7 +129,7 @@ func zoneErrorBuffer(errorRadiusM, zoneBufferM float64) float64 {
 
 func evaluateGeofence(pet petSnapshot, bases []baseSnapshot, zones []allowedZone, homeRadiusM float64) geofenceResult {
 	if !pet.HasLocation || !validCoord(pet.Latitude, pet.Longitude) {
-		return geofenceResult{HasZones: false, InAllowedZone: true}
+		return geofenceResult{}
 	}
 	if homeRadiusM <= 0 {
 		homeRadiusM = defaultHomeRadiusM
@@ -110,7 +137,7 @@ func evaluateGeofence(pet petSnapshot, bases []baseSnapshot, zones []allowedZone
 
 	var applicable []allowedZone
 	for _, z := range zones {
-		if zoneAppliesToPet(z, pet.ID) && ((z.HasCircle && z.RadiusM > 0 && validCoord(z.CenterLat, z.CenterLon)) || len(z.Polygon) >= 3) {
+		if zoneAppliesToPet(z, pet.ID) && validZone(z) {
 			applicable = append(applicable, z)
 		}
 	}
@@ -127,31 +154,35 @@ func evaluateGeofence(pet petSnapshot, bases []baseSnapshot, zones []allowedZone
 		}
 	}
 	if len(applicable) == 0 {
-		return geofenceResult{HasZones: false, InAllowedZone: true}
+		return geofenceResult{}
 	}
 
+	var errRadius float64
+	if pet.ErrorRadiusM != nil {
+		errRadius = *pet.ErrorRadiusM
+	}
 	minOutside, nearest := math.MaxFloat64, ""
 	for _, z := range applicable {
-		buf := zoneErrorBuffer(pet.ErrorRadiusM, z.ErrorRadiusBufferM)
+		buf := zoneErrorBuffer(errRadius, z.ErrorRadiusBufferM)
 		name := strings.TrimSpace(z.Name)
 		if name == "" {
 			name = strings.TrimSpace(z.ID)
 		}
 		var outside float64
-		if z.HasCircle && z.RadiusM > 0 && validCoord(z.CenterLat, z.CenterLon) {
+		if z.HasCircle {
 			outside = haversineMeters(pet.Latitude, pet.Longitude, z.CenterLat, z.CenterLon) - z.RadiusM - buf
 		} else {
 			if pointInPolygon(pet.Longitude, pet.Latitude, z.Polygon) {
-				return geofenceResult{HasZones: true, InAllowedZone: true, ZoneName: name}
+				return geofenceResult{Evaluated: true, InAllowedZone: true, ZoneName: name}
 			}
 			outside = minPointToPolygonMeters(pet.Longitude, pet.Latitude, z.Polygon) - buf
 		}
 		if outside <= 0 {
-			return geofenceResult{HasZones: true, InAllowedZone: true, ZoneName: name}
+			return geofenceResult{Evaluated: true, InAllowedZone: true, ZoneName: name}
 		}
 		if outside < minOutside {
 			minOutside, nearest = outside, name
 		}
 	}
-	return geofenceResult{HasZones: true, InAllowedZone: false, DistanceOutsideM: minOutside, ZoneName: nearest}
+	return geofenceResult{Evaluated: true, InAllowedZone: false, DistanceOutsideM: minOutside, ZoneName: nearest}
 }

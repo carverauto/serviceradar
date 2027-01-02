@@ -196,12 +196,16 @@ go_test(
     ],
     data = [
         ":tryfi_wasm",
+        "//go/cmd/wasm-plugins/tryfi:plugin.yaml",
     ],
     deps = [
+        "//proto/metric/v1:metricpb",
         "@com_github_tetratelabs_wazero//:wazero",
         "@com_github_tetratelabs_wazero//api",
         "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_bazel_rules_go//go/runfiles",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 

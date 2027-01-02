@@ -14,20 +14,20 @@ const DEFAULT_CENTER_LON = -122.4194
 const DEFAULT_ZOOM = 15
 const DEFAULT_LOW_BATTERY_PCT = 20
 const EARTH_RADIUS_M = 6371000
+const MIN_ZONE_RADIUS_M = 1
+const MAX_ZONE_RADIUS_M = 100000
 const CIRCLE_SEGMENTS = 48
 
-function getRowAttrs(row) {
+function getRowTags(row) {
   if (!row || typeof row !== "object") return {}
   if (row.tags && typeof row.tags === "object") return row.tags
-  if (row.attributes && typeof row.attributes === "object") return row.attributes
-  if (row.metadata && typeof row.metadata === "object") return row.metadata
   return {}
 }
 
 function pickField(row, key, fallback) {
   if (row && row[key] !== undefined && row[key] !== null && row[key] !== "") return row[key]
-  const attrs = getRowAttrs(row)
-  if (attrs[key] !== undefined && attrs[key] !== null && attrs[key] !== "") return attrs[key]
+  const tags = getRowTags(row)
+  if (tags[key] !== undefined && tags[key] !== null && tags[key] !== "") return tags[key]
   return fallback
 }
 
@@ -37,15 +37,14 @@ function toFiniteNumber(value) {
   return Number.isFinite(num) ? num : null
 }
 
-function parseBooleanFlag(value, defaultValue) {
-  if (value === undefined || value === null || value === "") return defaultValue
-  if (typeof value === "boolean") return value
-  const num = Number(value)
-  if (Number.isFinite(num)) return num > 0
-  const text = String(value).trim().toLowerCase()
-  if (text === "true" || text === "yes" || text === "ok") return true
-  if (text === "false" || text === "no") return false
-  return defaultValue
+function isValidCoord(lat, lon) {
+  return lat !== null && lon !== null && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
+function parseGaugeFlag(value, defaultValue) {
+  const num = toFiniteNumber(value)
+  if (num === null) return defaultValue
+  return num > 0
 }
 
 function parseTimestampMs(value) {
@@ -79,35 +78,46 @@ function normalizeZone(raw, index) {
   const name = String(raw.name || id)
   const petIds = Array.isArray(raw.pet_ids) ? raw.pet_ids.map((item) => String(item)) : null
 
-  if (Array.isArray(raw.polygon) && raw.polygon.length >= 3) {
-    const ring = raw.polygon
-      .map((pt) => (Array.isArray(pt) && pt.length >= 2 ? [toFiniteNumber(pt[0]), toFiniteNumber(pt[1])] : null))
-      .filter((pt) => pt && pt[0] !== null && pt[1] !== null)
-    if (ring.length >= 3) {
-      const first = ring[0]
-      const last = ring[ring.length - 1]
-      if (first[0] !== last[0] || first[1] !== last[1]) {
-        ring.push([first[0], first[1]])
-      }
-      return {id, name, petIds, ring, kind: "polygon"}
+  const hasAnyCircle =
+    (raw.center_lat !== undefined && raw.center_lat !== null) ||
+    (raw.center_lon !== undefined && raw.center_lon !== null) ||
+    (raw.radius_m !== undefined && raw.radius_m !== null)
+  const hasPoly = raw.polygon !== undefined && raw.polygon !== null
+
+  if (hasAnyCircle === hasPoly) return null
+
+  if (hasPoly) {
+    if (!Array.isArray(raw.polygon) || raw.polygon.length < 3) return null
+    const ring = []
+    for (const pt of raw.polygon) {
+      if (!Array.isArray(pt) || pt.length !== 2) return null
+      const lon = toFiniteNumber(pt[0])
+      const lat = toFiniteNumber(pt[1])
+      if (!isValidCoord(lat, lon)) return null
+      ring.push([lon, lat])
     }
+    const first = ring[0]
+    const last = ring[ring.length - 1]
+    if (first[0] !== last[0] || first[1] !== last[1]) {
+      ring.push([first[0], first[1]])
+    }
+    return {id, name, petIds, ring, kind: "polygon"}
   }
 
   const centerLat = toFiniteNumber(raw.center_lat)
   const centerLon = toFiniteNumber(raw.center_lon)
   const radiusM = toFiniteNumber(raw.radius_m)
-  if (centerLat !== null && centerLon !== null && radiusM !== null && radiusM > 0) {
-    return {
-      id,
-      name,
-      petIds,
-      ring: circleToPolygon(centerLat, centerLon, radiusM),
-      kind: "circle",
-      radiusM,
-    }
+  if (!isValidCoord(centerLat, centerLon) || radiusM === null || radiusM < MIN_ZONE_RADIUS_M || radiusM > MAX_ZONE_RADIUS_M) {
+    return null
   }
-
-  return null
+  return {
+    id,
+    name,
+    petIds,
+    ring: circleToPolygon(centerLat, centerLon, radiusM),
+    kind: "circle",
+    radiusM,
+  }
 }
 
 function parseAllowedZones(raw) {
@@ -125,38 +135,57 @@ function parseAllowedZones(raw) {
   return list.map(normalizeZone).filter(Boolean)
 }
 
-function buildLatestMetricMap(rows, keyName) {
-  const map = new Map()
+function buildMetricIndex(rows, keyName) {
+  const latest = new Map()
+  const byObservation = new Map()
   for (const row of rows) {
-    const id = pickField(row, keyName, null)
-    if (!id) continue
-    const key = String(id)
+    const rawId = pickField(row, keyName, null)
+    if (rawId === null) continue
+    const key = String(rawId).trim()
+    if (!key) continue
     const ts = parseTimestampMs(row.timestamp)
     const val = toFiniteNumber(row.value)
     if (val === null) continue
-    const prev = map.get(key)
+    const obsKey = `${key}\u0000${ts}`
+    if (!byObservation.has(obsKey)) {
+      byObservation.set(obsKey, val)
+    }
+    const prev = latest.get(key)
     if (!prev || ts >= prev.ts) {
-      map.set(key, {value: val, ts})
+      latest.set(key, {value: val, ts})
     }
   }
-  return map
+  return {latest, byObservation}
 }
 
-function buildPetData(locationRows, batteryRows, stepRows, lowBatteryPct) {
-  const batteryByPet = buildLatestMetricMap(batteryRows, "pet_id")
-  const stepsByPet = buildLatestMetricMap(stepRows, "pet_id")
+function lookupMetric(index, id, ts) {
+  const exact = index.byObservation.get(`${id}\u0000${ts}`)
+  if (exact !== undefined) return exact
+  const latest = index.latest.get(id)
+  return latest ? latest.value : null
+}
+
+function buildPetData(locationRows, batteryRows, stepRows, lostModeRows, distanceRows, errorRadiusRows, lowBatteryPct) {
+  const batteryIndex = buildMetricIndex(batteryRows, "pet_id")
+  const stepsIndex = buildMetricIndex(stepRows, "pet_id")
+  const lostModeIndex = buildMetricIndex(lostModeRows, "pet_id")
+  const distanceIndex = buildMetricIndex(distanceRows, "pet_id")
+  const errorRadiusIndex = buildMetricIndex(errorRadiusRows, "pet_id")
   const grouped = new Map()
 
   for (const row of locationRows) {
-    const petId = String(pickField(row, "pet_id", pickField(row, "pet_name", "unknown-pet")))
+    const rawPetId = pickField(row, "pet_id", null)
+    if (rawPetId === null) continue
+    const petId = String(rawPetId).trim()
+    if (!petId) continue
     const lat = toFiniteNumber(pickField(row, "latitude", null))
     const lon = toFiniteNumber(pickField(row, "longitude", null))
-    if (lat === null || lon === null) continue
+    if (!isValidCoord(lat, lon)) continue
     const ts = parseTimestampMs(row.timestamp)
-    const inAllowed = parseBooleanFlag(row.value, true)
-    const lostMode = parseBooleanFlag(pickField(row, "lost_mode", 0), false)
-    const distanceOutside = toFiniteNumber(pickField(row, "distance_outside_zone_m", 0)) || 0
-    const errorRadius = toFiniteNumber(pickField(row, "error_radius_m", null))
+    const inAllowed = parseGaugeFlag(row.value, true)
+    const lostVal = lookupMetric(lostModeIndex, petId, ts)
+    const distVal = lookupMetric(distanceIndex, petId, ts)
+    const errorRadiusVal = lookupMetric(errorRadiusIndex, petId, ts)
 
     const point = {
       pet_id: petId,
@@ -167,9 +196,9 @@ function buildPetData(locationRows, batteryRows, stepRows, lowBatteryPct) {
       activity_type: String(pickField(row, "activity_type", "UNKNOWN")),
       connection_type: String(pickField(row, "connection_type", "UNKNOWN")),
       in_allowed_zone: inAllowed,
-      lost_mode: lostMode,
-      distance_outside_zone_m: distanceOutside,
-      error_radius_m: errorRadius,
+      lost_mode: lostVal !== null && lostVal > 0,
+      distance_outside_zone_m: distVal !== null && distVal > 0 ? distVal : 0,
+      error_radius_m: errorRadiusVal,
       latitude: lat,
       longitude: lon,
       timestamp: row.timestamp || "",
@@ -186,8 +215,8 @@ function buildPetData(locationRows, batteryRows, stepRows, lowBatteryPct) {
   for (const [petId, points] of grouped.entries()) {
     points.sort((a, b) => a.ts - b.ts)
     const latest = points[points.length - 1]
-    const battery = batteryByPet.has(petId) ? batteryByPet.get(petId).value : null
-    const steps = stepsByPet.has(petId) ? stepsByPet.get(petId).value : null
+    const battery = lookupMetric(batteryIndex, petId, latest.ts)
+    const steps = lookupMetric(stepsIndex, petId, latest.ts)
     const lowBattery = battery !== null && battery <= lowBatteryPct
 
     let status = "ok"
@@ -226,10 +255,13 @@ function buildPetData(locationRows, batteryRows, stepRows, lowBatteryPct) {
 function buildBases(baseRows) {
   const byId = new Map()
   for (const row of baseRows) {
-    const baseId = String(pickField(row, "base_id", pickField(row, "base_name", "base")))
+    const rawBaseId = pickField(row, "base_id", null)
+    if (rawBaseId === null) continue
+    const baseId = String(rawBaseId).trim()
+    if (!baseId) continue
     const lat = toFiniteNumber(pickField(row, "latitude", null))
     const lon = toFiniteNumber(pickField(row, "longitude", null))
-    if (lat === null || lon === null) continue
+    if (!isValidCoord(lat, lon)) continue
     const ts = parseTimestampMs(row.timestamp)
     const prev = byId.get(baseId)
     if (!prev || ts >= prev.ts) {
@@ -237,7 +269,7 @@ function buildBases(baseRows) {
         base_id: baseId,
         base_name: String(pickField(row, "base_name", baseId)),
         household_id: String(pickField(row, "household_id", "")),
-        online: parseBooleanFlag(row.value, false),
+        online: parseGaugeFlag(row.value, false),
         latitude: lat,
         longitude: lon,
         timestamp: row.timestamp || "",
@@ -287,6 +319,9 @@ function TryFiPetMapDashboard() {
   const locationRows = useFrameRows("pet_locations", {decode: "auto"})
   const batteryRows = useFrameRows("pet_battery", {decode: "auto"})
   const stepRows = useFrameRows("pet_steps", {decode: "auto"})
+  const lostModeRows = useFrameRows("pet_lost_mode", {decode: "auto"})
+  const distanceRows = useFrameRows("pet_distance_outside", {decode: "auto"})
+  const errorRadiusRows = useFrameRows("pet_error_radius", {decode: "auto"})
   const baseRows = useFrameRows("base_stations", {decode: "auto"})
   const settings = useDashboardSettings() || {}
   const mapbox = useDashboardMapbox() || {}
@@ -303,11 +338,21 @@ function TryFiPetMapDashboard() {
   const allowedZones = useMemo(() => parseAllowedZones(settings.allowed_zones), [settings.allowed_zones])
 
   const {pets, trails} = useMemo(
-    () => buildPetData(locationRows, batteryRows, stepRows, lowBatteryPct),
-    [locationRows, batteryRows, stepRows, lowBatteryPct],
+    () => buildPetData(locationRows, batteryRows, stepRows, lostModeRows, distanceRows, errorRadiusRows, lowBatteryPct),
+    [locationRows, batteryRows, stepRows, lostModeRows, distanceRows, errorRadiusRows, lowBatteryPct],
   )
 
   const bases = useMemo(() => buildBases(baseRows), [baseRows])
+
+  const selectedEntity = useMemo(() => {
+    if (!selected) return null
+    if (selected.kind === "base") {
+      const base = bases.find((b) => b.base_id === selected.id)
+      return base ? {kind: "base", item: base} : null
+    }
+    const pet = pets.find((p) => p.pet_id === selected.id)
+    return pet ? {kind: "pet", item: pet} : null
+  }, [selected, pets, bases])
 
   const breachedPets = useMemo(
     () => pets.filter((pet) => pet.status === "breach" || pet.status === "lost"),
@@ -350,13 +395,13 @@ function TryFiPetMapDashboard() {
   const onPetClick = useCallback((info) => {
     const pet = info?.object
     if (!pet) return
-    setSelected({kind: "pet", item: pet})
+    setSelected({kind: "pet", id: pet.pet_id})
   }, [])
 
   const onBaseClick = useCallback((info) => {
     const base = info?.object
     if (!base) return
-    setSelected({kind: "base", item: base})
+    setSelected({kind: "base", id: base.base_id})
   }, [])
 
   useDeckLayers(handle, {
@@ -434,13 +479,14 @@ function TryFiPetMapDashboard() {
   })
 
   useEffect(() => {
-    if (!selected) {
+    if (!selectedEntity) {
       popup.close()
+      if (selected) setSelected(null)
       return
     }
 
-    if (selected.kind === "base") {
-      const base = selected.item
+    if (selectedEntity.kind === "base") {
+      const base = selectedEntity.item
       popup.open({
         coordinates: [base.longitude, base.latitude],
         content: (
@@ -458,7 +504,7 @@ function TryFiPetMapDashboard() {
       return
     }
 
-    const pet = selected.item
+    const pet = selectedEntity.item
     const badge = lightStatusMeta(pet.status)
     popup.open({
       coordinates: [pet.longitude, pet.latitude],
@@ -491,6 +537,11 @@ function TryFiPetMapDashboard() {
               Outside zone by {Math.round(pet.distance_outside_zone_m)} m
             </div>
           ) : null}
+          {pet.error_radius_m !== null ? (
+            <div style={{marginTop: 4, color: "#475569"}}>
+              GPS accuracy: +/-{Math.round(pet.error_radius_m)} m
+            </div>
+          ) : null}
           <div style={{marginTop: 4, color: "#334155"}}>
             Area: {pet.area_name} ({pet.zone_name})
           </div>
@@ -500,10 +551,10 @@ function TryFiPetMapDashboard() {
         </div>
       ),
     })
-  }, [selected, popup])
+  }, [selected, selectedEntity, popup])
 
   const focusPet = useCallback((pet) => {
-    setSelected({kind: "pet", item: pet})
+    setSelected({kind: "pet", id: pet.pet_id})
     handle.flyTo({center: [pet.longitude, pet.latitude], zoom: Math.max(defaultZoom, 15)})
   }, [handle, defaultZoom])
 
@@ -633,7 +684,7 @@ function TryFiPetMapDashboard() {
           ) : null}
           {pets.map((pet) => {
             const badge = dark ? statusMeta(pet.status) : lightStatusMeta(pet.status)
-            const isSelected = selected?.kind === "pet" && selected?.item?.pet_id === pet.pet_id
+            const isSelected = selected?.kind === "pet" && selected.id === pet.pet_id
             return (
               <button
                 key={pet.pet_id}

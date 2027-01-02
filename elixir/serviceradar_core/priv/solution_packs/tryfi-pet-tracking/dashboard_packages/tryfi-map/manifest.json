@@ -35,6 +35,27 @@
       "required": false
     },
     {
+      "id": "pet_lost_mode",
+      "query": "in:timeseries_metrics metric_name:\"tryfi.pet.lost_mode\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "limit": 200,
+      "required": false
+    },
+    {
+      "id": "pet_distance_outside",
+      "query": "in:timeseries_metrics metric_name:\"tryfi.pet.distance_outside_zone_m\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "limit": 200,
+      "required": false
+    },
+    {
+      "id": "pet_error_radius",
+      "query": "in:timeseries_metrics metric_name:\"tryfi.pet.error_radius_m\" time:last_1h sort:timestamp:desc limit:200",
+      "encoding": "json_rows",
+      "limit": 200,
+      "required": false
+    },
+    {
       "id": "base_stations",
       "query": "in:timeseries_metrics metric_name:\"tryfi.base.online\" time:last_1h sort:timestamp:desc limit:100",
       "encoding": "json_rows",
@@ -96,7 +117,7 @@
     "artifact": "renderer.js",
     "trust": "trusted",
     "entrypoint": "mountDashboard",
-    "sha256": "78ddfdf738b5e7b408e290d5928dc5f52f951674ca88ae44007ec7134fea74be"
+    "sha256": "f3b72df5b8f77b5a5bb4880b52014fce67db9f63f0648a300ed0bc465b3362ae"
   },
   "schema_version": 1
 }

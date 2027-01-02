@@ -33,6 +33,27 @@ export default defineDashboardConfig({
         required: false,
       },
       {
+        id: "pet_lost_mode",
+        query: "in:timeseries_metrics metric_name:\"tryfi.pet.lost_mode\" time:last_1h sort:timestamp:desc limit:200",
+        encoding: "json_rows",
+        limit: 200,
+        required: false,
+      },
+      {
+        id: "pet_distance_outside",
+        query: "in:timeseries_metrics metric_name:\"tryfi.pet.distance_outside_zone_m\" time:last_1h sort:timestamp:desc limit:200",
+        encoding: "json_rows",
+        limit: 200,
+        required: false,
+      },
+      {
+        id: "pet_error_radius",
+        query: "in:timeseries_metrics metric_name:\"tryfi.pet.error_radius_m\" time:last_1h sort:timestamp:desc limit:200",
+        encoding: "json_rows",
+        limit: 200,
+        required: false,
+      },
+      {
         id: "base_stations",
         query: "in:timeseries_metrics metric_name:\"tryfi.base.online\" time:last_1h sort:timestamp:desc limit:100",
         encoding: "json_rows",

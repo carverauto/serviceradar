@@ -73,11 +73,6 @@ producer_schedules:
           minimum: 1
           maximum: 99
           default: 10
-        stale_location_minutes:
-          type: integer
-          minimum: 1
-          maximum: 1440
-          default: 30
         home_radius_m:
           type: number
           minimum: 1
@@ -120,8 +115,32 @@ producer_schedules:
                   type: array
                   minItems: 2
                   maxItems: 2
-                  items:
-                    type: number
+                  prefixItems:
+                    - type: number
+                      minimum: -180
+                      maximum: 180
+                    - type: number
+                      minimum: -90
+                      maximum: 90
+                  items: false
+            oneOf:
+              - required:
+                  - center_lat
+                  - center_lon
+                  - radius_m
+                not:
+                  required:
+                    - polygon
+              - required:
+                  - polygon
+                not:
+                  anyOf:
+                    - required:
+                        - center_lat
+                    - required:
+                        - center_lon
+                    - required:
+                        - radius_m
     credential_requirements:
       tryfi_account:
         required: true
@@ -146,6 +165,18 @@ producer_schedules:
               path: /auth/login
               field_username: email
               field_password: password
+          - name: tryfi_graphql
+            grant_type: username_password
+            purpose: inventory_telemetry
+            allow:
+              methods:
+                - POST
+              hosts:
+                - api.tryfi.com
+              ports:
+                - 443
+              paths:
+                - /graphql
     payload_template:
       mode: telemetry
     redaction:
@@ -247,6 +278,9 @@ alert_rules:
       subject_prefix: tryfi.alert
       attribute_equals:
         alert: low_battery
+        level:
+          - warning
+          - critical
       recovery:
         subject_prefix: tryfi.alert
         attribute_equals:

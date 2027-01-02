@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,7 +16,7 @@ import (
 const (
 	tryfiAPIBase         = "https://api.tryfi.com"
 	tryfiUserAgent       = "serviceradar-tryfi/0.1.0"
-	tryfiHouseholdsQuery = `query CurrentUserHouseholds { currentUser { userHouseholds { household { id name pets { id name homeLocation { city state cityState } device { id moduleId buildId nextLocationUpdateExpectedBy info { batteryPercent isCharging temperature } lastConnectionState { __typename ... on ConnectedToBase { chargingBase { id name } } ... on ConnectedToCellular { signalStrengthPercent } ... on ConnectedToUser { user { id firstName lastName } } } operationParams { mode ledEnabled ledOffAt } } ongoingActivity { __typename start lastReportTimestamp areaName ... on OngoingWalk { distance positions { date errorRadius position { latitude longitude } } } ... on OngoingRest { position { latitude longitude } place { id name address position { latitude longitude } radius } } } currentActivitySummary(period: DAILY) { totalSteps stepGoal totalDistance } restFeed(cursor: null, period: DAY) { __typename restSummary { __typename sleepSecondsTotal napSecondsTotal } } } bases { id name online infoLastUpdated position { latitude longitude } } } } } }`
+	tryfiHouseholdsQuery = `query CurrentUserHouseholds { currentUser { userHouseholds { household { id name pets { id name homeLocation { city state cityState } device { id info lastConnectionState { __typename ... on ConnectedToCellular { signalStrengthPercent } } operationParams { mode ledEnabled ledOffAt } } ongoingActivity { __typename lastReportTimestamp areaName ... on OngoingWalk { positions { date errorRadius position { latitude longitude } } } ... on OngoingRest { position { latitude longitude } place { position { latitude longitude } } } } currentActivitySummary(period: DAILY) { totalSteps stepGoal totalDistance } restFeed(cursor: null, period: DAY) { __typename restSummary { __typename sleepSecondsTotal napSecondsTotal } } } bases { baseId name online infoLastUpdated position { latitude longitude } } } } } }`
 )
 
 // httpDoer is the SDK HTTP client surface; tests swap in a fake.
@@ -45,16 +46,17 @@ type pollSnapshot struct {
 }
 
 type householdSnapshot struct {
-	ID, Name string
-	Pets     []petSnapshot
-	Bases    []baseSnapshot
+	ID, Name   string
+	Pets       []petSnapshot
+	Bases      []baseSnapshot
+	Incomplete bool
 }
 
 type petSnapshot struct {
-	ID, Name, DeviceID, ModuleID, BuildID         string
-	BatteryPercent, DailySteps, DailyDistanceM    float64
-	SleepSeconds, NapSeconds, Latitude, Longitude float64
-	ErrorRadiusM                                  float64
+	ID, Name, DeviceID                            string
+	BatteryPercent, DailySteps, DailyDistanceM    *float64
+	SleepSeconds, NapSeconds, ErrorRadiusM        *float64
+	Latitude, Longitude                           float64
 	IsCharging                                    *bool
 	TemperatureC, SignalStrengthPercent, StepGoal *float64
 	ConnectionType, OperationMode, ActivityType   string
@@ -65,7 +67,8 @@ type petSnapshot struct {
 
 type baseSnapshot struct {
 	ID, Name            string
-	Online, HasPosition bool
+	Online              *bool
+	HasPosition         bool
 	InfoLastUpdated     time.Time
 	Latitude, Longitude float64
 }
@@ -146,12 +149,15 @@ func (c *tryfiClient) poll() (pollSnapshot, error) {
 		if resp.Status < 200 || resp.Status >= 300 {
 			return pollSnapshot{}, &apiError{code: "tryfi_graphql_http_" + strconv.Itoa(resp.Status), status: resp.Status}
 		}
+		if !gjson.ValidBytes(resp.Body) {
+			return pollSnapshot{}, &apiError{code: "tryfi_graphql_invalid_response", status: resp.Status}
+		}
 		root := gjson.ParseBytes(resp.Body)
 		if !root.IsObject() {
 			return pollSnapshot{}, &apiError{code: "tryfi_graphql_invalid_response", status: resp.Status}
 		}
-		topAuthErr, skipped := classifyGraphQLErrors(root.Get("errors"))
-		if topAuthErr {
+		errSummary := classifyGraphQLErrors(root.Get("errors"))
+		if errSummary.topAuth {
 			if attempt == 0 {
 				c.cookieHeader = ""
 				if loginErr := c.login(); loginErr != nil {
@@ -161,62 +167,157 @@ func (c *tryfiClient) poll() (pollSnapshot, error) {
 			}
 			return pollSnapshot{}, &apiError{code: "tryfi_auth_failed", status: resp.Status}
 		}
-		snap := decodeHouseholds(root.Get("data.currentUser.userHouseholds"), c.now())
-		snap.Warnings = append(snap.Warnings, skipped...)
+		data := root.Get("data")
+		user := data.Get("currentUser")
+		households := user.Get("userHouseholds")
+		if !data.IsObject() || !user.IsObject() || !households.IsArray() {
+			if errSummary.topOther || len(errSummary.warnings) > 0 || (root.Get("errors").IsArray() && len(root.Get("errors").Array()) > 0) {
+				return pollSnapshot{}, &apiError{code: "tryfi_graphql_error", status: resp.Status}
+			}
+			return pollSnapshot{}, &apiError{code: "tryfi_graphql_invalid_response", status: resp.Status}
+		}
+		if errSummary.topOther {
+			return pollSnapshot{}, &apiError{code: "tryfi_graphql_error", status: resp.Status}
+		}
+		snap := decodeHouseholds(households, errSummary, c.now())
+		snap.Warnings = append(snap.Warnings, errSummary.warnings...)
 		return snap, nil
 	}
 	return pollSnapshot{}, &apiError{code: "tryfi_auth_failed"}
 }
 
-func classifyGraphQLErrors(errs gjson.Result) (topAuth bool, petWarnings []string) {
-	for _, e := range errs.Array() {
-		msg := strings.ToLower(e.Get("message").String())
-		if !strings.Contains(msg, "unauthorized") && !strings.Contains(msg, "forbidden") && !strings.Contains(msg, "authentication") {
-			continue
-		}
-		isPet := false
-		for _, seg := range e.Get("path").Array() {
-			if seg.Type == gjson.String && seg.String() == "pets" {
-				isPet = true
-				break
-			}
-		}
-		if isPet {
-			petWarnings = append(petWarnings, "tryfi_pet_unauthorized_skipped")
-		} else {
-			topAuth = true
-		}
-	}
-	return topAuth, petWarnings
+type graphQLErrorSummary struct {
+	topAuth           bool
+	topOther          bool
+	warnings          []string
+	incompleteAll     bool
+	incompleteIndexes map[int]bool
 }
 
-func decodeHouseholds(entries gjson.Result, now time.Time) pollSnapshot {
+func isGraphQLAuthError(e gjson.Result) bool {
+	code := strings.ToUpper(strings.TrimSpace(e.Get("extensions.code").String()))
+	switch code {
+	case "UNAUTHENTICATED", "UNAUTHORIZED", "FORBIDDEN", "AUTH_FAILED", "AUTHENTICATION_ERROR":
+		return true
+	}
+	msg := strings.ToLower(e.Get("message").String())
+	return strings.Contains(msg, "unauthorized") ||
+		strings.Contains(msg, "unauthenticated") ||
+		strings.Contains(msg, "forbidden") ||
+		strings.Contains(msg, "authentication")
+}
+
+func classifyGraphQLErrors(errs gjson.Result) graphQLErrorSummary {
+	summary := graphQLErrorSummary{}
+	for _, e := range errs.Array() {
+		path := e.Get("path").Array()
+		scoped := false
+		hhIdx, hasHHIdx := -1, false
+		for i, seg := range path {
+			if seg.Type != gjson.String {
+				continue
+			}
+			switch seg.String() {
+			case "pets", "bases":
+				scoped = true
+			case "userHouseholds":
+				if i+1 < len(path) && path[i+1].Type == gjson.Number {
+					hhIdx, hasHHIdx = int(path[i+1].Int()), true
+				}
+			}
+		}
+		if isGraphQLAuthError(e) {
+			if scoped {
+				summary.warnings = append(summary.warnings, "tryfi_pet_unauthorized_skipped")
+				if hasHHIdx {
+					if summary.incompleteIndexes == nil {
+						summary.incompleteIndexes = map[int]bool{}
+					}
+					summary.incompleteIndexes[hhIdx] = true
+				} else {
+					summary.incompleteAll = true
+				}
+			} else {
+				summary.topAuth = true
+			}
+			continue
+		}
+		if scoped {
+			summary.warnings = append(summary.warnings, "tryfi_graphql_partial_error")
+			if hasHHIdx {
+				if summary.incompleteIndexes == nil {
+					summary.incompleteIndexes = map[int]bool{}
+				}
+				summary.incompleteIndexes[hhIdx] = true
+			} else {
+				summary.incompleteAll = true
+			}
+		} else {
+			summary.topOther = true
+		}
+	}
+	return summary
+}
+
+func decodeHouseholds(entries gjson.Result, errSummary graphQLErrorSummary, now time.Time) pollSnapshot {
 	var snap pollSnapshot
-	for _, entry := range entries.Array() {
+	for idx, entry := range entries.Array() {
 		hh := entry.Get("household")
 		hhID := strings.TrimSpace(hh.Get("id").String())
 		if hhID == "" {
 			continue
 		}
-		out := householdSnapshot{ID: hhID, Name: strings.TrimSpace(hh.Get("name").String())}
-		for _, p := range hh.Get("pets").Array() {
-			dev := p.Get("device")
-			if !dev.Exists() || !dev.IsObject() {
-				snap.SkippedCollarless++
-				continue
-			}
-			if petID := strings.TrimSpace(p.Get("id").String()); petID != "" {
+		out := householdSnapshot{
+			ID:         hhID,
+			Name:       strings.TrimSpace(hh.Get("name").String()),
+			Incomplete: errSummary.incompleteAll || errSummary.incompleteIndexes[idx],
+		}
+		petsField := hh.Get("pets")
+		if !petsField.IsArray() {
+			out.Incomplete = true
+		} else {
+			for _, p := range petsField.Array() {
+				if !p.IsObject() {
+					out.Incomplete = true
+					continue
+				}
+				petID := strings.TrimSpace(p.Get("id").String())
+				if petID == "" {
+					out.Incomplete = true
+					continue
+				}
+				dev := p.Get("device")
+				if !dev.Exists() || !dev.IsObject() {
+					if dev.Type == gjson.Null {
+						snap.SkippedCollarless++
+					}
+					out.Incomplete = true
+					continue
+				}
 				out.Pets = append(out.Pets, decodePet(p, dev, petID, now))
 			}
 		}
-		for _, b := range hh.Get("bases").Array() {
-			baseID := strings.TrimSpace(b.Get("id").String())
-			if baseID == "" {
-				continue
+		basesField := hh.Get("bases")
+		if !basesField.IsArray() {
+			out.Incomplete = true
+		} else {
+			for _, b := range basesField.Array() {
+				if !b.IsObject() {
+					continue
+				}
+				baseID := strings.TrimSpace(b.Get("baseId").String())
+				if baseID == "" {
+					continue
+				}
+				bs := baseSnapshot{
+					ID:              baseID,
+					Name:            strings.TrimSpace(b.Get("name").String()),
+					Online:          decodeOptionalBool(b.Get("online")),
+					InfoLastUpdated: parseServerTime(b.Get("infoLastUpdated").String()),
+				}
+				bs.Latitude, bs.Longitude, bs.HasPosition = decodeLatLon(b.Get("position"))
+				out.Bases = append(out.Bases, bs)
 			}
-			bs := baseSnapshot{ID: baseID, Name: strings.TrimSpace(b.Get("name").String()), Online: b.Get("online").Bool(), InfoLastUpdated: parseServerTime(b.Get("infoLastUpdated").String())}
-			bs.Latitude, bs.Longitude, bs.HasPosition = decodeLatLon(b.Get("position"))
-			out.Bases = append(out.Bases, bs)
 		}
 		snap.Households = append(snap.Households, out)
 	}
@@ -225,28 +326,24 @@ func decodeHouseholds(entries gjson.Result, now time.Time) pollSnapshot {
 
 func decodePet(p, dev gjson.Result, petID string, now time.Time) petSnapshot {
 	ps := petSnapshot{
-		ID: petID, Name: strings.TrimSpace(p.Get("name").String()),
-		DeviceID: strings.TrimSpace(dev.Get("id").String()), ModuleID: strings.TrimSpace(dev.Get("moduleId").String()), BuildID: strings.TrimSpace(dev.Get("buildId").String()),
-		BatteryPercent: dev.Get("info.batteryPercent").Float(), OperationMode: strings.TrimSpace(dev.Get("operationParams.mode").String()),
+		ID:             petID,
+		Name:           strings.TrimSpace(p.Get("name").String()),
+		DeviceID:       strings.TrimSpace(dev.Get("id").String()),
+		OperationMode:  strings.TrimSpace(dev.Get("operationParams.mode").String()),
 		ConnectionType: strings.TrimSpace(dev.Get("lastConnectionState.__typename").String()),
-		DailySteps:     p.Get("currentActivitySummary.totalSteps").Float(), DailyDistanceM: p.Get("currentActivitySummary.totalDistance").Float(),
+		DailySteps:     decodeOptionalFloat(p.Get("currentActivitySummary.totalSteps")),
+		DailyDistanceM: decodeOptionalFloat(p.Get("currentActivitySummary.totalDistance")),
+		StepGoal:       decodeOptionalFloat(p.Get("currentActivitySummary.stepGoal")),
 	}
-	if ch := dev.Get("info.isCharging"); ch.Type == gjson.True || ch.Type == gjson.False {
-		v := ch.Bool()
-		ps.IsCharging = &v
+	if info := dev.Get("info"); info.IsObject() {
+		ps.BatteryPercent = decodeOptionalFloat(info.Get("batteryPercent"))
+		ps.IsCharging = decodeOptionalBool(info.Get("isCharging"))
+		if t := decodeOptionalFloat(info.Get("temperature")); t != nil {
+			v := *t / 100.0
+			ps.TemperatureC = &v
+		}
 	}
-	if t := dev.Get("info.temperature"); t.Type == gjson.Number {
-		v := t.Float() / 100.0
-		ps.TemperatureC = &v
-	}
-	if sig := dev.Get("lastConnectionState.signalStrengthPercent"); sig.Type == gjson.Number {
-		v := sig.Float()
-		ps.SignalStrengthPercent = &v
-	}
-	if sg := p.Get("currentActivitySummary.stepGoal"); sg.Type == gjson.Number {
-		v := sg.Float()
-		ps.StepGoal = &v
-	}
+	ps.SignalStrengthPercent = decodeOptionalFloat(dev.Get("lastConnectionState.signalStrengthPercent"))
 	if dev.Get("operationParams.ledEnabled").Bool() {
 		if offAt := parseServerTime(dev.Get("operationParams.ledOffAt").String()); !offAt.IsZero() && now.Before(offAt) {
 			ps.LEDEffectiveOn = true
@@ -261,7 +358,9 @@ func decodePet(p, dev gjson.Result, petID string, now time.Time) petSnapshot {
 			if ps.LastReportAt.IsZero() {
 				ps.LastReportAt = parseServerTime(last.Get("date").String())
 			}
-			ps.ErrorRadiusM = last.Get("errorRadius").Float()
+			if er := decodeOptionalFloat(last.Get("errorRadius")); er != nil && *er >= 0 {
+				ps.ErrorRadiusM = er
+			}
 			ps.Latitude, ps.Longitude, ps.HasLocation = decodeLatLon(last.Get("position"))
 		} else if lat, lon, ok := decodeLatLon(act.Get("position")); ok {
 			ps.Latitude, ps.Longitude, ps.HasLocation = lat, lon, true
@@ -270,9 +369,29 @@ func decodePet(p, dev gjson.Result, petID string, now time.Time) petSnapshot {
 		}
 	}
 	if rest := p.Get("restFeed.restSummary"); rest.IsObject() && rest.Get("__typename").String() != "UnavailableRestSummaryData" {
-		ps.SleepSeconds, ps.NapSeconds = rest.Get("sleepSecondsTotal").Float(), rest.Get("napSecondsTotal").Float()
+		ps.SleepSeconds = decodeOptionalFloat(rest.Get("sleepSecondsTotal"))
+		ps.NapSeconds = decodeOptionalFloat(rest.Get("napSecondsTotal"))
 	}
 	return ps
+}
+
+func decodeOptionalFloat(v gjson.Result) *float64 {
+	if v.Type != gjson.Number {
+		return nil
+	}
+	f := v.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return nil
+	}
+	return &f
+}
+
+func decodeOptionalBool(v gjson.Result) *bool {
+	if v.Type != gjson.True && v.Type != gjson.False {
+		return nil
+	}
+	b := v.Bool()
+	return &b
 }
 
 func decodeLatLon(pos gjson.Result) (float64, float64, bool) {

@@ -254,6 +254,30 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
                "paused"
              ]
 
+      low_battery_rule =
+        Enum.find(tryfi_pack.rules, &(&1.normalized["name"] == "tryfi_collar_low_battery"))
+
+      assert low_battery_rule != nil
+      low_battery_match = %{match: low_battery_rule.normalized["match"]}
+
+      for status <- ["degraded", "down"] do
+        event = %{
+          log_name: "declarative_check.health.state_change",
+          unmapped: %{"check_slug" => "tryfi-collar-battery-posture", "to_status" => status}
+        }
+
+        assert RuleMatcher.rule_matches_event?(event, low_battery_match)
+        refute RuleMatcher.rule_recovers_event?(event, low_battery_match)
+      end
+
+      healthy_event = %{
+        log_name: "declarative_check.health.state_change",
+        unmapped: %{"check_slug" => "tryfi-collar-battery-posture", "to_status" => "healthy"}
+      }
+
+      refute RuleMatcher.rule_matches_event?(healthy_event, low_battery_match)
+      assert RuleMatcher.rule_recovers_event?(healthy_event, low_battery_match)
+
       assert [bundled_map] = tryfi_pack.dashboard_packages
       assert bundled_map.entry["dashboard_id"] == "io.serviceradar.tryfi-pet-map"
       assert bundled_map.entry["placement"] == "map"

@@ -2,8 +2,10 @@
 
 TinyGo WASI plugin (`id: tryfi`) that polls TryFi GPS dog collars and charging
 bases from `https://api.tryfi.com` using a host-injected `username_password`
-credential rule (`provider: tryfi`, `form_urlencoded` grant scoped strictly to
-`POST https://api.tryfi.com:443/auth/login`).
+credential rule (`provider: tryfi`, with `tryfi_login` injecting
+`form_urlencoded` credentials strictly on `POST https://api.tryfi.com:443/auth/login`
+and `tryfi_graphql` authorizing `POST https://api.tryfi.com:443/graphql`
+without credential injection).
 
 ## Capabilities
 

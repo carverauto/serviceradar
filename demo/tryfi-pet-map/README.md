@@ -7,6 +7,9 @@ Interactive Mapbox and deck.gl dashboard built with `@carverauto/serviceradar-da
 - `pet_locations` -- `in:timeseries_metrics metric_name:"tryfi.pet.in_allowed_zone" time:last_1h sort:timestamp:desc limit:200`
 - `pet_battery` -- `in:timeseries_metrics metric_name:"tryfi.pet.battery_percent" time:last_1h sort:timestamp:desc limit:200`
 - `pet_steps` -- `in:timeseries_metrics metric_name:"tryfi.pet.daily_steps" time:last_1h sort:timestamp:desc limit:200`
+- `pet_lost_mode` -- `in:timeseries_metrics metric_name:"tryfi.pet.lost_mode" time:last_1h sort:timestamp:desc limit:200`
+- `pet_distance_outside` -- `in:timeseries_metrics metric_name:"tryfi.pet.distance_outside_zone_m" time:last_1h sort:timestamp:desc limit:200`
+- `pet_error_radius` -- `in:timeseries_metrics metric_name:"tryfi.pet.error_radius_m" time:last_1h sort:timestamp:desc limit:200`
 - `base_stations` -- `in:timeseries_metrics metric_name:"tryfi.base.online" time:last_1h sort:timestamp:desc limit:100`
 
 ## Settings

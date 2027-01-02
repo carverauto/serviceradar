@@ -23,12 +23,6 @@
       "maximum": 99,
       "default": 10
     },
-    "stale_location_minutes": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1440,
-      "default": 30
-    },
     "home_radius_m": {
       "type": "number",
       "minimum": 1,
@@ -76,10 +70,30 @@
               "type": "array",
               "minItems": 2,
               "maxItems": 2,
-              "items": { "type": "number" }
+              "prefixItems": [
+                { "type": "number", "minimum": -180, "maximum": 180 },
+                { "type": "number", "minimum": -90, "maximum": 90 }
+              ],
+              "items": false
             }
           }
-        }
+        },
+        "oneOf": [
+          {
+            "required": ["center_lat", "center_lon", "radius_m"],
+            "not": { "required": ["polygon"] }
+          },
+          {
+            "required": ["polygon"],
+            "not": {
+              "anyOf": [
+                { "required": ["center_lat"] },
+                { "required": ["center_lon"] },
+                { "required": ["radius_m"] }
+              ]
+            }
+          }
+        ]
       }
     }
   }

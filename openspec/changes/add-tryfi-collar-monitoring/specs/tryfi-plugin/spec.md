@@ -5,10 +5,10 @@ The plugin SHALL declare an `integrations.credential_profiles` entry in `go/cmd/
 The plugin MUST NOT accept plaintext passwords in assignment configuration or emit credentials, session cookies, or `sessionId` values in results, telemetry, or logs.
 
 #### Scenario: Login uses host-injected form credentials and extracts session cookie
-- **GIVEN** a TryFi producer schedule run with a `tryfi_login` `form_urlencoded` grant scoped to `POST https://api.tryfi.com/auth/login`
+- **GIVEN** a TryFi producer schedule run with a `tryfi_login` `form_urlencoded` grant scoped to `POST https://api.tryfi.com/auth/login` and a non-injecting `tryfi_graphql` grant scoped to `POST https://api.tryfi.com/graphql`
 - **WHEN** the plugin initiates a poll cycle
 - **THEN** it issues `POST https://api.tryfi.com/auth/login` with an empty form body and `ResponseMode: "envelope"` so the agent host injects form credentials via the `tryfi_login` grant matching `allow` rules
-- **AND** it extracts `Set-Cookie` values for subsequent `POST https://api.tryfi.com/graphql` requests without receiving or logging the account password or cookie values
+- **AND** it extracts `Set-Cookie` values for subsequent `POST https://api.tryfi.com/graphql` requests authorized by `tryfi_graphql` without receiving, injecting, or logging the account password or cookie values
 
 #### Scenario: HTTP 200 login error or 401 session expiry is handled safely
 - **GIVEN** a TryFi login response returning HTTP 200 with a JSON `error` object or a GraphQL response returning HTTP 401 or a GraphQL `Unauthorized` error
