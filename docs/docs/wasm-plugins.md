@@ -421,9 +421,9 @@ producer_schedules:
 ### Import network configurations
 
 For one-way imports, declare both `ncm-config-ingest:v1` and
-`artifact-staging:v1` in the package manifest. Core checks the approved
-package against the host's attestation. The import uses the existing artifact
-and result calls and requires no new agent host function.
+`artifact-staging:v1` in the package manifest. Core matches the approved
+package to the host's attestation and checks that both capabilities are
+declared and granted. Use the existing artifact and result calls.
 
 Stage each UTF-8 configuration separately. Return only metadata and artifact
 references in `Result.details` because viewers can read status details.
@@ -443,6 +443,10 @@ Set both result labels, `kind=ncm_config_batch` and
   and an ISO 8601 `retrieved_at` when available. For YANG snapshots, specify
   `config_format`, `yang_models`, and `scope_paths` instead of relying on the
   default `cli_text` format.
+
+Use a fresh object key for each new observation, even when the bytes are
+unchanged. If a batch is redelivered, Core reuses the existing capture for
+the same object key, resolved device UID, configuration kind, and digest.
 
 Core records the host-attested plugin as `wasm:<plugin_id>` and the transport
 as `external_ncm`. Legacy OpenText NOM `running_config` results retain their
