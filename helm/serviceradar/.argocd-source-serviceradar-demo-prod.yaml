@@ -7,17 +7,20 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:708152f5136ed5e9243876345a7eaa9879ab77b80d2f0d94a098b1350f33b160
+    value: sha256:6cb5e4424e097059a868a83ce52705984b0f5642d0d933f114ed91cbad4ed8bf
     forcestring: true
   - name: image.digests.core
-    value: sha256:739294fd233141e6edc5f30ce90823bb6d075f5f604db94f84e34b7d00b16eed
+    value: sha256:98013ba3fd3c3838c7abe83eff5bc10a4680a0a6148e2c1fa460dfe4e39aa1e2
     forcestring: true
   - name: image.digests.agent
-    value: sha256:3b1c3cb9a6e10a874453842c8d237f94190a80f5b4e5772fd0ecdc2ceb80b148
+    value: sha256:830d3d0d6bdd0cb52bb14b525b60c792117f2315257e09c2106e55001db8028d
     forcestring: true
   - name: image.digests.telemetryWriter
     value: sha256:7ab8d991f0fabb240ef9db9af8a077e20f9cb3a810bad02225eec826971d069e
     forcestring: true
   - name: image.digests.gnmiCollector
     value: sha256:3d904c900eff432b8ca85fcb1657d3645d915f09466a211cf9ba0068b025c4a8
+    forcestring: true
+  - name: core.migrations.expectedVersion
+    value: "20270102071500"
     forcestring: true
