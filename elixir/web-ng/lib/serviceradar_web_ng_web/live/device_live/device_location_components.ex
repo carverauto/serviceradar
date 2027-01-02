@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents do
   use ServiceRadarWebNGWeb, :html
 
   alias ServiceRadar.Inventory.DeviceLocation
+  alias ServiceRadarWebNG.Geo.Geocoder
 
   attr(:device_row, :map, default: nil)
   attr(:can_edit, :boolean, default: false)
@@ -77,12 +78,25 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents do
   attr(:mapbox, :map, default: %{})
   attr(:device_display_name, :string, default: "Device")
   attr(:has_location, :boolean, default: false)
+  attr(:address_query, :string, default: "")
+  attr(:address_suggestions, :list, default: [])
+  attr(:address_searching, :boolean, default: false)
+  attr(:address_searched, :boolean, default: false)
+  attr(:address_error, :string, default: nil)
 
   def device_location_modal(assigns) do
     mapbox = assigns.mapbox || %{}
     enabled? = mapbox_picker_enabled?(mapbox)
     lat_val = form_value(assigns.form, :latitude)
     lng_val = form_value(assigns.form, :longitude)
+    trimmed_query = String.trim(assigns.address_query || "")
+
+    show_empty_hint? =
+      assigns.address_searched and
+        not assigns.address_searching and
+        is_nil(assigns.address_error) and
+        assigns.address_suggestions == [] and
+        String.length(trimmed_query) >= Geocoder.min_query_length()
 
     assigns =
       assigns
@@ -95,43 +109,117 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents do
       |> assign(:mapbox_tile_attribution, Map.get(mapbox, :tile_attribution) || "")
       |> assign(:picker_lat, lat_val)
       |> assign(:picker_lng, lng_val)
+      |> assign(:show_empty_hint, show_empty_hint?)
 
     ~H"""
-    <div
-      :if={@open}
+    <.ui_modal
       id="device-location-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="device-location-modal-title"
+      open={@open}
+      size="lg"
+      on_cancel="close_location_modal"
+      box_class="max-w-2xl"
     >
-      <div class="w-full max-w-2xl rounded-xl border border-sr-line bg-sr-surface shadow-xl">
-        <div class="flex items-center justify-between border-b border-sr-line px-5 py-4">
-          <div>
-            <h3 id="device-location-modal-title" class="text-base font-semibold text-sr-ink">
-              Device Geographic Location
-            </h3>
-            <p class="mt-0.5 text-xs text-sr-muted">
-              Click or drag the pin on the map, or enter exact WGS84 coordinates for {@device_display_name}.
-            </p>
-          </div>
-          <.ui_button
-            id="device-location-modal-close"
-            type="button"
-            size="xs"
-            variant="ghost"
-            phx-click="close_location_modal"
+      <:title>
+        <span class="block text-base font-semibold text-sr-ink">Device Geographic Location</span>
+        <span class="mt-0.5 block text-xs font-normal text-sr-muted">
+          Search an address, click or drag the pin on the map, or enter exact WGS84 coordinates for {@device_display_name}.
+        </span>
+      </:title>
+
+      <div class="space-y-4">
+        <form
+          id="device-location-search-form"
+          phx-change="location_address_search"
+          phx-submit="location_address_search"
+          class="relative"
+        >
+          <label
+            for="device-location-address-search"
+            class="mb-1 block text-xs font-medium text-sr-muted"
           >
-            <.icon name="hero-x-mark" class="size-4" />
-          </.ui_button>
-        </div>
+            Search address or place
+          </label>
+          <div class="relative flex items-center">
+            <.icon
+              name="hero-magnifying-glass"
+              class="pointer-events-none absolute left-3 size-4 text-sr-muted"
+            />
+            <input
+              id="device-location-address-search"
+              name="query"
+              type="search"
+              value={@address_query}
+              phx-debounce="300"
+              autocomplete="off"
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={to_string(@address_suggestions != [])}
+              aria-controls="device-location-address-suggestions"
+              placeholder="Search street address, city, or site..."
+              data-dialog-autofocus
+              class={
+                ServiceRadarWebNGWeb.UIComponents.ui_field_class(
+                  size: "sm",
+                  class: "w-full pl-9 pr-9"
+                )
+              }
+            />
+            <.ui_spinner
+              :if={@address_searching}
+              size="xs"
+              class="pointer-events-none absolute right-3"
+            />
+          </div>
+
+          <div
+            :if={@address_suggestions != []}
+            id="device-location-address-suggestions"
+            role="listbox"
+            class="absolute z-20 mt-1 w-full overflow-hidden rounded-lg border border-sr-line bg-sr-surface shadow-lg"
+          >
+            <button
+              :for={{suggestion, idx} <- Enum.with_index(@address_suggestions)}
+              id={"device-location-suggestion-#{idx}"}
+              type="button"
+              role="option"
+              phx-click="select_location_suggestion"
+              phx-value-index={idx}
+              class="flex w-full items-start justify-between gap-3 border-b border-sr-line/60 px-3 py-2 text-left text-xs transition-colors last:border-b-0 hover:bg-sr-subtle/60"
+            >
+              <span class="min-w-0">
+                <span class="block truncate font-medium text-sr-ink">{suggestion.label}</span>
+                <span class="block font-mono text-[11px] text-sr-muted">
+                  {format_coord(suggestion.latitude)}, {format_coord(suggestion.longitude)}
+                </span>
+              </span>
+              <span class="shrink-0 rounded bg-sr-subtle px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-sr-muted">
+                {suggestion.provider}
+              </span>
+            </button>
+          </div>
+
+          <p
+            :if={is_binary(@address_error) and @address_error != ""}
+            id="device-location-address-error"
+            class="mt-1 text-xs text-error"
+          >
+            {@address_error}
+          </p>
+          <p
+            :if={@show_empty_hint}
+            id="device-location-address-empty"
+            class="mt-1 text-xs text-sr-muted"
+          >
+            No matching addresses found
+          </p>
+        </form>
 
         <.form
           for={@form}
           id="device-location-form"
           phx-change="location_form_change"
           phx-submit="save_device_location"
-          class="p-5 space-y-4"
+          class="space-y-4"
         >
           <div
             :if={is_binary(@error) and @error != ""}
@@ -244,7 +332,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationComponents do
           </div>
         </.form>
       </div>
-    </div>
+    </.ui_modal>
     """
   end
 

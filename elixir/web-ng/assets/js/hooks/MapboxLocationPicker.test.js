@@ -25,9 +25,9 @@ vi.mock("mapbox-gl", () => {
     }
 
     addControl() {}
-    resize() {}
+    resize = vi.fn()
     remove() {}
-    easeTo() {}
+    easeTo = vi.fn()
     getZoom() {
       return this.zoom
     }
@@ -134,10 +134,14 @@ function mountPicker({lat = "", lng = ""} = {}) {
     querySelector: vi.fn(() => null),
   }
 
+  const eventHandlers = new Map()
+  const handleEvent = vi.fn((name, cb) => {
+    eventHandlers.set(name, cb)
+  })
   const pushEvent = vi.fn()
-  const hook = Object.assign(Object.create(MapboxLocationPicker), {el, pushEvent})
+  const hook = Object.assign(Object.create(MapboxLocationPicker), {el, pushEvent, handleEvent})
   hook.mounted()
-  return {hook, el, latInput, lngInput, pushEvent, map: mapInstances.at(-1)}
+  return {hook, el, latInput, lngInput, pushEvent, handleEvent, eventHandlers, map: mapInstances.at(-1)}
 }
 
 afterEach(() => {
@@ -191,5 +195,56 @@ describe("MapboxLocationPicker antimeridian longitude normalization", () => {
     expect(pushEvent).not.toHaveBeenCalled()
     expect(marker.getLngLat().lng).toBeCloseTo(178.5, 6)
     expect(marker.getLngLat().lat).toBeCloseTo(36.25, 6)
+  })
+})
+
+describe("MapboxLocationPicker address search point events and resize", () => {
+  it("handles set_location_picker_point by updating inputs, marker, and easing the map", () => {
+    const {latInput, lngInput, eventHandlers, map} = mountPicker()
+    const handler = eventHandlers.get("set_location_picker_point")
+    expect(handler).toBeTypeOf("function")
+
+    handler({latitude: 51.5117, longitude: -0.0021, zoom: 13})
+
+    const marker = markerInstances.at(-1)
+    expect(marker.getLngLat().lat).toBeCloseTo(51.5117, 6)
+    expect(marker.getLngLat().lng).toBeCloseTo(-0.0021, 6)
+    expect(latInput.value).toBe("51.511700")
+    expect(lngInput.value).toBe("-0.002100")
+    expect(map.easeTo).toHaveBeenCalledWith({
+      center: [-0.0021, 51.5117],
+      zoom: 13,
+      duration: 350,
+    })
+
+    // Ignores Null Island payloads.
+    map.easeTo.mockClear()
+    handler({latitude: 0, longitude: 0, zoom: 13})
+    expect(map.easeTo).not.toHaveBeenCalled()
+  })
+
+  it("resizes the map via ResizeObserver and disconnects on destroy", () => {
+    let resizeCallback = null
+    const disconnect = vi.fn()
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb) {
+          resizeCallback = cb
+        }
+        observe() {}
+        disconnect() {
+          disconnect()
+        }
+      },
+    )
+
+    const {hook, map} = mountPicker()
+    expect(resizeCallback).toBeTypeOf("function")
+    resizeCallback()
+    expect(map.resize).toHaveBeenCalledTimes(1)
+
+    hook.destroyed()
+    expect(disconnect).toHaveBeenCalledTimes(1)
   })
 })

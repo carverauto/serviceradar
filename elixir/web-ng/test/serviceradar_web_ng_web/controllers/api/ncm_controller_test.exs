@@ -844,11 +844,11 @@ defmodule ServiceRadarWebNGWeb.Api.NcmControllerTest do
       assert bad_cap.status == 422
     end
 
-    # Device Details tabs include the Configs tab navigating to /devices/:uid/configs.
+    # Device Details Network sub-tabs include the Configs link navigating to /devices/:uid/configs.
     tabs_html =
       Phoenix.LiveViewTest.render_component(&DeviceTabsComponents.device_tabs/1,
         device_row: %{"uid" => "sr:leaf-01"},
-        active_tab: "details",
+        active_tab: "configs",
         configs_tab_visible: true
       )
 
