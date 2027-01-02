@@ -64,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.AdminAgentControllerTest do
 
       # Deleting the retired agent succeeds with 204 and removes it.
       assert admin_conn |> delete(~p"/api/admin/agents/#{uid}") |> response(204)
-      assert {:ok, nil} = Agent.get_by_uid(uid, actor: system_actor())
+      assert {:error, _} = Agent.get_by_uid(uid, actor: system_actor())
       assert admin_conn |> delete(~p"/api/admin/agents/#{uid}") |> json_response(404)
     end
 

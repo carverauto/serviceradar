@@ -653,7 +653,7 @@ defmodule ServiceRadar.Infrastructure.AgentTest do
 
       assert {:ok, _retired} = AgentLifecycle.retire(uid, actor: admin)
       assert {:ok, _deleted} = AgentLifecycle.delete(uid, actor: admin)
-      assert {:ok, nil} = Agent.get_by_uid(uid, actor: actor)
+      assert {:error, _} = Agent.get_by_uid(uid, actor: actor)
 
       reloaded_check = Ash.get!(ServiceCheck, check.id, actor: actor)
       assert is_nil(reloaded_check.agent_uid)

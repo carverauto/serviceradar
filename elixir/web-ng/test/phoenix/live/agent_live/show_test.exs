@@ -135,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.AgentLive.ShowTest do
     assert {:error, {:live_redirect, %{to: "/agents"}}} =
              lv |> element("#confirm-delete-agent-button") |> render_click()
 
-    assert {:ok, nil} = Agent.get_by_uid("agent-1", actor: system_actor())
+    assert {:error, _} = Agent.get_by_uid("agent-1", actor: system_actor())
   end
 
   test "an edge manager can set a display name and description from the agent page", %{

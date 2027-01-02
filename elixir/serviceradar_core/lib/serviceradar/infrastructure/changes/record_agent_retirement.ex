@@ -45,11 +45,11 @@ defmodule ServiceRadar.Infrastructure.Changes.RecordAgentRetirement do
 
   defp retired_by(%{actor: actor}) when is_map(actor) do
     cond do
-      present_binary?(Map.get(actor, :email)) ->
-        Map.get(actor, :email)
+      email = non_empty_string(Map.get(actor, :email)) ->
+        email
 
-      present_binary?(Map.get(actor, :id)) ->
-        Map.get(actor, :id)
+      id = non_empty_string(Map.get(actor, :id)) ->
+        id
 
       is_atom(Map.get(actor, :role)) and not is_nil(Map.get(actor, :role)) ->
         Atom.to_string(Map.get(actor, :role))
@@ -61,5 +61,14 @@ defmodule ServiceRadar.Infrastructure.Changes.RecordAgentRetirement do
 
   defp retired_by(_), do: nil
 
-  defp present_binary?(value), do: is_binary(value) and value != ""
+  defp non_empty_string(%Ash.CiString{string: value}), do: non_empty_string(value)
+
+  defp non_empty_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty_string(_), do: nil
 end

@@ -71,7 +71,7 @@ defmodule ServiceRadar.Infrastructure.AgentLifecycle do
         {:ok, agent}
       else
         case agent
-             |> Ash.Changeset.for_update(:retire, %{reason: reason})
+             |> Ash.Changeset.for_update(:retire, %{reason: reason}, ash_opts)
              |> Ash.update(ash_opts) do
           {:ok, updated} ->
             broadcast({:agent_retired, updated.uid})
