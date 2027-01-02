@@ -26,7 +26,7 @@ Solution Packs already enforce a hard capability boundary for Wasm agent plugins
   - Staging a bundled dashboard package validates `manifest_file` with `ServiceRadar.Dashboards.Manifest.from_json/1` and verifies `renderer_file` bytes against both `manifest.files` and `renderer.sha256`.
   - Staging publishes the package via `ServiceRadarWebNG.Dashboards.Packages.publish/3` with `enable_route: false`, `source_type: :upload`, and `source_metadata` tagged with `%{"solution_pack" => %{"pack_id" => ..., "pack_version" => ...}}`. This persists `verification_status: "verified"` (digest checked) while keeping `status: :staged`.
   - `DependencyChecker` treats a dashboard package as `:satisfied` ONLY when `status == :enabled` and `verification_status == "verified"`. A `:staged` package reports `:staged_approval_required` with `review_path: "/settings/dashboards/packages"`.
-  - Once an admin clicks Enable in `/settings/dashboards/packages` (or calls `POST /api/v1/dashboard-packages/:id/enable`), the package transitions `:staged -> :enabled` and the pack is ready to install/reconcile.
+  - Approval alone cannot establish readiness. See [SDK dashboard packages](../../../docs/docs/solution-packs.md#stage-and-approve-dashboard-packages) for renderer recovery and route permissions.
 - Decision 3: Keep JetStream Object Store staging out of `serviceradar_core` and out of DB transactions.
   - `ServiceRadar.Catalog.Reconciler` lives in `serviceradar_core` and wraps CNPG writes in `Ash.transact/2`.
   - `ServiceRadarWebNG.Dashboards.Packages` and `ServiceRadarWebNG.Plugins.Storage` live in `web-ng`.

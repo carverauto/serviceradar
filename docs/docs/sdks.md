@@ -78,7 +78,7 @@ Solution Packs are ed25519-signed, versioned, secret-free `.srpack` bundles (`pa
 
 - Declarative service and posture checks (`checks/*.json`)
 - Stateful alert, event, and Zen rules (`rules/*.json`)
-- Portable SRQL dashboards (`dashboards/*.json`) and Dashboard SDK browser modules (`dashboard_packages/`, `dashboard-browser-module-v1`)
+- Portable SRQL dashboards (`dashboards/*.json`) and [SDK dashboard packages](./solution-packs.md#stage-and-approve-dashboard-packages) for JavaScript or Wasm
 - Vantage video ML pipeline definitions (`vantage_pipelines/*.json`) and observation schemas (`signal_schemas/*.json`)
 
 Browse published first-party and community packs on the developer portal at [developer.serviceradar.cloud](https://developer.serviceradar.cloud), and validate, build, sign, and index your own packs locally using `serviceradar-cli` (`@carverauto/serviceradar-cli`). See [Solution Packs & Declarative Checks](./solution-packs.md) for the archive contract, secret-free credential slots, and GitOps promotion workflow.
