@@ -178,19 +178,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
         offset = (page - 1) * page_size
         result = fetch_l2_rows(queries, tab, uid, page_size + 1, offset)
 
-        apply_table_result(
-          socket,
-          tab,
-          page,
-          page_size,
-          result,
-          l2_stream_key(tab),
-          :l2_pages,
-          :l2_has_next,
-          :l2_row_counts,
-          :l2_errors,
-          l2_error_message(tab)
-        )
+        apply_table_result(socket, tab, result, %{
+          page: page,
+          page_size: page_size,
+          stream_key: l2_stream_key(tab),
+          pages_key: :l2_pages,
+          has_next_key: :l2_has_next,
+          counts_key: :l2_row_counts,
+          errors_key: :l2_errors,
+          error_msg: l2_error_message(tab)
+        })
       else
         socket
       end
@@ -218,19 +215,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
           offset = (page - 1) * page_size
           result = fetch_routing_rows(queries, sec, uid, page_size + 1, offset)
 
-          apply_table_result(
-            acc,
-            sec,
-            page,
-            page_size,
-            result,
-            routing_stream_key(sec),
-            :routing_pages,
-            :routing_has_next,
-            :routing_row_counts,
-            :routing_errors,
-            routing_error_message(sec)
-          )
+          apply_table_result(acc, sec, result, %{
+            page: page,
+            page_size: page_size,
+            stream_key: routing_stream_key(sec),
+            pages_key: :routing_pages,
+            has_next_key: :routing_has_next,
+            counts_key: :routing_row_counts,
+            errors_key: :routing_errors,
+            error_msg: routing_error_message(sec)
+          })
         else
           acc
         end
@@ -242,19 +236,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime do
 
   def load_routing_data(socket, _uid, _opts), do: socket
 
-  defp apply_table_result(
-         socket,
-         key,
-         page,
-         page_size,
-         result,
-         stream_key,
-         pages_key,
-         has_next_key,
-         counts_key,
-         errors_key,
-         error_msg
-       ) do
+  defp apply_table_result(socket, key, result, %{
+         page: page,
+         page_size: page_size,
+         stream_key: stream_key,
+         pages_key: pages_key,
+         has_next_key: has_next_key,
+         counts_key: counts_key,
+         errors_key: errors_key,
+         error_msg: error_msg
+       }) do
     pages = Map.get(socket.assigns, pages_key, %{})
     has_next_map = Map.get(socket.assigns, has_next_key, %{})
     counts_map = Map.get(socket.assigns, counts_key, %{})
