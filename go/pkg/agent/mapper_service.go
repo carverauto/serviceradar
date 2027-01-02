@@ -645,7 +645,11 @@ func (p *MapperResultPublisher) PublishL2Inventory(_ context.Context, snapshot *
 	return nil
 }
 
-var allL2InventoryTables = []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}
+const l2VLANStatusUnknown = "unknown"
+
+func allL2InventoryTables() []string {
+	return []string{"vlans", "stp_ports", "arp_entries", "fdb_entries", "lag_members"}
+}
 
 func mergeL2Snapshots(existing, incoming *mapper.L2InventorySnapshot) *mapper.L2InventorySnapshot {
 	if existing == nil {
@@ -741,7 +745,7 @@ func mergeVLANEntries(existing, incoming []mapper.VLANEntry) ([]mapper.VLANEntry
 		if strings.TrimSpace(merged.Name) == "" {
 			merged.Name = prev.Name
 		}
-		if strings.TrimSpace(merged.Status) == "" || merged.Status == "unknown" {
+		if strings.TrimSpace(merged.Status) == "" || merged.Status == l2VLANStatusUnknown {
 			if strings.TrimSpace(prev.Status) != "" {
 				merged.Status = prev.Status
 			}
@@ -808,7 +812,8 @@ func mergeL2Flags(a, b map[string]bool) map[string]bool {
 }
 
 func l2CompletedCandidateSet(snapshot *mapper.L2InventorySnapshot) map[string]bool {
-	set := make(map[string]bool, len(allL2InventoryTables))
+	tables := allL2InventoryTables()
+	set := make(map[string]bool, len(tables))
 	if snapshot == nil {
 		return set
 	}
@@ -819,7 +824,7 @@ func l2CompletedCandidateSet(snapshot *mapper.L2InventorySnapshot) map[string]bo
 		return set
 	}
 	if snapshot.Complete {
-		for _, t := range allL2InventoryTables {
+		for _, t := range tables {
 			set[t] = true
 		}
 	}
@@ -833,8 +838,9 @@ func mergeL2CompletedTables(
 	existingSet := l2CompletedCandidateSet(existing)
 	incomingSet := l2CompletedCandidateSet(incoming)
 
-	out := make([]string, 0, len(allL2InventoryTables))
-	for _, table := range allL2InventoryTables {
+	tables := allL2InventoryTables()
+	out := make([]string, 0, len(tables))
+	for _, table := range tables {
 		if truncated[table] || failedTables[table] || preserved[table] {
 			continue
 		}

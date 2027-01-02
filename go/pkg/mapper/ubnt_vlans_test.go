@@ -104,9 +104,9 @@ func TestFetchUniFiNetworksForSiteIntegrationV1PaginationAndParsing(t *testing.T
 					"vlanId": (i % 3000) + 100,
 				})
 			}
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": page}))
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": page}))
 		case fmt.Sprint(uniFiAPIPageLimit):
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"data": []map[string]any{
 					{"id": "net-30", "name": "IoT", "vlanId": 30, "is_default": false},
 				},
@@ -166,7 +166,7 @@ func TestFetchUniFiNetworksForSiteFallsBackToLegacyNetworkConf(t *testing.T) {
 			legacyHit = true
 			assert.Equal(t, "test-api-key", r.Header.Get("X-API-Key"))
 			w.WriteHeader(http.StatusOK)
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"meta": map[string]any{"rc": "ok"},
 				"data": []map[string]any{
 					{"_id": "conf-default", "name": "Default", "purpose": "corporate", "vlan_enabled": false, "enabled": true, "attr_no_delete": true},
@@ -290,11 +290,11 @@ func TestDiscoveryEnginePublishesUniFiVLANSnapshotWithoutClobberingOtherL2Tables
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/integration/v1/sites":
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"data": []UniFiSite{{ID: "site-1", InternalReference: "default", Name: "Lab"}},
 			}))
 		case "/integration/v1/sites/site-1/devices":
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"data": []map[string]any{
 					{
 						"id":         "dev-sw",
@@ -313,9 +313,9 @@ func TestDiscoveryEnginePublishesUniFiVLANSnapshotWithoutClobberingOtherL2Tables
 				},
 			}))
 		case "/integration/v1/sites/site-1/clients":
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{}}))
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"data": []any{}}))
 		case "/integration/v1/sites/site-1/networks":
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"data": []map[string]any{
 					{"id": "net-default", "name": "Default", "default": true, "enabled": true},
 					{"id": "net-50", "name": "Management", "vlanId": 50, "enabled": true},
@@ -323,13 +323,13 @@ func TestDiscoveryEnginePublishesUniFiVLANSnapshotWithoutClobberingOtherL2Tables
 			}))
 		case "/integration/v1/sites/site-1/devices/dev-sw":
 			// Integration v1 detail payload with interfaces.ports lacking VLAN fields.
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"interfaces": map[string]any{
 					"ports": []map[string]any{{"idx": 1, "state": "UP"}},
 				},
 			}))
 		case "/integration/v1/sites/site-1/devices/dev-ap":
-			require.NoError(t, json.NewEncoder(w).Encode(map[string]any{
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{
 				"interfaces": map[string]any{
 					"ports": []map[string]any{{"idx": 1, "state": "UP"}},
 				},
