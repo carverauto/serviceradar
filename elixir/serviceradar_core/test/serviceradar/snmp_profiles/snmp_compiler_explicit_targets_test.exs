@@ -10,6 +10,7 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerExplicitTargetsTest do
   alias ServiceRadar.Credentials.NetworkCredentialRule
   alias ServiceRadar.Inventory.DeviceSNMPCredential
   alias ServiceRadar.Inventory.InterfaceSettings
+  alias ServiceRadar.SNMPProfiles.BuiltinTemplates
   alias ServiceRadar.SNMPProfiles.CredentialResolver
   alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPProfile
@@ -461,6 +462,129 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompilerExplicitTargetsTest do
           is_map_key(rows, oid["name"]) do
         assert oid["scale"] == 8.0
       end
+    end
+  end
+
+  describe "explicit targets on profiles with OID templates" do
+    @tag :integration
+    setup do
+      ServiceRadar.TestSupport.start_core!()
+      actor = SystemActor.system(:test)
+      assert {:ok, _created} = BuiltinTemplates.seed(actor)
+
+      unique = System.unique_integer([:positive])
+      gateway_id = "gw-merge-oids-#{unique}"
+      agent_id = "agent-merge-oids-#{unique}"
+
+      profile =
+        create_gateway_profile(gateway_id, actor, %{
+          agent_ids: [agent_id],
+          oid_template_ids: BuiltinTemplates.default_profile_template_ids(),
+          community: "profile-community"
+        })
+
+      {:ok, actor: actor, agent_id: agent_id, gateway_id: gateway_id, profile: profile}
+    end
+
+    @tag :integration
+    test "merges sysUpTime and uncovered walks without re-adding walks for explicitly scoped OIDs",
+         %{actor: actor, agent_id: agent_id, gateway_id: gateway_id, profile: profile} do
+      device = create_gateway_device(actor, gateway_id)
+
+      target =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            snmp_profile_id: profile.id,
+            name: "ScopedSwitch #{gateway_id}",
+            host: device.ip,
+            port: 161,
+            version: :v2c,
+            community: "explicit-community"
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      SNMPOIDConfig
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          snmp_target_id: target.id,
+          oid: ".1.3.6.1.2.1.31.1.1.1.6.29",
+          name: "ifHCInOctets::ifindex:29",
+          data_type: :counter,
+          scale: 1.0,
+          delta: true
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      assert {:ok, %{"targets" => [compiled]}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      assert compiled["id"] == target.id
+      assert compiled["community"] == "explicit-community"
+
+      oids = Enum.map(compiled["oids"], & &1["oid"])
+      assert oids == Enum.uniq(oids)
+
+      assert ".1.3.6.1.2.1.31.1.1.1.6.29" in oids
+      assert ".1.3.6.1.2.1.31.1.1.1.7.29" in oids
+      assert ".1.3.6.1.2.1.1.3.0" in oids
+
+      refute ".1.3.6.1.2.1.31.1.1.1.6" in oids
+      refute ".1.3.6.1.2.1.31.1.1.1.7" in oids
+
+      assert ".1.3.6.1.2.1.31.1.1.1.10" in oids
+      assert ".1.3.6.1.2.1.2.2.1.8" in oids
+    end
+
+    @tag :integration
+    test "does not duplicate an OID already configured on the explicit target",
+         %{actor: actor, agent_id: agent_id, gateway_id: gateway_id, profile: profile} do
+      device = create_gateway_device(actor, gateway_id)
+
+      target =
+        SNMPTarget
+        |> Ash.Changeset.for_create(
+          :create,
+          %{
+            snmp_profile_id: profile.id,
+            name: "UptimeOverride #{gateway_id}",
+            host: device.ip,
+            port: 161,
+            version: :v2c,
+            community: "explicit-community"
+          },
+          actor: actor
+        )
+        |> Ash.create!(actor: actor)
+
+      SNMPOIDConfig
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          snmp_target_id: target.id,
+          oid: "1.3.6.1.2.1.1.3.0",
+          name: "sysUpTime",
+          data_type: :gauge,
+          scale: 2.0,
+          delta: false
+        },
+        actor: actor
+      )
+      |> Ash.create!(actor: actor)
+
+      assert {:ok, %{"targets" => [compiled]}} =
+               SNMPCompiler.compile_profile(profile, actor, agent_id: agent_id)
+
+      assert compiled["id"] == target.id
+
+      uptime_entries = Enum.filter(compiled["oids"], &(&1["oid"] == ".1.3.6.1.2.1.1.3.0"))
+      assert [%{"scale" => 2.0}] = uptime_entries
     end
   end
 end

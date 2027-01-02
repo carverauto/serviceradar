@@ -2150,17 +2150,78 @@ defmodule ServiceRadar.AgentConfig.Compilers.SNMPCompiler do
   end
 
   defp merge_targets(primary, secondary) do
-    (primary ++ secondary)
-    |> Enum.reduce(%{}, fn target, acc ->
-      key =
-        endpoint_host(Map.get(target, "host")) ||
-          Map.get(target, "name") ||
-          Map.get(target, "id") ||
-          Ash.UUIDv7.generate()
+    primary_by_key =
+      Enum.reduce(primary, %{}, fn target, acc ->
+        Map.put_new(acc, target_merge_key(target), target)
+      end)
 
-      Map.put_new(acc, key, target)
+    secondary
+    |> Enum.reduce(primary_by_key, fn target, acc ->
+      key = target_merge_key(target)
+
+      case Map.fetch(acc, key) do
+        {:ok, existing} ->
+          if Map.has_key?(primary_by_key, key) do
+            Map.put(acc, key, merge_target_oids(existing, Map.get(target, "oids", [])))
+          else
+            acc
+          end
+
+        :error ->
+          Map.put(acc, key, target)
+      end
     end)
     |> Map.values()
+  end
+
+  defp target_merge_key(target) do
+    endpoint_host(Map.get(target, "host")) ||
+      Map.get(target, "name") ||
+      Map.get(target, "id") ||
+      Ash.UUIDv7.generate()
+  end
+
+  defp merge_target_oids(target, []), do: target
+
+  defp merge_target_oids(target, extra_oids) when is_list(extra_oids) do
+    existing_oids = Map.get(target, "oids", [])
+
+    existing_canonical =
+      existing_oids
+      |> Enum.map(&SNMPOIDConfig.canonical_oid(Map.get(&1, "oid")))
+      |> Enum.filter(&is_binary/1)
+
+    existing_set = MapSet.new(existing_canonical)
+
+    {additions, _seen} =
+      Enum.reduce(extra_oids, {[], existing_set}, fn oid_entry, {acc, seen} ->
+        oid = SNMPOIDConfig.canonical_oid(Map.get(oid_entry, "oid"))
+
+        if is_binary(oid) and not oid_covered?(oid, seen, existing_canonical) do
+          {[oid_entry | acc], MapSet.put(seen, oid)}
+        else
+          {acc, seen}
+        end
+      end)
+
+    case additions do
+      [] -> target
+      _ -> Map.put(target, "oids", sort_oids(existing_oids ++ additions))
+    end
+  end
+
+  defp merge_target_oids(target, _extra_oids), do: target
+
+  # Skip template OIDs already present verbatim or as a walk/prefix covering an
+  # explicit per-instance OID (for example, explicit .31.1.1.1.6.29 covers the
+  # walked .31.1.1.1.6 table column without bypassing per-ifindex scoping).
+  defp oid_covered?(oid, seen, existing_canonical) do
+    if MapSet.member?(seen, oid) do
+      true
+    else
+      prefix = oid <> "."
+      Enum.any?(existing_canonical, &String.starts_with?(&1, prefix))
+    end
   end
 
   defp sort_targets(targets) when is_list(targets) do
