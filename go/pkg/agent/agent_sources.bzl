@@ -316,6 +316,7 @@ AGENT_TEST_SRCS = [
     "plugin_runtime_overrides_test.go",
     "plugin_runtime_target_pages_test.go",
     "plugin_runtime_test.go",
+    "plugin_runtime_wazero_test.go",
     "proxmox_console_ssh_test.go",
     "proxmox_console_test.go",
     "push_loop_addon_rollback_test.go",

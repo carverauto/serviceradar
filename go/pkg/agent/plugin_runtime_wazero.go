@@ -18,7 +18,7 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -63,9 +63,10 @@ func (m *PluginManager) executeWithWasm(ctx context.Context, assignment *pluginA
 		_ = wasi.Close(ctx)
 	}()
 
-	// Configure walltime and nanotime on the plugin module so WASI clock
-	// functions work correctly. WASI functions use the sys.Context from
-	// the calling module (our plugin), not from the WASI module itself.
+	// Configure walltime, nanotime, and a cryptographic random source on the
+	// plugin module so WASI clock and random_get functions work securely.
+	// WASI functions use the sys.Context from the calling module (our plugin),
+	// not from the WASI module itself.
 	//
 	// IMPORTANT: Use WithStartFunctions() with NO arguments to prevent _start
 	// from being called automatically. TinyGo's _start calls proc_exit(0) which
@@ -143,12 +144,7 @@ func (m *PluginManager) executeActionWithWasm(
 		_ = wasi.Close(ctx)
 	}()
 
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	module, err := runtime.InstantiateWithConfig(ctx, wasm, modConfig)
 	if err != nil {
@@ -214,12 +210,7 @@ func (m *PluginManager) executeStreamingWithWasm(
 		_ = wasi.Close(ctx)
 	}()
 
-	modConfig := wazero.NewModuleConfig().
-		WithName(assignment.AssignmentID).
-		WithSysWalltime().
-		WithSysNanotime().
-		WithSysNanosleep().
-		WithStartFunctions()
+	modConfig := newPluginModuleConfig(assignment.AssignmentID)
 
 	module, err := runtime.InstantiateWithConfig(ctx, wasm, modConfig)
 	if err != nil {
@@ -252,10 +243,10 @@ func (m *PluginManager) executeStreamingWithWasm(
 func newPluginModuleConfig(name string) wazero.ModuleConfig {
 	return wazero.NewModuleConfig().
 		WithName(name).
+		WithRandSource(cryptorand.Reader).
 		WithSysWalltime().
 		WithSysNanotime().
 		WithSysNanosleep().
-		WithRandSource(rand.Reader).
 		WithStartFunctions()
 }
 
