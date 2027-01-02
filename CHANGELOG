@@ -1,3 +1,39 @@
+# ServiceRadar v1.16.14
+
+This patch release hardens the unified log collector (`flowgger`) against
+oversized TCP/TLS syslog frames and oversized NATS output records, fixes the
+enrolled Kubernetes `flow-collector` CA filename so all enrolled collectors
+connect cleanly, surfaces collector IP addresses/endpoints and readable service
+certificate CNs in the admin API and UI, collapses Device Details StarRocks
+presence probes into single queries, and closes NCM-R13 edge cases.
+
+## Highlights since v1.16.13
+
+- **Log collector frame bounds and non-fatal oversized NATS record handling:**
+  Add configurable `input.max_message_bytes` (default 256 KiB) with bounded
+  streaming reads across `flowgger` TCP, TLS, and stdin splitters (`line`,
+  `nul`, `syslen`, `capnp`) so oversized or malformed frames close only the
+  offending connection without unbounded buffering or panics. Drop oversized or
+  malformed records at `NATSOutput` with a warning instead of terminating the
+  collector process, and bump the `log-collector` native add-on to `0.1.2`
+  (#8392).
+- **Enrolled Kubernetes `flow-collector` TLS CA path:** Rewrite default
+  `ca.crt` to `root.pem` in `serviceradar.flowCollectorConfigJSON` when
+  collector enrollment is enabled so `serviceradar-flow-collector` completes
+  mTLS to NATS alongside `bmp`, `log-collector`, `trapd`, `k8s-inventory`, and
+  `trivy-sidecar` (#8393).
+- **Collector IP addresses, endpoints, and readable certificate CNs:** Capture
+  `pod_ip` and `host_ip` during attested collector enrollment, resolve
+  in-cluster LoadBalancer/ClusterIP service endpoints and edge host IPs in
+  `GET /api/admin/collectors` and `/admin/collectors`, and show readable
+  certificate CN labels for `chart-identity-*` entries in
+  `/admin/service-certificates` (#8390).
+- **Faster Device Details StarRocks probes:** Collapse `DeviceLive.Show`
+  `has_flows` and `has_snmp_traps` presence checks from multi-query serial
+  scans into single `LIMIT 1` queries (#8391).
+- **NCM-R13 edge cases and password-rule enhancements:** Close remaining
+  NCM-R13 edge cases and add password-rule enhancements (#8384).
+
 # ServiceRadar v1.16.13
 
 This patch release fixes the Kubernetes Service/Container port name length for
