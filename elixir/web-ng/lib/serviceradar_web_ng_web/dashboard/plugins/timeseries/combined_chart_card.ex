@@ -212,6 +212,12 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.CombinedChartCard do
               data-series-shape={ChartCard.series_encoding(series.idx).shape}
             />
           <% end %>
+          <ChartCard.annotation_marker_hit_targets_svg
+            annotations={@data.annotations}
+            chart_top_pad={@chart_top_pad}
+            chart_bottom_pad={@chart_bottom_pad}
+            chart_height={@chart_height}
+          />
         </svg>
 
         <div

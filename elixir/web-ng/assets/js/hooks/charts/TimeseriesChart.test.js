@@ -188,6 +188,77 @@ describe("TimeseriesChart hook", () => {
 })
 
 describe("TimeseriesCombinedChart hook", () => {
+  it("shows annotation marker tooltips on hover, focus, and click and resumes multi-series hover", () => {
+    const el = chartElement({
+      chartLeftPad: "72",
+      chartRightPad: "32",
+      chartWidth: "800",
+      series: JSON.stringify([
+        {
+          color: "#0EA5E9",
+          label: "ifInOctets",
+          points: [{dt: "2025-04-01T10:00:00Z", v: 123}],
+          unit: "bytes_per_sec",
+        },
+        {
+          color: "#22C55E",
+          label: "ifOutOctets",
+          points: [{dt: "2025-04-01T10:00:00Z", v: 456}],
+          unit: "bytes_per_sec",
+        },
+      ]),
+      timezone: "Etc/UTC",
+    })
+    const ctx = {el, ...TimeseriesCombinedChart}
+    ctx.mounted()
+
+    const marker = {
+      dataset: {
+        markerLabel: "Alert opened",
+        markerPosition: "in_window",
+        markerTime: "2025-04-01T10:02:00Z",
+      },
+      getBoundingClientRect: () => ({left: 50}),
+    }
+    const markerChild = {
+      closest: (selector) => (selector === "[data-marker-label]" ? marker : null),
+      dataset: {},
+      getBoundingClientRect: () => ({left: 0}),
+    }
+
+    for (const [event, target] of [
+      ["mousemove", marker],
+      ["mousemove", markerChild],
+      ["focusin", marker],
+      ["click", marker],
+    ]) {
+      el.hoverLine.classList.remove("hidden")
+      el.svgContainer.listeners[event]({target})
+      expect(el.tooltip.classList.contains("hidden")).toBe(false)
+      expect(el.tooltip.innerHTML).toContain("Alert opened")
+      expect(el.tooltip.innerHTML).toContain("10:02:00")
+      expect(el.tooltip.innerHTML).not.toContain("ifInOctets")
+      expect(el.tooltip.innerHTML).not.toContain("123")
+      expect(el.hoverLine.classList.contains("hidden")).toBe(true)
+
+      el.svgContainer.listeners.focusout()
+      expect(el.tooltip.classList.contains("hidden")).toBe(true)
+    }
+
+    el.svgContainer.listeners.mousemove({clientX: 10})
+    expect(el.tooltip.classList.contains("hidden")).toBe(false)
+    expect(el.tooltip.innerHTML).toContain("ifInOctets")
+    expect(el.tooltip.innerHTML).toContain("ifOutOctets")
+    expect(el.hoverLine.classList.contains("hidden")).toBe(false)
+
+    ctx.destroyed()
+    expect(el.svgContainer.listeners.mousemove).toBeUndefined()
+    expect(el.svgContainer.listeners.mouseleave).toBeUndefined()
+    expect(el.svgContainer.listeners.focusin).toBeUndefined()
+    expect(el.svgContainer.listeners.focusout).toBeUndefined()
+    expect(el.svgContainer.listeners.click).toBeUndefined()
+  })
+
   it("binds hover after LiveView updates an initially empty combined chart", () => {
     const el = chartElement({ series: "[]", timezone: "America/Chicago" })
     const ctx = { el, ...TimeseriesCombinedChart }
