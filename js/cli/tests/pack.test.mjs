@@ -310,7 +310,7 @@ test("pack validate accepts a valid pack_format_version 1 directory", async () =
   assert.equal(summary.valid, true)
   assert.equal(summary.id, "io.example.storage-nvr-sample")
   assert.equal(summary.version, "0.1.0")
-  assert.deepEqual(summary.resource_counts, {checks: 1, rules: 2, dashboards: 1})
+  assert.deepEqual(summary.resource_counts, {checks: 1, rules: 2, dashboards: 1, dashboard_packages: 0})
   assert.equal(summary.file_count, 6)
 })
 
@@ -401,6 +401,38 @@ test("pack validate enforces SecretFreeValidator parity against secret keys, tok
   assert.notEqual(r3.code, 0)
   assert.match(r3.stderr, /secret_token_literal/)
   assert.match(r3.stderr, /README\.md/)
+
+  // 4. Newly aligned SecretFreeValidator keys, headers, token prefixes, and auth schemes
+  const syntheticGhr = "ghr_" + "y".repeat(24)
+  const syntheticAws4 = "AWS4-HMAC-SHA256 " + "Credential=SYNTHETIC/20260101/us-east-1/s3/aws4_request"
+  const r4Dir = await createSamplePackDir({
+    checkDoc: {
+      schema_version: 1,
+      slug: "storage-entitlement-utilization",
+      nodes: [
+        {
+          id: "http_1",
+          kind: "http_request",
+          config: {
+            url: "https://api.example.test/health",
+            github_token: "placeholder",
+            headers: {
+              "x-gitlab-token": "placeholder",
+              "x-custom-auth": "Token " + "a".repeat(12),
+            },
+          },
+        },
+      ],
+      edges: [],
+    },
+    readme: `# Docs\n${syntheticGhr}\nAuthorization: ${syntheticAws4}\n`,
+  })
+  const r4 = await runCli(["pack", "validate", r4Dir])
+  assert.notEqual(r4.code, 0)
+  assert.match(r4.stderr, /forbidden_secret_key.*github_token/)
+  assert.match(r4.stderr, /forbidden_auth_header.*x-gitlab-token/)
+  assert.match(r4.stderr, /literal_auth_credential/)
+  assert.match(r4.stderr, /secret_token_literal/)
 })
 
 test("pack validate rejects unsafe SVGs, unlisted files, symlinks, cyclic check DAGs, and overlapping dashboard panels", async () => {
@@ -744,7 +776,7 @@ test("pack index builds deterministic serviceradar-pack-index.json for GitHub re
     "https://github.com/carverauto/serviceradar-apps/releases/download/v0.1.0/storage-nvr-sample-0.1.0.srpack.sig",
   )
   assert.equal(entry.upload_signature_url, entry.signature_url)
-  assert.deepEqual(entry.resource_counts, {checks: 1, rules: 2, dashboards: 1})
+  assert.deepEqual(entry.resource_counts, {checks: 1, rules: 2, dashboards: 1, dashboard_packages: 0})
   assert.equal(entry.manifest.id, "io.example.storage-nvr-sample")
 
   // Re-running produces identical index bytes
@@ -761,4 +793,403 @@ test("pack index builds deterministic serviceradar-pack-index.json for GitHub re
   assert.equal(idxRes2.code, 0, idxRes2.stderr)
   const indexBytes2 = await readFile(indexOut2)
   assert.deepEqual(indexBytes1, indexBytes2)
+})
+
+async function createPackWithDashboardPackage(options = {}) {
+  const pkgSlug = options.pkgSlug ?? "sample-ops"
+  const dashboardId = options.dashboardId ?? "io.example.sample-ops"
+  const version = options.version ?? "0.2.0"
+  const rendererJs =
+    options.rendererJs ??
+    `export function mount(e,c){var p="password",s="secret";e.textContent=p+":"+s+":"+String(c?.label||"ok");}`
+  const rendererBytes = Buffer.from(rendererJs, "utf8")
+  const rendererSha = options.rendererSha ?? sha256Hex(rendererBytes)
+  const pkgManifest = {
+    schema_version: 1,
+    id: dashboardId,
+    name: "Sample Ops Dashboard",
+    version,
+    renderer: {
+      kind: "browser_module",
+      interface_version: "dashboard-browser-module-v1",
+      trust: "trusted",
+      artifact: "renderer.js",
+      sha256: rendererSha,
+    },
+    data_frames: [
+      {
+        id: "devices",
+        query: "in:devices limit:10",
+        encoding: "json_rows",
+      },
+    ],
+    capabilities: ["srql.execute"],
+    settings_schema: {
+      type: "object",
+      properties: {
+        default_range: {type: "string"},
+      },
+    },
+    ...(options.pkgManifestPatch || {}),
+  }
+  const pkgManifestBytes = Buffer.from(JSON.stringify(pkgManifest, null, 2) + "\n", "utf8")
+
+  const packDir = await createSamplePackDir({filesTable: {}})
+  const pkgDir = join(packDir, "dashboard_packages", pkgSlug)
+  await mkdir(pkgDir, {recursive: true})
+  const manifestRel = `dashboard_packages/${pkgSlug}/manifest.json`
+  const rendererRel = `dashboard_packages/${pkgSlug}/renderer.js`
+  await writeFile(join(packDir, manifestRel), pkgManifestBytes)
+  await writeFile(join(packDir, rendererRel), rendererBytes)
+
+  if (options.extraFile) {
+    await writeFile(join(pkgDir, options.extraFile.name), options.extraFile.content)
+  }
+
+  const rootManifestPath = join(packDir, "manifest.json")
+  const rootManifest = JSON.parse(await readFile(rootManifestPath, "utf8"))
+  rootManifest.dashboard_package_dependencies = options.dependencies ?? [
+    {
+      dashboard_id: "io.example.external-map",
+      version_constraint: ">= 1.0.0",
+      required: false,
+      route_slug: "external-map",
+      placement: "map",
+      name: "External Map",
+      settings: {zoom: 5},
+    },
+  ]
+  rootManifest.resources.dashboard_packages = options.bundled ?? [
+    {
+      dashboard_id: dashboardId,
+      version,
+      manifest_file: manifestRel,
+      renderer_file: rendererRel,
+      required: true,
+      route_slug: "sample-ops",
+      placement: "dashboard",
+      name: "Sample Ops",
+      settings: {default_range: "24h"},
+    },
+  ]
+
+  const fileEntries = {}
+  for (const rel of [
+    "README.md",
+    "assets/architecture.svg",
+    "checks/entitlement-utilization.json",
+    "dashboards/storage-and-nvr-overview.json",
+    "rules/camera-silence-paused.json",
+    "rules/storage-hard-cap-alert.json",
+    manifestRel,
+    rendererRel,
+  ]) {
+    fileEntries[rel] = sha256Hex(await readFile(join(packDir, rel)))
+  }
+  if (options.extraFile) {
+    fileEntries[`dashboard_packages/${pkgSlug}/${options.extraFile.name}`] = sha256Hex(
+      Buffer.from(options.extraFile.content, "utf8"),
+    )
+  }
+  rootManifest.files = fileEntries
+  await writeFile(rootManifestPath, JSON.stringify(rootManifest, null, 2) + "\n")
+  return packDir
+}
+
+test("pack with dashboard_package_dependencies and bundled renderer passes validate, build, sign, verify, and index", async () => {
+  const packDir = await createPackWithDashboardPackage()
+  const valRes = await runCli(["pack", "validate", packDir, "--json"])
+  assert.equal(valRes.code, 0, valRes.stderr)
+  const valSummary = JSON.parse(valRes.stdout)
+  assert.equal(valSummary.valid, true)
+  assert.deepEqual(valSummary.resource_counts, {
+    checks: 1,
+    rules: 2,
+    dashboards: 1,
+    dashboard_packages: 1,
+  })
+
+  const distDir = await mkdtemp(join(tmpdir(), "sr-pack-dash-dist-"))
+  const srpackPath = join(distDir, "storage-nvr-sample-0.1.0.srpack")
+  const buildRes = await runCli(["pack", "build", packDir, "-o", srpackPath, "--json"])
+  assert.equal(buildRes.code, 0, buildRes.stderr)
+  const buildSummary = JSON.parse(buildRes.stdout)
+  assert.equal(buildSummary.resource_counts.dashboard_packages, 1)
+
+  const keyDir = await mkdtemp(join(tmpdir(), "sr-pack-dash-keys-"))
+  const kg = JSON.parse(
+    (await runCli(["pack", "keygen", "--out-dir", keyDir, "--key-id", "dash-key-1", "--json"])).stdout,
+  )
+  const signRes = await runCli([
+    "pack",
+    "sign",
+    srpackPath,
+    "--key",
+    kg.private_key_file,
+    "--key-id",
+    "dash-key-1",
+  ])
+  assert.equal(signRes.code, 0, signRes.stderr)
+
+  const verifyRes = await runCli([
+    "pack",
+    "verify",
+    srpackPath,
+    "--public-key",
+    kg.public_key_file,
+  ])
+  assert.equal(verifyRes.code, 0, verifyRes.stderr)
+
+  const indexPath = join(distDir, "serviceradar-pack-index.json")
+  const idxRes = await runCli([
+    "pack",
+    "index",
+    distDir,
+    "-o",
+    indexPath,
+    "--base-url",
+    "https://packs.example.test/v1",
+    "--require-signatures",
+    "--public-key",
+    kg.public_key_file,
+  ])
+  assert.equal(idxRes.code, 0, idxRes.stderr)
+  const idxDoc = JSON.parse(await readFile(indexPath, "utf8"))
+  assert.equal(idxDoc.packs.length, 1)
+  assert.equal(idxDoc.packs[0].resource_counts.dashboard_packages, 1)
+})
+
+test("pack validate rejects bundled dashboard renderer digest mismatch, manifest secrets, and unlisted files", async () => {
+  const mismatchDir = await createPackWithDashboardPackage({rendererSha: "0".repeat(64)})
+  const mismatch = await runCli(["pack", "validate", mismatchDir])
+  assert.notEqual(mismatch.code, 0)
+  assert.match(mismatch.stderr, /renderer_digest_mismatch/)
+
+  const syntheticPat = "ghp_" + "x".repeat(24)
+  const secretManifestDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {description: `leaked ${syntheticPat}`},
+  })
+  const secretManifest = await runCli(["pack", "validate", secretManifestDir])
+  assert.notEqual(secretManifest.code, 0)
+  assert.match(secretManifest.stderr, /secret_token_literal/)
+  assert.match(secretManifest.stderr, /dashboard_packages\/sample-ops\/manifest\.json/)
+
+  // Minified JS renderer with token-like string stays permitted once digest-verified.
+  const minifiedOkDir = await createPackWithDashboardPackage({
+    rendererJs: `export const k="${syntheticPat}";export function mount(e){e.textContent=k.slice(0,4);}`,
+  })
+  const minifiedOk = await runCli(["pack", "validate", minifiedOkDir])
+  assert.equal(minifiedOk.code, 0, minifiedOk.stderr)
+
+  const extraDir = await createPackWithDashboardPackage({
+    extraFile: {name: "extra.js", content: "export default 1;\n"},
+  })
+  const extra = await runCli(["pack", "validate", extraDir])
+  assert.notEqual(extra.code, 0)
+  assert.match(extra.stderr, /\[unlisted_file\] dashboard_packages\/sample-ops\/extra\.js/)
+})
+
+test("pack validate rejects invalid dashboard_package_dependencies fields, SemVer constraints, null fields, and duplicate route_slug", async () => {
+  const badDepsDir = await createPackWithDashboardPackage({
+    dependencies: [
+      {dashboard_id: "not-reverse-dns", version_constraint: ">= 1.0.0"},
+      {dashboard_id: "io.example.a", version_constraint: "latest", route_slug: "Bad_Slug"},
+      {dashboard_id: "io.example.b", version_constraint: ">= 1.0.0", placement: "sidebar", required: null},
+      {dashboard_id: "io.example.c", version_constraint: ">= 1.0.0", route_slug: "sample-ops"},
+      {
+        dashboard_id: "io.example.d",
+        version_constraint: ">= 1.0.0",
+        name: {$pack_param: "undeclared_title"},
+        settings: {threshold: {$pack_param: "undeclared_num"}},
+      },
+    ],
+  })
+  const res = await runCli(["pack", "validate", badDepsDir])
+  assert.notEqual(res.code, 0)
+  assert.match(res.stderr, /invalid_dashboard_id/)
+  assert.match(res.stderr, /invalid_version_constraint/)
+  assert.match(res.stderr, /invalid_route_slug/)
+  assert.match(res.stderr, /invalid_placement/)
+  assert.match(res.stderr, /invalid_dashboard_package_required/)
+  assert.match(res.stderr, /duplicate_dashboard_route_slug/)
+  assert.match(res.stderr, /undeclared_pack_param/)
+
+  // Valid string $pack_param in name and defaulted scalar $pack_param in settings are accepted.
+  const paramOkDir = await createPackWithDashboardPackage({
+    dependencies: [
+      {
+        dashboard_id: "io.example.external-map",
+        version_constraint: "~> 1.0 and >= 1.0.0",
+        route_slug: "external-map",
+        placement: "map",
+        name: {$pack_param: "dashboard_title"},
+        settings: {warn_pct: {$pack_param: "utilization_warn_pct"}},
+      },
+    ],
+  })
+  const paramOkRootPath = join(paramOkDir, "manifest.json")
+  const paramOkRoot = JSON.parse(await readFile(paramOkRootPath, "utf8"))
+  paramOkRoot.config.push(
+    {key: "dashboard_title", type: "string", required: false, default: "External Map"},
+    {key: "optional_no_default", type: "string", required: false},
+  )
+  await writeFile(paramOkRootPath, JSON.stringify(paramOkRoot, null, 2) + "\n")
+  const paramOk = await runCli(["pack", "validate", paramOkDir])
+  assert.equal(paramOk.code, 0, paramOk.stderr)
+
+  // Numeric/missing-default $pack_param for name, whole-settings $pack_param,
+  // missing-default $pack_param inside settings, and leading-zero SemVer prereleases are rejected.
+  const badParamsDir = await createPackWithDashboardPackage({
+    dependencies: [
+      {
+        dashboard_id: "io.example.numeric-name",
+        version_constraint: ">= 1.0.0-01",
+        name: {$pack_param: "utilization_warn_pct"},
+        settings: {$pack_param: "dashboard_title"},
+      },
+      {
+        dashboard_id: "io.example.missing-default",
+        version_constraint: ">= 1.0.0",
+        name: {$pack_param: "optional_no_default"},
+        settings: {label: {$pack_param: "optional_no_default"}},
+      },
+    ],
+  })
+  const badParamsRootPath = join(badParamsDir, "manifest.json")
+  const badParamsRoot = JSON.parse(await readFile(badParamsRootPath, "utf8"))
+  badParamsRoot.config.push(
+    {key: "dashboard_title", type: "string", required: false, default: "Title"},
+    {key: "optional_no_default", type: "string", required: false},
+  )
+  await writeFile(badParamsRootPath, JSON.stringify(badParamsRoot, null, 2) + "\n")
+  const badParamsRes = await runCli(["pack", "validate", badParamsDir])
+  assert.notEqual(badParamsRes.code, 0)
+  assert.match(badParamsRes.stderr, /invalid_version_constraint/)
+  assert.match(badParamsRes.stderr, /invalid_pack_param_type/)
+  assert.match(badParamsRes.stderr, /invalid_dashboard_package_settings/)
+  assert.match(badParamsRes.stderr, /missing_pack_param_default/)
+
+  // Explicit null resources.dashboard_packages and leading-zero prerelease version are rejected.
+  const nullDashPkgDir = await createPackWithDashboardPackage({version: "1.0.0-01"})
+  const badVerRes = await runCli(["pack", "validate", nullDashPkgDir])
+  assert.notEqual(badVerRes.code, 0)
+  assert.match(badVerRes.stderr, /invalid_dashboard_package_version/)
+
+  const nullListDir = await createSamplePackDir()
+  const nullListRootPath = join(nullListDir, "manifest.json")
+  const nullListRoot = JSON.parse(await readFile(nullListRootPath, "utf8"))
+  nullListRoot.resources.dashboard_packages = null
+  await writeFile(nullListRootPath, JSON.stringify(nullListRoot, null, 2) + "\n")
+  const nullListRes = await runCli(["pack", "validate", nullListDir])
+  assert.notEqual(nullListRes.code, 0)
+  assert.match(nullListRes.stderr, /invalid_resources_dashboard_packages/)
+})
+
+test("pack validate enforces SDK manifest contract and strict sibling directory layout for bundled dashboard packages", async () => {
+  const missingFieldsDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      data_frames: undefined,
+      capabilities: undefined,
+      unknown_top_key: true,
+    },
+  })
+  const missingRes = await runCli(["pack", "validate", missingFieldsDir])
+  assert.notEqual(missingRes.code, 0)
+  assert.match(missingRes.stderr, /missing_dashboard_data_frames/)
+  assert.match(missingRes.stderr, /missing_dashboard_capabilities/)
+  assert.match(missingRes.stderr, /unsupported_dashboard_manifest_key/)
+
+  const badRendererDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      renderer: {
+        kind: "browser_wasm",
+        interface_version: "dashboard-wasm-v1",
+        trust: "trusted",
+        sha256: "a".repeat(64),
+      },
+      data_frames: [
+        {id: "dup", query: "in:devices", encoding: "json_rows"},
+        {id: "dup", query: "in:events", encoding: "json_rows"},
+      ],
+      settings_schema: {type: "string"},
+      api_proxy: {allowed_hosts: ["127.0.0.1"], routes: []},
+      mobile_view: {version: 1, panels: []},
+    },
+  })
+  const badRendererRes = await runCli(["pack", "validate", badRendererDir])
+  assert.notEqual(badRendererRes.code, 0)
+  assert.match(badRendererRes.stderr, /invalid_dashboard_renderer_trust/)
+  assert.match(badRendererRes.stderr, /missing_dashboard_renderer_artifact/)
+  assert.match(badRendererRes.stderr, /duplicate_dashboard_frame_id/)
+  assert.match(badRendererRes.stderr, /invalid_settings_schema/)
+  assert.match(badRendererRes.stderr, /invalid_api_proxy/)
+
+  const badMobileDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      mobile_view: {version: 1, panels: []},
+    },
+  })
+  const badMobileRes = await runCli(["pack", "validate", badMobileDir])
+  assert.notEqual(badMobileRes.code, 0)
+  assert.match(badMobileRes.stderr, /invalid_dashboard_mobile_view/)
+
+  const rootLayoutDir = await createPackWithDashboardPackage({
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/root.json",
+        renderer_file: "dashboard_packages/sample-ops/renderer.js",
+      },
+    ],
+  })
+  const rootLayoutRes = await runCli(["pack", "validate", rootLayoutDir])
+  assert.notEqual(rootLayoutRes.code, 0)
+  assert.match(rootLayoutRes.stderr, /invalid_dashboard_package_manifest_path/)
+
+  const crossDir = await createPackWithDashboardPackage({
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/sample-ops/manifest.json",
+        renderer_file: "dashboard_packages/other/renderer.js",
+      },
+    ],
+  })
+  const crossRes = await runCli(["pack", "validate", crossDir])
+  assert.notEqual(crossRes.code, 0)
+  assert.match(crossRes.stderr, /invalid_dashboard_package_renderer_path/)
+
+  // Arbitrary renderer filename (e.g. unrelated.js) is rejected even under the right slug dir.
+  const arbitraryNameDir = await createPackWithDashboardPackage({
+    extraFile: {name: "unrelated.js", content: "export function mount() {}\n"},
+    bundled: [
+      {
+        dashboard_id: "io.example.sample-ops",
+        version: "0.2.0",
+        manifest_file: "dashboard_packages/sample-ops/manifest.json",
+        renderer_file: "dashboard_packages/sample-ops/unrelated.js",
+      },
+    ],
+  })
+  const arbitraryNameRes = await runCli(["pack", "validate", arbitraryNameDir])
+  assert.notEqual(arbitraryNameRes.code, 0)
+  assert.match(arbitraryNameRes.stderr, /invalid_dashboard_package_renderer_path/)
+
+  // Mismatched renderer.artifact basename vs renderer_file is rejected.
+  const mismatchArtifactDir = await createPackWithDashboardPackage({
+    pkgManifestPatch: {
+      renderer: {
+        kind: "browser_module",
+        interface_version: "dashboard-browser-module-v1",
+        trust: "trusted",
+        artifact: "renderer.mjs",
+        sha256: "a".repeat(64),
+      },
+    },
+  })
+  const mismatchArtifactRes = await runCli(["pack", "validate", mismatchArtifactDir])
+  assert.notEqual(mismatchArtifactRes.code, 0)
+  assert.match(mismatchArtifactRes.stderr, /dashboard_renderer_artifact_mismatch/)
 })

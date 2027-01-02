@@ -247,7 +247,9 @@ returns HTTP 403. Scheduled checks continue to run as the system.
 
 Installing a solution pack with optional Wasm `plugin_dependencies` never
 auto-approves staged Wasm capabilities; staging and approving plugin packages
-still require `plugins.stage` and `plugins.approve`.
+still require `plugins.stage` and `plugins.approve`. For the separate permissions
+needed to stage SDK dashboards, approve them, and create managed routes, see
+[Stage and approve dashboard packages](./solution-packs.md#stage-and-approve-dashboard-packages).
 
 ## Custom role profiles
 

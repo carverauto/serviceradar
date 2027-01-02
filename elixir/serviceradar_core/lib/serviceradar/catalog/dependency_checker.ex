@@ -1,18 +1,25 @@
 defmodule ServiceRadar.Catalog.DependencyChecker do
   @moduledoc """
-  Verifies Solution Pack `plugin_dependencies` against `ServiceRadar.Plugins.PluginPackage`
-  approval state (`2.5`, Decision 5, `wasm-plugin-system`).
+  Verifies Solution Pack `plugin_dependencies` against
+  `ServiceRadar.Plugins.PluginPackage` and `dashboard_package_dependencies` /
+  bundled `resources.dashboard_packages` against
+  `ServiceRadar.Dashboards.DashboardPackage` (`2.5`, Decision 5,
+  `wasm-plugin-system`, `add-solution-pack-dashboard-packages`).
 
   Enforces the hard capability boundary: Solution Pack installation NEVER
-  auto-approves `:staged` Wasm plugin packages. Any required dependency that is
-  missing or `:staged` awaiting capability review blocks active installation and
-  surfaces the review path (`/settings/agents/plugins`).
+  auto-approves `:staged` Wasm plugin packages or `:staged` SDK browser-module
+  dashboard packages. Any required dependency that is missing or awaiting
+  administrator approval blocks active installation and surfaces its review path.
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Dashboards.DashboardPackage
+  alias ServiceRadar.Dashboards.Manifest, as: DashboardManifest
+  alias ServiceRadar.Dashboards.PackageImport, as: DashboardPackageImport
   alias ServiceRadar.Plugins.PluginPackage
 
   @plugins_review_path "/settings/agents/plugins"
+  @dashboard_packages_review_path "/settings/dashboards/packages"
 
   @type dependency_status :: %{
           package_id: String.t(),
@@ -24,22 +31,69 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           message: String.t()
         }
 
-  @doc """
-  Evaluates a pack manifest's `plugin_dependencies` list and returns a structured
-  readiness report (`%{ready?: boolean(), dependencies: [dependency_status()]}`).
+  @type dashboard_dependency_status :: %{
+          dashboard_id: String.t(),
+          version_constraint: String.t(),
+          required: boolean(),
+          bundled?: boolean(),
+          manifest_file: String.t() | nil,
+          renderer_file: String.t() | nil,
+          expected_content_hash: String.t() | nil,
+          expected_manifest: map() | nil,
+          route_slug: String.t() | nil,
+          placement: String.t(),
+          name: String.t() | nil,
+          settings: map(),
+          status:
+            :satisfied
+            | :artifact_missing
+            | :staged_approval_required
+            | :disabled_approval_required
+            | :conflict
+            | :missing,
+          matched_package_id: String.t() | nil,
+          matched_version: String.t() | nil,
+          matched_settings_schema: map() | nil,
+          review_path: String.t() | nil,
+          message: String.t()
+        }
 
-  Supports an optional `:plugin_packages_loader` `(package_id -> [map()])` in
-  `opts` for DB-free unit testing.
+  @doc """
+  Evaluates a pack manifest's `plugin_dependencies` and dashboard package
+  dependencies (both explicit `dashboard_package_dependencies` and implicit
+  bundled `resources.dashboard_packages`) and returns a structured readiness
+  report.
+
+  Supports optional `:plugin_packages_loader` `(package_id -> [map()])`,
+  `:dashboard_packages_loader` `(dashboard_id -> [map()])`, and
+  `:bundled_dashboard_packages` (validated bundled package metadata carrying
+  exact `renderer_sha256`/`content_hash` and normalized SDK manifest identity)
+  in `opts`.
   """
   @spec check(map() | [map()], keyword()) :: {:ok, map()} | {:error, term()}
   def check(manifest_or_deps, opts \\ [])
 
-  def check(%{"plugin_dependencies" => deps}, opts) when is_list(deps) do
-    check(deps, opts)
-  end
+  def check(manifest, opts) when is_map(manifest) and is_list(opts) do
+    plugin_deps =
+      Map.get(manifest, "plugin_dependencies") || Map.get(manifest, :plugin_dependencies) || []
 
-  def check(%{plugin_dependencies: deps}, opts) when is_list(deps) do
-    check(deps, opts)
+    plugin_deps = if is_list(plugin_deps), do: plugin_deps, else: []
+    plugin_results = Enum.map(plugin_deps, &evaluate_dependency(&1, opts))
+    dash_deps = collect_dashboard_dependencies(manifest, opts)
+    dash_results = Enum.map(dash_deps, &evaluate_dashboard_dependency(&1, opts))
+
+    plugin_blocking = Enum.filter(plugin_results, &(&1.required and &1.status != :satisfied))
+    dash_blocking = Enum.filter(dash_results, &(&1.required and &1.status != :satisfied))
+
+    {:ok,
+     %{
+       ready?: plugin_blocking == [] and dash_blocking == [],
+       blocking_count: length(plugin_blocking) + length(dash_blocking),
+       review_path: @plugins_review_path,
+       dashboard_review_path: @dashboard_packages_review_path,
+       dependencies: plugin_results,
+       dashboard_dependencies: dash_results
+     }}
   end
 
   def check(deps, opts) when is_list(deps) and is_list(opts) do
@@ -55,14 +109,356 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
        ready?: blocking == [],
        blocking_count: length(blocking),
        review_path: @plugins_review_path,
-       dependencies: results
+       dashboard_review_path: @dashboard_packages_review_path,
+       dependencies: results,
+       dashboard_dependencies: []
      }}
   end
 
   def check(_other, _opts),
     do:
       {:ok,
-       %{ready?: true, blocking_count: 0, review_path: @plugins_review_path, dependencies: []}}
+       %{
+         ready?: true,
+         blocking_count: 0,
+         review_path: @plugins_review_path,
+         dashboard_review_path: @dashboard_packages_review_path,
+         dependencies: [],
+         dashboard_dependencies: []
+       }}
+
+  @doc false
+  @spec collect_dashboard_dependencies(map(), keyword()) :: [map()]
+  def collect_dashboard_dependencies(manifest, opts \\ []) when is_map(manifest) do
+    bundled_identities =
+      index_bundled_identities(Keyword.get(opts, :bundled_dashboard_packages, []))
+
+    explicit =
+      manifest
+      |> field_get(:dashboard_package_dependencies, [])
+      |> List.wrap()
+      |> Enum.filter(&is_map/1)
+      |> Enum.map(&normalize_explicit_dashboard_dep/1)
+
+    resources = field_get(manifest, :resources, %{}) || %{}
+
+    bundled =
+      if is_map(resources) do
+        resources
+        |> field_get(:dashboard_packages, [])
+        |> List.wrap()
+        |> Enum.filter(&is_map/1)
+        |> Enum.map(&normalize_bundled_dashboard_dep(&1, bundled_identities))
+      else
+        []
+      end
+
+    bundled ++ explicit
+  end
+
+  defp index_bundled_identities(items) when is_list(items) do
+    Enum.reduce(items, %{}, fn item, acc ->
+      case extract_bundle_identity(item) do
+        {nil, _} ->
+          acc
+
+        {key, identity} ->
+          Map.put(acc, key, identity)
+      end
+    end)
+  end
+
+  defp index_bundled_identities(_other), do: %{}
+
+  defp extract_bundle_identity(item) when is_map(item) do
+    manifest_struct = field_get(item, :manifest, nil)
+    entry = field_get(item, :entry, nil)
+
+    dashboard_id =
+      cond do
+        is_struct(manifest_struct, DashboardManifest) -> manifest_struct.id
+        is_map(entry) -> field_get(entry, :dashboard_id, nil)
+        true -> field_get(item, :dashboard_id, nil)
+      end
+
+    version =
+      cond do
+        is_struct(manifest_struct, DashboardManifest) -> manifest_struct.version
+        is_map(entry) -> field_get(entry, :version, nil)
+        true -> field_get(item, :version, nil)
+      end
+
+    content_hash = normalize_sha(field_get(item, :renderer_sha256, nil))
+    normalized_manifest = field_get(item, :normalized_manifest, nil)
+
+    key =
+      if is_binary(dashboard_id) and dashboard_id != "" and is_binary(version) and version != "" do
+        {dashboard_id, version}
+      end
+
+    {key,
+     %{
+       expected_content_hash: content_hash,
+       expected_manifest: if(is_map(normalized_manifest), do: normalized_manifest)
+     }}
+  end
+
+  defp extract_bundle_identity(_other), do: {nil, %{}}
+
+  defp normalize_explicit_dashboard_dep(dep) do
+    %{
+      dashboard_id: to_string(field_get(dep, :dashboard_id, "")),
+      version_constraint: to_string(field_get(dep, :version_constraint, ">= 0.0.0")),
+      required: field_get(dep, :required, true) != false,
+      bundled?: false,
+      manifest_file: nil,
+      renderer_file: nil,
+      expected_content_hash: nil,
+      expected_manifest: nil,
+      route_slug: field_get(dep, :route_slug, nil),
+      placement: to_string(field_get(dep, :placement, nil) || "dashboard"),
+      name: field_get(dep, :name, nil),
+      settings: field_get(dep, :settings, %{}) || %{}
+    }
+  end
+
+  defp normalize_bundled_dashboard_dep(entry, bundled_identities) do
+    dashboard_id = to_string(field_get(entry, :dashboard_id, ""))
+    version = to_string(field_get(entry, :version, ""))
+    opt_identity = Map.get(bundled_identities, {dashboard_id, version}, %{})
+
+    %{
+      dashboard_id: dashboard_id,
+      version_constraint: "== #{version}",
+      required: field_get(entry, :required, true) != false,
+      bundled?: true,
+      manifest_file: field_get(entry, :manifest_file, nil),
+      renderer_file: field_get(entry, :renderer_file, nil),
+      expected_content_hash: Map.get(opt_identity, :expected_content_hash),
+      expected_manifest: Map.get(opt_identity, :expected_manifest),
+      route_slug: field_get(entry, :route_slug, nil),
+      placement: to_string(field_get(entry, :placement, nil) || "dashboard"),
+      name: field_get(entry, :name, nil),
+      settings: field_get(entry, :settings, %{}) || %{}
+    }
+  end
+
+  defp evaluate_dashboard_dependency(dep, opts) when is_map(dep) do
+    packages = load_dashboard_packages(dep.dashboard_id, opts)
+
+    version_matching =
+      packages
+      |> Enum.filter(&version_matches?(&1, dep.version_constraint))
+      |> sort_versions_desc()
+
+    {identity_matching, conflicting} =
+      if dep.bundled? do
+        Enum.split_with(version_matching, &bundle_identity_matches?(&1, dep))
+      else
+        {version_matching, []}
+      end
+
+    satisfied =
+      Enum.find(identity_matching, fn pkg ->
+        normalize_dashboard_status(pkg) == :enabled and
+          verification_status(pkg) == "verified" and
+          renderer_artifact_present?(pkg)
+      end)
+
+    artifact_missing =
+      Enum.find(identity_matching, fn pkg ->
+        normalize_dashboard_status(pkg) in [:enabled, :staged, :disabled] and
+          not renderer_artifact_present?(pkg)
+      end)
+
+    approval_needed =
+      Enum.find(identity_matching, fn pkg ->
+        st = normalize_dashboard_status(pkg)
+
+        renderer_artifact_present?(pkg) and
+          (st == :staged or
+             (st == :enabled and verification_status(pkg) != "verified") or
+             (st == :disabled and verification_status(pkg) != "verified"))
+      end)
+
+    disabled_verified =
+      Enum.find(identity_matching, fn pkg ->
+        normalize_dashboard_status(pkg) == :disabled and
+          verification_status(pkg) == "verified" and
+          renderer_artifact_present?(pkg)
+      end)
+
+    conflict_pkg = List.first(conflicting)
+
+    base = %{
+      dashboard_id: dep.dashboard_id,
+      version_constraint: dep.version_constraint,
+      required: dep.required,
+      bundled?: dep.bundled?,
+      manifest_file: dep.manifest_file,
+      renderer_file: dep.renderer_file,
+      expected_content_hash: dep.expected_content_hash,
+      expected_manifest: dep.expected_manifest,
+      route_slug: dep.route_slug,
+      placement: dep.placement,
+      name: dep.name,
+      settings: dep.settings
+    }
+
+    cond do
+      not is_nil(satisfied) ->
+        ver = pkg_version(satisfied)
+        settings_schema = field_get(satisfied, :settings_schema, %{})
+
+        Map.merge(base, %{
+          status: :satisfied,
+          matched_package_id: field_get(satisfied, :id, nil),
+          matched_version: ver,
+          matched_settings_schema: if(is_map(settings_schema), do: settings_schema, else: %{}),
+          review_path: nil,
+          message:
+            "Enabled verified dashboard package #{dep.dashboard_id}@#{ver} satisfies #{dep.version_constraint}"
+        })
+
+      not is_nil(artifact_missing) ->
+        ver = pkg_version(artifact_missing)
+
+        Map.merge(base, %{
+          status: :artifact_missing,
+          matched_package_id: field_get(artifact_missing, :id, nil),
+          matched_version: ver,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "Dashboard package #{dep.dashboard_id}@#{ver} is missing its stored renderer artifact and must be re-staged before use"
+        })
+
+      not is_nil(approval_needed) ->
+        ver = pkg_version(approval_needed)
+
+        Map.merge(base, %{
+          status: :staged_approval_required,
+          matched_package_id: field_get(approval_needed, :id, nil),
+          matched_version: ver,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "Dashboard package #{dep.dashboard_id}@#{ver} requires administrator verification/approval at #{@dashboard_packages_review_path}"
+        })
+
+      not is_nil(disabled_verified) ->
+        ver = pkg_version(disabled_verified)
+        pkg_id = field_get(disabled_verified, :id, nil)
+
+        Map.merge(base, %{
+          status: :disabled_approval_required,
+          matched_package_id: pkg_id,
+          matched_version: ver,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "Dashboard package #{dep.dashboard_id}@#{ver} is disabled and requires administrator review/re-enablement at #{@dashboard_packages_review_path}"
+        })
+
+      not is_nil(conflict_pkg) ->
+        ver = pkg_version(conflict_pkg)
+        pkg_id = field_get(conflict_pkg, :id, nil)
+
+        Map.merge(base, %{
+          status: :conflict,
+          matched_package_id: pkg_id,
+          matched_version: ver,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "Dashboard package #{dep.dashboard_id}@#{ver} is already published with different renderer bytes or manifest than the bundled artifact; review at #{@dashboard_packages_review_path}"
+        })
+
+      true ->
+        Map.merge(base, %{
+          status: :missing,
+          matched_package_id: nil,
+          matched_version: nil,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "No enabled verified dashboard package #{dep.dashboard_id} matching #{dep.version_constraint}; stage and approve it at #{@dashboard_packages_review_path}"
+        })
+    end
+  end
+
+  defp renderer_artifact_present?(pkg) do
+    key = field_get(pkg, :wasm_object_key, nil)
+    is_binary(key) and String.trim(key) != ""
+  end
+
+  defp bundle_identity_matches?(pkg, dep) do
+    expected_hash = normalize_sha(dep.expected_content_hash)
+    expected_manifest = dep.expected_manifest
+    pkg_manifest = field_get(pkg, :manifest, nil)
+
+    is_binary(expected_hash) and
+      is_map(expected_manifest) and
+      is_map(pkg_manifest) and
+      normalize_sha(field_get(pkg, :content_hash, nil)) == expected_hash and
+      DashboardPackageImport.same_manifest?(pkg_manifest, expected_manifest)
+  end
+
+  defp normalize_sha(val) when is_binary(val) do
+    trimmed = val |> String.trim() |> String.downcase()
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp normalize_sha(_other), do: nil
+
+  defp load_dashboard_packages(dashboard_id, opts) do
+    case Keyword.get(opts, :dashboard_packages_loader) do
+      loader when is_function(loader, 1) ->
+        List.wrap(loader.(dashboard_id))
+
+      _ ->
+        if is_pid(Process.whereis(ServiceRadar.Repo)) do
+          actor = Keyword.get(opts, :actor) || SystemActor.system(:catalog_dependency_checker)
+
+          DashboardPackage
+          |> Ash.Query.for_read(:by_dashboard_id, %{dashboard_id: dashboard_id}, actor: actor)
+          |> Ash.read(actor: actor)
+          |> case do
+            {:ok, rows} -> rows
+            _ -> []
+          end
+        else
+          []
+        end
+    end
+  end
+
+  defp normalize_dashboard_status(pkg) do
+    case field_get(pkg, :status, nil) do
+      s when s in [:enabled, "enabled"] -> :enabled
+      s when s in [:staged, "staged"] -> :staged
+      s when s in [:disabled, "disabled"] -> :disabled
+      s when s in [:revoked, "revoked"] -> :revoked
+      _ -> :unknown
+    end
+  end
+
+  defp verification_status(pkg) do
+    case field_get(pkg, :verification_status, nil) do
+      v when is_binary(v) -> String.downcase(v)
+      _ -> nil
+    end
+  end
+
+  defp field_get(map, atom_key, default) when is_map(map) do
+    str_key = Atom.to_string(atom_key)
+
+    cond do
+      Map.has_key?(map, atom_key) -> Map.get(map, atom_key)
+      Map.has_key?(map, str_key) -> Map.get(map, str_key)
+      true -> default
+    end
+  end
 
   defp evaluate_dependency(dep, opts) when is_map(dep) do
     pkg_id =

@@ -155,7 +155,7 @@ defmodule ServiceRadar.Catalog do
     PackManifest.validate_pack_tree(file_map, opts)
   end
 
-  @doc "Checks Wasm `plugin_dependencies` readiness against `PluginPackage`."
+  @doc "Checks Wasm `plugin_dependencies` and SDK dashboard package readiness."
   @spec check_dependencies(map() | [map()], keyword()) :: {:ok, map()} | {:error, term()}
   def check_dependencies(manifest_or_deps, opts \\ []) do
     DependencyChecker.check(manifest_or_deps, opts)

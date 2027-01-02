@@ -359,6 +359,7 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
       post("/catalog/packs/import", SolutionPackController, :import_pack)
       get("/catalog/packs/:slug", SolutionPackController, :show)
       post("/catalog/packs/:slug/install", SolutionPackController, :install)
+      post("/catalog/packs/:slug/stage-dashboard-packages", SolutionPackController, :stage_dashboard_packages)
       get("/catalog/repositories", SolutionPackController, :list_repositories)
       post("/catalog/repositories", SolutionPackController, :create_repository)
       put("/catalog/repositories/:id", SolutionPackController, :update_repository)

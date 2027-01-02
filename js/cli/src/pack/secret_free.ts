@@ -37,12 +37,17 @@ const FORBIDDEN_SECRET_KEYS: Set<string> = new Set([
   "credential_secret_id",
   "credential_rule_id",
   "credentials_encrypted",
+  "pat",
+  "github_token",
+  "gitlab_token",
+  "gitea_token",
 ])
 
 const FORBIDDEN_INSTANCE_BINDING_KEYS: Set<string> = new Set([
   "credential_secret_id",
   "credential_rule_id",
   "dashboard_id",
+  "dashboard_package_id",
   "owner_id",
   "actor_id",
   "created_by_id",
@@ -58,19 +63,28 @@ const FORBIDDEN_AUTH_HEADER_NAMES: Set<string> = new Set([
   "x-api-key",
   "api-key",
   "x-auth-token",
+  "x-gitlab-token",
 ])
+
+const ALLOWED_MANIFEST_DASHBOARD_ID_PATH_REGEX =
+  /^\$\.(?:dashboard_package_dependencies|resources\.dashboard_packages)\[\d+\]\.dashboard_id$/
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PLACEHOLDER_ONLY_REGEX = /^\s*(?:\{\{[^{}]+\}\}|\$\{[^{}]+\})\s*$/
 const PEM_PRIVATE_KEY_REGEX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
-const LITERAL_AUTH_HEADER_REGEX = /\bauthorization\s*:\s*(?:bearer|basic|token|apikey|digest)\s+(?!\{\{|\$\{)\S+/i
-const STANDALONE_BEARER_REGEX = /^\s*(?:bearer|basic|aws4-hmac-sha256)\s+(?!\{\{|\$\{)[A-Za-z0-9._~+/=-]{8,}/i
+const LITERAL_AUTH_HEADER_REGEX = /\bauthorization\s*:\s*(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)\s+(?!\{\{|\$\{)\S+/i
+const STANDALONE_BEARER_REGEX = /^\s*(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)\s+(?!\{\{|\$\{)[A-Za-z0-9._~+/=-]{8,}/i
 
 const TOKEN_PATTERNS: Array<{code: string; label: string; regex: RegExp}> = [
   {
     code: "secret_token_literal",
     label: "GitHub personal access token",
-    regex: /\b(?:ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|gho_[A-Za-z0-9]{16,}|ghs_[A-Za-z0-9]{16,}|ghu_[A-Za-z0-9]{16,})\b/,
+    regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/,
+  },
+  {
+    code: "secret_token_literal",
+    label: "GitHub fine-grained personal access token",
+    regex: /\bgithub_pat_[A-Za-z0-9_]{16,}\b/,
   },
   {
     code: "secret_token_literal",
@@ -163,7 +177,12 @@ function scanNode(
       continue
     }
 
-    if (FORBIDDEN_INSTANCE_BINDING_KEYS.has(normalizedKey)) {
+    const allowedManifestDashboardId =
+      isManifest &&
+      normalizedKey === "dashboard_id" &&
+      ALLOWED_MANIFEST_DASHBOARD_ID_PATH_REGEX.test(childPath)
+
+    if (FORBIDDEN_INSTANCE_BINDING_KEYS.has(normalizedKey) && !allowedManifestDashboardId) {
       issues.push({
         file,
         path: childPath,
@@ -188,7 +207,7 @@ function scanNode(
     }
 
     // Check "$pack_param" is an allowed indirection wrapper, never a secret.
-    const nextInsideHeaders = lowerTrimmed === "headers"
+    const nextInsideHeaders = insideHeaders || lowerTrimmed === "headers"
     scanNode(childValue, childPath, nextInsideHeaders, file, isManifest, issues)
   }
 }

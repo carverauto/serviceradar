@@ -3,6 +3,7 @@
 // also makes. Every message starts with the path of the value it is about.
 
 import {existsSync, readFileSync, statSync} from "node:fs"
+import {createRequire} from "node:module"
 import {extname, join, resolve} from "node:path"
 import {pathToFileURL} from "node:url"
 
@@ -65,19 +66,25 @@ async function loadMobileView(projectDir: string, spec: unknown): Promise<unknow
 }
 
 export async function checkMobileView(view: any, manifest: Json): Promise<string[]> {
+  return checkMobileViewSync(view, manifest)
+}
+
+export function checkMobileViewSync(view: any, manifest: Json): string[] {
   if (!view || typeof view !== "object" || !Array.isArray(view.panels) || view.panels.length === 0) {
     return [`${ROOT} must have panels`]
   }
   // References are only worth checking in a view that has the right shape.
-  const shape = await checkShape(view)
+  const shape = checkShapeSync(view)
   return shape.length > 0 ? shape : checkReferences(view, manifest)
 }
 
 let compiledSchema: any = null
 
-async function checkShape(view: unknown): Promise<string[]> {
+function checkShapeSync(view: unknown): string[] {
   if (!compiledSchema) {
-    const {default: Ajv2020} = await import("ajv/dist/2020.js")
+    const require = createRequire(import.meta.url)
+    const mod = require("ajv/dist/2020.js")
+    const Ajv2020 = mod.default || mod
     const schema = JSON.parse(readFileSync(join(SCHEMAS_DIR, "mobile-view.schema.json"), "utf8"))
     compiledSchema = new Ajv2020({allErrors: true, strict: false, verbose: true}).compile(schema)
   }

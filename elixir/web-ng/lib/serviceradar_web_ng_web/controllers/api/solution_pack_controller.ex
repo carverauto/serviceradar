@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
   Enforces RBAC permissions across operations:
   - `catalog.view` for listing/showing packs and repositories
   - `catalog.packs.install` for installing, upgrading, and importing `.srpack`/`.json` packs
+  - `catalog.packs.install` + `dashboards.packages.publish` for staging bundled SDK dashboard packages
   - `catalog.packs.export` for secret-free `.srpack`/`.json` exports
   - `catalog.repositories.manage` for creating, updating, deleting, and syncing repositories
   - `catalog.gitops.sync` for GitOps push/pull promotion and repository sync
@@ -24,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
 
   @view_permission "catalog.view"
   @install_permission "catalog.packs.install"
+  @publish_dashboard_permission "dashboards.packages.publish"
   @export_permission "catalog.packs.export"
   @manage_repos_permission "catalog.repositories.manage"
   @gitops_sync_permission "catalog.gitops.sync"
@@ -105,6 +107,28 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
         end
 
       case result do
+        {:ok, data} -> json(conn, %{data: data})
+        {:error, error} -> handle_domain_error(conn, error)
+      end
+    else
+      {:error, :invalid_request, message} -> bad_request(conn, message)
+      {:error, _reason} = error -> handle_auth_error(conn, error)
+    end
+  end
+
+  def stage_dashboard_packages(conn, params) do
+    with :ok <- require_authenticated(conn),
+         :ok <- require_permission(conn, @install_permission),
+         :ok <- require_permission(conn, @publish_dashboard_permission),
+         {:ok, slug} <- fetch_required_param(conn, params, "slug"),
+         {:ok, custom_payload} <- extract_optional_stage_payload(params) do
+      {pack_ref, opts} =
+        case custom_payload do
+          nil -> {slug, base_opts(conn)}
+          payload -> {payload, Keyword.put(base_opts(conn), :expected_slug, slug)}
+        end
+
+      case catalog_backend().stage_dashboard_packages(pack_ref, opts) do
         {:ok, data} -> json(conn, %{data: data})
         {:error, error} -> handle_domain_error(conn, error)
       end
@@ -339,6 +363,14 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     |> send_resp(:ok, bytes)
   end
 
+  defp extract_optional_stage_payload(params) when is_map(params) do
+    if Enum.any?(["file", "archive_base64", "files"], &Map.has_key?(params, &1)) do
+      extract_import_payload(params)
+    else
+      {:ok, nil}
+    end
+  end
+
   # The path is the temp file Plug created for this upload; a request body
   # cannot supply a Plug.Upload struct.
   # sobelow_skip ["Traversal.FileModule"]
@@ -441,6 +473,12 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     |> json(%{error: "not found"})
   end
 
+  defp handle_domain_error(conn, :forbidden) do
+    conn
+    |> put_status(:forbidden)
+    |> json(%{error: "forbidden"})
+  end
+
   defp handle_domain_error(conn, %Forbidden{}) do
     conn
     |> put_status(:forbidden)
@@ -467,10 +505,113 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackController do
     |> json(%{error: "upstream branch conflict", details: details})
   end
 
+  defp handle_domain_error(conn, {:version_already_published, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard package version already published", details: details})
+  end
+
+  defp handle_domain_error(conn, {:verification_required, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard package verification required", details: details})
+  end
+
+  defp handle_domain_error(conn, {:package_revoked, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard package is revoked", details: details})
+  end
+
+  defp handle_domain_error(conn, {:pack_slug_mismatch, details}) do
+    conn
+    |> put_status(:bad_request)
+    |> json(%{error: "supplied pack does not match requested slug", details: details})
+  end
+
+  defp handle_domain_error(conn, {:dashboard_route_conflict, route_slug}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{
+      error: "dashboard route conflict",
+      details: %{route_slug: to_string(route_slug)}
+    })
+  end
+
+  defp handle_domain_error(conn, {:slug_in_use, details}) do
+    conn
+    |> put_status(:conflict)
+    |> json(%{error: "dashboard route slug already in use", details: details})
+  end
+
+  defp handle_domain_error(conn, {:unsatisfied_dashboard_package_dependencies, deps}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{
+      error: format_error({:unsatisfied_dashboard_package_dependencies, deps}),
+      review_path: "/settings/dashboards/packages"
+    })
+  end
+
+  defp handle_domain_error(conn, {:unsatisfied_plugin_dependencies, deps}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> json(%{
+      error: format_error({:unsatisfied_plugin_dependencies, deps}),
+      review_path: "/settings/agents/plugins"
+    })
+  end
+
   defp handle_domain_error(conn, reason) do
     conn
     |> put_status(:unprocessable_entity)
     |> json(%{error: format_error(reason)})
+  end
+
+  defp format_error({:unsatisfied_dashboard_package_dependencies, deps}) do
+    ids =
+      deps
+      |> List.wrap()
+      |> Enum.map_join(", ", fn dep ->
+        "#{Map.get(dep, :dashboard_id, "unknown")} (#{Map.get(dep, :status, :missing)})"
+      end)
+
+    "Required dashboard package dependencies are not enabled and verified: #{ids}. Review and approve at /settings/dashboards/packages"
+  end
+
+  defp format_error({:unsatisfied_plugin_dependencies, deps}) do
+    ids =
+      deps
+      |> List.wrap()
+      |> Enum.map_join(", ", fn dep ->
+        "#{Map.get(dep, :package_id, "unknown")} (#{Map.get(dep, :status, :missing)})"
+      end)
+
+    "Required Wasm plugin dependencies are not approved: #{ids}. Review and approve at /settings/agents/plugins"
+  end
+
+  defp format_error({:dashboard_route_conflict, route_slug}) do
+    "Dashboard route \"#{route_slug}\" is already bound to a different dashboard package"
+  end
+
+  defp format_error({:version_already_published, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} is already published with different content"
+  end
+
+  defp format_error({:verification_required, %{dashboard_id: id, version: ver, verification_status: status}}) do
+    "Dashboard package #{id}@#{ver} is #{status || "unverified"} and requires verification before it can be enabled"
+  end
+
+  defp format_error({:package_revoked, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} is revoked"
+  end
+
+  defp format_error({:invalid_settings, errors}) when is_list(errors) do
+    "Invalid dashboard settings: #{Enum.join(errors, "; ")}"
+  end
+
+  defp format_error({:slug_in_use, %{route_slug: slug, owner_dashboard_id: owner}}) do
+    "Dashboard route \"#{slug}\" is already owned by #{owner}"
   end
 
   defp format_error(reason) when is_binary(reason), do: reason

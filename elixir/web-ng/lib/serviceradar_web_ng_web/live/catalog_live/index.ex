@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
   @view_permission "catalog.view"
   @install_permission "catalog.packs.install"
+  @publish_dashboard_permission "dashboards.packages.publish"
   @export_permission "catalog.packs.export"
   @manage_repos_permission "catalog.repositories.manage"
   @gitops_sync_permission "catalog.gitops.sync"
@@ -40,6 +41,10 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
         |> assign(:current_path, "/catalog")
         |> assign(:runtime_toggles, RuntimeFeatureTogglesComponents.load_toggles(:catalog_refresh))
         |> assign(:can_install, RBAC.can?(scope, @install_permission))
+        |> assign(
+          :can_stage_dashboard_packages,
+          RBAC.can?(scope, @install_permission) and RBAC.can?(scope, @publish_dashboard_permission)
+        )
         |> assign(:can_export, RBAC.can?(scope, @export_permission))
         |> assign(:can_manage_repos, RBAC.can?(scope, @manage_repos_permission))
         |> assign(:can_gitops_sync, RBAC.can?(scope, @gitops_sync_permission))
@@ -263,13 +268,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
   def handle_event("wizard_next_step", _params, socket) do
     case socket.assigns.wizard do
       %{step: 1} = wizard ->
-        dep_report =
-          case backend().check_dependencies(wizard.pack["plugin_dependencies"] || [],
-                 scope: socket.assigns.current_scope
-               ) do
-            {:ok, report} -> report
-            _ -> %{ready?: true, dependencies: []}
-          end
+        dep_report = check_wizard_dependencies(socket, wizard)
 
         {:noreply,
          assign(socket, :wizard, %{
@@ -284,6 +283,108 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
       _ ->
         {:noreply, socket}
+    end
+  end
+
+  def handle_event("stage_dashboard_packages", _params, socket) do
+    if socket.assigns.can_stage_dashboard_packages do
+      case socket.assigns.wizard do
+        nil ->
+          {:noreply, socket}
+
+        wizard ->
+          pack_ref = wizard.uploaded_files || wizard.pack["slug"]
+
+          case backend().stage_dashboard_packages(pack_ref, scope: socket.assigns.current_scope) do
+            {:ok, %{staged: staged, dependency_report: dep_report}} ->
+              newly_staged = Enum.filter(staged, &(&1.result == :written))
+
+              repaired =
+                Enum.filter(staged, fn item ->
+                  item.result == :repaired or Map.get(item, :blob_repaired, false) == true
+                end)
+
+              disabled =
+                Enum.filter(staged, fn item ->
+                  Map.get(item, :outcome) == "disabled_review_required" or
+                    item.result == :disabled_review_required
+                end)
+
+              already_enabled = Enum.filter(staged, &(&1.result == :already_enabled))
+
+              flash_msg =
+                cond do
+                  staged == [] ->
+                    "No bundled dashboard packages to stage."
+
+                  newly_staged != [] and disabled != [] ->
+                    "Staged #{length(newly_staged)} dashboard package(s); #{length(disabled)} existing verified package(s) are disabled. Review and enable or re-enable them at /settings/dashboards/packages before installation."
+
+                  newly_staged != [] ->
+                    "Staged #{length(newly_staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
+
+                  repaired != [] and disabled != [] ->
+                    "Repaired renderer artifact for #{length(repaired)} dashboard package(s); #{length(disabled)} existing verified package(s) are disabled. Review and re-enable them at /settings/dashboards/packages before installation."
+
+                  repaired != [] and Enum.all?(repaired, &(&1.status == :enabled)) and
+                      length(repaired) + length(already_enabled) == length(staged) ->
+                    "Repaired renderer artifact for #{length(repaired)} enabled dashboard package(s)."
+
+                  repaired != [] ->
+                    "Repaired renderer artifact for #{length(repaired)} dashboard package(s). Review and enable them at /settings/dashboards/packages before installation."
+
+                  disabled != [] ->
+                    "#{length(disabled)} bundled dashboard package(s) are already published and disabled. Review and re-enable them at /settings/dashboards/packages before installation."
+
+                  length(already_enabled) == length(staged) ->
+                    "Bundled dashboard package(s) are already enabled and verified."
+
+                  true ->
+                    "Bundled dashboard package(s) are already staged and awaiting administrator approval at /settings/dashboards/packages."
+                end
+
+              {:noreply,
+               socket
+               |> assign(:wizard, %{
+                 wizard
+                 | dependency_report: normalize_dependency_report(dep_report),
+                   error: nil
+               })
+               |> put_flash(:info, flash_msg)}
+
+            {:error, reason} ->
+              {:noreply, assign(socket, :wizard, %{wizard | error: format_error(reason)})}
+          end
+      end
+    else
+      {:noreply, unauthorized_flash(socket, "#{@install_permission} and #{@publish_dashboard_permission}")}
+    end
+  end
+
+  def handle_event("recheck_dependencies", _params, socket) do
+    if socket.assigns.can_install do
+      case socket.assigns.wizard do
+        nil ->
+          {:noreply, socket}
+
+        wizard ->
+          dep_report = check_wizard_dependencies(socket, wizard)
+
+          socket =
+            assign(socket, :wizard, %{
+              wizard
+              | dependency_report: dep_report,
+                error: nil
+            })
+
+          if dep_report.ready? do
+            {:noreply, put_flash(socket, :info, "All required dependencies are satisfied.")}
+          else
+            {:noreply, socket}
+          end
+      end
+    else
+      {:noreply, unauthorized_flash(socket, @install_permission)}
     end
   end
 
@@ -945,6 +1046,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
                 {get_in(pack, ["counts", "checks"]) || 0} checks
                 * {get_in(pack, ["counts", "rules"]) || 0} alert rules
                 * {get_in(pack, ["counts", "dashboards"]) || 0} dashboards
+                <span :if={(get_in(pack, ["counts", "dashboard_packages"]) || 0) > 0}>
+                  * {get_in(pack, ["counts", "dashboard_packages"])} dashboard packages
+                </span>
               </div>
 
               <div class="flex items-center justify-between gap-2">
@@ -990,6 +1094,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
         :if={@wizard}
         wizard={@wizard}
         credential_options={@credential_options}
+        can_stage_dashboard_packages={@can_stage_dashboard_packages}
       />
 
       <.repositories_modal
@@ -1132,12 +1237,67 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
       step: 1,
       config_values: default_cfg,
       credential_bindings: %{},
-      dependency_report: %{ready?: true, dependencies: []},
+      dependency_report: %{ready?: true, dependencies: [], dashboard_dependencies: []},
       preview_plan: nil,
       decisions: %{},
       apply_result: nil,
       error: nil
     })
+  end
+
+  defp check_wizard_dependencies(socket, wizard) do
+    manifest = wizard_manifest_for_dep_check(wizard.pack)
+    bundled_pkgs = List.wrap(wizard.pack["bundled_dashboard_packages"])
+
+    opts = [
+      scope: socket.assigns.current_scope,
+      bundled_dashboard_packages: bundled_pkgs
+    ]
+
+    case backend().check_dependencies(manifest, opts) do
+      {:ok, report} -> normalize_dependency_report(report)
+      _ -> %{ready?: true, dependencies: [], dashboard_dependencies: []}
+    end
+  end
+
+  defp wizard_manifest_for_dep_check(pack) when is_map(pack) do
+    manifest =
+      case pack["manifest"] do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    resources =
+      case manifest["resources"] do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    merged_resources =
+      Map.put_new(
+        resources,
+        "dashboard_packages",
+        List.wrap(pack["bundled_dashboard_packages"])
+      )
+
+    manifest
+    |> Map.put_new("plugin_dependencies", List.wrap(pack["plugin_dependencies"]))
+    |> Map.put_new(
+      "dashboard_package_dependencies",
+      List.wrap(pack["dashboard_package_dependencies"])
+    )
+    |> Map.put("resources", merged_resources)
+  end
+
+  defp normalize_dependency_report(report) when is_map(report) do
+    %{
+      ready?: Map.get(report, :ready?, true) == true,
+      blocking_count: Map.get(report, :blocking_count, 0),
+      review_path: Map.get(report, :review_path, "/settings/agents/plugins"),
+      dashboard_review_path: Map.get(report, :dashboard_review_path, "/settings/dashboards/packages"),
+      dependencies: List.wrap(Map.get(report, :dependencies, [])),
+      dashboard_dependencies: List.wrap(Map.get(report, :dashboard_dependencies, []))
+    }
   end
 
   defp refresh_wizard_preview(socket, wizard) do
@@ -1229,12 +1389,40 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
       "counts" => %{
         "checks" => length(List.wrap(resources["checks"])),
         "rules" => length(List.wrap(resources["rules"])),
-        "dashboards" => length(List.wrap(resources["dashboards"]))
+        "dashboards" => length(List.wrap(resources["dashboards"])),
+        "dashboard_packages" => length(List.wrap(resources["dashboard_packages"]))
       },
       "config" => List.wrap(manifest["config"]),
       "credential_slots" => List.wrap(manifest["credential_slots"]),
-      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"])
+      "plugin_dependencies" => List.wrap(manifest["plugin_dependencies"]),
+      "dashboard_package_dependencies" => List.wrap(manifest["dashboard_package_dependencies"]),
+      "bundled_dashboard_packages" =>
+        enrich_bundled_dashboard_packages(
+          List.wrap(resources["dashboard_packages"]),
+          Map.get(validated, :dashboard_packages, [])
+        ),
+      "manifest" => manifest
     }
+  end
+
+  defp enrich_bundled_dashboard_packages(entries, validated_items) do
+    items_by_key =
+      Map.new(validated_items, fn item ->
+        {{item.entry["dashboard_id"], item.entry["version"]}, item}
+      end)
+
+    Enum.map(entries, fn entry ->
+      case Map.get(items_by_key, {entry["dashboard_id"], entry["version"]}) do
+        %{renderer_sha256: r_sha, normalized_manifest: norm} ->
+          Map.merge(entry, %{
+            "renderer_sha256" => r_sha,
+            "normalized_manifest" => norm
+          })
+
+        _ ->
+          entry
+      end
+    end)
   end
 
   defp default_repo_form do
@@ -1284,6 +1472,54 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
   defp unauthorized_flash(socket, permission) do
     put_flash(socket, :error, "Missing required permission: #{permission}")
+  end
+
+  defp format_error(:forbidden), do: "You are not authorized to perform this action."
+
+  defp format_error({:unsatisfied_dashboard_package_dependencies, deps}) do
+    ids =
+      deps
+      |> List.wrap()
+      |> Enum.map_join(", ", fn dep ->
+        "#{Map.get(dep, :dashboard_id, "unknown")} (#{Map.get(dep, :status, :missing)})"
+      end)
+
+    "Required dashboard package dependencies are not enabled and verified: #{ids}. Review and approve at /settings/dashboards/packages."
+  end
+
+  defp format_error({:unsatisfied_plugin_dependencies, deps}) do
+    ids =
+      deps
+      |> List.wrap()
+      |> Enum.map_join(", ", fn dep ->
+        "#{Map.get(dep, :package_id, "unknown")} (#{Map.get(dep, :status, :missing)})"
+      end)
+
+    "Required Wasm plugin dependencies are not approved: #{ids}. Review and approve at /settings/agents/plugins."
+  end
+
+  defp format_error({:dashboard_route_conflict, route_slug}) do
+    "Dashboard route \"#{route_slug}\" is already bound to a different dashboard package."
+  end
+
+  defp format_error({:version_already_published, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} is already published with different content."
+  end
+
+  defp format_error({:verification_required, %{dashboard_id: id, version: ver, verification_status: status}}) do
+    "Dashboard package #{id}@#{ver} has verification status #{status || "unverified"} and requires verification before it can be enabled."
+  end
+
+  defp format_error({:package_revoked, %{dashboard_id: id, version: ver}}) do
+    "Dashboard package #{id}@#{ver} has been revoked and cannot be staged."
+  end
+
+  defp format_error({:invalid_settings, errors}) when is_list(errors) do
+    "Invalid dashboard settings: #{Enum.join(errors, "; ")}"
+  end
+
+  defp format_error({:slug_in_use, %{route_slug: slug, owner_dashboard_id: owner}}) do
+    "Dashboard route \"#{slug}\" is already owned by #{owner}."
   end
 
   defp format_error(reason) when is_binary(reason), do: reason

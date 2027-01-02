@@ -22,6 +22,7 @@ export interface BuildPackResult {
     checks: number
     rules: number
     dashboards: number
+    dashboard_packages: number
   }
 }
 
