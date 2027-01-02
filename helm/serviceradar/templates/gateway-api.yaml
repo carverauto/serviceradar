@@ -798,4 +798,44 @@ spec:
     limit: {{ $btp.requestBufferLimit }}
   {{- end }}
 {{- end }}
+{{- $originProtection := default (dict) $gatewayApi.originProtection }}
+{{- if $originProtection.enabled }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: {{ default (printf "%s-origin-protection" (include "serviceradar.gatewayApiRouteName" .)) $originProtection.name }}
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: edge-gateway
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "serviceradar.gatewayApiRouteName" . }}
+    {{- if and $httpEnabled $httpRedirectToHttps }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ include "serviceradar.gatewayApiRouteName" . }}-http-redirect
+    {{- end }}
+    {{- range (default (list) $originProtection.extraTargetRoutes) }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ . | quote }}
+    {{- end }}
+  {{- with $originProtection.apiKeyAuth }}
+  apiKeyAuth:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $originProtection.clientCIDRs }}
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: allow-trusted-edge
+        action: Allow
+        principal:
+          clientCIDRs:
+            {{- toYaml . | nindent 12 }}
+  {{- end }}
+{{- end }}
 {{- end }}
