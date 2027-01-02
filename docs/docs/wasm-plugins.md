@@ -504,7 +504,7 @@ The returned `results` array follows input order. Check each item separately.
 - When `ok` is false, `error_code` and `error` describe the host failure.
   An invalid item, denied destination or timeout leaves other results intact.
 
-The 16 MiB response body limit applies per item. Size the guest output buffer
+The 18 MiB response body limit applies per item. Size the guest output buffer
 for the entire JSON response, including base64 expansion. If it does not fit,
 the host returns `-3` without partial results. Requests may already have run.
 
