@@ -1,6 +1,8 @@
 defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias ServiceRadar.Edge.AddonReturn
   alias ServiceRadar.NetworkConfig.RelayConsumer
   alias ServiceRadar.NetworkConfig.RelayReassembler
@@ -281,5 +283,65 @@ defmodule ServiceRadar.NetworkConfig.RelayAndDispatchTest do
 
     assert {:error, :payload_too_large} =
              ReturnDispatcher.dispatch("agent-01", instance_id, oversized, request: request_ok)
+  end
+
+  test "relay consumer ignores empty JetStream pull control frames while still rejecting unattested deliveries" do
+    parent = self()
+
+    pid =
+      start_supervised!(
+        {RelayConsumer,
+         name: :"ncm_relay_control_test_#{System.unique_integer([:positive])}",
+         connect_on_boot: false,
+         assignment_verifier: fn agent_id, instance ->
+           send(parent, {:verifier_called, agent_id, instance})
+           :ok
+         end}
+      )
+
+    # NATS JetStream responds to no_wait pull requests on an idle stream with an
+    # empty-body status frame (404 No Messages) and nil reply_to.
+    control_log =
+      capture_log(fn ->
+        send(
+          pid,
+          {:msg,
+           %{
+             topic: "_INBOX.ncm_records.test",
+             body: "",
+             reply_to: nil,
+             status: "404",
+             description: "No Messages",
+             headers: []
+           }}
+        )
+
+        send(pid, {:msg, %{topic: "_INBOX.ncm_records.test", body: "", status: "408"}})
+        _ = :sys.get_state(pid)
+      end)
+
+    refute control_log =~ "NCM relay"
+    refute_received {:verifier_called, _, _}
+
+    # A real JetStream delivery (non-empty $JS.ACK reply_to) without attested origin
+    # headers must still be rejected and logged.
+    unattested_log =
+      capture_log(fn ->
+        send(
+          pid,
+          {:msg,
+           %{
+             topic: "addons.records.ncm.v1",
+             body: ~s({"schema":"serviceradar.ncm_record.v1"}),
+             reply_to: "$JS.ACK.ADDON_RECORDS.serviceradar-ncm-records.1.1.1.1700000000.0",
+             headers: []
+           }}
+        )
+
+        _ = :sys.get_state(pid)
+      end)
+
+    assert unattested_log =~ "NCM relay message rejected: :missing_attested_origin"
+    refute_received {:verifier_called, _, _}
   end
 end
