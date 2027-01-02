@@ -67,7 +67,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     batcher batches binding_id block_key body_partition bytes caller caller_pid cancelled_jobs
     camera_source_id candidate_assignment_ids cap_dropped cause certificate_partition_id check check_id
     checker_id chunk chunk_hours chunks cluster_id cn cnpg_export_enabled collection_id column
-    command_id command_type complete completed_tables compress_after_hours config_version configured_days constraint
+    command_id command_type complete completed_tables compress_after_hours config_kind config_version configured_days constraint
     consumer consumer_name contract_id controller_id controller_index count count_per_minute
     credential_secret_id cutoff cve_id database_bytes dataset deleted delivery_count delivery_id
     demoted_manifest_rows desktop_session_id dest device_count device_id device_ids device_uid
