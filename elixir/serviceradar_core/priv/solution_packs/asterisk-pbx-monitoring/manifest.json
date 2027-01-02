@@ -1,0 +1,132 @@
+{
+  "author": "ServiceRadar",
+  "categories": [
+    "Telephony",
+    "Voice",
+    "Infrastructure"
+  ],
+  "config": [
+    {
+      "default": 150,
+      "description": "SIP RTT latency in milliseconds that raises a warning.",
+      "key": "sip_rtt_warn_ms",
+      "max": 5000,
+      "min": 10,
+      "required": false,
+      "type": "number"
+    },
+    {
+      "default": 500,
+      "description": "SIP RTT latency in milliseconds that raises a critical alert.",
+      "key": "sip_rtt_crit_ms",
+      "max": 8000,
+      "min": 20,
+      "required": false,
+      "type": "number"
+    },
+    {
+      "default": 1,
+      "description": "Minimum online Asterisk ARI endpoints before warning.",
+      "key": "min_endpoints_online",
+      "max": 10000,
+      "min": 0,
+      "required": false,
+      "type": "integer"
+    },
+    {
+      "default": "Asterisk PBX Monitoring",
+      "description": "Title for the managed Asterisk PBX SDK dashboard route.",
+      "key": "dashboard_title",
+      "required": false,
+      "type": "string"
+    }
+  ],
+  "credential_slots": [],
+  "description": "Monitors Asterisk PBX SIP signaling health, RTT latency thresholds, and ARI endpoint availability using telemetry from the Asterisk Wasm plugin, bundled with an SDK browser-module dashboard and an authored overview fallback.",
+  "files": {
+    "README.md": "ddcb70f7dd7589d5648081e7a0809975be29e814d31572f856abdfd588ab689e",
+    "assets/architecture.svg": "f4d2d5b632f2acc33af215ccebda4e739441e220f8d75dd62be3c4bff280e747",
+    "checks/ari-endpoint-availability.json": "aa008fa42a1b3884478a0cc620989b3390a8b2fe54ca02932fd0f71b0a7893b0",
+    "checks/sip-signaling-health.json": "17e07d77e8c21b45deaf64797d1f1ef05fb5557eb0cc4feff5ad2a0f3dbaba88",
+    "dashboard_packages/asterisk-pbx/manifest.json": "1d122d598f1e409d582ac96e471c1ec3d2ecbf4b82a569f76b8248e03bbe6898",
+    "dashboard_packages/asterisk-pbx/renderer.js": "88e8ff67bf02ca7c226e4cb4deb565ffa4a3213f385f4ea0db99632fc9192bac",
+    "dashboards/asterisk-pbx-overview.json": "07d9b341c7c9d3eb1fda1b3f6dc29be356c4d6bb2e3c67bd82d3f39f8ef1aa14",
+    "rules/asterisk-endpoints-degraded-alert.json": "cd73fa0b3dc1106da2f124e28575944ff468ce4b2c543f292696144caff29182",
+    "rules/asterisk-sip-degraded-alert.json": "1e1199d9c726bfef3431682e745522c649ba8b7d3544af26e7e184d66fb567e0",
+    "rules/asterisk-sip-down-alert.json": "81c20e93f46ebcc9318a68581739d15b69258ee41ba870749ca650f5672476ff"
+  },
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3QgeD0iNiIgeT0iNiIgd2lkdGg9IjM2IiBoZWlnaHQ9IjM2IiByeD0iOCIgZmlsbD0iIzBmMTcyYSIvPjxjaXJjbGUgY3g9IjI0IiBjeT0iMjQiIHI9IjEyIiBmaWxsPSIjMDI4NGM3IiBvcGFjaXR5PSIwLjIyIi8+PGxpbmUgeDE9IjI0IiB5MT0iMTIiIHgyPSIyNCIgeTI9IjM2IiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMTMuNiIgeTE9IjE4IiB4Mj0iMzQuNCIgeTI9IjMwIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48bGluZSB4MT0iMzQuNCIgeTE9IjE4IiB4Mj0iMTMuNiIgeTI9IjMwIiBzdHJva2U9IiMzOGJkZjgiIHN0cm9rZS13aWR0aD0iMy41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIzLjUiIGZpbGw9IiNlMGYyZmUiLz48L3N2Zz4=",
+  "id": "io.serviceradar.asterisk-pbx-monitoring",
+  "license": "Apache-2.0",
+  "min_serviceradar_version": "1.5.10",
+  "name": "Asterisk PBX Monitoring",
+  "pack_format_version": 1,
+  "plugin_dependencies": [
+    {
+      "package_id": "asterisk",
+      "version_constraint": ">= 0.1.0"
+    }
+  ],
+  "resources": {
+    "checks": [
+      {
+        "file": "checks/sip-signaling-health.json",
+        "slug": "asterisk-sip-signaling-health"
+      },
+      {
+        "file": "checks/ari-endpoint-availability.json",
+        "slug": "asterisk-ari-endpoint-availability"
+      }
+    ],
+    "dashboard_packages": [
+      {
+        "dashboard_id": "io.serviceradar.asterisk-pbx-dashboard",
+        "manifest_file": "dashboard_packages/asterisk-pbx/manifest.json",
+        "name": {
+          "$pack_param": "dashboard_title"
+        },
+        "placement": "dashboard",
+        "renderer_file": "dashboard_packages/asterisk-pbx/renderer.js",
+        "required": true,
+        "route_slug": "asterisk-pbx",
+        "settings": {
+          "sip_rtt_crit_ms": {
+            "$pack_param": "sip_rtt_crit_ms"
+          },
+          "sip_rtt_warn_ms": {
+            "$pack_param": "sip_rtt_warn_ms"
+          }
+        },
+        "version": "0.1.0"
+      }
+    ],
+    "dashboards": [
+      {
+        "file": "dashboards/asterisk-pbx-overview.json",
+        "slug": "asterisk-pbx-overview"
+      }
+    ],
+    "rules": [
+      {
+        "file": "rules/asterisk-sip-down-alert.json",
+        "install_state": "enabled",
+        "kind": "stateful_alert_rule",
+        "name": "asterisk_sip_down"
+      },
+      {
+        "file": "rules/asterisk-sip-degraded-alert.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "asterisk_sip_degraded"
+      },
+      {
+        "file": "rules/asterisk-endpoints-degraded-alert.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "asterisk_ari_endpoints_degraded"
+      }
+    ]
+  },
+  "slug": "asterisk-pbx-monitoring",
+  "version": "0.1.0"
+}

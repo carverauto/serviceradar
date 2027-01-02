@@ -7,6 +7,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   alias ServiceRadar.Catalog.Reconciler
   alias ServiceRadar.Catalog.SecretFreeValidator
   alias ServiceRadar.Catalog.SvgSanitizer
+  alias ServiceRadar.Dashboards.Manifest, as: DashboardManifest
   alias ServiceRadar.DeclarativeChecks.SchemaValidator
   alias ServiceRadar.Observability.StatefulAlertEngine.Record
   alias ServiceRadar.Observability.StatefulAlertEngine.RuleMatcher
@@ -15,6 +16,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   @moduletag :db_free
 
   @expected_pack_slugs [
+    "asterisk-pbx-monitoring",
     "github-alerts",
     "http-api-and-tls-posture",
     "network-segmentation-and-wan",
@@ -23,6 +25,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
   ]
 
   @expected_pack_ids [
+    "io.serviceradar.asterisk-pbx-monitoring",
     "io.serviceradar.github-alerts",
     "io.serviceradar.http-api-and-tls-posture",
     "io.serviceradar.network-segmentation-and-wan",
@@ -194,10 +197,47 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
           assert {:ok, _normalized_check} =
                    SchemaValidator.validate_document(check.normalized, skip_srql_nif?: true)
         end
+
+        for bundled <- Map.get(pack, :dashboard_packages, []) do
+          manifest_json = Map.fetch!(pack.files, bundled.manifest_file)
+          assert {:ok, dash_manifest} = DashboardManifest.from_json(manifest_json)
+          assert dash_manifest.id == bundled.entry["dashboard_id"]
+          assert dash_manifest.version == bundled.entry["version"]
+          renderer_bytes = Map.fetch!(pack.files, bundled.renderer_file)
+          assert PackManifest.sha256_hex(renderer_bytes) == dash_manifest.renderer["sha256"]
+          assert bundled.renderer_sha256 == dash_manifest.renderer["sha256"]
+        end
       end
     end
 
     test "verifies expected check topologies, rule install states, and dashboard titles for the new packs" do
+      {:ok, asterisk_pack} = BuiltinPacks.load_builtin_pack("asterisk-pbx-monitoring")
+
+      assert asterisk_pack.manifest["categories"] == ["Telephony", "Voice", "Infrastructure"]
+
+      assert Enum.map(asterisk_pack.checks, & &1.normalized["slug"]) == [
+               "asterisk-sip-signaling-health",
+               "asterisk-ari-endpoint-availability"
+             ]
+
+      assert Enum.all?(asterisk_pack.checks, fn c ->
+               SchemaValidator.classify_topology(c.normalized["nodes"]) == :core_only
+             end)
+
+      assert Enum.map(asterisk_pack.rules, & &1.normalized["install_state"]) == [
+               "enabled",
+               "paused",
+               "paused"
+             ]
+
+      assert hd(asterisk_pack.dashboards).normalized["title"] == "Asterisk PBX Overview"
+
+      assert [bundled_dash] = asterisk_pack.dashboard_packages
+      assert bundled_dash.entry["dashboard_id"] == "io.serviceradar.asterisk-pbx-dashboard"
+      assert bundled_dash.entry["required"] == true
+      assert bundled_dash.entry["route_slug"] == "asterisk-pbx"
+      assert bundled_dash.entry["placement"] == "dashboard"
+
       {:ok, http_pack} = BuiltinPacks.load_builtin_pack("http-api-and-tls-posture")
 
       assert http_pack.manifest["categories"] == ["Synthetic HTTP", "Security & Posture"]

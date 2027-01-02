@@ -211,6 +211,9 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
 
     test "every built-in pack rule matches only its own check's transition, and nothing else opens that alert" do
       expected = %{
+        "asterisk_sip_down" => {"asterisk-sip-signaling-health", "down"},
+        "asterisk_sip_degraded" => {"asterisk-sip-signaling-health", "degraded"},
+        "asterisk_ari_endpoints_degraded" => {"asterisk-ari-endpoint-availability", "degraded"},
         "storage_entitlement_hard_cap" => {"storage-entitlement-utilization", "down"},
         "camera_continuous_recording_silence" => {"camera-continuous-recording-silence", "down"},
         "http_api_journey_down" => {"http-api-journey-health", "down"},
@@ -255,6 +258,64 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
         automatic = AlertRuleSync.build_rule_attrs(checks[slug])
         automatic_statuses = List.wrap(automatic.match["attribute_equals"]["to_status"])
         refute automatic.enabled and status in automatic_statuses
+      end
+    end
+  end
+
+  describe "Built-in Pack (io.serviceradar.asterisk-pbx-monitoring)" do
+    test "SIP signaling check evaluates down probes, missing telemetry, RTT thresholds, and healthy states" do
+      {:ok, pack} = BuiltinPacks.get_pack("asterisk-pbx-monitoring")
+      check = Enum.find(pack.checks, &(&1.normalized["slug"] == "asterisk-sip-signaling-health"))
+
+      cases = [
+        {0, 0, nil, :unknown, "no_fresh_sip_telemetry"},
+        {1, 1, nil, :down, "sip_probe_down"},
+        {2, 0, 28.5, :healthy, "sip_signaling_healthy"},
+        {2, 0, 150.0, :degraded, "sip_rtt_degraded"},
+        {2, 0, 500.0, :down, "sip_rtt_critical"}
+      ]
+
+      for {fresh_n, down_n, rtt_ms, expected_status, expected_verdict} <- cases do
+        rows_for = fn query ->
+          cond do
+            String.contains?(query, "value:0") ->
+              List.duplicate(%{"value" => 0}, down_n)
+
+            String.contains?(query, "asterisk.probe.up") ->
+              List.duplicate(%{"value" => 1}, fresh_n)
+
+            String.contains?(query, "asterisk.sip.rtt_ms") ->
+              if is_nil(rtt_ms), do: [], else: [%{"value" => rtt_ms}]
+          end
+        end
+
+        assert {:ok, result} = evaluate_with_inventory(check.normalized, rows_for)
+        assert {result.status, result.verdict} == {expected_status, expected_verdict}
+      end
+    end
+
+    test "ARI endpoint availability check evaluates missing, zero, degraded, and healthy counts" do
+      {:ok, pack} = BuiltinPacks.get_pack("asterisk-pbx-monitoring")
+
+      check =
+        Enum.find(pack.checks, &(&1.normalized["slug"] == "asterisk-ari-endpoint-availability"))
+
+      for {rows, overrides, expected_status, expected_verdict} <- [
+            {[], %{}, :unknown, "no_fresh_ari_telemetry"},
+            {[%{"value" => 0}], %{}, :down, "ari_no_endpoints_online"},
+            {[%{"value" => 2}], %{"min_endpoints_online" => 3}, :degraded,
+             "ari_endpoints_below_minimum"},
+            {[%{"value" => 18}], %{}, :healthy, "ari_endpoints_online"}
+          ] do
+        runner = fn _query, _opts -> {:ok, %{rows: rows}} end
+
+        assert {:ok, result} =
+                 DAGEngine.evaluate_target(check.normalized, %{},
+                   srql_runner: runner,
+                   parameter_overrides: overrides
+                 )
+
+        assert {result.status, result.verdict} == {expected_status, expected_verdict}
       end
     end
   end

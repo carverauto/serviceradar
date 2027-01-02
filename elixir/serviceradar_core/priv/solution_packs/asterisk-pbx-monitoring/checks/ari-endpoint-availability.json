@@ -1,0 +1,114 @@
+{
+  "alert_policy": {
+    "cooldown_seconds": 300,
+    "emit_ocsf_transition": true,
+    "open_on_statuses": [],
+    "priority": 2,
+    "renotify_seconds": 21600,
+    "threshold": 1,
+    "window_seconds": 300
+  },
+  "credential_slots": [],
+  "description": "Compares the latest Asterisk ARI online endpoint count reported in the last 15 minutes against min_endpoints_online.",
+  "edges": [
+    {
+      "id": "e1",
+      "source": "ari_online",
+      "source_handle": "signal",
+      "target": "assert_endpoints",
+      "target_handle": "in"
+    },
+    {
+      "id": "e2",
+      "source": "assert_endpoints",
+      "source_handle": "verdict",
+      "target": "out_1",
+      "target_handle": "in"
+    }
+  ],
+  "inputs": [
+    {
+      "default": {
+        "$pack_param": "min_endpoints_online"
+      },
+      "description": "Minimum online ARI endpoints before warning",
+      "key": "min_endpoints_online",
+      "max": 10000,
+      "min": 0,
+      "type": "integer"
+    }
+  ],
+  "managed": true,
+  "name": "Asterisk ARI Endpoint Availability",
+  "nodes": [
+    {
+      "config": {
+        "limit": 1,
+        "query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_online\" time:last_15m sort:timestamp:desc limit:1",
+        "result_mode": "first_row"
+      },
+      "id": "ari_online",
+      "kind": "srql_query",
+      "label": "ARI Endpoints Online"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": "<",
+          "value": 1
+        },
+        "field": "first_row.value",
+        "warn": {
+          "op": "<",
+          "value": "{{inputs.min_endpoints_online}}"
+        }
+      },
+      "id": "assert_endpoints",
+      "kind": "threshold_assert",
+      "label": "Minimum Endpoint Thresholds"
+    },
+    {
+      "config": {
+        "verdict_map": {
+          "degraded": "ari_endpoints_below_minimum",
+          "down": "ari_no_endpoints_online",
+          "healthy": "ari_endpoints_online",
+          "unknown": "no_fresh_ari_telemetry"
+        }
+      },
+      "id": "out_1",
+      "kind": "alert_output",
+      "label": "ARI Endpoint Verdict"
+    }
+  ],
+  "pack_id": "io.serviceradar.asterisk-pbx-monitoring",
+  "pack_version": "0.1.0",
+  "parameter_overrides": {},
+  "schedule": {
+    "interval_seconds": 180,
+    "jitter_seconds": 15,
+    "timeout_seconds": 30
+  },
+  "schema_version": 1,
+  "slug": "asterisk-ari-endpoint-availability",
+  "state": "enabled",
+  "target_binding": {
+    "mode": "singleton"
+  },
+  "ui_layout": {
+    "nodes": {
+      "ari_online": {
+        "x": 80,
+        "y": 120
+      },
+      "assert_endpoints": {
+        "x": 380,
+        "y": 120
+      },
+      "out_1": {
+        "x": 680,
+        "y": 120
+      }
+    }
+  }
+}

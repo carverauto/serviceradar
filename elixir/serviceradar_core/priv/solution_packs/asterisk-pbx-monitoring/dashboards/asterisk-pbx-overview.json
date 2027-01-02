@@ -1,0 +1,73 @@
+{
+  "default_time_range": "last_1h",
+  "description": "Portable authored overview dashboard for Asterisk PBX declarative check verdicts, probe health, SIP RTT latency, and ARI endpoints.",
+  "metadata": {
+    "category": "Telephony"
+  },
+  "panels": [
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 3,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "position": 0,
+      "srql_query": "in:declarative_check_results check_slug:(asterisk-sip-signaling-health,asterisk-ari-endpoint-availability) sort:check_slug:asc limit:10",
+      "title": "Asterisk Check Verdicts",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 3
+      },
+      "position": 1,
+      "srql_query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" time:last_1h sort:timestamp:desc limit:100",
+      "title": "PBX Probe Health",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 3
+      },
+      "position": 2,
+      "srql_query": "in:timeseries_metrics metric_name:\"asterisk.sip.rtt_ms\" time:last_1h sort:timestamp:desc limit:100",
+      "title": "SIP RTT Latency (ms)",
+      "visual_config": {},
+      "visual_type": "table"
+    },
+    {
+      "data_binding": {},
+      "display_config": {},
+      "layout": {
+        "h": 4,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "position": 3,
+      "srql_query": "in:timeseries_metrics metric_name:\"asterisk.ari.endpoints_online\" time:last_1h sort:timestamp:desc limit:100",
+      "title": "ARI Endpoints Online",
+      "visual_config": {},
+      "visual_type": "table"
+    }
+  ],
+  "slug": "asterisk-pbx-overview",
+  "title": "Asterisk PBX Overview",
+  "variables": {},
+  "version": 1
+}

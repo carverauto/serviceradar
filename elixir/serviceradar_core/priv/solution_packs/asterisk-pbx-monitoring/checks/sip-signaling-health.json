@@ -1,0 +1,312 @@
+{
+  "alert_policy": {
+    "cooldown_seconds": 300,
+    "emit_ocsf_transition": true,
+    "open_on_statuses": [],
+    "priority": 1,
+    "renotify_seconds": 21600,
+    "threshold": 1,
+    "window_seconds": 300
+  },
+  "credential_slots": [],
+  "description": "Evaluates Asterisk PBX probe reachability and worst SIP RTT latency reported in timeseries_metrics over the last 15 minutes.",
+  "edges": [
+    {
+      "id": "e1",
+      "source": "fresh_probes",
+      "source_handle": "signal",
+      "target": "assert_fresh",
+      "target_handle": "in"
+    },
+    {
+      "id": "e2",
+      "source": "down_probes",
+      "source_handle": "signal",
+      "target": "assert_down",
+      "target_handle": "in"
+    },
+    {
+      "id": "e3",
+      "source": "sip_rtt",
+      "source_handle": "signal",
+      "target": "assert_rtt",
+      "target_handle": "in"
+    },
+    {
+      "id": "e4",
+      "source": "assert_fresh",
+      "source_handle": "verdict",
+      "target": "decide",
+      "target_handle": "in:fresh"
+    },
+    {
+      "id": "e5",
+      "source": "assert_down",
+      "source_handle": "verdict",
+      "target": "decide",
+      "target_handle": "in:down"
+    },
+    {
+      "id": "e6",
+      "source": "assert_rtt",
+      "source_handle": "verdict",
+      "target": "decide",
+      "target_handle": "in:rtt"
+    },
+    {
+      "id": "e7",
+      "source": "decide",
+      "source_handle": "verdict",
+      "target": "out_1",
+      "target_handle": "in"
+    }
+  ],
+  "inputs": [
+    {
+      "default": {
+        "$pack_param": "sip_rtt_warn_ms"
+      },
+      "description": "Warning SIP RTT latency threshold in milliseconds",
+      "key": "sip_rtt_warn_ms",
+      "max": 5000.0,
+      "min": 10.0,
+      "type": "number"
+    },
+    {
+      "default": {
+        "$pack_param": "sip_rtt_crit_ms"
+      },
+      "description": "Critical SIP RTT latency threshold in milliseconds",
+      "key": "sip_rtt_crit_ms",
+      "max": 8000.0,
+      "min": 20.0,
+      "type": "number"
+    }
+  ],
+  "managed": true,
+  "name": "Asterisk SIP Signaling Health",
+  "nodes": [
+    {
+      "config": {
+        "limit": 100,
+        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" time:last_15m limit:1",
+        "result_mode": "count"
+      },
+      "id": "fresh_probes",
+      "kind": "srql_query",
+      "label": "Probes Reported"
+    },
+    {
+      "config": {
+        "limit": 100,
+        "query": "in:timeseries_metrics metric_name:\"asterisk.probe.up\" value:0 time:last_15m",
+        "result_mode": "count"
+      },
+      "id": "down_probes",
+      "kind": "srql_query",
+      "label": "Down Probes"
+    },
+    {
+      "config": {
+        "limit": 1,
+        "query": "in:timeseries_metrics metric_name:\"asterisk.sip.rtt_ms\" time:last_15m sort:value:desc limit:1",
+        "result_mode": "first_row"
+      },
+      "id": "sip_rtt",
+      "kind": "srql_query",
+      "label": "Worst SIP RTT"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": "<",
+          "value": 1
+        },
+        "field": "count"
+      },
+      "id": "assert_fresh",
+      "kind": "threshold_assert",
+      "label": "Fresh Telemetry Reported"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": ">=",
+          "value": 1
+        },
+        "field": "count"
+      },
+      "id": "assert_down",
+      "kind": "threshold_assert",
+      "label": "No Failed Probes"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": ">=",
+          "value": "{{inputs.sip_rtt_crit_ms}}"
+        },
+        "field": "first_row.value",
+        "warn": {
+          "op": ">=",
+          "value": "{{inputs.sip_rtt_warn_ms}}"
+        }
+      },
+      "id": "assert_rtt",
+      "kind": "threshold_assert",
+      "label": "SIP RTT Thresholds"
+    },
+    {
+      "config": {
+        "inputs": [
+          {
+            "field": "status",
+            "key": "fresh",
+            "label": "Fresh Asterisk probes reported"
+          },
+          {
+            "field": "status",
+            "key": "down",
+            "label": "Failed Asterisk probes"
+          },
+          {
+            "field": "status",
+            "key": "rtt",
+            "label": "SIP RTT threshold status"
+          }
+        ],
+        "rules": [
+          {
+            "id": "probe_down",
+            "match": {
+              "down": "down"
+            },
+            "status": "down",
+            "summary": "At least one Asterisk PBX probe reported down in the last 15 minutes.",
+            "verdict": "sip_probe_down"
+          },
+          {
+            "id": "probe_query_failed",
+            "match": {
+              "down": "unknown"
+            },
+            "status": "unknown",
+            "summary": "The Asterisk failed-probe query returned no result.",
+            "verdict": "sip_probe_query_failed"
+          },
+          {
+            "id": "no_telemetry",
+            "match": {
+              "fresh": [
+                "down",
+                "unknown"
+              ]
+            },
+            "status": "unknown",
+            "summary": "No Asterisk PBX probe telemetry was reported in the last 15 minutes.",
+            "verdict": "no_fresh_sip_telemetry"
+          },
+          {
+            "id": "rtt_critical",
+            "match": {
+              "rtt": "down"
+            },
+            "status": "down",
+            "summary": "Asterisk SIP RTT latency crossed the critical threshold.",
+            "verdict": "sip_rtt_critical"
+          },
+          {
+            "id": "rtt_degraded",
+            "match": {
+              "rtt": "degraded"
+            },
+            "status": "degraded",
+            "summary": "Asterisk SIP RTT latency crossed the warning threshold.",
+            "verdict": "sip_rtt_degraded"
+          },
+          {
+            "id": "healthy",
+            "match": {
+              "down": "healthy",
+              "fresh": "healthy",
+              "rtt": "healthy"
+            },
+            "status": "healthy",
+            "summary": "All Asterisk probes are up and SIP RTT is within thresholds.",
+            "verdict": "sip_signaling_healthy"
+          },
+          {
+            "id": "undetermined",
+            "match": {
+              "down": "*",
+              "fresh": "*",
+              "rtt": "*"
+            },
+            "status": "unknown",
+            "summary": "Asterisk SIP signaling health could not be determined.",
+            "verdict": "sip_signaling_unknown"
+          }
+        ]
+      },
+      "id": "decide",
+      "kind": "decision_table",
+      "label": "SIP Signaling Decision"
+    },
+    {
+      "config": {},
+      "id": "out_1",
+      "kind": "alert_output",
+      "label": "SIP Signaling Verdict"
+    }
+  ],
+  "pack_id": "io.serviceradar.asterisk-pbx-monitoring",
+  "pack_version": "0.1.0",
+  "parameter_overrides": {},
+  "schedule": {
+    "interval_seconds": 120,
+    "jitter_seconds": 15,
+    "timeout_seconds": 30
+  },
+  "schema_version": 1,
+  "slug": "asterisk-sip-signaling-health",
+  "state": "enabled",
+  "target_binding": {
+    "mode": "singleton"
+  },
+  "ui_layout": {
+    "nodes": {
+      "assert_down": {
+        "x": 340,
+        "y": 200
+      },
+      "assert_fresh": {
+        "x": 340,
+        "y": 60
+      },
+      "assert_rtt": {
+        "x": 340,
+        "y": 340
+      },
+      "decide": {
+        "x": 620,
+        "y": 200
+      },
+      "down_probes": {
+        "x": 80,
+        "y": 200
+      },
+      "fresh_probes": {
+        "x": 80,
+        "y": 60
+      },
+      "out_1": {
+        "x": 880,
+        "y": 200
+      },
+      "sip_rtt": {
+        "x": 80,
+        "y": 340
+      }
+    }
+  }
+}
