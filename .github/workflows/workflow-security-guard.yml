@@ -23,12 +23,14 @@ on:
   pull_request:
     branches: [staging]
     paths:
-      - '.github/workflows/**'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/check_workflow_security.py'
   push:
     branches: [staging]
     paths:
-      - '.github/workflows/**'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/check_workflow_security.py'
 
 concurrency:
