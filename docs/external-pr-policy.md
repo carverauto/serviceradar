@@ -6,16 +6,24 @@ or in-cluster CI runners.
 
 ## 1. Access Model
 
+- **Keep `pull_request_creation_policy: collaborators_only` enabled.** Outside
+  contributors cannot open PRs directly against `carverauto/serviceradar`,
+  preventing drive-by PRs and untrusted fork code from entering GitHub Actions
+  or BuildBuddy queues.
 - **Never add outside contributors as repository collaborators** (no Write,
-  Maintain, or Triage role needed for code contributions). `serviceradar` is a
-  public repository; external contributors fork the repository and open PRs
-  from their fork.
+  Maintain, or Triage role). Outside contributors work in their own fork and
+  share their branch + GitHub compare link on the relevant GitHub issue.
+- **Maintainer-imported contributions:** after reviewing the diff on the
+  contributor's compare link, a maintainer fetches the exact reviewed commit
+  SHA, cherry-picks it onto an internal feature branch (preserving the
+  contributor's original Git commit authorship), and opens the PR to run full
+  CI.
 - **Never grant external contributors access to self-hosted runners, lab VMs,
   or cluster credentials.** For platform-specific work (such as Windows agent
   changes), contributors test on their own machine/VM or via GitHub-hosted
   runners (`windows-latest`) on their own fork's Actions minutes.
 - For substantial design or architecture work, require an OpenSpec proposal
-  (Markdown-only PR) to be reviewed and accepted before code PRs begin.
+  (Markdown-only branch) to be reviewed and accepted before code changes begin.
 
 ## 2. Layered Technical Controls
 
@@ -56,12 +64,15 @@ or in-cluster CI runners.
    - BuildBuddy holds external fork PRs for maintainer approval. Never approve
      BuildBuddy until the full PR diff has been reviewed (see Section 3).
 
-## 3. Maintainer Review Checklist for Fork PRs
+## 3. Maintainer Review & Import Checklist
 
-Before clicking **Approve and run** on GitHub Actions or approving a BuildBuddy
-workflow for an external PR:
+Before fetching and importing a contributor's fork branch into
+`carverauto/serviceradar` (or approving CI if fork PRs are ever temporarily
+enabled):
 
-1. **Inspect the entire "Files changed" tab first.** Never approve CI blindly.
+1. **Inspect the entire compare diff first** at
+   `https://github.com/carverauto/serviceradar/compare/staging...<user>:<branch>`.
+   Never import or approve CI blindly.
 2. **Reject or scrutinize high-risk paths immediately:**
    - `.github/workflows/**` or `.github/actions/**`
    - `buildbuddy.yaml`, `.bazelrc*`, `MODULE.bazel`, `WORKSPACE*`, `BUILD.bazel`,
@@ -74,15 +85,19 @@ workflow for an external PR:
      blobs, obfuscated/generated code, or code that downloads or executes
      external payloads.
    - Any live/customer/captured data in tests or fixtures (must be synthetic).
-4. **Staged verification:**
-   - Approve GitHub-hosted PR lint workflows (`ubuntu-24.04`) first after
-     reading the diff.
-   - Only approve BuildBuddy (`workflows-pr`) after confirming all build files,
-     Bazel rules, scripts, and test code are safe to execute in-cluster.
-   - Alternatively, fetch the reviewed commit locally, verify the exact SHA,
-     and push it to an internal branch on `carverauto/serviceradar` to run full
-     `BazelCI`.
-5. **Re-review after every force-push or new commit.** GitHub re-locks fork
-   workflow approval on every push; read the incremental diff before
-   re-approving.
-6. **Confirm CLA check** (`cla-assistant.io`) is green before merge.
+4. **Import by exact reviewed commit SHA (preserving author):**
+   ```bash
+   # Inside a clean treehouse worktree branched from staging:
+   git fetch https://github.com/<user>/serviceradar.git <branch>
+   git log --stat staging..FETCH_HEAD
+   git cherry-pick <reviewed-sha-1> [<reviewed-sha-2> ...]
+   # Confirm author is preserved and diff matches what you reviewed:
+   git log -n 5 --format=fuller
+   git diff staging...HEAD
+   git push origin HEAD:refs/heads/<feature-branch>
+   ```
+   Open the PR against `staging` (referencing the issue and thanking `@<user>`),
+   then let GitHub Actions and `BazelCI` run on the verified commits.
+5. **Re-review every update** if the contributor pushes revisions to their fork;
+   never re-fetch and cherry-pick a branch head without reviewing the new SHA
+   first.

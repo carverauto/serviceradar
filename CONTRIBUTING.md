@@ -7,7 +7,7 @@ proposals and pull requests, and how to report bugs or security issues.
 ## Table of Contents
 
 - [Getting Started](#getting-started)
-- [Outside Contributors: Forks, Local Builds, and CI](#outside-contributors-forks-local-builds-and-ci)
+- [Outside Contributors: Forks, Local Builds, and Submitting Changes](#outside-contributors-forks-local-builds-and-submitting-changes)
 - [Development Workflow and Tooling](#development-workflow-and-tooling)
   - [1. Plan in a GitHub Issue](#1-plan-in-a-github-issue)
   - [2. Create or Update an OpenSpec Proposal](#2-create-or-update-an-openspec-proposal)
@@ -32,11 +32,36 @@ chart (`helm/serviceradar/`).
 - OpenSpec workflow instructions: [`openspec/AGENTS.md`](openspec/AGENTS.md)
 - External PR and CI security policy: [`docs/external-pr-policy.md`](docs/external-pr-policy.md)
 
-## Outside Contributors: Forks, Local Builds, and CI
+## Outside Contributors: Forks, Local Builds, and Submitting Changes
 
-Outside contributions always come through **forks and pull requests** targeting
-`staging`. We do not add outside contributors as repository collaborators or
-grant access to self-hosted runners or maintainer machines.
+`carverauto/serviceradar` restricts direct pull request creation to repository
+maintainers (`pull_request_creation_policy: collaborators_only`) so untrusted
+code never enters our CI runners or BuildBuddy queues. We do not add outside
+contributors as repository collaborators or grant access to self-hosted runners
+or maintainer machines.
+
+### How to submit a contribution from a fork
+
+1. **Fork and branch:** fork `carverauto/serviceradar` and create a feature
+   branch from `staging` on your fork.
+2. **Start with an OpenSpec proposal (for larger changes):** for new
+   capabilities, breaking changes, or architecture work, push your OpenSpec
+   proposal branch first so maintainers can review the design before code is
+   written.
+3. **Build and test locally** (see below) and ensure your commits follow
+   Conventional Commits and our synthetic-data rules.
+4. **Share your branch on the GitHub Issue:** comment on the relevant GitHub
+   issue (or open one if none exists) with:
+   - Your fork repository and branch name (for example,
+     `https://github.com/<your-user>/serviceradar/tree/<your-branch>`)
+   - A compare link against `staging`:
+     `https://github.com/carverauto/serviceradar/compare/staging...<your-user>:<your-branch>`
+   - Summary of changes and the local tests you ran.
+5. **Maintainer review and import:** a maintainer reviews your diff on the
+   compare link, fetches your reviewed commit SHA, cherry-picks it onto an
+   internal branch on `carverauto/serviceradar` (**preserving your original Git
+   commit authorship**), runs full GitHub Actions and BuildBuddy CI, and opens
+   and merges the PR.
 
 ### You do not need `.bazelrc.remote` or a BuildBuddy key
 
@@ -55,20 +80,14 @@ contributors build and test locally without `--config=remote` (and without
   `mix credo --strict`, and `mix test` in the touched Mix project.
 - **Platform-specific CI (Windows / macOS):** if you need a hosted Windows or
   macOS runner while iterating, run a temporary `windows-latest` or `macos-15`
-  workflow in **your own fork** on your own GitHub Actions minutes (remove any
-  fork-only workflow before opening your PR).
+  workflow in **your own fork** on your own GitHub Actions minutes (keep any
+  fork-only workflow out of the commits you submit for review).
 
-### How fork PR CI works
+### Legal / CLA
 
-- **Maintainer approval gate:** GitHub holds workflow runs on fork PRs until a
-  maintainer reviews your diff and approves them (and re-approves after each
-  new push).
-- **GitHub-hosted PR checks:** PR checks run on GitHub-hosted runners
-  (`ubuntu-24.04`) with a read-only token and no repository secrets.
-- **Full BuildBuddy CI:** after reviewing your PR diff, a maintainer will run
-  the full BuildBuddy CI (`BazelCI`) on our side before merge.
-- **CLA:** your first PR will prompt you to sign the project CLA via
-  `cla-assistant.io`.
+By submitting a fork branch on a GitHub issue for import, you confirm that your
+commits comply with the [Legal Notice](#legal-notice) below and may be imported
+and distributed under the project license.
 
 ## Development Workflow and Tooling
 
@@ -112,8 +131,8 @@ capabilities, breaking changes, and architectural updates under `openspec/`.
 Maintainers run substantive pull requests through
 [`no-mistakes`](https://github.com/kunchenguid/no-mistakes) to automate
 pre-review checks, tests, linting, and CI monitoring. Outside contributors do
-not need `no-mistakes` -- standard local tests plus a clean fork PR targeting
-`staging` are all that is required.
+not need `no-mistakes` -- standard local tests plus a clean fork branch shared
+on the relevant GitHub issue are all that is required.
 
 ### 4. GitHub CLI, `gh-axi`, and `axi` Tools
 
