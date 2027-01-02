@@ -9,7 +9,7 @@
 - [x] 2.3 Implement `ServiceRadar.NetworkConfig.CueEvalPool` in `elixir/serviceradar_core` supervising bounded `serviceradar-cue-eval` workers over OTP `Port` with crash recovery, deadline enforcement, and metrics emission.
 
 ## 3. Declarative CUE Vendor Projection Packs & `#DeviceConfig` IR
-- [x] 3.1 Add CNPG migration (`uuidv7()` PKs) for `platform.ncm_cue_packs` and `platform.ncm_device_ir_snapshots`, including ed25519 `UploadSignature` provenance, lossless `unmodeled_stanzas`, and secret-redacted IR projection guards.
+- [x] 3.1 Add CNPG migration (`uuidv7()` PKs) for `platform.ncm_cue_packs` and `platform.ncm_device_ir_snapshots`, including ed25519 `UploadSignature` provenance, verbatim `unmodeled_stanzas`, and `ncm.configs.view` RBAC gating (modeled `#DeviceConfig` secrets use `#SecretMeta` by CUE schema design).
 - [x] 3.2 Implement canonical `#DeviceConfig` CUE base schema (interfaces, VRFs, BGP/OSPF/IS-IS, AAA/IdP/RADIUS/TACACS+, NTP/DNS/Syslog, ordered `[...#ACLEntry]` / `[...#PrefixListEntry]`, management services, TLS/PKI, `#ExternalDependency`, `#CveRule`, `#PreflightContract`).
 - [x] 3.3 Author and validate first-party data-only CUE Vendor Projection Packs (Cisco IOS/IOS-XE, Cisco NX-OS, Arista EOS, Juniper Junos XML/set, PAN-OS XML, Aruba AOS-CX, FortiOS, OpenConfig gNMI) with ingest, compliance, and egress render tests using 100% synthetic configs.
 - [x] 3.4 Wire automatic IR projection on revision ingest (see `IrProjector.project_revision/2` for cache reuse) and egress rendering into the existing `serviceradar-ncm-chasm` + `AshStateMachine`/`AshOban` execution pipeline.

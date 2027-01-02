@@ -28,7 +28,7 @@ The control plane MUST execute CUE lattice unification, Vendor Projection Pack t
 - **THEN** the evaluator rejects the import deterministically before evaluation and never opens external filesystem paths or network sockets
 
 ### Requirement: Data-Only CUE Vendor Projection Packs and Lossless DeviceConfig IR
-The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`platform.ncm_cue_packs`, RFC 9562 `uuidv7()` PKs, ed25519 `UploadSignature` verification for `.srpack` distribution) that project `ConfigNode` ASTs into canonical `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`), preserve unmodeled syntax in `unmodeled_stanzas`, model order-sensitive constructs (ACLs, prefix-lists, route-maps, firewall policies) as ordered lists, redact secret values in IR projections while leaving verbatim backup `body` intact, and render desired IR back to vendor CLI/XML/gNMI payloads routed through the existing `serviceradar-ncm-chasm` + `AshStateMachine`/`AshOban` orchestrator.
+The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`platform.ncm_cue_packs`, RFC 9562 `uuidv7()` PKs, ed25519 `UploadSignature` verification for `.srpack` distribution) that project `ConfigNode` ASTs into canonical `#DeviceConfig` IR snapshots (`platform.ncm_device_ir_snapshots`), preserve unmodeled syntax verbatim in `unmodeled_stanzas`, model order-sensitive constructs (ACLs, prefix-lists, route-maps, firewall policies) as ordered lists, gate `ncm_device_ir_snapshots` (`ir_json` and verbatim `unmodeled_stanzas`) behind `ncm.configs.view` RBAC matching `network_config_revisions` (while modeled `#DeviceConfig` secret fields represent posture via `#SecretMeta` by CUE schema design and search projections remain scrubbed by CNPG's `platform.ncm_scrub_searchable/2`), and render desired IR back to vendor CLI/XML/gNMI payloads routed through the existing `serviceradar-ncm-chasm` + `AshStateMachine`/`AshOban` orchestrator.
 
 #### Scenario: Onboarding a new vendor requires only a data-only CUE pack
 - **GIVEN** an ed25519-signed `.srpack` CUE Vendor Projection Pack targeting `xml` or `indent` syntax for a newly added network OS
@@ -41,11 +41,12 @@ The system SHALL manage declarative, data-only CUE Vendor Projection Packs (`pla
 - **THEN** ACL entries remain strictly ordered in `[...#ACLEntry]`
 - **AND** the unmodeled stanza is preserved in `unmodeled_stanzas` and is not deleted in the rendered diff
 
-#### Scenario: Secret values are excluded from DeviceConfig IR snapshots
+#### Scenario: Modeled secret fields use #SecretMeta while unmodeled stanzas stay verbatim under RBAC
 - **GIVEN** a synthetic device backup containing an SNMPv3 auth password and RADIUS shared secret
 - **WHEN** the backup is stored verbatim in `network_config_revisions.body` and projected into `platform.ncm_device_ir_snapshots`
-- **THEN** `network_config_revisions.body` preserves the exact secret for RBAC-guarded rollback (`ncm.configs.view`)
-- **AND** the IR snapshot stores only presence/hash metadata and never duplicates cleartext secret material
+- **THEN** `network_config_revisions.body` and `platform.ncm_device_ir_snapshots` (`ir_json` and verbatim `unmodeled_stanzas`) are RBAC-gated behind `ncm.configs.view`
+- **AND** modeled `#DeviceConfig` secret fields represent posture via `#SecretMeta` (`present`, `format`, `sha256_prefix`) by CUE schema design
+- **AND** search projections remain scrubbed by CNPG's `platform.ncm_scrub_searchable/2`
 
 ### Requirement: ServiceRadar Config Hub Global Dashboard, Exception-First Registry, and CUE Config Gate
 The system SHALL expose a unified ServiceRadar Config Hub control plane (API-first HTTP/JSON, `NarrowScopes`, SRQL, `/mcp`, and pure Tailwind v4 `sr-*` LiveView UI) providing a Global Dashboard unifying Proposals 2, 6, and 7 metrics, an Exception-First Configuration Registry hiding healthy devices by default, and a CUE Config Gate combining lattice unification, Dgraph Atlas blast-radius impact analysis, live routing/BMP cross-checks, and dry-run vendor diffs prior to rollout approval.

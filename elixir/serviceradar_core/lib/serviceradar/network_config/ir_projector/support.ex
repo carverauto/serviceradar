@@ -7,11 +7,53 @@ defmodule ServiceRadar.NetworkConfig.IrProjector.Support do
   alias ServiceRadar.NetworkConfig.IrProjector.GnmiEnvelope
   alias ServiceRadar.NetworkConfig.IrProjector.JunosAst
   alias ServiceRadar.NetworkConfig.IrProjector.RenderGuard
+  alias ServiceRadar.NetworkConfig.Revision
 
   defdelegate validate_render_request(vendor, family, desired_ir, observed_ir), to: RenderGuard
   defdelegate openconfig_gnmi_revision?(revision), to: GnmiEnvelope
   defdelegate prepare_openconfig_json_body(body), to: GnmiEnvelope
   defdelegate junos_brace_ast_to_set_ast(brace_ast, opts \\ []), to: JunosAst
+
+  @doc "Builds the policy evaluation context map for a capture or revision."
+  @spec policy_context(boolean(), atom() | String.t() | nil, term()) :: map()
+  def policy_context(includes_defaults?, config_kind, scope_paths) do
+    base = %{"includes_implicit_defaults" => includes_defaults? == true}
+
+    base =
+      if is_nil(config_kind) do
+        base
+      else
+        Map.put(base, "config_kind", to_string(config_kind))
+      end
+
+    normalized_scopes = extract_scope_path_strings(scope_paths)
+
+    if normalized_scopes == [] do
+      base
+    else
+      Map.put(base, "scope_paths", normalized_scopes)
+    end
+  end
+
+  @doc "Extracts explicit scope paths from a revision, falling back to gNMI envelope paths."
+  @spec revision_scope_paths(Revision.t()) :: [String.t()]
+  def revision_scope_paths(%Revision{scope_paths: scopes, body: body}) do
+    case extract_scope_path_strings(scopes) do
+      [] -> GnmiEnvelope.envelope_requested_paths(body)
+      list -> list
+    end
+  end
+
+  defp extract_scope_path_strings(scopes) when is_list(scopes) do
+    Enum.flat_map(scopes, fn
+      %{"path" => p} when is_binary(p) and p != "" -> [p]
+      %{path: p} when is_binary(p) and p != "" -> [p]
+      p when is_binary(p) and p != "" -> [p]
+      _ -> []
+    end)
+  end
+
+  defp extract_scope_path_strings(_), do: []
 
   @doc "Infers the canonical `ConfigNode` syntax family for a vendor + config body."
   @spec infer_syntax_family(String.t(), String.t()) :: String.t()

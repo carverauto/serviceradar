@@ -74,7 +74,7 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
 
 ### Decision 6: Storage, Telemetry, and Pipeline Reuse
 - **Database**: All new CNPG tables (`ncm_cue_packs`, `ncm_device_ir_snapshots`, `ncm_cve_config_posture`, `ncm_preflight_rules`, `ncm_preflight_runs`, `ncm_preflight_probe_results`) use RFC 9562 `uuidv7()` primary keys and reference `ocsf_devices(uid)` / `network_config_revisions(id)` cleanly.
-- **Verbatim Backups**: Unchanged — `network_config_revisions.body` remains verbatim under `ncm.configs.view` RBAC; `#DeviceConfig` IR strips/redacts secret leaves when projecting into `ncm_device_ir_snapshots` (storing cryptographic hash/presence metadata only, never duplicating cleartext secrets into IR JSONB).
+- **Verbatim Backups and IR Snapshots**: Unchanged - `network_config_revisions.body` and `ncm_device_ir_snapshots` (`ir_json` and verbatim `unmodeled_stanzas`) are RBAC-gated behind `ncm.configs.view` (with search projections scrubbed by CNPG's `platform.ncm_scrub_searchable/2`). Modeled `#DeviceConfig` secret fields represent posture via `#SecretMeta` (`present`, `format`, `sha256_prefix`) by CUE schema design.
 - **Telemetry & Events**: All posture transitions, drift signals, and pre-flight audit/metric records flow through NATS JetStream and `rust/telemetry-writer` with deterministic RFC 9562 UUIDv7 event IDs (zero legacy Elixir `EventWriter` processors).
 
 ## Risks / Trade-offs
@@ -83,8 +83,8 @@ This design layers **ServiceRadar Config Hub**, a **2-stage Rust `ConfigNode` AS
   - *Mitigation*: `serviceradar-cue-eval` runs out-of-process under OTP `Port`/local UDS supervision with strict per-request context deadlines, max heap limits (`GOMEMLIMIT`), max AST payload caps, disabled filesystem/network CUE loaders, and worker pool isolation.
 - **Risk: Lossy IR projection causing unintended config removal on egress push**
   - *Mitigation*: Lossless `unmodeled_stanzas` escape hatch + ordered list modeling for ACLs/prefix-lists + mandatory pre-commit Myers/semantic diff preview against observed verbatim running config before any mutation is approved.
-- **Risk: Secret leakage into `#DeviceConfig` IR snapshots or Pre-Flight probe diagnostics**
-  - *Mitigation*: Secret-classified fields in `#DeviceConfig` IR store only `{present: true, format: "...", sha256_prefix: "..."}` metadata; Stage 3 Wasm probes receive credentials exclusively via `SecretBroker` host injection (never in plugin config or logs) and strip response tokens before returning diagnostics.
+- **Risk: Secret exposure from `#DeviceConfig` IR snapshots or Pre-Flight probe diagnostics**
+  - *Mitigation*: `ncm_device_ir_snapshots` (`ir_json` and verbatim `unmodeled_stanzas`) is RBAC-gated behind `ncm.configs.view` (matching `network_config_revisions`), modeled secret fields in `#DeviceConfig` IR use `#SecretMeta` (`present`, `format`, `sha256_prefix`) by CUE schema design, and search projections remain scrubbed by CNPG's `platform.ncm_scrub_searchable/2`. Stage 3 Wasm probes receive credentials exclusively via `SecretBroker` host injection (never in plugin config or logs) and strip response tokens before returning diagnostics.
 - **Risk: False "Mitigated by Config" on devices where an insecure feature is enabled by vendor implicit default**
   - *Mitigation*: `#CveRule` predicates explicitly declare `requires_implicit_defaults: true` when applicable; if the latest backup was captured without `show running-config all` (or equivalent), posture resolves to `:unverified_partial` rather than falsely claiming `:mitigated_by_config`.
 - **Risk: Large UI and domain surface causing oversized modules**

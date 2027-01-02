@@ -1,13 +1,14 @@
 defmodule ServiceRadar.NetworkConfig.DeviceIrSnapshot do
   @moduledoc """
-  Secret-redacted canonical `#DeviceConfig` IR projection snapshot
+  Canonical `#DeviceConfig` IR projection snapshot
   (`platform.ncm_device_ir_snapshots`) tied to a verbatim
   `NetworkConfig.Revision` and active `CuePack`.
 
-  Enforces secret redaction before persistence: secret-classified fields may
-  only carry `#SecretMeta` (`present`, `format`, `sha256_prefix`), raw secret
-  keys (camelCase or snake_case) are rejected, and `unmodeled_stanzas` raw
-  snippets must have secret values scrubbed to `<redacted>`.
+  Both `ir_json` and verbatim `unmodeled_stanzas` are RBAC-gated behind
+  `ncm.configs.view` (matching `NetworkConfig.Revision.body`), while modeled
+  `#DeviceConfig` secret fields represent posture via `#SecretMeta`
+  (`present`, `format`, `sha256_prefix`) by CUE schema design. Search
+  projections remain scrubbed by CNPG's `platform.ncm_scrub_searchable/2`.
   """
 
   use Ash.Resource,
@@ -15,16 +16,10 @@ defmodule ServiceRadar.NetworkConfig.DeviceIrSnapshot do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
-  alias ServiceRadar.NetworkConfig.DeviceIrSnapshot.Redaction
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @view_check {ActorHasPermission, permission: "ncm.configs.view"}
   @write_check {ActorHasPermission, permission: "ncm.diagnostics.run"}
-
-  defdelegate scrub_unmodeled_stanzas(stanzas), to: Redaction
-  defdelegate scrub_secret_text(text), to: Redaction
-  defdelegate validate_redacted_ir(ir), to: Redaction
-  defdelegate validate_redacted_unmodeled_stanzas(stanzas), to: Redaction
 
   postgres do
     table "ncm_device_ir_snapshots"
@@ -91,15 +86,17 @@ defmodule ServiceRadar.NetworkConfig.DeviceIrSnapshot do
 
       validate fn changeset, _ctx ->
         ir = Ash.Changeset.get_attribute(changeset, :ir_json)
-        unmodeled = Ash.Changeset.get_attribute(changeset, :unmodeled_stanzas) || []
+        unmodeled = Ash.Changeset.get_attribute(changeset, :unmodeled_stanzas)
 
-        with :ok <- validate_redacted_ir(ir),
-             :ok <- validate_redacted_unmodeled_stanzas(unmodeled) do
-          :ok
-        else
-          {:error, reason} ->
-            {:error,
-             field: :ir_json, message: "secret redaction guard failed: #{inspect(reason)}"}
+        cond do
+          not is_map(ir) ->
+            {:error, field: :ir_json, message: "must be a map"}
+
+          not is_list(unmodeled) or not Enum.all?(unmodeled, &is_map/1) ->
+            {:error, field: :unmodeled_stanzas, message: "must be a list of maps"}
+
+          true ->
+            :ok
         end
       end
     end
@@ -141,6 +138,8 @@ defmodule ServiceRadar.NetworkConfig.DeviceIrSnapshot do
       default: false,
       public?: true
 
+    # RBAC-gated behind `ncm.configs.view`; modeled secrets use `#SecretMeta`
+    # by CUE schema design and `unmodeled_stanzas` are preserved verbatim.
     attribute :ir_json, :map, allow_nil?: false, default: %{}, public?: true
     attribute :unmodeled_stanzas, {:array, :map}, allow_nil?: false, default: [], public?: true
 

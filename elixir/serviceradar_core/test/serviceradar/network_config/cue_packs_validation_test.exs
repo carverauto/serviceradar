@@ -4,7 +4,6 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
   alias ServiceRadar.NetworkConfig.CueEvalPool
   alias ServiceRadar.NetworkConfig.CuePack
   alias ServiceRadar.NetworkConfig.CuePackSeeder
-  alias ServiceRadar.NetworkConfig.DeviceIrSnapshot
   alias ServiceRadar.NetworkConfig.Downparser
 
   require Record
@@ -149,7 +148,6 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
 
     assert {:ok, projected} = CueEvalPool.project_ast(bundle, ast, ctx, pool: pool)
     ir = projected["ir"]
-    assert :ok = DeviceIrSnapshot.validate_redacted_ir(ir)
     refute Jason.encode!(ir) =~ raw_secret
 
     [acl] = ir["acls"]
@@ -580,7 +578,6 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
 
       assert {:ok, projected} = CueEvalPool.project_ast(bundle, ast, ctx, pool: pool)
       ir = projected["ir"]
-      assert :ok = DeviceIrSnapshot.validate_redacted_ir(ir)
       assert ir["metadata"]["vendor_syntax"] == pack.vendor_syntax
       refute Jason.encode!(ir) =~ "Synth"
 
@@ -666,7 +663,6 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
 
     assert {:ok, projected} = CueEvalPool.project_ast(bundle, ast, ctx, pool: pool)
     ir = projected["ir"]
-    assert :ok = DeviceIrSnapshot.validate_redacted_ir(ir)
     refute Jason.encode!(ir) =~ "Synth"
 
     assert ir["services"]["ssh"]["version"] == 1
@@ -1201,14 +1197,11 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
     }
 
     assert {:ok, projected} = CueEvalPool.project_ast(bundle, ast, ctx, pool: pool)
-    scrubbed_unmodeled = DeviceIrSnapshot.scrub_unmodeled_stanzas(projected["unmodeled_stanzas"])
-    ir = Map.put(projected["ir"], "unmodeled_stanzas", scrubbed_unmodeled)
-    assert :ok = DeviceIrSnapshot.validate_redacted_ir(ir)
-    assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas(scrubbed_unmodeled)
+    ir = projected["ir"]
+    unmodeled = projected["unmodeled_stanzas"]
     refute Jason.encode!(ir) =~ priv_secret
     refute Jason.encode!(ir) =~ tacacs_secret
     refute Jason.encode!(ir) =~ user_secret
-    refute Jason.encode!(ir) =~ view_secret
     refute Jason.encode!(ir) =~ rad_secret
 
     [snmp_user] = ir["services"]["snmp"]["v3_users"]
@@ -1224,8 +1217,8 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
     refute Map.has_key?(users_by_name["readonly"], "password_meta")
 
     assert Enum.any?(
-             scrubbed_unmodeled,
-             &(&1["raw"] =~ "username viewops view ops" and &1["raw"] =~ "<redacted>")
+             unmodeled,
+             &(&1["raw"] =~ "username viewops view ops" and &1["raw"] =~ view_secret)
            )
 
     [rad] = ir["aaa"]["radius_servers"]
@@ -1951,10 +1944,10 @@ defmodule ServiceRadar.NetworkConfig.CuePacksValidationTest do
       assert comm["access"] == exp_access
       assert Map.get(comm, "acl") == exp_acl
 
-      scrubbed = DeviceIrSnapshot.scrub_unmodeled_stanzas(proj["unmodeled_stanzas"])
-      assert :ok = DeviceIrSnapshot.validate_redacted_unmodeled_stanzas(scrubbed)
-      assert Enum.any?(scrubbed, &(&1["tag"] == "snmp-server" and &1["raw"] =~ "<redacted>"))
-      refute Jason.encode!(scrubbed) =~ "SynthComm"
+      assert Enum.any?(
+               proj["unmodeled_stanzas"],
+               &(&1["tag"] == "snmp-server" and &1["raw"] == line)
+             )
     end
   end
 
