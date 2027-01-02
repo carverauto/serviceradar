@@ -622,7 +622,7 @@ Agents without `get_target_page` can receive inline chunks only with a
 [compatible package](#host-compatibility-in-mixed-fleets). Core skips
 paginated assignments for those agents.
 
-The agent keeps the target list outside Wasm memory in the host-only
+For policy assignments, the agent keeps targets in the host-only
 `serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
 The control plane limits the compact configuration to 2 MiB, and the agent
 refuses `get_config` for a plugin granted `get_target_page` when the final
@@ -632,6 +632,12 @@ configuration, including merged run overrides, exceeds 2 MiB. In `get_config`,
 
 The agent compares each compact input with its host block in order, checking
 the name, entity, query, chunk index, chunk total, chunk hash and item count.
+
+For actions granted `get_target_page`, the agent moves the items from
+`action_invocation.target_items` into a feed named `targets` for that invocation.
+When `delivery` is `"paginated"`, use `item_count` for the number delivered
+and read pages with `input_name: "targets"`. The action feed takes precedence
+over assignment feeds. Without the grant, action items stay inline.
 
 TinyGo guests can import the host call with this signature.
 
