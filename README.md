@@ -11,7 +11,6 @@
 ServiceRadar is a self-hosted, Apache-2.0 open-source network management, IT observability, security analytics, and camera VMS/NVR platform built in Elixir, Rust, and Go. It is designed for infrastructure and distributed edge teams that need SNMP monitoring, packet-level visibility, telemetry ingestion, topology mapping, and durable edge collection in one stack without per-sensor or per-camera licensing fees.
 
 [![CNCF Landscape](https://img.shields.io/badge/CNCF%20Landscape-5699C6)](https://landscape.cncf.io/?item=observability-and-analysis--observability--serviceradar)
-[![FOSSA Status](https://app.fossa.com/api/projects/custom%2B57999%2Fgit%40github.com%3Acarverauto%2Fserviceradar.git.svg?type=shield&issueType=security)](https://app.fossa.com/projects/custom%2B57999%2Fgit%40github.com%3Acarverauto%2Fserviceradar.git?ref=badge_shield&issueType=security)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/11310/badge)](https://www.bestpractices.dev/projects/11310)
 <a href="https://cla-assistant.io/carverauto/serviceradar"><img src="https://cla-assistant.io/readme/badge/carverauto/serviceradar" alt="CLA assistant" /></a>
 
