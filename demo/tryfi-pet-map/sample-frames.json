@@ -1,0 +1,229 @@
+[
+  {
+    "id": "pet_locations",
+    "query": "in:timeseries_metrics metric_name:\"tryfi.pet.in_allowed_zone\" time:last_1h sort:timestamp:desc limit:200",
+    "encoding": "json_rows",
+    "status": "ok",
+    "limit": 200,
+    "results": [
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 0,
+        "latitude": 37.7776,
+        "longitude": -122.4162,
+        "tags": {
+          "pet_id": "pet-biscuit-002",
+          "pet_name": "Biscuit",
+          "household_id": "hh-synthetic-001",
+          "area_name": "North Corner",
+          "activity_type": "WALKING",
+          "connection_type": "CELL",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "185",
+          "error_radius_m": "12",
+          "lost_mode": "0",
+          "latitude": "37.7776",
+          "longitude": "-122.4162"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:08:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 0,
+        "latitude": 37.7768,
+        "longitude": -122.4171,
+        "tags": {
+          "pet_id": "pet-biscuit-002",
+          "pet_name": "Biscuit",
+          "household_id": "hh-synthetic-001",
+          "area_name": "Oak Ave",
+          "activity_type": "WALKING",
+          "connection_type": "CELL",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "104",
+          "error_radius_m": "10",
+          "lost_mode": "0",
+          "latitude": "37.7768",
+          "longitude": "-122.4171"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:06:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 1,
+        "latitude": 37.7754,
+        "longitude": -122.4186,
+        "tags": {
+          "pet_id": "pet-biscuit-002",
+          "pet_name": "Biscuit",
+          "household_id": "hh-synthetic-001",
+          "area_name": "Home Yard",
+          "activity_type": "PLAYING",
+          "connection_type": "WIFI",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "0",
+          "error_radius_m": "6",
+          "lost_mode": "0",
+          "latitude": "37.7754",
+          "longitude": "-122.4186"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 1,
+        "latitude": 37.7748,
+        "longitude": -122.4195,
+        "tags": {
+          "pet_id": "pet-pixel-001",
+          "pet_name": "Pixel",
+          "household_id": "hh-synthetic-001",
+          "area_name": "Home Base Alpha",
+          "activity_type": "RESTING",
+          "connection_type": "BASE",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "0",
+          "error_radius_m": "4",
+          "lost_mode": "0",
+          "latitude": "37.7748",
+          "longitude": "-122.4195"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:04:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 1,
+        "latitude": 37.7746,
+        "longitude": -122.4199,
+        "tags": {
+          "pet_id": "pet-pixel-001",
+          "pet_name": "Pixel",
+          "household_id": "hh-synthetic-001",
+          "area_name": "Home Yard",
+          "activity_type": "WALKING",
+          "connection_type": "WIFI",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "0",
+          "error_radius_m": "5",
+          "lost_mode": "0",
+          "latitude": "37.7746",
+          "longitude": "-122.4199"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:00:00Z",
+        "metric_name": "tryfi.pet.in_allowed_zone",
+        "metric_type": "pet_tracker",
+        "value": 1,
+        "latitude": 37.7751,
+        "longitude": -122.4192,
+        "tags": {
+          "pet_id": "pet-pixel-001",
+          "pet_name": "Pixel",
+          "household_id": "hh-synthetic-001",
+          "area_name": "Home Yard",
+          "activity_type": "PLAYING",
+          "connection_type": "WIFI",
+          "zone_name": "Backyard Perimeter",
+          "distance_outside_zone_m": "0",
+          "error_radius_m": "5",
+          "lost_mode": "0",
+          "latitude": "37.7751",
+          "longitude": "-122.4192"
+        }
+      }
+    ]
+  },
+  {
+    "id": "pet_battery",
+    "query": "in:timeseries_metrics metric_name:\"tryfi.pet.battery_percent\" time:last_1h sort:timestamp:desc limit:200",
+    "encoding": "json_rows",
+    "status": "ok",
+    "limit": 200,
+    "results": [
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.battery_percent",
+        "metric_type": "pet_tracker",
+        "value": 18,
+        "tags": {
+          "pet_id": "pet-biscuit-002",
+          "pet_name": "Biscuit",
+          "household_id": "hh-synthetic-001"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.battery_percent",
+        "metric_type": "pet_tracker",
+        "value": 86,
+        "tags": {
+          "pet_id": "pet-pixel-001",
+          "pet_name": "Pixel",
+          "household_id": "hh-synthetic-001"
+        }
+      }
+    ]
+  },
+  {
+    "id": "pet_steps",
+    "query": "in:timeseries_metrics metric_name:\"tryfi.pet.daily_steps\" time:last_1h sort:timestamp:desc limit:200",
+    "encoding": "json_rows",
+    "status": "ok",
+    "limit": 200,
+    "results": [
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.daily_steps",
+        "metric_type": "pet_tracker",
+        "value": 7310,
+        "tags": {
+          "pet_id": "pet-biscuit-002",
+          "pet_name": "Biscuit",
+          "household_id": "hh-synthetic-001"
+        }
+      },
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.pet.daily_steps",
+        "metric_type": "pet_tracker",
+        "value": 4820,
+        "tags": {
+          "pet_id": "pet-pixel-001",
+          "pet_name": "Pixel",
+          "household_id": "hh-synthetic-001"
+        }
+      }
+    ]
+  },
+  {
+    "id": "base_stations",
+    "query": "in:timeseries_metrics metric_name:\"tryfi.base.online\" time:last_1h sort:timestamp:desc limit:100",
+    "encoding": "json_rows",
+    "status": "ok",
+    "limit": 100,
+    "results": [
+      {
+        "timestamp": "2026-06-15T18:10:00Z",
+        "metric_name": "tryfi.base.online",
+        "metric_type": "pet_tracker",
+        "value": 1,
+        "latitude": 37.7749,
+        "longitude": -122.4194,
+        "tags": {
+          "base_id": "base-home-001",
+          "base_name": "Home Base Alpha",
+          "household_id": "hh-synthetic-001",
+          "latitude": "37.7749",
+          "longitude": "-122.4194"
+        }
+      }
+    ]
+  }
+]

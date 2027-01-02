@@ -19,7 +19,8 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "http-api-and-tls-posture",
     "network-segmentation-and-wan",
     "proxmox-monitoring",
-    "storage-and-nvr-health"
+    "storage-and-nvr-health",
+    "tryfi-pet-tracking"
   ]
 
   @expected_pack_ids [
@@ -27,7 +28,8 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
     "io.serviceradar.http-api-and-tls-posture",
     "io.serviceradar.network-segmentation-and-wan",
     "io.serviceradar.proxmox-monitoring",
-    "io.serviceradar.storage-and-nvr-health"
+    "io.serviceradar.storage-and-nvr-health",
+    "io.serviceradar.tryfi-pet-tracking"
   ]
 
   defp operator_actor do
@@ -231,6 +233,34 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
 
       assert hd(net_pack.dashboards).normalized["title"] ==
                "Network Segmentation & WAN Resilience"
+
+      {:ok, tryfi_pack} = BuiltinPacks.load_builtin_pack("tryfi-pet-tracking")
+      assert tryfi_pack.manifest["categories"] == ["IoT", "Location", "Alerting"]
+
+      assert [%{"package_id" => "tryfi", "version_constraint" => ">= 0.1.0"}] =
+               tryfi_pack.manifest["plugin_dependencies"]
+
+      assert [%{"slot" => "tryfi_account", "provider" => "tryfi", "required" => true}] =
+               tryfi_pack.manifest["credential_slots"]
+
+      assert Enum.map(tryfi_pack.checks, & &1.normalized["slug"]) == [
+               "tryfi-geofence-posture",
+               "tryfi-collar-battery-posture"
+             ]
+
+      assert Enum.map(tryfi_pack.rules, & &1.normalized["install_state"]) == [
+               "enabled",
+               "enabled",
+               "paused"
+             ]
+
+      assert [bundled_map] = tryfi_pack.dashboard_packages
+      assert bundled_map.entry["dashboard_id"] == "io.serviceradar.tryfi-pet-map"
+      assert bundled_map.entry["placement"] == "map"
+      assert bundled_map.entry["route_slug"] == "tryfi-map"
+      assert bundled_map.resolved_name == "TryFi Pet Map & Geofences"
+      assert bundled_map.manifest.renderer["artifact"] == "renderer.js"
+      assert bundled_map.manifest.renderer["trust"] == "trusted"
     end
 
     test "every built-in pack round-trips deterministically through PackArchive" do

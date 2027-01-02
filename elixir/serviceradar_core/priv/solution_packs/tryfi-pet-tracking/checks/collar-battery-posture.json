@@ -1,0 +1,124 @@
+{
+  "alert_policy": {
+    "cooldown_seconds": 300,
+    "emit_ocsf_transition": true,
+    "open_on_statuses": [],
+    "priority": 3,
+    "renotify_seconds": 21600,
+    "threshold": 1,
+    "window_seconds": 300
+  },
+  "credential_slots": [],
+  "description": "Compares the lowest reported TryFi collar battery percentage in the last hour against warning and critical thresholds.",
+  "edges": [
+    {
+      "id": "e1",
+      "source": "lowest_battery",
+      "source_handle": "signal",
+      "target": "assert_battery",
+      "target_handle": "in"
+    },
+    {
+      "id": "e2",
+      "source": "assert_battery",
+      "source_handle": "verdict",
+      "target": "out_1",
+      "target_handle": "in"
+    }
+  ],
+  "inputs": [
+    {
+      "default": {
+        "$pack_param": "low_battery_warn_pct"
+      },
+      "description": "Collar battery percentage that raises a warning.",
+      "key": "low_battery_warn_pct",
+      "max": 50,
+      "min": 5,
+      "type": "integer"
+    },
+    {
+      "default": {
+        "$pack_param": "low_battery_crit_pct"
+      },
+      "description": "Collar battery percentage that raises a critical alert.",
+      "key": "low_battery_crit_pct",
+      "max": 30,
+      "min": 1,
+      "type": "integer"
+    }
+  ],
+  "managed": true,
+  "name": "TryFi Collar Battery Posture",
+  "nodes": [
+    {
+      "config": {
+        "limit": 1,
+        "query": "in:timeseries_metrics metric_name:\"tryfi.pet.battery_percent\" time:last_1h sort:value:asc limit:1",
+        "result_mode": "first_row"
+      },
+      "id": "lowest_battery",
+      "kind": "srql_query",
+      "label": "Lowest Collar Battery"
+    },
+    {
+      "config": {
+        "crit": {
+          "op": "<=",
+          "value": "{{inputs.low_battery_crit_pct}}"
+        },
+        "field": "first_row.value",
+        "warn": {
+          "op": "<=",
+          "value": "{{inputs.low_battery_warn_pct}}"
+        }
+      },
+      "id": "assert_battery",
+      "kind": "threshold_assert",
+      "label": "Battery Thresholds"
+    },
+    {
+      "config": {
+        "verdict_map": {
+          "degraded": "collar_battery_low",
+          "down": "collar_battery_critical",
+          "healthy": "collar_batteries_healthy",
+          "unknown": "no_fresh_battery_telemetry"
+        }
+      },
+      "id": "out_1",
+      "kind": "alert_output",
+      "label": "Battery Posture Verdict"
+    }
+  ],
+  "pack_id": "io.serviceradar.tryfi-pet-tracking",
+  "pack_version": "0.1.0",
+  "parameter_overrides": {},
+  "schedule": {
+    "interval_seconds": 300,
+    "jitter_seconds": 15,
+    "timeout_seconds": 30
+  },
+  "schema_version": 1,
+  "slug": "tryfi-collar-battery-posture",
+  "state": "enabled",
+  "target_binding": {
+    "mode": "singleton"
+  },
+  "ui_layout": {
+    "nodes": {
+      "assert_battery": {
+        "x": 380,
+        "y": 120
+      },
+      "lowest_battery": {
+        "x": 80,
+        "y": 120
+      },
+      "out_1": {
+        "x": 680,
+        "y": 120
+      }
+    }
+  }
+}

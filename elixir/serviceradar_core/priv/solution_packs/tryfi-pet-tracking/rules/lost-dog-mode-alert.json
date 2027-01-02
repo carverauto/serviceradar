@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "critical",
+    "title": "TryFi collar entered lost dog mode"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a critical alert when the TryFi plugin detects LOST_DOG mode on a collar and resolves when lost mode clears.",
+  "event": {
+    "log_name": "alert.tryfi.lost_dog_mode",
+    "message": "TryFi collar entered lost dog mode"
+  },
+  "group_by": [
+    "pet_id",
+    "household_id"
+  ],
+  "install_state": "enabled",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "alert": "lost_mode",
+      "level": "critical"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "alert": "lost_mode",
+        "level": "ok"
+      },
+      "subject_prefix": "tryfi.alert"
+    },
+    "subject_prefix": "tryfi.alert"
+  },
+  "name": "tryfi_lost_dog_mode",
+  "priority": 5,
+  "renotify_seconds": 1800,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}

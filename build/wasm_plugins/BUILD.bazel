@@ -88,6 +88,14 @@ wasm_binary(
     visibility = ["//visibility:private"],
 )
 
+wasm_binary(
+    name = "tryfi",
+    srcs = ["//go/cmd/wasm-plugins/tryfi:srcs"],
+    main_go = "//go/cmd/wasm-plugins/tryfi:main_tinygo.go",
+    tags = ["tinygo"],
+    visibility = ["//visibility:public"],
+)
+
 declare_wasm_targets(
     build_targets = WASM_BUILD_TARGETS,
     plugin_bundles = WASM_PLUGIN_BUNDLES,
@@ -177,6 +185,23 @@ go_test(
         "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
         "@io_bazel_rules_go//go/runfiles",
         "@org_golang_google_protobuf//proto",
+    ],
+)
+
+go_test(
+    name = "tryfi_runtime_test",
+    srcs = [
+        "tryfi_runtime_test.go",
+        "wasm_runtime_host_test.go",
+    ],
+    data = [
+        ":tryfi_wasm",
+    ],
+    deps = [
+        "@com_github_tetratelabs_wazero//:wazero",
+        "@com_github_tetratelabs_wazero//api",
+        "@com_github_tetratelabs_wazero//imports/wasi_snapshot_preview1",
+        "@io_bazel_rules_go//go/runfiles",
     ],
 )
 

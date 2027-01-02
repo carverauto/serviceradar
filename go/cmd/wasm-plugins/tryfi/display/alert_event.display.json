@@ -1,0 +1,40 @@
+{
+  "id": "com.carverauto.tryfi.alert.display",
+  "version": "1.0.0",
+  "schema_id": "com.carverauto.tryfi.alert",
+  "schema_version": "1.0.0",
+  "widgets": [
+    {
+      "type": "summary",
+      "title": "message",
+      "message": "unmapped.alert",
+      "source": "log_provider",
+      "severity": "severity"
+    },
+    {
+      "type": "badges",
+      "fields": [
+        { "label": "Pet", "path": "unmapped.pet_name" },
+        { "label": "Alert", "path": "unmapped.alert" },
+        { "label": "Level", "path": "unmapped.level" },
+        { "label": "Severity", "path": "severity", "tone": "severity" }
+      ]
+    },
+    {
+      "type": "facts",
+      "fields": [
+        { "label": "Time", "path": "time", "format": "timestamp" },
+        { "label": "Pet ID", "path": "unmapped.pet_id" },
+        { "label": "Household", "path": "unmapped.household_id" },
+        { "label": "Condition", "path": "unmapped.condition_key" },
+        { "label": "Distance outside (m)", "path": "unmapped.distance_outside_zone_m" },
+        { "label": "Message", "path": "message" }
+      ]
+    },
+    {
+      "type": "json_section",
+      "title": "TryFi alert",
+      "paths": ["device", "unmapped"]
+    }
+  ]
+}

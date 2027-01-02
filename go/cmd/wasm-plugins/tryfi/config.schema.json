@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TryFi Pet Tracker plugin configuration",
+  "description": "TryFi account credentials are managed through unified credential rules and injected by the agent host exclusively on POST /auth/login; never enter passwords here.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 30000,
+      "default": 15000
+    },
+    "low_battery_warn_pct": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99,
+      "default": 20
+    },
+    "low_battery_crit_pct": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 99,
+      "default": 10
+    },
+    "stale_location_minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1440,
+      "default": 30
+    },
+    "home_radius_m": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 100000,
+      "default": 100
+    },
+    "allowed_zones": {
+      "type": "array",
+      "description": "Allowed circle or polygon geofence zones. When no zone applies to a pet, the household charging base is used with home_radius_m.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "pet_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "error_radius_buffer_m": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 500,
+            "default": 0
+          },
+          "center_lat": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "center_lon": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "radius_m": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "polygon": {
+            "type": "array",
+            "minItems": 3,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "number" }
+            }
+          }
+        }
+      }
+    }
+  }
+}

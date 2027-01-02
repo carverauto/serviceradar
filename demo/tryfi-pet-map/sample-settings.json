@@ -1,0 +1,11 @@
+{
+  "allowed_zones": "[{\"id\":\"yard-main\",\"name\":\"Backyard Perimeter\",\"polygon\":[[-122.4208,37.7740],[-122.4180,37.7740],[-122.4180,37.7759],[-122.4208,37.7759],[-122.4208,37.7740]]},{\"id\":\"park-loop\",\"name\":\"Synthetic Park Loop\",\"center_lat\":37.7734,\"center_lon\":-122.4216,\"radius_m\":120}]",
+  "default_center_lat": 37.7749,
+  "default_center_lon": -122.4194,
+  "default_zoom": 15,
+  "low_battery_warn_pct": 20,
+  "mapbox": {
+    "style_dark": "mapbox://styles/mapbox/dark-v11",
+    "style_light": "mapbox://styles/mapbox/light-v11"
+  }
+}

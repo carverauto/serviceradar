@@ -1,0 +1,39 @@
+{
+  "alert": {
+    "severity": "warning",
+    "title": "TryFi collar battery is low"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 900,
+  "description": "Installed paused. Opens a warning alert when the tryfi-collar-battery-posture check transitions to degraded.",
+  "event": {
+    "log_name": "alert.tryfi.collar_low_battery",
+    "message": "TryFi collar battery is low"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "paused",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "tryfi-collar-battery-posture",
+      "to_status": "degraded"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "tryfi-collar-battery-posture",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "tryfi_collar_low_battery",
+  "priority": 30,
+  "renotify_seconds": 21600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}
