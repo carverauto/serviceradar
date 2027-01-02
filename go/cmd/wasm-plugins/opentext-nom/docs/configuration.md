@@ -215,11 +215,12 @@ those defaults, so retain both of these fields.
   has no external revision ID, Core omits that kind even if an older capture
   had one.
 
-When a delivered per-kind watermark matches the latest NA revision ID and its
-stored `secrets_masked` state satisfies the requested `mask_secrets` mode (a
-masked capture does not satisfy `mask_secrets: false`), sync skips both
-`show config` and staging for that kind. A missing or incompatible watermark
-causes a fetch. Sync stages each fetched configuration as it goes.
+Sync fetches a configuration when the watermark is missing or the NA revision
+ID has changed. For a matching revision, the default `mask_secrets: true`
+accepts either a masked or an unmasked capture and skips `show config` and
+staging for that kind. With `mask_secrets: false`, sync fetches the same
+revision again if the latest capture was masked. Sync stages each fetched
+configuration as it goes.
 
 Use `max_targets` (default 200, range 1 to 1,000) and `run_budget_seconds`
 (default 1,440, range 60 to 3,600) to bound each run. The plugin reserves
