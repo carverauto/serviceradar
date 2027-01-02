@@ -15,9 +15,11 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
     insert_device!(dev_a, "192.0.2.10", now)
     insert_device!(dev_b, "198.51.100.5", now)
 
+    rev_a_old = insert_config_revision!(dev_a, older)
     rev_a = insert_config_revision!(dev_a, now)
     rev_b = insert_config_revision!(dev_b, now)
 
+    insert_interface_fact!(rev_a_old, dev_a, "Vlan999", "203.0.113.1/24")
     insert_interface_fact!(rev_a, dev_a, "Vlan100", "192.0.2.10/24")
     insert_interface_fact!(rev_b, dev_b, "Vlan100", "192.0.2.20/24")
     insert_interface_fact!(rev_b, dev_b, "Eth1/1", "198.51.100.5/30")
@@ -137,6 +139,11 @@ defmodule ServiceRadar.IPAM.SubnetExplorerDbTest do
         timestamp, device_id, interface_uid, device_ip, if_name, ip_addresses, metadata, created_at
       )
       VALUES ($1, $2, $3, '192.0.2.1', $4, $5, '{}'::jsonb, $1)
+      ON CONFLICT (device_id, interface_uid) DO UPDATE SET
+        timestamp = EXCLUDED.timestamp,
+        if_name = EXCLUDED.if_name,
+        ip_addresses = EXCLUDED.ip_addresses,
+        created_at = EXCLUDED.created_at
       """,
       [ts, device_uid, if_uid, if_name, ips]
     )
