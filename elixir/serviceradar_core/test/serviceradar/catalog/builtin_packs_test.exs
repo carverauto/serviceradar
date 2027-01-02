@@ -303,7 +303,7 @@ defmodule ServiceRadar.Catalog.BuiltinPacksTest do
       pkg_renderer_bytes = wm_pack.files[bundled_pkg["renderer_file"]]
 
       assert {:ok, parsed_pkg_manifest} =
-               ServiceRadar.Dashboards.Manifest.from_json(pkg_manifest_json)
+               DashboardManifest.from_json(pkg_manifest_json)
 
       assert parsed_pkg_manifest.id == "io.serviceradar.network-weathermap-dashboard"
 
