@@ -51,10 +51,9 @@ This is the Network Automation REST **automation wrapper**, not the NA web UI
 and not an NNMi URL. In a default NOM install the path is
 `/nom/api/automation/v1/wrapper` on the NA host.
 
-The plugin POSTs JSON. Operators never choose the command: inventory always
-sends `list device`, and the `opentext-nom.config.retrieve` action always sends
-`list config` followed by `show config -mask`. Pagination (`startid`,
-`limitcount`) is also plugin-owned.
+The plugin POSTs JSON. Inventory uses `list device`. The plugin controls
+the command and pagination (`startid`, `limitcount`). For the commands used
+by NCM, see [Stored config retrieval](#stored-config-retrieval).
 
 ```json
 {
@@ -167,37 +166,65 @@ package bounds, or trigger **Run Now** from that rule.
 
 ## Stored config retrieval
 
-The `opentext-nom.config.retrieve` producer schedule (default daily, minimum
-`3600` seconds, 5-minute timeout) retrieves the configuration Network
-Automation most recently stored for the configured devices. It reads NA's database and never
-opens a session to the device: `list config -deviceid <id>` lists the stored
-revisions, the newest `configuration` revision by `createDate` is chosen, and
-`show config -id <revision> -mask` returns it with passwords and SNMP
-communities masked by NA. The revision ID is reported as `na_config_id`. It
-uses the same service-account credential and `api_url` as inventory, and needs
-these settings:
+The retrieve and sync actions read configurations already stored in Network
+Automation. Neither opens a device session. Both use the inventory service
+account, `instance_id` and `api_url`.
 
-- `devices`: up to 32 entries, each with a Network Automation `device_id`
-  sent as `parameters.deviceid` and the ServiceRadar `device_uid` the
-  revision is recorded against. Retrieval stays disabled until devices are
-  configured. The legacy single-device `device_id` / `device_uid` fields
-  remain supported.
+- Set `config_kinds` to `["running"]` (the default), `["startup"]` or
+  `["running", "startup"]`. The plugin uses `list config` to select the newest
+  available revision of each requested kind by `createDate`. The NCM entry
+  records the NA `deviceDataID` as `external_revision_id` and a parseable
+  `createDate` as `retrieved_at` in RFC 3339 UTC.
+- Leave `mask_secrets` enabled for compliance checks. By default the plugin
+  sends `"mask": ""` with `show config` so NA masks passwords and SNMP
+  communities. Core blocks restore of revisions marked `secrets_masked: true`.
+  Set `mask_secrets` to `false` only for backups that require secrets. This
+  omits the mask flag and marks the entry unmasked. Treat even masked
+  configurations as sensitive.
 
-Both may also be set as optional advanced fields in the plugin config;
-per-invocation `input_values` override the configured value (a single-device
-`input_values` overrides a configured batch), and the target's
-`device_uid` is the last fallback for `device_uid`. A missing ID fails the run
-with `opentext_nom_config_device_id_invalid` or
-`opentext_nom_config_device_uid_invalid`. See
-[Running-config artifact lifecycle](#running-config-artifact-lifecycle) for
-batch retrieval, staging, and cleanup semantics.
+### Retrieve specific devices
 
-The body is limited to 2 MiB. It is staged as a plugin artifact and is never
-placed in the result details, because status details are viewer-readable. NA
-masking removes passwords and communities, but the rest of the config is still
-operator data. If staging fails the run fails
-with `opentext_nom_config_artifact_failed`. Core fetches the artifact from the
-reporting agent's `agent-artifacts/<agent_id>/` prefix and verifies its SHA-256.
+Use `opentext-nom.config.retrieve` on demand or on a schedule (daily by
+default, hourly minimum, five-minute timeout). The schedule stays disabled
+until devices are configured. Supply up to 32 entries in `devices`, each with
+a positive NA `device_id` and the corresponding ServiceRadar `device_uid`.
+Both IDs must be unique within the batch. For a single device you can still
+supply the two fields directly. Either form accepts optional `driver_name`,
+`vendor`, `model` and `os` alongside the IDs to identify the NCM `vendor_syntax`.
+
+Invocation `input_values` override configured values. A single-device request
+overrides a configured batch and can fall back to the target's `device_uid`.
+Missing or invalid IDs produce `opentext_nom_devices_invalid`. Duplicate IDs
+produce `opentext_nom_devices_duplicate`.
+
+Retrieval collects up to 64 MiB across the batch before staging any artifacts.
+If retrieval fails, nothing is staged. Split larger batches into smaller runs.
+
+### Sync an SRQL selection
+
+For `opentext-nom.config.sync`, set `target_query` to an SRQL device query
+scoped to the configured NA instance. The schedule delivers up to 1,000
+devices in `action_invocation.target_items`. Omit `target_fields` to use the
+schedule defaults. An explicit list replaces those defaults, so retain
+`metadata.integration_id` for NA identity and `metadata.external_revision_ids`
+for per-kind revision comparisons.
+
+When a delivered revision ID matches the latest NA ID for that device and
+kind, sync skips both `show config` and staging for that kind. A missing
+watermark causes a fetch. Sync stages each fetched configuration as it goes.
+
+Use `max_targets` (default 200, range 1 to 1,000) and `run_budget_seconds`
+(default 1,440, range 60 to 3,600) to bound each run. The plugin reserves
+10 seconds for result submission. Check batch coverage for synced, unchanged,
+failed and skipped devices, and for targets truncated before delivery.
+
+### NCM results
+
+Each configuration can contain up to 16 MiB of UTF-8 text. The plugin stages
+it in chunks of at most 1 MiB. Viewer-readable result details contain
+`serviceradar.ncm_config_batch.v1` metadata and artifact references only.
+See [Config artifact lifecycle](#config-artifact-lifecycle) for cleanup.
+
 If a successful retrieval produces no capture, check the **External NCM Policy**
 on matching profiles under **NCM -> Profiles**.
 
@@ -363,18 +390,13 @@ Rollback consists of disabling the schedule or revoking the package. Existing
 source observations remain available for audit and canonical devices are not
 deleted.
 
-## Running-config artifact lifecycle
+## Config artifact lifecycle
 
-Configure `devices` with up to 32 entries containing a positive Network Automation
-`device_id` and a ServiceRadar `device_uid`. The existing single-device fields
-remain supported. Config retrieval stays disabled until devices are configured;
-other producer schedules do not depend on this list.
-
-The plugin retrieves all masked stored configurations before staging any
-artifact. A retrieval failure stages nothing. A later staging failure reports a
-critical, incomplete result containing the references already committed, so core
-can delete them without ingesting a partial run. Core deletes staged NOM objects
-after both successful and failed ingestion, including download/hash failures.
+If staging fails, the plugin reports `opentext_nom_config_artifact_failed` in a
+critical, incomplete result containing the references already committed, so Core
+can delete them without ingesting a partial run. Core verifies the SHA-256
+digest during ingestion and deletes staged NOM objects after both successful
+and failed ingestion, including download or hash failures.
 Each upload has a unique per-attempt key, so delayed cleanup cannot delete a newer run.
 Core binds reads and deletes to the host-attested agent and assignment.
 Cleanup failure remains retryable through retained plugin-result admission.
