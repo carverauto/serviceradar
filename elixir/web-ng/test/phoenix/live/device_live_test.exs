@@ -2809,10 +2809,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> element("#device-tab-category-network")
       |> render_click()
 
-      assert has_element?(view, "button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      assert has_element?(
+               view,
+               "#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']"
+             )
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       html = render_until(view, "No interface data yet.", 10_000)
@@ -2832,7 +2835,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
 
       # Click on interfaces tab
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       html = render_until(view, "Primary Ethernet", 10_000)
@@ -2850,7 +2853,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       html = render_until(view, "#{device_uid}-lo0", 10_000)
@@ -2870,7 +2873,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       assert render_until(view, "#{device_uid}-eth0", 10_000) =~ "#{device_uid}-eth0"
@@ -2890,7 +2893,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       assert render_until(view, "#{device_uid}-eth0", 10_000) =~ "#{device_uid}-eth0"
@@ -2914,7 +2917,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       {:ok, view, _html} = live(conn, ~p"/devices/#{device_uid}")
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-tab-category-network")
+      |> render_click()
+
+      view
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       assert_receive {:northbound_interface_actions, _scope}, 1_000
@@ -2979,7 +2986,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       assert render_until(view, "#{device_uid}-eth0", 10_000) =~ "#{device_uid}-eth0"
@@ -3407,7 +3414,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       # The interfaces tab loads asynchronously; wait for its rows before selecting one.
@@ -3432,7 +3439,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
       |> render_click()
 
       view
-      |> element("button[phx-click='switch_tab'][phx-value-tab='interfaces']")
+      |> element("#device-sub-tabs button[phx-click='switch_tab'][phx-value-tab='interfaces']")
       |> render_click()
 
       # The interfaces tab loads asynchronously; wait for its rows before selecting one.
