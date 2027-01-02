@@ -113,7 +113,12 @@ extraInitContainers:
     image: gcr.io/flame-public/buildbuddy-executor-enterprise:enterprise-v2.290.0
     securityContext:
       runAsUser: 0
-      privileged: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop:
+          - ALL
+        add:
+          - NET_ADMIN
     command:
       - /bin/sh
       - -c
