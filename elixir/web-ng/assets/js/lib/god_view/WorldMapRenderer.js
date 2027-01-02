@@ -212,6 +212,14 @@ export default class WorldMapRenderer {
           if (!this.destroyed && info?.reason !== "destroyed") this.failRenderer(new Error(`WebGPU device lost: ${info?.message || info?.reason || "unknown"}`))
         })
       },
+      onLoad: () => {
+        if (this.destroyed || this.rendererFailed) return
+        this.syncViewportSize()
+        if (this.cache.manifest) {
+          this.render()
+          this.scheduleLocationUpdate()
+        }
+      },
       onError: error => this.failRenderer(error),
       // Deck advances camera transitions after drawing, before Luma's loop
       // submits. Flush now, before those updates can retire drawn buffers.
@@ -423,15 +431,27 @@ export default class WorldMapRenderer {
     this.deck?.device?.submit?.()
   }
 
+  syncViewportSize() {
+    const width = this.el.clientWidth
+    const height = this.el.clientHeight
+    if (!this.deck || width <= 0 || height <= 0) return false
+    this.deck.setProps({width, height})
+    adoptDeckViewportSize(this.deck, width, height)
+    return true
+  }
+
   resizeToContainer() {
     if (this.destroyed) return
     const width = this.el.clientWidth
     const height = this.el.clientHeight
-    if (width <= 0 || height <= 0) return
     if (this.panel && !this.panel.hidden) this.positionPanel()
+    if (width <= 0 || height <= 0) return
     this.flushPendingCommands()
-    this.deck?.setProps({width, height})
-    adoptDeckViewportSize(this.deck, width, height)
+    this.syncViewportSize()
+    if (this.cache.manifest && this.visibleTileCount == null && !this.rendererFailed) {
+      this.render()
+      this.scheduleLocationUpdate()
+    }
   }
 
   locationFrame() {
@@ -1029,6 +1049,12 @@ export default class WorldMapRenderer {
   render() {
     if (!this.deck || !this.cache.manifest || this.destroyed || this.rendererFailed) return
     this.flushPendingCommands()
+    const width = this.el.clientWidth
+    const height = this.el.clientHeight
+    if (width > 0 && height > 0 &&
+        (Number(this.deck.width) !== width || Number(this.deck.height) !== height)) {
+      this.syncViewportSize()
+    }
     const filterRequested = this.bitmapQuery !== null
     const membershipBlocked = filterRequested && !this.membershipEnabled
     if (membershipBlocked) this.membership.pending = true
@@ -1325,6 +1351,7 @@ export default class WorldMapRenderer {
   failRenderer(error) {
     if (this.rendererFailed) return
     this.rendererFailed = true
+    clearInterval(this.timer)
     this.rendererError = `Topology renderer stopped: ${error.message}. Reload to try again.`
     this.flushPendingCommands()
     this.deck?.setProps({_animate: false, layers: []})

@@ -138,15 +138,120 @@ describe("world tile rendering contract", () => {
     }
   })
 
-  it("keeps renderer failure visible after later topology status updates", () => {
+  it("keeps renderer failure visible and stops manifest polling after later topology status updates", () => {
+    vi.useFakeTimers()
     const renderer = new WorldMapRenderer({}, vi.fn(), vi.fn())
+    const poll = vi.spyOn(renderer, "poll").mockResolvedValue()
     renderer.summary = {textContent: ""}
     renderer.deck = {device: {submit() {}}, setProps: vi.fn()}
-    renderer.failRenderer(new Error("synthetic GPU failure"))
-    renderer.status("4096 devices")
-    expect(renderer.summary.textContent).toContain("synthetic GPU failure")
-    expect(renderer.summary.textContent).toContain("Reload to try again")
-    expect(renderer.deck.setProps).toHaveBeenLastCalledWith({_animate: false, layers: []})
+    renderer.timer = setInterval(() => void renderer.poll(), 5000)
+    try {
+      renderer.failRenderer(new Error("synthetic GPU failure"))
+      renderer.status("4096 devices")
+      vi.advanceTimersByTime(15_000)
+      expect(poll).not.toHaveBeenCalled()
+      expect(renderer.summary.textContent).toContain("synthetic GPU failure")
+      expect(renderer.summary.textContent).toContain("Reload to try again")
+      expect(renderer.deck.setProps).toHaveBeenLastCalledWith({_animate: false, layers: []})
+    } finally {
+      clearInterval(renderer.timer)
+      vi.useRealTimers()
+    }
+  })
+
+  it("adopts container viewport size, re-renders, and updates the URL when Deck finishes loading after manifest", async () => {
+    vi.useFakeTimers()
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {}})
+    const replaceState = vi.fn()
+    const location = {href: "https://example.org/topology", pathname: "/topology"}
+    vi.stubGlobal("document", {createElement: domNode, documentElement: {getAttribute: () => "dark"}, addEventListener() {}})
+    vi.stubGlobal("window", {location, history: {state: null, replaceState}, addEventListener() {}, removeEventListener() {}})
+    let onResize
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback) {onResize = callback}
+      observe() {}
+      disconnect() {}
+    })
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
+    vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
+    vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
+    const el = {...domNode(), clientWidth: 0, clientHeight: 0}
+    const renderer = new WorldMapRenderer(el, vi.fn(), vi.fn())
+    vi.spyOn(renderer, "poll").mockResolvedValue()
+    try {
+      await renderer.mount()
+      const canvasContext = {
+        cssWidth: 0,
+        cssHeight: 0,
+        getCSSSize() {return [this.cssWidth, this.cssHeight]},
+        _getDevicePixelSizeFromCSSSize: (w, h) => [w, h],
+        _setDevicePixelSize() {},
+        _updateDrawingBufferSize() {},
+      }
+      const deck = renderer.deck
+      deck.device = {canvasContext, submit() {}}
+      deck.viewManager = {setProps: vi.fn(), finalize() {}}
+      deck.width = 0
+      deck.height = 0
+      Object.defineProperty(deck, "isInitialized", {get: () => true, configurable: true})
+      deck._updateCanvasSize = vi.fn(() => {
+        deck.width = canvasContext.cssWidth
+        deck.height = canvasContext.cssHeight
+      })
+      deck.getViewports = () => [{target: [256, 256, 0], zoom: 0}]
+      const setProps = vi.spyOn(deck, "setProps").mockImplementation(props => {
+        if (props.width !== undefined) deck.props.width = props.width
+        if (props.height !== undefined) deck.props.height = props.height
+      })
+      renderer.cache.observe({
+        layout_version: worldTileKey.layout_version, generation: 1, zmax: 16,
+        extent: 2 ** 24, node_count: 10, relation_count: 4,
+      })
+      setProps.mockClear()
+
+      // Hidden/collapsed layout passes must not push a 0x0 viewport into Deck.
+      onResize()
+      expect(setProps).not.toHaveBeenCalled()
+      expect(deck.viewManager.setProps).not.toHaveBeenCalled()
+
+      // Manifest arrived before Deck onLoad; container now has a real size.
+      el.clientWidth = 800
+      el.clientHeight = 600
+      expect(typeof deck.props.onLoad).toBe("function")
+      deck.props.onLoad()
+      expect(canvasContext.cssWidth).toBe(800)
+      expect(canvasContext.cssHeight).toBe(600)
+      expect(setProps).toHaveBeenCalledWith({width: 800, height: 600})
+      expect(setProps.mock.calls.some(([props]) => Array.isArray(props.layers) && props.layers.length === 1)).toBe(true)
+      vi.advanceTimersByTime(250)
+      expect(replaceState).toHaveBeenCalledTimes(1)
+      expect(replaceState.mock.calls[0][2]).toContain(`layout=${worldTileKey.layout_version}`)
+
+      // A mismatched deck size during render() must also sync before passing layers.
+      setProps.mockClear()
+      deck.width = 0
+      deck.height = 0
+      renderer.render()
+      expect(setProps.mock.calls[0][0]).toEqual({width: 800, height: 600})
+      expect(setProps.mock.calls[1][0].layers).toHaveLength(1)
+
+      // Positive ResizeObserver with a manifest and no loaded tiles kicks off render + URL update.
+      setProps.mockClear()
+      replaceState.mockClear()
+      renderer.visibleTileCount = null
+      el.clientWidth = 1024
+      el.clientHeight = 768
+      onResize()
+      expect(setProps).toHaveBeenCalledWith({width: 1024, height: 768})
+      expect(setProps.mock.calls.some(([props]) => Array.isArray(props.layers) && props.layers.length === 1)).toBe(true)
+      vi.advanceTimersByTime(250)
+      expect(replaceState).toHaveBeenCalledTimes(1)
+    } finally {
+      renderer.destroy()
+      vi.restoreAllMocks()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 
   it("keeps admitted geometry while hiding pending, excluded and expired membership", () => {
