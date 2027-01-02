@@ -64,7 +64,7 @@ function statusColor(colors, state) {
   return colors.muted
 }
 
-function SipRttChart({points, warnMs, critMs, colors, frameError}) {
+function SipRttChart({points, warnMs, critMs, colors, frameError, isLoading}) {
   const width = 760
   const height = 210
   const geom = useMemo(
@@ -75,7 +75,7 @@ function SipRttChart({points, warnMs, critMs, colors, frameError}) {
   if (geom.empty) {
     return (
       <div
-        role={frameError ? "alert" : undefined}
+        role={frameError ? "alert" : isLoading ? "status" : undefined}
         style={{
           height: 180,
           display: "flex",
@@ -92,7 +92,9 @@ function SipRttChart({points, warnMs, critMs, colors, frameError}) {
       >
         {frameError
           ? `SIP RTT telemetry unavailable (frame ${frameError.id}: ${frameError.reason}).`
-          : "No SIP RTT samples match the active filter and time range."}
+          : isLoading
+            ? "Loading SIP RTT telemetry..."
+            : "No SIP RTT samples match the active filter and time range."}
       </div>
     )
   }
@@ -211,6 +213,11 @@ export function Dashboard() {
 
   const probeFrameError = frameHealth.errorFrames.find((f) => f.id === "probe_health") || null
   const rttFrameError = frameHealth.errorFrames.find((f) => f.id === "sip_rtt") || null
+  const probeFrameLoading = frameHealth.loadingFrames.some((f) => f.id === "probe_health")
+  const rttFrameLoading = frameHealth.loadingFrames.some((f) => f.id === "sip_rtt")
+  const ariFrameLoading =
+    frameHealth.loadingFrames.some((f) => f.id === "ari_endpoints" || f.id === "ari_endpoints_total") ||
+    (!onlineFrame && !totalFrame && frameHealth.hasLoading)
 
   const {timeRange, hostFilter, checkFilter} = useMemo(
     () => parseEffectiveFilters(probeFrame?.query || rttFrame?.query || ""),
@@ -426,7 +433,13 @@ export function Dashboard() {
               {summary.probesTotal > 0 ? `${summary.probesUp}/${summary.probesTotal}` : "--"}
             </span>
             <span style={{fontSize: 12, color: colors.muted}}>
-              {summary.probesTotal > 0 ? "up" : "no probes"}
+              {summary.probesTotal > 0
+                ? "up"
+                : probeFrameError
+                  ? "unavailable"
+                  : probeFrameLoading
+                    ? "loading..."
+                    : "no probes"}
             </span>
           </div>
         </div>
@@ -452,7 +465,13 @@ export function Dashboard() {
               {formatMs(summary.latestRtt)}
             </span>
             <span style={{fontSize: 12, color: colors.muted}}>
-              avg {formatMs(summary.avgRtt)}
+              {summary.latestRtt !== null
+                ? `avg ${formatMs(summary.avgRtt)}`
+                : rttFrameError
+                  ? "unavailable"
+                  : rttFrameLoading
+                    ? "loading..."
+                    : `avg ${formatMs(summary.avgRtt)}`}
             </span>
           </div>
         </div>
@@ -467,7 +486,13 @@ export function Dashboard() {
               {" / "}
               {summary.endpointsTotal !== null ? summary.endpointsTotal : "--"}
             </span>
-            <span style={{fontSize: 12, color: colors.muted}}>registered</span>
+            <span style={{fontSize: 12, color: colors.muted}}>
+              {summary.endpointsOnline !== null || summary.endpointsTotal !== null
+                ? "registered"
+                : ariFrameLoading
+                  ? "loading..."
+                  : "registered"}
+            </span>
           </div>
         </div>
       </section>
@@ -485,18 +510,21 @@ export function Dashboard() {
           critMs={critMs}
           colors={colors}
           frameError={rttFrameError}
+          isLoading={rttFrameLoading}
         />
       </section>
 
       <section style={cardStyle}>
         <div style={{display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10}}>
           <h2 style={{margin: 0, fontSize: 14, fontWeight: 600}}>Probe Status</h2>
-          <span style={{fontSize: 11, color: colors.muted}}>{summary.tableRows.length} rows</span>
+          <span style={{fontSize: 11, color: colors.muted}}>
+            {summary.tableRows.length === 0 && probeFrameLoading ? "Loading..." : `${summary.tableRows.length} rows`}
+          </span>
         </div>
 
         {summary.tableRows.length === 0 ? (
           <div
-            role={probeFrameError ? "alert" : undefined}
+            role={probeFrameError ? "alert" : probeFrameLoading ? "status" : undefined}
             style={{
               padding: "28px 12px",
               textAlign: "center",
@@ -509,7 +537,9 @@ export function Dashboard() {
           >
             {probeFrameError
               ? `Asterisk PBX probe telemetry unavailable (frame ${probeFrameError.id}: ${probeFrameError.reason}).`
-              : "No Asterisk PBX probe telemetry received yet. Ensure the asterisk Wasm plugin (0.1.0+) is assigned and publishing metrics."}
+              : probeFrameLoading
+                ? "Loading Asterisk PBX probe telemetry..."
+                : "No Asterisk PBX probe telemetry received yet. Ensure the asterisk Wasm plugin (0.1.0+) is assigned and publishing metrics."}
           </div>
         ) : (
           <div style={{overflowX: "auto"}}>
@@ -550,7 +580,7 @@ export function Dashboard() {
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 5,
-                          color: row.up === true ? colors.ok : row.up === false ? colors.crit : colors.muted,
+                          color: row.up ? colors.ok : colors.crit,
                           fontWeight: 600,
                         }}
                       >
@@ -559,10 +589,10 @@ export function Dashboard() {
                             width: 7,
                             height: 7,
                             borderRadius: "50%",
-                            background: row.up === true ? colors.ok : row.up === false ? colors.crit : colors.muted,
+                            background: row.up ? colors.ok : colors.crit,
                           }}
                         />
-                        {row.up === true ? "UP" : row.up === false ? "DOWN" : "UNKNOWN"}
+                        {row.up ? "UP" : "DOWN"}
                       </span>
                     </td>
                     <td style={{padding: "8px 10px", color: colors.muted, fontVariantNumeric: "tabular-nums"}}>

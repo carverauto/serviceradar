@@ -171,13 +171,63 @@ test("published SRQL contract rejects alternate attributes, device_id, tags.pbx,
   assert.equal("modeStatus" in summary, false)
 })
 
-test("frame health distinguishes healthy, initial query failure, and stale retained rows", () => {
+test("probe status table omits RTT-only samples that have no probe observation", () => {
+  const summary = summarizeAsteriskTelemetry({
+    probeRows: [
+      {
+        timestamp: "2027-01-02T12:00:00Z",
+        uid: "pbx01.example.com",
+        target_device_ip: "192.0.2.10",
+        value: 1,
+        tags: {check: "sip_wss", host: "pbx01.example.com"},
+      },
+    ],
+    rttRows: [
+      {
+        timestamp: "2027-01-02T12:00:00Z",
+        uid: "pbx01.example.com",
+        target_device_ip: "192.0.2.10",
+        value: 25.0,
+        tags: {check: "sip_wss", transport: "wss", status_code: "200", host: "pbx01.example.com"},
+      },
+      {
+        timestamp: "2027-01-02T12:00:00Z",
+        uid: "pbx02.example.com",
+        target_device_ip: "192.0.2.12",
+        value: 42.0,
+        tags: {check: "sip_wss", transport: "wss", status_code: "200", host: "pbx02.example.com"},
+      },
+    ],
+  })
+
+  assert.equal(summary.probesTotal, 1)
+  assert.equal(summary.probesUp, 1)
+  assert.equal(summary.tableRows.length, summary.probesTotal)
+  assert.equal(summary.tableRows[0].host, "192.0.2.10")
+  assert.equal(summary.tableRows[0].up, true)
+  assert.equal(summary.rttPoints.length, 2)
+})
+
+test("frame health distinguishes loading, healthy, initial query failure, and stale retained rows", () => {
+  const pending = summarizeFrameHealth({
+    probe_health: {id: "probe_health", status: "loading", results: []},
+    sip_rtt: {id: "sip_rtt", status: "loading", results: []},
+  })
+  assert.equal(pending.hasLoading, true)
+  assert.equal(pending.hasIssue, false)
+  assert.deepEqual(pending.loadingFrames, [
+    {id: "probe_health", hasRows: false},
+    {id: "sip_rtt", hasRows: false},
+  ])
+
   const healthy = summarizeFrameHealth({
     probe_health: {id: "probe_health", status: "ok", results: [{value: 1}]},
     sip_rtt: {id: "sip_rtt", status: "ok", results: []},
     ari_endpoints: {id: "ari_endpoints", status: "ok", results: []},
     ari_endpoints_total: {id: "ari_endpoints_total", status: "ok", results: []},
   })
+  assert.equal(healthy.hasLoading, false)
+  assert.deepEqual(healthy.loadingFrames, [])
   assert.equal(healthy.hasIssue, false)
   assert.deepEqual(healthy.staleFrames, [])
   assert.deepEqual(healthy.errorFrames, [])
@@ -248,4 +298,7 @@ test("synthetic sample-frames.json produces matched UP RTT rows and empty RTT on
   assert.equal(upWss.rttMs, 27.8)
   assert.equal(upWss.statusCode, "200")
   assert.equal(upWss.transport, "wss")
+  assert.equal(summary.tableRows.length, summary.probesTotal)
+  assert.equal(summary.endpointsOnline, 24)
+  assert.equal(summary.endpointsTotal, 28)
 })
