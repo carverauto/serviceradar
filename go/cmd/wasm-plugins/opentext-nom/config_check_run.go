@@ -44,7 +44,11 @@ func parseConfigCheckRun(raw map[string]json.RawMessage) (configCheckRun, error)
 	if err != nil {
 		return configCheckRun{}, err
 	}
-	return configCheckRun{checks: checks, items: targets.Items, total: targets.Total, truncated: targets.Truncated}, nil
+	items, err := collectTargetItems(targets)
+	if err != nil {
+		return configCheckRun{}, err
+	}
+	return configCheckRun{checks: checks, items: items, total: targets.Total, truncated: targets.Truncated}, nil
 }
 
 // parseCheckDefinition accepts the definition as a JSON object or as a JSON
@@ -76,26 +80,6 @@ func invocationInputValue(raw map[string]json.RawMessage, key string) json.RawMe
 		return nil
 	}
 	return invocation.InputValues[key]
-}
-
-type targetItemsPayload struct {
-	Entity    string           `json:"entity"`
-	Total     int              `json:"total"`
-	Truncated bool             `json:"truncated"`
-	Items     []map[string]any `json:"items"`
-}
-
-func parseTargetItems(raw map[string]json.RawMessage) (targetItemsPayload, error) {
-	var invocation struct {
-		TargetItems *targetItemsPayload `json:"target_items"`
-	}
-	if json.Unmarshal(raw["action_invocation"], &invocation) != nil || invocation.TargetItems == nil {
-		return targetItemsPayload{}, runError("opentext_nom_check_targets_missing")
-	}
-	if entity := strings.TrimSpace(invocation.TargetItems.Entity); entity != "" && entity != "devices" {
-		return targetItemsPayload{}, runError("opentext_nom_check_targets_invalid")
-	}
-	return *invocation.TargetItems, nil
 }
 
 func runConfigCheck(cfg Config, run configCheckRun) error {

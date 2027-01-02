@@ -69,6 +69,24 @@ func runConfigRetrieve(cfg Config) error {
 			for i := range retrievedByDevice {
 				clearStoredConfigBodies(retrievedByDevice[i])
 			}
+			if isFatalAuthError(err) {
+				batch := sdk.NewNcmConfigBatch()
+				batch.MarkIncomplete()
+				coverage := sdk.NcmConfigCoverage{
+					TargetsDelivered: len(devices),
+					TargetsFailed:    1,
+					TargetsSkipped:   len(devices) - 1,
+				}
+				batch.WithCoverage(coverage)
+				summary := fmt.Sprintf(
+					"OpenText NOM config retrieve aborted: %d failed, %d skipped (delivered %d)",
+					coverage.TargetsFailed,
+					coverage.TargetsSkipped,
+					coverage.TargetsDelivered,
+				)
+				result := buildNcmBatchResult(batch, err, summary)
+				return sdk.Execute(func() (*sdk.Result, error) { return result, nil })
+			}
 			return submitPluginError(err)
 		}
 		remainingBytes = nextRemaining

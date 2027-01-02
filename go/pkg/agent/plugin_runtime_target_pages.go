@@ -405,7 +405,13 @@ func stripInlineItemsFromPluginInputs(rawParams []byte) []byte {
 }
 
 func (e *pluginExecution) resolveTargetPageStore() (*pluginTargetPageStore, error) {
-	if e == nil || e.assignment == nil {
+	if e == nil {
+		return nil, nil
+	}
+	if e.mode == pluginExecutionModeAction && e.actionTargetPages != nil {
+		return e.actionTargetPages, nil
+	}
+	if e.assignment == nil {
 		return nil, nil
 	}
 	return e.assignment.targetPages, e.assignment.targetPagesErr

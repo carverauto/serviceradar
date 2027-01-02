@@ -118,6 +118,30 @@ func (m *PluginManager) executeActionWithWasm(
 	authorizedRequestBody []byte,
 	awxCallbackCredential *awxCallbackCredentialMemoryInput,
 ) ([]byte, error) {
+	return m.executeActionWithWasmTargets(
+		ctx,
+		assignment,
+		entrypointName,
+		wasm,
+		configJSON,
+		nil,
+		credentialGrants,
+		authorizedRequestBody,
+		awxCallbackCredential,
+	)
+}
+
+func (m *PluginManager) executeActionWithWasmTargets(
+	ctx context.Context,
+	assignment *pluginAssignment,
+	entrypointName string,
+	wasm []byte,
+	configJSON []byte,
+	actionTargetPages *pluginTargetPageStore,
+	credentialGrants []credentialBrokerGrant,
+	authorizedRequestBody []byte,
+	awxCallbackCredential *awxCallbackCredentialMemoryInput,
+) ([]byte, error) {
 	runtime := wazero.NewRuntimeWithConfig(ctx, m.newRuntimeConfig(assignment.Resources.RequestedMemoryMB))
 	defer func() {
 		_ = runtime.Close(ctx)
@@ -128,6 +152,7 @@ func (m *PluginManager) executeActionWithWasm(
 
 	exec.mode = pluginExecutionModeAction
 	exec.configJSON = configJSON
+	exec.actionTargetPages = actionTargetPages
 	exec.credentialGrants = credentialGrants
 	exec.authorizedRequestBody = authorizedRequestBody
 	exec.awxCallbackCredential = awxCallbackCredential

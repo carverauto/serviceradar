@@ -204,14 +204,18 @@ If retrieval fails, nothing is staged. Split larger batches into smaller runs.
 
 For `opentext-nom.config.sync`, set `target_query` to an SRQL device query
 scoped to the configured NA instance. The schedule delivers up to 1,000
-devices in `action_invocation.target_items`. Omit `target_fields` to use the
-schedule defaults. An explicit list replaces those defaults, so retain
+devices via `action_invocation.target_items`, which the agent externalizes for
+paginated reads through `get_target_page` so large target sets do not exceed
+the 2 MiB `get_config` ceiling. Omit `target_fields` to use the schedule
+defaults. An explicit list replaces those defaults, so retain
 `metadata.integration_id` for NA identity and `metadata.external_revision_ids`
-for per-kind revision comparisons.
+for per-kind revision and masking comparisons.
 
-When a delivered revision ID matches the latest NA ID for that device and
-kind, sync skips both `show config` and staging for that kind. A missing
-watermark causes a fetch. Sync stages each fetched configuration as it goes.
+When a delivered per-kind watermark matches the latest NA revision ID and its
+stored `secrets_masked` state satisfies the requested `mask_secrets` mode (a
+masked capture does not satisfy `mask_secrets: false`), sync skips both
+`show config` and staging for that kind. A missing or incompatible watermark
+causes a fetch. Sync stages each fetched configuration as it goes.
 
 Use `max_targets` (default 200, range 1 to 1,000) and `run_budget_seconds`
 (default 1,440, range 60 to 3,600) to bound each run. The plugin reserves

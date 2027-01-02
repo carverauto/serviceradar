@@ -98,7 +98,7 @@ func parseConfigKinds(encoded json.RawMessage) ([]sdk.NcmConfigKind, error) {
 }
 
 func parseSingleConfigKind(raw string) (sdk.NcmConfigKind, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	switch raw {
 	case string(sdk.NcmConfigKindRunning):
 		return sdk.NcmConfigKindRunning, true
 	case string(sdk.NcmConfigKindStartup):

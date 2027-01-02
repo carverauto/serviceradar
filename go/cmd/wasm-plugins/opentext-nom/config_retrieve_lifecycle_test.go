@@ -341,3 +341,107 @@ func TestConfigRetrieveMaxSizeEncodedResponseAndBatchMemoryBound(t *testing.T) {
 		t.Fatalf("staged raw bytes = %q, want verbatim %q", string(stagedRaw), rawVerbatim)
 	}
 }
+
+func TestConfigRetrieveFatalAuthAbortReturnsIncompleteBatchWithCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		failCommand string
+		failDevice  string
+		statusCode  int
+		wantCode    string
+	}{
+		{
+			name:        "401 on first device list config",
+			failCommand: listConfigCommand,
+			failDevice:  "1001",
+			statusCode:  401,
+			wantCode:    "opentext_nom_auth_failed",
+		},
+		{
+			name:        "403 on first device show config",
+			failCommand: showConfigCommand,
+			failDevice:  "2001",
+			statusCode:  403,
+			wantCode:    "opentext_nom_forbidden",
+		},
+		{
+			name:        "401 on second device after first retrieved in memory",
+			failCommand: listConfigCommand,
+			failDevice:  "1002",
+			statusCode:  401,
+			wantCode:    "opentext_nom_auth_failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := []byte(`{
+				"instance_id":"nom-test",
+				"api_url":"https://nom.example.com/api/v1/commands",
+				"max_retries":0,
+				"action_invocation":{
+					"action_id":"opentext-nom.config.retrieve",
+					"input_values":{
+						"devices":[
+							{"device_id":"1001","device_uid":"sr:host01.example.com"},
+							{"device_id":"1002","device_uid":"sr:host02.example.com"},
+							{"device_id":"1003","device_uid":"sr:host03.example.com"}
+						]
+					}
+				}
+			}`)
+			capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+				ConfigJSON:  config,
+				ArtifactDir: t.TempDir(),
+				HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+					var cmd struct {
+						Command    string         `json:"command"`
+						Parameters map[string]any `json:"parameters"`
+					}
+					if err := json.Unmarshal(req.Body, &cmd); err != nil {
+						t.Fatal(err)
+					}
+					switch cmd.Command {
+					case listConfigCommand:
+						if tc.failCommand == listConfigCommand && cmd.Parameters["deviceid"] == tc.failDevice {
+							return &sdk.HTTPResponse{Status: tc.statusCode}, nil
+						}
+						return &sdk.HTTPResponse{Status: 200, Body: []byte(`[{"deviceDataID":2001,"blockType":"configuration","createDate":"2026-01-01T00:00:00Z"}]`)}, nil
+					case showConfigCommand:
+						if tc.failCommand == showConfigCommand && cmd.Parameters["id"] == tc.failDevice {
+							return &sdk.HTTPResponse{Status: tc.statusCode}, nil
+						}
+						return &sdk.HTTPResponse{Status: 200, Body: []byte(`{"result":` + jsonString(syntheticIOS) + `}`)}, nil
+					default:
+						t.Fatalf("unexpected command %q", cmd.Command)
+						return nil, nil
+					}
+				},
+			}, runPlugin)
+			if err != nil {
+				t.Fatalf("RunLocalHost: %v", err)
+			}
+			if len(capture.Artifacts) != 0 {
+				t.Fatalf("committed artifacts = %d, want 0 (no staging before retrieval succeeds)", len(capture.Artifacts))
+			}
+
+			var result sdk.Result
+			if err := json.Unmarshal(capture.ResultJSON, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Status != sdk.StatusCritical || result.Summary != tc.wantCode {
+				t.Fatalf("status=%q summary=%q, want CRITICAL / %q", result.Status, result.Summary, tc.wantCode)
+			}
+			var batch sdk.NcmConfigBatch
+			if err := json.Unmarshal([]byte(result.Details), &batch); err != nil {
+				t.Fatal(err)
+			}
+			wantCov := sdk.NcmConfigCoverage{
+				TargetsDelivered: 3,
+				TargetsFailed:    1,
+				TargetsSkipped:   2,
+			}
+			if batch.Schema != sdk.NcmConfigBatchSchemaV1 || batch.Complete || len(batch.Entries) != 0 || batch.Coverage == nil || *batch.Coverage != wantCov {
+				t.Fatalf("batch=%#v coverage=%#v, want incomplete with 0 entries and %#v", batch, batch.Coverage, wantCov)
+			}
+		})
+	}
+}

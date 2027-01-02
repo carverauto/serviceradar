@@ -17,11 +17,13 @@ defmodule ServiceRadar.NetworkConfig.Watermarks do
   @watermark_kinds [:running, :startup]
 
   @doc """
-  Returns `%{device_uid => %{"running" => rev_id, "startup" => rev_id}}` for
-  the latest capture of each `(device_uid, config_kind)` in a single batched
+  Returns `%{device_uid => %{"running" => %{"external_revision_id" => rev_id, "secrets_masked" => bool}}}`
+  for the latest capture of each `(device_uid, config_kind)` in a single batched
   query. Devices with no non-empty watermarks are omitted.
   """
-  @spec latest_external_revision_ids([String.t()]) :: %{String.t() => %{String.t() => String.t()}}
+  @spec latest_external_revision_ids([String.t()]) :: %{
+          String.t() => %{String.t() => map()}
+        }
   def latest_external_revision_ids(device_uids) when is_list(device_uids) do
     uids = normalize_uids(device_uids)
 
@@ -38,7 +40,7 @@ defmodule ServiceRadar.NetworkConfig.Watermarks do
         desc: c.inserted_at,
         desc: c.id
       )
-      |> select([c], {c.device_uid, c.config_kind, c.external_revision_id})
+      |> select([c], {c.device_uid, c.config_kind, c.external_revision_id, c.secrets_masked})
       |> Repo.all()
       |> reduce_watermarks()
     end
@@ -77,14 +79,20 @@ defmodule ServiceRadar.NetworkConfig.Watermarks do
   def attach_target_item_watermarks(items, _fields, _opts), do: items
 
   defp reduce_watermarks(rows) do
-    Enum.reduce(rows, %{}, fn {device_uid, config_kind, external_revision_id}, acc ->
+    Enum.reduce(rows, %{}, fn {device_uid, config_kind, external_revision_id, secrets_masked},
+                              acc ->
       case normalize_revision_id(external_revision_id) do
         nil ->
           acc
 
         rev_id ->
-          Map.update(acc, device_uid, %{to_string(config_kind) => rev_id}, fn kinds ->
-            Map.put(kinds, to_string(config_kind), rev_id)
+          entry = %{
+            "external_revision_id" => rev_id,
+            "secrets_masked" => secrets_masked == true
+          }
+
+          Map.update(acc, device_uid, %{to_string(config_kind) => entry}, fn kinds ->
+            Map.put(kinds, to_string(config_kind), entry)
           end)
       end
     end)

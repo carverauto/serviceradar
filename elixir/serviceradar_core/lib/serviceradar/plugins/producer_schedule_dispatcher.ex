@@ -203,17 +203,19 @@ defmodule ServiceRadar.Plugins.ProducerScheduleDispatcher do
 
     with query when is_binary(query) <- query || {:error, :missing_target_query},
          {:ok, [resolved | _]} <- SRQLInputResolver.resolve([input_def], resolver_opts) do
+      resolved_fields = Map.get(resolved, :fields, [])
+
       items =
         PluginInputPayloadBuilder.normalize_rows(
           "devices",
           Map.get(resolved, :rows, []),
-          Map.get(resolved, :fields, [])
+          resolved_fields
         )
 
       delivered_items =
         items
         |> Enum.take(max_items)
-        |> Watermarks.attach_target_item_watermarks(fields, opts)
+        |> Watermarks.attach_target_item_watermarks(resolved_fields, opts)
 
       {:ok,
        %{

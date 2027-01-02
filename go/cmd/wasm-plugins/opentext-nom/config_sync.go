@@ -41,16 +41,26 @@ type configSyncRun struct {
 	options          configRetrieveOptions
 	maxTargets       int
 	runBudgetSeconds int
-	items            []map[string]any
-	total            int
-	truncated        bool
+	targets          targetItemsPayload
+}
+
+type syncWatermark struct {
+	ExternalRevisionID string
+	SecretsMasked      bool
+}
+
+func (w syncWatermark) satisfies(revID string, requestMaskSecrets bool) bool {
+	if w.ExternalRevisionID == "" || w.ExternalRevisionID != revID {
+		return false
+	}
+	return requestMaskSecrets || !w.SecretsMasked
 }
 
 type syncTarget struct {
 	DeviceUID    string
 	DeviceID     string
 	VendorSyntax string
-	Watermarks   map[sdk.NcmConfigKind]string
+	Watermarks   map[sdk.NcmConfigKind]syncWatermark
 }
 
 func parseConfigSyncRun(raw map[string]json.RawMessage) (configSyncRun, error) {
@@ -74,9 +84,7 @@ func parseConfigSyncRun(raw map[string]json.RawMessage) (configSyncRun, error) {
 		options:          opts,
 		maxTargets:       maxTargets,
 		runBudgetSeconds: runBudget,
-		items:            targets.Items,
-		total:            targets.Total,
-		truncated:        targets.Truncated,
+		targets:          targets,
 	}, nil
 }
 
@@ -154,29 +162,31 @@ func parseOpenTextIntegrationID(integrationID string) (instanceID, deviceID stri
 	return instanceID, deviceID, true
 }
 
-func extractWatermarks(item map[string]any) map[sdk.NcmConfigKind]string {
-	watermarks := make(map[sdk.NcmConfigKind]string)
-
-	for _, path := range []string{
-		"external_revision_ids",
-		"metadata.external_revision_ids",
-	} {
-		rawMap, ok := lookupNestedField(item, path).(map[string]any)
+func extractWatermarks(item map[string]any) map[sdk.NcmConfigKind]syncWatermark {
+	rawMap, ok := lookupNestedField(item, "metadata.external_revision_ids").(map[string]any)
+	if !ok {
+		return nil
+	}
+	watermarks := make(map[sdk.NcmConfigKind]syncWatermark)
+	for kindKey, value := range rawMap {
+		kind, ok := parseSingleConfigKind(kindKey)
 		if !ok {
 			continue
 		}
-		for kindKey, value := range rawMap {
-			kind, ok := parseSingleConfigKind(kindKey)
-			if !ok {
-				continue
-			}
-			revID := strings.TrimSpace(checkItemString(value))
-			if revID != "" && watermarks[kind] == "" {
-				watermarks[kind] = revID
-			}
+		entryMap, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		revID := strings.TrimSpace(checkItemString(entryMap["external_revision_id"]))
+		secretsMasked, hasMasked := entryMap["secrets_masked"].(bool)
+		if revID == "" || !hasMasked {
+			continue
+		}
+		watermarks[kind] = syncWatermark{
+			ExternalRevisionID: revID,
+			SecretsMasked:      secretsMasked,
 		}
 	}
-
 	if len(watermarks) == 0 {
 		return nil
 	}
@@ -205,134 +215,161 @@ func (c *Collector) runConfigSync(
 		return !c.now().Before(deadline)
 	}
 
+	delivered := run.targets.deliveredCount()
 	batch := sdk.NewNcmConfigBatch()
 	coverage := sdk.NcmConfigCoverage{
-		TargetsDelivered: len(run.items),
+		TargetsDelivered: delivered,
 	}
-	if run.truncated && run.total > len(run.items) {
-		coverage.TargetsTruncated = run.total - len(run.items)
+	if run.targets.Truncated && run.targets.Total > delivered {
+		coverage.TargetsTruncated = run.targets.Total - delivered
 	}
 
 	processed := 0
 	overBudget := false
-	for idx, item := range run.items {
-		processed++
-		remainingTargets := len(run.items) - idx - 1
-		if overBudget || processed > run.maxTargets {
-			coverage.TargetsSkipped++
-			continue
-		}
-		if budgetSpent() {
-			overBudget = true
-			coverage.TargetsSkipped++
-			continue
-		}
+	var earlyResult *sdk.Result
 
-		target, err := syncTargetFromItem(item, cfg.InstanceID)
-		if err != nil {
-			coverage.TargetsFailed++
-			continue
-		}
-
-		revisions, err := c.listStoredRevisions(ctx, cfg, target.DeviceID, run.options.ConfigKinds, deadline)
-		if err != nil {
-			if errors.Is(err, errRunBudgetExhausted) {
-				overBudget = true
-				coverage.TargetsSkipped++
-				continue
+	pageErr := forEachTargetPage(run.targets, defaultTargetPageLimit, func(items []map[string]any) (bool, error) {
+		for _, item := range items {
+			if overBudget || processed >= run.maxTargets {
+				coverage.TargetsSkipped += delivered - processed
+				return true, nil
 			}
-			if isFatalAuthError(err) {
-				coverage.TargetsFailed++
-				coverage.TargetsSkipped += remainingTargets
-				batch.MarkIncomplete()
-				batch.WithCoverage(coverage)
-				return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
-			}
-			coverage.TargetsFailed++
-			continue
-		}
-
-		deviceSynced := false
-		deviceUnchanged := false
-		deviceFailed := false
-		deviceInterrupted := false
-
-		for _, kind := range run.options.ConfigKinds {
-			rev, exists := revisions[kind]
-			if !exists {
-				continue
-			}
-
-			if watermark := target.Watermarks[kind]; watermark != "" && watermark == rev.ConfigID {
-				deviceUnchanged = true
-				continue
-			}
-
 			if budgetSpent() {
 				overBudget = true
-				deviceInterrupted = true
-				break
+				coverage.TargetsSkipped += delivered - processed
+				return true, nil
 			}
 
-			stored, err := c.fetchStoredConfig(
-				ctx,
-				cfg,
-				target.DeviceID,
-				target.DeviceUID,
-				rev,
-				target.VendorSyntax,
-				run.options.MaskSecrets,
-				deadline,
-			)
+			processed++
+			remainingTargets := delivered - processed
+
+			target, err := syncTargetFromItem(item, cfg.InstanceID)
+			if err != nil {
+				coverage.TargetsFailed++
+				continue
+			}
+
+			revisions, err := c.listStoredRevisions(ctx, cfg, target.DeviceID, run.options.ConfigKinds, deadline)
 			if err != nil {
 				if errors.Is(err, errRunBudgetExhausted) {
 					overBudget = true
-					deviceInterrupted = true
-					break
+					coverage.TargetsSkipped++
+					continue
 				}
 				if isFatalAuthError(err) {
 					coverage.TargetsFailed++
 					coverage.TargetsSkipped += remainingTargets
 					batch.MarkIncomplete()
 					batch.WithCoverage(coverage)
-					return buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true)), nil
+					earlyResult = buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true))
+					return true, nil
 				}
-				deviceFailed = true
+				coverage.TargetsFailed++
 				continue
 			}
 
-			if budgetSpent() {
+			deviceSynced := false
+			deviceUnchanged := false
+			deviceFailed := false
+			deviceInterrupted := false
+
+			for _, kind := range run.options.ConfigKinds {
+				rev, exists := revisions[kind]
+				if !exists {
+					continue
+				}
+
+				if watermark, hasWM := target.Watermarks[kind]; hasWM && watermark.satisfies(rev.ConfigID, run.options.MaskSecrets) {
+					deviceUnchanged = true
+					continue
+				}
+
+				if budgetSpent() {
+					overBudget = true
+					deviceInterrupted = true
+					break
+				}
+
+				stored, err := c.fetchStoredConfig(
+					ctx,
+					cfg,
+					target.DeviceID,
+					target.DeviceUID,
+					rev,
+					target.VendorSyntax,
+					run.options.MaskSecrets,
+					deadline,
+				)
+				if err != nil {
+					if errors.Is(err, errRunBudgetExhausted) {
+						overBudget = true
+						deviceInterrupted = true
+						break
+					}
+					if isFatalAuthError(err) {
+						coverage.TargetsFailed++
+						coverage.TargetsSkipped += remainingTargets
+						batch.MarkIncomplete()
+						batch.WithCoverage(coverage)
+						earlyResult = buildNcmBatchResult(batch, err, syncBatchSummary(coverage, true))
+						return true, nil
+					}
+					deviceFailed = true
+					continue
+				}
+
+				if budgetSpent() {
+					stored.Body = ""
+					overBudget = true
+					deviceInterrupted = true
+					break
+				}
+
+				entry, stageErr := stageStoredConfig(stored)
 				stored.Body = ""
-				overBudget = true
-				deviceInterrupted = true
-				break
+				if stageErr != nil {
+					coverage.TargetsFailed++
+					coverage.TargetsSkipped += remainingTargets
+					batch.MarkIncomplete()
+					batch.WithCoverage(coverage)
+					earlyResult = buildNcmBatchResult(batch, stageErr, syncBatchSummary(coverage, true))
+					return true, nil
+				}
+				batch.AddEntry(entry)
+				deviceSynced = true
 			}
 
-			entry, stageErr := stageStoredConfig(stored)
-			stored.Body = ""
-			if stageErr != nil {
+			switch {
+			case deviceFailed:
 				coverage.TargetsFailed++
-				coverage.TargetsSkipped += remainingTargets
-				batch.MarkIncomplete()
-				batch.WithCoverage(coverage)
-				return buildNcmBatchResult(batch, stageErr, syncBatchSummary(coverage, true)), nil
+			case deviceInterrupted:
+				coverage.TargetsSkipped++
+			case deviceSynced:
+				coverage.TargetsSynced++
+			case deviceUnchanged:
+				coverage.TargetsUnchanged++
+			default:
+				coverage.TargetsSkipped++
 			}
-			batch.AddEntry(entry)
-			deviceSynced = true
 		}
 
-		switch {
-		case deviceFailed:
-			coverage.TargetsFailed++
-		case deviceInterrupted:
-			coverage.TargetsSkipped++
-		case deviceSynced:
-			coverage.TargetsSynced++
-		case deviceUnchanged:
-			coverage.TargetsUnchanged++
-		default:
-			coverage.TargetsSkipped++
+		if (overBudget || processed >= run.maxTargets) && processed < delivered {
+			coverage.TargetsSkipped += delivered - processed
+			return true, nil
 		}
+		return false, nil
+	})
+
+	if earlyResult != nil {
+		return earlyResult, nil
+	}
+	if pageErr != nil {
+		if processed < delivered {
+			coverage.TargetsSkipped += delivered - processed
+		}
+		batch.MarkIncomplete()
+		batch.WithCoverage(coverage)
+		return buildNcmBatchResult(batch, pageErr, syncBatchSummary(coverage, true)), nil
 	}
 
 	batch.WithCoverage(coverage)
