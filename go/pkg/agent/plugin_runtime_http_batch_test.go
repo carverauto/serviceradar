@@ -286,8 +286,8 @@ func TestHostHTTPRequestBatchIsolatesMalformedItems(t *testing.T) {
 func TestHostHTTPRequestBatchResponseBoundedByGuestBufferOnly(t *testing.T) {
 	t.Parallel()
 
-	// 1 MiB per body is within the shared 16 MiB HTTP body limit; three base64
-	// bodies together exceed 2 MiB, which must not by itself reject the batch.
+	// Each body fits within pluginMaxHTTPBodyBytes. The three base64 bodies
+	// together exceed 2 MiB, which must not by itself reject the batch.
 	const bodySize = 1024 * 1024
 	body := bytes.Repeat([]byte("a"), bodySize)
 	srv, exec, mod := newPluginHTTPBatchTestServerExecution(t, func(w http.ResponseWriter, _ *http.Request) {
