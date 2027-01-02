@@ -59,11 +59,14 @@ MCP at `/mcp` is off by default. Enable it with
 `SERVICERADAR_MCP_ENABLED=true` and see [MCP Integration](./mcp-integration.md)
 for Helm, Compose, and Codex / Claude Code / Grok client setup.
 
-Compose starts the Rust `telemetry-writer` service and enables
-`TELEMETRY_WRITER_ENABLED=true` on `core-elx` by default to persist telemetry
-from JetStream. Set `TELEMETRY_WRITER_ENABLED=false` in `.env` to disable the
-Core supervisor and shared JetStream coordination together. The Rust service
-still starts with Compose and requires Core coordination to process telemetry.
+Compose starts the Rust `telemetry-writer` service, generates its dedicated
+`db-telemetry-writer` CNPG client certificate (`CN=serviceradar_telemetry_writer`),
+and enables `TELEMETRY_WRITER_ENABLED=true` plus
+`SERVICERADAR_ALERT_EVALUATION_MODE=active` on `core-elx` (and `web-ng`) by
+default so Core opens the JetStream writer cutover marker and persists
+telemetry. Set `TELEMETRY_WRITER_ENABLED=false` in `.env` to disable the Core
+supervisor and shared JetStream coordination together. The Rust service still
+starts with Compose and requires Core coordination to process telemetry.
 
 ## Common Commands
 
