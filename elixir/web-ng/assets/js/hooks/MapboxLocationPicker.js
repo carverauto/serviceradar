@@ -125,7 +125,11 @@ export default {
     this._removeWheelZoomGate = installWheelZoomGate(this.el, MAPBOX_WHEEL_SURFACE)
     this._boundInputSync = () => this._syncFromLinkedInputs()
     this._attachLinkedInputs()
+    this._observeResize()
     this._init()
+    this.handleEvent?.("set_location_picker_point", ({latitude, longitude, zoom}) => {
+      this._setPickerPoint(latitude, longitude, zoom)
+    })
   },
 
   updated() {
@@ -147,10 +151,63 @@ export default {
   },
 
   destroyed() {
+    this._disconnectResizeObserver()
     this._detachLinkedInputs()
     this._removeWheelZoomGate()
     this._destroyMap()
     this._destroyFallback()
+  },
+
+  _observeResize() {
+    if (typeof ResizeObserver === "undefined") return
+    this._resizeObserver = new ResizeObserver(() => {
+      if (this._map) {
+        try {
+          this._map.resize()
+        } catch (_e) {}
+      } else if (this._fallbackCanvas) {
+        this._renderFallback()
+      }
+    })
+    this._resizeObserver.observe(this.el)
+  },
+
+  _disconnectResizeObserver() {
+    try {
+      this._resizeObserver?.disconnect()
+    } catch (_e) {}
+    this._resizeObserver = null
+  },
+
+  _scheduleResize() {
+    const raf =
+      typeof requestAnimationFrame === "function"
+        ? requestAnimationFrame
+        : typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+          ? (cb) => window.requestAnimationFrame(cb)
+          : null
+    if (!raf) return
+    raf(() => {
+      try {
+        this._map?.resize()
+      } catch (_e) {}
+    })
+  },
+
+  _setPickerPoint(latitude, longitude, zoom) {
+    const lat = parseCoord(latitude)
+    const lng = parseCoord(longitude)
+    if (!isValidCoords(lat, lng)) return
+
+    this._writeLinkedInputs(lat, lng)
+
+    if (this._map) {
+      this._setMarker(lng, lat)
+      this._map.easeTo({center: [lng, lat], zoom: zoom || 13, duration: 350})
+    } else if (this._fallbackCanvas) {
+      this._fallbackPoint = {lat, lng}
+      this._renderFallback()
+    }
   },
 
   _pickEventName() {
@@ -264,10 +321,12 @@ export default {
     })
 
     this._map.addControl(new mapboxgl.NavigationControl({showCompass: false}), "top-right")
+    this._scheduleResize()
     this._map.on("load", () => {
       try {
         this._map.resize()
       } catch (_e) {}
+      this._scheduleResize()
       this._syncMarkerFromDataset(false)
     })
     this._map.on("click", (event) => {

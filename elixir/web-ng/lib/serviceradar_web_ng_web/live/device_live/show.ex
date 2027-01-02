@@ -671,6 +671,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
+  def handle_async({:location_address_search, ref}, result, socket) do
+    {:noreply, DeviceLocationRuntime.finish_address_search(socket, ref, result)}
+  end
+
   def handle_async(:northbound_interface_actions, {:ok, actions}, socket) when is_list(actions) do
     {:noreply,
      socket
@@ -1650,6 +1654,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   def handle_event("location_form_change", %{"location" => params}, socket) do
     {:noreply, DeviceLocationRuntime.handle_form_change(socket, params)}
+  end
+
+  def handle_event("location_address_search", %{"query" => query}, socket) do
+    {:noreply, DeviceLocationRuntime.handle_address_search(socket, query)}
+  end
+
+  def handle_event("select_location_suggestion", %{"index" => index}, socket) do
+    {:noreply, DeviceLocationRuntime.select_suggestion(socket, index)}
   end
 
   def handle_event("save_device_location", %{"location" => params}, socket) do

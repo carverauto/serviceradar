@@ -198,6 +198,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             error={@location_error}
             mapbox={@location_mapbox}
             device_display_name={@device_display_name}
+            address_query={@location_address_query}
+            address_suggestions={@location_address_suggestions}
+            address_searching={@location_address_searching}
+            address_searched={@location_address_searched}
+            address_error={@location_address_error}
             has_location={
               not is_nil(ServiceRadar.Inventory.DeviceLocation.extract(@device_row).location)
             }

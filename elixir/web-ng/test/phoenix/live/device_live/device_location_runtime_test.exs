@@ -213,7 +213,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
     assert html_fleet_editor =~ ~s(id="device-location-edit-button")
   end
 
-  test "modal renders MapboxLocationPicker hook with linked manual inputs even when Mapbox disabled" do
+  test "modal uses native dialog via ui_modal with MapboxLocationPicker hook and linked inputs" do
     socket =
       :operator
       |> base_socket()
@@ -227,9 +227,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
         error: nil,
         mapbox: %{enabled: false, access_token: ""},
         device_display_name: "leaf-lon1-01.example.net",
-        has_location: true
+        has_location: true,
+        address_query: "Example Site",
+        address_suggestions: [
+          %{
+            label: "Example Site, Example City, US",
+            site_name: "Example Site",
+            latitude: 40.7128,
+            longitude: -74.006,
+            provider: "nominatim"
+          }
+        ]
       )
 
+    assert html =~ ~s(<dialog)
+    assert html =~ ~s(id="device-location-modal")
+    assert html =~ ~s(phx-hook="DialogTopLayer")
+    assert html =~ ~s(id="device-location-address-search")
+    assert html =~ ~s(id="device-location-address-suggestions")
+    assert html =~ ~s(role="listbox")
+    assert html =~ "Example Site, Example City, US"
     assert html =~ ~s(id="device-location-map-picker")
     assert html =~ ~s(phx-hook="MapboxLocationPicker")
     assert html =~ ~s(data-enabled="false")
@@ -237,6 +254,60 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntimeTest do
     assert html =~ ~s(data-lng-input="device-location-longitude")
     assert html =~ ~s(data-lat="40.712800")
     assert html =~ ~s(data-lng="-74.006000")
+  end
+
+  test "address search selection updates coordinates, fills blank site name, and pushes map event" do
+    suggestions = [
+      %{
+        label: "Example Data Center, Springfield, US",
+        site_name: "Example Data Center",
+        latitude: 39.781721,
+        longitude: -89.650148,
+        provider: "nominatim"
+      }
+    ]
+
+    ref = make_ref()
+
+    socket =
+      :operator
+      |> base_socket()
+      |> DeviceLocationRuntime.open_modal()
+      |> Map.update!(:assigns, &Map.put(&1, :location_address_request_ref, ref))
+      |> DeviceLocationRuntime.finish_address_search(make_ref(), {:ok, {:ok, []}})
+
+    # Stale ref is ignored.
+    assert socket.assigns.location_address_request_ref == ref
+    refute socket.assigns.location_address_searched
+
+    socket = DeviceLocationRuntime.finish_address_search(socket, ref, {:ok, {:ok, suggestions}})
+    assert socket.assigns.location_address_searched
+    assert socket.assigns.location_address_suggestions == suggestions
+
+    selected = DeviceLocationRuntime.select_suggestion(socket, "0")
+    assert selected.assigns.location_form.params["latitude"] == "39.781721"
+    assert selected.assigns.location_form.params["longitude"] == "-89.650148"
+    assert selected.assigns.location_form.params["site_name"] == "Example Data Center"
+    assert selected.assigns.location_address_query == "Example Data Center, Springfield, US"
+    assert selected.assigns.location_address_suggestions == []
+
+    assert [["set_location_picker_point", payload]] =
+             selected.private.live_temp.push_events
+
+    assert payload == %{latitude: 39.781721, longitude: -89.650148, zoom: 13}
+
+    # Existing site_name is preserved when picking another suggestion.
+    preserved =
+      selected
+      |> Map.update!(
+        :assigns,
+        &Map.put(&1, :location_address_suggestions, [
+          %{label: "Other", site_name: "Other", latitude: 41.0, longitude: -87.0, provider: "nominatim"}
+        ])
+      )
+      |> DeviceLocationRuntime.select_suggestion("0")
+
+    assert preserved.assigns.location_form.params["site_name"] == "Example Data Center"
   end
 
   defp base_socket(role, metadata \\ %{}, opts \\ []) do

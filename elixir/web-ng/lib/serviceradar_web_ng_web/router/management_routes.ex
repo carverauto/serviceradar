@@ -340,6 +340,8 @@ defmodule ServiceRadarWebNGWeb.Router.ManagementRoutes do
     scope "/api/v2", ServiceRadarWebNGWeb.Api do
       pipe_through([:api_auth, :rate_limit_api_user, :large_json_body])
 
+      get("/geocode/suggest", GeocodeController, :suggest)
+
       get("/declarative-checks", DeclarativeCheckController, :index)
       post("/declarative-checks", DeclarativeCheckController, :create)
       post("/declarative-checks/import", DeclarativeCheckController, :import_check)

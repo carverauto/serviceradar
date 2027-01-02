@@ -3,14 +3,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
   LiveView event runtime for Device Details geographic location editing.
 
   Delegates all validation, Ash persistence, RBAC checks, and audit logging to
-  the shared `ServiceRadar.Inventory.DeviceLocation` domain service.
+  the shared `ServiceRadar.Inventory.DeviceLocation` domain service and
+  address autocomplete to `ServiceRadarWebNG.Geo.Geocoder`.
   """
 
   import Phoenix.Component, only: [assign: 3, to_form: 2]
-  import Phoenix.LiveView, only: [put_flash: 3]
+  import Phoenix.LiveView, only: [cancel_async: 2, connected?: 1, push_event: 3, put_flash: 3, start_async: 3]
 
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Inventory.DeviceLocation
+  alias ServiceRadarWebNG.Geo.Geocoder
   alias ServiceRadarWebNG.RBAC
 
   def assign_defaults(socket) do
@@ -20,6 +22,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
     |> assign(:location_form, to_form(default_form_params(), as: :location))
     |> assign(:location_error, nil)
     |> assign(:location_mapbox, %{})
+    |> assign(:location_address_query, "")
+    |> assign(:location_address_suggestions, [])
+    |> assign(:location_address_searching, false)
+    |> assign(:location_address_searched, false)
+    |> assign(:location_address_error, nil)
+    |> assign(:location_address_request_ref, nil)
   end
 
   def open_modal(socket) do
@@ -39,10 +47,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
           }
 
           socket
+          |> cancel_address_search()
           |> assign(:location_target_uid, uid)
           |> assign(:location_mapbox, load_mapbox_settings(scope))
           |> assign(:location_form, to_form(params, as: :location))
           |> assign(:location_error, nil)
+          |> assign(:location_address_query, "")
+          |> assign(:location_address_suggestions, [])
+          |> assign(:location_address_searching, false)
+          |> assign(:location_address_searched, false)
+          |> assign(:location_address_error, nil)
           |> assign(:location_modal_open, true)
 
         {:error, message} ->
@@ -55,9 +69,129 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
 
   def close_modal(socket) do
     socket
+    |> cancel_address_search()
     |> assign(:location_modal_open, false)
     |> assign(:location_target_uid, nil)
     |> assign(:location_error, nil)
+    |> assign(:location_address_query, "")
+    |> assign(:location_address_suggestions, [])
+    |> assign(:location_address_searching, false)
+    |> assign(:location_address_searched, false)
+    |> assign(:location_address_error, nil)
+  end
+
+  def handle_address_search(socket, query) when is_binary(query) do
+    socket = cancel_address_search(socket)
+    trimmed = String.trim(query)
+
+    if String.length(trimmed) < Geocoder.min_query_length() do
+      socket
+      |> assign(:location_address_query, query)
+      |> assign(:location_address_suggestions, [])
+      |> assign(:location_address_searching, false)
+      |> assign(:location_address_searched, false)
+      |> assign(:location_address_error, nil)
+    else
+      ref = make_ref()
+      scope = socket.assigns.current_scope
+      mapbox = Map.get(socket.assigns, :location_mapbox, %{})
+
+      socket =
+        socket
+        |> assign(:location_address_query, query)
+        |> assign(:location_address_searched, false)
+        |> assign(:location_address_error, nil)
+        |> assign(:location_address_request_ref, ref)
+
+      if connected?(socket) do
+        socket
+        |> assign(:location_address_searching, true)
+        |> start_async({:location_address_search, ref}, fn ->
+          geocoder().suggest(trimmed, mapbox: mapbox, scope: scope)
+        end)
+      else
+        assign(socket, :location_address_searching, false)
+      end
+    end
+  end
+
+  def handle_address_search(socket, _query), do: socket
+
+  def finish_address_search(socket, ref, result) do
+    if ref == Map.get(socket.assigns, :location_address_request_ref) do
+      socket =
+        socket
+        |> assign(:location_address_request_ref, nil)
+        |> assign(:location_address_searching, false)
+
+      case result do
+        {:ok, {:ok, suggestions}} when is_list(suggestions) ->
+          socket
+          |> assign(:location_address_suggestions, suggestions)
+          |> assign(:location_address_searched, true)
+          |> assign(:location_address_error, nil)
+
+        {:ok, {:error, :rate_limited}} ->
+          socket
+          |> assign(:location_address_suggestions, [])
+          |> assign(:location_address_searched, false)
+          |> assign(:location_address_error, "Address lookup rate limit reached. Try again shortly.")
+
+        {:ok, {:error, _reason}} ->
+          socket
+          |> assign(:location_address_suggestions, [])
+          |> assign(:location_address_searched, false)
+          |> assign(:location_address_error, "Address search is temporarily unavailable.")
+
+        {:exit, _reason} ->
+          socket
+          |> assign(:location_address_suggestions, [])
+          |> assign(:location_address_searched, false)
+          |> assign(:location_address_error, "Address search failed. Try again.")
+      end
+    else
+      socket
+    end
+  end
+
+  def select_suggestion(socket, raw_index) do
+    suggestions = Map.get(socket.assigns, :location_address_suggestions, [])
+
+    with {idx, ""} <- parse_index(raw_index),
+         %{} = suggestion <- Enum.at(suggestions, idx) do
+      lat_str = format_coord_input(suggestion.latitude)
+      lng_str = format_coord_input(suggestion.longitude)
+      current = socket.assigns.location_form.params || default_form_params()
+
+      site_name =
+        case String.trim(to_string(Map.get(current, "site_name") || "")) do
+          "" -> suggestion.site_name || ""
+          existing -> existing
+        end
+
+      updated =
+        current
+        |> Map.put("latitude", lat_str)
+        |> Map.put("longitude", lng_str)
+        |> Map.put("site_name", site_name)
+
+      socket
+      |> cancel_address_search()
+      |> assign(:location_form, to_form(updated, as: :location))
+      |> assign(:location_address_query, suggestion.label)
+      |> assign(:location_address_suggestions, [])
+      |> assign(:location_address_searching, false)
+      |> assign(:location_address_searched, false)
+      |> assign(:location_address_error, nil)
+      |> assign(:location_error, nil)
+      |> push_event("set_location_picker_point", %{
+        latitude: suggestion.latitude,
+        longitude: suggestion.longitude,
+        zoom: 13
+      })
+    else
+      _ -> socket
+    end
   end
 
   def handle_map_pick(socket, %{"latitude" => lat, "longitude" => lng}) do
@@ -95,6 +229,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
         case service().update(scope, uid, attrs) do
           {:ok, view} ->
             socket
+            |> cancel_address_search()
             |> patch_device_row_location(uid, view)
             |> assign(:location_modal_open, false)
             |> assign(:location_target_uid, nil)
@@ -127,6 +262,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
         case service().clear(scope, uid) do
           {:ok, view} ->
             socket
+            |> cancel_address_search()
             |> patch_device_row_location(uid, view)
             |> assign(:location_modal_open, false)
             |> assign(:location_target_uid, nil)
@@ -147,6 +283,22 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
         assign(socket, :location_error, message)
     end
   end
+
+  defp cancel_address_search(socket) do
+    case Map.get(socket.assigns, :location_address_request_ref) do
+      ref when is_reference(ref) ->
+        socket
+        |> cancel_async({:location_address_search, ref})
+        |> assign(:location_address_request_ref, nil)
+
+      _ ->
+        socket
+    end
+  end
+
+  defp parse_index(idx) when is_integer(idx) and idx >= 0, do: {idx, ""}
+  defp parse_index(raw) when is_binary(raw), do: Integer.parse(raw)
+  defp parse_index(_), do: :error
 
   defp patch_device_row_location(socket, target_uid, view) do
     updated_results =
@@ -294,5 +446,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceLocationRuntime do
 
   defp service do
     Application.get_env(:serviceradar_web_ng, :device_location_service, DeviceLocation)
+  end
+
+  defp geocoder do
+    Application.get_env(:serviceradar_web_ng, :geocoder_service, Geocoder)
   end
 end

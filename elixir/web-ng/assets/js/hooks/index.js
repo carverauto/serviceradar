@@ -65,7 +65,9 @@ const DeclarativeCheckCanvasHook = lazyHook(() => import("./DeclarativeCheckCanv
 })
 const JdmEditorHook = lazyHook(() => import("./JdmEditorHook"), {events: ["jdm_editor_update"]})
 const MapboxFlowMap = lazyHook(() => import("./MapboxFlowMap"))
-const MapboxLocationPicker = lazyHook(() => import("./MapboxLocationPicker"))
+const MapboxLocationPicker = lazyHook(() => import("./MapboxLocationPicker"), {
+  events: ["set_location_picker_point"],
+})
 const OperationsTrafficMap = lazyHook(() => import("./OperationsTrafficMap"))
 const ProxmoxConsoleTerminal = lazyHook(() => import("./ProxmoxConsoleTerminal"), {libraries: terminalLibraries})
 const RemoteAccessDesktopSession = lazyHook(() => import("./RemoteAccessDesktopSession"))
