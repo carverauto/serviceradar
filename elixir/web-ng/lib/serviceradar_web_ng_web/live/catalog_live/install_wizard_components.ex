@@ -308,7 +308,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
     dashboard_deps = Map.get(dep_report, :dashboard_dependencies, [])
     plugin_ready? = not Enum.any?(plugin_deps, &(&1.required and &1.status != :satisfied))
     dashboard_ready? = not Enum.any?(dashboard_deps, &(&1.required and &1.status != :satisfied))
-    has_missing_bundled? = Enum.any?(dashboard_deps, &(&1.bundled? and &1.status == :missing))
+
+    has_unsatisfied_deps? =
+      not Map.get(dep_report, :ready?, true) or
+        Enum.any?(plugin_deps, &(&1.status != :satisfied)) or
+        Enum.any?(dashboard_deps, &(&1.status != :satisfied))
+
+    has_stageable_bundled? =
+      Enum.any?(dashboard_deps, &(&1.bundled? and &1.status in [:missing, :artifact_missing]))
+
     secrets = Map.get(assigns.credential_options, :secrets, [])
     rules = Map.get(assigns.credential_options, :rules, [])
     primary_slot = first_unbound_slot(slots, assigns.wizard.credential_bindings)
@@ -322,7 +330,8 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       |> assign(:dashboard_deps, dashboard_deps)
       |> assign(:plugin_ready?, plugin_ready?)
       |> assign(:dashboard_ready?, dashboard_ready?)
-      |> assign(:has_missing_bundled?, has_missing_bundled?)
+      |> assign(:has_unsatisfied_deps?, has_unsatisfied_deps?)
+      |> assign(:has_stageable_bundled?, has_stageable_bundled?)
       |> assign(:secrets, secrets)
       |> assign(:rules, rules)
       |> assign(:create_credential_url, create_credential_url)
@@ -428,7 +437,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
           <h3 class="text-sm font-semibold text-sr-ink">Wasm Plugin Dependencies</h3>
           <div class="flex items-center gap-2">
             <.ui_button
-              :if={not @dep_report.ready?}
+              :if={@has_unsatisfied_deps?}
               id="wizard-recheck-dependencies-btn"
               type="button"
               size="xs"
@@ -479,7 +488,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
               </.ui_badge>
               <.link
                 :if={dep.review_path}
-                navigate={dep.review_path}
+                href={dep.review_path}
+                target="_blank"
+                rel="noopener noreferrer"
                 class="font-medium text-sr-brand hover:underline"
               >
                 Review Plugins
@@ -494,7 +505,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
           <h3 class="text-sm font-semibold text-sr-ink">Dashboard Package Dependencies</h3>
           <div class="flex items-center gap-2">
             <.ui_button
-              :if={@has_missing_bundled? and @can_stage_dashboard_packages}
+              :if={@has_stageable_bundled? and @can_stage_dashboard_packages}
               id="wizard-stage-dashboard-packages-btn"
               type="button"
               size="xs"
@@ -547,7 +558,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
               </.ui_badge>
               <.link
                 :if={dep.review_path || dep.status != :satisfied}
-                navigate={dashboard_dep_review_href(dep)}
+                href={dashboard_dep_review_href(dep)}
+                target="_blank"
+                rel="noopener noreferrer"
                 class="font-medium text-sr-brand hover:underline"
               >
                 Review Packages
@@ -849,12 +862,14 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
   end
 
   defp dashboard_dep_badge_variant(:satisfied), do: "success"
+  defp dashboard_dep_badge_variant(:artifact_missing), do: "error"
   defp dashboard_dep_badge_variant(:staged_approval_required), do: "warning"
   defp dashboard_dep_badge_variant(:disabled_approval_required), do: "warning"
   defp dashboard_dep_badge_variant(:conflict), do: "error"
   defp dashboard_dep_badge_variant(_), do: "error"
 
   defp dashboard_dep_status_label(:satisfied), do: "Satisfied"
+  defp dashboard_dep_status_label(:artifact_missing), do: "Missing Renderer Artifact — Re-Stage Required"
   defp dashboard_dep_status_label(:staged_approval_required), do: "Staged — Admin Approval Required"
   defp dashboard_dep_status_label(:disabled_approval_required), do: "Disabled — Review Required"
   defp dashboard_dep_status_label(:conflict), do: "Conflict — Different Artifact Published"

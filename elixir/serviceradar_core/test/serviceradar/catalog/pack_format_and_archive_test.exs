@@ -644,9 +644,10 @@ defmodule ServiceRadar.Catalog.PackFormatAndArchiveTest do
       assert pkg.manifest.id == "io.example.ops-dashboard"
       assert pkg.manifest.version == "0.1.0"
       assert pkg.renderer_sha256 == PackManifest.sha256_hex(renderer_js)
-      assert is_binary(pkg.manifest_sha256) and byte_size(pkg.manifest_sha256) == 64
       assert is_map(pkg.normalized_manifest)
       refute Map.has_key?(pkg.normalized_manifest, "source")
+      refute Map.has_key?(pkg, :raw_manifest)
+      refute Map.has_key?(pkg, :manifest_sha256)
       assert pkg.resolved_name == "Example Ops"
       assert pkg.resolved_settings == %{"refresh_ms" => 5000}
 

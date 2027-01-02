@@ -127,7 +127,8 @@ defmodule ServiceRadarWebNGWeb.Api.SolutionPackControllerTest do
                     dashboard_id: "io.example.custom-ops",
                     version: "0.1.0",
                     status: :staged,
-                    verification_status: "verified"
+                    verification_status: "verified",
+                    wasm_object_key: "dashboards/custom-ops/0.1.0/renderer.js"
                   }
                 ]
               end

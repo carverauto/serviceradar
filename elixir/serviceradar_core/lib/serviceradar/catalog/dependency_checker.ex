@@ -16,7 +16,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
   alias ServiceRadar.Dashboards.DashboardPackage
   alias ServiceRadar.Dashboards.Manifest, as: DashboardManifest
   alias ServiceRadar.Dashboards.PackageImport, as: DashboardPackageImport
-  alias ServiceRadar.DeclarativeChecks.CanonicalJSON
   alias ServiceRadar.Plugins.PluginPackage
 
   @plugins_review_path "/settings/agents/plugins"
@@ -40,7 +39,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           manifest_file: String.t() | nil,
           renderer_file: String.t() | nil,
           expected_content_hash: String.t() | nil,
-          expected_manifest_sha256: String.t() | nil,
           expected_manifest: map() | nil,
           route_slug: String.t() | nil,
           placement: String.t(),
@@ -48,6 +46,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           settings: map(),
           status:
             :satisfied
+            | :artifact_missing
             | :staged_approval_required
             | :disabled_approval_required
             | :conflict
@@ -189,19 +188,8 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
         true -> field_get(item, :version, nil)
       end
 
-    content_hash =
-      normalize_sha(
-        field_get(item, :renderer_sha256, nil) ||
-          field_get(item, :content_hash, nil)
-      )
-
+    content_hash = normalize_sha(field_get(item, :renderer_sha256, nil))
     normalized_manifest = field_get(item, :normalized_manifest, nil)
-
-    manifest_sha256 =
-      normalize_sha(field_get(item, :manifest_sha256, nil)) ||
-        if(is_map(normalized_manifest),
-          do: normalized_manifest |> Map.delete("source") |> CanonicalJSON.sha256()
-        )
 
     key =
       if is_binary(dashboard_id) and dashboard_id != "" and is_binary(version) and version != "" do
@@ -211,8 +199,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
     {key,
      %{
        expected_content_hash: content_hash,
-       expected_manifest: if(is_map(normalized_manifest), do: normalized_manifest),
-       expected_manifest_sha256: manifest_sha256
+       expected_manifest: if(is_map(normalized_manifest), do: normalized_manifest)
      }}
   end
 
@@ -228,7 +215,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
       renderer_file: nil,
       expected_content_hash: nil,
       expected_manifest: nil,
-      expected_manifest_sha256: nil,
       route_slug: field_get(dep, :route_slug, nil),
       placement: to_string(field_get(dep, :placement, nil) || "dashboard"),
       name: field_get(dep, :name, nil),
@@ -239,20 +225,7 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
   defp normalize_bundled_dashboard_dep(entry, bundled_identities) do
     dashboard_id = to_string(field_get(entry, :dashboard_id, ""))
     version = to_string(field_get(entry, :version, ""))
-    {_, inline_identity} = extract_bundle_identity(entry)
     opt_identity = Map.get(bundled_identities, {dashboard_id, version}, %{})
-
-    expected_content_hash =
-      Map.get(opt_identity, :expected_content_hash) ||
-        Map.get(inline_identity, :expected_content_hash)
-
-    expected_manifest =
-      Map.get(opt_identity, :expected_manifest) ||
-        Map.get(inline_identity, :expected_manifest)
-
-    expected_manifest_sha256 =
-      Map.get(opt_identity, :expected_manifest_sha256) ||
-        Map.get(inline_identity, :expected_manifest_sha256)
 
     %{
       dashboard_id: dashboard_id,
@@ -261,9 +234,8 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
       bundled?: true,
       manifest_file: field_get(entry, :manifest_file, nil),
       renderer_file: field_get(entry, :renderer_file, nil),
-      expected_content_hash: expected_content_hash,
-      expected_manifest: expected_manifest,
-      expected_manifest_sha256: expected_manifest_sha256,
+      expected_content_hash: Map.get(opt_identity, :expected_content_hash),
+      expected_manifest: Map.get(opt_identity, :expected_manifest),
       route_slug: field_get(entry, :route_slug, nil),
       placement: to_string(field_get(entry, :placement, nil) || "dashboard"),
       name: field_get(entry, :name, nil),
@@ -288,21 +260,32 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
 
     satisfied =
       Enum.find(identity_matching, fn pkg ->
-        normalize_dashboard_status(pkg) == :enabled and verification_status(pkg) == "verified"
+        normalize_dashboard_status(pkg) == :enabled and
+          verification_status(pkg) == "verified" and
+          renderer_artifact_present?(pkg)
+      end)
+
+    artifact_missing =
+      Enum.find(identity_matching, fn pkg ->
+        normalize_dashboard_status(pkg) in [:enabled, :staged, :disabled] and
+          not renderer_artifact_present?(pkg)
       end)
 
     approval_needed =
       Enum.find(identity_matching, fn pkg ->
         st = normalize_dashboard_status(pkg)
 
-        st == :staged or
-          (st == :enabled and verification_status(pkg) != "verified") or
-          (st == :disabled and verification_status(pkg) != "verified")
+        renderer_artifact_present?(pkg) and
+          (st == :staged or
+             (st == :enabled and verification_status(pkg) != "verified") or
+             (st == :disabled and verification_status(pkg) != "verified"))
       end)
 
     disabled_verified =
       Enum.find(identity_matching, fn pkg ->
-        normalize_dashboard_status(pkg) == :disabled and verification_status(pkg) == "verified"
+        normalize_dashboard_status(pkg) == :disabled and
+          verification_status(pkg) == "verified" and
+          renderer_artifact_present?(pkg)
       end)
 
     conflict_pkg = List.first(conflicting)
@@ -315,7 +298,6 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
       manifest_file: dep.manifest_file,
       renderer_file: dep.renderer_file,
       expected_content_hash: dep.expected_content_hash,
-      expected_manifest_sha256: dep.expected_manifest_sha256,
       expected_manifest: dep.expected_manifest,
       route_slug: dep.route_slug,
       placement: dep.placement,
@@ -336,6 +318,19 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
           review_path: nil,
           message:
             "Enabled verified dashboard package #{dep.dashboard_id}@#{ver} satisfies #{dep.version_constraint}"
+        })
+
+      not is_nil(artifact_missing) ->
+        ver = pkg_version(artifact_missing)
+
+        Map.merge(base, %{
+          status: :artifact_missing,
+          matched_package_id: field_get(artifact_missing, :id, nil),
+          matched_version: ver,
+          matched_settings_schema: nil,
+          review_path: @dashboard_packages_review_path,
+          message:
+            "Dashboard package #{dep.dashboard_id}@#{ver} is missing its stored renderer artifact and must be re-staged before use"
         })
 
       not is_nil(approval_needed) ->
@@ -392,50 +387,21 @@ defmodule ServiceRadar.Catalog.DependencyChecker do
     end
   end
 
+  defp renderer_artifact_present?(pkg) do
+    key = field_get(pkg, :wasm_object_key, nil)
+    is_binary(key) and String.trim(key) != ""
+  end
+
   defp bundle_identity_matches?(pkg, dep) do
     expected_hash = normalize_sha(dep.expected_content_hash)
     expected_manifest = dep.expected_manifest
-    expected_manifest_sha = normalize_sha(dep.expected_manifest_sha256)
-
-    has_expected_hash? = is_binary(expected_hash)
-    has_expected_manifest? = is_map(expected_manifest) or is_binary(expected_manifest_sha)
-
-    if has_expected_hash? and has_expected_manifest? do
-      hash_match? = normalize_sha(field_get(pkg, :content_hash, nil)) == expected_hash
-      manifest_match? = pkg_manifest_matches?(pkg, expected_manifest, expected_manifest_sha)
-      hash_match? and manifest_match?
-    else
-      false
-    end
-  end
-
-  defp pkg_manifest_matches?(pkg, expected_manifest, expected_manifest_sha) do
     pkg_manifest = field_get(pkg, :manifest, nil)
-    pkg_manifest_sha = normalize_sha(field_get(pkg, :manifest_sha256, nil))
 
-    cond do
-      is_map(pkg_manifest) and is_map(expected_manifest) ->
-        DashboardPackageImport.same_manifest?(pkg_manifest, expected_manifest)
-
-      is_map(pkg_manifest) and is_binary(expected_manifest_sha) ->
-        case DashboardManifest.from_map(pkg_manifest) do
-          {:ok, parsed} ->
-            {:ok, attrs} = DashboardPackageImport.attrs_from_manifest(parsed)
-
-            attrs.manifest
-            |> Map.delete("source")
-            |> CanonicalJSON.sha256() == expected_manifest_sha
-
-          {:error, _} ->
-            false
-        end
-
-      is_binary(pkg_manifest_sha) and is_binary(expected_manifest_sha) ->
-        pkg_manifest_sha == expected_manifest_sha
-
-      true ->
-        false
-    end
+    is_binary(expected_hash) and
+      is_map(expected_manifest) and
+      is_map(pkg_manifest) and
+      normalize_sha(field_get(pkg, :content_hash, nil)) == expected_hash and
+      DashboardPackageImport.same_manifest?(pkg_manifest, expected_manifest)
   end
 
   defp normalize_sha(val) when is_binary(val) do

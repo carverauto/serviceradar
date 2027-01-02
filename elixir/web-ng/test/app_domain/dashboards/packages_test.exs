@@ -180,12 +180,25 @@ defmodule ServiceRadarWebNG.Dashboards.PackagesTest do
     object_key = Storage.object_key_for(incomplete)
     assert {:error, :not_found} = Storage.fetch_blob(object_key)
 
-    assert {:ok, %{package: repaired, result: :idempotent_noop}} =
+    assert {:ok, %{package: repaired, result: :idempotent_noop, blob_repaired: true}} =
              Packages.publish(manifest_json(), @renderer, actor: system_actor())
 
     assert repaired.id == incomplete.id
     assert repaired.wasm_object_key == object_key
     assert {:ok, {:binary, @renderer}} = Storage.fetch_blob(object_key)
+
+    assert {:ok, %{package: unchanged, result: :idempotent_noop, blob_repaired: false}} =
+             Packages.publish(manifest_json(), @renderer, actor: system_actor())
+
+    assert unchanged.id == incomplete.id
+
+    PluginStorageTestClient.fail_next_put(:bucket_unavailable)
+
+    assert {:error, {:partial_commit, :bucket_unavailable, %DashboardPackage{wasm_object_key: nil}}} =
+             Packages.publish(manifest_json("1.0.1"), @renderer,
+               actor: system_actor(),
+               report_partial_commit: true
+             )
   end
 
   test "a new mobile view under a published version is refused, not reported as unchanged" do

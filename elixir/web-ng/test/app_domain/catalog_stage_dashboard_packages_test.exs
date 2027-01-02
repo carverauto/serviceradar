@@ -81,6 +81,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
           version: "0.1.0",
           status: :staged,
           verification_status: "verified",
+          wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
           content_hash: PackManifest.sha256_hex(renderer_js),
           manifest: dash_manifest
         }
@@ -98,6 +99,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
     assert_received {:publish_call, manifest_bytes, ^renderer_js, opts}
     assert Jason.decode!(manifest_bytes)["id"] == "io.example.ops-dashboard"
     assert Keyword.fetch!(opts, :enable_route) == false
+    assert Keyword.fetch!(opts, :report_partial_commit) == true
     assert Keyword.fetch!(opts, :source_type) == :upload
 
     assert %{
@@ -230,6 +232,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
           version: "0.1.0",
           status: :enabled,
           verification_status: "verified",
+          wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
           content_hash: renderer_sha,
           manifest: dash_manifest
         }
@@ -247,11 +250,13 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
            version: "0.1.0",
            status: :enabled,
            verification_status: "verified",
+           wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
            content_hash: renderer_sha,
            manifest: dash_manifest
          },
          instance: nil,
-         result: :idempotent_noop
+         result: :idempotent_noop,
+         blob_repaired: false
        }}
     end
 
@@ -287,6 +292,7 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
           version: "0.1.0",
           status: :disabled,
           verification_status: "verified",
+          wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
           content_hash: renderer_sha,
           manifest: dash_manifest
         }
@@ -302,11 +308,13 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
            version: "0.1.0",
            status: :disabled,
            verification_status: "verified",
+           wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
            content_hash: renderer_sha,
            manifest: dash_manifest
          },
          instance: nil,
-         result: :idempotent_noop
+         result: :idempotent_noop,
+         blob_repaired: false
        }}
     end
 
@@ -340,6 +348,113 @@ defmodule ServiceRadarWebNG.CatalogStageDashboardPackagesTest do
              )
 
     refute_received {:audit_event, _}
+  end
+
+  test "R30: audits partial DB commit on blob storage failure and audits idempotent blob repair on retry" do
+    renderer_js = "export default function mount() { return 42; }\n"
+    tree = build_bundled_dashboard_pack(renderer_js)
+    renderer_sha = PackManifest.sha256_hex(renderer_js)
+    dash_manifest = Jason.decode!(tree["dashboard_packages/example/manifest.json"])
+    scope = scope_with_permissions(["catalog.packs.install", "dashboards.packages.publish"])
+
+    failing_blob_publisher = fn _manifest, _renderer, opts ->
+      assert Keyword.fetch!(opts, :report_partial_commit) == true
+
+      {:error,
+       {:partial_commit, :bucket_unavailable,
+        %{
+          id: @package_id,
+          dashboard_id: "io.example.ops-dashboard",
+          version: "0.1.0",
+          status: :staged,
+          verification_status: "verified",
+          wasm_object_key: nil,
+          content_hash: renderer_sha
+        }}}
+    end
+
+    assert {:error, :bucket_unavailable} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: failing_blob_publisher,
+               audit_writer: AuditSpy
+             )
+
+    assert_received {:audit_event, partial_audit}
+
+    assert [
+             %{
+               "id" => @package_id,
+               "dashboard_id" => "io.example.ops-dashboard",
+               "result" => "partial_write",
+               "blob_repaired" => false
+             }
+           ] = Keyword.fetch!(partial_audit, :details).staged_packages
+
+    # Retry repairs the missing blob on an enabled package -> emits audit event and restores readiness.
+    repair_publisher = fn _manifest, _renderer, _opts ->
+      {:ok,
+       %{
+         package: %{
+           id: @package_id,
+           dashboard_id: "io.example.ops-dashboard",
+           version: "0.1.0",
+           status: :enabled,
+           verification_status: "verified",
+           wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
+           content_hash: renderer_sha,
+           manifest: dash_manifest
+         },
+         instance: nil,
+         result: :idempotent_noop,
+         blob_repaired: true
+       }}
+    end
+
+    repaired_loader = fn "io.example.ops-dashboard" ->
+      [
+        %{
+          id: @package_id,
+          dashboard_id: "io.example.ops-dashboard",
+          version: "0.1.0",
+          status: :enabled,
+          verification_status: "verified",
+          wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
+          content_hash: renderer_sha,
+          manifest: dash_manifest
+        }
+      ]
+    end
+
+    assert {:ok,
+            %{
+              staged: [
+                %{
+                  id: @package_id,
+                  result: :repaired,
+                  outcome: "repaired",
+                  blob_repaired: true
+                }
+              ],
+              dependency_report: %{ready?: true}
+            }} =
+             Catalog.stage_dashboard_packages(tree,
+               scope: scope,
+               package_publisher: repair_publisher,
+               audit_writer: AuditSpy,
+               dashboard_packages_loader: repaired_loader
+             )
+
+    assert_received {:audit_event, repair_audit}
+
+    assert [
+             %{
+               "id" => @package_id,
+               "dashboard_id" => "io.example.ops-dashboard",
+               "result" => "repaired",
+               "blob_repaired" => true
+             }
+           ] = Keyword.fetch!(repair_audit, :details).staged_packages
   end
 
   test "R28: expected_slug matches manifest slug strictly and rejects manifest id alias" do

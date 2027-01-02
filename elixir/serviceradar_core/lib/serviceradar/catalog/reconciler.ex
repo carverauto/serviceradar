@@ -597,7 +597,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
     merged_overrides =
       existing_overrides
       |> Map.put("enabled", preserved_enabled)
-      |> maybe_merge_nested_config(config_overrides)
+      |> put_nested_config_overrides(config_overrides)
 
     cond do
       diverged? and decision != :reset_to_upstream ->
@@ -795,7 +795,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
     diverged? = not was_managed? or stored_fp != current_fp
 
     existing_overrides = stringify_flat_map(field_val(existing, :parameter_overrides) || %{})
-    merged_overrides = maybe_merge_nested_config(existing_overrides, config_overrides)
+    merged_overrides = put_nested_config_overrides(existing_overrides, config_overrides)
 
     cond do
       diverged? and decision != :reset_to_upstream ->
@@ -1033,36 +1033,37 @@ defmodule ServiceRadar.Catalog.Reconciler do
          config_overrides,
          nil,
          _decision,
-         _caller_actor,
-         _opts
+         caller_actor,
+         opts
        ) do
-    overrides = maybe_put_map(%{}, "config", config_overrides)
+    with :ok <- require_dashboard_instance_create_auth(caller_actor, opts) do
+      overrides = maybe_put_map(%{}, "config", config_overrides)
 
-    sp_meta =
-      build_solution_pack_meta(
-        manifest,
-        dep.dashboard_id,
-        template_fp,
-        overrides,
-        dep
-      )
+      sp_meta =
+        build_solution_pack_meta(
+          manifest,
+          dep.dashboard_id,
+          template_fp,
+          overrides,
+          dep
+        )
 
-    {:ok,
-     %{
-       key: res_key,
-       kind: :dashboard_package,
-       dashboard_id: dep.dashboard_id,
-       dashboard_package_id: dep.matched_package_id,
-       expected_content_hash: Map.get(dep, :expected_content_hash),
-       expected_manifest_sha256: Map.get(dep, :expected_manifest_sha256),
-       route_slug: dep.route_slug,
-       action: :create,
-       diverged?: false,
-       template_fingerprint: template_fp,
-       parameter_overrides: overrides,
-       target: Map.put(target_spec, "solution_pack", sp_meta),
-       existing: nil
-     }}
+      {:ok,
+       %{
+         key: res_key,
+         kind: :dashboard_package,
+         dashboard_id: dep.dashboard_id,
+         dashboard_package_id: dep.matched_package_id,
+         expected_content_hash: Map.get(dep, :expected_content_hash),
+         route_slug: dep.route_slug,
+         action: :create,
+         diverged?: false,
+         template_fingerprint: template_fp,
+         parameter_overrides: overrides,
+         target: Map.put(target_spec, "solution_pack", sp_meta),
+         existing: nil
+       }}
+    end
   end
 
   defp classify_dashboard_package_action(
@@ -1084,7 +1085,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
     current_fp = current_dashboard_instance_fingerprint(existing, sp_meta)
     diverged? = not was_managed? or stored_fp != current_fp
     existing_overrides = stringify_flat_map(sp_meta["parameter_overrides"] || %{})
-    merged_overrides = maybe_merge_nested_config(existing_overrides, config_overrides)
+    merged_overrides = put_nested_config_overrides(existing_overrides, config_overrides)
     safe_existing = project_dashboard_instance_summary(existing)
 
     cond do
@@ -1147,7 +1148,6 @@ defmodule ServiceRadar.Catalog.Reconciler do
              dashboard_id: dep.dashboard_id,
              dashboard_package_id: dep.matched_package_id,
              expected_content_hash: Map.get(dep, :expected_content_hash),
-             expected_manifest_sha256: Map.get(dep, :expected_manifest_sha256),
              route_slug: dep.route_slug,
              action: act,
              diverged?: diverged?,
@@ -1242,6 +1242,51 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
+  defp require_dashboard_instance_create_auth(caller_actor, opts) do
+    case caller_can_create_dashboard_instance(caller_actor, opts) do
+      {:ok, true} -> :ok
+      {:ok, false} -> {:error, Forbidden.exception([])}
+    end
+  end
+
+  defp caller_can_create_dashboard_instance(caller_actor, opts) do
+    cond do
+      is_nil(caller_actor) ->
+        {:ok, false}
+
+      match?(%{role: :system}, caller_actor) ->
+        {:ok, true}
+
+      cnpg_dashboard_create_policy_check?(opts) ->
+        case Ash.can({DashboardInstance, :create}, caller_actor, maybe_is: false) do
+          {:ok, allowed?} when is_boolean(allowed?) -> {:ok, allowed?}
+          {:error, %Forbidden{}} -> {:ok, false}
+          {:error, _err} -> {:ok, false}
+        end
+
+      true ->
+        allowed? =
+          ActorHasPermission.match?(
+            caller_actor,
+            [permission: "dashboards.packages.publish"],
+            %{}
+          ) or
+            ActorHasPermission.match?(
+              caller_actor,
+              [permission: "dashboards.packages.enable"],
+              %{}
+            )
+
+        {:ok, allowed?}
+    end
+  end
+
+  defp cnpg_dashboard_create_policy_check?(opts) do
+    is_nil(Keyword.get(opts, :state_store)) and
+      is_nil(Keyword.get(opts, :dashboard_instances_loader)) and
+      is_pid(Process.whereis(Repo))
+  end
+
   defp require_dashboard_instance_edit_auth(existing, act, caller_actor, opts) do
     ash_action = if act == :delete_orphan, do: :destroy, else: :update
 
@@ -1302,9 +1347,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
       "dashboard_id" => dashboard_id
     }
 
-    base
-    |> maybe_put_binary("content_hash", Map.get(dep, :expected_content_hash))
-    |> maybe_put_binary("manifest_sha256", Map.get(dep, :expected_manifest_sha256))
+    maybe_put_binary(base, "content_hash", Map.get(dep, :expected_content_hash))
   end
 
   defp maybe_put_binary(map, key, val) when is_binary(val) and val != "",
@@ -1956,7 +1999,7 @@ defmodule ServiceRadar.Catalog.Reconciler do
       res =
         case item.action do
           :create ->
-            create_dashboard_instance_cnpg(item.target)
+            create_dashboard_instance_cnpg(item.target, caller_actor, opts)
 
           act when act in [:update, :reset_to_upstream] ->
             update_dashboard_instance_cnpg(
@@ -1983,34 +2026,36 @@ defmodule ServiceRadar.Catalog.Reconciler do
     end
   end
 
-  defp create_dashboard_instance_cnpg(doc) do
-    attrs = %{
-      dashboard_package_id: doc["dashboard_package_id"],
-      name: doc["name"],
-      route_slug: doc["route_slug"],
-      placement: coerce_placement_atom(doc["placement"]),
-      enabled: true,
-      settings: doc["settings"] || %{},
-      metadata: %{"solution_pack" => doc["solution_pack"]}
-    }
+  defp create_dashboard_instance_cnpg(doc, caller_actor, opts) do
+    with :ok <- require_dashboard_instance_create_auth(caller_actor, opts) do
+      attrs = %{
+        dashboard_package_id: doc["dashboard_package_id"],
+        name: doc["name"],
+        route_slug: doc["route_slug"],
+        placement: coerce_placement_atom(doc["placement"]),
+        enabled: true,
+        settings: doc["settings"] || %{},
+        metadata: %{"solution_pack" => doc["solution_pack"]}
+      }
 
-    case DashboardInstance
-         |> Ash.Changeset.for_create(:create, attrs, actor: @reconciler_actor)
-         |> Ash.create(actor: @reconciler_actor) do
-      {:ok, instance} ->
-        {:ok,
-         %{
-           route_slug: doc["route_slug"],
-           action: :created,
-           record: project_dashboard_instance_summary(instance)
-         }}
+      case DashboardInstance
+           |> Ash.Changeset.for_create(:create, attrs, actor: @reconciler_actor)
+           |> Ash.create(actor: @reconciler_actor) do
+        {:ok, instance} ->
+          {:ok,
+           %{
+             route_slug: doc["route_slug"],
+             action: :created,
+             record: project_dashboard_instance_summary(instance)
+           }}
 
-      {:error, err} ->
-        if unique_route_slug_error?(err) do
-          {:error, {:dashboard_route_conflict, doc["route_slug"]}}
-        else
-          {:error, err}
-        end
+        {:error, err} ->
+          if unique_route_slug_error?(err) do
+            {:error, {:dashboard_route_conflict, doc["route_slug"]}}
+          else
+            {:error, err}
+          end
+      end
     end
   end
 
@@ -2516,26 +2561,33 @@ defmodule ServiceRadar.Catalog.Reconciler do
 
       case item.action do
         :create ->
-          if Map.has_key?(instances, item.route_slug) do
-            {:halt, {:error, {:dashboard_route_conflict, item.route_slug}}}
-          else
-            rec = %{
-              id: Ash.UUIDv7.generate(),
-              dashboard_package_id: item.target["dashboard_package_id"],
-              dashboard_id: item.target["dashboard_id"],
-              route_slug: item.route_slug,
-              name: item.target["name"],
-              placement: coerce_placement_atom(item.target["placement"]),
-              enabled: true,
-              is_default: false,
-              visibility: :public,
-              owner_id: nil,
-              settings: item.target["settings"] || %{},
-              metadata: %{"solution_pack" => item.target["solution_pack"]}
-            }
+          case require_dashboard_instance_create_auth(caller_actor, opts) do
+            :ok ->
+              if Map.has_key?(instances, item.route_slug) do
+                {:halt, {:error, {:dashboard_route_conflict, item.route_slug}}}
+              else
+                rec = %{
+                  id: Ash.UUIDv7.generate(),
+                  dashboard_package_id: item.target["dashboard_package_id"],
+                  dashboard_id: item.target["dashboard_id"],
+                  route_slug: item.route_slug,
+                  name: item.target["name"],
+                  placement: coerce_placement_atom(item.target["placement"]),
+                  enabled: true,
+                  is_default: false,
+                  visibility: :public,
+                  owner_id: nil,
+                  settings: item.target["settings"] || %{},
+                  metadata: %{"solution_pack" => item.target["solution_pack"]}
+                }
 
-            {:cont,
-             {:ok, Map.put(acc, :dashboard_instances, Map.put(instances, item.route_slug, rec))}}
+                {:cont,
+                 {:ok,
+                  Map.put(acc, :dashboard_instances, Map.put(instances, item.route_slug, rec))}}
+              end
+
+            {:error, reason} ->
+              {:halt, {:error, reason}}
           end
 
         act when act in [:update, :reset_to_upstream] ->
@@ -3162,12 +3214,11 @@ defmodule ServiceRadar.Catalog.Reconciler do
   defp maybe_put_paused_override(acc, "paused"), do: Map.put(acc, "enabled", false)
   defp maybe_put_paused_override(acc, _), do: acc
 
-  defp maybe_merge_nested_config(existing_overrides, empty) when empty == %{},
-    do: existing_overrides
+  defp put_nested_config_overrides(existing_overrides, empty) when empty == %{},
+    do: Map.delete(existing_overrides, "config")
 
-  defp maybe_merge_nested_config(existing_overrides, config_overrides) do
-    prev_cfg = Map.get(existing_overrides, "config") || %{}
-    Map.put(existing_overrides, "config", Map.merge(prev_cfg, config_overrides))
+  defp put_nested_config_overrides(existing_overrides, config_overrides) do
+    Map.put(existing_overrides, "config", config_overrides)
   end
 
   defp extract_actor(opts) do

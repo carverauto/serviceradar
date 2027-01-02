@@ -707,6 +707,19 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       assert step2_html =~ "Bundled"
       assert step2_html =~ "wizard-dashboard-dep-0-io-example-ops-dashboard"
 
+      # R33: Review Packages link opens in a separate tab so wizard state is preserved.
+      step2_doc = LazyHTML.from_fragment(step2_html)
+      review_links = LazyHTML.query(step2_doc, ~s(a[href^="/settings/dashboards/packages"]))
+      assert LazyHTML.attribute(review_links, "target") == ["_blank"]
+      assert LazyHTML.attribute(review_links, "rel") == ["noopener noreferrer"]
+
+      # R30: Missing renderer artifact keeps Stage Bundled Dashboards visible for recovery.
+      CatalogStub.update_state(&Map.put(&1, :dashboard_dep_status, :artifact_missing))
+      {:noreply, socket} = CatalogLive.handle_event("recheck_dependencies", %{}, socket)
+      artifact_missing_html = render_html(socket)
+      assert artifact_missing_html =~ "Missing Renderer Artifact — Re-Stage Required"
+      assert artifact_missing_html =~ "wizard-stage-dashboard-packages-btn"
+
       {:noreply, socket} = CatalogLive.handle_event("stage_dashboard_packages", %{}, socket)
       assert CatalogStub.state().stage_calls == 1
       staged_html = render_html(socket)
@@ -727,6 +740,30 @@ defmodule ServiceRadarWebNGWeb.CatalogLiveTest do
       {:noreply, socket} = CatalogLive.handle_event("recheck_dependencies", %{}, socket)
       assert socket.assigns.wizard.dependency_report.ready? == true
       assert render_html(socket) =~ "Satisfied"
+      refute render_html(socket) =~ "wizard-recheck-dependencies-btn"
+
+      # R34: Optional unsatisfied bundled dependency keeps ready? true AND still shows Recheck Dependencies.
+      optional_entry = Map.put(bundled_entry, "required", false)
+
+      optional_pack =
+        bundled_pack
+        |> Map.put("slug", "optional-bundled-dash")
+        |> Map.put("bundled_dashboard_packages", [optional_entry])
+        |> put_in(["manifest", "slug"], "optional-bundled-dash")
+        |> put_in(["manifest", "resources", "dashboard_packages"], [optional_entry])
+
+      CatalogStub.update_state(fn st ->
+        st
+        |> Map.update!(:packs, &[optional_pack | &1])
+        |> Map.put(:dashboard_dep_status, :staged_approval_required)
+      end)
+
+      {:noreply, opt_socket} =
+        CatalogLive.handle_event("open_install_wizard", %{"slug" => "optional-bundled-dash"}, socket)
+
+      {:noreply, opt_socket} = CatalogLive.handle_event("wizard_next_step", %{}, opt_socket)
+      assert opt_socket.assigns.wizard.dependency_report.ready? == true
+      assert render_html(opt_socket) =~ "wizard-recheck-dependencies-btn"
 
       # Step 3 previews dashboard_package row with route_slug, dashboard_id, and accurate Keep Customized label (R29).
       {:noreply, socket} = CatalogLive.handle_event("wizard_next_step", %{}, socket)

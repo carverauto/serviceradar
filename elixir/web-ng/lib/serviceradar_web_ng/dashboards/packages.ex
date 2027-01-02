@@ -72,7 +72,8 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   @type publish_result :: %{
           package: DashboardPackage.t(),
           instance: DashboardInstance.t() | nil,
-          result: :written | :idempotent_noop
+          result: :written | :idempotent_noop,
+          blob_repaired: boolean()
         }
 
   @doc """
@@ -103,13 +104,23 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     ash_opts = ash_opts(Keyword.get(opts, :scope), Keyword.get(opts, :actor))
     route_slug = Keyword.get(opts, :route_slug)
     enable_route? = Keyword.get(opts, :enable_route, false)
+    report_partial_commit? = Keyword.get(opts, :report_partial_commit, false) == true
 
     with {:ok, manifest} <- ServiceRadar.Dashboards.Manifest.from_json(manifest_json),
          :ok <- PackageImport.verify_artifact_digest(wasm, manifest),
          {:ok, attrs} <- PackageImport.attrs_from_manifest(manifest, import_options(opts)),
          {:ok, version_decision} <- check_version_overwrite(manifest, attrs, ash_opts),
          :ok <- check_slug_ownership(route_slug, manifest, ash_opts) do
-      finalize_publish(version_decision, manifest, attrs, wasm, route_slug, enable_route?, ash_opts)
+      finalize_publish(
+        version_decision,
+        manifest,
+        attrs,
+        wasm,
+        route_slug,
+        enable_route?,
+        ash_opts,
+        report_partial_commit?
+      )
     end
   end
 
@@ -158,7 +169,8 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
              import.renderer_artifact,
              nil,
              false,
-             ash_opts
+             ash_opts,
+             false
            ) do
       {:ok, package}
     end
@@ -669,44 +681,87 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
          wasm,
          route_slug,
          enable_route?,
-         ash_opts
+         ash_opts,
+         report_partial_commit?
        ) do
     # A prior publish may have written the DB row but failed before storing the
     # WASM object (e.g. blob store unavailable), leaving wasm_object_key nil.
     # Repair that before returning so the renderer is actually downloadable.
-    with {:ok, package} <- maybe_repair_missing_blob(package, wasm, ash_opts),
-         {:ok, instance} <- maybe_bind_route(package, route_slug, enable_route?, ash_opts) do
-      {:ok, %{package: package, instance: instance, result: :idempotent_noop}}
+    with {:ok, package, blob_repaired?} <- maybe_repair_missing_blob(package, wasm, ash_opts) do
+      case maybe_bind_route(package, route_slug, enable_route?, ash_opts) do
+        {:ok, instance} ->
+          {:ok,
+           %{
+             package: package,
+             instance: instance,
+             result: :idempotent_noop,
+             blob_repaired: blob_repaired?
+           }}
+
+        {:error, reason} when report_partial_commit? and blob_repaired? ->
+          {:error, {:partial_commit, reason, package}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
-  defp finalize_publish({:fresh}, manifest, attrs, wasm, route_slug, enable_route?, ash_opts) do
-    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts)
+  defp finalize_publish({:fresh}, manifest, attrs, wasm, route_slug, enable_route?, ash_opts, report_partial_commit?) do
+    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, report_partial_commit?)
   end
 
-  defp finalize_publish({:reset, attrs}, manifest, _orig_attrs, wasm, route_slug, enable_route?, ash_opts) do
-    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts)
+  defp finalize_publish(
+         {:reset, attrs},
+         manifest,
+         _orig_attrs,
+         wasm,
+         route_slug,
+         enable_route?,
+         ash_opts,
+         report_partial_commit?
+       ) do
+    do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, report_partial_commit?)
   end
 
-  defp maybe_repair_missing_blob(%DashboardPackage{wasm_object_key: nil} = package, wasm, ash_opts) do
-    store_wasm_blob(package, wasm, package.content_hash, ash_opts)
+  defp maybe_repair_missing_blob(%DashboardPackage{wasm_object_key: key} = package, wasm, ash_opts) do
+    if is_binary(key) and String.trim(key) != "" do
+      {:ok, package, false}
+    else
+      case store_wasm_blob(package, wasm, package.content_hash, ash_opts) do
+        {:ok, repaired} -> {:ok, repaired, true}
+        {:error, reason} -> {:error, reason}
+      end
+    end
   end
 
-  defp maybe_repair_missing_blob(%DashboardPackage{} = package, _wasm, _ash_opts) do
-    {:ok, package}
-  end
-
-  defp do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts) do
+  defp do_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, report_partial_commit?) do
     case publish_package(attrs, ash_opts) do
       {:ok, package} ->
         with {:ok, package} <- store_wasm_blob(package, wasm, attrs.content_hash, ash_opts),
              {:ok, instance} <- maybe_bind_route(package, route_slug, enable_route?, ash_opts) do
-          {:ok, %{package: package, instance: instance, result: :written}}
+          {:ok, %{package: package, instance: instance, result: :written, blob_repaired: false}}
+        else
+          {:error, reason} when report_partial_commit? ->
+            {:error, {:partial_commit, reason, package}}
+
+          {:error, reason} ->
+            {:error, reason}
         end
 
       {:error, %Ash.Error.Invalid{errors: errors}} = error ->
         if Enum.any?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1)),
-          do: refused_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, error),
+          do:
+            refused_publish_write(
+              manifest,
+              attrs,
+              wasm,
+              route_slug,
+              enable_route?,
+              ash_opts,
+              report_partial_commit?,
+              error
+            ),
           else: error
 
       error ->
@@ -714,11 +769,21 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
     end
   end
 
-  defp refused_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, error) do
+  defp refused_publish_write(manifest, attrs, wasm, route_slug, enable_route?, ash_opts, report_partial_commit?, error) do
     case fetch_existing_version(manifest.id, manifest.version, ash_opts) do
       {:ok, %DashboardPackage{} = existing} ->
         if same_content?(existing, attrs),
-          do: finalize_publish({:idempotent, existing}, manifest, attrs, wasm, route_slug, enable_route?, ash_opts),
+          do:
+            finalize_publish(
+              {:idempotent, existing},
+              manifest,
+              attrs,
+              wasm,
+              route_slug,
+              enable_route?,
+              ash_opts,
+              report_partial_commit?
+            ),
           else: version_already_published(existing)
 
       {:ok, nil} ->

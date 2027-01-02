@@ -299,6 +299,11 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
             {:ok, %{staged: staged, dependency_report: dep_report}} ->
               newly_staged = Enum.filter(staged, &(&1.result == :written))
 
+              repaired =
+                Enum.filter(staged, fn item ->
+                  item.result == :repaired or Map.get(item, :blob_repaired, false) == true
+                end)
+
               disabled =
                 Enum.filter(staged, fn item ->
                   Map.get(item, :outcome) == "disabled_review_required" or
@@ -317,6 +322,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
                   newly_staged != [] ->
                     "Staged #{length(newly_staged)} dashboard package(s). An administrator must review and enable them at /settings/dashboards/packages before installation."
+
+                  repaired != [] and disabled != [] ->
+                    "Repaired renderer artifact for #{length(repaired)} dashboard package(s); #{length(disabled)} existing verified package(s) are disabled. Review and re-enable them at /settings/dashboards/packages before installation."
+
+                  repaired != [] and Enum.all?(repaired, &(&1.status == :enabled)) and
+                      length(repaired) + length(already_enabled) == length(staged) ->
+                    "Repaired renderer artifact for #{length(repaired)} enabled dashboard package(s)."
+
+                  repaired != [] ->
+                    "Repaired renderer artifact for #{length(repaired)} dashboard package(s). Review and enable them at /settings/dashboards/packages before installation."
 
                   disabled != [] ->
                     "#{length(disabled)} bundled dashboard package(s) are already published and disabled. Review and re-enable them at /settings/dashboards/packages before installation."
@@ -1398,10 +1413,9 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.Index do
 
     Enum.map(entries, fn entry ->
       case Map.get(items_by_key, {entry["dashboard_id"], entry["version"]}) do
-        %{renderer_sha256: r_sha, manifest_sha256: m_sha, normalized_manifest: norm} ->
+        %{renderer_sha256: r_sha, normalized_manifest: norm} ->
           Map.merge(entry, %{
             "renderer_sha256" => r_sha,
-            "manifest_sha256" => m_sha,
             "normalized_manifest" => norm
           })
 

@@ -183,7 +183,7 @@ defmodule ServiceRadarWebNG.Catalog do
               audit_writer,
               scope,
               validated.manifest,
-              Enum.filter(staged, &(&1.result == :written))
+              Enum.filter(staged, &audited_stage_mutation?/1)
             )
 
           check_opts = Keyword.put(dep_opts, :bundled_dashboard_packages, validated.dashboard_packages)
@@ -204,7 +204,7 @@ defmodule ServiceRadarWebNG.Catalog do
               audit_writer,
               scope,
               validated.manifest,
-              Enum.filter(partial_staged, &(&1.result == :written))
+              Enum.filter(partial_staged, &audited_stage_mutation?/1)
             )
 
           {:error, reason}
@@ -946,6 +946,7 @@ defmodule ServiceRadarWebNG.Catalog do
       publish_opts = [
         scope: scope,
         enable_route: false,
+        report_partial_commit: true,
         source_type: :upload,
         source_metadata: %{
           "solution_pack" => %{
@@ -959,8 +960,17 @@ defmodule ServiceRadarWebNG.Catalog do
       ]
 
       case publisher.(manifest_bytes, renderer_bytes, publish_opts) do
-        {:ok, %{package: pkg, result: result}} ->
-          handle_published_package_outcome(pkg, result, acc)
+        {:ok, %{package: pkg, result: result} = publish_res} ->
+          blob_repaired? = Map.get(publish_res, :blob_repaired, false) == true
+          handle_published_package_outcome(pkg, result, blob_repaired?, acc)
+
+        {:error, {:partial_commit, reason, pkg}} ->
+          partial_entry =
+            pkg
+            |> build_stage_entry(:partial_write, false)
+            |> Map.put(:outcome, "partial_write")
+
+          {:halt, {:error, reason, Enum.reverse([partial_entry | acc])}}
 
         {:error, reason} ->
           {:halt, {:error, reason, Enum.reverse(acc)}}
@@ -972,7 +982,7 @@ defmodule ServiceRadarWebNG.Catalog do
     end
   end
 
-  defp handle_published_package_outcome(pkg, result, acc) do
+  defp build_stage_entry(pkg, result, blob_repaired?) do
     id = field_str(pkg, :id)
     status = normalize_pkg_status(field_get(pkg, :status, nil))
     verification = normalize_verification(field_get(pkg, :verification_status, nil))
@@ -980,7 +990,7 @@ defmodule ServiceRadarWebNG.Catalog do
     review_path =
       if is_binary(id) and id != "", do: "/settings/dashboards/packages/#{id}", else: "/settings/dashboards/packages"
 
-    entry = %{
+    %{
       id: id,
       dashboard_id: field_get(pkg, :dashboard_id, nil),
       version: field_get(pkg, :version, nil),
@@ -988,12 +998,20 @@ defmodule ServiceRadarWebNG.Catalog do
       verification_status: verification,
       content_hash: field_get(pkg, :content_hash, nil),
       result: result,
+      blob_repaired: blob_repaired?,
       outcome: "staged",
       review_path: review_path
     }
+  end
+
+  defp handle_published_package_outcome(pkg, result, blob_repaired?, acc) do
+    entry = build_stage_entry(pkg, result, blob_repaired?)
+    mutated? = result == :written or blob_repaired?
 
     cond do
-      status == :revoked ->
+      entry.status == :revoked ->
+        audited = if mutated?, do: [entry | acc], else: acc
+
         {:halt,
          {:error,
           {:package_revoked,
@@ -1001,10 +1019,10 @@ defmodule ServiceRadarWebNG.Catalog do
              id: entry.id,
              dashboard_id: entry.dashboard_id,
              version: entry.version
-           }}, Enum.reverse(acc)}}
+           }}, Enum.reverse(audited)}}
 
-      verification != "verified" ->
-        audited = if result == :written, do: [entry | acc], else: acc
+      entry.verification_status != "verified" ->
+        audited = if mutated?, do: [entry | acc], else: acc
 
         {:halt,
          {:error,
@@ -1013,11 +1031,11 @@ defmodule ServiceRadarWebNG.Catalog do
              id: entry.id,
              dashboard_id: entry.dashboard_id,
              version: entry.version,
-             status: status,
-             verification_status: verification
+             status: entry.status,
+             verification_status: entry.verification_status
            }}, Enum.reverse(audited)}}
 
-      status == :disabled ->
+      entry.status == :disabled ->
         disabled_entry = %{
           entry
           | result: :disabled_review_required,
@@ -1026,19 +1044,43 @@ defmodule ServiceRadarWebNG.Catalog do
 
         {:cont, {:ok, [disabled_entry | acc]}}
 
-      status == :enabled ->
-        enabled_entry = %{
-          entry
-          | result: :already_enabled,
-            outcome: "already_enabled",
-            review_path: nil
-        }
+      entry.status == :enabled ->
+        enabled_entry =
+          if blob_repaired? do
+            %{
+              entry
+              | result: :repaired,
+                outcome: "repaired",
+                review_path: nil
+            }
+          else
+            %{
+              entry
+              | result: :already_enabled,
+                outcome: "already_enabled",
+                review_path: nil
+            }
+          end
 
         {:cont, {:ok, [enabled_entry | acc]}}
+
+      blob_repaired? ->
+        repaired_entry = %{
+          entry
+          | result: :repaired,
+            outcome: "repaired"
+        }
+
+        {:cont, {:ok, [repaired_entry | acc]}}
 
       true ->
         {:cont, {:ok, [entry | acc]}}
     end
+  end
+
+  defp audited_stage_mutation?(item) when is_map(item) do
+    Map.get(item, :result) in [:written, :repaired, :partial_write] or
+      Map.get(item, :blob_repaired, false) == true
   end
 
   defp normalize_pkg_status(s) when s in [:enabled, "enabled"], do: :enabled
@@ -1089,7 +1131,8 @@ defmodule ServiceRadarWebNG.Catalog do
               "version" => item.version,
               "status" => to_string(item.status),
               "verification_status" => item.verification_status,
-              "result" => to_string(item.result)
+              "result" => to_string(item.result),
+              "blob_repaired" => Map.get(item, :blob_repaired, false) == true
             }
           end)
       }
@@ -1130,10 +1173,9 @@ defmodule ServiceRadarWebNG.Catalog do
     }
 
     case validated_item do
-      %{renderer_sha256: r_sha, manifest_sha256: m_sha, normalized_manifest: norm} ->
+      %{renderer_sha256: r_sha, normalized_manifest: norm} ->
         Map.merge(base, %{
           "renderer_sha256" => r_sha,
-          "manifest_sha256" => m_sha,
           "normalized_manifest" => norm
         })
 

@@ -665,7 +665,6 @@ defmodule ServiceRadar.Catalog.PackManifest do
 
       with {:ok, manifest_bytes} <- fetch_resource_file(files, manifest_file),
            {:ok, renderer_bytes} <- fetch_resource_file(files, renderer_file),
-           {:ok, raw_manifest} <- decode_json_file(manifest_file, manifest_bytes),
            {:ok, parsed_manifest} <-
              parse_bundled_dashboard_manifest(manifest_bytes, manifest_file),
            :ok <- verify_dashboard_renderer_kind(parsed_manifest, manifest_file),
@@ -685,14 +684,11 @@ defmodule ServiceRadar.Catalog.PackManifest do
              ) do
         renderer_sha256 = String.downcase(parsed_manifest.renderer["sha256"])
         normalized_manifest = Map.delete(pkg_attrs.manifest, "source")
-        manifest_sha256 = CanonicalJSON.sha256(normalized_manifest)
 
         item = %{
           entry: entry,
           manifest: parsed_manifest,
-          raw_manifest: raw_manifest,
           normalized_manifest: normalized_manifest,
-          manifest_sha256: manifest_sha256,
           renderer_sha256: renderer_sha256,
           manifest_file: manifest_file,
           renderer_file: renderer_file,

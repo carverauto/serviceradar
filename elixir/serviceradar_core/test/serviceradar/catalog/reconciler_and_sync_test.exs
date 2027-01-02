@@ -19,6 +19,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
   alias ServiceRadar.Catalog.ReleaseCatalogClient
   alias ServiceRadar.Catalog.UploadSignature
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Dashboards.DashboardInstance
   alias ServiceRadar.DeclarativeChecks.DeclarativeCheck
   alias ServiceRadar.DeclarativeChecks.PackSeeder
   alias ServiceRadar.Identity.RBAC.Catalog, as: RBACCatalog
@@ -1230,6 +1231,20 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
   end
 
   describe "DependencyChecker and Reconciler SDK dashboard package support" do
+    defp dashboard_operator_actor do
+      %{
+        id: "00000000-0000-4000-8000-000000000011",
+        email: "dash-operator@example.com",
+        role: :operator,
+        permissions:
+          MapSet.new([
+            "catalog.view",
+            "catalog.packs.install",
+            "dashboards.packages.publish"
+          ])
+      }
+    end
+
     defp build_dashboard_dep_pack(version, opts \\ []) do
       deps =
         Keyword.get(opts, :dashboard_package_dependencies, [
@@ -1250,6 +1265,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
           slug: "ops-pack",
           name: "Ops Pack",
           version: version,
+          config: Keyword.get(opts, :config, []),
           dashboard_package_dependencies: deps
         })
 
@@ -1345,6 +1361,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :enabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
             content_hash: renderer_sha,
             manifest: Map.put(sdk_manifest, "source", %{"repo" => "https://example.com/a"})
           }
@@ -1387,6 +1404,54 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                  bundled_dashboard_packages: bundled_meta
                )
 
+      # R30: enabled/staged verified rows without a stored wasm_object_key are NOT satisfied.
+      missing_blob_loader = fn ^dash_id ->
+        [
+          %{
+            id: "pkg-v1-no-blob",
+            dashboard_id: dash_id,
+            version: "1.0.0",
+            status: :enabled,
+            verification_status: "verified",
+            wasm_object_key: nil,
+            content_hash: renderer_sha,
+            manifest: sdk_manifest
+          },
+          %{
+            id: "pkg-v2-blank-blob",
+            dashboard_id: dash_id,
+            version: "2.0.0",
+            status: :enabled,
+            verification_status: "verified",
+            wasm_object_key: "   "
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                blocking_count: 2,
+                dashboard_dependencies: [
+                  %{
+                    bundled?: true,
+                    status: :artifact_missing,
+                    matched_package_id: "pkg-v1-no-blob",
+                    review_path: "/settings/dashboards/packages"
+                  },
+                  %{
+                    bundled?: false,
+                    status: :artifact_missing,
+                    matched_package_id: "pkg-v2-blank-blob",
+                    review_path: "/settings/dashboards/packages"
+                  }
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: missing_blob_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
+
       # R20: same 1.0.0 with DIFFERENT renderer bytes -> :conflict (NOT :satisfied).
       wrong_hash_loader = fn ^dash_id ->
         [
@@ -1396,6 +1461,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :enabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/other.js",
             content_hash: other_sha,
             manifest: build_bundled_sdk_manifest(dash_id, "1.0.0", other_sha)
           }
@@ -1428,6 +1494,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :enabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
             content_hash: renderer_sha,
             manifest:
               build_bundled_sdk_manifest(dash_id, "1.0.0", renderer_sha, %{
@@ -1454,7 +1521,19 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                  bundled_dashboard_packages: bundled_meta
                )
 
-      # R20: missing expected bundle identity on a bundled dep fails closed (NOT :satisfied).
+      # R20/R36: missing bundled_dashboard_packages opt (even if inline fields are placed on
+      # resources.dashboard_packages) fails closed; digest-only package rows without manifest fail closed.
+      inline_manifest =
+        update_in(manifest, ["resources", "dashboard_packages"], fn [entry] ->
+          [
+            Map.merge(entry, %{
+              "renderer_sha256" => renderer_sha,
+              "content_hash" => renderer_sha,
+              "normalized_manifest" => sdk_manifest
+            })
+          ]
+        end)
+
       assert {:ok,
               %{
                 ready?: false,
@@ -1462,7 +1541,36 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                   %{bundled?: true, status: :conflict},
                   %{bundled?: false, status: :missing}
                 ]
-              }} = DependencyChecker.check(manifest, dashboard_packages_loader: v1_only_loader)
+              }} =
+               DependencyChecker.check(inline_manifest, dashboard_packages_loader: v1_only_loader)
+
+      digest_only_pkg_loader = fn ^dash_id ->
+        [
+          %{
+            id: "pkg-v1-digest-only",
+            dashboard_id: dash_id,
+            version: "1.0.0",
+            status: :enabled,
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
+            content_hash: renderer_sha,
+            manifest_sha256: String.duplicate("c", 64)
+          }
+        ]
+      end
+
+      assert {:ok,
+              %{
+                ready?: false,
+                dashboard_dependencies: [
+                  %{bundled?: true, status: :conflict, matched_package_id: "pkg-v1-digest-only"},
+                  %{bundled?: false, status: :missing}
+                ]
+              }} =
+               DependencyChecker.check(manifest,
+                 dashboard_packages_loader: digest_only_pkg_loader,
+                 bundled_dashboard_packages: bundled_meta
+               )
 
       # R26: verified disabled package reports :disabled_approval_required with matched_package_id.
       disabled_verified_loader = fn ^dash_id ->
@@ -1473,6 +1581,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :disabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
             content_hash: renderer_sha,
             manifest: sdk_manifest
           }
@@ -1504,6 +1613,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :enabled,
             verification_status: "pending",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
             content_hash: renderer_sha,
             manifest: sdk_manifest
           },
@@ -1512,7 +1622,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: dash_id,
             version: "2.0.0",
             status: :staged,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/2.0.0/renderer.js"
           }
         ]
       end
@@ -1539,6 +1650,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "1.0.0",
             status: :enabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/1.0.0/renderer.js",
             content_hash: renderer_sha,
             manifest: sdk_manifest
           },
@@ -1547,7 +1659,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: dash_id,
             version: "2.1.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/2.1.0/renderer.js"
           }
         ]
       end
@@ -1593,7 +1706,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
     test "Reconciler blocks unsatisfied required dashboard packages and manages create/upgrade/divergence/detach/orphans safely" do
       store = start_mem_store()
       pack_v1 = build_dashboard_dep_pack("0.1.0")
-      actor = operator_actor()
+      actor = dashboard_operator_actor()
 
       staged_loader = fn "io.example.ops-dashboard" ->
         [
@@ -1602,7 +1715,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.ops-dashboard",
             version: "0.1.0",
             status: :staged,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.1.0/renderer.js"
           }
         ]
       end
@@ -1625,7 +1739,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.ops-dashboard",
             version: "0.1.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.1.0/renderer.js"
           }
         ]
       end
@@ -1669,7 +1784,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.ops-dashboard",
             version: "0.2.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.2.0/renderer.js"
           }
         ]
       end
@@ -1817,6 +1933,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             version: "0.1.0",
             status: :enabled,
             verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.1.0/renderer.js",
             settings_schema: %{
               "type" => "object",
               "properties" => %{
@@ -1827,6 +1944,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
           }
         ]
       end
+
+      actor = dashboard_operator_actor()
 
       # Unrelated dashboard package owning the route -> conflict.
       conflict_loader = fn "example-ops" ->
@@ -1844,7 +1963,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
 
       assert {:error, {:dashboard_route_conflict, "example-ops"}} =
                Reconciler.reconcile(pack, %{},
-                 actor: operator_actor(),
+                 actor: actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_loader,
                  dashboard_instances_loader: conflict_loader
@@ -1868,7 +1987,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
 
       assert {:error, {:dashboard_route_conflict, "example-ops"}} =
                Reconciler.preview(pack, %{},
-                 actor: operator_actor(),
+                 actor: actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_loader,
                  dashboard_instances_loader: private_same_id_loader
@@ -1878,7 +1997,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                Reconciler.reconcile(
                  pack,
                  %{"decisions" => %{"dashboard_package:example-ops" => "reset_to_upstream"}},
-                 actor: operator_actor(),
+                 actor: actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_loader,
                  dashboard_instances_loader: private_same_id_loader
@@ -1889,7 +2008,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
 
       assert {:error, :db_unavailable} =
                Reconciler.reconcile(pack, %{},
-                 actor: operator_actor(),
+                 actor: actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_loader,
                  dashboard_instances_loader: failing_lookup
@@ -1901,7 +2020,7 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
 
       assert {:error, {:invalid_settings, errors}} =
                Reconciler.reconcile(bad_settings_pack, %{},
-                 actor: operator_actor(),
+                 actor: actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_loader
                )
@@ -1910,9 +2029,10 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       assert Agent.get(store, & &1.packs) == %{}
     end
 
-    test "R18: installer without dashboard edit grant cannot update, reset, detach, or delete a public ownerless pack route" do
+    test "R18/R31: installer without dashboard create/edit grant cannot create, update, reset, detach, or delete a public ownerless pack route" do
       store = start_mem_store()
       install_only_actor = operator_actor()
+      publish_actor = dashboard_operator_actor()
 
       editor_actor = %{
         id: "00000000-0000-4000-8000-000000000055",
@@ -1933,7 +2053,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.ops-dashboard",
             version: "0.1.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.1.0/renderer.js"
           }
         ]
       end
@@ -1942,9 +2063,27 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       pack_v2 = build_dashboard_dep_pack("0.2.0", dash_name: "Updated Upstream Name")
       pack_removed = build_dashboard_dep_pack("0.3.0", dashboard_package_dependencies: [])
 
-      assert {:ok, _} =
+      # R31: Installer with only catalog.packs.install is denied create during both preview and apply.
+      assert {:error, %Forbidden{}} =
+               Reconciler.preview(pack_v1, %{},
+                 actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert {:error, %Forbidden{}} =
                Reconciler.reconcile(pack_v1, %{},
                  actor: install_only_actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_v1_loader
+               )
+
+      assert Agent.get(store, &Map.get(&1, :dashboard_instances, %{})) == %{}
+
+      # Actor with dashboards.packages.publish CAN create the public ownerless instance.
+      assert {:ok, _} =
+               Reconciler.reconcile(pack_v1, %{},
+                 actor: publish_actor,
                  state_store: store,
                  dashboard_packages_loader: enabled_v1_loader
                )
@@ -2009,9 +2148,94 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
                reset_res.dashboard_packages
     end
 
+    test "R32: resetting a parameter back to its default clears stale parameter_overrides config while preserving unrelated override keys" do
+      store = start_mem_store()
+      actor = dashboard_operator_actor()
+
+      pack =
+        build_dashboard_dep_pack("0.1.0",
+          config: [
+            %{
+              "key" => "refresh_ms",
+              "type" => "integer",
+              "default" => 5000,
+              "min" => 1000,
+              "max" => 60_000
+            }
+          ],
+          dash_settings: %{"refresh_ms" => %{"$pack_param" => "refresh_ms"}}
+        )
+
+      enabled_loader = fn "io.example.ops-dashboard" ->
+        [
+          %{
+            id: "pkg-v1",
+            dashboard_id: "io.example.ops-dashboard",
+            version: "0.1.0",
+            status: :enabled,
+            verification_status: "verified",
+            wasm_object_key: "dashboards/ops/0.1.0/renderer.js"
+          }
+        ]
+      end
+
+      assert {:ok, _} =
+               Reconciler.reconcile(pack, %{"config" => %{"refresh_ms" => 10_000}},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_loader
+               )
+
+      # Set ownership and an unrelated parameter_overrides entry to ensure it is preserved.
+      Agent.update(store, fn st ->
+        update_in(st, [:dashboard_instances, "example-ops"], fn inst ->
+          sp = inst.metadata["solution_pack"]
+          overrides = Map.put(sp["parameter_overrides"], "custom_flag", true)
+
+          inst
+          |> Map.put(:owner_id, actor.id)
+          |> put_in([:metadata, "solution_pack", "parameter_overrides"], overrides)
+        end)
+      end)
+
+      inst_overridden = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_overridden.settings == %{"refresh_ms" => 10_000}
+
+      assert inst_overridden.metadata["solution_pack"]["parameter_overrides"] == %{
+               "config" => %{"refresh_ms" => 10_000},
+               "custom_flag" => true
+             }
+
+      # Reconcile back to the default (5000) -> updates settings AND removes stale "config" override.
+      assert {:ok, reset_res} =
+               Reconciler.reconcile(pack, %{"config" => %{"refresh_ms" => 5000}},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :update}] = reset_res.dashboard_packages
+      inst_default = Agent.get(store, &get_in(&1, [:dashboard_instances, "example-ops"]))
+      assert inst_default.settings == %{"refresh_ms" => 5000}
+
+      assert inst_default.metadata["solution_pack"]["parameter_overrides"] == %{
+               "custom_flag" => true
+             }
+
+      # A subsequent reconcile with default values is now :unchanged.
+      assert {:ok, unchanged_res} =
+               Reconciler.reconcile(pack, %{"config" => %{"refresh_ms" => 5000}},
+                 actor: actor,
+                 state_store: store,
+                 dashboard_packages_loader: enabled_loader
+               )
+
+      assert [%{route_slug: "example-ops", action: :unchanged}] = unchanged_res.dashboard_packages
+    end
+
     test "R21: temporarily disabled optional dashboard package is neither orphaned nor dropped from resource_manifest on upgrade" do
       store = start_mem_store()
-      actor = operator_actor()
+      actor = dashboard_operator_actor()
 
       optional_dep = %{
         "dashboard_id" => "io.example.optional-dash",
@@ -2033,7 +2257,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.optional-dash",
             version: "0.1.0",
             status: :enabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/opt/0.1.0/renderer.js"
           }
         ]
       end
@@ -2057,7 +2282,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
             dashboard_id: "io.example.optional-dash",
             version: "0.1.0",
             status: :disabled,
-            verification_status: "verified"
+            verification_status: "verified",
+            wasm_object_key: "dashboards/opt/0.1.0/renderer.js"
           }
         ]
       end
@@ -2095,8 +2321,8 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
       assert inst_after_v3.metadata["solution_pack"]["managed"] == false
     end
 
-    test "R17: Ash.can/3 on DashboardInstance returns a tagged boolean tuple without CaseClauseError" do
-      inst = %ServiceRadar.Dashboards.DashboardInstance{
+    test "R17/R31: Ash.can/3 on DashboardInstance returns tagged boolean tuples for create, update, and destroy" do
+      inst = %DashboardInstance{
         id: "00000000-0000-4000-8000-000000000801",
         name: "Test Instance",
         route_slug: "test-inst",
@@ -2113,6 +2339,17 @@ defmodule ServiceRadar.Catalog.ReconcilerAndSyncTest do
         permissions: MapSet.new(["dashboards.packages.enable"])
       }
 
+      publisher = %{
+        id: "00000000-0000-4000-8000-000000000803",
+        role: :operator,
+        permissions: MapSet.new(["dashboards.packages.publish"])
+      }
+
+      install_only = operator_actor()
+
+      assert {:ok, true} = Ash.can({DashboardInstance, :create}, editor, maybe_is: false)
+      assert {:ok, true} = Ash.can({DashboardInstance, :create}, publisher, maybe_is: false)
+      assert {:ok, false} = Ash.can({DashboardInstance, :create}, install_only, maybe_is: false)
       assert {:ok, true} = Ash.can({inst, :update}, editor, maybe_is: false)
       assert {:ok, true} = Ash.can({inst, :destroy}, editor, maybe_is: false)
     end
