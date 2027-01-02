@@ -1,0 +1,37 @@
+{
+  "frames": [
+    {
+      "id": "devices",
+      "encoding": "json_rows",
+      "rows": [
+        {"uid": "sr:eu-dub-01", "hostname": "dub-core-01.example.net", "ip": "192.0.2.11", "site_code": "DUB", "site_name": "Dublin", "latitude": 53.35, "longitude": -6.26, "is_available": true},
+        {"uid": "sr:eu-lon-01", "hostname": "lon-core-01.example.net", "ip": "192.0.2.12", "site_code": "LON", "site_name": "London", "latitude": 51.51, "longitude": -0.13, "is_available": true},
+        {"uid": "sr:eu-ams-01", "hostname": "ams-core-01.example.net", "ip": "192.0.2.13", "site_code": "AMS", "site_name": "Amsterdam", "latitude": 52.37, "longitude": 4.9, "is_available": true},
+        {"uid": "sr:eu-sto-01", "hostname": "sto-core-01.example.net", "ip": "192.0.2.14", "site_code": "STO", "site_name": "Stockholm", "latitude": 59.33, "longitude": 18.07, "is_available": true},
+        {"uid": "sr:eu-par-01", "hostname": "par-core-01.example.net", "ip": "192.0.2.15", "site_code": "PAR", "site_name": "Paris", "latitude": 48.86, "longitude": 2.35, "is_available": true},
+        {"uid": "sr:eu-fra-01", "hostname": "fra-core-01.example.net", "ip": "192.0.2.16", "site_code": "FRA", "site_name": "Frankfurt", "latitude": 50.11, "longitude": 8.68, "is_available": true},
+        {"uid": "sr:eu-mil-01", "hostname": "mil-core-01.example.net", "ip": "192.0.2.17", "site_code": "MIL", "site_name": "Milan", "latitude": 45.46, "longitude": 9.19, "is_available": true},
+        {"uid": "sr:eu-mad-01", "hostname": "mad-core-01.example.net", "ip": "192.0.2.18", "site_code": "MAD", "site_name": "Madrid", "latitude": 40.42, "longitude": -3.7, "is_available": true}
+      ]
+    },
+    {
+      "id": "interfaces",
+      "encoding": "json_rows",
+      "rows": [
+        {"uid": "sr:eu-lon-01", "interface_uid": "if:lon:1", "if_index": 1, "if_name": "et-0/0/1", "if_descr": "Uplink to Dublin", "speed_bps": 10000000000, "if_oper_status": 1, "if_admin_status": 1},
+        {"uid": "sr:eu-lon-01", "interface_uid": "if:lon:2", "if_index": 2, "if_name": "et-0/0/2", "if_descr": "Trunk to Amsterdam", "speed_bps": 100000000000, "if_oper_status": 1, "if_admin_status": 1},
+        {"uid": "sr:eu-fra-01", "interface_uid": "if:fra:4", "if_index": 4, "if_name": "et-0/0/4", "if_descr": "Trunk to Milan", "speed_bps": 6000000000, "if_oper_status": 1, "if_admin_status": 1}
+      ]
+    },
+    {
+      "id": "snmp_metrics",
+      "encoding": "json_rows",
+      "rows": []
+    },
+    {
+      "id": "gnmi_metrics",
+      "encoding": "json_rows",
+      "rows": []
+    }
+  ]
+}

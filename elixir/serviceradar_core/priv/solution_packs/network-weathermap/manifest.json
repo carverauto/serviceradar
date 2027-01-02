@@ -1,0 +1,182 @@
+{
+  "author": "ServiceRadar",
+  "categories": [
+    "Network & WAN",
+    "Visualization"
+  ],
+  "config": [
+    {
+      "default": "Network Weathermap",
+      "description": "Title for the managed Network Weathermap SDK dashboard route.",
+      "key": "dashboard_title",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": "in:devices has_location:true limit:500",
+      "description": "Default SRQL query selecting georeferenced devices plotted on the weathermap.",
+      "key": "devices_srql",
+      "required": false,
+      "type": "srql_filter"
+    },
+    {
+      "default": "in:interfaces limit:2000",
+      "description": "Default SRQL query selecting interfaces for link speed and status enrichment.",
+      "key": "interfaces_srql",
+      "required": false,
+      "type": "srql_filter"
+    },
+    {
+      "default": "in:snmp_metrics time:last_24h sort:timestamp:desc limit:4000",
+      "description": "Default SRQL query selecting interface traffic metrics.",
+      "key": "metrics_srql",
+      "required": false,
+      "type": "srql_filter"
+    },
+    {
+      "default": false,
+      "description": "Enable unattended Tour mode cycling across configured weathermaps by default.",
+      "key": "tour_enabled",
+      "required": false,
+      "type": "boolean"
+    },
+    {
+      "default": 15,
+      "description": "Dwell duration in seconds before Tour mode advances to the next weathermap.",
+      "key": "tour_interval_seconds",
+      "max": 300,
+      "min": 5,
+      "required": false,
+      "type": "duration_seconds"
+    },
+    {
+      "default": 50,
+      "description": "Link utilization percentage threshold that highlights an arrow in amber.",
+      "key": "utilization_warn_pct",
+      "max": 95,
+      "min": 5,
+      "required": false,
+      "type": "number"
+    },
+    {
+      "default": 80,
+      "description": "Link utilization percentage threshold that highlights an arrow in crimson.",
+      "key": "utilization_crit_pct",
+      "max": 100,
+      "min": 10,
+      "required": false,
+      "type": "number"
+    },
+    {
+      "default": "dark",
+      "description": "Default visual theme for the weathermap (dark, light, or auto to follow the UI theme).",
+      "enum": [
+        "dark",
+        "light",
+        "auto"
+      ],
+      "key": "map_theme",
+      "required": false,
+      "type": "string"
+    },
+    {
+      "default": true,
+      "description": "Render the embedded simplified world country vector basemap behind links and sites.",
+      "key": "show_basemap",
+      "required": false,
+      "type": "boolean"
+    }
+  ],
+  "credential_slots": [],
+  "description": "Dark vector geographic network weathermap SDK dashboard with bidirectional utilization arrows, timeline replay scrubbing, operator-configurable multi-map SRQL queries, and unattended Tour mode with configurable dwell timer.",
+  "files": {
+    "README.md": "7c8a88871f9e3e65f99e5d271c934d3660f97921811d86a0c2b5cbcc30e1b644",
+    "assets/architecture.svg": "d59b66b7a36d8730b7e57836fd2e47df7b67c2633344d986b717def5339afcbb",
+    "checks/weathermap-link-health.json": "3a5908a91b2c59db6c735e54fdf40994897342629878f50e332ee0f072529ceb",
+    "dashboard_packages/network-weathermap/manifest.json": "c8b229fdbbe9270ad6887c795532d0e2e470dfa279159b2415143d889f305207",
+    "dashboard_packages/network-weathermap/renderer.js": "e2b8a5eb66bd08ed17c40696b36ff50c0d4b4807b7a08f986044d52c70de03c0",
+    "dashboards/network-weathermap-overview.json": "c9ebfdc114f5f06536b1911849212613e4f284077ca2e0655fea5cc7695f2cbc",
+    "rules/weathermap-link-down.json": "1f4871106354ab3900ce1e09a72adbd327e65614427760349c74dd46da04c3e8",
+    "rules/weathermap-link-utilization-high.json": "f0587fed44ce373e34ce401cd31d691571fe478e7e4d9122ba0e3c6c3135ce64"
+  },
+  "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA0OCA0OCI+PHJlY3QgeD0iNCIgeT0iNCIgd2lkdGg9IjQwIiBoZWlnaHQ9IjQwIiByeD0iOCIgZmlsbD0iIzBiMTMxZSIvPjxwYXRoIGQ9Ik0xMCAyNiBMMjIgMTggTDM2IDE0IEwzMiAzNCBMMTYgMzIgWiIgZmlsbD0iIzE1MjIzMyIgc3Ryb2tlPSIjM2M1NjcyIiBzdHJva2Utd2lkdGg9IjEuNSIvPjxsaW5lIHgxPSIxNCIgeTE9IjIyIiB4Mj0iMjUiIHkyPSIxNyIgc3Ryb2tlPSIjNGY5YTYyIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxsaW5lIHgxPSIyNSIgeTE9IjE3IiB4Mj0iMzQiIHkyPSIyOCIgc3Ryb2tlPSIjYzg5NjM1IiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxsaW5lIHgxPSIxNCIgeTE9IjIyIiB4Mj0iMzQiIHkyPSIyOCIgc3Ryb2tlPSIjNGY5YTYyIiBzdHJva2Utd2lkdGg9IjIuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iMTQiIGN5PSIyMiIgcj0iMy4yIiBmaWxsPSIjMGMxNTIyIiBzdHJva2U9IiM1MmM0NmQiIHN0cm9rZS13aWR0aD0iMiIvPjxjaXJjbGUgY3g9IjI1IiBjeT0iMTciIHI9IjMuMiIgZmlsbD0iIzBjMTUyMiIgc3Ryb2tlPSIjNTJjNDZkIiBzdHJva2Utd2lkdGg9IjIiLz48Y2lyY2xlIGN4PSIzNCIgY3k9IjI4IiByPSIzLjIiIGZpbGw9IiMwYzE1MjIiIHN0cm9rZT0iIzUyYzQ2ZCIgc3Ryb2tlLXdpZHRoPSIyIi8+PC9zdmc+",
+  "id": "io.serviceradar.network-weathermap",
+  "license": "Apache-2.0",
+  "min_serviceradar_version": "1.5.10",
+  "name": "Network Weathermap",
+  "pack_format_version": 1,
+  "plugin_dependencies": [],
+  "resources": {
+    "checks": [
+      {
+        "file": "checks/weathermap-link-health.json",
+        "slug": "weathermap-link-health"
+      }
+    ],
+    "dashboard_packages": [
+      {
+        "dashboard_id": "io.serviceradar.network-weathermap-dashboard",
+        "manifest_file": "dashboard_packages/network-weathermap/manifest.json",
+        "name": {
+          "$pack_param": "dashboard_title"
+        },
+        "placement": "map",
+        "renderer_file": "dashboard_packages/network-weathermap/renderer.js",
+        "required": true,
+        "route_slug": "network-weathermap",
+        "settings": {
+          "devices_srql": {
+            "$pack_param": "devices_srql"
+          },
+          "interfaces_srql": {
+            "$pack_param": "interfaces_srql"
+          },
+          "metrics_srql": {
+            "$pack_param": "metrics_srql"
+          },
+          "tour_enabled": {
+            "$pack_param": "tour_enabled"
+          },
+          "tour_interval_seconds": {
+            "$pack_param": "tour_interval_seconds"
+          },
+          "utilization_crit_pct": {
+            "$pack_param": "utilization_crit_pct"
+          },
+          "utilization_warn_pct": {
+            "$pack_param": "utilization_warn_pct"
+          },
+          "map_theme": {
+            "$pack_param": "map_theme"
+          },
+          "show_basemap": {
+            "$pack_param": "show_basemap"
+          }
+        },
+        "version": "0.1.0"
+      }
+    ],
+    "dashboards": [
+      {
+        "file": "dashboards/network-weathermap-overview.json",
+        "slug": "network-weathermap-overview"
+      }
+    ],
+    "rules": [
+      {
+        "file": "rules/weathermap-link-down.json",
+        "install_state": "enabled",
+        "kind": "stateful_alert_rule",
+        "name": "weathermap_link_down"
+      },
+      {
+        "file": "rules/weathermap-link-utilization-high.json",
+        "install_state": "paused",
+        "kind": "stateful_alert_rule",
+        "name": "weathermap_link_utilization_high"
+      }
+    ]
+  },
+  "slug": "network-weathermap",
+  "version": "0.1.0"
+}

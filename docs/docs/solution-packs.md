@@ -127,6 +127,10 @@ Both lists default to `required: true`. Active installation requires a verified,
 
 The reconciler stores `pack_id`, `pack_version`, `dashboard_id`, `managed`, `template_fingerprint`, and `parameter_overrides` in `DashboardInstance.metadata["solution_pack"]`. It tracks routes in `resource_manifest["dashboard_packages"]` for orphan handling. Upgrades preserve `owner_id`, `visibility`, and `is_default` and protect detached or structurally diverged instances.
 
+#### Built-in SDK Dashboard Pack: Network Weathermap (`io.serviceradar.network-weathermap`)
+
+The built-in `network-weathermap` Solution Pack ships offline under `elixir/serviceradar_core/priv/solution_packs/network-weathermap/` (SDK source in `demo/network-weathermap-dashboard/`). It bundles the `io.serviceradar.network-weathermap-dashboard` browser module (`placement: "map"`, `route_slug: "network-weathermap"`), pairing an operator-selectable dark/light/auto vector geographic basemap and bidirectional utilization arrows with a timeline sparkline scrubber, per-operator multi-map SRQL configuration (`dashboard.preferences.write`), and unattended Tour mode with a configurable dwell timer (`5` to `300` seconds).
+
 ### Deterministic `.srpack` Archive Contract
 
 The primary archive format is `tar.zst` (`.srpack`), built with:

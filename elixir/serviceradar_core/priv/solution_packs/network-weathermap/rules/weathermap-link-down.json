@@ -1,0 +1,38 @@
+{
+  "alert": {
+    "severity": "critical",
+    "title": "Weathermap backbone interface is operationally down"
+  },
+  "bucket_seconds": 60,
+  "cooldown_seconds": 300,
+  "description": "Opens a critical alert when the weathermap-link-health check transitions to down.",
+  "event": {
+    "log_name": "health.weathermap_link_down"
+  },
+  "group_by": [
+    "check_slug",
+    "target_key"
+  ],
+  "install_state": "enabled",
+  "kind": "stateful_alert_rule",
+  "match": {
+    "attribute_equals": {
+      "check_slug": "weathermap-link-health",
+      "to_status": "down"
+    },
+    "recovery": {
+      "attribute_equals": {
+        "check_slug": "weathermap-link-health",
+        "to_status": "healthy"
+      },
+      "subject_prefix": "declarative_check.health.state_change"
+    },
+    "subject_prefix": "declarative_check.health.state_change"
+  },
+  "name": "weathermap_link_down",
+  "priority": 15,
+  "renotify_seconds": 21600,
+  "signal": "event",
+  "threshold": 1,
+  "window_seconds": 300
+}
